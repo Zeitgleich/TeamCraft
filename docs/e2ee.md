@@ -3795,8 +3795,19 @@ risks" above.
   version none of whose changes continues the chain while later ones follow, two changes of one
   version that both continue it (anywhere: the longer branch isn't preferred), versions past what
   the server stores (`MAX_STRICT_ROLES_VERSION`, also in the group's verdict), and a newer format.
-  A roster or device list the device can't verify yet (`RosterUnknown`, `DeviceListUnknown`) is a
-  retry, never a refusal.
+  The server keeps every member's change unverified, so only an authenticated change refuses the
+  chain (#2484): a newer format only when its signer is one the previous roles allow (the check
+  above; a newer app's change, with a role or signer kind this app doesn't know, is read with those
+  fields raw so its signature is checked over the bytes as sent, under both signer kinds when the
+  kind is the unknown one), and a change for another predecessor only when it is signed by an admin
+  (listed) of any roles along the verified chain, the known ones included, or a workspace signer as
+  named: the roles at the end may be a branch the group never took, whose admins needn't be those who
+  signed the real next change. A member's (or the server's) change of the next version for another
+  predecessor, or with an unknown value, is junk and passed over: it can't block the way back.
+  Likewise the signers a step reads device lists of are only admins along the chain whose identity
+  key verifies a link of that version (workspace signers' keys come with the roster), so junk
+  naming other users can't exhaust the signer limits below. A roster or device list the device can't verify yet
+  (`RosterUnknown`, `DeviceListUnknown`) is a retry, never a refusal.
 - **What the app does with it** (`client/strict_channels.rs`): before judging a welcome back into a
   channel its user's devices knew strict, the device reads the chain after the known version (pages
   must move forward; at most `max_strict_chain_changes`, 1024) and verifies it version by version,
@@ -3820,10 +3831,12 @@ risks" above.
 - **Tested**: `strict_roles::tests::chain` (junk and unauthorized changes passed over, a fork
   anywhere refused, a longer branch included, gaps, disorder and replays, every signer, a revoked or unlisted device, a
   device list under another key, a roster that can't be verified beside a valid change, turning on
-  again after "off", the highest version, the signers a step needs); in the core's suite an honest
+  again after "off", the highest version, the signers a step needs, a member's change for another
+  predecessor or with an unknown value passed over beside the real one, an admin's or workspace
+  signer's newer change asking to update); in the core's suite an honest
   "off" while the device was away opening a member's welcome, missed role changes and the new admin's
   welcome opening, off and on again while away, a chain read page by page, junk beside the real
-  change, and the hold kept for a withheld roster, a gapped, forged or forked chain (also at its
+  change, a member's unchained or unknown-valued change not holding the welcome, and the hold kept for a withheld roster, a gapped, forged or forked chain (also at its
   end), a demoted admin's branch one version longer than the real chain, too many signers, an
   "off" the hint contradicts, a chain too long for the setting, pages that never end or end
   early; a lost read asking again; the account data taking a turning on again below an "off"'s

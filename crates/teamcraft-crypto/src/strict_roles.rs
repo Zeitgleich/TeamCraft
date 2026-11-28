@@ -14,6 +14,8 @@
 //! changes the server kept). Where the extension sits in the group, and how a commit's signer is
 //! tied to a leaf, is [`crate::mls::ConversationGroup`]'s.
 
+use std::collections::BTreeMap;
+
 use sha2::{Digest, Sha256};
 use tls_codec::{
   DeserializeBytes as _, Serialize as _, Size as _, TlsDeserializeBytes, TlsSerialize, TlsSize, VLBytes,
@@ -234,6 +236,9 @@ pub struct ChainVerifier {
   conversation_id: ConversationId,
   /// Where the chain ends after the versions taken so far.
   end: ChainEnd,
+  /// The admins of every roles the chain went through, the known ones included, with the identity
+  /// keys those roles named: who may sign a link that forks the chain ([`Rule::Fork`]).
+  past_admins: BTreeMap<UserId, Vec<IdentityPublicKey>>,
 }
 
 /// Who signs the links of the next version that continue the chain, unverified: the users whose
@@ -264,6 +269,18 @@ enum Authentication {
   Unsigned,
   /// The signer's device list or roster can't be verified yet.
   Unknown(StrictRolesError),
+}
+
+/// Whose signature lets a link do what to the chain.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rule {
+  /// Continue it, or make the app update: a channel admin of the roles at its end, or a workspace
+  /// signer.
+  Next,
+  /// Fork it (a predecessor the chain doesn't hold): an admin of any roles along it, or a workspace
+  /// signer. The roles at the end may be a branch the group never took, whose admins needn't be
+  /// those who signed the real next change.
+  Fork,
 }
 
 /// A link's change as this app reads it.
@@ -628,6 +645,32 @@ impl LinkSignature<'_> {
     })
   }
 
+  /// Verifies the change as signed by one of `past_admins` under one of the identity keys roles
+  /// named for them, with no roster.
+  fn verify_as_past_admin(
+    &self,
+    past_admins: &BTreeMap<UserId, Vec<IdentityPublicKey>>,
+  ) -> Result<VerifiedDevice, StrictRolesError> {
+    let claimed = claimed_signer(self.entry).unwrap_or(UserId::new(0));
+    let keys = past_admins
+      .get(&claimed)
+      .ok_or(StrictRolesError::NotAllowed(claimed))?;
+    if self.roster_version != 0 {
+      return Err(StrictRolesError::NotAllowed(claimed));
+    }
+    keys
+      .iter()
+      .find_map(|key| {
+        self
+          .verify(&OneKey {
+            user_id: claimed,
+            key: *key,
+          })
+          .ok()
+      })
+      .ok_or(StrictRolesError::NotAllowed(claimed))
+  }
+
   /// [`SignedStrictRolesChange::verify_as_workspace_signer`].
   fn verify_as_workspace_signer(
     &self,
@@ -714,8 +757,10 @@ impl ChainEnd {
 /// - after strict was turned off, only turning it on again: a workspace signer, a zero
 ///   `prev_hash`, roles with an admin.
 ///
-/// Changes nobody of those signed, or that don't parse, are passed over. Refused: a change signed
-/// for a predecessor the chain doesn't hold (a missing link or a fork, [`StrictRolesError::BrokenChain`]),
+/// Changes nobody of those signed, or that don't parse, are passed over: the server keeps every
+/// member's change unverified, so only a change one of those signed may refuse the chain (#2484).
+/// Refused: such a change signed for a predecessor the chain doesn't hold (a missing link or a fork,
+/// [`StrictRolesError::BrokenChain`]), or in a newer format ([`StrictRolesError::MustUpdate`]),
 /// a version none of whose changes continues the chain while later ones follow
 /// ([`StrictRolesError::ChainGap`]), and two changes of one version that both continue it
 /// ([`StrictRolesError::AmbiguousChain`]): wherever the chain forks, not only at its end, or an
@@ -740,10 +785,13 @@ pub fn verify_chain(
 
 impl ChainVerifier {
   pub fn new(known: &StrictRoles) -> Self {
-    Self {
+    let mut verifier = Self {
       conversation_id: known.conversation_id(),
       end: ChainEnd::Roles(known.clone()),
-    }
+      past_admins: BTreeMap::new(),
+    };
+    verifier.remember_admins();
+    verifier
   }
 
   /// The version whose changes the next step takes.
@@ -752,9 +800,9 @@ impl ChainVerifier {
   }
 
   /// Who signs the changes at the front of `rest` that the next step judges, as far as this device
-  /// tells without their device lists or the roster: the channel admins of the roles at the end
-  /// whose identity key verifies a link of the next version (whatever predecessor it names: a
-  /// fork they sign refuses the chain), and whether a link claims a workspace signer (whose
+  /// tells without their device lists or the roster: the channel admins of any roles along the
+  /// chain whose identity key verifies a link of the next version (whatever predecessor it names:
+  /// a fork they sign refuses the chain), and whether a link claims a workspace signer (whose
   /// identity keys the roster holds). A link none of them signed names nobody, so a member's junk
   /// can't make the device read device lists or run over its signer limits.
   pub fn signers_for_next(&self, rest: &[ChainLink<'_>]) -> ChainSigners {
@@ -773,8 +821,7 @@ impl ChainVerifier {
       if !signature.may_be(StrictSignerRole::ChannelAdmin) {
         continue;
       }
-      if let ChainEnd::Roles(previous) = &self.end
-        && let Ok(device) = signature.verify_as_admin_of(previous)
+      if let Ok(device) = signature.verify_as_past_admin(&self.past_admins)
         && !signers.users.contains(&device.user_id())
       {
         signers.users.push(device.user_id());
@@ -834,6 +881,7 @@ impl ChainVerifier {
       };
     };
     self.end = end;
+    self.remember_admins();
     Ok(Some(tail))
   }
 
@@ -856,7 +904,8 @@ impl ChainVerifier {
       None => return Ok(Candidate::Ignored),
       Some(ReadLink::Known(signed)) => signed,
       Some(ReadLink::Newer(newer)) => {
-        return match self.authenticate(&newer.signature(link.change), directory, authority) {
+        let signature = newer.signature(link.change);
+        return match self.authenticate(&signature, Rule::Next, directory, authority) {
           Authentication::Signed => Err(StrictRolesError::MustUpdate),
           Authentication::Unsigned => Ok(Candidate::Ignored),
           Authentication::Unknown(error) => Ok(Candidate::Retry(error)),
@@ -876,7 +925,7 @@ impl ChainVerifier {
       // Turning on while strict continues nothing: a group takes it only when strict is off.
       ChainEnd::Roles(_) if prev_hash == StrictHash::ZERO => Ok(Candidate::Ignored),
       _ => Ok(
-        match self.authenticate(&signed.signature()?, directory, authority) {
+        match self.authenticate(&signed.signature()?, Rule::Fork, directory, authority) {
           Authentication::Signed => Candidate::Unchained,
           Authentication::Unsigned => Candidate::Ignored,
           Authentication::Unknown(error) => Candidate::Retry(error),
@@ -896,7 +945,7 @@ impl ChainVerifier {
     if signed.change.check_roles().is_err() {
       return Ok(Candidate::Ignored);
     }
-    let authentication = self.authenticate(&signed.signature()?, directory, authority);
+    let authentication = self.authenticate(&signed.signature()?, Rule::Next, directory, authority);
     candidate_after(signed, authentication)
   }
 
@@ -914,28 +963,31 @@ impl ChainVerifier {
     {
       return Ok(Candidate::Ignored);
     }
-    let authentication = self.authenticate(&signed.signature()?, directory, authority);
+    let authentication = self.authenticate(&signed.signature()?, Rule::Next, directory, authority);
     candidate_after(signed, authentication)
   }
 
-  /// Whether `signature` is of somebody the end of the chain lets sign the next change: a channel
-  /// admin of the roles there (listed), or a workspace signer as named; under the role the change
-  /// says, or under both when a newer app wrote a role this one doesn't know. After "off", only a
-  /// workspace signer.
+  /// Whether `signature` is of somebody `rule` lets sign the link: a channel admin (listed) of the
+  /// roles at the end ([`Rule::Next`]; after "off", nobody) or of any roles along the chain
+  /// ([`Rule::Fork`]), or a workspace signer as named; under the role the change says, or under
+  /// both when a newer app wrote a role this one doesn't know.
   fn authenticate(
     &self,
     signature: &LinkSignature<'_>,
+    rule: Rule,
     directory: &impl IdentityDirectory,
     authority: &impl MembershipAuthority,
   ) -> Authentication {
     let mut maybe_unknown = None;
+    let maybe_admin = match (rule, &self.end) {
+      (Rule::Next, ChainEnd::Roles(previous)) => Some(signature.verify_as_admin_of(previous)),
+      (Rule::Next, ChainEnd::Off { .. }) => None,
+      (Rule::Fork, _) => Some(signature.verify_as_past_admin(&self.past_admins)),
+    };
     if signature.may_be(StrictSignerRole::ChannelAdmin)
-      && let ChainEnd::Roles(previous) = &self.end
+      && let Some(admin) = maybe_admin
     {
-      match signature
-        .verify_as_admin_of(previous)
-        .and_then(|device| listed_signer(&device, directory))
-      {
+      match admin.and_then(|device| listed_signer(&device, directory)) {
         Ok(()) => return Authentication::Signed,
         Err(error @ StrictRolesError::DeviceListUnknown(_)) => maybe_unknown = Some(error),
         Err(_) => {},
@@ -951,6 +1003,19 @@ impl ChainVerifier {
       }
     }
     maybe_unknown.map_or(Authentication::Unsigned, Authentication::Unknown)
+  }
+
+  /// Adds the admins of the roles at the end to [`Self::past_admins`].
+  fn remember_admins(&mut self) {
+    let ChainEnd::Roles(roles) = &self.end else {
+      return;
+    };
+    for admin in roles.admins() {
+      let keys = self.past_admins.entry(admin.user_id).or_default();
+      if !keys.contains(&admin.identity_key) {
+        keys.push(admin.identity_key);
+      }
+    }
   }
 
   /// `link`'s change, if it parses and is one of this conversation stored under its own version.

@@ -915,6 +915,14 @@ mod chain {
       fixture.verify(&known, &[&unchained]),
       Err(StrictRolesError::BrokenChain)
     ));
+    // A version 2 the group never took hands the channel to Dave; Carol's real version 3 doesn't
+    // continue it. She isn't an admin of the branch's roles, but was one along the chain: the fork
+    // is refused, not passed over to end on the branch.
+    let to_dave = fixture.admin_change(&known, vec![role(&fixture.dave, StrictRoleKind::Admin)]);
+    assert!(matches!(
+      fixture.verify(&known, &[&to_dave, &third_change]),
+      Err(StrictRolesError::BrokenChain)
+    ));
   }
 
   /// Two changes of one version that both continue the chain refuse it, wherever they are: the
