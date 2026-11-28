@@ -1052,8 +1052,8 @@ mod chain {
     }
   }
 
-  /// Junk is passed over, but a change of a newer format may be the real one: the app has to
-  /// update.
+  /// Junk is passed over, but a change of a newer format whose signer the roles allow may be the
+  /// real one: the app has to update.
   #[test]
   fn oversized_links_are_passed_over_and_newer_ones_refuse() {
     let fixture = Fixture::new();
@@ -1064,13 +1064,100 @@ mod chain {
       verify_chain(&known, &links, &fixture.directory, &fixture.authority).unwrap(),
       ChainEnd::Roles(known.clone())
     );
-    let mut newer = fixture.admin_change(&known, fixture.roles()).to_bytes().unwrap();
-    assert_eq!(newer[SIGNER_ROLE_OFFSET], StrictSignerRole::ChannelAdmin as u8);
-    newer[SIGNER_ROLE_OFFSET] = 9;
-    let links = [link(2, &newer)];
+    let admin_change = fixture.change(2, known.hash().unwrap(), StrictSignerRole::ChannelAdmin);
+    let workspace_change = fixture.change(2, known.hash().unwrap(), StrictSignerRole::Workspace);
+    for newer in [
+      newer_signer_role(&fixture.carol, &admin_change),
+      newer_role_kind(&fixture.carol, &admin_change),
+      newer_signer_role(&fixture.alice, &workspace_change),
+      newer_role_kind(&fixture.alice, &workspace_change),
+    ] {
+      let links = [link(2, &newer)];
+      assert!(matches!(
+        verify_chain(&known, &links, &fixture.directory, &fixture.authority),
+        Err(StrictRolesError::MustUpdate)
+      ));
+    }
+    // Carol's change with its signer role changed after signing: nobody signed that.
+    let mut tampered = fixture.admin_change(&known, fixture.roles()).to_bytes().unwrap();
+    assert_eq!(tampered[SIGNER_ROLE_OFFSET], StrictSignerRole::ChannelAdmin as u8);
+    tampered[SIGNER_ROLE_OFFSET] = 9;
+    let links = [link(2, &tampered)];
+    assert_eq!(
+      verify_chain(&known, &links, &fixture.directory, &fixture.authority).unwrap(),
+      ChainEnd::Roles(known.clone())
+    );
+  }
+
+  /// #2484: the server keeps every member's commit unverified. A member's change of the next
+  /// version signed for another predecessor, or in a newer format, is anybody's junk: it neither
+  /// forks the chain nor makes the app update, and the admin's real change beside it is taken.
+  #[test]
+  fn a_members_unchained_or_newer_change_is_passed_over() {
+    let fixture = Fixture::new();
+    let known = fixture.strict();
+    let real = fixture.admin_change(&known, fixture.roles());
+    let real_bytes = real.to_bytes().unwrap();
+    let random_prev = StrictHash::from_bytes([9; 32]);
+    let mut junk = Vec::new();
+    for signer_role in [StrictSignerRole::ChannelAdmin, StrictSignerRole::Workspace] {
+      let change = fixture.change(2, random_prev, signer_role);
+      // A member, a moderator, and somebody using the admin's name under another key.
+      for user in [&fixture.bob, &fixture.dave, &TestUser::new(CAROL)] {
+        junk.push(
+          change
+            .clone()
+            .sign(&user.device, &user.certificate)
+            .unwrap()
+            .to_bytes()
+            .unwrap(),
+        );
+      }
+      let chained = fixture.change(2, known.hash().unwrap(), signer_role);
+      junk.push(newer_signer_role(&fixture.bob, &chained));
+      junk.push(newer_role_kind(&fixture.bob, &chained));
+      junk.push(newer_signer_role(&fixture.bob, &change));
+    }
+    for bytes in &junk {
+      let alone = [link(2, bytes)];
+      assert_eq!(
+        verify_chain(&known, &alone, &fixture.directory, &fixture.authority).unwrap(),
+        ChainEnd::Roles(known.clone())
+      );
+      for links in [
+        [link(2, bytes), link(2, &real_bytes)],
+        [link(2, &real_bytes), link(2, bytes)],
+      ] {
+        assert_eq!(
+          verify_chain(&known, &links, &fixture.directory, &fixture.authority).unwrap(),
+          ChainEnd::Roles(after(&real))
+        );
+      }
+    }
+  }
+
+  /// After "off" only a workspace signer may sign the next change: theirs for another predecessor
+  /// refuses the chain, a member's is passed over.
+  #[test]
+  fn after_off_only_a_workspace_signers_unchained_change_refuses() {
+    let fixture = Fixture::new();
+    let known = fixture.strict();
+    let off = fixture.admin_change(&known, Vec::new());
+    let off_end = ChainEnd::Off {
+      version: 2,
+      hash: hash_of(&off),
+    };
+    let unchained = fixture.change(3, StrictHash::from_bytes([9; 32]), StrictSignerRole::Workspace);
+    for user in [&fixture.bob, &fixture.carol] {
+      let signed = unchained.clone().sign(&user.device, &user.certificate).unwrap();
+      assert_eq!(fixture.verify(&known, &[&off, &signed]).unwrap(), off_end);
+    }
+    let by_alice = unchained
+      .sign(&fixture.alice.device, &fixture.alice.certificate)
+      .unwrap();
     assert!(matches!(
-      verify_chain(&known, &links, &fixture.directory, &fixture.authority),
-      Err(StrictRolesError::MustUpdate)
+      fixture.verify(&known, &[&off, &by_alice]),
+      Err(StrictRolesError::BrokenChain)
     ));
   }
 
@@ -1134,8 +1221,10 @@ mod chain {
     ));
   }
 
-  /// The step-by-step verifier names the signers a step needs, of the links that continue the
-  /// chain only.
+  /// The step-by-step verifier names the signers a step needs: the admins whose key verifies a
+  /// link of the next version, for whatever predecessor; nobody for a link they didn't sign, and
+  /// no workspace signer (the roster holds their keys), so junk can't make the device read
+  /// anybody's device list.
   #[test]
   fn a_step_names_the_signers_it_needs() {
     let fixture = Fixture::new();
@@ -1145,14 +1234,24 @@ mod chain {
       .workspace_change(&known, fixture.roles())
       .to_bytes()
       .unwrap();
-    let unchained = fixture
-      .change(2, StrictHash::from_bytes([9; 32]), StrictSignerRole::ChannelAdmin)
+    let unchained = fixture.change(2, StrictHash::from_bytes([9; 32]), StrictSignerRole::ChannelAdmin);
+    let unchained_by_dave = unchained
+      .clone()
       .sign(&fixture.dave.device, &fixture.dave.certificate)
       .unwrap()
       .to_bytes()
       .unwrap();
+    let unchained_by_carol = unchained
+      .sign(&fixture.carol.device, &fixture.carol.certificate)
+      .unwrap()
+      .to_bytes()
+      .unwrap();
     let verifier = ChainVerifier::new(&known);
-    let links = [link(2, &by_carol), link(2, &unchained), link(3, &by_alice)];
+    let links = [
+      link(2, &unchained_by_dave),
+      link(2, &by_carol),
+      link(3, &by_alice),
+    ];
     assert_eq!(
       verifier.signers_for_next(&links),
       ChainSigners {
@@ -1160,11 +1259,28 @@ mod chain {
         has_workspace_signer: false,
       }
     );
+    let links = [link(2, &unchained_by_carol)];
+    assert_eq!(
+      verifier.signers_for_next(&links).users,
+      vec![fixture.carol.user_id]
+    );
     let links = [link(2, &by_alice), link(2, &by_carol)];
     assert_eq!(
       verifier.signers_for_next(&links),
       ChainSigners {
-        users: vec![fixture.alice.user_id, fixture.carol.user_id],
+        users: vec![fixture.carol.user_id],
+        has_workspace_signer: true,
+      }
+    );
+    let newer = newer_signer_role(
+      &fixture.carol,
+      &fixture.change(2, known.hash().unwrap(), StrictSignerRole::ChannelAdmin),
+    );
+    let links = [link(2, &newer)];
+    assert_eq!(
+      verifier.signers_for_next(&links),
+      ChainSigners {
+        users: vec![fixture.carol.user_id],
         has_workspace_signer: true,
       }
     );
@@ -1211,6 +1327,48 @@ mod chain {
       .map(|(version, change)| link(*version, change))
       .collect();
     verify_chain(known, &links, directory, authority)
+  }
+
+  /// `change` with an unknown signer role, signed by `user` as a newer app would.
+  fn newer_signer_role(user: &TestUser, change: &StrictRolesChange) -> Vec<u8> {
+    sign_newer(user, change, |payload| payload[SIGNER_ROLE_OFFSET] = 9)
+  }
+
+  /// `change` with an unknown kind for its first role, signed by `user` as a newer app would.
+  fn newer_role_kind(user: &TestUser, change: &StrictRolesChange) -> Vec<u8> {
+    let roles_size = change.roles.tls_serialized_len();
+    let roles_prefix = roles_size
+      - change
+        .roles
+        .iter()
+        .map(|role| role.tls_serialized_len())
+        .sum::<usize>();
+    sign_newer(user, change, |payload| {
+      let first_role = payload.len() - roles_size + roles_prefix;
+      let kind = first_role + UserId::new(0).tls_serialized_len();
+      assert_eq!(payload[kind], change.roles[0].role as u8);
+      payload[kind] = 9;
+    })
+  }
+
+  /// `change`'s encoding, patched by `patch`, signed by `user` and encoded as a signed change.
+  fn sign_newer(user: &TestUser, change: &StrictRolesChange, patch: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
+    let mut payload = change.tls_serialize_detached().unwrap();
+    patch(&mut payload);
+    let entry = sign_log_entry(
+      &user.device,
+      &user.certificate,
+      WorkspaceLog::StrictRoles,
+      change.version,
+      &payload,
+    )
+    .unwrap();
+    payload.extend(VLBytes::new(entry).tls_serialize_detached().unwrap());
+    assert!(matches!(
+      SignedStrictRolesChange::from_bytes(&payload),
+      Err(StrictRolesError::Malformed(tls_codec::Error::UnknownValue(_)))
+    ));
+    payload
   }
 
   fn link(version: u64, change: &[u8]) -> ChainLink<'_> {
