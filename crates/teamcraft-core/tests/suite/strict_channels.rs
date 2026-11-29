@@ -1134,6 +1134,10 @@ mod coming_back {
   };
   use teamcraft_proto::StrictChainChange;
 
+  /// Where the signer role byte of an encoded roles change sits: after the conversation, the
+  /// version, the previous hash and the epoch.
+  const SIGNER_ROLE_OFFSET: usize = 8 + 8 + 32 + 8;
+
   /// Strict was turned off, honestly, while Carol's only device was out: the chain ends in a
   /// verified "off", so a plain member's welcome without the roles opens at once instead of
   /// waiting `strict_rejoin_wait` for a decision she can't judge.
@@ -1308,7 +1312,9 @@ mod coming_back {
   #[tokio::test]
   async fn a_chain_naming_too_many_signers_keeps_the_hold() {
     let settings = teamcraft_core::client::ClientSettings {
-      max_strict_chain_signers: 1,
+      // Alice signs every link the device reads device lists for (Dave's is a workspace signer's,
+      // whose key comes with the roster).
+      max_strict_chain_signers: 0,
       ..quick()
     };
     let (_server, mut team, channel) = Team::on_a_long_chain(settings).await;
@@ -1342,6 +1348,53 @@ mod coming_back {
 
     assert_eq!(team.carol.client.strict_rejoin_prompt(channel).unwrap(), None);
     assert_eq!(epoch(&mut team.carol, channel), epoch(&mut team.bob, channel));
+  }
+
+  /// #2484: Bob, a moderator of the roles at version 2, commits roles changes of version 3 that
+  /// the server keeps like every commit's: one signed for a predecessor the chain doesn't hold,
+  /// and one with a signer role no app knows. Nobody the roles allow signed them, so neither forks
+  /// the chain nor tells Carol to update: Alice's real version 3 is taken, and the new admin's
+  /// welcome opens.
+  #[tokio::test]
+  async fn a_members_unchained_or_unknown_change_does_not_hold_the_welcome() {
+    let server = FakeServer::new();
+    let mut team = Team::with_carol_clock(&server, Arc::new(ManualClock::new(1_800_000_000_000))).await;
+    let channel = team.strict_channel().await;
+    team.dave_changes_the_roles_while_carol_is_away(channel).await;
+    team.alice_hands_the_channel_to_bob(channel).await;
+    team.carol_comes_online(channel).await;
+    team.show_carol_the_roster();
+    let mut shown = server.strict_chain(channel);
+    let by_bob = team.change_signed_by_bob_after(&shown[1]);
+    let mut unchained = parse(&by_bob).change().clone();
+    unchained.prev_hash = StrictHash::from_bytes([9; 32]);
+    let unchained = team.bob.client.sign_strict_roles_unchecked(unchained).unwrap();
+    let mut unknown = by_bob.change.as_slice().to_vec();
+    unknown[SIGNER_ROLE_OFFSET] = 9;
+    for (bytes, by) in [(unchained.to_bytes().unwrap(), 1), (unknown, 2)] {
+      shown.push(StrictChainChange {
+        change: Base64Bytes::new(bytes),
+        commit: commit_after(by_bob.commit, by),
+        ..by_bob.clone()
+      });
+    }
+    shown.sort_by_key(|link| (link.version, link.commit));
+    server.show_strict_chain(channel, Some(shown));
+
+    run_until_quiet(&mut [&mut team.bob, &mut team.carol]).await;
+
+    assert_eq!(team.carol.client.strict_rejoin_prompt(channel).unwrap(), None);
+    assert_eq!(epoch(&mut team.carol, channel), epoch(&mut team.bob, channel));
+    assert_eq!(
+      team
+        .carol
+        .client
+        .strict_roles(channel)
+        .unwrap()
+        .unwrap()
+        .version(),
+      4
+    );
   }
 
   /// Strict off and on again while Carol is out: Alice's turning on signs the version after her
