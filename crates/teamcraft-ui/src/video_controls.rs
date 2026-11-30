@@ -70,6 +70,14 @@ pub enum PlayerCommand {
 }
 
 impl PlayerCommand {
+  /// Whether the command moves the playback position, so it needs the source on the element.
+  pub fn moves_position(self) -> bool {
+    matches!(
+      self,
+      Self::SeekBy(_) | Self::SeekToStart | Self::SeekToEnd | Self::SeekToTenth(_) | Self::StepFrame(_)
+    )
+  }
+
   /// The command of a key pressed while the player has focus; `None` for keys it leaves alone (and
   /// for every key with Ctrl, ⌘ or Alt, which belong to the app and the system).
   pub fn for_key(key: &str, has_modifier: bool) -> Option<Self> {
