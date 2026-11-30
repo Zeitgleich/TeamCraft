@@ -245,6 +245,7 @@ use crate::mls_storage;
 use crate::records::{self, Account, PinnedIdentity, SyncState};
 use crate::store::{LocalStore, Table};
 use crate::trust::PinnedDirectory;
+use crate::workspace::ROSTER_CLOCK_LEEWAY_MS;
 
 /// [`ClientSettings::workspace_max_age`] by default; also what the apps' "Guest" marks judge the
 /// roster's age by ([`is_meeting_guest`]).
@@ -1382,12 +1383,31 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     self.clock.now_ms()
   }
 
-  /// The server's time now as well as this device knows it (robustness.md, "Time"): its own clock
-  /// moved by the offset the server's answers named (`Date`), and never before the newest server
-  /// time it saw. What the members judge at the server's time, the signed roster's freshness above
-  /// all (e2ee.md §3.1), this device judges at this, so a clock days off neither refuses a fresh
-  /// roster nor trusts a stale one. Before any answer, the device's own clock (still floored).
+  /// The server's time now as well as this device knows it, for what it judges by itself
+  /// (robustness.md, "Time"): what the members judge at the server's time, the signed roster's
+  /// freshness above all (e2ee.md §4.6), this device judges at this, so a clock off by hours
+  /// neither refuses a fresh roster nor trusts a stale one. [`Self::server_clock_ms`], but never
+  /// more than [`ROSTER_CLOCK_LEEWAY_MS`] behind this device's clock: a server holding its `Date`
+  /// back stretches a stale roster's freshness here by that much at most.
   pub(crate) fn server_now_ms(&self) -> i64 {
+    self
+      .server_clock_ms()
+      .max(self.now_ms().saturating_sub(ROSTER_CLOCK_LEEWAY_MS))
+  }
+
+  /// The signing time this device puts on a roster or policy: [`Self::server_clock_ms`], but never
+  /// more than [`ROSTER_CLOCK_LEEWAY_MS`] past its own clock, so a hostile `Date` can't make an
+  /// owner sign a roster that stays fresh for years (members refuse one signed that far ahead of
+  /// their time anyway). A `Date` held back only makes the roster look older: it fails closed.
+  pub(crate) fn signing_time_ms(&self) -> i64 {
+    self
+      .server_clock_ms()
+      .min(self.now_ms().saturating_add(ROSTER_CLOCK_LEEWAY_MS))
+  }
+
+  /// The server's clock as its answers named it: this device's clock moved by the offset in their
+  /// `Date`, and never before the newest server time it saw. Before any answer, its own clock.
+  fn server_clock_ms(&self) -> i64 {
     let now_ms = self.now_ms();
     let estimate_ms = self
       .api

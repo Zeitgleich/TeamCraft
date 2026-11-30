@@ -2754,8 +2754,16 @@ message times. What a device decides by itself about the roster (its own commits
 it offers, an owner's re-signing) and the signing time it puts on a roster or policy use the server's
 time as the device knows it (`Client::server_now_ms`, #2478): its clock moved by the offset in the
 `Date` of the server's answers, and never before the newest server time it saw (its queue cursors).
-Without a `Date` yet, its own clock under that floor. A `Date` gives a hostile server nothing the
-queue IDs don't: it decides the members' time of every commit already.
+Without a `Date` yet, its own clock under that floor. `ROSTER_CLOCK_LEEWAY_MS` (24 hours, well
+inside the half of `workspace_max_age` at which owners re-sign) bounds what a `Date` can do: the device
+judges at no earlier than its clock minus the leeway, so a server holding its `Date` back stretches a
+stale roster's freshness there by a day at most, and it signs at no later than its clock plus the
+leeway (`Client::signing_time_ms`; a `Date` held back only makes the roster look older). A roster
+signed more than the leeway past the server's time when a device verifies it is never fresh on that
+device, until the next roster (`WorkspaceState::refuse_roster_signed_ahead`): otherwise a future
+`Date` or an owner's clock far ahead would keep it fresh for years and undo the bound on a withheld
+demotion. This is judged once, at verification: a roster judges older commits and entries at their own
+times as before. Within these bounds a `Date` gives a hostile server nothing the queue IDs don't.
 
 **Outbox after catch-up.** After every new gateway connection the outbox sends into a conversation
 only after its MLS queue was caught up, so an offline message never goes out under a key that a member

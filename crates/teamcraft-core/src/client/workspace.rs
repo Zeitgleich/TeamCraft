@@ -350,6 +350,11 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     if let Err(error) = state.apply_entries(entries) {
       tracing::error!(%error, "rejected workspace log entry");
     }
+    if state.refuse_roster_signed_ahead(self.server_now_ms()) {
+      tracing::warn!(
+        "the newest roster is signed too far ahead of the server's time; admins have no authority"
+      );
+    }
     state.check_ahead();
     if let Some(alarm) = &state.maybe_alarm {
       tracing::error!(%alarm, "workspace log alarm");
@@ -559,7 +564,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       policy,
       roster_version: state.roster.version,
       maybe_prev_hash: Some(head_or_genesis(state.heads.maybe_policy_hash)),
-      maybe_signed_at_ms: Some(self.server_now_ms()),
+      maybe_signed_at_ms: Some(self.signing_time_ms()),
     };
     let version = document.version;
     self
@@ -669,7 +674,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     document.version = state.roster.version + 1;
     keep_newer_marks(&mut document, &state);
     document.maybe_prev_hash = Some(head_or_genesis(state.heads.maybe_roster_hash));
-    document.maybe_signed_at_ms = Some(self.server_now_ms());
+    document.maybe_signed_at_ms = Some(self.signing_time_ms());
     let version = document.version;
     self
       .append_log(WorkspaceLogKind::Roster, WorkspaceLog::Roster, version, &document)

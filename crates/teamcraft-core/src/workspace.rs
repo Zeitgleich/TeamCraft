@@ -32,6 +32,12 @@ use crate::store::{LocalStore, Table};
 /// Admin tenures a device keeps. Far beyond any instance's turnover; past it the oldest go and the
 /// history counts as incomplete, which fails closed (e2ee.md §4.6.1, "Reading the log late").
 const MAX_ADMIN_TENURES: usize = 1024;
+/// How far the clocks around a signed roster may disagree (issue #2478, e2ee.md §4.6): a roster signed
+/// further than this past the server's time when this device first verified it is never fresh (a
+/// hostile `Date` or an owner's clock far ahead would otherwise keep it fresh for years), and a device
+/// judges and signs by the server's time only within this of its own clock. Well inside the half of
+/// `workspace_max_age` at which owners re-sign.
+pub const ROSTER_CLOCK_LEEWAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// The roster document an owner signs. A full snapshot per version, so verifying needs no deltas.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -235,6 +241,11 @@ pub struct LogHeads {
     skip_serializing_if = "Option::is_none"
   )]
   pub maybe_roster_signed_at_ms: Option<i64>,
+  /// The newest roster was signed more than [`ROSTER_CLOCK_LEEWAY_MS`] past the server's time when
+  /// this device verified it ([`WorkspaceState::refuse_roster_signed_ahead`]): never fresh, until
+  /// the next roster.
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub is_roster_signed_ahead: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -380,10 +391,27 @@ impl WorkspaceState {
   /// be younger than `max_age_ms`, so a server that withholds a demotion only buys that long
   /// (security review A6). Owners' clients re-sign before that.
   pub fn is_roster_fresh(&self, now_ms: i64, max_age_ms: i64) -> bool {
+    if self.heads.is_roster_signed_ahead {
+      return false;
+    }
     match self.heads.maybe_roster_signed_at_ms {
       Some(signed_at) => now_ms.saturating_sub(signed_at) <= max_age_ms,
       None => !self.heads.is_roster_chained,
     }
+  }
+
+  /// Marks the newest roster as never fresh if it was signed more than [`ROSTER_CLOCK_LEEWAY_MS`]
+  /// past `server_now_ms`, the server's time as this device knows it right after verifying it; returns
+  /// whether it did. Judged once at that time, not at the time of what the roster later judges: an
+  /// older commit or entry is judged by a newer roster as a matter of course.
+  pub fn refuse_roster_signed_ahead(&mut self, server_now_ms: i64) -> bool {
+    let is_ahead = !self.heads.is_roster_signed_ahead
+      && self
+        .heads
+        .maybe_roster_signed_at_ms
+        .is_some_and(|signed_at| signed_at > server_now_ms.saturating_add(ROSTER_CLOCK_LEEWAY_MS));
+    self.heads.is_roster_signed_ahead |= is_ahead;
+    is_ahead
   }
 
   pub fn head(&self) -> WorkspaceHead {
@@ -533,6 +561,7 @@ impl WorkspaceState {
     if document.maybe_signed_at_ms.is_some() {
       self.heads.maybe_roster_signed_at_ms = document.maybe_signed_at_ms;
     }
+    self.heads.is_roster_signed_ahead = false;
     self
       .owners_by_version
       .insert(document.version, owner_keys(&document));
@@ -657,6 +686,8 @@ impl WorkspaceState {
       .map(|user| (user, self.owner_signed_at_ms.get(&user).copied()))
       .collect();
     let maybe_expires_at_ms = match self.heads.maybe_roster_signed_at_ms {
+      // Never fresh (`is_roster_fresh`): expired.
+      Some(_) if self.heads.is_roster_signed_ahead => Some(0),
       Some(signed_at) => Some(signed_at.saturating_add(max_age_ms)),
       // A chained roster without a signing time is never fresh (see `is_roster_fresh`).
       None if self.heads.is_roster_chained => Some(0),
@@ -1604,6 +1635,15 @@ mod tests {
       .unwrap();
     assert!(state.is_roster_fresh(1_000 + 10, 100));
     assert!(!state.is_roster_fresh(1_000 + 101, 100));
+
+    // Issue #2478: a newer roster judges older times; signed far ahead of when it was verified, it
+    // judges nothing.
+    assert!(state.is_roster_fresh(1_000 - 50 * ROSTER_CLOCK_LEEWAY_MS, 100));
+    assert!(!state.refuse_roster_signed_ahead(1_000 - ROSTER_CLOCK_LEEWAY_MS));
+    assert!(state.is_roster_fresh(1_000 + 10, 100));
+    assert!(state.refuse_roster_signed_ahead(1_000 - ROSTER_CLOCK_LEEWAY_MS - 1));
+    assert!(!state.is_roster_fresh(1_000 + 10, 100));
+    assert_eq!(state.owner_status(100).unwrap().maybe_expires_at_ms, Some(0));
 
     let mut other = state.head();
     other.maybe_roster_hash = Some(Base64Bytes::new(vec![9; 32]));
