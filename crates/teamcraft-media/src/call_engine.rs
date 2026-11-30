@@ -63,6 +63,7 @@ use crate::retransmit::{RetransmitBudget, RetransmitConfig};
 use crate::rtp::{PayloadType, RtpHeader, RtpPacket, RtpTimestamp, SequenceNumber, Ssrc};
 use crate::share_policy::UplinkTop;
 use crate::uplink_layers::{Adaptation, OwnTrack, UplinkLayers, UplinkPolicy, probe_demand_bps};
+use crate::uplink_pacer::UplinkPacer;
 use crate::video::EncodedVideoFrame;
 use crate::voice_guard::{VoiceGuard, VoiceGuardConfig};
 use crate::voice_steps::{VoiceEncoding, VoiceStep, VoiceSteps};
@@ -283,6 +284,10 @@ pub struct CallEngine {
   /// When an own video frame went out that the uplink has to queue (#1889): voice behind it
   /// waits and still arrives.
   maybe_burst_sent_at: Option<Instant>,
+  /// The own video's packets for the SFU, paced onto the uplink (#2465): a slide or keyframe
+  /// handed to the transport at once lost its tail in a home router's queue. They are numbered
+  /// for the estimator when they leave ([`Self::send_paced_video`]).
+  uplink_pacer: UplinkPacer,
   maybe_video_held_since: Option<Instant>,
   /// The own video waits for a probe's proof of room next to the voice (#1893).
   is_video_proof_wanted: bool,
@@ -987,6 +992,7 @@ impl CallEngine {
       is_video_held_told: false,
       is_uplink_hurt_told: false,
       maybe_burst_sent_at: None,
+      uplink_pacer: UplinkPacer::default(),
       maybe_video_held_since: None,
       is_video_proof_wanted: false,
       maybe_padding_sent_at: None,
@@ -1047,6 +1053,9 @@ impl CallEngine {
   pub fn connection_lost(&mut self, now: Instant) {
     // The session it moves is gone with the connection; the rejoin's `joined` brings a new one.
     self.maybe_switch_secret = None;
+    // Video that waited for the old connection is stale by the time a new one is up; a rejoin
+    // asks for keyframes anyway.
+    self.uplink_pacer.clear();
     // A failed rejoin attempt doesn't restart the clock: the group was held since the first loss.
     if !matches!(self.phase, Phase::Rejoining { .. }) {
       self.maybe_lost_at = Some(now);
@@ -1178,6 +1187,8 @@ impl CallEngine {
   /// that were held back come back, with keyframes. The secret was used up.
   pub fn moved_to_another_path(&mut self, now: Instant) {
     self.maybe_switch_secret = None;
+    // What waits goes out on the new path, at its pace: nothing of it is stale yet.
+    self.send_paced_video(now);
     if self.is_in_call() {
       self.uplink.forget_sent();
       // What the old path showed says nothing about this one.
@@ -2378,10 +2389,21 @@ impl CallEngine {
         self.send_direct_media(stream, frame.layer, &rtp);
       }
       if is_sfu_bound {
-        self.send_media(stream, frame.layer, &rtp, now);
+        self.uplink_pacer.push(stream, frame.layer, rtp, now);
       }
     }
+    self.send_paced_video(now);
     VideoSendOutcome::Sent
+  }
+
+  /// Sends what the uplink's pacer lets out of the own video by `now` (#2465,
+  /// [`crate::uplink_pacer`]): call it every frame tick (20 ms); sending a frame does too. Each
+  /// packet gets its transport sequence number as it leaves, so the estimator measures from then.
+  pub fn send_paced_video(&mut self, now: Instant) {
+    let estimate_bps = self.uplink.estimate_bps();
+    while let Some(packet) = self.uplink_pacer.pop(estimate_bps, now) {
+      self.send_media(packet.stream, packet.layer, &packet.rtp, now);
+    }
   }
 
   /// What the call's video does (stats for nerds, #938): the counters of every own and received
@@ -2505,6 +2527,7 @@ impl CallEngine {
   /// asks for missing video packets again or gives up on them, and sends the uplink probes'
   /// trains.
   pub fn on_timer(&mut self, now: Instant) {
+    self.send_paced_video(now);
     if let Some(feedback) = self.downlink_feedback.take_feedback(now) {
       self.signal(CallClientMessage::TransportFeedback { feedback });
     }
@@ -3211,6 +3234,7 @@ impl CallEngine {
   /// Drops an own track's state; returns whether it was published.
   fn forget_own_track(&mut self, stream: StreamId) -> bool {
     let was_published = self.own_video.remove(&stream).is_some();
+    self.uplink_pacer.drop_stream(stream);
     self.own_tracks.remove(&stream);
     self.sfu_layers.remove(&stream);
     self.sent_layers.remove(&stream);
@@ -3317,6 +3341,11 @@ impl CallEngine {
     }
     if is_held != self.is_video_held_for_voice && (!is_held || !self.own_tracks.is_empty()) {
       self.is_video_held_for_voice = is_held;
+      if is_held {
+        // What waits of the video would only take the voice's room (#1889), as in the send
+        // queue behind it.
+        self.uplink_pacer.clear();
+      }
       self.maybe_video_held_since = is_held.then_some(now);
       info!(
         is_held,
@@ -4860,8 +4889,9 @@ impl CallEngine {
       );
     }
     for packet in packets {
-      self.send_media(stream, simulcast_layer, &packet, now);
+      self.uplink_pacer.push(stream, simulcast_layer, packet, now);
     }
+    self.send_paced_video(now);
   }
 
   /// Asks the SFU for a keyframe of a received track, at most once per
@@ -7004,6 +7034,92 @@ mod tests {
       assert_eq!(received.maybe_max_layer, Some(1));
       assert_eq!(received.layers.len(), 2);
       assert!(received.maybe_jitter_ms.is_some());
+    }
+
+    /// #2465: a slide of 120 kB leaves over the pacer's time, a tick's worth at a time, not as
+    /// one burst; each datagram is numbered for the estimator as it leaves (no gap, in order),
+    /// and the voice sent meanwhile goes out at once.
+    #[test]
+    fn a_slide_leaves_paced_and_numbered_as_it_leaves() {
+      use crate::uplink_pacer::MAX_PACING_DELAY;
+
+      let now = Instant::now();
+      let (mut alice, _bob) = secured_pair(now);
+      let track = VideoTrack {
+        stream_id: MediaStreamId(50),
+        device_id: device(1),
+        kind: VideoTrackKind::Screen,
+        codec: VideoCodec::Vp9,
+        layers: Vec::new(),
+        maybe_publication_id: None,
+      };
+      alice.publish_video(
+        VideoPublicationId(0),
+        VideoTrackKind::Screen,
+        VideoCodec::Vp9,
+        Vec::new(),
+      );
+      let published = CallEvent::VideoPublished { track: track.clone() };
+      alice.handle_signal(event(6, published), now).unwrap();
+      // The voice first: whatever it decides about the video (held for it or not) is decided
+      // before the slide.
+      alice.send_audio(&frame(), now);
+      drain(&mut alice);
+      let slide = EncodedVideoFrame {
+        codec: VideoCodec::Vp9,
+        layer: SimulcastLayer::BASE,
+        timestamp: RtpTimestamp(3000),
+        is_keyframe: true,
+        data: (0..120_000u32).map(|i| (i % 251) as u8).collect(),
+      };
+      assert_eq!(
+        alice.send_video(track.stream_id, &slide, now),
+        VideoSendOutcome::Sent
+      );
+      let tick = Duration::from_millis(20);
+      let mut per_tick = vec![sent_datagrams(&mut alice)];
+      alice.send_audio(&frame(), now + Duration::from_millis(5));
+      let voice = drain(&mut alice);
+      assert!(
+        voice
+          .iter()
+          .any(|output| matches!(output, EngineOutput::Datagram(_))),
+        "the voice goes out while the slide waits"
+      );
+      for step in 1..=12u32 {
+        alice.send_paced_video(now + tick * step);
+        per_tick.push(sent_datagrams(&mut alice));
+      }
+      let counts: Vec<usize> = per_tick.iter().map(Vec::len).collect();
+      let total: usize = counts.iter().sum();
+      assert!(total >= 100, "the whole slide went out: {counts:?}");
+      assert!(
+        counts[0] * 4 < total,
+        "not as one burst: {counts:?} datagrams per tick"
+      );
+      let last_tick = counts.iter().rposition(|count| *count > 0).unwrap();
+      assert!(
+        tick * u32::try_from(last_tick).unwrap() <= MAX_PACING_DELAY,
+        "within the longest delay: {counts:?}"
+      );
+      let sequence: Vec<u16> = per_tick
+        .iter()
+        .flatten()
+        .map(|bytes| {
+          MediaDatagram::parse(bytes)
+            .unwrap()
+            .header
+            .maybe_transport_seq
+            .unwrap()
+            .0
+        })
+        .collect();
+      // The voice took one number between the first tick's datagrams and the rest.
+      let gaps = sequence
+        .windows(2)
+        .filter(|pair| pair[1] != pair[0].wrapping_add(1))
+        .count();
+      assert!(gaps <= 1, "numbered as they leave: {sequence:?}");
     }
 
     #[test]
@@ -10507,6 +10623,17 @@ mod tests {
       output,
       EngineOutput::Signal(CallClientMessage::UplinkLayers { .. })
     )
+  }
+
+  /// The datagrams `engine` sent for the SFU since the last drain.
+  fn sent_datagrams(engine: &mut CallEngine) -> Vec<Vec<u8>> {
+    drain(engine)
+      .into_iter()
+      .filter_map(|output| match output {
+        EngineOutput::Datagram(bytes) => Some(bytes),
+        _ => None,
+      })
+      .collect()
   }
 
   fn video_frame() -> EncodedVideoFrame {

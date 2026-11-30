@@ -1934,6 +1934,8 @@ impl CallState<'_> {
       session.pump(now);
     }
     self.meter.tick(now);
+    // The own video the uplink's pacer lets out by now (#2465).
+    engine.send_paced_video(now);
     for _ in 0..self.frame_cadence.due(now) {
       let admission = engine.recording_admission();
       self.on_frame_tick(audio, admission)?;
