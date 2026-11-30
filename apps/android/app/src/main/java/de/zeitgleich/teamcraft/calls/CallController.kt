@@ -49,6 +49,7 @@ import uniffi.teamcraft_ffi.CaptionsStop
 import uniffi.teamcraft_ffi.CameraFrame
 import uniffi.teamcraft_ffi.IncomingCallInfo
 import uniffi.teamcraft_ffi.TeamCraftException
+import uniffi.teamcraft_ffi.UnansweredReason
 import uniffi.teamcraft_ffi.VideoFrameRgba
 import uniffi.teamcraft_ffi.VideoListener
 import uniffi.teamcraft_ffi.VideoTrackInfo
@@ -323,11 +324,16 @@ class CallController(
     )
   }
 
-  /** Declines on this device: stops ringing. The others keep ringing until they answer or it ends. */
+  /**
+   * Declines: stops ringing here at once, then tells the server (#2500), which ends the ring for the
+   * caller and this user's other devices (in a group DM only for this user).
+   */
   fun decline() {
     if (maybeSession != null) return
     val maybeCall = maybeTelecomCall
+    val maybeRing = ringing.value
     clearRing()
+    maybeRing?.maybeCallId?.let { callId -> tellDeclined(maybeRing.conversationId, callId) }
     if (maybeCall != null) {
       scope.launch {
         runCatching { maybeCall.disconnect(DisconnectCause(DisconnectCause.REJECTED)) }
@@ -335,6 +341,18 @@ class CallController(
       }
     } else {
       maybeTelecomJob?.cancel()
+    }
+  }
+
+  /** The server's half of [decline]; the core sends it again while it is lost on the way. */
+  private fun tellDeclined(conversationId: String, callId: String) {
+    scope.launch {
+      runCatching { core.core().declineCall(conversationId, callId) }.onFailure {
+        Log.w(TAG, "the server didn't take the decline", it)
+        ContextCompat.getMainExecutor(context).execute {
+          Toast.makeText(context, R.string.call_decline_failed, Toast.LENGTH_LONG).show()
+        }
+      }
     }
   }
 
@@ -963,7 +981,8 @@ class CallController(
 
   /**
    * The ring of this device's one-to-one call ended: unless somebody came in (within
-   * [UNANSWERED_GRACE_MS]), the caller hears "No answer" and the call ends.
+   * [UNANSWERED_GRACE_MS]), the call ends with "No answer", or with "Declined" or "Busy" and their
+   * tone when the other side declined (#2500).
    */
   private fun endIfUnanswered(conversationId: String) {
     scope.launch {
@@ -975,11 +994,17 @@ class CallController(
       }.getOrDefault(false)
       val hadOthers = hadOthersIn == conversationId
       if (!isUnanswered(isOneToOne, hadOthers, now.participantCount.toInt(), now.reconnectingCount.toInt())) return@launch
-      Log.i(TAG, "nobody answered: ending the call")
-      ContextCompat.getMainExecutor(context).execute {
-        Toast.makeText(context, R.string.call_no_answer, Toast.LENGTH_LONG).show()
+      val session = maybeSession ?: return@launch
+      val reason = session.leaveUnanswered()
+      Log.i(TAG, "nobody answered ($reason): ending the call")
+      val text = when (reason) {
+        UnansweredReason.DECLINED -> R.string.call_declined
+        UnansweredReason.BUSY -> R.string.call_busy
+        UnansweredReason.NO_ANSWER -> R.string.call_no_answer
       }
-      hangUp()
+      ContextCompat.getMainExecutor(context).execute {
+        Toast.makeText(context, text, Toast.LENGTH_LONG).show()
+      }
     }
   }
 
@@ -1141,7 +1166,7 @@ class CallController(
         ring(
           IncomingRing(
             call.conversationId,
-            maybeCallId = null,
+            maybeCallId = call.callId,
             displayName = maybeName ?: context.getString(R.string.app_name),
             maybeCallerName = null,
             isVerified = maybeName != null,

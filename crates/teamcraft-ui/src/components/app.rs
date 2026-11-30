@@ -1318,7 +1318,7 @@ pub(crate) fn connect_calls(state: AppState) {
         request: CallRequest { conversation, .. },
         ..
       }
-      | CallEvent::Decline(conversation),
+      | CallEvent::Decline { conversation, .. },
     ) = (maybe_alerts, &event)
     {
       alerts.handled_here(*conversation);
@@ -1326,7 +1326,7 @@ pub(crate) fn connect_calls(state: AppState) {
     state.read(|backend| match event {
       CallEvent::Join { request, media } => backend.join_call(request, media),
       CallEvent::Leave => backend.leave_call(),
-      CallEvent::Decline(conversation) => backend.decline_call(conversation),
+      CallEvent::Decline { conversation, call } => backend.decline_call(conversation, call),
       CallEvent::Muted(is_muted) => backend.set_call_muted(is_muted),
       CallEvent::Deafened(is_deafened) => backend.set_call_deafened(is_deafened),
       CallEvent::MoveHere => backend.move_call_here(),
@@ -1498,7 +1498,12 @@ pub(crate) fn connect_calls(state: AppState) {
     {
       let maybe_reason = untrack(|| state.read(|backend| backend.call_end_reason()));
       match maybe_reason {
-        Some(CallEndReason::OtherSideLeft | CallEndReason::NoAnswer) => call.show_ended(),
+        Some(
+          CallEndReason::OtherSideLeft
+          | CallEndReason::NoAnswer
+          | CallEndReason::Declined
+          | CallEndReason::Busy,
+        ) => call.show_ended(),
         Some(CallEndReason::ConnectionLost) => {
           call.leave();
           report_lost_call();

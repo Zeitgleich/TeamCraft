@@ -28,9 +28,10 @@ use subtle::ConstantTimeEq;
 use teamcraft_proto::{
   CALL_JOIN_TOKEN_AUDIENCE, CALL_PROBE_TICKET_AUDIENCE, CallEndCause, CallId, CallJoinClaims,
   CallJoinTokenResponse, CallProbeClaims, CallProbeTicketResponse, CallRosterEntry, CallStateResponse,
-  CallTokenKind, ChannelRole, ConversationId, ConversationKind, CreateCallJoinTokenRequest, DependencyName,
-  DeviceId, GatewayEvent, ListRunningCallsResponse, MoveCallRequest, SfuControlAction, SfuControlRequest,
-  SfuParticipantReport, SfuRosterReport, UnixMillis, UserId, WebhookEventData, WebhookEventKind,
+  CallTokenKind, ChannelRole, ConversationId, ConversationKind, CreateCallJoinTokenRequest,
+  DeclineCallRequest, DependencyName, DeviceId, GatewayEvent, ListRunningCallsResponse, MoveCallRequest,
+  RingEndCause, SfuControlAction, SfuControlRequest, SfuParticipantReport, SfuRosterReport, UnixMillis,
+  UserId, WebhookEventData, WebhookEventKind,
 };
 use thiserror::Error;
 use time::OffsetDateTime;
@@ -137,6 +138,10 @@ struct ActiveCall {
   maybe_kind: Option<ConversationKind>,
   /// Two people were in the call at the same time: one of them leaving a 1:1 call ends it.
   has_had_both_sides: bool,
+  /// Who declined the current ring, and whether they were in another call then (busy, #2500).
+  declined: HashMap<UserId, bool>,
+  /// Why the ring ended, once it did; `None` while it rings or for a call that never rang.
+  maybe_ring_end: Option<RingEndCause>,
 }
 
 /// The people added to a call that moved into a meeting (`move_call`), rung on behalf of `by`
@@ -162,6 +167,29 @@ pub struct CallSnapshot {
   pub started_at: UnixMillis,
   pub is_ringing: bool,
   pub participants: Vec<CallRosterEntry>,
+  pub maybe_ring_end: Option<RingEndCause>,
+}
+
+/// What a decline changed (#2500).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeclineChange {
+  /// Nothing to tell: declined before (a retry), or the ring is over (answered on another device,
+  /// timed out, declined by everybody).
+  Unchanged,
+  /// The user's own ring ended; it goes on for the others who were rung (a group DM).
+  OwnRingEnded(RingEndCause),
+  /// Everybody who was rung declined: the ring ends for all.
+  RingEnded(CallSnapshot),
+}
+
+/// Why a decline was refused (#2500).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeclineRefusal {
+  /// No such call in the conversation (over, or a newer one runs).
+  NoSuchCall,
+  /// The call doesn't ring for the user: they started it, or a call moved into a meeting rings
+  /// only for the people added to it.
+  NotRung,
 }
 
 /// What a join report changed.
@@ -182,6 +210,8 @@ pub enum LeaveChange {
   Ended {
     conversation_id: ConversationId,
     call_id: CallId,
+    /// It still rang: the caller hung up before anybody answered (`ring_end: cancelled`).
+    was_ringing: bool,
   },
   /// One side of a 1:1 call left: the call ended for both, and `left_behind` (the other side's
   /// devices) leave it by themselves.
@@ -241,6 +271,27 @@ impl ActiveCall {
       started_at,
       is_ringing: self.is_ringing,
       participants: self.participants.clone(),
+      maybe_ring_end: self.maybe_ring_end,
+    }
+  }
+
+  /// Ends the ring for everybody with `cause`.
+  fn end_ring(&mut self, cause: RingEndCause) {
+    self.is_ringing = false;
+    self.maybe_ring_end = Some(cause);
+  }
+
+  /// Who the ring is for: the people added to a call that moved into this meeting chat; in a DM or
+  /// group DM every member but the one who started it; in a channel or meeting nobody.
+  fn rung(&self, started_by: UserId, members: &[UserId]) -> HashSet<UserId> {
+    match (&self.maybe_added_ring, &self.maybe_kind) {
+      (Some(ring), _) => ring.users.clone(),
+      (None, Some(ConversationKind::Dm | ConversationKind::Group)) => members
+        .iter()
+        .copied()
+        .filter(|member| *member != started_by)
+        .collect(),
+      (None, _) => HashSet::new(),
     }
   }
 }
@@ -503,6 +554,8 @@ impl CallService {
         maybe_moved_to: None,
         maybe_kind: None,
         has_had_both_sides: false,
+        declined: HashMap::new(),
+        maybe_ring_end: None,
       },
     );
     Ok(call_id)
@@ -564,7 +617,7 @@ impl CallService {
           None => entry.user_id != started.by,
         };
         if call.is_ringing && is_answer {
-          call.is_ringing = false;
+          call.end_ring(RingEndCause::Answered);
         }
         JoinChange::Updated(call.snapshot(conversation_id, started.by, started.at))
       },
@@ -584,6 +637,7 @@ impl CallService {
     call.missing_since.remove(&entry);
     if call.participants.is_empty() {
       let call_id = call.call_id;
+      let was_ringing = call.is_ringing;
       active.remove(&conversation_id);
       drop(active);
       self.forget_controls(conversation_id);
@@ -591,6 +645,7 @@ impl CallService {
       return LeaveChange::Ended {
         conversation_id,
         call_id,
+        was_ringing,
       };
     }
     match call.maybe_started {
@@ -720,6 +775,8 @@ impl CallService {
         // Looked up by the caller (`RosterChanges::adopted`).
         maybe_kind: None,
         has_had_both_sides,
+        declined: HashMap::new(),
+        maybe_ring_end: None,
       };
       info!(%conversation_id, call_id = %call.call_id, "call taken over from the SFU's roster");
       result
@@ -844,7 +901,7 @@ impl CallService {
         "participants dropped from the call roster"
       );
       if call.participants.is_empty() {
-        ended.push((*conversation_id, call.call_id));
+        ended.push((*conversation_id, call.call_id, call.is_ringing));
       } else {
         result.changes.push(LeaveChange::Updated(call.snapshot(
           *conversation_id,
@@ -853,16 +910,17 @@ impl CallService {
         )));
       }
     }
-    for (conversation_id, _) in &ended {
+    for (conversation_id, _, _) in &ended {
       active.remove(conversation_id);
     }
     drop(active);
-    for (conversation_id, call_id) in ended {
+    for (conversation_id, call_id, was_ringing) in ended {
       self.forget_controls(conversation_id);
       self.note_ended(call_id, Instant::now());
       result.changes.push(LeaveChange::Ended {
         conversation_id,
         call_id,
+        was_ringing,
       });
     }
     result
@@ -902,6 +960,8 @@ impl CallService {
       return Ok(None);
     }
     call.is_ringing = true;
+    call.declined.clear();
+    call.maybe_ring_end = None;
     Ok(Some(call.snapshot(conversation_id, started.by, started.at)))
   }
 
@@ -945,7 +1005,7 @@ impl CallService {
     if call.call_id != call_id || !call.is_ringing {
       return None;
     }
-    call.is_ringing = false;
+    call.end_ring(RingEndCause::TimedOut);
     let started = call.maybe_started?;
     Some(call.snapshot(conversation_id, started.by, started.at))
   }
@@ -957,6 +1017,68 @@ impl CallService {
       .lock()
       .get(&conversation_id)
       .is_some_and(|call| call.call_id == call_id && call.is_ringing)
+  }
+
+  /// Whether `call_id` still rings for `user`: it rings, and they haven't declined it (#2500).
+  pub fn is_ringing_for(&self, conversation_id: ConversationId, call_id: CallId, user: UserId) -> bool {
+    self
+      .lock()
+      .get(&conversation_id)
+      .is_some_and(|call| call.call_id == call_id && call.is_ringing && !call.declined.contains_key(&user))
+  }
+
+  /// `user` declines the ringing call `call_id` (#2500). `members` are the conversation's. The ring
+  /// ends for everybody once all who were rung declined: as `busy` when each of them was in
+  /// another call at the time, otherwise as `declined`. A retry, or a decline that comes after the
+  /// ring ended (answered on another device, timed out), changes nothing.
+  fn decline_ring(
+    &self,
+    conversation_id: ConversationId,
+    call_id: CallId,
+    user: UserId,
+    members: &[UserId],
+  ) -> Result<DeclineChange, DeclineRefusal> {
+    let mut active = self.lock();
+    // Busy: a device of the user is in another conversation's call right now. The server's roster
+    // decides, not the client's word.
+    let is_busy = active.iter().any(|(conversation, call)| {
+      *conversation != conversation_id && call.participants.iter().any(|entry| entry.user_id == user)
+    });
+    let call = active
+      .get_mut(&conversation_id)
+      .filter(|call| call.call_id == call_id)
+      .ok_or(DeclineRefusal::NoSuchCall)?;
+    // A call that never started never rang.
+    let Some(started) = call.maybe_started else {
+      return Ok(DeclineChange::Unchanged);
+    };
+    let rung = call.rung(started.by, members);
+    if !rung.contains(&user) {
+      return Err(DeclineRefusal::NotRung);
+    }
+    if !call.is_ringing || call.declined.contains_key(&user) {
+      return Ok(DeclineChange::Unchanged);
+    }
+    call.declined.insert(user, is_busy);
+    let own_cause = if is_busy {
+      RingEndCause::Busy
+    } else {
+      RingEndCause::Declined
+    };
+    if !rung.iter().all(|person| call.declined.contains_key(person)) {
+      return Ok(DeclineChange::OwnRingEnded(own_cause));
+    }
+    let cause = if call.declined.values().all(|was_busy| *was_busy) {
+      RingEndCause::Busy
+    } else {
+      RingEndCause::Declined
+    };
+    call.end_ring(cause);
+    Ok(DeclineChange::RingEnded(call.snapshot(
+      conversation_id,
+      started.by,
+      started.at,
+    )))
   }
 
   /// Whether the device is in the roster of the conversation's call. The SFU reports a device
@@ -1588,6 +1710,55 @@ pub async fn leave_call_everywhere(
   Ok(())
 }
 
+/// The caller declines the conversation's ringing call (#2500). In a DM the ring ends for everybody:
+/// the caller of the call hears why (`call_update` with `ring_end`), and the decliner's other
+/// devices stop ringing (the same event, and the `dismiss` push for those that rang by push). In a
+/// group DM only the decliner's ring ends (`call_ring_end` to them, and their `dismiss` pushes),
+/// until everybody who was rung declined. Idempotent: a repeat, or a decline after the ring ended
+/// (answered on another device, timed out), changes nothing.
+pub async fn decline_call(
+  state: &AppState,
+  caller: &AuthenticatedUser,
+  conversation_id: ConversationId,
+  request: DeclineCallRequest,
+) -> Result<(), ApiError> {
+  let calls = calls_of(state)?;
+  let access = load_conversation(state, caller, conversation_id).await?;
+  if !access.is_member() {
+    return Err(ApiError::Forbidden("only members can decline the call".into()));
+  }
+  let user = caller.user.id;
+  let call_id = request.call_id;
+  let members = state.database.conversation_member_ids(conversation_id).await?;
+  let change = calls
+    .decline_ring(conversation_id, call_id, user, &members)
+    .map_err(|refusal| match refusal {
+      DeclineRefusal::NoSuchCall => ApiError::call_not_found(),
+      DeclineRefusal::NotRung => ApiError::Forbidden("the call doesn't ring for the caller".into()),
+    })?;
+  match change {
+    DeclineChange::Unchanged => {},
+    DeclineChange::OwnRingEnded(cause) => {
+      info!(%conversation_id, %call_id, ?cause, "a ring was declined; it goes on for the others");
+      state.hub.publish(
+        [user],
+        &GatewayEvent::CallRingEnd {
+          conversation_id,
+          call_id,
+          cause,
+        },
+      );
+      tokio::spawn(crate::push::routing::end_ring_for(state.clone(), call_id, user));
+    },
+    DeclineChange::RingEnded(snapshot) => {
+      info!(%conversation_id, %call_id, cause = ?snapshot.maybe_ring_end, "the ring was declined");
+      tokio::spawn(crate::push::routing::end_ring(state.clone(), call_id));
+      publish_update(state, members, &snapshot);
+    },
+  }
+  Ok(())
+}
+
 /// Tells the members what dropping participants changed, joins the devices the SFU had that the
 /// server missed, and refreshes the presence of those who left.
 async fn publish_roster_changes(state: &AppState, changes: RosterChanges) {
@@ -1637,14 +1808,16 @@ async fn publish_leave(
     LeaveChange::Ended {
       conversation_id,
       call_id,
+      was_ringing,
     } => {
-      info!(conversation_id = %conversation_id, call_id = %call_id, "call ended");
+      info!(conversation_id = %conversation_id, call_id = %call_id, was_ringing, "call ended");
       state.hub.publish(
         members,
         &GatewayEvent::CallEnd {
           conversation_id,
           call_id,
           cause: CallEndCause::LastLeft,
+          maybe_ring_end: was_ringing.then_some(RingEndCause::Cancelled),
         },
       );
       crate::webhooks::emit_for_conversation(
@@ -1674,6 +1847,7 @@ async fn publish_leave(
           conversation_id,
           call_id,
           cause: CallEndCause::OneSideLeft,
+          maybe_ring_end: None,
         },
       );
       let users: HashSet<UserId> = left_behind.iter().map(|entry| entry.user_id).collect();
@@ -1794,6 +1968,7 @@ fn publish_update(state: &AppState, members: Vec<UserId>, snapshot: &CallSnapsho
       call_id: snapshot.call_id,
       is_ringing: snapshot.is_ringing,
       participants: snapshot.participants.clone(),
+      maybe_ring_end: snapshot.maybe_ring_end,
     },
   );
 }
@@ -2097,6 +2272,124 @@ MCowBQYDK2VwAyEA8YVjY2Zv9XPhv003tFAgzW7J6gfDn+ICj5xCB2LXMVg=
       assert!(!service.is_ringing(id(1), id(100)));
     }
 
+    /// #2500: a DM's ring ends with the callee's decline; a group DM's once everybody declined.
+    #[test]
+    fn a_decline_ends_the_ring_once_everybody_rung_declined() {
+      let service = service();
+      let members = [id(4), id(5), id(6)];
+      service.call_for(id(1), Instant::now(), || Ok(id(100))).unwrap();
+      service.note_kind(id(1), id(100), ConversationKind::Group);
+      service.participant_joined(id(1), entry(4, 40), true, UnixMillis(0));
+
+      assert_eq!(
+        service.decline_ring(id(1), id(100), id(5), &members),
+        Ok(DeclineChange::OwnRingEnded(RingEndCause::Declined))
+      );
+      assert!(service.is_ringing(id(1), id(100)), "6 is still rung");
+      assert!(!service.is_ringing_for(id(1), id(100), id(5)));
+      assert!(service.is_ringing_for(id(1), id(100), id(6)));
+      assert_eq!(
+        service.decline_ring(id(1), id(100), id(5), &members),
+        Ok(DeclineChange::Unchanged),
+        "a retry"
+      );
+      let Ok(DeclineChange::RingEnded(snapshot)) = service.decline_ring(id(1), id(100), id(6), &members)
+      else {
+        panic!("the last decline ends the ring");
+      };
+      assert!(!snapshot.is_ringing);
+      assert_eq!(snapshot.maybe_ring_end, Some(RingEndCause::Declined));
+      assert!(!service.is_ringing(id(1), id(100)));
+    }
+
+    #[test]
+    fn a_decline_while_in_another_call_is_busy() {
+      let service = service();
+      service.call_for(id(2), Instant::now(), || Ok(id(200))).unwrap();
+      service.participant_joined(id(2), entry(5, 51), false, UnixMillis(0));
+      service.call_for(id(1), Instant::now(), || Ok(id(100))).unwrap();
+      service.note_kind(id(1), id(100), ConversationKind::Dm);
+      service.participant_joined(id(1), entry(4, 40), true, UnixMillis(0));
+
+      let Ok(DeclineChange::RingEnded(snapshot)) =
+        service.decline_ring(id(1), id(100), id(5), &[id(4), id(5)])
+      else {
+        panic!("the callee declined");
+      };
+      assert_eq!(snapshot.maybe_ring_end, Some(RingEndCause::Busy));
+    }
+
+    #[test]
+    fn declines_of_others_calls_and_after_an_answer_are_refused_or_ignored() {
+      let service = service();
+      let members = [id(4), id(5)];
+      service.call_for(id(1), Instant::now(), || Ok(id(100))).unwrap();
+      service.note_kind(id(1), id(100), ConversationKind::Dm);
+      service.participant_joined(id(1), entry(4, 40), true, UnixMillis(0));
+
+      assert_eq!(
+        service.decline_ring(id(1), id(100), id(4), &members),
+        Err(DeclineRefusal::NotRung),
+        "the caller"
+      );
+      assert_eq!(
+        service.decline_ring(id(1), id(101), id(5), &members),
+        Err(DeclineRefusal::NoSuchCall),
+        "another call"
+      );
+      assert_eq!(
+        service.decline_ring(id(9), id(100), id(5), &members),
+        Err(DeclineRefusal::NoSuchCall)
+      );
+      let JoinChange::Updated(answered) =
+        service.participant_joined(id(1), entry(5, 50), true, UnixMillis(1))
+      else {
+        panic!("the callee joined");
+      };
+      assert_eq!(answered.maybe_ring_end, Some(RingEndCause::Answered));
+      assert_eq!(
+        service.decline_ring(id(1), id(100), id(5), &members),
+        Ok(DeclineChange::Unchanged),
+        "answered on another device"
+      );
+    }
+
+    #[test]
+    fn only_the_added_people_can_decline_a_moved_call() {
+      let service = service();
+      let ring = AddedRing {
+        by: id(4),
+        users: HashSet::from([id(6)]),
+      };
+      service
+        .ring_added(id(1), ring, Instant::now(), || Ok(id(100)))
+        .unwrap();
+      service.participant_joined(id(1), entry(4, 40), false, UnixMillis(0));
+      let members = [id(4), id(5), id(6)];
+      assert_eq!(
+        service.decline_ring(id(1), id(100), id(5), &members),
+        Err(DeclineRefusal::NotRung)
+      );
+      assert!(matches!(
+        service.decline_ring(id(1), id(100), id(6), &members),
+        Ok(DeclineChange::RingEnded(_))
+      ));
+    }
+
+    #[test]
+    fn a_call_that_ends_while_it_rings_says_so() {
+      let service = service();
+      service.call_for(id(1), Instant::now(), || Ok(id(100))).unwrap();
+      service.participant_joined(id(1), entry(4, 40), true, UnixMillis(0));
+      assert!(matches!(
+        service.participant_left(id(1), entry(4, 40)),
+        LeaveChange::Ended {
+          was_ringing: true,
+          ..
+        }
+      ));
+    }
+
     #[test]
     fn people_added_to_a_running_call_ring_at_once() {
       let service = service();
@@ -2192,6 +2485,7 @@ MCowBQYDK2VwAyEA8YVjY2Zv9XPhv003tFAgzW7J6gfDn+ICj5xCB2LXMVg=
           LeaveChange::Ended {
             conversation_id: id(1),
             call_id: id(100),
+            was_ringing: false,
           }
         );
         assert!(service.running_snapshots().is_empty(), "{first:?} first");
@@ -2268,6 +2562,7 @@ MCowBQYDK2VwAyEA8YVjY2Zv9XPhv003tFAgzW7J6gfDn+ICj5xCB2LXMVg=
         vec![LeaveChange::Ended {
           conversation_id: id(1),
           call_id: id(100),
+          was_ringing: false,
         }]
       );
       assert_eq!(service.running_call(id(1)), None);
@@ -2330,6 +2625,7 @@ MCowBQYDK2VwAyEA8YVjY2Zv9XPhv003tFAgzW7J6gfDn+ICj5xCB2LXMVg=
         vec![LeaveChange::Ended {
           conversation_id: id(1),
           call_id: id(100),
+          was_ringing: false,
         }]
       );
       assert_eq!(
@@ -2407,6 +2703,7 @@ MCowBQYDK2VwAyEA8YVjY2Zv9XPhv003tFAgzW7J6gfDn+ICj5xCB2LXMVg=
         vec![LeaveChange::Ended {
           conversation_id: id(1),
           call_id: id(100),
+          was_ringing: false,
         }]
       );
       assert_eq!(after.users, HashSet::from([id(4)]));
@@ -2450,6 +2747,7 @@ MCowBQYDK2VwAyEA8YVjY2Zv9XPhv003tFAgzW7J6gfDn+ICj5xCB2LXMVg=
         vec![LeaveChange::Ended {
           conversation_id: id(1),
           call_id: id(100),
+          was_ringing: false,
         }]
       );
       assert_eq!(

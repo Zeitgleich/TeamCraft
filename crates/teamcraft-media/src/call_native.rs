@@ -87,7 +87,7 @@ use crate::link_probe::{
   LINK_PROBE_TIMEOUT, LinkProbeClient, LinkProbeTarget, NATIVE_PRIOR_LINK_MAX_AGE, PriorLink, PriorUplink,
 };
 use crate::quic_send::{QuicSender, set_datagram_send_buffer};
-use crate::ringback::{self, RingbackPlayer};
+use crate::ringback::{self, Farewell, RingbackPlayer};
 use crate::rtp::RtpTimestamp;
 use crate::send_queue::SendQueueConfig;
 use crate::sfu_address::{PinnedResolver, sfu_addresses};
@@ -304,8 +304,8 @@ enum Command {
   /// The ringback tone at this volume while the call rings the other side, or silence (#2492).
   Ringback(Option<u8>),
   Leave,
-  /// Leaves with the hang-up tone.
-  HangUp,
+  /// Leaves with the hang-up tone, or the tone that says why the ring ended (#2500).
+  HangUp(Farewell),
 }
 
 /// The shared screen's sound being captured and encoded.
@@ -880,7 +880,13 @@ impl NativeCall {
   /// Leaves a 1:1 call that ends for both (issue #997): the SFU hears of the leave at once, then
   /// the hang-up tone plays out (as the status sounds setting allows) before the speakers close.
   pub async fn hang_up(self) -> Result<CallStats, NativeCallError> {
-    let _ = self.commands.send(Command::HangUp);
+    self.leave_with(Farewell::HangUp).await
+  }
+
+  /// Leaves the call, then lets `farewell` play out before the speakers close: the hang-up tone,
+  /// or after an unanswered ring the tone that says it was declined or busy (#2500).
+  pub async fn leave_with(self, farewell: Farewell) -> Result<CallStats, NativeCallError> {
+    let _ = self.commands.send(Command::HangUp(farewell));
     self.task.await.map_err(|_| NativeCallError::TaskEnded)?
   }
 }
@@ -1282,8 +1288,8 @@ async fn run_call(
             // The caller may have given up waiting.
             let _ = done.send(report);
           },
-          Some(Command::HangUp) => {
-            maybe_farewell = Some(CallCue::HungUp);
+          Some(Command::HangUp(farewell)) => {
+            maybe_farewell = Some(farewell);
             break Ok(());
           },
           Some(Command::Leave) | None => break Ok(()),
@@ -1323,13 +1329,14 @@ async fn run_call(
   // Left before a last sound plays: the SFU frees the slot, and the other side of a 1:1 call hears
   // of the end without waiting for it.
   connection.close();
-  let maybe_last_cue = match &result {
-    Err(NativeCallError::ConnectionLost) => Some(CallCue::ConnectionLost),
-    Ok(()) => maybe_farewell,
-    Err(_) => None,
-  };
-  if let Some(cue) = maybe_last_cue {
-    sinks.play_to_end(cue, &devices).await;
+  match (&result, maybe_farewell) {
+    (Err(NativeCallError::ConnectionLost), _) => sinks.play_to_end(CallCue::ConnectionLost, &devices).await,
+    (Ok(()), Some(Farewell::HangUp)) => sinks.play_to_end(CallCue::HungUp, &devices).await,
+    (Ok(()), Some(Farewell::RingEnd { tone, volume_percent })) => {
+      sinks.ringback.play_end(tone, volume_percent);
+      sinks.play_ring_end(&devices).await;
+    },
+    _ => {},
   }
   devices.close();
   sinks.video.finish_stopping().await;
@@ -2778,6 +2785,21 @@ impl Sinks {
       }
     }
     // What is still buffered for the speakers.
+    tokio::time::sleep(FRAME_INTERVAL * 5).await;
+  }
+
+  /// Plays the ring's end tone to its end after leaving (#2500), like [`Self::play_to_end`].
+  async fn play_ring_end(&mut self, devices: &AudioDevices) {
+    let mut frame_tick = tokio::time::interval(FRAME_INTERVAL);
+    while self.ringback.is_ending() {
+      frame_tick.tick().await;
+      let Some(samples) = self.ringback.next_samples(FRAME_SAMPLES_PER_CHANNEL) else {
+        break;
+      };
+      if let Some(buffer) = &devices.maybe_playback {
+        buffer.push(&samples);
+      }
+    }
     tokio::time::sleep(FRAME_INTERVAL * 5).await;
   }
 

@@ -7,7 +7,7 @@ use teamcraft_client_api::call_view::CallView;
 use teamcraft_client_api::calls::{
   ActiveCall, CallEndReason, CallPresenceSounds, CallRecorder, CallStatusSounds, CaptionLine,
   EncryptionFailure, MAX_CAPTION_LINES, MAX_KEPT_REACTIONS, OwnRecordingConsent, Participant,
-  RecordingConsentState, RemoteVideoTrack, ScreenShareSound, ShownReaction,
+  RecordingConsentState, RemoteVideoTrack, RingbackTone, ScreenShareSound, ShownReaction,
 };
 use teamcraft_crypto::call_recording::ConsentAnswer;
 use teamcraft_proto::{DeviceId, MediaStreamId, UserId, VideoCodec, VideoTrackKind};
@@ -17,6 +17,22 @@ use crate::call_engine::{CallEngineEvent, OwnConsentStatus, OwnVideoEnd};
 use crate::call_presence::PresenceCues;
 use crate::call_recording_notice::Recorder;
 use crate::call_resilience::CallTransport;
+use crate::ringback::{Farewell, RingEndTone};
+
+/// How this device leaves a call that ended for it by itself (#997, #2500): after a declined or
+/// busy ring the tone that says so, at the ringback's volume; with the ringback off, and for every
+/// other end, the hang-up tone (which follows the status sounds setting).
+pub fn farewell_for(maybe_reason: Option<CallEndReason>, ringback: RingbackTone) -> Farewell {
+  let tone = match maybe_reason {
+    Some(CallEndReason::Declined) => RingEndTone::Declined,
+    Some(CallEndReason::Busy) => RingEndTone::Busy,
+    _ => return Farewell::HangUp,
+  };
+  match ringback.volume_while(true) {
+    Some(volume_percent) => Farewell::RingEnd { tone, volume_percent },
+    None => Farewell::HangUp,
+  }
+}
 
 /// Who is who in the active call: the engine reports devices, the UI shows people.
 #[derive(Debug, Default)]
@@ -1219,6 +1235,38 @@ mod tests {
 
   /// #1805: another device's stalled capture names its person until its frames say otherwise,
   /// or the device leaves.
+  /// #2500: the end tones follow the ringback's switch and volume.
+  #[test]
+  fn a_declined_or_busy_ring_leaves_with_its_tone_at_the_ringback_volume() {
+    let tone = RingbackTone {
+      is_on: true,
+      volume_percent: 60,
+    };
+    assert_eq!(
+      farewell_for(Some(CallEndReason::Declined), tone),
+      Farewell::RingEnd {
+        tone: RingEndTone::Declined,
+        volume_percent: 60
+      }
+    );
+    assert_eq!(
+      farewell_for(Some(CallEndReason::Busy), tone),
+      Farewell::RingEnd {
+        tone: RingEndTone::Busy,
+        volume_percent: 60
+      }
+    );
+    for other in [
+      Some(CallEndReason::NoAnswer),
+      Some(CallEndReason::OtherSideLeft),
+      None,
+    ] {
+      assert_eq!(farewell_for(other, tone), Farewell::HangUp, "{other:?}");
+    }
+    let off = RingbackTone { is_on: false, ..tone };
+    assert_eq!(farewell_for(Some(CallEndReason::Busy), off), Farewell::HangUp);
+  }
+
   #[test]
   fn whose_video_isnt_updating_shows_until_it_is_again() {
     let mut view = active_view();

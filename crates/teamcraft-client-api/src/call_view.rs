@@ -6,7 +6,9 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use teamcraft_proto::{CallEndCause, CallRosterEntry, ConversationId, GatewayEvent, MediaStreamId, UserId};
+use teamcraft_proto::{
+  CallEndCause, CallId, CallRosterEntry, ConversationId, GatewayEvent, MediaStreamId, RingEndCause, UserId,
+};
 
 use crate::crash_reporting::CallReport;
 use crate::model::TimestampMs;
@@ -52,6 +54,9 @@ pub enum CallSignal {
     /// The devices in the call (empty from an older sender).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     devices: Vec<CallRosterEntry>,
+    /// Why it stopped ringing, once it did (#2500).
+    #[serde(rename = "ring_end", default, skip_serializing_if = "Option::is_none")]
+    maybe_ring_end: Option<RingEndCause>,
   },
   Ended {
     conversation: ConversationId,
@@ -62,8 +67,12 @@ pub enum CallSignal {
   /// Someone calls the user.
   Ring {
     conversation: ConversationId,
+    call: CallId,
     caller: UserId,
   },
+  /// The user declined the ring on another device while it goes on for others (#2500): it stops
+  /// here too.
+  RingEnded { conversation: ConversationId },
   /// Somebody added people to the call: it moves into the meeting chat `to`.
   Moved {
     conversation: ConversationId,
@@ -82,17 +91,25 @@ impl CallSignal {
         is_ringing,
         participants,
         ..
-      }
-      | GatewayEvent::CallUpdate {
+      } => Some(Self::Running {
+        conversation: *conversation_id,
+        participants: participants.iter().map(|entry| entry.user_id).collect(),
+        is_ringing: *is_ringing,
+        devices: participants.clone(),
+        maybe_ring_end: None,
+      }),
+      GatewayEvent::CallUpdate {
         conversation_id,
         is_ringing,
         participants,
+        maybe_ring_end,
         ..
       } => Some(Self::Running {
         conversation: *conversation_id,
         participants: participants.iter().map(|entry| entry.user_id).collect(),
         is_ringing: *is_ringing,
         devices: participants.clone(),
+        maybe_ring_end: *maybe_ring_end,
       }),
       GatewayEvent::CallEnd {
         conversation_id,
@@ -104,11 +121,15 @@ impl CallSignal {
       }),
       GatewayEvent::CallRing {
         conversation_id,
+        call_id,
         from_user_id,
-        ..
       } => Some(Self::Ring {
         conversation: *conversation_id,
+        call: *call_id,
         caller: *from_user_id,
+      }),
+      GatewayEvent::CallRingEnd { conversation_id, .. } => Some(Self::RingEnded {
+        conversation: *conversation_id,
       }),
       GatewayEvent::CallMove {
         conversation_id,
@@ -231,7 +252,8 @@ impl CallView {
   }
 
   /// The signal ends the call this device is in: the other side of the 1:1 call left, so it ended
-  /// for both (issue #997), or nobody answered ([`Self::is_unanswered`]). The device then leaves
+  /// for both (issue #997), or nobody answered ([`Self::is_unanswered`]): the ring timed out, or the
+  /// other side declined or was busy (#2500). The device then leaves
   /// with the hang-up tone. A call that moved into a meeting isn't ended that way; the device
   /// follows it there.
   pub fn is_end_of_active(&self, signal: &CallSignal) -> bool {
@@ -253,9 +275,10 @@ impl CallView {
         conversation,
         is_ringing: false,
         devices,
+        maybe_ring_end,
         ..
       } if active.conversation == *conversation && self.is_unanswered(active, devices) => {
-        Some(CallEndReason::NoAnswer)
+        Some(unanswered_reason(*maybe_ring_end))
       },
       _ => None,
     }
@@ -327,6 +350,7 @@ impl CallView {
         participants,
         is_ringing,
         devices,
+        ..
       } => {
         if !is_ringing {
           self.incoming.remove(&conversation);
@@ -345,7 +369,16 @@ impl CallView {
         self.running.remove(&conversation);
         self.incoming.remove(&conversation);
       },
-      CallSignal::Ring { conversation, caller } => {
+      CallSignal::RingEnded { conversation } => {
+        if self.incoming.remove(&conversation).is_none() {
+          return false;
+        }
+      },
+      CallSignal::Ring {
+        conversation,
+        call,
+        caller,
+      } => {
         let is_in_it = self
           .maybe_active
           .as_ref()
@@ -356,6 +389,7 @@ impl CallView {
             IncomingCall {
               caller,
               conversation,
+              call,
               with_video: false,
             },
           );
@@ -375,6 +409,16 @@ impl CallView {
       CallSignal::Unknown => return false,
     }
     true
+  }
+}
+
+/// What the caller is told when the 1:1 call stopped ringing with nobody else in it: declined and
+/// busy as the server said, anything else (timed out, a cause of a newer server) as no answer.
+fn unanswered_reason(maybe_ring_end: Option<RingEndCause>) -> CallEndReason {
+  match maybe_ring_end {
+    Some(RingEndCause::Declined) => CallEndReason::Declined,
+    Some(RingEndCause::Busy) => CallEndReason::Busy,
+    _ => CallEndReason::NoAnswer,
   }
 }
 
@@ -409,6 +453,7 @@ mod tests {
         call_id: call(),
         is_ringing: false,
         participants: vec![entry(1, 10), entry(2, 20), entry(2, 21)],
+        maybe_ring_end: None,
       });
       assert!(view.incoming.is_empty());
       assert_eq!(
@@ -424,8 +469,35 @@ mod tests {
         conversation_id: conversation(5),
         call_id: call(),
         cause: CallEndCause::LastLeft,
+        maybe_ring_end: None,
       });
       assert!(view.running.is_empty());
+    }
+
+    /// #2500: declined on another device of the user while others still ring (a group DM).
+    #[test]
+    fn a_ring_declined_on_another_device_stops_here() {
+      let mut view = CallView::default();
+      view.apply_gateway_event(&GatewayEvent::CallRing {
+        conversation_id: conversation(5),
+        call_id: call(),
+        from_user_id: user(1),
+      });
+      assert_eq!(view.incoming[&conversation(5)].call, call());
+      assert!(view.apply_gateway_event(&GatewayEvent::CallRingEnd {
+        conversation_id: conversation(5),
+        call_id: call(),
+        cause: RingEndCause::Declined,
+      }));
+      assert!(view.incoming.is_empty());
+      assert!(
+        !view.apply_gateway_event(&GatewayEvent::CallRingEnd {
+          conversation_id: conversation(5),
+          call_id: call(),
+          cause: RingEndCause::Declined,
+        }),
+        "nothing left to stop"
+      );
     }
 
     #[test]
@@ -619,6 +691,35 @@ mod tests {
       assert_eq!(view.maybe_end_reason, Some(CallEndReason::NoAnswer));
     }
 
+    /// #2500: the server's cause decides what the caller reads; a newer cause reads as no answer.
+    #[test]
+    fn a_declined_or_busy_ring_ends_the_call_with_that_reason() {
+      for (cause, reason) in [
+        (Some(RingEndCause::Declined), CallEndReason::Declined),
+        (Some(RingEndCause::Busy), CallEndReason::Busy),
+        (Some(RingEndCause::TimedOut), CallEndReason::NoAnswer),
+        (Some(RingEndCause::Unknown), CallEndReason::NoAnswer),
+        (None, CallEndReason::NoAnswer),
+      ] {
+        let mut view = ringing_view();
+        let signal = ring_ended(cause, &[entry(1, 10)]);
+        assert!(view.is_end_of_active(&signal), "{cause:?}");
+        view.apply_signal(signal);
+        assert_eq!(view.maybe_end_reason, Some(reason), "{cause:?}");
+        assert!(!view.is_ringing_out(), "{cause:?}: the ringback stops");
+      }
+    }
+
+    #[test]
+    fn a_decline_after_somebody_answered_changes_nothing_for_the_caller() {
+      let mut view = ringing_view();
+      view.apply_signal(running(false, &[entry(1, 10), entry(2, 20)]));
+      let late = ring_ended(Some(RingEndCause::Declined), &[entry(1, 10), entry(2, 20)]);
+      assert!(!view.is_end_of_active(&late));
+      view.apply_signal(late);
+      assert_eq!(view.maybe_end_reason, None);
+    }
+
     #[test]
     fn an_answered_ring_a_call_that_never_rang_and_a_group_call_are_not_no_answer() {
       let view = ringing_view();
@@ -700,6 +801,17 @@ mod tests {
         participants: devices.iter().map(|entry| entry.user_id).collect(),
         is_ringing,
         devices: devices.to_vec(),
+        maybe_ring_end: None,
+      }
+    }
+
+    fn ring_ended(maybe_ring_end: Option<RingEndCause>, devices: &[CallRosterEntry]) -> CallSignal {
+      CallSignal::Running {
+        conversation: conversation(5),
+        participants: devices.iter().map(|entry| entry.user_id).collect(),
+        is_ringing: false,
+        devices: devices.to_vec(),
+        maybe_ring_end,
       }
     }
 
@@ -721,6 +833,7 @@ mod tests {
         call_id: call(),
         is_ringing: false,
         participants: devices.to_vec(),
+        maybe_ring_end: None,
       });
       view
     }
@@ -737,6 +850,7 @@ mod tests {
   fn signals_round_trip_and_unknown_ones_are_ignored() {
     let signal = CallSignal::Ring {
       conversation: conversation(5),
+      call: call(),
       caller: user(1),
     };
     let json = serde_json::to_string(&signal).unwrap();

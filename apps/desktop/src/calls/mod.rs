@@ -61,10 +61,11 @@ use teamcraft_media::call_recording_video::{OwnSource, VideoRecordingConfig};
 use teamcraft_media::call_resilience::{JoinTicket, JoinTicketError, certificate_hash_from_hex};
 use teamcraft_media::call_telemetry::{CallTelemetry, STATS_SAMPLE_INTERVAL, TelemetryThresholds};
 use teamcraft_media::call_video::ReceivedVideoFrame;
-use teamcraft_media::call_view::{CallRoster, CaptionText, presence_cues, status_cues};
+use teamcraft_media::call_view::{CallRoster, CaptionText, farewell_for, presence_cues, status_cues};
 use teamcraft_media::camera_choice::CameraReport;
 use teamcraft_media::captions::{CaptionTap, CaptionUpdate};
 use teamcraft_media::effects::{BackgroundImage, EffectHandle};
+use teamcraft_media::ringback::Farewell;
 use teamcraft_media::ringtone;
 use teamcraft_media::system_audio::SystemAudioCapture;
 use teamcraft_media::video::{ScreenProfile, VideoResolution, camera_limit};
@@ -280,8 +281,9 @@ enum Control {
   /// Reads what the call's video does (stats for nerds, #938).
   VideoStats(oneshot::Sender<Option<VideoStatsReport>>),
   Leave,
-  /// Leaves with the hang-up tone: a 1:1 call that ended for both (#997).
-  HangUp,
+  /// Leaves with the hang-up tone (a 1:1 call that ended for both, #997), or with the tone that
+  /// says the ring was declined or busy (#2500).
+  HangUp(Farewell),
 }
 
 /// Shows the UI a failure as `failure::ActionFailure` wire text.
@@ -385,7 +387,8 @@ impl CallHost {
   }
 
   /// For the core runtime: applies the gateway's call events on whatever thread they arrive. A
-  /// 1:1 call this device is in that ended for both is left with the hang-up tone (#997).
+  /// 1:1 call this device is in that ended for both is left with the hang-up tone (#997); one whose
+  /// ring was declined, with the declined or busy tone (#2500).
   pub fn gateway_handler(self: &Arc<Self>) -> Arc<dyn Fn(GatewayEvent) + Send + Sync> {
     let host = Arc::clone(self);
     Arc::new(move |event| {
@@ -398,7 +401,8 @@ impl CallHost {
             host.control(Control::Ringback(change.maybe_volume_percent)).await;
           }
           if is_end_of_active {
-            host.control(Control::HangUp).await;
+            let farewell = host.farewell();
+            host.control(Control::HangUp(farewell)).await;
           }
         });
       }
@@ -1580,6 +1584,13 @@ impl CallHost {
     is_end_of_active
   }
 
+  /// How the call that just ended for this device is left: the hang-up tone, or the declined or
+  /// busy tone at the ringback's volume (#2500).
+  fn farewell(&self) -> Farewell {
+    let state = lock(&self.state);
+    farewell_for(state.view.maybe_end_reason, state.ringback)
+  }
+
   /// The ringback tone the running call should play now (#2492), when that changed since it was
   /// last sent: while it rings the other side with nobody else in it yet.
   fn ringback_change(&self) -> Option<RingbackChange> {
@@ -1642,7 +1653,7 @@ impl MediaCall {
   }
 
   async fn hang_up(self) {
-    self.end(Control::HangUp).await;
+    self.end(Control::HangUp(Farewell::HangUp)).await;
   }
 
   async fn end(self, control: Control) {
@@ -1738,7 +1749,7 @@ async fn run_media(
   // The call's telemetry samples the video stats (docs/crash-reports.md, "Call problems").
   let mut sample_tick = tokio::time::interval(STATS_SAMPLE_INTERVAL);
   sample_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-  let mut is_hang_up = false;
+  let mut maybe_farewell = None;
   // Live captions while they are on (#215); dropping the session stops its worker.
   let mut maybe_captions: Option<CaptionSession> = None;
   loop {
@@ -1856,8 +1867,8 @@ async fn run_media(
           }
           call.set_captions(maybe_tap);
         },
-        Some(Control::HangUp) => {
-          is_hang_up = true;
+        Some(Control::HangUp(farewell)) => {
+          maybe_farewell = Some(farewell);
           break;
         },
         Some(Control::Leave) | None => break,
@@ -1893,10 +1904,9 @@ async fn run_media(
       },
     }
   }
-  let left = if is_hang_up {
-    call.hang_up().await
-  } else {
-    call.leave().await
+  let left = match maybe_farewell {
+    Some(farewell) => call.leave_with(farewell).await,
+    None => call.leave().await,
   };
   if let Err(error) = &left {
     report_telemetry_failure(&mut telemetry, error);
@@ -2439,6 +2449,7 @@ mod tests {
       conversation_id,
       call_id: CallId::from_snowflake(Snowflake::new(99).unwrap()),
       cause,
+      maybe_ring_end: None,
     };
 
     assert!(!host.on_gateway_event(ended(conversation(6), CallEndCause::OneSideLeft)));

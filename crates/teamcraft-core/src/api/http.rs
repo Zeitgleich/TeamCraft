@@ -50,8 +50,8 @@ use teamcraft_proto::{
 };
 use teamcraft_proto::{
   CallJoinTokenResponse, CallProbeTicketResponse, CallStateResponse, ChangeWebPushSubscriptionRequest,
-  CreateCallJoinTokenRequest, CreateCallProbeTicketRequest, ErrorCode, ListRunningCallsResponse,
-  MoveCallRequest,
+  CreateCallJoinTokenRequest, CreateCallProbeTicketRequest, DeclineCallRequest, ErrorCode,
+  ListRunningCallsResponse, MoveCallRequest,
 };
 use teamcraft_proto::{
   CategoryId, CategoryResponse, CreateCategoryRequest, CreateInviteRequest, CreateSpaceRequest,
@@ -1183,6 +1183,17 @@ impl<T: AccessTokenSource> ServerApi for HttpServerApi<T> {
   async fn meeting_hosts(&self, conversation: ConversationId) -> Result<MeetingHostsResponse, ApiError> {
     self
       .get(&format!("/conversations/{conversation}/meeting-hosts"))
+      .await
+  }
+
+  async fn decline_call(
+    &self,
+    conversation: ConversationId,
+    request: &DeclineCallRequest,
+  ) -> Result<(), ApiError> {
+    let path = format!("/conversations/{conversation}/call/decline");
+    self
+      .send_without_response(Method::POST, &path, Some(request))
       .await
   }
 

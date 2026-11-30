@@ -951,6 +951,7 @@ mod call_moves {
         conversation_id: dm,
         call_id: call,
         cause: teamcraft_proto::CallEndCause::LastLeft,
+        maybe_ring_end: None,
       },
     );
     alice.client.pump(&mut gateway).await.unwrap();

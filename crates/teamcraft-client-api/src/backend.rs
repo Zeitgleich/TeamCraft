@@ -1452,8 +1452,9 @@ pub trait CallBackend {
   /// the call.
   fn join_call(&self, _request: CallRequest, _media: JoinMedia) {}
   fn leave_call(&self) {}
-  /// Stops ringing for this call on this device; the call goes on for the others.
-  fn decline_call(&self, _conversation: ConversationId) {}
+  /// Declines the ringing call `call`: it stops ringing here at once, and the server ends the ring
+  /// for the caller and the user's other devices (#2500). The call goes on for the others.
+  fn decline_call(&self, _conversation: ConversationId, _call: teamcraft_proto::CallId) {}
   fn set_call_muted(&self, _is_muted: bool) {}
   fn set_call_deafened(&self, _is_deafened: bool) {}
   /// Takes the active call over from the account's other devices, which leave it (#505).

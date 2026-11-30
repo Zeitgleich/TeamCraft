@@ -137,7 +137,7 @@ use crate::receive_load::{
   DecodedFrame, FrameInterval, Importance, ReceiveLoad, ReceiveOverload, WatchedStream,
 };
 use crate::resample::MonoResampler;
-use crate::ringback::{self, RingbackPlayer};
+use crate::ringback::{self, Farewell, RingbackPlayer};
 use crate::rtp::{AudioLevel, SequenceNumber};
 use crate::share_policy::{ShareCodecs, ShareEncoders};
 use crate::video::{EncodedVideoFrame, ScreenProfile, TOP_LAYER, VideoResolution, chosen_layer};
@@ -581,8 +581,8 @@ enum Command {
   /// The ringback tone at this volume while the call rings the other side, or silence (#2492).
   Ringback(Option<u8>),
   Leave,
-  /// Leaves with the hang-up tone.
-  HangUp,
+  /// Leaves with the hang-up tone, or the tone that says why the ring ended (#2500).
+  HangUp(Farewell),
 }
 
 /// How a session ended, as far as rejoining cares.
@@ -1139,8 +1139,16 @@ impl WebCall {
 
   /// Leaves a 1:1 call that ends for both (issue #997): the SFU hears of the leave at once, then
   /// the hang-up tone plays out (as the status sounds setting allows) before the audio closes.
-  pub async fn hang_up(mut self) -> Result<CallStats, WebCallError> {
-    let _ = self.inputs.unbounded_send(Input::Command(Command::HangUp));
+  pub async fn hang_up(self) -> Result<CallStats, WebCallError> {
+    self.leave_with(Farewell::HangUp).await
+  }
+
+  /// Leaves the call, then lets `farewell` play out before the audio closes: the hang-up tone, or
+  /// after an unanswered ring the tone that says it was declined or busy (#2500).
+  pub async fn leave_with(mut self, farewell: Farewell) -> Result<CallStats, WebCallError> {
+    let _ = self
+      .inputs
+      .unbounded_send(Input::Command(Command::HangUp(farewell)));
     (&mut self.finished).await.map_err(|_| WebCallError::Ended)?
   }
 }
@@ -1903,7 +1911,7 @@ impl CallState<'_> {
 
   /// Leaves the call at once (the SFU frees the slot, and the other side of a 1:1 call hears of
   /// the end without waiting), then lets the hang-up tone play out. Nothing is sent any more.
-  fn hang_up(&mut self) {
+  fn hang_up(&mut self, farewell: Farewell) {
     info!("hanging up");
     self.sessions.close_all();
     self.maybe_transport = None;
@@ -1911,7 +1919,10 @@ impl CallState<'_> {
     drop(self.switch.stop());
     self.is_muted = true;
     self.is_hanging_up = true;
-    self.cues.play(CallCue::HungUp);
+    match farewell {
+      Farewell::HangUp => self.cues.play(CallCue::HungUp),
+      Farewell::RingEnd { tone, volume_percent } => self.ringback.play_end(tone, volume_percent),
+    }
   }
 
   /// Runs what fell due since the last pulse: audio frames, the feedback timer, video captures.
@@ -1939,7 +1950,7 @@ impl CallState<'_> {
       if self.is_ending_lost && !self.cues.is_playing(CallCue::ConnectionLost) {
         return Err(WebCallError::ConnectionLost);
       }
-      if self.is_hanging_up && !self.cues.is_playing(CallCue::HungUp) {
+      if self.is_hanging_up && !self.cues.is_playing(CallCue::HungUp) && !self.ringback.is_ending() {
         return Ok(Flow::Leave);
       }
     }
@@ -2872,7 +2883,7 @@ impl CallState<'_> {
         self.update_layer(engine, stream_id);
       },
       Command::Leave => return Ok(Flow::Leave),
-      Command::HangUp => self.hang_up(),
+      Command::HangUp(farewell) => self.hang_up(farewell),
     }
     Ok(Flow::Continue)
   }

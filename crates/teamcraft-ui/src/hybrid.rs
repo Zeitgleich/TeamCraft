@@ -1751,9 +1751,12 @@ impl<C: ChatBackend> CallBackend for Hybrid<C> {
     }
   }
 
-  fn decline_call(&self, conversation: ConversationId) {
+  fn decline_call(&self, conversation: ConversationId, call: teamcraft_proto::CallId) {
     if let Some(calls) = &self.maybe_calls {
       calls.act(CallAction::Decline { conversation });
+    }
+    if let Some(live) = &self.maybe_live {
+      live.decline_call(conversation, call);
     }
   }
 

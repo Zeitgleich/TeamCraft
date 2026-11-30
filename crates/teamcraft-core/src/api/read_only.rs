@@ -728,6 +728,14 @@ impl<A: ServerApi> ServerApi for ReadOnlyApi<A> {
     self.inner.meeting_hosts(conversation)
   }
 
+  fn decline_call(
+    &self,
+    _conversation: ConversationId,
+    _request: &DeclineCallRequest,
+  ) -> impl Future<Output = Result<(), ApiError>> {
+    self.refused("decline_call")
+  }
+
   fn move_call(
     &self,
     _conversation: ConversationId,

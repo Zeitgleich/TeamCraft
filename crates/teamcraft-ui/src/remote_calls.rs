@@ -515,7 +515,7 @@ impl RemoteCalls {
       CallEvent::Effect(effect) => self.act(CallAction::SetBackgroundEffect { effect }),
       CallEvent::Join { .. }
       | CallEvent::Leave
-      | CallEvent::Decline(_)
+      | CallEvent::Decline { .. }
       | CallEvent::Muted(_)
       | CallEvent::Deafened(_)
       | CallEvent::MoveHere

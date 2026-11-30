@@ -2,7 +2,9 @@
 //! `teamcraft-media`; these types only describe what the UI shows and lets the user pick.
 
 use serde::{Deserialize, Serialize};
-use teamcraft_proto::{BackgroundId, CallBackgroundMode, CallReaction, CallRosterEntry, OrgBackgroundId};
+use teamcraft_proto::{
+  BackgroundId, CallBackgroundMode, CallId, CallReaction, CallRosterEntry, OrgBackgroundId,
+};
 pub use teamcraft_proto::{ScreenContentMode, ScreenShareResolution};
 
 use crate::model::{ConversationId, TimestampMs, UserId};
@@ -632,6 +634,8 @@ pub struct CallMoveOffer {
 pub struct IncomingCall {
   pub caller: UserId,
   pub conversation: ConversationId,
+  /// The ringing call: declining names it, so a decline can't end a newer call (#2500).
+  pub call: CallId,
   pub with_video: bool,
 }
 
@@ -1291,9 +1295,13 @@ pub enum CallEndReason {
   ConnectionLost,
   /// The other side of a 1:1 call left, so the call ended for both (issue #997).
   OtherSideLeft,
-  /// Nobody answered: the ring of this device's 1:1 call ended (timed out or declined) with nobody
-  /// else in the call, so the caller left instead of waiting in an empty call.
+  /// Nobody answered: the ring of this device's 1:1 call timed out with nobody else in the call, so
+  /// the caller left instead of waiting in an empty call.
   NoAnswer,
+  /// The other side declined the ring of this device's 1:1 call (#2500).
+  Declined,
+  /// The other side declined while in another call (#2500).
+  Busy,
 }
 
 /// Push-to-talk: the microphone is open only while the shortcut is held.

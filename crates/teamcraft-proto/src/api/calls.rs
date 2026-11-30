@@ -109,6 +109,37 @@ impl CallEndCause {
   }
 }
 
+/// Why a ringing call stopped ringing (`call_update`, `call_end`; notifications.md, "Calls",
+/// #2500). The caller hears and reads it: a distinct tone and "Declined" or "Busy" instead of "No
+/// answer".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RingEndCause {
+  /// Somebody who was rung joined the call.
+  Answered,
+  /// Everybody who was rung declined (in a 1:1 call: the other person).
+  Declined,
+  /// Everybody who was rung declined, each of them while in another call.
+  Busy,
+  /// Nobody answered within the ring timeout.
+  TimedOut,
+  /// The call ended while it rang: the caller hung up.
+  Cancelled,
+  /// A cause of a newer server: read like [`Self::TimedOut`] ("No answer").
+  #[serde(other)]
+  Unknown,
+}
+
+/// Body of `POST /api/v1/conversations/{conversation_id}/call/decline`: the caller declines the
+/// ringing call `call_id` (#2500). In a DM the ring ends for everybody; in a group DM only for the
+/// caller, until everybody who was rung declined. The call ID makes a retry idempotent: declining
+/// the same call again changes nothing, and a decline of a call that is over (answered on another
+/// device, timed out, replaced by a newer call) is refused as `call_not_found` or ignored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DeclineCallRequest {
+  pub call_id: CallId,
+}
+
 /// One device in a call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 pub struct CallRosterEntry {
@@ -319,6 +350,35 @@ pub struct SfuCallRoster {
 mod tests {
   use super::*;
   use crate::{Id, Snowflake};
+
+  #[test]
+  fn ring_end_causes_have_a_stable_wire_format() {
+    for (cause, wire) in [
+      (RingEndCause::Answered, r#""answered""#),
+      (RingEndCause::Declined, r#""declined""#),
+      (RingEndCause::Busy, r#""busy""#),
+      (RingEndCause::TimedOut, r#""timed_out""#),
+      (RingEndCause::Cancelled, r#""cancelled""#),
+    ] {
+      assert_eq!(serde_json::to_string(&cause).unwrap(), wire);
+      assert_eq!(serde_json::from_str::<RingEndCause>(wire).unwrap(), cause);
+    }
+    let newer: RingEndCause = serde_json::from_str(r#""forwarded""#).unwrap();
+    assert_eq!(newer, RingEndCause::Unknown);
+  }
+
+  #[test]
+  fn decline_requests_have_a_stable_wire_format() {
+    let request = DeclineCallRequest {
+      call_id: CallId::from_snowflake(Snowflake::new(7).unwrap()),
+    };
+    let json = serde_json::to_string(&request).unwrap();
+    assert_eq!(json, r#"{"call_id":"7"}"#);
+    assert_eq!(
+      serde_json::from_str::<DeclineCallRequest>(&json).unwrap(),
+      request
+    );
+  }
 
   #[test]
   fn recording_reports_have_a_stable_wire_format() {

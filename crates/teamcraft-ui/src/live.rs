@@ -21,14 +21,14 @@ use teamcraft_client_api::custom_status::set_request;
 use teamcraft_client_api::live::{LiveDelivered, LiveMarks, LiveReceipt, LiveSnapshot};
 use teamcraft_client_api::receipts::seen_by;
 use teamcraft_proto::{
-  AnnouncementId, AnnouncementResponse, BridgeAddressResponse, CustomStatus as CustomStatusWire,
-  GetAnnouncementResponse, ListPresenceResponse, ListThreadsResponse, PresenceState, ReadReceiptsResponse,
-  ThreadSummary as ThreadWire, UnreadResponse, UserPresence,
+  AnnouncementId, AnnouncementResponse, BridgeAddressResponse, CallId, CustomStatus as CustomStatusWire,
+  DeclineCallRequest, ErrorCode, GetAnnouncementResponse, ListPresenceResponse, ListThreadsResponse,
+  PresenceState, ReadReceiptsResponse, ThreadSummary as ThreadWire, UnreadResponse, UserPresence,
 };
 
 use crate::auth::{ApiMethod, Authenticator};
 use crate::clock::{end_of_local_day, end_of_local_week};
-use crate::feedback::{ActionTicket, report_failure};
+use crate::feedback::{ActionTicket, FailureKind, report_failure};
 use crate::model::{
   Conversation, ConversationId, CustomStatus, Message, MessageId, PresenceStatus, StatusExpiry,
   ThreadSummary as ThreadView, TimestampMs, UserId,
@@ -42,6 +42,10 @@ const REFRESH_DELAY: Duration = Duration::from_millis(400);
 pub const REST_ONLY_POLL_INTERVAL_MS: u64 = 300_000;
 /// The presence endpoint takes a comma separated ID list; keep the URL short.
 const PRESENCE_BATCH: usize = 50;
+/// A decline that didn't reach the server is sent again after 1, 2, 4 and 8 s: within the ring's
+/// 30 s, after which telling the caller is moot (#2500).
+const DECLINE_RETRIES: u32 = 4;
+const DECLINE_FIRST_RETRY: Duration = Duration::from_secs(1);
 const THREAD_PAGE: u32 = 100;
 
 /// What the chat currently shows, so a refresh asks only for relevant data.
@@ -340,6 +344,14 @@ impl LiveServer {
       // Dropped only now, so the button stays pending until the answer is in.
       drop(maybe_ticket);
     });
+  }
+
+  /// Declines the ringing call `call` (#2500): the server ends the ring for the caller and the
+  /// user's other devices (in a group DM only for the user). The ring here has stopped already; a
+  /// decline the network loses is sent again a few times while the ring could still go on, and a
+  /// last failure is shown. The call ID keeps retries idempotent.
+  pub fn decline_call(&self, conversation: ConversationId, call: CallId) {
+    send_decline(RestClient::new(self.auth.clone()), conversation, call, 0);
   }
 
   /// Unread and mention counts of the conversation, once the server has answered.
@@ -700,6 +712,57 @@ pub fn with_local_expiry(mut status: CustomStatus, now: TimestampMs) -> CustomSt
   status
 }
 
+/// Sends one decline (#2500), and again after a growing pause while it fails on the way.
+fn send_decline(client: RestClient, conversation: ConversationId, call: CallId, attempt: u32) {
+  spawn_local(async move {
+    let path = format!("/api/v1/conversations/{conversation}/call/decline");
+    let body = serde_json::to_string(&DeclineCallRequest { call_id: call }).unwrap_or_default();
+    let Err(error) = client.send(ApiMethod::Post, &path, Some(body)).await else {
+      return;
+    };
+    let failure = error.to_failure();
+    match decline_outcome(&failure.kind, attempt) {
+      DeclineOutcome::Done => {
+        tracing::debug!(%conversation, %error, "the declined call was over already");
+      },
+      DeclineOutcome::Retry(delay) => {
+        tracing::debug!(%conversation, %error, attempt, "declining failed; trying again");
+        set_timeout(
+          move || send_decline(client, conversation, call, attempt + 1),
+          delay,
+        );
+      },
+      DeclineOutcome::GiveUp => report_failure(failure),
+    }
+  });
+}
+
+/// What to do after a decline failed (#2500).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeclineOutcome {
+  /// The call is over (answered on another device, ended) or never rang here: nothing left to do.
+  Done,
+  /// Lost on the way or the server was busy: again after this pause.
+  Retry(Duration),
+  /// Out of tries, or refused for good: the user hears of it.
+  GiveUp,
+}
+
+fn decline_outcome(kind: &FailureKind, attempt: u32) -> DeclineOutcome {
+  let is_transient = match kind {
+    FailureKind::Network => true,
+    FailureKind::Server(code) => matches!(code, ErrorCode::Unavailable | ErrorCode::Internal),
+    _ => false,
+  };
+  match kind {
+    FailureKind::Server(ErrorCode::CallNotFound) => DeclineOutcome::Done,
+    _ if is_transient && attempt < DECLINE_RETRIES => {
+      DeclineOutcome::Retry(DECLINE_FIRST_RETRY.saturating_mul(1_u32 << attempt))
+    },
+    _ => DeclineOutcome::GiveUp,
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -707,6 +770,31 @@ mod tests {
   use teamcraft_client_api::live::LiveReceipt;
 
   const NOW: TimestampMs = 1_792_540_800_000;
+
+  /// #2500: a lost decline is sent again while the ring could go on; a call that is over is done.
+  #[test]
+  fn a_failed_decline_is_retried_only_while_it_can_matter() {
+    assert_eq!(
+      decline_outcome(&FailureKind::Network, 0),
+      DeclineOutcome::Retry(Duration::from_secs(1))
+    );
+    assert_eq!(
+      decline_outcome(&FailureKind::Server(ErrorCode::Unavailable), 3),
+      DeclineOutcome::Retry(Duration::from_secs(8))
+    );
+    assert_eq!(
+      decline_outcome(&FailureKind::Network, DECLINE_RETRIES),
+      DeclineOutcome::GiveUp
+    );
+    assert_eq!(
+      decline_outcome(&FailureKind::Server(ErrorCode::CallNotFound), 0),
+      DeclineOutcome::Done
+    );
+    assert_eq!(
+      decline_outcome(&FailureKind::Server(ErrorCode::Forbidden), 0),
+      DeclineOutcome::GiveUp
+    );
+  }
 
   mod refresh_merge {
     use super::*;

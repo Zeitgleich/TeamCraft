@@ -364,6 +364,21 @@ impl PushTracker {
     self.lock().rings.remove(&call).map(|(ring, _)| ring)
   }
 
+  /// The devices of `user` that rang for the call, which no longer ring for it (the user declined
+  /// while the call rings on for others, #2500); the others stay for [`Self::take_ring`]. `None`
+  /// when none of the user's devices rang (or they were taken before).
+  pub fn take_ring_of(&self, call: CallId, user: UserId) -> Option<Ring> {
+    let mut inner = self.lock();
+    let (ring, _) = inner.rings.get_mut(&call)?;
+    let (taken, kept): (Vec<(UserId, DeviceId)>, _) =
+      ring.targets.drain(..).partition(|(owner, _)| *owner == user);
+    ring.targets = kept;
+    (!taken.is_empty()).then_some(Ring {
+      conversation: ring.conversation,
+      targets: taken,
+    })
+  }
+
   pub fn record(&self, user: UserId, device: DeviceId, event: DeliveryEvent, now: UnixMillis) {
     let mut inner = self.lock();
     if inner.health.len() >= MAX_HEALTH_DEVICES && !inner.health.contains_key(&device) {
@@ -635,6 +650,28 @@ mod tests {
     tracker.record_ring(call, ring.clone());
     assert_eq!(tracker.take_ring(call), Some(ring));
     assert_eq!(tracker.take_ring(call), None);
+  }
+
+  #[test]
+  fn a_decline_takes_only_the_decliners_devices() {
+    let tracker = PushTracker::default();
+    let call = CallId::from_snowflake(Snowflake::new(3).unwrap());
+    tracker.record_ring(
+      call,
+      Ring {
+        conversation: conversation(1),
+        targets: vec![(user(2), device(2)), (user(3), device(3)), (user(2), device(4))],
+      },
+    );
+    assert_eq!(
+      tracker.take_ring_of(call, user(2)).map(|ring| ring.targets),
+      Some(vec![(user(2), device(2)), (user(2), device(4))])
+    );
+    assert_eq!(tracker.take_ring_of(call, user(2)), None, "once");
+    assert_eq!(
+      tracker.take_ring(call).map(|ring| ring.targets),
+      Some(vec![(user(3), device(3))])
+    );
   }
 
   #[test]

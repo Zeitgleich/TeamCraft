@@ -36,6 +36,7 @@ use teamcraft_media::datagram::SimulcastLayer;
 use teamcraft_media::fallback_link::{FallbackSocket, fallback_opener};
 use teamcraft_media::link_probe::{LinkProbeTarget, PriorLink};
 use teamcraft_media::openh264_library;
+use teamcraft_media::ringback::{Farewell, RingEndTone};
 use teamcraft_media::rtp::RtpTimestamp;
 use teamcraft_media::video::{
   EncodedVideoFrame, ScreenProfile, VideoResolution, simulcast_layers, within_layer_limit,
@@ -44,8 +45,8 @@ use teamcraft_media::video_capture::CaptureFormat;
 use teamcraft_media::video_pipeline::{VideoSendConfig, preferred_encoders};
 use teamcraft_proto::{
   AudioCodec, CallJoinTokenResponse, CallReaction, ConversationId, DeviceId, ErrorCode, GatewayEvent,
-  MediaCapabilities, MediaStreamId, ScreenContentMode, ScreenSharePolicy, ScreenShareResolution, UserId,
-  VideoCodec, VideoLayerInfo, VideoTrack, VideoTrackKind,
+  MediaCapabilities, MediaStreamId, RingEndCause, ScreenContentMode, ScreenSharePolicy,
+  ScreenShareResolution, UserId, VideoCodec, VideoLayerInfo, VideoTrack, VideoTrackKind,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tracing::{debug, info, warn};
@@ -457,6 +458,18 @@ pub struct CallPresenceSounds {
 pub struct IncomingCallInfo {
   pub conversation_id: String,
   pub caller_user_id: String,
+  /// The ringing call, which `TeamCraft::decline_call` names (#2500).
+  pub call_id: String,
+}
+
+/// Why the ring of this device's 1:1 call ended with nobody else in it (#2500): what the app says
+/// ("No answer", "Declined", "Busy") as the device leaves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum UnansweredReason {
+  /// The ring timed out (or the server gave a cause this version doesn't know).
+  NoAnswer,
+  Declined,
+  Busy,
 }
 
 /// Everything joining a conversation's call needs from the core (e2ee.md §8).
@@ -510,6 +523,8 @@ struct Ringback {
   is_ringing_out: bool,
   /// What the active call was last told.
   sent: Option<u8>,
+  /// Why the active call's ring ended, once it did (#2500).
+  maybe_ring_end: Option<RingEndCause>,
 }
 
 enum Control {
@@ -556,6 +571,8 @@ enum Control {
   StartCaptions(Arc<dyn CaptionRecognizer>),
   StopCaptions,
   Leave,
+  /// Leaves, then plays the declined or busy tone (#2500).
+  LeaveWith(Farewell),
 }
 
 /// Other devices' tracks being watched, and who hears about them.
@@ -762,6 +779,16 @@ impl CallSession {
     self.send(Control::Leave);
   }
 
+  /// Leaves the 1:1 call whose ring ended with nobody else in it (#2500) and says why: after a
+  /// declined or busy ring the device plays the tone that says so (at the ringback's volume, unless
+  /// the user turned the ringback off) as it leaves; after no answer it just leaves. Show the
+  /// returned reason ("Declined", "Busy", "No answer").
+  pub fn leave_unanswered(&self) -> UnansweredReason {
+    let (reason, maybe_farewell) = self.hub.unanswered();
+    self.send(maybe_farewell.map_or(Control::Leave, Control::LeaveWith));
+    reason
+  }
+
   /// Remote video and keyframe requests go to `listener` from now on, as encoded frames (see
   /// [`EncodedVideoListener`]); the core stops decoding remote video itself.
   pub fn set_encoded_video_listener(&self, listener: Arc<dyn EncodedVideoListener>) {
@@ -857,6 +884,7 @@ impl CallHub {
       tone: hub.ringback.tone,
       is_ringing_out: false,
       sent: None,
+      maybe_ring_end: None,
     };
   }
 
@@ -865,6 +893,22 @@ impl CallHub {
     hub.maybe_active = None;
     hub.ringback.maybe_call = None;
     hub.ringback.is_ringing_out = false;
+    hub.ringback.maybe_ring_end = None;
+  }
+
+  /// Why the active call's ring ended, and the tone to leave with (#2500).
+  fn unanswered(&self) -> (UnansweredReason, Option<Farewell>) {
+    let hub = lock(&self.inner);
+    let (reason, maybe_tone) = match hub.ringback.maybe_ring_end {
+      Some(RingEndCause::Declined) => (UnansweredReason::Declined, Some(RingEndTone::Declined)),
+      Some(RingEndCause::Busy) => (UnansweredReason::Busy, Some(RingEndTone::Busy)),
+      _ => (UnansweredReason::NoAnswer, None),
+    };
+    let maybe_farewell = maybe_tone.and_then(|tone| {
+      let volume_percent = hub.ringback.tone.volume_while(true)?;
+      Some(Farewell::RingEnd { tone, volume_percent })
+    });
+    (reason, maybe_farewell)
   }
 
   fn set_ringback_tone(&self, tone: RingbackTone) {
@@ -888,15 +932,22 @@ impl CallHub {
         is_ringing,
         participants,
         ..
-      }
-      | GatewayEvent::CallUpdate {
+      } if *conversation_id == active => {
+        hub.ringback.is_ringing_out =
+          *is_ringing && participants.iter().all(|entry| entry.user_id == own_user);
+      },
+      GatewayEvent::CallUpdate {
         conversation_id,
         is_ringing,
         participants,
+        maybe_ring_end,
         ..
       } if *conversation_id == active => {
         hub.ringback.is_ringing_out =
           *is_ringing && participants.iter().all(|entry| entry.user_id == own_user);
+        if maybe_ring_end.is_some() {
+          hub.ringback.maybe_ring_end = *maybe_ring_end;
+        }
       },
       GatewayEvent::CallEnd { conversation_id, .. } if *conversation_id == active => {
         hub.ringback.is_ringing_out = false;
@@ -917,17 +968,19 @@ impl CallHub {
     match event {
       GatewayEvent::CallRing {
         conversation_id,
+        call_id,
         from_user_id,
-        ..
       } if maybe_active != Some(*conversation_id) => listener.on_incoming_call(IncomingCallInfo {
         conversation_id: conversation_id.to_string(),
         caller_user_id: from_user_id.to_string(),
+        call_id: call_id.to_string(),
       }),
       GatewayEvent::CallUpdate {
         conversation_id,
         is_ringing: false,
         ..
       }
+      | GatewayEvent::CallRingEnd { conversation_id, .. }
       | GatewayEvent::CallEnd { conversation_id, .. } => listener.on_ring_ended(conversation_id.to_string()),
       GatewayEvent::CallMove {
         conversation_id,
@@ -1164,11 +1217,17 @@ async fn run_call(
   let mut audio = AudioControls::default();
   // Live captions while they are on (#215); dropping the run stops its worker.
   let mut maybe_captions: Option<CaptionRun> = None;
+  // The tone the call is left with after a declined or busy ring (#2500).
+  let mut maybe_farewell = None;
   loop {
     tokio::select! {
       maybe_control = controls.recv() => match maybe_control {
         // Leave asked for, or the app dropped the session.
         Some(Control::Leave) | None => break,
+        Some(Control::LeaveWith(farewell)) => {
+          maybe_farewell = Some(farewell);
+          break;
+        },
         Some(Control::SetMuted(is_muted)) => {
           audio.is_muted = is_muted;
           call.set_muted(audio.is_silent());
@@ -1245,7 +1304,11 @@ async fn run_call(
   context.slots.camera.clear();
   context.slots.screen.clear();
   context.slots.screen_audio.clear();
-  match call.leave().await {
+  let left = match maybe_farewell {
+    Some(farewell) => call.leave_with(farewell).await,
+    None => call.leave().await,
+  };
+  match left {
     Ok(_) => {},
     Err(NativeCallError::ConnectionLost) => {
       warn!("the connection to the call was lost");
@@ -1417,7 +1480,8 @@ async fn apply_control(
     | Control::SetRingback(_)
     | Control::StartCaptions(_)
     | Control::StopCaptions
-    | Control::Leave => {},
+    | Control::Leave
+    | Control::LeaveWith(_) => {},
   }
 }
 
@@ -2495,6 +2559,7 @@ mod tests {
         conversation_id: id(5),
         call_id: id(9),
         cause: CallEndCause::default(),
+        maybe_ring_end: None,
       }));
       assert!(running.list().is_empty());
     }
@@ -2519,6 +2584,7 @@ mod tests {
             device_id: id::<DeviceId>(user + 100),
           })
           .collect(),
+        maybe_ring_end: None,
       }
     }
 
@@ -2585,6 +2651,7 @@ mod tests {
           device_id: DeviceId::from_snowflake(Snowflake::new(10 + index as i64).unwrap()),
         })
         .collect(),
+      maybe_ring_end: None,
     };
     let ringback = |sent: &mut mpsc::UnboundedReceiver<Control>| match sent.try_recv() {
       Ok(Control::SetRingback(volume)) => Some(volume),
@@ -2628,6 +2695,7 @@ mod tests {
       conversation_id: conversation(6),
       call_id: call(2),
       cause: teamcraft_proto::CallEndCause::LastLeft,
+      maybe_ring_end: None,
     });
     assert!(sent.try_recv().is_err(), "another conversation's call");
   }
@@ -2663,6 +2731,7 @@ mod tests {
       conversation_id: conversation(5),
       call_id: call(1),
       cause: teamcraft_proto::CallEndCause::LastLeft,
+      maybe_ring_end: None,
     });
 
     assert_eq!(*listener.incoming.lock().unwrap(), vec!["5".to_string()]);
