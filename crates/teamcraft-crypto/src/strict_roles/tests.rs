@@ -1229,6 +1229,238 @@ mod chain {
     ));
   }
 
+  /// #2485: a member signs a change that claims a workspace signer's authority, validly with their
+  /// own device: for the roster this device holds, a roster far ahead, another predecessor, or in
+  /// a newer format. The fresh roster doesn't name them, so each is junk: alone it ends nothing,
+  /// beside the real change the real one is taken, and the chain goes on after it. None is a retry.
+  #[test]
+  fn a_members_self_signed_workspace_change_is_passed_over() {
+    let fixture = Fixture::new();
+    let roster = Roster::naming(&[fixture.alice.user_id]);
+    let known = fixture.strict();
+    let real = fixture.admin_change(&known, fixture.roles());
+    let third = fixture.admin_change(&after(&real), fixture.roles());
+    let (real_bytes, third_bytes) = (real.to_bytes().unwrap(), third.to_bytes().unwrap());
+    let mut junk = Vec::new();
+    for user in [&fixture.bob, &fixture.dave] {
+      for (prev_hash, roster_version) in [
+        (known.hash().unwrap(), 1),
+        (known.hash().unwrap(), ROSTER_VERSION),
+        (known.hash().unwrap(), ROSTER_VERSION + 1),
+        (known.hash().unwrap(), MAX_STRICT_ROLES_VERSION),
+        (StrictHash::from_bytes([9; 32]), 1),
+      ] {
+        let mut change = fixture.change(2, prev_hash, StrictSignerRole::Workspace);
+        change.roster_version = roster_version;
+        junk.push(
+          change
+            .sign(&user.device, &user.certificate)
+            .unwrap()
+            .to_bytes()
+            .unwrap(),
+        );
+      }
+      let chained = fixture.change(2, known.hash().unwrap(), StrictSignerRole::Workspace);
+      junk.push(newer_signer_role(user, &chained));
+      junk.push(newer_role_kind(user, &chained));
+    }
+    for bytes in &junk {
+      let alone = [link(2, bytes)];
+      assert_eq!(
+        verify_chain(&known, &alone, &fixture.directory, &roster).unwrap(),
+        ChainEnd::Roles(known.clone())
+      );
+      for links in [
+        [link(2, bytes), link(2, &real_bytes), link(3, &third_bytes)],
+        [link(2, &real_bytes), link(2, bytes), link(3, &third_bytes)],
+      ] {
+        assert_eq!(
+          verify_chain(&known, &links, &fixture.directory, &roster).unwrap(),
+          ChainEnd::Roles(after(&third))
+        );
+      }
+    }
+  }
+
+  /// A workspace owner or admin the fresh roster names rotates the channel's admins, naming the
+  /// roster they signed under or an older one: the chain takes it and goes on from the new roles.
+  /// A roster version above the newest this device read is nobody's: passed over.
+  #[test]
+  fn a_workspace_signers_rotation_verifies() {
+    let fixture = Fixture::new();
+    let roster = Roster::naming(&[fixture.alice.user_id]);
+    let known = fixture.strict();
+    let to_bob = vec![role(&fixture.bob, StrictRoleKind::Admin)];
+    for roster_version in [1, ROSTER_VERSION] {
+      let rotation = fixture.workspace_rotation(&known, to_bob.clone(), &fixture.alice, roster_version);
+      let rotated = after(&rotation);
+      let by_bob = fixture.signed_by(&fixture.bob, &rotated, fixture.roles());
+      let end = verify_using(&known, &[&rotation, &by_bob], &fixture.directory, &roster).unwrap();
+      assert_eq!(end, ChainEnd::Roles(after(&by_bob)));
+    }
+    let ahead = fixture.workspace_rotation(&known, to_bob, &fixture.alice, ROSTER_VERSION + 1);
+    assert_eq!(
+      verify_using(&known, &[&ahead], &fixture.directory, &roster).unwrap(),
+      ChainEnd::Roles(known.clone())
+    );
+  }
+
+  /// Erin was a workspace admin when she signed a rotation, and has been removed since: the
+  /// newest roster doesn't name her, and this device can't tell whether she was one then. Her
+  /// rotation is passed over, not left to judge later: beside the real change the real one is
+  /// taken; alone it ends the chain before it. A change an admin along the chain signed after hers
+  /// then shows a missing link and refuses the chain (the known roles judge, as before chains).
+  #[test]
+  fn a_rotation_by_a_removed_workspace_admin_is_passed_over() {
+    let fixture = Fixture::new();
+    let erin = TestUser::new(ERIN);
+    let directory = fixture.directory_with(&erin);
+    let roster = Roster::naming(&[fixture.alice.user_id]);
+    let known = fixture.strict();
+    let by_erin = fixture.workspace_rotation(&known, fixture.roles(), &erin, 1);
+    let real = fixture.admin_change(&known, fixture.roles());
+    assert_eq!(
+      verify_using(&known, &[&by_erin], &directory, &roster).unwrap(),
+      ChainEnd::Roles(known.clone())
+    );
+    assert_eq!(
+      verify_using(&known, &[&by_erin, &real], &directory, &roster).unwrap(),
+      ChainEnd::Roles(after(&real))
+    );
+    let after_erin = after(&by_erin);
+    let by_carol = fixture.admin_change(&after_erin, Vec::new());
+    assert!(matches!(
+      verify_using(&known, &[&by_erin, &by_carol], &directory, &roster),
+      Err(StrictRolesError::ChainGap(2))
+    ));
+    // Erin's rotation names Bob, whose change after it nobody along the chain signed: the end.
+    let to_bob =
+      fixture.workspace_rotation(&known, vec![role(&fixture.bob, StrictRoleKind::Admin)], &erin, 1);
+    let by_bob = fixture.signed_by(&fixture.bob, &after(&to_bob), fixture.roles());
+    assert_eq!(
+      verify_using(&known, &[&to_bob, &by_bob], &directory, &roster).unwrap(),
+      ChainEnd::Roles(known.clone())
+    );
+  }
+
+  /// A valid rotation shown again: under a later version it isn't its own, so it is passed over;
+  /// twice under its own, it is the same change carried by two commits. Either way the chain goes
+  /// on as without it.
+  #[test]
+  fn an_old_rotation_replayed_is_passed_over() {
+    let fixture = Fixture::new();
+    let roster = Roster::naming(&[fixture.alice.user_id]);
+    let known = fixture.strict();
+    let rotation = fixture.workspace_rotation(&known, fixture.roles(), &fixture.alice, 1);
+    let third = fixture.admin_change(&after(&rotation), fixture.roles());
+    let (rotation_bytes, third_bytes) = (rotation.to_bytes().unwrap(), third.to_bytes().unwrap());
+    let links = [
+      link(2, &rotation_bytes),
+      link(2, &rotation_bytes),
+      link(3, &third_bytes),
+      link(3, &rotation_bytes),
+      link(4, &rotation_bytes),
+    ];
+    assert_eq!(
+      verify_chain(&known, &links, &fixture.directory, &roster).unwrap(),
+      ChainEnd::Roles(after(&third))
+    );
+    // A device that knows the roles after it reads it again under the next version.
+    let links = [link(4, &rotation_bytes)];
+    assert_eq!(
+      verify_chain(&after(&third), &links, &fixture.directory, &roster).unwrap(),
+      ChainEnd::Roles(after(&third))
+    );
+  }
+
+  /// Junk of every kind, at the versions the chain takes and past its end, mixed with the real
+  /// changes (an admin's, a workspace signer's rotation, an admin's again): the real chain is
+  /// taken. Junk past the end (a member can store a change under any version) ends the chain
+  /// there; it isn't a missing link.
+  #[test]
+  fn junk_and_valid_links_mixed() {
+    let fixture = Fixture::new();
+    let roster = Roster::naming(&[fixture.alice.user_id]);
+    let known = fixture.strict();
+    let second = fixture.admin_change(&known, fixture.roles());
+    let third = fixture.workspace_rotation(&after(&second), fixture.roles(), &fixture.alice, ROSTER_VERSION);
+    let fourth = fixture.admin_change(&after(&third), fixture.roles());
+    let real: Vec<(u64, Vec<u8>)> = [&second, &third, &fourth]
+      .into_iter()
+      .map(|signed| (signed.change().version, signed.to_bytes().unwrap()))
+      .collect();
+    let members_junk = |version: u64, prev_hash: StrictHash| {
+      let mut change = fixture.change(version, prev_hash, StrictSignerRole::Workspace);
+      change.roster_version = ROSTER_VERSION;
+      change
+        .sign(&fixture.bob.device, &fixture.bob.certificate)
+        .unwrap()
+        .to_bytes()
+        .unwrap()
+    };
+    let oversized = vec![0; MAX_STRICT_ROLES_BYTES + 1];
+    let mut stored: Vec<(u64, Vec<u8>)> = Vec::new();
+    for (version, bytes) in &real {
+      stored.push((*version, b"junk".to_vec()));
+      stored.push((*version, oversized.clone()));
+      stored.push((*version, members_junk(*version, StrictHash::from_bytes([9; 32]))));
+      stored.push((*version, bytes.clone()));
+    }
+    stored.push((3, members_junk(3, hash_of(&second))));
+    stored.push((5, members_junk(5, hash_of(&fourth))));
+    stored.push((7, members_junk(7, StrictHash::from_bytes([9; 32]))));
+    stored.push((9, b"junk".to_vec()));
+    stored.sort_by_key(|(version, _)| *version);
+    let links: Vec<ChainLink<'_>> = stored
+      .iter()
+      .map(|(version, bytes)| link(*version, bytes))
+      .collect();
+    assert_eq!(
+      verify_chain(&known, &links, &fixture.directory, &roster).unwrap(),
+      ChainEnd::Roles(after(&fourth))
+    );
+    // Only junk after the known roles, from the version after them on or further ahead.
+    for from in [2, 3] {
+      let junk_only: Vec<ChainLink<'_>> = stored
+        .iter()
+        .filter(|(version, bytes)| {
+          *version >= from && !real.iter().any(|(_, real_bytes)| real_bytes == bytes)
+        })
+        .map(|(version, bytes)| link(*version, bytes))
+        .collect();
+      assert_eq!(
+        verify_chain(&known, &junk_only, &fixture.directory, &roster).unwrap(),
+        ChainEnd::Roles(known.clone())
+      );
+    }
+  }
+
+  /// Retries are bounded by this device's own state: without a fresh roster nobody's workspace
+  /// link can be judged (the caller reads the roster first), with one nobody's link is a retry
+  /// because of what it claims.
+  #[test]
+  fn only_a_missing_fresh_roster_makes_a_workspace_link_a_retry() {
+    let fixture = Fixture::new();
+    let known = fixture.strict();
+    let real = fixture.admin_change(&known, fixture.roles());
+    let mut by_bob = fixture.change(2, known.hash().unwrap(), StrictSignerRole::Workspace);
+    by_bob.roster_version = ROSTER_VERSION + 1;
+    let by_bob = by_bob
+      .sign(&fixture.bob.device, &fixture.bob.certificate)
+      .unwrap();
+    let mut stale = Roster::naming(&[fixture.alice.user_id]);
+    stale.is_fresh = false;
+    assert!(matches!(
+      verify_using(&known, &[&real, &by_bob], &fixture.directory, &stale),
+      Err(StrictRolesError::RosterUnknown(_))
+    ));
+    let fresh = Roster::naming(&[fixture.alice.user_id]);
+    assert_eq!(
+      verify_using(&known, &[&real, &by_bob], &fixture.directory, &fresh).unwrap(),
+      ChainEnd::Roles(after(&real))
+    );
+  }
+
   /// The step-by-step verifier names the signers a step needs: the admins whose key verifies a
   /// link of the next version, for whatever predecessor; nobody for a link they didn't sign, and
   /// no workspace signer (the roster holds their keys), so junk can't make the device read
@@ -1313,7 +1545,51 @@ mod chain {
       change.roles = roles;
       change.sign(&self.alice.device, &self.alice.certificate).unwrap()
     }
+
+    /// A change of `current` to `roles` by `signer` as a workspace signer of `roster_version`.
+    fn workspace_rotation(
+      &self,
+      current: &StrictRoles,
+      roles: Vec<StrictRole>,
+      signer: &TestUser,
+      roster_version: u64,
+    ) -> SignedStrictRolesChange {
+      let mut change = self.change(
+        current.version() + 1,
+        current.hash().unwrap(),
+        StrictSignerRole::Workspace,
+      );
+      change.roster_version = roster_version;
+      change.roles = roles;
+      change.sign(&signer.device, &signer.certificate).unwrap()
+    }
+
+    /// A change of `current` to `roles` by `signer` as its channel admin.
+    fn signed_by(
+      &self,
+      signer: &TestUser,
+      current: &StrictRoles,
+      roles: Vec<StrictRole>,
+    ) -> SignedStrictRolesChange {
+      let mut change = self.change(
+        current.version() + 1,
+        current.hash().unwrap(),
+        StrictSignerRole::ChannelAdmin,
+      );
+      change.roles = roles;
+      change.sign(&signer.device, &signer.certificate).unwrap()
+    }
+
+    /// The fixture's directory, with `other`'s identity key pinned too.
+    fn directory_with(&self, other: &TestUser) -> TestDirectory {
+      TestDirectory::with(&[&self.alice, &self.bob, &self.carol, &self.dave, other])
+    }
   }
+
+  /// A removed workspace admin.
+  const ERIN: u64 = 5;
+  /// The newest roster this device holds.
+  const ROSTER_VERSION: u64 = 3;
 
   /// Where the signer role byte of an encoded change sits: after the conversation, the version,
   /// the previous hash and the epoch.
@@ -1402,6 +1678,40 @@ mod chain {
 
     fn device_listing(&self, _device: &VerifiedDevice, _list_version: u64, _judged: Judged) -> Standing {
       self.1
+    }
+  }
+
+  /// The roster as the app's authority judges by it (`WorkspaceAuthority`): the newest one this
+  /// device holds, at [`ROSTER_VERSION`], and the owners and admins it names now. A demoted one
+  /// may have been an admin of an older roster, which it can't tell (`Unknown` as named).
+  struct Roster {
+    is_fresh: bool,
+    admins: Vec<UserId>,
+  }
+
+  impl Roster {
+    fn naming(admins: &[UserId]) -> Self {
+      Self {
+        is_fresh: true,
+        admins: admins.to_vec(),
+      }
+    }
+  }
+
+  impl MembershipAuthority for Roster {
+    fn is_authorized(&self, _: UserId, _: ConversationId, _: &MembershipAction) -> bool {
+      true
+    }
+
+    fn workspace_signer(&self, user_id: UserId, roster_version: u64, judged: Judged) -> Standing {
+      if ROSTER_VERSION < roster_version || !self.is_fresh {
+        return Standing::Unknown;
+      }
+      match (self.admins.contains(&user_id), judged) {
+        (true, _) => Standing::Confirmed,
+        (false, Judged::Newest) => Standing::Refused,
+        (false, Judged::AsNamed) => Standing::Unknown,
+      }
     }
   }
 

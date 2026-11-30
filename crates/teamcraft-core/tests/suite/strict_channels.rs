@@ -1397,6 +1397,56 @@ mod coming_back {
     );
   }
 
+  /// #2485: Bob, a member who is no workspace admin, commits roles changes of version 3 that claim
+  /// a workspace signer's authority, signed validly with his own device: one naming the roster
+  /// Carol holds, one a roster version far ahead. He also stores such changes under versions past
+  /// the chain's end. The newest roster doesn't name him, so each is passed over like any junk:
+  /// none keeps Carol's chain on retry or ends it in a gap, and the new admin's welcome opens.
+  #[tokio::test]
+  async fn a_members_self_signed_workspace_change_does_not_hold_the_welcome() {
+    let server = FakeServer::new();
+    let mut team = Team::with_carol_clock(&server, Arc::new(ManualClock::new(1_800_000_000_000))).await;
+    let channel = team.strict_channel().await;
+    team.dave_changes_the_roles_while_carol_is_away(channel).await;
+    team.alice_hands_the_channel_to_bob(channel).await;
+    team.carol_comes_online(channel).await;
+    team.show_carol_the_roster();
+    let mut shown = server.strict_chain(channel);
+    let by_bob = team.change_signed_by_bob_after(&shown[1]);
+    let as_bob = parse(&by_bob).change().clone();
+    let mut planted = Vec::new();
+    for (version, roster_version, by) in [(3, 1, 1), (3, 1_000_000, 2), (5, 1, 3), (9, 1, 4)] {
+      let mut change = as_bob.clone();
+      change.version = version;
+      change.signer_role = StrictSignerRole::Workspace;
+      change.roster_version = roster_version;
+      let signed = team.bob.client.sign_strict_roles_unchecked(change).unwrap();
+      planted.push(StrictChainChange {
+        version,
+        commit: commit_after(by_bob.commit, by),
+        change: Base64Bytes::new(signed.to_bytes().unwrap()),
+      });
+    }
+    shown.extend(planted);
+    shown.sort_by_key(|link| (link.version, link.commit));
+    server.show_strict_chain(channel, Some(shown));
+
+    run_until_quiet(&mut [&mut team.bob, &mut team.carol]).await;
+
+    assert_eq!(team.carol.client.strict_rejoin_prompt(channel).unwrap(), None);
+    assert_eq!(epoch(&mut team.carol, channel), epoch(&mut team.bob, channel));
+    assert_eq!(
+      team
+        .carol
+        .client
+        .strict_roles(channel)
+        .unwrap()
+        .unwrap()
+        .version(),
+      4
+    );
+  }
+
   /// Strict off and on again while Carol is out: Alice's turning on signs the version after her
   /// "off" (`next_strict_chain_version`), so the chain runs on through it, and the new admin's
   /// welcome opens.
