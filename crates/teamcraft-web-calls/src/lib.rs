@@ -27,9 +27,10 @@ use futures::future::{Either, select};
 use js_sys::{Function, Promise, Reflect, Uint8Array};
 use teamcraft_client_api::call_view::{CallSignal, CallView};
 use teamcraft_client_api::calls::{
-  ActiveCall, AudioSystem, BackgroundEffect, BrowserPermission, CallEndReason, CallPreview, CallRequest,
-  CallStatusSounds, CameraBackground, DevicePresence, EffectsOffer, JoinMedia, MediaDevice, MediaDevices,
-  OrgBackgrounds, PreviewCamera, PushToTalk, RingbackTone, ScreenShareSound, VideoQuality,
+  ActiveCall, AudioSystem, BackgroundEffect, BrowserPermission, CallEndReason, CallPresenceSounds,
+  CallPreview, CallRequest, CallStatusSounds, CameraBackground, DevicePresence, EffectsOffer, JoinMedia,
+  MediaDevice, MediaDevices, OrgBackgrounds, PreviewCamera, PushToTalk, RingbackTone, ScreenShareSound,
+  VideoQuality,
 };
 use teamcraft_client_api::crash_reporting::CallRef;
 use teamcraft_client_api::failure::{ActionFailure, CallFailure, FailureKind};
@@ -45,11 +46,12 @@ use teamcraft_media::call_auth::{BindingRole, CallKeyAuthenticator, CallKeyError
 use teamcraft_media::call_engine::{
   CallEngineConfig, CallEngineError, CallEngineEvent, OwnVideoEnd, RecordingConsentRule,
 };
+use teamcraft_media::call_presence::PresenceSetup;
 use teamcraft_media::call_resilience::{
   JoinTicket, JoinTicketError, ResilienceConfig, certificate_hashes_from_hex,
 };
 use teamcraft_media::call_telemetry::{CallTelemetry, STATS_SAMPLE_INTERVAL, TelemetryThresholds};
-use teamcraft_media::call_view::{CallRoster, started_screen_sound, status_cues};
+use teamcraft_media::call_view::{CallRoster, presence_cues, started_screen_sound, status_cues};
 use teamcraft_media::call_web::{
   self, CameraEffects, LinkProbeTarget, LocalTicketFuture, LocalTrustFuture, MediaAccessReason, MediaInput,
   MicrophoneMeter, WebCall, WebCallConfig, WebCallError, WebJoinTicketSource, WebTrustSource, decode_picture,
@@ -146,6 +148,8 @@ struct State {
   devices: MediaDevices,
   push_to_talk: PushToTalk,
   status_sounds: CallStatusSounds,
+  /// The sounds of people answering, joining and leaving (#2493).
+  presence_sounds: CallPresenceSounds,
   /// The caller's ringback tone (the user's setting, #2492).
   ringback: RingbackTone,
   /// What the running call was last told about the ringback tone.
@@ -247,6 +251,8 @@ enum Control {
     maybe_max_lines: Option<u16>,
   },
   StatusSounds(CallStatusSounds),
+  PresenceSounds(CallPresenceSounds),
+  LobbyWaiting,
   /// The ringback tone at this volume, or silence (#2492).
   Ringback(Option<u8>),
   /// Hands the call's audio to a recording, or stops (e2ee.md §8.3); asking for consent first
@@ -630,12 +636,13 @@ impl Host {
         return Err(failure);
       },
     };
-    let (microphone, speakers, sounds) = {
+    let (microphone, speakers, sounds, presence_sounds) = {
       let state = self.state.borrow();
       (
         state.microphone.clone(),
         state.speakers.clone(),
         state.status_sounds,
+        state.presence_sounds,
       )
     };
     let own_device = prepared.device_id;
@@ -678,6 +685,10 @@ impl Host {
         }) as Rc<dyn WebTrustSource>
       }),
       status_cues: status_cues(sounds),
+      maybe_presence: Some(PresenceSetup {
+        cues: presence_cues(presence_sounds),
+        quiet_users: prepared.bot_users,
+      }),
       maybe_worklet_url: Some(self.worklet_url.clone()),
       share_encoders: codecs.share_encoders,
       maybe_prior_link: self.take_prior_link(),
@@ -827,6 +838,11 @@ impl Host {
         self.state.borrow_mut().status_sounds = sounds;
         self.control(Control::StatusSounds(sounds));
       },
+      CallAction::SetPresenceSounds { sounds } => {
+        self.state.borrow_mut().presence_sounds = sounds;
+        self.control(Control::PresenceSounds(sounds));
+      },
+      CallAction::LobbyWaiting => self.control(Control::LobbyWaiting),
       CallAction::SetRingback { tone } => {
         self.state.borrow_mut().ringback = tone;
         self.sync_ringback();
@@ -2115,6 +2131,8 @@ async fn apply(call: &WebCall, control: Control) {
       maybe_max_lines,
     } => call.set_video_quality(stream_id, maybe_max_lines),
     Control::StatusSounds(sounds) => call.set_status_cues(status_cues(sounds)),
+    Control::PresenceSounds(sounds) => call.set_presence_cues(presence_cues(sounds)),
+    Control::LobbyWaiting => call.lobby_waiting(),
     Control::Ringback(maybe_volume_percent) => call.set_ringback(maybe_volume_percent),
     Control::Recording(maybe_recording) => call.set_recording(maybe_recording),
     Control::StartRecordingNow => call.start_recording_now(),

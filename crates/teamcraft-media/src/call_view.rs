@@ -5,15 +5,16 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use teamcraft_client_api::call_view::CallView;
 use teamcraft_client_api::calls::{
-  ActiveCall, CallEndReason, CallRecorder, CallStatusSounds, CaptionLine, EncryptionFailure,
-  MAX_CAPTION_LINES, MAX_KEPT_REACTIONS, OwnRecordingConsent, Participant, RecordingConsentState,
-  RemoteVideoTrack, ScreenShareSound, ShownReaction,
+  ActiveCall, CallEndReason, CallPresenceSounds, CallRecorder, CallStatusSounds, CaptionLine,
+  EncryptionFailure, MAX_CAPTION_LINES, MAX_KEPT_REACTIONS, OwnRecordingConsent, Participant,
+  RecordingConsentState, RemoteVideoTrack, ScreenShareSound, ShownReaction,
 };
 use teamcraft_crypto::call_recording::ConsentAnswer;
 use teamcraft_proto::{DeviceId, MediaStreamId, UserId, VideoCodec, VideoTrackKind};
 
 use crate::call_cues::StatusCues;
 use crate::call_engine::{CallEngineEvent, OwnConsentStatus, OwnVideoEnd};
+use crate::call_presence::PresenceCues;
 use crate::call_recording_notice::Recorder;
 use crate::call_resilience::CallTransport;
 
@@ -633,6 +634,19 @@ fn now_ms() -> i64 {
   web_time::SystemTime::now()
     .duration_since(web_time::UNIX_EPOCH)
     .map_or(0, |since| i64::try_from(since.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// The media's presence sound settings from the app's (#2493).
+pub fn presence_cues(sounds: CallPresenceSounds) -> PresenceCues {
+  let sounds = sounds.clamped();
+  PresenceCues {
+    answered: sounds.answered,
+    joined: sounds.joined,
+    left: sounds.left,
+    lobby: sounds.lobby,
+    volume: f32::from(sounds.volume_percent) / 100.0,
+    max_participants: usize::from(sounds.max_participants),
+  }
 }
 
 /// The status sounds the user's setting asks for.

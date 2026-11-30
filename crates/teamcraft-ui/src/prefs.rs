@@ -484,6 +484,8 @@ pub struct CallPrefs {
   pub screen_resolution: teamcraft_client_api::calls::ScreenShareResolution,
   /// Tones while the connection is lost and when it is back.
   pub status_sounds: teamcraft_client_api::calls::CallStatusSounds,
+  /// Sounds when somebody answers, joins or leaves, or waits in the lobby (#2493).
+  pub presence_sounds: teamcraft_client_api::calls::CallPresenceSounds,
   /// The caller hears a ringback tone while the other side rings (#2492).
   pub plays_ringback: bool,
   /// How loud the ringback tone is, in percent of its full level (a device setting).
@@ -522,6 +524,7 @@ impl Default for CallPrefs {
       screen_mode: teamcraft_client_api::calls::ScreenContentMode::Detail,
       screen_resolution: teamcraft_client_api::calls::ScreenShareResolution::Standard,
       status_sounds: teamcraft_client_api::calls::CallStatusSounds::All,
+      presence_sounds: teamcraft_client_api::calls::CallPresenceSounds::default(),
       plays_ringback: true,
       ringback_volume_percent: 100,
       camera_quality: teamcraft_client_api::calls::VideoQuality::Auto,

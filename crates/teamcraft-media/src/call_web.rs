@@ -123,6 +123,7 @@ use crate::call_engine::{
   AudioCodecRole, AudioOrigin, CallEngine, CallEngineConfig, CallEngineError, CallEngineEvent, CallStats,
   EngineOutput, OwnVideoEnd, RecordingAdmission, RecordingConsentRule,
 };
+use crate::call_presence::{PresenceCues, PresenceSetup};
 use crate::call_resilience::{
   CallTransport, Jitter, JoinTicket, JoinTicketError, ReconnectSchedule, RejoinPacer, ResilienceConfig,
   connect_preferring_quic, fallback_delay, rejoin_attempt,
@@ -241,6 +242,8 @@ pub struct WebCallConfig {
   pub maybe_trust_source: Option<Rc<dyn WebTrustSource>>,
   /// Which call status sounds (reconnecting, reconnected, connection lost) play.
   pub status_cues: StatusCues,
+  /// The sounds of people answering, joining and leaving (#2493); `None` plays none.
+  pub maybe_presence: Option<PresenceSetup>,
   /// The microphone is muted from the first frame: nothing of it is sent before a later unmute.
   pub is_muted_at_start: bool,
   /// Where the page serves the AudioWorklet module (`call_web/teamcraft-call-worklet.js`). Pages
@@ -558,6 +561,9 @@ enum Command {
     maybe_max_lines: Option<u16>,
   },
   SetStatusCues(StatusCues),
+  SetPresenceCues(PresenceCues),
+  /// Somebody new waits in the lobby of a meeting this user hosts (#2493).
+  LobbyWaiting,
   /// Starts handing the call's audio to a recording, or stops (e2ee.md §8.3); the engine sends
   /// the signed notice that tells the others, and asks for consent first where the rule says so
   /// (#2115).
@@ -1057,6 +1063,18 @@ impl WebCall {
     let _ = self.command(Command::SetStatusCues(status_cues));
   }
 
+  /// Which presence sounds play from now on, and how loud (#2493).
+  pub fn set_presence_cues(&self, cues: PresenceCues) {
+    // The call already ended if this fails.
+    let _ = self.command(Command::SetPresenceCues(cues));
+  }
+
+  /// Plays the lobby sound for a host, if the settings let it (#2493).
+  pub fn lobby_waiting(&self) {
+    // The call already ended if this fails.
+    let _ = self.command(Command::LobbyWaiting);
+  }
+
   /// Plays the ringback tone at `Some(volume_percent)` while the call rings the other side, or
   /// stops it (`None`). Somebody joining stops it at once without waiting for this (#2492).
   pub fn set_ringback(&self, maybe_volume_percent: Option<u8>) {
@@ -1322,7 +1340,10 @@ async fn run_call(
     quic_jitter: config.jitter,
     resilience: config.resilience,
     maybe_ticket_source: config.maybe_ticket_source.clone(),
-    cues: CuePlayer::new(config.status_cues),
+    cues: match &config.maybe_presence {
+      Some(setup) => CuePlayer::new(config.status_cues).with_presence(setup.tracker(config.engine.user_id)),
+      None => CuePlayer::new(config.status_cues),
+    },
     ringback: RingbackPlayer::default(),
     maybe_recording: None,
     is_ending_lost: false,
@@ -2815,6 +2836,8 @@ impl CallState<'_> {
         engine.subscribe_video(stream_id, Some(max_layer));
       },
       Command::SetStatusCues(status_cues) => self.cues.set_setting(status_cues),
+      Command::SetPresenceCues(cues) => self.cues.set_presence(cues),
+      Command::LobbyWaiting => self.cues.lobby_waiting(),
       Command::Ringback(maybe_volume_percent) => self.ringback.set(maybe_volume_percent),
       Command::Recording(maybe_new) => {
         engine.set_recording(maybe_new.as_ref().map(|(_, rule)| *rule));

@@ -323,6 +323,21 @@ calls-status-sounds-hint = A soft tone repeats while your connection is lost, an
 calls-status-sounds-all = Mine and others' connections
 calls-status-sounds-own-only = Only my connection
 calls-status-sounds-off = Off
+calls-presence-sounds = Join and leave sounds
+calls-presence-sounds-hint = Short, quiet sounds when people come and go in calls and meetings. Your own other devices and the recorder or notetaker make none. Only you hear them.
+calls-presence-answered = Call answered
+calls-presence-answered-hint = When the person you call picks up.
+calls-presence-joined = Someone joins
+calls-presence-left = Someone leaves
+calls-presence-lobby = Someone waits in the lobby
+calls-presence-lobby-hint = In meetings you host.
+calls-presence-volume = Volume
+calls-presence-limit = Join and leave sounds in big calls
+calls-presence-limit-hint = Bigger calls stay quiet.
+calls-presence-limit-option = { $count ->
+    [one] Up to { $count } person
+   *[other] Up to { $count } people
+  }
 calls-ringback = Ringback tone
 calls-ringback-hint = While the other side rings, you hear a soft tone on the call's speakers. It stops as soon as someone answers.
 calls-ringback-volume = Ringback volume

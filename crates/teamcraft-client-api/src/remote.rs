@@ -239,6 +239,13 @@ pub enum CallAction {
   SetStatusSounds {
     sounds: CallStatusSounds,
   },
+  /// Which presence sounds play and how loud (a device setting; also before any call, #2493).
+  SetPresenceSounds {
+    sounds: crate::calls::CallPresenceSounds,
+  },
+  /// Somebody new waits in the lobby of a meeting this user hosts: the running call plays the
+  /// lobby sound (#2493).
+  LobbyWaiting,
   /// The caller's ringback tone (#2492; a setting, also before any call).
   SetRingback {
     tone: RingbackTone,

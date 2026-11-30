@@ -326,6 +326,15 @@ private fun ChatsPage(viewModel: MainViewModel) {
     row { CallStatusSoundsSetting(it) }
     row { CallDirectConnectionsSetting(it) }
   }
+  val presence = rememberPresenceSounds()
+  SettingsGroup(R.string.call_presence_sounds, maybeFooter = stringResource(R.string.call_presence_sounds_footer)) {
+    row { CallPresenceSoundSetting(it, presence, PresenceSound.ANSWERED) }
+    row { CallPresenceSoundSetting(it, presence, PresenceSound.JOINED) }
+    row { CallPresenceSoundSetting(it, presence, PresenceSound.LEFT) }
+    row { CallPresenceSoundSetting(it, presence, PresenceSound.LOBBY) }
+    row { CallPresenceVolumeSetting(it, presence) }
+    row { CallPresenceLimitSetting(it, presence) }
+  }
   SearchPrefetchGroup(viewModel.segmentPrefetch)
 }
 

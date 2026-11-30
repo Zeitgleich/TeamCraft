@@ -137,6 +137,8 @@ impl FakeCalls {
       | CallAction::SetTalking { .. }
       | CallAction::SelectCamera { .. }
       | CallAction::SetStatusSounds { .. }
+      | CallAction::SetPresenceSounds { .. }
+      | CallAction::LobbyWaiting
       | CallAction::SetRingback { .. }
       | CallAction::SetDirectConnections { .. }
       | CallAction::SetCameraQuality { .. }

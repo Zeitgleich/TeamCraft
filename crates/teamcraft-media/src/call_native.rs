@@ -68,6 +68,7 @@ use crate::call_engine::{
   AudioOrigin, CallEngine, CallEngineConfig, CallEngineError, CallEngineEvent, CallStats, EngineOutput,
   OwnPublication, OwnVideoEnd, RecordingAdmission, RecordingConsentRule, VideoSendOutcome, VideoStats,
 };
+use crate::call_presence::{PresenceCues, PresenceSetup};
 use crate::call_recording::RecordingSink;
 use crate::call_resilience::{
   CallTransport, JoinTicket, JoinTicketError, MAX_EARLY_DATAGRAMS, PathMonitor, PathState, QuicRetrySchedule,
@@ -187,6 +188,9 @@ pub struct NativeCallConfig {
   pub maybe_trust_source: Option<Arc<dyn TrustSource>>,
   /// Which call status sounds (reconnecting, reconnected, connection lost) play.
   pub status_cues: StatusCues,
+  /// The sounds of people answering, joining and leaving (#2493); `None` plays none (development
+  /// tools, the bots).
+  pub maybe_presence: Option<PresenceSetup>,
   /// The microphone is muted from the first frame (the user's choice before joining, or a call
   /// that moves on while muted): nothing of it is sent before a later unmute.
   pub is_muted_at_start: bool,
@@ -275,6 +279,9 @@ enum Command {
   StopScreenAudio,
   NetworkChanged,
   SetStatusCues(StatusCues),
+  SetPresenceCues(PresenceCues),
+  /// Somebody new waits in the lobby of a meeting this user hosts (#2493).
+  LobbyWaiting,
   /// The user's "Connect directly in calls" changed during the call (#127).
   DirectConnections(bool),
   /// Starts handing the call's audio to a recording, or stops (e2ee.md §8.3); the engine sends
@@ -462,6 +469,7 @@ impl NativeCallConfig {
       maybe_ticket_source: None,
       maybe_trust_source: None,
       status_cues: StatusCues::default(),
+      maybe_presence: None,
       is_muted_at_start: false,
       maybe_prior_link: None,
       maybe_direct: None,
@@ -801,6 +809,18 @@ impl NativeCall {
     let _ = self.commands.send(Command::SetStatusCues(status_cues));
   }
 
+  /// Which presence sounds play from now on, and how loud (#2493).
+  pub fn set_presence_cues(&self, cues: PresenceCues) {
+    // A closed channel means the call already ended.
+    let _ = self.commands.send(Command::SetPresenceCues(cues));
+  }
+
+  /// Plays the lobby sound for a host, if the settings let it (#2493).
+  pub fn lobby_waiting(&self) {
+    // A closed channel means the call already ended.
+    let _ = self.commands.send(Command::LobbyWaiting);
+  }
+
   /// Plays the ringback tone at `Some(volume_percent)` while the call rings the other side, or
   /// stops it (`None`). Somebody joining stops it at once without waiting for this (#2492).
   pub fn set_ringback(&self, maybe_volume_percent: Option<u8>) {
@@ -951,7 +971,7 @@ async fn run_call(
       next_publication,
       ..VideoState::default()
     },
-    cues: CuePlayer::new(config.status_cues),
+    cues: cue_player(&config),
     ringback: RingbackPlayer::default(),
     direct: DirectSender::default(),
   };
@@ -1229,6 +1249,8 @@ async fn run_call(
             }
           },
           Some(Command::SetStatusCues(status_cues)) => sinks.cues.set_setting(status_cues),
+          Some(Command::SetPresenceCues(cues)) => sinks.cues.set_presence(cues),
+          Some(Command::LobbyWaiting) => sinks.cues.lobby_waiting(),
           Some(Command::Ringback(maybe_volume_percent)) => sinks.ringback.set(maybe_volume_percent),
           Some(Command::DirectConnections(does_allow)) => {
             if let Some(direct) = maybe_direct.as_mut() {
@@ -1955,6 +1977,15 @@ impl SwitchBack {
 /// `switch` with `secret`. The SFU's `switched` makes it the call's; a refusal, or no answer within
 /// [`ResilienceConfig::switch_answer_timeout`], keeps the call where it is. Media may come before the
 /// answer (the SFU sends it on the new link at once): it goes back with the link.
+/// The call's sound player: the status sounds, and the presence sounds where the app set them up.
+fn cue_player(config: &NativeCallConfig) -> CuePlayer {
+  let player = CuePlayer::new(config.status_cues);
+  match &config.maybe_presence {
+    Some(setup) => player.with_presence(setup.tracker(config.engine.user_id)),
+    None => player,
+  }
+}
+
 async fn try_switch(
   sfu_url: &str,
   certificate_hashes: &[[u8; 32]],

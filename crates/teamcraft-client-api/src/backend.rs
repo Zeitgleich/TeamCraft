@@ -1467,6 +1467,12 @@ pub trait CallBackend {
   fn leave_call_everywhere(&self, _conversation: ConversationId) {}
   /// Which call status sounds play on this device, for this and later calls.
   fn set_call_status_sounds(&self, _sounds: CallStatusSounds) {}
+  /// Which sounds play on this device when people answer, join or leave a call, or wait in a
+  /// meeting's lobby, and how loud (#2493), for this and later calls.
+  fn set_call_presence_sounds(&self, _sounds: crate::calls::CallPresenceSounds) {}
+  /// Somebody new waits in the lobby of a meeting this user hosts: the running call plays the
+  /// lobby sound, if the presence sounds let it (#2493).
+  fn call_lobby_waiting(&self) {}
   /// The caller's ringback tone on this device (#2492), for this and later calls.
   fn set_call_ringback(&self, _tone: crate::calls::RingbackTone) {}
   /// Whether calls of this device may connect directly to the other device of a 1:1 call (#127,

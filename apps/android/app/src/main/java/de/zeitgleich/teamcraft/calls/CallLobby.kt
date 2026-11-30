@@ -31,6 +31,8 @@ import uniffi.teamcraft_ffi.TeamCraftException
 class CallLobby(
   private val core: CoreRepository,
   private val scope: CoroutineScope,
+  /** Somebody new waits, after the first reading of this call's lobby (#2493). */
+  private val onArrival: () -> Unit = {},
 ) {
   private val current = MutableStateFlow<MeetingLobby?>(null)
   private val deciding = MutableStateFlow<LobbyDeciding>(LobbyDeciding.Idle)
@@ -51,7 +53,10 @@ class CallLobby(
     try {
       val read = withContext(Dispatchers.Default) { core.core().meetingLobby(conversationId) }
       if (call != generation) return
+      val maybeBefore = current.value?.people?.map { it.userId }?.toSet()
       current.value = read
+      // The first reading is who already waits, not news.
+      if (maybeBefore != null && read != null && read.people.any { it.userId !in maybeBefore }) onArrival()
       if (read != null && isWaitingForKeyCode(read)) retryForKeyCodes(conversationId, call)
     } catch (error: TeamCraftException) {
       Log.w(TAG, "the meeting's lobby could not be read", error)

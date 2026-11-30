@@ -1354,6 +1354,8 @@ pub(crate) fn connect_calls(state: AppState) {
       },
       CallEvent::StopScreenShare => backend.stop_screen_share(),
       CallEvent::StatusSounds(sounds) => backend.set_call_status_sounds(sounds),
+      CallEvent::PresenceSounds(sounds) => backend.set_call_presence_sounds(sounds),
+      CallEvent::LobbyWaiting => backend.call_lobby_waiting(),
       CallEvent::Ringback(tone) => backend.set_call_ringback(tone),
       CallEvent::DirectConnections(is_allowed) => backend.set_call_direct_connections(is_allowed),
       CallEvent::CameraQuality(quality) => backend.set_camera_quality(quality),
@@ -1369,6 +1371,16 @@ pub(crate) fn connect_calls(state: AppState) {
     }
     sounds
   });
+  // The presence sounds likewise (#2493).
+  Effect::new(
+    move |previous: Option<teamcraft_client_api::calls::CallPresenceSounds>| {
+      let sounds = state.settings.prefs.with(|prefs| prefs.calls.presence_sounds);
+      if previous != Some(sounds) {
+        call.emit(CallEvent::PresenceSounds(sounds));
+      }
+      sounds
+    },
+  );
   // The ringback tone likewise (#2492): at start and on every change.
   Effect::new(move |previous: Option<RingbackTone>| {
     let tone = state.settings.prefs.with(|prefs| prefs.calls.ringback_tone());

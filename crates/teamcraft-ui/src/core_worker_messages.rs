@@ -89,6 +89,9 @@ pub(crate) struct PreparedCallJson {
   pub(crate) device_id: DeviceId,
   /// [`teamcraft_crypto::identity::VerifiedDevice::to_bytes_verified`] of each.
   pub(crate) devices: Vec<Base64Bytes>,
+  /// The recorder and notetaker bots: they come and go silently (#2493).
+  #[serde(default)]
+  pub(crate) bot_users: Vec<UserId>,
 }
 
 /// [`FailureKind`] as far as the core's background commands report it.

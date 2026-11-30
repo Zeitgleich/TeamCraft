@@ -131,7 +131,9 @@ class CallController(
   val hosts = CallHosts(core, scope)
 
   /** The lobby of the call's meeting, for its hosts (#1859). */
-  val lobby = CallLobby(core, scope)
+  // Somebody new waits in the lobby of a meeting this user hosts: the call plays the lobby sound
+  // on its own audio route (#2493), if the setting lets it.
+  val lobby = CallLobby(core, scope) { maybeSession?.lobbyWaiting() }
 
   /** The call this device is in, as the engine reports it; `null` when idle. */
   val callState: StateFlow<CallStateInfo?> = state
@@ -186,6 +188,7 @@ class CallController(
     core.core().setCallListener(Listener())
     moves.start()
     followDirectSetting()
+    followPresenceSounds()
     isStarted = true
   }
 
@@ -194,6 +197,15 @@ class CallController(
     scope.launch {
       CallSoundPrefs.directAllowedChanges.collect { maybeAllowed ->
         if (maybeAllowed != null) core.core().setCallDirectConnections(maybeAllowed)
+      }
+    }
+  }
+
+  /** The presence sounds' settings changed: a running call follows at once (#2493). */
+  private fun followPresenceSounds() {
+    scope.launch {
+      CallSoundPrefs.presenceSoundsChanges.collect { maybeSounds ->
+        if (maybeSounds != null) maybeSession?.setPresenceSounds(maybeSounds)
       }
     }
   }
@@ -831,6 +843,7 @@ class CallController(
     maybeSession = session
     val soundPrefs = CallSoundPrefs.prefs(context)
     session.setStatusSounds(soundPrefs.statusSounds)
+    session.setPresenceSounds(soundPrefs.presenceSounds)
     session.setRingback(soundPrefs.isRingbackOn, soundPrefs.ringbackVolumePercent.toUByte())
     session.setVideoListener(Video())
     wantsCamera.value = options.isCameraOn

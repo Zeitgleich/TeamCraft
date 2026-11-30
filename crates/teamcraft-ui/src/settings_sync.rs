@@ -156,6 +156,7 @@ synced_prefs! {
   "calls.mirror_self_view" => calls.mirror_self_view,
   "calls.push_to_talk" => calls.push_to_talk,
   "calls.status_sounds" => calls.status_sounds,
+  "calls.presence_sounds" => calls.presence_sounds,
   "calls.plays_ringback" => calls.plays_ringback,
   "calls.small_window" => calls.small_window,
   "calls.direct_connections" => calls.direct_connections,

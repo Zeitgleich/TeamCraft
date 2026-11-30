@@ -92,6 +92,8 @@ pub mod call_cues;
 pub mod call_engine;
 #[cfg(feature = "native")]
 pub mod call_native;
+#[cfg(feature = "dave")]
+pub mod call_presence;
 #[cfg(feature = "native")]
 pub mod call_recording;
 #[cfg(feature = "dave")]

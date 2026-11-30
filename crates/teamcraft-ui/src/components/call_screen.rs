@@ -497,6 +497,16 @@ pub fn CallScreen(request: CallRequest) -> impl IntoView {
         .unwrap_or_default()
     })
   });
+  // Somebody new in the lobby of a meeting this user hosts: the call plays the lobby sound (#2493),
+  // as the announcer says it. Who already waited when the screen opened is no news.
+  Effect::new(move |maybe_known: Option<std::collections::BTreeSet<UserId>>| {
+    let waiting: std::collections::BTreeSet<UserId> =
+      announced_lobby.get().into_iter().map(|(user, _)| user).collect();
+    if maybe_known.is_some_and(|known| waiting.iter().any(|user| !known.contains(user))) {
+      call.emit(CallEvent::LobbyWaiting);
+    }
+    waiting
+  });
   let announced_phases = Signal::derive(move || {
     vec![
       (is_connecting.get(), "call-connecting"),
