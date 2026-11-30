@@ -576,7 +576,7 @@ fn now_unix() -> i64 {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 // Test helpers outside `#[test]` functions panic on failure like the tests themselves.
 #[allow(clippy::unwrap_used)]
-mod tests {
+pub(crate) mod tests {
   use base64::Engine as _;
   use base64::engine::general_purpose::URL_SAFE_NO_PAD;
   use serde_json::Value;
@@ -1099,7 +1099,7 @@ mod tests {
   }
 
   /// `unix` as an IMF-fixdate.
-  fn http_date(unix: i64) -> String {
+  pub(crate) fn http_date(unix: i64) -> String {
     let days = unix.div_euclid(86_400);
     let seconds = unix.rem_euclid(86_400);
     // civil_from_days, the inverse of `days_from_civil`.

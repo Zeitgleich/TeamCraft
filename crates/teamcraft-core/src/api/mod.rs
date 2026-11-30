@@ -14,6 +14,7 @@ mod http;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod proxy;
 mod read_only;
+mod server_clock;
 #[cfg(not(target_arch = "wasm32"))]
 mod tls;
 #[cfg(target_arch = "wasm32")]
@@ -39,6 +40,7 @@ pub use http::{
 #[cfg(not(target_arch = "wasm32"))]
 pub use http::{NativeSocket, open_call_socket};
 pub use read_only::ReadOnlyApi;
+pub use server_clock::ServerClockOffset;
 use teamcraft_proto::{
   AddConversationMemberRequest, AddSpaceMemberRequest, AdminJoinRequestResponse, ClaimKeyPackagesRequest,
   ClaimKeyPackagesResponse, ConversationId, ConversationMemberResponse, ConversationResponse,
@@ -811,6 +813,11 @@ pub trait ServerApi {
   /// The session's tokens from the identity provider, for role signing (e2ee.md §3.1.3). `None` where
   /// there is no such session (a local account, an app that doesn't hand them over).
   fn provider_tokens(&self) -> Option<ProviderTokens> {
+    None
+  }
+  /// How far the server's clock runs ahead of this device's system clock, from the `Date` of its
+  /// newest answer (robustness.md, "Time"); `None` before any answer named one.
+  fn server_clock_offset_ms(&self) -> Option<i64> {
     None
   }
   /// Asks the app to get a new ID token soon: the attribute it should name was just written.

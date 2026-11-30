@@ -2750,7 +2750,12 @@ clock, or a skewed clock would split the group. The roster freshness (admin.md Â
 server's time of the commit (its queue ID), and a device's removal time for refusing its later
 messages is the removal commit's time, compared with the server's time of each message. A server can
 stretch a stale roster's freshness only by back-dating its IDs, which every client also shows as
-message times. A device's own decision to commit still uses its own clock.
+message times. What a device decides by itself about the roster (its own commits, the admin actions
+it offers, an owner's re-signing) and the signing time it puts on a roster or policy use the server's
+time as the device knows it (`Client::server_now_ms`, #2478): its clock moved by the offset in the
+`Date` of the server's answers, and never before the newest server time it saw (its queue cursors).
+Without a `Date` yet, its own clock under that floor. A `Date` gives a hostile server nothing the
+queue IDs don't: it decides the members' time of every commit already.
 
 **Outbox after catch-up.** After every new gateway connection the outbox sends into a conversation
 only after its MLS queue was caught up, so an offline message never goes out under a key that a member

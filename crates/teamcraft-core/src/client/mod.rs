@@ -1382,6 +1382,20 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     self.clock.now_ms()
   }
 
+  /// The server's time now as well as this device knows it (robustness.md, "Time"): its own clock
+  /// moved by the offset the server's answers named (`Date`), and never before the newest server
+  /// time it saw. What the members judge at the server's time, the signed roster's freshness above
+  /// all (e2ee.md §3.1), this device judges at this, so a clock days off neither refuses a fresh
+  /// roster nor trusts a stale one. Before any answer, the device's own clock (still floored).
+  pub(crate) fn server_now_ms(&self) -> i64 {
+    let now_ms = self.now_ms();
+    let estimate_ms = self
+      .api
+      .server_clock_offset_ms()
+      .map_or(now_ms, |offset_ms| now_ms.saturating_add(offset_ms));
+    estimate_ms.max(self.newest_server_ms())
+  }
+
   /// The newest server time this device saw, from its MLS cursors; `i64::MIN` before any. A limit
   /// judged at the later of this and [`Self::now_ms`] can't be stretched by a clock running behind.
   pub(crate) fn newest_server_ms(&self) -> i64 {

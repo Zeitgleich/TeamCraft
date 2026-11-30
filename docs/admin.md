@@ -107,7 +107,9 @@ could add itself to every channel.
   is older than the accepted age (default 30 days, a client setting), admins have no authority on that
   client until an owner re-signs. A server that holds back a demotion gains at most that long. For
   commits the age is judged at the server's time of the commit, so every member decides the same way
-  whatever its clock shows (e2ee.md §4.6).
+  whatever its clock shows (e2ee.md §4.6). What a client judges by itself (its own commits, the admin
+  actions it offers, when an owner's client re-signs) and the roster's signing time use the server's
+  time as the client knows it, not its own clock, so a device days off agrees with the members.
 - **Never without an owner.** A roster must name at least one owner with a usable identity key:
   nobody could sign the next roster or policy otherwise. Owners' clients refuse to sign such a
   roster (`last_owner`), the server refuses to store one, and every client refuses to apply one even

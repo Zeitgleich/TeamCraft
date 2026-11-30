@@ -224,7 +224,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   fn make_strict_view(&mut self, conversation: ConversationId) -> Result<StrictView, CoreError> {
     let has_group = self.has_group(conversation)?;
     let workspace = self.workspace()?;
-    let (mut workspace_signers, _) = self.fresh_admins(&workspace, self.now_ms());
+    let (mut workspace_signers, _) = self.fresh_admins(&workspace, self.server_now_ms());
     workspace_signers.sort();
     workspace_signers.dedup();
     let maybe_stop = self.strict_stop(conversation)?.map(|stop| StrictViewStop {

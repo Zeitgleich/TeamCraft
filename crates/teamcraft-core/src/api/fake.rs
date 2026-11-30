@@ -405,6 +405,9 @@ struct State {
   refuses_custom_statuses: bool,
   /// How far the server's clock runs ahead of the system clock ([`FakeServer::advance_clock`]).
   clock_offset_ms: i64,
+  /// The offset the answers' `Date` names against the device's clock
+  /// ([`FakeServer::report_clock_offset`]); `None`, like answers without one, by default.
+  maybe_reported_clock_offset_ms: Option<i64>,
   /// Users whose conversation list answers only after this long (a slow server in a big sync).
   conversation_list_delays: HashMap<UserId, std::time::Duration>,
   /// The resume window `ready` names; `None` like a server before 1.0.24. Sessions still expire
@@ -1457,6 +1460,12 @@ impl FakeServer {
     let by_ms = i64::try_from(by.as_millis()).unwrap_or(i64::MAX);
     let mut state = self.lock();
     state.clock_offset_ms = state.clock_offset_ms.saturating_add(by_ms);
+  }
+
+  /// From now on the answers' `Date` says the server's clock runs `offset_ms` ahead of the
+  /// device's (behind for a negative one): a device whose clock is off by `-offset_ms`.
+  pub fn report_clock_offset(&self, offset_ms: i64) {
+    self.lock().maybe_reported_clock_offset_ms = Some(offset_ms);
   }
 
   /// The next `count` space / channel creations are made, but the answer never reaches the client.
@@ -6584,6 +6593,10 @@ impl ServerApi for FakeServerApi {
       Ok(())
     })?;
     Ok(SendScheduledMessageResponse { message })
+  }
+
+  fn server_clock_offset_ms(&self) -> Option<i64> {
+    self.server.lock().maybe_reported_clock_offset_ms
   }
 
   fn provider_tokens(&self) -> Option<super::ProviderTokens> {

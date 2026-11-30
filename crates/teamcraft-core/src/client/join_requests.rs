@@ -208,7 +208,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   /// judged like the members' clients judge commits (admin.md §2.3, freshness).
   fn is_fresh_admin(&self, workspace: &WorkspaceState, user: UserId) -> bool {
     let max_age_ms = i64::try_from(self.settings.workspace_max_age.as_millis()).unwrap_or(i64::MAX);
-    workspace.is_admin(user) && workspace.is_roster_fresh(self.now_ms(), max_age_ms)
+    workspace.is_admin(user) && workspace.is_roster_fresh(self.server_now_ms(), max_age_ms)
   }
 }
 

@@ -93,7 +93,7 @@ use super::dpop::{
 use super::web_socket::{BrowserSocket, SocketFrame};
 use super::{
   ApiError, DetachedDownload, DetachedPart, DetachedRequest, GatewayConnection, Interception,
-  RendezvousConnection, RendezvousFrame, ServerApi,
+  RendezvousConnection, RendezvousFrame, ServerApi, ServerClockOffset,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use super::{DetachedRange, RangedBlob};
@@ -195,6 +195,8 @@ pub struct HttpServerApi<T> {
   /// Set once `/enrollment` answered a bare 404 (a server from before the endpoint): later calls
   /// go to the single endpoints directly instead of probing first.
   lacks_enrollment_endpoint: AtomicBool,
+  /// The server's clock as its answers' `Date` names it; shared by the handles on this server.
+  server_clock: Arc<ServerClockOffset>,
 }
 
 /// What `GET /users/{id}/enrollment` answered.
@@ -216,6 +218,7 @@ impl<T: AccessTokenSource> HttpServerApi<T> {
       base_url,
       tokens,
       lacks_enrollment_endpoint: AtomicBool::new(false),
+      server_clock: Arc::new(ServerClockOffset::new()),
       #[cfg(target_arch = "wasm32")]
       maybe_write_barrier: None,
     }
@@ -244,6 +247,7 @@ impl<T: AccessTokenSource> HttpServerApi<T> {
       base_url: self.base_url.clone(),
       tokens: self.tokens.clone(),
       lacks_enrollment_endpoint: AtomicBool::new(self.lacks_enrollment_endpoint.load(Ordering::Relaxed)),
+      server_clock: Arc::clone(&self.server_clock),
       #[cfg(target_arch = "wasm32")]
       maybe_write_barrier: self.maybe_write_barrier.clone(),
     }
@@ -317,11 +321,15 @@ impl<T: AccessTokenSource> HttpServerApi<T> {
   /// proof refused for them is made again once, never more (e2ee.md §3.1.2).
   async fn call(&self, request: RequestBuilder) -> Result<Response, ApiError> {
     let Some(prover) = self.tokens.dpop_prover() else {
-      return send_api(request).await;
+      return send_api_noting(request, |headers| note_server_date(&self.server_clock, headers)).await;
     };
     let maybe_again = request.try_clone();
     let mut learned = Learned::default();
-    let outcome = send_api_noting(request, |headers| learned = note_answer(&prover, headers)).await;
+    let outcome = send_api_noting(request, |headers| {
+      note_server_date(&self.server_clock, headers);
+      learned = note_answer(&prover, headers);
+    })
+    .await;
     let (Err(error), Some(again)) = (&outcome, maybe_again) else {
       return outcome;
     };
@@ -334,6 +342,7 @@ impl<T: AccessTokenSource> HttpServerApi<T> {
     }
     let again = with_new_proof(again, &prover).await?;
     send_api_noting(again, |headers| {
+      note_server_date(&self.server_clock, headers);
       note_answer(&prover, headers);
     })
     .await
@@ -1769,6 +1778,10 @@ impl<T: AccessTokenSource> ServerApi for HttpServerApi<T> {
       .await
   }
 
+  fn server_clock_offset_ms(&self) -> Option<i64> {
+    self.server_clock.offset_ms()
+  }
+
   fn provider_tokens(&self) -> Option<super::ProviderTokens> {
     let id_token = self.tokens.id_token()?;
     let access_token = self.tokens.access_token().ok()?;
@@ -2312,6 +2325,14 @@ fn note_answer(prover: &DpopProver, headers: &reqwest::header::HeaderMap) -> Lea
     maybe_nonce: text(DPOP_NONCE_HEADER),
     maybe_date: text(reqwest::header::DATE.as_str()).filter(|_| !is_from_a_cache(text("age"))),
   })
+}
+
+/// Takes in an answer's `Date` for the server's clock, unless a cache on the way kept it.
+fn note_server_date(clock: &ServerClockOffset, headers: &reqwest::header::HeaderMap) {
+  let text = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
+  if let Some(date) = text(reqwest::header::DATE.as_str()).filter(|_| !is_from_a_cache(text("age"))) {
+    clock.note_date(date);
+  }
 }
 
 /// `request` with a new proof in place of the one it was sent with.
@@ -3514,6 +3535,7 @@ mod tests {
 
     use super::*;
     use crate::api::dpop::SoftwareDpopSigner;
+    use crate::clock::{Clock, SystemClock};
 
     const CHALLENGE: &str =
       r#"{"error_code":"use_dpop_nonce","message":"the DPoP proof needs the current nonce"}"#;
@@ -3631,6 +3653,33 @@ mod tests {
       assert!(!prover.has_nonce());
     }
 
+    /// Issue #2478: the server's own answer sets the server clock, with or without a proof; a
+    /// captive portal's doesn't.
+    #[tokio::test]
+    async fn the_servers_date_sets_the_server_clock_and_a_portals_doesnt() {
+      let ahead_secs = 3 * 86_400;
+      let date = crate::api::dpop::tests::http_date(SystemClock.now_ms() / 1_000 + ahead_secs);
+      let server = scripted(move |_| {
+        format!("HTTP/1.1 404 Not Found\r\ndate: {date}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+      })
+      .await;
+      let unbound = HttpServerApi::new(server.url.as_str(), StaticToken("unbound".to_owned()));
+      assert_reads_the_date(&unbound, ahead_secs).await;
+      assert_reads_the_date(&bound_api(&server.url), ahead_secs).await;
+
+      let portal = scripted(|_| {
+        let body = "<html>sign in</html>";
+        format!(
+          "HTTP/1.1 200 OK\r\ndate: Sun, 06 Nov 2011 08:49:37 GMT\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+          body.len()
+        )
+      })
+      .await;
+      let api = HttpServerApi::new(portal.url.as_str(), StaticToken("unbound".to_owned()));
+      api.me().await.unwrap_err();
+      assert_eq!(api.server_clock_offset_ms(), None);
+    }
+
     struct Scripted {
       url: String,
       count: Arc<AtomicUsize>,
@@ -3666,6 +3715,14 @@ mod tests {
       Arc::new(DpopProver::new(Arc::new(SoftwareDpopSigner::new(
         DpopSigningKey::generate(),
       ))))
+    }
+
+    /// `api`'s first answer names a server clock `ahead_secs` ahead.
+    async fn assert_reads_the_date<T: AccessTokenSource>(api: &HttpServerApi<T>, ahead_secs: i64) {
+      assert_eq!(api.server_clock_offset_ms(), None);
+      api.me().await.unwrap_err();
+      let offset_ms = api.server_clock_offset_ms().unwrap();
+      assert!((offset_ms - ahead_secs * 1_000).abs() <= 2_000, "{offset_ms}");
     }
 
     fn bound_api(url: &str) -> HttpServerApi<ProvenToken> {

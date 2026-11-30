@@ -263,7 +263,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       }
       .sign(&self.account.device, &self.account.certificate)
       .map_err(MlsError::from)?;
-      let authority = self.group_authority(conversation, self.now_ms())?;
+      let authority = self.group_authority(conversation, self.server_now_ms())?;
       let group = self
         .groups
         .get_mut(&conversation)
@@ -472,7 +472,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       .role_of(convert::user(me))
       .is_some_and(|role| role.role == StrictRoleKind::Admin);
     let workspace = self.workspace()?;
-    let (admins, _) = self.fresh_admins(&workspace, self.now_ms());
+    let (admins, _) = self.fresh_admins(&workspace, self.server_now_ms());
     if is_admin || admins.contains(&me) {
       return Ok(0);
     }
@@ -967,7 +967,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   /// workspace owner or admin of a fresh roster.
   fn welcome_authority(&self) -> Result<WorkspaceAuthority, CoreError> {
     let workspace = self.workspace()?;
-    let (admins, roster) = self.fresh_admins(&workspace, self.now_ms());
+    let (admins, roster) = self.fresh_admins(&workspace, self.server_now_ms());
     Ok(
       WorkspaceAuthority::new(Vec::new(), admins, workspace.policy.admin_self_join.clone())
         .with_roster(roster),
