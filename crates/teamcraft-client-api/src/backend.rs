@@ -1467,6 +1467,8 @@ pub trait CallBackend {
   fn leave_call_everywhere(&self, _conversation: ConversationId) {}
   /// Which call status sounds play on this device, for this and later calls.
   fn set_call_status_sounds(&self, _sounds: CallStatusSounds) {}
+  /// The caller's ringback tone on this device (#2492), for this and later calls.
+  fn set_call_ringback(&self, _tone: crate::calls::RingbackTone) {}
   /// Whether calls of this device may connect directly to the other device of a 1:1 call (#127,
   /// the setting "Connect directly in calls"), for this and later calls. Apps whose calls always go
   /// through the SFU (the browser) ignore it.

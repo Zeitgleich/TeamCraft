@@ -739,8 +739,11 @@ history, and replacing that one only updates the history entry, without a popup 
 | macOS    | `UNUserNotificationCenter` (bundled)   | yes               | yes     | yes                             | yes; dock bounce                          | attachment                            |
 | Web      | service worker registration, else page | yes               | yes     | no (browsers have none)         | yes, in the tab that runs the calls¹      | `icon` (`data:` URL)                  |
 
-¹ Browsers play sound only in a tab the user has interacted with; a tab untouched since it loaded
-shows the incoming call card and the notification without the ringtone.
+¹ Only the tab that shows the account's notifications rings (several tabs ring once), at the
+ringtone volume, on the browser's own output. Browsers play sound only in a tab the user has
+interacted with; a tab untouched since it loaded shows the incoming call card and the notification
+without the ringtone. Before #2492 the browser never rang at all: only the desktop watched for
+ringing calls.
 
 ² See "Pictures" below. The notification plugin (the fallback) shows none.
 
@@ -844,11 +847,16 @@ device setting like the desktop level and the ringtone; one value for every kind
 and a field of the same type per kind (direct messages, mentions, channels) can follow. On the phones
 the system settings choose the sound (Android channels).
 
-**Calls (desktop).** A ringing call follows the rules of a direct message from the caller: a muted
+**Calls (desktop and browser).** A ringing call follows the rules of a direct message from the caller: a muted
 conversation, the level "nothing" and do-not-disturb (except people on the allow list) keep it to the
-in-app card. Otherwise the ringtone plays (setting `plays_ringtone`, default on; a synthesized
-electric-piano arpeggio from `teamcraft_media::ringtone` on the default output; not during another
-call; not while the desktop's own do-not-disturb is on, where the OS tells: GNOME, KDE; Windows through `SHQueryUserNotificationState` (full-screen app, presentation mode, quiet time/Focus assist); macOS through `INFocusStatusCenter`, only when the build carries the Focus Status capability and the user allowed it at "Turn on"; an unanswered question never silences). With the
+in-app card. A call in a conversation this device doesn't know yet (a new direct message still
+syncing) rings as an unmuted one would: nothing can have muted it. Otherwise the ringtone plays (setting `plays_ringtone`, default on; volume
+`ringtone_volume_percent`; a synthesized
+electric-piano arpeggio from `teamcraft_media::ringtone`; on the desktop on the speakers chosen for
+calls, the default output or both (`ringtone_output`, default the call speakers), where a chosen
+device that is gone or stops playing mid-ring (a Bluetooth headset switched off) gives way to the
+default output within a second; not during another
+call; not while the desktop's own do-not-disturb is on, where the OS tells: GNOME (only in a GNOME session), KDE; Windows through `SHQueryUserNotificationState` (full-screen app, presentation mode, quiet time/Focus assist); macOS through `INFocusStatusCenter`, only when the build carries the Focus Status capability and the user allowed it at "Turn on"; an unanswered question never silences). With the
 window not in front (minimised, hidden to the tray, behind other windows), also when it leaves the
 front while the call rings, the call shows outside it and the window asks for attention: as the
 incoming-call window (setting `shows_call_window`, default on), a small borderless window above all
@@ -865,7 +873,19 @@ the notification's buttons reach the page as the same notification action. All o
 ringing on this device: answered here or on another device (the user is in the roster), declined
 here, answered by someone else (group calls), cancelled or timed out. A call nobody answered and the
 user did not decline here leaves a "missed call" notification with Call back, under the direct-message
-rules again. Names appear only where the lock-screen policy allows sender names.
+rules again. Names appear only where the lock-screen policy allows sender names. Declining stops the
+ring only on the device that declined; the server doesn't hear of it yet (#2500).
+
+**Ringback tone (#2492).** While the user's own call rings the other side, with nobody but their own
+devices in it, the caller hears a soft 425 Hz tone (one second on, three off) from
+`teamcraft_media::ringback`, mixed into the call's playback, so it takes the call's audio route and
+is never sent. It stops within one 20 ms frame, with a short fade, when another device joins the call
+(the engine's own event, before the gateway's update arrives) or the ring ends; a ring that ends
+unanswered leaves with the hang-up tone and "No answer" as before. Setting `calls.plays_ringback`
+(default on, follows the account) and `calls.ringback_volume_percent` (default 100, this device);
+Android keeps both on the device; the app passes them with `CallSession::set_ringback`. The
+desktop shell, the browser's call module and the mobile bindings each decide when it plays from the
+gateway's ringing (`CallView::is_ringing_out` on desktop and web, the FFI call hub on mobile).
 
 **Small call window (desktop, #2077).** During a call, while the main window is away (minimized,
 hidden to the tray or without the focus behind other windows), a small borderless window above all

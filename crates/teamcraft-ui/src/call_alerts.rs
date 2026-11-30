@@ -144,6 +144,17 @@ pub fn decide_ring(input: &RingInput, wants_ringtone: bool) -> Option<RingDecisi
   })
 }
 
+/// A ringing call in a conversation this device doesn't know yet (a new direct message still
+/// syncing): nothing can have muted it, so it rings as an unmuted one would. A missed call costs
+/// more than an unwanted ring (#2492).
+pub fn decide_ring_unknown(is_window_in_front: bool, wants_ringtone: bool) -> RingDecision {
+  RingDecision {
+    shows_notification: !is_window_in_front,
+    plays_ringtone: wants_ringtone,
+    requests_attention: !is_window_in_front,
+  }
+}
+
 /// Why a missed call stays quiet, if it does: the same rules as a direct message from the caller.
 pub fn decide_missed(input: &RingInput) -> Decision {
   decide(&as_message(input))
@@ -311,6 +322,16 @@ mod tests {
           requests_attention: false,
         })
       );
+    }
+
+    #[test]
+    fn a_call_in_a_conversation_not_synced_yet_still_rings() {
+      assert_eq!(
+        Some(decide_ring_unknown(false, true)),
+        decide_ring(&input(&NotificationPrefs::default(), false), true)
+      );
+      assert!(!decide_ring_unknown(true, false).plays_ringtone);
+      assert!(!decide_ring_unknown(true, true).shows_notification);
     }
 
     #[test]

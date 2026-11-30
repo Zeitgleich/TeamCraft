@@ -814,6 +814,26 @@ pub fn AudioVideoSection() -> impl IntoView {
           })
         />
       })}
+      <SwitchRow
+        label="calls-ringback"
+        hint="calls-ringback-hint"
+        value=Signal::derive(move || calls.get().plays_ringback)
+        on_change=Callback::new(move |value: bool| prefs.update(|all| all.calls.plays_ringback = value))
+      />
+      <SelectRow
+        label="calls-ringback-volume"
+        options=["25", "50", "75", "100"]
+          .into_iter()
+          .map(|percent| (percent.to_owned(), format!("calls-ringback-volume-{percent}")))
+          .collect()
+        is_disabled=Signal::derive(move || !calls.get().plays_ringback)
+        value=Signal::derive(move || calls.get().ringback_volume_percent.to_string())
+        on_change=Callback::new(move |value: String| {
+          if let Ok(percent) = value.parse::<u8>() {
+            prefs.update(|all| all.calls.ringback_volume_percent = percent);
+          }
+        })
+      />
       <SelectRow
         label="calls-status-sounds"
         hint="calls-status-sounds-hint"

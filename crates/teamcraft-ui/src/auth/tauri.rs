@@ -559,21 +559,35 @@ pub async fn withdraw_tags(tags: &[NotificationTag]) {
   close_service_worker_notifications(&tags).await;
 }
 
-/// Starts or stops the ringtone of an incoming call: in the desktop shell, or in the page.
-/// `speaker_id` is the call speakers chosen in the settings (empty: the default output) and
-/// `volume_percent` the ringtone volume; the browser's ringtone ignores both.
-pub async fn set_ringtone(is_ringing: bool, speaker_id: String, volume_percent: u8) {
+/// How the ringtone of an incoming call plays.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ringtone {
+  /// The call speakers chosen in the settings; empty: the default output.
+  pub speaker_id: String,
+  pub volume_percent: u8,
+  /// Desktop: the call speakers, the default output or both (#2492). The browser plays on its own
+  /// output.
+  pub output: teamcraft_client_api::calls::RingtoneOutput,
+}
+
+/// Starts (`Some`) or stops (`None`) the ringtone of an incoming call: in the desktop shell, or in
+/// the page.
+pub async fn set_ringtone(maybe_ringtone: Option<Ringtone>) {
   if !is_available() {
     // The browser rings in the page, in the tab that runs the calls.
     #[cfg(target_arch = "wasm32")]
-    crate::web_calls::set_ringing(is_ringing);
+    crate::web_calls::set_ringing(maybe_ringtone.as_ref().map(|ringtone| ringtone.volume_percent));
     return;
   }
-  let args = serde_json::json!({
-    "is_ringing": is_ringing,
-    "maybe_speakers": Some(speaker_id).filter(|id| !id.is_empty()),
-    "volume_percent": volume_percent,
-  });
+  let args = match &maybe_ringtone {
+    Some(ringtone) => serde_json::json!({
+      "is_ringing": true,
+      "maybe_speakers": Some(ringtone.speaker_id.as_str()).filter(|id| !id.is_empty()),
+      "volume_percent": ringtone.volume_percent,
+      "output": ringtone.output,
+    }),
+    None => serde_json::json!({ "is_ringing": false }),
+  };
   if let Err(error) = call::<()>("set_ringtone", &args).await {
     tracing::debug!(%error, "could not switch the ringtone");
   }

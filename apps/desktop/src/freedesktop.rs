@@ -588,17 +588,31 @@ fn launcher_properties(count: u32) -> HashMap<&'static str, Value<'static>> {
   ])
 }
 
-/// GNOME's do-not-disturb: `show-banners` off in `org.gnome.desktop.notifications`. Other desktops
-/// don't have the schema.
+/// GNOME's do-not-disturb: `show-banners` off in `org.gnome.desktop.notifications`. Only in a GNOME
+/// session: other desktops may have the schema installed too, with a value left from an old GNOME
+/// session that would silence every call there (#2492).
 fn gnome_hides_banners() -> bool {
   use gtk::gio;
   use gtk::gio::prelude::SettingsExt;
+
+  if !is_gnome_session(std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref()) {
+    return false;
+  }
 
   const SCHEMA: &str = "org.gnome.desktop.notifications";
   let has_schema = gio::SettingsSchemaSource::default()
     .and_then(|source| source.lookup(SCHEMA, true))
     .is_some_and(|schema| schema.has_key("show-banners"));
   has_schema && !gio::Settings::new(SCHEMA).boolean("show-banners")
+}
+
+/// Whether `XDG_CURRENT_DESKTOP` (a colon-separated list, `ubuntu:GNOME`) names GNOME.
+fn is_gnome_session(maybe_current_desktop: Option<&str>) -> bool {
+  maybe_current_desktop.is_some_and(|desktops| {
+    desktops
+      .split(':')
+      .any(|desktop| desktop.eq_ignore_ascii_case("gnome"))
+  })
 }
 
 /// GNOME (Mutter): milliseconds since the last input, on X11 and Wayland.
@@ -767,6 +781,15 @@ mod tests {
     assert_eq!(shown["count"], Value::from(3_i64));
     assert_eq!(shown["count-visible"], Value::from(true));
     assert_eq!(launcher_properties(0)["count-visible"], Value::from(false));
+  }
+
+  #[test]
+  fn only_a_gnome_session_reads_gnomes_do_not_disturb() {
+    assert!(is_gnome_session(Some("GNOME")));
+    assert!(is_gnome_session(Some("ubuntu:GNOME")));
+    assert!(!is_gnome_session(Some("KDE")));
+    assert!(!is_gnome_session(Some("X-Cinnamon")));
+    assert!(!is_gnome_session(None));
   }
 
   mod fake_service {

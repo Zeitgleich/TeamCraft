@@ -33,7 +33,8 @@ use wasm_bindgen::closure::Closure;
 
 use crate::auth::tauri;
 use crate::call_alerts::{
-  CallAlert, CallAlerts, RingInput, decide_missed, decide_ring, may_name_names, ring_end,
+  CallAlert, CallAlerts, RingDecision, RingInput, decide_missed, decide_ring, decide_ring_unknown,
+  may_name_names, ring_end,
 };
 use crate::calls::{CallKind, CallPhase, CallRequest, IncomingCall};
 use crate::clock::{local_utc_offset_minutes, now_ms};
@@ -81,9 +82,10 @@ pub fn start(state: AppState, i18n: I18n) {
   provide_context(calls);
   watch_messages(state, i18n, MessageSounds::provide());
   watch_join_requests(state, i18n);
-  if tauri::is_available() {
-    watch_calls(state, i18n, calls);
-  } else {
+  // The browser rings too (#2492): before, only the desktop watched for ringing calls, so a call
+  // never rang in a browser tab and showed no notification while the tab was in the background.
+  watch_calls(state, i18n, calls);
+  if !tauri::is_available() {
     share_tab_focus(state);
   }
   if let Some(hub) = use_context::<MeetingsHub>() {
@@ -392,11 +394,12 @@ fn on_join_request_action(state: AppState, conversation: &str, user: &str, actio
 
 // ---- Calls ----------------------------------------------------------------------------------------
 
-/// Desktop: a ringing call gets the ringtone and, while the window is not in front, the
-/// incoming-call window (a setting, on by default) or else a notification with Accept and Decline,
-/// and an attention request (#650). Leaving the window while it rings shows them then; coming back
-/// takes them away again (the in-app card is on screen). All of it stops the moment the call stops
-/// ringing here, and an unanswered call leaves a missed-call notification.
+/// A ringing call gets the ringtone and, while the window is not in front, the incoming-call window
+/// (desktop, a setting, on by default) or else a notification with Accept and Decline, and an
+/// attention request (#650). Leaving the window while it rings shows them then; coming back takes
+/// them away again (the in-app card is on screen). All of it stops the moment the call stops
+/// ringing here, and an unanswered call leaves a missed-call notification. In the browser only the
+/// tab that notifies does this (#2492), so several open tabs ring once.
 fn watch_calls(state: AppState, i18n: I18n, cell: CallAlertsCell) {
   let here = Rc::new(RefCell::new(RingingHere::default()));
   {
@@ -453,10 +456,11 @@ struct RingingHere {
 fn apply_call_alert(state: AppState, i18n: I18n, here: &Rc<RefCell<RingingHere>>, alert: CallAlert) {
   match alert {
     CallAlert::Ring(call) => {
+      if !is_notifying_tab() {
+        return;
+      }
       let prefs = state.settings.prefs.get_untracked().notifications;
-      let Some(decision) =
-        with_ring_input(state, &call, |input| decide_ring(input, prefs.plays_ringtone)).flatten()
-      else {
+      let Some(decision) = ring_decision(state, &call, prefs.plays_ringtone) else {
         return;
       };
       here.borrow_mut().calls.push(call);
@@ -470,11 +474,11 @@ fn apply_call_alert(state: AppState, i18n: I18n, here: &Rc<RefCell<RingingHere>>
         here.borrow_mut().ringtone_for.push(call.conversation);
         if was_silent {
           let speaker_id = state.settings.prefs.get_untracked().calls.speaker_id;
-          leptos::task::spawn_local(tauri::set_ringtone(
-            true,
+          leptos::task::spawn_local(tauri::set_ringtone(Some(tauri::Ringtone {
             speaker_id,
-            prefs.ringtone_volume_percent,
-          ));
+            volume_percent: prefs.ringtone_volume_percent,
+            output: prefs.ringtone_output,
+          })));
         }
       }
     },
@@ -490,14 +494,14 @@ fn apply_call_alert(state: AppState, i18n: I18n, here: &Rc<RefCell<RingingHere>>
       // Withdrawn also when not surfaced by this page: one may be left from before a reload.
       hide_surfaced(conversation);
       if had_ringtone && !has_ringtone {
-        leptos::task::spawn_local(tauri::set_ringtone(false, String::new(), 0));
+        leptos::task::spawn_local(tauri::set_ringtone(None));
       }
       if state.read(|backend| backend.incoming_calls().is_empty()) {
         leptos::task::spawn_local(tauri::request_attention(false));
       }
     },
     CallAlert::Missed(call) => {
-      if is_window_in_front() {
+      if is_window_in_front() || !is_notifying_tab() {
         // The card was on screen; the call history lists it.
         return;
       }
@@ -524,9 +528,8 @@ fn surface_ringing(state: AppState, i18n: I18n, here: &Rc<RefCell<RingingHere>>)
   };
   let prefs = state.settings.prefs.get_untracked().notifications;
   for call in waiting {
-    let is_shown = with_ring_input(state, &call, |input| decide_ring(input, prefs.plays_ringtone))
-      .flatten()
-      .is_some_and(|decision| decision.shows_notification);
+    let is_shown =
+      ring_decision(state, &call, prefs.plays_ringtone).is_some_and(|decision| decision.shows_notification);
     if is_shown {
       surface(state, i18n, here, &call);
     }
@@ -575,6 +578,18 @@ fn hide_surfaced(conversation: ConversationId) {
 }
 
 /// Runs `decide` on the policy input of a call; `None` when the conversation is unknown.
+/// How `call` rings here: the rules of a direct message from the caller, or, in a conversation
+/// this device doesn't know yet, as an unmuted one (`None`: the in-app card only).
+fn ring_decision(state: AppState, call: &IncomingCall, wants_ringtone: bool) -> Option<RingDecision> {
+  match with_ring_input(state, call, |input| decide_ring(input, wants_ringtone)) {
+    Some(maybe_decision) => maybe_decision,
+    None => {
+      tracing::debug!(conversation_id = %call.conversation, "a call rings in a conversation not synced yet");
+      Some(decide_ring_unknown(is_window_in_front(), wants_ringtone))
+    },
+  }
+}
+
 fn with_ring_input<T>(
   state: AppState,
   call: &IncomingCall,
