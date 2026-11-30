@@ -18,6 +18,7 @@ use tracing::{debug, warn};
 
 use crate::datagram::SimulcastLayer;
 use crate::openh264_library::{self, OpenH264LibraryError};
+use crate::scroll_align::ScrollAlignment;
 use crate::share_policy::share_framerate;
 use crate::video::{EncodedVideoFrame, VideoError, VideoFrame, VideoResolution};
 
@@ -203,6 +204,10 @@ struct LayerEncoder {
   /// a still screen sends no next frame, and a slide that came right after another picture
   /// waited for the idle refresh, a second later, or was never sent.
   has_missed_frame: bool,
+  /// A screen layer shrunk from a larger picture is shrunk along the page's scroll, so a scroll
+  /// moves it by whole pixels (#2473): OpenH264's screen mode coded a keyframe for most pictures
+  /// of a page scrolled by half pixels.
+  scroll: ScrollAlignment,
 }
 
 #[derive(Debug, Error)]
@@ -568,6 +573,7 @@ impl SimulcastEncoder {
           wants_keyframe: true,
           maybe_last_frame_us: None,
           has_missed_frame: false,
+          scroll: ScrollAlignment::default(),
         })
       })
       .collect::<Result<_, VideoCodecError>>()?;
@@ -838,6 +844,8 @@ impl SimulcastEncoder {
         .unwrap_or(frame);
       let maybe_shrunk = if source.resolution() == size {
         None
+      } else if self.content == VideoContent::Screen {
+        Some(layer.scroll.align(source, size)?.scaled(size)?)
       } else {
         Some(source.scaled(size)?)
       };
@@ -1029,6 +1037,7 @@ pub(crate) fn starts_with_sps(data: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
+  use std::collections::HashMap;
   use std::sync::{Arc, Mutex};
 
   use teamcraft_proto::ScreenContentMode;
@@ -1603,6 +1612,57 @@ mod tests {
     assert!(skipped.iter().all(|index| *index == 1), "skipped {skipped:?}");
   }
 
+  /// #2473: a page of text scrolled one row per frame moves half a pixel in a half-size layer,
+  /// and OpenH264's screen mode coded most such pictures as keyframes (3 of 7 at 360p, the rest
+  /// skipped). Shrunk along the scroll, every shrunk layer starts with its one keyframe and has
+  /// none after it, and keeps coding pictures while the page scrolls.
+  #[test]
+  #[cfg_attr(
+    not(feature = "openh264-source"),
+    ignore = "needs OpenH264: --features openh264-source"
+  )]
+  fn a_page_scrolled_by_one_row_gives_lower_layers_no_keyframes_unasked() {
+    let layers = screen_layers(
+      HD,
+      30,
+      ScreenContentMode::Detail,
+      &teamcraft_proto::ScreenShareResolution::Standard,
+    );
+    assert!(layers.len() > 1, "a 720p share has a shrunk layer: {layers:?}");
+    let mut simulcast = SimulcastEncoder::new(&layers, |info| {
+      Ok(Box::new(OpenH264Encoder::new(info, VideoContent::Screen)?) as Box<dyn VideoEncoder>)
+    })
+    .unwrap()
+    .with_content(VideoContent::Screen);
+    // At the base layer's 15 fps, so it gets every frame and every one-row step (at 30 fps it
+    // takes every other frame: two rows, a whole pixel).
+    const FRAME_US: u64 = 66_667;
+    let page = tall_text_page(HD, 3);
+    let mut pictures = HashMap::<u8, (u32, u32)>::new();
+    for index in 0..150u32 {
+      let frame = page_at(&page, HD, index as usize).with_timestamp_us(u64::from(index) * FRAME_US);
+      for picture in simulcast.encode(&frame).unwrap() {
+        let (count, keyframes) = pictures.entry(picture.layer.value()).or_default();
+        *count += 1;
+        *keyframes += u32::from(picture.is_keyframe);
+      }
+    }
+    let top = layers.last().unwrap().layer;
+    for info in layers.iter().filter(|info| info.layer != top) {
+      let (count, keyframes) = pictures.get(&info.layer).copied().unwrap_or_default();
+      assert_eq!(
+        keyframes, 1,
+        "layer {} ({}x{}): {keyframes} keyframes in {count} pictures",
+        info.layer, info.width, info.height
+      );
+      assert!(
+        count >= 20,
+        "layer {} follows the scroll: {count} pictures of 150 frames",
+        info.layer
+      );
+    }
+  }
+
   #[test]
   fn i420_frames_become_nv12_with_the_encoders_stride() {
     // 4x2 frame: luma 0..8, one chroma row of two samples each.
@@ -2167,6 +2227,46 @@ mod tests {
     }
     let mut data = luma;
     data.extend(std::iter::repeat_n(128, width * height / 2));
+    VideoFrame::new(resolution, 0, data).unwrap()
+  }
+
+  /// Luma of a page of small dense text (strokes a pixel wide, 5 by 9, like a Retina display's)
+  /// `screens` times as tall as `resolution`, for scrolling through.
+  fn tall_text_page(resolution: VideoResolution, screens: usize) -> Vec<u8> {
+    const LINE: usize = 19;
+    let (width, height) = (
+      usize::from(resolution.width),
+      usize::from(resolution.height) * screens,
+    );
+    let mut page = vec![235u8; width * height];
+    let mut random = 0x2545_f491_4f6c_dd1du64;
+    for top in (0..height - LINE).step_by(LINE) {
+      for left in (width / 16..width - width / 16).step_by(7) {
+        random ^= random << 13;
+        random ^= random >> 7;
+        random ^= random << 17;
+        if random.is_multiple_of(7) {
+          continue;
+        }
+        for row in 0..9 {
+          for column in 0..5 {
+            if (random >> (row * 5 + column)) & 1 == 1 {
+              page[(top + 5 + row) * width + left + column] = 40;
+            }
+          }
+        }
+      }
+    }
+    page
+  }
+
+  /// The screen of `page` (luma, [`tall_text_page`]) that starts `top` rows down, wrapping.
+  fn page_at(page: &[u8], resolution: VideoResolution, top: usize) -> VideoFrame {
+    let (width, height) = (usize::from(resolution.width), usize::from(resolution.height));
+    let rows = page.len() / width;
+    let top = top % (rows - height);
+    let mut data = page[top * width..(top + height) * width].to_vec();
+    data.resize(width * height * 3 / 2, 128);
     VideoFrame::new(resolution, 0, data).unwrap()
   }
 

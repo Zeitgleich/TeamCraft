@@ -49,6 +49,7 @@ pub mod retransmit;
 pub mod ringback;
 pub mod ringtone;
 pub mod rtp;
+pub mod scroll_align;
 pub mod send_queue;
 pub mod share_policy;
 pub mod share_steps;
