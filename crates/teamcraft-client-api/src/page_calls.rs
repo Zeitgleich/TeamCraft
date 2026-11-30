@@ -150,6 +150,10 @@ pub struct PreparedCall {
   /// hang-up tone.
   #[serde(default)]
   pub ends_when_one_side_leaves: bool,
+  /// The recorder and notetaker bots of the verified policies: their comings and goings make no
+  /// sound (#2493).
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub bot_users: Vec<UserId>,
 }
 
 /// How the browser's call module composites the background effects (#439).
@@ -353,6 +357,7 @@ mod tests {
       requires_background: false,
       certificate_sha256: Vec::new(),
       ends_when_one_side_leaves: true,
+      bot_users: vec![id_from_raw(99)],
     };
     let json = serde_json::to_string(&prepared).unwrap();
     assert_eq!(serde_json::from_str::<PreparedCall>(&json).unwrap(), prepared);

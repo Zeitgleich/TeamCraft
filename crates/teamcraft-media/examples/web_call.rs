@@ -100,6 +100,7 @@ pub async fn join_dev_call(
     maybe_ticket_source: None,
     maybe_trust_source: None,
     status_cues: StatusCues::default(),
+    maybe_presence: None,
     is_muted_at_start: false,
     // The development page has no Content-Security-Policy.
     maybe_worklet_url: None,

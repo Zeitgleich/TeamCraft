@@ -12,6 +12,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -20,6 +21,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import de.zeitgleich.teamcraft.R
@@ -41,6 +43,7 @@ import de.zeitgleich.teamcraft.ui.ChatSwipePrefs
 import de.zeitgleich.teamcraft.ui.MessageLayout
 import de.zeitgleich.teamcraft.ui.MessageLayoutPrefs
 import de.zeitgleich.teamcraft.ui.SwipeEndAction
+import uniffi.teamcraft_ffi.CallPresenceSounds
 import uniffi.teamcraft_ffi.CallStatusSounds
 import uniffi.teamcraft_ffi.OriginalDownload
 import androidx.compose.material3.ListItemShapes
@@ -122,6 +125,85 @@ fun CallStatusSoundsSetting(shapes: ListItemShapes) {
     prefs.setStatusSounds(it)
   }
 }
+
+/**
+ * The presence sounds' settings (#2493), shared by their rows so the threshold row knows whether
+ * joins or leaves sound at all. A change is saved at once and a running call follows it.
+ */
+@Composable
+fun rememberPresenceSounds(): MutableState<CallPresenceSounds> {
+  val context = LocalContext.current
+  return remember { mutableStateOf(CallSoundPrefs.prefs(context).presenceSounds) }
+}
+
+/** Which of the presence sounds this row switches: answered, joined, left or lobby. */
+enum class PresenceSound { ANSWERED, JOINED, LEFT, LOBBY }
+
+/** One presence sound on or off (#2493). */
+@Composable
+fun CallPresenceSoundSetting(shapes: ListItemShapes, state: MutableState<CallPresenceSounds>, sound: PresenceSound) {
+  val context = LocalContext.current
+  val sounds = state.value
+  val (title, maybeHint, isOn) = when (sound) {
+    PresenceSound.ANSWERED -> Triple(R.string.call_presence_answered, R.string.call_presence_answered_hint, sounds.answered)
+    PresenceSound.JOINED -> Triple(R.string.call_presence_joined, null, sounds.joined)
+    PresenceSound.LEFT -> Triple(R.string.call_presence_left, null, sounds.left)
+    PresenceSound.LOBBY -> Triple(R.string.call_presence_lobby, R.string.call_presence_lobby_hint, sounds.lobby)
+  }
+  SettingsSwitchRow(shapes, stringResource(title), isOn, maybeSummary = maybeHint?.let { stringResource(it) }) {
+    val changed = when (sound) {
+      PresenceSound.ANSWERED -> sounds.copy(answered = it)
+      PresenceSound.JOINED -> sounds.copy(joined = it)
+      PresenceSound.LEFT -> sounds.copy(left = it)
+      PresenceSound.LOBBY -> sounds.copy(lobby = it)
+    }
+    state.value = changed
+    CallSoundPrefs.prefs(context).setPresenceSounds(changed)
+  }
+}
+
+/** How loud the presence sounds play, in steps (#2493). */
+@Composable
+fun CallPresenceVolumeSetting(shapes: ListItemShapes, state: MutableState<CallPresenceSounds>) {
+  val context = LocalContext.current
+  val current = state.value.volumePercent.toInt()
+  SettingsChoiceRow(
+    shapes,
+    stringResource(R.string.call_presence_volume),
+    withCurrent(PRESENCE_VOLUME_CHOICES, current),
+    current,
+    label = { stringResource(R.string.call_presence_volume_value, it) },
+  ) {
+    val changed = state.value.copy(volumePercent = it.toUByte())
+    state.value = changed
+    CallSoundPrefs.prefs(context).setPresenceSounds(changed)
+  }
+}
+
+/** Above how many people joins and leaves make no sound (#2493); idle while neither sounds. */
+@Composable
+fun CallPresenceLimitSetting(shapes: ListItemShapes, state: MutableState<CallPresenceSounds>) {
+  val context = LocalContext.current
+  val sounds = state.value
+  val current = sounds.maxParticipants.toInt()
+  SettingsChoiceRow(
+    shapes,
+    stringResource(R.string.call_presence_limit),
+    withCurrent(PRESENCE_LIMIT_CHOICES, current),
+    current,
+    label = { pluralStringResource(R.plurals.call_presence_limit_option, it, it) },
+    maybeHint = stringResource(R.string.call_presence_limit_hint),
+    isEnabled = sounds.joined || sounds.left,
+  ) {
+    val changed = state.value.copy(maxParticipants = it.toUShort())
+    state.value = changed
+    CallSoundPrefs.prefs(context).setPresenceSounds(changed)
+  }
+}
+
+/** [choices] with [current] among them, in order: a stored value off the list still shows. */
+private fun withCurrent(choices: List<Int>, current: Int): List<Int> =
+  if (current in choices) choices else (choices + current).sorted()
 
 /**
  * "Connect directly in calls" (#127): a 1:1 call may send its media straight to the other device,
@@ -350,6 +432,9 @@ private val FAVORITES_SORT_CHOICES = listOf(
   FavoritesSort.Recent to R.string.favorites_sort_recent,
   FavoritesSort.Alphabetical to R.string.favorites_sort_alphabetical,
 )
+
+private val PRESENCE_VOLUME_CHOICES = listOf(20, 40, 60, 80, 100)
+private val PRESENCE_LIMIT_CHOICES = listOf(5, 10, 15, 25, 50, 100)
 
 private val STATUS_SOUND_CHOICES = listOf(
   CallStatusSounds.ALL to R.string.call_status_sounds_all,

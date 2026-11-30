@@ -68,6 +68,9 @@ pub struct CallPreparation {
   pub devices: Vec<VerifiedDevice>,
   /// What a direct path of a 1:1 call goes by (#127); `None` keeps the call on the SFU.
   pub maybe_direct_media: Option<DirectMediaInputs>,
+  /// The recorder and notetaker bots of the verified policies: their comings and goings make no
+  /// sound (#2493).
+  pub bot_users: Vec<UserId>,
 }
 
 /// What a native call's direct path goes by (#127, ARCHITECTURE.md §6.7, "Who may"): the policy
@@ -153,6 +156,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       signer: self.call_key_signer(),
       devices,
       maybe_direct_media,
+      bot_users: call_bot_users(&self.store),
     })
   }
 
@@ -597,4 +601,14 @@ pub fn call_move_announcement(
 
 fn call_move_key(from: ConversationId, meeting: ConversationId) -> String {
   format!("{CALL_MOVE_PREFIX}{from}/{meeting}")
+}
+
+/// The bots that join calls, as the verified policies name them: the recorder bot and the
+/// notetaker (#2493).
+pub fn call_bot_users(store: &impl LocalStore) -> Vec<UserId> {
+  let maybe_recorder = crate::workspace::call_recording_policy(store).and_then(|policy| policy.maybe_bot);
+  let maybe_notetaker = crate::notetaker::notetaker_policy(store).and_then(|policy| policy.maybe_bot);
+  let mut bots: Vec<UserId> = maybe_recorder.into_iter().chain(maybe_notetaker).collect();
+  bots.dedup();
+  bots
 }

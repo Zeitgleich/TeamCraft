@@ -5,7 +5,7 @@
 
 use leptos::prelude::*;
 use teamcraft_client_api::call_mini::CallMiniPolicy;
-use teamcraft_client_api::calls::{CallStatusSounds, VideoQuality};
+use teamcraft_client_api::calls::{CallPresenceSounds, CallStatusSounds, VideoQuality};
 use teamcraft_client_api::window_chrome::{TitleBar, TrayIconStyle, WindowPlatform};
 use teamcraft_proto::BrandLinks;
 
@@ -827,8 +827,117 @@ pub fn AudioVideoSection() -> impl IntoView {
         })
       />
     </SettingsCard>
+    <PresenceSoundsCard />
     <SettingsCard heading="calls-background" hint="calls-background-hint">
       <BackgroundPicker effect=effect />
+    </SettingsCard>
+  }
+}
+
+/// The thresholds the "join and leave sounds" choice offers (#2493); a value synced from elsewhere
+/// is listed besides.
+const PRESENCE_LIMITS: [u16; 6] = [5, 10, 15, 25, 50, 100];
+
+/// The sounds of people answering, joining and leaving, and of somebody waiting in the lobby
+/// (#2493): each on or off, how loud, and up to how many people joins and leaves sound.
+#[component]
+fn PresenceSoundsCard() -> impl IntoView {
+  let state = use_app_state();
+  let i18n = use_i18n();
+  let prefs = state.settings.prefs;
+  let sounds = Memo::new(move |_| prefs.with(|all| all.calls.presence_sounds));
+  let edit = move |change: fn(&mut CallPresenceSounds, bool)| {
+    Callback::new(move |value: bool| prefs.update(|all| change(&mut all.calls.presence_sounds, value)))
+  };
+  let percent = move || {
+    i18n.t_with(
+      "settings-zoom-percent",
+      &[("percent", &sounds.get().volume_percent.to_string())],
+    )
+  };
+  let set_volume = move |ev: leptos::ev::Event| {
+    if let Ok(volume) = event_target_value(&ev).parse::<u8>() {
+      prefs.update(|all| all.calls.presence_sounds.volume_percent = volume.min(100));
+    }
+  };
+  // Rebuilt when the threshold or the language changes, not while the volume slider moves.
+  let limit = Memo::new(move |_| sounds.get().max_participants);
+  let limit_options = move || {
+    let current = limit.get();
+    let mut limits = PRESENCE_LIMITS.to_vec();
+    if !limits.contains(&current) {
+      limits.push(current);
+      limits.sort_unstable();
+    }
+    limits
+      .into_iter()
+      .map(|limit| {
+        (
+          limit.to_string(),
+          i18n.t_count("calls-presence-limit-option", usize::from(limit)),
+        )
+      })
+      .collect::<Vec<_>>()
+  };
+  // Neither joins nor leaves sound: the threshold has nothing to limit, but stays in place.
+  let is_limit_idle = Signal::derive(move || {
+    let sounds = sounds.get();
+    !sounds.joined && !sounds.left
+  });
+  view! {
+    <SettingsCard heading="calls-presence-sounds" hint="calls-presence-sounds-hint">
+      <SwitchRow
+        label="calls-presence-answered"
+        hint="calls-presence-answered-hint"
+        value=Signal::derive(move || sounds.get().answered)
+        on_change=edit(|sounds, value| sounds.answered = value)
+      />
+      <SwitchRow
+        label="calls-presence-joined"
+        value=Signal::derive(move || sounds.get().joined)
+        on_change=edit(|sounds, value| sounds.joined = value)
+      />
+      <SwitchRow
+        label="calls-presence-left"
+        value=Signal::derive(move || sounds.get().left)
+        on_change=edit(|sounds, value| sounds.left = value)
+      />
+      <SwitchRow
+        label="calls-presence-lobby"
+        hint="calls-presence-lobby-hint"
+        value=Signal::derive(move || sounds.get().lobby)
+        on_change=edit(|sounds, value| sounds.lobby = value)
+      />
+      <SettingRow label="calls-presence-volume">
+        <div class="set-slider">
+          <input
+            type="range"
+            min="0"
+            max="100"
+            step="10"
+            aria-label=move || i18n.t("calls-presence-volume")
+            aria-valuetext=percent
+            prop:value=move || sounds.get().volume_percent.to_string()
+            on:input=set_volume
+          />
+          <output class="set-slider-value">{percent}</output>
+        </div>
+      </SettingRow>
+      {move || view! {
+        <SelectRow
+          label="calls-presence-limit"
+          hint="calls-presence-limit-hint"
+          options=limit_options()
+          value=Signal::derive(move || limit.get().to_string())
+          on_change=Callback::new(move |value: String| {
+            if let Ok(limit) = value.parse::<u16>() {
+              prefs.update(|all| all.calls.presence_sounds.max_participants = limit);
+            }
+          })
+          is_disabled=is_limit_idle
+          is_raw_labels=true
+        />
+      }}
     </SettingsCard>
   }
 }

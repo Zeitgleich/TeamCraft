@@ -2333,6 +2333,7 @@ async fn prepare_call(
     // Before a workspace was verified: the default policy, as the desktop takes it.
     screen_policy: teamcraft_core::workspace::screen_share_policy(client.store()).unwrap_or_default(),
     maybe_direct_media,
+    bot_users: teamcraft_core::call_bot_users(client.store()),
   })
 }
 

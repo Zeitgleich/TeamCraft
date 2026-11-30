@@ -481,6 +481,8 @@ pub struct CallPrefs {
   pub screen_resolution: teamcraft_client_api::calls::ScreenShareResolution,
   /// Tones while the connection is lost and when it is back.
   pub status_sounds: teamcraft_client_api::calls::CallStatusSounds,
+  /// Sounds when somebody answers, joins or leaves, or waits in the lobby (#2493).
+  pub presence_sounds: teamcraft_client_api::calls::CallPresenceSounds,
   /// The highest quality the camera is sent at (#967).
   pub camera_quality: teamcraft_client_api::calls::VideoQuality,
   /// Desktop: when the small call window shows during a call (#2077): only while the main window
@@ -515,6 +517,7 @@ impl Default for CallPrefs {
       screen_mode: teamcraft_client_api::calls::ScreenContentMode::Detail,
       screen_resolution: teamcraft_client_api::calls::ScreenShareResolution::Standard,
       status_sounds: teamcraft_client_api::calls::CallStatusSounds::All,
+      presence_sounds: teamcraft_client_api::calls::CallPresenceSounds::default(),
       camera_quality: teamcraft_client_api::calls::VideoQuality::Auto,
       small_window: teamcraft_client_api::call_mini::CallMiniPolicy::WhenAway,
       direct_connections: true,

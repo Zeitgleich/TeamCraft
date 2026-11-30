@@ -145,6 +145,22 @@
   <string name="call_status_sounds_all">Mine and others\'</string>
   <string name="call_status_sounds_own_only">Only mine</string>
   <string name="call_status_sounds_off">Off</string>
+  <string name="call_presence_sounds">Join and leave sounds</string>
+  <string name="call_presence_sounds_footer">Short, quiet sounds on the call\'s audio output when people come and go. Your own other devices and the recorder or notetaker make none.</string>
+  <string name="call_presence_answered">Call answered</string>
+  <string name="call_presence_answered_hint">When the person you call picks up.</string>
+  <string name="call_presence_joined">Someone joins</string>
+  <string name="call_presence_left">Someone leaves</string>
+  <string name="call_presence_lobby">Someone waits in the lobby</string>
+  <string name="call_presence_lobby_hint">In meetings you host.</string>
+  <string name="call_presence_volume">Volume</string>
+  <string name="call_presence_volume_value">%1$d %%</string>
+  <string name="call_presence_limit">Join and leave sounds in big calls</string>
+  <string name="call_presence_limit_hint">Bigger calls stay quiet.</string>
+  <plurals name="call_presence_limit_option">
+    <item quantity="one">Up to %1$d person</item>
+    <item quantity="other">Up to %1$d people</item>
+  </plurals>
   <string name="no_conversation_selected">Pick a conversation.</string>
   <string name="image_save">Save</string>
   <string name="image_saved">Saved to Pictures/TeamCraft</string>

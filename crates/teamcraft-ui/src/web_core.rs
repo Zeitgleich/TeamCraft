@@ -569,6 +569,8 @@ pub struct PreparedCall {
   pub device_id: teamcraft_proto::DeviceId,
   pub maybe_signer: Option<teamcraft_core::CallKeySigner>,
   pub devices: Vec<VerifiedDevice>,
+  /// The recorder and notetaker bots: they come and go silently (#2493).
+  pub bot_users: Vec<UserId>,
 }
 
 /// A join token, the signer (where the core runs in this tab) and the verified devices for the
@@ -589,6 +591,7 @@ pub async fn prepare_call(conversation: ConversationId) -> Result<PreparedCall, 
       device_id: prepared.device_id,
       maybe_signer: None,
       devices: checked_devices(&prepared.devices)?,
+      bot_users: prepared.bot_users,
     });
   }
   let prepared = ask(|reply| Request::PrepareCall(conversation, reply)).await??;
@@ -598,6 +601,7 @@ pub async fn prepare_call(conversation: ConversationId) -> Result<PreparedCall, 
     device_id: prepared.device_id,
     maybe_signer: Some(prepared.signer),
     devices: prepared.devices,
+    bot_users: prepared.bot_users,
   })
 }
 
@@ -847,6 +851,7 @@ pub(crate) async fn serve_worker_page_command(command: String, args: Value) -> R
         user_id: prepared.user_id,
         device_id: prepared.device_id,
         devices: devices_for_page(&prepared.devices)?,
+        bot_users: prepared.bot_users,
       };
       // The device key stays here; the page asks for each binding of this call only
       // (`core_sign_call_key`).

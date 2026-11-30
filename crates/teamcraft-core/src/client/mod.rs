@@ -159,7 +159,8 @@ pub use actions::{
 pub use attachments::{BlobDownload, MAX_VIEWER_BYTES, OutgoingFile};
 pub use attested::{AttestationSettings, JwksSource};
 pub use calls::{
-  CallEventSink, CallKeySigner, CallMoveRecord, CallPreparation, DirectMediaInputs, call_move_announcement,
+  CallEventSink, CallKeySigner, CallMoveRecord, CallPreparation, DirectMediaInputs, call_bot_users,
+  call_move_announcement,
 };
 pub(crate) use catch_up::CATCHING_UP_PREFIX;
 pub use catch_up::{CatchUpFocus, SyncStopRequest, is_catching_up};

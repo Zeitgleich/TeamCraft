@@ -1874,6 +1874,18 @@ impl<C: ChatBackend> CallBackend for Hybrid<C> {
     }
   }
 
+  fn set_call_presence_sounds(&self, sounds: teamcraft_client_api::calls::CallPresenceSounds) {
+    if let Some(calls) = &self.maybe_calls {
+      calls.act(CallAction::SetPresenceSounds { sounds });
+    }
+  }
+
+  fn call_lobby_waiting(&self) {
+    if let Some(calls) = &self.maybe_calls {
+      calls.act(CallAction::LobbyWaiting);
+    }
+  }
+
   fn set_call_direct_connections(&self, is_allowed: bool) {
     if let Some(calls) = &self.maybe_calls {
       calls.act(CallAction::SetDirectConnections { is_allowed });

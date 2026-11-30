@@ -11,16 +11,23 @@
 //!   #997), on the side that hung up and on the side that was left.
 //! - **Recording started:** three rising tones when another participant starts recording the call
 //!   (#216). A notice, not a status sound: it plays whatever [`StatusCues`] says (e2ee.md §8.3).
+//! - **Presence (#2493):** "answered" (a quick rising fifth) when the first person comes while this
+//!   device is alone, "joined" (a light rising third) and a softer "left" (the same, falling) for
+//!   people coming and going, and a "knock" for a host when somebody waits in the lobby. When they
+//!   play is [`PresenceTracker`]'s decision; [`PresenceCues`] switches them and sets their volume.
 //!
 //! The tones are synthesized (sine waves with raised-cosine edges, so they don't click); there is
 //! no sound file. They stay well below speech level and play regardless of mute or deafen: they
 //! are status, not call audio. [`StatusCues`] turns them down to the own connection, or off.
 //! Pure: the drivers feed engine events and pull 20 ms frames.
 
+use std::time::Duration;
+
 use teamcraft_proto::DeviceId;
 
 use crate::audio_frame::SAMPLE_RATE_HZ;
 use crate::call_engine::CallEngineEvent;
+use crate::call_presence::{PresenceCue, PresenceCues, PresenceTracker};
 
 /// Peak level of the own connection's cues: about −18 dBFS, well below speech.
 const CUE_AMPLITUDE: f32 = 0.125;
@@ -71,6 +78,34 @@ const RECORDING_STARTED: &[Note] = &[
   Note::tone(783.99, 0.18),
 ];
 
+/// The presence sounds at full volume: a little below the status sounds, the "left" one softer.
+const PRESENCE_AMPLITUDE: f32 = 0.09;
+const LEFT_AMPLITUDE: f32 = 0.055;
+/// "Answered": a quick rising fifth (C5 → G5), brighter than the reconnected cue.
+const ANSWERED: &[Note] = &[
+  Note::tone(523.25, 0.07),
+  Note::rest(0.03),
+  Note::tone(783.99, 0.14),
+];
+/// "Joined": a light rising major third (A5 → C#6).
+const JOINED: &[Note] = &[
+  Note::tone(880.0, 0.07),
+  Note::rest(0.02),
+  Note::tone(1108.73, 0.11),
+];
+/// "Left": the same third, falling.
+const LEFT: &[Note] = &[
+  Note::tone(1108.73, 0.07),
+  Note::rest(0.02),
+  Note::tone(880.0, 0.11),
+];
+/// "Waiting in the lobby": a knock, two short equal notes (E5).
+const LOBBY_WAITING: &[Note] = &[
+  Note::tone(659.25, 0.07),
+  Note::rest(0.09),
+  Note::tone(659.25, 0.07),
+];
+
 /// Which status sounds play.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum StatusCues {
@@ -96,6 +131,8 @@ pub enum CallCue {
   HungUp,
   /// Another device started recording the call; plays even with the status sounds off.
   RecordingStarted,
+  /// Who came and went (#2493), as [`PresenceTracker`] decides; [`PresenceCues`] switches them.
+  Presence(PresenceCue),
 }
 
 /// Plays cues into 20 ms playback frames.
@@ -105,6 +142,10 @@ pub struct CuePlayer {
   maybe_playing: Option<Playing>,
   /// The other devices recording, as last reported: a new one plays the recording cue.
   recorders: Vec<DeviceId>,
+  /// Decides the presence sounds; without one (development tools, the bots) there are none.
+  maybe_presence: Option<PresenceTracker>,
+  /// Playback time since the call started: the presence sounds' clock.
+  played: Duration,
 }
 
 #[derive(Debug)]
@@ -127,7 +168,32 @@ impl CuePlayer {
       setting,
       maybe_playing: None,
       recorders: Vec::new(),
+      maybe_presence: None,
+      played: Duration::ZERO,
     }
+  }
+
+  /// Plays the presence sounds `tracker` decides on.
+  pub fn with_presence(mut self, tracker: PresenceTracker) -> Self {
+    self.maybe_presence = Some(tracker);
+    self
+  }
+
+  /// Changes which presence sounds play and how loud.
+  pub fn set_presence(&mut self, settings: PresenceCues) {
+    if let Some(tracker) = &mut self.maybe_presence {
+      tracker.set_settings(settings);
+    }
+  }
+
+  /// Somebody new waits in the lobby of a meeting this user hosts.
+  pub fn lobby_waiting(&mut self) {
+    let now = self.played;
+    let maybe_cue = self
+      .maybe_presence
+      .as_mut()
+      .and_then(|tracker| tracker.lobby_waiting(now));
+    self.play_presence(maybe_cue);
   }
 
   /// Changes the setting; a cue that is no longer wanted stops at once.
@@ -164,6 +230,12 @@ impl CuePlayer {
       },
       _ => {},
     }
+    let now = self.played;
+    let maybe_cue = self
+      .maybe_presence
+      .as_mut()
+      .and_then(|tracker| tracker.on_event(event, now));
+    self.play_presence(maybe_cue);
   }
 
   /// Starts `cue`, replacing the one playing.
@@ -188,6 +260,10 @@ impl CuePlayer {
   /// The cue's next samples (mono, 48 kHz) for one playback frame of `len` samples; silence when
   /// nothing plays. The reconnecting cue repeats until something else replaces it.
   pub fn next_samples(&mut self, len: usize) -> Vec<f32> {
+    self.played += Duration::from_nanos(len as u64 * 1_000_000_000 / u64::from(SAMPLE_RATE_HZ));
+    let now = self.played;
+    let maybe_cue = self.maybe_presence.as_mut().and_then(|tracker| tracker.tick(now));
+    self.play_presence(maybe_cue);
     let mut out = vec![0.0; len];
     let Some(playing) = &mut self.maybe_playing else {
       return out;
@@ -214,8 +290,34 @@ impl CuePlayer {
     out
   }
 
+  /// A presence sound plays at its volume, unless a status sound plays: that one matters more.
+  fn play_presence(&mut self, maybe_cue: Option<PresenceCue>) {
+    let (Some(cue), Some(tracker)) = (maybe_cue, &self.maybe_presence) else {
+      return;
+    };
+    let volume = tracker.settings().volume.clamp(0.0, 1.0);
+    let is_status_playing = self
+      .maybe_playing
+      .as_ref()
+      .is_some_and(|playing| !matches!(playing.cue, CallCue::Presence(_)));
+    if volume <= 0.0 || is_status_playing {
+      return;
+    }
+    let cue = CallCue::Presence(cue);
+    let mut samples = synthesize(cue);
+    for sample in &mut samples {
+      *sample *= volume;
+    }
+    self.maybe_playing = Some(Playing {
+      cue,
+      samples,
+      position: 0,
+    });
+  }
+
   fn is_wanted(&self, cue: CallCue) -> bool {
     match self.setting {
+      _ if matches!(cue, CallCue::Presence(_)) => true,
       StatusCues::All => true,
       _ if cue == CallCue::RecordingStarted => true,
       StatusCues::OwnOnly => cue != CallCue::OtherReconnecting,
@@ -233,6 +335,10 @@ pub fn synthesize(cue: CallCue) -> Vec<f32> {
     CallCue::OtherReconnecting => (OTHER_RECONNECTING, OTHERS_CUE_AMPLITUDE),
     CallCue::HungUp => (HUNG_UP, CUE_AMPLITUDE),
     CallCue::RecordingStarted => (RECORDING_STARTED, CUE_AMPLITUDE),
+    CallCue::Presence(PresenceCue::Answered) => (ANSWERED, PRESENCE_AMPLITUDE),
+    CallCue::Presence(PresenceCue::Joined) => (JOINED, PRESENCE_AMPLITUDE),
+    CallCue::Presence(PresenceCue::Left) => (LEFT, LEFT_AMPLITUDE),
+    CallCue::Presence(PresenceCue::LobbyWaiting) => (LOBBY_WAITING, PRESENCE_AMPLITUDE),
   };
   let mut samples = Vec::new();
   for note in notes {
@@ -291,6 +397,10 @@ mod tests {
       CallCue::OtherReconnecting,
       CallCue::HungUp,
       CallCue::RecordingStarted,
+      CallCue::Presence(PresenceCue::Answered),
+      CallCue::Presence(PresenceCue::Joined),
+      CallCue::Presence(PresenceCue::Left),
+      CallCue::Presence(PresenceCue::LobbyWaiting),
     ] {
       let samples = synthesize(cue);
       let peak = samples.iter().fold(0.0f32, |peak, sample| peak.max(sample.abs()));
@@ -308,6 +418,95 @@ mod tests {
     }
     let others = synthesize(CallCue::OtherReconnecting);
     assert!(others.iter().all(|sample| sample.abs() <= OTHERS_CUE_AMPLITUDE));
+    let left = synthesize(CallCue::Presence(PresenceCue::Left));
+    assert!(left.iter().all(|sample| sample.abs() <= LEFT_AMPLITUDE), "softer");
+  }
+
+  mod presence {
+    use teamcraft_proto::{CallId, CallParticipant, MediaStreamId, UserId};
+
+    use super::*;
+    use crate::call_presence::{REJOIN_GRACE, SETTLE};
+
+    /// #2493: the tracker's decisions play, on the playback clock, at the chosen volume.
+    #[test]
+    fn a_join_plays_at_the_set_volume_and_a_leave_after_its_grace() {
+      let mut player = player(PresenceCues {
+        volume: 0.5,
+        ..PresenceCues::default()
+      });
+      player.on_event(&joined_call(&[(2, 20)]));
+      play_for(&mut player, SETTLE);
+      player.on_event(&CallEngineEvent::ParticipantJoined(participant(3, 30)));
+      assert!(player.is_playing(CallCue::Presence(PresenceCue::Joined)));
+      let played = play_for(&mut player, Duration::from_millis(400));
+      let peak = played.iter().fold(0.0f32, |peak, sample| peak.max(sample.abs()));
+      assert!(
+        peak > 0.3 * PRESENCE_AMPLITUDE && peak <= 0.5 * PRESENCE_AMPLITUDE,
+        "{peak}"
+      );
+      player.on_event(&CallEngineEvent::ParticipantLeft(device(30)));
+      play_for(&mut player, REJOIN_GRACE - Duration::from_millis(100));
+      assert!(!player.is_playing(CallCue::Presence(PresenceCue::Left)));
+      play_for(&mut player, Duration::from_millis(200));
+      assert!(player.is_playing(CallCue::Presence(PresenceCue::Left)));
+    }
+
+    #[test]
+    fn a_presence_sound_never_cuts_a_status_sound() {
+      let mut player = player(PresenceCues::default());
+      player.on_event(&joined_call(&[(2, 20)]));
+      play_for(&mut player, SETTLE);
+      player.play(CallCue::HungUp);
+      player.on_event(&CallEngineEvent::ParticipantJoined(participant(3, 30)));
+      assert!(player.is_playing(CallCue::HungUp));
+      // The status sounds being off doesn't silence the presence ones.
+      player.set_setting(StatusCues::Off);
+      player.lobby_waiting();
+      assert!(player.is_playing(CallCue::Presence(PresenceCue::LobbyWaiting)));
+    }
+
+    #[test]
+    fn at_zero_volume_nothing_plays() {
+      let mut player = player(PresenceCues::default());
+      player.set_presence(PresenceCues {
+        volume: 0.0,
+        ..PresenceCues::default()
+      });
+      player.lobby_waiting();
+      assert!(player.next_samples(FRAME).iter().all(|sample| *sample == 0.0));
+    }
+
+    fn player(settings: PresenceCues) -> CuePlayer {
+      CuePlayer::new(StatusCues::All).with_presence(PresenceTracker::new(settings, user(1), []))
+    }
+
+    fn play_for(player: &mut CuePlayer, duration: Duration) -> Vec<f32> {
+      let frames = (duration.as_secs_f64() * 50.0).ceil() as usize;
+      (0..frames).flat_map(|_| player.next_samples(FRAME)).collect()
+    }
+
+    fn joined_call(people: &[(i64, i64)]) -> CallEngineEvent {
+      CallEngineEvent::Joined {
+        call_id: CallId::from_snowflake(Snowflake::new(7).unwrap()),
+        participants: people
+          .iter()
+          .map(|(user, device)| participant(*user, *device))
+          .collect(),
+      }
+    }
+
+    fn participant(user_raw: i64, device_raw: i64) -> CallParticipant {
+      CallParticipant {
+        user_id: user(user_raw),
+        device_id: device(device_raw),
+        audio_stream_id: MediaStreamId(device_raw as u32),
+      }
+    }
+
+    fn user(raw: i64) -> UserId {
+      UserId::from_snowflake(Snowflake::new(raw).unwrap())
+    }
   }
 
   #[test]

@@ -28,6 +28,7 @@ use teamcraft_media::call_native::{
   DirectPathConfig, JoinTicketSource, NativeCall, NativeCallConfig, NativeCallError, TicketFuture,
   TrustFuture, TrustSource, measure_link,
 };
+use teamcraft_media::call_presence::{PresenceCues, PresenceSetup};
 use teamcraft_media::call_recording_notice::Recorder;
 use teamcraft_media::call_resilience::{CallTransport, JoinTicket, JoinTicketError, ResilienceConfig};
 use teamcraft_media::captions::CaptionUpdate;
@@ -435,6 +436,21 @@ pub enum CallStatusSounds {
   Off,
 }
 
+/// The sounds of people answering, joining and leaving a call, and of somebody waiting in the
+/// lobby of a meeting this user hosts (#2493). Mixed into the call's own playback like the status
+/// sounds, so they follow its route.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct CallPresenceSounds {
+  pub answered: bool,
+  pub joined: bool,
+  pub left: bool,
+  pub lobby: bool,
+  /// 0 to 100.
+  pub volume_percent: u8,
+  /// Above this many people in the call, joins and leaves make no sound.
+  pub max_participants: u16,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct IncomingCallInfo {
   pub conversation_id: String,
@@ -455,6 +471,8 @@ pub(crate) struct CallPreparation {
   pub(crate) screen_policy: ScreenSharePolicy,
   /// What a direct path of a 1:1 call goes by (#127); `None` keeps the call on the SFU.
   pub(crate) maybe_direct_media: Option<DirectMediaInputs>,
+  /// The recorder and notetaker bots: they come and go silently (#2493).
+  pub(crate) bot_users: Vec<UserId>,
 }
 
 /// Where call events meet the app's listener: the engine feeds it gateway events, call threads
@@ -513,6 +531,8 @@ enum Control {
   WatchEncodedVideo(MediaStreamId),
   UnwatchEncodedVideo(MediaStreamId),
   SetStatusSounds(CallStatusSounds),
+  SetPresenceSounds(CallPresenceSounds),
+  LobbyWaiting,
   /// Live captions on this device with the app's on-device recognizer (#215), or off.
   StartCaptions(Arc<dyn CaptionRecognizer>),
   StopCaptions,
@@ -682,6 +702,17 @@ impl CallSession {
   /// Which call status sounds play (the app's setting); call it after joining.
   pub fn set_status_sounds(&self, sounds: CallStatusSounds) {
     self.send(Control::SetStatusSounds(sounds));
+  }
+
+  /// Which presence sounds play and how loud (the app's setting, #2493); call it after joining.
+  pub fn set_presence_sounds(&self, sounds: CallPresenceSounds) {
+    self.send(Control::SetPresenceSounds(sounds));
+  }
+
+  /// Somebody new waits in the lobby of a meeting this user hosts: the lobby sound plays, if the
+  /// presence sounds let it (#2493).
+  pub fn lobby_waiting(&self) {
+    self.send(Control::LobbyWaiting);
   }
 
   /// Leaves the call; the listener gets the ended state.
@@ -1033,6 +1064,8 @@ async fn run_call(
           call.set_muted(audio.is_silent());
         },
         Some(Control::SetStatusSounds(sounds)) => call.set_status_cues(status_cues(sounds)),
+        Some(Control::SetPresenceSounds(sounds)) => call.set_presence_cues(presence_cues(sounds)),
+        Some(Control::LobbyWaiting) => call.lobby_waiting(),
         Some(Control::StartCaptions(recognizer)) => {
           start_captions(&call, recognizer, &mut maybe_captions, state);
           context.hub.report(state.clone());
@@ -1268,6 +1301,8 @@ async fn apply_control(
     | Control::WatchEncodedVideo(_)
     | Control::UnwatchEncodedVideo(_)
     | Control::SetStatusSounds(_)
+    | Control::SetPresenceSounds(_)
+    | Control::LobbyWaiting
     | Control::StartCaptions(_)
     | Control::StopCaptions
     | Control::Leave => {},
@@ -2045,7 +2080,23 @@ fn native_config(
   config.source = AudioSource::Microphone(AudioDeviceChoice::Default);
   config.sink = AudioSink::Speakers(AudioDeviceChoice::Default);
   config.maybe_processing = Some(AudioProcessingConfig::default());
+  // The app sets its own settings right after joining.
+  config.maybe_presence = Some(PresenceSetup {
+    cues: PresenceCues::default(),
+    quiet_users: preparation.bot_users,
+  });
   Ok(config)
+}
+
+fn presence_cues(sounds: CallPresenceSounds) -> PresenceCues {
+  teamcraft_media::call_view::presence_cues(teamcraft_client_api::calls::CallPresenceSounds {
+    answered: sounds.answered,
+    joined: sounds.joined,
+    left: sounds.left,
+    lobby: sounds.lobby,
+    volume_percent: sounds.volume_percent,
+    max_participants: sounds.max_participants,
+  })
 }
 
 fn status_cues(sounds: CallStatusSounds) -> StatusCues {

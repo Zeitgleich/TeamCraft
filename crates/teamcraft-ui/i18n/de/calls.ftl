@@ -323,6 +323,21 @@ calls-status-sounds-hint = Ein leiser Ton wiederholt sich, solange deine Verbind
 calls-status-sounds-all = Meine und die Verbindungen anderer
 calls-status-sounds-own-only = Nur meine Verbindung
 calls-status-sounds-off = Aus
+calls-presence-sounds = Töne beim Kommen und Gehen
+calls-presence-sounds-hint = Kurze, leise Töne, wenn in Anrufen und Besprechungen jemand dazukommt oder geht. Deine anderen Geräte und Aufzeichnungs- oder Protokoll-Bots machen keine. Nur du hörst sie.
+calls-presence-answered = Anruf angenommen
+calls-presence-answered-hint = Wenn die angerufene Person abnimmt.
+calls-presence-joined = Jemand kommt dazu
+calls-presence-left = Jemand geht
+calls-presence-lobby = Jemand wartet in der Lobby
+calls-presence-lobby-hint = In Besprechungen, die du leitest.
+calls-presence-volume = Lautstärke
+calls-presence-limit = Töne in großen Anrufen
+calls-presence-limit-hint = Größere Anrufe bleiben still.
+calls-presence-limit-option = { $count ->
+    [one] Bis { $count } Person
+   *[other] Bis { $count } Personen
+  }
 calls-video = Video
 calls-camera-quality = Höchste gesendete Kameraqualität
 calls-camera-quality-hint = Deine Kamera wird mit bis zu 1080p gesendet, wo sie das kann. Wähle weniger, um Daten zu sparen.

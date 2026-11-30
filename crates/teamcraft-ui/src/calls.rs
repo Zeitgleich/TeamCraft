@@ -67,6 +67,10 @@ pub enum CallEvent {
   },
   StopScreenShare,
   StatusSounds(CallStatusSounds),
+  /// The sounds of people answering, joining and leaving (the setting, #2493).
+  PresenceSounds(teamcraft_client_api::calls::CallPresenceSounds),
+  /// Somebody new waits in the lobby of a meeting this user hosts: the lobby sound (#2493).
+  LobbyWaiting,
   /// The user's "Connect directly in calls" (#127).
   DirectConnections(bool),
   /// The highest quality the own camera is sent at (the setting, #967).

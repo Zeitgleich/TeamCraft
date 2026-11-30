@@ -1117,6 +1117,54 @@ impl CallStatusSounds {
   }
 }
 
+/// The sounds of people answering, joining and leaving a call, and of a guest waiting in a
+/// meeting's lobby (#2493): each on or off, their volume, and up to how many people joins and
+/// leaves sound. A setting the stored value lacks takes its default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CallPresenceSounds {
+  /// The caller hears it when the other side picks up.
+  pub answered: bool,
+  pub joined: bool,
+  pub left: bool,
+  /// A host hears it when somebody waits in the meeting's lobby.
+  pub lobby: bool,
+  /// 0 to 100.
+  pub volume_percent: u8,
+  /// Above this many people in the call, joins and leaves make no sound.
+  pub max_participants: u16,
+}
+
+impl CallPresenceSounds {
+  pub const MIN_PARTICIPANTS: u16 = 2;
+  pub const MAX_PARTICIPANTS: u16 = 500;
+
+  /// The same settings with the numbers in their ranges: a stored or synced value from elsewhere
+  /// can't make the sounds louder than full or the threshold meaningless.
+  pub fn clamped(self) -> Self {
+    Self {
+      volume_percent: self.volume_percent.min(100),
+      max_participants: self
+        .max_participants
+        .clamp(Self::MIN_PARTICIPANTS, Self::MAX_PARTICIPANTS),
+      ..self
+    }
+  }
+}
+
+impl Default for CallPresenceSounds {
+  fn default() -> Self {
+    Self {
+      answered: true,
+      joined: true,
+      left: true,
+      lobby: true,
+      volume_percent: 80,
+      max_participants: 15,
+    }
+  }
+}
+
 /// How sharp a video may be (#967), like a video player's quality menu: `Auto` leaves it to the
 /// call, `Lines` caps it at that many lines (the picture's short side: 720 for "720p"). The own
 /// camera's setting caps what this device sends; a choice on another device's tile asks for at
@@ -1244,6 +1292,50 @@ pub enum CallPhase {
 
 #[cfg(test)]
 mod tests {
+
+  mod presence_sounds {
+    use serde_json::json;
+
+    use super::super::*;
+
+    /// #2493: the synced value's names are fixed; a value without some settings (an older or a
+    /// newer client) takes their defaults.
+    #[test]
+    fn travels_by_name_and_fills_in_what_is_missing() {
+      let value = serde_json::to_value(CallPresenceSounds::default()).unwrap();
+      assert_eq!(
+        value,
+        json!({
+          "answered": true,
+          "joined": true,
+          "left": true,
+          "lobby": true,
+          "volume_percent": 80,
+          "max_participants": 15,
+        })
+      );
+      let partial: CallPresenceSounds = serde_json::from_value(json!({ "left": false })).unwrap();
+      assert_eq!(
+        partial,
+        CallPresenceSounds {
+          left: false,
+          ..CallPresenceSounds::default()
+        }
+      );
+    }
+
+    #[test]
+    fn numbers_out_of_range_are_clamped() {
+      let wild = CallPresenceSounds {
+        volume_percent: 250,
+        max_participants: 0,
+        ..CallPresenceSounds::default()
+      }
+      .clamped();
+      assert_eq!(wild.volume_percent, 100);
+      assert_eq!(wild.max_participants, CallPresenceSounds::MIN_PARTICIPANTS);
+    }
+  }
 
   mod video_quality {
     use super::super::*;

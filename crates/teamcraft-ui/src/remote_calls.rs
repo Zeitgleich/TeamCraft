@@ -524,6 +524,8 @@ impl RemoteCalls {
       | CallEvent::StartScreenShare { .. }
       | CallEvent::StopScreenShare
       | CallEvent::StatusSounds(_)
+      | CallEvent::PresenceSounds(_)
+      | CallEvent::LobbyWaiting
       | CallEvent::DirectConnections(_)
       | CallEvent::CameraQuality(_)
       | CallEvent::VideoQuality { .. } => {},

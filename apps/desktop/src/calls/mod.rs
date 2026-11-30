@@ -34,9 +34,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use teamcraft_client_api::call_view::{CallSignal, CallView};
 use teamcraft_client_api::calls::{
   ActiveCall, AudioSystem, BackgroundEffect as UiBackgroundEffect, CallCaptions, CallEndReason, CallLayout,
-  CallPreview, CallRequest, CallStatusSounds, CameraFallback, CaptionLanguage, CaptionModelState,
-  DevicePresence, MediaDevice, MediaDevices, PreviewCamera, PushToTalk, RecordingLabel, ScreenShareSound,
-  VideoQuality,
+  CallPresenceSounds, CallPreview, CallRequest, CallStatusSounds, CameraFallback, CaptionLanguage,
+  CaptionModelState, DevicePresence, MediaDevice, MediaDevices, PreviewCamera, PushToTalk, RecordingLabel,
+  ScreenShareSound, VideoQuality,
 };
 use teamcraft_client_api::crash_reporting::CallRef;
 use teamcraft_client_api::failure::{ActionFailure, CallFailure, FailureKind};
@@ -56,11 +56,12 @@ use teamcraft_media::call_native::{
   DecodeReporter, DirectPathConfig, JoinTicketSource, NativeCall, NativeCallConfig, NativeCallError,
   TicketFuture, TrustFuture, TrustSource,
 };
+use teamcraft_media::call_presence::PresenceSetup;
 use teamcraft_media::call_recording_video::{OwnSource, VideoRecordingConfig};
 use teamcraft_media::call_resilience::{JoinTicket, JoinTicketError, certificate_hash_from_hex};
 use teamcraft_media::call_telemetry::{CallTelemetry, STATS_SAMPLE_INTERVAL, TelemetryThresholds};
 use teamcraft_media::call_video::ReceivedVideoFrame;
-use teamcraft_media::call_view::{CallRoster, CaptionText, status_cues};
+use teamcraft_media::call_view::{CallRoster, CaptionText, presence_cues, status_cues};
 use teamcraft_media::camera_choice::CameraReport;
 use teamcraft_media::captions::{CaptionTap, CaptionUpdate};
 use teamcraft_media::effects::{BackgroundImage, EffectHandle};
@@ -184,6 +185,8 @@ struct CallState {
   push_to_talk: PushToTalk,
   /// Which call status sounds play (the user's setting).
   status_sounds: CallStatusSounds,
+  /// The sounds of people answering, joining and leaving (the user's setting, #2493).
+  presence_sounds: CallPresenceSounds,
   /// The user turned "Connect directly in calls" off (#127; on by default, as the setting).
   is_direct_refused: bool,
   /// The highest quality the camera is sent at (the user's setting, #967).
@@ -224,6 +227,9 @@ enum Control {
   StartScreenAudio(Box<dyn SystemAudioCapture>, oneshot::Sender<Result<(), String>>),
   StopScreenAudio,
   StatusSounds(CallStatusSounds),
+  PresenceSounds(CallPresenceSounds),
+  /// Somebody new waits in the lobby of a meeting this user hosts (#2493).
+  LobbyWaiting,
   /// "Connect directly in calls" changed (#127).
   DirectConnections(bool),
   NetworkChanged,
@@ -486,9 +492,14 @@ impl CallHost {
     };
     let ends_when_one_side_leaves = preparation.join.ends_when_one_side_leaves;
     let maybe_direct_media = preparation.maybe_direct_media.clone();
+    let quiet_users = preparation.bot_users.clone();
     let mut config = native_config(preparation, microphone, speakers, page_decoders, &tickets)?;
     config.maybe_ticket_source = Some(tickets);
     config.status_cues = status_cues(lock(&self.state).status_sounds);
+    config.maybe_presence = Some(PresenceSetup {
+      cues: presence_cues(lock(&self.state).presence_sounds),
+      quiet_users,
+    });
     let does_user_allow = !lock(&self.state).is_direct_refused;
     config.maybe_direct = maybe_direct_media.map(|inputs| DirectPathConfig {
       policy: inputs.policy,
@@ -995,6 +1006,19 @@ impl CallHost {
   pub async fn set_status_sounds(&self, sounds: CallStatusSounds) {
     lock(&self.state).status_sounds = sounds;
     self.control(Control::StatusSounds(sounds)).await;
+  }
+
+  /// Remembers the presence sounds setting for later calls and applies it to the running one
+  /// (#2493).
+  pub async fn set_presence_sounds(&self, sounds: CallPresenceSounds) {
+    lock(&self.state).presence_sounds = sounds;
+    self.control(Control::PresenceSounds(sounds)).await;
+  }
+
+  /// Somebody new waits in the lobby of a meeting this user hosts: the running call plays the
+  /// lobby sound, if the setting lets it (#2493).
+  pub async fn lobby_waiting(&self) {
+    self.control(Control::LobbyWaiting).await;
   }
 
   /// Remembers "Connect directly in calls" for later calls and applies it to the running one (#127).
@@ -1765,6 +1789,8 @@ async fn run_media(
         // The asker may have given up waiting.
         Some(Control::VideoStats(done)) => drop(done.send(call.video_stats().await)),
         Some(Control::StatusSounds(sounds)) => call.set_status_cues(status_cues(sounds)),
+        Some(Control::PresenceSounds(sounds)) => call.set_presence_cues(presence_cues(sounds)),
+        Some(Control::LobbyWaiting) => call.lobby_waiting(),
         Some(Control::DirectConnections(is_allowed)) => call.set_direct_connections(is_allowed),
         Some(Control::NetworkChanged) => call.network_changed(),
         Some(Control::Recording(maybe_recording)) => call.set_recording(maybe_recording),

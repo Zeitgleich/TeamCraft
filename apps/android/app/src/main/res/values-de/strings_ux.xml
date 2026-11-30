@@ -139,6 +139,22 @@
   <string name="call_status_sounds_all">Meine und die der anderen</string>
   <string name="call_status_sounds_own_only">Nur meine</string>
   <string name="call_status_sounds_off">Aus</string>
+  <string name="call_presence_sounds">Töne beim Kommen und Gehen</string>
+  <string name="call_presence_sounds_footer">Kurze, leise Töne auf der Audioausgabe des Anrufs, wenn jemand dazukommt oder geht. Deine anderen Geräte und Aufzeichnungs- oder Protokoll-Bots machen keine.</string>
+  <string name="call_presence_answered">Anruf angenommen</string>
+  <string name="call_presence_answered_hint">Wenn die angerufene Person abnimmt.</string>
+  <string name="call_presence_joined">Jemand kommt dazu</string>
+  <string name="call_presence_left">Jemand geht</string>
+  <string name="call_presence_lobby">Jemand wartet in der Lobby</string>
+  <string name="call_presence_lobby_hint">In Besprechungen, die du leitest.</string>
+  <string name="call_presence_volume">Lautstärke</string>
+  <string name="call_presence_volume_value">%1$d %%</string>
+  <string name="call_presence_limit">Töne in großen Anrufen</string>
+  <string name="call_presence_limit_hint">Größere Anrufe bleiben still.</string>
+  <plurals name="call_presence_limit_option">
+    <item quantity="one">Bis %1$d Person</item>
+    <item quantity="other">Bis %1$d Personen</item>
+  </plurals>
   <string name="no_conversation_selected">Wähle eine Unterhaltung.</string>
   <string name="image_save">Speichern</string>
   <string name="image_saved">In Bilder/TeamCraft gespeichert</string>

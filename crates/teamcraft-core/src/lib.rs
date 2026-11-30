@@ -133,7 +133,7 @@ pub use client::{
   DirectMediaInputs, EnrollmentOptions, EnrollmentSecret, FlushReport, GatewayOutcome, GroupAccess,
   HistoryReading, HistoryScan, JwksSource, LinkAnnouncement, LinkCodeKind, LinkOffer, LinkRequestInfo,
   LinkRequestList, MAX_PASSKEYS, MAX_VIEWER_BYTES, NewBackupSecret, OrgRecoveryUnlock, PendingEnrollment,
-  SyncPhase, parse_recovery_key, passkey_credentials,
+  SyncPhase, call_bot_users, parse_recovery_key, passkey_credentials,
 };
 pub use error::{CoreError, JoinRequestRefusal, UnreadableStore};
 pub use typing::TypingState;
