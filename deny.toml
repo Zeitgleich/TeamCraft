@@ -7,6 +7,12 @@ all-features = true
 [advisories]
 # Every ignored advisory needs a reason and a link.
 ignore = [
+  # curve25519-dalek 1.1-5.0: wrong scalar multiplication on the AVX-512 backend. 5.x is updated to
+  # 5.1.0. 4.1.3 stays (ed25519-dalek 2 via openmls_basic_credential / davey; no patched 4.x): its
+  # AVX-512 backend is only selected on nightly, and we build with stable (rust-toolchain.toml).
+  # Remove once the openmls stack moves to ed25519-dalek 3.
+  # https://rustsec.org/advisories/RUSTSEC-2026-0620
+  { id = "RUSTSEC-2026-0620", reason = "4.1.3 only uses AVX-512 on nightly; we build stable. 5.x updated to 5.1.0" },
   # SQLite before 3.54 can return stale page-cache memory for a database opened with a crafted -wal
   # file of another page size. Local only: our SQLite files are the app's own, in its data
   # directory; whoever can plant files there can read the data anyway. The fix (libsqlite3-sys 0.39,
