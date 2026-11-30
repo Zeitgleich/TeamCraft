@@ -1085,6 +1085,76 @@ pub enum ScreenShareSound {
   Unknown,
 }
 
+/// Where the ringtone of an incoming call plays on the desktop (#2492).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RingtoneOutput {
+  /// The speakers chosen for calls; the default output when none is chosen or the chosen one is
+  /// gone (a Bluetooth headset switched off).
+  #[default]
+  CallSpeakers,
+  /// The system's default output, whatever the call speakers are.
+  SystemDefault,
+  /// Both at once, so a headset nobody wears doesn't swallow the ring.
+  Both,
+  #[serde(other)]
+  Unknown,
+}
+
+impl RingtoneOutput {
+  pub const CHOICES: [Self; 3] = [Self::CallSpeakers, Self::SystemDefault, Self::Both];
+
+  pub fn slug(self) -> &'static str {
+    match self {
+      Self::CallSpeakers | Self::Unknown => "call_speakers",
+      Self::SystemDefault => "system_default",
+      Self::Both => "both",
+    }
+  }
+
+  pub fn from_slug(slug: &str) -> Self {
+    Self::CHOICES
+      .into_iter()
+      .find(|choice| choice.slug() == slug)
+      .unwrap_or_default()
+  }
+
+  /// Rings on the call speakers (`Some` chosen device id, `None`: the default output).
+  pub fn plays_on_call_speakers(self) -> bool {
+    self != Self::SystemDefault
+  }
+
+  /// Rings on the system's default output as well (or instead).
+  pub fn plays_on_default(self) -> bool {
+    matches!(self, Self::SystemDefault | Self::Both)
+  }
+}
+
+/// The caller's ringback tone (#2492): whether it plays while the other side rings, and how loud
+/// (percent of the tone's full level, squared like the ringtone's volume).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RingbackTone {
+  pub is_on: bool,
+  pub volume_percent: u8,
+}
+
+impl Default for RingbackTone {
+  fn default() -> Self {
+    Self {
+      is_on: true,
+      volume_percent: 100,
+    }
+  }
+}
+
+impl RingbackTone {
+  /// The volume to play at while the call `is_ringing_out`; `None`: silence.
+  pub fn volume_while(self, is_ringing_out: bool) -> Option<u8> {
+    (self.is_on && is_ringing_out && self.volume_percent > 0).then_some(self.volume_percent)
+  }
+}
+
 /// Which call status sounds play: the soft repeating tone while this device reconnects, the cues
 /// when it is back or the call is lost, and the quieter one when someone else drops.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

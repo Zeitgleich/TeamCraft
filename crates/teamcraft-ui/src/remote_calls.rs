@@ -526,6 +526,7 @@ impl RemoteCalls {
       | CallEvent::StatusSounds(_)
       | CallEvent::PresenceSounds(_)
       | CallEvent::LobbyWaiting
+      | CallEvent::Ringback(_)
       | CallEvent::DirectConnections(_)
       | CallEvent::CameraQuality(_)
       | CallEvent::VideoQuality { .. } => {},

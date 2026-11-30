@@ -841,8 +841,10 @@ class CallController(
     }
     Log.i(TAG, "join: connected")
     maybeSession = session
-    session.setStatusSounds(CallSoundPrefs.prefs(context).statusSounds)
-    session.setPresenceSounds(CallSoundPrefs.prefs(context).presenceSounds)
+    val soundPrefs = CallSoundPrefs.prefs(context)
+    session.setStatusSounds(soundPrefs.statusSounds)
+    session.setPresenceSounds(soundPrefs.presenceSounds)
+    session.setRingback(soundPrefs.isRingbackOn, soundPrefs.ringbackVolumePercent.toUByte())
     session.setVideoListener(Video())
     wantsCamera.value = options.isCameraOn
     options = CallOptions()

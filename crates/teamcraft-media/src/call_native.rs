@@ -87,6 +87,7 @@ use crate::link_probe::{
   LINK_PROBE_TIMEOUT, LinkProbeClient, LinkProbeTarget, NATIVE_PRIOR_LINK_MAX_AGE, PriorLink, PriorUplink,
 };
 use crate::quic_send::{QuicSender, set_datagram_send_buffer};
+use crate::ringback::{self, RingbackPlayer};
 use crate::rtp::RtpTimestamp;
 use crate::send_queue::SendQueueConfig;
 use crate::sfu_address::{PinnedResolver, sfu_addresses};
@@ -300,6 +301,8 @@ enum Command {
   /// Reads what the call's video does (stats for nerds, #938).
   #[cfg(feature = "call-view")]
   VideoStats(oneshot::Sender<teamcraft_client_api::video_stats::VideoStatsReport>),
+  /// The ringback tone at this volume while the call rings the other side, or silence (#2492).
+  Ringback(Option<u8>),
   Leave,
   /// Leaves with the hang-up tone.
   HangUp,
@@ -818,6 +821,13 @@ impl NativeCall {
     let _ = self.commands.send(Command::LobbyWaiting);
   }
 
+  /// Plays the ringback tone at `Some(volume_percent)` while the call rings the other side, or
+  /// stops it (`None`). Somebody joining stops it at once without waiting for this (#2492).
+  pub fn set_ringback(&self, maybe_volume_percent: Option<u8>) {
+    // A closed channel means the call already ended.
+    let _ = self.commands.send(Command::Ringback(maybe_volume_percent));
+  }
+
   /// The user's "Connect directly in calls" (#127): off ends a direct path at once. A call started
   /// without a [`DirectPathConfig`] stays on the SFU either way.
   pub fn set_direct_connections(&self, does_allow: bool) {
@@ -962,6 +972,7 @@ async fn run_call(
       ..VideoState::default()
     },
     cues: cue_player(&config),
+    ringback: RingbackPlayer::default(),
     direct: DirectSender::default(),
   };
   let mut maybe_direct = config.maybe_direct.clone().map(DirectPath::new);
@@ -1240,6 +1251,7 @@ async fn run_call(
           Some(Command::SetStatusCues(status_cues)) => sinks.cues.set_setting(status_cues),
           Some(Command::SetPresenceCues(cues)) => sinks.cues.set_presence(cues),
           Some(Command::LobbyWaiting) => sinks.cues.lobby_waiting(),
+          Some(Command::Ringback(maybe_volume_percent)) => sinks.ringback.set(maybe_volume_percent),
           Some(Command::DirectConnections(does_allow)) => {
             if let Some(direct) = maybe_direct.as_mut() {
               direct.set_user_allows(does_allow, &mut engine, Instant::now());
@@ -2704,6 +2716,8 @@ struct Sinks {
   video: VideoState,
   /// Status sounds, mixed into the playback (never sent).
   cues: CuePlayer,
+  /// The ringback tone while the call rings the other side, mixed in like the status sounds.
+  ringback: RingbackPlayer,
   /// The own audio's copies on a direct path of a 1:1 call (#127).
   direct: DirectSender,
 }
@@ -2728,7 +2742,8 @@ impl Sinks {
     &mut self,
     admission: RecordingAdmission<'_>,
   ) -> Result<(Vec<f32>, Option<Vec<f32>>), NativeCallError> {
-    let cue = self.cues.next_samples(FRAME_SAMPLES_PER_CHANNEL);
+    let mut cue = self.cues.next_samples(FRAME_SAMPLES_PER_CHANNEL);
+    ringback::mix_into(&mut self.ringback, &mut cue);
     let has_cue = cue.iter().any(|sample| *sample != 0.0);
     if has_cue {
       self.mixer.push_echo_reference(&cue);
@@ -2905,6 +2920,9 @@ impl Sinks {
             CallEngineEvent::VoiceEncoding(encoding) => capture.set_voice_encoding(*encoding)?,
             CallEngineEvent::ThinVoice(is_sent) => capture.set_thin_voice(*is_sent)?,
             _ => {},
+          }
+          if matches!(event, CallEngineEvent::ParticipantJoined(_)) {
+            self.ringback.answered();
           }
           self.cues.on_event(&event);
           // The app may have stopped listening; the call goes on.

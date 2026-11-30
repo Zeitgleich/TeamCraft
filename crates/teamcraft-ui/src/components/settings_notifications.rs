@@ -7,6 +7,7 @@ use std::collections::HashSet;
 
 use leptos::prelude::*;
 use teamcraft_client_api::admin::format_bytes;
+use teamcraft_client_api::calls::RingtoneOutput;
 use teamcraft_client_api::message_sound::{
   BuiltInSound, MessageSound, OwnSoundLimits, OwnSoundPick, OwnSoundRefusal, OwnSoundStatus,
 };
@@ -210,23 +211,38 @@ pub fn NotificationsSection() -> impl IntoView {
       />
     </SettingsCard>
     <SettingsCard heading="notif-calls-meetings">
-      // Calls ring in the desktop app only; the browser has no call media.
+      // Calls ring in the desktop app and in the browser tab that notifies (#2492).
+      <SwitchRow
+        label="notif-ringtone"
+        hint="notif-ringtone-hint"
+        value=Signal::derive(move || notes.get().plays_ringtone)
+        on_change=Callback::new(move |value: bool| edit(Box::new(move |n| n.plays_ringtone = value)))
+      />
+      <SelectRow
+        label="notif-ringtone-volume"
+        options=slug_options(&["25", "50", "75", "100"], "notif-ringtone-volume-")
+        is_disabled=Signal::derive(move || !notes.get().plays_ringtone)
+        value=Signal::derive(move || notes.get().ringtone_volume_percent.to_string())
+        on_change=Callback::new(move |value: String| {
+          if let Ok(percent) = value.parse::<u8>() {
+            edit(Box::new(move |n| n.ringtone_volume_percent = percent));
+          }
+        })
+      />
+      // The browser plays on its own output; only the desktop app picks speakers.
       <Show when=tauri::is_available fallback=|| ()>
-        <SwitchRow
-          label="notif-ringtone"
-          hint="notif-ringtone-hint"
-          value=Signal::derive(move || notes.get().plays_ringtone)
-          on_change=Callback::new(move |value: bool| edit(Box::new(move |n| n.plays_ringtone = value)))
-        />
         <SelectRow
-          label="notif-ringtone-volume"
-          options=slug_options(&["25", "50", "75", "100"], "notif-ringtone-volume-")
+          label="notif-ringtone-output"
+          hint="notif-ringtone-output-hint"
+          options=RingtoneOutput::CHOICES
+            .into_iter()
+            .map(|output| (output.slug().to_owned(), format!("notif-ringtone-output-{}", output.slug().replace('_', "-"))))
+            .collect()
           is_disabled=Signal::derive(move || !notes.get().plays_ringtone)
-          value=Signal::derive(move || notes.get().ringtone_volume_percent.to_string())
-          on_change=Callback::new(move |value: String| {
-            if let Ok(percent) = value.parse::<u8>() {
-              edit(Box::new(move |n| n.ringtone_volume_percent = percent));
-            }
+          value=Signal::derive(move || notes.get().ringtone_output.slug().to_owned())
+          on_change=Callback::new(move |slug: String| {
+            let output = RingtoneOutput::from_slug(&slug);
+            edit(Box::new(move |n| n.ringtone_output = output));
           })
         />
         <SwitchRow

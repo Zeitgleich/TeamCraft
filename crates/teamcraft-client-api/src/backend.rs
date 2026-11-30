@@ -1473,6 +1473,8 @@ pub trait CallBackend {
   /// Somebody new waits in the lobby of a meeting this user hosts: the running call plays the
   /// lobby sound, if the presence sounds let it (#2493).
   fn call_lobby_waiting(&self) {}
+  /// The caller's ringback tone on this device (#2492), for this and later calls.
+  fn set_call_ringback(&self, _tone: crate::calls::RingbackTone) {}
   /// Whether calls of this device may connect directly to the other device of a 1:1 call (#127,
   /// the setting "Connect directly in calls"), for this and later calls. Apps whose calls always go
   /// through the SFU (the browser) ignore it.

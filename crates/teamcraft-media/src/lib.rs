@@ -46,6 +46,7 @@ pub mod receive_load;
 pub mod recording_composite;
 pub mod resample;
 pub mod retransmit;
+pub mod ringback;
 pub mod ringtone;
 pub mod rtp;
 pub mod send_queue;

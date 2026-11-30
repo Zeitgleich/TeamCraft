@@ -127,13 +127,13 @@ mod player {
   use std::sync::Arc;
   use std::sync::atomic::{AtomicBool, Ordering};
   use std::thread::JoinHandle;
-  use std::time::Duration;
+  use std::time::{Duration, Instant};
 
-  use tracing::warn;
+  use tracing::{info, warn};
 
-  use crate::audio_device::{AudioDeviceError, AudioOutput, PlaybackBuffer};
+  use crate::audio_device::{AudioDeviceError, AudioOutput, PlaybackBuffer, list_output_devices};
   use crate::audio_frame::SAMPLE_RATE_HZ;
-  use crate::audio_io::AudioDeviceChoice;
+  use crate::audio_io::{AudioDeviceChoice, AudioDeviceId};
 
   /// How much is queued ahead of the speakers; also how late stopping can be heard.
   const AHEAD_SECONDS: f32 = 0.2;
@@ -141,40 +141,54 @@ mod player {
   const FEED_INTERVAL: Duration = Duration::from_millis(40);
   /// How long [`play_once`] keeps the stream open after the samples: the device's buffer.
   const PLAY_ONCE_TAIL: Duration = Duration::from_millis(150);
+  /// A stream that took nothing for this long lost its device (a Bluetooth headset switched off
+  /// mid-ring): the ringtone moves to the system default output.
+  const STALL: Duration = Duration::from_secs(1);
 
-  /// Plays the ringtone in a loop on its own thread (the audio stream may not move between threads
-  /// on every platform) until dropped.
+  /// Plays the ringtone in a loop, one thread per output (the audio stream may not move between
+  /// threads on every platform), until dropped.
   pub struct RingtonePlayer {
     is_stopped: Arc<AtomicBool>,
-    maybe_thread: Option<JoinHandle<()>>,
+    threads: Vec<JoinHandle<()>>,
   }
 
   impl RingtonePlayer {
     /// Starts ringing on `device` at `volume_percent` (see [`super::volume_gain`]). A missing or
     /// failing device is logged and the default output tried instead; the call still shows.
     pub fn start(device: AudioDeviceChoice, volume_percent: u8) -> Self {
+      Self::start_on(vec![device], volume_percent)
+    }
+
+    /// Rings on each of `devices` at once (the call speakers and the default output, #2492). The
+    /// same device named twice (the call speakers are the default output) rings once.
+    pub fn start_on(devices: Vec<AudioDeviceChoice>, volume_percent: u8) -> Self {
       let is_stopped = Arc::new(AtomicBool::new(false));
-      let stop = is_stopped.clone();
-      let spawned = std::thread::Builder::new()
-        .name("ringtone".to_owned())
-        .spawn(move || ring(&device, volume_percent, &stop));
-      let maybe_thread = spawned
-        .inspect_err(|error| warn!(%error, "could not start the ringtone"))
-        .ok();
-      Self {
-        is_stopped,
-        maybe_thread,
-      }
+      let maybe_default_id = devices
+        .contains(&AudioDeviceChoice::Default)
+        .then(default_output_id)
+        .flatten();
+      let threads = distinct_outputs(devices, maybe_default_id.as_ref())
+        .into_iter()
+        .filter_map(|device| {
+          let stop = is_stopped.clone();
+          std::thread::Builder::new()
+            .name("ringtone".to_owned())
+            .spawn(move || ring(device, volume_percent, &stop))
+            .inspect_err(|error| warn!(%error, "could not start the ringtone"))
+            .ok()
+        })
+        .collect();
+      Self { is_stopped, threads }
     }
   }
 
   impl Drop for RingtonePlayer {
     fn drop(&mut self) {
       self.is_stopped.store(true, Ordering::Relaxed);
-      if let Some(thread) = self.maybe_thread.take()
-        && thread.join().is_err()
-      {
-        warn!("the ringtone thread panicked");
+      for thread in self.threads.drain(..) {
+        if thread.join().is_err() {
+          warn!("the ringtone thread panicked");
+        }
       }
     }
   }
@@ -191,9 +205,70 @@ mod player {
     Ok(())
   }
 
-  fn ring(device: &AudioDeviceChoice, volume_percent: u8, is_stopped: &AtomicBool) {
+  /// `devices` without repeats, where the default output counts as the device it is now.
+  pub(super) fn distinct_outputs(
+    devices: Vec<AudioDeviceChoice>,
+    maybe_default_id: Option<&AudioDeviceId>,
+  ) -> Vec<AudioDeviceChoice> {
+    let resolved = |choice: &AudioDeviceChoice| match choice {
+      AudioDeviceChoice::Default => maybe_default_id.cloned(),
+      AudioDeviceChoice::Device(id) => Some(id.clone()),
+    };
+    let mut distinct: Vec<AudioDeviceChoice> = Vec::new();
+    for device in devices {
+      let is_repeat = distinct
+        .iter()
+        .any(|known| *known == device || (resolved(known).is_some() && resolved(known) == resolved(&device)));
+      if !is_repeat {
+        distinct.push(device);
+      }
+    }
+    distinct
+  }
+
+  fn default_output_id() -> Option<AudioDeviceId> {
+    list_output_devices()
+      .ok()?
+      .into_iter()
+      .find(|device| device.is_default)
+      .map(|device| device.id)
+  }
+
+  fn ring(device: AudioDeviceChoice, volume_percent: u8, is_stopped: &AtomicBool) {
     let ahead = (AHEAD_SECONDS * SAMPLE_RATE_HZ as f32) as usize;
-    let buffer = Arc::new(PlaybackBuffer::new(ahead * 2));
+    let gain = super::volume_gain(volume_percent);
+    let mut pass = super::synthesize();
+    pass.iter_mut().for_each(|sample| *sample *= gain);
+    let mut position = 0;
+    let mut device = device;
+    while !is_stopped.load(Ordering::Relaxed) {
+      let buffer = Arc::new(PlaybackBuffer::new(ahead * 2));
+      let Some(_output) = open(&device, &buffer) else {
+        return;
+      };
+      let mut last_progress = Instant::now();
+      while !is_stopped.load(Ordering::Relaxed) {
+        if buffer.len() < ahead {
+          last_progress = Instant::now();
+        }
+        while buffer.len() < ahead {
+          let count = (ahead - buffer.len()).min(pass.len() - position);
+          buffer.push(&pass[position..position + count]);
+          position = (position + count) % pass.len();
+        }
+        if last_progress.elapsed() > STALL {
+          warn!("the ringtone's speakers stopped playing; ringing on the default output");
+          break;
+        }
+        std::thread::sleep(FEED_INTERVAL);
+      }
+      // The default output now: the system picks what is still there.
+      device = AudioDeviceChoice::Default;
+    }
+  }
+
+  /// The ringtone's stream on `device`, or on the default output when that can't open.
+  fn open(device: &AudioDeviceChoice, buffer: &Arc<PlaybackBuffer>) -> Option<AudioOutput> {
     let opened = AudioOutput::open(device, buffer.clone()).or_else(|error| {
       if *device == AudioDeviceChoice::Default {
         return Err(error);
@@ -201,24 +276,15 @@ mod player {
       warn!(%error, "the chosen speakers can't be opened for the ringtone; using the default");
       AudioOutput::open(&AudioDeviceChoice::Default, buffer.clone())
     });
-    let _output = match opened {
-      Ok(output) => output,
+    match opened {
+      Ok(output) => {
+        info!("the ringtone plays");
+        Some(output)
+      },
       Err(error) => {
         warn!(%error, "no speakers for the ringtone");
-        return;
+        None
       },
-    };
-    let gain = super::volume_gain(volume_percent);
-    let mut pass = super::synthesize();
-    pass.iter_mut().for_each(|sample| *sample *= gain);
-    let mut position = 0;
-    while !is_stopped.load(Ordering::Relaxed) {
-      while buffer.len() < ahead {
-        let count = (ahead - buffer.len()).min(pass.len() - position);
-        buffer.push(&pass[position..position + count]);
-        position = (position + count) % pass.len();
-      }
-      std::thread::sleep(FEED_INTERVAL);
     }
   }
 }
@@ -264,5 +330,36 @@ mod tests {
     assert_eq!(samples.len(), seconds_to_samples(PASS_SECONDS));
     let last_half_second = &samples[samples.len() - seconds_to_samples(0.5)..];
     assert!(last_half_second.iter().all(|sample| sample.abs() < 0.01));
+  }
+
+  #[cfg(feature = "native")]
+  mod outputs {
+    use crate::audio_io::{AudioDeviceChoice, AudioDeviceId};
+
+    use super::super::player::distinct_outputs;
+
+    #[test]
+    fn the_call_speakers_and_the_default_both_ring_when_they_differ() {
+      let headset = AudioDeviceChoice::Device(AudioDeviceId::new("headset"));
+      let speakers = AudioDeviceId::new("speakers");
+      assert_eq!(
+        distinct_outputs(vec![headset.clone(), AudioDeviceChoice::Default], Some(&speakers)),
+        vec![headset, AudioDeviceChoice::Default]
+      );
+    }
+
+    #[test]
+    fn a_device_that_is_also_the_default_rings_once() {
+      let speakers = AudioDeviceChoice::Device(AudioDeviceId::new("speakers"));
+      let id = AudioDeviceId::new("speakers");
+      assert_eq!(
+        distinct_outputs(vec![speakers.clone(), AudioDeviceChoice::Default], Some(&id)),
+        vec![speakers]
+      );
+      assert_eq!(
+        distinct_outputs(vec![AudioDeviceChoice::Default, AudioDeviceChoice::Default], None),
+        vec![AudioDeviceChoice::Default]
+      );
+    }
   }
 }

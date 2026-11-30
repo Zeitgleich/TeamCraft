@@ -71,6 +71,8 @@ pub enum CallEvent {
   PresenceSounds(teamcraft_client_api::calls::CallPresenceSounds),
   /// Somebody new waits in the lobby of a meeting this user hosts: the lobby sound (#2493).
   LobbyWaiting,
+  /// The caller's ringback tone (the setting, #2492).
+  Ringback(RingbackTone),
   /// The user's "Connect directly in calls" (#127).
   DirectConnections(bool),
   /// The highest quality the own camera is sent at (the setting, #967).

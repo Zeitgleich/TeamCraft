@@ -11,9 +11,10 @@ import uniffi.teamcraft_ffi.CallStatusSounds
  * The call settings of this device. Which call status sounds play: a soft repeating tone while the
  * connection is lost, short tones when it is back or the call ended, and a quieter one when someone
  * else drops; all of them by default. Whether a 1:1 call may connect directly to the other device
- * (#127); on by default. Both follow the account (#945). The sounds of people answering, joining
- * and leaving, and of somebody waiting in the lobby (#2493): each on by default, their volume, and
- * up to how many people joins and leaves sound; kept on this device.
+ * (#127); on by default. Both follow the account (#945). The caller's ringback tone while the other
+ * side rings (#2492): on at full volume by default, kept on this device. The sounds of people
+ * answering, joining and leaving, and of somebody waiting in the lobby (#2493): each on by default,
+ * their volume, and up to how many people joins and leaves sound; kept on this device.
  */
 class CallSoundPrefs private constructor(context: Context) {
   private val prefs = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -58,6 +59,23 @@ class CallSoundPrefs private constructor(context: Context) {
     presenceChanges.value = sounds
   }
 
+  /** The ringback tone plays while the other side rings. */
+  val isRingbackOn: Boolean
+    get() = prefs.getBoolean(KEY_RINGBACK, true)
+
+  fun setRingbackOn(isOn: Boolean) {
+    prefs.edit().putBoolean(KEY_RINGBACK, isOn).apply()
+    ringbackChanges.value = isOn
+  }
+
+  /** How loud the ringback tone is, in percent of its full level (one of [RINGBACK_VOLUMES]). */
+  val ringbackVolumePercent: Int
+    get() = prefs.getInt(KEY_RINGBACK_VOLUME, FULL_VOLUME_PERCENT).coerceIn(0, FULL_VOLUME_PERCENT)
+
+  fun setRingbackVolumePercent(percent: Int) {
+    prefs.edit().putInt(KEY_RINGBACK_VOLUME, percent.coerceIn(0, FULL_VOLUME_PERCENT)).apply()
+  }
+
   /** "Connect directly in calls": the call engine reads it at every join and follows a change. */
   val isDirectAllowed: Boolean
     get() = prefs.getBoolean(KEY_DIRECT_CONNECTIONS, true)
@@ -84,7 +102,14 @@ class CallSoundPrefs private constructor(context: Context) {
     const val DEFAULT_PRESENCE_VOLUME = 80
     const val DEFAULT_PRESENCE_LIMIT = 15
     private val presenceChanges = MutableStateFlow<CallPresenceSounds?>(null)
+    private const val KEY_RINGBACK = "ringback"
+    private const val KEY_RINGBACK_VOLUME = "ringback_volume_percent"
+    const val FULL_VOLUME_PERCENT = 100
+
+    /** The ringback volumes the settings offer, in percent. */
+    val RINGBACK_VOLUMES = listOf(25, 50, 75, FULL_VOLUME_PERCENT)
     private val directChanges = MutableStateFlow<Boolean?>(null)
+    private val ringbackChanges = MutableStateFlow<Boolean?>(null)
 
     fun prefs(context: Context) = CallSoundPrefs(context.applicationContext)
 
@@ -93,5 +118,7 @@ class CallSoundPrefs private constructor(context: Context) {
 
     /** Each change of [presenceSounds] in this process, for a call that runs; `null` before one. */
     val presenceSoundsChanges: StateFlow<CallPresenceSounds?> = presenceChanges
+    /** Each change of [isRingbackOn] in this process, for the settings rows; `null` before one. */
+    val ringbackOnChanges: StateFlow<Boolean?> = ringbackChanges
   }
 }

@@ -12,7 +12,7 @@ use leptos::prelude::{Get, GetUntracked, RwSignal, Set};
 use std::rc::Rc;
 use teamcraft_client_api::calls::{
   CallEndReason, CallMoveOffer, CallStatusSounds, CallsUnavailableReason, OrgBackgroundRule,
-  RemoteVideoTrack, ScreenContentMode, ScreenShareResolution, VideoQuality,
+  RemoteVideoTrack, RingbackTone, ScreenContentMode, ScreenShareResolution, VideoQuality,
 };
 use teamcraft_proto::OrgBackgroundId;
 
@@ -1883,6 +1883,12 @@ impl<C: ChatBackend> CallBackend for Hybrid<C> {
   fn call_lobby_waiting(&self) {
     if let Some(calls) = &self.maybe_calls {
       calls.act(CallAction::LobbyWaiting);
+    }
+  }
+
+  fn set_call_ringback(&self, tone: RingbackTone) {
+    if let Some(calls) = &self.maybe_calls {
+      calls.act(CallAction::SetRingback { tone });
     }
   }
 

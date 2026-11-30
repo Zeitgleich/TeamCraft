@@ -439,6 +439,7 @@ pub async fn call_action(
     CallAction::SetStatusSounds { sounds } => calls.set_status_sounds(sounds).await,
     CallAction::SetPresenceSounds { sounds } => calls.set_presence_sounds(sounds).await,
     CallAction::LobbyWaiting => calls.lobby_waiting().await,
+    CallAction::SetRingback { tone } => calls.set_ringback(tone).await,
     CallAction::SetDirectConnections { is_allowed } => calls.set_direct_connections(is_allowed).await,
     CallAction::SetCameraQuality { quality } => calls.set_camera_quality(quality).await?,
     CallAction::SetVideoQuality { stream_id, quality } => calls.set_video_quality(stream_id, quality).await,

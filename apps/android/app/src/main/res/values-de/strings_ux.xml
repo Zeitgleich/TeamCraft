@@ -155,6 +155,12 @@
     <item quantity="one">Bis %1$d Person</item>
     <item quantity="other">Bis %1$d Personen</item>
   </plurals>
+  <string name="call_ringtone">Klingelton</string>
+  <string name="call_ringtone_hint">Ton eingehender Anrufe und ob sie klingeln. Wie laut, bestimmt die Klingellautstärke des Telefons.</string>
+  <string name="call_ringback">Freizeichen</string>
+  <string name="call_ringback_hint">Während es bei der anderen Seite klingelt, hörst du einen leisen Ton über die Audioausgabe des Anrufs. Er endet, sobald jemand abnimmt.</string>
+  <string name="call_ringback_volume">Lautstärke des Freizeichens</string>
+  <string name="call_ringback_volume_percent">%1$d %%</string>
   <string name="no_conversation_selected">Wähle eine Unterhaltung.</string>
   <string name="image_save">Speichern</string>
   <string name="image_saved">In Bilder/TeamCraft gespeichert</string>

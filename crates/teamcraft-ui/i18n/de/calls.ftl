@@ -338,6 +338,13 @@ calls-presence-limit-option = { $count ->
     [one] Bis { $count } Person
    *[other] Bis { $count } Personen
   }
+calls-ringback = Freizeichen
+calls-ringback-hint = Während es bei der anderen Seite klingelt, hörst du einen leisen Ton über die Lautsprecher des Anrufs. Er endet, sobald jemand abnimmt.
+calls-ringback-volume = Lautstärke des Freizeichens
+calls-ringback-volume-25 = 25 %
+calls-ringback-volume-50 = 50 %
+calls-ringback-volume-75 = 75 %
+calls-ringback-volume-100 = 100 %
 calls-video = Video
 calls-camera-quality = Höchste gesendete Kameraqualität
 calls-camera-quality-hint = Deine Kamera wird mit bis zu 1080p gesendet, wo sie das kann. Wähle weniger, um Daten zu sparen.

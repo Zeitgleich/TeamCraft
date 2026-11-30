@@ -71,7 +71,8 @@ pub struct WebCallHost {
   maybe_module: RefCell<Option<ModuleLoad>>,
   /// Gateway call events that arrived before the module ran, in order.
   pending_signals: RefCell<Vec<String>>,
-  is_ringing: Cell<bool>,
+  /// The ringtone's volume while a call rings here.
+  ringing: Cell<Option<u8>>,
   /// Whether the last snapshot had a call this device is in.
   was_in_call: Cell<bool>,
   /// The call being joined or running: who may be in it, and the key that signs for this device.
@@ -191,14 +192,19 @@ pub fn on_gateway_event(event: &GatewayEvent) {
   }
 }
 
-/// Starts or stops the ringtone.
-pub fn set_ringing(is_ringing: bool) {
+/// Starts the ringtone at `Some(volume_percent)`, or stops it (`None`).
+pub fn set_ringing(maybe_volume_percent: Option<u8>) {
   if let Some(host) = current() {
-    host.is_ringing.set(is_ringing);
+    host.ringing.set(maybe_volume_percent);
     if let Some(module) = host.loaded_module() {
-      module.call_sync(EXPORT_RING, &[JsValue::from_bool(is_ringing)]);
+      module.call_sync(EXPORT_RING, &[ring_argument(maybe_volume_percent)]);
     }
   }
+}
+
+/// The module's `ring` argument: the volume in percent, or `null` for silence.
+fn ring_argument(maybe_volume_percent: Option<u8>) -> JsValue {
+  maybe_volume_percent.map_or(JsValue::NULL, |percent| JsValue::from_f64(f64::from(percent)))
 }
 
 /// The core's network-change signal, for a running call: it checks its session at once instead of
@@ -352,7 +358,7 @@ impl WebCallHost {
       maybe_on_change: RefCell::new(None),
       maybe_module: RefCell::new(None),
       pending_signals: RefCell::new(Vec::new()),
-      is_ringing: Cell::new(false),
+      ringing: Cell::new(None),
       was_in_call: Cell::new(false),
       maybe_call: RefCell::new(None),
     });
@@ -467,8 +473,8 @@ impl WebCallHost {
     for json in signals {
       module.call_sync(EXPORT_SIGNAL, &[JsValue::from_str(&json)]);
     }
-    if self.is_ringing.get() {
-      module.call_sync(EXPORT_RING, &[JsValue::TRUE]);
+    if let Some(volume_percent) = self.ringing.get() {
+      module.call_sync(EXPORT_RING, &[ring_argument(Some(volume_percent))]);
     }
   }
 

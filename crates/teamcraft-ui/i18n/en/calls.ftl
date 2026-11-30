@@ -338,6 +338,13 @@ calls-presence-limit-option = { $count ->
     [one] Up to { $count } person
    *[other] Up to { $count } people
   }
+calls-ringback = Ringback tone
+calls-ringback-hint = While the other side rings, you hear a soft tone on the call's speakers. It stops as soon as someone answers.
+calls-ringback-volume = Ringback volume
+calls-ringback-volume-25 = 25 %
+calls-ringback-volume-50 = 50 %
+calls-ringback-volume-75 = 75 %
+calls-ringback-volume-100 = 100 %
 calls-video = Video
 calls-camera-quality = Highest camera quality sent
 calls-camera-quality-hint = Your camera is sent at up to 1080p where it supports it. Pick less to use less data.

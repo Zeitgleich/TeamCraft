@@ -249,9 +249,11 @@ pub struct NotificationPrefs {
   pub spaces: BTreeMap<String, ConversationNotify>,
   /// A ringtone plays on the chosen call speakers (the default output unless chosen) while a call rings (notifications.md, "Calls").
   pub plays_ringtone: bool,
-  /// How loud the ringtone is, in percent of full volume (desktop; the speakers are the call
-  /// speakers chosen in the call settings).
+  /// How loud the ringtone is, in percent of full volume.
   pub ringtone_volume_percent: u8,
+  /// Desktop: where the ringtone plays (#2492): the call speakers, the system's default output,
+  /// or both.
+  pub ringtone_output: teamcraft_client_api::calls::RingtoneOutput,
   /// Desktop: a ringing call shows a small window above all other apps while TeamCraft is in the
   /// background, instead of the notification (#650).
   pub shows_call_window: bool,
@@ -298,6 +300,7 @@ impl Default for NotificationPrefs {
       spaces: BTreeMap::new(),
       plays_ringtone: true,
       ringtone_volume_percent: 100,
+      ringtone_output: teamcraft_client_api::calls::RingtoneOutput::CallSpeakers,
       shows_call_window: true,
       maybe_meeting_reminder_minutes: Some(DEFAULT_MEETING_REMINDER_MINUTES),
       notifies_meeting_start: true,
@@ -483,6 +486,10 @@ pub struct CallPrefs {
   pub status_sounds: teamcraft_client_api::calls::CallStatusSounds,
   /// Sounds when somebody answers, joins or leaves, or waits in the lobby (#2493).
   pub presence_sounds: teamcraft_client_api::calls::CallPresenceSounds,
+  /// The caller hears a ringback tone while the other side rings (#2492).
+  pub plays_ringback: bool,
+  /// How loud the ringback tone is, in percent of its full level (a device setting).
+  pub ringback_volume_percent: u8,
   /// The highest quality the camera is sent at (#967).
   pub camera_quality: teamcraft_client_api::calls::VideoQuality,
   /// Desktop: when the small call window shows during a call (#2077): only while the main window
@@ -518,10 +525,22 @@ impl Default for CallPrefs {
       screen_resolution: teamcraft_client_api::calls::ScreenShareResolution::Standard,
       status_sounds: teamcraft_client_api::calls::CallStatusSounds::All,
       presence_sounds: teamcraft_client_api::calls::CallPresenceSounds::default(),
+      plays_ringback: true,
+      ringback_volume_percent: 100,
       camera_quality: teamcraft_client_api::calls::VideoQuality::Auto,
       small_window: teamcraft_client_api::call_mini::CallMiniPolicy::WhenAway,
       direct_connections: true,
       caption_language: teamcraft_client_api::calls::CaptionLanguage::Auto,
+    }
+  }
+}
+
+impl CallPrefs {
+  /// The ringback tone as the call backends take it.
+  pub fn ringback_tone(&self) -> teamcraft_client_api::calls::RingbackTone {
+    teamcraft_client_api::calls::RingbackTone {
+      is_on: self.plays_ringback,
+      volume_percent: self.ringback_volume_percent,
     }
   }
 }
