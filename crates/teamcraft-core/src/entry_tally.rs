@@ -35,7 +35,7 @@ use crate::imported::ImportAdditions;
 use crate::store::{
   FeedVersion, LocalStore, MessageFilter, MessageOrder, StoreError, StoredMessage, Table, Written,
 };
-use crate::ui_backend::{EntryCounts, MentionMemo, UnreadCounts, is_deleted};
+use crate::ui_backend::{EntryCounts, MentionMemo, UnreadCounts};
 
 /// Rows of the feed read at a time.
 const ROWS_PER_READ: usize = 256;
@@ -43,10 +43,12 @@ const ROWS_PER_READ: usize = 256;
 /// pending ones come after them, change without notice and are never kept.
 const PLACED_GROUP: u8 = 0;
 /// What [`EntryTally::to_bytes`] writes first. Another one reads as no tally, so it is counted again.
-const TALLY_FORMAT: u64 = 1;
+/// 3 since the feed and the tally decide the import's additions by one rule (issue #2496): the
+/// tallies of formats 1 and 2 are counted again once, whatever an older app may have kept in them.
+const TALLY_FORMAT: u64 = 3;
 /// The same record for a tally of the unread counts alone ([`EntryTally::is_unread_only`]): an
 /// older app reads it as none and counts again.
-const UNREAD_ONLY_FORMAT: u64 = 2;
+const UNREAD_ONLY_FORMAT: u64 = 4;
 /// The newest rows the unread counts alone are read from at most: beyond them a badge says "99+"
 /// anyway, and a conversation never read (an import) holds tens of thousands (issue #1466).
 #[cfg(not(test))]
@@ -180,9 +182,10 @@ impl<'a> EntryPass<'a> {
     }
   }
 
-  /// All of a top-level message's counts; tombstones (not rows) have none.
+  /// All of a top-level message's counts; only rows of the feed have any, decided as the feed
+  /// decides them ([`ImportAdditions::shows`]).
   fn take(&mut self, message: &StoredMessage) {
-    if self.additions.note(message) || is_deleted(message) {
+    if !self.additions.shows(message) {
       return;
     }
     self.counts.messages += 1;
@@ -217,8 +220,8 @@ impl<'a> EntryPass<'a> {
     }
     self.has_earlier_events = true;
     for event in store.event_messages(conversation)? {
-      if event.is_feed_row() && event.order() < before {
-        self.additions.note(&event);
+      if event.order() < before {
+        self.additions.shows(&event);
       }
     }
     Ok(())
@@ -764,7 +767,7 @@ fn unread_between(
       if row.is_event() {
         pass.note_earlier_events(store, conversation, row.order())?;
       }
-      if !pass.additions.note(row)
+      if pass.additions.shows(row)
         && let Some(is_mention) = pass.take_unread(row)
         && let Some(rows) = maybe_rows.as_deref_mut()
       {
@@ -810,12 +813,12 @@ pub(crate) fn first_unread_row(
       if row.is_event() && !has_earlier_events {
         has_earlier_events = true;
         for event in store.event_messages(conversation)? {
-          if event.is_feed_row() && event.order() < row.order() {
-            additions.note(&event);
+          if event.order() < row.order() {
+            additions.shows(&event);
           }
         }
       }
-      if !additions.note(&row) && is_unread(&row) {
+      if additions.shows(&row) && is_unread(&row) {
         return Ok(Some(row));
       }
     }
@@ -885,6 +888,7 @@ mod tests {
   use std::sync::Arc;
   use std::sync::atomic::{AtomicUsize, Ordering};
 
+  use teamcraft_client_api::backend::ChatBackend;
   use teamcraft_crypto::secret::SymmetricKey;
   use teamcraft_proto::{
     ChannelRole, ClientMessageId, ConversationResponse, ConversationVisibility, HistoryPolicy, MyMembership,
@@ -956,7 +960,121 @@ mod tests {
     a_count_ahead_that_no_longer_holds_starts_again,
     a_new_read_position_is_counted_ahead,
     the_unread_counts_alone_are_never_counted_ahead,
+    every_kind_of_message_counts_as_the_feed_shows_it,
   );
+
+  /// Issue #2496: the tally counted one row more than the feed's pages in a conversation where a
+  /// member let somebody in before the import account added them. Every kind of message, and
+  /// every way a row changes, leaves the tally at the feed's length.
+  fn every_kind_of_message_counts_as_the_feed_shows_it<S: LocalStore>(mut fixture: Fixture<S>) {
+    fixture.set_importer();
+    fixture.assert_rows_agree();
+    let added = |n: i64, sender: i64, user: i64| {
+      event(
+        n,
+        sender,
+        ConversationEvent::MemberAdded {
+          user: id(user),
+          history: HistoryPolicy::Full,
+        },
+      )
+    };
+    let mut also_in_channel = text(101, PEER, "also sent to the channel");
+    also_in_channel.maybe_thread_id = Some(id(1001));
+    if let MessageContent::Text { meta, .. } = &mut also_in_channel.content {
+      meta.is_also_in_channel = true;
+    }
+    let mut reply = text(102, PEER, "only in the thread");
+    reply.maybe_thread_id = Some(id(1001));
+    let control = |n: i64, content: MessageContent| StoredMessage {
+      content,
+      ..text(n, PEER, "")
+    };
+    let mut placeholder = text(110, PEER, "");
+    placeholder.content = MessageContent::Unknown;
+    placeholder.maybe_unreadable = Some(Unreadable::Waiting { since_ms: 1 });
+    let mut tombstone = text(2, PEER, "");
+    tombstone.content = MessageContent::Deleted;
+    let messages = [
+      // A member lets somebody in before the import account adds them: shown.
+      added(100, PEER, 5),
+      also_in_channel,
+      reply,
+      control(
+        103,
+        MessageContent::Reaction {
+          target: client_id(1),
+          emoji: "x".into(),
+          is_added: true,
+          maybe_custom: None,
+        },
+      ),
+      control(
+        104,
+        MessageContent::Edit {
+          target: client_id(1),
+          body: "edited".into(),
+          custom_emoji: Vec::new(),
+        },
+      ),
+      control(105, MessageContent::Delete { target: client_id(4) }),
+      control(
+        106,
+        MessageContent::Pin {
+          target: client_id(1),
+          is_pinned: true,
+        },
+      ),
+      // Hidden events: an admin's joining without its commit, a server change without its line.
+      event(
+        107,
+        PEER,
+        ConversationEvent::AdminJoined {
+          user: id(PEER),
+          is_approved: false,
+        },
+      ),
+      event(108, PEER, ConversationEvent::Archived),
+      // The import's additions: its adding, the added person joining, its own joining (shown).
+      added(109, IMPORTER, 5),
+      placeholder,
+      event(111, 5, ConversationEvent::Joined),
+      event(112, IMPORTER, ConversationEvent::Joined),
+      imported(113),
+      edited(5, "now it says @alice"),
+      tombstone,
+      text(110, PEER, "the placeholder, decrypted"),
+    ];
+    for message in &messages {
+      fixture.write(message);
+      fixture.assert_rows_agree();
+    }
+    let mut pending = text(120, ME, "on its way");
+    pending.maybe_server_id = None;
+    fixture.write(&pending);
+    fixture.assert_rows_agree();
+    fixture.write(&text(120, ME, "on its way"));
+    fixture.assert_rows_agree();
+    let mut failed = text(121, ME, "never sent");
+    failed.maybe_server_id = None;
+    fixture.write(&failed);
+    fixture.assert_rows_agree();
+    fixture.remove(121);
+    fixture.assert_rows_agree();
+    fixture.remove(3);
+    fixture.assert_rows_agree();
+    fixture.reopen();
+    fixture.assert_rows_agree();
+    // Counted all over again, as a store from before the fix does once.
+    fixture
+      .store
+      .delete(Table::EntryTallies, &conversation().to_string())
+      .unwrap();
+    fixture.assert_rows_agree();
+    // Six rows, two of them gone; the member's addition, the reply also in the channel, the
+    // placeholder, the import account's joining, the imported message, the sent one.
+    assert_eq!(fixture.counts().messages, FIRST_ROWS as usize - 2 + 6);
+  }
 
   // Issue #2437: what a count would read in one go is read a few rows at a time ahead of it.
   fn counted_ahead_the_count_reads_no_whole_feed<S: LocalStore>(mut fixture: Fixture<S>) {
@@ -1599,9 +1717,11 @@ mod tests {
       .to_bytes();
       assert_eq!(EntryTally::from_bytes(&[]), None);
       assert_eq!(EntryTally::from_bytes(&bytes[..bytes.len() - 1]), None);
-      let mut other_format = bytes;
-      other_format[0] = 3;
-      assert_eq!(EntryTally::from_bytes(&other_format), None);
+      for other_format in [0, 1, 2, 5] {
+        let mut other = bytes.clone();
+        other[0] = other_format;
+        assert_eq!(EntryTally::from_bytes(&other), None, "format {other_format}");
+      }
     }
   }
 
@@ -1860,6 +1980,25 @@ mod tests {
       let rows_before = UNREAD_ROWS.with(std::cell::Cell::get);
       let whole = self.check();
       (UNREAD_ROWS.with(std::cell::Cell::get) - rows_before, whole)
+    }
+
+    /// The tally counts as many rows as the feed's pages ([`ChatBackend::message_count`]) and as
+    /// the feed read whole (the mirror's), before and after it is kept.
+    fn assert_rows_agree(&mut self) {
+      for _ in 0..2 {
+        self.check();
+        let counted = self.counts().messages;
+        assert_eq!(
+          counted,
+          self.backend.message_count(conversation()),
+          "the feed's pages"
+        );
+        assert_eq!(
+          counted,
+          self.mirror.message_count(conversation()),
+          "the feed read whole"
+        );
+      }
     }
 
     fn counts(&self) -> EntryCounts {

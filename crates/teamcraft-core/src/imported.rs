@@ -174,25 +174,18 @@ fn is_own_join(message: &StoredMessage) -> bool {
 /// what it imported, and other members letting those people in (or they saying they joined) once
 /// they set up the app: not shown, the people of an imported conversation were in it in the old
 /// system (e2ee.md §4.10).
+///
+/// Read in display order: only an addition before a line hides it, so a member who let somebody in
+/// before the import did shows. Every view of a conversation's rows (the feed and its pages, the
+/// entry tally, the unread counts) decides them through [`Self::shows`], so they count the same
+/// rows (issue #2496).
 pub struct ImportAdditions {
   maybe_importer: Option<UserId>,
   added: BTreeSet<UserId>,
 }
 
 impl ImportAdditions {
-  /// The people `maybe_importer` added among a conversation's messages `all`.
-  pub fn of(all: &[StoredMessage], maybe_importer: Option<UserId>) -> Self {
-    let added = all
-      .iter()
-      .filter_map(|message| imported_addition(message, maybe_importer))
-      .collect();
-    Self {
-      maybe_importer,
-      added,
-    }
-  }
-
-  /// None noted yet, for a pass over a conversation in order ([`Self::note`]).
+  /// None noted yet, for a pass over a conversation in display order ([`Self::shows`]).
   pub fn new(maybe_importer: Option<UserId>) -> Self {
     Self {
       maybe_importer,
@@ -200,9 +193,15 @@ impl ImportAdditions {
     }
   }
 
+  /// Whether `message`, the next of a conversation's messages in display order, is a row of its
+  /// feed: a feed row ([`StoredMessage::is_feed_row`]) that is none of the additions.
+  pub fn shows(&mut self, message: &StoredMessage) -> bool {
+    message.is_feed_row() && !self.note(message)
+  }
+
   /// [`Self::hides`] for a pass in conversation order: the import account adds people before
   /// anybody lets them in again.
-  pub fn note(&mut self, message: &StoredMessage) -> bool {
+  fn note(&mut self, message: &StoredMessage) -> bool {
     if let Some(user) = imported_addition(message, self.maybe_importer) {
       self.added.insert(user);
     }
@@ -211,7 +210,7 @@ impl ImportAdditions {
 
   /// Whether `message` is a quiet line of the import account, adds one of them, or is one of them
   /// saying they joined.
-  pub fn hides(&self, message: &StoredMessage) -> bool {
+  fn hides(&self, message: &StoredMessage) -> bool {
     if is_quiet_import_line(message, self.maybe_importer) {
       return true;
     }
@@ -288,18 +287,17 @@ mod tests {
       ..imported_by(sender)
     };
     let by_import = adding(importer, other);
-    let additions = ImportAdditions::of(std::slice::from_ref(&by_import), Some(importer));
-    let mut in_order = ImportAdditions::new(Some(importer));
+    let mut additions = ImportAdditions::new(Some(importer));
     assert!(
-      !in_order.note(&adding("1".parse().unwrap(), other)),
+      additions.shows(&adding("1".parse().unwrap(), other)),
       "before the import's"
     );
-    assert!(in_order.note(&by_import));
+    assert!(!additions.shows(&by_import));
     assert!(additions.hides(&by_import));
     assert!(!additions.hides(&adding(other, importer)));
     assert!(!additions.hides(&adding(importer, importer)), "its own joining");
     assert!(!additions.hides(&imported_by(importer)));
-    assert!(!ImportAdditions::of(std::slice::from_ref(&by_import), None).hides(&by_import));
+    assert!(ImportAdditions::new(None).shows(&by_import));
     // Another member letting that person's device in: left out too; adding anybody else not.
     let member: UserId = "1".parse().unwrap();
     assert!(additions.hides(&adding(member, other)));

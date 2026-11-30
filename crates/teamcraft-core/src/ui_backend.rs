@@ -2105,7 +2105,7 @@ impl<S: LocalStore> CoreChatBackend<S> {
     let mut additions = ImportAdditions::new(self.importer());
     messages
       .into_iter()
-      .filter(|message| !additions.note(message) && is_unread(message))
+      .filter(|message| additions.shows(message) && is_unread(message))
       .collect()
   }
 
@@ -2586,10 +2586,10 @@ impl<S: LocalStore> CoreChatBackend<S> {
     let mut hidden_positions = Vec::new();
     if maybe_importer.is_some() {
       let events = self.read(self.store.event_messages(conversation).map_err(CoreError::from));
-      let additions = ImportAdditions::of(&events, maybe_importer);
+      let mut additions = ImportAdditions::new(maybe_importer);
       let left_out: Vec<&StoredMessage> = events
         .iter()
-        .filter(|message| message.is_feed_row() && additions.hides(message))
+        .filter(|message| message.is_feed_row() && !additions.shows(message))
         .collect();
       let orders: Vec<_> = left_out.iter().map(|message| message.order()).collect();
       hidden_positions = self.read(
@@ -5022,12 +5022,12 @@ impl FeedView {
   fn of(all: &[StoredMessage], maybe_revision: Option<u64>, maybe_importer: Option<UserId>) -> Self {
     #[cfg(test)]
     tests::FEED_VIEWS_DERIVED.with(|derived| derived.set(derived.get() + 1));
-    let additions = ImportAdditions::of(all, maybe_importer);
+    let mut additions = ImportAdditions::new(maybe_importer);
     let mut rows = Vec::new();
     let mut reactions: HashMap<ClientMessageId, Vec<usize>> = HashMap::new();
     let mut replies: HashMap<ThreadId, usize> = HashMap::new();
     for (at, message) in all.iter().enumerate() {
-      if message.is_feed_row() && !additions.hides(message) {
+      if additions.shows(message) {
         rows.push(at);
       }
       if let Some(target) = message.relation_target() {
