@@ -418,6 +418,7 @@ mod tests {
     IncomingCall {
       caller: id_from_raw(2),
       conversation: id_from_raw(conversation),
+      call: id_from_raw(99),
       with_video: false,
     }
   }

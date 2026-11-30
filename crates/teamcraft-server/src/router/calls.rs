@@ -1,4 +1,4 @@
-//! Calls: state (per conversation and the caller's running calls), join tokens, moving and leaving, history, and the SFU's internal reports.
+//! Calls: state (per conversation and the caller's running calls), join tokens, moving, declining and leaving, history, and the SFU's internal reports.
 
 use axum::routing::post;
 use utoipa::OpenApi;
@@ -22,6 +22,7 @@ pub(super) fn routes() -> OpenApiRouter<AppState> {
     .routes(routes!(handlers::create_call_probe_ticket_handler))
     .routes(routes!(handlers::leave_call_everywhere_handler))
     .routes(routes!(handlers::move_call_handler))
+    .routes(routes!(handlers::decline_call_handler))
     // The notetaker's API key, for its bot account (e2ee.md §8.2).
     .routes(routes!(handlers::get_notetaker_credentials_handler))
     // The SFU's internal API (its own bearer token): not part of the public OpenAPI document.

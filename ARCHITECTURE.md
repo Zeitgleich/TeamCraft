@@ -661,6 +661,9 @@ it; playing it would echo), and a second device joins muted by default ("Join he
 call here" joins and then sends `move_here`: the SFU closes the account's *other* devices in that
 call with `connection_replaced`, which they treat as a final leave; it never touches another
 user's device. The server's ringing already stops for everybody once any device of a callee joins.
+A callee who declines ends it too: in a DM for everybody, in a group DM once everybody who was rung
+declined; `call_update` says why (`ring_end`: answered, declined, busy, timed out), so the caller
+hears and reads it (docs/notifications.md, "Declining").
 
 **Mute indicator.** A device reports its microphone state with `set_muted` (after joining if it
 starts muted, on every change, and again after a rejoin whenever it could differ); the SFU keeps it

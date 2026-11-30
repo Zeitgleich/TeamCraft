@@ -785,9 +785,8 @@ pub fn CallScreen(request: CallRequest) -> impl IntoView {
         <Show when=move || call.has_ended.get() fallback=|| ()>
           <span class="muted-text">
             {move || {
-              // Nobody answered the ring: said as a phone says it, not as a plain end.
-              let is_unanswered = state.read(|backend| backend.call_end_reason()) == Some(CallEndReason::NoAnswer);
-              i18n.t(if is_unanswered { "call-no-answer" } else { "call-ended" })
+              // Nobody answered the ring: said as a phone says it, not as a plain end (#2500).
+              i18n.t(ended_text_key(state.read(|backend| backend.call_end_reason())))
             }}
           </span>
         </Show>
@@ -1309,5 +1308,30 @@ fn ControlButton(
       <Icon name=icon />
       {children.map(|children| children())}
     </button>
+  }
+}
+
+/// What the call screen says once the call ended: why the ring ended when nobody answered
+/// ("Declined", "Busy", "No answer", #2500), otherwise "Call ended".
+fn ended_text_key(maybe_reason: Option<CallEndReason>) -> &'static str {
+  match maybe_reason {
+    Some(CallEndReason::NoAnswer) => "call-no-answer",
+    Some(CallEndReason::Declined) => "call-declined",
+    Some(CallEndReason::Busy) => "call-busy",
+    _ => "call-ended",
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn an_unanswered_ring_says_why() {
+    assert_eq!(ended_text_key(Some(CallEndReason::Declined)), "call-declined");
+    assert_eq!(ended_text_key(Some(CallEndReason::Busy)), "call-busy");
+    assert_eq!(ended_text_key(Some(CallEndReason::NoAnswer)), "call-no-answer");
+    assert_eq!(ended_text_key(Some(CallEndReason::OtherSideLeft)), "call-ended");
+    assert_eq!(ended_text_key(None), "call-ended");
   }
 }

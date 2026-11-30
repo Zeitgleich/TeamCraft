@@ -512,6 +512,29 @@ pub async fn end_ring(state: AppState, call: CallId) {
   }
 }
 
+/// `user` declined the ring while it goes on for others (a group DM, #2500): their phones that rang
+/// stop. Their queued retries are dropped when due (the retry asks whether it still rings for them).
+pub async fn end_ring_for(state: AppState, call: CallId, user: UserId) {
+  let Some(ring) = state.push_tracker.take_ring_of(call, user) else {
+    return;
+  };
+  let devices: HashSet<DeviceId> = ring.targets.iter().map(|(_, device)| *device).collect();
+  let wake_up = PushWakeUp {
+    kind: PushKind::Dismiss,
+    conversation_id: ring.conversation,
+    maybe_message_id: None,
+    maybe_sender_id: None,
+    is_urgent: false,
+    maybe_thread_id: None,
+    maybe_call_id: Some(call),
+    maybe_badge: None,
+    maybe_sent_at: Some(now_millis()),
+    maybe_meeting: None,
+    maybe_message: None,
+  };
+  send_dismissal(&state, user, &devices, wake_up).await;
+}
+
 /// The user dealt with a meeting's notice on one device: their phones take it down, the one that
 /// reported included (it is silent and a second removal does nothing). Phones in use get it too: they
 /// show the notice with the app open, as they keep no timers of their own. It names the meeting

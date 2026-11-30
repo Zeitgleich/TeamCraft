@@ -158,6 +158,10 @@ pub use types::{
   SegmentPrefetchResult, SpaceMenuItem, StoreProblem, TestPushOutcome, TestPushResult,
 };
 
+/// A decline the network lost is sent again after 1, 2, 4 and 8 s: within the ring's 30 s (#2500).
+const DECLINE_RETRIES: u32 = 4;
+const DECLINE_FIRST_RETRY: Duration = Duration::from_secs(1);
+
 /// The JNI method that sets up the audio context calls need on Android (cpal through ndk-context):
 /// re-exported so the library keeps the symbol for the app to find.
 #[cfg(target_os = "android")]
@@ -2089,6 +2093,30 @@ impl TeamCraft {
       })
       .await?;
     self.join_call(conversation_id, is_muted, maybe_progress).await
+  }
+
+  /// Declines the ringing call `call_id` of `conversation_id` (#2500): the server ends the ring
+  /// for the caller and the user's other devices (in a group DM only for the user). Stop the ring
+  /// on this device first; this tells the others. A decline lost on the way is sent again after 1,
+  /// 2, 4 and 8 s, while the ring could still go on; a call that is over meanwhile counts as
+  /// declined. Idempotent: the call ID makes a retry harmless.
+  pub async fn decline_call(&self, conversation_id: String, call_id: String) -> Result<(), TeamCraftError> {
+    let mut pause = DECLINE_FIRST_RETRY;
+    for attempt in 0..=DECLINE_RETRIES {
+      let (conversation_id, call_id) = (conversation_id.clone(), call_id.clone());
+      let attempted = self
+        .call(move |engine| Box::pin(async move { engine.decline_call(&conversation_id, &call_id).await }))
+        .await?;
+      match attempted {
+        notetaker::DeclineAttempt::Done => return Ok(()),
+        notetaker::DeclineAttempt::Again(error) if attempt == DECLINE_RETRIES => return Err(error),
+        notetaker::DeclineAttempt::Again(_) => {
+          teamcraft_core::platform::sleep(pause).await;
+          pause = pause.saturating_mul(2);
+        },
+      }
+    }
+    Ok(())
   }
 
   /// The user's "Connect directly in calls" (#127, ARCHITECTURE.md §6.7): on, a 1:1 call may carry

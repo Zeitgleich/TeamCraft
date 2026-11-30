@@ -873,15 +873,43 @@ the notification's buttons reach the page as the same notification action. All o
 ringing on this device: answered here or on another device (the user is in the roster), declined
 here, answered by someone else (group calls), cancelled or timed out. A call nobody answered and the
 user did not decline here leaves a "missed call" notification with Call back, under the direct-message
-rules again. Names appear only where the lock-screen policy allows sender names. Declining stops the
-ring only on the device that declined; the server doesn't hear of it yet (#2500).
+rules again. Names appear only where the lock-screen policy allows sender names.
+
+**Declining (#2500).** Declining stops the ring on the device at once and tells the server
+(`POST /conversations/{id}/call/decline` with the call's ID; desktop and web from the UI's live
+state, Android through `TeamCraft::decline_call`). Only somebody the call rings may decline it: in a
+DM or group DM every member but the caller, in a meeting a call moved into only the people added
+to it (`403 forbidden` for anybody else, `404 call_not_found` for a call that is over or not the
+conversation's). In a DM the ring then ends for everybody: the caller and the callee's other devices
+get `call_update` with `is_ringing: false` and `ring_end: declined`, the devices that rang by push
+get `dismiss`. In a group DM only the decliner's ring ends (`call_ring_end` to their devices, and
+their `dismiss` pushes) until everybody who was rung declined; then it ends for all as above. A
+decline is idempotent (the call ID is the key): a repeat, or one that arrives after the ring ended
+(answered on another device, timed out), changes nothing and still answers `204`. A decline the
+network loses is sent again after 1, 2, 4 and 8 s (inside the 30 s ring); a last failure is shown,
+and the ring here has stopped either way. Rings live in the server's memory: a restart mid-ring
+forgets the ring and its declines, as before.
+
+**Why the ring ended.** `call_update` carries `ring_end` once the ring is over: `answered`,
+`declined`, `busy`, `timed_out`; `call_end` carries `cancelled` when the caller hung up while it
+rang. Clients read an unknown cause as `timed_out`. *Busy* is a decline by somebody whose device is
+in another call at that moment, as the server's roster says (in a group DM: everybody declined, all
+of them busy). It is not sent automatically: a callee in another call still gets the ring as a
+call-waiting notification and may switch over, so "busy" is what the caller hears only once the
+callee turned the call down. Declining is the callee's choice, never the client's.
 
 **Ringback tone (#2492).** While the user's own call rings the other side, with nobody but their own
 devices in it, the caller hears a soft 425 Hz tone (one second on, three off) from
 `teamcraft_media::ringback`, mixed into the call's playback, so it takes the call's audio route and
 is never sent. It stops within one 20 ms frame, with a short fade, when another device joins the call
 (the engine's own event, before the gateway's update arrives) or the ring ends; a ring that ends
-unanswered leaves with the hang-up tone and "No answer" as before. Setting `calls.plays_ringback`
+unanswered leaves with the hang-up tone and "No answer" as before. A ring the other side declined
+ends instead with "Declined" and three short falling notes (E, C sharp, A), a ring declined while
+they were in another call with "Busy" and the line's busy tone (425 Hz, half a second on and off,
+three times; #2500). Both come from `teamcraft_media::ringback` and follow the ringback's switch and
+volume: they answer the same question, what happens to the caller's call; with the ringback off the
+call ends with the hang-up tone. Android shows the reason as it leaves (`CallSession::leave_unanswered`).
+Setting `calls.plays_ringback`
 (default on, follows the account) and `calls.ringback_volume_percent` (default 100, this device);
 Android keeps both on the device; the app passes them with `CallSession::set_ringback`. The
 desktop shell, the browser's call module and the mobile bindings each decide when it plays from the

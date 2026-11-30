@@ -1228,6 +1228,7 @@ fn demo_tools() -> impl IntoView {
             state.call.incoming.set(Some(IncomingCall {
               caller: id_from_raw(2),
               conversation: id_from_raw(30),
+              call: id_from_raw(99),
               with_video: true,
             }));
           }

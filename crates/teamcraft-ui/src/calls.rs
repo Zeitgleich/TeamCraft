@@ -11,7 +11,7 @@ pub use teamcraft_client_api::calls::*;
 use teamcraft_client_api::failure::CallFailure;
 use teamcraft_client_api::model::{ConversationId, TimestampMs, UserId};
 use teamcraft_client_api::remote::CoreConnection;
-use teamcraft_proto::MediaStreamId;
+use teamcraft_proto::{CallId, MediaStreamId};
 
 /// The DM call this device is in moved into a meeting room, announced by `by` in the DM's
 /// encryption group with the people they added.
@@ -34,7 +34,11 @@ pub enum CallEvent {
     media: JoinMedia,
   },
   Leave,
-  Decline(ConversationId),
+  /// Stops the ring of `call` here and tells the server (#2500).
+  Decline {
+    conversation: ConversationId,
+    call: CallId,
+  },
   Muted(bool),
   Deafened(bool),
   /// Takes the call over from the account's other devices, which leave it.
@@ -583,7 +587,10 @@ impl CallState {
   pub fn decline_incoming(&self) {
     if let Some(incoming) = self.incoming.get_untracked() {
       self.incoming.set(None);
-      self.emit(CallEvent::Decline(incoming.conversation));
+      self.emit(CallEvent::Decline {
+        conversation: incoming.conversation,
+        call: incoming.call,
+      });
     }
   }
 

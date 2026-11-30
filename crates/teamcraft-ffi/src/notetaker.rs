@@ -18,7 +18,8 @@ use teamcraft_core::call_answer::{RingAnswer, ring_answer};
 use teamcraft_core::clock::{Clock as _, SystemClock};
 use teamcraft_core::meeting_invitees::InviteeList;
 use teamcraft_proto::{
-  CallId, CallStateResponse, ConversationId, HistoryPolicy, ListMeetingsResponse, MeetingResponse, UserId,
+  CallId, CallStateResponse, ConversationId, DeclineCallRequest, ErrorCode, HistoryPolicy,
+  ListMeetingsResponse, MeetingResponse, UserId,
 };
 
 use crate::bridge::from_json;
@@ -53,6 +54,13 @@ pub struct MovedCallHint {
   pub room_name: String,
   /// Who moved the call.
   pub by_user_id: String,
+}
+
+/// How one try to decline a ring went (#2500).
+pub(crate) enum DeclineAttempt {
+  Done,
+  /// Worth another try; the error if none is left.
+  Again(TeamCraftError),
 }
 
 impl Engine {
@@ -108,6 +116,27 @@ impl Engine {
         tracing::info!(conversation_id = %conversation, "answer: the call that rang is over");
         Err(TeamCraftError::CallEnded)
       },
+    }
+  }
+
+  /// One try to decline the ringing call `call_id` (#2500): `Again` when it got lost on the way or
+  /// the server was busy; a call that is over already counts as declined.
+  pub(crate) async fn decline_call(
+    &self,
+    conversation_id: &str,
+    call_id: &str,
+  ) -> Result<DeclineAttempt, TeamCraftError> {
+    let conversation: ConversationId = parse_id(conversation_id)?;
+    let call: CallId = parse_id(call_id)?;
+    match self
+      .api()
+      .decline_call(conversation, &DeclineCallRequest { call_id: call })
+      .await
+    {
+      Ok(()) => Ok(DeclineAttempt::Done),
+      Err(error) if error.error_code() == Some(&ErrorCode::CallNotFound) => Ok(DeclineAttempt::Done),
+      Err(error) if error.is_transient() => Ok(DeclineAttempt::Again(CoreError::from(error).into())),
+      Err(error) => Err(CoreError::from(error).into()),
     }
   }
 

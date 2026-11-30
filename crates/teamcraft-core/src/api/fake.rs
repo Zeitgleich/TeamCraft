@@ -52,7 +52,7 @@ use teamcraft_proto::{
 };
 use teamcraft_proto::{
   CallId, CallJoinTokenResponse, CallProbeTicketResponse, CallRosterEntry, CallStateResponse,
-  CreateCallJoinTokenRequest, CreateCallProbeTicketRequest, MoveCallRequest,
+  CreateCallJoinTokenRequest, CreateCallProbeTicketRequest, DeclineCallRequest, MoveCallRequest,
 };
 use teamcraft_proto::{
   CategoryId, CategoryResponse, CreateCategoryRequest, CreateInviteRequest, CreateSpaceRequest, InviteMail,
@@ -1657,6 +1657,7 @@ impl FakeServer {
         call_id,
         is_ringing: roster.is_ringing,
         participants: roster.participants,
+        maybe_ring_end: None,
       }
     };
     let members = state.member_ids(conversation);
@@ -4775,6 +4776,20 @@ impl ServerApi for FakeServerApi {
           .map(|stored| stored.iter().cloned().map(Base64Bytes::new).collect())
           .unwrap_or_default(),
       })
+    })
+  }
+
+  /// The fake has no ringing: a member's decline is taken and changes nothing.
+  async fn decline_call(
+    &self,
+    conversation: ConversationId,
+    _request: &DeclineCallRequest,
+  ) -> Result<(), ApiError> {
+    self.with(|state, me| {
+      if !state.conversation(conversation)?.members.contains_key(&me) {
+        return Err(ApiError::status(403, ErrorCode::Forbidden, "not a member"));
+      }
+      Ok(())
     })
   }
 
@@ -8630,6 +8645,7 @@ impl State {
         conversation_id: conversation,
         call_id,
         cause: teamcraft_proto::CallEndCause::LastLeft,
+        maybe_ring_end: None,
       });
     }
     Some(GatewayEvent::CallUpdate {
@@ -8637,6 +8653,7 @@ impl State {
       call_id,
       is_ringing: roster.is_ringing,
       participants: roster.participants.clone(),
+      maybe_ring_end: None,
     })
   }
 

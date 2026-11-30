@@ -961,7 +961,10 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         self.emit_call_event(&event);
         Ok(())
       },
-      GatewayEvent::CallUpdate { .. } | GatewayEvent::CallRing { .. } | GatewayEvent::CallMove { .. } => {
+      GatewayEvent::CallUpdate { .. }
+      | GatewayEvent::CallRing { .. }
+      | GatewayEvent::CallRingEnd { .. }
+      | GatewayEvent::CallMove { .. } => {
         self.emit_call_event(&event);
         Ok(())
       },

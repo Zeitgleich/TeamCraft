@@ -495,6 +495,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         conversation_id: conversation,
         call_id,
         cause: teamcraft_proto::CallEndCause::LastLeft,
+        maybe_ring_end: None,
       });
     }
     for (conversation, call) in listed {
@@ -507,6 +508,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         call_id: call.call_id,
         is_ringing: call.is_ringing,
         participants: call.participants,
+        maybe_ring_end: None,
       });
     }
     Ok(())
@@ -527,6 +529,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         call_id,
         is_ringing,
         participants,
+        ..
       } => {
         self.heard_calls.insert(
           *conversation_id,

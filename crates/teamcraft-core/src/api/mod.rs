@@ -73,7 +73,7 @@ use teamcraft_proto::{
 };
 use teamcraft_proto::{
   CallJoinTokenResponse, CallProbeTicketResponse, CallStateResponse, CreateCallJoinTokenRequest,
-  CreateCallProbeTicketRequest, MoveCallRequest,
+  CreateCallProbeTicketRequest, DeclineCallRequest, MoveCallRequest,
 };
 use teamcraft_proto::{
   CategoryId, CategoryResponse, CreateCategoryRequest, CreateInviteRequest, CreateSpaceRequest, InviteId,
@@ -621,6 +621,13 @@ pub trait ServerApi {
     &self,
     conversation: ConversationId,
   ) -> impl Future<Output = Result<MeetingHostsResponse, ApiError>>;
+
+  /// Declines the conversation's ringing call (#2500); idempotent, `call_not_found` once it is over.
+  fn decline_call(
+    &self,
+    conversation: ConversationId,
+    request: &DeclineCallRequest,
+  ) -> impl Future<Output = Result<(), ApiError>>;
 
   /// Moves the conversation's call into a meeting the user started for it (docs/meetings.md).
   fn move_call(

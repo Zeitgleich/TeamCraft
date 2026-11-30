@@ -12,7 +12,7 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use teamcraft_proto::GatewayEvent;
 use teamcraft_server::config::CallsConfig;
-use teamcraft_server::testing::{TestApp, TestUser};
+use teamcraft_server::testing::{Reply, TestApp, TestUser};
 
 /// Throwaway Ed25519 key used only by these tests. It protects nothing.
 const SIGNING_KEY_PEM: &str = "-----BEGIN PRIVATE KEY-----
@@ -281,6 +281,7 @@ mod direct_messages {
       (Some("call_update"), Some(false)),
       "{events:?}"
     );
+    assert_eq!(last["ring_end"], "timed_out", "{events:?}");
     let state = app.get(&bob, &format!("/conversations/{dm}/call")).await;
     assert_eq!(state.body["is_ringing"], false);
     app.stop().await;
@@ -315,7 +316,273 @@ mod direct_messages {
     let kinds: Vec<_> = events.iter().map(|e| e["type"].as_str().unwrap()).collect();
     assert_eq!(kinds, ["call_start", "call_ring", "call_end"]);
     assert_eq!(events[2].get("cause"), None, "the last one left");
+    assert_eq!(events[2]["ring_end"], "cancelled", "it still rang");
     app.stop().await;
+  }
+}
+
+/// #2500: declining a ringing call ends the ring for the caller and the callee's other devices.
+mod declining {
+  use super::*;
+
+  #[tokio::test]
+  async fn a_decline_in_a_dm_ends_the_ring_everywhere_once() {
+    let app = app!(30);
+    let mut dm = ringing_dm(&app).await;
+    let mut bob_phone = ws::connect(&app, &dm.bob, &dm.bob_phone).await;
+    ws::events(&mut bob_phone, QUIET).await;
+
+    let reply = decline(&app, &dm.bob, &dm.conversation, &dm.call_id).await;
+    assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.body);
+
+    let caller = call_events(&ws::events(&mut dm.alice_socket, QUIET).await);
+    assert_eq!(caller.len(), 1, "{caller:?}");
+    assert_eq!(caller[0]["type"], "call_update");
+    assert_eq!(caller[0]["is_ringing"], false);
+    assert_eq!(caller[0]["ring_end"], "declined");
+    let other_device = call_events(&ws::events(&mut bob_phone, QUIET).await);
+    assert_eq!(
+      (
+        other_device[0]["type"].as_str(),
+        other_device[0]["is_ringing"].as_bool()
+      ),
+      (Some("call_update"), Some(false)),
+      "the callee's other device stops ringing: {other_device:?}"
+    );
+    let state = app
+      .get(&dm.alice, &format!("/conversations/{}/call", dm.conversation))
+      .await;
+    assert_eq!(state.body["is_ringing"], false);
+
+    // A retry (the answer got lost) changes nothing and tells nobody anything again.
+    let again = decline(&app, &dm.bob, &dm.conversation, &dm.call_id).await;
+    assert_eq!(again.status, StatusCode::NO_CONTENT, "{}", again.body);
+    assert!(call_events(&ws::events(&mut dm.alice_socket, QUIET).await).is_empty());
+    assert!(call_events(&ws::events(&mut bob_phone, QUIET).await).is_empty());
+    app.stop().await;
+  }
+
+  #[tokio::test]
+  async fn a_decline_after_an_answer_on_another_device_changes_nothing() {
+    let app = app!(30);
+    let mut dm = ringing_dm(&app).await;
+    let bob_id = user_id(&app, &dm.bob).await;
+    report(
+      &app,
+      "joined",
+      Some(SFU_TOKEN),
+      &dm.call_id,
+      &bob_id,
+      &dm.bob_phone,
+    )
+    .await;
+    let answered = call_events(&ws::events(&mut dm.alice_socket, QUIET).await);
+    assert_eq!(answered[0]["ring_end"], "answered", "{answered:?}");
+
+    let late = decline(&app, &dm.bob, &dm.conversation, &dm.call_id).await;
+    assert_eq!(late.status, StatusCode::NO_CONTENT, "{}", late.body);
+    assert!(call_events(&ws::events(&mut dm.alice_socket, QUIET).await).is_empty());
+    app.stop().await;
+  }
+
+  #[tokio::test]
+  async fn declining_while_in_another_call_is_busy() {
+    let app = app!(30);
+    let mut dm = ringing_dm(&app).await;
+    let channel = channel_with(&app, &[&dm.bob]).await;
+    let channel_call = join_token(&app, &dm.bob, &channel, &dm.bob_phone).await;
+    let bob_id = user_id(&app, &dm.bob).await;
+    report(
+      &app,
+      "joined",
+      Some(SFU_TOKEN),
+      &channel_call,
+      &bob_id,
+      &dm.bob_phone,
+    )
+    .await;
+    ws::events(&mut dm.alice_socket, QUIET).await;
+
+    let reply = decline(&app, &dm.bob, &dm.conversation, &dm.call_id).await;
+    assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.body);
+    let caller = call_events(&ws::events(&mut dm.alice_socket, QUIET).await);
+    let update = caller
+      .iter()
+      .find(|event| event["conversation_id"] == dm.conversation.as_str())
+      .unwrap_or_else(|| panic!("no update of the DM call: {caller:?}"));
+    assert_eq!(update["ring_end"], "busy");
+    app.stop().await;
+  }
+
+  #[tokio::test]
+  async fn in_a_group_dm_the_ring_ends_once_everybody_declined() {
+    let app = app!(30);
+    let (alice, bob, carol) = (owner(), member("bob"), member("carol"));
+    let (alice_device, bob_device, carol_device) = (
+      register_device(&app, &alice).await,
+      register_device(&app, &bob).await,
+      register_device(&app, &carol).await,
+    );
+    let (alice_id, bob_id, carol_id) = (
+      user_id(&app, &alice).await,
+      user_id(&app, &bob).await,
+      user_id(&app, &carol).await,
+    );
+    let group = app
+      .post(&alice, "/group-dms", json!({ "user_ids": [bob_id, carol_id] }))
+      .await
+      .id();
+    let mut alice_socket = ws::connect(&app, &alice, &alice_device).await;
+    let mut bob_socket = ws::connect(&app, &bob, &bob_device).await;
+    let mut carol_socket = ws::connect(&app, &carol, &carol_device).await;
+    let call_id = join_token(&app, &alice, &group, &alice_device).await;
+    report(
+      &app,
+      "joined",
+      Some(SFU_TOKEN),
+      &call_id,
+      &alice_id,
+      &alice_device,
+    )
+    .await;
+    for socket in [&mut alice_socket, &mut bob_socket, &mut carol_socket] {
+      ws::events(socket, QUIET).await;
+    }
+
+    let reply = decline(&app, &bob, &group, &call_id).await;
+    assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.body);
+    let own = call_events(&ws::events(&mut bob_socket, QUIET).await);
+    assert_eq!(own.len(), 1, "{own:?}");
+    assert_eq!(
+      (own[0]["type"].as_str(), own[0]["cause"].as_str()),
+      (Some("call_ring_end"), Some("declined"))
+    );
+    assert!(
+      call_events(&ws::events(&mut alice_socket, QUIET).await).is_empty(),
+      "it still rings for carol"
+    );
+    assert!(call_events(&ws::events(&mut carol_socket, QUIET).await).is_empty());
+
+    let reply = decline(&app, &carol, &group, &call_id).await;
+    assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.body);
+    for socket in [&mut alice_socket, &mut carol_socket] {
+      let events = call_events(&ws::events(socket, QUIET).await);
+      assert_eq!(
+        (events[0]["is_ringing"].as_bool(), events[0]["ring_end"].as_str()),
+        (Some(false), Some("declined")),
+        "{events:?}"
+      );
+    }
+    app.stop().await;
+  }
+
+  #[tokio::test]
+  async fn refusals_have_their_error_codes() {
+    let app = app!(30);
+    let dm = ringing_dm(&app).await;
+    let path = format!("/conversations/{}/call/decline", dm.conversation);
+
+    let own_call = decline(&app, &dm.alice, &dm.conversation, &dm.call_id).await;
+    assert_eq!(
+      (own_call.status, own_call.body["error_code"].as_str()),
+      (StatusCode::FORBIDDEN, Some("forbidden")),
+      "the caller can't decline their own call"
+    );
+    let eve = member("eve");
+    register_device(&app, &eve).await;
+    let outsider = decline(&app, &eve, &dm.conversation, &dm.call_id).await;
+    assert_eq!(
+      (outsider.status, outsider.body["error_code"].as_str()),
+      (StatusCode::NOT_FOUND, Some("channel_not_found"))
+    );
+    let other_call = decline(&app, &dm.bob, &dm.conversation, &dm.conversation).await;
+    assert_eq!(
+      (other_call.status, other_call.body["error_code"].as_str()),
+      (StatusCode::NOT_FOUND, Some("call_not_found")),
+      "a call that isn't the conversation's (over, or an older one)"
+    );
+    let malformed = app.post(&dm.bob, &path, json!({ "call": dm.call_id })).await;
+    assert_eq!(malformed.status, StatusCode::BAD_REQUEST, "{}", malformed.body);
+    let anonymous = app
+      .http
+      .post(format!("{}/api/v1{path}", app.base_url))
+      .json(&json!({ "call_id": dm.call_id }))
+      .send()
+      .await
+      .unwrap();
+    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+
+    let channel = channel_with(&app, &[&dm.bob]).await;
+    let alice_id = user_id(&app, &dm.alice).await;
+    let channel_call = join_token(&app, &dm.alice, &channel, &dm.alice_device).await;
+    report(
+      &app,
+      "joined",
+      Some(SFU_TOKEN),
+      &channel_call,
+      &alice_id,
+      &dm.alice_device,
+    )
+    .await;
+    let not_rung = decline(&app, &dm.bob, &channel, &channel_call).await;
+    assert_eq!(
+      (not_rung.status, not_rung.body["error_code"].as_str()),
+      (StatusCode::FORBIDDEN, Some("forbidden")),
+      "a channel call rings nobody"
+    );
+    app.stop().await;
+
+    let Some(unconfigured) = TestApp::start().await else {
+      return;
+    };
+    let reply = decline(&unconfigured, &owner(), &dm.conversation, &dm.call_id).await;
+    assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE, "{}", reply.body);
+    unconfigured.stop().await;
+  }
+
+  /// Alice calls bob in their DM; the call rings bob.
+  struct RingingDm {
+    alice: TestUser,
+    bob: TestUser,
+    alice_device: String,
+    /// Bob's second device, rung as well.
+    bob_phone: String,
+    conversation: String,
+    call_id: String,
+    alice_socket: ws::Socket,
+  }
+
+  async fn ringing_dm(app: &TestApp) -> RingingDm {
+    let (alice, bob) = (owner(), member("bob"));
+    let (alice_device, bob_phone) = (
+      register_device(app, &alice).await,
+      register_device(app, &bob).await,
+    );
+    let (alice_id, bob_id) = (user_id(app, &alice).await, user_id(app, &bob).await);
+    let conversation = app.post(&alice, "/dms", json!({ "user_id": bob_id })).await.id();
+    let mut alice_socket = ws::connect(app, &alice, &alice_device).await;
+    let call_id = join_token(app, &alice, &conversation, &alice_device).await;
+    report(app, "joined", Some(SFU_TOKEN), &call_id, &alice_id, &alice_device).await;
+    ws::events(&mut alice_socket, QUIET).await;
+    RingingDm {
+      alice,
+      bob,
+      alice_device,
+      bob_phone,
+      conversation,
+      call_id,
+      alice_socket,
+    }
+  }
+
+  async fn decline(app: &TestApp, user: &TestUser, conversation: &str, call_id: &str) -> Reply {
+    app
+      .post(
+        user,
+        &format!("/conversations/{conversation}/call/decline"),
+        json!({ "call_id": call_id }),
+      )
+      .await
   }
 }
 

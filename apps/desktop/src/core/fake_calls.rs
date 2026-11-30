@@ -9,7 +9,7 @@ use teamcraft_client_api::calls::{
   RunningCall, ScreenShareSound,
 };
 use teamcraft_client_api::remote::{CallAction, CallSnapshot};
-use teamcraft_proto::{ConversationId, UserId};
+use teamcraft_proto::{CallId, ConversationId, Id, UserId};
 
 pub struct FakeCalls {
   carol: UserId,
@@ -52,6 +52,7 @@ impl FakeCalls {
     snapshot.incoming = vec![IncomingCall {
       caller: self.carol,
       conversation,
+      call: CallId::from_snowflake(conversation.snowflake()),
       with_video: false,
     }];
     snapshot.running = vec![RunningCall {

@@ -51,7 +51,9 @@ use teamcraft_media::call_resilience::{
   JoinTicket, JoinTicketError, ResilienceConfig, certificate_hashes_from_hex,
 };
 use teamcraft_media::call_telemetry::{CallTelemetry, STATS_SAMPLE_INTERVAL, TelemetryThresholds};
-use teamcraft_media::call_view::{CallRoster, presence_cues, started_screen_sound, status_cues};
+use teamcraft_media::call_view::{
+  CallRoster, farewell_for, presence_cues, started_screen_sound, status_cues,
+};
 use teamcraft_media::call_web::{
   self, CameraEffects, LinkProbeTarget, LocalTicketFuture, LocalTrustFuture, MediaAccessReason, MediaInput,
   MicrophoneMeter, WebCall, WebCallConfig, WebCallError, WebJoinTicketSource, WebTrustSource, decode_picture,
@@ -59,6 +61,7 @@ use teamcraft_media::call_web::{
 use teamcraft_media::effects::{BackgroundEffect as MediaEffect, is_photo, needs_picture};
 use teamcraft_media::jitter::JitterBufferConfig;
 use teamcraft_media::link_probe::PriorLink;
+use teamcraft_media::ringback::Farewell;
 use teamcraft_media::video::{ScreenProfile, VideoResolution, camera_limit};
 use teamcraft_media::voice_fec::protocol::worker_url as voice_worker_url;
 use teamcraft_proto::{
@@ -275,8 +278,9 @@ enum Control {
   /// Time for the call's telemetry to sample the video stats ([`STATS_SAMPLE_INTERVAL`]).
   TelemetrySample,
   Leave,
-  /// Leaves with the hang-up tone: a 1:1 call that ended for both (#997).
-  HangUp,
+  /// Leaves with the hang-up tone (a 1:1 call that ended for both, #997), or with the tone that
+  /// says the ring was declined or busy (#2500).
+  HangUp(Farewell),
 }
 
 /// Signs and verifies call key bindings in the page, which holds the device key (e2ee.md §8).
@@ -409,20 +413,25 @@ pub async fn share_screen(
 }
 
 /// A call event from the gateway (`CallSignal` JSON). A 1:1 call this page is in that ended for
-/// both is left with the hang-up tone (#997).
+/// both is left with the hang-up tone (#997); one whose ring was declined, with the declined or
+/// busy tone (#2500).
 #[wasm_bindgen]
 pub fn signal(signal: String) {
   match (host(), serde_json::from_str::<CallSignal>(&signal)) {
     (Ok(host), Ok(signal)) => {
-      let (is_end_of_active, is_changed) = {
-        let view = &mut host.state.borrow_mut().view;
-        (view.is_end_of_active(&signal), view.apply_signal(signal))
+      let (maybe_farewell, is_changed) = {
+        let state = &mut *host.state.borrow_mut();
+        let is_end_of_active = state.view.is_end_of_active(&signal);
+        let is_changed = state.view.apply_signal(signal);
+        let maybe_farewell =
+          is_end_of_active.then(|| farewell_for(state.view.maybe_end_reason, state.ringback));
+        (maybe_farewell, is_changed)
       };
       if is_changed {
         host.changed();
       }
-      if is_end_of_active {
-        host.control(Control::HangUp);
+      if let Some(farewell) = maybe_farewell {
+        host.control(Control::HangUp(farewell));
       }
     },
     (_, Err(error)) => tracing::warn!(%error, "unreadable call signal"),
@@ -788,7 +797,7 @@ impl Host {
     match action {
       // Leaving a 1:1 call that then ends for both plays the hang-up tone (#997).
       CallAction::Leave if self.state.borrow().view.is_leave_a_hang_up() => {
-        self.end_media(Control::HangUp).await
+        self.end_media(Control::HangUp(Farewell::HangUp)).await
       },
       CallAction::Leave => self.leave().await,
       CallAction::SetMuted { is_muted } => self.control(Control::Mute(is_muted)),
@@ -2024,7 +2033,7 @@ async fn run_media(
 ) {
   let mut roster = CallRoster::new(own_device);
   roster.set_video_decoders(call.video_decoders().to_vec());
-  let mut is_hang_up = false;
+  let mut maybe_farewell = None;
   loop {
     let next = {
       let event = pin!(call.next_event());
@@ -2053,8 +2062,8 @@ async fn run_media(
       // The call ended on its own (the SFU closed it, or rejoining failed).
       Either::Left(None) => break,
       Either::Right(None | Some(Control::Leave)) => break,
-      Either::Right(Some(Control::HangUp)) => {
-        is_hang_up = true;
+      Either::Right(Some(Control::HangUp(farewell))) => {
+        maybe_farewell = Some(farewell);
         break;
       },
       Either::Right(Some(Control::TelemetrySample)) => {
@@ -2066,10 +2075,9 @@ async fn run_media(
       Either::Right(Some(control)) => apply(&call, control).await,
     }
   }
-  let left = if is_hang_up {
-    call.hang_up().await
-  } else {
-    call.leave().await
+  let left = match maybe_farewell {
+    Some(farewell) => call.leave_with(farewell).await,
+    None => call.leave().await,
   };
   if let Err(error) = &left {
     report_failure(&mut telemetry, error);
@@ -2143,7 +2151,7 @@ async fn apply(call: &WebCall, control: Control) {
       signed,
     } => call.key_binding_signed(dave_public_key, signed),
     Control::VideoStats(done) => drop(done.send(call.video_stats().await)),
-    Control::TelemetrySample | Control::Leave | Control::HangUp => {},
+    Control::TelemetrySample | Control::Leave | Control::HangUp(_) => {},
   }
 }
 

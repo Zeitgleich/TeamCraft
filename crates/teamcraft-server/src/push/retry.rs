@@ -144,7 +144,7 @@ async fn attempt_next(state: &AppState, is_user_endpoint: bool) -> Result<bool, 
     claim.complete().await?;
     return Ok(true);
   };
-  if !is_still_ringing(state, &row.wake_up) {
+  if !is_still_ringing(state, row.user, &row.wake_up) {
     debug!(device_id = %row.device, "the call stopped ringing meanwhile; retry dropped");
     claim.complete().await?;
     return Ok(true);
@@ -179,7 +179,7 @@ async fn attempt_next(state: &AppState, is_user_endpoint: bool) -> Result<bool, 
     }) => {
       // The ring may have ended while this attempt was in flight; its row was locked then, so the
       // end of the ring could not delete it.
-      if !is_still_ringing(state, &row.wake_up) {
+      if !is_still_ringing(state, row.user, &row.wake_up) {
         claim.complete().await?;
         return Ok(true);
       }
@@ -220,16 +220,17 @@ async fn current_registration(
   Ok(devices.into_iter().find(|row| row.device == device))
 }
 
-/// For a ring: whether its call still rings. Answered elsewhere, declined, cancelled or timed out,
-/// a late retry would ring the phone for a call that is over (issue #142). Other kinds pass.
-fn is_still_ringing(state: &AppState, wake_up: &PushWakeUp) -> bool {
+/// For a ring: whether its call still rings for `user`. Answered elsewhere, declined (by them or,
+/// in a DM, at all; #2500), cancelled or timed out, a late retry would ring the phone for a call
+/// that is over (issue #142). Other kinds pass.
+fn is_still_ringing(state: &AppState, user: UserId, wake_up: &PushWakeUp) -> bool {
   let (PushKind::Call, Some(call)) = (&wake_up.kind, wake_up.maybe_call_id) else {
     return true;
   };
   state
     .maybe_calls
     .as_ref()
-    .is_some_and(|calls| calls.is_ringing(wake_up.conversation_id, call))
+    .is_some_and(|calls| calls.is_ringing_for(wake_up.conversation_id, call, user))
 }
 
 /// For a meeting's reminder or start notice: whether the occurrence it tells about still is on. A

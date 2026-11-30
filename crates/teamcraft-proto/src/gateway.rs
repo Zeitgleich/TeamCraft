@@ -13,9 +13,9 @@ use serde::{Deserialize, Serialize};
 use crate::{
   AdminJoinRequestChange, Base64Bytes, CallEndCause, CallId, CallRosterEntry, ConversationId, CustomStatus,
   DeviceActivity, DeviceId, DeviceLinkClosedReason, DeviceLinkRequest, ErrorBody, LobbyState, MeetingId,
-  MessageId, MessageResponse, MlsMessageResponse, PresenceState, RecoveryRequestId, SignedChannelDeletion,
-  SignedSpaceDeletion, SpaceId, SystemEventResponse, ThreadId, UnixMillis, UserGroupId, UserId, UserSummary,
-  WorkspaceLogKind,
+  MessageId, MessageResponse, MlsMessageResponse, PresenceState, RecoveryRequestId, RingEndCause,
+  SignedChannelDeletion, SignedSpaceDeletion, SpaceId, SystemEventResponse, ThreadId, UnixMillis,
+  UserGroupId, UserId, UserSummary, WorkspaceLogKind,
 };
 
 /// How long a client waits before it reports that the user stopped being attentive, so the server
@@ -325,6 +325,10 @@ pub enum GatewayEvent {
     call_id: CallId,
     is_ringing: bool,
     participants: Vec<CallRosterEntry>,
+    /// Why the call stopped ringing, once it did (#2500); absent while it rings and for a call
+    /// that never rang.
+    #[serde(rename = "ring_end", default, skip_serializing_if = "Option::is_none")]
+    maybe_ring_end: Option<RingEndCause>,
   },
   /// The call is over: the last participant left, or one side of a 1:1 call did (`cause`).
   CallEnd {
@@ -333,6 +337,9 @@ pub enum GatewayEvent {
     /// Absent from older servers, and when the last participant left.
     #[serde(default, skip_serializing_if = "CallEndCause::is_last_left")]
     cause: CallEndCause,
+    /// `cancelled` when the call ended while it still rang (the caller hung up, #2500).
+    #[serde(rename = "ring_end", default, skip_serializing_if = "Option::is_none")]
+    maybe_ring_end: Option<RingEndCause>,
   },
   /// Somebody added people to the DM or group DM call `call_id`: the call moves into the meeting
   /// chat `to_conversation_id`. Devices in the call leave it and join the meeting's call; the DM
@@ -349,6 +356,14 @@ pub enum GatewayEvent {
     conversation_id: ConversationId,
     call_id: CallId,
     from_user_id: UserId,
+  },
+  /// The user declined the ringing call `call_id` on one of their devices while it goes on ringing
+  /// for others (a group DM, #2500): their devices stop ringing. Sent only to that user. In a DM
+  /// the decline ends the ring for everybody (`call_update` with `ring_end`).
+  CallRingEnd {
+    conversation_id: ConversationId,
+    call_id: CallId,
+    cause: RingEndCause,
   },
   /// A user registered a new device. Members of shared conversations add it to their MLS groups
   /// (fetch `GET /users/{id}/devices`); the user's other devices also learn about it.
@@ -463,6 +478,7 @@ impl GatewayEvent {
       Self::CallEnd { .. } => "call_end",
       Self::CallMove { .. } => "call_move",
       Self::CallRing { .. } => "call_ring",
+      Self::CallRingEnd { .. } => "call_ring_end",
       Self::DeviceAdd { .. } => "device_add",
       Self::DeviceLinkRequested { .. } => "device_link_requested",
       Self::DeviceLinkClosed { .. } => "device_link_closed",
@@ -785,6 +801,56 @@ mod tests {
       r#"{"type":"call_move","conversation_id":"7","call_id":"8","to_conversation_id":"10","moved_by":"9"}"#
     );
     assert_eq!(serde_json::from_str::<GatewayEvent>(&json).unwrap(), event);
+  }
+
+  /// #2500: why the ring ended rides on `call_update` and `call_end`; while it rings it is absent.
+  #[test]
+  fn ring_ends_have_a_stable_wire_format() {
+    let call_id = CallId::from_snowflake(Snowflake::new(8).unwrap());
+    let declined = GatewayEvent::CallUpdate {
+      conversation_id: conversation(),
+      call_id,
+      is_ringing: false,
+      participants: Vec::new(),
+      maybe_ring_end: Some(RingEndCause::Declined),
+    };
+    let json = r#"{"type":"call_update","conversation_id":"7","call_id":"8","is_ringing":false,"participants":[],"ring_end":"declined"}"#;
+    assert_eq!(serde_json::to_string(&declined).unwrap(), json);
+    assert_eq!(serde_json::from_str::<GatewayEvent>(json).unwrap(), declined);
+    let ringing =
+      r#"{"type":"call_update","conversation_id":"7","call_id":"8","is_ringing":true,"participants":[]}"#;
+    let GatewayEvent::CallUpdate { maybe_ring_end, .. } = serde_json::from_str(ringing).unwrap() else {
+      panic!("a call update");
+    };
+    assert_eq!(maybe_ring_end, None);
+    let newer = json.replace(r#""declined""#, r#""forwarded""#);
+    let GatewayEvent::CallUpdate { maybe_ring_end, .. } = serde_json::from_str(&newer).unwrap() else {
+      panic!("a call update");
+    };
+    assert_eq!(
+      maybe_ring_end,
+      Some(RingEndCause::Unknown),
+      "a newer cause still parses"
+    );
+
+    let cancelled = GatewayEvent::CallEnd {
+      conversation_id: conversation(),
+      call_id,
+      cause: CallEndCause::LastLeft,
+      maybe_ring_end: Some(RingEndCause::Cancelled),
+    };
+    let json = r#"{"type":"call_end","conversation_id":"7","call_id":"8","ring_end":"cancelled"}"#;
+    assert_eq!(serde_json::to_string(&cancelled).unwrap(), json);
+    assert_eq!(serde_json::from_str::<GatewayEvent>(json).unwrap(), cancelled);
+
+    let own = GatewayEvent::CallRingEnd {
+      conversation_id: conversation(),
+      call_id,
+      cause: RingEndCause::Busy,
+    };
+    let json = r#"{"type":"call_ring_end","conversation_id":"7","call_id":"8","cause":"busy"}"#;
+    assert_eq!(serde_json::to_string(&own).unwrap(), json);
+    assert_eq!(serde_json::from_str::<GatewayEvent>(json).unwrap(), own);
   }
 
   #[test]

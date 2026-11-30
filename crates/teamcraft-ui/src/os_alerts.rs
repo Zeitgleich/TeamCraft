@@ -1222,7 +1222,10 @@ fn on_call_action(state: AppState, conversation: ConversationId, action: Notific
       {
         state.call.decline_incoming();
       } else {
-        state.call.emit(crate::calls::CallEvent::Decline(conversation));
+        state.call.emit(crate::calls::CallEvent::Decline {
+          conversation,
+          call: call.call,
+        });
       }
     },
     // A click on the notification: the in-app card is on screen now.

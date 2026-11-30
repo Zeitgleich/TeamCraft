@@ -376,6 +376,8 @@ call-encryption-retry-in = { $count ->
   }
 call-ended = Call ended
 call-no-answer = No answer
+call-declined = Declined
+call-busy = Busy
 control-deafen = Mute the call audio
 control-undeafen = Unmute the call audio
 
