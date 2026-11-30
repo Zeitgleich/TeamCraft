@@ -47,6 +47,21 @@ impl FilesPage {
   }
 }
 
+/// Whether a page of files carries the pictures' thumbnails. A phone asks without them and reads
+/// each tile's thumbnail as it scrolls into view ([`crate::remote::ChatQuery::ConversationFile`]):
+/// a thumbnail is up to `MAX_THUMBNAIL_BYTES` and the app's JSON spells each byte out, so a page of
+/// pictures with them inline runs to tens of megabytes (issue #2509).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PageThumbnails {
+  #[default]
+  Inline,
+  Omitted,
+  /// A choice a newer client knows; answered with the thumbnails inline.
+  #[serde(other)]
+  Unknown,
+}
+
 /// What the Files view asks for.
 #[derive(Clone, Copy, Debug)]
 pub struct FilesQuery<'a> {
@@ -135,6 +150,24 @@ impl FileSort {
       Self::Name => name_key(left).cmp(&name_key(right)).then_with(newest_first),
       Self::Largest => right.size_bytes.cmp(&left.size_bytes).then_with(newest_first),
     }
+  }
+}
+
+impl PageThumbnails {
+  pub fn is_inline(&self) -> bool {
+    *self == Self::Inline
+  }
+}
+
+impl FilesPage {
+  /// The page as `thumbnails` asks for it: without the thumbnails' bytes when omitted.
+  pub fn with_thumbnails(mut self, thumbnails: PageThumbnails) -> Self {
+    if thumbnails == PageThumbnails::Omitted {
+      for file in &mut self.files {
+        file.maybe_thumbnail_png = None;
+      }
+    }
+    self
   }
 }
 
@@ -352,6 +385,46 @@ mod tests {
       assert!(page.has_more);
       let whole = select_files(candidates, &query(FileKind::All, FileSort::Newest, &[], 5));
       assert!(!whole.has_more);
+    }
+
+    /// Issue #2509: a page of pictures with their thumbnails inline ran to a 108 MB answer.
+    #[test]
+    fn a_page_without_thumbnails_stays_small_and_keeps_the_rest() {
+      let pictures: Vec<FileInfo> = (1..=FILES_PAGE_SIZE as u64)
+        .map(|n| {
+          let mut picture = file(n, "p.jpg", PICTURE, 1, n as i64);
+          picture.maybe_thumbnail_png = Some(vec![0xFF; 96 * 1024]);
+          picture
+        })
+        .collect();
+      let page = FilesPage {
+        files: pictures,
+        has_more: true,
+      };
+      let inline = page.clone().with_thumbnails(PageThumbnails::Inline);
+      assert_eq!(inline, page);
+      let omitted = page.clone().with_thumbnails(PageThumbnails::Omitted);
+      assert!(
+        omitted
+          .files
+          .iter()
+          .all(|file| file.maybe_thumbnail_png.is_none())
+      );
+      assert!(omitted.has_more);
+      assert_eq!(names(&omitted), names(&page));
+      let json_bytes = serde_json::to_vec(&omitted.files).unwrap().len();
+      assert!(json_bytes < 64 * 1024, "{json_bytes} bytes");
+    }
+
+    #[test]
+    fn an_unknown_thumbnail_choice_reads_as_inline() {
+      let choice: PageThumbnails = serde_json::from_str(r#""tiny""#).unwrap();
+      assert_eq!(choice, PageThumbnails::Unknown);
+      let page = FilesPage {
+        files: vec![file(1, "p.jpg", PICTURE, 1, 1)],
+        has_more: false,
+      };
+      assert_eq!(page.clone().with_thumbnails(choice), page);
     }
   }
 

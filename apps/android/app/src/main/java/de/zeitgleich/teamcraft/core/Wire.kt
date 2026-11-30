@@ -821,6 +821,10 @@ data class ChatAnswer(
   val drafts: List<DraftItem> = emptyList(),
   val sent: List<SentItem> = emptyList(),
   val files: List<FileInfo> = emptyList(),
+  /** A page of files ([ChatQueries.conversationFilesPage], [ChatQueries.spaceFilesPage]): older ones exist. */
+  @SerialName("has_more") val hasMore: Boolean = false,
+  /** [ChatQueries.conversationFile]: the one file, with its thumbnail; absent when this device has no such file. */
+  @SerialName("file") val maybeFile: FileInfo? = null,
   @SerialName("maybe_bytes") val maybeBytes: Long? = null,
   val channels: List<BrowsableChannel> = emptyList(),
   val guests: List<ExpiringGuest> = emptyList(),

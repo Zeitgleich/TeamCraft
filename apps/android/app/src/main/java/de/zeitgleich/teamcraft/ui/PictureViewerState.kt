@@ -64,6 +64,15 @@ class PictureViewerState(val target: PictureTarget, private val chat: ChatClient
     }
   private val limits = mediaViewerLimits()
 
+  /**
+   * Guards the handle's lifetime (#2510): reads run on a background thread and may still be under
+   * way when the screen closes the viewer on the main thread. A call after `close` throws, so every
+   * use counts itself in; [close] marks the viewer closed and the last use lets the core's side go.
+   */
+  private val useLock = Any()
+  private var isClosed = false
+  private var uses = 0
+
   var items by mutableStateOf<List<MediaViewerItem>>(emptyList())
     private set
 
@@ -105,13 +114,14 @@ class PictureViewerState(val target: PictureTarget, private val chat: ChatClient
    * picture on screen) until it needs nothing more. A read that fails isn't asked again.
    */
   suspend fun load() {
-    val viewer = maybeViewer ?: return
+    if (maybeViewer == null) return
     // Off the main thread: the files on screen carry their thumbnails as JSON.
     withContext(Dispatchers.Default) {
       while (true) {
-        val query = viewer.nextQuery() ?: break
+        // `null` also once the viewer is closed: nothing more to read.
+        val query = withViewer { it.nextQuery() } ?: break
         val answer = runRead { chat.rawQuery(query) } ?: break
-        runRead { viewer.addAnswer(query, answer) }
+        runRead { withViewer { it.addAnswer(query, answer) } }
         apply()
       }
       apply()
@@ -120,32 +130,31 @@ class PictureViewerState(val target: PictureTarget, private val chat: ChatClient
 
   /** After a change in the core: the files on screen again (a download's progress or end, a deleted message). */
   suspend fun refresh() {
-    val viewer = maybeViewer ?: return
     if (!isLoaded) return
-    val query = viewer.refreshQuery() ?: return
+    val query = withViewer { it.refreshQuery() } ?: return
     withContext(Dispatchers.Default) {
       val answer = runRead { chat.rawQuery(query) } ?: return@withContext
-      if (runRead { viewer.addAnswer(query, answer) } == true) apply()
+      if (runRead { withViewer { it.addAnswer(query, answer) } } == true) apply()
     }
   }
 
   /** The user paged to `index`; [load] then reads the files around it and further pages near an end. */
   fun show(index: Int) {
-    val viewer = maybeViewer ?: return
     val item = items.getOrNull(index) ?: return
-    if (viewer.show(item.messageId, item.fileId)) currentIndex = index
+    if (withViewer { it.show(item.messageId, item.fileId) } == true) currentIndex = index
   }
 
   /** Back on a picture after the screen was recreated (a rotation): its key and the scope; then [load]. */
   fun resume(key: String, maybeScope: MediaScope?) {
-    val viewer = maybeViewer ?: return
-    maybeScope?.let { viewer.setScope(it) }
-    items.firstOrNull { it.key == key }?.let { viewer.show(it.messageId, it.fileId) }
+    withViewer { viewer ->
+      maybeScope?.let { viewer.setScope(it) }
+      items.firstOrNull { it.key == key }?.let { viewer.show(it.messageId, it.fileId) }
+    }
   }
 
   /** Switches between the album and the conversation; then [load]. */
   fun switchScope(scope: MediaScope) {
-    maybeViewer?.setScope(scope)
+    withViewer { it.setScope(scope) }
     this.scope = scope
   }
 
@@ -185,14 +194,22 @@ class PictureViewerState(val target: PictureTarget, private val chat: ChatClient
     return file
   }
 
-  /** Frees the core's side of the viewer. */
+  /** Frees the core's side of the viewer, once the reads still under way are done with it. */
   fun close() {
-    maybeViewer?.close()
+    val isLastUse = synchronized(useLock) {
+      if (isClosed) return
+      isClosed = true
+      uses == 0
+    }
+    if (isLastUse) maybeViewer?.close()
   }
 
   /** Reads the list and the window's files from the core; files further away are let go. */
   private fun apply() {
-    val viewer = maybeViewer ?: return
+    withViewer { viewer -> applyFrom(viewer) }
+  }
+
+  private fun applyFrom(viewer: MediaViewer) {
     val state = viewer.state()
     items = state.items
     isLoaded = state.isLoaded
@@ -208,6 +225,27 @@ class PictureViewerState(val target: PictureTarget, private val chat: ChatClient
       item.key to file
     }.toMap()
     if (fresh != files) files = fresh
+  }
+
+  /**
+   * Runs [block] with the viewer while it is open; `null` without a viewer or once it is closed.
+   * The viewer stays alive until [block] returns, also when [close] comes meanwhile.
+   */
+  private inline fun <T> withViewer(block: (MediaViewer) -> T): T? {
+    val viewer = maybeViewer ?: return null
+    synchronized(useLock) {
+      if (isClosed) return null
+      uses += 1
+    }
+    try {
+      return block(viewer)
+    } finally {
+      val isLastUse = synchronized(useLock) {
+        uses -= 1
+        isClosed && uses == 0
+      }
+      if (isLastUse) viewer.close()
+    }
   }
 
   /** A read or an answer the core refused: `null`, and the viewer keeps what it has. */

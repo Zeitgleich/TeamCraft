@@ -422,7 +422,6 @@ internal fun NotesHistory(
   conversationId: String,
   maybePageId: String?,
   changes: Long,
-  files: List<FileInfo>,
   maybeMeId: String?,
   canRestore: Boolean,
   onRestore: (CanvasVersionKey) -> Unit,
@@ -495,14 +494,15 @@ internal fun NotesHistory(
       val maybeBlocks by produceState<List<CanvasBlockItem>?>(emptyList(), selected, changes) {
         value = viewModel.canvasVersionPage(conversationId, maybePageId, selected.key)
       }
-      VersionBlocks(maybeBlocks, files, maybeMeId)
+      VersionBlocks(viewModel, conversationId, maybeBlocks, maybeMeId)
     }
   }
 }
 
 /** A version's page, read-only; says so when the version is no longer on this device. */
 @Composable
-private fun VersionBlocks(maybeBlocks: List<CanvasBlockItem>?, files: List<FileInfo>, maybeMeId: String?) {
+private fun VersionBlocks(viewModel: MainViewModel, conversationId: String, maybeBlocks: List<CanvasBlockItem>?, maybeMeId: String?) {
+  val files = rememberNoteFiles(viewModel, conversationId, maybeBlocks)
   val blocks = maybeBlocks ?: run {
     NotesHint(stringResource(R.string.channel_notes_history_gone))
     return
