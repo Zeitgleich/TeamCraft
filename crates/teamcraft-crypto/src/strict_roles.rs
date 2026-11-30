@@ -257,7 +257,8 @@ enum Candidate {
   Ignored,
   /// Signed for a predecessor the chain doesn't hold: a link is missing, or the chain forks.
   Unchained,
-  /// Its signer can't be judged yet.
+  /// Its signer can't be judged yet: an admin's key verified it but their device list can't be
+  /// read, or this device holds no fresh roster.
   Retry(StrictRolesError),
 }
 
@@ -687,6 +688,32 @@ impl LinkSignature<'_> {
     }
   }
 
+  /// Verifies the change as signed by a workspace signer along the chain ([`verify_chain`]): an
+  /// owner or admin of the roster it names ([`Judged::AsNamed`]) whom the newest roster this
+  /// device holds confirms. That roster only confirms its current owners and admins, so a signer
+  /// it doesn't name, or a roster version above it, is refused, not left to judge later (#2485):
+  /// the caller reads a fresh roster before, so a link's content can't put the device on retry.
+  /// A demoted admin's genuine change is refused with it (the chain then ends before it, or
+  /// refuses itself, and the known roles judge). `RosterUnknown` only while this device holds no
+  /// fresh roster at all, whoever signed the link.
+  fn verify_as_chain_workspace_signer(
+    &self,
+    directory: &impl IdentityDirectory,
+    authority: &impl MembershipAuthority,
+  ) -> Result<(), StrictRolesError> {
+    let device = self.verify(directory)?;
+    let user = device.user_id();
+    if authority.workspace_signer(user, self.roster_version, Judged::AsNamed) == Standing::Confirmed {
+      return Ok(());
+    }
+    // Version 0 as of the newest roster: `Unknown` only without a fresh roster to judge by, which
+    // is this device's state, not the link's.
+    match authority.workspace_signer(user, 0, Judged::Newest) {
+      Standing::Unknown => Err(StrictRolesError::RosterUnknown(self.roster_version)),
+      Standing::Confirmed | Standing::Refused => Err(StrictRolesError::NotAllowed(user)),
+    }
+  }
+
   /// Verifies the entry under `keys`; returns the signing device.
   fn verify(&self, keys: &impl IdentityDirectory) -> Result<VerifiedDevice, StrictRolesError> {
     verify_log_entry(
@@ -752,8 +779,10 @@ impl ChainEnd {
 ///   the signing device named and not revoked on that user's newest signed device list, signed by
 ///   that same key. "A role counts only with a leaf" needs the tree of the commit's epoch, which
 ///   such a device doesn't have; the listing stands in for it (the residual cases are in e2ee.md);
-/// - a workspace owner or admin of the roster the change names ([`Judged::AsNamed`]; the caller
-///   reads a fresh roster first);
+/// - a workspace owner or admin of the roster the change names ([`Judged::AsNamed`]) whom the
+///   newest roster confirms (the caller reads a fresh roster first). One it doesn't name, or a
+///   roster version above it, is refused like any unauthorized signer, not left to judge later:
+///   any member can sign a change that claims to be a workspace signer's (#2485);
 /// - after strict was turned off, only turning it on again: a workspace signer, a zero
 ///   `prev_hash`, roles with an admin.
 ///
@@ -761,14 +790,17 @@ impl ChainEnd {
 /// member's change unverified, so only a change one of those signed may refuse the chain (#2484).
 /// Refused: such a change signed for a predecessor the chain doesn't hold (a missing link or a fork,
 /// [`StrictRolesError::BrokenChain`]), or in a newer format ([`StrictRolesError::MustUpdate`]),
-/// a version none of whose changes continues the chain while later ones follow
-/// ([`StrictRolesError::ChainGap`]), and two changes of one version that both continue it
+/// a version none of whose changes continues the chain while later ones follow that an admin along
+/// the chain or a workspace signer signed ([`StrictRolesError::ChainGap`]; after anybody else's,
+/// the chain ends there), and two changes of one version that both continue it
 /// ([`StrictRolesError::AmbiguousChain`]): wherever the chain forks, not only at its end, or an
-/// admin demoted later could sign a branch one longer than the real one and have it taken. A device list or roster this device can't verify yet
+/// admin demoted later could sign a branch one longer than the real one and have it taken. The
+/// device list of an admin whose key verified a link, or a fresh roster this device doesn't hold,
 /// is [`StrictRolesError::DeviceListUnknown`] or [`StrictRolesError::RosterUnknown`]: read them
-/// again; nothing is refused for that. Links aren't tied to commits and the epoch window isn't
-/// checked (the device knows neither): a signed change the group never took verifies too, which is
-/// what e2ee.md's residual risks are about.
+/// again; nothing is refused for that. Neither comes from a link nobody the chain trusts signed,
+/// so no member's change can keep a device retrying. Links aren't tied to commits and the epoch
+/// window isn't checked (the device knows neither): a signed change the group never took verifies
+/// too, which is what e2ee.md's residual risks are about.
 pub fn verify_chain(
   known: &StrictRoles,
   links: &[ChainLink<'_>],
@@ -843,6 +875,11 @@ impl ChainVerifier {
     };
     let next = self.next_version()?;
     if first.version != next {
+      // A later version without the next one: a gap only if somebody the chain trusts signed
+      // what follows; a member can store a change under any version (#2485).
+      if first.version > next && !self.is_signed_by_a_chain_signer(rest, directory, authority) {
+        return Ok(None);
+      }
       return Err(StrictRolesError::WrongVersion {
         expected: next,
         offered: first.version,
@@ -875,9 +912,10 @@ impl ChainVerifier {
       return Err(error);
     }
     let Some((_, end)) = maybe_next else {
-      return match tail.first() {
-        None => Ok(None),
-        Some(_) => Err(StrictRolesError::ChainGap(next)),
+      return if self.is_signed_by_a_chain_signer(tail, directory, authority) {
+        Err(StrictRolesError::ChainGap(next))
+      } else {
+        Ok(None)
       };
     };
     self.end = end;
@@ -994,7 +1032,7 @@ impl ChainVerifier {
       }
     }
     if signature.may_be(StrictSignerRole::Workspace) {
-      match signature.verify_as_workspace_signer(directory, authority, Judged::AsNamed) {
+      match signature.verify_as_chain_workspace_signer(directory, authority) {
         Ok(()) => return Authentication::Signed,
         Err(error @ StrictRolesError::RosterUnknown(_)) => {
           maybe_unknown.get_or_insert(error);
@@ -1003,6 +1041,39 @@ impl ChainVerifier {
       }
     }
     maybe_unknown.map_or(Authentication::Unsigned, Authentication::Unknown)
+  }
+
+  /// Whether any of `links` (of later versions than the next) was signed by an admin of any roles
+  /// along the chain, under the identity key those roles named, or by a workspace signer the
+  /// roster confirms: only then does a version without a continuing change mean a missing link
+  /// ([`StrictRolesError::ChainGap`]) rather than the chain's end. The roles between are unknown,
+  /// so no device list is read for it (nor waited for): a former admin's key is enough to refuse,
+  /// as for a fork, and anything else is junk anybody could store under any version.
+  fn is_signed_by_a_chain_signer(
+    &self,
+    links: &[ChainLink<'_>],
+    directory: &impl IdentityDirectory,
+    authority: &impl MembershipAuthority,
+  ) -> bool {
+    links.iter().any(|link| {
+      let Ok(read) = read_link(link.change) else {
+        return false;
+      };
+      let (conversation_id, version) = read.conversation_and_version();
+      if conversation_id != self.conversation_id || version != link.version {
+        return false;
+      }
+      let Ok(signature) = read.signature(link.change) else {
+        return false;
+      };
+      let is_past_admin = signature.may_be(StrictSignerRole::ChannelAdmin)
+        && signature.verify_as_past_admin(&self.past_admins).is_ok();
+      is_past_admin
+        || (signature.may_be(StrictSignerRole::Workspace)
+          && signature
+            .verify_as_chain_workspace_signer(directory, authority)
+            .is_ok())
+    })
   }
 
   /// Adds the admins of the roles at the end to [`Self::past_admins`].
@@ -1021,15 +1092,20 @@ impl ChainVerifier {
   /// `link`'s change, if it parses and is one of this conversation stored under its own version.
   fn read_next(&self, link: &ChainLink<'_>) -> Option<ReadLink> {
     let read = read_link(link.change).ok()?;
-    let (conversation_id, version) = match &read {
-      ReadLink::Known(signed) => (signed.change.conversation_id, signed.change.version),
-      ReadLink::Newer(newer) => (newer.change.conversation_id, newer.change.version),
-    };
+    let (conversation_id, version) = read.conversation_and_version();
     (conversation_id == self.conversation_id && version == link.version).then_some(read)
   }
 }
 
 impl ReadLink {
+  /// The conversation and version the change names.
+  fn conversation_and_version(&self) -> (ConversationId, u64) {
+    match self {
+      Self::Known(signed) => (signed.change.conversation_id, signed.change.version),
+      Self::Newer(newer) => (newer.change.conversation_id, newer.change.version),
+    }
+  }
+
   /// The signature of the change read from `bytes`.
   fn signature<'a>(&'a self, bytes: &'a [u8]) -> Result<LinkSignature<'a>, StrictRolesError> {
     match self {

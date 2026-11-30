@@ -3512,8 +3512,10 @@ decided in §4.6.5: an anchor in its own extension (`0xF7C1`) from epoch 0, and 
   after the wait, with the same tree shown. This is weaker than before for exactly these cases.
   Any member can deny the improvement, in the safe direction: a planted change for another
   predecessor, or a second signed change of a version by somebody the previous roles allow (a
-  demoted admin included), refuses the chain; one whose signer can't be judged yet, or links naming
-  more signers than the device reads, leave it unused. The device then judges by the roles it knew,
+  demoted admin included), refuses the chain; links naming more signers than the device reads, or
+  a roster the device can't read fresh, leave it unused. A change claiming a workspace signer the
+  newest roster doesn't name is passed over (#2485): a demoted workspace admin's genuine change
+  then ends the chain before it, or refuses it with a missing link. The device then judges by the roles it knew,
   as before. Closing it fully takes the epoch's tree, i.e. a member's signed `GroupInfo` of that
   epoch (option D of #2251), much larger.
 
@@ -3788,11 +3790,20 @@ risks" above.
   allow: a channel admin of them, certified by the identity key they name, whose signing device is
   listed and not revoked on that user's newest signed device list, signed by that same key (the
   owner's decision 2: the device-list check, not workspace signers only); or a workspace owner or
-  admin of the roster the change names, `Judged::AsNamed`, on a roster the device reads first. After
+  admin of the roster the change names, `Judged::AsNamed`, whom the fresh roster the device reads
+  first confirms. The device holds only that newest roster, which can't say whether somebody it
+  doesn't name was an admin of an older one; any member can sign a change that claims to be a
+  workspace signer's, naming any roster version. So one the newest roster doesn't name, or a roster
+  version above it, is refused like any unauthorized signer (#2485), not left to judge later, which
+  had kept every fallen-out device retrying. A demoted workspace admin's genuine change is refused
+  with it: the chain ends before it, or, when an admin along the chain signed on after it, shows a
+  missing link and is refused; either way the device judges by roles it knew, the safe direction. After
   an "off", only turning strict on again continues: a workspace signer, a zero `prev_hash`, the next
   version. Changes nobody allowed signed, junk and changes of another conversation are passed over.
   Refused: a change signed for a predecessor the chain doesn't hold (a missing link or a fork), a
-  version none of whose changes continues the chain while later ones follow, two changes of one
+  version none of whose changes continues the chain while later ones follow that an admin along
+  the chain (under the key those roles named) or a workspace signer as above signed (anybody can
+  store a change under any version, so after anyone else's the chain just ends there), two changes of one
   version that both continue it (anywhere: the longer branch isn't preferred), versions past what
   the server stores (`MAX_STRICT_ROLES_VERSION`, also in the group's verdict), and a newer format.
   The server keeps every member's change unverified, so only an authenticated change refuses the
@@ -3806,8 +3817,11 @@ risks" above.
   predecessor, or with an unknown value, is junk and passed over: it can't block the way back.
   Likewise the signers a step reads device lists of are only admins along the chain whose identity
   key verifies a link of that version (workspace signers' keys come with the roster), so junk
-  naming other users can't exhaust the signer limits below. A roster or device list the device can't verify yet
-  (`RosterUnknown`, `DeviceListUnknown`) is a retry, never a refusal.
+  naming other users can't exhaust the signer limits below. A retry, never a refusal, is only what
+  depends on the device's own state: the device list of an admin whose key verified a link
+  (`DeviceListUnknown`), or no fresh roster at all (`RosterUnknown`, whoever signed the link). No
+  member's link can cause one while the device holds a fresh roster, and the app reads one first;
+  each welcome verifies once and holds on a retry, so nothing loops.
 - **What the app does with it** (`client/strict_channels.rs`): before judging a welcome back into a
   channel its user's devices knew strict, the device reads the chain after the known version (pages
   must move forward; at most `max_strict_chain_changes`, 1024) and verifies it version by version,
@@ -3833,10 +3847,13 @@ risks" above.
   device list under another key, a roster that can't be verified beside a valid change, turning on
   again after "off", the highest version, the signers a step needs, a member's change for another
   predecessor or with an unknown value passed over beside the real one, an admin's or workspace
-  signer's newer change asking to update); in the core's suite an honest
+  signer's newer change asking to update, a member's self-signed workspace change, also for a roster
+  far ahead, passed over without a retry, a valid rotation, a removed workspace admin's rotation
+  passed over, an old rotation replayed, junk mixed with the real chain and past its end); in the core's suite an honest
   "off" while the device was away opening a member's welcome, missed role changes and the new admin's
   welcome opening, off and on again while away, a chain read page by page, junk beside the real
-  change, a member's unchained or unknown-valued change not holding the welcome, and the hold kept for a withheld roster, a gapped, forged or forked chain (also at its
+  change, a member's unchained or unknown-valued change not holding the welcome, a member's
+  self-signed workspace change (also for a roster far ahead and past the chain's end) not holding it, and the hold kept for a withheld roster, a gapped, forged or forked chain (also at its
   end), a demoted admin's branch one version longer than the real chain, too many signers, an
   "off" the hint contradicts, a chain too long for the setting, pages that never end or end
   early; a lost read asking again; the account data taking a turning on again below an "off"'s
