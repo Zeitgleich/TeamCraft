@@ -144,8 +144,7 @@ fun ChannelNotesSheet(
     }
   }
   val presence = rememberPagePresence(viewModel, conversationId, maybePageId, changes)
-  val hasFiles = maybePage?.blocks?.any { it.maybeFile != null } == true
-  val files = rememberRead(viewModel, key = conversationId, enabled = hasFiles) { query(ChatQueries.files(conversationId)).files }
+  val files = rememberNoteFiles(viewModel, conversationId, maybePage?.blocks)
   val context = LocalContext.current
   LaunchedEffect(maybePage, isSeekingMention, maybeMeId) {
     val page = maybePage ?: return@LaunchedEffect
@@ -163,7 +162,6 @@ fun ChannelNotesSheet(
         conversationId,
         maybePageId,
         changes,
-        files.maybeValue.orEmpty(),
         maybeMeId,
         canRestore = page?.canEdit == true,
         onRestore = { version ->
@@ -211,9 +209,9 @@ fun ChannelNotesSheet(
       items(page.blocks, key = { it.id }) { block ->
         val onOpenFile: (FileInfo) -> Unit = { file -> openOrDownload(viewModel, file, context) }
         if (page.canEdit) {
-          EditableNotesBlock(block, page.blocks, editing, files.maybeValue.orEmpty(), maybeMeId, onOpenFile)
+          EditableNotesBlock(block, page.blocks, editing, files, maybeMeId, onOpenFile)
         } else {
-          NotesBlock(block, files.maybeValue.orEmpty(), maybeMeId, onOpenFile = onOpenFile)
+          NotesBlock(block, files, maybeMeId, onOpenFile = onOpenFile)
         }
       }
       if (page.canEdit) {
@@ -350,6 +348,19 @@ private fun EmptyNotes(canEdit: Boolean) {
       modifier = Modifier.padding(top = Spacing.xs),
     )
   }
+}
+
+/**
+ * The files [blocks] name, each read on its own (#2509): a page names a few, while the channel may
+ * hold thousands, so the channel's file list is never read for it. Read again on store changes.
+ */
+@Composable
+internal fun rememberNoteFiles(viewModel: MainViewModel, conversationId: String, blocks: List<CanvasBlockItem>?): List<FileInfo> {
+  val refs = blocks.orEmpty().mapNotNull { it.maybeFile }.distinct()
+  val files = rememberRead(viewModel, key = conversationId to refs, enabled = refs.isNotEmpty()) {
+    refs.mapNotNull { ref -> query(ChatQueries.conversationFile(conversationId, ref.messageId, ref.fileId)).maybeFile }
+  }
+  return files.maybeValue.orEmpty()
 }
 
 /** One block: its marker (bullet, number, check box, quote bar) and its formatted text. */

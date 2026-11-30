@@ -490,7 +490,17 @@ object ChatQueries {
 
   fun spaceSavedItems(space: String) = query("space_saved_items") { put("space", space) }
 
-  fun spaceFiles(space: String) = query("space_files") { put("space", space) }
+  /**
+   * The newest [maxFiles] files of a space, newest first, without their thumbnails: a tile reads its
+   * own with [conversationFile] (#2509).
+   */
+  fun spaceFilesPage(space: String, maxFiles: Int) = query("files_page") {
+    put("scope", buildJsonObject { put("space", space) })
+    put("filter", "all")
+    put("sort", "newest")
+    put("max_files", maxFiles)
+    put("thumbnails", "omitted")
+  }
 
   fun spaceCallHistory(space: String) = query("space_call_history") { put("space", space) }
 
@@ -536,7 +546,22 @@ object ChatQueries {
 
   fun sentMessages() = query("sent_messages") {}
 
-  fun files(conversation: String) = query("conversation_files") { put("conversation", conversation) }
+  /**
+   * The newest [limit] files of a conversation, newest first, without their thumbnails: a tile reads
+   * its own with [conversationFile] (#2509). Never all of them at once (robustness.md, Large data).
+   */
+  fun conversationFilesPage(conversation: String, limit: Int) = query("conversation_files_page") {
+    put("conversation", conversation)
+    put("limit", limit)
+    put("thumbnails", "omitted")
+  }
+
+  /** One file of a message, with its thumbnail: one keyed read in the core. */
+  fun conversationFile(conversation: String, message: String, fileId: String) = query("conversation_file") {
+    put("conversation", conversation)
+    put("message", message)
+    put("file_id", fileId)
+  }
 
   fun maxUploadBytes() = query("max_upload_bytes") {}
 

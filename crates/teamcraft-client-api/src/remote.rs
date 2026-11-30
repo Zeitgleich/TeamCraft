@@ -26,7 +26,7 @@ use crate::calls::{
   ScreenContentMode, ScreenShareResolution, VideoQuality,
 };
 use crate::drafts::{DraftFileItem, DraftFileTravel, DraftItem, DraftReply, SentItem};
-use crate::files_query::{FileKind, FileScope, FileSort, FilesQuery, StarredFile};
+use crate::files_query::{FileKind, FileScope, FileSort, FilesQuery, PageThumbnails, StarredFile};
 use crate::list_load::{ListLoad, LoadingList};
 use crate::live::LiveSnapshot;
 use crate::model::{
@@ -2026,6 +2026,9 @@ pub enum ChatQuery {
     #[serde(default)]
     starred: Vec<StarredFile>,
     max_files: usize,
+    /// Whether the page carries the thumbnails (issue #2509); inline unless asked otherwise.
+    #[serde(default, skip_serializing_if = "PageThumbnails::is_inline")]
+    thumbnails: PageThumbnails,
   },
   /// The calls in one space's conversations, by the shared rule.
   SpaceCallHistory {
@@ -2199,6 +2202,9 @@ pub enum ChatQuery {
   ConversationFilesPage {
     conversation: ConversationId,
     limit: usize,
+    /// Whether the page carries the thumbnails (issue #2509); inline unless asked otherwise.
+    #[serde(default, skip_serializing_if = "PageThumbnails::is_inline")]
+    thumbnails: PageThumbnails,
   },
   ShareLinks {
     conversation: ConversationId,
@@ -2734,6 +2740,7 @@ impl ChatQuery {
         sort,
         starred,
         max_files,
+        thumbnails,
       } => {
         // The core reads its own store and always answers.
         let page = backend
@@ -2744,7 +2751,8 @@ impl ChatQuery {
             starred: &starred,
             max_files,
           })
-          .unwrap_or_default();
+          .unwrap_or_default()
+          .with_thumbnails(thumbnails);
         ChatAnswer::FilesPage {
           files: page.files,
           has_more: page.has_more,
@@ -2766,11 +2774,16 @@ impl ChatQuery {
           .conversation_links(conversation, limit)
           .unwrap_or_default(),
       },
-      Self::ConversationFilesPage { conversation, limit } => {
+      Self::ConversationFilesPage {
+        conversation,
+        limit,
+        thumbnails,
+      } => {
         // The core reads its own store and always answers.
         let page = backend
           .conversation_files_page(conversation, limit)
-          .unwrap_or_default();
+          .unwrap_or_default()
+          .with_thumbnails(thumbnails);
         ChatAnswer::FilesPage {
           files: page.files,
           has_more: page.has_more,
@@ -2961,6 +2974,7 @@ mod tests {
           sort: FileSort::Name,
           starred: Vec::new(),
           max_files: 60,
+          thumbnails: PageThumbnails::Inline,
         },
       ),
       (
@@ -2975,6 +2989,35 @@ mod tests {
         ChatQuery::ConversationFilesPage {
           conversation: id_from_raw(9),
           limit: 60,
+          thumbnails: PageThumbnails::Inline,
+        },
+      ),
+      (
+        // As the Android app writes it (#2509).
+        r#"{"kind":"files_page","scope":{"space":"7"},"filter":"all","sort":"newest","max_files":120,"thumbnails":"omitted"}"#,
+        ChatQuery::FilesPage {
+          scope: FileScope::Space(space),
+          filter: FileKind::All,
+          sort: FileSort::Newest,
+          starred: Vec::new(),
+          max_files: 120,
+          thumbnails: PageThumbnails::Omitted,
+        },
+      ),
+      (
+        r#"{"kind":"conversation_file","conversation":"9","message":"4","file_id":"f1"}"#,
+        ChatQuery::ConversationFile {
+          conversation: id_from_raw(9),
+          message: id_from_raw(4),
+          file_id: "f1".to_owned(),
+        },
+      ),
+      (
+        r#"{"kind":"conversation_files_page","conversation":"9","limit":60,"thumbnails":"omitted"}"#,
+        ChatQuery::ConversationFilesPage {
+          conversation: id_from_raw(9),
+          limit: 60,
+          thumbnails: PageThumbnails::Omitted,
         },
       ),
     ] {

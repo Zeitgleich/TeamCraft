@@ -105,6 +105,23 @@ class ChatActionsTest {
     assertEquals("""{"kind":"followed_threads"}""", ChatQueries.followedThreads())
   }
 
+  /** #2509: file lists come a page at a time and without thumbnails; a tile reads its own file. */
+  @Test
+  fun fileListsArePagedWithoutThumbnails() {
+    assertEquals(
+      """{"kind":"conversation_files_page","conversation":"7","limit":60,"thumbnails":"omitted"}""",
+      ChatQueries.conversationFilesPage("7", 60),
+    )
+    assertEquals(
+      """{"kind":"files_page","scope":{"space":"3"},"filter":"all","sort":"newest","max_files":120,"thumbnails":"omitted"}""",
+      ChatQueries.spaceFilesPage("3", 120),
+    )
+    assertEquals(
+      """{"kind":"conversation_file","conversation":"7","message":"9","file_id":"f1"}""",
+      ChatQueries.conversationFile("7", "9", "f1"),
+    )
+  }
+
   @Test
   fun forwardNamesOneFileOnlyWhenAsked() {
     assertEquals(

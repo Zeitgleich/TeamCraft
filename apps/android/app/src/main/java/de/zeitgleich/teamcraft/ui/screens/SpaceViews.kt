@@ -296,6 +296,6 @@ private fun SpaceSaved(viewModel: MainViewModel, spaceId: String, snapshot: Chat
 
 @Composable
 private fun SpaceFiles(viewModel: MainViewModel, spaceId: String, contentPadding: PaddingValues) {
-  val files = rememberFiles(viewModel, ChatQueries.spaceFiles(spaceId))
+  val files = rememberFiles(viewModel, spaceId) { limit -> ChatQueries.spaceFilesPage(spaceId, limit) }
   FilesContent(viewModel, files, R.string.space_files_empty, Modifier.fillMaxSize(), contentPadding)
 }

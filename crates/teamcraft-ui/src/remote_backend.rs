@@ -26,7 +26,7 @@ use teamcraft_client_api::actions::{
 };
 use teamcraft_client_api::backend::{ChatBackend, SearchBackend};
 use teamcraft_client_api::calls::BackgroundImageInfo;
-use teamcraft_client_api::files_query::{FilesPage, FilesQuery};
+use teamcraft_client_api::files_query::{FilesPage, FilesQuery, PageThumbnails};
 use teamcraft_client_api::links::{LinkPage, links_page};
 use teamcraft_client_api::markdown;
 use teamcraft_client_api::model::{
@@ -3008,6 +3008,7 @@ impl ChatBackend for RemoteChat {
       sort: query.sort,
       starred: query.starred.to_vec(),
       max_files: query.max_files,
+      thumbnails: PageThumbnails::Inline,
     })? {
       ChatAnswer::FilesPage { files, has_more } => Some(FilesPage { files, has_more }),
       // An answer of another kind (an older core): an empty list.
@@ -3016,7 +3017,11 @@ impl ChatBackend for RemoteChat {
   }
 
   fn conversation_files_page(&self, conversation: ConversationId, limit: usize) -> Option<FilesPage> {
-    match self.ask(ChatQuery::ConversationFilesPage { conversation, limit })? {
+    match self.ask(ChatQuery::ConversationFilesPage {
+      conversation,
+      limit,
+      thumbnails: PageThumbnails::Inline,
+    })? {
       ChatAnswer::FilesPage { files, has_more } => Some(FilesPage { files, has_more }),
       // An answer of another kind (an older core): its whole list, as it served it before.
       _ => Some(FilesPage::of_found(self.conversation_files(conversation), limit)),
