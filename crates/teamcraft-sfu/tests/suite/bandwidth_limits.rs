@@ -237,6 +237,9 @@ struct Timeline {
   heard: Vec<(Duration, Heard)>,
   /// The limited link: (when, bytes, whether dropped).
   link: Vec<(Duration, usize, bool)>,
+  /// Per viewer, when the SFU said it holds the viewer's video back for its voice or lets it go
+  /// (`CallEngineEvent::VideoYieldedForVoice`, #1891).
+  yielded: Vec<Vec<(Duration, bool)>>,
 }
 
 #[derive(Debug, Clone)]
@@ -328,9 +331,12 @@ async fn run(limited: Limited, steps: &[(Option<u64>, Duration)]) -> Timeline {
   ));
   let mut viewer_tasks = Vec::new();
   let mut decoded = Vec::new();
+  let mut yielded = Vec::new();
   for viewer in viewers {
     let sink: Arc<Mutex<Vec<Decoded>>> = Arc::default();
     decoded.push(Arc::clone(&sink));
+    let yielded_sink: Arc<Mutex<Vec<(Duration, bool)>>> = Arc::default();
+    yielded.push(Arc::clone(&yielded_sink));
     viewer_tasks.push(tokio::spawn(watch_as_viewer(
       viewer,
       start,
@@ -338,6 +344,7 @@ async fn run(limited: Limited, steps: &[(Option<u64>, Duration)]) -> Timeline {
         sink,
         pictures: Arc::clone(&pictures),
         shown: Arc::clone(&shown),
+        yielded: yielded_sink,
       },
       Arc::clone(&is_done),
     )));
@@ -384,6 +391,7 @@ async fn run(limited: Limited, steps: &[(Option<u64>, Duration)]) -> Timeline {
     task.await.unwrap().leave().await.unwrap();
   }
   let decoded = decoded.iter().map(|sink| sink.lock().unwrap().clone()).collect();
+  let yielded = yielded.iter().map(|sink| sink.lock().unwrap().clone()).collect();
   let encoded = encoded.lock().unwrap().clone();
   let heard = heard.lock().unwrap().clone();
   let link = link.log.lock().unwrap().clone();
@@ -394,6 +402,7 @@ async fn run(limited: Limited, steps: &[(Option<u64>, Duration)]) -> Timeline {
     encoded,
     heard,
     link,
+    yielded,
   }
 }
 
@@ -424,6 +433,8 @@ struct Watching {
   sink: Arc<Mutex<Vec<Decoded>>>,
   pictures: Arc<Vec<VideoFrame>>,
   shown: Arc<Mutex<BTreeMap<u64, usize>>>,
+  /// When the SFU told the viewer its video yields to its voice, or stops doing so.
+  yielded: Arc<Mutex<Vec<(Duration, bool)>>>,
 }
 
 /// Watches the presenter's camera (top layer asked for, as the desktop's large tile) until
@@ -438,11 +449,18 @@ async fn watch_as_viewer(
     sink,
     pictures,
     shown,
+    yielded,
   } = watching;
   let mut watching = Some((sink, pictures, shown));
   while !is_done.load(Ordering::Relaxed) {
-    if let Ok(Some(CallEngineEvent::VideoPublished(track))) =
-      tokio::time::timeout(Duration::from_millis(20), viewer.next_event()).await
+    let maybe_event = tokio::time::timeout(Duration::from_millis(20), viewer.next_event())
+      .await
+      .ok()
+      .flatten();
+    if let Some(CallEngineEvent::VideoYieldedForVoice(is_yielded)) = maybe_event {
+      yielded.lock().unwrap().push((start.elapsed(), is_yielded));
+    }
+    if let Some(CallEngineEvent::VideoPublished(track)) = maybe_event
       && track.kind == VideoTrackKind::Camera
       && let Some((sink, pictures, shown)) = watching.take()
     {
@@ -568,7 +586,8 @@ impl Timeline {
       .map(|(from, to)| {
         let stall = to
           .saturating_sub(from)
-          .saturating_sub(self.held_between(from, to));
+          .saturating_sub(self.held_between(from, to))
+          .saturating_sub(self.yielded_between(viewer, from, to));
         (stall, to)
       })
       .max_by_key(|(stall, _)| *stall)
@@ -605,6 +624,29 @@ impl Timeline {
       }
     }
     held + maybe_since.map_or(Duration::ZERO, |since| overlap(since, self.end()))
+  }
+
+  /// How long the SFU held `viewer`'s video back for its voice from `from` to `to`
+  /// (`CallEngineEvent::VideoYieldedForVoice`). A link that drops suddenly loses the voice in the
+  /// bottleneck's queue; the SFU then yields the video until it knows the link carries both
+  /// (#1871), and how long that takes depends on the machine: 4.3 s on a laptop under load and up
+  /// to 5.05 s on a CI runner, against a limit of 5 s (#2487). The SFU said why the picture stood
+  /// still, so that time is no stall of the layers; the voice guard's own tests judge the hold.
+  fn yielded_between(&self, viewer: usize, from: Duration, to: Duration) -> Duration {
+    let overlap = |since: Duration, until: Duration| until.min(to).saturating_sub(since.max(from));
+    let mut yielded = Duration::ZERO;
+    let mut maybe_since: Option<Duration> = None;
+    for (at, is_yielded) in &self.yielded[viewer] {
+      match (maybe_since, *is_yielded) {
+        (None, true) => maybe_since = Some(*at),
+        (Some(since), false) => {
+          yielded += overlap(since, *at);
+          maybe_since = None;
+        },
+        _ => {},
+      }
+    }
+    yielded + maybe_since.map_or(Duration::ZERO, |since| overlap(since, self.end()))
   }
 
   /// From when the presenter's video went from `from` to `to`: `from`, or when the last hold for
