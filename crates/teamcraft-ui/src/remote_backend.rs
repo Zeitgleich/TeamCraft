@@ -1024,9 +1024,18 @@ impl Feed {
   /// answered a page since the snapshot last counted it ([`Self::maybe_counted_at_read`]).
   fn len_given(&self, maybe_snapshot_count: Option<usize>) -> usize {
     match maybe_snapshot_count {
-      Some(count) if self.maybe_counted_at_read != Some(count) => count.max(self.total),
+      Some(count) if !self.is_counted_by_page(count) => count.max(self.total),
       _ => self.total,
     }
+  }
+
+  /// Whether the snapshot still gives the count it had when the core last answered a page: the
+  /// page's total is the newer word then (#1951). A change to the conversation that left the count
+  /// as it was (a read marker, a reaction) then says nothing about the feed's length; taking the
+  /// snapshot's count would add a row past the end until the page read again, and the list would
+  /// jump by a row on every such change (#2494).
+  fn is_counted_by_page(&self, count: usize) -> bool {
+    self.maybe_counted_at_read == Some(count)
   }
 
   /// Takes the newest rows after the total jumped: what arrived before the rows held moved them.
@@ -1708,6 +1717,7 @@ impl RemoteChat {
       for (conversation, feed) in &mut mirror.feeds {
         if applied.touches(*conversation)
           && let Some(total) = mirror.snapshot.message_count(*conversation)
+          && !feed.is_counted_by_page(total)
         {
           let is_expecting = feed.is_expecting_older || feed.maybe_gap_rows.is_some();
           let is_jump = total > feed.total + 1 || (is_expecting && total > feed.total);
@@ -5196,6 +5206,44 @@ mod tests {
       assert_eq!(plan.pages, vec![(conversation, 0)]);
     }
 
+    /// Issue #2494: the snapshot counts a row more than the core's pages (#1951). A change to the
+    /// conversation every few seconds that leaves the count alone must not add a row past the end
+    /// each time: the open list would jump by a row until the page is read again.
+    #[test]
+    fn a_change_that_keeps_the_count_keeps_the_pages_length() {
+      let backend = backend();
+      let (conversation, count) = counted_conversation(&backend);
+      {
+        let mut mirror = backend.mirror.borrow_mut();
+        let feed = mirror.feeds.entry(conversation).or_default();
+        feed.apply(window(count - 1, &["a", "b"]));
+        feed.is_used = true;
+        feed.maybe_counted_at_read = Some(count);
+      }
+      let touch = || SnapshotChanges {
+        feeds: vec![conversation],
+        ..SnapshotChanges::default()
+      };
+
+      for _ in 0..3 {
+        let plan = backend.plan_refresh(touch(), 0.0);
+        assert_eq!(
+          plan.pages,
+          vec![(conversation, 0)],
+          "the shown page is read again"
+        );
+        assert_eq!(backend.message_count(conversation), count - 1);
+      }
+
+      set_count(&backend, conversation, count + 1);
+      let plan = backend.plan_refresh(touch(), 0.0);
+      assert_eq!(
+        plan.moved,
+        vec![(conversation, count + 1)],
+        "a new message is still read at once"
+      );
+    }
+
     #[test]
     fn a_changed_feed_elsewhere_reloads_nothing_here() {
       let (conversation, thread) = (id_from_raw(7), crate::model::thread_id_of(id_from_raw(70)));
@@ -5360,6 +5408,30 @@ mod tests {
         extras_batch: ExtrasBatch::default(),
         shown_before_send: Rc::default(),
       }
+    }
+
+    /// A conversation of the mock's snapshot with at least three rows, and its count.
+    fn counted_conversation(backend: &RemoteChat) -> (ConversationId, usize) {
+      backend
+        .mirror
+        .borrow()
+        .snapshot
+        .message_counts
+        .iter()
+        .copied()
+        .find(|(_, count)| *count >= 3)
+        .expect("the mock has a conversation with messages")
+    }
+
+    fn set_count(backend: &RemoteChat, conversation: ConversationId, count: usize) {
+      let mut mirror = backend.mirror.borrow_mut();
+      let entry = mirror
+        .snapshot
+        .message_counts
+        .iter_mut()
+        .find(|(id, _)| *id == conversation)
+        .expect("the conversation is counted");
+      entry.1 = count;
     }
   }
 
