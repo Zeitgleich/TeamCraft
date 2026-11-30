@@ -51,7 +51,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     let guests = self.guests_in(conversation, group_users.iter().copied(), self.now_ms())?;
     let workspace = self.workspace()?;
     let max_age_ms = i64::try_from(self.settings.workspace_max_age.as_millis()).unwrap_or(i64::MAX);
-    let is_fresh = workspace.is_roster_fresh(self.now_ms(), max_age_ms);
+    let is_fresh = workspace.is_roster_fresh(self.server_now_ms(), max_age_ms);
     let authority =
       SourceAuthority::from_store(&self.store, &workspace, is_fresh, Some(group_users), guests)?;
     Ok(ledger.active(conversation, &authority))

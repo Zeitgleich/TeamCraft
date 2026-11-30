@@ -527,7 +527,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         .anchor_bytes()
         .map(<[u8]>::to_vec);
       let directory = self.anchor_directory(maybe_bytes.as_deref(), tree_users).await?;
-      let authority = self.group_authority(conversation, self.now_ms())?;
+      let authority = self.group_authority(conversation, self.server_now_ms())?;
       let epoch = self.group_or_error(conversation)?.epoch();
       let signed = anchor
         .anchor()
@@ -637,7 +637,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   /// Who is a workspace signer of an anchor: the admins of the fresh verified roster (check 4, D4).
   fn anchor_authority(&self) -> Result<WorkspaceAuthority, CoreError> {
     let workspace = self.workspace()?;
-    let (admins, roster) = self.fresh_admins(&workspace, self.now_ms());
+    let (admins, roster) = self.fresh_admins(&workspace, self.server_now_ms());
     Ok(
       WorkspaceAuthority::new(
         std::iter::empty(),
@@ -657,7 +657,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     conversation: ConversationId,
   ) -> Result<Option<(NameAuthority, u64)>, CoreError> {
     let workspace = self.workspace()?;
-    let (admins, roster) = self.fresh_admins(&workspace, self.now_ms());
+    let (admins, roster) = self.fresh_admins(&workspace, self.server_now_ms());
     let is_workspace_signer = admins.contains(&self.user_id());
     let maybe_strict = self.group_or_error(conversation)?.strict_roles()?;
     let Some(strict) = maybe_strict else {

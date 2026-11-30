@@ -1267,6 +1267,10 @@ impl<A: ServerApi> ServerApi for ReadOnlyApi<A> {
     None
   }
 
+  fn server_clock_offset_ms(&self) -> Option<i64> {
+    self.inner.server_clock_offset_ms()
+  }
+
   /// The proofs and nonces of the requests that are passed on.
   fn note_dpop_nonce(&self, nonce: &str) {
     self.inner.note_dpop_nonce(nonce);

@@ -212,9 +212,9 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   /// Whether this device may share the history of `conversation` with `user` although the user
   /// is a guest: this account is the import account of the verified policy, whose date hasn't
   /// passed, the verified workspace state is fresh (its roster younger than `workspace_max_age`)
-  /// and raised no alarm, both by the later of this device's clock and the newest server time it
-  /// saw, and the import grant of the conversation names the user under this very policy date
-  /// ([`Self::grant_imported_history`]).
+  /// and raised no alarm, both by the server's time as this device knows it
+  /// ([`Self::server_now_ms`]), and the import grant of the conversation names the user under this
+  /// very policy date ([`Self::grant_imported_history`]).
   pub(crate) fn is_import_granted(
     &self,
     conversation: ConversationId,
@@ -222,7 +222,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   ) -> Result<bool, CoreError> {
     let state = self.workspace()?;
     let policy = &state.policy.import;
-    let now_ms = self.now_ms().max(self.newest_server_ms());
+    let now_ms = self.server_now_ms();
     let max_age_ms = i64::try_from(self.settings.workspace_max_age.as_millis()).unwrap_or(i64::MAX);
     if !policy.allows(self.account.user_id, now_ms)
       || state.maybe_alarm.is_some()

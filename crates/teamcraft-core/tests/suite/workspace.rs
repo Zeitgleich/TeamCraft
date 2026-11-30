@@ -1431,3 +1431,200 @@ mod attestation {
     }
   }
 }
+
+/// Issue #2478: the roster's freshness is judged at the server's time, as the members judge it,
+/// not at a device clock that is off (robustness.md, "Time"), within `ROSTER_CLOCK_LEEWAY_MS` of it.
+mod clock_skew {
+  use std::sync::Arc;
+  use std::time::Duration;
+
+  use super::*;
+  use teamcraft_core::clock::{Clock, ManualClock, SystemClock};
+  use teamcraft_core::workspace::ROSTER_CLOCK_LEEWAY_MS;
+
+  const HOUR_MS: i64 = 60 * 60 * 1000;
+  const DAY_MS: i64 = 24 * HOUR_MS;
+
+  #[tokio::test]
+  async fn a_clock_hours_ahead_sees_a_fresh_roster_as_fresh() {
+    let server = FakeServer::new();
+    let clock = Arc::new(ManualClock::new(SystemClock.now_ms()));
+    let mut alice = owner_on(&server, &clock).await;
+    let before = alice.client.workspace().unwrap().roster.version;
+
+    // Twelve hours short of half its age on the server; the device runs 20 hours ahead of that.
+    let on_server_ms = half_max_age_ms() - 12 * HOUR_MS;
+    server.advance_clock(millis(on_server_ms));
+    clock.advance(on_server_ms + 20 * HOUR_MS);
+    server.report_clock_offset(-20 * HOUR_MS);
+    alice.client.refresh_workspace_signatures().await.unwrap();
+
+    assert_eq!(
+      alice.client.workspace().unwrap().roster.version,
+      before,
+      "not due yet by the server's time"
+    );
+  }
+
+  #[tokio::test]
+  async fn a_clock_days_behind_sees_an_old_roster_as_old() {
+    let server = FakeServer::new();
+    let clock = Arc::new(ManualClock::new(SystemClock.now_ms()));
+    let mut alice = owner_on(&server, &clock).await;
+    let before = alice.client.workspace().unwrap().roster.version;
+
+    // Twenty days pass on the server; the device's clock stands still.
+    server.advance_clock(millis(20 * DAY_MS));
+    server.report_clock_offset(20 * DAY_MS);
+    alice.client.refresh_workspace_signatures().await.unwrap();
+
+    let workspace = alice.client.workspace().unwrap();
+    assert_eq!(
+      workspace.roster.version,
+      before + 1,
+      "past half its age by the server's time"
+    );
+    let signed_at_ms = workspace.heads.maybe_roster_signed_at_ms.unwrap();
+    assert!(
+      signed_at_ms <= clock.now_ms() + ROSTER_CLOCK_LEEWAY_MS && signed_at_ms > clock.now_ms(),
+      "signed at the server's time as far as the leeway allows: {signed_at_ms}"
+    );
+  }
+
+  /// A server that holds its `Date` back stretches the roster's freshness on this device by the
+  /// leeway at most.
+  #[tokio::test]
+  async fn a_date_held_back_buys_no_more_than_the_leeway() {
+    let server = FakeServer::new();
+    let clock = Arc::new(ManualClock::new(SystemClock.now_ms()));
+    let mut alice = owner_on(&server, &clock).await;
+    let before = alice.client.workspace().unwrap().roster.version;
+
+    clock.advance(20 * DAY_MS);
+    server.report_clock_offset(-20 * DAY_MS);
+    alice.client.refresh_workspace_signatures().await.unwrap();
+
+    assert_eq!(alice.client.workspace().unwrap().roster.version, before + 1);
+  }
+
+  /// A `Date` a year ahead doesn't make an owner sign a roster that stays fresh for a year.
+  #[tokio::test]
+  async fn a_date_far_ahead_signs_no_roster_into_the_future() {
+    let server = FakeServer::new();
+    let clock = Arc::new(ManualClock::new(SystemClock.now_ms()));
+    let mut alice = owner_on(&server, &clock).await;
+    let alice_id = alice.client.user_id();
+
+    server.report_clock_offset(365 * DAY_MS);
+    alice
+      .client
+      .publish_roster(&[(alice_id, RosterRole::Owner)])
+      .await
+      .unwrap();
+
+    let signed_at_ms = alice
+      .client
+      .workspace()
+      .unwrap()
+      .heads
+      .maybe_roster_signed_at_ms
+      .unwrap();
+    assert!(
+      signed_at_ms <= clock.now_ms() + ROSTER_CLOCK_LEEWAY_MS,
+      "{signed_at_ms}"
+    );
+  }
+
+  /// An owner whose clock runs days ahead, with no `Date` to correct it, signs a roster the members
+  /// refuse as fresh: it would otherwise stay fresh that much longer.
+  #[tokio::test]
+  async fn a_roster_signed_days_ahead_is_never_fresh_for_the_members() {
+    let server = FakeServer::new();
+    let clock = Arc::new(ManualClock::new(SystemClock.now_ms() + 3 * DAY_MS));
+    let mut alice = owner_on(&server, &clock).await;
+    let mut bob = Peer::enroll_on_clock(
+      server.add_user("Bob"),
+      "Bob",
+      common::settings(),
+      Box::new(ManualClock::new(SystemClock.now_ms())),
+    )
+    .await;
+    settle(&mut [&mut alice, &mut bob]).await;
+
+    let workspace = bob.client.workspace().unwrap();
+    assert_eq!(
+      workspace.roster.version,
+      alice.client.workspace().unwrap().roster.version
+    );
+    assert!(workspace.heads.is_roster_signed_ahead);
+    let max_age_ms = 2 * half_max_age_ms();
+    assert!(!workspace.is_roster_fresh(SystemClock.now_ms(), max_age_ms));
+    assert!(
+      alice
+        .client
+        .workspace()
+        .unwrap()
+        .is_roster_fresh(clock.now_ms(), max_age_ms),
+      "the owner's own clock calls it fresh"
+    );
+  }
+
+  #[tokio::test]
+  async fn without_a_date_the_newest_server_time_seen_still_counts() {
+    let server = FakeServer::new();
+    let clock = Arc::new(ManualClock::new(SystemClock.now_ms()));
+    let mut alice = owner_on(&server, &clock).await;
+    let mut bob = Peer::enroll(&server, "Bob").await;
+    let mut carol = Peer::enroll(&server, "Carol").await;
+    let before = alice.client.workspace().unwrap().roster.version;
+
+    // No `Date` in the answers, but a commit in the group's queue shows the server's time.
+    server.advance_clock(millis(20 * DAY_MS));
+    let channel = alice
+      .client
+      .create_channel(alice.space().await, "skew")
+      .await
+      .unwrap();
+    alice
+      .client
+      .add_member(channel, bob.client.user_id())
+      .await
+      .unwrap();
+    settle(&mut [&mut alice, &mut bob, &mut carol]).await;
+    bob
+      .client
+      .add_member(channel, carol.client.user_id())
+      .await
+      .unwrap();
+    settle(&mut [&mut alice, &mut bob, &mut carol]).await;
+    alice.client.refresh_workspace_signatures().await.unwrap();
+
+    assert_eq!(alice.client.workspace().unwrap().roster.version, before + 1);
+  }
+
+  fn half_max_age_ms() -> i64 {
+    i64::try_from(common::settings().workspace_max_age.as_millis()).unwrap() / 2
+  }
+
+  fn millis(milliseconds: i64) -> Duration {
+    Duration::from_millis(milliseconds.unsigned_abs())
+  }
+
+  /// Alice, the owner of a freshly signed roster, on `clock`.
+  async fn owner_on(server: &FakeServer, clock: &Arc<ManualClock>) -> Peer {
+    let mut alice = Peer::enroll_on_clock(
+      server.add_user("Alice"),
+      "Alice",
+      common::settings(),
+      Box::new(Arc::clone(clock)),
+    )
+    .await;
+    let alice_id = alice.client.user_id();
+    alice
+      .client
+      .publish_roster(&[(alice_id, RosterRole::Owner)])
+      .await
+      .unwrap();
+    alice
+  }
+}

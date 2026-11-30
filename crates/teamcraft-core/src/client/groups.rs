@@ -2079,7 +2079,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       self.refresh_channel_roles_for_commit(conversation).await;
       let me = self.account.user_id;
       self.refresh_meeting_admitters_for_commit(conversation, me).await;
-      let authority = self.group_authority(conversation, self.now_ms())?;
+      let authority = self.group_authority(conversation, self.server_now_ms())?;
       let group = self
         .groups
         .get_mut(&conversation)

@@ -138,7 +138,11 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     self.sync_workspace().await?;
     let me = self.account.user_id;
     let workspace = self.workspace()?;
-    if !self.fresh_admins(&workspace, self.now_ms()).0.contains(&me) {
+    if !self
+      .fresh_admins(&workspace, self.server_now_ms())
+      .0
+      .contains(&me)
+    {
       return Err(CoreError::StrictNotNow(
         conversation,
         "only a workspace owner or admin asks",
@@ -255,7 +259,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     self.sync_workspace().await?;
     let me = self.account.user_id;
     let workspace = self.workspace()?;
-    let (admins, roster) = self.fresh_admins(&workspace, self.now_ms());
+    let (admins, roster) = self.fresh_admins(&workspace, self.server_now_ms());
     if !admins.contains(&me) {
       return Err(CoreError::StrictNotNow(
         conversation,
@@ -732,7 +736,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       .map_err(|error| MlsError::from(StrictRolesError::Signature(error)))?;
     users.push(convert::user_from_crypto(signer)?);
     let directory = self.trusted_directory(users).await?;
-    let authority = self.group_authority(conversation, self.now_ms())?;
+    let authority = self.group_authority(conversation, self.server_now_ms())?;
     let group = self
       .groups
       .get_mut(&conversation)
