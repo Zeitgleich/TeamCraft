@@ -55,6 +55,7 @@ pub mod share_steps;
 #[cfg(feature = "sound-files")]
 pub mod sound_file;
 pub mod uplink_layers;
+pub mod uplink_pacer;
 pub mod video;
 #[cfg(any(feature = "native", feature = "web"))]
 pub mod video_capture;

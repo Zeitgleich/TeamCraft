@@ -1097,6 +1097,8 @@ async fn run_call(
         }
       },
       _ = frame_tick.tick() => {
+        // The own video the uplink's pacer lets out by now (#2465).
+        engine.send_paced_video(Instant::now());
         if let AudioSource::Tone { frequency_hz, amplitude } = source {
           let samples = sine_tone(frequency_hz, amplitude, tone_position, FRAME_SAMPLES_PER_CHANNEL);
           tone_position += FRAME_SAMPLES_PER_CHANNEL as u64;
