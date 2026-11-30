@@ -17,7 +17,7 @@ use crate::backend::Backend;
 use crate::calls::CallPhase;
 use crate::calls::{
   AudioDeviceChange, AudioKind, AudioOffer, BackgroundEffect, CallEndReason, CallEvent, CallRequest,
-  CallStatusSounds, CameraFallback, MediaDevices, VideoQuality, audio_device_change,
+  CallStatusSounds, CameraFallback, MediaDevices, RingbackTone, VideoQuality, audio_device_change,
 };
 use crate::clock::now_ms;
 use crate::components::announcement_banner::AnnouncementBanner;
@@ -1354,6 +1354,7 @@ pub(crate) fn connect_calls(state: AppState) {
       },
       CallEvent::StopScreenShare => backend.stop_screen_share(),
       CallEvent::StatusSounds(sounds) => backend.set_call_status_sounds(sounds),
+      CallEvent::Ringback(tone) => backend.set_call_ringback(tone),
       CallEvent::DirectConnections(is_allowed) => backend.set_call_direct_connections(is_allowed),
       CallEvent::CameraQuality(quality) => backend.set_camera_quality(quality),
       CallEvent::VideoQuality { stream_id, quality } => backend.set_video_quality(stream_id, quality),
@@ -1367,6 +1368,14 @@ pub(crate) fn connect_calls(state: AppState) {
       call.emit(CallEvent::StatusSounds(sounds));
     }
     sounds
+  });
+  // The ringback tone likewise (#2492): at start and on every change.
+  Effect::new(move |previous: Option<RingbackTone>| {
+    let tone = state.settings.prefs.with(|prefs| prefs.calls.ringback_tone());
+    if previous != Some(tone) {
+      call.emit(CallEvent::Ringback(tone));
+    }
+    tone
   });
   // "Connect directly in calls" likewise (#127): at start and on every change.
   Effect::new(move |previous: Option<bool>| {

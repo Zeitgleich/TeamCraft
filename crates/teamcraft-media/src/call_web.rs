@@ -136,6 +136,7 @@ use crate::receive_load::{
   DecodedFrame, FrameInterval, Importance, ReceiveLoad, ReceiveOverload, WatchedStream,
 };
 use crate::resample::MonoResampler;
+use crate::ringback::{self, RingbackPlayer};
 use crate::rtp::{AudioLevel, SequenceNumber};
 use crate::share_policy::{ShareCodecs, ShareEncoders};
 use crate::video::{EncodedVideoFrame, ScreenProfile, TOP_LAYER, VideoResolution, chosen_layer};
@@ -571,6 +572,8 @@ enum Command {
   /// Reads what the call's video does (stats for nerds, #938).
   #[cfg(feature = "call-view")]
   VideoStats(oneshot::Sender<teamcraft_client_api::video_stats::VideoStatsReport>),
+  /// The ringback tone at this volume while the call rings the other side, or silence (#2492).
+  Ringback(Option<u8>),
   Leave,
   /// Leaves with the hang-up tone.
   HangUp,
@@ -1054,6 +1057,13 @@ impl WebCall {
     let _ = self.command(Command::SetStatusCues(status_cues));
   }
 
+  /// Plays the ringback tone at `Some(volume_percent)` while the call rings the other side, or
+  /// stops it (`None`). Somebody joining stops it at once without waiting for this (#2492).
+  pub fn set_ringback(&self, maybe_volume_percent: Option<u8>) {
+    // The call already ended if this fails.
+    let _ = self.command(Command::Ringback(maybe_volume_percent));
+  }
+
   /// Hands the call's audio to a recording, or stops (`None`); the call tells everybody in it with
   /// a signed notice (e2ee.md §8.3), and again after every rejoin.
   pub fn set_recording(&self, maybe_recording: Option<(recording::WebRecordingSink, RecordingConsentRule)>) {
@@ -1313,6 +1323,7 @@ async fn run_call(
     resilience: config.resilience,
     maybe_ticket_source: config.maybe_ticket_source.clone(),
     cues: CuePlayer::new(config.status_cues),
+    ringback: RingbackPlayer::default(),
     maybe_recording: None,
     is_ending_lost: false,
     is_hanging_up: false,
@@ -1449,6 +1460,8 @@ struct CallState<'a> {
   maybe_ticket_source: Option<Rc<dyn WebJoinTicketSource>>,
   /// Status sounds, mixed into the playback (never sent).
   cues: CuePlayer,
+  /// The ringback tone while the call rings the other side, mixed in like the status sounds.
+  ringback: RingbackPlayer,
   /// Where the call's audio goes while this device records it (e2ee.md §8.3).
   maybe_recording: Option<recording::WebRecordingSink>,
   /// Rejoining failed; the call ends once the "connection lost" sound has played.
@@ -2198,6 +2211,9 @@ impl CallState<'_> {
             },
             _ => {},
           }
+          if matches!(event, CallEngineEvent::ParticipantJoined(_)) {
+            self.ringback.answered();
+          }
           self.cues.on_event(&event);
           // The app may have stopped listening; the call goes on.
           let _ = self.events.unbounded_send(event);
@@ -2695,7 +2711,8 @@ impl CallState<'_> {
       self.stats.audible_frames_played += 1;
     }
     // Status sounds play even when deafened: they are status, not call audio.
-    let cue = self.cues.next_samples(FRAME_SAMPLES_PER_CHANNEL);
+    let mut cue = self.cues.next_samples(FRAME_SAMPLES_PER_CHANNEL);
+    ringback::mix_into(&mut self.ringback, &mut cue);
     for frame in std::iter::once(&mut mix).chain(maybe_admitted_mix.as_mut()) {
       for (sample, cue) in frame.iter_mut().zip(&cue) {
         *sample = (*sample + cue).clamp(-1.0, 1.0);
@@ -2798,6 +2815,7 @@ impl CallState<'_> {
         engine.subscribe_video(stream_id, Some(max_layer));
       },
       Command::SetStatusCues(status_cues) => self.cues.set_setting(status_cues),
+      Command::Ringback(maybe_volume_percent) => self.ringback.set(maybe_volume_percent),
       Command::Recording(maybe_new) => {
         engine.set_recording(maybe_new.as_ref().map(|(_, rule)| *rule));
         self.maybe_recording = maybe_new.map(|(sink, _)| sink);

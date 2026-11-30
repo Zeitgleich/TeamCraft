@@ -67,6 +67,8 @@ pub enum CallEvent {
   },
   StopScreenShare,
   StatusSounds(CallStatusSounds),
+  /// The caller's ringback tone (the setting, #2492).
+  Ringback(RingbackTone),
   /// The user's "Connect directly in calls" (#127).
   DirectConnections(bool),
   /// The highest quality the own camera is sent at (the setting, #967).

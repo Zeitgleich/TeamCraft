@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import de.zeitgleich.teamcraft.R
 import de.zeitgleich.teamcraft.TeamCraftApplication
 import de.zeitgleich.teamcraft.calls.CallSoundPrefs
+import de.zeitgleich.teamcraft.notifications.NotificationChannels
 import de.zeitgleich.teamcraft.security.AppLockPrefs
 import de.zeitgleich.teamcraft.security.deleteAppLockKey
 import de.zeitgleich.teamcraft.security.LockAfter
@@ -120,6 +121,61 @@ fun CallStatusSoundsSetting(shapes: ListItemShapes) {
   ) {
     sounds = it
     prefs.setStatusSounds(it)
+  }
+}
+
+/**
+ * The ringtone of incoming calls: the system's settings of the "incoming calls" channel, where
+ * Android keeps its sound and whether it rings at all; its loudness is the phone's ring volume.
+ */
+@Composable
+fun CallRingtoneSetting(shapes: ListItemShapes) {
+  val context = LocalContext.current
+  SettingsLinkRow(
+    shapes,
+    stringResource(R.string.call_ringtone),
+    maybeSummary = stringResource(R.string.call_ringtone_hint),
+  ) {
+    // Some vendors drop settings pages; then the screen just stays.
+    runCatching { context.startActivity(NotificationChannels.settingsIntent(context, NotificationChannels.INCOMING_CALLS)) }
+  }
+}
+
+/** The ringback tone the caller hears while the other side rings (#2492); applies from the next call. */
+@Composable
+fun CallRingbackSetting(shapes: ListItemShapes) {
+  val context = LocalContext.current
+  val prefs = remember { CallSoundPrefs.prefs(context) }
+  var isOn by remember { mutableStateOf(prefs.isRingbackOn) }
+  SettingsSwitchRow(
+    shapes,
+    stringResource(R.string.call_ringback),
+    isOn,
+    maybeSummary = stringResource(R.string.call_ringback_hint),
+  ) {
+    isOn = it
+    prefs.setRingbackOn(it)
+  }
+}
+
+/** How loud the ringback tone is; off while the tone is off. */
+@Composable
+fun CallRingbackVolumeSetting(shapes: ListItemShapes) {
+  val context = LocalContext.current
+  val prefs = remember { CallSoundPrefs.prefs(context) }
+  var percent by remember { mutableStateOf(prefs.ringbackVolumePercent) }
+  val maybeRingbackOn by CallSoundPrefs.ringbackOnChanges.collectAsState()
+  val choices = (CallSoundPrefs.RINGBACK_VOLUMES + percent).distinct().sorted()
+  SettingsChoiceRow(
+    shapes,
+    stringResource(R.string.call_ringback_volume),
+    choices,
+    percent,
+    label = { stringResource(R.string.call_ringback_volume_percent, it) },
+    isEnabled = maybeRingbackOn ?: prefs.isRingbackOn,
+  ) {
+    percent = it
+    prefs.setRingbackVolumePercent(it)
   }
 }
 

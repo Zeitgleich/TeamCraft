@@ -22,7 +22,7 @@ use crate::backend::{ChatBackend, SearchBackend};
 use crate::calls::{
   ActiveCall, BackgroundEffect, BackgroundImageInfo, CallEndReason, CallHistoryItem, CallMoveOffer,
   CallPreview, CallRequest, CallStatusSounds, CameraFallback, IncomingCall, JoinMedia, MediaDevices,
-  OrgBackgroundRule, OrgBackgrounds, PreviewCamera, PushToTalk, RemoteVideoTrack, RunningCall,
+  OrgBackgroundRule, OrgBackgrounds, PreviewCamera, PushToTalk, RemoteVideoTrack, RingbackTone, RunningCall,
   ScreenContentMode, ScreenShareResolution, VideoQuality,
 };
 use crate::drafts::{DraftFileItem, DraftFileTravel, DraftItem, DraftReply, SentItem};
@@ -238,6 +238,10 @@ pub enum CallAction {
   /// Which call status sounds play (a device setting; also before any call).
   SetStatusSounds {
     sounds: CallStatusSounds,
+  },
+  /// The caller's ringback tone (#2492; a setting, also before any call).
+  SetRingback {
+    tone: RingbackTone,
   },
   /// The user's "Connect directly in calls" (#127; a synced setting, also before any call): off
   /// keeps every call on the SFU and ends a running direct path.

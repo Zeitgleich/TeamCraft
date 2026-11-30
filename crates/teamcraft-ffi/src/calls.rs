@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use futures_util::StreamExt;
-use teamcraft_client_api::calls::MAX_KEPT_REACTIONS;
+use teamcraft_client_api::calls::{MAX_KEPT_REACTIONS, RingbackTone};
 use teamcraft_core::client::{CallKeySigner, DirectMediaInputs};
 use teamcraft_core::connection::{ConnectionState as CoreConnectionState, ConnectionStatus, NetworkChanges};
 use teamcraft_crypto::call_binding::{CallBindingError, CallId as CryptoCallId, SignedCallKeyBinding};
@@ -213,6 +213,8 @@ pub struct RemoteVideoFrame {
 #[derive(uniffi::Object)]
 pub struct CallSession {
   controls: mpsc::UnboundedSender<Control>,
+  /// Keeps the ringback setting for this and later calls.
+  hub: CallHub,
   camera: FrameSlot,
   screen: FrameSlot,
   screen_audio: ScreenAudioSlot,
@@ -475,6 +477,21 @@ pub(crate) struct RunningCalls(Arc<Mutex<BTreeMap<ConversationId, Vec<UserId>>>>
 struct HubState {
   maybe_listener: Option<Arc<dyn CallListener>>,
   maybe_active: Option<ConversationId>,
+  ringback: Ringback,
+}
+
+/// The ringback tone of the call this device is in (#2492): the hub sees the gateway's ringing and
+/// tells the call when the caller hears it.
+#[derive(Default)]
+struct Ringback {
+  /// The active call's controls and this device's user, while there is one.
+  maybe_call: Option<(mpsc::UnboundedSender<Control>, UserId)>,
+  /// The app's setting; on at full volume until it sets one.
+  tone: RingbackTone,
+  /// The active call rings the other side with nobody else in it.
+  is_ringing_out: bool,
+  /// What the active call was last told.
+  sent: Option<u8>,
 }
 
 enum Control {
@@ -513,6 +530,8 @@ enum Control {
   WatchEncodedVideo(MediaStreamId),
   UnwatchEncodedVideo(MediaStreamId),
   SetStatusSounds(CallStatusSounds),
+  /// The ringback tone at this volume, or silence (#2492); the hub decides when.
+  SetRingback(Option<u8>),
   /// Live captions on this device with the app's on-device recognizer (#215), or off.
   StartCaptions(Arc<dyn CaptionRecognizer>),
   StopCaptions,
@@ -684,6 +703,16 @@ impl CallSession {
     self.send(Control::SetStatusSounds(sounds));
   }
 
+  /// The caller's ringback tone (the app's setting, #2492), for this and later calls: whether it
+  /// plays while the other side rings, and how loud (percent). Call it after joining; the call
+  /// plays and stops it by itself as the ring goes.
+  pub fn set_ringback(&self, is_on: bool, volume_percent: u8) {
+    self.hub.set_ringback_tone(RingbackTone {
+      is_on,
+      volume_percent: volume_percent.min(100),
+    });
+  }
+
   /// Leaves the call; the listener gets the ended state.
   /// Turns live captions on (#215): the others' voices, as this device plays them, go to
   /// `recognizer` (the system's, in on-device mode only) on a thread of their own, and the text
@@ -779,7 +808,71 @@ impl CallHub {
   pub(crate) fn on_gateway_event(&self, event: &GatewayEvent) -> bool {
     let has_changed = self.running.follow(event);
     self.ring(event);
+    self.follow_ringing_out(event);
     has_changed
+  }
+
+  /// The call this device joins now; its ringback tone starts silent.
+  fn activate(
+    &self,
+    conversation: ConversationId,
+    own_user: UserId,
+    controls: mpsc::UnboundedSender<Control>,
+  ) {
+    let mut hub = lock(&self.inner);
+    hub.maybe_active = Some(conversation);
+    hub.ringback = Ringback {
+      maybe_call: Some((controls, own_user)),
+      tone: hub.ringback.tone,
+      is_ringing_out: false,
+      sent: None,
+    };
+  }
+
+  /// No call on this device any more.
+  fn deactivate(hub: &mut HubState) {
+    hub.maybe_active = None;
+    hub.ringback.maybe_call = None;
+    hub.ringback.is_ringing_out = false;
+  }
+
+  fn set_ringback_tone(&self, tone: RingbackTone) {
+    let mut hub = lock(&self.inner);
+    hub.ringback.tone = tone;
+    hub.ringback.sync();
+  }
+
+  /// Whether the active call rings the other side with only this user in it (#2492).
+  fn follow_ringing_out(&self, event: &GatewayEvent) {
+    let mut hub = lock(&self.inner);
+    let Some(active) = hub.maybe_active else {
+      return;
+    };
+    let Some(own_user) = hub.ringback.maybe_call.as_ref().map(|(_, user)| *user) else {
+      return;
+    };
+    match event {
+      GatewayEvent::CallStart {
+        conversation_id,
+        is_ringing,
+        participants,
+        ..
+      }
+      | GatewayEvent::CallUpdate {
+        conversation_id,
+        is_ringing,
+        participants,
+        ..
+      } if *conversation_id == active => {
+        hub.ringback.is_ringing_out =
+          *is_ringing && participants.iter().all(|entry| entry.user_id == own_user);
+      },
+      GatewayEvent::CallEnd { conversation_id, .. } if *conversation_id == active => {
+        hub.ringback.is_ringing_out = false;
+      },
+      _ => return,
+    }
+    hub.ringback.sync();
   }
 
   fn ring(&self, event: &GatewayEvent) {
@@ -826,12 +919,27 @@ impl CallHub {
         .maybe_active
         .is_some_and(|active| active.to_string() == state.conversation_id);
       if state.phase == CallPhase::Ended && is_active {
-        hub.maybe_active = None;
+        Self::deactivate(&mut hub);
       }
       hub.maybe_listener.clone()
     };
     if let Some(listener) = maybe_listener {
       listener.on_call_state(state);
+    }
+  }
+}
+
+impl Ringback {
+  /// Tells the active call when what the caller should hear changed.
+  fn sync(&mut self) {
+    let wanted = self.tone.volume_while(self.is_ringing_out);
+    let Some((controls, _)) = &self.maybe_call else {
+      return;
+    };
+    if self.sent != wanted {
+      // A closed channel means the call just ended.
+      let _ = controls.send(Control::SetRingback(wanted));
+      self.sent = wanted;
     }
   }
 }
@@ -858,6 +966,7 @@ pub(crate) async fn join(
   let network_rx = network.subscribe();
   let conversation = preparation.conversation;
   let own_device = preparation.device_id;
+  let own_user = preparation.user_id;
   let screen_policy = preparation.screen_policy.clone();
   let JoinChoices {
     is_muted,
@@ -879,7 +988,7 @@ pub(crate) async fn join(
   };
   let (controls, control_rx) = mpsc::unbounded_channel();
   let (joined, joined_rx) = oneshot::channel();
-  lock(&hub.inner).maybe_active = Some(conversation);
+  hub.activate(conversation, own_user, controls.clone());
   let mut state = CallStateInfo {
     conversation_id: conversation.to_string(),
     phase: CallPhase::Connecting,
@@ -959,7 +1068,7 @@ pub(crate) async fn join(
       });
     });
   if let Err(error) = spawned {
-    lock(&hub.inner).maybe_active = None;
+    CallHub::deactivate(&mut lock(&hub.inner));
     return Err(TeamCraftError::Call(error.to_string()));
   }
   let result = joined_rx.await.unwrap_or(Err(TeamCraftError::EngineStopped));
@@ -970,6 +1079,7 @@ pub(crate) async fn join(
   result.map(|()| {
     Arc::new(CallSession {
       controls,
+      hub,
       camera,
       screen,
       screen_audio,
@@ -1033,6 +1143,7 @@ async fn run_call(
           call.set_muted(audio.is_silent());
         },
         Some(Control::SetStatusSounds(sounds)) => call.set_status_cues(status_cues(sounds)),
+        Some(Control::SetRingback(maybe_volume_percent)) => call.set_ringback(maybe_volume_percent),
         Some(Control::StartCaptions(recognizer)) => {
           start_captions(&call, recognizer, &mut maybe_captions, state);
           context.hub.report(state.clone());
@@ -1268,6 +1379,7 @@ async fn apply_control(
     | Control::WatchEncodedVideo(_)
     | Control::UnwatchEncodedVideo(_)
     | Control::SetStatusSounds(_)
+    | Control::SetRingback(_)
     | Control::StartCaptions(_)
     | Control::StopCaptions
     | Control::Leave => {},
@@ -2403,6 +2515,70 @@ mod tests {
       *listener.moved.lock().unwrap(),
       vec![("5".to_owned(), "9".to_owned())]
     );
+  }
+
+  #[test]
+  fn the_caller_hears_ringback_until_someone_answers() {
+    let hub = CallHub::default();
+    let (controls, mut sent) = mpsc::unbounded_channel();
+    hub.activate(conversation(5), user(1), controls);
+    let update = |is_ringing: bool, users: &[i64]| GatewayEvent::CallUpdate {
+      conversation_id: conversation(5),
+      call_id: call(1),
+      is_ringing,
+      participants: users
+        .iter()
+        .enumerate()
+        .map(|(index, raw)| teamcraft_proto::CallRosterEntry {
+          user_id: user(*raw),
+          device_id: DeviceId::from_snowflake(Snowflake::new(10 + index as i64).unwrap()),
+        })
+        .collect(),
+    };
+    let ringback = |sent: &mut mpsc::UnboundedReceiver<Control>| match sent.try_recv() {
+      Ok(Control::SetRingback(volume)) => Some(volume),
+      _ => None,
+    };
+
+    hub.on_gateway_event(&update(true, &[1]));
+    assert_eq!(ringback(&mut sent), Some(Some(100)));
+    hub.on_gateway_event(&update(true, &[1]));
+    assert_eq!(ringback(&mut sent), None, "no change, nothing sent");
+    hub.set_ringback_tone(RingbackTone {
+      is_on: true,
+      volume_percent: 40,
+    });
+    assert_eq!(ringback(&mut sent), Some(Some(40)));
+    hub.on_gateway_event(&update(false, &[1, 2]));
+    assert_eq!(ringback(&mut sent), Some(None), "answered");
+  }
+
+  #[test]
+  fn ringback_stays_off_when_turned_off_or_for_another_call() {
+    let hub = CallHub::default();
+    let (controls, mut sent) = mpsc::unbounded_channel();
+    hub.set_ringback_tone(RingbackTone {
+      is_on: false,
+      volume_percent: 100,
+    });
+    hub.activate(conversation(5), user(1), controls);
+    hub.on_gateway_event(&GatewayEvent::CallStart {
+      conversation_id: conversation(5),
+      call_id: call(1),
+      started_by: user(1),
+      started_at: teamcraft_proto::UnixMillis(0),
+      is_ringing: true,
+      participants: Vec::new(),
+    });
+    assert!(sent.try_recv().is_err(), "off: nothing sent");
+    hub.set_ringback_tone(RingbackTone::default());
+    assert!(matches!(sent.try_recv(), Ok(Control::SetRingback(Some(100)))));
+    hub.on_gateway_event(&GatewayEvent::CallEnd {
+      conversation_id: conversation(6),
+      call_id: call(2),
+      cause: teamcraft_proto::CallEndCause::LastLeft,
+    });
+    assert!(sent.try_recv().is_err(), "another conversation's call");
   }
 
   #[test]

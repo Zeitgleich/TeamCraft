@@ -35,8 +35,8 @@ use teamcraft_client_api::call_view::{CallSignal, CallView};
 use teamcraft_client_api::calls::{
   ActiveCall, AudioSystem, BackgroundEffect as UiBackgroundEffect, CallCaptions, CallEndReason, CallLayout,
   CallPreview, CallRequest, CallStatusSounds, CameraFallback, CaptionLanguage, CaptionModelState,
-  DevicePresence, MediaDevice, MediaDevices, PreviewCamera, PushToTalk, RecordingLabel, ScreenShareSound,
-  VideoQuality,
+  DevicePresence, MediaDevice, MediaDevices, PreviewCamera, PushToTalk, RecordingLabel, RingbackTone,
+  ScreenShareSound, VideoQuality,
 };
 use teamcraft_client_api::crash_reporting::CallRef;
 use teamcraft_client_api::failure::{ActionFailure, CallFailure, FailureKind};
@@ -184,6 +184,10 @@ struct CallState {
   push_to_talk: PushToTalk,
   /// Which call status sounds play (the user's setting).
   status_sounds: CallStatusSounds,
+  /// The caller's ringback tone (the user's setting, #2492).
+  ringback: RingbackTone,
+  /// What the running call was last told about the ringback tone.
+  sent_ringback: Option<u8>,
   /// The user turned "Connect directly in calls" off (#127; on by default, as the setting).
   is_direct_refused: bool,
   /// The highest quality the camera is sent at (the user's setting, #967).
@@ -195,6 +199,12 @@ struct CallState {
   /// Counts the user's captions changes: a start that finishes after a newer change (off, another
   /// language, a new call) is dropped.
   caption_generation: u64,
+}
+
+/// What the running call's ringback tone does from now on (#2492).
+struct RingbackChange {
+  /// The tone's volume; `None`: silence.
+  maybe_volume_percent: Option<u8>,
 }
 
 /// Control of the task that owns the [`NativeCall`].
@@ -224,6 +234,8 @@ enum Control {
   StartScreenAudio(Box<dyn SystemAudioCapture>, oneshot::Sender<Result<(), String>>),
   StopScreenAudio,
   StatusSounds(CallStatusSounds),
+  /// The ringback tone at this volume, or silence (#2492).
+  Ringback(Option<u8>),
   /// "Connect directly in calls" changed (#127).
   DirectConnections(bool),
   NetworkChanged,
@@ -371,9 +383,18 @@ impl CallHost {
   pub fn gateway_handler(self: &Arc<Self>) -> Arc<dyn Fn(GatewayEvent) + Send + Sync> {
     let host = Arc::clone(self);
     Arc::new(move |event| {
-      if host.on_gateway_event(event) {
+      let is_end_of_active = host.on_gateway_event(event);
+      let maybe_ringback = host.ringback_change();
+      if is_end_of_active || maybe_ringback.is_some() {
         let host = Arc::clone(&host);
-        tauri::async_runtime::spawn(async move { host.control(Control::HangUp).await });
+        tauri::async_runtime::spawn(async move {
+          if let Some(change) = maybe_ringback {
+            host.control(Control::Ringback(change.maybe_volume_percent)).await;
+          }
+          if is_end_of_active {
+            host.control(Control::HangUp).await;
+          }
+        });
       }
     })
   }
@@ -545,6 +566,12 @@ impl CallHost {
         recording_video: self.recording_video.clone(),
       },
     ));
+    // A new call starts silent; it may ring the other side already.
+    lock(&self.state).sent_ringback = None;
+    if let Some(change) = self.ringback_change() {
+      // The task just started; it reads its controls in order.
+      let _ = controls.send(Control::Ringback(change.maybe_volume_percent));
+    }
     *media = Some(MediaCall {
       controls,
       task,
@@ -989,6 +1016,14 @@ impl CallHost {
   pub fn network_changed(self: &Arc<Self>) {
     let host = Arc::clone(self);
     tauri::async_runtime::spawn(async move { host.control(Control::NetworkChanged).await });
+  }
+
+  /// Remembers the ringback tone setting for later calls and applies it to the running one.
+  pub async fn set_ringback(&self, tone: RingbackTone) {
+    lock(&self.state).ringback = tone;
+    if let Some(change) = self.ringback_change() {
+      self.control(Control::Ringback(change.maybe_volume_percent)).await;
+    }
   }
 
   /// Remembers the status sounds setting for later calls and applies it to the running one.
@@ -1521,6 +1556,20 @@ impl CallHost {
     is_end_of_active
   }
 
+  /// The ringback tone the running call should play now (#2492), when that changed since it was
+  /// last sent: while it rings the other side with nobody else in it yet.
+  fn ringback_change(&self) -> Option<RingbackChange> {
+    let mut state = lock(&self.state);
+    let wanted = state.ringback.volume_while(state.view.is_ringing_out());
+    if state.sent_ringback == wanted {
+      return None;
+    }
+    state.sent_ringback = wanted;
+    Some(RingbackChange {
+      maybe_volume_percent: wanted,
+    })
+  }
+
   fn changed(&self) {
     (self.notify)();
   }
@@ -1765,6 +1814,7 @@ async fn run_media(
         // The asker may have given up waiting.
         Some(Control::VideoStats(done)) => drop(done.send(call.video_stats().await)),
         Some(Control::StatusSounds(sounds)) => call.set_status_cues(status_cues(sounds)),
+        Some(Control::Ringback(maybe_volume_percent)) => call.set_ringback(maybe_volume_percent),
         Some(Control::DirectConnections(is_allowed)) => call.set_direct_connections(is_allowed),
         Some(Control::NetworkChanged) => call.network_changed(),
         Some(Control::Recording(maybe_recording)) => call.set_recording(maybe_recording),

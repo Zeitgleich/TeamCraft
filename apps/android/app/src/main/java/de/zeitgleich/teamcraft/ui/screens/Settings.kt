@@ -320,6 +320,9 @@ private fun ChatsPage(viewModel: MainViewModel) {
     row { AnimatedImagesSetting(it) }
   }
   SettingsGroup(R.string.settings_group_calls) {
+    row { CallRingtoneSetting(it) }
+    row { CallRingbackSetting(it) }
+    row { CallRingbackVolumeSetting(it) }
     row { CallStatusSoundsSetting(it) }
     row { CallDirectConnectionsSetting(it) }
   }

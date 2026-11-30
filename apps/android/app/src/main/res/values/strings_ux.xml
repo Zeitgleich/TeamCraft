@@ -145,6 +145,12 @@
   <string name="call_status_sounds_all">Mine and others\'</string>
   <string name="call_status_sounds_own_only">Only mine</string>
   <string name="call_status_sounds_off">Off</string>
+  <string name="call_ringtone">Ringtone</string>
+  <string name="call_ringtone_hint">Sound of incoming calls and whether they ring. The phone\'s ring volume sets how loud.</string>
+  <string name="call_ringback">Ringback tone</string>
+  <string name="call_ringback_hint">While the other side rings, you hear a soft tone on the call\'s audio output. It stops as soon as someone answers.</string>
+  <string name="call_ringback_volume">Ringback volume</string>
+  <string name="call_ringback_volume_percent">%1$d %%</string>
   <string name="no_conversation_selected">Pick a conversation.</string>
   <string name="image_save">Save</string>
   <string name="image_saved">Saved to Pictures/TeamCraft</string>

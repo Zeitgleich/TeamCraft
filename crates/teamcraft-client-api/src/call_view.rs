@@ -279,6 +279,25 @@ impl CallView {
       && devices.iter().all(|entry| entry.user_id == this_device.user_id)
   }
 
+  /// The call this device is in rings the other side, and nobody but the user's own devices is in
+  /// it yet: the caller hears the ringback tone (#2492). It ends the moment somebody answers (the
+  /// ring stops for good then) or the ring times out.
+  pub fn is_ringing_out(&self) -> bool {
+    let (Some(active), Some(this_device)) = (&self.maybe_active, self.maybe_this_device) else {
+      return false;
+    };
+    if active.maybe_moved_to.is_some() {
+      return false;
+    }
+    self.running.get(&active.conversation).is_some_and(|running| {
+      running.is_ringing
+        && running
+          .devices
+          .iter()
+          .all(|entry| entry.user_id == this_device.user_id)
+    })
+  }
+
   /// Stops ringing on this device; the call goes on for the others.
   pub fn decline(&mut self, conversation: ConversationId) {
     self.incoming.remove(&conversation);
@@ -622,6 +641,50 @@ mod tests {
         !group.is_end_of_active(&running(false, &[entry(1, 10)])),
         "a group call"
       );
+    }
+
+    #[test]
+    fn the_caller_hears_ringback_while_alone_in_a_ringing_call() {
+      let mut view = ringing_view();
+      assert!(view.is_ringing_out());
+      view.apply_signal(running(true, &[entry(1, 10), entry(1, 11)]));
+      assert!(view.is_ringing_out(), "another own device doesn't answer");
+      view.apply_signal(running(false, &[entry(1, 10), entry(2, 20)]));
+      assert!(!view.is_ringing_out(), "answered");
+    }
+
+    #[test]
+    fn no_ringback_once_the_ring_ended_the_call_moved_or_without_a_call() {
+      let mut timed_out = ringing_view();
+      timed_out.apply_signal(running(false, &[entry(1, 10)]));
+      assert!(!timed_out.is_ringing_out());
+      let mut moved = ringing_view();
+      moved.apply_signal(CallSignal::Moved {
+        conversation: conversation(5),
+        to: conversation(9),
+      });
+      assert!(!moved.is_ringing_out());
+      let mut left = ringing_view();
+      left.end_active();
+      assert!(!left.is_ringing_out());
+      assert!(!CallView::default().is_ringing_out());
+    }
+
+    #[test]
+    fn the_ringback_setting_decides_its_volume() {
+      use crate::calls::RingbackTone;
+      let tone = RingbackTone::default();
+      assert_eq!(tone.volume_while(true), Some(100));
+      assert_eq!(tone.volume_while(false), None);
+      let off = RingbackTone { is_on: false, ..tone };
+      assert_eq!(off.volume_while(true), None);
+      let silent = RingbackTone {
+        volume_percent: 0,
+        ..tone
+      };
+      assert_eq!(silent.volume_while(true), None);
+      let older: RingbackTone = serde_json::from_str("{}").unwrap();
+      assert_eq!(older, tone);
     }
 
     /// [`direct_view`] alone in the call, ringing the other side.

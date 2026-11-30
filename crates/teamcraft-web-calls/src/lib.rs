@@ -29,7 +29,7 @@ use teamcraft_client_api::call_view::{CallSignal, CallView};
 use teamcraft_client_api::calls::{
   ActiveCall, AudioSystem, BackgroundEffect, BrowserPermission, CallEndReason, CallPreview, CallRequest,
   CallStatusSounds, CameraBackground, DevicePresence, EffectsOffer, JoinMedia, MediaDevice, MediaDevices,
-  OrgBackgrounds, PreviewCamera, PushToTalk, ScreenShareSound, VideoQuality,
+  OrgBackgrounds, PreviewCamera, PushToTalk, RingbackTone, ScreenShareSound, VideoQuality,
 };
 use teamcraft_client_api::crash_reporting::CallRef;
 use teamcraft_client_api::failure::{ActionFailure, CallFailure, FailureKind};
@@ -146,6 +146,10 @@ struct State {
   devices: MediaDevices,
   push_to_talk: PushToTalk,
   status_sounds: CallStatusSounds,
+  /// The caller's ringback tone (the user's setting, #2492).
+  ringback: RingbackTone,
+  /// What the running call was last told about the ringback tone.
+  sent_ringback: Option<u8>,
   /// The highest quality the camera is sent at (#967).
   camera_quality: VideoQuality,
   microphone: AudioDeviceChoice,
@@ -243,6 +247,8 @@ enum Control {
     maybe_max_lines: Option<u16>,
   },
   StatusSounds(CallStatusSounds),
+  /// The ringback tone at this volume, or silence (#2492).
+  Ringback(Option<u8>),
   /// Hands the call's audio to a recording, or stops (e2ee.md §8.3); asking for consent first
   /// where the rule says so (#2115).
   Recording(Option<(call_web::recording::WebRecordingSink, RecordingConsentRule)>),
@@ -418,10 +424,10 @@ pub fn signal(signal: String) {
   }
 }
 
-/// Starts or stops the ringtone of an incoming call.
+/// Starts the ringtone of an incoming call at `volume_percent`, or stops it (`None`).
 #[wasm_bindgen]
-pub fn ring(is_ringing: bool) {
-  ringtone::set_ringing(is_ringing);
+pub fn ring(maybe_volume_percent: Option<u8>) {
+  ringtone::set_ringing(maybe_volume_percent);
 }
 
 /// A new canvas that shows another device's track (`MediaStreamId` JSON) until unwatched.
@@ -538,7 +544,7 @@ pub fn network_changed() {
 /// Leaves a running call and forgets the page's callbacks (the page signs out).
 #[wasm_bindgen]
 pub async fn stop() {
-  ringtone::set_ringing(false);
+  ringtone::set_ringing(None);
   let maybe_host = HOST.with(|slot| slot.borrow_mut().take());
   if let Some(host) = maybe_host {
     host.end_preview(false);
@@ -710,6 +716,8 @@ impl Host {
       finished,
       microphone_level: call.microphone_level(),
     });
+    // A new call starts silent.
+    self.state.borrow_mut().sent_ringback = None;
     let host = Rc::downgrade(self);
     spawn_local(sample_telemetry(controls_for_sampler));
     spawn_local(async move {
@@ -818,6 +826,10 @@ impl Host {
       CallAction::SetStatusSounds { sounds } => {
         self.state.borrow_mut().status_sounds = sounds;
         self.control(Control::StatusSounds(sounds));
+      },
+      CallAction::SetRingback { tone } => {
+        self.state.borrow_mut().ringback = tone;
+        self.sync_ringback();
       },
       // Browser calls always go through the SFU (ARCHITECTURE.md §6.7, "When").
       CallAction::SetDirectConnections { .. } => {},
@@ -1778,6 +1790,21 @@ impl Host {
     });
   }
 
+  /// Tells the running call whether the caller hears the ringback tone now (#2492): while it rings
+  /// the other side with nobody else in it yet.
+  fn sync_ringback(&self) {
+    let wanted = {
+      let mut state = self.state.borrow_mut();
+      let wanted = state.ringback.volume_while(state.view.is_ringing_out());
+      if state.sent_ringback == wanted || self.maybe_media.borrow().is_none() {
+        return;
+      }
+      state.sent_ringback = wanted;
+      wanted
+    };
+    self.control(Control::Ringback(wanted));
+  }
+
   fn control(&self, control: Control) {
     if let Some(media) = self.maybe_media.borrow().as_ref() {
       // A closed channel means the call just ended; nothing left to change.
@@ -1902,6 +1929,7 @@ impl Host {
   }
 
   fn changed(&self) {
+    self.sync_ringback();
     let snapshot = {
       let state = self.state.borrow();
       CallSnapshot {
@@ -2087,6 +2115,7 @@ async fn apply(call: &WebCall, control: Control) {
       maybe_max_lines,
     } => call.set_video_quality(stream_id, maybe_max_lines),
     Control::StatusSounds(sounds) => call.set_status_cues(status_cues(sounds)),
+    Control::Ringback(maybe_volume_percent) => call.set_ringback(maybe_volume_percent),
     Control::Recording(maybe_recording) => call.set_recording(maybe_recording),
     Control::StartRecordingNow => call.start_recording_now(),
     Control::AnswerRecording { recorder, is_allowed } => call.answer_recording(recorder, is_allowed),
