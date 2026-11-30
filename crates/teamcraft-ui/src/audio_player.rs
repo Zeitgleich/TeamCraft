@@ -12,6 +12,10 @@
 //!   the list, the message was deleted) — see [`AudioPlayer::show`].
 //! - A failed download says so and can be tried again; a format the webview can't play says so and
 //!   offers the download (#322). A load that finishes after the user moved on is dropped.
+//! - A paused or finished player lets go of the element's source (#2488): WebKitGTK shows an element
+//!   that holds a source as a media player of the desktop (MPRIS) with the window title, and the
+//!   media keys and the panel's widget go to it. The file stays held; the source goes back on the
+//!   element, at the position, when playback resumes.
 //! - In the desktop app, playback pauses when the window goes to the tray or is minimized.
 //! - A voice message (#204) plays at the speed its card asks for; one in Opus that the webview
 //!   can't play (the macOS webview reads neither Ogg nor WebM) is decoded to WAV by the shell.
@@ -34,6 +38,9 @@ use crate::video_controls::{PlayerCommand, seek_target, tenth_target, volume_tar
 
 /// The volume unmuting goes back to when the volume was turned all the way down.
 const UNMUTED_VOLUME: f64 = 0.5;
+
+/// A position this close to the end counts as finished: playing again starts over.
+const FINISHED_EPSILON_SECONDS: f64 = 0.1;
 
 /// The player. One handle: `AppState` is copied into a great many closures, so it stays small.
 #[derive(Clone, Copy)]
@@ -60,6 +67,9 @@ struct Parts {
   maybe_request: StoredValue<Option<AudioRequest>>,
   /// The shell's decoding was tried for the attachment held: it isn't tried twice.
   has_tried_decoding: StoredValue<bool>,
+  /// The element's source was let go while paused or finished (#2488); [`Parts::attach`] puts it
+  /// back. The element reports nothing meaningful until then.
+  is_detached: StoredValue<bool>,
   /// Made on the first press on play.
   element: StoredValue<Option<Element>, LocalStorage>,
   /// The decrypted file the element plays; dropping it revokes the URL.
@@ -96,6 +106,7 @@ impl Parts {
       generation: StoredValue::new(0),
       maybe_request: StoredValue::new(None),
       has_tried_decoding: StoredValue::new(false),
+      is_detached: StoredValue::new(false),
       shown: StoredValue::new(HashMap::new()),
       element: StoredValue::new_local(None),
       url: StoredValue::new_local(None),
@@ -152,6 +163,7 @@ impl Parts {
       audio.load();
     }
     self.url.try_set_value(None);
+    self.is_detached.try_set_value(false);
     self.track.try_set(None);
     self.phase.try_set(AudioPhase::Paused);
     self.position.try_set(0.0);
@@ -163,6 +175,9 @@ impl Parts {
     let Some(audio) = self.audio() else {
       return;
     };
+    if command.moves_position() {
+      self.attach(&audio);
+    }
     match command {
       PlayerCommand::TogglePlay if audio.paused() => self.resume(),
       PlayerCommand::TogglePlay => self.pause(),
@@ -192,6 +207,7 @@ impl Parts {
 
   pub fn seek_to(self, seconds: f64) {
     if let Some(audio) = self.audio() {
+      self.attach(&audio);
       audio.set_current_time(seconds);
     }
   }
@@ -306,6 +322,7 @@ impl Parts {
     let Some(audio) = self.audio() else {
       return;
     };
+    self.attach(&audio);
     let Ok(started) = audio.play() else {
       return;
     };
@@ -401,12 +418,57 @@ impl Parts {
     Some(audio)
   }
 
+  /// Lets go of the source of a paused or finished element, so the webview doesn't keep a player
+  /// for it (#2488). The position and the duration stay in the signals; the URL stays held.
+  fn detach(self, audio: &web_sys::HtmlMediaElement) {
+    if self.is_detached.try_get_value().unwrap_or(true)
+      || self.url.try_with_value(Option::is_none).unwrap_or(true)
+    {
+      return;
+    }
+    self.is_detached.try_set_value(true);
+    drop(audio.remove_attribute("src"));
+    audio.load();
+  }
+
+  /// Puts the held file back on a detached element, at the position the player stood at (the start
+  /// after a finished play).
+  fn attach(self, audio: &web_sys::HtmlMediaElement) {
+    if !self.is_detached.try_get_value().unwrap_or(false) {
+      return;
+    }
+    let Some(source) = self
+      .url
+      .try_with_value(|maybe_url| maybe_url.as_ref().map(|url| url.as_str().to_owned()))
+      .flatten()
+    else {
+      return;
+    };
+    self.is_detached.try_set_value(false);
+    audio.set_src(&source);
+    if let Some(request) = self.maybe_request.try_get_value().flatten() {
+      apply_rate(audio, request.rate);
+    }
+    let position = self.position.try_get_untracked().unwrap_or(0.0);
+    let duration = self.duration.try_get_untracked().unwrap_or(f64::NAN);
+    let is_finished = duration.is_finite() && position >= duration - FINISHED_EPSILON_SECONDS;
+    audio.set_current_time(if is_finished { 0.0 } else { position });
+  }
+
   /// What the element reports, into the signals. It may report after its attachment was let go.
   fn on_event(self, event: &str, audio: &web_sys::HtmlMediaElement) {
+    // A detached element reports its reset (no duration, position zero): not the player's state.
+    if self.is_detached.try_get_value().unwrap_or(true) {
+      return;
+    }
     let phase = self.phase.try_get_untracked().unwrap_or(AudioPhase::Paused);
     match event {
       "play" if phase == AudioPhase::Paused => drop(self.phase.try_set(AudioPhase::Playing)),
-      "pause" | "ended" if phase == AudioPhase::Playing => drop(self.phase.try_set(AudioPhase::Paused)),
+      "pause" | "ended" if phase == AudioPhase::Playing => {
+        self.position.try_set(audio.current_time());
+        self.phase.try_set(AudioPhase::Paused);
+        self.detach(audio);
+      },
       "timeupdate" => drop(self.position.try_set(audio.current_time())),
       "durationchange" | "loadedmetadata" => drop(self.duration.try_set(audio.duration())),
       "volumechange" => {
