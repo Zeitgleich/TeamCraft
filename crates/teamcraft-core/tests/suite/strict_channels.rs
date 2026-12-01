@@ -1220,13 +1220,13 @@ mod coming_back {
     );
   }
 
-  /// The way back after a held welcome without the user's word (issue #2483): once the roster is
-  /// visible again, Carol's device asks again after `rejoin_retry`. Bob answered her last request
-  /// (his commit counts as adding her back, held or not), so he ignores her requests for
-  /// `rejoin_cooldown` by the server's time (#149) and answers the next one after it; that welcome
-  /// reads the chain again, which now verifies Bob as the admin, and opens at once.
+  /// The way back after a held welcome (issue #2483): it ends the device's asking. Once the roster
+  /// is visible again Carol's device doesn't ask again on its own, even past `rejoin_retry` and
+  /// Bob's `rejoin_cooldown` (#149), so nobody commits for a device that holds every welcome. Her
+  /// user's word, once `strict_rejoin_wait` is over, asks again; Bob answers past his cooldown,
+  /// and that welcome is judged afresh.
   #[tokio::test]
-  async fn a_held_welcome_is_retried_once_the_roster_shows_and_the_cooldown_is_over() {
+  async fn a_held_welcome_waits_for_the_users_word_also_once_the_roster_shows() {
     let server = FakeServer::new();
     let carol_clock = Arc::new(ManualClock::new(1_800_000_000_000));
     let mut team = Team::with_carol_clock(&server, carol_clock.clone()).await;
@@ -1237,28 +1237,22 @@ mod coming_back {
     run_until_quiet(&mut [&mut team.bob, &mut team.carol]).await;
     let prompt = team.carol.client.strict_rejoin_prompt(channel).unwrap().unwrap();
     assert_eq!(prompt.hold.sender, team.bob.client.user_id());
-    assert!(!prompt.is_due);
 
     team.show_carol_the_roster();
-    let retry_ms = i64::try_from(quick().rejoin_retry.as_millis()).unwrap();
-    // Carol asks again, but within Bob's cooldown: he passes over it, and she stays held.
-    carol_clock.advance(retry_ms);
-    server.advance_clock(quick().rejoin_retry);
     let requests_before = rejoin_requests(&team.bob, channel).await;
+    carol_clock.advance(i64::try_from(quick().rejoin_retry.as_millis()).unwrap());
+    server.advance_clock(quick().rejoin_cooldown + std::time::Duration::from_secs(60));
     run_until_quiet(&mut [&mut team.bob, &mut team.carol]).await;
-    assert!(
-      rejoin_requests(&team.bob, channel).await > requests_before,
-      "Carol asked again on her own"
+    assert_eq!(
+      rejoin_requests(&team.bob, channel).await,
+      requests_before,
+      "a held device doesn't ask again on its own"
     );
     assert!(team.carol.client.strict_rejoin_prompt(channel).unwrap().is_some());
-    assert_ne!(
-      epoch_or_zero(&mut team.carol, channel),
-      epoch(&mut team.bob, channel)
-    );
 
-    // Past the cooldown, Bob answers her next request, and his welcome opens without her user.
-    carol_clock.advance(retry_ms);
-    server.advance_clock(quick().rejoin_cooldown);
+    carol_clock.advance(i64::try_from(quick().strict_rejoin_wait.as_millis()).unwrap());
+    assert!(team.carol.client.strict_rejoin_prompt(channel).unwrap().unwrap().is_due);
+    team.carol.client.accept_strict_rejoin(channel).await.unwrap();
     run_until_quiet(&mut [&mut team.bob, &mut team.carol]).await;
 
     assert_eq!(team.carol.client.strict_rejoin_prompt(channel).unwrap(), None);
