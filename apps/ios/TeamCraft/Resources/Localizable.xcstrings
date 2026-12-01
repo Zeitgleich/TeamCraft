@@ -13801,6 +13801,38 @@
         }
       }
     },
+    "event_joined_while_away %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ joined while this device was out of the channel"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ ist hinzugekommen, während dieses Gerät nicht im Kanal war"
+          }
+        }
+      }
+    },
+    "event_gone_while_away %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ was no longer in the channel when this device came back"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ war nicht mehr im Kanal, als dieses Gerät zurückkam"
+          }
+        }
+      }
+    },
     "event_call_moved_open": {
       "localizations": {
         "en": {

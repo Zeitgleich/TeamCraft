@@ -203,10 +203,14 @@ enum WorkspaceEvent: Decodable, Equatable, Sendable {
   /// `by` moved the conversation's call into the meeting room `room` (issue #1290). `roomName` is
   /// empty if the user isn't in the room: the line links to it only when it is set.
   case callMoved(by: String, room: String, roomName: String)
+  /// Strict channels (docs/e2ee.md §4.6.2): `user` is new in the group, or gone from it, since this
+  /// device's last tree. Read as `.unknown` if `change` is neither "joined" nor "gone".
+  case joinedWhileAway(user: String)
+  case goneWhileAway(user: String)
   case unknown
 
   private enum CodingKeys: String, CodingKey {
-    case event, user, by, history, space, approvedBy, addedBy, room, roomName
+    case event, user, by, history, space, approvedBy, addedBy, room, roomName, change
   }
 
   init(from decoder: Decoder) throws {
@@ -230,6 +234,12 @@ enum WorkspaceEvent: Decodable, Equatable, Sendable {
         self = .adminJoined(user: text(.user) ?? "", maybeApprovedBy: text(.approvedBy).flatMap { $0.isEmpty ? nil : $0 })
       }
     case "call_moved": self = .callMoved(by: by, room: text(.room) ?? "", roomName: text(.roomName) ?? "")
+    case "changed_while_away":
+      switch text(.change) {
+      case "joined": self = .joinedWhileAway(user: text(.user) ?? "")
+      case "gone": self = .goneWhileAway(user: text(.user) ?? "")
+      default: self = .unknown
+      }
     default: self = .unknown
     }
   }

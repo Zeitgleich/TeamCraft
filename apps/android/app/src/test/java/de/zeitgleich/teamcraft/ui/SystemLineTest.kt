@@ -101,6 +101,21 @@ class SystemLineTest {
   }
 
   @Test
+  fun whoIsNewOrGoneAfterAnAddBackHasALine() {
+    // Strict channels (docs/e2ee.md §4.6.2): the core derives one line per user who changed while away.
+    assertEquals(
+      SystemLine.JoinedWhileAway("Sam"),
+      line(kind = "\"Change\"", workspace = """{"event":"changed_while_away","user":"2","change":"joined"}"""),
+    )
+    assertEquals(
+      SystemLine.GoneWhileAway("Sam"),
+      line(kind = "\"Change\"", workspace = """{"event":"changed_while_away","user":"2","change":"gone"}"""),
+    )
+    // A change this version doesn't know is a quiet line, as for an unknown event.
+    assertEquals(SystemLine.Changed, line(workspace = """{"event":"changed_while_away","user":"2","change":"later"}"""))
+  }
+
+  @Test
   fun unknownEventsFallBackToAQuietLine() {
     assertEquals(
       SystemLine.Joined("Sam"),
