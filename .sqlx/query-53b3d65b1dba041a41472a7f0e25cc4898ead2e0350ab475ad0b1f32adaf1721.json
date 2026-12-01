@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE conversations c\n       SET is_strict = COALESCE(newest.is_strict, false),\n           strict_roles_version = newest.version,\n           strict_roles_hash = newest.hash\n       FROM (SELECT $1::bigint AS conversation_id) target\n       LEFT JOIN LATERAL (\n         SELECT h.is_strict, h.version, h.hash\n         FROM mls_strict_hints h JOIN mls_messages m ON m.id = h.mls_message_id\n         WHERE h.conversation_id = $1 AND m.conversation_id = $1\n         ORDER BY m.epoch DESC, h.mls_message_id DESC\n         LIMIT 1\n       ) newest ON true\n       WHERE c.id = target.conversation_id",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "53b3d65b1dba041a41472a7f0e25cc4898ead2e0350ab475ad0b1f32adaf1721"
+}
