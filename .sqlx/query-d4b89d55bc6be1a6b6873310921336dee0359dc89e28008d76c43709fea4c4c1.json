@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO mls_strict_hints (mls_message_id, conversation_id, is_strict, version, hash)\n       VALUES ($1, $2, $3, $4, $5)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Bool",
+        "Int8",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d4b89d55bc6be1a6b6873310921336dee0359dc89e28008d76c43709fea4c4c1"
+}

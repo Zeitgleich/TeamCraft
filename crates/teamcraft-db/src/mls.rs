@@ -144,6 +144,7 @@ impl Database {
       )
       .execute(&mut *tx)
       .await?;
+      insert_strict_hint(&mut tx, conversation, hint, version, commit.id).await?;
       if let Some(change) = maybe_strict_change {
         insert_strict_change(&mut tx, conversation, version, change, commit.id).await?;
       }
@@ -162,7 +163,8 @@ impl Database {
   /// in `epoch` takes the commit like [`Self::post_mls_commit`]; one behind it is an epoch
   /// conflict. An epoch past `bounds` changes nothing. With `maybe_replaces`, only while that
   /// commit still holds `epoch`: another admin's continuation that came first is an epoch
-  /// conflict, not dropped.
+  /// conflict, not dropped. Dropping a commit that told a strict hint sets the conversation's back
+  /// to the newest one left (issue #2482).
   #[allow(clippy::too_many_arguments)]
   pub async fn rewind_mls(
     &self,
@@ -224,6 +226,16 @@ impl Database {
         return Ok(RewindOutcome::EpochConflict { current_epoch });
       }
     }
+    let drops_a_hint = sqlx::query_scalar!(
+      r#"SELECT EXISTS (
+           SELECT 1 FROM mls_strict_hints h JOIN mls_messages m ON m.id = h.mls_message_id
+           WHERE h.conversation_id = $1 AND m.conversation_id = $1 AND m.epoch >= $2
+         ) AS "drops_a_hint!""#,
+      to_db(conversation),
+      epoch_db,
+    )
+    .fetch_one(&mut *tx)
+    .await?;
     let dropped = sqlx::query!(
       r#"DELETE FROM mls_messages
          WHERE conversation_id = $1 AND (epoch > $2 OR (epoch = $2 AND kind = 'commit'))"#,
@@ -240,6 +252,9 @@ impl Database {
     )
     .execute(&mut *tx)
     .await?;
+    if drops_a_hint {
+      rewind_strict_hint(&mut tx, conversation).await?;
+    }
     let new_epoch = epoch_db + 1;
     sqlx::query!(
       "UPDATE mls_epoch_heads SET epoch = $2 WHERE conversation_id = $1",
@@ -512,6 +527,57 @@ async fn store_group_info(
   .execute(tx)
   .await?;
   Ok(result.rows_affected() > 0)
+}
+
+/// Keeps the strict hint a roles commit told, tied to the commit, so a rewind that drops the commit
+/// can set the conversation's back to the newest one left ([`rewind_strict_hint`]).
+async fn insert_strict_hint(
+  tx: &mut sqlx::PgConnection,
+  conversation: ConversationId,
+  hint: &crate::StrictHint,
+  version: i64,
+  commit: MlsMessageId,
+) -> Result<(), DbError> {
+  sqlx::query!(
+    r#"INSERT INTO mls_strict_hints (mls_message_id, conversation_id, is_strict, version, hash)
+       VALUES ($1, $2, $3, $4, $5)"#,
+    to_db(commit),
+    to_db(conversation),
+    hint.is_strict,
+    version,
+    &hint.hash,
+  )
+  .execute(tx)
+  .await?;
+  Ok(())
+}
+
+/// After a rewind dropped commits that told a strict hint (issue #2482): the conversation's hint
+/// becomes the newest one a remaining commit told (the latest epoch's), or "not strict" without
+/// version and hash when none is left, so it never names a version the chain no longer has.
+async fn rewind_strict_hint(
+  tx: &mut sqlx::PgConnection,
+  conversation: ConversationId,
+) -> Result<(), DbError> {
+  sqlx::query!(
+    r#"UPDATE conversations c
+       SET is_strict = COALESCE(newest.is_strict, false),
+           strict_roles_version = newest.version,
+           strict_roles_hash = newest.hash
+       FROM (SELECT $1::bigint AS conversation_id) target
+       LEFT JOIN LATERAL (
+         SELECT h.is_strict, h.version, h.hash
+         FROM mls_strict_hints h JOIN mls_messages m ON m.id = h.mls_message_id
+         WHERE h.conversation_id = $1 AND m.conversation_id = $1
+         ORDER BY m.epoch DESC, h.mls_message_id DESC
+         LIMIT 1
+       ) newest ON true
+       WHERE c.id = target.conversation_id"#,
+    to_db(conversation),
+  )
+  .execute(tx)
+  .await?;
+  Ok(())
 }
 
 /// Keeps a signed roles change in the channel's chain under `version`, tied to its commit.

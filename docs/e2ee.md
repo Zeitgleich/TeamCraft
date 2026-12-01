@@ -3723,8 +3723,13 @@ independent crypto review of these points is still asked for before any app swit
   the conversation in the commit's transaction (migration `0110`; the change goes into the chain,
   below), shows it as `strict` in the conversation (without the change) and tells the members
   (`ConversationUpdate`). The server refuses to make a channel public while the hint says strict
-  (409), as the apps do; a rewind never carries one. Nothing decides on it: the context alone switches
-  strict.
+  (409), as the apps do; a rewind never carries one. Each commit's hint is also kept tied to the
+  commit (`mls_strict_hints`, migration `0116`, `ON DELETE CASCADE`); a rewind that drops a commit
+  that told one sets the conversation's hint, in its transaction, to the newest one a remaining
+  commit told, or back to not strict without version and hash when none is left (#2482), so the
+  hint never names a version the chain no longer has. Hints from before `0116` aren't kept: a rewind
+  that drops none of the kept ones leaves the hint as it was. Nothing decides on it: the context
+  alone switches strict.
 - **Key package stock**: a device whose leaves announce strict channels and whose stock on the server
   was made before (or never noted) uploads a whole new stock with `replaces_stock` once; the server
   drops the device's unused regular packages in the same transaction. Packages claimed before stay

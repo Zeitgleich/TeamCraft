@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (\n           SELECT 1 FROM mls_strict_hints h JOIN mls_messages m ON m.id = h.mls_message_id\n           WHERE h.conversation_id = $1 AND m.conversation_id = $1 AND m.epoch >= $2\n         ) AS \"drops_a_hint!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "drops_a_hint!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "b45a480020cfeadfa2925a9fbc8ea3f36ad731f69cb2cf581b9b21f8f997fc2e"
+}
