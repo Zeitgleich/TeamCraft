@@ -92,6 +92,20 @@ enum ChannelNotes {
 }
 
 extension AppModel {
+  /// The files `blocks` name, each read on its own (#2512): a page names a few, while the channel
+  /// may hold thousands, so the channel's file list is never read for it. A file this device
+  /// doesn't hold is left out.
+  func noteFiles(conversationId: String, blocks: [CanvasBlockItem]) async -> [FileInfo] {
+    var seen = Set<String>()
+    var files: [FileInfo] = []
+    for ref in blocks.compactMap(\.maybeFile) where seen.insert("\(ref.messageId):\(ref.fileId)").inserted {
+      if let found = await self.file(conversationId: conversationId, messageId: ref.messageId, fileId: ref.fileId) {
+        files.append(found)
+      }
+    }
+    return files
+  }
+
   /// A page of the channel's notes: the first one (`nil`) or a further one; `nil` when the core
   /// can't answer.
   func canvasPage(_ conversationId: String, pageId: String?) async -> CanvasPageItem? {

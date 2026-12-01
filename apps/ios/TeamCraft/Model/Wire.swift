@@ -91,6 +91,25 @@ struct FileInfo: Decodable, Equatable, Identifiable, Sendable {
   var isVoiceMessage: Bool { mediaType.hasPrefix("audio/") && !(maybeWaveform ?? []).isEmpty }
 }
 
+/// A page of a files list (#2512): the files read so far, newest first and without their
+/// thumbnails, and whether older ones exist.
+struct FilePage: Equatable, Sendable {
+  var files: [FileInfo]
+  var hasMore: Bool
+
+  /// The page a `files_page` answer carries; nil for an answer without files.
+  init?(answer: ChatAnswer) {
+    guard let files = answer.files else { return nil }
+    self.files = files
+    hasMore = answer.hasMore ?? false
+  }
+
+  init(files: [FileInfo], hasMore: Bool) {
+    self.files = files
+    self.hasMore = hasMore
+  }
+}
+
 /// Who wrote an imported message: `person` (the file's sender), `deleted` or `named` (a bot).
 struct ImportedAuthor: Decodable, Equatable, Sendable {
   let kind: String
@@ -269,6 +288,11 @@ struct ChatAnswer: Decodable, Sendable {
   let answer: String
   let extras: [MessageExtras]?
   let files: [FileInfo]?
+  /// A page of files (`conversationFilesPage`, `spaceFilesPage`): older ones exist.
+  var hasMore: Bool?
+  /// `ChatQuery.conversationFile`: the one file, with its thumbnail; absent when this device has no
+  /// such file.
+  var file: FileInfo?
   let maybeBytes: Int64?
   let maybeTarget: PermalinkTarget?
   let users: [String]?

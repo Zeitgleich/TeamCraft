@@ -56,8 +56,7 @@ struct ChannelNotesView: View {
     }
     .sheet(isPresented: $isShowingHistory) {
       NotesHistoryView(
-        conversationId: conversationId, pageId: maybePageId, files: files,
-        canRestore: maybePage?.canEdit == true
+        conversationId: conversationId, pageId: maybePageId, canRestore: maybePage?.canEdit == true
       ) { version in
         maybeEditor?.edit(.restore(version: version))
       }
@@ -223,7 +222,7 @@ struct ChannelNotesView: View {
       .accessibilityAddTraits(isStatus ? .updatesFrequently : [])
   }
 
-  /// The page afresh, the channel's files where the page shows some, and one more page of older
+  /// The page afresh, the files its blocks name, and one more page of older
   /// history while there is more and the limit isn't reached.
   private func read() async {
     let read: CanvasPageItem?
@@ -237,8 +236,8 @@ struct ChannelNotesView: View {
       // A page deleted meanwhile falls back to the first one, which then gets an editor of its own.
       if page.maybePageId != maybePageId { maybePageId = page.maybePageId }
     }
-    if maybePage?.blocks.contains(where: { $0.maybeFile != nil }) == true {
-      files = await model.files(conversationId: conversationId)
+    if let blocks = maybePage?.blocks, blocks.contains(where: { $0.maybeFile != nil }) {
+      files = await model.noteFiles(conversationId: conversationId, blocks: blocks)
     }
     if let older = await model.olderHistory(conversationId: conversationId) { history = older }
     if history == .available && historyPages < ChannelNotes.maxHistoryPages {
@@ -546,7 +545,6 @@ struct NotesHistoryView: View {
   @Environment(\.dismiss) private var dismiss
   let conversationId: String
   let pageId: String?
-  let files: [FileInfo]
   let canRestore: Bool
   let onRestore: (CanvasVersionKey) -> Void
   @State private var maybeVersions: [CanvasVersionItem]?
@@ -562,8 +560,7 @@ struct NotesHistoryView: View {
             ForEach(versions, id: \.key) { version in
               NavigationLink {
                 NotesVersionView(
-                  conversationId: conversationId, pageId: pageId, version: version, files: files,
-                  canRestore: canRestore
+                  conversationId: conversationId, pageId: pageId, version: version, canRestore: canRestore
                 ) {
                   onRestore(version.key)
                   dismiss()
@@ -611,10 +608,12 @@ private struct NotesVersionView: View {
   let conversationId: String
   let pageId: String?
   let version: CanvasVersionItem
-  let files: [FileInfo]
   let canRestore: Bool
   let onRestore: () -> Void
   @State private var maybeBlocks: [CanvasBlockItem]?
+  /// The files this version's blocks name, read on their own (#2512): a version may name files the
+  /// current page no longer does.
+  @State private var files: [FileInfo] = []
   @State private var isLoaded = false
 
   var body: some View {
@@ -644,6 +643,9 @@ private struct NotesVersionView: View {
     .task(id: model.changeCount) {
       maybeBlocks = await model.canvasVersionPage(conversationId, pageId: pageId, version: version.key)
       isLoaded = true
+      if let blocks = maybeBlocks, blocks.contains(where: { $0.maybeFile != nil }) {
+        files = await model.noteFiles(conversationId: conversationId, blocks: blocks)
+      }
     }
   }
 }

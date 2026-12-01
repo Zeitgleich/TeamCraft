@@ -63,6 +63,26 @@ final class FilesAndSearchTests: XCTestCase {
     XCTAssertEqual(ChatQuery.maxUploadBytes.json, #"{"kind":"max_upload_bytes"}"#)
   }
 
+  /// #2512: file lists come a page at a time and without thumbnails; a tile reads its own file.
+  func testFileListsArePagedWithoutThumbnails() {
+    XCTAssertEqual(
+      ChatQuery.conversationFilesPage(conversationId: "7", limit: 60).json,
+      #"{"conversation":"7","kind":"conversation_files_page","limit":60,"thumbnails":"omitted"}"#)
+    XCTAssertEqual(
+      ChatQuery.spaceFilesPage(spaceId: "3", maxFiles: 120).json,
+      #"{"filter":"all","kind":"files_page","max_files":120,"scope":{"space":"3"},"sort":"newest","thumbnails":"omitted"}"#)
+    XCTAssertEqual(
+      ChatQuery.conversationFile(conversationId: "7", messageId: "9", fileId: "f1").json,
+      #"{"conversation":"7","file_id":"f1","kind":"conversation_file","message":"9"}"#)
+  }
+
+  func testAFilesPageAnswerDecodes() throws {
+    let json = #"{"answer":"files_page","files":[],"has_more":true}"#
+    let page = try XCTUnwrap(Wire.decode(ChatAnswer.self, from: json).flatMap(FilePage.init(answer:)))
+    XCTAssertTrue(page.hasMore)
+    XCTAssertTrue(page.files.isEmpty)
+  }
+
   func testFileNamesLoseTheirPaths() {
     XCTAssertEqual(AttachmentImporter.safeName("../../etc/passwd"), "passwd")
     XCTAssertEqual(AttachmentImporter.safeName("IMG 1.jpg"), "IMG 1.jpg")

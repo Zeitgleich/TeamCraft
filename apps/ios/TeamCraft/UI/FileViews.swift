@@ -550,7 +550,7 @@ struct FileThumbnail: View {
     .frame(width: side, height: side)
     .clipShape(RoundedRectangle(cornerRadius: 8))
     .overlay {
-      if file.isVideo, file.maybeThumbnailData != nil { VideoPlayMark(side: side * 0.4) }
+      if file.isVideo, ThumbnailCache.image(for: file) != nil { VideoPlayMark(side: side * 0.4) }
     }
   }
 
@@ -596,6 +596,24 @@ enum ThumbnailCache {
     guard let data = file.maybeThumbnailData, let image = UIImage(data: data) else { return nil }
     images.setObject(image, forKey: key)
     return image
+  }
+
+  /// The decoded thumbnail kept for a file, without decoding anything.
+  static func cached(_ file: FileInfo) -> UIImage? {
+    images.object(forKey: file.fileId as NSString)
+  }
+
+  /// Decodes a file's thumbnail off the main thread and keeps it under the file's id (#2512), so
+  /// `image(for:)` finds it for the same file read without its thumbnail; false when it has none.
+  static func load(_ file: FileInfo) async -> Bool {
+    if cached(file) != nil { return true }
+    guard let data = file.maybeThumbnailData else { return false }
+    let decoded = await Task.detached(priority: .userInitiated) {
+      UIImage(data: data).map { $0.preparingForDisplay() ?? $0 }
+    }.value
+    guard let decoded else { return false }
+    images.setObject(decoded, forKey: file.fileId as NSString)
+    return true
   }
 
   /// Decodes the thumbnails of a page off the main thread, ready to draw (#2180): a picture that
@@ -687,7 +705,15 @@ struct LinkPreviewCard: View {
   }
 }
 
-/// Every file of a conversation as a gallery; tap opens or downloads.
+/// The files a gallery reads at a time, and how many tiles before the end of what it holds the next
+/// page is asked for (#2512).
+private enum FilesPaging {
+  static let pageSize = 60
+  static let loadMoreAhead = 20
+}
+
+/// The files of a conversation or space as a gallery, newest first, a page at a time (#2512); tap
+/// opens or downloads.
 struct FilesGalleryView: View {
   /// Whose files it shows.
   enum Source: Hashable {
@@ -698,7 +724,9 @@ struct FilesGalleryView: View {
   @Environment(AppModel.self) private var model
   let source: Source
 
-  @State private var files: [FileInfo]?
+  @State private var maybePage: FilePage?
+  /// How many files the gallery reads: a page more each time the grid nears the end of them.
+  @State private var limit = FilesPaging.pageSize
   @State private var maybePreviewURL: URL?
   @State private var maybeTextPreview: TextPreviewTarget?
   @State private var isPreviewRefused = false
@@ -717,13 +745,14 @@ struct FilesGalleryView: View {
 
   var body: some View {
     Group {
-      if let files, files.isEmpty {
+      if let page = maybePage, page.files.isEmpty {
         Text(emptyText).foregroundStyle(Theme.textMuted)
       } else {
         ScrollView {
           LazyVGrid(columns: columns, spacing: 8) {
-            ForEach(files ?? []) { file in
-              tile(file)
+            ForEach(Array((maybePage?.files ?? []).enumerated()), id: \.element.id) { entry in
+              tile(entry.element)
+                .onAppear { tileAppeared(at: entry.offset) }
             }
           }
           .padding()
@@ -734,7 +763,9 @@ struct FilesGalleryView: View {
     .background(Theme.background)
     .navigationTitle("files_title")
     .navigationBarTitleDisplayMode(.inline)
-    .task(id: LoadKey(changeCount: model.changeCount, source: source)) { files = await load() }
+    // A store change (a download's progress or end) reads again only the files already shown; the
+    // page carries no thumbnails, so this stays small however long the list grows.
+    .task(id: LoadKey(changeCount: model.changeCount, source: source, limit: limit)) { await load() }
     .quickLookPreview($maybePreviewURL)
     .alert("video_unplayable", isPresented: $isPreviewRefused) { Button("done", role: .cancel) {} }
     .fullScreenCover(item: $maybeViewing) { target in PictureViewer(target: target) }
@@ -745,6 +776,7 @@ struct FilesGalleryView: View {
   private struct LoadKey: Hashable {
     let changeCount: Int
     let source: Source
+    let limit: Int
   }
 
   private var emptyText: LocalizedStringKey {
@@ -754,39 +786,94 @@ struct FilesGalleryView: View {
     }
   }
 
-  private func load() async -> [FileInfo] {
+  /// The newest `limit` files; while the core can't answer, what shows stays.
+  private func load() async {
+    let maybeRead: FilePage?
     switch source {
-    case .conversation(let conversation): return await model.files(conversationId: conversation)
-    case .space(let space): return await model.files(spaceId: space)
+    case .conversation(let conversation): maybeRead = await model.filesPage(conversationId: conversation, limit: limit)
+    case .space(let space): maybeRead = await model.filesPage(spaceId: space, maxFiles: limit)
+    }
+    guard !Task.isCancelled else { return }
+    if let read = maybeRead {
+      maybePage = read
+    } else if maybePage == nil {
+      maybePage = FilePage(files: [], hasMore: false)
     }
   }
 
-  private func tile(_ file: FileInfo) -> some View {
+  /// Near the end of the files read so far: one more page, asked once the one before it came.
+  private func tileAppeared(at index: Int) {
+    guard let page = maybePage, page.hasMore, page.files.count >= limit,
+      index >= page.files.count - FilesPaging.loadMoreAhead
+    else { return }
+    limit += FilesPaging.pageSize
+  }
+
+  private func tile(_ listed: FileInfo) -> some View {
     Button {
-      if file.isViewablePicture {
-        maybeViewing = PictureTarget(file: file)
-      } else if file.opensInVideoPlayer {
-        maybeVideo = file
-      } else if file.transfer.state == "local", let path = file.transfer.path {
-        DownloadUse.mark(path)
-        if TextPreviewKind.isPreviewable(fileName: file.fileName, mediaType: file.mediaType) {
-          maybeTextPreview = TextPreviewTarget(path: path, fileName: file.fileName, mediaType: file.mediaType)
-        } else {
-          maybePreviewURL = VideoFileCheck.previewURL(path: path, mediaType: file.mediaType)
-          isPreviewRefused = maybePreviewURL == nil
-        }
-      } else if file.transfer.state == "remote" || file.transfer.state == "failed" {
-        Task { await model.perform(.downloadFile(conversationId: file.conversation, messageId: file.message)) }
-      }
+      Task { await open(listed) }
     } label: {
       VStack(alignment: .leading, spacing: 4) {
-        FileThumbnail(file: file, side: 110)
-        Text(file.fileName).font(.app(.caption)).lineLimit(1)
-        Text(FileSizeText.format(file.sizeBytes)).font(.app(.caption2)).foregroundStyle(Theme.textMuted)
-        FileStateLine(file: file)
+        GalleryThumbnail(file: listed, side: 110)
+        Text(listed.fileName).font(.app(.caption)).lineLimit(1)
+        Text(FileSizeText.format(listed.sizeBytes)).font(.app(.caption2)).foregroundStyle(Theme.textMuted)
+        FileStateLine(file: listed)
       }
       .frame(width: 110, alignment: .leading)
     }
     .buttonStyle(.plain)
+  }
+
+  /// Opens a tile's file. The list carries no thumbnails (#2512), so a picture is read on its own
+  /// first: its thumbnail decides whether the viewer opens it and shows while the original loads.
+  private func open(_ listed: FileInfo) async {
+    var file = listed
+    if listed.isImage,
+      let read = await model.file(conversationId: listed.conversation, messageId: listed.message, fileId: listed.fileId)
+    {
+      file = read
+    }
+    if file.isViewablePicture {
+      maybeViewing = PictureTarget(file: file)
+    } else if file.opensInVideoPlayer {
+      maybeVideo = file
+    } else if file.transfer.state == "local", let path = file.transfer.path {
+      DownloadUse.mark(path)
+      if TextPreviewKind.isPreviewable(fileName: file.fileName, mediaType: file.mediaType) {
+        maybeTextPreview = TextPreviewTarget(path: path, fileName: file.fileName, mediaType: file.mediaType)
+      } else {
+        maybePreviewURL = VideoFileCheck.previewURL(path: path, mediaType: file.mediaType)
+        isPreviewRefused = maybePreviewURL == nil
+      }
+    } else if file.transfer.state == "remote" || file.transfer.state == "failed" {
+      await model.perform(.downloadFile(conversationId: file.conversation, messageId: file.message))
+    }
+  }
+}
+
+/// A gallery tile's picture (#2512): the list carries no thumbnails, so the tile reads its own file
+/// when it shows and keeps the decoded picture in `ThumbnailCache`, not the bytes. A tile scrolled
+/// past before its read ends is cancelled; one that comes back reads again only if the cache let
+/// its picture go.
+private struct GalleryThumbnail: View {
+  @Environment(AppModel.self) private var model
+  let file: FileInfo
+  let side: CGFloat
+  /// Bumped once the thumbnail is decoded, so the tile draws it.
+  @State private var decoded = 0
+
+  var body: some View {
+    FileThumbnail(file: file, side: side)
+      .id(decoded)
+      .task(id: file.fileId) { await read() }
+  }
+
+  private func read() async {
+    guard file.isImage || file.isVideo, ThumbnailCache.cached(file) == nil else { return }
+    guard
+      let read = await model.file(conversationId: file.conversation, messageId: file.message, fileId: file.fileId),
+      !Task.isCancelled, await ThumbnailCache.load(read)
+    else { return }
+    decoded += 1
   }
 }
