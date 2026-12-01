@@ -425,3 +425,27 @@ voice-busy = Another window is recording a voice message.
 voice-failed = The recording couldn't start. Try again.
 voice-try-again = Try again
 voice-send-failed = The voice message couldn't be handed over for sending. It is still here; try again.
+
+# Searching a file list (#2513)
+files-search-label = Search files
+files-search-placeholder = Name, date, sender or kind
+files-search-clear = Clear search
+files-search-count = { $count ->
+    [one] { $count } file found
+   *[other] { $count } files found
+  }
+files-search-count-more = { $count ->
+    [one] More than { $count } file found
+   *[other] More than { $count } files found
+  }
+files-search-empty-title = No files match “{ $text }”
+files-search-empty = Check the spelling, or search by date (“november”, “30.11.”), sender or kind (“pdf”, “image”).
+# Words the search understands, in lower case, separated by spaces. A typed word may be the start of one.
+files-search-today = today
+files-search-yesterday = yesterday
+# The twelve months from January, separated by semicolons; each with its short forms.
+files-search-months = january jan; february feb; march mar; april apr; may; june jun; july jul; august aug; september sep sept; october oct; november nov; december dec
+files-search-kind-image = image picture photo
+files-search-kind-video = video movie
+files-search-kind-audio = audio sound voice
+files-search-kind-document = document

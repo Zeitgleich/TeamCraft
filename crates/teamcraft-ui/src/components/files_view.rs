@@ -3,7 +3,8 @@
 //! starred files, a page at a time (`teamcraft_client_api::files_query`). It reads
 //! what the device already holds; nothing is fetched, so the server learns nothing about what is
 //! looked at. The core reads a page through its index of messages with files and keeps it until a
-//! file comes or goes (#1509), so the view reads on every change instead of on a timer.
+//! file comes or goes (#1509), so the view reads on every change instead of on a timer. The search
+//! field narrows the list to what matches, best first, over every file in scope (#2513).
 
 use leptos::prelude::*;
 use teamcraft_client_api::files_query::{
@@ -13,7 +14,8 @@ use teamcraft_client_api::files_query::{
 use wasm_bindgen::JsCast;
 
 use crate::components::empty_state::EmptyState;
-use crate::components::file_views::{FileCard, FileStar};
+use crate::components::file_search::{FileSearchEmpty, FileSearchField, FileSearchStatus, use_file_search};
+use crate::components::file_views::{FileCard, FileStar, searched_files};
 use crate::components::files_sidebar::kind_label_key;
 use crate::components::icons::{Icon, IconName};
 use crate::i18n::use_i18n;
@@ -36,7 +38,7 @@ pub fn FilesView() -> impl IntoView {
     FileScope::Space(space) if spaces.with(|all| all.iter().any(|candidate| candidate.id == space)) => {
       FileScope::Space(space)
     },
-    FileScope::Space(_) | FileScope::Everything => FileScope::Everything,
+    FileScope::Space(_) | FileScope::Everything | FileScope::Conversation(_) => FileScope::Everything,
   });
   let scope_name = Memo::new(move |_| match scope.get() {
     FileScope::Space(space) => spaces.with(|all| {
@@ -45,17 +47,20 @@ pub fn FilesView() -> impl IntoView {
         .find(|candidate| candidate.id == space)
         .map(|found| found.name.clone())
     }),
-    FileScope::Everything => None,
+    FileScope::Everything | FileScope::Conversation(_) => None,
   });
   // Phones have no sidebar beside the list: the header has the filters and scopes there.
   let is_compact = Memo::new(move |_| state.is_compact());
   let sort = Memo::new(move |_| prefs.with(|all| all.files.sort));
   let starred = Memo::new(move |_| prefs.with(|all| all.files.starred.clone()));
-  // Another filter, order or space starts at the first page again.
+  let search_text = RwSignal::new(String::new());
+  let maybe_search = use_file_search(search_text);
+  // Another filter, order, space or search starts at the first page again.
   Effect::new(move |_| {
     kind.track();
     sort.track();
     scope.track();
+    maybe_search.track();
     if pages.get_untracked() != 1 {
       pages.set(1);
     }
@@ -70,21 +75,26 @@ pub fn FilesView() -> impl IntoView {
       Vec::new()
     };
     // Read on every change: the core answers from the page it keeps until a file comes or goes.
-    state
-      .read(|backend| {
-        backend.files_page(&FilesQuery {
-          scope,
-          kind,
-          sort,
-          starred: &starred_now,
-          max_files,
+    maybe_search
+      .with(|maybe_search| {
+        state.read(|backend| {
+          backend.files_page(&FilesQuery {
+            scope,
+            kind,
+            sort,
+            starred: &starred_now,
+            max_files,
+            maybe_search: maybe_search.as_ref(),
+          })
         })
       })
       .or_else(|| previous.cloned())
       .unwrap_or_default()
   });
-  let is_sorted_among_loaded =
-    Memo::new(move |_| kind.get() != FileKind::Starred && !sort.get().is_by_time());
+  // A search lists the best matches of every file, whatever the order.
+  let is_sorted_among_loaded = Memo::new(move |_| {
+    kind.get() != FileKind::Starred && !sort.get().is_by_time() && maybe_search.with(Option::is_none)
+  });
   let on_scroll = move |ev: leptos::ev::Event| {
     if page.with_untracked(|page| page.has_more) && is_near_end(&ev) {
       pages.update(|pages| *pages += 1);
@@ -158,26 +168,39 @@ pub fn FilesView() -> impl IntoView {
           </div>
         </div>
       </Show>
+      <div class="files-search-bar">
+        <FileSearchField text=search_text id="files-search" />
+      </div>
+      <FileSearchStatus
+        maybe_search=maybe_search
+        shown=Signal::derive(move || page.with(|page| page.files.len()))
+        has_more=Signal::derive(move || page.with(|page| page.has_more))
+      />
       <div class="files-view-body panel-scroll" on:scroll=on_scroll>
         <Show when=move || is_sorted_among_loaded.get() fallback=|| ()>
           <p class="files-sort-note">{move || i18n.t("files-sort-loaded")}</p>
         </Show>
         <div class="files-list">
+          // Keyed with the matches too: a row marks what the current search found.
           <For
-            each=move || page.with(|page| page.files.clone())
-            key=|file| (file.message, file.file_id.clone())
-            let:file
+            each=move || searched_files(page.get())
+            key=|(file, matches)| (file.message, file.file_id.clone(), matches.clone())
+            let:found
           >
             {
+              let (file, name_matches) = found;
               let star = star_of(&StarredFile::of(&file));
-              view! { <FileCard file=file maybe_star=star /> }
+              view! { <FileCard file=file maybe_star=star name_matches=name_matches /> }
             }
           </For>
         </div>
         <Show when=move || page.with(|page| page.files.is_empty()) fallback=|| ()>
           {move || {
+            if maybe_search.with(Option::is_some) {
+              return view! { <FileSearchEmpty text=search_text /> }.into_any();
+            }
             let (icon, title_key, body_key) = empty_keys(kind.get(), scope.get());
-            view! { <EmptyState icon=icon title_key=title_key body_key=body_key /> }
+            view! { <EmptyState icon=icon title_key=title_key body_key=body_key /> }.into_any()
           }}
         </Show>
       </div>
@@ -270,7 +293,10 @@ fn empty_keys(kind: FileKind, scope: FileScope) -> (IconName, &'static str, &'st
   match (kind, scope) {
     (FileKind::Starred, _) => (IconName::Star, "files-starred-empty-title", "files-starred-empty"),
     (_, FileScope::Space(_)) => (IconName::Paperclip, "files-empty-title", "files-space-empty"),
-    (_, FileScope::Everything) => (IconName::Paperclip, "files-empty-title", "files-all-empty"),
+    // The Files place lists no single conversation; its tab says what an empty one means.
+    (_, FileScope::Everything | FileScope::Conversation(_)) => {
+      (IconName::Paperclip, "files-empty-title", "files-all-empty")
+    },
   }
 }
 

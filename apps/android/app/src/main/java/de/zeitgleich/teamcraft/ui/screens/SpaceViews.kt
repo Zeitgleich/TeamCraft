@@ -296,6 +296,13 @@ private fun SpaceSaved(viewModel: MainViewModel, spaceId: String, snapshot: Chat
 
 @Composable
 private fun SpaceFiles(viewModel: MainViewModel, spaceId: String, contentPadding: PaddingValues) {
-  val files = rememberFiles(viewModel, spaceId) { limit -> ChatQueries.spaceFilesPage(spaceId, limit) }
-  FilesContent(viewModel, files, R.string.space_files_empty, Modifier.fillMaxSize(), contentPadding)
+  val search = rememberFileSearch(spaceId)
+  val files = rememberFiles(viewModel, spaceId, search.maybeInput) { limit, maybeSearch ->
+    if (maybeSearch == null) {
+      ChatQueries.spaceFilesPage(spaceId, limit)
+    } else {
+      ChatQueries.filesSearchPage(ChatQueries.spaceScope(spaceId), maybeSearch, limit)
+    }
+  }
+  FilesContent(viewModel, files, search, R.string.space_files_empty, Modifier.fillMaxSize(), contentPadding)
 }

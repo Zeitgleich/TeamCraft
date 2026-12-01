@@ -262,3 +262,99 @@
 :root[data-layout="compact"] .files-view .file-menu-wrap .icon-btn svg {
   stroke-width: 4;
 }
+
+/* ---- Searching a file list (#2513): a filled, rounded field as in the system's own lists ---- */
+
+.files-search-bar {
+  padding: var(--space-2) max(var(--space-4), calc((100% - 760px) / 2)) 0;
+}
+
+.channel-files .files-search {
+  margin: var(--space-3) var(--space-4) 0;
+}
+
+.files-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 4px 0 10px;
+  border-radius: 10px;
+  background: var(--surface-3);
+  color: var(--text-muted);
+}
+
+.files-search:focus-within {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.files-search-icon {
+  flex: none;
+  display: grid;
+}
+
+.files-search-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  /* 16px (the scale's large step) keeps a phone from zooming in on focus. */
+  font-size: var(--text-lg);
+  outline: none;
+}
+
+.files-search-input::placeholder {
+  color: var(--text-muted);
+}
+
+/* The field has its own clear button. */
+.files-search-input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.files-search-clear {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-muted);
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Feedback on the press itself. */
+.files-search-clear:active {
+  opacity: 0.6;
+}
+
+.files-search-clear .icon {
+  width: 16px;
+  height: 16px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .files-search-clear:hover {
+    color: var(--text);
+  }
+}
+
+/* The matched part of a name: the search results' mark. */
+.file-name-match {
+  padding: 0;
+  border-radius: 3px;
+  background: var(--mention-bg);
+  color: var(--mention-text);
+}
+
+:root[data-layout="compact"] .files-search-bar {
+  padding: 0 var(--space-4) var(--space-2);
+}

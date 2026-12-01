@@ -19,7 +19,10 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use teamcraft_client_api::actions::{FileFailure, FileInfo, FileTransfer, LinkPreview, PixelSize};
 use teamcraft_client_api::admin::format_bytes;
-use teamcraft_client_api::files_query::{FILES_PAGE_SIZE, MAX_STARRED_FILES};
+use teamcraft_client_api::file_search::CharRange;
+use teamcraft_client_api::files_query::{
+  FILES_PAGE_SIZE, FileKind, FileScope, FileSort, FilesPage, FilesQuery, MAX_STARRED_FILES,
+};
 use teamcraft_client_api::links::{LINKS_PER_PAGE, LinkInfo};
 use teamcraft_client_api::media_viewer::{AlbumGrid, MAX_ALBUM_TILES};
 use teamcraft_client_api::upload_pill::UploadPill;
@@ -33,6 +36,9 @@ use crate::clock::format_date_time;
 use crate::components::attachment_menu;
 use crate::components::audio_card::{AudioCard, is_audio_card};
 use crate::components::empty_state::EmptyState;
+use crate::components::file_search::{
+  FileSearchEmpty, FileSearchField, FileSearchStatus, highlighted_name, use_file_search,
+};
 use crate::components::icons::{Icon, IconName};
 use crate::components::lightbox::prefers_reduced_motion;
 use crate::components::lightbox_controls::small_still_frame;
@@ -1265,9 +1271,13 @@ pub struct FileStar {
 
 /// One file as a compact card: icon (or a small preview), name, size, transfer state, a download
 /// button and "…". Pictures use it in the files panel; inline they are [`MediaTile`]s. The Files
-/// view adds a star (`maybe_star`).
+/// view adds a star (`maybe_star`); a search marks the matched parts of the name (`name_matches`).
 #[component]
-pub fn FileCard(file: FileInfo, #[prop(optional)] maybe_star: Option<FileStar>) -> impl IntoView {
+pub fn FileCard(
+  file: FileInfo,
+  #[prop(optional)] maybe_star: Option<FileStar>,
+  #[prop(optional)] name_matches: Vec<CharRange>,
+) -> impl IntoView {
   let state = use_app_state();
   let i18n = use_i18n();
   let conversation = file.conversation;
@@ -1323,7 +1333,9 @@ pub fn FileCard(file: FileInfo, #[prop(optional)] maybe_star: Option<FileStar>) 
     <div class="file-card" on:contextmenu=on_context_menu>
       {preview}
       <div class="file-meta">
-        <span class="file-name" translate="no" title=file.file_name.clone()>{file.file_name.clone()}</span>
+        <span class="file-name" translate="no" title=file.file_name.clone()>
+          {highlighted_name(&file.file_name, &name_matches)}
+        </span>
         <span class="file-size">{format_bytes(file.size_bytes)}</span>
         {status}
       </div>
@@ -1848,8 +1860,34 @@ pub fn ChannelFiles(
   let kind = RwSignal::new(SharedKind::Files);
   // A page more at a time (issue #1814): a channel with thousands of files reads only those shown.
   let limit = RwSignal::new(FILES_PAGE_SIZE);
-  let page =
-    Memo::new(move |_| state.read(|backend| backend.conversation_files_page(conversation, limit.get())));
+  let search_text = RwSignal::new(String::new());
+  let maybe_search = use_file_search(search_text);
+  // Another search starts at the first page again.
+  Effect::new(move |_| {
+    maybe_search.track();
+    if limit.get_untracked() != FILES_PAGE_SIZE {
+      limit.set(FILES_PAGE_SIZE);
+    }
+  });
+  // A search goes over every file of the conversation, best match first (issue #2513).
+  let page = Memo::new(move |_| {
+    let limit = limit.get();
+    maybe_search.with(|maybe_search| match maybe_search {
+      Some(search) => state.read(|backend| {
+        backend.files_page(&FilesQuery {
+          scope: FileScope::Conversation(conversation),
+          kind: FileKind::All,
+          sort: FileSort::Newest,
+          starred: &[],
+          max_files: limit,
+          maybe_search: Some(search),
+        })
+      }),
+      None => state.read(|backend| backend.conversation_files_page(conversation, limit)),
+    })
+  });
+  let shown = Signal::derive(move || page.with(|page| page.as_ref().map_or(0, |page| page.files.len())));
+  let has_more = Signal::derive(move || page.with(|page| page.as_ref().is_some_and(|page| page.has_more)));
   view! {
     <div class="channel-files panel-scroll" role="tabpanel" id=panel_id aria-labelledby=labelled_by>
       <div class="segmented shared-kind" role="group" aria-label=move || i18n.t("shared-kind-label")>
@@ -1867,14 +1905,20 @@ pub fn ChannelFiles(
       </div>
       {move || match kind.get() {
         SharedKind::Files => view! {
+          <FileSearchField text=search_text id="channel-files-search" />
+          <FileSearchStatus maybe_search=maybe_search shown=shown has_more=has_more />
           <div class="files-list">
-            <For each=move || page.get().map(|page| page.files).unwrap_or_default() key=|file| (file.message, file.file_id.clone()) let:file>
-              <FileCard file=file />
+            // Keyed with the matches too: a row marks what the current search found.
+            <For each=move || page.get().map(searched_files).unwrap_or_default() key=|(file, matches)| (file.message, file.file_id.clone(), matches.clone()) let:found>
+              <FileCard file=found.0 name_matches=found.1 />
             </For>
           </div>
           // Not read yet is no empty list: the answer and a change notification follow.
           <Show when=move || page.with(|page| page.as_ref().is_some_and(|page| page.files.is_empty())) fallback=|| ()>
-            <EmptyState icon=IconName::Paperclip title_key="files-empty-title" body_key="files-empty" />
+            {move || match maybe_search.with(Option::is_some) {
+              true => view! { <FileSearchEmpty text=search_text /> }.into_any(),
+              false => view! { <EmptyState icon=IconName::Paperclip title_key="files-empty-title" body_key="files-empty" /> }.into_any(),
+            }}
           </Show>
           <Show when=move || page.with(|page| page.as_ref().is_some_and(|page| page.has_more)) fallback=|| ()>
             <div class="files-more">
@@ -1890,6 +1934,16 @@ pub fn ChannelFiles(
       }}
     </div>
   }
+}
+
+/// The files of a page, each with the parts of its name a search matched.
+pub fn searched_files(page: FilesPage) -> Vec<(FileInfo, Vec<CharRange>)> {
+  let mut matches = page.name_matches.into_iter();
+  page
+    .files
+    .into_iter()
+    .map(|file| (file, matches.next().unwrap_or_default()))
+    .collect()
 }
 
 /// The links shared in the conversation, newest first, a page more at a time.

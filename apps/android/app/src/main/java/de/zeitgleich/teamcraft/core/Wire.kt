@@ -823,6 +823,11 @@ data class ChatAnswer(
   val files: List<FileInfo> = emptyList(),
   /** A page of files ([ChatQueries.conversationFilesPage], [ChatQueries.spaceFilesPage]): older ones exist. */
   @SerialName("has_more") val hasMore: Boolean = false,
+  /**
+   * [ChatQueries.filesSearchPage]: the matched parts of each file's name, one entry per file; each
+   * part `[start, end]` in code points (#2513).
+   */
+  @SerialName("name_matches") val nameMatches: List<List<List<Int>>> = emptyList(),
   /** [ChatQueries.conversationFile]: the one file, with its thumbnail; absent when this device has no such file. */
   @SerialName("file") val maybeFile: FileInfo? = null,
   @SerialName("maybe_bytes") val maybeBytes: Long? = null,

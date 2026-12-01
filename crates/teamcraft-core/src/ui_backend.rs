@@ -927,6 +927,8 @@ pub struct CoreChatBackend<S> {
   pub(crate) space_members_kept: RefCell<HashMap<SpaceId, crate::space_dms::KeptMembers>>,
   /// The Files view's page last read, kept while no message with files changes (#1509).
   pub(crate) files_page_kept: RefCell<Option<crate::ui_files_page::KeptFilesPage>>,
+  /// The Files search's ranked hits, kept while no message with files changes (#2513).
+  pub(crate) files_search_kept: RefCell<Option<crate::ui_files_page::KeptSearch>>,
   /// Tallies counted and not kept yet ([`Self::flush_entry_tallies`]).
   entry_tallies: RefCell<BTreeMap<ConversationId, EntryTally>>,
   /// Who writes the tallies instead of this backend ([`Self::with_tally_keeper`]).
@@ -1040,6 +1042,7 @@ impl<S: LocalStore> CoreChatBackend<S> {
       sent: RefCell::default(),
       space_members_kept: RefCell::default(),
       files_page_kept: RefCell::default(),
+      files_search_kept: RefCell::default(),
       entry_tallies: RefCell::default(),
       maybe_tally_keeper: None,
       entry_need: EntryNeed::Everything,

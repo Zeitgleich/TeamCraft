@@ -55,38 +55,8 @@ pub fn next_unread<Id: Copy + PartialEq>(
     .map(|(id, _)| id)
 }
 
-/// How well `needle` matches `name` for the quick switcher; lower is better, `None` is no match.
-///
-/// Every character of the needle must appear in order (`egr` finds "engineering"). A prefix beats a
-/// substring, a substring beats a match at word starts, which beats a scattered match.
-pub fn fuzzy_score(needle: &str, name: &str) -> Option<u32> {
-  let needle = needle.trim().to_lowercase();
-  if needle.is_empty() {
-    return Some(0);
-  }
-  let name = name.to_lowercase();
-  if name.starts_with(&needle) {
-    return Some(0);
-  }
-  if name.contains(&needle) {
-    return Some(1);
-  }
-  let chars: Vec<char> = name.chars().collect();
-  let mut position = 0;
-  let mut gaps = 0_u32;
-  let mut all_at_word_starts = true;
-  for wanted in needle.chars() {
-    let found = chars[position..].iter().position(|c| *c == wanted)? + position;
-    gaps += (found - position) as u32;
-    let is_word_start = found == 0 || !chars[found - 1].is_alphanumeric();
-    all_at_word_starts &= is_word_start;
-    position = found + 1;
-  }
-  if all_at_word_starts {
-    return Some(2);
-  }
-  Some(3 + gaps)
-}
+/// How well `needle` matches `name`; the shared rule of every name search (#1536, #2513).
+pub use teamcraft_client_api::fuzzy::fuzzy_score;
 
 /// Moves `item` to the front of a most-recently-used list, keeping at most `max` entries.
 pub fn push_recent<T: PartialEq>(list: &mut Vec<T>, item: T, max: usize) {
@@ -151,39 +121,6 @@ mod tests {
     fn none_when_nothing_else_is_unread() {
       assert_eq!(next_unread(&[(1, false), (2, true)], Some(2), Step::Next), None);
       assert_eq!(next_unread::<u32>(&[], None, Step::Next), None);
-    }
-  }
-
-  mod fuzzy {
-    use super::*;
-
-    #[test]
-    fn ranks_prefix_substring_initials_and_scattered() {
-      assert_eq!(fuzzy_score("eng", "engineering"), Some(0));
-      assert_eq!(fuzzy_score("neer", "engineering"), Some(1));
-      assert_eq!(fuzzy_score("tb", "Taylor Brooks"), Some(2));
-      let scattered = fuzzy_score("egr", "engineering").unwrap_or(0);
-      assert!(scattered > 2);
-    }
-
-    #[test]
-    fn closer_letters_score_better() {
-      let close = fuzzy_score("gnl", "general");
-      let far = fuzzy_score("gnl", "gxnxxxxxxxl");
-      assert!(close < far, "{close:?} {far:?}");
-    }
-
-    #[test]
-    fn missing_or_out_of_order_letters_do_not_match() {
-      assert_eq!(fuzzy_score("xyz", "engineering"), None);
-      assert_eq!(fuzzy_score("gne", "eng"), None);
-    }
-
-    #[test]
-    fn empty_needle_and_case() {
-      assert_eq!(fuzzy_score("  ", "anything"), Some(0));
-      assert_eq!(fuzzy_score("ENG", "engineering"), Some(0));
-      assert_eq!(fuzzy_score("ü", "Grüße"), Some(1));
     }
   }
 

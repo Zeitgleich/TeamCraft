@@ -3009,8 +3009,17 @@ impl ChatBackend for RemoteChat {
       starred: query.starred.to_vec(),
       max_files: query.max_files,
       thumbnails: PageThumbnails::Inline,
+      maybe_search: query.maybe_search.cloned().map(Box::new),
     })? {
-      ChatAnswer::FilesPage { files, has_more } => Some(FilesPage { files, has_more }),
+      ChatAnswer::FilesPage {
+        files,
+        has_more,
+        name_matches,
+      } => Some(FilesPage {
+        files,
+        has_more,
+        name_matches,
+      }),
       // An answer of another kind (an older core): an empty list.
       _ => Some(FilesPage::default()),
     }
@@ -3022,7 +3031,15 @@ impl ChatBackend for RemoteChat {
       limit,
       thumbnails: PageThumbnails::Inline,
     })? {
-      ChatAnswer::FilesPage { files, has_more } => Some(FilesPage { files, has_more }),
+      ChatAnswer::FilesPage {
+        files,
+        has_more,
+        name_matches,
+      } => Some(FilesPage {
+        files,
+        has_more,
+        name_matches,
+      }),
       // An answer of another kind (an older core): its whole list, as it served it before.
       _ => Some(FilesPage::of_found(self.conversation_files(conversation), limit)),
     }
