@@ -63,6 +63,15 @@ sealed interface SystemLine {
    */
   data class CallMoved(val by: String, val maybeRoomId: String?, val roomName: String) : SystemLine
 
+  /**
+   * Strict channels (docs/e2ee.md §4.6.2): [name] is new in the group since this device's last tree,
+   * i.e. joined while the device was out of the channel.
+   */
+  data class JoinedWhileAway(val name: String) : SystemLine
+
+  /** Strict channels: [name] was no longer in the group when this device was added back. */
+  data class GoneWhileAway(val name: String) : SystemLine
+
   /** A message without text or files of a kind this version doesn't know. */
   data object Changed : SystemLine
 }
@@ -114,6 +123,8 @@ fun SystemLine.localizedText(): String = when (this) {
   is SystemLine.CallMoved ->
     if (maybeRoomId == null) stringResource(R.string.event_call_moved_unnamed, by)
     else stringResource(R.string.event_call_moved, by, roomName)
+  is SystemLine.JoinedWhileAway -> stringResource(R.string.event_joined_while_away, name)
+  is SystemLine.GoneWhileAway -> stringResource(R.string.event_gone_while_away, name)
   SystemLine.Changed -> stringResource(R.string.chat_preview_event)
 }
 
@@ -159,6 +170,11 @@ private fun workspaceLine(event: JsonObject, nameOf: (String) -> String): System
     )
     "call_moved" -> event.text("room_name").let { roomName ->
       SystemLine.CallMoved(by, event.text("room").takeIf { roomName.isNotEmpty() && it.isNotEmpty() }, roomName)
+    }
+    "changed_while_away" -> when (event.text("change")) {
+      "joined" -> SystemLine.JoinedWhileAway(nameOf(event.text("user")))
+      "gone" -> SystemLine.GoneWhileAway(nameOf(event.text("user")))
+      else -> null
     }
     else -> null
   }

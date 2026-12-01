@@ -83,6 +83,18 @@ final class SystemLineTests: XCTestCase {
       .callMoved(by: "Ada", maybeRoomId: nil, roomName: ""))
   }
 
+  func testWhoIsNewOrGoneAfterAnAddBackHasALine() {
+    // Strict channels (docs/e2ee.md §4.6.2): the core derives one line per user who changed while away.
+    XCTAssertEqual(
+      line(extras: #"{"event":"changed_while_away","user":"2","change":"joined"}"#),
+      .joinedWhileAway(name: "Sam"))
+    XCTAssertEqual(
+      line(extras: #"{"event":"changed_while_away","user":"2","change":"gone"}"#),
+      .goneWhileAway(name: "Sam"))
+    // A change this version doesn't know is a quiet line, as for an unknown event.
+    XCTAssertEqual(line(extras: #"{"event":"changed_while_away","user":"2","change":"later"}"#), .changed)
+  }
+
   func testWorkspaceEventsAreReadLeniently() {
     XCTAssertEqual(extras(#""maybe_workspace_event":{"event":"member_added"}"#)?.maybeWorkspaceEvent,
       .memberAdded(user: "", by: "", sharesHistory: false))

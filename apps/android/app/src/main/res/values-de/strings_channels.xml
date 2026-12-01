@@ -60,6 +60,8 @@
   <string name="event_moved_unnamed">%1$s hat diesen Kanal in einen anderen Bereich verschoben</string>
   <string name="event_call_moved">%1$s hat den Anruf in „%2$s“ verschoben</string>
   <string name="event_call_moved_unnamed">%1$s hat den Anruf in einen Meetingraum verschoben</string>
+  <string name="event_joined_while_away">%1$s ist hinzugekommen, während dieses Gerät nicht im Kanal war</string>
+  <string name="event_gone_while_away">%1$s war nicht mehr im Kanal, als dieses Gerät zurückkam</string>
   <string name="event_call_moved_open">Raum öffnen</string>
   <string name="event_archived_unattributed">Dieser Kanal wurde archiviert</string>
   <string name="event_unarchived_unattributed">Dieser Kanal wurde wiederhergestellt</string>

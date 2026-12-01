@@ -60,6 +60,8 @@
   <string name="event_moved_unnamed">%1$s moved this channel to another space</string>
   <string name="event_call_moved">%1$s moved the call into “%2$s”</string>
   <string name="event_call_moved_unnamed">%1$s moved the call into a meeting room</string>
+  <string name="event_joined_while_away">%1$s joined while this device was out of the channel</string>
+  <string name="event_gone_while_away">%1$s was no longer in the channel when this device came back</string>
   <string name="event_call_moved_open">Open the room</string>
   <string name="event_archived_unattributed">This channel was archived</string>
   <string name="event_unarchived_unattributed">This channel was restored</string>

@@ -29,6 +29,11 @@ enum SystemLine: Equatable {
   /// `by` moved the conversation's call into a meeting room (issue #1290), for example to add the
   /// notetaker. `maybeRoomId` and `roomName` only when the user is in the room: the line opens it.
   case callMoved(by: String, maybeRoomId: String?, roomName: String)
+  /// Strict channels (docs/e2ee.md §4.6.2): `name` is new in the group since this device's last
+  /// tree, i.e. joined while the device was out of the channel.
+  case joinedWhileAway(name: String)
+  /// Strict channels: `name` was no longer in the group when this device was added back.
+  case goneWhileAway(name: String)
   /// A message without text or files of a kind this version doesn't know.
   case changed
 
@@ -76,6 +81,8 @@ enum SystemLine: Equatable {
     case .adminAdded(let name, let by): return String(localized: "event_admin_joined_added \(name) \(by)")
     case .callMoved(let by, nil, _): return String(localized: "event_call_moved_unnamed \(by)")
     case .callMoved(let by, _, let room): return String(localized: "event_call_moved \(by) \(room)")
+    case .joinedWhileAway(let name): return String(localized: "event_joined_while_away \(name)")
+    case .goneWhileAway(let name): return String(localized: "event_gone_while_away \(name)")
     case .changed: return String(localized: "chat_preview_event")
     }
   }
@@ -105,6 +112,8 @@ enum SystemLine: Equatable {
     case .adminAdded(let user, let by): self = .adminAdded(name: nameOf(user), by: nameOf(by))
     case .callMoved(let by, let room, let roomName):
       self = .callMoved(by: nameOf(by), maybeRoomId: roomName.isEmpty || room.isEmpty ? nil : room, roomName: roomName)
+    case .joinedWhileAway(let user): self = .joinedWhileAway(name: nameOf(user))
+    case .goneWhileAway(let user): self = .goneWhileAway(name: nameOf(user))
     case .unknown: return nil
     }
   }
