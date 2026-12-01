@@ -1111,6 +1111,71 @@ mod rewind {
     app.stop().await;
   }
 
+  /// A rewind sets the conversation's strict hint back to the end of the chain it leaves (issue
+  /// #2482): the next roles change goes on from there, and a device that fell out reads a chain
+  /// that ends where the hint does.
+  #[tokio::test]
+  async fn a_rewind_sets_the_strict_hint_back_to_the_chain_end() {
+    use super::strict_hint::{chained_hint, hint, links, roles_commit};
+    let app = strict_app!();
+    let g = group(&app).await;
+    let alice = owner();
+    let alice_device = register_device(&app, &alice).await;
+    roles_commit(&app, &g, 0, chained_hint(1)).await;
+    // The refused commit of epoch 1 carried version 2, and one built on it version 3.
+    roles_commit(&app, &g, 1, chained_hint(2)).await;
+    roles_commit(&app, &g, 2, chained_hint(3)).await;
+    let strict = format!("/conversations/{}/mls/strict", g.channel);
+    assert_eq!(app.get(&g.carol, &strict).await.body["strict"], hint(true, 3));
+
+    let reply = rewind(&app, &alice, &g.channel, &alice_device, 1).await;
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
+
+    let after = app.get(&g.carol, &format!("{strict}?after=0")).await;
+    assert_eq!(links(&after), vec![(1, b64("change-1"))]);
+    assert_eq!(after.body["strict"], hint(true, 1), "{}", after.body);
+    let conversation = app.get(&g.dave, &format!("/conversations/{}", g.channel)).await;
+    assert_eq!(
+      conversation.body["strict"],
+      hint(true, 1),
+      "{}",
+      conversation.body
+    );
+    app.stop().await;
+  }
+
+  /// A rewind that drops every commit that told a hint leaves the channel not strict, as it was
+  /// before the first one (issue #2482); one that drops none leaves the hint as it was.
+  #[tokio::test]
+  async fn a_rewind_past_every_hint_leaves_the_channel_not_strict() {
+    use super::strict_hint::{chained_hint, hint, roles_commit};
+    let app = strict_app!();
+    let g = group(&app).await;
+    let alice = owner();
+    let alice_device = register_device(&app, &alice).await;
+    roles_commit(&app, &g, 0, chained_hint(1)).await;
+    commit(&app, &g.carol, &g.channel, &g.carol_device, 1, json!([])).await;
+    let path = format!("/conversations/{}", g.channel);
+
+    // Only a commit without a hint goes: the hint stays.
+    let reply = rewind(&app, &alice, &g.channel, &alice_device, 1).await;
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
+    assert_eq!(app.get(&g.dave, &path).await.body["strict"], hint(true, 1));
+
+    // The commit that told the only hint goes: not strict, no version.
+    let reply = rewind(&app, &alice, &g.channel, &alice_device, 0).await;
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
+    let conversation = app.get(&g.dave, &path).await;
+    assert!(
+      conversation.body.get("strict").is_none_or(Value::is_null),
+      "{}",
+      conversation.body
+    );
+    let outside = app.get(&admin(), &format!("{path}/mls/strict")).await;
+    assert_eq!(outside.body, json!({"epoch": 1}), "{}", outside.body);
+    app.stop().await;
+  }
+
   #[tokio::test]
   async fn a_plain_member_may_not_rewind() {
     let app = strict_app!();
