@@ -1220,6 +1220,51 @@ mod coming_back {
     );
   }
 
+  /// The way back after a held welcome without the user's word (issue #2483): once the roster is
+  /// visible again, Carol's device asks again after `rejoin_retry`. Bob answered her last request
+  /// (his commit counts as adding her back, held or not), so he ignores her requests for
+  /// `rejoin_cooldown` by the server's time (#149) and answers the next one after it; that welcome
+  /// reads the chain again, which now verifies Bob as the admin, and opens at once.
+  #[tokio::test]
+  async fn a_held_welcome_is_retried_once_the_roster_shows_and_the_cooldown_is_over() {
+    let server = FakeServer::new();
+    let carol_clock = Arc::new(ManualClock::new(1_800_000_000_000));
+    let mut team = Team::with_carol_clock(&server, carol_clock.clone()).await;
+    let channel = team.strict_channel().await;
+    team.dave_changes_the_roles_while_carol_is_away(channel).await;
+    team.alice_hands_the_channel_to_bob(channel).await;
+    team.carol_comes_online(channel).await;
+    run_until_quiet(&mut [&mut team.bob, &mut team.carol]).await;
+    let prompt = team.carol.client.strict_rejoin_prompt(channel).unwrap().unwrap();
+    assert_eq!(prompt.hold.sender, team.bob.client.user_id());
+    assert!(!prompt.is_due);
+
+    team.show_carol_the_roster();
+    let retry_ms = i64::try_from(quick().rejoin_retry.as_millis()).unwrap();
+    // Carol asks again, but within Bob's cooldown: he passes over it, and she stays held.
+    carol_clock.advance(retry_ms);
+    server.advance_clock(quick().rejoin_retry);
+    let requests_before = rejoin_requests(&team.bob, channel).await;
+    run_until_quiet(&mut [&mut team.bob, &mut team.carol]).await;
+    assert!(
+      rejoin_requests(&team.bob, channel).await > requests_before,
+      "Carol asked again on her own"
+    );
+    assert!(team.carol.client.strict_rejoin_prompt(channel).unwrap().is_some());
+    assert_ne!(
+      epoch_or_zero(&mut team.carol, channel),
+      epoch(&mut team.bob, channel)
+    );
+
+    // Past the cooldown, Bob answers her next request, and his welcome opens without her user.
+    carol_clock.advance(retry_ms);
+    server.advance_clock(quick().rejoin_cooldown);
+    run_until_quiet(&mut [&mut team.bob, &mut team.carol]).await;
+
+    assert_eq!(team.carol.client.strict_rejoin_prompt(channel).unwrap(), None);
+    assert_eq!(epoch(&mut team.carol, channel), epoch(&mut team.bob, channel));
+  }
+
   /// A hostile server leaves out a link: the chain has a gap and is refused as a whole.
   #[tokio::test]
   async fn a_gapped_chain_keeps_the_hold() {

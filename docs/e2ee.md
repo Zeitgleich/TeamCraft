@@ -3687,6 +3687,17 @@ independent crypto review of these points is still asked for before any app swit
   next welcome. A further device of the user, never in the group, joins as before.
 - **Answering rejoin requests**: in a strict group, members who are neither its admins nor workspace
   admins answer only after `strict_rejoin_wait`.
+- **After a held welcome** (#2483): a held welcome doesn't end the device's wait. Its epoch is still
+  behind, so it asks to be added back again after `rejoin_retry`, without its user's word, as any
+  unanswered request (§4.6). Members answer such a repeat like any other: the commit that sent the
+  held welcome added the device back as far as they can tell (they can't see the hold), so they
+  pass over its requests for `rejoin_cooldown` by the server's times (#149) and answer the next one
+  after it. That welcome is judged afresh, the chain read again: if what held the last one is gone
+  (the roster shows again, a chain read that failed now passes, the sender became an admin) it opens
+  at once, else it is held again. Nothing waives the cooldown for a held device: a device could hold
+  every welcome on purpose and so make members commit as often as it asks, which is what the
+  cooldown is for. `accept_strict_rejoin` takes the next welcome on the user's word and is bound by
+  the same cooldown; a member's `strict_rejoin_wait` applies to the repeat as to the first request.
 
 **The opt-in and the rest** (#1924, `strict-channels` still off). In `teamcraft-core`
 (`client/strict_opt_in.rs`) and `teamcraft-server`:
@@ -3740,7 +3751,8 @@ independent crypto review of these points is still asked for before any app swit
   one reader an older roster. Tested: a plain member's signed removal or addition refused alike by
   every member, "Remove {name} and continue" and "Continue" through the rewind, two admins continuing
   at once, a withheld roster making a device fall out and an admin's welcome bringing it back, and a
-  member's welcome held until the user takes it after `strict_rejoin_wait`.
+  member's welcome held until the user takes it after `strict_rejoin_wait`, and a welcome held for a
+  withheld roster retried on the device's own after `rejoin_cooldown` once the roster shows (#2483).
 - **Two admins continuing at once.** A rewind names the refused commit it replaces (`replaces`, the
   stop's queue entry). The server rewinds only while that commit still holds the epoch; otherwise it
   answers an epoch conflict, and the second admin catches up: the first one's commit for the stopped
