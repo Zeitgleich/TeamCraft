@@ -1075,15 +1075,27 @@ final class AppModel {
     await answer(.sentMessages)?.sent ?? []
   }
 
-  /// Every file of the conversation, newest first as the core lists them.
-  func files(conversationId: String) async -> [FileInfo] {
-    await answer(.conversationFiles(conversationId: conversationId))?.files ?? []
+  /// The newest `limit` files of the conversation, newest first, without their thumbnails (#2512);
+  /// nil when the core can't answer.
+  func filesPage(conversationId: String, limit: Int) async -> FilePage? {
+    await answer(.conversationFilesPage(conversationId: conversationId, limit: limit)).flatMap(FilePage.init(answer:))
+  }
+
+  /// One file of a message, with its thumbnail (#2512); nil when this device has no such file. The
+  /// answer is decoded off the main actor: a thumbnail is up to a few hundred KB, each byte spelled
+  /// out as a JSON number.
+  func file(conversationId: String, messageId: String, fileId: String) async -> FileInfo? {
+    let query = ChatQuery.conversationFile(conversationId: conversationId, messageId: messageId, fileId: fileId)
+    guard let json = try? await core().query(queryJson: query.json) else { return nil }
+    return await Task.detached(priority: .userInitiated) { Wire.decode(ChatAnswer.self, from: json)?.file }.value
   }
 
   // MARK: The views of a space (#954), filtered by the core on this device
 
-  func files(spaceId: String) async -> [FileInfo] {
-    await answer(.spaceFiles(spaceId: spaceId))?.files ?? []
+  /// The newest `maxFiles` files of the space, newest first, without their thumbnails (#2512); nil
+  /// when the core can't answer.
+  func filesPage(spaceId: String, maxFiles: Int) async -> FilePage? {
+    await answer(.spaceFilesPage(spaceId: spaceId, maxFiles: maxFiles)).flatMap(FilePage.init(answer:))
   }
 
   func savedItems(spaceId: String) async -> [SavedItem] {

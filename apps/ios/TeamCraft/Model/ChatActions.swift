@@ -316,8 +316,13 @@ struct PickedMotion: Equatable {
 /// The `ChatQuery` JSON messages (tagged by `kind`) that `TeamCraft.query(queryJson:)` answers.
 enum ChatQuery {
   case messageExtras(conversationId: String, messageIds: [String])
-  case conversationFiles(conversationId: String)
-  case spaceFiles(spaceId: String)
+  /// The newest `limit` files of a conversation, newest first, without their thumbnails: a tile
+  /// reads its own with `conversationFile` (#2512). Never all of them at once (robustness.md, Large data).
+  case conversationFilesPage(conversationId: String, limit: Int)
+  /// The newest `maxFiles` files of a space, newest first, without their thumbnails (#2512).
+  case spaceFilesPage(spaceId: String, maxFiles: Int)
+  /// One file of a message, with its thumbnail: one keyed read in the core.
+  case conversationFile(conversationId: String, messageId: String, fileId: String)
   case spaceSavedItems(spaceId: String)
   case spaceCallHistory(spaceId: String)
   case maxUploadBytes
@@ -356,10 +361,19 @@ enum ChatQuery {
     switch self {
     case .messageExtras(let conversation, let messages):
       return jsonText(["kind": "message_extras", "conversation": conversation, "messages": messages])
-    case .conversationFiles(let conversation):
-      return jsonText(["kind": "conversation_files", "conversation": conversation])
-    case .spaceFiles(let space):
-      return jsonText(["kind": "space_files", "space": space])
+    case .conversationFilesPage(let conversation, let limit):
+      return jsonText([
+        "kind": "conversation_files_page", "conversation": conversation, "limit": limit, "thumbnails": "omitted",
+      ])
+    case .spaceFilesPage(let space, let maxFiles):
+      return jsonText([
+        "kind": "files_page", "scope": ["space": space], "filter": "all", "sort": "newest", "max_files": maxFiles,
+        "thumbnails": "omitted",
+      ])
+    case .conversationFile(let conversation, let message, let fileId):
+      return jsonText([
+        "kind": "conversation_file", "conversation": conversation, "message": message, "file_id": fileId,
+      ])
     case .spaceSavedItems(let space):
       return jsonText(["kind": "space_saved_items", "space": space])
     case .spaceCallHistory(let space):
