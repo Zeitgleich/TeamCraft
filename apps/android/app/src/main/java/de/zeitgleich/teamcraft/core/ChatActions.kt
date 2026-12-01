@@ -2,6 +2,7 @@ package de.zeitgleich.teamcraft.core
 
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
@@ -502,6 +503,24 @@ object ChatQueries {
     put("thumbnails", "omitted")
   }
 
+  /**
+   * A page of the best matches of [search] among every file of [scope] ([conversationScope],
+   * [spaceScope]), without their thumbnails (#2513): the core reads all the files the device holds,
+   * ranks them and answers the first [maxFiles] with the matched parts of each name.
+   */
+  fun filesSearchPage(scope: JsonObject, search: FileSearchInput, maxFiles: Int) = query("files_page") {
+    put("scope", scope)
+    put("filter", "all")
+    put("sort", "newest")
+    put("max_files", maxFiles)
+    put("thumbnails", "omitted")
+    put("search", search.json())
+  }
+
+  fun conversationScope(conversation: String) = buildJsonObject { put("conversation", conversation) }
+
+  fun spaceScope(space: String) = buildJsonObject { put("space", space) }
+
   fun spaceCallHistory(space: String) = query("space_call_history") { put("space", space) }
 
   fun scheduledMessages() = query("scheduled_messages") {}
@@ -584,6 +603,42 @@ object ChatQueries {
 }
 
 private fun String?.json() = this?.let(::JsonPrimitive) ?: JsonNull
+
+/**
+ * What a file list's search field holds (#2513): the text, the clock and time zone for dates
+ * ("today", the local day a file was sent), and the words the search understands besides names, in
+ * the app's language. Each word list is separated by spaces; [months] has twelve, from January.
+ */
+data class FileSearchInput(
+  val text: String,
+  val nowMs: Long,
+  val utcOffsetMinutes: Int,
+  val today: String,
+  val yesterday: String,
+  val months: List<String>,
+  val image: String,
+  val video: String,
+  val audio: String,
+  val document: String,
+) {
+  internal fun json(): JsonObject = buildJsonObject {
+    put("text", text)
+    put("now_ms", nowMs)
+    put("utc_offset_minutes", utcOffsetMinutes)
+    put(
+      "words",
+      buildJsonObject {
+        put("today", today)
+        put("yesterday", yesterday)
+        put("months", JsonArray(months.map(::JsonPrimitive)))
+        put("image", image)
+        put("video", video)
+        put("audio", audio)
+        put("document", document)
+      },
+    )
+  }
+}
 
 /** Decodes an answer of [ChatQueries]. */
 fun decodeAnswer(json: String): ChatAnswer = WireJson.decodeFromString(ChatAnswer.serializer(), json)

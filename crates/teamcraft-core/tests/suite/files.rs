@@ -19,6 +19,7 @@ use teamcraft_client_api::actions::{
   PixelSize, ShareLinkOptions,
 };
 use teamcraft_client_api::backend::ChatBackend;
+use teamcraft_client_api::file_search::{CharRange, FileSearch, SearchWords};
 use teamcraft_client_api::files_query::{
   self, FileKind, FileScope, FileSort, FilesPage, FilesQuery, StarredFile,
 };
@@ -915,6 +916,7 @@ async fn the_files_page_reads_the_index_newest_first() {
         sort,
         starred: &[],
         max_files,
+        maybe_search: None,
       })
       .expect("the core answers at once")
   };
@@ -951,6 +953,7 @@ async fn the_files_page_reads_the_index_newest_first() {
         sort: FileSort::Newest,
         starred: &[],
         max_files: 10,
+        maybe_search: None,
       },
     )
   );
@@ -962,6 +965,7 @@ async fn the_files_page_reads_the_index_newest_first() {
       sort: FileSort::Newest,
       starred: std::slice::from_ref(&star),
       max_files: 10,
+      maybe_search: None,
     })
     .unwrap();
   assert_eq!(names(&starred), ["old.pdf"]);
@@ -975,6 +979,79 @@ async fn the_files_page_reads_the_index_newest_first() {
   run_commands(&mut alice, &alice_ui).await;
   settle(&mut [&mut alice, &mut bob]).await;
   assert_eq!(names(&page(FileKind::All, FileSort::Newest, 1)), ["newer.txt"]);
+}
+
+/// Issue #2513: a search reads every file of the list, not only the page, and lists the best
+/// match first; it finds names with typos, senders and kinds, with the matched part of the name.
+#[tokio::test]
+async fn a_search_finds_files_beyond_the_page_by_name_sender_and_kind() {
+  let (_server, mut alice, mut bob, channel) = channel_with_two().await;
+  let (alice_ui, bob_ui) = (backend_of(&alice), backend_of(&bob));
+  for (name, media_type) in [
+    ("Rechnung_2026.pdf", "application/pdf"),
+    ("photo.jpg", "image/jpeg"),
+    ("budget.xlsx", "application/vnd.ms-excel"),
+  ] {
+    alice_ui.send_message(with_files(channel, "", vec![file(name, media_type, jpeg())]));
+    run_commands(&mut alice, &alice_ui).await;
+    settle(&mut [&mut alice, &mut bob]).await;
+  }
+  let search = |text: &str| FileSearch {
+    text: text.to_owned(),
+    now_ms: 0,
+    utc_offset_minutes: 0,
+    words: SearchWords {
+      image: "image picture".into(),
+      ..SearchWords::default()
+    },
+  };
+  let page = |scope, text: &str, max_files| {
+    let search = search(text);
+    bob_ui
+      .files_page(&FilesQuery {
+        scope,
+        kind: FileKind::All,
+        sort: FileSort::Name,
+        starred: &[],
+        max_files,
+        maybe_search: Some(&search),
+      })
+      .expect("the core answers at once")
+  };
+  let names =
+    |page: &FilesPage| -> Vec<String> { page.files.iter().map(|file| file.file_name.clone()).collect() };
+  let in_channel = FileScope::Conversation(channel);
+
+  // The oldest file, beyond a page of one, with a typo.
+  let typo = page(in_channel, "rechnug", 1);
+  assert_eq!(names(&typo), ["Rechnung_2026.pdf"]);
+  assert!(!typo.has_more);
+  assert_eq!(typo.name_matches, [vec![CharRange(0, 6), CharRange(7, 8)]]);
+  // Every file Alice sent, newest first among equal matches, a page at a time.
+  let by_sender = page(FileScope::Everything, "alice", 2);
+  assert_eq!(names(&by_sender), ["budget.xlsx", "photo.jpg"]);
+  assert!(by_sender.has_more);
+  assert_eq!(page(FileScope::Everything, "alice", 3).files.len(), 3);
+  // A kind word; the page carries the picture's thumbnail.
+  let pictures = page(in_channel, "picture", 10);
+  assert_eq!(names(&pictures), ["photo.jpg"]);
+  assert!(pictures.files[0].maybe_thumbnail_png.is_some());
+  // Every word must match.
+  assert!(page(in_channel, "picture budget", 10).files.is_empty());
+  // The same as the rule every backend without an index follows.
+  let search = search("budget");
+  let query = FilesQuery {
+    scope: in_channel,
+    kind: FileKind::All,
+    sort: FileSort::Newest,
+    starred: &[],
+    max_files: 10,
+    maybe_search: Some(&search),
+  };
+  assert_eq!(
+    names(&bob_ui.files_page(&query).unwrap()),
+    names(&files_query::files_page(&bob_ui, &query))
+  );
 }
 
 async fn channel_with_two() -> (FakeServer, Peer, Peer, ConversationId) {

@@ -26,6 +26,7 @@ use crate::calls::{
   ScreenContentMode, ScreenShareResolution, VideoQuality,
 };
 use crate::drafts::{DraftFileItem, DraftFileTravel, DraftItem, DraftReply, SentItem};
+use crate::file_search::{CharRange, FileSearch};
 use crate::files_query::{FileKind, FileScope, FileSort, FilesQuery, PageThumbnails, StarredFile};
 use crate::list_load::{ListLoad, LoadingList};
 use crate::live::LiveSnapshot;
@@ -2029,6 +2030,9 @@ pub enum ChatQuery {
     /// Whether the page carries the thumbnails (issue #2509); inline unless asked otherwise.
     #[serde(default, skip_serializing_if = "PageThumbnails::is_inline")]
     thumbnails: PageThumbnails,
+    /// What the user searches for (issue #2513); the best matches come first then.
+    #[serde(rename = "search", default, skip_serializing_if = "Option::is_none")]
+    maybe_search: Option<Box<FileSearch>>,
   },
   /// The calls in one space's conversations, by the shared rule.
   SpaceCallHistory {
@@ -2424,6 +2428,9 @@ pub enum ChatAnswer {
   FilesPage {
     files: Vec<FileInfo>,
     has_more: bool,
+    /// While searching, the matched parts of each file's name, one entry per file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    name_matches: Vec<Vec<CharRange>>,
   },
   MediaPage {
     page: MediaPage,
@@ -2741,6 +2748,7 @@ impl ChatQuery {
         starred,
         max_files,
         thumbnails,
+        maybe_search,
       } => {
         // The core reads its own store and always answers.
         let page = backend
@@ -2750,12 +2758,14 @@ impl ChatQuery {
             sort,
             starred: &starred,
             max_files,
+            maybe_search: maybe_search.as_deref(),
           })
           .unwrap_or_default()
           .with_thumbnails(thumbnails);
         ChatAnswer::FilesPage {
           files: page.files,
           has_more: page.has_more,
+          name_matches: page.name_matches,
         }
       },
       Self::ConversationMedia {
@@ -2787,6 +2797,7 @@ impl ChatQuery {
         ChatAnswer::FilesPage {
           files: page.files,
           has_more: page.has_more,
+          name_matches: page.name_matches,
         }
       },
       Self::ShareLinks {
@@ -2975,6 +2986,7 @@ mod tests {
           starred: Vec::new(),
           max_files: 60,
           thumbnails: PageThumbnails::Inline,
+          maybe_search: None,
         },
       ),
       (
@@ -3002,6 +3014,7 @@ mod tests {
           starred: Vec::new(),
           max_files: 120,
           thumbnails: PageThumbnails::Omitted,
+          maybe_search: None,
         },
       ),
       (

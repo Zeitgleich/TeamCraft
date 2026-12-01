@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Searching a file list (#2513); the same words as crates/teamcraft-ui/i18n/de/files.ftl. -->
+<resources>
+  <string name="files_search_placeholder">Nach Name, Datum, Absender oder Art suchen</string>
+  <plurals name="files_search_count">
+    <item quantity="one">%d Datei gefunden</item>
+    <item quantity="other">%d Dateien gefunden</item>
+  </plurals>
+  <plurals name="files_search_count_more">
+    <item quantity="one">Mehr als %d Datei gefunden</item>
+    <item quantity="other">Mehr als %d Dateien gefunden</item>
+  </plurals>
+  <string name="files_search_empty">Keine Dateien zu „%1$s“. Prüfe die Schreibweise oder suche nach Datum („november“, „30.11.“), Absender oder Art („pdf“, „bild“).</string>
+  <string name="files_search_today">heute</string>
+  <string name="files_search_yesterday">gestern</string>
+  <string name="files_search_months">januar jan jänner; februar feb; märz mär maerz; april apr; mai; juni jun; juli jul; august aug; september sep sept; oktober okt; november nov; dezember dez</string>
+  <string name="files_search_kind_image">bild foto image</string>
+  <string name="files_search_kind_video">video film</string>
+  <string name="files_search_kind_audio">audio ton sprachnachricht</string>
+  <string name="files_search_kind_document">dokument</string>
+</resources>

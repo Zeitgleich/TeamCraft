@@ -11,15 +11,19 @@
 //! ([`crate::space_scope::MAX_FILES_PER_CONVERSATION`] of them), so the work stays bounded by the
 //! number of conversations, not by their history. Starred files are looked up in their own
 //! conversations, so a starred file older than that window is still listed.
+//!
+//! A search ([`crate::file_search`], issue #2513) looks at every file of the list the device holds,
+//! not only the page loaded so far, and lists the best matches first.
 
 use std::cmp::{Ordering, Reverse};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
 use crate::actions::FileInfo;
 use crate::backend::ChatBackend;
-use crate::model::{ConversationId, MessageId, SpaceId};
+use crate::file_search::{CharRange, FileHit, FileSearch, ParsedSearch};
+use crate::model::{ConversationId, ImportedAuthorView, MessageId, SpaceId, UserId};
 use crate::space_scope::{files_of_everything, files_of_space};
 
 /// Files a page of the Files view adds.
@@ -33,6 +37,8 @@ pub const MAX_STARRED_FILES: usize = 100;
 pub struct FilesPage {
   pub files: Vec<FileInfo>,
   pub has_more: bool,
+  /// While searching, the matched parts of each file's name, one entry per file; empty otherwise.
+  pub name_matches: Vec<Vec<CharRange>>,
 }
 
 impl FilesPage {
@@ -43,7 +49,13 @@ impl FilesPage {
     Self {
       files: found,
       has_more,
+      name_matches: Vec::new(),
     }
+  }
+
+  /// The parts of `files[index]`'s name a search matched.
+  pub fn name_matches_of(&self, index: usize) -> &[CharRange] {
+    self.name_matches.get(index).map_or(&[], Vec::as_slice)
   }
 }
 
@@ -72,14 +84,17 @@ pub struct FilesQuery<'a> {
   pub starred: &'a [StarredFile],
   /// How many files to return at most (a whole number of pages).
   pub max_files: usize,
+  /// What the user searches for; the best matches come first then, `sort` doesn't apply.
+  pub maybe_search: Option<&'a FileSearch>,
 }
 
-/// Whose files: those of all conversations the user is in, or of one space's.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Whose files: those of all conversations the user is in, of one space's, or of one conversation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FileScope {
   Everything,
   Space(SpaceId),
+  Conversation(ConversationId),
 }
 
 /// Which files the list shows.
@@ -182,9 +197,10 @@ pub fn conversations_in(backend: &(impl ChatBackend + ?Sized), scope: FileScope)
   let spaces: Vec<SpaceId> = match scope {
     FileScope::Space(space) => vec![space],
     FileScope::Everything => backend.spaces().into_iter().map(|space| space.id).collect(),
+    FileScope::Conversation(conversation) => return vec![conversation],
   };
   let mut conversations: Vec<ConversationId> = match scope {
-    FileScope::Space(_) => Vec::new(),
+    FileScope::Space(_) | FileScope::Conversation(_) => Vec::new(),
     FileScope::Everything => backend
       .direct_conversations()
       .into_iter()
@@ -210,9 +226,97 @@ pub fn files_page(backend: &(impl ChatBackend + ?Sized), query: &FilesQuery<'_>)
     _ => match query.scope {
       FileScope::Everything => files_of_everything(backend),
       FileScope::Space(space) => files_of_space(backend, space),
+      FileScope::Conversation(conversation) => backend.conversation_files(conversation),
     },
   };
-  select_files(candidates, query)
+  match query
+    .maybe_search
+    .and_then(|search| Some((search, search.parse()?)))
+  {
+    Some((search, parsed)) => {
+      let mut senders = SenderNames::default();
+      let hits =
+        FileSearchRun::new(search, &parsed, query).hits(candidates, |file| senders.name_of(backend, file));
+      search_page(hits, query.max_files)
+    },
+    None => select_files(candidates, query),
+  }
+}
+
+/// One search over the files of a list: what passes the kind and the search, ranked.
+pub struct FileSearchRun<'a> {
+  search: &'a FileSearch,
+  parsed: &'a ParsedSearch,
+  kind: FileKind,
+  starred: HashSet<StarredFile>,
+  seen: HashSet<StarredFile>,
+}
+
+impl<'a> FileSearchRun<'a> {
+  pub fn new(search: &'a FileSearch, parsed: &'a ParsedSearch, query: &FilesQuery<'_>) -> Self {
+    Self {
+      search,
+      parsed,
+      kind: query.kind,
+      starred: query.starred.iter().cloned().collect(),
+      seen: HashSet::new(),
+    }
+  }
+
+  /// The files of `candidates` that match, with how; `sender_of` names who sent a file.
+  pub fn hits(
+    &mut self,
+    candidates: impl IntoIterator<Item = FileInfo>,
+    mut sender_of: impl FnMut(&FileInfo) -> Option<String>,
+  ) -> Vec<(FileHit, FileInfo)> {
+    candidates
+      .into_iter()
+      .filter(|file| self.kind.matches(file, &self.starred))
+      .filter_map(|file| {
+        let maybe_sender = sender_of(&file);
+        let hit = self.parsed.rank(self.search, &file, maybe_sender.as_deref())?;
+        // A file is listed once, also when two sources found it.
+        self.seen.insert(StarredFile::of(&file)).then_some((hit, file))
+      })
+      .collect()
+  }
+}
+
+/// The display names of senders, each looked up once per search.
+#[derive(Default)]
+pub struct SenderNames {
+  known: HashMap<UserId, Option<String>>,
+}
+
+impl SenderNames {
+  /// Who sent `file`, by name: an imported author's own name, or the account's display name.
+  pub fn name_of(&mut self, backend: &(impl ChatBackend + ?Sized), file: &FileInfo) -> Option<String> {
+    if let Some(ImportedAuthorView::Named { name }) = &file.maybe_imported_author {
+      return Some(name.clone());
+    }
+    let sender = file.maybe_sender?;
+    self
+      .known
+      .entry(sender)
+      .or_insert_with(|| backend.user(sender).map(|user| user.display_name))
+      .clone()
+  }
+}
+
+/// The page of the best `hits` ([`sort_hits`]).
+pub fn search_page(mut hits: Vec<(FileHit, FileInfo)>, max_files: usize) -> FilesPage {
+  sort_hits(&mut hits);
+  let has_more = hits.len() > max_files;
+  hits.truncate(max_files);
+  let (name_matches, files) = hits
+    .into_iter()
+    .map(|(hit, file)| (hit.name_matches, file))
+    .unzip();
+  FilesPage {
+    files,
+    has_more,
+    name_matches,
+  }
 }
 
 /// The files of `candidates` that match `query`, sorted, at most `query.max_files` of them.
@@ -228,7 +332,22 @@ pub fn select_files(candidates: Vec<FileInfo>, query: &FilesQuery<'_>) -> FilesP
   files.sort_by(|left, right| query.sort.compare(left, right));
   let has_more = files.len() > query.max_files;
   files.truncate(query.max_files);
-  FilesPage { files, has_more }
+  FilesPage {
+    files,
+    has_more,
+    name_matches: Vec::new(),
+  }
+}
+
+/// Sorts `hits` best match first, the newest first among equals.
+pub fn sort_hits(hits: &mut [(FileHit, FileInfo)]) {
+  hits.sort_by(|(left_hit, left), (right_hit, right)| {
+    left_hit
+      .score
+      .cmp(&right_hit.score)
+      .then_with(|| FileSort::Newest.compare(left, right))
+      .then_with(|| right.message.cmp(&left.message))
+  });
 }
 
 /// `starred` with `file` starred or not, as `is_starred` says. Refuses (returns `None`) to star one
@@ -262,6 +381,9 @@ fn starred_candidates(
       .map(|conversation| conversation.id)
       .collect();
     conversations.retain(|conversation| in_space.contains(conversation));
+  }
+  if let FileScope::Conversation(only) = scope {
+    conversations.retain(|conversation| *conversation == only);
   }
   conversations
     .into_iter()
@@ -400,6 +522,7 @@ mod tests {
       let page = FilesPage {
         files: pictures,
         has_more: true,
+        name_matches: Vec::new(),
       };
       let inline = page.clone().with_thumbnails(PageThumbnails::Inline);
       assert_eq!(inline, page);
@@ -423,8 +546,58 @@ mod tests {
       let page = FilesPage {
         files: vec![file(1, "p.jpg", PICTURE, 1, 1)],
         has_more: false,
+        name_matches: Vec::new(),
       };
       assert_eq!(page.clone().with_thumbnails(choice), page);
+    }
+  }
+
+  mod searching {
+    use super::*;
+    use crate::file_search::{CharRange, FileSearch};
+
+    #[test]
+    fn the_best_match_comes_first_whatever_the_order() {
+      let candidates = vec![
+        file(1, "q4-budget.xlsx", DOCUMENT, 1, 3),
+        file(2, "budget.xlsx", DOCUMENT, 1, 1),
+        file(3, "notes.txt", DOCUMENT, 1, 2),
+        file(4, "budget-old.xlsx", DOCUMENT, 1, 4),
+      ];
+      let search = search("budget");
+      let parsed = search.parse().unwrap();
+      let query = FilesQuery {
+        maybe_search: Some(&search),
+        ..query(FileKind::All, FileSort::Name, &[], 2)
+      };
+      let hits = FileSearchRun::new(&search, &parsed, &query).hits(candidates, |_| None);
+      let page = search_page(hits, 2);
+      // Prefixes first (the newer one first), then the match inside a name.
+      assert_eq!(names(&page), ["budget-old.xlsx", "budget.xlsx"]);
+      assert!(page.has_more);
+      assert_eq!(page.name_matches, [vec![CharRange(0, 6)], vec![CharRange(0, 6)]]);
+      assert_eq!(page.name_matches_of(5), &[]);
+    }
+
+    #[test]
+    fn a_search_keeps_to_the_kind_and_lists_a_file_once() {
+      let picture = file(1, "budget.png", PICTURE, 1, 1);
+      let candidates = vec![picture.clone(), picture, file(2, "budget.pdf", DOCUMENT, 1, 2)];
+      let search = search("budget");
+      let parsed = search.parse().unwrap();
+      let query = FilesQuery {
+        maybe_search: Some(&search),
+        ..query(FileKind::Media, FileSort::Newest, &[], 10)
+      };
+      let hits = FileSearchRun::new(&search, &parsed, &query).hits(candidates, |_| None);
+      assert_eq!(names(&search_page(hits, 10)), ["budget.png"]);
+    }
+
+    fn search(text: &str) -> FileSearch {
+      FileSearch {
+        text: text.to_owned(),
+        ..FileSearch::default()
+      }
     }
   }
 
@@ -479,6 +652,7 @@ mod tests {
       sort,
       starred,
       max_files,
+      maybe_search: None,
     }
   }
 

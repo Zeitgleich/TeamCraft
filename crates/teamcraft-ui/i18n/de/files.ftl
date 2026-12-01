@@ -425,3 +425,27 @@ voice-busy = In einem anderen Fenster wird gerade eine Sprachnachricht aufgenomm
 voice-failed = Die Aufnahme konnte nicht starten. Versuche es noch einmal.
 voice-try-again = Noch einmal versuchen
 voice-send-failed = Die Sprachnachricht konnte nicht zum Senden übergeben werden. Sie ist noch da; versuche es noch einmal.
+
+# Searching a file list (#2513)
+files-search-label = Dateien durchsuchen
+files-search-placeholder = Name, Datum, Absender oder Art
+files-search-clear = Suche löschen
+files-search-count = { $count ->
+    [one] { $count } Datei gefunden
+   *[other] { $count } Dateien gefunden
+  }
+files-search-count-more = { $count ->
+    [one] Mehr als { $count } Datei gefunden
+   *[other] Mehr als { $count } Dateien gefunden
+  }
+files-search-empty-title = Keine Dateien zu „{ $text }“
+files-search-empty = Prüfe die Schreibweise oder suche nach Datum („november“, „30.11.“), Absender oder Art („pdf“, „bild“).
+# Words the search understands, in lower case, separated by spaces. A typed word may be the start of one.
+files-search-today = heute
+files-search-yesterday = gestern
+# The twelve months from January, separated by semicolons; each with its short forms.
+files-search-months = januar jan jänner; februar feb; märz mär maerz; april apr; mai; juni jun; juli jul; august aug; september sep sept; oktober okt; november nov; dezember dez
+files-search-kind-image = bild foto image
+files-search-kind-video = video film
+files-search-kind-audio = audio ton sprachnachricht
+files-search-kind-document = dokument

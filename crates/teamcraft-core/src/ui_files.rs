@@ -139,6 +139,43 @@ impl<S: LocalStore> CoreChatBackend<S> {
       .collect()
   }
 
+  /// The files of a sent message as a search ranks them (issue #2513): read from the message alone,
+  /// without where their bytes are or their thumbnails, so a search over thousands of files reads
+  /// nothing else per file. The page the search shows reads its files in full.
+  pub(crate) fn searched_files(
+    &self,
+    stored: &StoredMessage,
+    maybe_importer: Option<UserId>,
+  ) -> Vec<FileInfo> {
+    let message = ui_message_id(stored);
+    let authorship = Authorship::of(stored, maybe_importer);
+    let (maybe_sender, maybe_sent_at) = (authorship.maybe_account(), Some(authorship.sent_at_ms));
+    let maybe_imported_author = authorship
+      .maybe_origin
+      .map(|origin| imported_author_view(&origin.author));
+    attachments_of(&stored.content)
+      .into_iter()
+      .map(|attachment| FileInfo {
+        conversation: stored.conversation_id,
+        message,
+        file_id: attachment.attachment_id.to_string(),
+        file_name: attachment.file_name.clone(),
+        media_type: attachment.media_type.clone(),
+        size_bytes: attachment.size_bytes,
+        maybe_thumbnail_png: None,
+        transfer: FileTransfer::Remote,
+        maybe_sender,
+        maybe_sent_at,
+        maybe_imported_author: maybe_imported_author.clone(),
+        maybe_dimensions: None,
+        maybe_duration_ms: None,
+        maybe_waveform: None,
+        maybe_content_sha256: None,
+        maybe_motion: None,
+      })
+      .collect()
+  }
+
   /// A picture's motion part as the UI sees it (issue #2181).
   fn motion_view(&self, motion: &AttachmentRef) -> MotionInfo {
     MotionInfo {

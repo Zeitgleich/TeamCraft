@@ -38,6 +38,7 @@ mod dpop;
 mod draft_files;
 mod enrollment;
 mod files;
+mod files_search_budget;
 mod first_add_back;
 mod first_sync;
 mod group_mentions;
