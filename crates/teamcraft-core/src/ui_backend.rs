@@ -2566,10 +2566,8 @@ impl<S: LocalStore> CoreChatBackend<S> {
       _ => Rc::new(self.derive_layout(conversation, maybe_revision, maybe_importer)),
     };
     if layout.maybe_revision.is_some() {
-      if layouts.len() >= FeedView::MAX_KEPT {
-        layouts.remove(0);
-      }
       layouts.push((conversation, Rc::clone(&layout)));
+      FeedLayout::evict(&mut layouts);
     }
     layout
   }
@@ -4997,6 +4995,35 @@ impl FeedLayout {
     maybe_revision.is_some() && self.maybe_revision == maybe_revision && self.maybe_importer == maybe_importer
   }
 
+  /// Conversations whose layouts are kept. Not a handful like [`FeedView::MAX_KEPT`]: the chat
+  /// list's previews read the newest rows of every conversation in it, and with an import account
+  /// deriving a layout reads every event of the conversation (its joins and additions). Kept for
+  /// only a few, each preview pass read the events of the whole workspace again (issue #2477:
+  /// `chat_previews` 0.5–3.5 s, once 81 s, on a phone). A layout is a few counts and the rows it
+  /// leaves out, so many fit.
+  const MAX_KEPT: usize = 512;
+
+  /// Rows left out ([`Self::hidden`]) the kept layouts may hold between them, so a workspace of
+  /// big imported channels doesn't keep megabytes of them.
+  const MAX_KEPT_HIDDEN: usize = 200_000;
+
+  /// Drops the layouts used longest ago, `layouts` oldest first, until both bounds hold. The
+  /// newest stays whatever it holds.
+  fn evict(layouts: &mut Vec<(ConversationId, Rc<FeedLayout>)>) {
+    let mut hidden: usize = layouts
+      .iter()
+      .map(|(_, layout)| layout.hidden_positions.len())
+      .sum();
+    let mut excess = layouts.len().saturating_sub(Self::MAX_KEPT);
+    let mut drop = 0;
+    while drop + 1 < layouts.len() && (excess > 0 || hidden > Self::MAX_KEPT_HIDDEN) {
+      hidden -= layouts[drop].1.hidden_positions.len();
+      excess = excess.saturating_sub(1);
+      drop += 1;
+    }
+    layouts.drain(..drop);
+  }
+
   /// Where the feed's row at `position` is in the store's index.
   fn index_position(&self, position: usize) -> usize {
     let mut at = position;
@@ -6708,6 +6735,60 @@ mod tests {
         .unwrap();
       assert_eq!(backend.message_count(id(CONVERSATION)), count + 1);
       assert_eq!(FEED_LAYOUTS_DERIVED.with(std::cell::Cell::get) - before, 2);
+    }
+
+    /// Issue #2477: the chat list reads the newest rows of every conversation in it on every
+    /// change. With an import account a layout reads all of a conversation's events, so a list
+    /// read again must not derive them again: only the conversation that changed costs a read.
+    #[cfg(feature = "sealed-sqlite")]
+    #[test]
+    fn previews_of_a_large_workspace_derive_layouts_only_for_changes() {
+      const CONVERSATIONS: i64 = 300;
+      const PREVIEW_ROWS: usize = 8;
+      let key = StaticKeySource::new(SymmetricKey::generate(&mut OsRng));
+      let store = crate::store::SealedSqliteStore::open_in_memory(&key).unwrap();
+      let backend = with_policy(store, Some(IMPORTER));
+      let conversations: Vec<ConversationId> = (0..CONVERSATIONS).map(|n| id(1_000 + n)).collect();
+      for conversation in &conversations {
+        for n in 0..12u8 {
+          let mut message = text(n + 1, Some(1_000 + i64::from(n)), 1_000 + i64::from(n), None);
+          message.conversation_id = *conversation;
+          if n < 4 {
+            message.sender_user_id = id(IMPORTER);
+            message.content = MessageContent::Event {
+              event: ConversationEvent::MemberAdded {
+                user: id(100 + i64::from(n)),
+                history: teamcraft_proto::HistoryPolicy::Full,
+              },
+            };
+          }
+          backend.store.upsert_message(&message).unwrap();
+        }
+      }
+      let derived = || FEED_LAYOUTS_DERIVED.with(std::cell::Cell::get);
+      let read_list = || {
+        for conversation in &conversations {
+          let tail = backend.feed_tail(*conversation, None, PREVIEW_ROWS);
+          assert_eq!(tail.messages.len(), PREVIEW_ROWS);
+        }
+      };
+
+      let before = derived();
+      read_list();
+      assert_eq!(derived() - before, conversations.len());
+
+      // The list again, unchanged: nothing derived, not one per conversation.
+      let before = derived();
+      read_list();
+      assert_eq!(derived() - before, 0);
+
+      // A message in one conversation derives that one's layout again, and only it.
+      let mut new = text(200, Some(2_000), 2_000, None);
+      new.conversation_id = conversations[7];
+      backend.store.upsert_message(&new).unwrap();
+      let before = derived();
+      read_list();
+      assert_eq!(derived() - before, 1);
     }
 
     fn pages_like_a_whole_read<S: LocalStore>(store: S, maybe_importer: Option<i64>) {
