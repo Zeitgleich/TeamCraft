@@ -302,8 +302,8 @@
   border: 0;
   background: transparent;
   color: var(--text);
-  /* 16px keeps a phone from zooming in on focus. */
-  font-size: max(16px, var(--text-md));
+  /* 16px (the scale's large step) keeps a phone from zooming in on focus. */
+  font-size: var(--text-lg);
   outline: none;
 }
 
