@@ -886,7 +886,11 @@ struct BubbleReplyQuote: View {
         if !author.isEmpty {
           Text(author).font(.app(.footnote).weight(.semibold)).foregroundStyle(accent).lineLimit(1)
         }
-        Text(excerpt).font(.app(.footnote)).foregroundStyle(.secondary).lineLimit(2)
+        // An empty excerpt is never an empty line (issue #2523): same wording as desktop.
+        Group {
+          if excerpt.isEmpty { Text("quote_unavailable") } else { Text(excerpt) }
+        }
+        .font(.app(.footnote)).foregroundStyle(.secondary).lineLimit(2)
       }
       Spacer(minLength: 0)
       if let image = maybeImage { QuotedPicture(image: image, side: 40) }
