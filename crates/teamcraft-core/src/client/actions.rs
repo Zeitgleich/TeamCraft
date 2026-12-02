@@ -202,18 +202,36 @@ pub fn reply_ref(
   let maybe_quoted = maybe_attachment
     .and_then(|id| album_attachment(target, id))
     .map(|attachment| Box::new(reply_attachment(attachment)));
-  let text = match (&target.content, &maybe_quoted) {
-    (MessageContent::Text { body, .. }, Some(quoted)) if body.trim().is_empty() => quoted.file_name.as_str(),
-    (MessageContent::Text { body, .. }, _) => body.as_str(),
-    (MessageContent::File { attachment }, _) => attachment.file_name.as_str(),
-    _ => "",
-  };
   ReplyRef {
     target: target.client_message_id,
     author: Authorship::of(target, maybe_importer).author,
-    excerpt: readable_text(text).chars().take(REPLY_EXCERPT_CHARS).collect(),
+    excerpt: reply_excerpt(
+      target,
+      maybe_quoted.as_deref().map(|quoted| quoted.file_name.as_str()),
+    ),
     maybe_attachment: maybe_quoted,
   }
+}
+
+/// The text a reply quotes of `target`: its body, or the file name when there is no text: the one
+/// file of a file message, `maybe_quoted_name` (the picture of an album a reply names), or else the
+/// first attachment of a direct upload, which posts an empty body (issue #2523). Shared by
+/// [`reply_ref`] and the preview that rebuilds the excerpt of replies sent before this rule.
+pub fn reply_excerpt(target: &StoredMessage, maybe_quoted_name: Option<&str>) -> String {
+  let text = match &target.content {
+    MessageContent::Text { body, meta, .. } if body.trim().is_empty() => maybe_quoted_name
+      .or_else(|| {
+        meta
+          .attachments
+          .first()
+          .map(|attachment| attachment.file_name.as_str())
+      })
+      .unwrap_or_default(),
+    MessageContent::Text { body, .. } => body.as_str(),
+    MessageContent::File { attachment } => attachment.file_name.as_str(),
+    _ => "",
+  };
+  readable_text(text).chars().take(REPLY_EXCERPT_CHARS).collect()
 }
 
 /// `attachment` of a message that has several: only then it means one picture of an album.
@@ -405,6 +423,36 @@ mod tests {
       let reply = reply_ref(&album("the site"), IMPORTER, Some(id(99)));
       assert_eq!(reply.maybe_attachment, None);
       assert_eq!(reply.excerpt, "the site");
+    }
+
+    #[test]
+    fn a_single_file_direct_upload_is_quoted_by_its_file_name() {
+      // Issue #2523: direct uploads post an empty text body with the file in the meta.
+      let upload = with_attachments("", vec![picture(1)]);
+      let reply = reply_ref(&upload, IMPORTER, None);
+      assert_eq!(reply.excerpt, "a.jpg");
+      assert_eq!(reply.maybe_attachment, None);
+      let blank = with_attachments("  \n", vec![picture(2)]);
+      assert_eq!(reply_ref(&blank, IMPORTER, None).excerpt, "b.jpg");
+    }
+
+    #[test]
+    fn a_text_with_a_file_is_quoted_by_its_text() {
+      let captioned = with_attachments("the site", vec![picture(1)]);
+      assert_eq!(reply_ref(&captioned, IMPORTER, None).excerpt, "the site");
+    }
+
+    #[test]
+    fn an_album_without_text_is_quoted_by_its_first_file() {
+      assert_eq!(reply_ref(&album(""), IMPORTER, None).excerpt, "a.jpg");
+    }
+
+    #[test]
+    fn a_message_with_neither_text_nor_file_has_an_empty_excerpt() {
+      assert_eq!(
+        reply_ref(&with_attachments("", Vec::new()), IMPORTER, None).excerpt,
+        ""
+      );
     }
 
     #[test]

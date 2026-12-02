@@ -154,7 +154,7 @@ pub fn stored_poll_limits(store: &impl LocalStore) -> teamcraft_proto::PollLimit
 }
 pub use actions::{
   ForwardScope, OutgoingText, REPLY_EXCERPT_CHARS, album_attachment, forward_content, imported_author_name,
-  reply_ref,
+  reply_excerpt, reply_ref,
 };
 pub use attachments::{BlobDownload, MAX_VIEWER_BYTES, OutgoingFile};
 pub use attested::{AttestationSettings, JwksSource};

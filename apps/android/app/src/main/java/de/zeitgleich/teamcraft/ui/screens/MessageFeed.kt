@@ -2200,8 +2200,9 @@ private fun ReplyQuote(
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
       )
+      // An empty excerpt is never an empty line (issue #2523): same wording as desktop.
       Text(
-        reply.excerpt,
+        reply.excerpt.ifBlank { stringResource(R.string.quote_unavailable) },
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
         style = MaterialTheme.typography.bodyMedium,

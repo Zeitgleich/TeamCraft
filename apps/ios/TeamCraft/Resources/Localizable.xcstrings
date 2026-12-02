@@ -7785,6 +7785,22 @@
         }
       }
     },
+    "quote_unavailable": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Original message not available"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Originalnachricht nicht verfügbar"
+          }
+        }
+      }
+    },
     "quote_show_original": {
       "localizations": {
         "en": {

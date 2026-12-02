@@ -21,8 +21,8 @@ use teamcraft_proto::{
 use crate::client::previews::queue_preview;
 use crate::client::scheduled::{message_priority, read_list};
 use crate::client::{
-  ForwardScope, album_attachment, apply_control, forward_content, imported_author_name, reply_ref,
-  stored_account_data,
+  ForwardScope, album_attachment, apply_control, forward_content, imported_author_name, reply_excerpt,
+  reply_ref, stored_account_data,
 };
 use crate::error::CoreError;
 use crate::imported::Authorship;
@@ -1240,7 +1240,17 @@ pub(crate) fn reply_preview(
     author: maybe_target.map_or(reply.author, |target| {
       Authorship::of(target, maybe_importer).author
     }),
-    excerpt: reply.excerpt.clone(),
+    // An empty excerpt of a reply sent before issue #2523 is rebuilt from the message itself.
+    excerpt: match maybe_target {
+      Some(target) if reply.excerpt.trim().is_empty() => reply_excerpt(
+        target,
+        reply
+          .maybe_attachment
+          .as_deref()
+          .map(|quoted| quoted.file_name.as_str()),
+      ),
+      _ => reply.excerpt.clone(),
+    },
     maybe_attachment: reply
       .maybe_attachment
       .as_deref()
@@ -1387,6 +1397,34 @@ mod tests {
     let preview = quoted_attachment(&quoted_copy(b"copy"), Some(&album));
     assert_eq!(preview.maybe_thumbnail_png.as_deref(), Some(&b"copy"[..]));
     assert!(!preview.can_open);
+  }
+
+  #[test]
+  fn an_empty_excerpt_is_rebuilt_from_the_target_that_is_on_the_device() {
+    // Issue #2523: replies sent before the excerpt named a lone file are empty on the wire.
+    let upload = album_of(&[id(3)]);
+    let mut reply = reply_ref(&upload, None, None);
+    reply.excerpt = String::new();
+    assert_eq!(reply_preview(&reply, Some(&upload), None).excerpt, "c.jpg");
+  }
+
+  #[test]
+  fn an_empty_excerpt_stays_empty_when_the_target_is_gone() {
+    let upload = album_of(&[id(3)]);
+    let mut reply = reply_ref(&upload, None, None);
+    reply.excerpt = String::new();
+    assert_eq!(reply_preview(&reply, None, None).excerpt, "");
+  }
+
+  #[test]
+  fn a_written_excerpt_is_kept_even_when_the_target_has_changed() {
+    let upload = album_of(&[id(3)]);
+    let mut reply = reply_ref(&upload, None, None);
+    reply.excerpt = "what was said".into();
+    assert_eq!(
+      reply_preview(&reply, Some(&upload), None).excerpt,
+      "what was said"
+    );
   }
 
   fn quoted_copy(thumbnail: &[u8]) -> ReplyAttachment {
