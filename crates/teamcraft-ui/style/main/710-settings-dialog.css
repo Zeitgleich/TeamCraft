@@ -261,8 +261,12 @@
   border-radius: 0;
 }
 
+/* The control wraps below its label when they don't fit side by side, without waiting for the
+   narrow-section query below: WebKit can keep the side-by-side row after a resize, and the label
+   was then squeezed to one letter per line. */
 .set-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-4);
   min-height: var(--set-row-min-h);
@@ -318,7 +322,7 @@
 
 .set-row-text {
   flex: 1;
-  min-width: 0;
+  min-width: min(12rem, 100%);
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -328,7 +332,7 @@
   color: var(--text);
   font-size: var(--text-base);
   font-weight: 500;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .set-row-hint {
