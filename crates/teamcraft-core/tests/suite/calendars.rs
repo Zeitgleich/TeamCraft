@@ -332,6 +332,15 @@ async fn a_removed_members_late_write_is_refused() {
       ("Review".to_owned(), AuthorMark::Verified)
     ]
   );
+  // The remover's own device counts its own removal commit too: refused there as well, not only
+  // marked as suspicious.
+  alice.client.sync_calendars(true).await.unwrap();
+  let shown_to_remover: Vec<(String, AuthorMark)> = week(&backend(&alice))
+    .occurrences
+    .into_iter()
+    .map(|occurrence| (occurrence.title, occurrence.author))
+    .collect();
+  assert_eq!(shown_to_remover, shown);
 }
 
 #[tokio::test]

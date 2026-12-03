@@ -17,7 +17,7 @@ use teamcraft_crypto::calendar::{
   CalendarProtection, SignedTeamProtectionChange, SignerStanding, TeamCalendarProtections,
   TeamProtectionChange,
 };
-use teamcraft_crypto::mls::{MembershipUpdate, MlsError};
+use teamcraft_crypto::mls::{GroupMember, MembershipUpdate, MlsError};
 use teamcraft_proto::{CalendarId, ConversationId, ConversationKind, DeviceId, SpaceId, UserId};
 
 use super::Client;
@@ -300,6 +300,37 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   /// the members still take the self-add only from somebody the signed roster vouches for.
   pub(crate) fn joins_with_full_history(&self, conversation: ConversationId) -> Result<bool, CoreError> {
     self.is_space_members_group(conversation)
+  }
+
+  /// Notes this device's own merged commit of a space's members group: the devices it added and
+  /// removed, from the group before and after. Its own removals then count like anybody's: a
+  /// removed member's late write is refused here too, not only marked.
+  pub(crate) fn note_space_member_diff(
+    &mut self,
+    conversation: ConversationId,
+    before: &[GroupMember],
+    after: &[GroupMember],
+  ) -> Result<(), CoreError> {
+    if !self.is_space_members_group(conversation)? {
+      return Ok(());
+    }
+    let ids = |members: &mut dyn Iterator<Item = &GroupMember>| {
+      members
+        .map(|member| {
+          Ok((
+            convert::user_from_crypto(member.user_id)?,
+            convert::device_from_crypto(member.device_id)?,
+          ))
+        })
+        .collect::<Result<Vec<_>, CoreError>>()
+    };
+    let added = ids(&mut after.iter().filter(|member| !before.contains(member)))?;
+    let removed = ids(&mut before.iter().filter(|member| !after.contains(member)))?;
+    if added.is_empty() && removed.is_empty() {
+      return Ok(());
+    }
+    let epoch = self.group_or_error(conversation)?.epoch();
+    self.note_member_spans(conversation, &added, &removed, epoch)
   }
 
   fn is_space_members_group(&self, conversation: ConversationId) -> Result<bool, CoreError> {

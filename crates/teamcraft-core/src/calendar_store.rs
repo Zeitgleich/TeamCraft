@@ -92,6 +92,20 @@ pub struct StoredCalendar {
   /// Entries that ended before this are kept as floors only; `None`: [`KEPT_PAST_MS`] back.
   #[serde(rename = "kept_from_ms", default, skip_serializing_if = "Option::is_none")]
   pub maybe_kept_from_ms: Option<i64>,
+  /// A personal calendar's sealed name and colour as this device opened them.
+  #[serde(rename = "opened_details", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_opened_details: Option<OpenedDetails>,
+  /// A team calendar's highest verified anchor version this device saw: a lower one is refused.
+  #[serde(rename = "anchor_version", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_anchor_version: Option<u64>,
+}
+
+/// A personal calendar's name and colour, opened from its sealed details.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenedDetails {
+  pub name: String,
+  #[serde(rename = "color", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_color: Option<String>,
 }
 
 /// A verified protection switch of a personal calendar.
@@ -240,6 +254,8 @@ impl StoredCalendar {
       maybe_confirmed_readable: None,
       key_marks: BTreeMap::new(),
       maybe_kept_from_ms: None,
+      maybe_opened_details: None,
+      maybe_anchor_version: None,
     }
   }
 
@@ -297,15 +313,18 @@ impl StoredCalendar {
   /// The calendar's name: a team calendar's plain one; a personal calendar's, if plain (the
   /// default calendar's is empty: the UI shows its own word for it).
   pub fn name(&self) -> String {
-    match &self.server.details {
-      CalendarDetails::Plain { name, .. } => name.clone(),
+    match (&self.server.details, &self.maybe_opened_details) {
+      (CalendarDetails::Plain { name, .. }, _) => name.clone(),
+      (CalendarDetails::Sealed(_), Some(opened)) => opened.name.clone(),
       _ => String::new(),
     }
   }
 
-  fn color(&self) -> Option<String> {
-    match &self.server.details {
-      CalendarDetails::Plain { maybe_color, .. } => maybe_color.clone(),
+  /// The calendar's colour: a team calendar's plain one, a personal calendar's opened one.
+  pub fn color(&self) -> Option<String> {
+    match (&self.server.details, &self.maybe_opened_details) {
+      (CalendarDetails::Plain { maybe_color, .. }, _) => maybe_color.clone(),
+      (CalendarDetails::Sealed(_), Some(opened)) => opened.maybe_color.clone(),
       _ => None,
     }
   }

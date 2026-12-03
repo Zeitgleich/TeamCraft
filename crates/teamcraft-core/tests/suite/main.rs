@@ -14,9 +14,10 @@ mod background_work;
 mod backgrounds;
 mod backup_rotation;
 mod bug_reports;
-mod call_lines;
 #[cfg(feature = "ui")]
+mod calendar_anchors;
 mod calendars;
+mod call_lines;
 mod calls;
 mod canvas;
 mod catch_up;

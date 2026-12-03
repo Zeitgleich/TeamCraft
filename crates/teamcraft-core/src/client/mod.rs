@@ -15,6 +15,8 @@ mod backup_rotation;
 mod ballots;
 pub mod bug_reports;
 #[cfg(feature = "ui")]
+mod calendar_anchors;
+#[cfg(feature = "ui")]
 mod calendar_writes;
 #[cfg(feature = "ui")]
 mod calendars;

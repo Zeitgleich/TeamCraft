@@ -153,6 +153,11 @@ impl SignedTeamCalendarAnchor {
     Ok(anchor)
   }
 
+  /// The claimed signer: whose identity key to pin before [`Self::verify`].
+  pub fn signer_user(&self) -> UserId {
+    self.signer.unverified().user_id
+  }
+
   /// The claimed properties; don't act on them before [`Self::verify`].
   pub fn unverified(&self) -> &TeamCalendarProperties {
     &self.properties

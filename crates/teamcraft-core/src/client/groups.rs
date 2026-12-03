@@ -2309,6 +2309,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     // (issue #160).
     self.atomically(|client| {
       client.note_member_changes(conversation, &before, &update)?;
+      // This device's own additions and removals count for the calendar writers it judges too.
+      client.note_space_member_diff(conversation, &before, &after)?;
       if update.maybe_change.is_none() && update.maybe_rejoined.is_none() {
         // This device's own addition of further devices of members: they wait for a current key
         // like any (#178); this device takes its turn with the others.

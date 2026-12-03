@@ -38,6 +38,7 @@ use teamcraft_proto::{
   UserId,
 };
 
+use super::calendar_anchors::AnchorVerdict;
 use super::{Client, ProtectionCommit};
 use crate::api::ServerApi;
 use crate::calendar_store::{
@@ -212,24 +213,36 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     name: &str,
     maybe_color: Option<String>,
   ) -> Result<CalendarId, CoreError> {
+    // Made with an empty plain name: the name and colour are sealed under the calendar's own
+    // ring, which needs the calendar's ID (e2ee.md §4.15).
     let request = CreatePersonalCalendarRequest {
       protection: CalendarProtection::Encrypted,
       details: CalendarDetails::Plain {
-        name: name.trim().to_owned(),
-        maybe_color,
+        name: String::new(),
+        maybe_color: None,
       },
       is_default: false,
       maybe_idempotency_key: Some(IdempotencyKey::random()),
     };
     let created = self.api.create_personal_calendar(&request).await?;
-    self.take_created_calendar(created, true).await
+    let id = self.take_created_calendar(created, true).await?;
+    let name = name.trim();
+    if !name.is_empty() || maybe_color.is_some() {
+      let changes = CalendarChanges {
+        maybe_name: Some(name.to_owned()),
+        color: maybe_color.map_or(ColorChange::Keep, |color| ColorChange::Set { color }),
+        maybe_is_archived: None,
+      };
+      self.change_calendar(id, &changes).await?;
+    }
+    Ok(id)
   }
 
   /// Creates a team calendar in a space (§4.2; space admins and server admins). The space's
   /// members group is made (and founded by this device) first if it is missing.
   ///
-  /// Not yet signed: the anchor (creator, space and name signed, e2ee.md §4.6.5) needs a signed
-  /// record type of the crypto crate that doesn't exist yet; the request carries none.
+  /// The anchor (e2ee.md §4.15) names the calendar's ID, so it is signed right after the server
+  /// made the calendar; a failure there is finished on a later read of the list.
   pub async fn create_team_calendar(
     &mut self,
     space: SpaceId,
@@ -247,7 +260,14 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     // make it on the server without founding it.
     self.ensure_space_members_group(space).await?;
     let created = self.api.create_team_calendar(space, &request).await?;
-    self.take_created_calendar(created, false).await
+    let anchored = match self.anchor_created_team_calendar(created.clone()).await {
+      Ok(anchored) => anchored,
+      Err(error) => {
+        tracing::warn!(calendar_id = %created.id, %error, "could not anchor the new team calendar yet; finished on a later read");
+        created
+      },
+    };
+    self.take_created_calendar(anchored, false).await
   }
 
   /// Renames, recolours, archives or restores a calendar. On a version conflict the list is read
@@ -260,26 +280,38 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     let attempts = self.settings.max_commit_attempts.max(1);
     for _ in 0..attempts {
       let stored = self.known_calendar(calendar)?;
-      let (name, color) = match &stored.server.details {
-        CalendarDetails::Plain { name, maybe_color } => (name.clone(), maybe_color.clone()),
-        _ => (String::new(), None),
-      };
+      let (name, color) = (stored.name(), stored.color());
       let is_detail_change = changes.maybe_name.is_some() || changes.color != ColorChange::Keep;
       let new_color = match &changes.color {
         ColorChange::Keep => color,
         ColorChange::Set { color } => Some(color.clone()),
         ColorChange::Clear => None,
       };
-      let request = UpdateCalendarRequest {
-        expected_version: stored.server.version,
-        maybe_details: is_detail_change.then(|| CalendarDetails::Plain {
-          name: changes
-            .maybe_name
-            .clone()
-            .map_or(name, |name| name.trim().to_owned()),
+      let new_name = changes
+        .maybe_name
+        .clone()
+        .map_or(name.clone(), |name| name.trim().to_owned());
+      let is_team = stored.server.kind == CalendarKind::Team;
+      // A team calendar's name is plain and signed in a new anchor version; a personal one's is
+      // sealed (e2ee.md §4.15).
+      let maybe_details = match (is_detail_change, is_team) {
+        (false, _) => None,
+        (true, true) => Some(CalendarDetails::Plain {
+          name: new_name.clone(),
           maybe_color: new_color,
         }),
-        maybe_anchor: None,
+        (true, false) => Some(self.seal_personal_details(calendar, &new_name, new_color)?),
+      };
+      let maybe_anchor = if is_team && new_name != name {
+        let version = stored.maybe_anchor_version.unwrap_or(1).saturating_add(1);
+        Some(self.sign_team_anchor(&stored.server, &new_name, version)?)
+      } else {
+        None
+      };
+      let request = UpdateCalendarRequest {
+        expected_version: stored.server.version,
+        maybe_details,
+        maybe_anchor,
         maybe_is_archived: changes.maybe_is_archived,
       };
       match self.api.update_calendar(calendar, &request).await {
@@ -450,7 +482,10 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     is_personal: bool,
   ) -> Result<CalendarId, CoreError> {
     let id = created.id;
-    let stored = self.take_listed_calendar(created).await?;
+    let stored = self
+      .take_listed_calendar(created)
+      .await?
+      .ok_or_else(|| CoreError::InvalidRequest("the new team calendar's anchor doesn't hold".into()))?;
     if is_personal {
       self.ensure_calendar_ring(&stored, true).await?;
     }
@@ -458,10 +493,39 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     Ok(id)
   }
 
-  /// Stores the server's record of a calendar, checking a personal calendar's protection record.
-  async fn take_listed_calendar(&mut self, server: CalendarResponse) -> Result<StoredCalendar, CoreError> {
-    let mut stored = calendar_store::calendar(&self.store, server.id)?
-      .unwrap_or_else(|| StoredCalendar::new(server.clone()));
+  /// Stores the server's record of a calendar, checking a personal calendar's protection record
+  /// and opening its sealed name, and a team calendar's anchor. A team calendar whose anchor
+  /// doesn't hold isn't kept (`None`): the server can't invent, move or rename one (e2ee.md §4.15).
+  async fn take_listed_calendar(
+    &mut self,
+    mut server: CalendarResponse,
+  ) -> Result<Option<StoredCalendar>, CoreError> {
+    let maybe_known = calendar_store::calendar(&self.store, server.id)?;
+    let mut maybe_anchor_version = None;
+    if server.kind == CalendarKind::Team {
+      let maybe_floor = maybe_known.as_ref().and_then(|known| known.maybe_anchor_version);
+      match self.judge_team_anchor(&server, maybe_floor).await? {
+        AnchorVerdict::Verified { version } => maybe_anchor_version = Some(version),
+        AnchorVerdict::Refused(reason) => match self.finish_own_anchor(&server).await {
+          Ok(Some(anchored)) => {
+            server = anchored;
+            maybe_anchor_version = Some(1);
+          },
+          Ok(None) | Err(_) => {
+            tracing::warn!(calendar_id = %server.id, %reason, "a team calendar whose anchor doesn't hold is left out");
+            if maybe_known.is_some() {
+              calendar_store::forget_calendar(&self.store, server.id)?;
+            }
+            return Ok(None);
+          },
+        },
+      }
+    }
+    let mut stored = maybe_known.unwrap_or_else(|| StoredCalendar::new(server.clone()));
+    if maybe_anchor_version.is_some() {
+      stored.maybe_anchor_version = maybe_anchor_version;
+    }
+    stored.maybe_opened_details = self.open_personal_details(&server);
     if stored.maybe_token.as_ref() != Some(&server.sync_token) {
       stored.is_stale = true;
     }
@@ -473,7 +537,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       stored.maybe_group_protection = Some(SeenSwitch { counter, is_readable });
     }
     calendar_store::put_calendar(&self.store, &stored)?;
-    Ok(stored)
+    Ok(Some(stored))
   }
 
   /// Reads the calendar list: new and changed calendars kept, gone ones forgotten (with what this
@@ -488,8 +552,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     for server in listed {
       gone.remove(&server.id);
       let maybe_before = calendar_store::calendar(&self.store, server.id)?;
-      let after = self.take_listed_calendar(server).await?;
-      is_changed |= maybe_before.as_ref() != Some(&after);
+      let maybe_after = self.take_listed_calendar(server).await?;
+      is_changed |= maybe_before != maybe_after;
     }
     for calendar in gone {
       calendar_store::forget_calendar(&self.store, calendar)?;
@@ -530,7 +594,9 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     let created = self.api.create_personal_calendar(&request).await?;
     // Another device may have made it a moment before: its ring comes with the key bag then.
     let is_new = created.object_count == 0;
-    let stored = self.take_listed_calendar(created).await?;
+    let Some(stored) = self.take_listed_calendar(created).await? else {
+      return Ok(false);
+    };
     self
       .ensure_calendar_ring(&stored, is_new && self.is_only_ring_maker(&stored))
       .await?;
