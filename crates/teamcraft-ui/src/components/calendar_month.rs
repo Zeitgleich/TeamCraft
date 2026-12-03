@@ -148,7 +148,7 @@ fn MonthWeek(days: Vec<Date>, row: usize, range: Memo<CalendarRange>) -> impl In
           let (chip, occurrence) = item;
           let label = occurrence_label(state, i18n, ctx, &occurrence);
           let title = occurrence_title(i18n, &occurrence);
-          let entry = occurrence.entry.clone();
+          let opened = occurrence.clone();
           let time = (!occurrence.is_all_day).then(|| format_time(occurrence.starts_at_ms, i18n.locale().tag()));
           let is_task = occurrence.kind == EntryKindView::Task;
           view! {
@@ -164,7 +164,7 @@ fn MonthWeek(days: Vec<Date>, row: usize, range: Memo<CalendarRange>) -> impl In
               style:--cal-lane=chip.lane.to_string()
             >
               {is_task.then(|| view! { <TaskCheck occurrence=occurrence.clone() /> })}
-              <button type="button" class="cal-chip-open" aria-label=label on:click=move |_| ctx.open_editor(state, EditorOpen::Existing { entry: entry.clone() })>
+              <button type="button" class="cal-chip-open" aria-label=label on:click=move |_| ctx.open_occurrence(state, &opened)>
                 {time.map(|time| view! { <span class="cal-chip-time">{time}</span> })}
                 <span class="cal-chip-title">{title}</span>
                 <MarkIcons marks=marks(&occurrence) />
@@ -262,27 +262,27 @@ fn AgendaRow(occurrence: OccurrenceView) -> impl IntoView {
       format_time(occurrence.ends_at_ms, locale)
     )
   };
-  let entry = occurrence.entry.clone();
+  let opened = occurrence.clone();
   let is_task = occurrence.kind == EntryKindView::Task;
-  let (starts, ends, has_meeting) = (
+  let (starts, ends, maybe_meeting) = (
     occurrence.starts_at_ms,
     occurrence.ends_at_ms,
-    occurrence.has_meeting,
+    occurrence.maybe_meeting_id,
   );
   let calendar = ctx.calendar_label(state, i18n, occurrence.entry.calendar_id);
   view! {
     <li class="cal-agenda-row" class:is-done=occurrence.is_done class:is-cancelled=occurrence.is_cancelled style:--cal-color=ctx.color_of(&occurrence)>
       <span class="cal-dot" aria-hidden="true"></span>
       {is_task.then(|| view! { <TaskCheck occurrence=occurrence.clone() /> })}
-      <button type="button" class="cal-agenda-open" aria-label=label on:click=move |_| ctx.open_editor(state, EditorOpen::Existing { entry: entry.clone() })>
+      <button type="button" class="cal-agenda-open" aria-label=label on:click=move |_| ctx.open_occurrence(state, &opened)>
         <span class="cal-agenda-time">{time}</span>
         <span class="cal-agenda-title">{title}</span>
         {occurrence.maybe_location.clone().map(|location| view! { <span class="cal-agenda-place muted-text">{location}</span> })}
         <span class="cal-agenda-calendar muted-text">{calendar}</span>
         <MarkIcons marks=marks(&occurrence) />
       </button>
-      {move || (has_meeting && can_join(starts, ends, ctx.now.get())).then(|| view! {
-        <button type="button" class="btn btn-small btn-primary" on:click=move |_| state.open_meetings()>
+      {move || maybe_meeting.filter(|_| can_join(starts, ends, ctx.now.get())).map(|meeting| view! {
+        <button type="button" class="btn btn-small btn-primary" on:click=move |_| crate::components::calendar_view::join_meeting_by_id(state, i18n, meeting)>
           {move || i18n.t("meetings-join")}
         </button>
       })}

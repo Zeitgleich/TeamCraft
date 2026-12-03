@@ -6,9 +6,13 @@
 //! reminders, lobby, co-hosts, notetaker). A task has its due date, priority and assignees.
 //!
 //! Errors sit at their fields (forms.md): the core's `check_draft` names them, a refused save
-//! focuses the first. A saved series asks "This event" or "All events". A new meeting goes the way
-//! of every meeting (`meetings_view::create_meeting`), next to its calendar entry; linking the two
-//! and the space-wide invitee are #2552's.
+//! focuses the first. A saved series asks "This event", "This and following events" or "All
+//! events". A new meeting goes the way of every meeting (`meetings_view::create_meeting`) first;
+//! once the server made it, the entry is saved linked to it (`EntryDraft::maybe_meeting`,
+//! docs/calendar.md §6.1). A refused meeting saves nothing; an entry that can't be saved leaves the
+//! meeting, which the calendar shows from the meeting list until the entry is there. Invitees: the
+//! people search (with "Everyone in Space A" for the user's spaces; choosing a team calendar puts
+//! its space there) and e-mail addresses.
 
 use leptos::html;
 use leptos::prelude::*;
@@ -18,14 +22,16 @@ use teamcraft_client_api::calendar::repeat::{
   repeat_view,
 };
 use teamcraft_client_api::calendar::rrule::weekday_to_proto;
-use teamcraft_client_api::calendar::screen::{ALL_DAY_REMINDERS, TIMED_REMINDERS, TimeFields, parse_day};
+use teamcraft_client_api::calendar::screen::{
+  ALL_DAY_REMINDERS, TIMED_REMINDERS, TimeFields, parse_day, timing_ms,
+};
 use teamcraft_client_api::calendar::view::{
   AuthorMark, CalendarCommand, CalendarScope, DraftField, DraftProblem, DraftTime, DraftTiming, EditScope,
   EntryDraft, EntryKindView, EntryRef, ShowAsView, WriteState, check_draft,
 };
 use teamcraft_client_api::composer_format::{Format, apply_format};
 use teamcraft_client_api::meeting_edits::{Repeat, SeriesEnd};
-use teamcraft_proto::{CalendarEventId, CalendarId, Weekday as WeekdayProto};
+use teamcraft_proto::{CalendarEventId, CalendarId, MeetingId, SpaceId, Weekday as WeekdayProto};
 
 use crate::channel_access::is_guest;
 use crate::clock::now_ms;
@@ -42,6 +48,7 @@ use crate::i18n::{I18n, use_i18n};
 use crate::meetings::{MeetingsHub, ScheduleForm, error_key};
 use crate::model::{User, UserId};
 use crate::state::use_app_state;
+use teamcraft_proto::MeetingResponse;
 
 /// The form's element, for the focus of a refused save.
 const BODY_ID: &str = "cal-editor-body";
@@ -53,6 +60,7 @@ const END_ID: &str = "cal-end-date";
 const DUE_ID: &str = "cal-due-date";
 const REPEAT_ID: &str = "cal-repeat";
 const ZONE_ID: &str = "cal-zone";
+const EXTERNALS_ID: &str = "cal-externals";
 /// The colours the editor offers besides the calendar's own.
 const COLORS: [&str; 8] = [
   "#e5484d", "#f76b15", "#ffc53d", "#30a46c", "#12a594", "#0090ff", "#6e56cf", "#d6409f",
@@ -91,6 +99,12 @@ struct EditorForm {
   has_lobby: bool,
   has_notetaker: bool,
   co_hosts: Vec<UserId>,
+  /// "Everyone in Space A" (docs/calendar.md §6.2).
+  maybe_invited_space: Option<SpaceId>,
+  /// E-mail invitees, one per line ("name <address>" or the address).
+  externals: String,
+  /// The meeting record a saved entry is linked to.
+  maybe_meeting: Option<MeetingId>,
   /// The user's work days, for "every working day".
   work_days: Vec<jiff::civil::Weekday>,
 }
@@ -124,6 +138,13 @@ pub fn CalendarEditor(open: EditorOpen) -> impl IntoView {
       is_meeting,
     } => (None, Some((**draft).clone()), *maybe_calendar, *is_meeting),
     EditorOpen::Existing { entry } => (Some(entry.clone()), None, Some(entry.calendar_id), false),
+    // Drawn by `InvitationDialog`, never here.
+    EditorOpen::Invitation { occurrence } => (
+      Some(occurrence.entry.clone()),
+      None,
+      Some(occurrence.entry.calendar_id),
+      false,
+    ),
   };
   let maybe_entry = StoredValue::new(maybe_entry);
   let details = Memo::new(move |_| {
@@ -206,6 +227,8 @@ fn EditorBody(
   let ctx = expect_context::<CalendarCtx>();
   let errors = FormErrors::new();
   let pending = PendingAction::new();
+  // The meeting record is being made (before the entry is saved).
+  let is_creating = RwSignal::new(false);
   let asking = RwSignal::new(Asking::Nothing);
   let is_more_open = RwSignal::new(false);
   let is_new = maybe_entry.is_none();
@@ -247,6 +270,40 @@ fn EditorBody(
   });
   let is_task = move || get(|form| form.kind == EntryKindView::Task);
   let is_meeting = move || get(|form| form.is_meeting);
+  // "Everyone in Space A" (docs/calendar.md §6.2): a new meeting in a team calendar starts with its
+  // space invited (removable, D9); one in a personal calendar with nobody.
+  let chosen_space =
+    RwSignal::new(form.with_untracked(|form| form.as_ref().and_then(|form| form.maybe_invited_space)));
+  Effect::new(move |_| {
+    let space = chosen_space.get();
+    edit(&|form| form.maybe_invited_space = space);
+  });
+  Effect::new(move |maybe_before: Option<Option<CalendarId>>| {
+    let calendar = chosen_calendar.get();
+    let is_meeting_now = form.with_untracked(|form| form.as_ref().is_some_and(|form| form.is_meeting));
+    if is_new && is_meeting_now && maybe_before.is_some_and(|before| before != calendar)
+      || maybe_before.is_none()
+    {
+      let maybe_space = calendar
+        .and_then(|id| ctx.calendar(id))
+        .and_then(|calendar| match calendar.scope {
+          CalendarScope::Team { space_id } => Some(space_id),
+          CalendarScope::Personal => None,
+        });
+      if is_new && is_meeting_now {
+        chosen_space.set(maybe_space);
+      }
+    }
+    calendar
+  });
+  let spaces = Signal::derive(move || {
+    state
+      .read(|backend| backend.spaces())
+      .into_iter()
+      .map(|space| (space.id, space.name))
+      .collect::<Vec<_>>()
+  });
+  let is_linked = move || get(|form| form.maybe_meeting.is_some());
   let field = move |read: fn(&EditorForm) -> String| {
     move || form.with(|form| form.as_ref().map(read).unwrap_or_default())
   };
@@ -330,41 +387,98 @@ fn EditorBody(
       })
       .flatten()
       .and_then(|form| form.to_request(now_ms()).ok().map(|request| (form, request)));
-    let saved_entry = entry.clone();
-    pending.run_and_then(
-      move || {
-        state.write(|backend| {
-          backend.calendar_command(CalendarCommand::SaveEntry {
-            entry: saved_entry.clone(),
-            scope,
-            draft: Box::new(draft),
-          })
-        });
-        // A team calendar's reminders are the user's own choice, not a change of the event.
-        if let Some(minutes) = team_reminders {
-          state.write(|backend| {
-            backend.calendar_command(CalendarCommand::SetEntryReminders {
-              entry: saved_entry,
-              minutes,
-            })
-          });
-        }
-      },
-      move || {
-        state.close_overlay();
-        if let (Some((form, mut request)), Some(hub)) = (maybe_meeting, maybe_hub) {
-          request.maybe_space = None;
-          let me = state.me().id;
-          let has_notetaker = form.maybe_notetaker.is_some();
-          let co_hosts = form.co_hosts;
-          spawn_local(async move {
-            if let Some(meeting) = create_meeting(state, hub, me, request, has_notetaker, co_hosts).await {
+    let save_entry =
+      move |entry: EntryRef, draft: EntryDraft, maybe_created: Option<(MeetingsHub, MeetingResponse)>| {
+        let saved_entry = entry.clone();
+        pending.run_and_then(
+          move || {
+            state.write(|backend| {
+              backend.calendar_command(CalendarCommand::SaveEntry {
+                entry: saved_entry.clone(),
+                scope,
+                draft: Box::new(draft),
+              })
+            });
+            // A team calendar's reminders are the user's own choice, not a change of the event.
+            if let Some(minutes) = team_reminders {
+              state.write(|backend| {
+                backend.calendar_command(CalendarCommand::SetEntryReminders {
+                  entry: saved_entry,
+                  minutes,
+                })
+              });
+            }
+          },
+          move || {
+            state.close_overlay();
+            if let Some((hub, meeting)) = maybe_created {
               show_created(state, hub, meeting);
             }
-          });
-        }
+          },
+        );
+      };
+    match (maybe_meeting, maybe_hub) {
+      // docs/calendar.md §6.1: the meeting record first (its request key makes a retry return the
+      // same one), then the entry linked to it. A refused meeting saves nothing.
+      (Some((form, mut request)), Some(hub)) => {
+        request.maybe_space = form.maybe_invited_space.or_else(|| {
+          ctx
+            .calendar(calendar_id)
+            .and_then(|calendar| match calendar.scope {
+              CalendarScope::Team { space_id } => Some(space_id),
+              CalendarScope::Personal => None,
+            })
+        });
+        let me = state.me().id;
+        let has_notetaker = form.maybe_notetaker.is_some();
+        let co_hosts = form.co_hosts;
+        is_creating.set(true);
+        spawn_local(async move {
+          let maybe_created = create_meeting(state, hub, me, request, has_notetaker, co_hosts).await;
+          is_creating.try_set(false);
+          if let Some(meeting) = maybe_created {
+            let mut linked = draft;
+            linked.maybe_meeting = Some(meeting.id);
+            save_entry(entry, linked, Some((hub, meeting)));
+          }
+        });
       },
-    );
+      _ => {
+        // A saved entry linked to a meeting the user organizes: the meeting record follows the
+        // series' title, description and time (docs/calendar.md §6.1). The server refuses anybody
+        // but the organizer; then only the entry changed.
+        if let (false, Some(meeting), Some(hub), EditScope::Series) =
+          (is_new, current.maybe_meeting, maybe_hub, scope)
+        {
+          let maybe_times = draft
+            .maybe_timing
+            .as_ref()
+            .and_then(|timing| timing_ms(timing, &ctx.zone()));
+          let update = teamcraft_proto::UpdateMeetingRequest {
+            maybe_title: Some(draft.title.clone()),
+            maybe_description: Some(draft.maybe_description.clone().unwrap_or_default()),
+            maybe_starts_at: maybe_times.map(|(start, _)| teamcraft_proto::UnixMillis(start)),
+            maybe_ends_at: maybe_times.map(|(_, end)| teamcraft_proto::UnixMillis(end)),
+            ..teamcraft_proto::UpdateMeetingRequest::default()
+          };
+          let is_organizer = maybe_hub.is_some_and(|hub| {
+            hub.meetings.with_untracked(|meetings| {
+              meetings
+                .iter()
+                .any(|listed| listed.id == meeting && listed.organizer_user_id == state.me().id)
+            })
+          });
+          if is_organizer {
+            let me = state.me().id;
+            spawn_local(async move {
+              let client = hub.client();
+              hub.run(me, now_ms(), client.update(meeting, &update)).await;
+            });
+          }
+        }
+        save_entry(entry, draft, None)
+      },
+    }
   };
   let save = move || {
     if !can_edit.get_untracked() {
@@ -453,7 +567,7 @@ fn EditorBody(
       <header class="modal-head">
         <h2 id="cal-editor-title" class="grow">{heading}</h2>
         <Show when=move || can_edit.get() fallback=|| ()>
-          <PendingButton pending=pending class="btn btn-primary" on_click=move |_| save()>
+          <PendingButton pending=pending class="btn btn-primary" is_disabled=Signal::derive(move || is_creating.get()) on_click=move |_| save()>
             {move || i18n.t("calendar-save")}
           </PendingButton>
         </Show>
@@ -494,15 +608,47 @@ fn EditorBody(
               <FieldError errors=errors field=CALENDAR_ID />
             </div>
           </div>
-          <Show when=move || !is_task() && is_new && (is_meeting() || !invitees.with(Vec::is_empty)) fallback=|| ()>
+          <Show when=move || !is_task() && is_new && (is_meeting() || !invitees.with(Vec::is_empty) || chosen_space.with(Option::is_some)) fallback=|| ()>
             <div class="cal-row">
               <Icon name=IconName::UserPlus />
               <div class="field grow" id=INVITEES_ID tabindex="-1" aria-invalid=errors.invalid(INVITEES_ID) aria-describedby=errors.described(INVITEES_ID)>
                 <span class="field-label">{move || i18n.t("calendar-field-invitees")}</span>
-                <PeoplePicker chosen=invitees chosen_label_key="calendar-field-invitees" allows_guest_accounts=Signal::derive(|| true) />
+                <PeoplePicker
+                  chosen=invitees
+                  chosen_label_key="calendar-field-invitees"
+                  allows_guest_accounts=Signal::derive(|| true)
+                  spaces=spaces
+                  maybe_chosen_space=chosen_space
+                />
                 <FieldError errors=errors field=INVITEES_ID />
               </div>
             </div>
+            <div class="cal-row">
+              <Icon name=IconName::AtSign />
+              <div class="field grow">
+                <label for=EXTERNALS_ID>{move || i18n.t("calendar-field-externals")}</label>
+                <textarea
+                  id=EXTERNALS_ID
+                  class="input"
+                  rows="2"
+                  placeholder=move || i18n.t("calendar-externals-placeholder")
+                  aria-invalid=errors.invalid(EXTERNALS_ID)
+                  aria-describedby=errors.described(EXTERNALS_ID)
+                  prop:value=field(|form| form.externals.clone())
+                  on:input=move |ev| {
+                    let text = event_target_value(&ev);
+                    edit(&|form| form.externals = text.clone());
+                  }
+                ></textarea>
+                <FieldError errors=errors field=EXTERNALS_ID />
+              </div>
+            </div>
+          </Show>
+          <Show when=move || is_linked() || (is_new && is_meeting()) fallback=|| ()>
+            <p class="cal-row cal-not-e2ee muted-text small" role="note">
+              <Icon name=IconName::Info />
+              <span>{move || i18n.t("calendar-meeting-not-e2ee")}</span>
+            </p>
           </Show>
           <Show when=move || !is_task() fallback=move || view! { <TaskFields form=form errors=errors assignees=assignees is_team=is_team /> }>
             <TimeRow form=form errors=errors />
@@ -577,6 +723,7 @@ fn EditorBody(
               <p class="grow" role="alert">{move || i18n.t("calendar-scope-save")}</p>
               <button type="button" class="btn" on:click=move |_| asking.set(Asking::Nothing)>{move || i18n.t("cancel")}</button>
               <button type="button" class="btn" on:click=move |_| save_with(draft.get_value(), EditScope::ThisOccurrence)>{move || i18n.t("calendar-scope-this")}</button>
+              <button type="button" class="btn" on:click=move |_| save_with(draft.get_value(), EditScope::ThisAndFollowing)>{move || i18n.t("calendar-scope-following")}</button>
               <button type="button" class="btn btn-primary" on:click=move |_| save_with(draft.get_value(), EditScope::Series)>{move || i18n.t("calendar-scope-all")}</button>
             }
             .into_any()
@@ -589,6 +736,7 @@ fn EditorBody(
               <button type="button" class="btn" on:click=move |_| asking.set(Asking::Nothing)>{move || i18n.t("cancel")}</button>
               {(is_series && is_occurrence).then(|| view! {
                 <button type="button" class="btn btn-danger" on:click=move |_| delete_with(EditScope::ThisOccurrence)>{move || i18n.t("calendar-scope-this")}</button>
+                <button type="button" class="btn btn-danger" on:click=move |_| delete_with(EditScope::ThisAndFollowing)>{move || i18n.t("calendar-scope-following")}</button>
               })}
               <button type="button" class="btn btn-danger" on:click=move |_| delete_with(EditScope::Series)>
                 {move || i18n.t(if is_series { "calendar-scope-all" } else { "calendar-delete" })}
@@ -1462,6 +1610,9 @@ impl EditorForm {
       has_lobby: true,
       has_notetaker: false,
       co_hosts: Vec::new(),
+      maybe_invited_space: None,
+      externals: String::new(),
+      maybe_meeting: draft.maybe_meeting,
       work_days: work_days.to_vec(),
     }
   }
@@ -1518,6 +1669,7 @@ impl EditorForm {
       show_as: self.show_as,
       reminder_minutes: Vec::new(),
       maybe_rule: None,
+      maybe_meeting: None,
     }
   }
 
@@ -1594,6 +1746,8 @@ impl EditorForm {
     form.has_lobby = self.has_lobby;
     form.maybe_notetaker = maybe_notetaker;
     form.co_hosts = self.co_hosts.clone();
+    form.maybe_invited_space = self.maybe_invited_space;
+    form.externals = external_invitees(&self.externals);
     let custom = match (self.preset, &self.maybe_custom) {
       (RepeatPreset::Never, _) => None,
       (RepeatPreset::Daily, _) => Some(RepeatCustom {
@@ -1652,6 +1806,26 @@ impl EditorForm {
     }
     Ok(form)
   }
+}
+
+/// E-mail invitees from the field, one per line or separated by commas: `Name <address>` or the
+/// address alone.
+fn external_invitees(text: &str) -> Vec<teamcraft_client_api::meeting_edits::ExternalInvitee> {
+  text
+    .split(['\n', ',', ';'])
+    .map(str::trim)
+    .filter(|line| !line.is_empty())
+    .map(|line| match (line.rfind('<'), line.rfind('>')) {
+      (Some(open), Some(close)) if open < close => teamcraft_client_api::meeting_edits::ExternalInvitee {
+        email: line[open + 1..close].trim().to_owned(),
+        name: line[..open].trim().trim_matches('"').to_owned(),
+      },
+      _ => teamcraft_client_api::meeting_edits::ExternalInvitee {
+        email: line.to_owned(),
+        name: String::new(),
+      },
+    })
+    .collect()
 }
 
 /// The notetaker the user may ask into a meeting's calls (e2ee.md §8.2), as the schedule dialog
@@ -1764,7 +1938,7 @@ fn meeting_problems(i18n: I18n, refusal: MeetingRefusal) -> Vec<(&'static str, S
         let field_id = match problem.field() {
           FormField::Title => TITLE_ID,
           FormField::Start | FormField::Duration => START_ID,
-          FormField::Externals => INVITEES_ID,
+          FormField::Externals => EXTERNALS_ID,
           FormField::Interval | FormField::Weekdays | FormField::Count | FormField::Until => REPEAT_ID,
         };
         let detail = match &problem {

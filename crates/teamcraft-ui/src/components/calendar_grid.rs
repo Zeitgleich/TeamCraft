@@ -371,7 +371,7 @@ fn AllDayChip(occurrence: OccurrenceView, state: AppState) -> impl IntoView {
   let label = occurrence_label(state, i18n, ctx, &occurrence);
   let title = occurrence_title(i18n, &occurrence);
   let color = ctx.color_of(&occurrence);
-  let entry = occurrence.entry.clone();
+  let opened = occurrence.clone();
   let is_task = occurrence.kind == EntryKindView::Task;
   let item_marks = marks(&occurrence);
   view! {
@@ -382,7 +382,7 @@ fn AllDayChip(occurrence: OccurrenceView, state: AppState) -> impl IntoView {
       style:--cal-color=color
     >
       {is_task.then(|| view! { <TaskCheck occurrence=occurrence.clone() /> })}
-      <button type="button" class="cal-chip-open cal-event-focus" aria-label=label on:click=move |_| ctx.open_editor(state, EditorOpen::Existing { entry: entry.clone() })>
+      <button type="button" class="cal-chip-open cal-event-focus" aria-label=label on:click=move |_| ctx.open_occurrence(state, &opened)>
         <span class="cal-chip-title">{title}</span>
         <MarkIcons marks=item_marks />
       </button>
@@ -545,11 +545,13 @@ fn TimedEvent(
   let title = occurrence_title(i18n, &occurrence);
   let color = ctx.color_of(&occurrence);
   let can_change = occurrence.kind == EntryKindView::Event
+    && occurrence.maybe_invitation.is_none()
     && !occurrence.is_cancelled
     && ctx
       .calendar(occurrence.entry.calendar_id)
       .is_some_and(|calendar| calendar.can_write && !calendar.is_archived && !calendar.is_waiting_for_access);
   let entry = StoredValue::new(occurrence.entry.clone());
+  let opened = StoredValue::new(occurrence.clone());
   let time_text = format!(
     "{} – {}",
     format_time(occurrence.starts_at_ms, i18n.locale().tag()),
@@ -609,7 +611,7 @@ fn TimedEvent(
         on:click=move |ev| {
           // A pointer's click comes after its press and release, which opened it already.
           if ev.detail() == 0 || !can_change {
-            ctx.open_editor(state, EditorOpen::Existing { entry: entry.get_value() });
+            ctx.open_occurrence(state, &opened.get_value());
           }
         }
       >

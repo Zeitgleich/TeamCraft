@@ -26,6 +26,7 @@ use crate::channel_access::is_guest;
 use crate::clock::{CalendarLabel, format_calendar, format_time, local_time_zone, now_ms};
 use crate::components::calendar_editor::CalendarEditor;
 use crate::components::calendar_grid::TimeGrid;
+use crate::components::calendar_invitation::InvitationDialog;
 use crate::components::calendar_month::{AgendaList, MonthGrid, QuickCreateCard, TasksPanel};
 use crate::components::compact_back::CompactBack;
 use crate::components::icons::{Icon, IconName};
@@ -75,6 +76,9 @@ pub enum EditorOpen {
   },
   /// A saved entry or one occurrence of it.
   Existing { entry: EntryRef },
+  /// A meeting the user is invited to that has no entry of theirs: answered, not edited
+  /// (docs/calendar.md §6.1).
+  Invitation { occurrence: Box<OccurrenceView> },
 }
 
 impl CalendarCtx {
@@ -97,6 +101,19 @@ impl CalendarCtx {
     self.quick.set(None);
     self.editor.set(Some(open));
     state.overlay.set(Overlay::CalendarEditor);
+  }
+
+  /// Opens what the user clicked: an invitation's answers, else the editor.
+  pub fn open_occurrence(&self, state: AppState, occurrence: &OccurrenceView) {
+    let open = match occurrence.maybe_invitation {
+      Some(_) => EditorOpen::Invitation {
+        occurrence: Box::new(occurrence.clone()),
+      },
+      None => EditorOpen::Existing {
+        entry: occurrence.entry.clone(),
+      },
+    };
+    self.open_editor(state, open);
   }
 
   /// The calendar a new entry goes into: the default one, else the first the user may write to.
@@ -179,6 +196,13 @@ pub fn CalendarArea() -> impl IntoView {
       ctx.editor.set(None);
     }
   });
+  // "Schedule a meeting" from the Meetings page: the editor for a new meeting.
+  Effect::new(move |_| {
+    if state.calendar_new_meeting.get() {
+      state.calendar_new_meeting.set(false);
+      open_new(state, ctx, EntryKindView::Event, true);
+    }
+  });
   // A reminder's "Open" names an entry.
   Effect::new(move |_| {
     if let Some(entry) = state.calendar_focus.get() {
@@ -225,7 +249,10 @@ pub fn CalendarArea() -> impl IntoView {
         (state.overlay.get() == Overlay::CalendarEditor)
           .then(|| ctx.editor.get())
           .flatten()
-          .map(|open| view! { <CalendarEditor open=open /> })
+          .map(|open| match open {
+            EditorOpen::Invitation { occurrence } => view! { <InvitationDialog occurrence=*occurrence /> }.into_any(),
+            open => view! { <CalendarEditor open=open /> }.into_any(),
+          })
       }}
     </section>
   }
@@ -831,6 +858,11 @@ pub enum EntryMark {
   UnverifiableAuthor,
   Suspicious,
   Cancelled,
+  /// Linked to a meeting record: its title, time and invitees are server-readable
+  /// (docs/calendar.md §5.3).
+  NotEndToEnd,
+  /// An invitation not answered yet.
+  Unanswered,
 }
 
 impl EntryMark {
@@ -843,6 +875,8 @@ impl EntryMark {
       Self::UnverifiableAuthor => "calendar-mark-unverifiable",
       Self::Suspicious => "calendar-mark-suspicious",
       Self::Cancelled => "calendar-mark-cancelled",
+      Self::NotEndToEnd => "calendar-mark-not-e2ee",
+      Self::Unanswered => "calendar-mark-unanswered",
     }
   }
 
@@ -853,6 +887,8 @@ impl EntryMark {
       Self::NeedsConfirmation => IconName::Eye,
       Self::Unsigned | Self::UnverifiableAuthor => IconName::Shield,
       Self::Cancelled => IconName::Close,
+      Self::NotEndToEnd => IconName::Info,
+      Self::Unanswered => IconName::Help,
     }
   }
 }
@@ -874,7 +910,32 @@ pub fn marks(occurrence: &OccurrenceView) -> Vec<EntryMark> {
     AuthorMark::UnverifiableAuthor => marks.push(EntryMark::UnverifiableAuthor),
     AuthorMark::Suspicious => marks.push(EntryMark::Suspicious),
   }
+  if occurrence.has_meeting {
+    marks.push(EntryMark::NotEndToEnd);
+  }
+  if occurrence.maybe_invitation.as_ref().is_some_and(|invitation| {
+    invitation.answer == teamcraft_client_api::calendar::view::MeetingAnswer::NeedsAction
+  }) {
+    marks.push(EntryMark::Unanswered);
+  }
   marks
+}
+
+/// Joins the meeting `meeting` straight from the calendar (docs/calendar.md §6.1): its chat's call,
+/// found in the meeting list; the Meetings page while that isn't read yet.
+pub fn join_meeting_by_id(state: AppState, i18n: I18n, meeting: teamcraft_proto::MeetingId) {
+  let maybe_conversation = use_context::<MeetingsHub>().and_then(|hub| {
+    hub.meetings.with_untracked(|meetings| {
+      meetings
+        .iter()
+        .find(|candidate| candidate.id == meeting)
+        .map(|candidate| candidate.conversation_id)
+    })
+  });
+  match maybe_conversation {
+    Some(conversation) => crate::components::meetings_view::join_meeting(state, i18n, conversation),
+    None => state.open_meetings(),
+  }
 }
 
 /// The marks as small icons with their words as tooltip.

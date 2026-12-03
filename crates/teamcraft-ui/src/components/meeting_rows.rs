@@ -191,7 +191,7 @@ pub(crate) fn MeetingsBody(
                   body_key=current.empty_body_key(scope.get().is_some())
                   maybe_action=can_schedule.then(|| EmptyAction {
                     label_key: "meetings-schedule",
-                    on_click: Callback::new(move |()| state.overlay.set(Overlay::ScheduleMeeting)),
+                    on_click: Callback::new(move |()| state.schedule_meeting()),
                   })
                 />
               }

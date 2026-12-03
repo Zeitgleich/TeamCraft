@@ -289,3 +289,17 @@ settings-calendar-reminder-none = No reminder
 settings-calendar-second-zone = Second time zone
 settings-calendar-second-zone-hint = A second column of hours in the day and week views, e.g. America/New_York. Empty: none.
 settings-calendar-zone-unknown = This time zone is unknown. Use a name like Europe/Berlin.
+
+## Meetings in the calendar (docs/calendar.md §6)
+calendar-scope-following = This and following events
+calendar-everyone-in = Everyone in { $space }
+calendar-field-externals = Invite by email
+calendar-externals-placeholder = name@example.com, one per line
+calendar-meeting-not-e2ee = Meeting details (title, time, invitees) are not end-to-end encrypted: the server sends the invitations and reminders. The meeting's chat and call are encrypted.
+calendar-mark-not-e2ee = Meeting, not end-to-end encrypted
+calendar-mark-unanswered = Invitation, not answered yet
+calendar-invitation-organizer = Organized by { $name }
+calendar-invitation-answer = Your answer
+calendar-answer-accept = Accept
+calendar-answer-maybe = Maybe
+calendar-answer-decline = Decline

@@ -283,3 +283,17 @@ settings-calendar-reminder-none = Keine Erinnerung
 settings-calendar-second-zone = Zweite Zeitzone
 settings-calendar-second-zone-hint = Eine zweite Stundenspalte in Tages- und Wochenansicht, z. B. America/New_York. Leer: keine.
 settings-calendar-zone-unknown = Diese Zeitzone ist unbekannt. Verwende einen Namen wie Europe/Berlin.
+
+## Besprechungen im Kalender (docs/calendar.md §6)
+calendar-scope-following = Diesen und alle folgenden Termine
+calendar-everyone-in = Alle in { $space }
+calendar-field-externals = Per E-Mail einladen
+calendar-externals-placeholder = name@example.com, eine pro Zeile
+calendar-meeting-not-e2ee = Die Angaben zur Besprechung (Titel, Zeit, Eingeladene) sind nicht Ende-zu-Ende-verschlüsselt: Der Server verschickt die Einladungen und Erinnerungen. Chat und Anruf der Besprechung sind verschlüsselt.
+calendar-mark-not-e2ee = Besprechung, nicht Ende-zu-Ende-verschlüsselt
+calendar-mark-unanswered = Einladung, noch nicht beantwortet
+calendar-invitation-organizer = Organisiert von { $name }
+calendar-invitation-answer = Deine Antwort
+calendar-answer-accept = Zusagen
+calendar-answer-maybe = Vielleicht
+calendar-answer-decline = Absagen

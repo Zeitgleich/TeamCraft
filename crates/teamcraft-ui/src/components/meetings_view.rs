@@ -127,7 +127,7 @@ pub fn MeetingsView() -> impl IntoView {
             <Icon name=IconName::Video />
             <span>{move || i18n.t("meetings-start-now")}</span>
           </button>
-          <button class="btn btn-primary" on:click=move |_| state.overlay.set(Overlay::ScheduleMeeting)>
+          <button class="btn btn-primary" on:click=move |_| state.schedule_meeting()>
             <Icon name=IconName::Plus />
             <span>{move || i18n.t("meetings-schedule")}</span>
           </button>
@@ -1466,6 +1466,11 @@ pub async fn create_meeting(
 ) -> Option<MeetingResponse> {
   let client = hub.client();
   let meeting = hub.run(me, now_ms(), client.create(&request)).await?;
+  // A space-wide meeting's chat is the space's members group (docs/calendar.md §6.2): its members
+  // follow the space; no meeting chat to found, no lobby, admitters or hosts of its own.
+  if meeting.maybe_invited_space.is_some() {
+    return Some(meeting);
+  }
   // The server makes the chat without encryption: the users invited here go into its
   // group (from this request, never from the server's member list).
   let invitees = ChatInvitees::chosen(crate::meetings::invited_users(&request));
@@ -1803,6 +1808,9 @@ mod tests {
       is_occurrence_holiday: false,
       can_host_lobby: false,
       co_host_user_ids: Vec::new(),
+      maybe_invited_space: None,
+      maybe_space_answers: None,
+      maybe_occurrence_of: None,
       attendees: Vec::new(),
       undelivered_invitations: Vec::new(),
     }

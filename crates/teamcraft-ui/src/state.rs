@@ -391,6 +391,9 @@ pub struct AppState {
   /// A calendar entry to open in the calendar's editor (a reminder's "Open"): the calendar area
   /// takes it once it shows.
   pub calendar_focus: RwSignal<Option<teamcraft_client_api::calendar::view::EntryRef>>,
+  /// "Schedule a meeting" from elsewhere (the Meetings page): the calendar opens its editor for a
+  /// new meeting, the one way meetings are made (docs/calendar.md §6.1).
+  pub calendar_new_meeting: RwSignal<bool>,
   /// Whose files the Files view lists: everything, or one space's (#1510).
   pub files_scope: RwSignal<FileScope>,
   /// The video playing inside its message row; one at a time (#483).
@@ -565,6 +568,7 @@ impl AppState {
       before_destination: StoredValue::new(None),
       files_kind: RwSignal::new(FileKind::All),
       calendar_focus: RwSignal::new(None),
+      calendar_new_meeting: RwSignal::new(false),
       files_scope: RwSignal::new(FileScope::Everything),
       active_inline_video: RwSignal::new(None),
       audio: AudioPlayer::new(),
@@ -2018,6 +2022,12 @@ impl AppState {
 
   /// The calendar as a place (docs/calendar.md §10.1): its calendar list takes the sidebar's
   /// place, its views the main column. The place the user came from stays for going back.
+  /// Opens the calendar with its editor for a new meeting (docs/calendar.md §6.1).
+  pub fn schedule_meeting(&self) {
+    self.open_calendar();
+    self.calendar_new_meeting.set(true);
+  }
+
   pub fn open_calendar(&self) {
     self.remember_place_before_destination();
     self.rail.set(RailEntry::Calendar);

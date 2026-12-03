@@ -1049,3 +1049,22 @@
     transition: none;
   }
 }
+
+/* Meetings in the calendar (docs/calendar.md §6): the not-encrypted note, an invitation's answers,
+   "Everyone in Space A" in the people search. */
+.cal-not-e2ee {
+  align-items: flex-start;
+}
+.cal-invitation .cal-row {
+  margin: 0 0 var(--space-2, 8px);
+}
+.cal-answer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2, 8px);
+  margin-top: var(--space-3, 12px);
+}
+.token-space .icon,
+.space-item .icon {
+  flex: none;
+}

@@ -124,7 +124,7 @@ pub fn RailCreateMenu() -> impl IntoView {
             {item(IconName::Compose, "dm-new", Callback::new(move |()| state.overlay.set(Overlay::NewMessage)))}
           </Show>
           {(has_meetings && !is_guest(state))
-            .then(|| item(IconName::Calendar, "meetings-schedule", Callback::new(move |()| state.overlay.set(Overlay::ScheduleMeeting))))}
+            .then(|| item(IconName::Calendar, "meetings-schedule", Callback::new(move |()| state.schedule_meeting())))}
           <Show when=move || can_create_channel.get() fallback=|| ()>
             {item(IconName::Hash, "channel-new-title", Callback::new(move |()| state.overlay.set(Overlay::NewChannel(space()))))}
           </Show>
