@@ -511,6 +511,10 @@ async fn delete_user_rows(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, id: i6
   sqlx::query!("DELETE FROM urgent_reminders WHERE user_id = $1", id)
     .execute(&mut **tx)
     .await?;
+  // E-mail reminders carry the text the user's device gave the server (docs/calendar.md §8.2).
+  sqlx::query!("DELETE FROM calendar_email_reminders WHERE user_id = $1", id)
+    .execute(&mut **tx)
+    .await?;
   // Personal calendars go with the account (docs/calendar.md §9.3), their objects and CalDAV
   // tokens with them; a legal hold on the person (not only their direct messages) keeps them.
   sqlx::query!(

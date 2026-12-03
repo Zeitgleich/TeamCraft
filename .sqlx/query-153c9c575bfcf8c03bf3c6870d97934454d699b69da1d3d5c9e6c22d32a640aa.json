@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM calendar_email_reminders WHERE state <> 'pending' AND updated_at < $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "153c9c575bfcf8c03bf3c6870d97934454d699b69da1d3d5c9e6c22d32a640aa"
+}

@@ -932,6 +932,16 @@ async fn write_one(
     (ObjectChange::Delete { .. }, None) => return Ok(ObjectWriteOutcome::Conflict { current_revision: 0 }),
   };
   let is_delete = matches!(write.change, ObjectChange::Delete { .. });
+  if is_delete && occurrence.is_empty() {
+    // The entry is gone: nobody is reminded of it by e-mail any more (docs/calendar.md §8.2).
+    sqlx::query!(
+      "DELETE FROM calendar_email_reminders WHERE calendar_id = $1 AND event_id = $2",
+      to_db(write.calendar_id),
+      write.event_id.as_bytes().as_slice(),
+    )
+    .execute(&mut **tx)
+    .await?;
+  }
   if count_change > 0 && i64::from(calendar.object_count) >= i64::from(write.max_objects) {
     return Ok(ObjectWriteOutcome::LimitReached);
   }

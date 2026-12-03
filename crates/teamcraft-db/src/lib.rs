@@ -25,6 +25,7 @@ mod device;
 mod device_list;
 mod directory;
 mod email_digest;
+mod email_reminder;
 mod error;
 mod group_mapping;
 mod health_alert;
@@ -124,6 +125,7 @@ pub use directory::{
   DirectoryInvitationFilter, DirectoryPeopleFilter, DirectoryPerson,
 };
 pub use email_digest::{DueDigest, StoredEmailDigest};
+pub use email_reminder::{ClaimedEmailReminder, NewEmailReminder, ReplaceEmailRemindersOutcome};
 pub use error::DbError;
 pub use group_mapping::{GroupMapping, NewGroupMapping};
 pub use health_alert::{
