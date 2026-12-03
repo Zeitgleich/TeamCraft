@@ -1381,7 +1381,7 @@ impl ConversationGroup {
     let current = self.calendar_protections()?;
     current.check_change(change, self.conversation_id, space_id, self.epoch())?;
     let signer = signed.verify(directory)?.user_id();
-    match authority.space_admin(signer, space_id) {
+    match authority.space_admin(signer, space_id, change.roster_version) {
       Standing::Confirmed => {},
       Standing::Unknown => return Err(MlsError::CalendarRosterNeeded(signer)),
       Standing::Refused => return Err(MlsError::CalendarProtectionRefused(signer)),

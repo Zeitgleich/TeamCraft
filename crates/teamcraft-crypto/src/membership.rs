@@ -87,11 +87,13 @@ pub trait MembershipAuthority {
     Standing::Unknown
   }
 
-  /// Whether the user is an admin of the space by its newest signed roster this device holds
-  /// (docs/calendar.md §5.1: who may switch a team calendar's protection). `Unknown` while it can't
-  /// be verified: it grants nothing.
-  fn space_admin(&self, user_id: UserId, space_id: SpaceId) -> Standing {
-    let _ = (user_id, space_id);
+  /// Whether the user was an admin of the space in the signed roster at `roster_version`, the one
+  /// a team calendar's protection change names (docs/calendar.md §5.1). Judged as of that version,
+  /// also by a device holding a newer roster (from its record of admin tenures), so every member
+  /// decides alike. `Unknown` while the device can't tell (it holds an older roster, or none that
+  /// verifies): read it first; it grants nothing.
+  fn space_admin(&self, user_id: UserId, space_id: SpaceId, roster_version: u64) -> Standing {
+    let _ = (user_id, space_id, roster_version);
     Standing::Unknown
   }
 

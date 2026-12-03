@@ -3577,6 +3577,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     let mut authority = WorkspaceAuthority::new(members, admins, workspace.policy.admin_self_join.clone())
       .with_roster(roster)
       .with_calendar_caldav(&workspace.policy.calendar_caldav, workspace.policy_version)
+      .with_admin_tenures(&workspace.admin_history)
       .with_guests(guests)
       .with_signed_channel_admins(maybe_signed_admins)
       .for_public_channel(is_public_channel)

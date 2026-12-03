@@ -316,7 +316,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     protection: CalendarProtection,
     counter: u64,
   ) -> Result<SignedTeamProtectionChange, CoreError> {
-    let policy_version = self.workspace()?.policy_version;
+    let workspace = self.workspace()?;
     let epoch = self.group_or_error(conversation)?.epoch();
     Ok(
       TeamProtectionChange {
@@ -326,7 +326,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         protection,
         counter,
         signed_for_epoch: epoch,
-        policy_version,
+        policy_version: workspace.policy_version,
+        roster_version: workspace.roster.version,
       }
       .sign(&self.account.device, self.account.certificate.clone())
       .map_err(MlsError::from)?,

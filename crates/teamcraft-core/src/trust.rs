@@ -65,6 +65,18 @@ pub(crate) struct WorkspaceAuthority {
   maybe_vouched_in_space: Option<HashSet<crypto::UserId>>,
   /// The verified policy's `calendar_caldav`; `None` without one (docs/calendar.md §5.1).
   maybe_calendar_caldav: Option<HeldCaldavPolicy>,
+  /// The admins' tenures this device recorded, to judge a signer as of an older roster version.
+  admin_tenures: Vec<TenureSpan>,
+  /// Whether the tenures go back to the start of the roster log.
+  is_tenure_history_complete: bool,
+}
+
+/// One admin tenure: from the roster version that began it to the one that ended it.
+#[derive(Clone, Copy, Debug)]
+struct TenureSpan {
+  user: crypto::UserId,
+  maybe_from_version: Option<u64>,
+  maybe_until_version: Option<u64>,
 }
 
 /// The verified roster behind [`WorkspaceAuthority`]'s admins.
@@ -175,7 +187,25 @@ impl WorkspaceAuthority {
       maybe_roster: None,
       maybe_vouched_in_space: None,
       maybe_calendar_caldav: None,
+      admin_tenures: Vec::new(),
+      is_tenure_history_complete: false,
     }
+  }
+
+  /// The admin tenures the device recorded, so a team calendar's protection change is judged as of
+  /// the roster version it names (docs/calendar.md §5.1), also on a newer roster.
+  pub(crate) fn with_admin_tenures(mut self, history: &crate::workspace::AdminHistory) -> Self {
+    self.admin_tenures = history
+      .tenures
+      .iter()
+      .map(|tenure| TenureSpan {
+        user: convert::user(tenure.user_id),
+        maybe_from_version: tenure.maybe_from_version,
+        maybe_until_version: tenure.maybe_until.as_ref().map(|until| until.version),
+      })
+      .collect();
+    self.is_tenure_history_complete = history.is_complete;
+    self
   }
 
   /// A space's members group (docs/calendar.md §5.2): its members are the space's members who
@@ -328,8 +358,43 @@ impl MembershipAuthority for WorkspaceAuthority {
   /// Space admins aren't signed facts (e2ee.md §4.6, "Moderators, members, space admins …"): only
   /// a workspace owner or admin of the fresh verified roster counts as one for a team calendar's
   /// protection (docs/calendar.md §5.1), so the server can't make anybody one.
-  fn space_admin(&self, user_id: crypto::UserId, _space_id: crypto::SpaceId) -> Standing {
-    self.workspace_signer(user_id, 0, Judged::Newest)
+  ///
+  /// Judged as of `roster_version`, the one the change names: on that roster by the admins it
+  /// lists, on a newer one by the tenures recorded (an admin demoted since still counts for what
+  /// they signed before), never on an older one (`Unknown`: read the roster first).
+  fn space_admin(
+    &self,
+    user_id: crypto::UserId,
+    _space_id: crypto::SpaceId,
+    roster_version: u64,
+  ) -> Standing {
+    let Some(roster) = self.maybe_roster.filter(|roster| roster.is_fresh) else {
+      return Standing::Unknown;
+    };
+    if roster_version > roster.version {
+      return Standing::Unknown;
+    }
+    if roster_version == roster.version {
+      return if self.admins.contains(&user_id) {
+        Standing::Confirmed
+      } else {
+        Standing::Refused
+      };
+    }
+    let was_admin_then = self.admin_tenures.iter().any(|tenure| {
+      tenure.user == user_id
+        && tenure
+          .maybe_from_version
+          .is_none_or(|from| from <= roster_version)
+        && tenure
+          .maybe_until_version
+          .is_none_or(|until| roster_version < until)
+    });
+    match (was_admin_then, self.is_tenure_history_complete) {
+      (true, _) => Standing::Confirmed,
+      (false, true) => Standing::Refused,
+      (false, false) => Standing::Unknown,
+    }
   }
 
   fn calendar_caldav(&self) -> Option<HeldCaldavPolicy> {
@@ -399,6 +464,53 @@ mod tests {
   use teamcraft_proto::{Id, Snowflake};
 
   use super::*;
+
+  /// docs/calendar.md §5.1 (follow-up of crypto review 2): a team calendar's protection change is
+  /// judged as of the roster version it names, so an admin demoted since counts for what they
+  /// signed before on a device holding the newer roster, and a newer version than held is unknown.
+  #[test]
+  fn a_space_admin_is_judged_as_of_the_roster_version_named() {
+    use crate::workspace::{AdminHistory, AdminTenure, TenureEnd};
+    let current = UserId::from_snowflake(Snowflake::new(1).unwrap());
+    let demoted = UserId::from_snowflake(Snowflake::new(2).unwrap());
+    let space = crypto::SpaceId::new(9);
+    let tenure = |user: UserId, from: u64, maybe_until: Option<u64>| AdminTenure {
+      user_id: user,
+      identity_key: teamcraft_proto::Base64Bytes::new(vec![0; 32]),
+      is_owner: false,
+      maybe_from_ms: None,
+      maybe_from_version: Some(from),
+      maybe_until: maybe_until.map(|version| TenureEnd {
+        version,
+        maybe_at_ms: None,
+      }),
+    };
+    let history = AdminHistory {
+      is_complete: true,
+      tenures: vec![tenure(current, 1, None), tenure(demoted, 1, Some(5))],
+      ..AdminHistory::default()
+    };
+    let authority = WorkspaceAuthority::new(Vec::new(), [current], AdminSelfJoin::Visible)
+      .with_roster(RosterStanding {
+        version: 5,
+        is_fresh: true,
+      })
+      .with_admin_tenures(&history);
+    let (current, demoted) = (convert::user(current), convert::user(demoted));
+    assert_eq!(authority.space_admin(demoted, space, 4), Standing::Confirmed);
+    assert_eq!(authority.space_admin(demoted, space, 5), Standing::Refused);
+    assert_eq!(authority.space_admin(current, space, 5), Standing::Confirmed);
+    assert_eq!(authority.space_admin(current, space, 6), Standing::Unknown);
+    let partial = AdminHistory {
+      is_complete: false,
+      ..history
+    };
+    let authority = authority.with_admin_tenures(&partial);
+    assert_eq!(
+      authority.space_admin(crypto::UserId::new(3), space, 4),
+      Standing::Unknown
+    );
+  }
 
   /// e2ee.md §4.6.5, check 4 and D4: a workspace signer of an anchor is an admin of a fresh roster
   /// at least as new as the one named; nothing is known without a roster.

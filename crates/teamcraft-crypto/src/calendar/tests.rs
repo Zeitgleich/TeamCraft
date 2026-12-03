@@ -908,6 +908,7 @@ mod protection {
       counter: 1,
       signed_for_epoch: 4,
       policy_version: 1,
+      roster_version: 1,
     };
     empty.check_change(&change, conversation, space, 5).unwrap();
     let changed = empty.with_change(&change);

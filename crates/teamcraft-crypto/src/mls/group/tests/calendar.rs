@@ -11,6 +11,7 @@ use crate::ids::{CalendarId, SpaceId};
 const SPACE: SpaceId = SpaceId::new(5);
 const CALENDAR: CalendarId = CalendarId::new(77);
 const POLICY_VERSION: u64 = 3;
+const ROSTER_VERSION: u64 = 4;
 
 #[test]
 fn the_anchor_names_the_space_and_verifies_only_for_it() {
@@ -174,6 +175,8 @@ fn a_channel_group_takes_no_calendar_protection() {
     maybe_policy: Some(CaldavPolicy::Allowed),
     policy_version: POLICY_VERSION,
     is_unread: false,
+    roster_version: ROSTER_VERSION,
+    maybe_demoted_at: None,
   };
   let anchor = found(&alice, AnchorKind::Channel);
   let mut group = ConversationGroup::create_anchored(
@@ -285,6 +288,48 @@ fn an_unread_roster_or_an_older_policy_asks_for_a_read_not_a_refusal() {
   );
 }
 
+/// Follow-up of review 2: an admin demoted a moment ago commits on the roster they held; a member
+/// holding the newer roster judges as of the version the change names and takes it like the
+/// others; a member holding an older roster reads it first; a change naming a roster without the
+/// signer as admin is refused.
+#[test]
+fn a_change_is_judged_as_of_the_roster_version_it_names() {
+  for (held, maybe_demoted_at, is_expected) in [
+    (ROSTER_VERSION + 1, Some(ROSTER_VERSION + 1), "accepted"),
+    (ROSTER_VERSION - 1, None, "roster needed"),
+    (ROSTER_VERSION, Some(ROSTER_VERSION), "refused"),
+  ] {
+    let mut world = SpaceWorld::new(Some(CaldavPolicy::Allowed));
+    let signed = world.alice_change(CalendarProtection::ServerReadable, 1);
+    let commit = world.alice_raw_commit(&signed);
+    world.authority.roster_version = held;
+    world.authority.maybe_demoted_at = maybe_demoted_at;
+    let result = world.carol_processes(&commit);
+    match is_expected {
+      "accepted" => {
+        result.unwrap();
+        assert_eq!(
+          world
+            .carol_group
+            .calendar_protections()
+            .unwrap()
+            .get(CALENDAR)
+            .protection,
+          CalendarProtection::ServerReadable
+        );
+      },
+      "roster needed" => assert!(
+        matches!(result, Err(MlsError::CalendarRosterNeeded(_))),
+        "{result:?}"
+      ),
+      _ => assert!(
+        matches!(result, Err(MlsError::CalendarProtectionRefused(_))),
+        "{result:?}"
+      ),
+    }
+  }
+}
+
 /// Alice (space admin) founded the space's members group and added Carol (a member).
 struct SpaceWorld {
   alice: Client,
@@ -305,6 +350,8 @@ impl SpaceWorld {
       maybe_policy,
       policy_version: POLICY_VERSION,
       is_unread: false,
+      roster_version: ROSTER_VERSION,
+      maybe_demoted_at: None,
     };
     let anchor = found(&alice, AnchorKind::SpaceMembers { space_id: SPACE });
     let mut alice_group = ConversationGroup::create_anchored(
@@ -398,6 +445,31 @@ impl SpaceWorld {
     output.commit
   }
 
+  /// Alice commits the change without TeamCraft's checks (as a device judging on an older roster
+  /// would): only the members' verdict is tested.
+  fn alice_raw_commit(&mut self, signed: &SignedTeamProtectionChange) -> Vec<u8> {
+    let protections = self
+      .alice_group
+      .calendar_protections()
+      .unwrap()
+      .with_change(signed.unverified());
+    let extensions = with_calendar_protections(
+      self.alice_group.group.extensions(),
+      protections.to_bytes().unwrap(),
+    )
+    .unwrap();
+    let mut aad = CALENDAR_PROTECTION_AAD_MAGIC.to_vec();
+    aad.extend_from_slice(&signed.to_bytes().unwrap());
+    self.alice_group.group.set_aad(aad);
+    let output = self
+      .alice_group
+      .stage_context_commit(&self.alice.provider, &self.alice.user.device, extensions)
+      .unwrap();
+    self.alice_group.group.set_aad(Vec::new());
+    self.alice_group.discard_commit(&self.alice.provider).unwrap();
+    output.commit
+  }
+
   fn alice_processes(&mut self, message: &[u8]) -> Result<GroupEvent, MlsError> {
     self
       .alice_group
@@ -418,6 +490,10 @@ struct SpaceAuthority {
   maybe_policy: Option<CaldavPolicy>,
   policy_version: u64,
   is_unread: bool,
+  /// The newest roster this device holds.
+  roster_version: u64,
+  /// The roster that took the admins off (their tenure ended there).
+  maybe_demoted_at: Option<u64>,
 }
 
 impl MembershipAuthority for SpaceAuthority {
@@ -429,10 +505,14 @@ impl MembershipAuthority for SpaceAuthority {
     Standing::Refused
   }
 
-  fn space_admin(&self, user_id: UserId, space_id: SpaceId) -> Standing {
-    if self.is_unread {
+  fn space_admin(&self, user_id: UserId, space_id: SpaceId, roster_version: u64) -> Standing {
+    let was_admin_then = self.admins.contains(&user_id)
+      && self
+        .maybe_demoted_at
+        .is_none_or(|demoted| roster_version < demoted);
+    if self.is_unread || roster_version > self.roster_version {
       Standing::Unknown
-    } else if space_id == SPACE && self.admins.contains(&user_id) {
+    } else if space_id == SPACE && was_admin_then {
       Standing::Confirmed
     } else {
       Standing::Refused
@@ -456,6 +536,7 @@ fn change(protection: CalendarProtection, counter: u64, epoch: u64) -> TeamProte
     counter,
     signed_for_epoch: epoch,
     policy_version: POLICY_VERSION,
+    roster_version: ROSTER_VERSION,
   }
 }
 

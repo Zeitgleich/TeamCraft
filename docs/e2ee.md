@@ -5925,9 +5925,11 @@ protection. A team calendar's protection is a group context extension of the mem
 protection and counter, required of every leaf of a members group. Only a commit with one group context
 extensions proposal changes it, carrying a signed change (`TCCP` and the change in the authenticated
 data; label `TeamCraft-v1 calendar protection change`) for the next counter, signed for an epoch at most
-32 before, naming the workspace policy version the signer judged by. Members accept it only if the
-signer is a workspace owner or admin of the fresh verified roster (space admins are no signed facts,
-§4.6) and, for `server_readable`, the policy allows it: judged by a member holding exactly that
+32 before, naming the workspace policy version the signer judged by and the roster version that made
+the signer an admin. Members accept it only if the signer was a workspace owner or admin of the
+verified roster at that version (space admins are no signed facts, §4.6): judged on that roster, or on
+a newer one by the admin tenures the device recorded, so an admin demoted a moment ago counts for what
+they signed before on every member alike; a member holding an older roster reads it first. And, for `server_readable`, the policy allows it: judged by a member holding exactly that
 version; one holding an older one (or none) reads the policy first; one holding a newer one takes the
 signer's judgement, since what goes to the server follows the policy in force anyway. Switching back to
 `encrypted` needs no policy. A real refusal leaves the device in its epoch. The app reads the roster and

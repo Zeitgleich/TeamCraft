@@ -114,6 +114,10 @@ pub struct TeamProtectionChange {
   /// The version of the signed workspace policy whose `calendar_caldav` the signer judged by
   /// (crypto review 2, point 3): members holding an older one read the policy before judging.
   pub policy_version: u64,
+  /// The version of the signed roster that made the signer an admin, as the signer held it: the
+  /// signer is judged as of this version (like an anchor's), so a member holding a newer roster
+  /// doesn't refuse what the others accept.
+  pub roster_version: u64,
 }
 
 /// A [`TeamProtectionChange`] with its signer's certificate and device signature: the
