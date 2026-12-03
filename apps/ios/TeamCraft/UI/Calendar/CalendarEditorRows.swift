@@ -157,9 +157,9 @@ private struct TitleSection: View {
           .textCase(nil)
           .foregroundStyle(Theme.textMuted)
       }
-      .accessibilityHint(Text("calendar_editor_zone_change"))
+      // The error, when there is one, is the hint VoiceOver reads (forms.md).
+      .accessibilityHint(errors[.zone].map { Text($0.message) } ?? Text("calendar_editor_zone_change"))
       .accessibilityFocused(accessibilityFocused, equals: .zone)
-      .fieldError(errors[.zone]?.message)
       .id(EditorField.zone)
       FieldMessage(maybeError: errors[.zone]?.message).textCase(nil)
     }
