@@ -370,7 +370,20 @@ fn CalendarHeader(shown: Memo<ShownDays>) -> impl IntoView {
   let state = use_app_state();
   let i18n = use_i18n();
   let ctx = expect_context::<CalendarCtx>();
-  let title = Memo::new(move |_| range_title(&shown.get(), ctx.kind.get(), ctx, i18n));
+  let title =
+    Memo::new(move |_| range_title(&shown.get(), ctx.kind.get(), ctx, i18n, CalendarLabel::MonthDay));
+  // Where the header is short of room the months are abbreviated, and where it is tight the range
+  // is all digits ("30.11.–4.12.26"), instead of the range being cut off.
+  let short_title = Memo::new(move |_| {
+    range_title(
+      &shown.get(),
+      ctx.kind.get(),
+      ctx,
+      i18n,
+      CalendarLabel::MonthDayShort,
+    )
+  });
+  let tiny_title = Memo::new(move |_| numeric_range_title(&shown.get(), ctx.kind.get(), ctx, i18n));
   let step = move |is_forward: bool| {
     ctx
       .anchor
@@ -391,7 +404,7 @@ fn CalendarHeader(shown: Memo<ShownDays>) -> impl IntoView {
         <button type="button" class="icon-btn" aria-label=move || i18n.t(on_key) title=move || i18n.t(on_key) on:click=move |_| step(true)>
           <Icon name=IconName::ChevronRight />
         </button>
-        <RangePicker title=title />
+        <RangePicker title=title short_title=short_title tiny_title=tiny_title />
       </div>
       <span class="grow"></span>
       <div class="cal-actions">
@@ -421,7 +434,13 @@ fn match_step_keys() -> (&'static str, &'static str) {
 }
 
 /// "30 November – 4 December 2026", "December 2026" or "Thursday, 3 December 2026".
-fn range_title(shown: &ShownDays, kind: CalendarViewKind, ctx: CalendarCtx, i18n: I18n) -> String {
+fn range_title(
+  shown: &ShownDays,
+  kind: CalendarViewKind,
+  ctx: CalendarCtx,
+  i18n: I18n,
+  day_label: CalendarLabel,
+) -> String {
   let zone = ctx.zone();
   let locale = i18n.locale().tag();
   let at = |day: Date| day_start_ms(day, &zone);
@@ -436,11 +455,8 @@ fn range_title(shown: &ShownDays, kind: CalendarViewKind, ctx: CalendarCtx, i18n
       i18n.t_with(
         "calendar-range",
         &[
-          (
-            "from",
-            &format_calendar(at(shown.first), CalendarLabel::MonthDay, locale),
-          ),
-          ("to", &format_calendar(at(last), CalendarLabel::MonthDay, locale)),
+          ("from", &format_calendar(at(shown.first), day_label, locale)),
+          ("to", &format_calendar(at(last), day_label, locale)),
           ("year", &last.year().to_string()),
         ],
       )
@@ -448,9 +464,25 @@ fn range_title(shown: &ShownDays, kind: CalendarViewKind, ctx: CalendarCtx, i18n
   }
 }
 
+/// The shown range in digits: "30.11.–4.12.26", "3.12.26" (a day) or the month as it is.
+fn numeric_range_title(shown: &ShownDays, kind: CalendarViewKind, ctx: CalendarCtx, i18n: I18n) -> String {
+  let zone = ctx.zone();
+  let locale = i18n.locale().tag();
+  let at = |day: Date| day_start_ms(day, &zone);
+  match kind {
+    CalendarViewKind::Day => format_calendar(at(shown.first), CalendarLabel::NumericDate, locale),
+    CalendarViewKind::Month => range_title(shown, kind, ctx, i18n, CalendarLabel::MonthDayShort),
+    CalendarViewKind::WorkWeek | CalendarViewKind::Week | CalendarViewKind::Agenda => format!(
+      "{}\u{2013}{}",
+      format_calendar(at(shown.first), CalendarLabel::NumericDay, locale),
+      format_calendar(at(shown.last()), CalendarLabel::NumericDate, locale)
+    ),
+  }
+}
+
 /// The shown range as a button that opens a date picker.
 #[component]
-fn RangePicker(title: Memo<String>) -> impl IntoView {
+fn RangePicker(title: Memo<String>, short_title: Memo<String>, tiny_title: Memo<String>) -> impl IntoView {
   let i18n = use_i18n();
   let ctx = expect_context::<CalendarCtx>();
   let is_open = RwSignal::new(false);
@@ -473,7 +505,11 @@ fn RangePicker(title: Memo<String>) -> impl IntoView {
         title=move || i18n.t("calendar-pick-date")
         on:click=move |_| is_open.update(|open| *open = !*open)
       >
-        <h1 class="cal-range" aria-live="polite">{move || title.get()}</h1>
+        <h1 class="cal-range" aria-live="polite">
+          <span class="cal-range-long">{move || title.get()}</span>
+          <span class="cal-range-short">{move || short_title.get()}</span>
+          <span class="cal-range-tiny">{move || tiny_title.get()}</span>
+        </h1>
         <Icon name=IconName::ChevronDown />
       </button>
       <Show when=move || is_open.get() fallback=|| ()>

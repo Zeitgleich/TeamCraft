@@ -82,9 +82,39 @@
   display: flex;
 }
 
+.cal-range-short,
+.cal-range-tiny {
+  display: none;
+}
+
 @container cal (max-width: 900px) {
   .cal-view-name {
     display: none;
+  }
+}
+
+@container cal (max-width: 1000px) {
+  .cal-range-long {
+    display: none;
+  }
+
+  .cal-range-short {
+    display: inline;
+  }
+
+  /* New event keeps its + and menu arrow; its words are the tooltip. */
+  .cal-new-main .cal-new-label {
+    display: none;
+  }
+}
+
+@container cal (max-width: 760px) {
+  .cal-range-short {
+    display: none;
+  }
+
+  .cal-range-tiny {
+    display: inline;
   }
 }
 
@@ -108,10 +138,6 @@
   .cal-actions {
     flex: 1 1 100%;
     justify-content: flex-end;
-  }
-
-  .cal-new-main .cal-new-label {
-    display: none;
   }
 }
 

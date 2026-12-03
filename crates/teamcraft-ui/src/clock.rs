@@ -216,6 +216,12 @@ pub enum CalendarLabel {
   Month,
   /// "3 December": a day in a range ("30 November – 4 December 2026").
   MonthDay,
+  /// "3 Dec": a day in a range where room is short ("30 Nov – 4 Dec 2026").
+  MonthDayShort,
+  /// "3.12." / "12/3": a day in all digits, for the tightest headers.
+  NumericDay,
+  /// "3.12.26" / "12/3/26": the same with the year's last two digits.
+  NumericDate,
   /// "Thursday, 3 December 2026": the day view's title and what screen readers read.
   FullDay,
 }
@@ -238,6 +244,24 @@ pub fn format_calendar(ts: TimestampMs, label: CalendarLabel, locale: &str) -> S
         locale,
         Format::CalendarMonthDay,
         &[("month", "long"), ("day", "numeric")],
+      ),
+      CalendarLabel::MonthDayShort => formatted(
+        ts,
+        locale,
+        Format::CalendarMonthDayShort,
+        &[("month", "short"), ("day", "numeric")],
+      ),
+      CalendarLabel::NumericDay => formatted(
+        ts,
+        locale,
+        Format::CalendarNumericDay,
+        &[("month", "numeric"), ("day", "numeric")],
+      ),
+      CalendarLabel::NumericDate => formatted(
+        ts,
+        locale,
+        Format::CalendarNumericDate,
+        &[("month", "numeric"), ("day", "numeric"), ("year", "2-digit")],
       ),
       CalendarLabel::FullDay => formatted(
         ts,
@@ -262,7 +286,10 @@ pub fn format_calendar(ts: TimestampMs, label: CalendarLabel, locale: &str) -> S
         [usize::try_from(local_day(ts).rem_euclid(7)).unwrap_or(0)]
       .to_owned(),
       CalendarLabel::Month => format!("{year}-{month:02}"),
-      CalendarLabel::MonthDay => format!("{month:02}-{day:02}"),
+      CalendarLabel::MonthDay | CalendarLabel::MonthDayShort | CalendarLabel::NumericDay => {
+        format!("{month:02}-{day:02}")
+      },
+      CalendarLabel::NumericDate => format!("{:02}-{month:02}-{day:02}", year.rem_euclid(100)),
       CalendarLabel::FullDay => format!("{year}-{month:02}-{day:02}"),
     }
   }
@@ -281,6 +308,9 @@ enum Format {
   CalendarWeekday,
   CalendarMonth,
   CalendarMonthDay,
+  CalendarMonthDayShort,
+  CalendarNumericDay,
+  CalendarNumericDate,
   CalendarFullDay,
 }
 
