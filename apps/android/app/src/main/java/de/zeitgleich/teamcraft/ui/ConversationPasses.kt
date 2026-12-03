@@ -29,6 +29,7 @@ suspend fun <R : Any> runConversationPasses(
       quickPass()
       return@collect
     }
-    maybeRead = maybeRevision?.takeIf { fullPass() }
+    val isRead = fullPass()
+    maybeRead = maybeRevision.takeIf { isRead }
   }
 }
