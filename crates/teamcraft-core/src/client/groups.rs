@@ -1851,6 +1851,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
           self.note_anchor_inside(conversation, &directory)?;
         }
         self.note_member_changes(conversation, &before, &update)?;
+        self.note_space_member_changes(conversation, &update)?;
         // Never silent (admin.md §2.4): told from the commit just verified, not from a message.
         let after = self.group_or_error(conversation)?.members()?;
         self.note_admin_joins(
@@ -1917,7 +1918,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
 
   /// Founds the MLS group of a channel this device created, with a first content key, and with
   /// its signed anchor in the group context if there is one (e2ee.md §4.6.5).
-  fn found_group_anchored(
+  pub(super) fn found_group_anchored(
     &mut self,
     conversation: ConversationId,
     maybe_anchor: Option<&ChannelAnchor>,
@@ -2023,6 +2024,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       (&source, action)
       && signed.signer_user() == user_id
       && history != HistoryShare::FromJoin
+      && !self.joins_with_full_history(conversation)?
     {
       // Somebody added themselves and signed the past for themselves: only a member who chooses
       // to share it adds somebody with full history (e2ee.md §4.7).
@@ -3540,7 +3542,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     let maybe_organizer = maybe_response
       .as_ref()
       .and_then(|response| response.maybe_organizer_user_id);
-    let is_public_channel = maybe_response.is_some_and(|response| {
+    let is_public_channel = maybe_response.as_ref().is_some_and(|response| {
       response.kind == ConversationKind::Channel
         && response.visibility == teamcraft_proto::ConversationVisibility::Public
         && !response.is_archived
@@ -3566,8 +3568,12 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     // Signed channel roles, once the channel has any (e2ee.md §4.6.1); never the server's list.
     let role_state = self.channel_role_state(conversation)?;
     let maybe_signed_admins = role_state.is_signed().then(|| role_state.admins());
+    let is_space_members = maybe_response
+      .as_ref()
+      .is_some_and(|response| response.kind == ConversationKind::SpaceMembers);
     let mut authority = WorkspaceAuthority::new(members, admins, workspace.policy.admin_self_join.clone())
       .with_roster(roster)
+      .with_calendar_caldav(&workspace.policy.calendar_caldav)
       .with_guests(guests)
       .with_signed_channel_admins(maybe_signed_admins)
       .for_public_channel(is_public_channel)
@@ -3601,6 +3607,18 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       None if is_meeting_by_server => Some(maybe_organizer.into_iter().collect()),
       None => None,
     };
+    if is_space_members {
+      // Only those the signed roster vouches for are no guests (docs/calendar.md §4.2).
+      let vouched: Vec<UserId> = workspace
+        .roster
+        .members
+        .iter()
+        .map(|member| member.user_id)
+        .chain(workspace.roster.provider_marks.keys().copied())
+        .filter(|user| workspace.vouches_for_member(*user))
+        .collect();
+      authority = authority.for_space_members(vouched);
+    }
     if let Some(vouched) = maybe_vouched {
       // The admitters the organizer signed let guests in besides (#1103).
       authority = authority

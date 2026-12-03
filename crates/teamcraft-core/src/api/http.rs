@@ -25,8 +25,8 @@ use teamcraft_proto::{
   PostMlsCommitRequest, PostMlsCommitResponse, PostMlsMessageRequest, PutKeyBagRequest,
   RegisterDeviceRequest, ScheduleMessageRequest, ScheduledMessageId, ScheduledMessageResponse,
   SearchUsersResponse, SendMessageRequest, SendScheduledMessageResponse, SpaceId, SpaceMemberResponse,
-  UpdateScheduledMessageRequest, UpdateSpaceMemberRequest, UploadIdentityKeyRequest,
-  UploadKeyPackagesRequest, UserId, UserSummary,
+  SpaceMembersGroupResponse, UpdateScheduledMessageRequest, UpdateSpaceMemberRequest,
+  UploadIdentityKeyRequest, UploadKeyPackagesRequest, UserId, UserSummary,
 };
 use teamcraft_proto::{AdminJoinRequestResponse, ListAdminJoinRequestsResponse};
 use teamcraft_proto::{
@@ -823,6 +823,12 @@ impl<T: AccessTokenSource> ServerApi for HttpServerApi<T> {
   ) -> Result<ConversationResponse, ApiError> {
     self
       .send_json(Method::POST, &format!("/spaces/{space}/channels"), request)
+      .await
+  }
+
+  async fn ensure_space_members_group(&self, space: SpaceId) -> Result<SpaceMembersGroupResponse, ApiError> {
+    self
+      .send_json(Method::PUT, &format!("/spaces/{space}/members-group"), &())
       .await
   }
 

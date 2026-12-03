@@ -3,12 +3,13 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+use teamcraft_crypto::calendar::CaldavPolicy;
 use teamcraft_crypto::channel_anchor::{Judged, Standing};
 use teamcraft_crypto::device_list::VerifiedDeviceList;
 use teamcraft_crypto::identity::{IdentityPublicKey, VerifiedDevice};
 use teamcraft_crypto::ids as crypto;
 use teamcraft_crypto::membership::{IdentityDirectory, MembershipAction, MembershipAuthority};
-use teamcraft_proto::{AdminSelfJoin, UserId};
+use teamcraft_proto::{AdminSelfJoin, CalendarCaldavPolicy, UserId};
 
 use crate::convert;
 use crate::records::PinnedIdentity;
@@ -59,6 +60,11 @@ pub(crate) struct WorkspaceAuthority {
   /// The version of the verified roster `admins` comes from, and whether it is fresh: what a
   /// workspace signer of a channel anchor is judged on (e2ee.md §4.6.5, check 4, D4).
   maybe_roster: Option<RosterStanding>,
+  /// In a space's members group (docs/calendar.md §5.2): the users the signed roster vouches for.
+  /// Only they get in, by themselves or added by a member; nobody else manages anybody.
+  maybe_vouched_in_space: Option<HashSet<crypto::UserId>>,
+  /// The verified policy's `calendar_caldav`; `None` without one (docs/calendar.md §5.1).
+  maybe_calendar_caldav: Option<CaldavPolicy>,
 }
 
 /// The verified roster behind [`WorkspaceAuthority`]'s admins.
@@ -167,7 +173,28 @@ impl WorkspaceAuthority {
       maybe_signed_channel_admins: None,
       is_before_v1_0_9: false,
       maybe_roster: None,
+      maybe_vouched_in_space: None,
+      maybe_calendar_caldav: None,
     }
+  }
+
+  /// A space's members group (docs/calendar.md §5.2): its members are the space's members who
+  /// aren't guests, and only the signed roster says who isn't one (e2ee.md §4.3). A user it
+  /// vouches for may add themselves or be added; anybody else is neither added nor manages.
+  pub(crate) fn for_space_members(mut self, vouched: impl IntoIterator<Item = UserId>) -> Self {
+    self.maybe_vouched_in_space = Some(vouched.into_iter().map(convert::user).collect());
+    self
+  }
+
+  /// The verified policy's rule for making calendars readable by the server, which team calendar
+  /// protection commits are held to. A value this version doesn't know allows nothing.
+  pub(crate) fn with_calendar_caldav(mut self, policy: &CalendarCaldavPolicy) -> Self {
+    self.maybe_calendar_caldav = Some(match policy {
+      CalendarCaldavPolicy::Allowed => CaldavPolicy::Allowed,
+      CalendarCaldavPolicy::TeamCalendarsOnly => CaldavPolicy::TeamCalendarsOnly,
+      CalendarCaldavPolicy::Forbidden | CalendarCaldavPolicy::Unknown(_) => CaldavPolicy::Forbidden,
+    });
+    self
   }
 
   /// The verified roster the admins come from. Without one, nobody is a workspace signer of an
@@ -235,6 +262,9 @@ impl MembershipAuthority for WorkspaceAuthority {
     _conversation_id: crypto::ConversationId,
     action: &MembershipAction,
   ) -> bool {
+    if let Some(vouched) = &self.maybe_vouched_in_space {
+      return space_members_may(vouched, &self.admins, actor, action);
+    }
     let is_unvouched = self
       .maybe_vouched_in_meeting
       .as_ref()
@@ -292,6 +322,35 @@ impl MembershipAuthority for WorkspaceAuthority {
       (false, Judged::Newest) => Standing::Refused,
       (false, Judged::AsNamed) => Standing::Unknown,
     }
+  }
+
+  /// Space admins aren't signed facts (e2ee.md §4.6, "Moderators, members, space admins …"): only
+  /// a workspace owner or admin of the fresh verified roster counts as one for a team calendar's
+  /// protection (docs/calendar.md §5.1), so the server can't make anybody one.
+  fn space_admin(&self, user_id: crypto::UserId, _space_id: crypto::SpaceId) -> Standing {
+    self.workspace_signer(user_id, 0, Judged::Newest)
+  }
+
+  fn calendar_caldav(&self) -> Option<CaldavPolicy> {
+    self.maybe_calendar_caldav
+  }
+}
+
+/// A change in a space's members group: anybody vouched for joins or is added (never a guest), a
+/// member leaves on their own, and workspace owners and admins remove leavers and guests
+/// (docs/calendar.md §9.3). Nobody else removes anybody: the server's word that someone left the
+/// space is a hint.
+fn space_members_may(
+  vouched: &HashSet<crypto::UserId>,
+  admins: &HashSet<crypto::UserId>,
+  actor: crypto::UserId,
+  action: &MembershipAction,
+) -> bool {
+  match *action {
+    MembershipAction::AddUser { user_id, .. } => vouched.contains(&actor) && vouched.contains(&user_id),
+    MembershipAction::RemoveUser { user_id } | MembershipAction::RemoveDevice { user_id, .. } => {
+      user_id == actor || admins.contains(&actor)
+    },
   }
 }
 

@@ -305,7 +305,12 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         }
         continue;
       }
-      let is_channel = response.maybe_space_id.is_some() && response.kind == ConversationKind::Channel;
+      // Channels, and a space's members group (docs/calendar.md §5.2), are joined with a self-add.
+      let is_channel = response.maybe_space_id.is_some()
+        && matches!(
+          response.kind,
+          ConversationKind::Channel | ConversationKind::SpaceMembers
+        );
       if !is_channel || response.maybe_my_membership.is_none() || response.is_archived {
         continue;
       }
@@ -356,6 +361,10 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   async fn post_self_add(&mut self, response: &ConversationResponse) -> Result<(), CoreError> {
     let conversation = response.id;
     self.post_self_add_change(conversation).await?;
+    if response.kind == ConversationKind::SpaceMembers {
+      // Never shown as a chat: no "joined" line, and it isn't in the channel browser.
+      return Ok(());
+    }
     // Sent once this device has the conversation's keys.
     self.enqueue(
       conversation,
@@ -508,6 +517,10 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       maybe_expires_at: None,
       clears_expiry: false,
     };
+    if request.role == SpaceRole::Guest {
+      // A guest never reads the team calendars: signed out of their group first (calendar.md §9.3).
+      self.remove_from_space_members_group(space, user).await?;
+    }
     self.api.update_space_member(space, user, &request).await?;
     self.refresh_space_roster(space).await
   }
@@ -540,6 +553,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   /// Removes someone from the space; the server also takes them out of its channels, whose
   /// members' clients then remove their devices from the encryption groups (e2ee.md §4.6).
   pub async fn remove_space_member(&mut self, space: SpaceId, user: UserId) -> Result<(), CoreError> {
+    // Out of the team calendars' group in the same run (docs/calendar.md §9.3).
+    self.remove_from_space_members_group(space, user).await?;
     self.api.remove_space_member(space, user).await?;
     self.refresh_space_roster(space).await?;
     self.refresh_spaces().await

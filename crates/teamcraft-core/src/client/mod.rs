@@ -81,6 +81,7 @@ mod server_changes;
 pub(crate) mod server_deletions;
 mod sources;
 mod space_deletion;
+mod space_members;
 mod stickers;
 #[cfg(any(not(target_arch = "wasm32"), feature = "strict-channels"))]
 mod strict_channels;
@@ -114,6 +115,7 @@ pub use bug_reports::BugReportError;
 pub use devices::OwnDeviceCheck;
 #[cfg(feature = "ui")]
 pub(crate) use enroll::{WRAPPED_KEYS_KEY, decode_wrapped_keys};
+pub use space_members::ProtectionCommit;
 #[cfg(feature = "ui")]
 pub(crate) use stickers::sticker_message;
 /// Where the engine records its upload limit for the UI.

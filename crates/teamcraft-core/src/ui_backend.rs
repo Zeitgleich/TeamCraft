@@ -1360,7 +1360,11 @@ impl<S: LocalStore> CoreChatBackend<S> {
   }
 
   pub(crate) fn conversations_raw(&self) -> Vec<ConversationResponse> {
-    self.read(records::list_json(&self.store, Table::Conversations))
+    let mut conversations: Vec<ConversationResponse> =
+      self.read(records::list_json(&self.store, Table::Conversations));
+    // A space's members group is no chat (docs/calendar.md §5.2): nothing in the UI lists it.
+    conversations.retain(|conversation| conversation.kind != ConversationKindProto::SpaceMembers);
+    conversations
   }
 
   /// One conversation as stored: one record, where [`Self::conversations_raw`] decodes all of them

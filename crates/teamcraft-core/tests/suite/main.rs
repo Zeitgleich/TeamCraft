@@ -91,6 +91,7 @@ mod signed_deletions;
 mod single_image;
 mod slow_disk;
 mod snapshot_cache;
+mod space_members_group;
 mod stickers;
 mod store_integrity;
 mod strict_channels;

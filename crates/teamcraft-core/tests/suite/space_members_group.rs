@@ -1,0 +1,117 @@
+//! A space's members group (docs/calendar.md §5.2, e2ee.md §4.15): founded anchored by the device
+//! that made it, joined by the space's members the signed roster vouches for with full history,
+//! and the team calendars' protection as its context, changed by a commit.
+// Test helpers outside `#[test]` functions panic on failure like the tests themselves.
+#![allow(clippy::unwrap_used)]
+
+use crate::common;
+
+use common::{Peer, settle};
+use teamcraft_core::api::fake::FakeServer;
+use teamcraft_core::client::ProtectionCommit;
+use teamcraft_core::workspace::RosterRole;
+use teamcraft_crypto::calendar::CalendarProtection;
+use teamcraft_proto::{CalendarCaldavPolicy, CalendarId, Id, Snowflake, WorkspacePolicy};
+
+#[tokio::test]
+async fn vouched_members_join_and_an_admin_switches_a_team_calendar() {
+  let (server, mut alice, mut bob, mut carol) = space_of_three().await;
+  let space = alice.space().await;
+  let group = alice.client.ensure_space_members_group(space).await.unwrap();
+  assert!(alice.client.has_group(group).unwrap(), "the maker founds it");
+  assert_eq!(
+    bob.client.ensure_space_members_group(space).await.unwrap(),
+    group,
+    "one group per space"
+  );
+  for peer in [&mut bob, &mut carol] {
+    peer.client.full_sync().await.unwrap();
+  }
+  settle(&mut [&mut alice, &mut bob, &mut carol]).await;
+  assert!(bob.client.has_group(group).unwrap(), "the roster vouches for Bob");
+  assert!(
+    !carol.client.has_group(group).unwrap(),
+    "nothing signed says Carol isn't a guest"
+  );
+  assert_eq!(
+    alice
+      .client
+      .calendar_signer_standing(group, bob.client.user_id(), bob.client.device_id())
+      .unwrap()
+      .map(|standing| standing.maybe_removed_epoch),
+    Some(None)
+  );
+
+  let calendar = calendar_id();
+  assert_eq!(
+    alice
+      .client
+      .commit_calendar_protection(group, space, calendar, CalendarProtection::ServerReadable)
+      .await
+      .unwrap(),
+    ProtectionCommit::Committed { counter: 1 }
+  );
+  settle(&mut [&mut alice, &mut bob, &mut carol]).await;
+  let held = bob.client.calendar_protections(group).unwrap();
+  assert_eq!(
+    held
+      .get(teamcraft_crypto::ids::CalendarId::new(
+        u64::try_from(calendar.snowflake().get()).unwrap()
+      ))
+      .protection,
+    CalendarProtection::ServerReadable
+  );
+  assert_eq!(
+    bob
+      .client
+      .commit_calendar_protection(group, space, calendar, CalendarProtection::ServerReadable)
+      .await
+      .unwrap(),
+    ProtectionCommit::Unchanged
+  );
+  drop(server);
+}
+
+#[tokio::test]
+async fn the_signed_policy_can_forbid_readable_calendars() {
+  let (_server, mut alice, mut bob, mut carol) = space_of_three().await;
+  alice
+    .client
+    .publish_policy(WorkspacePolicy {
+      calendar_caldav: CalendarCaldavPolicy::Forbidden,
+      ..WorkspacePolicy::default()
+    })
+    .await
+    .unwrap();
+  settle(&mut [&mut alice, &mut bob, &mut carol]).await;
+  let space = alice.space().await;
+  let group = alice.client.ensure_space_members_group(space).await.unwrap();
+  assert_eq!(
+    alice
+      .client
+      .commit_calendar_protection(group, space, calendar_id(), CalendarProtection::ServerReadable)
+      .await
+      .unwrap(),
+    ProtectionCommit::Refused
+  );
+}
+
+/// Alice owns the workspace, Bob is an admin on the signed roster, Carol is on nobody's list.
+async fn space_of_three() -> (FakeServer, Peer, Peer, Peer) {
+  let server = FakeServer::new();
+  let mut alice = Peer::enroll(&server, "Alice").await;
+  let mut bob = Peer::enroll(&server, "Bob").await;
+  let mut carol = Peer::enroll(&server, "Carol").await;
+  let (alice_id, bob_id) = (alice.client.user_id(), bob.client.user_id());
+  alice
+    .client
+    .publish_roster(&[(alice_id, RosterRole::Owner), (bob_id, RosterRole::Admin)])
+    .await
+    .unwrap();
+  settle(&mut [&mut alice, &mut bob, &mut carol]).await;
+  (server, alice, bob, carol)
+}
+
+fn calendar_id() -> CalendarId {
+  CalendarId::from_snowflake(Snowflake::new(4242).unwrap())
+}

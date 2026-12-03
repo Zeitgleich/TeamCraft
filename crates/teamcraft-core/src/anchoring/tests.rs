@@ -98,14 +98,14 @@ mod entering {
     let world = World::new();
     let floor = world.floor("general", 9);
     assert_eq!(
-      anchor_expectation(CONVERSATION, false, false, None),
+      anchor_expectation(CONVERSATION, false, false, None, None),
       None,
       "nothing pinned or carried"
     );
-    let expected = anchor_expectation(CONVERSATION, true, false, None).expect("pinned: checked");
+    let expected = anchor_expectation(CONVERSATION, true, false, None, None).expect("pinned: checked");
     assert_eq!(expected.kind, ExpectedKind::Channel);
     assert!(
-      anchor_expectation(CONVERSATION, false, true, None).is_some(),
+      anchor_expectation(CONVERSATION, false, true, None, None).is_some(),
       "carried: checked"
     );
     assert_eq!(
@@ -454,7 +454,7 @@ mod meeting_chats {
   fn a_channel_anchor_that_doesnt_verify_still_only_grants_nothing() {
     let world = World::new();
     let anchor = world.found_meeting(&world.founder, MEETING, CONVERSATION);
-    let as_channel = anchor_expectation(CONVERSATION, false, true, None).unwrap();
+    let as_channel = anchor_expectation(CONVERSATION, false, true, None, None).unwrap();
     let result = world.check(&anchor, &as_channel);
     assert!(result.is_err(), "a meeting anchor isn't a channel's");
     assert!(!refuses_meeting_anchor(&as_channel, &result));
@@ -517,6 +517,7 @@ mod meeting_chats {
         meeting_id: meeting,
         organizer: UserId::new(organizer),
       }),
+      None,
     )
     .unwrap()
   }

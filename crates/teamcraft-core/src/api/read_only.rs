@@ -349,6 +349,13 @@ impl<A: ServerApi> ServerApi for ReadOnlyApi<A> {
     self.refused("create_channel")
   }
 
+  fn ensure_space_members_group(
+    &self,
+    _space: SpaceId,
+  ) -> impl Future<Output = Result<SpaceMembersGroupResponse, ApiError>> {
+    self.refused("ensure_space_members_group")
+  }
+
   fn create_dm(
     &self,
     _request: &CreateDmRequest,

@@ -26,9 +26,9 @@ use teamcraft_proto::{
   PutKeyBagRequest, RegisterDeviceRequest, Role, ScheduleMessageRequest, ScheduledHoldReason,
   ScheduledMessageId, ScheduledMessageResponse, SendMessageRequest, SendScheduledMessageResponse,
   SetPresenceRequest, SetReadPositionRequest, Snowflake, SpaceHead, SpaceId, SpaceMemberResponse,
-  SpaceResponse, SpaceRole, SyncHeadsResponse, UnixMillis, UpdateConversationMemberRequest,
-  UpdateScheduledMessageRequest, UploadIdentityKeyRequest, UploadKeyPackagesRequest, UserGroupRoster, UserId,
-  UserKind, UserSummary,
+  SpaceMembersGroupResponse, SpaceResponse, SpaceRole, SyncHeadsResponse, UnixMillis,
+  UpdateConversationMemberRequest, UpdateScheduledMessageRequest, UploadIdentityKeyRequest,
+  UploadKeyPackagesRequest, UserGroupRoster, UserId, UserKind, UserSummary,
 };
 use teamcraft_proto::{AdminJoinRequestChange, AdminJoinRequestResponse, ClientCompatibilityResponse};
 use teamcraft_proto::{
@@ -3763,6 +3763,50 @@ impl ServerApi for FakeServerApi {
         return Err(ApiError::Network("fake answer lost".into()));
       }
       Ok(state.conversation(id)?.view(me))
+    })
+  }
+
+  async fn ensure_space_members_group(&self, space: SpaceId) -> Result<SpaceMembersGroupResponse, ApiError> {
+    self.with(|state, me| {
+      let existing = state.conversations.values().find(|conversation| {
+        conversation.response.kind == ConversationKind::SpaceMembers
+          && conversation.response.maybe_space_id == Some(space)
+      });
+      if let Some(conversation) = existing {
+        return Ok(SpaceMembersGroupResponse {
+          conversation_id: conversation.response.id,
+          is_new: false,
+        });
+      }
+      // Like the server: every member of the space who isn't a guest.
+      let members: Vec<UserId> = state
+        .space_members_answer(space)?
+        .members
+        .into_iter()
+        .filter(|member| {
+          member.role != SpaceRole::Guest && member.user.kind != teamcraft_proto::UserKind::Guest
+        })
+        .map(|member| member.user.id)
+        .collect();
+      if !members.contains(&me) {
+        return Err(ApiError::status(
+          403,
+          ErrorCode::Forbidden,
+          "not a member of the space",
+        ));
+      }
+      let id = state.create_conversation(
+        ConversationKind::SpaceMembers,
+        Some(space),
+        None,
+        HistoryPolicy::Full,
+        &members,
+      );
+      state.publish(members, &GatewayEvent::ConversationUpdate { conversation_id: id });
+      Ok(SpaceMembersGroupResponse {
+        conversation_id: id,
+        is_new: true,
+      })
     })
   }
 

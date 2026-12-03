@@ -143,17 +143,22 @@ impl ParsedAnchor {
 /// group that carries an anchor, or a conversation the user's devices pinned, is checked. A server
 /// that relists a pinned channel as a DM, or a welcome that comes before the conversation's
 /// record, can't skip the check. With `maybe_meeting` the anchor must be the meeting chat's (D10,
-/// #1747), else a channel's.
+/// #1747), with `maybe_space_members` a space's members group's (e2ee.md §4.15), else a channel's.
 pub fn anchor_expectation(
   conversation_id: teamcraft_crypto::ids::ConversationId,
   is_pinned: bool,
   carries_anchor: bool,
   maybe_meeting: Option<MeetingExpectation>,
+  maybe_space_members: Option<teamcraft_crypto::ids::SpaceId>,
 ) -> Option<AnchorExpectation> {
-  let kind = maybe_meeting.map_or(ExpectedKind::Channel, |meeting| ExpectedKind::MeetingChat {
-    meeting_id: meeting.meeting_id,
-    organizer: meeting.organizer,
-  });
+  let kind = match (maybe_meeting, maybe_space_members) {
+    (Some(meeting), _) => ExpectedKind::MeetingChat {
+      meeting_id: meeting.meeting_id,
+      organizer: meeting.organizer,
+    },
+    (None, Some(space_id)) => ExpectedKind::SpaceMembers { space_id },
+    (None, None) => ExpectedKind::Channel,
+  };
   (is_pinned || carries_anchor).then_some(AnchorExpectation {
     conversation_id,
     kind,
@@ -175,6 +180,16 @@ pub fn meeting_named_by(bytes: &[u8]) -> Option<MeetingExpectation> {
       })
     },
     _ => None,
+  }
+}
+
+/// The space a space's members group's anchor names about itself, unverified; `None` for another
+/// kind or an anchor that doesn't parse. Inside a group state, like [`meeting_named_by`].
+pub fn space_members_named_by(bytes: &[u8]) -> Option<teamcraft_crypto::ids::SpaceId> {
+  let anchor = ChannelAnchor::from_bytes(bytes, DEFAULT_MAX_ANCHOR_BYTES).ok()?;
+  match anchor.founding().kind {
+    AnchorKind::SpaceMembers { space_id } => Some(space_id),
+    AnchorKind::Channel | AnchorKind::MeetingChat { .. } => None,
   }
 }
 

@@ -1,0 +1,349 @@
+//! A space's members group (docs/calendar.md §5.2, e2ee.md §4.15): one anchored encryption group of
+//! the space's members who aren't guests, shared by all its team calendars. Never shown as a chat.
+//!
+//! - **Made** on the server by the first device that needs it ([`Client::ensure_space_members_group`]);
+//!   the device whose request made it founds the encryption group, anchored as the space's.
+//! - **Joining:** the server lists every member of the space who isn't a guest; their devices sign
+//!   self-adds with full history (`join_missing_groups`), which the members commit only for users
+//!   the signed roster vouches for (`WorkspaceAuthority::for_space_members`).
+//! - **Leaving:** workspace owners' and admins' devices sign removals of leavers (the leaver run) and
+//!   of people removed from the space or made guests ([`Client::remove_from_space_members_group`]).
+//! - **Team calendar protection** is the group's context ([`Client::commit_calendar_protection`]).
+//! - **Who wrote when:** this device notes from every commit it verifies in which epochs each
+//!   device was a member ([`Client::calendar_signer_standing`]), for judging calendar writers.
+
+use serde::{Deserialize, Serialize};
+use teamcraft_crypto::calendar::{
+  CalendarProtection, SignedTeamProtectionChange, SignerStanding, TeamCalendarProtections,
+  TeamProtectionChange,
+};
+use teamcraft_crypto::mls::{MembershipUpdate, MlsError};
+use teamcraft_proto::{CalendarId, ConversationId, ConversationKind, DeviceId, SpaceId, UserId};
+
+use super::Client;
+use crate::api::ServerApi;
+use crate::convert;
+use crate::error::CoreError;
+use crate::records;
+use crate::store::{LocalStore, Table};
+
+/// Where this device notes the members' epochs of a space's members group, one record per group.
+const MEMBER_SPANS_PREFIX: &str = "space-members-spans/";
+
+/// What came of a team calendar protection commit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProtectionCommit {
+  /// Committed; the group's context holds the protection at this counter.
+  Committed { counter: u64 },
+  /// The context holds this protection already.
+  Unchanged,
+  /// The members wouldn't take it: this user isn't a workspace owner or admin of the fresh signed
+  /// roster, or the signed policy doesn't allow a server-readable calendar.
+  Refused,
+}
+
+/// The epochs each device was a member of a space's members group in, as this device saw them.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct MemberSpans {
+  spans: Vec<MemberSpan>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct MemberSpan {
+  user: UserId,
+  device: DeviceId,
+  joined_epoch: u64,
+  #[serde(rename = "removed_epoch", default, skip_serializing_if = "Option::is_none")]
+  maybe_removed_epoch: Option<u64>,
+}
+
+impl<A: ServerApi, S: LocalStore> Client<A, S> {
+  /// The space's members group, made on the server if it is missing; the device whose request
+  /// made it founds its encryption group, anchored as the space's (e2ee.md §4.15). Other devices
+  /// join it with a self-add on their next sync. Refused for a guest.
+  pub async fn ensure_space_members_group(&mut self, space: SpaceId) -> Result<ConversationId, CoreError> {
+    let answer = self.api.ensure_space_members_group(space).await?;
+    let conversation = answer.conversation_id;
+    let response = self.api.conversation(conversation).await?;
+    if response.kind != ConversationKind::SpaceMembers || response.maybe_space_id != Some(space) {
+      return Err(CoreError::InvalidRequest(
+        "the server named another conversation as the space's members group".into(),
+      ));
+    }
+    records::put_json(
+      &self.store,
+      Table::Conversations,
+      &conversation.to_string(),
+      &response,
+    )?;
+    if answer.is_new && !self.has_group(conversation)? {
+      // Always anchored, whatever the instance's minimum version: the group context carries the
+      // team calendars' protection, which only an anchored members group takes (docs/calendar.md
+      // §5.1), and no app from before calendars knows this kind of conversation anyway.
+      let list_version = self.own_device_list_version().await?;
+      let anchor = self.sign_space_members_founding(conversation, space, list_version)?;
+      self.found_group_anchored(conversation, Some(&anchor))?;
+      Box::pin(self.pin_own_founding(conversation)).await;
+      let epoch = self.group_or_error(conversation)?.epoch();
+      self.note_member_spans(conversation, &[self.own_member_ids()], &[], epoch)?;
+    }
+    Ok(conversation)
+  }
+
+  /// The space's members group as this device knows it from its conversation list.
+  pub fn space_members_group(&self, space: SpaceId) -> Result<Option<ConversationId>, CoreError> {
+    Ok(
+      self
+        .cached_conversations()?
+        .into_values()
+        .find(|conversation| {
+          conversation.kind == ConversationKind::SpaceMembers && conversation.maybe_space_id == Some(space)
+        })
+        .map(|conversation| conversation.id),
+    )
+  }
+
+  /// The team calendars' protections in the group's current context (docs/calendar.md §5.1):
+  /// plaintext goes to the server only while this says `ServerReadable`.
+  pub fn calendar_protections(
+    &mut self,
+    conversation: ConversationId,
+  ) -> Result<TeamCalendarProtections, CoreError> {
+    Ok(self.group_or_error(conversation)?.calendar_protections()?)
+  }
+
+  /// Switches a team calendar's protection by a commit of its group (docs/calendar.md §5.1),
+  /// signed by this device. Only a workspace owner or admin of the fresh signed roster gets it
+  /// through, and only as far as the signed policy's `calendar_caldav` allows: the members check
+  /// both, so the commit isn't even made otherwise. On an epoch conflict it catches up and tries
+  /// again. The server's mirror (`PUT /calendars/{id}/protection`) is the caller's next step.
+  pub async fn commit_calendar_protection(
+    &mut self,
+    conversation: ConversationId,
+    space: SpaceId,
+    calendar: CalendarId,
+    protection: CalendarProtection,
+  ) -> Result<ProtectionCommit, CoreError> {
+    let attempts = self.settings.max_commit_attempts.max(1);
+    for _ in 0..attempts {
+      self.resolve_pending_commit(conversation).await?;
+      let current = self
+        .calendar_protections(conversation)?
+        .get(convert::calendar(calendar));
+      if current.protection == protection {
+        return Ok(ProtectionCommit::Unchanged);
+      }
+      let counter = current.counter.saturating_add(1);
+      let signed = self.sign_protection_change(conversation, space, calendar, protection, counter)?;
+      let users = self
+        .group_or_error(conversation)?
+        .members()?
+        .into_iter()
+        .map(|member| convert::user_from_crypto(member.user_id))
+        .collect::<Result<Vec<_>, _>>()?;
+      let directory = self.trusted_directory(users).await?;
+      let authority = self.group_authority(conversation, self.server_now_ms())?;
+      let group = self
+        .groups
+        .get_mut(&conversation)
+        .ok_or(CoreError::NoGroup(conversation))?;
+      let output = match group.commit_calendar_protection(
+        &self.provider,
+        &self.account.device,
+        &signed,
+        &directory,
+        &authority,
+      ) {
+        Ok(output) => output,
+        Err(MlsError::CalendarProtectionRefused(_)) => return Ok(ProtectionCommit::Refused),
+        Err(error) => return Err(error.into()),
+      };
+      if self.post_commit(conversation, output, &[]).await?.is_some() {
+        return Ok(ProtectionCommit::Committed { counter });
+      }
+      self.sync_mls(conversation).await?;
+    }
+    Err(CoreError::GaveUp {
+      attempts,
+      reason: "other commits kept winning the epoch".into(),
+    })
+  }
+
+  /// Signs the removal of `user` from the space's members group, for a workspace owner or admin
+  /// who removes them from the space or makes them a guest (docs/calendar.md §9.3), before the
+  /// server's change. Nothing to do where this device doesn't know the group or the user isn't in
+  /// its encryption group; anybody else's signature the members wouldn't take.
+  pub async fn remove_from_space_members_group(
+    &mut self,
+    space: SpaceId,
+    user: UserId,
+  ) -> Result<(), CoreError> {
+    let me = self.account.user_id;
+    let Some(conversation) = self.space_members_group(space)? else {
+      return Ok(());
+    };
+    if user == me || !self.workspace()?.is_admin(me) {
+      return Ok(());
+    }
+    if self.has_group(conversation)? && !self.group_users(conversation)?.contains(&user) {
+      return Ok(());
+    }
+    self.admin_remove_member(conversation, user).await
+  }
+
+  /// In which epochs `device` of `user` was a member of the group, as far as this device saw it
+  /// (for [`teamcraft_crypto::calendar::judge_team_writer`]): from the commits it verified; a
+  /// member already in the group when this device came in counts from epoch 0. `None` for a device
+  /// this device never saw in the group: nothing it wrote is taken as a member's.
+  pub fn calendar_signer_standing(
+    &mut self,
+    conversation: ConversationId,
+    user: UserId,
+    device: DeviceId,
+  ) -> Result<Option<SignerStanding>, CoreError> {
+    let spans = self.member_spans(conversation)?;
+    if let Some(span) = spans
+      .spans
+      .iter()
+      .rev()
+      .find(|span| span.user == user && span.device == device)
+    {
+      return Ok(Some(SignerStanding {
+        joined_epoch: span.joined_epoch,
+        maybe_removed_epoch: span.maybe_removed_epoch,
+      }));
+    }
+    let is_member = self
+      .group_or_error(conversation)?
+      .members()?
+      .into_iter()
+      .any(|member| member.user_id == convert::user(user) && member.device_id == convert::device(device));
+    Ok(is_member.then_some(SignerStanding {
+      joined_epoch: 0,
+      maybe_removed_epoch: None,
+    }))
+  }
+
+  /// Notes a verified commit of a space's members group: who joined and who left in `epoch`, the
+  /// epoch the commit made. Other conversations keep nothing.
+  pub(crate) fn note_space_member_changes(
+    &mut self,
+    conversation: ConversationId,
+    update: &MembershipUpdate,
+  ) -> Result<(), CoreError> {
+    if !self.is_space_members_group(conversation)? || (update.added.is_empty() && update.removed.is_empty()) {
+      return Ok(());
+    }
+    let epoch = self.group_or_error(conversation)?.epoch();
+    let added = update
+      .added
+      .iter()
+      .map(|member| {
+        Ok((
+          convert::user_from_crypto(member.user_id)?,
+          convert::device_from_crypto(member.device_id)?,
+        ))
+      })
+      .collect::<Result<Vec<_>, CoreError>>()?;
+    let removed = update
+      .removed
+      .iter()
+      .map(|member| {
+        Ok((
+          convert::user_from_crypto(member.user_id)?,
+          convert::device_from_crypto(member.device_id)?,
+        ))
+      })
+      .collect::<Result<Vec<_>, CoreError>>()?;
+    self.note_member_spans(conversation, &added, &removed, epoch)
+  }
+
+  /// Whether somebody joining on their own gets the whole history: in a space's members group, yes
+  /// (docs/calendar.md §4.2, "History for joiners": every event of the space's team calendars);
+  /// the members still take the self-add only from somebody the signed roster vouches for.
+  pub(crate) fn joins_with_full_history(&self, conversation: ConversationId) -> Result<bool, CoreError> {
+    self.is_space_members_group(conversation)
+  }
+
+  fn is_space_members_group(&self, conversation: ConversationId) -> Result<bool, CoreError> {
+    let maybe_known: Option<teamcraft_proto::ConversationResponse> =
+      records::get_json(&self.store, Table::Conversations, &conversation.to_string())?;
+    Ok(maybe_known.is_some_and(|known| known.kind == ConversationKind::SpaceMembers))
+  }
+
+  fn sign_protection_change(
+    &mut self,
+    conversation: ConversationId,
+    space: SpaceId,
+    calendar: CalendarId,
+    protection: CalendarProtection,
+    counter: u64,
+  ) -> Result<SignedTeamProtectionChange, CoreError> {
+    let epoch = self.group_or_error(conversation)?.epoch();
+    Ok(
+      TeamProtectionChange {
+        conversation_id: convert::conversation(conversation),
+        space_id: convert::space(space),
+        calendar_id: convert::calendar(calendar),
+        protection,
+        counter,
+        signed_for_epoch: epoch,
+      }
+      .sign(&self.account.device, self.account.certificate.clone())
+      .map_err(MlsError::from)?,
+    )
+  }
+
+  fn own_member_ids(&self) -> (UserId, DeviceId) {
+    (self.account.user_id, self.account.device_id)
+  }
+
+  fn member_spans(&self, conversation: ConversationId) -> Result<MemberSpans, CoreError> {
+    Ok(records::get_json(&self.store, Table::AppliedChanges, &spans_key(conversation))?.unwrap_or_default())
+  }
+
+  fn note_member_spans(
+    &mut self,
+    conversation: ConversationId,
+    added: &[(UserId, DeviceId)],
+    removed: &[(UserId, DeviceId)],
+    epoch: u64,
+  ) -> Result<(), CoreError> {
+    let mut spans = self.member_spans(conversation)?;
+    for (user, device) in removed {
+      match spans
+        .spans
+        .iter_mut()
+        .rev()
+        .find(|span| span.user == *user && span.device == *device && span.maybe_removed_epoch.is_none())
+      {
+        Some(span) => span.maybe_removed_epoch = Some(epoch),
+        // In the group before this device saw it join.
+        None => spans.spans.push(MemberSpan {
+          user: *user,
+          device: *device,
+          joined_epoch: 0,
+          maybe_removed_epoch: Some(epoch),
+        }),
+      }
+    }
+    for (user, device) in added {
+      spans.spans.push(MemberSpan {
+        user: *user,
+        device: *device,
+        joined_epoch: epoch,
+        maybe_removed_epoch: None,
+      });
+    }
+    records::put_json(
+      &self.store,
+      Table::AppliedChanges,
+      &spans_key(conversation),
+      &spans,
+    )
+  }
+}
+
+fn spans_key(conversation: ConversationId) -> String {
+  format!("{MEMBER_SPANS_PREFIX}{conversation}")
+}

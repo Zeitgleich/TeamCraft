@@ -53,7 +53,8 @@ use teamcraft_proto::{
   PostMlsCommitRequest, PostMlsCommitResponse, PostMlsMessageRequest, PutDeviceListRequest, PutKeyBagRequest,
   RegisterDeviceRequest, ScheduleMessageRequest, ScheduledMessageId, ScheduledMessageResponse,
   SearchUsersResponse, SendMessageRequest, SendScheduledMessageResponse, SpaceId, SpaceMemberResponse,
-  UpdateScheduledMessageRequest, UploadIdentityKeyRequest, UploadKeyPackagesRequest, UserId, UserSummary,
+  SpaceMembersGroupResponse, UpdateScheduledMessageRequest, UploadIdentityKeyRequest,
+  UploadKeyPackagesRequest, UserId, UserSummary,
 };
 use teamcraft_proto::{
   AppendWorkspaceLogRequest, ListWorkspaceLogQuery, ListWorkspaceLogResponse, WorkspaceLogEntryResponse,
@@ -345,6 +346,12 @@ pub trait ServerApi {
     &self,
     request: &CreateDmRequest,
   ) -> impl Future<Output = Result<ConversationResponse, ApiError>>;
+  /// `PUT /spaces/{id}/members-group`: the space's members group, made if missing (docs/calendar.md
+  /// §5.2).
+  fn ensure_space_members_group(
+    &self,
+    space: SpaceId,
+  ) -> impl Future<Output = Result<SpaceMembersGroupResponse, ApiError>>;
   fn create_group_dm(
     &self,
     request: &CreateGroupDmRequest,
