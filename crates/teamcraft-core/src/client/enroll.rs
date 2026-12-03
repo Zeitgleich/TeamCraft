@@ -261,6 +261,7 @@ impl PendingEnrollment {
       leavers: Default::default(),
       last_key_package_check_ms: i64::MIN,
       mls_current: Default::default(),
+      send_backoff: Default::default(),
       #[cfg(any(not(target_arch = "wasm32"), feature = "strict-channels"))]
       maybe_strict_rewind: None,
       #[cfg(any(not(target_arch = "wasm32"), feature = "strict-channels"))]
@@ -298,6 +299,8 @@ impl PendingEnrollment {
       is_imported_history_paged: false,
       #[cfg(not(target_arch = "wasm32"))]
       search_indexer: Box::default(),
+      #[cfg(not(target_arch = "wasm32"))]
+      maybe_search_thread: None,
     };
     client.persist_sync()?;
     client.store_wrapped_keys_blob(&wrapped_keys)?;

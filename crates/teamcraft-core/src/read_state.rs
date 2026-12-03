@@ -17,7 +17,7 @@ use crate::error::CoreError;
 use crate::records;
 use crate::store::{LocalStore, Table};
 
-const UNREAD_KEY: &str = "state";
+pub(crate) const UNREAD_KEY: &str = "state";
 const MARKS_KEY: &str = "marks";
 /// The open admin join requests the server last listed (admin.md §2.4), next to the counts.
 const ADMIN_JOIN_REQUESTS_KEY: &str = "admin_join_requests";

@@ -150,7 +150,7 @@ fun DirectoryContent(
   modifier: Modifier = Modifier,
   contentPadding: PaddingValues = PaddingValues(),
 ) {
-  val changes by viewModel.changeCount.collectAsState()
+  val changes by viewModel.storeChanges.any.collectAsState()
   var snapshot by remember { mutableStateOf<ChatSnapshot?>(null) }
   LaunchedEffect(changes) { viewModel.readChat { snapshot() }?.let { snapshot = it } }
   val isGuest = snapshot?.me?.isGuest == true
@@ -224,7 +224,7 @@ private fun PeopleList(
   }
   // Members a space admin removed whose removal from the space's encryption group waits for an
   // owner's or admin's device (docs/calendar.md §5.2, "Removals"): "Removal pending" at their row.
-  val changes by viewModel.changeCount.collectAsState()
+  val changes by viewModel.storeChanges.any.collectAsState()
   var pendingRemovals by remember(spaceId) { mutableStateOf<Set<String>>(emptySet()) }
   LaunchedEffect(spaceId, changes) {
     if (spaceId.isEmpty()) return@LaunchedEffect

@@ -26,8 +26,11 @@ struct ChannelUnreachableBanner: View {
         .accessibilityElement(children: .combine)
       }
     }
-    .task(id: "\(conversationId)/\(model.changeCount)") {
-      isUnreachable = await model.isChannelUnreachable(conversationId)
+    // Read again after each change that concerns the channel (#2533).
+    .task(id: conversationId) {
+      await model.storeChanges.follow(.conversation(conversationId)) {
+        isUnreachable = await model.isChannelUnreachable(conversationId)
+      }
     }
   }
 }

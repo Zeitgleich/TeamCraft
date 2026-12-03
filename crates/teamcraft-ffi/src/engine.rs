@@ -35,6 +35,8 @@ use teamcraft_core::push_preview::{PreviewGap, PushPreview, push_preview};
 use teamcraft_core::push_probe::{PROBE_OVERLAY_BYTES, probe_push};
 use teamcraft_core::records;
 use teamcraft_core::runner::{ClientJob, RunnerCommand, RunnerHandle, RunnerSettings, SyncRunner};
+use teamcraft_core::search_index::DEFAULT_STEP_MESSAGES;
+use teamcraft_core::search_index_thread::SearchIndexThread;
 use teamcraft_core::store::{
   CommitJournal, DEFAULT_MESSAGE_CACHE_BYTES, LaneStore, LocalStore as _, OverlayStore, SealedSqliteStore,
   SealedStoreLimits, StaticKeySource, TrackedStore,
@@ -204,6 +206,8 @@ pub(crate) struct Engine {
   push_lane: Arc<PushLane>,
   /// Whether a sync loop runs, for the push lane, which can't look at [`Self::client`].
   sync_running: SyncRunning,
+  /// Held by the threads of this engine that open the store (the search index's, issue #2534).
+  store_hold: StoreHold,
   /// Sync loops that died since one last ran for [`LOOP_STABLE_AFTER`].
   loop_deaths: u32,
   maybe_loop_started: Option<tokio::time::Instant>,
@@ -897,6 +901,7 @@ impl Engine {
       maybe_device_id: None,
       push_turn: Rc::default(),
       push_lane,
+      store_hold: hold.clone(),
       sync_running,
       loop_deaths: 0,
       maybe_loop_started: None,
@@ -1874,6 +1879,7 @@ impl Engine {
 
   fn adopt(&mut self, mut client: CoreClient) {
     self.attach_call_sink(&mut client);
+    self.index_search_beside(&mut client);
     self.reads.follow_link_requests(client.link_request_list());
     self.set_account(
       client.user_id(),
@@ -1886,6 +1892,22 @@ impl Engine {
       client.transfers(),
     );
     self.client = ClientSlot::Idle(Box::new(client));
+  }
+
+  /// The local search index's steps run on a thread of their own, over a read connection that
+  /// writes through the writer (issue #2534): a step took a second on a phone, and the sync loop and
+  /// every job of this thread waited for it. The client keeps the thread, which ends with it. Not
+  /// in a memory-limited process, which has no connection to spare and indexes nothing there.
+  fn index_search_beside(&self, client: &mut CoreClient) {
+    if self.is_memory_constrained {
+      return;
+    }
+    let store = self.lanes.open(READ_LANE_LIMITS, LaneWrites::Allowed);
+    match SearchIndexThread::start(store, DEFAULT_STEP_MESSAGES, self.store_hold.clone()) {
+      Ok(thread) => client.run_search_index_on(thread),
+      // Indexed on this thread then, as before.
+      Err(error) => tracing::warn!(%error, "could not start the search index thread"),
+    }
   }
 
   /// The account the store holds, before its client is open: the app can read already.

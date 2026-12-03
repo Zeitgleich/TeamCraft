@@ -8,7 +8,6 @@ import androidx.compose.ui.semantics.Role
 import de.zeitgleich.teamcraft.core.User
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.heading
-import androidx.compose.runtime.collectAsState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -274,7 +273,6 @@ internal fun RangeRow(range: DndRange, onChange: (DndRange) -> Unit, onRemove: (
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PersonPicker(viewModel: MainViewModel, excluded: Set<String>, onPick: (User) -> Unit, onDismiss: () -> Unit) {
-  val changes by viewModel.changeCount.collectAsState()
   ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
     Text(
       stringResource(R.string.dnd_add_person),
@@ -283,7 +281,7 @@ private fun PersonPicker(viewModel: MainViewModel, excluded: Set<String>, onPick
     )
     PeoplePicker(
       search = { query -> viewModel.readChat { searchPeople(query, PEOPLE_SHOWN) } },
-      changes = changes,
+      changes = viewModel.storeChanges.paced,
       picked = emptyList(),
       onPick = onPick,
       excluded = excluded,

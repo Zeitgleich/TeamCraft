@@ -30,6 +30,86 @@ final class PagedFeedTests: XCTestCase {
     XCTAssertEqual(reads, [Read(maybeOldestId: nil, older: 200), Read(maybeOldestId: "5", older: 0)])
   }
 
+  /// A busy channel left open (#2533): at the newest messages a reread grows with arrivals only
+  /// until a page more came, then it is the newest window again.
+  func testAtTheNewestAPageOfArrivalsReadsTheNewestWindowAgain() async {
+    var reads: [Read] = []
+    var shown = ["1", "2"]
+    let feed = PagedFeed(firstPage: 2, pageBack: 2) { maybeOldest, older in
+      reads.append(Read(maybeOldestId: maybeOldest?.id, older: older))
+      return self.page(shown)
+    }
+    _ = await feed.reread()
+    shown = ["1", "2", "3"]
+    _ = await feed.reread()
+    shown = ["1", "2", "3", "4"]
+    _ = await feed.reread()
+    shown = ["3", "4"]
+    _ = await feed.reread()
+    _ = await feed.reread()
+    XCTAssertEqual(
+      reads,
+      [
+        Read(maybeOldestId: nil, older: 2), Read(maybeOldestId: "1", older: 0), Read(maybeOldestId: "1", older: 0),
+        Read(maybeOldestId: nil, older: 2), Read(maybeOldestId: "3", older: 0),
+      ])
+  }
+
+  func testAwayFromTheNewestRereadsKeepTheOldestRowShown() async {
+    var reads: [Read] = []
+    let feed = PagedFeed(firstPage: 2, pageBack: 2) { maybeOldest, older in
+      reads.append(Read(maybeOldestId: maybeOldest?.id, older: older))
+      return self.page(["1", "2", "3", "4", "5", "6"])
+    }
+    _ = await feed.reread()
+    feed.isAtNewest = false
+    _ = await feed.reread()
+    _ = await feed.reread()
+    XCTAssertEqual(
+      reads,
+      [Read(maybeOldestId: nil, older: 2), Read(maybeOldestId: "1", older: 0), Read(maybeOldestId: "1", older: 0)])
+  }
+
+  func testBackAtTheNewestTheRowsPagedBackToGo() async {
+    var reads: [Read] = []
+    var shown = ["5", "6"]
+    let feed = PagedFeed(firstPage: 2, pageBack: 2) { maybeOldest, older in
+      reads.append(Read(maybeOldestId: maybeOldest?.id, older: older))
+      return self.page(shown)
+    }
+    _ = await feed.reread()
+    feed.isAtNewest = false
+    shown = ["3", "4", "5", "6"]
+    _ = await feed.older()
+    _ = await feed.reread()
+    feed.isAtNewest = true
+    shown = ["5", "6"]
+    _ = await feed.reread()
+    XCTAssertEqual(
+      reads,
+      [
+        Read(maybeOldestId: nil, older: 2), Read(maybeOldestId: "5", older: 2), Read(maybeOldestId: "3", older: 0),
+        Read(maybeOldestId: nil, older: 2),
+      ])
+  }
+
+  /// A tall screen pages back at the newest messages to fill itself: rereads keep those rows.
+  func testPagingBackAtTheNewestKeepsTheRowsPagedTo() async {
+    var reads: [Read] = []
+    var shown = ["5", "6"]
+    let feed = PagedFeed(firstPage: 2, pageBack: 2) { maybeOldest, older in
+      reads.append(Read(maybeOldestId: maybeOldest?.id, older: older))
+      return self.page(shown)
+    }
+    _ = await feed.reread()
+    shown = ["3", "4", "5", "6"]
+    _ = await feed.older()
+    _ = await feed.reread()
+    XCTAssertEqual(
+      reads,
+      [Read(maybeOldestId: nil, older: 2), Read(maybeOldestId: "5", older: 2), Read(maybeOldestId: "3", older: 0)])
+  }
+
   func testPagingBackStartsFromTheOldestRowAndMovesIt() async {
     var reads: [Read] = []
     var oldest = "5"
@@ -62,7 +142,6 @@ final class PagedFeedTests: XCTestCase {
       reads,
       [Read(maybeOldestId: nil, older: 200), Read(maybeOldestId: "5", older: 100), Read(maybeOldestId: "5", older: 0)])
   }
-
 
   func testAFailedRereadIsTriedAgain() async {
     var reads = 0
@@ -97,6 +176,10 @@ final class PagedFeedTests: XCTestCase {
   }
 
   private func page(_ ids: String...) -> MessagePage {
+    page(ids)
+  }
+
+  private func page(_ ids: [String]) -> MessagePage {
     MessagePage(messages: ids.map(message), hasOlder: true)
   }
 

@@ -108,7 +108,7 @@ fun SpaceViewsScreen(
   onBack: () -> Unit,
   initialTab: SpaceViewTab = SpaceViewTab.People,
 ) {
-  val changes by viewModel.changeCount.collectAsState()
+  val changes by viewModel.storeChanges.any.collectAsState()
   var spaceId by rememberSaveable { mutableStateOf(initialSpaceId) }
   var tab by rememberSaveable { mutableStateOf(initialTab) }
   var snapshot by remember { mutableStateOf<ChatSnapshot?>(null) }

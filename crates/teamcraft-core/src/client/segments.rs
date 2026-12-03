@@ -25,9 +25,29 @@ const BACKFILL_PREFIX: &str = "segment_announcements/scanned/";
 
 impl<A: ServerApi, S: LocalStore> Client<A, S> {
   /// Indexes what waits for the local search index, up to `budget` messages, and saves it
-  /// ([`crate::search_index`], issue #154). Local work only; the upkeep runs it on every tick.
+  /// ([`crate::search_index`], issue #154). Local work only; the upkeep runs it, paced. With a
+  /// thread of its own ([`Self::run_search_index_on`]) it only wakes the thread, which works through
+  /// the queue itself, and says nothing waits here.
   pub fn index_search_step(&mut self, budget: usize) -> Result<crate::search_index::IndexStep, CoreError> {
-    self.search_indexer.step(&self.store, budget)
+    if let Some(thread) = &self.maybe_search_thread {
+      thread.request();
+      return Ok(crate::search_index::IndexStep {
+        handled: 0,
+        is_done: true,
+      });
+    }
+    let step = self.search_indexer.step(&self.store, budget)?;
+    if step.is_done {
+      // Run inline, the copy isn't kept between steps: the client's thread holds nothing it waits for.
+      self.search_indexer.release();
+    }
+    Ok(step)
+  }
+
+  /// Runs the search index's steps on `thread` from now on (issue #2534): a step took a second on a
+  /// phone, which the client's own thread (the sync loop, every engine job) waited for.
+  pub fn run_search_index_on(&mut self, thread: crate::search_index_thread::SearchIndexThread) {
+    self.maybe_search_thread = Some(thread);
   }
 
   /// Publishes the segment of every closed month that has no published segment yet. Returns how

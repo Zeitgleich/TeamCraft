@@ -189,8 +189,17 @@ final class AppModel {
 
   private(set) var phase: AppPhase = .starting
   private(set) var isBusy = false
-  /// Increments on every store change; screens re-read when it changes.
-  private(set) var changeCount = 0
+  /// Increments on every store change (the `any` scope of `storeChanges`): only for screens that
+  /// read what the core doesn't number. A screen of one conversation, or of what every screen
+  /// reads, follows its scope instead (#2533).
+  var changeCount: Int { storeChanges.count }
+  /// The store's changes by what they concern (#2533), from one look at the open core per change.
+  @ObservationIgnored private(set) lazy var storeChanges = StoreChanges { [weak self] since in
+    self?.lookViewMoves(since: since)
+  }
+  /// Conversations with a call running now and how many people are in each (issue #1352), read
+  /// once per change for every screen: the chat list marks them, the conversation offers to join.
+  private(set) var runningCallCounts: [String: Int] = [:]
   /// Increments when the user's meetings changed (a meeting, a knock, admitters this device may
   /// act on) or the app came back (#2258): the meeting screens read again then, not on every change.
   var meetingsChanges = 0
@@ -213,6 +222,9 @@ final class AppModel {
   /// Scheduled messages waiting to be sent, from the same read (Home's Scheduled card, #1488);
   /// `nil` while scheduling is off for the instance and nothing is scheduled.
   private(set) var maybeScheduledCount: Int?
+  /// The instance lets the user schedule messages, from the same read: the composer offers "Send
+  /// later" (one read for all screens, not one per conversation pane).
+  private(set) var isSchedulingEnabled = false
   /// The conversation a notification asked to open.
   var openConversationId: String?
   /// The notes a notification of a mention in them asked to open; the conversation's pane takes it.
@@ -308,7 +320,8 @@ final class AppModel {
   @ObservationIgnored private lazy var lockHolds = LockHolds(lock: ProcessLock(fileURL: container.lockFileURL))
   /// Counts `stopSyncing` calls, so a take of the lock that ends after one lets it go again.
   @ObservationIgnored private var syncStops = 0
-  @ObservationIgnored private let storeChanges = StoreChangeNotifier()
+  /// The notification extension's commits to the shared store (`StoreChangeNotifier`).
+  @ObservationIgnored private let otherProcessChanges = StoreChangeNotifier()
   @ObservationIgnored private var maybeCore: TeamCraft?
   /// The open of the core under way, off the main thread (`core()`); `nil` once it is done.
   @ObservationIgnored private var maybeCoreOpening: Task<Result<TeamCraft, Error>, Never>?
@@ -333,6 +346,13 @@ final class AppModel {
   @ObservationIgnored private var maybeLastPushAttempt: Date?
   @ObservationIgnored private var maybeLinkExpiry: Task<Void, Never>?
   @ObservationIgnored private var maybeReconcile: Task<Void, Never>?
+  /// The scheduled messages' attention and the guests about to expire, read after a change only
+  /// once what they show moved (#2533).
+  @ObservationIgnored private let scheduledRead = GatedRead()
+  @ObservationIgnored private let expiringGuestsRead = GatedRead()
+  /// The conversations of the scheduled messages, from their last read: their records decide
+  /// whether a message waits for the user.
+  @ObservationIgnored private var scheduledConversationIds: Set<String> = []
   @ObservationIgnored private var isReadingLinkRequests = false
   @ObservationIgnored private var isLinkRequestsDirty = false
 
@@ -352,7 +372,7 @@ final class AppModel {
   func bootstrap() async {
     guard case .starting = phase else { return }
     LaunchSteps.mark(.bootstrap)
-    storeChanges.observe { [weak self] in self?.storeDidChange() }
+    otherProcessChanges.observe { [weak self] in self?.storeDidChange(isFromOtherProcess: true) }
     // Starts following the network, so changes reach the core from now on.
     _ = NetworkMonitor.shared
     // Copies of picked files older than a week were uploaded long ago.
@@ -800,17 +820,6 @@ final class AppModel {
     }
   }
 
-  /// Conversations with a call running now and how many people are in each (issue #1352): the
-  /// list marks them and the conversation offers to join. Never waits for the engine.
-  func runningCalls() async -> [String: Int] {
-    guard let core = try? await core() else { return [:] }
-    var counts: [String: Int] = [:]
-    for call in core.runningCalls() {
-      counts[call.conversationId] = call.participantUserIds.count
-    }
-    return counts
-  }
-
   /// How far the first sync of a newly set up device is; `nil` when none runs.
   func firstSync() async -> FirstSyncItem? {
     (try? await core().firstSync()) ?? nil
@@ -834,9 +843,9 @@ final class AppModel {
   }
 
   /// Root and replies of a thread, oldest first, their authors not named yet (`Message.named`);
-  /// empty when the read failed.
-  func thread(conversationId: String, threadId: String) async -> [Message] {
-    guard let core = try? await core() else { return [] }
+  /// `nil` when the read failed.
+  func thread(conversationId: String, threadId: String) async -> [Message]? {
+    guard let core = try? await core() else { return nil }
     return await Self.readThread(core, query: ChatQuery.thread(conversationId: conversationId, threadId: threadId).json)
   }
 
@@ -856,9 +865,10 @@ final class AppModel {
     return Wire.decode(MessageTail.self, from: json)?.page
   }
 
-  private nonisolated static func readThread(_ core: TeamCraft, query: String) async -> [Message] {
-    guard let json = try? await core.query(queryJson: query) else { return [] }
-    return Wire.decode(ChatAnswer.self, from: json)?.messages ?? []
+  private nonisolated static func readThread(_ core: TeamCraft, query: String) async -> [Message]? {
+    guard let json = try? await core.query(queryJson: query), let read = Wire.decode(ChatAnswer.self, from: json)
+    else { return nil }
+    return read.messages ?? []
   }
 
   private nonisolated static func decodeAuthors(_ json: String) async -> [String: MessageAuthor] {
@@ -977,16 +987,25 @@ final class AppModel {
     await answer(.scheduledMessages)?.overview
   }
 
-  /// How many scheduled messages wait for the user; called on every change the core reports.
-  func refreshScheduledAttention() async {
-    guard case .ready = phase else { return }
+  /// How many scheduled messages wait for the user, and whether scheduling is on; called when the
+  /// account is ready and after a change that moved the scheduled list or its conversations.
+  /// `false` when the read failed.
+  @discardableResult
+  func refreshScheduledAttention() async -> Bool {
+    guard case .ready = phase else { return true }
     let maybeOverview = await scheduledOverview()
+    if let overview = maybeOverview { scheduledConversationIds = Set(overview.messages.map(\.conversation)) }
+    // A failed read keeps the composer's offer as it is.
+    if let isEnabled = maybeOverview?.policy.isEnabled, isEnabled != isSchedulingEnabled {
+      isSchedulingEnabled = isEnabled
+    }
     let count = maybeOverview?.messages.filter(\.needsAttention).count ?? 0
     if count != scheduledAttentionCount { scheduledAttentionCount = count }
     let maybeTotal = maybeOverview.flatMap { overview in
       overview.policy.isEnabled || !overview.messages.isEmpty ? overview.messages.count : nil
     }
     if maybeTotal != maybeScheduledCount { maybeScheduledCount = maybeTotal }
+    return maybeOverview != nil
   }
 
   /// A push or background task: seals again the scheduled messages whose group changed
@@ -1037,8 +1056,10 @@ final class AppModel {
     await answer(.olderHistory(conversationId: conversationId))?.olderHistory
   }
 
-  func unseenReactions(conversationId: String) async -> UnseenReactions {
-    await answer(.unseenReactions(conversationId: conversationId))?.unseen ?? UnseenReactions()
+  /// `nil` when the read failed; none unseen when the answer names none.
+  func unseenReactions(conversationId: String) async -> UnseenReactions? {
+    guard let read = await answer(.unseenReactions(conversationId: conversationId)) else { return nil }
+    return read.unseen ?? UnseenReactions()
   }
 
   /// The oldest message not read yet, which a conversation opens at (#2013); nil when all is read.
@@ -1048,10 +1069,17 @@ final class AppModel {
 
   /// Files, link previews and other extras of the given messages, by message id.
   func extras(conversationId: String, messageIds: [String]) async -> [String: MessageExtras] {
-    guard !messageIds.isEmpty,
-      let extras = await answer(.messageExtras(conversationId: conversationId, messageIds: messageIds))?.extras
-    else { return [:] }
-    return Dictionary(extras.map { ($0.message, $0) }, uniquingKeysWith: { first, _ in first })
+    await extrasIfRead(conversationId: conversationId, messageIds: messageIds) ?? [:]
+  }
+
+  /// Like ``extras(conversationId:messageIds:)``, `nil` when the read failed: a screen keeps the
+  /// extras it shows then, and reads again (#2533).
+  func extrasIfRead(conversationId: String, messageIds: [String]) async -> [String: MessageExtras]? {
+    guard !messageIds.isEmpty else { return [:] }
+    guard let read = await answer(.messageExtras(conversationId: conversationId, messageIds: messageIds)) else {
+      return nil
+    }
+    return Dictionary((read.extras ?? []).map { ($0.message, $0) }, uniquingKeysWith: { first, _ in first })
   }
 
   /// The composer text left unsent in the conversation or thread (empty: none).
@@ -1214,8 +1242,9 @@ final class AppModel {
     await resumeStoreAhead()
     guard case .ready = phase else { return }
     // The extension may have written while the app was suspended, and its notification not reached
-    // this process: the screens read again now (the core drops what the disk no longer holds, #1115).
-    storeDidChange()
+    // this process: every screen reads again now (the core drops what the disk no longer holds,
+    // #1115), also where the core's numbers didn't move.
+    storeDidChange(isFromOtherProcess: true)
     // The time in the background doesn't count: the reconnect gets the whole grace period.
     connectionGrace.appReturned(now: .now)
     refreshCrashReports()
@@ -1474,17 +1503,22 @@ final class AppModel {
   /// A time the screens show passed (a poll's closing, #205): they read again, as after a change,
   /// and the core counts with the new time.
   func noteTimePassed() {
-    changeCount += 1
+    storeChanges.everythingChanged()
   }
 
   // MARK: Delivered notifications and badge
 
-  /// The store changed (this process's core, or the extension): screens re-read, and notifications of
-  /// conversations that are read now go.
-  private func storeDidChange() {
-    changeCount += 1
-    // A cheap getter over memory: the refusals of queued actions (delete a channel or space, …).
+  /// The store changed (this process's core, or the extension): screens re-read what the change
+  /// concerns, and notifications of conversations that are read now go. The extension's commits
+  /// reach no number of this core's, so every screen reads again after one.
+  private func storeDidChange(isFromOtherProcess: Bool = false) {
+    let isTold = isFromOtherProcess ? storeChanges.everythingChanged() : storeChanges.changed()
+    // Only a core that can't tell what moved may have found the store unreadable.
+    if !isTold { leaveIfStoreTurnedUnreadable() }
+    // Cheap getters over memory, of what the core keeps outside the store and announces with a
+    // change: the refusals of queued actions (delete a channel or space, …) and the calls running.
     if let failure = maybeCore?.takeCommandFailures().last { maybeQueuedFailure = AppFailure(failure) }
+    readRunningCalls()
     if maybeCore != nil { settingsSyncer().storeDidChange() }
     homeWidget.storeDidChange(self)
     calendarReminders.storeDidChange(self)
@@ -1499,13 +1533,14 @@ final class AppModel {
       pictureRetries.outageEnded()
     }
     Task { [weak self] in await self?.refreshLinkRequests() }
-    Task { [weak self] in
-      await self?.refreshJoinRequests()
-      await self?.refreshScheduledAttention()
+    Task { [weak self] in await self?.refreshJoinRequests() }
+    scheduledRead.run(at: storeChanges.revision(of: .conversations(scheduledConversationIds))) { [weak self] in
+      await self?.refreshScheduledAttention() ?? true
     }
-    Task { [weak self] in await self?.refreshExpiringGuests() }
+    expiringGuestsRead.run(at: storeChanges.revision(of: .shared)) { [weak self] in
+      await self?.refreshExpiringGuests() ?? true
+    }
     Task { [weak self] in await self?.checkMeetingsRevision() }
-    Task { [weak self] in await self?.leaveIfStoreTurnedUnreadable() }
     guard maybeReconcile == nil else { return }
     maybeReconcile = Task { [weak self] in
       // Coalesces a burst of changes (a sync delivers many) into one pass.
@@ -1713,16 +1748,18 @@ final class AppModel {
     return Wire.decode(BrowseSnapshot.self, from: json)
   }
 
-  /// Reads the stored list (cheap: called on every change the core reports). A failed read keeps
-  /// what is shown; the next change reads again.
-  func refreshExpiringGuests() async {
+  /// Reads the stored list, a shared record: after a change that moved the shared scope. A failed
+  /// read keeps what is shown (`false`); the next change reads again.
+  @discardableResult
+  func refreshExpiringGuests() async -> Bool {
     guard case .ready = phase else {
       if !expiringGuests.isEmpty { expiringGuests = [] }
-      return
+      return true
     }
-    if let guests = await answer(.expiringGuests)?.guests, guests != expiringGuests {
-      expiringGuests = guests
-    }
+    guard let read = await answer(.expiringGuests) else { return false }
+    let guests = read.guests ?? []
+    if guests != expiringGuests { expiringGuests = guests }
+    return true
   }
 
   /// Open spaces the user isn't in (#1526); `nil` when the core couldn't answer.
@@ -1886,8 +1923,14 @@ final class AppModel {
     if !isFirstPath, cameOnline { pictureRetries.outageEnded() }
   }
 
+  /// Writes only what moved: read on every change of the store, an unchanged connection draws no
+  /// screen that shows it again.
   private func setConnection(_ maybeConnection: ConnectionState?) {
-    if maybeConnection != connection { Perf.connectionChanged(from: connection, to: maybeConnection) }
+    guard maybeConnection != connection else {
+      observeConnection()
+      return
+    }
+    Perf.connectionChanged(from: connection, to: maybeConnection)
     connection = maybeConnection
     if case .signInRequired = maybeConnection {
       Task { [weak self] in
@@ -1896,7 +1939,7 @@ final class AppModel {
         // The connection may have come back while the keychain answered.
         if case .signInRequired = self.connection { self.isDeviceKeyLost = isLost }
       }
-    } else {
+    } else if isDeviceKeyLost {
       isDeviceKeyLost = false
     }
     observeConnection()
@@ -1911,7 +1954,19 @@ final class AppModel {
 
   private func observeConnection() {
     let isDown = ConnectionNotice.isDown(isOnline: NetworkMonitor.shared.isOnline, connection: connection)
-    connectionGrace.observe(isDown: isDown, now: .now)
+    var grace = connectionGrace
+    grace.observe(isDown: isDown, now: .now)
+    // Written only when it moved, so the banner doesn't draw again on every change.
+    if grace != connectionGrace { connectionGrace = grace }
+  }
+
+  /// The calls running now (`runningCallCounts`): a getter over memory that never waits.
+  private func readRunningCalls() {
+    var counts: [String: Int] = [:]
+    for call in maybeCore?.runningCalls() ?? [] {
+      counts[call.conversationId] = call.participantUserIds.count
+    }
+    if counts != runningCallCounts { runningCallCounts = counts }
   }
 
   private func answer(_ query: ChatQuery) async -> ChatAnswer? {
@@ -1982,6 +2037,7 @@ final class AppModel {
     }
     forgetCore()
     setConnection(nil)
+    readRunningCalls()
     vault.clear()
     NotificationAuthenticator().removeKey()
     container.wipeDownloads()
@@ -2035,12 +2091,21 @@ final class AppModel {
   }
 
   /// The app shows what the store holds before the core's client opened. Should that find the store
-  /// unreadable after all, the core says so on the next change (issue #414).
-  private func leaveIfStoreTurnedUnreadable() async {
-    guard case .ready = phase, let maybeCore else { return }
-    if case .storeUnreadable(let problem)? = try? await maybeCore.accountState() {
-      phase = .storeUnreadable(problem, failure: nil)
-    }
+  /// unreadable after all, the core says so on the next change (issue #414): a getter over memory,
+  /// not a read of the account on every change.
+  private func leaveIfStoreTurnedUnreadable() {
+    guard case .ready = phase, let problem = maybeCore?.storeProblem() else { return }
+    phase = .storeUnreadable(problem, failure: nil)
+  }
+
+  /// One look at the open core's change ledger (`StoreChanges`): what moved since `since`. `nil`
+  /// while no core is open or it can't tell (its engine stopped, opens again, or found the store
+  /// unreadable), which moves everything. A getter over memory that never waits, so fine on the
+  /// main actor; it opens no core.
+  private func lookViewMoves(since: UInt64) -> ViewMoves? {
+    guard let core = maybeCore, let moves = try? core.viewMovesSince(since: since) else { return nil }
+    return ViewMoves(
+      at: moves.at, isShared: moves.isShared, isPresence: moves.isPresence, conversationIds: moves.conversationIds)
   }
 
   private func adopt(_ state: AccountState) async {
@@ -2056,8 +2121,11 @@ final class AppModel {
     if let core = try? await core() {
       await calls.attach(core: core)
     }
+    readRunningCalls()
     await startSyncing()
     await refreshLinkRequests()
+    // Before any change: the composer's "Send later" shows also when none comes (offline).
+    await refreshScheduledAttention()
     await resumePush()
   }
 

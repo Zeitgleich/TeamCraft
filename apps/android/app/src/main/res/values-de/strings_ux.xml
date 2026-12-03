@@ -124,6 +124,12 @@
 
   <!-- A message the server rejected -->
   <string name="not_sent">Nicht gesendet</string>
+  <!-- Why an own message waits in the outbox (issue #2535). -->
+  <string name="send_wait_rate_limited">Wartet auf den Server (zu viele Anfragen), wird automatisch gesendet</string>
+  <string name="send_wait_server_unavailable">Wartet auf den Server (nicht verfügbar), wird automatisch gesendet</string>
+  <string name="send_wait_unreachable">Wartet auf den Server (nicht erreichbar), wird automatisch gesendet</string>
+  <string name="send_wait_sign_in">Wartet: Zum Senden erneut anmelden</string>
+  <string name="send_wait_other">Noch nicht gesendet, wird automatisch wiederholt</string>
   <string name="not_sent_retry">Erneut senden</string>
   <string name="not_sent_delete">Löschen</string>
 

@@ -7,10 +7,14 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /**
- * The part of a conversation a feed shows while the reader pages back (issue #1058). The core
- * reads the newest messages down to the oldest one shown, so a reread after a change keeps the
- * rows paged to and new messages don't push old ones out; [older] adds the next older page. Reads
- * run one at a time: a reread that started before a page back can't drop that page again.
+ * The part of a conversation a feed shows while the reader pages back (issue #1058). While the
+ * reader is away from the newest messages ([isAtNewest] false), the core reads the newest messages
+ * down to the oldest one shown, so a reread after a change keeps the rows the reader looks at and
+ * new messages don't push them out; [older] adds the next older page. At the newest messages a
+ * reread is the newest [firstPage] again: a busy channel left open (a log channel) made every
+ * reread longer by each new message, until reading fell so far behind that new messages no longer
+ * showed (#2533). Reads run one at a time: a reread that started before a page back can't drop
+ * that page again.
  */
 class PagedFeed(
   private val firstPage: Int,
@@ -20,11 +24,24 @@ class PagedFeed(
   private val mutex = Mutex()
   private var maybeOldest: Message? = null
 
-  /** The messages shown so far, read again (the newest [firstPage] before the first read). */
-  suspend fun reread(): MessageTail? = mutex.withLock { load(if (maybeOldest == null) firstPage else 0) }
+  /**
+   * Whether the reader is at the newest messages (the list at its end), set by the screen as the
+   * list moves. Leaving it pages nothing; coming back drops the rows paged back to on the next
+   * reread, as nobody looks at them.
+   */
+  @Volatile var isAtNewest: Boolean = true
 
-  /** The messages shown so far and the next older page. */
-  suspend fun older(): MessageTail? = mutex.withLock { load(pageBack) }
+  /** The messages shown so far, read again (the newest [firstPage] at the newest messages). */
+  suspend fun reread(): MessageTail? = mutex.withLock {
+    if (isAtNewest) maybeOldest = null
+    load(if (maybeOldest == null) firstPage else 0)
+  }
+
+  /** The messages shown so far and the next older page; the reader is away from the newest now. */
+  suspend fun older(): MessageTail? = mutex.withLock {
+    isAtNewest = false
+    load(pageBack)
+  }
 
   private suspend fun load(older: Int): MessageTail? {
     val tail = read(maybeOldest, older) ?: return null

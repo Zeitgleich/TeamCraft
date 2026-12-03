@@ -81,11 +81,15 @@ class AuthRepository(
   val server: StoredServer?
     get() = session()?.server
 
-  /** The account key for local data: the OIDC subject, or the local account's user ID. */
+  /**
+   * The account key for local data: the OIDC subject, or the local account's user ID. Asked with
+   * every call into the core ([de.zeitgleich.teamcraft.core.CoreRepository.core]): the ID token is
+   * parsed once per token, not per call (#2533).
+   */
   val account: String?
     get() = synchronized(this) {
       val session = session() ?: return null
-      session.maybeLocal?.userId ?: session.state.parsedIdToken?.subject
+      session.maybeLocal?.userId ?: session.subjects.of(session.state.idToken) { session.state.parsedIdToken?.subject }
     }
 
   /**
@@ -446,6 +450,9 @@ class AuthRepository(
     var state: AuthState,
     var maybeLocal: LocalSession?,
   ) {
+    /** The subject of [state]'s ID token, parsed once per token; guarded by the repository's lock. */
+    val subjects = IdTokenSubject()
+
     fun isSignedIn(): Boolean = maybeLocal != null || state.isAuthorized
   }
 

@@ -225,7 +225,7 @@ data class CalendarOpenRequest(val entry: de.zeitgleich.teamcraft.core.EntryRef,
 /** The calendar mark (§11): moves when anything the screens show changed; read on each store change. */
 @Composable
 fun rememberCalendarMark(viewModel: MainViewModel): Long {
-  val changes by viewModel.changeCount.collectAsState()
+  val changes by viewModel.storeChanges.any.collectAsState()
   var mark by remember { mutableLongStateOf(-1L) }
   LaunchedEffect(changes) {
     viewModel.readCalendar { marks() }?.let { mark = it.calendars.toLong() }

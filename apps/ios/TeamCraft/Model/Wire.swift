@@ -157,6 +157,40 @@ struct ComposerLinkPreview: Decodable, Equatable, Sendable {
   var isShown: Bool { isLoading || maybeReady != nil }
 }
 
+/// Why the outbox waits (teamcraft-client-api `send_state::SendWait`).
+struct SendWait: Decodable, Equatable, Sendable {
+  /// `rate_limited`, `server_unavailable`, `unreachable`, `sign_in_required`; newer cores may add more.
+  let reason: String
+  /// When the core tries again (Unix milliseconds); unknown while offline.
+  let retryAtMs: Int64?
+}
+
+/// Where an own message stands (#2536): the clock while queued, one tick once the server has it,
+/// two grey ticks once a device of every other member has it, two blue ticks once read, "not sent"
+/// when refused. The core decides it (teamcraft-client-api `send_state`); the app only maps it to
+/// an icon, so the order of the checks is the same as on desktop, web and Android.
+enum SendState: Equatable, Sendable {
+  case queued, sent, delivered, read, failed
+
+  /// The state of `message`, an own message: the core's answer in `maybeExtras`, or, while those
+  /// are on their way, what the pending bit of its ID says. A state of a newer core shows as sent.
+  static func shown(_ message: Message, _ maybeExtras: MessageExtras?) -> SendState {
+    guard let extras = maybeExtras, extras.message == message.id, let wire = extras.sendState else {
+      return message.isPending ? .queued : .sent
+    }
+    switch wire {
+    case "queued": return .queued
+    case "delivered": return .delivered
+    case "read": return .read
+    case "failed": return .failed
+    default: return .sent
+    }
+  }
+
+  /// Whether the list's footer has something to say beyond the plain "sent" tick.
+  var isWorthALine: Bool { self != .sent }
+}
+
 /// What a message has beyond its text (`MessageExtras`).
 struct MessageExtras: Decodable, Equatable, Sendable {
   let message: String
@@ -176,6 +210,10 @@ struct MessageExtras: Decodable, Equatable, Sendable {
   let isRead: Bool?
   /// An own message that reached a device of every other member: two grey ticks (#598).
   let isDelivered: Bool?
+  /// An own message's state as the core decided it (#2536); read through `SendState.shown`.
+  let sendState: String?
+  /// Why an own message still waits in the outbox, once that is more than a blip (#2535).
+  let sendWait: SendWait?
   /// A membership or channel change someone made, shown as a line instead of a bubble.
   let maybeWorkspaceEvent: WorkspaceEvent?
 }

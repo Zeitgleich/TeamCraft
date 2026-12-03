@@ -85,6 +85,7 @@ pub(crate) mod scheduled;
 #[cfg(not(target_arch = "wasm32"))]
 mod segments;
 mod self_add;
+pub mod send_wait;
 mod server_changes;
 pub(crate) mod server_deletions;
 mod sources;
@@ -474,6 +475,8 @@ pub struct ClientSettings {
   pub pending_actions: PendingActionSettings,
   /// Backoff and cap of file uploads that failed on the network (issue #316).
   pub upload_retry: files::UploadRetrySettings,
+  /// Backoff of the outbox while the server can't take messages, and when they say why (#2535).
+  pub send_retry: send_wait::SendRetrySettings,
   /// How many conversations a catch-up reads from the server at once (issue #247): member lists
   /// and the first page of each queue and history. The MLS work itself stays one at a time.
   pub catch_up_concurrency: usize,
@@ -647,6 +650,8 @@ pub struct Client<A, S> {
   /// Conversations whose MLS queue was caught up since the gateway (re)connected; the outbox
   /// sends into the others only after catching up (e2ee.md §4.6).
   mls_current: std::collections::BTreeSet<ConversationId>,
+  /// The outbox's pause while the server can't take messages (#2535).
+  send_backoff: send_wait::SendBackoff,
   /// The strict channel whose group this device is continuing from its stop (e2ee.md §4.6.2, D4):
   /// its next commit goes to the rewind instead of the queue's next epoch.
   #[cfg(any(not(target_arch = "wasm32"), feature = "strict-channels"))]
@@ -716,6 +721,10 @@ pub struct Client<A, S> {
   /// seldom touched.
   #[cfg(not(target_arch = "wasm32"))]
   search_indexer: Box<crate::search_index::SearchIndexer>,
+  /// The thread that runs the search index's steps instead, where the host gave it one (issue
+  /// #2534, [`Client::run_search_index_on`]).
+  #[cfg(not(target_arch = "wasm32"))]
+  maybe_search_thread: Option<crate::search_index_thread::SearchIndexThread>,
 }
 
 impl Default for ClientSettings {
@@ -790,6 +799,7 @@ impl Default for ClientSettings {
       max_announced_presence: 5_000,
       pending_actions: PendingActionSettings::default(),
       upload_retry: files::UploadRetrySettings::default(),
+      send_retry: send_wait::SendRetrySettings::default(),
       catch_up_concurrency: 6,
       catch_up_message_pages: None,
       maybe_thread_turn: None,
@@ -901,6 +911,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       leavers: Default::default(),
       last_key_package_check_ms: i64::MIN,
       mls_current: Default::default(),
+      send_backoff: Default::default(),
       #[cfg(any(not(target_arch = "wasm32"), feature = "strict-channels"))]
       maybe_strict_rewind: None,
       #[cfg(any(not(target_arch = "wasm32"), feature = "strict-channels"))]
@@ -938,6 +949,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       is_imported_history_paged: false,
       #[cfg(not(target_arch = "wasm32"))]
       search_indexer: Box::default(),
+      #[cfg(not(target_arch = "wasm32"))]
+      maybe_search_thread: None,
     };
     client.resume_first_sync()?;
     // The rest is the app's: it writes, and the app may be catching up next to this process (its

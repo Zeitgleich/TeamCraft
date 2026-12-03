@@ -719,6 +719,14 @@ struct FilesGalleryView: View {
   enum Source: Hashable {
     case conversation(String)
     case space(String)
+
+    /// The changes the gallery reads again after: a space's files span its conversations.
+    var storeScope: StoreScope {
+      switch self {
+      case .conversation(let conversationId): .conversation(conversationId)
+      case .space: .any
+      }
+    }
   }
 
   @Environment(AppModel.self) private var model
@@ -764,8 +772,11 @@ struct FilesGalleryView: View {
     .navigationTitle("files_title")
     .navigationBarTitleDisplayMode(.inline)
     // A store change (a download's progress or end) reads again only the files already shown; the
-    // page carries no thumbnails, so this stays small however long the list grows.
-    .task(id: LoadKey(changeCount: model.changeCount, source: source, limit: limit)) { await load() }
+    // page carries no thumbnails, so this stays small however long the list grows. A conversation's
+    // files only after a change that concerns it (#2533).
+    .task(id: LoadKey(source: source, limit: limit)) {
+      await model.storeChanges.follow(source.storeScope) { await load() }
+    }
     .quickLookPreview($maybePreviewURL)
     .alert("video_unplayable", isPresented: $isPreviewRefused) { Button("done", role: .cancel) {} }
     .fullScreenCover(item: $maybeViewing) { target in PictureViewer(target: target) }
@@ -774,7 +785,6 @@ struct FilesGalleryView: View {
   }
 
   private struct LoadKey: Hashable {
-    let changeCount: Int
     let source: Source
     let limit: Int
   }
