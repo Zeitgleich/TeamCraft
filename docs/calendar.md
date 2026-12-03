@@ -177,35 +177,67 @@ the VPS. Reasons:
 | Team          | Space admins                                        | A line in the calendar ("Space admin A made this calendar readable by the server for CalDAV access"), a lock badge on the calendar while encrypted, its absence otherwise |
 | Instance rule | Server owners, in the signed policy (admin.md §2.3) | `calendar_caldav`: `forbidden` (default), `allowed`, or `team_calendars_only`                                                                                             |
 
-The decision is a signed statement in the calendar's own history (like a channel's signed settings),
-so a hostile server can't flip a calendar to readable: member apps upload plaintext only for a
-calendar whose verified protection is `ServerReadable`. Switching back deletes the plaintext copy on
-the server (member apps re-encrypt and upload); copies external tools already fetched stay with them.
+The protection is state the server can't withhold or roll back (crypto review on #2544, points 1, 2, 6):
+
+- **Team calendars:** the protection is part of the MLS group context (a GroupContext extension,
+  like the anchor), changed only by a commit. Every member agrees on it per epoch; the server can't
+  keep one device on an older value without forking the group. Apps accept the commit only when its
+  signer is a space admin by the space's signed roster at that epoch *and* the signed instance policy
+  (`calendar_caldav`) allows it; otherwise the commit is refused, not just hidden. Plaintext is
+  uploaded only while the current epoch says `ServerReadable`.
+- **Personal calendars:** there is no group, so the switch is a record signed by one of the user's
+  devices with a monotonic counter. Each device keeps the highest counter it has seen and never
+  accepts a lower one, and uploads plaintext only after it has shown "this calendar is readable by the
+  server" on that device once. A rolled-back or withheld switch-back (an older key bag served) can
+  then only affect devices that already agreed, never a new or restored one.
+- **What the confirmation says:** the server can *read and change* the calendar, and the *whole
+  history* is uploaded in plaintext, not only new events. Tools write unsigned iCalendar and the
+  server stores it, so integrity goes along with confidentiality: apps mark revisions not signed by a
+  member's device (written by a tool or the server) instead of showing them like signed ones.
+- Switching back deletes the plaintext copy on the server (member apps re-encrypt and upload); copies
+  external tools already fetched stay with them.
 
 ### 5.2 Keys
 
 - **Personal calendars:** one content key per calendar, kept in the key bag (e2ee.md §6.4) like the
   other personal keys, so every device of the user and a restored account have it. Rotation on demand
-  (device removed) re-encrypts nothing old: new events use the new key, the key bag keeps both.
+  (device removed) re-encrypts nothing old: new events use the new key, the key bag keeps both;
+  editing an old event re-seals it under the current key.
 - **Team calendars:** the calendar is a group like a channel (MLS group of the space's non-guest
   members, e2ee.md §4), with membership commits, signed removals and key rotation as for channels.
   Concretely a conversation of a new kind `calendar` that the apps never show as a chat. Reusing the
   conversation machinery buys anchoring, joiners, leavers, the compliance vault (§9.2) and history
   sharing for free; the calendar's events are not messages but objects encrypted with the group's
   current content key (the shared-notes approach, e2ee.md §4.11, without Yjs).
-- **Event payload:** AEAD over the serialized event with the calendar ID, event ID and revision as
-  associated data (no moving an event between calendars or replaying an old revision unnoticed),
-  signed by the writing device like a message, so members see who changed what and the server can't
-  forge an edit. Crypto lives in `teamcraft-crypto`.
+- **Event payload:** XChaCha20-Poly1305 with a random 192-bit nonce per seal (many small objects per
+  key, so no counter nonces and no 96-bit random nonces), payload padded to size buckets like
+  messages. Associated data: calendar ID, event ID, for an occurrence override also the parent event
+  ID and its `RECURRENCE-ID`, revision, protection, and the key/epoch ID. No moving an event to
+  another calendar, an override to another event or occurrence, or relabelling a revision unnoticed.
+- **Signature:** the writing device signs ciphertext, AD and key/epoch ID together. Verifiers check
+  that the device belonged to a member of the group *at that epoch* and reject objects sealed under a
+  key older than the signer's removal, so a removed member's device can't keep writing with a key it
+  still holds. Edits after a rotation use the current key; an edit sealed under a superseded key is
+  treated as suspicious unless its revision predates the rotation. Crypto lives in `teamcraft-crypto`.
+- **Rollback and hiding:** the AD stops relabelling, not rollback. Clients keep the highest revision
+  seen per event and refuse lower ones; deletions are signed tombstones, so a dropped deletion
+  can't resurrect an event on a device that saw it. **Known limit**, as for messages: a fresh device
+  can't detect an event the server hides or an old revision it serves first. A signed per-calendar
+  manifest can close this later.
 
 ### 5.3 What the server learns from an encrypted calendar
 
 That the calendar exists, its kind, its space (team) or user (personal), its member list (team),
-how many events it holds, their sizes, when they were written and by which device. Not titles, times,
+how many events it holds, their sizes rounded to the padding buckets, when they were written and by
+which device (which reveals working patterns), and whom a task assignment notifies (§4.3). Not titles, times,
 places, descriptions, attendees or recurrence — except what the user chooses to publish as busy
 records (§6.3) or attaches to a meeting (§6.1). The name of a team calendar is in the signed anchor
 and readable by the server, like a channel's name (decision: encrypt it? The channel name isn't, for
 the admin console; same rule here).
+
+An event linked to a meeting inherits the meeting record's server-readable title, time and
+invitees (§6.1); the app marks such events as not end-to-end encrypted, like the missing lock badge
+of a readable calendar. Reminders of encrypted calendars are device-local only (§8).
 
 ## 6. Meetings, invitations and free/busy
 
@@ -255,6 +287,16 @@ the admin console; same rule here).
   calendar's group (§5.2); the organizer's signed invitee list names the space, and member apps
   check membership against the space's signed roster before they admit or add anybody (crypto review
   item, e2ee.md §4.6.5 "Meetings").
+- Checks from the crypto review (#2544, point 7): the organizer must be a non-guest member of the
+  space by its signed roster, verified by member apps before they treat the invitation as valid, so
+  an outsider can't pull a whole space into a group they control. `SpaceMembers` never adds a space
+  guest; a guest only gets in as an individually listed meeting guest. Removals from the derived
+  groups run in the same leaver run as the space removal (§9.3); a device checks against the newest
+  roster epoch it can fetch, and a later signed removal wins.
+- **One group per space, not per meeting:** a new full-space MLS group per space-wide meeting would
+  fan every join and leave out to all of them. All team calendars of a space and the chats of its
+  space-wide meetings therefore reuse one space-members group (anchored, kind `space_members`);
+  objects are told apart by their IDs in the AD. Step A2 settles the exact shape with the code review.
 
 End-to-end encrypted invitations between members (iTIP messages inside MLS, so the server doesn't
 learn titles of internal-only meetings) are possible later (decision D4); they would need their own
