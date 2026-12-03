@@ -33,8 +33,9 @@ pub const FILES_DROPPED_EVENT: &str = "files-dropped";
 const FALLBACK_DELAY: Duration = Duration::from_millis(500);
 /// A drop the page hasn't asked for by then is forgotten.
 const PENDING_FOR: Duration = Duration::from_secs(10);
-/// Files of one drop the page may read; a bigger drop keeps the first ones.
-const MAX_FILES_PER_DROP: usize = 100;
+/// Files of one drop the page may read; a bigger drop keeps the first ones, and the page says how
+/// many it left out.
+pub const MAX_FILES_PER_DROP: usize = 100;
 /// Largest dropped file the page may read whole; the page stages larger ones through the shell.
 const READ_MAX_BYTES: u64 = 512 * 1024 * 1024;
 /// One read of a dropped file; the page asks chunk by chunk.
@@ -79,6 +80,13 @@ struct SharedPath {
   path: PathBuf,
 }
 
+/// The files of a drop as the page takes them, and how many were over [`MAX_FILES_PER_DROP`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct TakenDrop {
+  pub files: Vec<DroppedFile>,
+  pub left_out: usize,
+}
+
 /// What waits to be shared: the files that still exist, and how many were left out.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SharedFiles {
@@ -88,6 +96,8 @@ pub struct SharedFiles {
 
 struct PendingDrop {
   paths: Vec<PathBuf>,
+  /// Paths beyond [`MAX_FILES_PER_DROP`], dropped.
+  left_out: usize,
   dropped_at: Instant,
   #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
   generation: u64,
@@ -96,12 +106,14 @@ struct PendingDrop {
 impl DroppedFilesState {
   /// Files were dropped on the window; returns the drop's generation for [`Self::is_pending`].
   pub fn dropped(&self, mut paths: Vec<PathBuf>, now: Instant) -> u64 {
+    let left_out = paths.len().saturating_sub(MAX_FILES_PER_DROP);
     paths.truncate(MAX_FILES_PER_DROP);
     let mut store = self.lock();
     store.generation += 1;
     let generation = store.generation;
     store.maybe_pending = Some(PendingDrop {
       paths,
+      left_out,
       dropped_at: now,
       generation,
     });
@@ -111,17 +123,17 @@ impl DroppedFilesState {
   /// The files of the drop the page hasn't asked for yet, readable by ID from now on. Folders and
   /// files that are gone are left out. Empty when nothing was dropped recently. The file system is
   /// asked outside the lock: a hung network mount must not hold up everything else that takes it.
-  pub fn take(&self, now: Instant) -> Vec<DroppedFile> {
+  pub fn take(&self, now: Instant) -> TakenDrop {
     let pending = {
       let mut store = self.lock();
       let Some(pending) = store.maybe_pending.take() else {
-        return Vec::new();
+        return TakenDrop::default();
       };
       store.readable.clear();
       pending
     };
     if now.saturating_duration_since(pending.dropped_at) > PENDING_FOR {
-      return Vec::new();
+      return TakenDrop::default();
     }
     let found: Vec<(PathBuf, u64)> = pending.paths.into_iter().filter_map(resolved_file).collect();
     let mut store = self.lock();
@@ -137,7 +149,10 @@ impl DroppedFilesState {
       store.keep_stageable(id, path.clone());
       store.readable.insert(id, path);
     }
-    files
+    TakenDrop {
+      files,
+      left_out: pending.left_out,
+    }
   }
 
   /// Files were shared to the app from outside; they join a share that still waits, without the
@@ -263,10 +278,10 @@ impl DropStore {
 pub async fn dropped_files_take(
   store: State<'_, Arc<DroppedFilesState>>,
   is_handled: bool,
-) -> Result<Vec<DroppedFile>, String> {
+) -> Result<TakenDrop, String> {
   if is_handled {
     store.forget();
-    return Ok(Vec::new());
+    return Ok(TakenDrop::default());
   }
   let store = store.inner().clone();
   // File metadata can be slow (network shares); not on the main thread.
@@ -559,18 +574,18 @@ mod tests {
       let state = DroppedFilesState::default();
       let now = Instant::now();
 
-      assert!(state.take(now).is_empty(), "nothing dropped yet");
+      assert!(state.take(now).files.is_empty(), "nothing dropped yet");
       state.dropped(
         vec![file.clone(), directory.clone(), directory.join("gone.txt")],
         now,
       );
-      let files = state.take(now);
+      let files = state.take(now).files;
 
       assert_eq!(files.len(), 1, "folders and missing files are left out");
       assert_eq!(files[0].name, "notes.txt");
       assert_eq!(files[0].size_bytes, 5);
       assert_eq!(state.path_of(files[0].id), Some(file.canonicalize().unwrap()));
-      assert!(state.take(now).is_empty(), "a drop is taken once");
+      assert!(state.take(now).files.is_empty(), "a drop is taken once");
       assert_eq!(state.path_of(files[0].id + 1), None);
     }
 
@@ -622,7 +637,7 @@ mod tests {
       assert_eq!(state.stageable_path(waiting.files[0].id), Some(resolved.clone()));
 
       state.dropped(vec![link.clone()], now);
-      let dropped = state.take(now);
+      let dropped = state.take(now).files;
       assert_eq!(dropped[0].name, "private-key");
 
       // A link pointed elsewhere after the receipt changes nothing.
@@ -664,10 +679,10 @@ mod tests {
       let state = DroppedFilesState::default();
       let now = Instant::now();
       state.dropped(vec![first], now);
-      let taken = state.take(now);
+      let taken = state.take(now).files;
 
       state.dropped(Vec::new(), now);
-      assert!(state.take(now).is_empty());
+      assert!(state.take(now).files.is_empty());
       assert_eq!(state.path_of(taken[0].id), None);
     }
 
@@ -680,7 +695,12 @@ mod tests {
       let then = Instant::now();
 
       state.dropped(vec![file.clone()], then);
-      assert!(state.take(then + PENDING_FOR + Duration::from_secs(1)).is_empty());
+      assert!(
+        state
+          .take(then + PENDING_FOR + Duration::from_secs(1))
+          .files
+          .is_empty()
+      );
 
       let generation = state.dropped(vec![file], then);
       assert!(state.is_pending(generation));
@@ -689,7 +709,7 @@ mod tests {
         !state.is_pending(generation),
         "no fallback after the page handled it"
       );
-      assert!(state.take(then).is_empty());
+      assert!(state.take(then).files.is_empty());
     }
 
     #[test]
@@ -698,13 +718,15 @@ mod tests {
       let paths = (0..MAX_FILES_PER_DROP + 5)
         .map(|i| PathBuf::from(format!("/x/{i}")))
         .collect();
-      state.dropped(paths, Instant::now());
+      let now = Instant::now();
+      state.dropped(paths, now);
       let count = state
         .lock()
         .maybe_pending
         .as_ref()
         .map(|pending| pending.paths.len());
       assert_eq!(count, Some(MAX_FILES_PER_DROP));
+      assert_eq!(state.take(now).left_out, 5, "the page is told what was left out");
     }
 
     #[test]

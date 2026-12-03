@@ -20,6 +20,7 @@ use super::Client;
 #[cfg(target_arch = "wasm32")]
 use super::attachments::BlobDownload;
 use super::attachments::OutgoingFile;
+use super::direct_uploads::within_thumbnail_budget;
 use super::disk_downloads::{self, DownloadTarget};
 use super::upload_parts::{PartOutcome, PartTarget, PartsUpload, is_multipart};
 use crate::api::{ApiError, ServerApi};
@@ -88,8 +89,9 @@ pub struct PendingFile {
   /// Failed attempts and when the next one is due.
   #[serde(default, skip_serializing_if = "UploadRetry::is_fresh")]
   pub retry: UploadRetry,
-  /// The app's own thumbnail, used when the core can't make one (see `OutgoingFile`). Without one,
-  /// the core's is kept here once the upload started. The pending message shows it.
+  /// The app's own thumbnail, used when it is within [`MAX_APP_THUMBNAIL_BYTES`] (see
+  /// `OutgoingFile`). Without one, the core's is kept here once the upload started. The pending
+  /// message shows it.
   #[serde(rename = "thumbnail", default, skip_serializing_if = "Option::is_none")]
   pub maybe_thumbnail: Option<Base64Bytes>,
   /// The picture's upright size, so the pending message reserves the space the sent one takes.
@@ -1060,16 +1062,13 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       maybe_made,
       maybe_dimensions,
       encrypted,
-    } = seal_file(file, self.settings.makes_thumbnails)
-      .await
-      .map_err(|()| UploadError::Failed(TransferFailure::LocalFile))?;
-    let maybe_thumbnail = maybe_made.or_else(|| {
-      file
-        .maybe_thumbnail
-        .as_ref()
-        .filter(|thumbnail| thumbnail.as_slice().len() <= MAX_APP_THUMBNAIL_BYTES)
-        .map(|thumbnail| thumbnail.as_slice().to_vec())
-    });
+    } = seal_file(
+      file,
+      self.settings.makes_thumbnails && app_thumbnail(file).is_none(),
+    )
+    .await
+    .map_err(|()| UploadError::Failed(TransferFailure::LocalFile))?;
+    let maybe_thumbnail = maybe_made.or_else(|| app_thumbnail(file).map(<[u8]>::to_vec));
     if file.maybe_thumbnail.is_none() {
       file.maybe_thumbnail = maybe_thumbnail.clone().map(Base64Bytes::new);
     }
@@ -1605,6 +1604,7 @@ pub fn attachments_of(content: &MessageContent) -> Vec<&AttachmentRef> {
 
 /// The message's files from its finished uploads: each picture with the motion part listed right
 /// after it, when that went up too (issue #2181). A motion part whose picture failed is dropped.
+/// Their thumbnails together stay within the message's budget (`within_thumbnail_budget`).
 fn finished_attachments(files: &[PendingFile]) -> Vec<AttachmentRef> {
   let mut attachments: Vec<AttachmentRef> = Vec::with_capacity(files.len());
   let mut is_last_sent = false;
@@ -1625,7 +1625,7 @@ fn finished_attachments(files: &[PendingFile]) -> Vec<AttachmentRef> {
       },
     }
   }
-  attachments
+  within_thumbnail_budget(attachments)
 }
 
 /// The file of a message with this attachment ID: one of its files or a picture's motion part.
@@ -1987,6 +1987,15 @@ fn seal_content(content: Vec<u8>, maybe_made: Option<Vec<u8>>, media_type: &str)
   })
 }
 
+/// The app's thumbnail of `file`, if it is small enough to travel in the message.
+fn app_thumbnail(file: &PendingFile) -> Option<&[u8]> {
+  file
+    .maybe_thumbnail
+    .as_ref()
+    .map(Base64Bytes::as_slice)
+    .filter(|thumbnail| thumbnail.len() <= MAX_APP_THUMBNAIL_BYTES)
+}
+
 /// A waiting picture's preview (#1585): its upright size and, where the core can make one, its
 /// thumbnail.
 struct PicturePreview {
@@ -2252,6 +2261,34 @@ mod tests {
       let motion = attachments[0].maybe_motion.as_deref().expect("the motion");
       assert_eq!(motion.file_name, "a.mp4");
       assert_eq!(attachments[1].maybe_motion, None);
+    }
+
+    #[test]
+    fn an_album_keeps_its_thumbnails_within_the_message_budget() {
+      // 22 photos with large thumbnails would be over the server's message limit (#2526).
+      let files: Vec<PendingFile> = (1..=22)
+        .map(|index| {
+          let mut file = done(index, "photo.jpg", FileRole::Attachment);
+          if let Some(attachment) = file.maybe_done.as_mut() {
+            attachment.maybe_thumbnail = Some(Base64Bytes::new(vec![0; 90 * 1024]));
+          }
+          file
+        })
+        .collect();
+      let attachments = finished_attachments(&files);
+      assert_eq!(attachments.len(), 22, "every file goes along");
+      let kept: usize = attachments
+        .iter()
+        .filter_map(|attachment| attachment.maybe_thumbnail.as_ref())
+        .map(|thumbnail| thumbnail.as_slice().len())
+        .sum();
+      assert!(kept <= crate::client::direct_uploads::MAX_MESSAGE_THUMBNAIL_BYTES);
+      assert!(
+        attachments[..4]
+          .iter()
+          .all(|attachment| attachment.maybe_thumbnail.is_some()),
+        "the album's tiles keep theirs"
+      );
     }
 
     #[test]

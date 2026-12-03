@@ -10,7 +10,10 @@
 //! - the pictures of notifications (#543): a cached avatar or space picture cut to its shape, and
 //!   the generated initials tile, small and square.
 
+use std::rc::Rc;
 use std::time::Duration;
+
+use futures_util::lock::Mutex;
 
 use teamcraft_client_api::os_notify::PictureShape;
 use teamcraft_client_api::picture_edit::CropFrame;
@@ -43,6 +46,11 @@ const TILE_FONT: &str =
 const TILE_LETTER_SHARE: f64 = 0.4;
 /// What `toDataURL()` puts before the PNG's base64.
 const PNG_DATA_URL_PREFIX: &str = "data:image/png;base64,";
+
+thread_local! {
+  /// Held while the composer's thumbnail of a picture is made ([`app_thumbnail`]).
+  static THUMBNAIL_TURN: Rc<Mutex<()>> = Rc::new(Mutex::new(()));
+}
 
 /// How the canvas is encoded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,8 +95,11 @@ pub async fn rasterize(
 }
 
 /// The thumbnail bytes of a picture the client core can't decode (PNG for SVG, which may be
-/// transparent; JPEG otherwise), or `None`.
+/// transparent; JPEG otherwise), or `None`. One at a time: a drop of 22 camera photos decoded at once
+/// held a gigabyte of pixels (#2526).
 pub async fn app_thumbnail(bytes: &[u8], media_type: &str, max_side: u32) -> Option<Vec<u8>> {
+  let turn = THUMBNAIL_TURN.with(Rc::clone);
+  let _turn = turn.lock().await;
   let encoding = match is_svg(media_type) {
     true => Encoding::Png,
     false => Encoding::Jpeg,

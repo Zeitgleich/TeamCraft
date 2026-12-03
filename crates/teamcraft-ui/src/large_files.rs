@@ -9,8 +9,11 @@
 //!   shell knows by path (dropped on Linux, shared from the file manager) is copied by the shell
 //!   itself and never enters the webview.
 //!
-//! Small files are read into memory as before: the composer needs them for its thumbnails, and a
-//! single request is all they take.
+//! Small files are read into memory: the composer needs them for its thumbnails and the picture
+//! editor. In the browser they go to the core as bytes. In the desktop app they are staged like large
+//! ones: bytes in a message to the shell go through JSON several times over (an array of numbers),
+//! which froze the window for half a minute on a drop of 22 photos and kept every byte in the core's
+//! upload records (#2526).
 
 use std::collections::HashMap;
 
@@ -85,6 +88,18 @@ impl<T: Clone + 'static> Running<T> {
   pub fn forget(&mut self, key: &str) {
     self.by_key.remove(key);
   }
+}
+
+/// Whether every file goes to the core as a staged copy, also one read into memory: in the desktop
+/// app (see the module's documentation).
+pub fn stages_every_file() -> bool {
+  tauri::is_available()
+}
+
+/// Bytes read into memory as a `File` to stage ([`hand_over`]); its name and type don't matter.
+pub fn in_memory(bytes: &[u8]) -> Option<web_sys::File> {
+  let parts = js_sys::Array::of1(&js_sys::Uint8Array::from(bytes));
+  web_sys::File::new_with_u8_array_sequence(&parts, "").ok()
 }
 
 /// Starts the handover of `file` ([`source_of`]) as a future that can be shared.

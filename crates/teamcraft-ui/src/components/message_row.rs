@@ -1,7 +1,9 @@
 use std::time::Duration;
 
 use leptos::prelude::*;
-use teamcraft_client_api::actions::{AwayChange, FileTransfer, MessagePriority, WorkspaceEvent};
+use teamcraft_client_api::actions::{
+  AwayChange, FileTransfer, MessagePriority, WorkspaceEvent, is_only_file_label,
+};
 use teamcraft_client_api::custom_emoji::jumbo_custom_count;
 use teamcraft_client_api::emoji::jumbo_emoji_count;
 use teamcraft_client_api::log::{LogEntry, log_entries};
@@ -1038,6 +1040,14 @@ fn user_message(message: Message, is_grouped: bool, in_thread: bool, motion: Row
       }
       if let Some(sticker) = maybe_sticker.clone() {
         return view! { <StickerMessage sticker=*sticker fallback=body_text.clone() /> }.into_any();
+      }
+      // Files sent without text: the core's text names them, and they show below (#2526).
+      if extras.with(|maybe_extras| {
+        maybe_extras
+          .as_ref()
+          .is_some_and(|extras| is_only_file_label(&body_text, &extras.files))
+      }) {
+        return ().into_any();
       }
       if is_editing.get() {
         return view! {

@@ -84,8 +84,11 @@ pub struct OutgoingFile {
   pub file_name: String,
   pub media_type: String,
   pub source: FileSource,
-  /// A thumbnail the app made itself (PNG or JPEG), for formats the client core can't decode but
-  /// the platform can: the browser draws SVG, AVIF and HEIC. The core's own thumbnail wins.
+  /// A thumbnail the app made itself (PNG or JPEG): for formats the client core can't decode but
+  /// the platform can (the browser draws SVG, AVIF and HEIC), and in the web and desktop composer for
+  /// every picture. One within the core's size limit is used as it is, so the core doesn't decode
+  /// the picture a second time (a camera photo takes most of a second, #2526); the core makes its
+  /// own otherwise.
   #[serde(rename = "thumbnail", default, skip_serializing_if = "Option::is_none")]
   pub maybe_thumbnail: Option<Vec<u8>>,
   /// How long a video plays, read by the app from the file (the core has no video decoder).
@@ -311,6 +314,20 @@ pub struct FileInfo {
   /// then. Absent on anything but a picture with a playable motion part.
   #[serde(rename = "motion", default, skip_serializing_if = "Option::is_none")]
   pub maybe_motion: Option<MotionInfo>,
+}
+
+/// Whether a message's text is only the names of its files: the core names them as the text of a
+/// message sent without one (search, previews), and the row shows the files themselves, so the
+/// names are not shown again as text (#2526). The same rule as Android's and iOS's
+/// `isOnlyFileLabel`.
+pub fn is_only_file_label(body: &str, files: &[FileInfo]) -> bool {
+  !files.is_empty()
+    && body.trim()
+      == files
+        .iter()
+        .map(|file| file.file_name.as_str())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The motion part of a picture (issue #2181), a file of its own with its own ID: the app opens it
@@ -906,6 +923,23 @@ fn is_zero(value: &u32) -> bool {
 mod tests {
   use super::*;
   use crate::model::id_from_raw;
+
+  #[test]
+  fn a_text_of_only_the_file_names_is_not_shown_as_text() {
+    let files = [named("a.png"), named("b c.pdf")];
+    assert!(is_only_file_label("a.png b c.pdf", &files));
+    assert!(is_only_file_label(" a.png b c.pdf\n", &files));
+    assert!(!is_only_file_label("Look at a.png b c.pdf", &files));
+    assert!(!is_only_file_label("a.png", &files));
+    assert!(!is_only_file_label("a.png", &[]));
+    assert!(!is_only_file_label("", &files));
+  }
+
+  fn named(file_name: &str) -> FileInfo {
+    let mut file = media_file(1, "image/png");
+    file.file_name = file_name.to_owned();
+    file
+  }
 
   fn media_file(message: i64, media_type: &str) -> FileInfo {
     // From JSON: only the fields every version of the record has.
