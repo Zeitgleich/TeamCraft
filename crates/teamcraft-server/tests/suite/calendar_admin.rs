@@ -202,7 +202,7 @@ async fn a_leavers_meetings_are_listed_to_whoever_may_cancel_them() {
       }),
     )
     .await;
-  assert_eq!(scheduled.status, StatusCode::OK, "{}", scheduled.body);
+  assert_eq!(scheduled.status, StatusCode::CREATED, "{}", scheduled.body);
   let meeting = scheduled.id();
   assert!(
     left_behind(&app, &scene.bob).await.is_empty(),
