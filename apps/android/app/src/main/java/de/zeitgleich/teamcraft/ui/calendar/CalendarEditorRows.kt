@@ -311,14 +311,6 @@ private fun MeetingPeopleRows(viewModel: MainViewModel, meeting: MeetingRowsStat
         )
       }
     }
-    if (form.maybeInvitedSpaceId != null) {
-      Text(
-        stringResource(R.string.calendar_space_chat_history),
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(horizontal = Spacing.l),
-      )
-    }
   }
   PeoplePicker(
     search = { query -> viewModel.readChat { searchPeople(query, PEOPLE_SHOWN) } },

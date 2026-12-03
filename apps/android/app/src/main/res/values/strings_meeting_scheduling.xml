@@ -76,7 +76,6 @@
   <string name="meeting_error_until">Pick the date of the last meeting.</string>
   <string name="meeting_error_until_before">The last date is before the first meeting.</string>
   <string name="meeting_error_email">\"%1$s\" is not a valid email address.</string>
-  <string name="meeting_error_externals_space">Remove the email addresses or the whole space: a meeting for everyone in a space invites only its members.</string>
   <string name="meetings_tab_upcoming">Upcoming</string>
   <string name="meetings_tab_past">Past</string>
   <string name="meetings_past_empty">Meetings of the last 30 days show up here once they have ended.</string>

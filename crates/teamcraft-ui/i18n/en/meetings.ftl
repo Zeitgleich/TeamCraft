@@ -121,7 +121,6 @@ meeting-error-count = Enter how many meetings, from 1 to 1000.
 meeting-error-until = Pick the date of the last meeting.
 meeting-error-until-before = The last date is before the first meeting.
 meeting-error-email = "{ $email }" is not a valid email address.
-meeting-error-externals-space = Remove the email addresses or the whole space: a meeting for everyone in a space invites only its members.
 guest-title = Join the meeting
 guest-subtitle = Enter your name so the hosts know who is joining. You do not need an account.
 guest-name = Your name

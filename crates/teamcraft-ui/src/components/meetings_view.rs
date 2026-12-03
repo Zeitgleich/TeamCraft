@@ -1466,13 +1466,9 @@ pub async fn create_meeting(
 ) -> Option<MeetingResponse> {
   let client = hub.client();
   let meeting = hub.run(me, now_ms(), client.create(&request)).await?;
-  // A space-wide meeting's chat is the space's members group (docs/calendar.md §6.2): its members
-  // follow the space; no meeting chat to found, no lobby, admitters or hosts of its own.
-  if meeting.maybe_invited_space.is_some() {
-    return Some(meeting);
-  }
   // The server makes the chat without encryption: the users invited here go into its
-  // group (from this request, never from the server's member list).
+  // group (from this request, never from the server's member list). A space-wide meeting's space
+  // members follow once it is founded, by the roster's word (docs/calendar.md §6.5).
   let invitees = ChatInvitees::chosen(crate::meetings::invited_users(&request));
   // Gone only with the app; then the chat stays without encryption (nobody else founds it).
   state.try_write(|backend| backend.set_up_meeting_chat(meeting.conversation_id, meeting.id, invitees));

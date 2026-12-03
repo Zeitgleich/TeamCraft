@@ -849,7 +849,6 @@ pub fn error_key(error: &FormError) -> &'static str {
     FormError::InvalidUntil => "meeting-error-until",
     FormError::UntilBeforeStart => "meeting-error-until-before",
     FormError::InvalidEmail(_) => "meeting-error-email",
-    FormError::ExternalsBesideSpace => "meeting-error-externals-space",
   }
 }
 

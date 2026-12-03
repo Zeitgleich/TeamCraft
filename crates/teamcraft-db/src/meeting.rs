@@ -62,9 +62,10 @@ pub struct NewMeeting<'a> {
   pub organizer: UserId,
   pub conversation: NewConversation<'a>,
   pub maybe_space: Option<SpaceId>,
-  /// A space-wide meeting: the space and its members group, which is the meeting's chat (the
-  /// conversation above is then not created).
-  pub maybe_invited_space: Option<InvitedSpace>,
+  /// A space-wide meeting: the space whose members who aren't guests are invited ("Everyone in
+  /// Space A"). They are listed in the meeting's chat, which follows the space while the meeting is
+  /// upcoming (migration 0123).
+  pub maybe_invited_space: Option<SpaceId>,
   pub title: &'a str,
   pub maybe_description: Option<&'a str>,
   pub starts_at: OffsetDateTime,
@@ -75,13 +76,6 @@ pub struct NewMeeting<'a> {
   pub has_lobby: bool,
   pub attendees: &'a [NewAttendee],
   pub maybe_idempotency_key: Option<IdempotencyKey>,
-}
-
-/// The space a space-wide meeting invites, with the members group that is its chat.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct InvitedSpace {
-  pub space: SpaceId,
-  pub members_group: ConversationId,
 }
 
 /// How the members of an invited space answered.
@@ -211,7 +205,8 @@ pub enum AttendeeKey<'a> {
 
 impl Database {
   /// Creates the meeting, its chat conversation (the organizer is admin there) and the invitees;
-  /// invited users become members of the chat.
+  /// invited users become members of the chat, and so do the invited space's members who aren't
+  /// guests.
   pub async fn create_meeting(&self, new: &NewMeeting<'_>) -> Result<Created<MeetingId>, DbError> {
     let mut tx = self.pool().begin().await?;
     if let Some(key) = &new.maybe_idempotency_key {
@@ -230,15 +225,8 @@ impl Database {
         });
       }
     }
-    // A space-wide meeting's chat is the space's members group, whose members follow the space.
-    let chat = match new.maybe_invited_space {
-      Some(invited) => invited.members_group,
-      None => {
-        insert_conversation(&mut tx, &new.conversation).await?;
-        insert_membership(&mut tx, new.conversation.id, new.organizer, ChannelRole::Admin).await?;
-        new.conversation.id
-      },
-    };
+    insert_conversation(&mut tx, &new.conversation).await?;
+    insert_membership(&mut tx, new.conversation.id, new.organizer, ChannelRole::Admin).await?;
     sqlx::query!(
       r#"INSERT INTO meetings (id, uid, organizer_user_id, conversation_id, title, description, starts_at,
                                ends_at, recurrence_rule, kind, has_lobby, space_id, skips_holidays,
@@ -247,7 +235,7 @@ impl Database {
       to_db(new.id),
       new.uid,
       to_db(new.organizer),
-      to_db(chat),
+      to_db(new.conversation.id),
       new.title,
       new.maybe_description,
       new.starts_at,
@@ -257,18 +245,27 @@ impl Database {
       new.has_lobby,
       new.maybe_space.map(to_db),
       new.skips_holidays,
-      new.maybe_invited_space.map(|invited| to_db(invited.space)),
+      new.maybe_invited_space.map(to_db),
     )
     .execute(&mut *tx)
     .await?;
     for attendee in new.attendees {
       insert_attendee(&mut tx, new.id, attendee).await?;
-      if let Some(user) = attendee
-        .maybe_user
-        .filter(|user| *user != new.organizer && new.maybe_invited_space.is_none())
-      {
+      if let Some(user) = attendee.maybe_user.filter(|user| *user != new.organizer) {
         insert_membership(&mut tx, new.conversation.id, user, ChannelRole::Member).await?;
       }
+    }
+    if let Some(space) = new.maybe_invited_space {
+      sqlx::query!(
+        r#"INSERT INTO memberships (conversation_id, user_id, role)
+           SELECT $1, sm.user_id, 'member' FROM space_members sm
+           WHERE sm.space_id = $2 AND sm.role <> 'guest'
+           ON CONFLICT DO NOTHING"#,
+        to_db(new.conversation.id),
+        to_db(space),
+      )
+      .execute(&mut *tx)
+      .await?;
     }
     tx.commit().await?;
     Ok(Created {
@@ -348,49 +345,6 @@ impl Database {
       from,
       maybe_to,
       limit,
-    )
-    .fetch_all(self.pool())
-    .await?;
-    let mut meetings = Vec::with_capacity(ids.len());
-    for id in ids {
-      if let Some(meeting) = self.get_meeting(from_db(id)?).await? {
-        meetings.push(meeting);
-      }
-    }
-    Ok(meetings)
-  }
-
-  /// The meeting an earlier create request of `user` with this key made, if any (a retry).
-  pub async fn meeting_of_create_key(
-    &self,
-    user: UserId,
-    key: &IdempotencyKey,
-  ) -> Result<Option<MeetingId>, DbError> {
-    let maybe_id = sqlx::query_scalar!(
-      r#"SELECT resource_id FROM create_idempotency_keys
-         WHERE user_id = $1 AND kind = 'meeting' AND idempotency_key = $2"#,
-      to_db(user),
-      key.as_bytes().as_slice(),
-    )
-    .fetch_optional(self.pool())
-    .await?;
-    maybe_id.map(from_db).transpose()
-  }
-
-  /// The scheduled meetings that invite everyone in `space` (their chat and call are the space's
-  /// members group, docs/calendar.md §6.5), with their series; `except` left out.
-  pub async fn space_wide_meetings(
-    &self,
-    space: SpaceId,
-    maybe_except: Option<MeetingId>,
-  ) -> Result<Vec<StoredMeeting>, DbError> {
-    let ids = sqlx::query_scalar!(
-      r#"SELECT id FROM meetings
-         WHERE invited_space_id = $1 AND status = 'scheduled' AND kind = 'scheduled'
-           AND hidden_at IS NULL AND id <> $2
-         ORDER BY id"#,
-      to_db(space),
-      maybe_except.map_or(0, to_db),
     )
     .fetch_all(self.pool())
     .await?;
@@ -503,8 +457,8 @@ impl Database {
   }
 
   /// Replaces the invitee list. People who stay keep their answer; invited users join the chat and
-  /// removed users leave it (the organizer always stays). The chat of a space-wide meeting is the
-  /// space's members group, which follows the space alone; the space members' answers stay.
+  /// removed users leave it (the organizer always stays, and so does a member of the invited space
+  /// who isn't a guest); the space members' answers stay.
   pub async fn replace_attendees(
     &self,
     meeting: &StoredMeeting,
@@ -517,7 +471,6 @@ impl Database {
       .into_iter()
       .filter(|attendee| !attendee.is_from_space)
       .collect();
-    let is_own_chat = meeting.maybe_invited_space.is_none();
     let mut diff = AttendeeDiff::default();
 
     for existing in &current {
@@ -527,15 +480,17 @@ impl Database {
           .execute(&mut *tx)
           .await?;
         if let Some(user) = existing.maybe_user.filter(|user| *user != meeting.organizer) {
-          if is_own_chat {
-            sqlx::query!(
-              "DELETE FROM memberships WHERE conversation_id = $1 AND user_id = $2",
-              to_db(meeting.conversation),
-              to_db(user),
-            )
-            .execute(&mut *tx)
-            .await?;
-          }
+          sqlx::query!(
+            r#"DELETE FROM memberships
+               WHERE conversation_id = $1 AND user_id = $2
+                 AND NOT EXISTS (SELECT 1 FROM space_members sm
+                                 WHERE sm.space_id = $3 AND sm.user_id = $2 AND sm.role <> 'guest')"#,
+            to_db(meeting.conversation),
+            to_db(user),
+            meeting.maybe_invited_space.map(to_db),
+          )
+          .execute(&mut *tx)
+          .await?;
           // Somebody taken off the meeting hosts it no more (#1720).
           sqlx::query!(
             "DELETE FROM meeting_co_hosts WHERE meeting_id = $1 AND user_id = $2",
@@ -577,10 +532,7 @@ impl Database {
         continue;
       }
       insert_attendee(&mut tx, meeting.id, candidate).await?;
-      if let Some(user) = candidate
-        .maybe_user
-        .filter(|user| *user != meeting.organizer && is_own_chat)
-      {
+      if let Some(user) = candidate.maybe_user.filter(|user| *user != meeting.organizer) {
         sqlx::query!(
           r#"INSERT INTO memberships (conversation_id, user_id, role) VALUES ($1, $2, 'member')
              ON CONFLICT DO NOTHING"#,
@@ -604,14 +556,13 @@ impl Database {
     Ok(diff)
   }
 
-  /// The meeting whose chat is this conversation. A space's members group, the chat of the
-  /// space-wide meetings, is no single meeting's.
+  /// The meeting whose chat is this conversation.
   pub async fn get_meeting_by_conversation(
     &self,
     conversation: ConversationId,
   ) -> Result<Option<StoredMeeting>, DbError> {
     let id = sqlx::query_scalar!(
-      "SELECT id FROM meetings WHERE conversation_id = $1 AND invited_space_id IS NULL",
+      "SELECT id FROM meetings WHERE conversation_id = $1",
       to_db(conversation)
     )
     .fetch_optional(self.pool())

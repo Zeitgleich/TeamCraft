@@ -372,6 +372,10 @@ impl Upkeep {
         Ok(changed) => {
           self.maybe_calendar_meetings_read = read_for;
           is_changed |= changed;
+          // docs/calendar.md §6.5: the space's joiners into the space-wide meetings' groups.
+          if let Err(error) = client.add_space_meeting_joiners().await {
+            tracing::debug!(%error, "space joiners wait for the next read of the meetings");
+          }
         },
         Err(error) => {
           self.maybe_calendar_failed_ms = Some(now);

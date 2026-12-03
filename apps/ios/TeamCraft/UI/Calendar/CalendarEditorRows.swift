@@ -69,10 +69,7 @@ struct EditorFields: View {
             .disabled(!canChangeKind)
           }
         } footer: {
-          VStack(alignment: .leading, spacing: 4) {
-            if meeting?.maybeInvitedSpaceId != nil { Text("calendar_space_chat_history") }
-            Text("calendar_meeting_not_e2ee")
-          }
+          Text("calendar_meeting_not_e2ee")
         }
       }
       TimeSection(

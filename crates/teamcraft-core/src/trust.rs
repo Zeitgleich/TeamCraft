@@ -63,6 +63,9 @@ pub(crate) struct WorkspaceAuthority {
   /// In a space's members group (docs/calendar.md §5.2): the users the signed roster vouches for.
   /// Only they get in, by themselves or added by a member; nobody else manages anybody.
   maybe_vouched_in_space: Option<HashSet<crypto::UserId>>,
+  /// In a space-wide meeting's chat (docs/calendar.md §6.5): who may be added by anybody, and who
+  /// adds the others.
+  maybe_space_meeting: Option<SpaceMeetingAdds>,
   /// The verified policy's `calendar_caldav`; `None` without one (docs/calendar.md §5.1).
   maybe_calendar_caldav: Option<HeldCaldavPolicy>,
   /// The admins' tenures this device recorded, to judge a signer as of an older roster version.
@@ -186,6 +189,7 @@ impl WorkspaceAuthority {
       is_before_v1_0_9: false,
       maybe_roster: None,
       maybe_vouched_in_space: None,
+      maybe_space_meeting: None,
       maybe_calendar_caldav: None,
       admin_tenures: Vec::new(),
       is_tenure_history_complete: false,
@@ -213,6 +217,26 @@ impl WorkspaceAuthority {
   /// vouches for may add themselves or be added; anybody else is neither added nor manages.
   pub(crate) fn for_space_members(mut self, vouched: impl IntoIterator<Item = UserId>) -> Self {
     self.maybe_vouched_in_space = Some(vouched.into_iter().map(convert::user).collect());
+    self
+  }
+
+  /// For a space-wide meeting's chat (docs/calendar.md §6.5): joiners of the space are added by
+  /// the organizer's or a host's device, so an add is taken only of somebody `vouched` (the signed
+  /// roster's members), or by one of `letting_in` (the verified hosts and the organizer's signed
+  /// admitters, who let guests in from the lobby). An empty roster vouches for nobody and changes
+  /// nothing, as in [`Self::for_meeting_chat`].
+  pub(crate) fn for_space_meeting(
+    mut self,
+    vouched: impl IntoIterator<Item = UserId>,
+    letting_in: impl IntoIterator<Item = UserId>,
+  ) -> Self {
+    let vouched: HashSet<crypto::UserId> = vouched.into_iter().map(convert::user).collect();
+    if !vouched.is_empty() {
+      self.maybe_space_meeting = Some(SpaceMeetingAdds {
+        vouched,
+        letting_in: letting_in.into_iter().map(convert::user).collect(),
+      });
+    }
     self
   }
 
@@ -295,6 +319,13 @@ impl MembershipAuthority for WorkspaceAuthority {
   ) -> bool {
     if let Some(vouched) = &self.maybe_vouched_in_space {
       return space_members_may(vouched, &self.admins, actor, action);
+    }
+    if let Some(adds) = &self.maybe_space_meeting
+      && let MembershipAction::AddUser { user_id, .. } = *action
+      && !adds.vouched.contains(&user_id)
+      && !adds.letting_in.contains(&actor)
+    {
+      return false;
     }
     let is_unvouched = self
       .maybe_vouched_in_meeting
@@ -410,6 +441,12 @@ pub(crate) fn caldav_policy(policy: &CalendarCaldavPolicy) -> CaldavPolicy {
     CalendarCaldavPolicy::TeamCalendarsOnly => CaldavPolicy::TeamCalendarsOnly,
     CalendarCaldavPolicy::Forbidden | CalendarCaldavPolicy::Unknown(_) => CaldavPolicy::Forbidden,
   }
+}
+
+/// The add rule of a space-wide meeting's chat ([`WorkspaceAuthority::for_space_meeting`]).
+struct SpaceMeetingAdds {
+  vouched: HashSet<crypto::UserId>,
+  letting_in: HashSet<crypto::UserId>,
 }
 
 /// A change in a space's members group: anybody vouched for joins or is added (never a guest), a
@@ -792,6 +829,45 @@ mod tests {
     assert!(!authority.is_authorized(user(gus), conversation, &add(crypto::UserId::new(77))));
     assert!(authority.is_authorized(user(gus), conversation, &remove(user(gus))));
     assert!(authority.is_authorized(user(organizer), conversation, &remove(user(carol))));
+  }
+
+  /// docs/calendar.md §6.5: in a space-wide meeting's chat a member adds only somebody the signed
+  /// roster vouches for (a joiner of the space); a host or admitter also lets a guest in from the
+  /// lobby. Without a roster the ordinary meeting rule stays.
+  #[test]
+  fn space_meeting_adds_only_vouched_joiners_unless_a_host_lets_in() {
+    let (organizer, carol, joiner, stranger, host) = (admin(1), admin(2), admin(3), admin(4), admin(5));
+    let conversation = crypto::ConversationId::new(9);
+    let user = convert::user;
+    let authority = WorkspaceAuthority::new(
+      [organizer, carol, host].map(user),
+      Vec::<UserId>::new(),
+      AdminSelfJoin::Visible,
+    )
+    .for_space_meeting([organizer, carol, joiner, host], [organizer, host])
+    .for_meeting_chat([organizer, carol, joiner, host]);
+
+    assert!(authority.is_authorized(user(carol), conversation, &add(user(joiner))));
+    assert!(authority.is_authorized(user(organizer), conversation, &add(user(joiner))));
+    assert!(!authority.is_authorized(user(carol), conversation, &add(user(stranger))));
+    assert!(authority.is_authorized(user(host), conversation, &add(user(stranger))));
+    assert!(authority.is_authorized(user(organizer), conversation, &add(user(stranger))));
+    assert!(
+      authority.is_authorized(
+        user(carol),
+        conversation,
+        &MembershipAction::RemoveUser { user_id: user(carol) }
+      ),
+      "removals keep the meeting rule"
+    );
+
+    let without_roster = WorkspaceAuthority::new(
+      [organizer, carol].map(user),
+      Vec::<UserId>::new(),
+      AdminSelfJoin::Visible,
+    )
+    .for_space_meeting(Vec::<UserId>::new(), [organizer]);
+    assert!(without_roster.is_authorized(user(carol), conversation, &add(user(stranger))));
   }
 
   /// A roster admin with the ID `id`.

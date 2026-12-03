@@ -5964,13 +5964,18 @@ drops their membership and tells the group; every workspace owner's or admin's d
 removes them by itself once two fresh member lists agree (the leftover check of §4.6), and lists them as
 "removal pending" until then.
 
-**Space-wide meetings** (docs/calendar.md §6.5). A meeting that invites everyone in a space has the
-space's members group as its chat: the server refuses such a meeting from an organizer who isn't a
-member of the space or is its guest, and refuses outsiders, guests and e-mail invitees next to the
-space. Member devices show it only while the signed roster vouches for the organizer and (where the
-device is in the group) the organizer is a member of the group; they never found or change the group
-as a meeting chat (no meeting anchor, no invitee list signed into it). So an outsider can't pull a
-space into a group they control, and no guest gets in through a meeting.
+**Space-wide meetings** (docs/calendar.md §6.5). A meeting that invites everyone in a space is an
+ordinary meeting with its own chat (founded by the organizer's device like any meeting chat), never
+the members group. The server refuses it from an organizer who isn't a member of the space or is its
+guest. Member devices show it only while the signed roster vouches for the organizer and (where the
+device is in the members group) the organizer is a member of that group. The organizer's or a host's
+device adds the space's joiners to the chat's group only when the signed roster vouches for them (and,
+where it holds the members group, they are in it), never on the server's list alone; every member
+device takes an add commit in such a chat only of somebody the roster vouches for, unless a verified
+host or a signed admitter lets a guest in from the lobby. Somebody removed from the space or made its
+guest is taken off the chat's list on the server, and every workspace owner's or admin's device in
+the group removes them once two fresh member lists agree, as in the members group. So an outsider
+can't pull a space into a group they control, and no guest gets in as one of the space.
 
 **Founding and re-founding.** The device whose request made the members group founds it and publishes
 its group information at once; the server keeps the first group information of epoch 0. A member

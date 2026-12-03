@@ -341,20 +341,21 @@ of a readable calendar. Reminders of encrypted calendars are device-local only (
   off); reminders and the start notice go to those who haven't declined, as for any meeting. Answers
   are optional; the organizer sees counts and the list.
 - The meeting record stores the space as an invitee (`Invitee::SpaceMembers(SpaceId)` next to users and
-  addresses). Its chat's encryption group follows the space's non-guest members like a team
-  calendar's group (§5.2); the organizer's signed invitee list names the space, and member apps
-  check membership against the space's signed roster before they admit or add anybody (crypto review
-  item, e2ee.md §4.6.5 "Meetings").
+  addresses). Like every meeting it has a chat and a call of its own; its encryption group holds the
+  people named and the space's non-guest members, and follows the space while the meeting is
+  upcoming: the organizer's or a host's device adds joiners the signed roster vouches for, and member
+  apps check every add against the roster before they accept it (crypto review item, e2ee.md §4.6.5
+  "Meetings").
 - Checks from the crypto review (#2544, point 7): the organizer must be a non-guest member of the
   space by its signed roster, verified by member apps before they treat the invitation as valid, so
   an outsider can't pull a whole space into a group they control. `SpaceMembers` never adds a space
   guest; a guest only gets in as an individually listed meeting guest. Removals from the derived
   groups run in the same leaver run as the space removal (§9.3); a device checks against the newest
   roster epoch it can fetch, and a later signed removal wins.
-- **One group per space, not per meeting:** a new full-space MLS group per space-wide meeting would
-  fan every join and leave out to all of them. All team calendars of a space and the chats of its
-  space-wide meetings therefore reuse one space-members group (anchored, kind `space_members`);
-  objects are told apart by their IDs in the AD. Step A2 settles the exact shape with the code review.
+- **A chat per meeting, the members group for calendars:** all team calendars of a space share one
+  space-members group (anchored, kind `space_members`, §5.2). A space-wide meeting doesn't: it is an
+  ordinary meeting with its own chat and call (product decision during C2), so a join or leave of the
+  space also reaches the groups of its upcoming space-wide meetings (§6.5).
 
 End-to-end encrypted invitations between members (iTIP messages inside MLS, so the server doesn't
 learn titles of internal-only meetings) are possible later (decision D4); they would need their own
@@ -470,30 +471,39 @@ Where the code settles or departs from §6.1, §6.2 and §6.4:
   linked series changes the entry only.
 - **Everyone in Space A** (`MeetingInvitee::SpaceMembers { space_id }`, `meetings.invited_space_id`):
   at most one space, set when the meeting is scheduled (an edit can't change it). The server refuses
-  an organizer who isn't a member of the space or is its guest (403), and, next to the space, any
-  person who isn't its member and every e-mail address (400): the meeting's chat is the space's
-  members group (§5.2, one group per space), which only the space's members who aren't guests are
-  in, so outsiders and guests couldn't be let into its chat or call. Such a meeting has no lobby,
-  admitters or hosts of its own.
-- **Decision: the chat is the space's, with its history.** The members group takes joiners with full
-  history (§5.2), so everyone who joins the space later reads the whole chat of every space-wide
-  meeting, unlike a meeting chat of invited people. The editors say so when "Everyone in Space A" is
-  chosen ("The chat is visible to everyone in the space, also to people who join later").
-- **One call at a time per space.** A conversation has one call, and all space-wide meetings of a
-  space share the members group: so the server refuses a space-wide meeting (scheduled, changed or
-  one occurrence moved) that would overlap another scheduled one of the same space (409, checked
-  over 400 days from now; a retried create passes). A call room per meeting would need calls keyed
-  by meeting instead of conversation across server, SFU and apps; that is a later step if spaces
-  need parallel all-hands. Two creates racing at the same moment can still both pass the check.
-  The invitees are resolved at every read: listing, `meeting_update`, reminders and start notices go
+  an organizer who isn't a member of the space or is its guest (403); `SpaceMembers` never brings in
+  a guest of the space. People by name (also outside the space) and e-mail addresses may be invited
+  next to it, as in any meeting.
+- **Its own chat and call**, like every meeting (Meetings tab): the organizer's app founds the chat's
+  encryption group as for any meeting, with the people named; its history is like any meeting
+  chat's. On the server the chat lists the organizer, the people named and the space's members who
+  aren't guests; while the meeting is upcoming (scheduled, and a series or not over) that list
+  follows the space (trigger on `space_members`, migration 0123): joiners are listed, people who
+  leave the space or become its guests are taken off, unless they organize it or are named.
+- **Joiners** go into the encryption group by the organizer's or a host's device
+  (`Client::add_space_meeting_joiners`, after each read of the meetings: on every gateway connection,
+  after `meeting_update` and `space_member_add`, and right after the founding): only users the chat
+  lists whom the signed roster vouches for as members and who, where that device holds the space's
+  members group, are in it. Never on the server's list alone. While the organizer and the hosts are
+  offline, joiners wait. Every member app holds each add commit in such a chat to the same rule: an
+  add of somebody the roster doesn't vouch for counts only from a verified host or the organizer's
+  signed admitters (a guest from the lobby), never as a joiner of the space
+  (`WorkspaceAuthority::for_space_meeting`). Somebody taken off the names stays while the space
+  invites them.
+- **Leavers and guests:** somebody a space admin removes from the space or makes a guest leaves the
+  server's list of every upcoming space-wide meeting chat at once; every workspace owner's or
+  admin's device in the group removes them by itself once two fresh member lists agree (the leftover
+  check, as for a members group, §5.2). Deactivated users follow the same way once the leaver run
+  dropped their memberships (§9.3).
+- **Invitees resolved at every read:** listing, `meeting_update`, reminders and start notices go
   to the space's members who aren't guests now and haven't declined. A member's answer is a row of
   its own (`meeting_attendees.is_from_space`), counted for the organizer (`space_answers`) and gone
   once they leave the space. Invitation mail goes only to members who turned
   `space_meeting_notifies` on (default off; desktop and web settings, the phones later).
   Member apps show a space-wide meeting only while the signed roster vouches for its organizer and,
-  where the device is in the members group, the organizer is in it too (crypto review point 7); a
-  device never founds or changes the members group as a meeting chat (`set_up_meeting_chat` and
-  `update_meeting_chat_members` leave a members group alone).
+  where the device is in the members group, the organizer is in it too (crypto review point 7). A
+  members group is never a meeting's chat: no device founds or changes one as a meeting chat
+  (`set_up_meeting_chat` and `update_meeting_chat_members` leave it alone).
 - **Editors:** desktop and web offer "Everyone in Space A" inside the people search (a team calendar
   preselects its space), e-mail invitees, the "not end-to-end encrypted" note, and "This and
   following"; the Meetings page's "Schedule" opens the calendar's editor (editing a meeting from the
