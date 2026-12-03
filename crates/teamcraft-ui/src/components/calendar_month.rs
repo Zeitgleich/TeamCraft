@@ -561,8 +561,8 @@ pub fn QuickCreateCard(draft: EntryDraft) -> impl IntoView {
           <input type="checkbox" prop:checked=move || is_meeting.get() on:change=move |ev| is_meeting.set(event_target_checked(&ev)) />
           <span>{move || i18n.t("calendar-make-meeting")}</span>
         </label>
-        <div class="cal-quick-actions">
-          <button type="button" class="btn btn-quiet" on:click=more>{move || i18n.t("calendar-more-options")}</button>
+        <div class="modal-foot cal-quick-actions">
+          <button type="button" class="btn" on:click=more>{move || i18n.t("calendar-more-options")}</button>
           <span class="grow"></span>
           <button type="submit" class="btn btn-primary" prop:disabled=move || pending.is_pending()>
             {move || i18n.t("calendar-save")}

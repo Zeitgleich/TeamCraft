@@ -72,6 +72,47 @@
 
 .cal-range-btn {
   min-width: 0;
+  max-width: 100%;
+}
+
+/* The range title shrinks, with an ellipsis, but never below a readable width; the buttons on the
+   right give up their words before it does. */
+.cal-nav > .menu-anchor {
+  min-width: 9rem;
+  display: flex;
+}
+
+@container cal (max-width: 900px) {
+  .cal-view-name {
+    display: none;
+  }
+}
+
+/* Phone widths: the date and its arrows get the first row, the actions the second. */
+@container cal (max-width: 560px) {
+  .cal-header {
+    flex-wrap: wrap;
+    row-gap: var(--space-1);
+    padding-block: var(--space-2);
+  }
+
+  .cal-header > .grow {
+    display: none;
+  }
+
+  /* The back button shares the first row with the date. */
+  .cal-nav {
+    flex: 1 1 calc(100% - 48px);
+  }
+
+  .cal-actions {
+    flex: 1 1 100%;
+    justify-content: flex-end;
+  }
+
+  .cal-new-main .cal-new-label {
+    display: none;
+  }
 }
 
 @media (hover: hover) {
@@ -254,7 +295,7 @@
   align-self: center;
   padding-top: 0;
   font-size: var(--text-2xs);
-  overflow-wrap: anywhere;
+  hyphens: auto;
 }
 
 .cal-allday-cell {
@@ -788,8 +829,10 @@
   margin-top: var(--space-1);
 }
 
-.cal-quick-actions {
+.cal-quick .modal-foot {
+  justify-content: space-between;
   margin-top: var(--space-2);
+  padding: 0;
 }
 
 .cal-quick-when {
@@ -799,15 +842,15 @@
   font-size: var(--text-sm);
 }
 
-.cal-quick-actions {
-  display: flex;
-  gap: var(--space-2);
-}
 
 /* ---- Editor ---- */
 
 .cal-editor-modal {
   width: min(720px, calc(100vw - 32px));
+  /* The settings' switch (`.set-switch`) takes its size from these. */
+  --set-switch-w: 40px;
+  --set-switch-h: 24px;
+  --set-switch-off: color-mix(in srgb, var(--text-muted) 45%, var(--surface-3));
 }
 
 .cal-editor .modal-head {
@@ -835,6 +878,12 @@
   flex: none;
   margin-top: 10px;
   color: var(--text-muted);
+}
+
+/* A row whose field has a visible label: its icon sits level with the control, not the label. */
+.cal-row:has(> .field > label:not(.visually-hidden), > .field > .field-label) > .icon,
+.cal-row:has(> .field > label:not(.visually-hidden), > .field > .field-label) > .cal-swatch {
+  margin-top: calc(var(--text-sm) * 1.4 + var(--space-1) + 10px);
 }
 
 .cal-swatch {
@@ -1081,7 +1130,7 @@
 
 @media (max-width: 720px) {
   .calendar-view {
-    --cal-gutter-w: 44px;
+    --cal-gutter-w: 52px;
   }
 
   .cal-label-wide {

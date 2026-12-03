@@ -87,11 +87,11 @@ pub fn OwnInvitationActions(meeting: MeetingResponse) -> impl IntoView {
           <Icon name=IconName::Send />
           <span>{move || i18n.t(send_key)}</span>
         </PendingButton>
-        <PendingButton pending=copying class="btn btn-quiet" on_click=move |_| run(copying, Handoff::CopyText)>
+        <PendingButton pending=copying class="btn" on_click=move |_| run(copying, Handoff::CopyText)>
           <Icon name=IconName::Copy />
           <span>{move || i18n.t("meetings-copy-invitation")}</span>
         </PendingButton>
-        <PendingButton pending=saving class="btn btn-quiet" on_click=move |_| run(saving, Handoff::Download)>
+        <PendingButton pending=saving class="btn" on_click=move |_| run(saving, Handoff::Download)>
           <Icon name=IconName::Download />
           <span>{move || i18n.t("meetings-download-ics")}</span>
         </PendingButton>

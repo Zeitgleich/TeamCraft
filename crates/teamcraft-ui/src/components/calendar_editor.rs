@@ -572,11 +572,6 @@ fn EditorBody(
     >
       <header class="modal-head">
         <h2 id="cal-editor-title" class="grow">{heading}</h2>
-        <Show when=move || can_edit.get() fallback=|| ()>
-          <PendingButton pending=pending class="btn btn-primary" is_disabled=Signal::derive(move || is_creating.get()) on_click=move |_| save()>
-            {move || i18n.t("calendar-save")}
-          </PendingButton>
-        </Show>
         <button type="button" class="icon-btn" aria-label=move || i18n.t("close") title=move || i18n.t("close") on:click=move |_| close()>
           <Icon name=IconName::Close />
         </button>
@@ -748,6 +743,12 @@ fn EditorBody(
             })}
             <span class="grow"></span>
             <button type="button" class="btn" on:click=move |_| close()>{move || i18n.t("cancel")}</button>
+            // The app's dialogs keep their actions together at the foot, the primary one last.
+            <Show when=move || can_edit.get() fallback=|| ()>
+              <PendingButton pending=pending class="btn btn-primary" is_disabled=Signal::derive(move || is_creating.get()) on_click=move |_| save()>
+                {move || i18n.t("calendar-save")}
+              </PendingButton>
+            </Show>
           }
           .into_any(),
           Asking::SaveScope(draft) => {
@@ -1341,7 +1342,14 @@ fn DescriptionField(form: RwSignal<Option<EditorForm>>) -> impl IntoView {
       }
     });
   };
-  let tool = move |format: Format, glyph: &'static str, key: &'static str| {
+  // The composer's look: letters in the style they apply, the rest its line icons.
+  let tool = move |format: Format, glyph: ToolGlyph, key: &'static str| {
+    let content = match glyph {
+      ToolGlyph::Letter(letter, class) => {
+        view! { <span class=class aria-hidden="true">{letter}</span> }.into_any()
+      },
+      ToolGlyph::Icon(name) => view! { <Icon name=name /> }.into_any(),
+    };
     view! {
       <button
         type="button"
@@ -1351,7 +1359,7 @@ fn DescriptionField(form: RwSignal<Option<EditorForm>>) -> impl IntoView {
         on:mousedown=|ev| ev.prevent_default()
         on:click=move |_| apply(format)
       >
-        <span class="format-glyph" aria-hidden="true">{glyph}</span>
+        {content}
       </button>
     }
   };
@@ -1361,14 +1369,15 @@ fn DescriptionField(form: RwSignal<Option<EditorForm>>) -> impl IntoView {
       <div class="field grow">
         <label class="visually-hidden" for="cal-description">{move || i18n.t("calendar-field-description")}</label>
         <div class="format-toolbar cal-format" role="toolbar" aria-label=move || i18n.t("composer-format")>
-          {tool(Format::Bold, "B", "format-bold")}
-          {tool(Format::Italic, "I", "format-italic")}
-          {tool(Format::Strike, "S", "format-strike")}
-          {tool(Format::Bulleted, "•", "format-bulleted-list")}
-          {tool(Format::Numbered, "1.", "format-numbered-list")}
-          {tool(Format::Quote, "\u{201C}", "format-quote")}
-          {tool(Format::Link, "\u{2197}", "format-link")}
-          {tool(Format::Code, "</>", "format-code")}
+          {tool(Format::Bold, ToolGlyph::Letter("B", "glyph-bold"), "format-bold")}
+          {tool(Format::Italic, ToolGlyph::Letter("I", "glyph-italic"), "format-italic")}
+          {tool(Format::Strike, ToolGlyph::Letter("S", "glyph-strike"), "format-strike")}
+          <span class="format-sep" aria-hidden="true"></span>
+          {tool(Format::Link, ToolGlyph::Icon(IconName::Link), "format-link")}
+          {tool(Format::Numbered, ToolGlyph::Icon(IconName::ListNumbered), "format-numbered-list")}
+          {tool(Format::Bulleted, ToolGlyph::Icon(IconName::List), "format-bulleted-list")}
+          {tool(Format::Quote, ToolGlyph::Icon(IconName::Quote), "format-quote")}
+          {tool(Format::Code, ToolGlyph::Icon(IconName::Code), "format-code")}
         </div>
         <textarea
           id="cal-description"
@@ -2144,6 +2153,13 @@ pub fn reminder_text(i18n: I18n, minutes: u32, is_untimed: bool) -> String {
 /// The reminder minutes the editor offers, for the settings' default reminder.
 pub fn reminder_choices() -> &'static [u32] {
   &TIMED_REMINDERS
+}
+
+/// What a description tool shows (the composer's toolbar draws the same).
+#[derive(Clone, Copy)]
+enum ToolGlyph {
+  Letter(&'static str, &'static str),
+  Icon(IconName),
 }
 
 #[cfg(test)]

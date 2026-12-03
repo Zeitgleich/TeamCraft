@@ -532,8 +532,8 @@ fn ViewMenu() -> impl IntoView {
         title=move || i18n.t("calendar-view-tip")
         on:click=move |_| is_open.update(|open| *open = !*open)
       >
-        <Icon name=view_icon(ctx.kind.get_untracked()) />
-        <span>{move || i18n.t(view_key(ctx.kind.get()))}</span>
+        {move || view! { <Icon name=view_icon(ctx.kind.get()) /> }}
+        <span class="cal-view-name">{move || i18n.t(view_key(ctx.kind.get()))}</span>
         <Icon name=IconName::ChevronDown />
       </button>
       <Show when=move || is_open.get() fallback=|| ()>
@@ -707,7 +707,7 @@ fn NewMenu() -> impl IntoView {
   let can_meet = !is_guest(state) && use_context::<MeetingsHub>().is_some();
   let can_write = Memo::new(move |_| ctx.default_calendar().is_some());
   focus_first_item_when_open(is_open, menu);
-  let item = move |icon: IconName, key: &'static str, kind: EntryKindView| {
+  let item = move |icon: IconName, key: &'static str, kind: EntryKindView, is_meeting: bool| {
     view! {
       <button
         type="button"
@@ -715,7 +715,7 @@ fn NewMenu() -> impl IntoView {
         role="menuitem"
         on:click=move |_| {
           is_open.set(false);
-          open_new(state, ctx, kind, false);
+          open_new(state, ctx, kind, is_meeting);
         }
       >
         <Icon name=icon />
@@ -728,11 +728,12 @@ fn NewMenu() -> impl IntoView {
       <button
         type="button"
         class="btn btn-primary cal-new-main"
+        title=move || i18n.t("calendar-new-event")
         prop:disabled=move || !can_write.get()
-        on:click=move |_| open_new(state, ctx, EntryKindView::Event, can_meet)
+        on:click=move |_| open_new(state, ctx, EntryKindView::Event, false)
       >
         <Icon name=IconName::Plus />
-        <span>{move || i18n.t(if can_meet { "calendar-new-meeting" } else { "calendar-new-event" })}</span>
+        <span class="cal-new-label">{move || i18n.t("calendar-new-event")}</span>
       </button>
       <button
         type="button"
@@ -756,8 +757,10 @@ fn NewMenu() -> impl IntoView {
           aria-label=move || i18n.t("calendar-new-more")
           on:keydown=move |ev| menu_keydown(ev, menu, is_open, trigger)
         >
-          {item(IconName::Calendar, "calendar-new-event", EntryKindView::Event)}
-          {item(IconName::Check, "calendar-new-task", EntryKindView::Task)}
+          // A calendar is a planner first: the primary button makes an appointment, a meeting (call,
+          // chat, invitations) is one choice away here and one switch away in the editor.
+          {can_meet.then(|| item(IconName::Video, "calendar-new-meeting", EntryKindView::Event, true))}
+          {item(IconName::List, "calendar-new-task", EntryKindView::Task, false)}
         </div>
       </Show>
     </div>
