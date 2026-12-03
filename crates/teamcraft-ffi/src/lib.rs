@@ -156,6 +156,7 @@ pub use types::{
   NotificationGap, NotificationSuppression, NotifiedConversation, NotifiedMessage, OrgRecoveryStart,
   PendingWorkItem, Presence, PushDiagnosticsInfo, PushNotification, PushNotificationKind, PushService,
   SegmentPrefetchMode, SegmentPrefetchResult, SpaceMenuItem, StoreProblem, TestPushOutcome, TestPushResult,
+  ViewMovesItem,
 };
 
 /// A decline the network lost is sent again after 1, 2, 4 and 8 s: within the ring's 30 s (#2500).
@@ -430,6 +431,15 @@ impl TeamCraft {
   ) -> Result<ConversationRevision, TeamCraftError> {
     let conversation = engine::parse_id(&conversation_id)?;
     Ok(self.view_revisions()?.of(conversation).into())
+  }
+
+  /// What moved since `since` (0, or the `at` of the last answer): the conversations whose numbers
+  /// moved, and whether the shared one did. An app asks it once per change and tells its screens
+  /// itself (issue #2533); a first call (0) says everything moved. Numbers are unique for the
+  /// process, so an answer from an engine opened again moves everything too. Never waits; an error
+  /// (the engine stopped or is opening): read as if everything moved.
+  pub fn view_moves_since(&self, since: u64) -> Result<ViewMovesItem, TeamCraftError> {
+    Ok(self.view_revisions()?.moved_since(since).into())
   }
 
   /// [`ConversationRevision::shared`] alone: what every screen may read (people, spaces, the
