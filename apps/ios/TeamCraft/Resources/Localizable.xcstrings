@@ -28869,22 +28869,6 @@
         }
       }
     },
-    "calendar_mark_meeting": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Online meeting"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Online-Meeting"
-          }
-        }
-      }
-    },
     "calendar_failed_not_allowed": {
       "localizations": {
         "en": {
