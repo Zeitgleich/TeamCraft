@@ -719,6 +719,7 @@ impl std::fmt::Debug for CalendarCommand {
       Self::DiscardWrite { .. } => "DiscardWrite",
       Self::CreatePersonalCalendar { .. } => "CreatePersonalCalendar",
       Self::CreateTeamCalendar { .. } => "CreateTeamCalendar",
+      Self::CreateWorkspaceCalendar { .. } => "CreateWorkspaceCalendar",
       Self::ChangeCalendar { .. } => "ChangeCalendar",
       Self::DeleteCalendar { .. } => "DeleteCalendar",
       Self::SetProtection { .. } => "SetProtection",

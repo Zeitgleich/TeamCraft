@@ -73,7 +73,8 @@ pub enum TextPart {
 
 impl TextPart {
   /// The part's source file in `i18n/<language>/`, and its name in the build's list of files.
-  #[cfg_attr(all(target_arch = "wasm32", not(test)), allow(dead_code))]
+  // Used by the web's part loading and by the tests; a native build reads the parts with the rest.
+  #[cfg_attr(not(test), allow(dead_code))]
   fn file(self) -> &'static str {
     match self {
       Self::Admin => "admin.ftl",
