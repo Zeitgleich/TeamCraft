@@ -140,8 +140,6 @@ pub enum DraftProblem {
   UntilBeforeStart,
   /// This address can't be one.
   InvalidEmail(String),
-  /// Next to everyone in a space, nobody by e-mail address: the meeting's chat is the space's.
-  ExternalsBesideSpace,
 }
 
 /// The fields of the form a problem can belong to.
@@ -402,9 +400,6 @@ impl MeetingDraft {
       .collect();
     if let Some(space_id) = self.maybe_invited_space {
       invitees.push(MeetingInvitee::SpaceMembers { space_id });
-      if !self.externals.is_empty() {
-        problems.push(DraftProblem::ExternalsBesideSpace);
-      }
     }
     for external in &self.externals {
       let email = external.email.trim();
@@ -522,7 +517,7 @@ impl DraftProblem {
       Self::NoWeekday | Self::StartOffWeekdays => DraftField::Weekdays,
       Self::InvalidCount => DraftField::Count,
       Self::InvalidUntil | Self::UntilBeforeStart => DraftField::Until,
-      Self::InvalidEmail(_) | Self::ExternalsBesideSpace => DraftField::Externals,
+      Self::InvalidEmail(_) => DraftField::Externals,
     }
   }
 }

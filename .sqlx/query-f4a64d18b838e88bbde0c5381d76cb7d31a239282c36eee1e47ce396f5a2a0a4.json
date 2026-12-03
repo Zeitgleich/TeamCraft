@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO memberships (conversation_id, user_id, role)\n           SELECT $1, sm.user_id, 'member' FROM space_members sm\n           WHERE sm.space_id = $2 AND sm.role <> 'guest'\n           ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f4a64d18b838e88bbde0c5381d76cb7d31a239282c36eee1e47ce396f5a2a0a4"
+}

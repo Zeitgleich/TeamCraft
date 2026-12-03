@@ -140,8 +140,6 @@ pub enum MeetingFormProblem {
   InvalidEmail {
     email: String,
   },
-  /// Next to everyone in a space, nobody can be invited by e-mail address.
-  ExternalsBesideSpace,
 }
 
 /// A meeting the server saved, for the app to show and join.
@@ -987,7 +985,6 @@ fn problems_of(problems: &[DraftProblem]) -> Vec<MeetingFormProblem> {
       DraftProblem::InvalidUntil => MeetingFormProblem::InvalidUntil,
       DraftProblem::UntilBeforeStart => MeetingFormProblem::UntilBeforeStart,
       DraftProblem::InvalidEmail(email) => MeetingFormProblem::InvalidEmail { email: email.clone() },
-      DraftProblem::ExternalsBesideSpace => MeetingFormProblem::ExternalsBesideSpace,
     })
     .collect()
 }

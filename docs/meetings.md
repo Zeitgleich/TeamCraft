@@ -702,12 +702,16 @@ chat and call chunks load after admission).
 aren't guests, as they are at each meeting: listing, `meeting_update`, reminders and start notices
 go to the space's members now (joiners get the later meetings, leavers and people made guests drop
 out), never to those who declined. At most one space per meeting, set when it is scheduled. The
-organizer must be a member of the space who isn't a guest (403 otherwise); next to the space only
-its members can be named, no e-mail address (400). Its chat is the space's members group, shared by
-the space's team calendars and its other space-wide meetings (docs/calendar.md §6.5): no lobby,
-guest links or hosts of its own. Everyone who joins the space later reads that chat's whole
-history. Because the space-wide meetings of a space share one call, one that would overlap another
-of the same space is refused (409) when it is scheduled, changed or one meeting of it moved.
+organizer must be a member of the space who isn't a guest (403 otherwise); a guest of the space is
+never invited through it. People by name (also outside the space) and e-mail addresses may be
+invited next to it. Like every meeting it has its own chat and call, with lobby, guest links and
+hosts as usual, and its chat's history is like any meeting chat's. The chat lists the organizer, the
+people named and the space's members who aren't guests; while the meeting is upcoming that list
+follows the space: joiners are added, people who leave the space or become its guests are taken off
+(unless they organize it or are named). Joiners get into the chat's encryption group from the
+organizer's or a host's device, and only when the signed roster vouches for them; while the
+organizer and the hosts are offline, joiners wait. Leavers are taken out of the group by a workspace
+owner's or admin's device once two fresh member lists agree (docs/calendar.md §6.5).
 Members' answers are kept per member and counted for the
 organizer (`space_answers`). Invitation mail goes only to members who turned
 `space_meeting_notifies` on in their notification settings (default off).

@@ -76,7 +76,6 @@
   <string name="meeting_error_until">Wähle das Datum des letzten Meetings.</string>
   <string name="meeting_error_until_before">Das letzte Datum liegt vor dem ersten Meeting.</string>
   <string name="meeting_error_email">„%1$s“ ist keine gültige E-Mail-Adresse.</string>
-  <string name="meeting_error_externals_space">Entferne die E-Mail-Adressen oder den ganzen Space: Eine Besprechung für alle in einem Space lädt nur seine Mitglieder ein.</string>
   <string name="meetings_tab_upcoming">Anstehend</string>
   <string name="meetings_tab_past">Vergangen</string>
   <string name="meetings_past_empty">Meetings der letzten 30 Tage erscheinen hier, sobald sie vorbei sind.</string>

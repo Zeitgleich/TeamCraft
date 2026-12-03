@@ -1,6 +1,7 @@
 //! Meetings as calendar events (docs/calendar.md §6, #2552): "Everyone in Space A" as an invitee,
-//! resolved to the space's members who aren't guests at each meeting; quiet invitations; answers of
-//! space members; moving one occurrence of a series.
+//! resolved to the space's members who aren't guests at each meeting, with a chat of its own whose
+//! member list follows the space; quiet invitations; answers of space members; moving one
+//! occurrence of a series.
 #![cfg(feature = "integration")]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -134,6 +135,25 @@ impl Scene {
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
   }
 
+  /// The IDs of the users the server lists in a meeting's chat, as `user` (the organizer) reads
+  /// them.
+  async fn chat_members(&self, user: &TestUser, conversation: &Value) -> Vec<String> {
+    let conversation = conversation.as_str().unwrap();
+    let reply = self
+      .app
+      .get(user, &format!("/conversations/{conversation}/members"))
+      .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let mut users: Vec<String> = reply.body["members"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .map(|member| member["user"]["id"].as_str().unwrap().to_owned())
+      .collect();
+    users.sort_unstable();
+    users
+  }
+
   fn mails_to(&self, address: &str) -> usize {
     self
       .mailer
@@ -156,7 +176,7 @@ mod space_members {
     assert_eq!(reply.body["invited_space_id"], scene.space.as_str());
     assert_eq!(reply.body["space_answers"]["members"], 2, "{}", reply.body);
 
-    // Its chat is the space's members group.
+    // Its chat is a meeting chat of its own, never the space's members group.
     let group = scene
       .app
       .put(
@@ -165,7 +185,7 @@ mod space_members {
         json!({}),
       )
       .await;
-    assert_eq!(reply.body["conversation_id"], group.body["conversation_id"]);
+    assert_ne!(reply.body["conversation_id"], group.body["conversation_id"]);
 
     assert!(scene.listed(&scene.carol).await.contains(&id));
     assert!(!scene.listed(&scene.gina).await.contains(&id), "never a guest");
@@ -207,26 +227,108 @@ mod space_members {
     scene.app.stop().await;
   }
 
+  /// docs/calendar.md §6.5: the chat's member list on the server is the organizer, the people
+  /// named and the space's members who aren't guests; it follows joiners, leavers and guests while
+  /// the meeting is upcoming, and somebody named stays when they leave the space.
   #[tokio::test]
-  async fn beside_the_space_only_its_members_and_one_space() {
+  async fn its_own_chat_lists_the_space_and_follows_it() {
+    let scene = scene!();
+    let eve_id = user_id(&scene.app, &scene.eve).await;
+    let reply = scene
+      .schedule(
+        &scene.alice,
+        json!([{"kind": "space_members", "space_id": scene.space}, {"kind": "user", "user_id": eve_id}]),
+        Value::Null,
+      )
+      .await;
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
+    let chat = reply.body["conversation_id"].clone();
+    let (alice, carol) = (
+      user_id(&scene.app, &scene.alice).await,
+      user_id(&scene.app, &scene.carol).await,
+    );
+    let mut expected = vec![alice.clone(), carol.clone(), eve_id.clone()];
+    expected.sort_unstable();
+    assert_eq!(
+      scene.chat_members(&scene.alice, &chat).await,
+      expected,
+      "never the space's guest"
+    );
+
+    // A joiner is listed; a member made a guest and one removed from the space are not.
+    let (dave, frank) = (member("dave"), member("frank"));
+    let (dave_id, frank_id) = (
+      user_id(&scene.app, &dave).await,
+      user_id(&scene.app, &frank).await,
+    );
+    add_space_member(&scene.app, &scene.alice, &scene.space, &dave_id, "member").await;
+    add_space_member(&scene.app, &scene.alice, &scene.space, &frank_id, "member").await;
+    assert!(scene.chat_members(&scene.alice, &chat).await.contains(&dave_id));
+    let demoted = scene
+      .app
+      .patch(
+        &scene.alice,
+        &format!("/spaces/{}/members/{carol}", scene.space),
+        json!({"role": "guest"}),
+      )
+      .await;
+    assert!(demoted.status.is_success(), "{}", demoted.body);
+    let removed = scene
+      .app
+      .delete(
+        &scene.alice,
+        &format!("/spaces/{}/members/{frank_id}", scene.space),
+      )
+      .await;
+    assert!(removed.status.is_success(), "{}", removed.body);
+    let listed = scene.chat_members(&scene.alice, &chat).await;
+    assert!(!listed.contains(&carol), "a guest of the space leaves its chat");
+    assert!(
+      !listed.contains(&frank_id),
+      "a leaver of the space leaves its chat"
+    );
+    assert!(listed.contains(&dave_id));
+
+    // Somebody named stays when they leave the space.
+    add_space_member(&scene.app, &scene.alice, &scene.space, &eve_id, "member").await;
+    let left = scene
+      .app
+      .delete(&scene.alice, &format!("/spaces/{}/members/{eve_id}", scene.space))
+      .await;
+    assert!(left.status.is_success(), "{}", left.body);
+    assert!(scene.chat_members(&scene.alice, &chat).await.contains(&eve_id));
+    scene.app.stop().await;
+  }
+
+  #[tokio::test]
+  async fn anybody_beside_the_space_but_one_space_at_most() {
     let scene = scene!();
     let eve_id = user_id(&scene.app, &scene.eve).await;
     let carol_id = user_id(&scene.app, &scene.carol).await;
     let space = scene.space.clone();
-    for (what, invitees) in [
-      (
-        "an outsider",
-        json!([{"kind": "space_members", "space_id": space}, {"kind": "user", "user_id": eve_id}]),
-      ),
-      (
-        "an address",
-        json!([{"kind": "space_members", "space_id": space}, {"kind": "external", "email": "x@example.org"}]),
-      ),
-      ("an unknown kind", json!([{"kind": "robot"}])),
-    ] {
-      let reply = scene.schedule(&scene.alice, invitees, Value::Null).await;
-      assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{what}: {}", reply.body);
-    }
+    // An outsider by name and somebody by address next to the space, as in any meeting.
+    let beside = scene
+      .schedule(
+        &scene.alice,
+        json!([
+          {"kind": "space_members", "space_id": space},
+          {"kind": "user", "user_id": eve_id},
+          {"kind": "external", "email": "x@example.org"}
+        ]),
+        Value::Null,
+      )
+      .await;
+    assert_eq!(beside.status, StatusCode::CREATED, "{}", beside.body);
+    assert!(
+      scene
+        .listed(&scene.eve)
+        .await
+        .contains(&beside.body["id"].as_str().unwrap().to_owned())
+    );
+    let unknown = scene
+      .schedule(&scene.alice, json!([{"kind": "robot"}]), Value::Null)
+      .await;
+    assert_eq!(unknown.status, StatusCode::BAD_REQUEST, "{}", unknown.body);
     let other = create_space(&scene.app, &scene.alice, "Other", "invite_only").await;
     let two = scene
       .schedule(
@@ -277,15 +379,7 @@ mod space_members {
         .body["space_meeting_notifies"],
       true
     );
-    // The next day: space-wide meetings of one space don't overlap.
-    let again = scene
-      .app
-      .post(
-        &scene.alice,
-        "/meetings",
-        json!({"title": "All hands", "starts_at": STARTS_AT + DAY, "ends_at": ENDS_AT + DAY, "invitees": scene.everyone()}),
-      )
-      .await;
+    let again = scene.schedule(&scene.alice, scene.everyone(), Value::Null).await;
     assert_eq!(again.status, StatusCode::CREATED, "{}", again.body);
     assert_eq!(scene.mails_to("carol@example.com"), 1);
     scene.app.stop().await;
@@ -327,116 +421,6 @@ mod space_members {
       )
       .await;
     assert!(guest.status.is_client_error(), "{}", guest.body);
-    scene.app.stop().await;
-  }
-}
-
-mod overlaps {
-  use super::*;
-
-  /// docs/calendar.md §6.5: space-wide meetings of one space share the members group's one call,
-  /// so two at the same time are refused when scheduled, changed or moved.
-  #[tokio::test]
-  async fn space_wide_meetings_of_a_space_never_overlap() {
-    let scene = scene!();
-    let first = scene.schedule(&scene.alice, scene.everyone(), Value::Null).await;
-    assert_eq!(first.status, StatusCode::CREATED, "{}", first.body);
-    let first_id = first.body["id"].as_str().unwrap().to_owned();
-
-    let same_time = scene.schedule(&scene.carol, scene.everyone(), Value::Null).await;
-    assert_eq!(same_time.status, StatusCode::CONFLICT, "{}", same_time.body);
-    // Right after it is fine; so is a meeting of people at the same time.
-    let after = scene
-      .app
-      .post(
-        &scene.carol,
-        "/meetings",
-        json!({"title": "Retro", "starts_at": ENDS_AT, "ends_at": ENDS_AT + 3_600_000, "invitees": scene.everyone()}),
-      )
-      .await;
-    assert_eq!(after.status, StatusCode::CREATED, "{}", after.body);
-    let after_id = after.body["id"].as_str().unwrap().to_owned();
-    let people = scene.schedule(&scene.carol, json!([]), Value::Null).await;
-    assert_eq!(people.status, StatusCode::CREATED, "{}", people.body);
-
-    // A daily series starting a day earlier reaches the first meeting's time.
-    let series = scene
-      .app
-      .post(
-        &scene.alice,
-        "/meetings",
-        json!({
-          "title": "Standup", "starts_at": STARTS_AT - DAY, "ends_at": ENDS_AT - DAY,
-          "invitees": scene.everyone(),
-          "recurrence": {"frequency": "daily", "interval": 1, "count": 3},
-        }),
-      )
-      .await;
-    assert_eq!(series.status, StatusCode::CONFLICT, "{}", series.body);
-
-    // Moving the later one onto the first is refused; a retry of a create isn't refused.
-    let moved = scene
-      .app
-      .patch(
-        &scene.carol,
-        &format!("/meetings/{after_id}"),
-        json!({"starts_at": STARTS_AT + 1_800_000, "ends_at": ENDS_AT + 1_800_000}),
-      )
-      .await;
-    assert_eq!(moved.status, StatusCode::CONFLICT, "{}", moved.body);
-    let key = "0123456789abcdef0123456789abcdef";
-    let body = json!({
-      "title": "Planning", "starts_at": STARTS_AT + 2 * DAY, "ends_at": ENDS_AT + 2 * DAY,
-      "invitees": scene.everyone(), "idempotency_key": key,
-    });
-    let made = scene.app.post(&scene.alice, "/meetings", body.clone()).await;
-    let again = scene.app.post(&scene.alice, "/meetings", body).await;
-    assert!(made.status.is_success(), "{}", made.body);
-    assert!(again.status.is_success(), "{}", again.body);
-    assert_eq!(made.body["id"], again.body["id"]);
-    // Cancelled, the first one leaves the time free.
-    let cancel = scene
-      .app
-      .delete(&scene.alice, &format!("/meetings/{first_id}"))
-      .await;
-    assert_eq!(cancel.status, StatusCode::OK, "{}", cancel.body);
-    let now_free = scene.schedule(&scene.carol, scene.everyone(), Value::Null).await;
-    assert_eq!(now_free.status, StatusCode::CREATED, "{}", now_free.body);
-    scene.app.stop().await;
-  }
-
-  #[tokio::test]
-  async fn a_moved_occurrence_may_not_land_on_another_space_wide_meeting() {
-    let scene = scene!();
-    let series = scene
-      .schedule(
-        &scene.alice,
-        scene.everyone(),
-        json!({"frequency": "daily", "interval": 1, "count": 3}),
-      )
-      .await;
-    assert_eq!(series.status, StatusCode::CREATED, "{}", series.body);
-    let id = series.body["id"].as_str().unwrap().to_owned();
-    let evening = STARTS_AT + DAY + 8 * 3_600_000;
-    let other = scene
-      .app
-      .post(
-        &scene.carol,
-        "/meetings",
-        json!({"title": "Party", "starts_at": evening, "ends_at": evening + 3_600_000, "invitees": scene.everyone()}),
-      )
-      .await;
-    assert_eq!(other.status, StatusCode::CREATED, "{}", other.body);
-    let second = STARTS_AT + DAY;
-    let onto = scene
-      .app
-      .put(
-        &scene.alice,
-        &format!("/meetings/{id}/occurrences/{second}"),
-        json!({"starts_at": evening, "ends_at": evening + 1_800_000}),
-      )
-      .await;
-    assert_eq!(onto.status, StatusCode::CONFLICT, "{}", onto.body);
     scene.app.stop().await;
   }
 }

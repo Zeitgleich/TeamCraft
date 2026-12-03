@@ -287,7 +287,6 @@ settings-calendar-zone-unknown = Diese Zeitzone ist unbekannt. Verwende einen Na
 ## Besprechungen im Kalender (docs/calendar.md §6)
 calendar-scope-following = Diesen und alle folgenden Termine
 calendar-everyone-in = Alle in { $space }
-calendar-space-chat-history = Der Chat ist für alle im Space sichtbar, auch für Personen, die später beitreten.
 calendar-field-externals = Per E-Mail einladen
 calendar-externals-placeholder = name@example.com, eine pro Zeile
 calendar-meeting-not-e2ee = Die Angaben zur Besprechung (Titel, Zeit, Eingeladene) sind nicht Ende-zu-Ende-verschlüsselt: Der Server verschickt die Einladungen und Erinnerungen. Chat und Anruf der Besprechung sind verschlüsselt.

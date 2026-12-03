@@ -32116,38 +32116,6 @@
           }
         }
       }
-    },
-    "meeting_error_externals_space": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Remove the email addresses or the whole space: a meeting for everyone in a space invites only its members."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Entferne die E-Mail-Adressen oder den ganzen Space: Eine Besprechung für alle in einem Space lädt nur seine Mitglieder ein."
-          }
-        }
-      }
-    },
-    "calendar_space_chat_history": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The chat is visible to everyone in the space, also to people who join later."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Der Chat ist für alle im Space sichtbar, auch für Personen, die später beitreten."
-          }
-        }
-      }
     }
   },
   "version": "1.0"

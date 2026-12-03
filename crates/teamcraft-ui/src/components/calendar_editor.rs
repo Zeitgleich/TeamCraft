@@ -621,9 +621,6 @@ fn EditorBody(
                   maybe_chosen_space=chosen_space
                 />
                 <FieldError errors=errors field=INVITEES_ID />
-                <Show when=move || chosen_space.with(Option::is_some) fallback=|| ()>
-                  <p class="muted-text small" role="note">{move || i18n.t("calendar-space-chat-history")}</p>
-                </Show>
               </div>
             </div>
             <div class="cal-row">
