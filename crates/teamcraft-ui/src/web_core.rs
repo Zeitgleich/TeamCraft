@@ -45,7 +45,7 @@ use teamcraft_client_api::remote::{
   CoreStatus, EnrollRequest, EnrollSecret, LinkRequestView, LinkStatus, MessageWindow, OrgRecoveryStatus,
   PasskeyWire, PhoneLinkStatus, SecuritySnapshot, StoreHealth, StoreProblem,
 };
-use teamcraft_client_api::snapshot_changes::{SnapshotChanges, SnapshotCursor};
+use teamcraft_client_api::snapshot_changes::{SnapshotChanges, SnapshotCursor, ViewMoves};
 use teamcraft_core::api::dpop::DpopProver;
 use teamcraft_core::api::{AccessTokenSource, ApiError, HttpServerApi, ServerApi};
 use teamcraft_core::canvas_presence::CanvasPresenceAnnouncer;
@@ -63,7 +63,8 @@ use teamcraft_core::push_preview::{PushSession, save_push_session};
 use teamcraft_core::push_text::{MINUTES_PLACEHOLDER, NAME_PLACEHOLDER, NotificationLabels};
 use teamcraft_core::records;
 use teamcraft_core::store::{
-  BrowserStore, DEFAULT_MESSAGE_CACHE_BYTES, OpfsStore, StoreError, TrackedStore, browser_database_key,
+  BrowserStore, DEFAULT_MESSAGE_CACHE_BYTES, LocalStore as _, OpfsStore, StoreError, TrackedStore,
+  browser_database_key,
 };
 use teamcraft_core::transfers::Transfers;
 use teamcraft_core::typing::TypingAnnouncer;
@@ -3641,7 +3642,7 @@ impl Core {
     if maybe_security.is_some() {
       self.maybe_last_security = maybe_security;
     }
-    Ok(answer)
+    Ok(with_view_moves(answer, maybe_since, store))
   }
 
   /// Fingerprints of the keys this device pinned, and of keys the server showed since.
@@ -4023,6 +4024,8 @@ impl Core {
     let moved = client.transfers().moved_bytes();
     if moved != self.maybe_reported_bytes {
       self.maybe_reported_bytes = moved;
+      // Shown with the files, outside the store: the screens' numbers move (issue #2533).
+      client.store().note_shown_change();
       notify_local();
     }
   }
@@ -4498,6 +4501,7 @@ impl SyncReads<'_> {
           let moved = self.transfers.moved_bytes();
           if moved.is_some() && moved != seen_moved && is_page_visible() {
             seen_moved = moved;
+            self.store.note_shown_change();
             notify_local();
           }
           if revision != seen_revision && is_page_visible() {
@@ -4761,6 +4765,32 @@ fn drop_removed_media(store: &Store) {
       store.media_purge_failed(conversation);
     }
   });
+}
+
+/// Adds to `answer` whose screens' numbers moved since the reader's cursor (issue #2533): the UI
+/// then asks again only the answers of those conversations. A reader of another epoch (a core that
+/// started since) or without a number learns that everything moved.
+fn with_view_moves(
+  mut answer: SnapshotChanges,
+  maybe_since: Option<SnapshotCursor>,
+  store: &Store,
+) -> SnapshotChanges {
+  let maybe_seen = maybe_since
+    .filter(|since| since.epoch == answer.cursor.epoch && since.views > 0)
+    .map(|since| since.views);
+  let moved = store.view_revisions().moved_since(maybe_seen.unwrap_or(0));
+  answer.cursor.views = moved.at;
+  answer.maybe_view_moves = Some(match maybe_seen {
+    Some(_) if !moved.is_shared => ViewMoves {
+      is_everything: false,
+      conversations: moved.conversations,
+    },
+    _ => ViewMoves {
+      is_everything: true,
+      conversations: Vec::new(),
+    },
+  });
+  answer
 }
 
 fn not_set_up() -> String {

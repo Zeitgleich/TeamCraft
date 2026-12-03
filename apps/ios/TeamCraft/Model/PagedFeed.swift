@@ -1,17 +1,35 @@
 import Foundation
 
-/// The part of a conversation a feed shows while the reader pages back (issue #1058). The core
-/// reads the newest messages down to the oldest one shown, so a reread after a change keeps the rows
-/// paged to and new messages don't push old ones out; `older()` adds the next older page. Reads run
-/// one at a time: a reread that started before a page back can't drop that page again.
+/// The part of a conversation a feed shows (issue #1058). A reread after a change reads the newest
+/// messages down to the oldest one shown, so the rows the reader looks at stay and a new message is
+/// added at the end (it eases in, #2005); `older()` adds the next older page. At the newest
+/// messages (`isAtNewest`) that holds only until a page more arrived than the newest window: then
+/// a reread is the newest window again. A busy channel left open (a log channel) made every reread
+/// longer by each new message, until reading fell so far behind that new messages no longer showed
+/// (#2533). Reads run one at a time: a reread that started before a page back can't drop that page
+/// again.
 @MainActor
 final class PagedFeed {
   typealias Read = @MainActor (_ maybeOldest: Message?, _ older: UInt32) async -> MessagePage?
+
+  /// Whether the reader is at the newest messages (the list at its end), set by the screen as the
+  /// list moves. Coming back to them lets a later reread drop the rows paged back to, which nobody
+  /// looks at then.
+  var isAtNewest = true {
+    didSet {
+      if isAtNewest && !oldValue { newestWindow = firstPage }
+    }
+  }
 
   private let firstPage: UInt32
   private let pageBack: UInt32
   private let read: Read
   private var maybeOldest: Message?
+  /// How many messages the last read brought.
+  private var shownCount = 0
+  /// How many of the newest messages a reread at the newest end goes back to: the first page, or
+  /// what paging back there read (a tall screen fills itself, a jump reaches its message).
+  private var newestWindow: UInt32
   private var maybeLastRead: Task<MessagePage?, Never>?
   /// Waits between tries of a failed read (tests don't wait).
   private let sleep: @Sendable (Duration) async throws -> Void
@@ -23,6 +41,7 @@ final class PagedFeed {
   ) {
     self.firstPage = firstPage
     self.pageBack = pageBack
+    self.newestWindow = firstPage
     self.sleep = sleep
     self.read = read
   }
@@ -35,7 +54,7 @@ final class PagedFeed {
       if attempt > 0 {
         guard (try? await sleep(.milliseconds(250 * attempt))) != nil else { return nil }
       }
-      if let page = await queue({ [self] in maybeOldest == nil ? firstPage : 0 }) { return page }
+      if let page = await queue({ [self] in rereadRequest() }) { return page }
       if Task.isCancelled { return nil }
     }
     return nil
@@ -43,16 +62,37 @@ final class PagedFeed {
 
   /// The messages shown so far and the next older page.
   func older() async -> MessagePage? {
-    await queue { [self] in pageBack }
+    await queue { [self] in Request(maybeOldest: maybeOldest, older: pageBack, isPagingBack: true) }
   }
 
-  private func queue(_ older: @escaping @MainActor () -> UInt32) async -> MessagePage? {
+  // MARK: Private
+
+  /// One read: from `maybeOldest` (`nil`: the newest messages) and `older` messages before it.
+  private struct Request {
+    let maybeOldest: Message?
+    let older: UInt32
+    var isPagingBack = false
+  }
+
+  /// What a reread asks for, decided when it runs, after the reads queued before it.
+  private func rereadRequest() -> Request {
+    guard let oldest = maybeOldest else { return Request(maybeOldest: nil, older: firstPage) }
+    if isAtNewest && shownCount >= Int(newestWindow) + Int(firstPage) {
+      return Request(maybeOldest: nil, older: newestWindow)
+    }
+    return Request(maybeOldest: oldest, older: 0)
+  }
+
+  private func queue(_ request: @escaping @MainActor () -> Request) async -> MessagePage? {
     let maybePrevious = maybeLastRead
     let next = Task { [self] () -> MessagePage? in
       _ = await maybePrevious?.value
+      let asked = request()
       // A failed read keeps the anchor; the next change or scroll asks again.
-      guard let page = await read(maybeOldest, older()) else { return nil }
+      guard let page = await read(asked.maybeOldest, asked.older) else { return nil }
       maybeOldest = page.messages.first
+      shownCount = page.messages.count
+      if asked.isPagingBack { newestWindow = max(firstPage, UInt32(clamping: page.messages.count)) }
       return page
     }
     maybeLastRead = next

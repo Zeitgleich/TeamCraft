@@ -160,6 +160,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import de.zeitgleich.teamcraft.core.FileInfo
 import de.zeitgleich.teamcraft.ui.PictureTarget
 import de.zeitgleich.teamcraft.ui.forms.fieldError
@@ -233,6 +235,8 @@ import de.zeitgleich.teamcraft.ui.typingLine
 import de.zeitgleich.teamcraft.ui.entry
 import de.zeitgleich.teamcraft.ui.copyText
 import de.zeitgleich.teamcraft.ui.requestsIn
+import de.zeitgleich.teamcraft.ui.runConversationPasses
+import de.zeitgleich.teamcraft.ui.rememberConversationChanges
 import uniffi.teamcraft_ffi.LeaveChoice
 import uniffi.teamcraft_ffi.ConnectionState
 import uniffi.teamcraft_ffi.JoinRequestItem
@@ -270,7 +274,6 @@ fun ConversationScreen(
   LaunchedEffect(conversationId) {
     if ((viewModel.runningCalls()[conversationId] ?: 0) > 0) viewModel.measureLink()
   }
-  val changes by viewModel.changeCount.collectAsState()
   var snapshot by remember { mutableStateOf(viewModel.chat.maybeKeptSnapshot()) }
   // Names the messages until a snapshot that knows their authors is read (from the tail itself).
   var maybeStandIn by remember(conversationId) { mutableStateOf<ChatSnapshot?>(null) }
@@ -297,6 +300,9 @@ fun ConversationScreen(
   val feed = remember(conversationId) {
     PagedFeed(PAGE, PAGE_BACK) { maybeOldest, older -> viewModel.readChat { tail(conversationId, maybeOldest, older) } }
   }
+  // The reader came back to the newest messages with more than a page shown: one full pass reads
+  // the newest page alone again, and the rows paged back to go (#2533).
+  val newestRereads = remember(conversationId) { MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST) }
   var hasOlder by remember(conversationId) { mutableStateOf(maybeSeed?.hasOlder ?: false) }
   // Holes in the history among the messages (issue #1438): a catch-up read the newest ones first.
   var gaps by remember(conversationId) { mutableStateOf<List<HistoryGap>>(emptyList()) }
@@ -305,7 +311,7 @@ fun ConversationScreen(
   var serverHistory by remember(conversationId) { mutableStateOf(ServerHistory.COMPLETE) }
   var isAskingServer by remember(conversationId) { mutableStateOf(false) }
   val scope = rememberCoroutineScope()
-  val rights = rememberRights(viewModel, conversationId, changes)
+  val rights = rememberRights(viewModel, conversationId)
   // Performance data: whether the conversation caught up with the server once open (#1521).
   val catchUp = remember(conversationId) { CatchUpMeasure(conversationId, System.currentTimeMillis()) }
   DisposableEffect(catchUp) {
@@ -331,7 +337,35 @@ fun ConversationScreen(
     // One pass after another, each with the newest state: while syncing, changes come faster than a
     // pass, and restarting on each would keep cancelling the reads behind the messages. The
     // messages come first; the snapshot (names, the header) is shared with the other screens.
-    viewModel.changeCount.collect {
+    // What the store holds is read only when a change concerns this conversation or what every
+    // screen shows (#2533): a busy channel elsewhere made it read and decode all of it every second.
+    suspend fun readOlderHistory() {
+      serverHistory = viewModel.readChat { query(ChatQueries.olderHistory(conversationId)).olderHistory } ?: serverHistory
+      if (Perf.isRunning(PerfMeasure.OLDER_HISTORY_PAGE, conversationId) && serverHistory != ServerHistory.LOADING) {
+        // The page asked for is shown, or none came (history.older_page).
+        Perf.end(PerfMeasure.OLDER_HISTORY_PAGE, conversationId, isOk = serverHistory != ServerHistory.FAILED)
+      }
+      isAskingServer = false
+    }
+    // Besides the store: calls and join requests (small records the core keeps in memory).
+    suspend fun readAround() {
+      joinRequests = requestsIn(conversationId, viewModel.joinRequests.list())
+      runningCallCount = viewModel.runningCalls()[conversationId] ?: 0
+    }
+    runConversationPasses(
+      // Every change: the quick pass follows what the core keeps in memory, which no revision counts.
+      changes = viewModel.storeChanges.any,
+      revisionOf = { viewModel.storeChanges.conversationRevision(conversationId) },
+      rereads = newestRereads,
+      quickPass = {
+        // While they last: the server's answer for older history, the notified message, and the
+        // key catch-up's progress, which moves with other conversations' records.
+        if (isAskingServer || serverHistory == ServerHistory.LOADING) readOlderHistory()
+        if (maybeNotified != null) viewModel.notifiedConversation(conversationId).onSuccess { maybeNotified = it }
+        if (maybeKeyCatchUp != null) maybeKeyCatchUp = viewModel.keyCatchUp()
+        readAround()
+      },
+    ) {
       // The messages, their reactions, files and receipts, and the names are read first and shown
       // together (issue #1425): one of them alone draws bubbles that change height, and the feed jumps.
       val shownRead = viewModel.shownSends.read()
@@ -367,12 +401,7 @@ fun ConversationScreen(
       snapshot = maybeSnapshot ?: snapshot
       // Read now: opened again, it starts at the end without an unread line.
       viewModel.keepFeedSeed(conversationId, FeedSeed(messages, hasOlder, extras, FirstUnread.None))
-      serverHistory = viewModel.readChat { query(ChatQueries.olderHistory(conversationId)).olderHistory } ?: serverHistory
-      if (Perf.isRunning(PerfMeasure.OLDER_HISTORY_PAGE, conversationId) && serverHistory != ServerHistory.LOADING) {
-        // The page asked for is shown, or none came (history.older_page).
-        Perf.end(PerfMeasure.OLDER_HISTORY_PAGE, conversationId, isOk = serverHistory != ServerHistory.FAILED)
-      }
-      isAskingServer = false
+      readOlderHistory()
       maybeKeyCatchUp = viewModel.keyCatchUp()
       // After the messages: once the store has the notified one, the core no longer names it. A
       // read that failed keeps the row shown, until one says the store has it (#2354).
@@ -382,10 +411,13 @@ fun ConversationScreen(
         isFromPush = maybeNotified != null,
         hasGaps = gaps.isNotEmpty(),
       )
-      pinned = viewModel.readChat { query(ChatQueries.pinned(conversationId)).messages } ?: pinned
-      unseenReactions = viewModel.readChat { query(ChatQueries.unseenReactions(conversationId)).unseen } ?: unseenReactions
-      joinRequests = requestsIn(conversationId, viewModel.joinRequests.list())
-      runningCallCount = viewModel.runningCalls()[conversationId] ?: 0
+      val maybePinned = viewModel.readChat { query(ChatQueries.pinned(conversationId)).messages }
+      val maybeUnseen = viewModel.readChat { query(ChatQueries.unseenReactions(conversationId)).unseen }
+      pinned = maybePinned ?: pinned
+      unseenReactions = maybeUnseen ?: unseenReactions
+      readAround()
+      // A read that failed is read again on the next change.
+      maybeTail != null && maybeExtras != null && maybeSnapshot != null && maybePinned != null && maybeUnseen != null
     }
   }
   FollowTransfers(extras) { extras = viewModel.readChat { extras(conversationId, messages.map { it.id }) } ?: extras }
@@ -543,6 +575,13 @@ fun ConversationScreen(
       // Placed by the messages the core counted them among, before the notified one is added.
       gaps = placeGaps(messages, gaps),
       onFillGap = { request -> viewModel.act(ChatActions.fillHistoryGap(conversationId, request.gap.after, request.edge)) },
+      onNewestShown = { isShown ->
+        // At the newest messages a reread is the newest page alone: a busy channel left open no
+        // longer reads more with every message (#2533). Away from them, it keeps the rows looked at.
+        val wasAway = !feed.isAtNewest
+        feed.isAtNewest = isShown
+        if (isShown && wasAway && messages.size > PAGE) newestRereads.tryEmit(Unit)
+      },
       older = OlderMessages(
         olderState(hasOlder, isLoadingOlder || isAskingServer, serverHistory),
         onRetry = { viewModel.act(ChatActions.loadOlderHistory(conversationId)) },
@@ -579,23 +618,29 @@ fun ThreadScreen(
   maybeFocusMessage: String? = null,
   onOpenPermalink: (String) -> Unit = {},
 ) {
-  val changes by viewModel.changeCount.collectAsState()
   var snapshot by remember { mutableStateOf(viewModel.chat.maybeKeptSnapshot()) }
   var messages by remember { mutableStateOf<List<Message>>(emptyList()) }
   var extras by remember { mutableStateOf<Map<String, MessageExtras>>(emptyMap()) }
   var isFollowed by remember { mutableStateOf(false) }
   var sentCount by remember { mutableIntStateOf(0) }
-  val rights = rememberRights(viewModel, conversationId, changes)
+  val rights = rememberRights(viewModel, conversationId)
   LaunchedEffect(threadId) {
-    // As in the conversation: one pass after another, the messages shown with their extras and names.
-    viewModel.changeCount.collect {
-      val read = viewModel.readChat { query(ChatQueries.thread(conversationId, threadId)).messages } ?: messages
+    // As in the conversation: one pass after another, the messages shown with their extras and
+    // names, read only when a change concerns the conversation or what every screen shows (#2533).
+    runConversationPasses(
+      changes = viewModel.storeChanges.any,
+      revisionOf = { viewModel.storeChanges.conversationRevision(conversationId) },
+    ) {
+      val maybeRead = viewModel.readChat { query(ChatQueries.thread(conversationId, threadId)).messages }
+      val read = maybeRead ?: messages
       val maybeExtras = viewModel.readChat { extras(conversationId, read.map { it.id }) }
       val maybeSnapshot = viewModel.readChat { snapshot() }
       messages = read
       extras = maybeExtras ?: extras
       snapshot = maybeSnapshot ?: snapshot
-      isFollowed = viewModel.readChat { query(ChatQueries.isThreadFollowed(conversationId, threadId)).value } ?: isFollowed
+      val maybeFollowed = viewModel.readChat { query(ChatQueries.isThreadFollowed(conversationId, threadId)).value }
+      isFollowed = maybeFollowed ?: isFollowed
+      maybeRead != null && maybeExtras != null && maybeSnapshot != null && maybeFollowed != null
     }
   }
   FollowTransfers(extras) { extras = viewModel.readChat { extras(conversationId, messages.map { it.id }) } ?: extras }
@@ -640,19 +685,21 @@ fun ThreadScreen(
 }
 
 /**
- * What the user may do in the conversation, read again with every change: a role or scheme change
- * on the server reaches the screen without reopening it (issue #758). It starts from the chat list
- * already shown, and takes the list's read of each change ([MainViewModel.conversations]) instead
- * of a pass of its own, which kept opening a chat waiting behind it (#1466).
+ * What the user may do in the conversation, read again whenever the conversation changed (#2533):
+ * a role or scheme change on the server reaches the screen without reopening it (issue #758). It
+ * starts from the chat list already shown, and takes the list's read of the change
+ * ([MainViewModel.conversations]) instead of a pass of its own, which kept opening a chat waiting
+ * behind it (#1466). The screen redraws only when the rights differ.
  */
 @Composable
-private fun rememberRights(viewModel: MainViewModel, conversationId: String, changes: Long): ConversationRights {
+private fun rememberRights(viewModel: MainViewModel, conversationId: String): ConversationRights {
+  val changes = rememberConversationChanges(viewModel, conversationId)
   var rights by remember(conversationId) {
     val maybeListed = viewModel.chatList.value.maybeConversations?.firstOrNull { it.id == conversationId }
     mutableStateOf(ConversationRights.of(maybeListed))
   }
-  LaunchedEffect(changes, conversationId) {
-    rights = ConversationRights.of(viewModel.conversations().firstOrNull { it.id == conversationId })
+  LaunchedEffect(changes) {
+    changes.collect { rights = ConversationRights.of(viewModel.conversations().firstOrNull { it.id == conversationId }) }
   }
   return rights
 }
@@ -1046,6 +1093,8 @@ private fun MessageList(
   onReactionsSeen: (List<String>) -> Unit = {},
   gaps: List<PlacedGap> = emptyList(),
   onFillGap: (GapRequest) -> Unit = {},
+  /** Whether the feed shows its newest end ([MessageFeed]'s `onNewestShown`). */
+  onNewestShown: (Boolean) -> Unit = {},
   /** The messages picked in selection mode (issue #2070); null while it is off. */
   selection: Set<String>? = null,
   /** Changes the selection; null where selection mode isn't on offer (a thread). */
@@ -1124,6 +1173,7 @@ private fun MessageList(
     onReactionsSeen = onReactionsSeen,
     gaps = gaps,
     onFillGap = onFillGap,
+    onNewestShown = onNewestShown,
   )
   maybeSelected?.let { message ->
     MessageActions(
@@ -1406,8 +1456,9 @@ private val WORKSPACE_EMOJI_SIZE = 32.dp
 
 /**
  * The workspace emoji whose names match [query] (all by name when empty), from what the core
- * holds: asks it to read the set again (it paces itself) and reads again when the store changes,
- * so a picture or emoji that arrives later shows without reopening.
+ * holds: asks it to read the set again (it paces itself) and reads again when what every screen
+ * shows changed (the set is the workspace's record, #2533), so a picture or emoji that arrives
+ * later shows without reopening.
  */
 @Composable
 private fun rememberWorkspaceEmoji(query: String, limit: Int): State<List<CustomEmojiItem>> {
@@ -1416,7 +1467,7 @@ private fun rememberWorkspaceEmoji(query: String, limit: Int): State<List<Custom
     try {
       val core = graph.core.core()
       launch { CustomEmoji.want(core) }
-      graph.core.changeCount.collect { value = core.customEmoji(query, limit.toUInt()) }
+      graph.core.storeChanges.shared.collect { value = core.customEmoji(query, limit.toUInt()) }
     } catch (cancelled: CancellationException) {
       throw cancelled
     } catch (_: Exception) {
@@ -1578,12 +1629,17 @@ internal fun Composer(
   LaunchedEffect(files) {
     if (files.any { it.maybeDraft == null }) viewModel.attachPickedToDraft(conversationId, maybeThread)
   }
+  // The draft's files and link preview are the conversation's records and the shared transfers:
+  // read again when those moved (#2533), not on every message of a busy channel elsewhere.
+  val draftChanges = rememberConversationChanges(viewModel, conversationId)
   // The draft's files that weren't picked in this composer: from another device, or from before the
   // app last started.
-  val draftRead = rememberRead(viewModel, key = conversationId to maybeThread) { draftFiles(conversationId, maybeThread) }
+  val draftRead = rememberRead(viewModel, key = conversationId to maybeThread, changes = draftChanges) { draftFiles(conversationId, maybeThread) }
   val otherFiles = DraftFiles.others(draftRead.maybeValue.orEmpty(), files, viewModel.goneDraftFiles)
-  // The draft's link preview (#2073), made by the core; read again on each change.
-  val linkPreviewRead = rememberRead(viewModel, key = conversationId to maybeThread) { composerLinkPreview(conversationId, maybeThread) }
+  // The draft's link preview (#2073), made by the core.
+  val linkPreviewRead = rememberRead(viewModel, key = conversationId to maybeThread, changes = draftChanges) {
+    composerLinkPreview(conversationId, maybeThread)
+  }
   val sendableDraftFiles = otherFiles.filter { it.isSendable }
   // Where this composer's send stands (#1579): it keeps its content until the core has the message.
   val sendKey = viewModel.pickedKey(conversationId, maybeThread)

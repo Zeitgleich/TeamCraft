@@ -27,7 +27,7 @@ class PlaceholderWatcher(
     scope.launch {
       endDueHolds()
       fillIn()
-      core.changeCount.drop(1).debounce(DEBOUNCE_MS).collect { fillIn() }
+      core.storeChanges.any.drop(1).debounce(DEBOUNCE_MS).collect { fillIn() }
     }
   }
 

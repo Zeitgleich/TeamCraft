@@ -19,7 +19,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,6 +40,7 @@ import de.zeitgleich.teamcraft.ui.channelRoleAppointedByText
 import de.zeitgleich.teamcraft.ui.channelRoleLabel
 import de.zeitgleich.teamcraft.ui.droppedRoleNames
 import de.zeitgleich.teamcraft.ui.rememberChannelAnchorMarks
+import de.zeitgleich.teamcraft.ui.rememberConversationChanges
 import de.zeitgleich.teamcraft.ui.reviewedRolesMessage
 import de.zeitgleich.teamcraft.ui.roleKeyMarkLabel
 import de.zeitgleich.teamcraft.ui.roleReviewRefusalText
@@ -63,11 +63,12 @@ import uniffi.teamcraft_ffi.channelRolesReviewHasNew
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChannelMembersSheet(viewModel: MainViewModel, conversationId: String, onDismiss: () -> Unit) {
-  val changes by viewModel.changeCount.collectAsState()
+  // Read again whenever the channel changed (#2533), not on every change of the store.
+  val changes = rememberConversationChanges(viewModel, conversationId)
   var maybeInfo by remember(conversationId) { mutableStateOf<ChannelMembersInfo?>(null) }
   // The members and the signed roles are read afresh while the section is open.
   LaunchedEffect(conversationId) { viewModel.refreshChannelMembers(conversationId) }
-  LaunchedEffect(conversationId, changes) { maybeInfo = viewModel.channelMembers(conversationId) }
+  LaunchedEffect(changes) { changes.collect { maybeInfo = viewModel.channelMembers(conversationId) } }
   // A forked anchor grants nothing: a workspace admin's look at the roles says so (#1842).
   val maybeAnchorMarks = rememberChannelAnchorMarks(viewModel, conversationId, isShown = true)
   // Who may change the members of a private channel (#1897); nothing while the app doesn't
@@ -78,8 +79,10 @@ fun ChannelMembersSheet(viewModel: MainViewModel, conversationId: String, onDism
   // "Add people", where the server says the user may (#1534).
   var canAdd by remember(conversationId) { mutableStateOf(false) }
   var isAdding by remember(conversationId) { mutableStateOf(false) }
-  LaunchedEffect(conversationId, changes) {
-    canAdd = viewModel.readChat { snapshot() }?.conversations?.firstOrNull { it.id == conversationId }?.canAddMembers == true
+  LaunchedEffect(changes) {
+    changes.collect {
+      canAdd = viewModel.readChat { snapshot() }?.conversations?.firstOrNull { it.id == conversationId }?.canAddMembers == true
+    }
   }
   if (isAdding) {
     AddMembersSheet(

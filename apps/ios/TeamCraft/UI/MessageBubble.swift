@@ -464,12 +464,13 @@ struct MessageBodyView: View {
     }
   }
 
-  /// Changes when a picture is missing and the store changed, so the load looks again once the core
-  /// has downloaded it; fixed once they are all here.
+  /// Changes when a picture is missing and what every screen reads changed (the pictures are
+  /// shared, #2533), so the load looks again once the core has downloaded it; fixed once they are
+  /// all here.
   private var pictureKey: String {
     let hashes = customEmoji.map(\.sha256)
     let isMissing = hashes.contains { pictures[$0] == nil }
-    return hashes.joined(separator: ",") + "/" + (isMissing ? String(model.changeCount) : "held")
+    return hashes.joined(separator: ",") + "/" + (isMissing ? String(model.storeChanges.sharedCount) : "held")
   }
 
   private func loadPictures() async {

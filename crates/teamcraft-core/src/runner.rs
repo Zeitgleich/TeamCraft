@@ -620,6 +620,8 @@ impl<A: ServerApi + 'static, S: LocalStore + 'static> SyncRunner<A, S> {
     let moved = self.client.transfers().moved_bytes();
     if moved != self.maybe_reported_bytes {
       self.maybe_reported_bytes = moved;
+      // Shown with the files, outside the store: the screens' numbers move (issue #2533).
+      self.client.store().note_shown_change();
       self.changed();
     }
   }

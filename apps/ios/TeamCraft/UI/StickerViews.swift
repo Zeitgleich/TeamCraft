@@ -49,7 +49,8 @@ enum StickerPictures {
 }
 
 /// One sticker's picture, at most `side` points on its longer side, or `fallback` while this device
-/// lacks it. Looks again when the store changes, as the picture arrives after the core asked.
+/// lacks it. Looks again when what every screen reads changed, as the picture arrives after the
+/// core asked.
 struct StickerPictureView<Fallback: View>: View {
   @Environment(AppModel.self) private var model
   let sha256: String
@@ -80,7 +81,7 @@ struct StickerPictureView<Fallback: View>: View {
         fallback()
       }
     }
-    .task(id: maybePicture == nil ? model.changeCount : -1) {
+    .task(id: maybePicture == nil ? model.storeChanges.sharedCount : -1) {
       guard maybePicture == nil, let core = try? await model.core() else { return }
       maybePicture = await StickerPictures.picture(sha256, core: core)
       if maybePicture == nil { await StickerPictures.want(core: core) }
@@ -138,8 +139,9 @@ struct StickerSheet: View {
         }
     }
     .interactiveDismissDisabled(isSending)
-    // What the core holds now, and again on each change: a pack or a picture can arrive later.
-    .task(id: model.changeCount) {
+    // What the core holds now, and again when what every screen reads changed: a pack or a
+    // picture can arrive later.
+    .task(id: model.storeChanges.sharedCount) {
       guard let core = try? await model.core() else { return }
       packs = await StickerPictures.packs(core: core)
       hasRead = true

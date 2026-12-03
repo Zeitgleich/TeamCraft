@@ -16,7 +16,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,7 +45,6 @@ import kotlinx.coroutines.launch
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AddMembersSheet(viewModel: MainViewModel, conversationId: String, memberIds: List<String>, onDismiss: () -> Unit) {
-  val changes by viewModel.changeCount.collectAsState()
   val scope = rememberCoroutineScope()
   var picked by remember { mutableStateOf(listOf<String>()) }
   var isAdding by remember { mutableStateOf(false) }
@@ -77,7 +75,7 @@ internal fun AddMembersSheet(viewModel: MainViewModel, conversationId: String, m
       )
       PeoplePicker(
         search = { query -> viewModel.readChat { searchPeople(query, PEOPLE_SHOWN) } },
-        changes = changes,
+        changes = viewModel.storeChanges.any,
         picked = picked,
         onPick = { user -> picked = toggled(picked, user.id) },
         excluded = members,

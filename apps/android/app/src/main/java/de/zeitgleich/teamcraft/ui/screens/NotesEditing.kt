@@ -72,6 +72,7 @@ import de.zeitgleich.teamcraft.ui.MainViewModel
 import de.zeitgleich.teamcraft.ui.theme.Spacing
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -421,7 +422,8 @@ internal fun NotesHistory(
   viewModel: MainViewModel,
   conversationId: String,
   maybePageId: String?,
-  changes: Long,
+  /** The channel's changes ([de.zeitgleich.teamcraft.core.StoreChanges.conversation]): the versions are read again on each. */
+  changes: Flow<Unit>,
   maybeMeId: String?,
   canRestore: Boolean,
   onRestore: (CanvasVersionKey) -> Unit,
@@ -429,8 +431,8 @@ internal fun NotesHistory(
 ) {
   val context = LocalContext.current
   var maybeVersions by remember(conversationId, maybePageId) { mutableStateOf<List<CanvasVersionItem>?>(null) }
-  LaunchedEffect(conversationId, maybePageId, changes) {
-    maybeVersions = viewModel.canvasVersions(conversationId, maybePageId) ?: maybeVersions
+  LaunchedEffect(maybePageId, changes) {
+    changes.collect { maybeVersions = viewModel.canvasVersions(conversationId, maybePageId) ?: maybeVersions }
   }
   var maybeSelected by remember(conversationId, maybePageId) { mutableStateOf<CanvasVersionItem?>(null) }
   val someone = stringResource(R.string.channel_notes_history_someone)

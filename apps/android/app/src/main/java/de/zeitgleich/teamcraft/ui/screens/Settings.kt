@@ -184,7 +184,7 @@ private fun SettingsHub(
   onReportProblem: () -> Unit,
 ) {
   val scope = rememberCoroutineScope()
-  val changes by viewModel.changeCount.collectAsState()
+  val changes by viewModel.storeChanges.any.collectAsState()
   // The user's own presence and custom status as the workspace shows them, not a guess.
   val maybeMe by produceState(viewModel.chat.maybeKeptSnapshot()?.me, changes) { value = viewModel.readChat { snapshot() }?.me ?: value }
   var presence by remember(maybeMe?.presence) { mutableStateOf(presenceOf(maybeMe?.presence)) }
@@ -366,7 +366,7 @@ private fun SecurityPage(viewModel: MainViewModel, account: AppState.Ready) {
  */
 @Composable
 private fun AccountMismatch(viewModel: MainViewModel) {
-  val changes by viewModel.changeCount.collectAsState()
+  val changes by viewModel.storeChanges.any.collectAsState()
   var isMismatched by remember { mutableStateOf(false) }
   LaunchedEffect(changes) {
     isMismatched = viewModel.readChat { snapshot() }?.security?.owners?.isOwnAccountMismatched == true
@@ -387,7 +387,7 @@ private fun AccountMismatch(viewModel: MainViewModel) {
 /** The key backup in plain words (issue #410): stored or not, and how it is protected. */
 @Composable
 private fun KeyBackupStatus(viewModel: MainViewModel) {
-  val changes by viewModel.changeCount.collectAsState()
+  val changes by viewModel.storeChanges.any.collectAsState()
   var backup by remember { mutableStateOf<KeyBackup?>(null) }
   LaunchedEffect(changes) { backup = viewModel.readChat { snapshot() }?.security?.backup }
   val state = backup ?: return
@@ -795,7 +795,7 @@ private fun CustomStatusSection(viewModel: MainViewModel) {
 /** Contacts whose identity key the server now shows differently: compare, then accept. */
 @Composable
 private fun KeyChanges(viewModel: MainViewModel) {
-  val changes by viewModel.changeCount.collectAsState()
+  val changes by viewModel.storeChanges.any.collectAsState()
   var snapshot by remember { mutableStateOf<ChatSnapshot?>(null) }
   LaunchedEffect(changes) { snapshot = viewModel.readChat { snapshot() } }
   val changed = snapshot?.security?.contacts.orEmpty().filter { it.maybeNewFingerprint != null }

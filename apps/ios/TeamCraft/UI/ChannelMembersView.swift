@@ -76,11 +76,14 @@ struct ChannelMembersView: View {
       await model.refreshChannelAnchor(conversationId)
       await model.refreshStrictChannel(conversationId)
     }
-    .task(id: model.changeCount) {
-      maybeInfo = await model.channelMembers(conversationId) ?? maybeInfo
-      maybeFork = await model.channelAnchorMarks(conversationId)?.maybeFork
-      maybeStrict = await model.strictChannel(conversationId)
-      canAdd = await model.browseSnapshot()?.conversations?.first { $0.id == conversationId }?.canAddMembers ?? canAdd
+    // Read again after each change that concerns the channel (#2533).
+    .task(id: conversationId) {
+      await model.storeChanges.follow(.conversation(conversationId)) {
+        maybeInfo = await model.channelMembers(conversationId) ?? maybeInfo
+        maybeFork = await model.channelAnchorMarks(conversationId)?.maybeFork
+        maybeStrict = await model.strictChannel(conversationId)
+        canAdd = await model.browseSnapshot()?.conversations?.first { $0.id == conversationId }?.canAddMembers ?? canAdd
+      }
     }
     .sheet(isPresented: $isAdding) {
       AddChannelMembersView(conversationId: conversationId, memberIds: maybeInfo?.members.map(\.userId) ?? [])

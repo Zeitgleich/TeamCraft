@@ -67,7 +67,7 @@ class MeetingWatch(
     scope.launch { runs.receiveAsFlow().collect { run() } }
     // The revision is a cheap read; the list only when it moved.
     scope.launch {
-      core.changeCount.debounce(DEBOUNCE_MS).collect {
+      core.storeChanges.any.debounce(DEBOUNCE_MS).collect {
         val revision = try {
           core.core().meetingsRevision()
         } catch (error: TeamCraftException) {

@@ -128,15 +128,18 @@ private fun BubbleContent(viewModel: MainViewModel, conversationId: String, onCl
 @Composable
 private fun ReadyBubble(viewModel: MainViewModel, conversationId: String, onClose: () -> Unit, openInApp: (String) -> Unit) {
   val context = LocalContext.current
-  val changes by viewModel.changeCount.collectAsState()
+  val changes = rememberConversationChanges(viewModel, conversationId)
   var maybeThread by rememberSaveable { mutableStateOf<String?>(null) }
   // Deleted or left while the bubble is up: the bubble goes with it. An empty list is not proof (the
-  // read can fail), so only a list that lacks the conversation counts.
+  // read can fail), so only a list that lacks the conversation counts. Looked at when the
+  // conversation changed (#2533), not as state: that redrew the bubble on every change of the store.
   LaunchedEffect(changes) {
-    val all = viewModel.conversations()
-    if (all.isNotEmpty() && all.none { it.id == conversationId }) {
-      TeamCraftApplication.graph(context).notifier.dismiss(conversationId)
-      onClose()
+    changes.collect {
+      val all = viewModel.conversations()
+      if (all.isNotEmpty() && all.none { it.id == conversationId }) {
+        TeamCraftApplication.graph(context).notifier.dismiss(conversationId)
+        onClose()
+      }
     }
   }
   val thread = maybeThread

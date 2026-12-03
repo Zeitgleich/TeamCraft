@@ -107,7 +107,7 @@ internal fun ProfileHeader(
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
-  val changes by viewModel.changeCount.collectAsState()
+  val changes by viewModel.storeChanges.any.collectAsState()
   var reloads by remember { mutableIntStateOf(0) }
   var maybeProfile by remember { mutableStateOf<OwnProfile?>(null) }
   LaunchedEffect(changes, reloads) { maybeProfile = viewModel.readChat { ownProfile() } ?: maybeProfile }

@@ -85,7 +85,7 @@ fun BrowseScreen(
   /** The space whose channels show first: Home's selected space (#1526). */
   maybeInitialSpaceId: String? = null,
 ) {
-  val changes by viewModel.changeCount.collectAsState()
+  val changes by viewModel.storeChanges.any.collectAsState()
   var snapshot by remember { mutableStateOf<ChatSnapshot?>(null) }
   var spaceIndex by rememberSaveable { mutableIntStateOf(0) }
   var showPeople by rememberSaveable { mutableStateOf(isPeopleFirst) }
@@ -182,7 +182,7 @@ fun BrowseScreen(
         )
         PeoplePicker(
           search = { query -> viewModel.readChat { searchPeople(query, PEOPLE_SHOWN) } },
-          changes = changes,
+          changes = viewModel.storeChanges.any,
           picked = picked,
           onPick = { user -> picked = toggled(picked, user.id) },
           isEnabled = !isOpening,

@@ -3149,6 +3149,44 @@ from GlitchTip did not appear on this fresh store; the new lifecycle lines are t
 in the field. On a desktop (`dev_stack::send_stays_instant_while_a_busy_channel_syncs`, 20–60
 messages a second) `act` stayed below 31 ms before and after.
 
+### The open conversation under a busy channel elsewhere (issues #2533, #2534)
+
+After #2530 a busy channel still cost the phones work it didn't need to:
+
+- **Re-reads of the open conversation.** Android's conversation screen read its tail, extras,
+  snapshot, older history, pins and unseen reactions again on every change of the store, whichever
+  conversation changed: about once a second under a logging channel elsewhere, each answer JSON that
+  the app decoded (about 15 MB/s of garbage on a OnePlus 5T). The core now keeps a number per
+  conversation and a shared one (`ViewRevisions`, `store/view_revisions.rs`) that every committed
+  write moves: the written conversation's when the record belongs to one, the shared one for
+  people, spaces and anything it can't place, nothing for records no screen reads (MLS state, the
+  search index, the sidebar's tallies, the sync cursors). The screen asks for its conversation's
+  pair (`conversation_revision`, a getter over memory) and reads again only when it moved; a few
+  small records outside the store (key catch-up, calls, join requests, older history while it is
+  on its way) are read on every change. Desktop and web asked the open conversation's extras, pins
+  and unseen reactions again about once a second for the same reason; the snapshot changes now say
+  whose numbers moved, and those answers are asked again only for them.
+- **The search index on the engine thread.** Its step (indexing, commit, merges, save) ran on the
+  engine thread for about a second. It runs on a thread of its own with a read connection that
+  writes through the writer; the save drops the handled queue records in groups of 128 after the
+  manifest names the files (one group held the store 1.8 s), and the thread keeps its copy of the
+  index between the paced steps instead of decrypting every file again each minute; it lets it go
+  after five idle minutes.
+- **One change-routing layer on the phones.** Android (`core/StoreChanges.kt`) and iOS
+  (`Model/StoreChanges.swift`) turn the core's change counter into scopes: a conversation's
+  numbers, the shared number, or every change for what needs it (the chat list, typing). No view of
+  an open chat reads the raw counter any more; before, every change recomposed the whole chat
+  screen. Android's `core()` no longer takes a lock or parses the ID token on every FFI call.
+- **The open busy channel.** The feed kept the oldest row of its first read as anchor while the chat
+  was open, so in an open log channel each reread grew by every new message until new messages no
+  longer showed. At the newest end a reread now reads the newest page again.
+
+Measured on a OnePlus 5T (debug APK, release core; a local dev server; 30 messages a second into a
+channel of another space while a chat is open; 120 s): full passes of the open chat 1,848 before,
+0 after; Kotlin garbage 12.8 MB/s before, 3.4 MB/s after; an engine-thread probe every 250 ms peaked
+at 330 ms before (one "Engine lane blocked: sync_loop") and 72 ms after. With the log channel itself
+open at 30 messages a second, new messages kept showing.
+
 ### Search on a large workspace (issue #154)
 
 Every search used to read every stored message, build a tantivy index of them in memory (with a

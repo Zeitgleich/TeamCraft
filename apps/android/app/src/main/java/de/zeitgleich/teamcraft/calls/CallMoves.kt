@@ -68,7 +68,7 @@ class CallMoves(
   /** Asks for the announcement again on every change while a move waits for it. */
   fun start() {
     scope.launch {
-      core.changeCount.collect {
+      core.storeChanges.any.collect {
         if (pending.value != null && offer.value == null) check()
       }
     }
@@ -87,7 +87,7 @@ class CallMoves(
   }
 
   /** The store's change counter: the directory's answer to [searchPeople] arrives as a change. */
-  val changes: StateFlow<Long> get() = core.changeCount
+  val changes: StateFlow<Long> get() = core.storeChanges.any
 
   /** The app's one people search (#1534), for the "Add people" picker. */
   suspend fun searchPeople(query: String, limit: Int): List<User>? =
