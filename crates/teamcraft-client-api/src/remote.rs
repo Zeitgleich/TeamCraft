@@ -2317,7 +2317,7 @@ pub enum ChatQuery {
   CalendarEntry {
     entry: crate::calendar::view::EntryRef,
   },
-  /// [`ChatBackend::calendar_settings`] and [`ChatBackend::calendar_conflicts`].
+  /// [`ChatBackend::personal_calendar_settings`] and [`ChatBackend::calendar_conflicts`].
   CalendarSettings,
   /// [`ChatBackend::next_calendar_reminders`].
   CalendarReminders {
@@ -2626,7 +2626,7 @@ impl ChatQuery {
         maybe_details: backend.calendar_entry(&entry).map(Box::new),
       },
       Self::CalendarSettings => ChatAnswer::CalendarSettings {
-        settings: backend.calendar_settings(),
+        settings: backend.personal_calendar_settings(),
         conflicts: backend.calendar_conflicts(),
       },
       Self::CalendarReminders {

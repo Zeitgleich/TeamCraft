@@ -809,7 +809,10 @@ pub trait ChatBackend {
     Vec::new()
   }
   /// A range of the calendars, expanded and laid out (local store only, no request).
-  fn calendar_range(&self, _query: &crate::calendar::view::RangeQuery) -> crate::calendar::view::CalendarRange {
+  fn calendar_range(
+    &self,
+    _query: &crate::calendar::view::RangeQuery,
+  ) -> crate::calendar::view::CalendarRange {
     crate::calendar::view::CalendarRange::default()
   }
   /// Every task of the calendars shown, for the Tasks panel.
@@ -824,7 +827,7 @@ pub trait ChatBackend {
     None
   }
   /// The user's calendar settings (synced, §10.4).
-  fn calendar_settings(&self) -> crate::calendar::settings::CalendarSettings {
+  fn personal_calendar_settings(&self) -> crate::calendar::settings::CalendarSettings {
     crate::calendar::settings::CalendarSettings::default()
   }
   /// Merge notices not dismissed yet ("Changed by someone else while you edited").

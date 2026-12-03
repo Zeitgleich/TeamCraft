@@ -184,6 +184,7 @@ impl From<KeyBagError> for TeamCraftError {
       KeyBagError::DecryptionFailed
       | KeyBagError::WrongUser { .. }
       | KeyBagError::DuplicateConversation(_)
+      | KeyBagError::DuplicateCalendar(_)
       | KeyBagError::InvalidContentKeys(_)
       | KeyBagError::Encoding(_) => Self::BackupDamaged(message),
       KeyBagError::EncryptionFailed => Self::Core(message),

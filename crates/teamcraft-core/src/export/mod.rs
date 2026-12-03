@@ -215,10 +215,12 @@ impl ExportJob {
     labels: DataExportLabels,
     target: String,
   ) -> Result<Self, ExportError> {
-    let mut conversations: Vec<ConversationResponse> =
-      records::list_json::<ConversationResponse>(client.store(), Table::Conversations)?
+    let mut conversations: Vec<ConversationResponse> = records::list_json::<ConversationResponse>(client.store(), Table::Conversations)?
         .into_iter()
         .filter(|conversation| conversation.maybe_my_membership.is_some())
+        // A space's members group is no chat (docs/calendar.md §5.2): it holds no messages, and
+        // the calendars it encrypts aren't part of this export yet.
+        .filter(|conversation| conversation.kind != teamcraft_proto::ConversationKind::SpaceMembers)
         .collect();
     conversations.sort_by_key(|conversation| conversation.id);
     let created_at_ms = client.now_ms();

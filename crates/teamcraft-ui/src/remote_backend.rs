@@ -2912,6 +2912,91 @@ impl ChatBackend for RemoteChat {
     });
   }
 
+  fn calendar_mark(&self) -> u64 {
+    match self.ask(ChatQuery::Calendars) {
+      Some(ChatAnswer::Calendars { mark, .. }) => mark,
+      _ => 0,
+    }
+  }
+
+  fn calendar_reminders_mark(&self) -> u64 {
+    match self.ask(ChatQuery::Calendars) {
+      Some(ChatAnswer::Calendars { reminders_mark, .. }) => reminders_mark,
+      _ => 0,
+    }
+  }
+
+  fn calendars(&self) -> Vec<teamcraft_client_api::calendar::view::CalendarView> {
+    match self.ask(ChatQuery::Calendars) {
+      Some(ChatAnswer::Calendars { calendars, .. }) => calendars,
+      _ => Vec::new(),
+    }
+  }
+
+  fn calendar_range(
+    &self,
+    query: &teamcraft_client_api::calendar::view::RangeQuery,
+  ) -> teamcraft_client_api::calendar::view::CalendarRange {
+    match self.ask(ChatQuery::CalendarRange { query: query.clone() }) {
+      Some(ChatAnswer::CalendarRange { range }) => range,
+      _ => teamcraft_client_api::calendar::view::CalendarRange::default(),
+    }
+  }
+
+  fn calendar_tasks(&self) -> Vec<teamcraft_client_api::calendar::view::OccurrenceView> {
+    match self.ask(ChatQuery::CalendarTasks) {
+      Some(ChatAnswer::CalendarTasks { tasks }) => tasks,
+      _ => Vec::new(),
+    }
+  }
+
+  fn calendar_entry(
+    &self,
+    entry: &teamcraft_client_api::calendar::view::EntryRef,
+  ) -> Option<teamcraft_client_api::calendar::view::EntryDetailsView> {
+    match self.ask(ChatQuery::CalendarEntry { entry: entry.clone() }) {
+      Some(ChatAnswer::CalendarEntry { maybe_details }) => maybe_details.map(|details| *details),
+      _ => None,
+    }
+  }
+
+  fn personal_calendar_settings(&self) -> teamcraft_client_api::calendar::settings::CalendarSettings {
+    match self.ask(ChatQuery::CalendarSettings) {
+      Some(ChatAnswer::CalendarSettings { settings, .. }) => settings,
+      _ => teamcraft_client_api::calendar::settings::CalendarSettings::default(),
+    }
+  }
+
+  fn calendar_conflicts(&self) -> Vec<teamcraft_client_api::calendar::view::ConflictNotice> {
+    match self.ask(ChatQuery::CalendarSettings) {
+      Some(ChatAnswer::CalendarSettings { conflicts, .. }) => conflicts,
+      _ => Vec::new(),
+    }
+  }
+
+  fn next_calendar_reminders(
+    &self,
+    now_ms: TimestampMs,
+    maybe_missed_since_ms: Option<TimestampMs>,
+    maybe_zone: Option<&str>,
+    max: u32,
+  ) -> Vec<teamcraft_client_api::calendar::view::ReminderView> {
+    let query = ChatQuery::CalendarReminders {
+      now_ms,
+      maybe_missed_since_ms,
+      maybe_zone: maybe_zone.map(str::to_owned),
+      max,
+    };
+    match self.ask(query) {
+      Some(ChatAnswer::CalendarReminders { reminders }) => reminders,
+      _ => Vec::new(),
+    }
+  }
+
+  fn calendar_command(&self, command: teamcraft_client_api::calendar::view::CalendarCommand) {
+    self.act(ChatAction::Calendar { command });
+  }
+
   fn scheduled_overview(&self) -> ScheduledOverview {
     match self.ask(ChatQuery::ScheduledMessages) {
       Some(ChatAnswer::ScheduledMessages { overview }) => overview,

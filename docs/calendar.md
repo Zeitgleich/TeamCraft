@@ -621,6 +621,33 @@ settings rule), so the server doesn't learn them:
 | Time                                             | Ordering by server revision, not client clocks; reminders use the device clock by nature (a wrong clock fires at the wrong time, as any alarm); relative labels tolerate skew                                                                                                                                                                                                                                                                                                          |
 | User-visible status                              | Sync state per calendar, pending/failed edits marked on the event, failures as toasts through `feedback::report_failure`                                                                                                                                                                                                                                                                                                                                                               |
 
+**As built (A3, the client core).** `teamcraft-core`'s `calendar_store` and `client::calendars` /
+`client::calendar_writes`; where the code settles or departs from the text above:
+
+- **Store:** three tables of the encrypted local store (calendars, opened objects, outbox). Entries
+  that ended more than 13 months ago are kept as their revision floor only; a range before that
+  lists the calendars again keeping what ended after its start. Series are expanded per read; no
+  time index yet (a read walks the calendars' objects, fine for thousands, not for 50 000).
+- **Sync:** the list and every calendar once per gateway connection, in between only what a
+  `calendar_update` event or a space membership change marked stale (the upkeep's calendar round).
+  A team calendar's protection is read from its members group's context at every list read and
+  before every upload; no hook on members group commits is needed for that.
+- **Default calendar:** made when the calendar screens first find none (`EnsureDefault`), not on
+  every device's first start: an account that never opens the calendar costs nothing. Its name is
+  empty on the server; every device shows its own word for it. Its key ring goes up with the next
+  key bag upload, at the latest before the first object is sealed.
+- **Writes:** the request body sent for a base revision is kept and sent again on a retry (sealing
+  is randomised, so a new seal would look like a different write). A stale base merges against the
+  entry the change started from; fields both sides changed keep this device's value and leave a
+  notice with the other side's version. After a protection switch the switching device writes the
+  whole history again in the new form.
+- **Marks, never silent drops:** objects are shown verified, unsigned (plaintext), author no longer
+  verifiable, or suspicious; only what the crypto crate refuses (rollback, a removed device's late
+  write, an unlisted device) is dropped. Objects whose keys haven't arrived wait parked.
+- **Not built yet:** the signed team calendar anchor (needs a signed record type in
+  `teamcraft-crypto`), sealed names of personal calendars (plain for now), re-founding a members
+  group nobody founded, and "Tell me about new and changed events".
+
 ## 12. Decisions for the product owner
 
 | ID  | Decision                                                                            | Recommendation                                                                                                       |

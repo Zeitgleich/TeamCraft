@@ -3468,7 +3468,7 @@ impl<S: LocalStore> ChatBackend for CoreChatBackend<S> {
     self.read(crate::calendar_store::entry_details(&self.store, entry))
   }
 
-  fn calendar_settings(&self) -> teamcraft_client_api::calendar::settings::CalendarSettings {
+  fn personal_calendar_settings(&self) -> teamcraft_client_api::calendar::settings::CalendarSettings {
     crate::calendar_store::settings(&self.read(crate::client::stored_account_data(&self.store)))
   }
 

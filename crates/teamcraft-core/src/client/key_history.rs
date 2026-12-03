@@ -619,6 +619,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   /// The epochs a content key of the conversation's group was the current key in, as this device
   /// noted them (for judging team calendar writers, e2ee.md §4.15): from the first epoch it had
   /// the key to the first epoch of a key it noted later. `None` for a key it can't place.
+  #[cfg(feature = "ui")]
   pub(crate) fn key_epoch_span(
     &self,
     conversation: ConversationId,

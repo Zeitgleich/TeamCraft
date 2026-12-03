@@ -701,6 +701,14 @@ pub fn apply_draft(
   Ok(entry)
 }
 
+/// The problems of a draft at their fields, as a save would find them (the editor checks before it
+/// saves; empty: it saves). `now_ms` stamps a task done.
+pub fn check_draft(draft: &EntryDraft, now_ms: i64) -> Vec<DraftProblem> {
+  let now = Timestamp::from_millisecond(now_ms).unwrap_or(Timestamp::UNIX_EPOCH);
+  let uid = EntryUid::from(CalendarEventId::from_bytes([0; 16]));
+  apply_draft(None, uid, draft, now).err().unwrap_or_default()
+}
+
 /// The entry's reminders as minutes before its start, for those the editor shows.
 pub fn reminder_minutes(entry: &CalendarEntry) -> Vec<u32> {
   entry

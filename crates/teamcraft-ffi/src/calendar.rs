@@ -1,0 +1,185 @@
+//! The calendar for the phone apps (docs/calendar.md §8, §10): the core's reads and commands, so
+//! Android and iOS draw what web and desktop draw. Everything waits off the UI thread (async).
+//!
+//! The screens' data (calendars, ranges with their layout, tasks, the editor's view, settings,
+//! merge notices) comes as the client API's JSON (`teamcraft_client_api::calendar::view`, the
+//! same messages as [`TeamCraft::query`] with `ChatQuery::Calendar*`); commands go as a
+//! `CalendarCommand` JSON. What the shells schedule with the OS, the reminders, comes typed.
+
+use teamcraft_client_api::backend::ChatBackend as _;
+use teamcraft_client_api::calendar::view::{
+  CalendarCommand, EntryDraft, EntryKindView, EntryRef, RangeQuery, ReminderView, check_draft,
+};
+
+use crate::TeamCraft;
+use crate::bridge::{from_json, to_json};
+use crate::error::TeamCraftError;
+
+/// The marks that move when the calendar changed (`calendars`: read the screens again) and when the
+/// reminders may have (`reminders`: call [`TeamCraft::next_calendar_reminders`] and reschedule).
+/// Read them after [`crate::EventListener::on_change`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct CalendarMarks {
+  pub calendars: u64,
+  pub reminders: u64,
+}
+
+/// A reminder to hand to the OS (`AlarmManager`, `UNUserNotificationCenter`), with what its text
+/// and actions need (docs/calendar.md §8.1): Join and Open chat for a meeting, Done for a task,
+/// Snooze and Open for all.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct CalendarReminder {
+  /// Stable per reminder of one occurrence: replace the scheduled ones by these IDs.
+  pub id: String,
+  pub calendar_id: String,
+  pub event_id: String,
+  /// The occurrence of a series; hand it back with the entry.
+  pub maybe_recurrence_key: Option<String>,
+  pub is_task: bool,
+  pub fire_at_ms: i64,
+  pub occurrence_starts_at_ms: i64,
+  pub occurrence_ends_at_ms: i64,
+  /// Due while the app wasn't running: show once now.
+  pub is_missed: bool,
+  pub title: String,
+  pub maybe_location: Option<String>,
+  /// Empty for the default calendar: the app's own word for it.
+  pub calendar_name: String,
+  pub is_all_day: bool,
+  pub maybe_meeting_id: Option<String>,
+  pub maybe_organizer: Option<String>,
+  pub assignee_ids: Vec<String>,
+}
+
+#[uniffi::export]
+impl TeamCraft {
+  pub async fn calendar_marks(&self) -> Result<CalendarMarks, TeamCraftError> {
+    self
+      .read(|reads| {
+        let backend = reads.backend()?;
+        Ok(CalendarMarks {
+          calendars: backend.calendar_mark(),
+          reminders: backend.calendar_reminders_mark(),
+        })
+      })
+      .await
+  }
+
+  /// The calendars (`Vec<CalendarView>` JSON), the default one first. The first read without a
+  /// default calendar makes it (once across the user's devices).
+  pub async fn calendars_json(&self) -> Result<String, TeamCraftError> {
+    self.read(|reads| to_json(&reads.backend()?.calendars())).await
+  }
+
+  /// A range (`RangeQuery` JSON) expanded and laid out (`CalendarRange` JSON): occurrences, day
+  /// columns with their placements or month rows with chips and "+n more". From the store only.
+  pub async fn calendar_range_json(&self, query_json: String) -> Result<String, TeamCraftError> {
+    self
+      .read(move |reads| {
+        let query: RangeQuery = from_json(&query_json)?;
+        to_json(&reads.backend()?.calendar_range(&query))
+      })
+      .await
+  }
+
+  /// Every task of the calendars shown (`Vec<OccurrenceView>` JSON), for the Tasks list.
+  pub async fn calendar_tasks_json(&self) -> Result<String, TeamCraftError> {
+    self
+      .read(|reads| to_json(&reads.backend()?.calendar_tasks()))
+      .await
+  }
+
+  /// The editor's view of an entry (`EntryRef` JSON in, `EntryDetailsView` JSON or `null` out).
+  pub async fn calendar_entry_json(&self, entry_json: String) -> Result<String, TeamCraftError> {
+    self
+      .read(move |reads| {
+        let entry: EntryRef = from_json(&entry_json)?;
+        to_json(&reads.backend()?.calendar_entry(&entry))
+      })
+      .await
+  }
+
+  /// The user's calendar settings (`CalendarSettings` JSON, synced across devices).
+  pub async fn calendar_settings_json(&self) -> Result<String, TeamCraftError> {
+    self
+      .read(|reads| to_json(&reads.backend()?.personal_calendar_settings()))
+      .await
+  }
+
+  /// The merge notices not dismissed yet (`Vec<ConflictNotice>` JSON).
+  pub async fn calendar_conflicts_json(&self) -> Result<String, TeamCraftError> {
+    self
+      .read(|reads| to_json(&reads.backend()?.calendar_conflicts()))
+      .await
+  }
+
+  /// Checks the editor's fields (`EntryDraft` JSON) as the core will: the problems at their fields
+  /// (`Vec<DraftProblem>` JSON, empty when it saves).
+  pub async fn check_calendar_draft(
+    &self,
+    draft_json: String,
+    now_ms: i64,
+  ) -> Result<String, TeamCraftError> {
+    let draft: EntryDraft = from_json(&draft_json)?;
+    to_json(&check_draft(&draft, now_ms))
+  }
+
+  /// A calendar command (`CalendarCommand` JSON): save, delete, check off, retry, calendars,
+  /// protection, settings, reminders handled. Queued and run by the engine; a failure comes as a
+  /// command failure like the chat's.
+  pub async fn calendar_command(&self, command_json: String) -> Result<(), TeamCraftError> {
+    let command: CalendarCommand = from_json(&command_json)?;
+    self
+      .act_locally(move |reads| {
+        reads.backend()?.calendar_command(command);
+        Ok(())
+      })
+      .await
+  }
+
+  /// The next reminders to schedule, soonest first, at most `max` (iOS: 50 of its 64). Reminders
+  /// due since `missed_since_ms` come too, marked missed. `zone`: the device's IANA zone.
+  pub async fn next_calendar_reminders(
+    &self,
+    now_ms: i64,
+    missed_since_ms: Option<i64>,
+    zone: Option<String>,
+    max: u32,
+  ) -> Result<Vec<CalendarReminder>, TeamCraftError> {
+    self
+      .read(move |reads| {
+        Ok(
+          reads
+            .backend()?
+            .next_calendar_reminders(now_ms, missed_since_ms, zone.as_deref(), max)
+            .into_iter()
+            .map(CalendarReminder::from)
+            .collect(),
+        )
+      })
+      .await
+  }
+}
+
+impl From<ReminderView> for CalendarReminder {
+  fn from(view: ReminderView) -> Self {
+    Self {
+      id: view.id,
+      calendar_id: view.entry.calendar_id.to_string(),
+      event_id: view.entry.event_id.to_string(),
+      maybe_recurrence_key: view.entry.maybe_recurrence_key,
+      is_task: view.kind == EntryKindView::Task,
+      fire_at_ms: view.fire_at_ms,
+      occurrence_starts_at_ms: view.occurrence_starts_at_ms,
+      occurrence_ends_at_ms: view.occurrence_ends_at_ms,
+      is_missed: view.is_missed,
+      title: view.title,
+      maybe_location: view.maybe_location,
+      calendar_name: view.calendar_name,
+      is_all_day: view.is_all_day,
+      maybe_meeting_id: view.maybe_meeting.map(|meeting| meeting.to_string()),
+      maybe_organizer: view.maybe_organizer,
+      assignee_ids: view.assignees.iter().map(ToString::to_string).collect(),
+    }
+  }
+}

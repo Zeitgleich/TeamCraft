@@ -959,6 +959,60 @@ impl<C: ChatBackend + 'static> ChatBackend for Hybrid<C> {
     self.chat.discard_draft(conversation, maybe_thread);
   }
 
+  fn calendar_mark(&self) -> u64 {
+    self.chat.calendar_mark()
+  }
+
+  fn calendar_reminders_mark(&self) -> u64 {
+    self.chat.calendar_reminders_mark()
+  }
+
+  fn calendars(&self) -> Vec<teamcraft_client_api::calendar::view::CalendarView> {
+    self.chat.calendars()
+  }
+
+  fn calendar_range(
+    &self,
+    query: &teamcraft_client_api::calendar::view::RangeQuery,
+  ) -> teamcraft_client_api::calendar::view::CalendarRange {
+    self.chat.calendar_range(query)
+  }
+
+  fn calendar_tasks(&self) -> Vec<teamcraft_client_api::calendar::view::OccurrenceView> {
+    self.chat.calendar_tasks()
+  }
+
+  fn calendar_entry(
+    &self,
+    entry: &teamcraft_client_api::calendar::view::EntryRef,
+  ) -> Option<teamcraft_client_api::calendar::view::EntryDetailsView> {
+    self.chat.calendar_entry(entry)
+  }
+
+  fn personal_calendar_settings(&self) -> teamcraft_client_api::calendar::settings::CalendarSettings {
+    self.chat.personal_calendar_settings()
+  }
+
+  fn calendar_conflicts(&self) -> Vec<teamcraft_client_api::calendar::view::ConflictNotice> {
+    self.chat.calendar_conflicts()
+  }
+
+  fn next_calendar_reminders(
+    &self,
+    now_ms: TimestampMs,
+    maybe_missed_since_ms: Option<TimestampMs>,
+    maybe_zone: Option<&str>,
+    max: u32,
+  ) -> Vec<teamcraft_client_api::calendar::view::ReminderView> {
+    self
+      .chat
+      .next_calendar_reminders(now_ms, maybe_missed_since_ms, maybe_zone, max)
+  }
+
+  fn calendar_command(&self, command: teamcraft_client_api::calendar::view::CalendarCommand) {
+    self.chat.calendar_command(command);
+  }
+
   fn scheduled_overview(&self) -> ScheduledOverview {
     self.chat.scheduled_overview()
   }
