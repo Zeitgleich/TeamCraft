@@ -10,6 +10,7 @@ use teamcraft_client_api::backend::ChatBackend as _;
 use teamcraft_client_api::calendar::view::{
   CalendarView, DraftTiming, EditScope, EntryDraft, EntryKindView, EntryRef, ProtectionView, ShowAsView,
 };
+use teamcraft_core::CoreError;
 use teamcraft_core::api::ServerApi as _;
 use teamcraft_core::api::fake::FakeServer;
 use teamcraft_core::client::ProtectionSwitchOutcome;
@@ -100,6 +101,63 @@ async fn a_linked_device_carries_the_counters_over() {
     view(&phone, &phone_store, calendar).protection,
     ProtectionView::Encrypted,
     "the link carried the newer switch back"
+  );
+}
+
+/// The counters come from the key bag inside the link transfer, before the new device ever reads
+/// one from the server: a server that keeps serving the older bag (with the lower counter) and the
+/// older "readable" record gets the bag refused, and the phone stays encrypted.
+#[tokio::test]
+async fn a_linked_device_refuses_an_older_key_bag_from_the_server() {
+  let server = FakeServer::new();
+  let mut alice = Peer::enroll(&server, "Alice").await;
+  let calendar = default_calendar(&mut alice).await;
+  switch(&mut alice, calendar, true).await;
+  alice.client.full_sync().await.unwrap();
+  let readable = server.calendar(calendar).unwrap();
+  let older_bag = server.key_bag_of(alice.api.user_id()).unwrap();
+  switch(&mut alice, calendar, false).await;
+  alice.client.full_sync().await.unwrap();
+  let floor = alice
+    .client
+    .account_data()
+    .calendar_protection(&calendar.to_string())
+    .cloned()
+    .unwrap();
+  assert!(!floor.is_readable && floor.counter > readable.protection_counter);
+
+  // From before the link on, the server serves the older bag and the older switch.
+  server.serve_key_bag(alice.api.user_id(), older_bag);
+  server.serve_calendar_protection(calendar, &readable);
+  let (mut phone, phone_store) =
+    common::link_device_with_store(&mut alice, common::settings(), common::clock()).await;
+  assert_eq!(
+    phone.account_data().calendar_protection(&calendar.to_string()),
+    Some(&floor),
+    "the floor came with the transfer"
+  );
+  assert!(matches!(
+    phone.sync_account_data().await,
+    Err(CoreError::KeyBagRollback { .. })
+  ));
+  phone.sync_calendars(true).await.unwrap();
+  assert_eq!(
+    phone.account_data().calendar_protection(&calendar.to_string()),
+    Some(&floor)
+  );
+  assert_eq!(
+    view(&phone, &phone_store, calendar).protection,
+    ProtectionView::Encrypted
+  );
+
+  phone
+    .save_calendar_entry(&new_entry(calendar), EditScope::Series, &event("Ride"))
+    .unwrap();
+  // Whether the server takes the write against its older listing or not, it never gets plaintext.
+  phone.flush_calendar_outbox().await.unwrap();
+  assert!(
+    !payload_forms(&alice, calendar).await.contains(&true),
+    "nothing went up readable"
   );
 }
 
@@ -205,7 +263,6 @@ fn event(title: &str) -> EntryDraft {
     show_as: ShowAsView::Busy,
     reminder_minutes: Vec::new(),
     maybe_rule: None,
-    maybe_meeting: None,
   }
 }
 
