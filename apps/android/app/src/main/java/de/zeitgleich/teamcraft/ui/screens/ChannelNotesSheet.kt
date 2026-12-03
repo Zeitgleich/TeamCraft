@@ -253,8 +253,8 @@ object NotesToOpen {
 /**
  * Who else has the shown page open and who edited it lately (#1456, e2ee.md §4.11, "Who has the page
  * open"), and this device's own word that it has: asked when the page opens, every
- * [PRESENCE_CHECK_MS] and on every change while the app is in the foreground (the core keeps it in
- * memory: no conversation's revision counts it). Going to the background, switching pages or
+ * [PRESENCE_CHECK_MS] and after changes while the app is in the foreground (the core keeps it in
+ * memory: no version counts it; paced during a burst). Going to the background, switching pages or
  * closing the sheet says "closed", so the others drop the phone at once; the core paces the rest.
  * "Show when I'm typing" off: the phone says nothing, but still shows the others.
  */
@@ -274,7 +274,7 @@ private fun rememberPagePresence(viewModel: MainViewModel, conversationId: Strin
   }
   LaunchedEffect(conversationId, maybePageId, isStarted) {
     if (!isStarted) return@LaunchedEffect
-    viewModel.storeChanges.any.collectLatest {
+    viewModel.storeChanges.paced.collectLatest {
       while (true) {
         presence = viewModel.canvasPresence(conversationId, maybePageId, isShared) ?: presence
         delay(PRESENCE_CHECK_MS)

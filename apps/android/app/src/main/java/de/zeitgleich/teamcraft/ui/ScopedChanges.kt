@@ -12,5 +12,5 @@ import de.zeitgleich.teamcraft.core.StoreChanges
  * screen on every change of the store.
  */
 @Composable
-fun rememberConversationChanges(viewModel: MainViewModel, conversationId: String): Flow<Unit> =
+fun rememberConversationChanges(viewModel: MainViewModel, conversationId: String): Flow<Long> =
   remember(viewModel, conversationId) { viewModel.storeChanges.conversation(conversationId) }

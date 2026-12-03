@@ -196,10 +196,10 @@ fun ImageViewer(
       state.load()
     }
   }
-  // On every change (the viewer's scope may span more than one conversation), collected, not read
-  // as state: the viewer redraws only when what it shows differs (#2533).
+  // After changes, paced (the viewer's scope may span more than one conversation), collected, not
+  // read as state: the viewer redraws only when what it shows differs (#2533).
   LaunchedEffect(state) {
-    viewModel.storeChanges.any.collect {
+    viewModel.storeChanges.paced.collect {
       isAutomatic = prefs.fetchesOriginalNow()
       state.refresh()
     }

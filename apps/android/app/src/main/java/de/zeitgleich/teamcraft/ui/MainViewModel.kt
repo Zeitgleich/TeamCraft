@@ -235,10 +235,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   private var maybeStartCacheWrite: Job? = null
 
   /**
-   * The store changed since the list was read last: a message deleted, redacted or purged while
-   * a conversation was on screen would stay in the start cache. Read again when the app leaves.
+   * The store's change ([StoreChanges.any]) the chat list was read at last: when the store changed
+   * since, a message deleted, redacted or purged while a conversation was on screen would stay in
+   * the start cache. Read again when the app leaves. Compared, not followed: nothing runs per change.
    */
-  @Volatile private var isStartCacheStale = false
+  @Volatile private var listedChange = -1L
   private val startCacheOnLeave = object : DefaultLifecycleObserver {
     override fun onStop(owner: LifecycleOwner) = refreshStartCacheIfStale()
   }
@@ -424,11 +425,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
       }
     }
     viewModelScope.launch(Dispatchers.IO) { MediaDraftStore.sweep(getApplication(), System.currentTimeMillis()) }
-    viewModelScope.launch { storeChanges.any.collect { isStartCacheStale = true } }
     // A refused queued action (deleting a channel or space, …) shows like any failed action (#2242).
     viewModelScope.launch { graph.core.commandFailures.collect { failures.value = commandFailureText(it) } }
     viewModelScope.launch {
-      storeChanges.any.collectLatest {
+      // Typing is kept in memory, so no version counts it: looked at after changes, a few times a
+      // second at most during a burst (#2533).
+      storeChanges.paced.collectLatest {
         while (true) {
           refreshTyping()
           if (typingPlacesState.value.isEmpty()) break
@@ -436,7 +438,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
       }
     }
-    viewModelScope.launch(Dispatchers.IO) { storeChanges.any.collect { dropDraftsOfDroppedConversations() } }
+    viewModelScope.launch(Dispatchers.IO) { storeChanges.paced.collect { dropDraftsOfDroppedConversations() } }
     ProcessLifecycleOwner.get().lifecycle.addObserver(startCacheOnLeave)
     refresh()
     retryServerWhenOnline()
@@ -783,6 +785,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
    * messages yet" (#1371); the next change reads again.
    */
   suspend fun refreshChatList(myId: String) = chatListLock.withLock {
+    // Taken before the read: a change while it runs leaves the start cache stale.
+    val change = storeChanges.any.value
     val conversations = runCatching { graph.core.conversations() }.getOrNull()
     if (conversations == null) {
       // A start whose chat list can't be read failed (#1375): its measure says so.
@@ -796,7 +800,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     Perf.chatListShown()
     val previews = chatPreviews(conversations, myId)
     chatListState.update { it.copy(previews = previews) }
-    isStartCacheStale = false
+    listedChange = change
     rememberStartCache()
     readAhead()
   }
@@ -872,7 +876,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   /** One list pass when the app leaves after changes the list didn't see; it rewrites the start cache. */
   private fun refreshStartCacheIfStale() {
     val ready = state.value as? AppState.Ready ?: return
-    if (!isStartCacheStale) return
+    if (listedChange == storeChanges.any.value) return
     viewModelScope.launch { refreshChatList(ready.userId) }
   }
 
@@ -1706,9 +1710,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
    */
   suspend fun mediaCapturesRoot(): File? = runCatching { graph.core.uploadStagingDir() }.getOrNull()
 
-  /** Conversations with a call running now and how many people are in each (issue #1352). */
-  suspend fun runningCalls(): Map<String, Int> =
+  /**
+   * Conversations with a call running now and how many people are in each (issue #1352). Asked off
+   * the main thread: an open conversation asks after changes (#2533).
+   */
+  suspend fun runningCalls(): Map<String, Int> = withContext(Dispatchers.Default) {
     read { runningCalls() }?.associate { it.conversationId to it.participantUserIds.size } ?: emptyMap()
+  }
 
   /** Joins (or starts) a conversation's call, e.g. a meeting's. */
   fun startCall(conversationId: String, displayName: String, options: CallOptions = CallOptions()) =
@@ -1827,12 +1835,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   val linkPromptFailure: StateFlow<Int?> = promptFailure
 
   private val linkRequestRefresh = ConflatedRefresh(viewModelScope) {
-    read { linkRequests() }?.let { linkRequestList.value = it }
+    // Off the main thread: the prompts over every screen ask after changes (#2533).
+    withContext(Dispatchers.Default) { read { linkRequests() } }?.let { linkRequestList.value = it }
   }
 
   /**
-   * Reads the waiting requests; called on every store change, so a burst of changes costs at most
-   * two reads (issue #1900).
+   * Reads the waiting requests; called after store changes (paced), so a burst of changes costs at
+   * most two reads at a time (issue #1900).
    */
   fun refreshLinkRequests() = linkRequestRefresh.request()
 
@@ -2006,8 +2015,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
    * unreadable after all, the core says so on the next change (issue #414). Asked on every change
    * with a getter over memory (#2533): the account's state was a read on the store's lane each time.
    */
-  private fun leaveWhenStoreTurnsUnreadable() = viewModelScope.launch {
-    storeChanges.any.collect {
+  private fun leaveWhenStoreTurnsUnreadable() = viewModelScope.launch(Dispatchers.Default) {
+    // A few looks a second during a burst are enough, and none on the main thread.
+    storeChanges.paced.collect {
       if (state.value !is AppState.Ready) return@collect
       val maybeProblem = try {
         graph.core.core().storeProblem()

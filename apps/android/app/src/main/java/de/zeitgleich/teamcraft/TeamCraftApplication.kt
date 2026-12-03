@@ -104,7 +104,7 @@ class AppGraph(context: Context) {
     homeWidgets.clear()
   })
   // Decrypted pictures leave memory with the account they belong to.
-  val core: CoreRepository = CoreRepository(context, auth, onAccountClosed = {
+  val core: CoreRepository = CoreRepository(context, auth, scope, onAccountClosed = {
     Pictures.clear()
     CustomEmoji.clear()
     Stickers.clear()

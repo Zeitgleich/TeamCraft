@@ -236,6 +236,7 @@ import de.zeitgleich.teamcraft.ui.entry
 import de.zeitgleich.teamcraft.ui.copyText
 import de.zeitgleich.teamcraft.ui.requestsIn
 import de.zeitgleich.teamcraft.ui.runConversationPasses
+import de.zeitgleich.teamcraft.ui.NamesPass
 import de.zeitgleich.teamcraft.ui.rememberConversationChanges
 import uniffi.teamcraft_ffi.LeaveChoice
 import uniffi.teamcraft_ffi.ConnectionState
@@ -347,23 +348,32 @@ fun ConversationScreen(
       }
       isAskingServer = false
     }
-    // Besides the store: calls and join requests (small records the core keeps in memory).
-    suspend fun readAround() {
-      joinRequests = requestsIn(conversationId, viewModel.joinRequests.list())
+    // Besides the store: the calls running, which the core keeps in memory (no version counts them).
+    suspend fun readRunningCall() {
       runningCallCount = viewModel.runningCalls()[conversationId] ?: 0
     }
     runConversationPasses(
-      // Every change: the quick pass follows what the core keeps in memory, which no revision counts.
-      changes = viewModel.storeChanges.any,
-      revisionOf = { viewModel.storeChanges.conversationRevision(conversationId) },
+      // The conversation's moves at once; other changes paced, for the quick pass over what the core
+      // keeps in memory, which no version counts.
+      changes = viewModel.storeChanges.conversationPasses(conversationId),
+      revisionOf = { viewModel.storeChanges.conversationVersion(conversationId) },
       rereads = newestRereads,
+      // Presence or a custom status moved: only the snapshot (names, statuses, the header).
+      names = NamesPass({ viewModel.storeChanges.presence.value }) {
+        val maybeSnapshot = viewModel.readChat { snapshot() }
+        if (maybeSnapshot != null) {
+          snapshot = maybeSnapshot
+          maybeStandIn = null
+        }
+        maybeSnapshot != null
+      },
       quickPass = {
         // While they last: the server's answer for older history, the notified message, and the
         // key catch-up's progress, which moves with other conversations' records.
         if (isAskingServer || serverHistory == ServerHistory.LOADING) readOlderHistory()
         if (maybeNotified != null) viewModel.notifiedConversation(conversationId).onSuccess { maybeNotified = it }
         if (maybeKeyCatchUp != null) maybeKeyCatchUp = viewModel.keyCatchUp()
-        readAround()
+        readRunningCall()
       },
     ) {
       // The messages, their reactions, files and receipts, and the names are read first and shown
@@ -415,7 +425,9 @@ fun ConversationScreen(
       val maybeUnseen = viewModel.readChat { query(ChatQueries.unseenReactions(conversationId)).unseen }
       pinned = maybePinned ?: pinned
       unseenReactions = maybeUnseen ?: unseenReactions
-      readAround()
+      // Admins asking to join: a record every screen may read, so it moves this version too.
+      joinRequests = requestsIn(conversationId, viewModel.joinRequests.list())
+      readRunningCall()
       // A read that failed is read again on the next change.
       maybeTail != null && maybeExtras != null && maybeSnapshot != null && maybePinned != null && maybeUnseen != null
     }
@@ -628,8 +640,13 @@ fun ThreadScreen(
     // As in the conversation: one pass after another, the messages shown with their extras and
     // names, read only when a change concerns the conversation or what every screen shows (#2533).
     runConversationPasses(
-      changes = viewModel.storeChanges.any,
-      revisionOf = { viewModel.storeChanges.conversationRevision(conversationId) },
+      changes = viewModel.storeChanges.conversationPasses(conversationId),
+      revisionOf = { viewModel.storeChanges.conversationVersion(conversationId) },
+      names = NamesPass({ viewModel.storeChanges.presence.value }) {
+        val maybeSnapshot = viewModel.readChat { snapshot() }
+        snapshot = maybeSnapshot ?: snapshot
+        maybeSnapshot != null
+      },
     ) {
       val maybeRead = viewModel.readChat { query(ChatQueries.thread(conversationId, threadId)).messages }
       val read = maybeRead ?: messages

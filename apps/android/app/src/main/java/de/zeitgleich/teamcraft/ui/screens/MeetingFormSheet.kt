@@ -289,7 +289,7 @@ internal fun MeetingFormSheet(
       maybeNotetaker?.let { bot -> NotetakerRow(form, bot, isSaving, change) }
       PeoplePicker(
         search = { query -> viewModel.readChat { searchPeople(query, PEOPLE_SHOWN) } },
-        changes = viewModel.storeChanges.any,
+        changes = viewModel.storeChanges.paced,
         picked = form.inviteeUserIds,
         onPick = { user ->
           names = names + (user.id to user.displayName)

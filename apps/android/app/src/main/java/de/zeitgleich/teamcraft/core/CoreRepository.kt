@@ -2,6 +2,7 @@ package de.zeitgleich.teamcraft.core
 
 import android.content.Context
 import java.io.File
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -9,6 +10,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -39,6 +41,8 @@ import uniffi.teamcraft_ffi.setDeletedUserName
 class CoreRepository(
   private val context: Context,
   private val auth: AuthRepository,
+  /** The process's background scope (off the main thread): the store's changes are followed there. */
+  scope: CoroutineScope,
   /** Runs when an account's core closes (sign-out, server or account change): drop what it decrypted into memory. */
   private val onAccountClosed: () -> Unit = {},
 ) {
@@ -53,15 +57,23 @@ class CoreRepository(
   private val keptConversations = KeptValue<List<ConversationItem>>()
 
   /**
-   * The store's changes, scoped for each reader (#2533): the one way the app follows the store. The
-   * revisions are asked of the core open now, never by opening one or waiting for [lock].
+   * The store's changes, scoped for each reader (#2533): the one way the app follows the store. What
+   * moved is asked of the core open now, once per change, never by opening one or waiting for [lock].
    */
   val storeChanges = StoreChanges(
-    conversationRevisionOf = { conversationId -> askOpenCore { it.conversationRevision(conversationId) } },
-    sharedRevisionOf = { askOpenCore { it.sharedRevision() } },
+    movesSince = { since ->
+      askOpenCore { it.viewMovesSince(since) }?.let { moves ->
+        ViewMoves(moves.at, moves.isShared, moves.isPresence, moves.conversationIds)
+      }
+    },
+    scope = scope,
   )
 
   private val commandFailureQueue = Channel<CommandFailure>(Channel.BUFFERED)
+
+  init {
+    scope.launch { followConnectionAndFailures() }
+  }
 
   /** Queued actions the server or the network refused (#2242), each once, for the screens to show. */
   val commandFailures: Flow<CommandFailure> = commandFailureQueue.receiveAsFlow()
@@ -137,13 +149,8 @@ class CoreRepository(
         ),
         tokens,
         deviceKey,
-        Changes {
-          storeChanges.noteChanged()
-          val maybeCore = maybeOpen?.core
-          connection.value = maybeCore?.connectionState()
-          // Cheap getter over memory, called on the core's thread for the app.
-          runCatching { maybeCore?.takeCommandFailures() }.getOrNull()?.forEach { commandFailureQueue.trySend(it) }
-        },
+        // On the core's thread: only noted here, so the engine goes on at once (#2533).
+        Changes(storeChanges::noteChanged),
       )
     }
     tokens.maybeCore = core
@@ -182,7 +189,7 @@ class CoreRepository(
 
   /** A time the screens show passed (a poll's closing): they read again, as after a change. */
   fun noteTimePassed() {
-    storeChanges.noteTimePassed()
+    storeChanges.noteEverythingMoved()
   }
 
   /** Closes the core; local data stays (it belongs to the account, not the session). */
@@ -197,11 +204,23 @@ class CoreRepository(
     connection.value = null
   }
 
-  /** Another account (or none) from now on; the screens re-read, as after a change. */
+  /** Another account (or none) from now on; the screens re-read everything. */
   private fun newGeneration() {
     keptConversations.clear()
     generation.update { it + 1 }
-    storeChanges.noteChanged()
+    storeChanges.noteEverythingMoved()
+  }
+
+  /**
+   * The connection's state and the refused queued actions, asked after changes off the main thread
+   * and the core's own (#2533): changes to either come with a change report, and a few looks a second
+   * are enough for the strip and the toasts during a burst.
+   */
+  private suspend fun followConnectionAndFailures() {
+    storeChanges.paced.collect {
+      connection.value = askOpenCore { it.connectionState() }
+      askOpenCore { it.takeCommandFailures() }?.forEach { commandFailureQueue.trySend(it) }
+    }
   }
 
   /**

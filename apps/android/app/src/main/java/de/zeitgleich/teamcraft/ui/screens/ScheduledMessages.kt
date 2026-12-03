@@ -63,14 +63,14 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 
 /**
- * The overview, read again whenever the store changes: collected, not read as state, so the
- * composer's sheet that shows it redraws only when it differs (#2533).
+ * The overview, read again after changes, a few times a second at most: collected, not read as
+ * state, so the composer's sheet that shows it redraws only when it differs (#2533).
  */
 @Composable
 internal fun rememberScheduledOverview(viewModel: MainViewModel): ScheduledOverview? {
   var overview by remember { mutableStateOf<ScheduledOverview?>(null) }
   LaunchedEffect(viewModel) {
-    viewModel.storeChanges.any.collect { overview = viewModel.readChat { query(ChatQueries.scheduledMessages()).overview } }
+    viewModel.storeChanges.paced.collect { overview = viewModel.readChat { query(ChatQueries.scheduledMessages()).overview } }
   }
   return overview
 }
