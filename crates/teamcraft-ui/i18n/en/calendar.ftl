@@ -396,3 +396,8 @@ calendar-peek-answer-tentative = You said maybe
 calendar-peek-answer-declined = You declined
 calendar-colleagues-empty = Open others' calendars to see when they're free.
 calendar-whole-team-empty = Calendars here are for everyone, such as holidays.
+
+## The small month in the calendar list
+calendar-mini-previous = Previous month
+calendar-mini-next = Next month
+calendar-week-column = Week

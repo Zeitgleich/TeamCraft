@@ -56,6 +56,7 @@ pub mod calendar_editor;
 pub mod calendar_find_time;
 pub mod calendar_grid;
 pub mod calendar_invitation;
+pub mod calendar_mini_month;
 pub mod calendar_month;
 pub mod calendar_peek;
 pub mod calendar_sidebar;

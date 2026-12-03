@@ -17,6 +17,7 @@ use teamcraft_proto::{CalendarEditRule, CalendarId, Role};
 
 use crate::channel_access::is_guest;
 use crate::components::calendar_colleagues::ColleaguesSection;
+use crate::components::calendar_mini_month::MiniMonth;
 use crate::components::calendar_view::{calendar_color, calendar_label};
 use crate::components::icons::{Icon, IconName};
 use crate::components::link_menu::{focus_first_item_when_open, menu_keydown};
@@ -99,6 +100,7 @@ pub fn CalendarSidebar() -> impl IntoView {
         <h2 class="space-name">{move || i18n.t("calendar-title")}</h2>
       </div>
       <div class="sidebar-scroll">
+        <MiniMonth settings=settings />
         <section class="cal-list-section" aria-labelledby="cal-list-personal">
           <SectionHead id="cal-list-personal" maybe_add=Some(("calendar-new-calendar", Callback::new(move |()| new_personal.set(true))))>
             {move || i18n.t("calendar-list-personal")}

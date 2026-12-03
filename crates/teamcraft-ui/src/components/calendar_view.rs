@@ -23,6 +23,7 @@ use teamcraft_client_api::calendar::view::{
 use teamcraft_proto::CalendarId;
 use wasm_bindgen::JsCast;
 
+use crate::calendar_nav::CalendarNav;
 use crate::channel_access::is_guest;
 use crate::clock::{CalendarLabel, format_calendar, format_time, local_time_zone, now_ms};
 use crate::components::calendar_colleagues::ColleaguesNoticeLine;
@@ -199,14 +200,19 @@ pub fn CalendarArea() -> impl IntoView {
   let zone_name = local_time_zone();
   let zone = zone_or_utc(zone_name.as_deref());
   let now = RwSignal::new(now_ms());
-  let kind = RwSignal::new(load_json::<CalendarViewKind>(VIEW_KEY).unwrap_or_else(|| {
+  // Shared with the small month in the sidebar's place; each visit starts today, in the view this
+  // device used last.
+  let nav = use_context::<CalendarNav>().unwrap_or_default();
+  let kind = nav.kind;
+  let anchor = nav.anchor;
+  kind.set(load_json::<CalendarViewKind>(VIEW_KEY).unwrap_or_else(|| {
     if state.is_compact() {
       CalendarViewKind::Agenda
     } else {
       CalendarViewKind::WorkWeek
     }
   }));
-  let anchor = RwSignal::new(day_at(now.get_untracked(), &zone));
+  anchor.set(day_at(now.get_untracked(), &zone));
   let settings = Memo::new(move |_| state.read(|backend| backend.personal_calendar_settings()));
   let shown = Memo::new(move |_| {
     let first_day = settings.with(|settings| settings.first_day_of_week(i18n.locale().tag()));

@@ -390,3 +390,8 @@ calendar-peek-answer-tentative = Du hast mit Vielleicht geantwortet
 calendar-peek-answer-declined = Du hast abgesagt
 calendar-colleagues-empty = Öffne Kalender anderer, um zu sehen, wann sie Zeit haben.
 calendar-whole-team-empty = Kalender hier sind für alle, zum Beispiel Urlaub.
+
+## The small month in the calendar list
+calendar-mini-previous = Vorheriger Monat
+calendar-mini-next = Nächster Monat
+calendar-week-column = Kalenderwoche

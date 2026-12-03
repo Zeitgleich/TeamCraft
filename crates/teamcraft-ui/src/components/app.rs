@@ -187,6 +187,7 @@ pub fn Shell(backend: Rc<dyn Backend>, settings: Settings) -> impl IntoView {
   crate::feedback::set_failure_sink(move |failure| state.show_failure(i18n, &failure));
   // The server being away is one quiet line above the composer, not a toast per request.
   provide_context(crate::components::connection_note::ConnectionNoteSlot::new());
+  provide_context(crate::calendar_nav::CalendarNav::new());
   Effect::new(move |_| state.tell_suspect_deletions(i18n));
   follow_crash_reports(state, settings, i18n);
   // Preferences the server enforces (push, do not disturb, mutes) follow the account on the server.

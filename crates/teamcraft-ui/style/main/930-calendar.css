@@ -281,27 +281,41 @@
   overflow-wrap: anywhere;
 }
 
+/* The weekday small above the day's number, the number large: the day reads at a glance. */
 .cal-day-head {
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: var(--space-1);
+  gap: 2px;
   padding: var(--space-2) var(--space-1);
   border-left: 1px solid var(--border);
   color: var(--text-muted);
-  font-size: var(--text-sm);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
 }
 
 .cal-day-number {
-  min-width: 28px;
-  height: 28px;
+  min-width: 34px;
+  height: 34px;
   padding: 0 var(--space-1);
   border: 0;
   border-radius: var(--radius-pill);
   background: none;
   color: var(--text);
-  font-size: var(--text-md);
-  font-weight: var(--weight-semibold);
+  font-size: 1.25rem;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  text-transform: none;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .cal-day-head:not(.is-today) .cal-day-number:hover {
+    background: var(--surface-hover, var(--surface-2));
+  }
 }
 
 .cal-day-head.is-today {
@@ -1511,4 +1525,92 @@
   justify-content: flex-end;
   gap: var(--space-2);
   margin-top: var(--space-1);
+}
+
+/* ---- The small month (calendar list) ---- */
+
+.cal-mini {
+  margin: 4px 8px 4px;
+  padding: 4px 4px 8px;
+}
+
+.cal-mini-head {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-inline-start: 6px;
+}
+
+.cal-mini-title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  color: var(--sb-strong);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+
+.cal-mini-grid {
+  display: grid;
+  margin-top: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.cal-mini-row {
+  display: grid;
+  grid-template-columns: 22px repeat(7, minmax(0, 1fr));
+  align-items: center;
+}
+
+.cal-mini-weekday,
+.cal-mini-week {
+  display: grid;
+  place-items: center;
+  height: 22px;
+  color: var(--sb-muted);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+}
+
+/* The week numbers as a quiet band, apart from the days. */
+.cal-mini-row:not(:first-child) > .cal-mini-week {
+  height: 26px;
+  border-radius: 4px;
+  background: var(--sb-fill);
+}
+
+.cal-mini-day {
+  justify-self: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--sb-text);
+  font-size: var(--text-xs);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .cal-mini-day:hover {
+    background: var(--sb-hover);
+  }
+}
+
+.cal-mini-day.is-other-month {
+  color: var(--sb-dim, var(--sb-muted));
+}
+
+.cal-mini-day.is-shown {
+  background: var(--sb-fill-strong);
+}
+
+.cal-mini-day.is-today {
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: var(--weight-semibold);
+}
+
+.cal-mini-day.is-anchor:not(.is-today) {
+  box-shadow: inset 0 0 0 1.5px var(--accent);
 }
