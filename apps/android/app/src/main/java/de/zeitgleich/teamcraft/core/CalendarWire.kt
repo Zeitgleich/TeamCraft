@@ -28,6 +28,8 @@ data class CalendarInfo(
   @SerialName("failed_writes") val failedWrites: Int = 0,
   /** A team calendar whose members group hasn't let this device in yet (§4.2): shown, not writable. */
   @SerialName("is_waiting_for_access") val isWaitingForAccess: Boolean = false,
+  /** The last protection switch another device or member made, shown as one quiet line (§5.1). */
+  @SerialName("protection_notice") val maybeProtectionNotice: ProtectionNotice? = null,
 ) {
   val isTeam: Boolean get() = scope.kind == SCOPE_TEAM
 
@@ -41,6 +43,14 @@ data class CalendarInfo(
     const val SYNC_FAILED = "failed"
   }
 }
+
+/** Who switched a calendar's protection and to what; no `changedBy` means another of the user's own devices. */
+@Serializable
+data class ProtectionNotice(
+  @SerialName("is_readable") val isReadable: Boolean = false,
+  @SerialName("changed_by") val maybeChangedBy: String? = null,
+  @SerialName("at_ms") val atMs: Long = 0,
+)
 
 @Serializable
 data class CalendarScope(val kind: String = "personal", @SerialName("space_id") val maybeSpaceId: String? = null)

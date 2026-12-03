@@ -23,6 +23,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,6 +45,7 @@ import de.zeitgleich.teamcraft.R
 import de.zeitgleich.teamcraft.core.CalendarCommands
 import de.zeitgleich.teamcraft.core.CalendarInfo
 import de.zeitgleich.teamcraft.core.CalendarSettings
+import de.zeitgleich.teamcraft.core.ProtectionNotice
 import de.zeitgleich.teamcraft.ui.MainViewModel
 import de.zeitgleich.teamcraft.ui.theme.Spacing
 import kotlinx.coroutines.launch
@@ -65,6 +67,13 @@ fun CalendarDrawer(
   val scope = rememberCoroutineScope()
   var maybeColoring by remember { mutableStateOf<CalendarInfo?>(null) }
   var maybeConfirming by remember { mutableStateOf<CalendarInfo?>(null) }
+  // Names for the quiet "Space admin A made this calendar readable" line (§5.1).
+  var userNames by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+  LaunchedEffect(calendars) {
+    if (calendars.any { it.maybeProtectionNotice?.maybeChangedBy != null }) {
+      viewModel.readChat { snapshot() }?.let { snapshot -> userNames = snapshot.users.associate { it.id to it.displayName } }
+    }
+  }
   val change: (CalendarInfo, Boolean, String?) -> Unit = { calendar, isHidden, maybeColor ->
     maybeSettings?.let { settings ->
       scope.launch { viewModel.calendarCommand(CalendarCommands.setSettings(settings.withLook(calendar.id, isHidden, maybeColor))) }
@@ -85,13 +94,13 @@ fun CalendarDrawer(
       val (personal, team) = calendars.filterNot { it.isArchived }.partition { !it.isTeam }
       GroupTitle(stringResource(R.string.calendar_list_personal))
       personal.forEach { calendar ->
-        CalendarRow(calendar, calendarName(calendar, defaultName), maybeSettings, change, onColor = { maybeColoring = it }, onConfirm = { maybeConfirming = it }, onNotify = notify)
+        CalendarRow(calendar, calendarName(calendar, defaultName), maybeSettings, change, onColor = { maybeColoring = it }, onConfirm = { maybeConfirming = it }, onNotify = notify, userNames = userNames)
       }
       team.groupBy { it.scope.maybeSpaceId.orEmpty() }.forEach { (spaceId, inSpace) ->
         HorizontalDivider(Modifier.padding(vertical = Spacing.s))
         GroupTitle(stringResource(R.string.calendar_list_team, spaceNames[spaceId] ?: stringResource(R.string.calendar_list_space_unknown)))
         inSpace.forEach { calendar ->
-          CalendarRow(calendar, calendarName(calendar, defaultName), maybeSettings, change, onColor = { maybeColoring = it }, onConfirm = { maybeConfirming = it }, onNotify = notify)
+          CalendarRow(calendar, calendarName(calendar, defaultName), maybeSettings, change, onColor = { maybeColoring = it }, onConfirm = { maybeConfirming = it }, onNotify = notify, userNames = userNames)
         }
       }
       HorizontalDivider(Modifier.padding(vertical = Spacing.s))
@@ -118,13 +127,13 @@ fun CalendarDrawer(
   maybeConfirming?.let { calendar ->
     AlertDialog(
       onDismissRequest = { maybeConfirming = null },
-      title = { Text(stringResource(R.string.calendar_readable_confirm_title)) },
-      text = { Text(stringResource(R.string.calendar_readable_confirm_text, calendarName(calendar, defaultName))) },
+      title = { Text(stringResource(R.string.calendar_readable_keep_title)) },
+      text = { Text(stringResource(R.string.calendar_readable_keep_text, calendarName(calendar, defaultName))) },
       confirmButton = {
         TextButton(onClick = {
           scope.launch { viewModel.calendarCommand(CalendarCommands.confirmReadable(calendar.id)) }
           maybeConfirming = null
-        }) { Text(stringResource(R.string.calendar_readable_confirm)) }
+        }) { Text(stringResource(R.string.calendar_readable_keep)) }
       },
       dismissButton = { TextButton(onClick = { maybeConfirming = null }) { Text(stringResource(R.string.cancel)) } },
     )
@@ -150,6 +159,7 @@ private fun CalendarRow(
   onColor: (CalendarInfo) -> Unit,
   onConfirm: (CalendarInfo) -> Unit,
   onNotify: (CalendarInfo, Boolean) -> Unit,
+  userNames: Map<String, String>,
 ) {
   val isShown = !calendar.isHidden
   val colorLabel = stringResource(R.string.calendar_color_change, name)
@@ -167,7 +177,12 @@ private fun CalendarRow(
       statusText(calendar)?.let { status ->
         Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
       }
+      calendar.maybeProtectionNotice?.let { notice ->
+        Text(noticeText(notice, userNames), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+      }
+      // Only a device restored from a backup alone asks, once (§5.1, case 4).
       if (calendar.protection == CalendarInfo.PROTECTION_UNCONFIRMED) {
+        Text(stringResource(R.string.calendar_readable_restored), style = MaterialTheme.typography.bodySmall)
         TextButton(onClick = { onConfirm(calendar) }) { Text(stringResource(R.string.calendar_readable_review)) }
       }
       // "Tell me about new and changed events" (§8): team calendars only, off by default.
@@ -205,6 +220,20 @@ fun ProtectionBadge(protection: String) {
     tint = MaterialTheme.colorScheme.onSurfaceVariant,
     modifier = Modifier.size(18.dp),
   )
+}
+
+/** The quiet line after another device or member switched the protection (§5.1). */
+@Composable
+private fun noticeText(notice: ProtectionNotice, userNames: Map<String, String>): String {
+  val maybeChangedBy = notice.maybeChangedBy
+  return when {
+    maybeChangedBy == null && notice.isReadable -> stringResource(R.string.calendar_protection_notice_readable_own)
+    maybeChangedBy == null -> stringResource(R.string.calendar_protection_notice_encrypted_own)
+    else -> {
+      val name = userNames[maybeChangedBy] ?: stringResource(R.string.calendar_notice_someone)
+      stringResource(if (notice.isReadable) R.string.calendar_protection_notice_readable else R.string.calendar_protection_notice_encrypted, name)
+    }
+  }
 }
 
 /** Where a calendar's copy stands, in words; `null` when all is well. */

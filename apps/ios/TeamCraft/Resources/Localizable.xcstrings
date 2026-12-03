@@ -29178,45 +29178,61 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Review the change"
+            "value": "Keep it readable"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Änderung prüfen"
+            "value": "Lesbar lassen"
           }
         }
       }
     },
-    "calendar_readable_confirm_title": {
+    "calendar_readable_restored": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Make this calendar readable?"
+            "value": "Readable by the server (CalDAV). This device was restored from a backup and can't confirm on its own that this is still your latest choice."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Diesen Kalender lesbar machen?"
+            "value": "Für den Server lesbar (CalDAV). Dieses Gerät wurde aus einer Sicherung wiederhergestellt und kann allein nicht bestätigen, dass das noch deine aktuelle Wahl ist."
           }
         }
       }
     },
-    "calendar_readable_confirm": {
+    "calendar_readable_keep_title": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Make readable"
+            "value": "Keep this calendar readable?"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Lesbar machen"
+            "value": "Diesen Kalender lesbar lassen?"
+          }
+        }
+      }
+    },
+    "calendar_readable_keep": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep readable"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lesbar lassen"
           }
         }
       }
@@ -31045,18 +31061,82 @@
         }
       }
     },
-    "calendar_readable_confirm_text %@": {
+    "calendar_readable_keep_text %@": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@ was made readable by the server on another device. Confirm it here too: the server can then read and change it, and its whole history goes up readable."
+            "value": "Confirm that %@ stays readable by the server: it can then read and change it, and its whole history goes up readable."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@ wurde auf einem anderen Gerät für den Server lesbar gemacht. Bestätige es auch hier: Der Server kann ihn dann lesen und ändern, und sein ganzer Verlauf wird lesbar hochgeladen."
+            "value": "Bestätige, dass %@ für den Server lesbar bleibt: Er kann ihn dann lesen und ändern, und sein ganzer Verlauf wird lesbar hochgeladen."
+          }
+        }
+      }
+    },
+    "calendar_protection_notice_readable %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ made this calendar readable by the server for CalDAV."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ hat diesen Kalender für CalDAV für den Server lesbar gemacht."
+          }
+        }
+      }
+    },
+    "calendar_protection_notice_encrypted %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ made this calendar end-to-end encrypted again."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ hat diesen Kalender wieder Ende-zu-Ende-verschlüsselt."
+          }
+        }
+      }
+    },
+    "calendar_protection_notice_readable_own": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Made readable by the server for CalDAV on another of your devices."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auf einem anderen deiner Geräte für CalDAV für den Server lesbar gemacht."
+          }
+        }
+      }
+    },
+    "calendar_protection_notice_encrypted_own": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Made end-to-end encrypted again on another of your devices."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auf einem anderen deiner Geräte wieder Ende-zu-Ende-verschlüsselt."
           }
         }
       }

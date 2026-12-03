@@ -2,9 +2,10 @@ import SwiftUI
 
 /// The calendar list (§10.1; a sheet on the iPhone, the sidebar on the iPad): personal calendars,
 /// then the team calendars per space; each with show/hide, the user's own colour, the protection
-/// badge and where its copy stands (waiting for access, writes waiting or failed); the readable
-/// confirmation of a calendar switched on another device; "Tell me about new and changed events"
-/// for team calendars (§8).
+/// badge and where its copy stands (waiting for access, writes waiting or failed); the quiet line
+/// after another device or member switched the protection, and the one question a device restored
+/// from a backup alone asks about a readable calendar (§5.1); "Tell me about new and changed
+/// events" for team calendars (§8).
 struct CalendarListView: View {
   @Environment(AppModel.self) private var model
   @Environment(\.dismiss) private var dismiss
@@ -14,6 +15,8 @@ struct CalendarListView: View {
 
   @State private var maybeConfirming: CalendarInfo?
   @State private var maybeColoring: CalendarInfo?
+  /// Names for the protection notice ("Space admin A made this calendar readable").
+  @State private var userNames: [String: String] = [:]
 
   var body: some View {
     List {
@@ -42,18 +45,23 @@ struct CalendarListView: View {
         ToolbarItem(placement: .confirmationAction) { Button("done") { dismiss() } }
       }
     }
-    .task(id: model.changeCount) { await store.refresh(model) }
+    .task(id: model.changeCount) {
+      await store.refresh(model)
+      if store.calendars.contains(where: { $0.maybeProtectionNotice?.maybeChangedBy != nil }) {
+        userNames = await model.displayNames()
+      }
+    }
     .alert(
-      "calendar_readable_confirm_title",
+      "calendar_readable_keep_title",
       isPresented: Binding(get: { maybeConfirming != nil }, set: { if !$0 { maybeConfirming = nil } }),
       presenting: maybeConfirming
     ) { calendar in
-      Button("calendar_readable_confirm") {
+      Button("calendar_readable_keep") {
         Task { await model.calendarCommand(.confirmReadable(calendarId: calendar.id)) }
       }
       Button("cancel", role: .cancel) {}
     } message: { calendar in
-      Text("calendar_readable_confirm_text \(calendarName(calendar))")
+      Text("calendar_readable_keep_text \(calendarName(calendar))")
     }
     .sheet(item: $maybeColoring) { calendar in
       ColorChoiceSheet(calendar: calendar, selected: calendar.maybeColor) { maybeColor in
@@ -82,7 +90,7 @@ struct CalendarListView: View {
 
   private func row(_ calendar: CalendarInfo) -> some View {
     CalendarListRow(
-      calendar: calendar, maybeSettings: store.maybeSettings,
+      calendar: calendar, maybeSettings: store.maybeSettings, userNames: userNames,
       onShow: { isShown in change(calendar, isHidden: !isShown, maybeColor: store.maybeSettings?.colorOf(calendar.id)) },
       onColor: { maybeColoring = calendar },
       onConfirm: { maybeConfirming = calendar },
@@ -103,6 +111,7 @@ struct CalendarListView: View {
 private struct CalendarListRow: View {
   let calendar: CalendarInfo
   let maybeSettings: CalendarSettings?
+  let userNames: [String: String]
   let onShow: (Bool) -> Void
   let onColor: () -> Void
   let onConfirm: () -> Void
@@ -141,7 +150,12 @@ private struct CalendarListRow: View {
         .buttonStyle(.borderless)
         .accessibilityLabel(Text("calendar_color_change \(calendarName(calendar))"))
       }
+      if let notice = calendar.maybeProtectionNotice {
+        Text(noticeKey(notice)).font(.app(.footnote)).foregroundStyle(Theme.textMuted)
+      }
+      // Only a device restored from a backup alone asks, once (§5.1, case 4).
       if calendar.needsReadableConfirmation {
+        Text("calendar_readable_restored").font(.app(.footnote))
         Button("calendar_readable_review", action: onConfirm).buttonStyle(.borderless).font(.app(.subheadline))
       }
       // "Tell me about new and changed events" (§8): team calendars only, off by default.
@@ -153,6 +167,15 @@ private struct CalendarListRow: View {
         .font(.app(.footnote))
       }
     }
+  }
+
+  /// The quiet line after another device or member switched the protection (§5.1).
+  private func noticeKey(_ notice: ProtectionNotice) -> LocalizedStringKey {
+    guard let changedBy = notice.maybeChangedBy else {
+      return notice.isReadable ? "calendar_protection_notice_readable_own" : "calendar_protection_notice_encrypted_own"
+    }
+    let name = userNames[changedBy] ?? String(localized: "calendar_notice_someone")
+    return notice.isReadable ? "calendar_protection_notice_readable \(name)" : "calendar_protection_notice_encrypted \(name)"
   }
 
   /// Where a calendar's copy stands, in words; nil when all is well.

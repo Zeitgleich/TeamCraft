@@ -30,7 +30,8 @@ struct CalendarInfo: Decodable, Equatable, Identifiable, Sendable {
   let scope: CalendarScope
   let name: String
   var maybeColor: String?
-  /// `encrypted`, `server_readable` or `server_readable_unconfirmed` (switched on another device).
+  /// `encrypted`, `server_readable` or `server_readable_unconfirmed` (readable, on a device restored
+  /// from a backup alone that hasn't confirmed it yet, §5.1).
   let protection: String
   let isDefault: Bool
   let isArchived: Bool
@@ -43,11 +44,14 @@ struct CalendarInfo: Decodable, Equatable, Identifiable, Sendable {
   let failedWrites: Int
   /// A team calendar whose members group hasn't let this device in yet (§4.2): shown, not writable.
   var isWaitingForAccess: Bool?
+  /// The last protection switch another device or member made, shown as one quiet line (§5.1).
+  var maybeProtectionNotice: ProtectionNotice?
 
   enum CodingKeys: String, CodingKey {
     case id, scope, name, protection, isDefault, isArchived, isHidden, canManage, canWrite, sync
     case pendingWrites, failedWrites, isWaitingForAccess
     case maybeColor = "color"
+    case maybeProtectionNotice = "protectionNotice"
   }
 
   var isTeam: Bool { scope.kind == "team" }
@@ -56,6 +60,19 @@ struct CalendarInfo: Decodable, Equatable, Identifiable, Sendable {
   var isWaiting: Bool { isWaitingForAccess == true }
   /// New entries can go in: writable, not archived, not waiting for access.
   var takesEntries: Bool { canWrite && !isArchived && !isWaiting }
+}
+
+/// Who switched a calendar's protection and to what; no `maybeChangedBy` means another of the
+/// user's own devices.
+struct ProtectionNotice: Decodable, Equatable, Sendable {
+  let isReadable: Bool
+  var maybeChangedBy: String?
+  let atMs: Int64
+
+  enum CodingKeys: String, CodingKey {
+    case isReadable, atMs
+    case maybeChangedBy = "changedBy"
+  }
 }
 
 struct CalendarScope: Decodable, Equatable, Sendable {

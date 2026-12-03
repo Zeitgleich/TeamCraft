@@ -154,6 +154,24 @@ fn CalendarRow(calendar: CalendarView, settings: Memo<CalendarSettings>) -> impl
   let status = calendar_status(&calendar);
   let can_manage = calendar.can_manage;
   let failed_writes = calendar.failed_writes;
+  let maybe_notice = calendar.maybe_protection_notice.clone().map(|notice| {
+    let key = match (notice.is_readable, notice.maybe_changed_by.is_some()) {
+      (true, true) => "calendar-protection-notice-readable",
+      (false, true) => "calendar-protection-notice-encrypted",
+      (true, false) => "calendar-protection-notice-readable-own",
+      (false, false) => "calendar-protection-notice-encrypted-own",
+    };
+    let changed_by = notice
+      .maybe_changed_by
+      .map(|user| {
+        state
+          .read(|backend| backend.user(user))
+          .map(|person| person.display_name)
+          .unwrap_or_else(|| i18n.t("calendar-someone"))
+      })
+      .unwrap_or_default();
+    (key, changed_by)
+  });
   let calendar = StoredValue::new(calendar);
   view! {
     <li class="cal-list-row" class:is-hidden=is_hidden class:is-archived=calendar.with_value(|calendar| calendar.is_archived)>
@@ -199,12 +217,16 @@ fn CalendarRow(calendar: CalendarView, settings: Memo<CalendarSettings>) -> impl
           </button>
         </p>
       })}
+      {maybe_notice.map(|(key, changed_by)| view! {
+        <p class="cal-list-status muted-text small">{move || i18n.t_with(key, &[("name", changed_by.as_str())])}</p>
+      })}
+      // Only a device restored from a backup alone asks, once (docs/calendar.md §5.1, case 4).
       {(protection == ProtectionView::ServerReadableUnconfirmed).then(|| view! {
         <div class="cal-confirm" role="group" aria-labelledby=format!("cal-unconfirmed-{id}")>
-          <p id=format!("cal-unconfirmed-{id}") class="small">{move || i18n.t("calendar-readable-elsewhere")}</p>
+          <p id=format!("cal-unconfirmed-{id}") class="small">{move || i18n.t("calendar-readable-restored")}</p>
           <p class="small muted-text">{move || i18n.t("calendar-readable-consequences")}</p>
           <button type="button" class="btn btn-small" on:click=move |_| state.write(|backend| backend.calendar_command(CalendarCommand::ConfirmReadable { calendar: id }))>
-            {move || i18n.t("calendar-readable-confirm-here")}
+            {move || i18n.t("calendar-readable-keep")}
           </button>
         </div>
       })}
