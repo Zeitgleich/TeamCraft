@@ -295,6 +295,34 @@ internal fun ExternalInviteesSection(
       )
       OutlinedButton(onClick = add, enabled = !isSaving && email.isNotBlank()) { Text(stringResource(R.string.meeting_form_add)) }
     }
+    SendMyselfRow(form, isSaving, change)
+  }
+}
+
+/**
+ * "I send the invitations from my own mail program" (docs/meetings.md, "Invitations from your own
+ * mail"): the server mails the e-mail invitees nothing; "Send by email" on the meeting does.
+ */
+@Composable
+private fun SendMyselfRow(form: MeetingForm, isSaving: Boolean, change: (MeetingForm) -> Unit) {
+  Row(
+    Modifier
+      .fillMaxWidth()
+      .toggleable(value = form.sendsInvitationsMyself, role = Role.Checkbox, enabled = !isSaving) {
+        change(form.copy(sendsInvitationsMyself = it))
+      }
+      .padding(vertical = Spacing.s),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Checkbox(checked = form.sendsInvitationsMyself, onCheckedChange = null, enabled = !isSaving)
+    Column(Modifier.weight(1f).padding(start = Spacing.m)) {
+      Text(stringResource(R.string.meeting_send_myself))
+      Text(
+        stringResource(R.string.meeting_send_myself_hint),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+    }
   }
 }
 
