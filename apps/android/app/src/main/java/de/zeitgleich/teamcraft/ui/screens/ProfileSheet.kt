@@ -15,6 +15,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -31,12 +32,16 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import de.zeitgleich.teamcraft.R
+import de.zeitgleich.teamcraft.core.CalendarCommands
 import de.zeitgleich.teamcraft.core.ChatSnapshot
 import de.zeitgleich.teamcraft.core.User
+import de.zeitgleich.teamcraft.core.withColleague
 import de.zeitgleich.teamcraft.ui.MainViewModel
 import de.zeitgleich.teamcraft.ui.PresenceDot
 import de.zeitgleich.teamcraft.ui.UserAvatar
 import de.zeitgleich.teamcraft.ui.avatarColorOfHue
+import de.zeitgleich.teamcraft.ui.calendar.CalendarIntent
+import de.zeitgleich.teamcraft.ui.calendar.CalendarToOpen
 import de.zeitgleich.teamcraft.ui.forms.CreateResult
 import de.zeitgleich.teamcraft.ui.presenceLabel
 import de.zeitgleich.teamcraft.ui.presenceOf
@@ -125,6 +130,21 @@ fun ProfileSheet(
             enabled = !isOpening,
             modifier = Modifier.weight(1f),
           ) { Text(stringResource(R.string.profile_call)) }
+        }
+        // A colleague's busy times next to the user's own calendar (docs/calendar.md §6.3); members only.
+        if (snapshot?.me?.isGuest == false && !user.isGuest) {
+          TextButton(
+            onClick = {
+              scope.launch {
+                viewModel.readCalendar { settings() }?.let { settings ->
+                  viewModel.calendarCommand(CalendarCommands.setSettings(settings.withColleague(user.id, "open")))
+                }
+                onDismiss()
+                CalendarToOpen.pending.value = CalendarIntent.Show
+              }
+            },
+            modifier = Modifier.fillMaxWidth(),
+          ) { Text(stringResource(R.string.profile_show_calendar)) }
         }
       }
     }

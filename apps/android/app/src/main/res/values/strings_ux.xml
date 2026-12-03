@@ -365,6 +365,7 @@
   <string name="chat_swipe_notifications">Notifications</string>
   <string name="profile_message">Message</string>
   <string name="profile_call">Call</string>
+  <string name="profile_show_calendar">Show calendar</string>
   <string name="profile_open">Open profile of %1$s</string>
   <string name="copied">Copied</string>
   <!-- Reactions: who reacted (issue #2176) -->
