@@ -98,7 +98,8 @@ func emojiText(
 }
 
 /// One workspace emoji: its picture at `height` points, or its `:shortcode:` while this device
-/// lacks it. Looks again when the store changes, as the picture arrives after the core asked.
+/// lacks it. Looks again when what every screen reads changed, as the picture arrives after the
+/// core asked.
 struct CustomEmojiGlyph: View {
   @Environment(AppModel.self) private var model
   let reference: CustomEmojiRef
@@ -113,7 +114,7 @@ struct CustomEmojiGlyph: View {
         Text(verbatim: ":\(reference.shortcode):").font(.app(.caption))
       }
     }
-    .task(id: maybePicture == nil ? model.changeCount : -1) {
+    .task(id: maybePicture == nil ? model.storeChanges.sharedCount : -1) {
       guard maybePicture == nil, let core = try? await model.core() else { return }
       maybePicture = await CustomEmojiPictures.picture(reference.sha256, core: core)
       if maybePicture == nil { await CustomEmojiPictures.want(core: core) }

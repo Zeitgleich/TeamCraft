@@ -48,7 +48,6 @@ struct ChatPane: View {
   @State private var hasStickers = false
   /// This text's message ID until the server took it, so a retry after a lost answer holds one message.
   @State private var maybeScheduleAttempt: (body: String, id: String)?
-  @State private var isSchedulingAllowed = false
   @State private var isTakingPhoto = false
   @State private var photoSelection: [PhotosPickerItem] = []
   @State private var isShowingFiles = false
@@ -269,20 +268,24 @@ struct ChatPane: View {
       // The channel's anchor is verified again as it opens (at most every 5 minutes, the core paces it).
       if isChannel { await model.refreshChannelAnchor(conversation.id) }
     }
-    // Read again on every change of the store, and when the app comes back to this conversation
-    // (the foreground, or a notification of it tapped): a change may have been missed meanwhile (#2206).
-    .task(id: "\(model.changeCount)/\(readAgain)") {
-      await waitForRestingList()
-      guard !Task.isCancelled else { return }
-      await reload()
-      await reloadDraftFiles()
-      await reloadLinkPreview()
-      if isChannel { maybeAnchorMarks = await model.channelAnchorMarks(conversation.id) }
-      if threadId == nil { maybeLegalHold = await model.legalHold(on: conversation.id) }
-      runningCallCount = await model.runningCalls()[conversation.id] ?? 0
-      mentionableGroups = await model.mentionableGroups(conversation.id)
-      (mentionPeople, memberCount) = await model.mentionMembers(conversation.id)
-      await followTransfers()
+    // Read as it opens, after each change of the store that concerns this conversation (#2533), and
+    // when the app comes back to it (the foreground, or a notification of it tapped): a change may
+    // have been missed meanwhile (#2206). The passes keep the view they started with, so the list's
+    // catch-up mark, which the catch-up measure reads, starts them again (`observePerf`).
+    .task(id: passKey) {
+      await model.storeChanges.runPasses(.conversation(conversation.id), quickPass: { await quickPass() }) {
+        await fullPass()
+      }
+    }
+    // While a file moves, its progress is read every second (the core reports changes in the store,
+    // not every chunk).
+    .task(id: isTransferring) { await followTransfers() }
+    // What is shown is read: once the first messages show, and whenever the list says something
+    // here is unread or a new message shows. Not in the passes, which keep the unread count they
+    // started with.
+    .task(id: readMarkKey) {
+      guard hasLoadedMessages, conversation.unreadCount > 0 else { return }
+      await model.markRead(conversationId: conversation.id)
     }
     .task(id: draft) {
       groupReach = draft.contains("@")
@@ -307,7 +310,7 @@ struct ChatPane: View {
       guard let core = try? await model.core() else { return }
       await StickerPictures.want(core: core)
     }
-    .task(id: model.changeCount) {
+    .task(id: model.storeChanges.sharedCount) {
       guard let core = try? await model.core() else { return }
       hasStickers = !(await StickerPictures.packs(core: core)).isEmpty
     }
@@ -527,9 +530,6 @@ struct ChatPane: View {
       .presentationDetents([.medium, .large])
     }
     .modifier(MentionConfirmationAlert(pending: $maybePendingMention, onSend: sendConfirmed))
-    .task(id: model.changeCount) {
-      isSchedulingAllowed = await model.scheduledOverview()?.policy.isEnabled == true
-    }
     .alert("call_start", isPresented: preJoinBinding, presenting: maybePreJoin) { notice in
       Button("call_prejoin_join") { startCall(withVideo: notice.withVideo) }
       if let moved = notice.maybeMoved {
@@ -745,6 +745,11 @@ struct ChatPane: View {
   private func atBottomChanged(_ atBottom: Bool) {
     isAtBottom = atBottom
     if atBottom { newBelowCount = 0 }
+    // At the newest messages a reread doesn't grow with every new one (#2533).
+    if let current = maybeFeed, current.conversationId == conversation.id {
+      let feed = current.feed
+      feed.isAtNewest = atBottom
+    }
   }
 
   /// The list shows the conversation's rows where they belong: the switch is done (#1521).
@@ -1102,7 +1107,7 @@ struct ChatPane: View {
           if threadId == nil && conversation.canCreatePoll {
             Button("poll_new_title", systemImage: "chart.bar") { isMakingPoll = true }
           }
-          if isSchedulingAllowed {
+          if model.isSchedulingEnabled {
             Divider()
             // Text waits in the account data; with files or nothing to send there is nothing it can keep.
             Button("schedule_heading", systemImage: "clock") { isSchedulingSend = true }
@@ -2019,12 +2024,52 @@ struct ChatPane: View {
     catchUp.observe(isBehind: isFromPush || conversation.isCatchingUp, isFromPush: isFromPush, hasGaps: !gaps.isEmpty)
   }
 
-  private func reload() async {
+  /// Everything the conversation shows from the store, read together (#2533); `false` when a read
+  /// failed, so the next change reads in full again.
+  private func fullPass() async -> Bool {
+    await waitForRestingList()
+    guard !Task.isCancelled else { return false }
+    let isRead = await reload()
+    await reloadDraftFiles()
+    await reloadLinkPreview()
+    if isChannel { maybeAnchorMarks = await model.channelAnchorMarks(conversation.id) }
+    if threadId == nil { maybeLegalHold = await model.legalHold(on: conversation.id) }
+    mentionableGroups = await model.mentionableGroups(conversation.id)
+    (mentionPeople, memberCount) = await model.mentionMembers(conversation.id)
+    await readAround()
+    return isRead
+  }
+
+  /// After a change that moved nothing of this conversation's (#2533): what lives outside the store,
+  /// and while they last, the server's answer for older history, the notified message and the key
+  /// catch-up, whose progress moves with other conversations' records.
+  private func quickPass() async {
+    if threadId == nil && serverHistory == .loading { await readOlderHistory() }
+    if threadId == nil && maybeNotified != nil,
+      case .success(let notified) = await model.readNotifiedConversation(conversation.id)
+    {
+      maybeNotified = notified
+      rebuildFeed()
+    }
+    if maybeKeyCatchUp != nil { maybeKeyCatchUp = await model.keyCatchUp() }
+    await readAround()
+  }
+
+  /// What the core keeps in memory, read with every change: the call running here.
+  private func readAround() async {
+    runningCallCount = await model.runningCalls()[conversation.id] ?? 0
+  }
+
+  /// The messages with their extras and names, and what shows with them; `false` when a read
+  /// failed, which keeps what is shown.
+  @discardableResult
+  private func reload() async -> Bool {
+    var isRead = true
     // The messages are shown together with their extras and the senders' names (issue #1425): one
     // of them alone draws bubbles that change height once the rest arrives, and the feed jumps.
     if let threadId {
-      let read = await model.thread(conversationId: conversation.id, threadId: threadId)
-      let readExtras = await model.extras(conversationId: conversation.id, messageIds: read.map(\.id))
+      guard let read = await model.thread(conversationId: conversation.id, threadId: threadId) else { return false }
+      let maybeExtras = await model.extrasIfRead(conversationId: conversation.id, messageIds: read.map(\.id))
       await loadDisplayNamesOnce()
       let unknown = Set(read.map(\.authorId)).subtracting(threadAuthors.keys)
       if !unknown.isSubset(of: askedThreadAuthors) {
@@ -2034,21 +2079,21 @@ struct ChatPane: View {
       messages = read.map { $0.named(threadAuthors) }
       rebuildFeed()
       hasLoadedMessages = true
-      ThumbnailCache.warm(readExtras.values.flatMap { $0.files ?? [] })
-      extras = readExtras
-      dropGoneFromSelection()
+      showExtras(maybeExtras)
+      isRead = maybeExtras != nil
     } else {
       // A failed read keeps what is shown and tries again a few times (the store may be opening
       // again just now, #2206); after that the next change reads again.
-      guard let page = await pagedFeed().reread(retries: 4) else { return }
-      // Before the first messages show, and before they are marked read below.
+      guard let page = await pagedFeed().reread(retries: 4) else { return false }
+      // Before the first messages show, and before they are marked read.
       if !hasLookedForUnread {
         hasLookedForUnread = true
         if conversation.unreadCount > 0 {
           maybeFirstUnreadId = await model.firstUnread(conversationId: conversation.id)
         }
       }
-      let readExtras = await model.extras(conversationId: conversation.id, messageIds: page.messages.map(\.id))
+      let maybeExtras = await model.extrasIfRead(
+        conversationId: conversation.id, messageIds: page.messages.map(\.id))
       await loadDisplayNamesOnce()
       // A read that fails keeps the notified row shown, until one says the store has it (#2374).
       if case .success(let notified) = await model.readNotifiedConversation(conversation.id) {
@@ -2060,25 +2105,43 @@ struct ChatPane: View {
       gaps = page.gaps
       rebuildFeed()
       hasLoadedMessages = true
-      ThumbnailCache.warm(readExtras.values.flatMap { $0.files ?? [] })
-      extras = readExtras
-      dropGoneFromSelection()
+      showExtras(maybeExtras)
+      isRead = maybeExtras != nil
       hasOlder = page.hasOlder
       observePerf(page.messages, gaps: page.gaps)
       isFillingGap = false
-      if let history = await model.olderHistory(conversationId: conversation.id) { serverHistory = history }
-      if serverHistory != .loading && Perf.isRunning(.olderHistoryPage, key: conversation.id) {
-        // The page asked for is shown, or none came (history.older_page).
-        Perf.end(.olderHistoryPage, key: conversation.id, isOk: serverHistory != .failed)
-      }
+      await readOlderHistory()
       pageBackIfNearOldest()
       fillGapIfNear()
     }
-    if conversation.unreadCount > 0 { await model.markRead(conversationId: conversation.id) }
     maybeKeyCatchUp = await model.keyCatchUp()
     if threadId == nil {
-      unseenReactions = await model.unseenReactions(conversationId: conversation.id)
+      if let unseen = await model.unseenReactions(conversationId: conversation.id) {
+        unseenReactions = unseen
+      } else {
+        isRead = false
+      }
       reportSeenReactions()
+    }
+    return isRead
+  }
+
+  /// The extras of the messages just read; a failed read keeps those shown (the next pass reads them
+  /// again).
+  private func showExtras(_ maybeRead: [String: MessageExtras]?) {
+    if let read = maybeRead {
+      ThumbnailCache.warm(read.values.flatMap { $0.files ?? [] })
+      extras = read
+    }
+    dropGoneFromSelection()
+  }
+
+  /// What the server holds beyond the store, and the end of a page's measure once it is shown.
+  private func readOlderHistory() async {
+    if let history = await model.olderHistory(conversationId: conversation.id) { serverHistory = history }
+    if serverHistory != .loading && Perf.isRunning(.olderHistoryPage, key: conversation.id) {
+      // The page asked for is shown, or none came (history.older_page).
+      Perf.end(.olderHistoryPage, key: conversation.id, isOk: serverHistory != .failed)
     }
   }
 
@@ -2127,6 +2190,7 @@ struct ChatPane: View {
     let feed = PagedFeed { [model] maybeOldest, older in
       await model.messages(conversationId: conversationId, from: maybeOldest, older: older)
     }
+    feed.isAtNewest = isAtBottom
     maybeFeed = (conversationId, feed)
     hasOlder = false
     serverHistory = .complete
@@ -2163,10 +2227,23 @@ struct ChatPane: View {
     dropGoneFromSelection()
   }
 
+  private var passKey: PassKey {
+    PassKey(conversationId: conversation.id, readAgain: readAgain, isCatchingUp: conversation.isCatchingUp)
+  }
+
+  private var readMarkKey: ReadMarkKey {
+    ReadMarkKey(isLoaded: hasLoadedMessages, hasUnread: conversation.unreadCount > 0, maybeNewestId: messages.last?.id)
+  }
+
+  /// A file of a shown message moves (`followTransfers`).
+  private var isTransferring: Bool {
+    extras.values.contains { $0.files?.contains { $0.transfer.isInProgress } == true }
+  }
+
   /// While a file moves, its progress is re-read every second (the core reports changes in the
   /// store, not every chunk).
   private func followTransfers() async {
-    while extras.values.contains(where: { $0.files?.contains { $0.transfer.isInProgress } == true }) {
+    while isTransferring {
       try? await Task.sleep(for: .seconds(1))
       if Task.isCancelled { return }
       await reloadExtras()
@@ -2176,6 +2253,20 @@ struct ChatPane: View {
 
 struct ThreadTarget: Hashable {
   let threadId: String
+}
+
+/// What starts a conversation pane's passes again (`ChatPane`, #2533).
+private struct PassKey: Hashable {
+  let conversationId: String
+  let readAgain: Int
+  let isCatchingUp: Bool
+}
+
+/// When a conversation pane marks what it shows read.
+private struct ReadMarkKey: Hashable {
+  let isLoaded: Bool
+  let hasUnread: Bool
+  let maybeNewestId: String?
 }
 
 /// To the oldest message with others' reactions the user hasn't seen: a heart with their count,
@@ -2332,8 +2423,9 @@ struct EmojiSuggestionBar: View {
 
   var body: some View {
     content
-      // Reads again when the store changes: an emoji or picture can arrive after the first read.
-      .task(id: "\(maybeQuery ?? "")/\(model.changeCount)") {
+      // Reads again when what every screen reads changed: an emoji or picture can arrive after the
+      // first read.
+      .task(id: "\(maybeQuery ?? "")/\(model.storeChanges.sharedCount)") {
         guard let query = maybeQuery, let core = try? await model.core() else {
           workspace = []
           return
