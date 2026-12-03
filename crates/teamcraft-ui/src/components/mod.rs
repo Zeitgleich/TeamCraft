@@ -50,6 +50,7 @@ pub mod bottom_nav;
 pub mod brand_logo;
 pub mod browser_support_banner;
 pub mod bundle_banner;
+pub mod calendar_colleagues;
 pub mod calendar_connect;
 pub mod calendar_editor;
 pub mod calendar_find_time;

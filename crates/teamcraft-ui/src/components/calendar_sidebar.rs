@@ -15,6 +15,7 @@ use teamcraft_client_api::calendar::view::{
 use teamcraft_proto::CalendarId;
 
 use crate::channel_access::is_guest;
+use crate::components::calendar_colleagues::ColleaguesSection;
 use crate::components::calendar_view::{calendar_color, calendar_label};
 use crate::components::icons::{Icon, IconName};
 use crate::components::link_menu::{focus_first_item_when_open, menu_keydown};
@@ -95,6 +96,7 @@ pub fn CalendarSidebar() -> impl IntoView {
         <For each=move || team_spaces.get() key=|space| (space.id, space.name.clone(), space.can_manage_space) let:space>
           <TeamSection space=space calendars=calendars settings=settings />
         </For>
+        <ColleaguesSection settings=settings />
         <ConnectEntry />
       </div>
     </nav>

@@ -370,3 +370,30 @@ calendar-find-time-busy = Belegt
 calendar-find-time-tentative = Vorläufig
 calendar-find-time-away = Abwesend
 calendar-find-time-working = Deine Arbeitszeit
+
+## Colleagues' calendars (docs/calendar.md §6.3)
+
+calendar-colleagues = Kolleginnen und Kollegen
+calendar-colleagues-open = Kalender einer Kollegin oder eines Kollegen öffnen…
+calendar-colleagues-dialog = Kalender öffnen
+calendar-colleagues-chosen = Zu öffnende Kalender
+calendar-colleagues-already = Bereits geöffnet
+calendar-colleagues-hint = Du siehst, wann jemand belegt ist, nie, was die Person tut. Privat gehaltene Kalender sind nicht dabei.
+calendar-colleagues-confirm = Öffnen
+calendar-colleagues-limit = { $count ->
+    [one] Du kannst einen Kalender öffnen. Entferne zuerst einen.
+   *[other] Du kannst bis zu { $count } Kalender öffnen. Entferne zuerst einen.
+}
+calendar-colleagues-off = Belegte Zeiten sind auf diesem Server ausgeschaltet. Kalender von Kolleginnen und Kollegen zeigen nur ihre Besprechungen.
+calendar-colleagues-failed = Die belegten Zeiten der Kolleginnen und Kollegen konnten nicht geladen werden.
+calendar-colleagues-truncated = Spätere belegte Zeiten von { $name } fehlen eventuell.
+calendar-colleague-remove = Kalender von { $name } entfernen
+calendar-colleague-busy = belegt
+calendar-colleague-tentative = mit Vorbehalt
+calendar-colleague-away = abwesend
+calendar-colleague-block = { $name }: { $kind }, { $start } bis { $end }
+calendar-colleague-day = { $count ->
+    [0] { $name }: frei
+    [one] { $name }: einmal belegt
+   *[other] { $name }: { $count }-mal belegt
+}
