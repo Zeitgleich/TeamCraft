@@ -125,8 +125,18 @@ internal fun EditorRows(
     modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.l).focusRequester(focus.getValue(EditorField.Title)).fieldError(errors[EditorField.Title]),
   )
   LaunchedEffect(Unit) { if (form.title.isEmpty()) runCatching { focus.getValue(EditorField.Title).requestFocus() } }
-  if (!isMeeting) CalendarPicker(form, calendars, spaceNames, defaultName, isEnabled, change)
-  if (meeting != null && isMeeting) MeetingPeopleRows(viewModel, meeting, isEnabled)
+  // A meeting goes into a calendar too (§6.1); a team calendar invites everyone in its space (D9).
+  if (!isMeeting || (meeting != null && !meeting.isSavedSeries && canChangeKind)) {
+    CalendarPicker(form, calendars, spaceNames, defaultName, isEnabled) { changed ->
+      change(changed)
+      if (isMeeting && meeting != null && changed.calendarId != form.calendarId) {
+        val maybeSpace = calendars.firstOrNull { it.id == changed.calendarId }?.takeIf { it.isTeam }?.scope?.maybeSpaceId
+        meeting.change(meeting.form.copy(maybeInvitedSpaceId = maybeSpace))
+      }
+    }
+  }
+  if (meeting != null && isMeeting) MeetingPeopleRows(viewModel, meeting, spaceNames, isEnabled)
+  if (isMeeting) NotEndToEndNote()
   if (!isMeeting && !form.isTask && canChangeKind) {
     TextButton(onClick = { onMakeMeeting(true) }, enabled = isEnabled, modifier = Modifier.padding(horizontal = Spacing.s)) {
       Text(stringResource(R.string.calendar_editor_invite))
@@ -277,7 +287,7 @@ private fun CalendarPicker(
 
 /** The meeting's people: members through the one people search, the notetaker, co-hosts, e-mail invitees. */
 @Composable
-private fun MeetingPeopleRows(viewModel: MainViewModel, meeting: MeetingRowsState, isEnabled: Boolean) {
+private fun MeetingPeopleRows(viewModel: MainViewModel, meeting: MeetingRowsState, spaceNames: Map<String, String>, isEnabled: Boolean) {
   val changes by viewModel.changeCount.collectAsState()
   var names by remember { mutableStateOf(mapOf<String, String>()) }
   var maybeNotetaker by remember { mutableStateOf<String?>(null) }
@@ -288,7 +298,20 @@ private fun MeetingPeopleRows(viewModel: MainViewModel, meeting: MeetingRowsStat
   val form = meeting.form
   Text(stringResource(R.string.calendar_editor_invitees), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(horizontal = Spacing.l))
   maybeNotetaker?.let { bot -> NotetakerRow(form, bot, !isEnabled, meeting.change) }
-  // #2552 adds "Everyone in Space A" (`Invitee::SpaceMembers`) to this search.
+  // "Everyone in Space A" (§6.2): one space at most, the space's members who aren't guests at each meeting.
+  if (spaceNames.isNotEmpty()) {
+    FlowRow(Modifier.padding(horizontal = Spacing.l), horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
+      spaceNames.forEach { (spaceId, name) ->
+        val isChosen = form.maybeInvitedSpaceId == spaceId
+        FilterChip(
+          selected = isChosen,
+          enabled = isEnabled,
+          onClick = { meeting.change(form.copy(maybeInvitedSpaceId = if (isChosen) null else spaceId)) },
+          label = { Text(stringResource(R.string.calendar_everyone_in, name)) },
+        )
+      }
+    }
+  }
   PeoplePicker(
     search = { query -> viewModel.readChat { searchPeople(query, PEOPLE_SHOWN) } },
     changes = changes,
@@ -304,6 +327,17 @@ private fun MeetingPeopleRows(viewModel: MainViewModel, meeting: MeetingRowsStat
   )
   if (form.inviteeUserIds.isNotEmpty()) CoHostsSection(form, names, !isEnabled, meeting.change)
   ExternalInviteesSection(form, meeting.problems, meeting.focus.getValue(MeetingField.EXTERNALS), !isEnabled, meeting.change)
+}
+
+/** Meeting details are server-readable (§5.3): said once, quietly, in the editor. */
+@Composable
+private fun NotEndToEndNote() {
+  Text(
+    stringResource(R.string.calendar_meeting_not_e2ee),
+    style = MaterialTheme.typography.bodySmall,
+    color = MaterialTheme.colorScheme.onSurfaceVariant,
+    modifier = Modifier.padding(horizontal = Spacing.l),
+  )
 }
 
 /** Start and end (dates and times), the length as text, the all-day switch (§10.2). */

@@ -255,4 +255,17 @@
     <item quantity="one">Mal</item>
     <item quantity="other">Mal</item>
   </plurals>
+  <!-- Besprechungen im Kalender (docs/calendar.md §6) -->
+  <string name="calendar_scope_following_events">Diesen und alle folgenden Termine</string>
+  <string name="calendar_scope_following_tasks">Diese und alle folgenden Aufgaben</string>
+  <string name="calendar_everyone_in">Alle in %1$s</string>
+  <string name="calendar_meeting_not_e2ee">Die Angaben zur Besprechung (Titel, Zeit, Eingeladene) sind nicht Ende-zu-Ende-verschlüsselt: Der Server verschickt die Einladungen und Erinnerungen. Chat und Anruf der Besprechung sind verschlüsselt.</string>
+  <string name="calendar_mark_not_e2ee">Besprechung, nicht Ende-zu-Ende-verschlüsselt</string>
+  <string name="calendar_mark_unanswered">Einladung, noch nicht beantwortet</string>
+  <string name="calendar_invitation_organizer">Organisiert von %1$s</string>
+  <string name="calendar_answer_accept">Zusagen</string>
+  <string name="calendar_answer_maybe">Vielleicht</string>
+  <string name="calendar_answer_decline">Absagen</string>
+  <string name="calendar_join">Teilnehmen</string>
+  <string name="calendar_invitation_close">Schließen</string>
 </resources>

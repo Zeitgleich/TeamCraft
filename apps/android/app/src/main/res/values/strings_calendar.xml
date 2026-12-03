@@ -255,4 +255,17 @@
     <item quantity="one">time</item>
     <item quantity="other">times</item>
   </plurals>
+  <!-- Meetings in the calendar (docs/calendar.md §6) -->
+  <string name="calendar_scope_following_events">This and following events</string>
+  <string name="calendar_scope_following_tasks">This and following tasks</string>
+  <string name="calendar_everyone_in">Everyone in %1$s</string>
+  <string name="calendar_meeting_not_e2ee">Meeting details (title, time, invitees) are not end-to-end encrypted: the server sends the invitations and reminders. The meeting’s chat and call are encrypted.</string>
+  <string name="calendar_mark_not_e2ee">Meeting, not end-to-end encrypted</string>
+  <string name="calendar_mark_unanswered">Invitation, not answered yet</string>
+  <string name="calendar_invitation_organizer">Organized by %1$s</string>
+  <string name="calendar_answer_accept">Accept</string>
+  <string name="calendar_answer_maybe">Maybe</string>
+  <string name="calendar_answer_decline">Decline</string>
+  <string name="calendar_join">Join</string>
+  <string name="calendar_invitation_close">Close</string>
 </resources>

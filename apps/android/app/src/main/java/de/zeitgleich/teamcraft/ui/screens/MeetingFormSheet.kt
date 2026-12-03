@@ -112,7 +112,7 @@ internal val MeetingFormProblem.field: MeetingField
     MeetingFormProblem.MissingTitle -> MeetingField.TITLE
     MeetingFormProblem.StartInThePast -> MeetingField.START
     MeetingFormProblem.InvalidDuration -> MeetingField.LENGTH
-    is MeetingFormProblem.InvalidEmail -> MeetingField.EXTERNALS
+    is MeetingFormProblem.InvalidEmail, MeetingFormProblem.ExternalsBesideSpace -> MeetingField.EXTERNALS
     MeetingFormProblem.InvalidInterval -> MeetingField.INTERVAL
     MeetingFormProblem.NoWeekday, MeetingFormProblem.StartOffWeekdays -> MeetingField.WEEKDAYS
     MeetingFormProblem.InvalidCount -> MeetingField.COUNT
@@ -126,6 +126,7 @@ internal val MeetingFormProblem.text: Int
     MeetingFormProblem.StartInThePast -> R.string.meeting_error_past
     MeetingFormProblem.InvalidDuration -> R.string.meeting_error_duration
     is MeetingFormProblem.InvalidEmail -> R.string.meeting_error_email
+    MeetingFormProblem.ExternalsBesideSpace -> R.string.meeting_error_externals_space
     MeetingFormProblem.InvalidInterval -> R.string.meeting_error_interval
     MeetingFormProblem.NoWeekday -> R.string.meeting_error_no_weekday
     MeetingFormProblem.StartOffWeekdays -> R.string.meeting_error_start_weekday

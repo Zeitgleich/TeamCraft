@@ -135,6 +135,7 @@ fun CalendarScreen(
   val locale = context.resources.configuration.locales[0]
   val weekStart = remember(settings, locale) { DayOfWeek.of(settings?.weekStart(locale.toLanguageTag()) ?: 1) }
   var maybeEditor by remember { mutableStateOf<EditorTarget?>(null) }
+  var maybeInvitation by remember { mutableStateOf<Occurrence?>(null) }
   LaunchedEffect(onOpenEntry) {
     onOpenEntry?.let { request ->
       if (request.occurrenceStartsAtMs > 0) anchorDay = Instant.ofEpochMilli(request.occurrenceStartsAtMs).atZone(zone).toLocalDate().toEpochDay()
@@ -147,7 +148,10 @@ fun CalendarScreen(
   val snackbars = rememberFailureSnackbars(viewModel)
   val defaultName = stringResource(R.string.calendar_default_name)
   val actions = CalendarActions(
-    onOpen = { occurrence -> maybeEditor = EditorTarget.Edit(occurrence.entry) },
+    onOpen = { occurrence ->
+      if (occurrence.maybeInvitation != null) maybeInvitation = occurrence else maybeEditor = EditorTarget.Edit(occurrence.entry)
+    },
+    onJoin = { meetingId -> scope.launch { joinMeetingById(viewModel, meetingId) } },
     onToggleDone = { occurrence -> scope.launch { viewModel.calendarCommand(CalendarCommands.setTaskDone(occurrence.entry, !occurrence.isDone)) } },
     onCreateAt = { at, isAllDay -> maybeEditor = EditorTarget.New(NewKind.Event, at, isAllDay) },
     onOpenDay = { day ->
@@ -204,6 +208,9 @@ fun CalendarScreen(
         )
       }
     }
+  }
+  maybeInvitation?.let { occurrence ->
+    InvitationDialog(viewModel, occurrence, spaceNames, onDone = { maybeInvitation = null })
   }
   maybeEditor?.let { target ->
     key(target) {

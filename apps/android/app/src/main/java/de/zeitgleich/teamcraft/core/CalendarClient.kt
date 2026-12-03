@@ -144,16 +144,28 @@ fun customRepeatRule(custom: RepeatCustom, isAllDay: Boolean, maybeZone: String?
 /** The core's `CalendarCommand`s as JSON (tag `command`). */
 object CalendarCommands {
   /** Saves [draft]; a new entry carries a fresh random event ID, so a retry can't make two. */
-  fun save(entry: EntryRef, isSeries: Boolean, draft: EntryDraft) = command("save_entry") {
+  fun save(entry: EntryRef, scope: String, draft: EntryDraft) = command("save_entry") {
     put("entry", entryJson(entry))
-    put("scope", scope(isSeries))
+    put("scope", scope)
     put("draft", WireJson.encodeToJsonElement(EntryDraft.serializer(), draft))
   }
 
-  fun delete(entry: EntryRef, isSeries: Boolean) = command("delete_entry") {
+  fun delete(entry: EntryRef, scope: String) = command("delete_entry") {
     put("entry", entryJson(entry))
-    put("scope", scope(isSeries))
+    put("scope", scope)
   }
+
+  /** The user's answer to a meeting (§6.1): accepting also keeps it as an entry of the default calendar. */
+  fun answerMeeting(meetingId: String, answer: String) = command("answer_meeting") {
+    put("meeting", meetingId)
+    put("answer", answer)
+  }
+
+  /** Which occurrences a change of a series covers (`EditScope`). */
+  const val SCOPE_THIS = "this_occurrence"
+  const val SCOPE_FOLLOWING = "this_and_following"
+  const val SCOPE_SERIES = "series"
+
 
   fun setTaskDone(entry: EntryRef, isDone: Boolean) = command("set_task_done") {
     put("entry", entryJson(entry))
@@ -198,8 +210,6 @@ object CalendarCommands {
   const val REMINDER_DISMISS = "dismiss"
   const val REMINDER_SNOOZE = "snooze"
   const val REMINDER_COMPLETE = "complete"
-
-  private fun scope(isSeries: Boolean) = if (isSeries) "series" else "this_occurrence"
 
   private fun entryJson(entry: EntryRef) = WireJson.encodeToJsonElement(EntryRef.serializer(), entry)
 

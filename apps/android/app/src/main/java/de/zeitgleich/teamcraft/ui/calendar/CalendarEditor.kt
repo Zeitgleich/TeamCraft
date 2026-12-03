@@ -166,7 +166,8 @@ fun CalendarEditorSheet(
   val nowMs = System.currentTimeMillis()
   val meetingProblems = maybeMeeting?.takeIf { wasRefused }?.let { meetingFormProblems(meetingOf(it, form, zone), nowMs, maybeInitialMeeting?.startsAtMs?.takeIf { target is EditorTarget.EditMeeting }) }.orEmpty()
 
-  fun saveEntry(isSeries: Boolean) {
+  /** Saves the entry; [maybeMeetingId] links it to the meeting just made (§6.1). */
+  fun saveEntry(scopeName: String, maybeMeetingId: String? = null, maybeSaved: SavedMeeting? = null) {
     val current = form ?: return
     val calendarId = current.calendarId ?: return
     val (maybeDraft, maybeRepeatError) = current.toDraft(settings)
@@ -184,13 +185,15 @@ fun CalendarEditorSheet(
       val isTeam = calendars.firstOrNull { it.id == calendarId }?.isTeam == true
       val initialReminders = maybeInitial?.reminderMinutes.orEmpty()
       // On a team calendar the reminders are the user's own choice, not a change of the shared entry (§8).
-      val draft = if (isTeam && details != null) maybeDraft.copy(reminderMinutes = details.draft.reminderMinutes) else maybeDraft
+      val shared = if (isTeam && details != null) maybeDraft.copy(reminderMinutes = details.draft.reminderMinutes) else maybeDraft
+      val draft = shared.copy(maybeMeeting = maybeMeetingId ?: details?.draft?.maybeMeeting)
       val entry = details?.entry?.takeIf { it.calendarId == calendarId } ?: EntryRef(calendarId, details?.entry?.eventId ?: UUID.randomUUID().toString())
-      val isQueued = viewModel.calendarCommand(CalendarCommands.save(entry, isSeries || !isOccurrence, draft))
+      val isQueued = viewModel.calendarCommand(CalendarCommands.save(entry, if (isOccurrence) scopeName else CalendarCommands.SCOPE_SERIES, draft))
       if (isQueued && isTeam && current.reminderMinutes.sorted() != initialReminders.sorted()) {
         viewModel.calendarCommand(CalendarCommands.setEntryReminders(entry, current.reminderMinutes))
       }
       isSaving = false
+      maybeSaved?.let(onMeetingSaved)
       if (isQueued) onDone()
     }
   }
@@ -217,9 +220,13 @@ fun CalendarEditorSheet(
       }
       when (answer) {
         is ActionAnswer.Answered -> when (val outcome = answer.value) {
-          is MeetingSave.Saved -> {
-            onMeetingSaved(outcome.meeting)
-            onDone()
+          is MeetingSave.Saved -> when (target) {
+            // The meeting record first, then its entry, linked (§6.1): a refused meeting saves nothing.
+            is EditorTarget.New -> saveEntry(CalendarCommands.SCOPE_SERIES, outcome.meeting.meetingId, outcome.meeting)
+            else -> {
+              onMeetingSaved(outcome.meeting)
+              onDone()
+            }
           }
           is MeetingSave.Refused -> wasRefused = true
         }
@@ -234,7 +241,7 @@ fun CalendarEditorSheet(
     when {
       isMeeting -> saveMeeting()
       isOccurrence -> maybeAskingScope = ScopeQuestion.Save
-      else -> saveEntry(isSeries = true)
+      else -> saveEntry(CalendarCommands.SCOPE_SERIES)
     }
   }
   Dialog(
@@ -330,14 +337,15 @@ fun CalendarEditorSheet(
     ScopeDialog(
       question = question,
       isTask = form?.isTask == true,
-      onChoose = { isSeries ->
+      onChoose = { scopeName ->
         maybeAskingScope = null
         when (question) {
-          ScopeQuestion.Save -> saveEntry(isSeries)
+          ScopeQuestion.Save -> saveEntry(scopeName)
           ScopeQuestion.Delete, ScopeQuestion.DeleteSingle -> {
             val entry = details?.entry ?: return@ScopeDialog
             scope.launch {
-              if (viewModel.calendarCommand(CalendarCommands.delete(entry, isSeries || !isOccurrence))) onDone()
+              val chosen = if (isOccurrence) scopeName else CalendarCommands.SCOPE_SERIES
+              if (viewModel.calendarCommand(CalendarCommands.delete(entry, chosen))) onDone()
             }
           }
         }
@@ -351,11 +359,11 @@ fun CalendarEditorSheet(
 enum class ScopeQuestion { Save, Delete, DeleteSingle }
 
 /**
- * "This event / All events" for an occurrence of a series, and the confirmation of a delete (forms.md:
- * destructive submits confirm first). The core has no "this and following" yet (§10.2).
+ * "This event / This and following / All events" for an occurrence of a series, and the confirmation
+ * of a delete (forms.md: destructive submits confirm first). [onChoose] gets the core's scope.
  */
 @Composable
-private fun ScopeDialog(question: ScopeQuestion, isTask: Boolean, onChoose: (Boolean) -> Unit, onDismiss: () -> Unit) {
+private fun ScopeDialog(question: ScopeQuestion, isTask: Boolean, onChoose: (String) -> Unit, onDismiss: () -> Unit) {
   val isDelete = question != ScopeQuestion.Save
   AlertDialog(
     onDismissRequest = onDismiss,
@@ -378,10 +386,11 @@ private fun ScopeDialog(question: ScopeQuestion, isTask: Boolean, onChoose: (Boo
     confirmButton = {
       Column(horizontalAlignment = Alignment.End) {
         if (question == ScopeQuestion.DeleteSingle) {
-          TextButton(onClick = { onChoose(true) }) { Text(stringResource(R.string.calendar_editor_delete)) }
+          TextButton(onClick = { onChoose(CalendarCommands.SCOPE_SERIES) }) { Text(stringResource(R.string.calendar_editor_delete)) }
         } else {
-          TextButton(onClick = { onChoose(false) }) { Text(stringResource(if (isTask) R.string.calendar_scope_this_task else R.string.calendar_scope_this_event)) }
-          TextButton(onClick = { onChoose(true) }) { Text(stringResource(if (isTask) R.string.calendar_scope_all_tasks else R.string.calendar_scope_all_events)) }
+          TextButton(onClick = { onChoose(CalendarCommands.SCOPE_THIS) }) { Text(stringResource(if (isTask) R.string.calendar_scope_this_task else R.string.calendar_scope_this_event)) }
+          TextButton(onClick = { onChoose(CalendarCommands.SCOPE_FOLLOWING) }) { Text(stringResource(if (isTask) R.string.calendar_scope_following_tasks else R.string.calendar_scope_following_events)) }
+          TextButton(onClick = { onChoose(CalendarCommands.SCOPE_SERIES) }) { Text(stringResource(if (isTask) R.string.calendar_scope_all_tasks else R.string.calendar_scope_all_events)) }
         }
       }
     },

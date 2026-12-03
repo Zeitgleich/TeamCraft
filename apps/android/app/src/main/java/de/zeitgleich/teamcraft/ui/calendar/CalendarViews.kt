@@ -84,6 +84,8 @@ private val MONTH_CHIP_HEIGHT = 18.dp
 /** What the views do with a tap: open an entry, check a task off, create at a time, open a day. */
 class CalendarActions(
   val onOpen: (Occurrence) -> Unit,
+  /** Joins a meeting linked to an occurrence (§6.1). */
+  val onJoin: (String) -> Unit = {},
   val onToggleDone: (Occurrence) -> Unit,
   val onCreateAt: (LocalDateTime, Boolean) -> Unit,
   val onOpenDay: (LocalDate) -> Unit,
@@ -259,8 +261,11 @@ fun OccurrenceRow(occurrence: Occurrence, calendars: Map<String, CalendarInfo>, 
     if (occurrence.isRecurring) {
       Icon(painterResource(R.drawable.ic_repeat), contentDescription = stringResource(R.string.calendar_mark_repeats), modifier = Modifier.size(16.dp))
     }
-    if (occurrence.hasMeeting) {
-      Icon(painterResource(R.drawable.ic_videocam), contentDescription = stringResource(R.string.calendar_mark_meeting), modifier = Modifier.size(16.dp))
+    val maybeMeetingId = occurrence.maybeMeetingId
+    if (maybeMeetingId != null && canJoin(occurrence.startsAtMs, occurrence.endsAtMs, System.currentTimeMillis())) {
+      TextButton(onClick = { actions.onJoin(maybeMeetingId) }) { Text(stringResource(R.string.calendar_join)) }
+    } else if (occurrence.hasMeeting) {
+      Icon(painterResource(R.drawable.ic_videocam), contentDescription = stringResource(R.string.calendar_mark_not_e2ee), modifier = Modifier.size(16.dp))
     }
   }
   if (occurrence.writeState.isFailed) {
@@ -274,7 +279,7 @@ fun OccurrenceRow(occurrence: Occurrence, calendars: Map<String, CalendarInfo>, 
 /** A mark under an entry: what it says and whether it is a warning. */
 class EntryMark(val text: Int, val isWarning: Boolean)
 
-/** The marks of an occurrence (§10.1): its write state and who wrote it. */
+/** The marks of an occurrence (§10.1): its write state, who wrote it, an unanswered invitation, a meeting's missing encryption (§5.3). */
 fun markTexts(occurrence: Occurrence): List<EntryMark> = listOfNotNull(
   when {
     occurrence.writeState.isFailed -> EntryMark(failureText(occurrence.writeState.maybeReason), isWarning = true)
@@ -283,6 +288,10 @@ fun markTexts(occurrence: Occurrence): List<EntryMark> = listOfNotNull(
     else -> null
   },
   authorMark(occurrence.author),
+  EntryMark(R.string.calendar_mark_unanswered, isWarning = false).takeIf {
+    occurrence.maybeInvitation?.answer == de.zeitgleich.teamcraft.core.Invitation.ANSWER_NEEDS_ACTION
+  },
+  EntryMark(R.string.calendar_mark_not_e2ee, isWarning = false).takeIf { occurrence.hasMeeting },
 )
 
 fun authorMark(author: String): EntryMark? = when (author) {

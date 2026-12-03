@@ -82,6 +82,10 @@ data class Occurrence(
   @SerialName("is_done") val isDone: Boolean = false,
   @SerialName("show_as") val showAs: String = "busy",
   @SerialName("has_meeting") val hasMeeting: Boolean = false,
+  /** The meeting record it is linked to: Join joins it directly (§6.1). */
+  @SerialName("meeting_id") val maybeMeetingId: String? = null,
+  /** A meeting the user is invited to without an entry of theirs: answered, not edited (§6.1). */
+  @SerialName("invitation") val maybeInvitation: Invitation? = null,
   @SerialName("write_state") val writeState: WriteState = WriteState(),
   val author: String = AUTHOR_VERIFIED,
 ) {
@@ -94,6 +98,23 @@ data class Occurrence(
     const val AUTHOR_UNSIGNED = "unsigned"
     const val AUTHOR_UNVERIFIABLE = "unverifiable_author"
     const val AUTHOR_SUSPICIOUS = "suspicious"
+  }
+}
+
+/** An invitation in the calendar: the meeting, its organizer, the user's answer, the invited space (§6.2). */
+@Serializable
+data class Invitation(
+  @SerialName("meeting_id") val meetingId: String,
+  val organizer: String = "",
+  val answer: String = ANSWER_NEEDS_ACTION,
+  @SerialName("space_id") val maybeSpaceId: String? = null,
+  @SerialName("is_organizer") val isOrganizer: Boolean = false,
+) {
+  companion object {
+    const val ANSWER_NEEDS_ACTION = "needs_action"
+    const val ANSWER_ACCEPTED = "accepted"
+    const val ANSWER_TENTATIVE = "tentative"
+    const val ANSWER_DECLINED = "declined"
   }
 }
 
@@ -168,6 +189,8 @@ data class EntryDraft(
   @SerialName("show_as") val showAs: String = "busy",
   @SerialName("reminder_minutes") val reminderMinutes: List<Int> = emptyList(),
   @SerialName("rule") val maybeRule: String? = null,
+  /** The meeting record the entry is linked to (§6.1); kept by edits. */
+  @SerialName("meeting") val maybeMeeting: String? = null,
 )
 
 /** `all_day` (first and last day, inclusive) or `timed` (start, end, zone). */
