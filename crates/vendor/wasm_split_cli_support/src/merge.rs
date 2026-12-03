@@ -18,6 +18,10 @@
 //!
 //! Greedy: take the smallest chunk, merge it where that saves the most, leave it
 //! alone if nothing saves anything, repeat until a whole pass merges nothing.
+//!
+//! TeamCraft: splits named in `Options::isolated_splits` keep what they download.
+//! Two groups only merge when the same isolated splits need them, and a group only
+//! goes into the main module when every isolated split needs it (`may_merge`).
 
 use std::collections::HashMap;
 
@@ -94,7 +98,7 @@ impl ExpectedCost {
 /// Greedily merges groups for as long as that lowers the expected cost.
 /// `groups[0]` must be the main module. Returns which groups survive; merged
 /// groups are left empty.
-fn merge_groups(groups: &mut [Group], cost: &ExpectedCost) -> Vec<bool> {
+fn merge_groups(groups: &mut [Group], cost: &ExpectedCost, isolated: &FixedBitSet) -> Vec<bool> {
     let mut alive: Vec<bool> = vec![true; groups.len()];
     loop {
         let mut settled = vec![false; groups.len()];
@@ -104,11 +108,11 @@ fn merge_groups(groups: &mut [Group], cost: &ExpectedCost) -> Vec<bool> {
             .min_by_key(|&g| (groups[g].size, g))
         {
             let (saving, target) = (0..groups.len())
-                .filter(|&g| g != small && alive[g])
+                .filter(|&g| g != small && alive[g] && may_merge(&groups[small], &groups[g], isolated))
                 .map(|g| (cost.saving(&groups[small], &groups[g]), g))
                 // The lowest index wins a tie, so the output is reproducible.
                 .max_by(|x, y| x.0.total_cmp(&y.0).then(y.1.cmp(&x.1)))
-                .expect("the main module is always a target");
+                .unwrap_or((0.0, 0));
             if saving <= 0.0 {
                 settled[small] = true;
                 continue;
@@ -135,10 +139,27 @@ fn merge_groups(groups: &mut [Group], cost: &ExpectedCost) -> Vec<bool> {
     }
 }
 
+/// Whether merging `a` into `b` leaves the downloads of every isolated split as they are: the
+/// main module counts as needed by every split.
+fn may_merge(a: &Group, b: &Group, isolated: &FixedBitSet) -> bool {
+    let needed = |group: &Group| -> FixedBitSet {
+        if group.is_main {
+            return isolated.clone();
+        }
+        let mut needed = group.splits.clone();
+        needed.grow(isolated.len());
+        needed.intersect_with(isolated);
+        needed
+    };
+    // Compared as sets: the bitsets' lengths may differ.
+    needed(a).ones().eq(needed(b).ones())
+}
+
 pub fn merge_chunks(
     module: &InputModule,
     contents: &mut HashMap<SplitModuleIdentifier, OutputModuleInfo>,
     cost_model: &CostModel,
+    isolated_splits: &[usize],
 ) {
     let BernoulliCost {
         request_cost,
@@ -190,7 +211,11 @@ pub fn merge_chunks(
         });
     }
     let chunks_before = groups.len() - 1;
-    let alive = merge_groups(&mut groups, &cost);
+    let mut isolated = FixedBitSet::with_capacity(capacity);
+    for &index in isolated_splits {
+        isolated.grow_and_insert(index);
+    }
+    let alive = merge_groups(&mut groups, &cost, &isolated);
 
     // Rebuild the module map: each surviving group becomes one chunk keyed by
     // its split set, or the main module.
@@ -255,7 +280,7 @@ mod tests {
     #[test]
     fn keeps_chunks_when_merging_would_cost_more() {
         let mut groups = vec![main_group(), group(&[0, 1], 10000), group(&[2, 3], 10000)];
-        assert_eq!(merge_groups(&mut groups, &COST), vec![true, true, true]);
+        assert_eq!(merge_groups(&mut groups, &COST, &FixedBitSet::new()), vec![true, true, true]);
     }
 
     #[test]
@@ -269,7 +294,7 @@ mod tests {
             group(&[2, 3], 1000),
         ];
         assert_eq!(
-            merge_groups(&mut groups, &COST),
+            merge_groups(&mut groups, &COST, &FixedBitSet::new()),
             vec![true, false, true, true]
         );
         assert_eq!(groups[2].size, 1010);
@@ -281,7 +306,7 @@ mod tests {
         // Merging into {2,3} would load its 1000 bytes in splits 0 and 1; main only
         // loads this chunk's 10 bytes everywhere.
         let mut groups = vec![main_group(), group(&[0, 1], 10), group(&[2, 3], 1000)];
-        assert_eq!(merge_groups(&mut groups, &COST), vec![true, false, true]);
+        assert_eq!(merge_groups(&mut groups, &COST, &FixedBitSet::new()), vec![true, false, true]);
         assert_eq!(groups[0].size, 10);
     }
 
@@ -292,9 +317,23 @@ mod tests {
             load_probability: 0.05,
         };
         let mut groups = vec![main_group(), group(&[0, 1], 40), group(&[0, 1, 2], 40)];
-        let alive = merge_groups(&mut groups, &cost);
+        let alive = merge_groups(&mut groups, &cost, &FixedBitSet::new());
         // The two chunks merge, then the 80 B result goes into main.
         assert_eq!(alive, vec![true, false, false]);
         assert_eq!(groups[0].size, 80);
+    }
+
+    #[test]
+    fn isolated_splits_keep_their_downloads() {
+        // Without isolation the small chunk of {0, 1} merges into {0, 1, 2} (see
+        // `merges_into_chunk_that_saves_the_most`); with split 2 isolated, split 2 would
+        // download it too, so it stays, and it doesn't go into main either.
+        let mut isolated = FixedBitSet::with_capacity(4);
+        isolated.insert(2);
+        let mut groups = vec![main_group(), group(&[0, 1], 10), group(&[0, 1, 2], 10000)];
+        assert_eq!(merge_groups(&mut groups, &COST, &isolated), vec![true, true, true]);
+        // Chunks the same isolated splits need still merge.
+        let mut groups = vec![main_group(), group(&[0, 2], 10), group(&[0, 1, 2], 10000)];
+        assert_eq!(merge_groups(&mut groups, &COST, &isolated), vec![true, false, true]);
     }
 }

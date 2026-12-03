@@ -484,6 +484,7 @@ pub fn compute_split_modules(
     dep_graph: &DepGraph,
     split_points: Vec<SplitPoint>,
     cost_model: &CostModel,
+    isolated_splits: &[&str],
 ) -> Result<SplitProgramInfo> {
     let split_span = perf_span!("compute splits", module_count = field::Empty);
     let _perf_span = split_span.enter();
@@ -547,7 +548,14 @@ pub fn compute_split_modules(
     perf_span.exit();
     // Merge shared chunks before deciding imports, so every later step sees the merged
     // modules.
-    crate::merge::merge_chunks(module, &mut split_module_contents, cost_model);
+    let isolated: Vec<usize> = program_info
+        .split_names
+        .iter()
+        .enumerate()
+        .filter(|(_, name)| isolated_splits.contains(&name.as_str()))
+        .map(|(index, _)| index)
+        .collect();
+    crate::merge::merge_chunks(module, &mut split_module_contents, cost_model, &isolated);
     if let Some(main) = split_module_contents.get(&SplitModuleIdentifier::Main) {
         for node in &main.included_symbols {
             let DepNode::Function(func_id) = *node else {

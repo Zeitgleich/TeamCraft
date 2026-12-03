@@ -156,6 +156,13 @@ pub struct Options<'a> {
     /// Default: `None`, which picks a default model based on the output target.
     /// This default model is not subject to semver stability guarantees.
     pub cost_model: Option<CostModel>,
+    /// Split modules whose downloads chunk merging must never grow (TeamCraft): a chunk only merges
+    /// with one that the same of these splits need, and never into the main module unless every one
+    /// of them needs it. For splits a budget watches, which the cost model's single load chance
+    /// can't tell apart (one that always loads, one that a guest loads).
+    ///
+    /// Default: none.
+    pub isolated_splits: &'a [&'a str],
     /// Enables explicit tests for assumptions we make about the input wasm file during integration testing.
     #[doc(hidden)]
     pub strict_tests: bool,
@@ -179,6 +186,7 @@ impl<'wasm> Options<'wasm> {
             emit_dwarf: std::env::var_os("WASM_SPLIT_CLI_ENABLE_DWARF")
                 .is_some_and(|v| !v.is_empty()),
             cost_model: None,
+            isolated_splits: &[],
             strict_tests: false,
         }
     }

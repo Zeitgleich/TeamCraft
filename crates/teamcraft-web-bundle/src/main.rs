@@ -55,6 +55,13 @@ const SESSION_MODULE: &str = "session";
 /// The browser's core (teamcraft-ui `areas::run_core`, #2384): every browser page that starts its
 /// core loads it, the desktop app's page never does.
 const ENGINE_MODULE: &str = "engine";
+/// The split modules whose downloads the web budgets watch (robustness.md, "Download size";
+/// scripts/check-web-size.py): what a guest's meeting loads (`guest`, `calls`, the engine) and the
+/// signed-in app. wasm-split merges small shared chunks to save requests, with one load chance for
+/// every split; it took code only a member's area (the calendar's engine, the workspace dialogs)
+/// shares with one of these into a chunk they import. Merging never grows what these download
+/// (crates/vendor/wasm_split_cli_support/VENDORED.md).
+const ISOLATED_SPLITS: &[&str] = &["calls", ENGINE_MODULE, "guest", SESSION_MODULE];
 
 fn main() -> Result<()> {
   tracing_subscriber::fmt().with_target(false).without_time().init();
@@ -261,6 +268,7 @@ fn split(input: &[u8], work: &Path, names: &Names) -> Result<Vec<Chunk>> {
   options.link_name = &link_name;
   options.main_module = &main_module;
   options.target.web();
+  options.isolated_splits = ISOLATED_SPLITS;
   let split = wasm_split_cli_support::transform(options).map_err(|error| anyhow::anyhow!("{error:?}"))?;
   let mut chunks = Vec::new();
   for path in split.split_modules {

@@ -108,3 +108,5 @@ version = "3.27.0"
 [dev-dependencies.tracing-subscriber]
 version = "0.3"
 features = ["fmt"]
+
+[workspace]

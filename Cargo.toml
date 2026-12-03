@@ -118,11 +118,15 @@ figment = { version = "0.10", features = ["toml", "env"] }
 # a start reads no group's state (#1758). See crates/vendor/openmls_memory_storage/VENDORED.md.
 # tract-nnef 0.23.9 with a `minimal_core_registry` feature, so the browser's segmentation module
 # leaves tract's unused core operators out (#1336). See crates/vendor/tract-nnef/VENDORED.md.
+# wasm_split_cli_support 0.2.5 with splits whose downloads chunk merging never grows, so the web
+# budgets' modules (a guest's meeting, the signed-in app) don't take in code of other areas.
+# See crates/vendor/wasm_split_cli_support/VENDORED.md.
 [patch.crates-io]
 davey = { path = "crates/vendor/davey" }
 openmls_memory_storage = { path = "crates/vendor/openmls_memory_storage" }
 wtransport = { path = "crates/vendor/wtransport" }
 tract-nnef = { path = "crates/vendor/tract-nnef" }
+wasm_split_cli_support = { path = "crates/vendor/wasm_split_cli_support" }
 wry = { path = "crates/vendor/wry" }
 
 # Keep target/ small: several worktrees build in parallel on one disk. Line tables are enough

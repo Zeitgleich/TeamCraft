@@ -82,7 +82,13 @@ fn run_transform(opts: Options) -> Result<SplitWasm> {
         }
     };
     let split_program_info =
-        split_point::compute_split_modules(&module, &deps.graph, split_points, cost_model)?;
+        split_point::compute_split_modules(
+            &module,
+            &deps.graph,
+            split_points,
+            cost_model,
+            opts.isolated_splits,
+        )?;
     deps_span.exit();
 
     if split_point::trace_enabled(opts.verbose) {
