@@ -491,7 +491,14 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         self
           .set_up_meeting_chat_from(conversation, Some(meeting), &invitees)
           .await?;
-        self.clear_meeting_setup_owed(conversation)
+        self.clear_meeting_setup_owed(conversation)?;
+        // docs/calendar.md §6.5: a space-wide meeting's space members go into the group as soon as
+        // it is founded, not only with the next read of the meetings.
+        if let Err(error) = self.sync_calendar_meetings().await {
+          tracing::debug!(conversation_id = %conversation, %error, "the space's members wait for the next read of the meetings");
+          return Ok(());
+        }
+        self.add_space_meeting_joiners().await
       },
       CoreCommand::UpdateMeetingChatMembers {
         conversation,

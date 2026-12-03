@@ -757,9 +757,12 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       },
       GatewayEvent::SpaceUpdate { .. } => self.refresh_spaces().await,
       GatewayEvent::SpaceMemberAdd { .. } | GatewayEvent::SpaceMemberRemove { .. } => {
-        // Team calendars come and go with the space (docs/calendar.md §4.2).
+        // Team calendars come and go with the space (docs/calendar.md §4.2), and a joiner goes into
+        // the groups of the space-wide meetings this device hosts with the next read of the
+        // meetings (§6.5).
         #[cfg(feature = "ui")]
         self.note_calendar_list_stale()?;
+        read_state::update_marks(&self.store, |marks| marks.meetings += 1)?;
         self.refresh_spaces().await
       },
       GatewayEvent::WorkspaceUpdate { kind, .. } => {

@@ -377,9 +377,10 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     maybe_meeting: Option<MeetingId>,
     list: &InviteeList,
   ) -> Result<bool, CoreError> {
-    // A space-wide meeting's chat is the space's members group (docs/calendar.md §6.2): its
-    // members follow the space, never a meeting's invitee list, and nobody founds it as a meeting's.
-    if self.is_space_members_chat(id).await? {
+    // A members group is never a meeting's chat, also not a space-wide meeting's (docs/calendar.md
+    // §6.5): the server can't make this device found or manage one as a meeting's. Unknown while
+    // offline: the setup is noted below and the chat's kind checked again before anything is made.
+    if self.is_space_members_chat(id).await.unwrap_or(false) {
       return Ok(true);
     }
     if let Some(meeting) = maybe_meeting {
@@ -439,7 +440,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   }
 
   /// [`Self::set_up_meeting_chat`] once the invitees are decided.
-  async fn set_up_meeting_chat_with(
+  pub(super) async fn set_up_meeting_chat_with(
     &mut self,
     id: ConversationId,
     invitees: &[UserId],
@@ -541,7 +542,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     list: &InviteeList,
     removed: &[UserId],
   ) -> Result<bool, CoreError> {
-    if self.is_space_members_chat(id).await? {
+    // As in `set_up_meeting_chat_from`.
+    if self.is_space_members_chat(id).await.unwrap_or(false) {
       return Ok(true);
     }
     if let Some(meeting) = maybe_meeting {
@@ -551,18 +553,65 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     let invitees = admitted.as_slice();
     let is_complete = Box::pin(self.set_up_meeting_chat_with(id, invitees)).await?;
     let me = self.user_id();
+    let removed = self.removals_beside_space(id, removed)?;
     // Noted before anything can fail: the removal is finished later (`repair_dm_setups`), also
     // when this commit is lost or the app is closed. Somebody invited again isn't removed.
     let mut pending = self.pending_meeting_removals(id)?;
     pending.retain(|user| !invitees.contains(user));
     for user in removed {
-      if *user != me && !invitees.contains(user) && !pending.contains(user) {
-        pending.push(*user);
+      if user != me && !invitees.contains(&user) && !pending.contains(&user) {
+        pending.push(user);
       }
     }
     self.save_meeting_removals(id, &pending)?;
     self.apply_meeting_removals(id).await?;
     Ok(is_complete)
+  }
+
+  /// The users taken off a meeting's names who leave its group: in a space-wide meeting's chat not
+  /// those the space still invites (docs/calendar.md §6.5).
+  fn removals_beside_space(
+    &mut self,
+    id: ConversationId,
+    removed: &[UserId],
+  ) -> Result<Vec<UserId>, CoreError> {
+    #[cfg(feature = "ui")]
+    if let Some(space) = super::calendar_meetings::space_of_meeting_chat(&self.store, id)? {
+      let mut leaving = Vec::new();
+      for user in removed {
+        if !self.space_member_in_chat(space, *user)? {
+          leaving.push(*user);
+        }
+      }
+      return Ok(leaving);
+    }
+    // Without the calendar no meetings are held, so no chat is known as a space-wide meeting's.
+    #[cfg(not(feature = "ui"))]
+    let _ = id;
+    Ok(removed.to_vec())
+  }
+
+  /// Whether the meetings this device holds name `id` as a space-wide meeting's chat.
+  fn is_space_meeting_chat(&self, id: ConversationId) -> Result<bool, CoreError> {
+    #[cfg(feature = "ui")]
+    return Ok(super::calendar_meetings::space_of_meeting_chat(&self.store, id)?.is_some());
+    #[cfg(not(feature = "ui"))]
+    {
+      let _ = id;
+      Ok(false)
+    }
+  }
+
+  /// Whether the meetings this device holds name `id` as the chat of a space-wide meeting still to
+  /// come (docs/calendar.md §6.5).
+  pub(super) fn is_upcoming_space_meeting_chat(&self, id: ConversationId) -> Result<bool, CoreError> {
+    #[cfg(feature = "ui")]
+    return super::calendar_meetings::is_upcoming_space_meeting_chat(&self.store, id, self.now_ms());
+    #[cfg(not(feature = "ui"))]
+    {
+      let _ = id;
+      Ok(false)
+    }
   }
 
   /// Removes the users the organizer took off a meeting's invitee list from the encryption group,
@@ -3650,9 +3699,36 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     }
     if let Some(vouched) = maybe_vouched {
       // The admitters the organizer signed let guests in besides (#1103).
+      let admitters = self.meeting_admitters_at(conversation, at_ms)?;
+      // A space-wide meeting's chat (docs/calendar.md §6.5): anybody the signed roster doesn't
+      // vouch for comes in only by an admitter or a verified host, never as a joiner of the space.
+      if is_meeting_by_server && self.is_space_meeting_chat(conversation)? {
+        let roster_members = workspace
+          .roster
+          .members
+          .iter()
+          .map(|member| member.user_id)
+          .chain(workspace.roster.provider_marks.keys().copied())
+          .filter(|user| workspace.vouches_for_member(*user));
+        let letting_in = admitters
+          .iter()
+          .copied()
+          .chain(super::meeting_hosts::meeting_host_users(
+            &self.store,
+            conversation,
+            &workspace,
+            self.meeting_time(at_ms),
+          )?)
+          .chain(super::meeting_hosts::own_organizer(
+            &self.store,
+            self.account.user_id,
+            conversation,
+          )?);
+        authority = authority.for_space_meeting(roster_members, letting_in);
+      }
       authority = authority
         .for_meeting_chat(vouched)
-        .with_meeting_admitters(self.meeting_admitters_at(conversation, at_ms)?);
+        .with_meeting_admitters(admitters);
     }
     Ok(authority)
   }

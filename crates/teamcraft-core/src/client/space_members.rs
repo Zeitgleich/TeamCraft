@@ -267,9 +267,10 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     self.admin_remove_member(conversation, user).await
   }
 
-  /// Removes the users a space's members group has left over (in the encryption group, no longer on
-  /// the server's list, confirmed twice): what a space admin's removal or demotion leaves, which
-  /// only a workspace owner's or admin's signature takes out (crypto review 2, point 4). Runs on
+  /// Removes the users a space's members group, or an upcoming space-wide meeting's chat, has left
+  /// over (in the encryption group, no longer on the server's list, confirmed twice): what a space
+  /// admin's removal or demotion leaves, which only a workspace owner's or admin's signature takes
+  /// out (crypto review 2, point 4). Runs on
   /// every such device in the group; a failure stays for the next check.
   pub(crate) async fn remove_space_member_leftovers(
     &mut self,
@@ -277,7 +278,12 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     users: &[UserId],
   ) -> Result<(), CoreError> {
     let me = self.account.user_id;
-    if users.is_empty() || !self.is_space_members_group(conversation)? || !self.workspace()?.is_admin(me) {
+    // An upcoming space-wide meeting's chat too: who left the space or became a guest leaves its
+    // group (docs/calendar.md §6.5); the server takes them off its list there for the meeting's
+    // space, so two fresh lists agree only on such people (or on anybody else gone from the chat).
+    let is_followed =
+      self.is_space_members_group(conversation)? || self.is_upcoming_space_meeting_chat(conversation)?;
+    if users.is_empty() || !is_followed || !self.workspace()?.is_admin(me) {
       return Ok(());
     }
     for user in users.iter().copied().filter(|user| *user != me) {

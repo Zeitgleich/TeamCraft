@@ -13,6 +13,12 @@
 //!   organizer is a member of the space who isn't a guest: vouched for by the signed roster and in
 //!   the space's members group as this device holds it (crypto review of #2544, point 7). The
 //!   server's word alone never puts a stranger's meeting into a member's calendar.
+//! - **Their chats** are ordinary meeting chats (docs/calendar.md §6.5). While such a meeting is
+//!   upcoming, the organizer's or a host's device adds the space's joiners to its group
+//!   ([`Client::add_space_meeting_joiners`]): only users the signed roster vouches for and, where
+//!   this device holds the space's members group, who are in it; never on the server's list alone.
+//!   Every member's app holds each add commit in such a chat to the same rule
+//!   ([`space_of_meeting_chat`], `trust`). Leavers go with the leftover check (`space_members`).
 
 use std::collections::BTreeSet;
 
@@ -23,8 +29,8 @@ use teamcraft_client_api::calendar::view::{
   OccurrenceView, RangeQuery, ShowAsView, WriteState,
 };
 use teamcraft_proto::{
-  CalendarEventId, CalendarId, CalendarKind, Id as _, ListMeetingsQuery, MeetingId, MeetingResponse,
-  MeetingStatus, RsvpStatus, UnixMillis, UserId,
+  CalendarEventId, CalendarId, CalendarKind, ConversationId, Id as _, ListMeetingsQuery, MeetingId,
+  MeetingResponse, MeetingStatus, RsvpStatus, SpaceId, UnixMillis, UserId,
 };
 
 use super::Client;
@@ -73,6 +79,86 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     records::put_json(&self.store, Table::SyncState, MEETINGS_KEY, &held)?;
     calendar_store::note_changed(&self.store)?;
     Ok(true)
+  }
+
+  /// docs/calendar.md §6.5: on the organizer's and the hosts' devices, adds the joiners of the
+  /// invited space to the groups of the upcoming space-wide meetings (after each read of the
+  /// meetings). Joiners are the users the server lists in the meeting's chat whom the signed roster
+  /// vouches for and, where this device holds the space's members group, who are in it; anybody
+  /// else waits. A chat that fails doesn't stop the others.
+  pub async fn add_space_meeting_joiners(&mut self) -> Result<(), CoreError> {
+    let now = self.now_ms();
+    let held: HeldMeetings =
+      records::get_json(&self.store, Table::SyncState, MEETINGS_KEY)?.unwrap_or_default();
+    let mut chats = BTreeSet::new();
+    for meeting in held
+      .meetings
+      .iter()
+      .filter(|meeting| is_upcoming_space_meeting(meeting, now))
+    {
+      let Some(space) = meeting.maybe_invited_space else {
+        continue;
+      };
+      if self.hosts_meeting_chat(meeting, now)? {
+        chats.insert((meeting.conversation_id, space));
+      }
+    }
+    for (chat, space) in chats {
+      if let Err(error) = self.add_space_joiners_to(chat, space).await {
+        tracing::debug!(conversation_id = %chat, %error, "space joiners wait for the next round");
+      }
+    }
+    Ok(())
+  }
+
+  /// The users of the space a space-wide meeting's chat may hold besides those named: vouched for
+  /// by the signed roster, and in the space's members group where this device holds it. Also what
+  /// an edit of the named invitees leaves in the group.
+  pub(crate) fn space_member_in_chat(&mut self, space: SpaceId, user: UserId) -> Result<bool, CoreError> {
+    if !self.workspace()?.vouches_for_member(user) {
+      return Ok(false);
+    }
+    match self.space_members_group(space)? {
+      Some(group) if self.has_group(group)? => Ok(self.group_users(group)?.contains(&user)),
+      _ => Ok(true),
+    }
+  }
+
+  /// Whether this device's user organizes the meeting or hosts it by the verified host list.
+  fn hosts_meeting_chat(&mut self, meeting: &MeetingResponse, now: i64) -> Result<bool, CoreError> {
+    let me = self.user_id();
+    if meeting.organizer_user_id == me {
+      return Ok(true);
+    }
+    let workspace = self.workspace()?;
+    let hosts = super::meeting_hosts::meeting_host_users(
+      &self.store,
+      meeting.conversation_id,
+      &workspace,
+      self.meeting_time(now),
+    )?;
+    Ok(hosts.contains(&me))
+  }
+
+  /// [`Self::add_space_meeting_joiners`] for one chat, once its group is on this device.
+  async fn add_space_joiners_to(&mut self, chat: ConversationId, space: SpaceId) -> Result<(), CoreError> {
+    if !self.has_group(chat)? {
+      return Ok(());
+    }
+    let listed = self.api.list_members(chat).await?;
+    let mut everyone = self.group_users(chat)?;
+    let mut is_joined = false;
+    for member in listed.members {
+      let user = member.user.id;
+      if !everyone.contains(&user) && self.space_member_in_chat(space, user)? {
+        everyone.push(user);
+        is_joined = true;
+      }
+    }
+    if is_joined {
+      Box::pin(self.set_up_meeting_chat_with(chat, &everyone)).await?;
+    }
+    Ok(())
   }
 
   /// The meetings mark (`LiveMarks::meetings`): moves with every `meeting_update`.
@@ -133,7 +219,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
 
   /// Whether this device can believe the listed meeting is the user's: any meeting of people by
   /// name, and a space-wide one only while its organizer is vouched for by the signed roster and,
-  /// where this device is in the space's members group, a member of that group.
+  /// where this device is in the space's members group, a member of that group. Its chat is a
+  /// meeting chat of its own, never a members group.
   fn is_believable_meeting(&mut self, meeting: &MeetingResponse) -> Result<bool, CoreError> {
     let Some(space) = meeting.maybe_invited_space else {
       return Ok(true);
@@ -142,9 +229,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     if !self.workspace()?.vouches_for_member(organizer) {
       return Ok(false);
     }
-    // The chat of a space-wide meeting is the space's members group, nothing else.
     let maybe_group = self.space_members_group(space)?;
-    if maybe_group.is_some_and(|group| group != meeting.conversation_id) {
+    if maybe_group == Some(meeting.conversation_id) {
       return Ok(false);
     }
     match maybe_group {
@@ -186,6 +272,47 @@ pub fn meeting_occurrences(
       .map(|meeting| invitation_occurrence(meeting, calendar, me))
       .collect(),
   )
+}
+
+/// The space a space-wide meeting's chat invites, as the meetings this device holds name it: its
+/// group's add commits are held to the space's rule (docs/calendar.md §6.5). `None` for any other
+/// chat, also when no listed meeting names it.
+pub(crate) fn space_of_meeting_chat(
+  store: &impl LocalStore,
+  conversation: ConversationId,
+) -> Result<Option<SpaceId>, CoreError> {
+  let held: HeldMeetings = records::get_json(store, Table::SyncState, MEETINGS_KEY)?.unwrap_or_default();
+  Ok(
+    held
+      .meetings
+      .iter()
+      .filter(|meeting| meeting.conversation_id == conversation)
+      .find_map(|meeting| meeting.maybe_invited_space),
+  )
+}
+
+/// Whether `conversation` is the chat of a space-wide meeting still to come at `now_ms`, as the
+/// meetings this device holds say: its leftovers are taken out like a members group's
+/// (docs/calendar.md §6.5).
+pub(crate) fn is_upcoming_space_meeting_chat(
+  store: &impl LocalStore,
+  conversation: ConversationId,
+  now_ms: i64,
+) -> Result<bool, CoreError> {
+  let held: HeldMeetings = records::get_json(store, Table::SyncState, MEETINGS_KEY)?.unwrap_or_default();
+  Ok(
+    held
+      .meetings
+      .iter()
+      .any(|meeting| meeting.conversation_id == conversation && is_upcoming_space_meeting(meeting, now_ms)),
+  )
+}
+
+/// Whether a listed meeting is space-wide and still to come: scheduled, and a series or not over.
+fn is_upcoming_space_meeting(meeting: &MeetingResponse, now_ms: i64) -> bool {
+  meeting.maybe_invited_space.is_some()
+    && meeting.status == MeetingStatus::Scheduled
+    && (meeting.maybe_recurrence.is_some() || meeting.ends_at.0 > now_ms)
 }
 
 /// The entry ID of a meeting kept from an invitation: the same on every device of the user, so
