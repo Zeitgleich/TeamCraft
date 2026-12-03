@@ -1299,6 +1299,29 @@ fn only_conversation_read(query: &ChatQuery) -> Option<ConversationId> {
   }
 }
 
+/// The one conversation a query reads its answer from the core's store for, besides what every
+/// conversation's screen may read (people, spaces): asked again only when that conversation's
+/// screen number moved (`SnapshotChanges::maybe_view_moves`, issue #2533). Answers with state
+/// outside the store (older history on its way, a draft's files, a link preview being fetched)
+/// are not among them.
+fn view_read(query: &ChatQuery) -> Option<ConversationId> {
+  match query {
+    ChatQuery::MessageExtras { conversation, .. }
+    | ChatQuery::PinnedMessages { conversation }
+    | ChatQuery::UnseenReactions { conversation }
+    | ChatQuery::NewestMessage { conversation }
+    | ChatQuery::FirstUnread { conversation }
+    | ChatQuery::MembershipIssues { conversation }
+    | ChatQuery::MentionableGroups { conversation }
+    | ChatQuery::Draft { conversation, .. }
+    | ChatQuery::DraftReply { conversation }
+    | ChatQuery::ConversationFiles { conversation }
+    | ChatQuery::ConversationLinks { conversation, .. }
+    | ChatQuery::ConversationFilesPage { conversation, .. } => Some(*conversation),
+    _ => None,
+  }
+}
+
 /// Drops the idle answers read longest ago while more than [`MAX_HELD_ROW_ANSWERS`] are held: down to
 /// three quarters of it, so the sort runs once per few hundred new answers, not on every one.
 fn evict_idle_answers(answers: &mut HashMap<String, Slot>, now_ms: f64) {
@@ -1698,6 +1721,7 @@ impl RemoteChat {
   /// changed (they read more than the snapshot).
   fn plan_refresh(&self, changes: SnapshotChanges, now_ms: f64) -> RefreshPlan {
     let mut plan = RefreshPlan::default();
+    let maybe_view_moves = changes.maybe_view_moves.clone();
     let applied = {
       let mut mirror = self.mirror.borrow_mut();
       let mirror = &mut *mirror;
@@ -1775,6 +1799,19 @@ impl RemoteChat {
           .as_ref()
           .and_then(only_conversation_read)
           .is_some_and(|conversation| !applied.touches(conversation))
+      {
+        continue;
+      }
+      // An answer from one conversation's records changes only when its screen's number moved
+      // (#2533): a busy channel elsewhere no longer asks the open one's extras, pins and unseen
+      // reactions again on every message. A core that can't tell (`None`) asks everything again.
+      if slot.maybe_answer.is_some()
+        && !slot.is_loading
+        && let Some(moves) = &maybe_view_moves
+        && maybe_query
+          .as_ref()
+          .and_then(view_read)
+          .is_some_and(|conversation| !moves.touches(conversation) && !applied.touches(conversation))
       {
         continue;
       }
@@ -5288,6 +5325,8 @@ mod tests {
     }
 
     mod requery {
+      use teamcraft_client_api::snapshot_changes::ViewMoves;
+
       use super::*;
 
       #[test]
@@ -5378,6 +5417,65 @@ mod tests {
           conversation: id_from_raw(7)
         }));
         assert!(is_stale(&ChatQuery::Activity));
+      }
+
+      /// A busy channel elsewhere: the open conversation's extras, pins and unseen reactions keep
+      /// their answers (#2533). They are asked again when its screen moved, when every screen
+      /// did, and whenever the core can't tell.
+      #[test]
+      fn an_answer_from_one_conversation_is_asked_again_only_when_its_screen_moved() {
+        let (open, busy) = (id_from_raw(7), id_from_raw(8));
+        let asked = |maybe_moves: Option<ViewMoves>| -> Vec<ConversationId> {
+          let backend = backend();
+          for conversation in [open, busy] {
+            insert_answer(
+              &backend,
+              ChatQuery::MessageExtras {
+                conversation,
+                messages: vec![id_from_raw(70)],
+              },
+            );
+            insert_answer(&backend, ChatQuery::PinnedMessages { conversation });
+          }
+          let plan = backend.plan_refresh(
+            SnapshotChanges {
+              maybe_view_moves: maybe_moves,
+              ..SnapshotChanges::default()
+            },
+            10_000.0,
+          );
+          let mut asked: Vec<ConversationId> = plan
+            .queries
+            .into_iter()
+            .filter_map(|(_, query)| view_read(&query))
+            .collect();
+          asked.sort();
+          asked
+        };
+        let moved = |conversations: Vec<ConversationId>, is_everything| {
+          Some(ViewMoves {
+            is_everything,
+            conversations,
+          })
+        };
+
+        assert_eq!(asked(moved(vec![busy], false)), [busy, busy]);
+        assert_eq!(asked(moved(Vec::new(), false)), []);
+        assert_eq!(asked(moved(Vec::new(), true)), [open, open, busy, busy]);
+        assert_eq!(asked(None), [open, open, busy, busy]);
+      }
+
+      fn insert_answer(backend: &RemoteChat, query: ChatQuery) {
+        backend.answers.borrow_mut().insert(
+          serde_json::to_string(&query).unwrap(),
+          Slot {
+            maybe_query: Some(query),
+            maybe_answer: Some(ChatAnswer::Flag { value: false }),
+            is_used: true,
+            maybe_asked_ms: Some(0.0),
+            ..Slot::default()
+          },
+        );
       }
 
       fn insert_guest_flag(backend: &RemoteChat, conversation: ConversationId) {

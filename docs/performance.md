@@ -3149,6 +3149,30 @@ from GlitchTip did not appear on this fresh store; the new lifecycle lines are t
 in the field. On a desktop (`dev_stack::send_stays_instant_while_a_busy_channel_syncs`, 20–60
 messages a second) `act` stayed below 31 ms before and after.
 
+### The open conversation under a busy channel elsewhere (issues #2533, #2534)
+
+After #2530 a busy channel still cost the phones work it didn't need to:
+
+- **Re-reads of the open conversation.** Android's conversation screen read its tail, extras,
+  snapshot, older history, pins and unseen reactions again on every change of the store, whichever
+  conversation changed: about once a second under a logging channel elsewhere, each answer JSON that
+  the app decoded (about 15 MB/s of garbage on a OnePlus 5T). The core now keeps a number per
+  conversation and a shared one (`ViewRevisions`, `store/view_revisions.rs`) that every committed
+  write moves: the written conversation's when the record belongs to one, the shared one for
+  people, spaces and anything it can't place, nothing for records no screen reads (MLS state, the
+  search index, the sidebar's tallies, the sync cursors). The screen asks for its conversation's
+  pair (`conversation_revision`, a getter over memory) and reads again only when it moved; a few
+  small records outside the store (key catch-up, calls, join requests, older history while it is
+  on its way) are read on every change. Desktop and web asked the open conversation's extras, pins
+  and unseen reactions again about once a second for the same reason; the snapshot changes now say
+  whose numbers moved, and those answers are asked again only for them.
+- **The search index on the engine thread.** Its step (indexing, commit, merges, save) ran on the
+  engine thread for about a second. It runs on a thread of its own with a read connection that
+  writes through the writer; the save drops the handled queue records in groups of 128 after the
+  manifest names the files (one group held the store 1.8 s), and the thread keeps its copy of the
+  index between the paced steps instead of decrypting every file again each minute; it lets it go
+  after five idle minutes.
+
 ### Search on a large workspace (issue #154)
 
 Every search used to read every stored message, build a tantivy index of them in memory (with a

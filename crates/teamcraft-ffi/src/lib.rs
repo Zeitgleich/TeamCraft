@@ -149,13 +149,13 @@ pub use text_preview::{
 use tokio::sync::mpsc;
 pub use types::{
   AccountState, AppActivity, AppConfig, BrandAccent, BrandLinks, ConnectionState, ConversationItem,
-  ConversationKind, ConversationOutboxItem, EmojiSuggestion, FirstSyncItem, FirstSyncStageItem,
-  GroupMentionReachItem, KeyCatchUpItem, LeaveChoice, LinkPlatform, LinkRequestItem, LoginBrand,
-  MentionSettings, MentionableGroupItem, MentionableGroupKindItem, NetworkInterception, NetworkProxy,
-  NotificationAttachmentKind, NotificationContent, NotificationContentSettings, NotificationGap,
-  NotificationSuppression, NotifiedConversation, NotifiedMessage, OrgRecoveryStart, PendingWorkItem,
-  Presence, PushDiagnosticsInfo, PushNotification, PushNotificationKind, PushService, SegmentPrefetchMode,
-  SegmentPrefetchResult, SpaceMenuItem, StoreProblem, TestPushOutcome, TestPushResult,
+  ConversationKind, ConversationOutboxItem, ConversationRevision, EmojiSuggestion, FirstSyncItem,
+  FirstSyncStageItem, GroupMentionReachItem, KeyCatchUpItem, LeaveChoice, LinkPlatform, LinkRequestItem,
+  LoginBrand, MentionSettings, MentionableGroupItem, MentionableGroupKindItem, NetworkInterception,
+  NetworkProxy, NotificationAttachmentKind, NotificationContent, NotificationContentSettings,
+  NotificationGap, NotificationSuppression, NotifiedConversation, NotifiedMessage, OrgRecoveryStart,
+  PendingWorkItem, Presence, PushDiagnosticsInfo, PushNotification, PushNotificationKind, PushService,
+  SegmentPrefetchMode, SegmentPrefetchResult, SpaceMenuItem, StoreProblem, TestPushOutcome, TestPushResult,
 };
 
 /// A decline the network lost is sent again after 1, 2, 4 and 8 s: within the ring's 30 s (#2500).
@@ -417,6 +417,29 @@ impl TeamCraft {
   /// [`EventListener::on_change`].
   pub fn connection_state(&self) -> ConnectionState {
     self.connection.get().into()
+  }
+
+  /// Where what `conversation_id`'s screen reads stands (issue #2533): its messages, their
+  /// reactions, files and receipts, pins, unseen reactions, older history, names. After a change
+  /// ([`EventListener::on_change`]) the open conversation reads again only when this differs from
+  /// what its last pass read at: a busy channel elsewhere no longer makes it read everything again.
+  /// A cheap getter over memory; it never waits. An error (the engine stopped or is opening): read
+  /// as before.
+  pub fn conversation_revision(
+    &self,
+    conversation_id: String,
+  ) -> Result<ConversationRevision, TeamCraftError> {
+    let conversation = engine::parse_id(&conversation_id)?;
+    // Only while nobody holds the slot to open the engine again: that waits for the old threads.
+    let views = match self.threads.try_read() {
+      Ok(slot) => match &*slot {
+        EngineSlot::Open(threads) => threads.reads.views().clone(),
+        EngineSlot::Unreadable => return Err(unreadable_store()),
+        EngineSlot::Suspended(_) => return Err(TeamCraftError::EngineStopped),
+      },
+      Err(_) => return Err(TeamCraftError::EngineStopped),
+    };
+    Ok(views.of(conversation).into())
   }
 
   /// What the user does with the app, for presence (issue #472): `Foreground` when the app comes

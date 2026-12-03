@@ -113,6 +113,7 @@ import uniffi.teamcraft_ffi.CheckedServer
 import uniffi.teamcraft_ffi.ConnectionState
 import uniffi.teamcraft_ffi.ConversationItem
 import uniffi.teamcraft_ffi.ConversationKind
+import uniffi.teamcraft_ffi.ConversationRevision
 import uniffi.teamcraft_ffi.CreateOutcome
 import de.zeitgleich.teamcraft.ui.forms.AddPeopleFailure
 import de.zeitgleich.teamcraft.ui.forms.CreateResult
@@ -934,6 +935,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
   /** How far the first sync of a newly set up device is; `null` when none runs. */
   suspend fun firstSync(): FirstSyncItem? = read { firstSync() }
+
+  /**
+   * Where what [conversationId]'s screen reads stands (#2533): it reads again only when this moved.
+   * `null` when the core can't tell now (opening, stopped): the screen reads again then.
+   */
+  suspend fun conversationRevision(conversationId: String): ConversationRevision? =
+    try {
+      graph.core.core().conversationRevision(conversationId)
+    } catch (failure: CancellationException) {
+      throw failure
+    } catch (failure: Exception) {
+      null
+    }
 
   /** How far conversations waiting for message keys have caught up (issue #888); `null` while none waits. */
   suspend fun keyCatchUp(): KeyCatchUpItem? = read { keyCatchUp() }

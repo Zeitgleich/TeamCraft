@@ -1,0 +1,242 @@
+//! The local search index brought up to date on a thread of its own (issue #2534).
+//!
+//! A step of the indexer ([`SearchIndexer::step`]: tantivy's indexing, its commit and merges, and
+//! the save's groups of writes) took about a second on a phone, p95 1.8 s, and ran on the client's
+//! thread: the sync loop and every engine job waited for it. The step only needs the store, so a
+//! host that can give it a view of the store of its own (a read connection that writes through the
+//! writer, like the app's read lanes) runs it here: the client's upkeep only wakes the thread
+//! ([`crate::Client::index_search_step`]), and the thread works through the queue in steps. The
+//! steps write in small groups (issue #1967, [`crate::search_index`]), so the engine's own groups
+//! come in between; the indexing itself holds no group at all.
+//!
+//! The thread keeps its copy of the index in memory between the paced steps (reading it back
+//! decrypts every file of the index), and gives it back once it had nothing to do for
+//! [`IDLE_RELEASE`]. It ends once the handle is dropped, after the step it is in.
+
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
+use std::time::Duration;
+
+use crate::search_index::SearchIndexer;
+use crate::store::LocalStore;
+
+/// How long the thread keeps its copy of the index without work: longer than the upkeep's pace of a
+/// minute, so a channel that keeps getting messages doesn't read it back every time.
+const IDLE_RELEASE: Duration = Duration::from_secs(300);
+
+/// The handle on the indexing thread; dropping it ends the thread.
+#[derive(Debug)]
+pub struct SearchIndexThread {
+  /// Room for one wake: one that waits already covers the next.
+  wake: SyncSender<()>,
+}
+
+impl SearchIndexThread {
+  /// Starts the thread over `store`, indexing at most `budget` messages per step. `keep` is held
+  /// for as long as the thread runs and dropped when it ends (a host's note that a thread still has
+  /// the store open).
+  pub fn start<S, K>(store: S, budget: usize, keep: K) -> std::io::Result<Self>
+  where
+    S: LocalStore + Send + 'static,
+    K: Send + 'static,
+  {
+    Self::start_with(store, budget, keep, |_| {})
+  }
+
+  /// Asks the thread to index what waits. Never waits.
+  pub fn request(&self) {
+    match self.wake.try_send(()) {
+      // A wake waits already: the thread looks at the whole queue anyway.
+      Ok(()) | Err(TrySendError::Full(())) => {},
+      Err(TrySendError::Disconnected(())) => tracing::debug!("the search index thread has ended"),
+    }
+  }
+
+  fn start_with<S, K>(
+    store: S,
+    budget: usize,
+    keep: K,
+    #[cfg_attr(not(test), allow(unused_variables))] observe: impl Fn(Observed) + Send + 'static,
+  ) -> std::io::Result<Self>
+  where
+    S: LocalStore + Send + 'static,
+    K: Send + 'static,
+  {
+    let (wake, woken) = mpsc::sync_channel(1);
+    std::thread::Builder::new()
+      .name("teamcraft-search-index".into())
+      .spawn(move || {
+        let _keep = keep;
+        run(&store, &woken, budget, &observe);
+      })?;
+    Ok(Self { wake })
+  }
+}
+
+/// What [`run`] reports to an observer (tests): a step begins, or the queue is done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Observed {
+  Stepping,
+  Done,
+}
+
+/// The thread: waits for a wake, then steps until the queue is done or the handle went.
+fn run(store: &impl LocalStore, woken: &Receiver<()>, budget: usize, observe: &dyn Fn(Observed)) {
+  let mut indexer = SearchIndexer::new();
+  loop {
+    let wake = if indexer.is_loaded() {
+      match woken.recv_timeout(IDLE_RELEASE) {
+        Ok(()) => Ok(()),
+        Err(RecvTimeoutError::Timeout) => {
+          indexer.release();
+          continue;
+        },
+        Err(RecvTimeoutError::Disconnected) => Err(()),
+      }
+    } else {
+      woken.recv().map_err(|_| ())
+    };
+    if wake.is_err() {
+      return;
+    }
+    loop {
+      observe(Observed::Stepping);
+      match indexer.step(store, budget) {
+        Ok(step) if step.is_done => break,
+        Ok(_) => {},
+        Err(error) => {
+          tracing::warn!(%error, "the local search index was not brought up to date");
+          indexer.release();
+          break;
+        },
+      }
+      // A backlog goes on step after step, unless the handle went meanwhile.
+      if matches!(woken.try_recv(), Err(TryRecvError::Disconnected)) {
+        return;
+      }
+    }
+    observe(Observed::Done);
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use std::sync::mpsc::Sender;
+  use std::sync::{Arc, Mutex};
+
+  use teamcraft_proto::{ClientMessageId, ConversationId};
+
+  use super::*;
+  use crate::search_index::read_pending;
+  use crate::store::tests::id;
+  use crate::store::{MemoryStore, Table, TrackedStore, write_group};
+
+  #[test]
+  fn waking_the_thread_never_waits_for_its_step() {
+    let store = TrackedStore::new(Arc::new(MemoryStore::new()));
+    queue_messages(&store, 50);
+    let (events, seen) = mpsc::channel();
+    let gate = Gate::closed();
+    let thread = SearchIndexThread::start_with(store.clone(), 10, (), {
+      let gate = gate.clone();
+      observed_by(events, move || gate.wait())
+    })
+    .unwrap();
+    thread.request();
+    assert_eq!(seen.recv().unwrap(), Observed::Stepping);
+
+    // The step is held: the engine's side goes on, wakes again and writes, none of it waiting.
+    for _ in 0..100 {
+      thread.request();
+    }
+    write_group(&store, || store.put(Table::Users, "1", b"{}")).unwrap();
+
+    gate.open();
+    wait_until_done(&seen);
+    assert!(read_pending(&store).unwrap().is_empty());
+  }
+
+  #[test]
+  fn a_backlog_is_worked_through_step_after_step() {
+    let store = TrackedStore::new(Arc::new(MemoryStore::new()));
+    queue_messages(&store, 95);
+    let (events, seen) = mpsc::channel();
+    let thread = SearchIndexThread::start_with(store.clone(), 10, (), observed_by(events, || {})).unwrap();
+    thread.request();
+    let steps = wait_until_done(&seen);
+    assert!(steps >= 10, "{steps} steps for 95 messages of 10 a step");
+    assert!(read_pending(&store).unwrap().is_empty());
+
+    // Later messages wait for the next wake.
+    queue_messages(&store, 3);
+    thread.request();
+    wait_until_done(&seen);
+    assert!(read_pending(&store).unwrap().is_empty());
+  }
+
+  #[test]
+  fn the_thread_ends_with_its_handle_and_lets_go_of_what_it_keeps() {
+    let store = TrackedStore::new(Arc::new(MemoryStore::new()));
+    let (kept, released) = mpsc::channel::<()>();
+    let thread = SearchIndexThread::start(store, 10, kept).unwrap();
+    drop(thread);
+    // The sender it kept goes with the thread.
+    assert!(released.recv().is_err());
+  }
+
+  /// Queues `count` messages of one conversation, as their writes do.
+  fn queue_messages(store: &impl LocalStore, count: usize) {
+    let conversation = id::<ConversationId>(7);
+    for _ in 0..count {
+      crate::search_index::queue_message(store, conversation, ClientMessageId::random()).unwrap();
+    }
+  }
+
+  /// Counts the steps until the thread says the queue is done.
+  fn wait_until_done(seen: &Receiver<Observed>) -> usize {
+    let mut steps = 0;
+    loop {
+      match seen.recv_timeout(Duration::from_secs(30)).unwrap() {
+        Observed::Stepping => steps += 1,
+        Observed::Done => return steps,
+      }
+    }
+  }
+
+  /// Reports to `events`; `before_step` runs as a step begins.
+  fn observed_by(
+    events: Sender<Observed>,
+    before_step: impl Fn() + Send + 'static,
+  ) -> impl Fn(Observed) + Send {
+    let events = Mutex::new(events);
+    move |observed| {
+      let _ = events.lock().unwrap().send(observed);
+      if matches!(observed, Observed::Stepping) {
+        before_step();
+      }
+    }
+  }
+
+  /// Holds the thread's first step until the test opens it.
+  #[derive(Clone)]
+  struct Gate(Arc<(Mutex<bool>, std::sync::Condvar)>);
+
+  impl Gate {
+    fn closed() -> Self {
+      Self(Arc::new((Mutex::new(false), std::sync::Condvar::new())))
+    }
+
+    fn wait(&self) {
+      let (open, changed) = &*self.0;
+      let mut is_open = open.lock().unwrap();
+      while !*is_open {
+        is_open = changed.wait(is_open).unwrap();
+      }
+    }
+
+    fn open(&self) {
+      let (open, changed) = &*self.0;
+      *open.lock().unwrap() = true;
+      changed.notify_all();
+    }
+  }
+}

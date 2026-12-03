@@ -53,6 +53,7 @@ mod sqlite_log;
 ))]
 mod sqlite_wipe;
 mod tracked;
+mod view_revisions;
 mod word_filter;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod write_queue;
@@ -84,6 +85,7 @@ pub use secret_vault::{Keystore, OsKeystore, SecretVault, SessionNote, TokenKind
 #[cfg(all(feature = "sqlcipher", not(target_arch = "wasm32")))]
 pub use sqlite::SqlCipherStore;
 pub use tracked::{DEFAULT_MESSAGE_CACHE_BYTES, RemovedRendition, StoreChanges, TrackedStore};
+pub use view_revisions::{ViewMovesSince, ViewRevision, ViewRevisions};
 pub use word_filter::WordProbe;
 
 use serde::{Deserialize, Serialize};
@@ -1042,6 +1044,9 @@ pub trait LocalStore {
     let _ = conversation;
     None
   }
+  /// Something the screens show changed outside the store (a transfer's progress): a store that
+  /// keeps the screens' numbers ([`ViewRevisions`], issue #2533) moves every screen's.
+  fn note_shown_change(&self) {}
   /// How far `conversation`'s feed was rewritten, kept with the messages: written in the same group
   /// as what it counts and still there after a restart, so what a reader derived from the feed and
   /// kept is checked against it. `None`: the store doesn't keep it (or its indexes aren't complete).
@@ -1554,6 +1559,10 @@ macro_rules! forward_local_store {
 
       fn message_revision(&self, conversation: ConversationId) -> Option<u64> {
         (**self).message_revision(conversation)
+      }
+
+      fn note_shown_change(&self) {
+        (**self).note_shown_change();
       }
 
       fn messages_at(

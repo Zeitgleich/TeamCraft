@@ -704,6 +704,10 @@ pub struct Client<A, S> {
   /// seldom touched.
   #[cfg(not(target_arch = "wasm32"))]
   search_indexer: Box<crate::search_index::SearchIndexer>,
+  /// The thread that runs the search index's steps instead, where the host gave it one (issue
+  /// #2534, [`Client::run_search_index_on`]).
+  #[cfg(not(target_arch = "wasm32"))]
+  maybe_search_thread: Option<crate::search_index_thread::SearchIndexThread>,
 }
 
 impl Default for ClientSettings {
@@ -926,6 +930,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       is_imported_history_paged: false,
       #[cfg(not(target_arch = "wasm32"))]
       search_indexer: Box::default(),
+      #[cfg(not(target_arch = "wasm32"))]
+      maybe_search_thread: None,
     };
     client.resume_first_sync()?;
     // The rest is the app's: it writes, and the app may be catching up next to this process (its
