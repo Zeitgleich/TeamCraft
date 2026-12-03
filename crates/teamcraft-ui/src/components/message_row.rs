@@ -8,7 +8,7 @@ use teamcraft_client_api::custom_emoji::jumbo_custom_count;
 use teamcraft_client_api::emoji::jumbo_emoji_count;
 use teamcraft_client_api::log::{LogEntry, log_entries};
 use teamcraft_client_api::model::{ConversationId, MessageSource};
-use teamcraft_client_api::send_state::{SendState, SendWait, SendWaitReason};
+use teamcraft_client_api::send_state::{MESSAGE_BLOCK_WINDOW_MS, SendState, SendWait, SendWaitReason};
 use teamcraft_client_api::upload_pill::UploadPill;
 use teamcraft_proto::HistoryPolicy;
 
@@ -41,8 +41,6 @@ use crate::state::{Overlay, use_app_state};
 use crate::stickers::StickerMessage;
 use crate::viewport::is_touch_primary;
 
-/// Messages by the same author closer together than this share one header.
-const GROUP_WINDOW_MS: i64 = 5 * 60_000;
 /// How long the pointer rests on a name before its hover card opens.
 const HOVER_CARD_DELAY: Duration = Duration::from_millis(450);
 /// Room the hover card needs; it opens above the name when there is less below.
@@ -1335,7 +1333,7 @@ fn is_grouped(message: &Message, maybe_prev: Option<&Message>) -> bool {
     // account's ID.
     && prev.maybe_source == message.maybe_source
     && prev.maybe_imported.as_ref().map(|mark| &mark.author) == message.maybe_imported.as_ref().map(|mark| &mark.author)
-    && message.sent_at - prev.sent_at < GROUP_WINDOW_MS
+    && message.sent_at - prev.sent_at < MESSAGE_BLOCK_WINDOW_MS
     && local_day(prev.sent_at) == local_day(message.sent_at)
 }
 
@@ -1503,7 +1501,7 @@ mod tests {
     let first = message(1, 1, 0);
     assert!(is_grouped(&message(2, 1, 60_000), Some(&first)));
     assert!(!is_grouped(&message(3, 2, 60_000), Some(&first)));
-    assert!(!is_grouped(&message(4, 1, GROUP_WINDOW_MS), Some(&first)));
+    assert!(!is_grouped(&message(4, 1, MESSAGE_BLOCK_WINDOW_MS), Some(&first)));
     assert!(!is_grouped(&first, None));
   }
 
