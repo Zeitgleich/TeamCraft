@@ -367,6 +367,30 @@ pub fn all_day_draft(day: Date, settings: &CalendarSettings) -> EntryDraft {
   draft
 }
 
+/// The same draft as a task due when the event would start (the quick form's kind switch): a
+/// timed start becomes the due time, an all-day one its first day.
+pub fn as_task(draft: &EntryDraft) -> EntryDraft {
+  let maybe_due = match &draft.maybe_timing {
+    Some(DraftTiming::Timed {
+      start, maybe_zone, ..
+    }) => Some(super::view::DraftTime::Time {
+      local: start.clone(),
+      maybe_zone: maybe_zone.clone(),
+    }),
+    Some(DraftTiming::AllDay { first_day, .. }) => Some(super::view::DraftTime::Date {
+      date: first_day.clone(),
+    }),
+    None => draft.maybe_due.clone(),
+  };
+  EntryDraft {
+    kind: EntryKindView::Task,
+    maybe_timing: None,
+    maybe_due,
+    show_as: ShowAsView::Free,
+    ..draft.clone()
+  }
+}
+
 /// The draft of an occurrence moved by a drag to start at `start_minute` on `day` (keeping its
 /// length) or resized to end at `end_minute`. Only the timing changes.
 pub fn moved_timing(draft: &EntryDraft, day: Date, start_minute: u32, end_minute: u32) -> EntryDraft {
@@ -895,5 +919,25 @@ mod tests {
         TaskGroup::Done
       );
     }
+  }
+
+  #[test]
+  fn as_task_keeps_the_start_as_due() {
+    let settings = CalendarSettings::default();
+    let day = jiff::civil::date(2026, 12, 4);
+    let timed = slot_draft(day, 600, 660, Some("Europe/Berlin".to_owned()), &settings);
+    let task = as_task(&timed);
+    assert_eq!(task.kind, EntryKindView::Task);
+    assert_eq!(task.maybe_timing, None);
+    assert!(
+      matches!(task.maybe_due, Some(super::super::view::DraftTime::Time { ref local, .. }) if local.starts_with("2026-12-04T10:00"))
+    );
+    let all_day = as_task(&all_day_draft(day, &settings));
+    assert_eq!(
+      all_day.maybe_due,
+      Some(super::super::view::DraftTime::Date {
+        date: "2026-12-04".to_owned()
+      })
+    );
   }
 }

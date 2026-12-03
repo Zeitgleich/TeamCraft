@@ -89,7 +89,6 @@ calendar-tasks-done = Done
 
 ## Quick create and editor
 calendar-title-placeholder = Add a title
-calendar-make-meeting = Make it a meeting
 calendar-more-options = More options
 calendar-save = Save
 calendar-edit = Edit entry
@@ -401,3 +400,13 @@ calendar-whole-team-empty = Calendars here are for everyone, such as holidays.
 calendar-mini-previous = Previous month
 calendar-mini-next = Next month
 calendar-week-column = Week
+
+## The quick form
+calendar-quick-kind = Kind
+calendar-kind-event = Event
+calendar-kind-meeting = Meeting
+calendar-kind-task = Task
+calendar-quick-title-placeholder = Add a title
+calendar-quick-due = due
+calendar-quick-meeting-hint = With a call and its own chat; invite people in the next step.
+calendar-quick-continue = Continue

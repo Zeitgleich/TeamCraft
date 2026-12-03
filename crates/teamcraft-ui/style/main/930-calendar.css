@@ -862,21 +862,58 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin: calc(var(--space-1) * -1) calc(var(--space-2) * -1) var(--space-1) 0;
+  gap: var(--space-2);
+  margin: calc(var(--space-1) * -1) calc(var(--space-2) * -1) 0 0;
 }
 
-.cal-quick-head h2 {
-  margin: 0;
-  font-size: var(--text-md);
-  font-weight: var(--weight-semibold);
-}
-
+/* The title as the card's headline: large, no box, a line that takes the accent while typing. */
 .cal-quick-title {
-  font-size: var(--text-md);
+  width: 100%;
+  margin-top: var(--space-1);
+  padding: 4px 0 6px;
+  border: 0;
+  border-bottom: 1.5px solid var(--border-strong, var(--border));
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 1.25rem;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  outline: none;
 }
 
-.cal-quick .field {
-  margin-top: var(--space-1);
+.cal-quick-title:focus-visible,
+.cal-quick-title:focus {
+  border-bottom-color: var(--accent);
+}
+
+.cal-quick-title[aria-invalid="true"] {
+  border-bottom-color: var(--danger);
+}
+
+.cal-quick .field-error:empty {
+  display: none;
+}
+
+/* Rows with their icon in one column, as in the details card. */
+.cal-quick-row {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 32px;
+  font-size: var(--text-sm);
+}
+
+.cal-quick-row > svg {
+  width: 18px;
+  height: 18px;
+  color: var(--text-muted);
+}
+
+.cal-quick-row select {
+  width: 100%;
 }
 
 .cal-quick .modal-foot {
@@ -884,14 +921,6 @@
   margin-top: var(--space-2);
   padding: 0;
 }
-
-.cal-quick-when {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  font-size: var(--text-sm);
-}
-
 
 /* ---- Editor ---- */
 

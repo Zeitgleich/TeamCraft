@@ -19,6 +19,7 @@ use crate::components::calendar_view::{
   occurrence_label, occurrence_title, set_view,
 };
 use crate::components::icons::{Icon, IconName};
+use crate::components::sliding_indicator::SlidingIndicator;
 use crate::feedback::PendingAction;
 use crate::i18n::use_i18n;
 use crate::state::use_app_state;
@@ -440,7 +441,7 @@ pub fn QuickCreateCard(draft: EntryDraft) -> impl IntoView {
   let ctx = expect_context::<CalendarCtx>();
   let title = RwSignal::new(String::new());
   let calendar = RwSignal::new(ctx.default_calendar());
-  let is_meeting = RwSignal::new(false);
+  let kind = RwSignal::new(QuickKind::Event);
   let is_refused = RwSignal::new(false);
   let pending = PendingAction::new();
   let draft = StoredValue::new(draft);
@@ -471,6 +472,9 @@ pub fn QuickCreateCard(draft: EntryDraft) -> impl IntoView {
   });
   let current = move || {
     let mut current = draft.get_value();
+    if kind.get_untracked() == QuickKind::Task {
+      current = teamcraft_client_api::calendar::screen::as_task(&current);
+    }
     current.title = title.get_untracked();
     current
   };
@@ -480,13 +484,13 @@ pub fn QuickCreateCard(draft: EntryDraft) -> impl IntoView {
       EditorOpen::New {
         draft: Box::new(current()),
         maybe_calendar: calendar.get_untracked(),
-        is_meeting: is_meeting.get_untracked(),
+        is_meeting: kind.get_untracked() == QuickKind::Meeting,
       },
     );
   };
   let save = move |ev: leptos::ev::SubmitEvent| {
     ev.prevent_default();
-    if is_meeting.get_untracked() {
+    if kind.get_untracked() == QuickKind::Meeting {
       // A meeting needs its invitees: on in the full editor.
       more(());
       return;
@@ -541,7 +545,18 @@ pub fn QuickCreateCard(draft: EntryDraft) -> impl IntoView {
         }
       >
         <header class="cal-quick-head">
-          <h2 id="cal-quick-title">{move || i18n.t("calendar-new-event")}</h2>
+          <h2 id="cal-quick-title" class="visually-hidden">{move || i18n.t(kind.get().title_key())}</h2>
+          <div class="segmented" role="group" aria-label=move || i18n.t("calendar-quick-kind")>
+            <SlidingIndicator />
+            {QuickKind::ALL
+              .into_iter()
+              .map(|option| view! {
+                <button type="button" aria-pressed=move || (kind.get() == option).to_string() on:click=move |_| kind.set(option)>
+                  {move || i18n.t(option.label_key())}
+                </button>
+              })
+              .collect_view()}
+          </div>
           <button type="button" class="icon-btn" aria-label=move || i18n.t("close") title=move || i18n.t("close") on:click=move |_| ctx.quick.set(None)>
             <Icon name=IconName::Close />
           </button>
@@ -549,9 +564,9 @@ pub fn QuickCreateCard(draft: EntryDraft) -> impl IntoView {
         <label class="visually-hidden" for="cal-quick-name">{move || i18n.t("calendar-field-title")}</label>
         <input
           id="cal-quick-name"
-          class="input cal-quick-title"
+          class="cal-quick-title"
           autofocus
-          placeholder=move || i18n.t("calendar-title-placeholder")
+          placeholder=move || i18n.t("calendar-quick-title-placeholder")
           aria-invalid=move || is_refused.get().then_some("true")
           aria-describedby=move || is_refused.get().then_some("cal-quick-name-error")
           prop:value=move || title.get()
@@ -561,27 +576,62 @@ pub fn QuickCreateCard(draft: EntryDraft) -> impl IntoView {
           }
         />
         <p class="field-error" id="cal-quick-name-error">{move || is_refused.get().then(|| i18n.t("calendar-error-title"))}</p>
-        <p class="cal-quick-when muted-text">
+        <div class="cal-quick-row">
           <Icon name=IconName::Clock />
-          <span>{move || when.get()}</span>
-        </p>
-        <label class="field">
-          <span>{move || i18n.t("calendar-field-calendar")}</span>
+          <span>
+            {move || when.get()}
+            {move || (kind.get() == QuickKind::Task).then(|| view! { <span class="muted-text">{format!(" · {}", i18n.t("calendar-quick-due"))}</span> })}
+          </span>
+        </div>
+        {move || (kind.get() == QuickKind::Meeting).then(|| view! {
+          <div class="cal-quick-row muted-text">
+            <Icon name=IconName::Video />
+            <span>{i18n.t("calendar-quick-meeting-hint")}</span>
+          </div>
+        })}
+        <div class="cal-quick-row">
+          <Icon name=IconName::Calendar />
+          <label class="visually-hidden" for="cal-quick-calendar">{move || i18n.t("calendar-field-calendar")}</label>
           <CalendarSelect calendars=writable chosen=calendar id="cal-quick-calendar" />
-        </label>
-        <label class="checkbox">
-          <input type="checkbox" prop:checked=move || is_meeting.get() on:change=move |ev| is_meeting.set(event_target_checked(&ev)) />
-          <span>{move || i18n.t("calendar-make-meeting")}</span>
-        </label>
+        </div>
         <div class="modal-foot cal-quick-actions">
           <button type="button" class="btn" on:click=more>{move || i18n.t("calendar-more-options")}</button>
           <span class="grow"></span>
           <button type="submit" class="btn btn-primary" prop:disabled=move || pending.is_pending()>
-            {move || i18n.t("calendar-save")}
+            {move || i18n.t(if kind.get() == QuickKind::Meeting { "calendar-quick-continue" } else { "calendar-save" })}
           </button>
         </div>
       </form>
     </div>
+  }
+}
+
+/// What the quick form makes: an event, a meeting (finished in the editor, which takes its
+/// invitees) or a task due when the event would start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QuickKind {
+  Event,
+  Meeting,
+  Task,
+}
+
+impl QuickKind {
+  const ALL: [Self; 3] = [Self::Event, Self::Meeting, Self::Task];
+
+  fn label_key(self) -> &'static str {
+    match self {
+      Self::Event => "calendar-kind-event",
+      Self::Meeting => "calendar-kind-meeting",
+      Self::Task => "calendar-kind-task",
+    }
+  }
+
+  fn title_key(self) -> &'static str {
+    match self {
+      Self::Event => "calendar-new-event",
+      Self::Meeting => "calendar-new-meeting",
+      Self::Task => "calendar-new-task",
+    }
   }
 }
 

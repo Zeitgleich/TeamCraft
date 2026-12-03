@@ -89,7 +89,6 @@ calendar-tasks-done = Erledigt
 
 ## Quick create and editor
 calendar-title-placeholder = Titel hinzufügen
-calendar-make-meeting = Als Besprechung
 calendar-more-options = Weitere Optionen
 calendar-save = Speichern
 calendar-edit = Eintrag bearbeiten
@@ -395,3 +394,13 @@ calendar-whole-team-empty = Kalender hier sind für alle, zum Beispiel Urlaub.
 calendar-mini-previous = Vorheriger Monat
 calendar-mini-next = Nächster Monat
 calendar-week-column = Kalenderwoche
+
+## The quick form
+calendar-quick-kind = Art
+calendar-kind-event = Termin
+calendar-kind-meeting = Besprechung
+calendar-kind-task = Aufgabe
+calendar-quick-title-placeholder = Titel hinzufügen
+calendar-quick-due = fällig
+calendar-quick-meeting-hint = Mit Anruf und eigenem Chat; Teilnehmende lädst du im nächsten Schritt ein.
+calendar-quick-continue = Weiter
