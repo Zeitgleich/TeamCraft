@@ -119,11 +119,18 @@ pub async fn append(
     AppendOutcome::UnknownPeople => return Err(super::legal_hold::unknown_person()),
   }
 
+  let mut is_free_busy_off = false;
   let maybe_self_join = maybe_document.map(|document| {
     let self_join = document.policy.admin_self_join.clone();
+    is_free_busy_off =
+      document.policy.calendar_free_busy != teamcraft_proto::CalendarFreeBusyPolicy::Published;
     state.policy.set(document.policy);
     self_join
   });
+  if is_free_busy_off {
+    // docs/calendar.md §6.3: with free/busy off the server keeps no busy records.
+    super::free_busy::forget_all(state).await?;
+  }
   audit::record(
     state,
     Some(caller.user.id),

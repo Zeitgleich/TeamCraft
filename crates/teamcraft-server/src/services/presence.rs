@@ -86,7 +86,8 @@ async fn status_of(
   Ok(maybe_derived)
 }
 
-/// "In a call" beats "in a meeting"; a meeting known to TeamCraft beats a busy period of the calendar.
+/// "In a call" beats "in a meeting": a meeting record or a busy time the user's apps published from
+/// their calendars (docs/calendar.md §6.3), the later end of both, else a busy period of the calendar.
 async fn derived_status(
   state: &AppState,
   user: UserId,
@@ -100,7 +101,12 @@ async fn derived_status(
     return Ok(Some(derived(PresenceActivity::InCall, None)));
   }
   let maybe_meeting_end = state.database.users_in_meeting(&[user], now).await?.remove(&user);
-  let maybe_end = maybe_meeting_end.or_else(|| state.hub.busy_until(user, now));
+  let maybe_busy_end = super::free_busy::users_busy_at(state, &[user], now)
+    .await?
+    .remove(&user);
+  let maybe_end = maybe_meeting_end
+    .max(maybe_busy_end)
+    .or_else(|| state.hub.busy_until(user, now));
   Ok(maybe_end.map(|end| derived(PresenceActivity::InMeeting, Some(end))))
 }
 

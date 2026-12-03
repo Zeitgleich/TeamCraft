@@ -33,6 +33,7 @@ pub mod device_lists;
 pub mod devices;
 pub mod directory;
 pub mod email_digest;
+pub mod free_busy;
 pub mod group_mappings;
 pub mod guests;
 pub mod holiday_regions;

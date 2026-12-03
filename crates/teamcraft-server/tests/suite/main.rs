@@ -40,6 +40,7 @@ mod directory;
 mod dpop;
 mod dpop_clients;
 mod first_sight;
+mod free_busy;
 mod gateway;
 mod group_mentions;
 mod guests;

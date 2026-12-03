@@ -411,6 +411,16 @@ pub struct LimitsConfig {
   pub max_calendar_payload_bytes: u64,
   /// Days deleted calendar objects are still reported to syncing devices.
   pub calendar_tombstone_retention_days: u32,
+  /// Free/busy sources (calendars) one user publishes (docs/calendar.md §6.3).
+  pub max_busy_sources_per_user: u32,
+  /// Busy records one user holds over all sources.
+  pub max_busy_records_per_user: u32,
+  /// Left-out plus extra occurrences of one busy record.
+  pub max_busy_record_dates: u32,
+  /// People one `GET /free-busy` asks about.
+  pub max_free_busy_users: u32,
+  /// Days one `GET /free-busy` covers at most.
+  pub max_free_busy_range_days: u32,
   /// How long a request for organization recovery waits for approvals.
   pub org_recovery_request_ttl_secs: u64,
   /// Largest sealed share or sealed backup key.
@@ -1946,6 +1956,11 @@ impl Default for LimitsConfig {
       max_events_per_calendar: teamcraft_proto::DEFAULT_MAX_EVENTS_PER_CALENDAR,
       max_calendar_payload_bytes: teamcraft_proto::DEFAULT_MAX_CALENDAR_PAYLOAD_BYTES,
       calendar_tombstone_retention_days: teamcraft_proto::DEFAULT_CALENDAR_TOMBSTONE_RETENTION_DAYS,
+      max_busy_sources_per_user: teamcraft_proto::DEFAULT_MAX_BUSY_SOURCES_PER_USER,
+      max_busy_records_per_user: teamcraft_proto::DEFAULT_MAX_BUSY_RECORDS_PER_USER,
+      max_busy_record_dates: teamcraft_proto::DEFAULT_MAX_BUSY_RECORD_DATES,
+      max_free_busy_users: teamcraft_proto::DEFAULT_MAX_FREE_BUSY_USERS,
+      max_free_busy_range_days: teamcraft_proto::DEFAULT_MAX_FREE_BUSY_RANGE_DAYS,
       org_recovery_request_ttl_secs: 86_400,
       max_recovery_blob_bytes: 8192,
       max_profile_text_chars: 100,
