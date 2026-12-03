@@ -975,6 +975,93 @@ mod protection {
   }
 }
 
+mod anchors {
+  use super::*;
+  use crate::ids::{ConversationId, SpaceId};
+  use crate::membership::tests::{TestDirectory, TestUser};
+
+  const SPACE: SpaceId = SpaceId::new(3);
+  const GROUP: ConversationId = ConversationId::new(70);
+
+  #[test]
+  fn an_anchor_verifies_and_names_its_calendar_space_group_and_name() {
+    let member = TestUser::new(1);
+    let anchor = sign(&member, "Team", 1);
+    let decoded = SignedTeamCalendarAnchor::from_bytes(&anchor.to_bytes().unwrap()).unwrap();
+    let verified = decoded.verify(&TestDirectory::with(&[&member])).unwrap();
+    assert_eq!(verified.signer_user, member.user_id);
+    verified
+      .properties
+      .check(CALENDAR, SPACE, Some(GROUP), "Team")
+      .unwrap();
+    // The server lists it elsewhere, under another name, group, or as another calendar.
+    for (calendar, space, group, name) in [
+      (CalendarId::new(501), SPACE, Some(GROUP), "Team"),
+      (CALENDAR, SpaceId::new(4), Some(GROUP), "Team"),
+      (CALENDAR, SPACE, Some(ConversationId::new(71)), "Team"),
+      (CALENDAR, SPACE, None, "Team"),
+      (CALENDAR, SPACE, Some(GROUP), "Team "),
+    ] {
+      assert!(matches!(
+        verified.properties.check(calendar, space, group, name),
+        Err(CalendarCryptoError::AnchorMismatch)
+      ));
+    }
+  }
+
+  #[test]
+  fn an_anchor_another_key_signed_or_changed_after_signing_fails() {
+    let member = TestUser::new(1);
+    let anchor = sign(&member, "Team", 1);
+    // The directory pins another identity key for the claimed signer.
+    let same_id_other_key = TestUser::new(1);
+    assert!(
+      anchor
+        .verify(&TestDirectory::with(&[&same_id_other_key]))
+        .is_err()
+    );
+    let mut renamed = anchor.clone();
+    renamed.properties.name_hash = team_calendar_name_hash("Other");
+    assert!(renamed.verify(&TestDirectory::with(&[&member])).is_err());
+    assert!(SignedTeamCalendarAnchor::from_bytes(&[0; 9000]).is_err());
+  }
+
+  #[test]
+  fn sealed_details_open_only_for_their_calendar() {
+    let ring = CalendarKeyRing::generate(CALENDAR, &mut OsRng);
+    let sealed = seal_calendar_details(&ring, b"{\"name\":\"Sport\"}", &mut OsRng).unwrap();
+    assert_eq!(
+      open_calendar_details(&ring, &sealed).unwrap().expose_secret(),
+      b"{\"name\":\"Sport\"}"
+    );
+    let mut other = CalendarKeyRing::empty(CalendarId::new(501));
+    other.insert(ring.current().unwrap().duplicate()).unwrap();
+    assert!(matches!(
+      open_calendar_details(&other, &sealed),
+      Err(CalendarCryptoError::DecryptionFailed)
+    ));
+    // Short and long names fill the same bucket.
+    let long = seal_calendar_details(&ring, &[b'x'; 100], &mut OsRng).unwrap();
+    assert_eq!(long.envelope.len(), sealed.envelope.len());
+  }
+
+  fn sign(member: &TestUser, name: &str, version: u64) -> SignedTeamCalendarAnchor {
+    SignedTeamCalendarAnchor::sign(
+      TeamCalendarProperties {
+        calendar_id: CALENDAR,
+        space_id: SPACE,
+        conversation_id: GROUP,
+        name_hash: team_calendar_name_hash(name),
+        version,
+      },
+      1,
+      &member.device,
+      member.certificate.clone(),
+    )
+    .unwrap()
+  }
+}
+
 fn device() -> DeviceKeyPair {
   DeviceKeyPair::from_secrets(
     OWNER,

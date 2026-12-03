@@ -118,6 +118,12 @@ pub(crate) const CALENDAR_OCCURRENCE_KEY: &str = "TeamCraft-v1 calendar occurren
 pub(crate) const CALENDAR_PROTECTION_SWITCH: &str = "TeamCraft-v1 calendar protection switch";
 /// A space admin's signature on a team calendar's protection change (docs/calendar.md §5.1).
 pub(crate) const CALENDAR_PROTECTION_CHANGE: &str = "TeamCraft-v1 calendar protection change";
+/// A member's signature on a team calendar's anchor: its space, group and name (e2ee.md §4.15).
+pub(crate) const TEAM_CALENDAR_ANCHOR: &str = "TeamCraft-v1 team calendar anchor";
+/// Hash input label of a team calendar's name in its anchor.
+pub(crate) const TEAM_CALENDAR_NAME: &str = "TeamCraft-v1 team calendar name";
+/// Associated data of a personal calendar's sealed name and colour.
+pub(crate) const CALENDAR_DETAILS_AAD: &str = "TeamCraft-v1 calendar details";
 
 /// Returns `len(label) || label || body`.
 pub(crate) fn labeled(label: &str, body: &[u8]) -> Vec<u8> {
@@ -134,7 +140,7 @@ pub(crate) fn labeled(label: &str, body: &[u8]) -> Vec<u8> {
 mod tests {
   use super::*;
 
-  const ALL_LABELS: [&str; 67] = [
+  const ALL_LABELS: [&str; 70] = [
     DEVICE_CERTIFICATE,
     IDENTITY_FINGERPRINT,
     MESSAGE_AAD,
@@ -202,6 +208,9 @@ mod tests {
     CALENDAR_OCCURRENCE_KEY,
     CALENDAR_PROTECTION_SWITCH,
     CALENDAR_PROTECTION_CHANGE,
+    TEAM_CALENDAR_ANCHOR,
+    TEAM_CALENDAR_NAME,
+    CALENDAR_DETAILS_AAD,
   ];
 
   #[test]

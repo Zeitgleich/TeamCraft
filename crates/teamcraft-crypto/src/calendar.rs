@@ -23,6 +23,7 @@
 //! it. The `RECURRENCE-ID` travels sealed inside the override, and opening checks it derives to the
 //! key the server stored it under: an override can't be moved to another event or occurrence.
 
+mod anchor;
 mod keys;
 mod protection;
 
@@ -32,6 +33,10 @@ use tls_codec::{
 };
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
+pub use self::anchor::{
+  SignedTeamCalendarAnchor, TeamCalendarProperties, VerifiedTeamCalendarAnchor, open_calendar_details,
+  seal_calendar_details, team_calendar_name_hash,
+};
 pub use self::keys::{CalendarKeyRing, OccurrenceKey, SeriesSecret};
 pub use self::protection::{
   CALENDAR_PROTECTION_AAD_MAGIC, CALENDAR_PROTECTIONS_EXTENSION_TYPE, CaldavPolicy, HeldCaldavPolicy,
@@ -339,6 +344,8 @@ pub enum CalendarCryptoError {
   KeyNotOfEpoch { epoch: u64 },
   #[error("the writing device isn't on the owner's signed device list")]
   DeviceNotListed,
+  #[error("the anchor names another calendar, space, group or name than the server lists")]
+  AnchorMismatch,
   #[error("the sync position is below the base revision")]
   SyncedBeforeBase,
   #[error("the record belongs to calendar {actual}, expected {expected}")]
