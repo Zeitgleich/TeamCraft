@@ -78,6 +78,10 @@ struct EditorFields: View {
       TimeSection(
         form: $form, isMeeting: isMeeting, errors: errors, meetingProblems: meetingProblems,
         accessibilityFocused: accessibilityFocused)
+      // "Find a time" (§6.3): with people invited, for a timed meeting.
+      if isMeeting, let invitees = meeting?.inviteeUserIds, !invitees.isEmpty, !form.isAllDay, !form.isTask {
+        FindTimeSection(form: $form, inviteeIds: invitees, maybeSettings: maybeSettings)
+      }
       repeatRows
       if !form.isTask && (canChangeKind || isMeeting) {
         Section {

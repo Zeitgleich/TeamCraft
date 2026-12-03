@@ -32148,6 +32148,1238 @@
           }
         }
       }
+    },
+    "calendar_app_passwords": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "App passwords"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "App-Passwörter"
+          }
+        }
+      }
+    },
+    "calendar_app_passwords_empty": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You haven't connected a calendar app yet."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Du hast noch keine Kalender-App verbunden."
+          }
+        }
+      }
+    },
+    "calendar_app_passwords_failed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The app passwords couldn't be loaded. Try again."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die App-Passwörter ließen sich nicht laden. Erneut versuchen."
+          }
+        }
+      }
+    },
+    "calendar_app_passwords_footer": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Passwords and links you made for calendar apps. Each one reaches only the calendars it names; revoke the ones you no longer use."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Passwörter und Links, die du für Kalender-Apps erstellt hast. Jedes erreicht nur die Kalender, die es nennt; widerrufe die, die du nicht mehr brauchst."
+          }
+        }
+      }
+    },
+    "calendar_app_passwords_last_used %@ %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Made %1$@ · last used %2$@"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Erstellt am %1$@ · zuletzt genutzt am %2$@"
+          }
+        }
+      }
+    },
+    "calendar_app_passwords_link": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Subscribe link"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abo-Link"
+          }
+        }
+      }
+    },
+    "calendar_app_passwords_never_used %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Made %@ · never used"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Erstellt am %@ · nie genutzt"
+          }
+        }
+      }
+    },
+    "calendar_app_passwords_password": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "App password"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "App-Passwort"
+          }
+        }
+      }
+    },
+    "calendar_app_passwords_revoke": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Revoke"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Widerrufen"
+          }
+        }
+      }
+    },
+    "calendar_app_passwords_revoke_text %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The app using “%@” can't reach your calendars any more."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die App, die „%@“ nutzt, erreicht deine Kalender dann nicht mehr."
+          }
+        }
+      }
+    },
+    "calendar_app_passwords_revoke_title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Revoke this app password?"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dieses App-Passwort widerrufen?"
+          }
+        }
+      }
+    },
+    "calendar_connect_access": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Access"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zugriff"
+          }
+        }
+      }
+    },
+    "calendar_connect_back": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Back"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zurück"
+          }
+        }
+      }
+    },
+    "calendar_connect_calendar_url": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Calendar address"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kalenderadresse"
+          }
+        }
+      }
+    },
+    "calendar_connect_calendar_urls": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Addresses of single calendars"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Adressen einzelner Kalender"
+          }
+        }
+      }
+    },
+    "calendar_connect_calendars": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Calendars"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kalender"
+          }
+        }
+      }
+    },
+    "calendar_connect_copy": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kopieren"
+          }
+        }
+      }
+    },
+    "calendar_connect_done": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Done"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fertig"
+          }
+        }
+      }
+    },
+    "calendar_connect_encrypted": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Left out: end-to-end encrypted, and only their owner can make them readable"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nicht dabei: Ende-zu-Ende-verschlüsselt, und nur wem der Kalender gehört, kann ihn lesbar machen"
+          }
+        }
+      }
+    },
+    "calendar_connect_entry": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect a calendar app…"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kalender-App verbinden …"
+          }
+        }
+      }
+    },
+    "calendar_connect_error_calendars": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "None of these calendars can be used in calendar apps."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keiner dieser Kalender lässt sich in Kalender-Apps nutzen."
+          }
+        }
+      }
+    },
+    "calendar_connect_error_name": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Name the device or app this password is for."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gib das Gerät oder die App an, für die das Passwort ist."
+          }
+        }
+      }
+    },
+    "calendar_connect_error_name_long": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use at most 100 characters."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Höchstens 100 Zeichen."
+          }
+        }
+      }
+    },
+    "calendar_connect_failed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The app password couldn't be made. Try again."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das App-Passwort ließ sich nicht erstellen. Versuche es erneut."
+          }
+        }
+      }
+    },
+    "calendar_connect_forbidden": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your organization doesn't allow calendar apps."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deine Organisation erlaubt keine Kalender-Apps."
+          }
+        }
+      }
+    },
+    "calendar_connect_hint_apple": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple Calendar: Settings > Calendar > Calendar Accounts > Add Account > Other > CalDAV account; enter the server address, username and password."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple Kalender: Einstellungen > Kalender > Kalenderaccounts > Account hinzufügen > Andere > CalDAV-Account; Serveradresse, Benutzername und Passwort eingeben."
+          }
+        }
+      }
+    },
+    "calendar_connect_hint_davx5": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DAVx5 (Android): log in with URL and user name, then paste the password."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DAVx5 (Android): mit URL und Benutzername anmelden, dann das Passwort einfügen."
+          }
+        }
+      }
+    },
+    "calendar_connect_hint_outlook": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Outlook: install a CalDAV add-in, then add the server address."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Outlook: ein CalDAV-Add-in installieren, dann die Serveradresse eintragen."
+          }
+        }
+      }
+    },
+    "calendar_connect_hint_thunderbird": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Thunderbird: New Calendar > On the Network, enter the username and the server address."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Thunderbird: Neuer Kalender > Im Netzwerk, Benutzername und Serveradresse eingeben."
+          }
+        }
+      }
+    },
+    "calendar_connect_hints": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In your app"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In deiner App"
+          }
+        }
+      }
+    },
+    "calendar_connect_intro": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Calendar apps like Thunderbird, Apple Calendar, DAVx5 or Outlook with a CalDAV add-in can show and change your calendars. They can't use your sign-in, so each app gets its own password."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kalender-Apps wie Thunderbird, Apple Kalender, DAVx5 oder Outlook mit einem CalDAV-Add-in können deine Kalender zeigen und ändern. Deine Anmeldung können sie nicht nutzen, darum bekommt jede App ein eigenes Passwort."
+          }
+        }
+      }
+    },
+    "calendar_connect_kind": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "What to make"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Was erstellen"
+          }
+        }
+      }
+    },
+    "calendar_connect_kind_link": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A read-only subscribe link"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Einen Abo-Link nur zum Lesen"
+          }
+        }
+      }
+    },
+    "calendar_connect_kind_password": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "An app password"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ein App-Passwort"
+          }
+        }
+      }
+    },
+    "calendar_connect_link": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Subscribe link"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abo-Link"
+          }
+        }
+      }
+    },
+    "calendar_connect_link_once %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy the link for “%@” now: it is shown only this once."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kopiere den Link für „%@“ jetzt: Er wird nur dieses eine Mal angezeigt."
+          }
+        }
+      }
+    },
+    "calendar_connect_link_warning": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Anyone who has the link can read this calendar. Revoke it in the calendar settings if it gets out."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wer den Link hat, kann diesen Kalender lesen. Widerrufe ihn in den Kalendereinstellungen, falls er in falsche Hände gerät."
+          }
+        }
+      }
+    },
+    "calendar_connect_made_title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your new app password"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dein neues App-Passwort"
+          }
+        }
+      }
+    },
+    "calendar_connect_make": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Make"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Erstellen"
+          }
+        }
+      }
+    },
+    "calendar_connect_make_link": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Make link"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Link erstellen"
+          }
+        }
+      }
+    },
+    "calendar_connect_making": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Making the app password…"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das App-Passwort wird erstellt …"
+          }
+        }
+      }
+    },
+    "calendar_connect_name": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Device name"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gerätename"
+          }
+        }
+      }
+    },
+    "calendar_connect_name_example": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Thunderbird on my laptop"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Thunderbird auf meinem Laptop"
+          }
+        }
+      }
+    },
+    "calendar_connect_name_hint": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "So you can tell your app passwords apart and revoke the right one."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Damit du deine App-Passwörter auseinanderhältst und das richtige widerrufst."
+          }
+        }
+      }
+    },
+    "calendar_connect_none_included": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "None of these calendars can be used in calendar apps."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keiner dieser Kalender lässt sich in Kalender-Apps nutzen."
+          }
+        }
+      }
+    },
+    "calendar_connect_not_allowed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Left out: your organization doesn't allow calendar apps for them"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nicht dabei: Deine Organisation erlaubt Kalender-Apps dafür nicht"
+          }
+        }
+      }
+    },
+    "calendar_connect_not_allowed_error": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your organization doesn't allow calendar apps for this."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deine Organisation erlaubt Kalender-Apps dafür nicht."
+          }
+        }
+      }
+    },
+    "calendar_connect_notice %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Calendar apps need the server to read “%@”. It will be readable by the server from now on."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Damit Kalender-Apps „%@“ nutzen können, muss der Server ihn lesen können. Er ist ab jetzt für den Server lesbar."
+          }
+        }
+      }
+    },
+    "calendar_connect_notice_confirm": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Make readable and continue"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lesbar machen und fortfahren"
+          }
+        }
+      }
+    },
+    "calendar_connect_notice_team": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The server can then read and change this whole calendar, including the other members' entries."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Server kann dann diesen ganzen Kalender lesen und ändern, auch die Einträge der anderen Mitglieder."
+          }
+        }
+      }
+    },
+    "calendar_connect_notice_title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Readable by the server"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Für den Server lesbar"
+          }
+        }
+      }
+    },
+    "calendar_connect_once %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy the password for “%@” now: it is shown only this once. If it gets lost, make a new one."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kopiere das Passwort für „%@“ jetzt: Es wird nur dieses eine Mal angezeigt. Geht es verloren, erstelle ein neues."
+          }
+        }
+      }
+    },
+    "calendar_connect_one_title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use in another app"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In einer anderen App nutzen"
+          }
+        }
+      }
+    },
+    "calendar_connect_password": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Password"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Passwort"
+          }
+        }
+      }
+    },
+    "calendar_connect_read_only": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read only"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nur lesen"
+          }
+        }
+      }
+    },
+    "calendar_connect_read_write": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read and change"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lesen und ändern"
+          }
+        }
+      }
+    },
+    "calendar_connect_server": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Server address"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Serveradresse"
+          }
+        }
+      }
+    },
+    "calendar_connect_switched": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Encrypted end to end now; made readable by the server for calendar apps when you continue"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Jetzt Ende-zu-Ende-verschlüsselt; wird beim Fortfahren für Kalender-Apps vom Server lesbar"
+          }
+        }
+      }
+    },
+    "calendar_connect_switching": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Making the calendars readable…"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Kalender werden lesbar gemacht …"
+          }
+        }
+      }
+    },
+    "calendar_connect_title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect a calendar app"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kalender-App verbinden"
+          }
+        }
+      }
+    },
+    "calendar_connect_unavailable": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Calendar apps can't be connected right now. Try again later."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kalender-Apps lassen sich gerade nicht verbinden. Versuche es später erneut."
+          }
+        }
+      }
+    },
+    "calendar_connect_username": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Username"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Benutzername"
+          }
+        }
+      }
+    },
+    "calendar_encrypt_again": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Encrypt again…"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wieder verschlüsseln …"
+          }
+        }
+      }
+    },
+    "calendar_encrypt_confirm": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Encrypt"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verschlüsseln"
+          }
+        }
+      }
+    },
+    "calendar_encrypt_consequences": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The readable copy on the server is deleted. Copies CalDAV apps already fetched stay with them."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die lesbare Kopie auf dem Server wird gelöscht. Kopien, die CalDAV-Apps schon abgerufen haben, bleiben bei ihnen."
+          }
+        }
+      }
+    },
+    "calendar_encrypt_question": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Encrypt this calendar end to end again?"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diesen Kalender wieder Ende-zu-Ende verschlüsseln?"
+          }
+        }
+      }
+    },
+    "calendar_find_time": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Find a time"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zeit finden"
+          }
+        }
+      }
+    },
+    "calendar_find_time_failed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Busy times couldn't be loaded. The rows show none."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Belegtzeiten ließen sich nicht laden. Die Zeilen zeigen keine."
+          }
+        }
+      }
+    },
+    "calendar_find_time_free": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Everyone is free at:"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alle haben Zeit um:"
+          }
+        }
+      }
+    },
+    "calendar_find_time_hide": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hide busy times"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Belegtzeiten ausblenden"
+          }
+        }
+      }
+    },
+    "calendar_find_time_loading": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Looking up busy times…"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Belegtzeiten werden abgefragt …"
+          }
+        }
+      }
+    },
+    "calendar_find_time_none_free": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nobody's shared times leave a free slot this day."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "An diesem Tag lassen die geteilten Zeiten keine gemeinsame Lücke."
+          }
+        }
+      }
+    },
+    "calendar_find_time_row %@ %lld": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@: busy %2$lld times"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@: %2$lld-mal belegt"
+          }
+        }
+      }
+    },
+    "calendar_find_time_you": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Du"
+          }
+        }
+      }
+    },
+    "calendar_keep_private": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep private (busy times not shown)"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Privat halten (Belegtzeiten nicht zeigen)"
+          }
+        }
+      }
+    },
+    "calendar_readable_consequences": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The server can then read and change it, and its whole history is uploaded readable, not only new entries. Entries that CalDAV apps write aren't signed by a member; they are marked."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Server kann ihn dann lesen und ändern, und sein ganzer Verlauf wird lesbar hochgeladen, nicht nur neue Einträge. Einträge, die CalDAV-Apps schreiben, sind von keinem Mitglied signiert; sie werden markiert."
+          }
+        }
+      }
+    },
+    "calendar_use_in_app": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use in another app…"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In einer anderen App nutzen …"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
