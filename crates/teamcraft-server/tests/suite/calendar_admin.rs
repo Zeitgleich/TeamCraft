@@ -278,6 +278,98 @@ async fn personal_calendars_go_with_a_deleted_account_and_team_calendars_stay() 
   app.stop().await;
 }
 
+#[tokio::test]
+async fn the_free_busy_and_caldav_limits_are_runtime_settings() {
+  let app = app!();
+  let scene = scene(&app).await;
+  let current = app.get(&scene.bob, "/admin/settings").await.body;
+  let mut limits = current["limits"].clone();
+  for (name, default) in [
+    ("max_busy_sources_per_user", 50),
+    ("max_busy_records_per_user", 5000),
+    ("max_busy_record_dates", 500),
+    ("max_free_busy_users", 50),
+    ("max_free_busy_range_days", 62),
+    ("max_calendar_access_per_user", 20),
+    ("max_calendars_per_access", 50),
+  ] {
+    assert_eq!(limits[name], default, "{name}");
+  }
+  for (name, value) in [
+    ("max_busy_sources_per_user", 7),
+    ("max_busy_records_per_user", 700),
+    ("max_busy_record_dates", 70),
+    ("max_free_busy_users", 17),
+    ("max_free_busy_range_days", 31),
+    ("max_calendar_access_per_user", 1),
+    ("max_calendars_per_access", 2),
+  ] {
+    limits[name] = json!(value);
+  }
+  let saved = app
+    .put(
+      &scene.bob,
+      "/admin/settings",
+      json!({"section": "limits", "values": limits}),
+    )
+    .await;
+  assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+  let read = app.get(&scene.bob, "/admin/settings").await.body;
+  assert_eq!(read["limits"], limits, "the round trip keeps every value");
+  let in_force = app.state.settings.get().limits.clone();
+  assert_eq!(
+    (
+      in_force.max_busy_sources_per_user,
+      in_force.max_free_busy_range_days,
+      in_force.max_calendars_per_access
+    ),
+    (7, 31, 2)
+  );
+
+  // The server reads them at once: one token per person now.
+  let readable = app
+    .post(
+      &scene.carol,
+      "/me/calendars",
+      json!({"protection": "server_readable", "details": {"form": "plain", "name": "Work"}, "is_default": false}),
+    )
+    .await;
+  let calendar = readable.id();
+  let body = json!({"name": "Laptop", "mode": "read", "calendars": [{"calendar_id": calendar}]});
+  let first = app
+    .post(&scene.carol, "/me/calendar-access/app-passwords", body.clone())
+    .await;
+  assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+  let second = app
+    .post(&scene.carol, "/me/calendar-access/app-passwords", body)
+    .await;
+  assert_eq!(second.status, StatusCode::CONFLICT, "{}", second.body);
+
+  for (name, value) in [
+    ("max_free_busy_range_days", 0),
+    ("max_calendar_access_per_user", 201),
+    ("max_calendars_per_access", 0),
+    ("max_busy_records_per_user", 99),
+  ] {
+    let mut wrong = limits.clone();
+    wrong[name] = json!(value);
+    let refused = app
+      .put(
+        &scene.bob,
+        "/admin/settings",
+        json!({"section": "limits", "values": wrong}),
+      )
+      .await;
+    assert_eq!(
+      refused.status,
+      StatusCode::BAD_REQUEST,
+      "{name}: {}",
+      refused.body
+    );
+  }
+  app.stop().await;
+}
+
 async fn scene(app: &TestApp) -> Scene {
   let (alice, carol, gina, eve, bob) = (owner(), member("carol"), guest("gina"), member("eve"), admin());
   let space = create_space(app, &alice, "Team", "invite_only").await;

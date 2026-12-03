@@ -415,8 +415,8 @@ meetings-as-events UI (C2).
   occurrences left out), so with the policy off "Find a time" still shows meetings.
 - **Limits** (`[limits]`, defaults in `teamcraft_proto`): `max_busy_sources_per_user` 50,
   `max_busy_records_per_user` 5 000, `max_busy_record_dates` 500 (left-out plus extra occurrences
-  per record), `max_free_busy_users` 50, `max_free_busy_range_days` 62. Not in the admin console's
-  Settings > Limits yet (that needs the console's fields, #2555 follow-up).
+  per record), `max_free_busy_users` 50, `max_free_busy_range_days` 62. Admins change them in the
+  console (Settings > Limits); the server reads them at every request.
 - **"In a meeting":** the server's derived status takes the later end of a current meeting record
   and a current busy record of kind `busy` or `out_of_office` (tentative doesn't count); a call still
   beats both. A replaced set refreshes the user's presence at once; the periodic refresh of online
@@ -572,7 +572,8 @@ Where the code settles or departs from §6.1, §6.2 and §6.4:
   calendars (each with an optional display name, since a personal calendar's name is sealed), read or
   read-write; the secret (`tcd_…` password, `tcs_…` link) is shown once and kept as SHA-256 (the
   bots' token helper). HTTP Basic with the user ID or username; nothing else accepts them. At most 20
-  per user and 50 calendars each (constants; a console setting with #2555). Every calendar must be
+  per user and 50 calendars each (`[limits] max_calendar_access_per_user`, `max_calendars_per_access`;
+  Settings > Limits in the console). Every calendar must be
   `ServerReadable`, the user's to use, and allowed by `calendar_caldav`. Creating and revoking go to
   the audit log (`calendar_access_created`, `calendar_access_revoked`). Last use is noted to five
   minutes.

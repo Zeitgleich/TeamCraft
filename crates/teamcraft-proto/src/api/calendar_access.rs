@@ -13,10 +13,11 @@ use crate::{CalendarAccessId, CalendarId, UnixMillis, WebhookSecretText};
 pub const CALDAV_PATH: &str = "/dav/";
 /// Where subscribe links are served: this path plus the link's secret.
 pub const CALENDAR_SUBSCRIBE_PATH: &str = "/dav/subscribe/";
-/// Most app passwords and subscribe links one user may hold together.
-pub const MAX_CALENDAR_ACCESS_PER_USER: usize = 20;
-/// Most calendars one app password reaches.
-pub const MAX_CALENDARS_PER_ACCESS: usize = 50;
+/// Default of `[limits] max_calendar_access_per_user`: app passwords and subscribe links one user
+/// may hold together (admin console: Settings > Limits).
+pub const DEFAULT_MAX_CALENDAR_ACCESS_PER_USER: u32 = 20;
+/// Default of `[limits] max_calendars_per_access`: calendars one app password reaches.
+pub const DEFAULT_MAX_CALENDARS_PER_ACCESS: u32 = 50;
 /// Longest name of an app password or link, and of a calendar's display name in it, in characters.
 pub const MAX_CALENDAR_ACCESS_NAME_CHARS: usize = 100;
 

@@ -10,8 +10,7 @@ use teamcraft_proto::{
   CALDAV_PATH, CALENDAR_SUBSCRIBE_PATH, CalendarAccessId, CalendarAccessKind, CalendarAccessMode,
   CalendarAccessResponse, CalendarAccessScope, CalendarProtection, CalendarSubscribeLinkPolicy,
   CreateCalendarAppPasswordRequest, CreateCalendarSubscribeLinkRequest, CreatedCalendarAccessResponse,
-  ListCalendarAccessResponse, MAX_CALENDAR_ACCESS_NAME_CHARS, MAX_CALENDAR_ACCESS_PER_USER,
-  MAX_CALENDARS_PER_ACCESS, WebhookSecretText,
+  ListCalendarAccessResponse, MAX_CALENDAR_ACCESS_NAME_CHARS, WebhookSecretText,
 };
 
 use super::access::is_guest;
@@ -50,9 +49,12 @@ pub async fn create_app_password(
   if matches!(request.mode, CalendarAccessMode::Unknown(_)) {
     return Err(ApiError::InvalidRequest("unknown access mode".into()));
   }
-  if request.calendars.is_empty() || request.calendars.len() > MAX_CALENDARS_PER_ACCESS {
+  let max_calendars = state.settings.get().limits.max_calendars_per_access;
+  if request.calendars.is_empty()
+    || request.calendars.len() > usize::try_from(max_calendars).unwrap_or(usize::MAX)
+  {
     return Err(ApiError::InvalidRequest(format!(
-      "an app password reaches 1 to {MAX_CALENDARS_PER_ACCESS} calendars"
+      "an app password reaches 1 to {max_calendars} calendars"
     )));
   }
   create(
@@ -125,6 +127,7 @@ async fn create(
   };
   let (secret, hash) = new_secret_token(prefix)?;
   let id: CalendarAccessId = state.next_id()?;
+  let max_per_user = state.settings.get().limits.max_calendar_access_per_user;
   let stored = match state
     .database
     .create_calendar_access(&NewCalendarAccess {
@@ -135,14 +138,14 @@ async fn create(
       mode,
       token_hash: &hash,
       scopes: &scopes,
-      max_per_user: MAX_CALENDAR_ACCESS_PER_USER,
+      max_per_user: usize::try_from(max_per_user).unwrap_or(usize::MAX),
     })
     .await?
   {
     CreateCalendarAccessOutcome::Created(stored) => stored,
     CreateCalendarAccessOutcome::LimitReached => {
       return Err(ApiError::Conflict(format!(
-        "at most {MAX_CALENDAR_ACCESS_PER_USER} app passwords and subscribe links"
+        "at most {max_per_user} app passwords and subscribe links"
       )));
     },
   };
