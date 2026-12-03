@@ -202,6 +202,10 @@ struct State {
   read_position_writes: u64,
   /// Meetings cancelled through the API, in order.
   cancelled_meetings: Vec<teamcraft_proto::MeetingId>,
+  /// What `GET /meetings` lists (set by a test, [`FakeServer::set_listed_meetings`]).
+  listed_meetings: Vec<MeetingResponse>,
+  /// Answers given through the API, in order.
+  meeting_answers: Vec<(teamcraft_proto::MeetingId, teamcraft_proto::RsvpStatus)>,
   /// The newest signed admitters of each meeting chat, as published (or swapped in by a test).
   meeting_admitters: HashMap<ConversationId, Vec<u8>>,
   /// The signed host lists of each meeting chat a checker follows: every handover and the newest.
@@ -1516,6 +1520,22 @@ impl FakeServer {
     }
     state.publish(members, &GatewayEvent::ConversationUpdate { conversation_id: id });
     id
+  }
+
+  /// What `GET /meetings` lists from now on, for every user, with a `meeting_update` to all users.
+  pub fn set_listed_meetings(&self, meetings: Vec<MeetingResponse>) {
+    let mut state = self.lock();
+    let ids: Vec<teamcraft_proto::MeetingId> = meetings.iter().map(|meeting| meeting.id).collect();
+    state.listed_meetings = meetings;
+    let users: Vec<UserId> = state.users.keys().copied().collect();
+    for meeting_id in ids {
+      state.publish(users.clone(), &GatewayEvent::MeetingUpdate { meeting_id });
+    }
+  }
+
+  /// The answers given through `PUT /meetings/{id}/rsvp`, in order.
+  pub fn meeting_answers(&self) -> Vec<(teamcraft_proto::MeetingId, teamcraft_proto::RsvpStatus)> {
+    self.lock().meeting_answers.clone()
   }
 
   /// The meeting a meeting chat belongs to, as the server names it.
@@ -5024,6 +5044,9 @@ impl ServerApi for FakeServerApi {
         is_occurrence_holiday: false,
         can_host_lobby: false,
         co_host_user_ids: Vec::new(),
+        maybe_invited_space: None,
+        maybe_space_answers: None,
+        maybe_occurrence_of: None,
         attendees: Vec::new(),
         undelivered_invitations: Vec::new(),
       };
@@ -5041,6 +5064,29 @@ impl ServerApi for FakeServerApi {
   async fn cancel_meeting(&self, meeting: teamcraft_proto::MeetingId) -> Result<(), ApiError> {
     self.with(|state, _| {
       state.cancelled_meetings.push(meeting);
+      Ok(())
+    })
+  }
+
+  async fn list_meetings(
+    &self,
+    _query: &teamcraft_proto::ListMeetingsQuery,
+  ) -> Result<teamcraft_proto::ListMeetingsResponse, ApiError> {
+    self.with(|state, _| {
+      Ok(teamcraft_proto::ListMeetingsResponse {
+        meetings: state.listed_meetings.clone(),
+        maybe_server_now: None,
+      })
+    })
+  }
+
+  async fn set_meeting_rsvp(
+    &self,
+    meeting: teamcraft_proto::MeetingId,
+    status: teamcraft_proto::RsvpStatus,
+  ) -> Result<(), ApiError> {
+    self.with(|state, _| {
+      state.meeting_answers.push((meeting, status));
       Ok(())
     })
   }
@@ -9721,6 +9767,7 @@ fn default_notification_settings() -> NotificationSettings {
     maybe_default_level: None,
     maybe_meeting_reminder_minutes: None,
     maybe_notifies_meeting_start: None,
+    maybe_space_meeting_notifies: None,
     maybe_send_delivery_receipts: None,
   }
 }

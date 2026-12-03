@@ -669,6 +669,20 @@ pub trait ServerApi {
   /// Cancels a meeting the user organizes (`DELETE /meetings/{id}`).
   fn cancel_meeting(&self, meeting: MeetingId) -> impl Future<Output = Result<(), ApiError>>;
 
+  /// The user's meetings in a time range, series expanded (`GET /meetings`): the calendar shows
+  /// the ones it has no entry of (docs/calendar.md §6.1).
+  fn list_meetings(
+    &self,
+    query: &teamcraft_proto::ListMeetingsQuery,
+  ) -> impl Future<Output = Result<teamcraft_proto::ListMeetingsResponse, ApiError>>;
+
+  /// The user's answer to a meeting (`PUT /meetings/{id}/rsvp`).
+  fn set_meeting_rsvp(
+    &self,
+    meeting: MeetingId,
+    status: teamcraft_proto::RsvpStatus,
+  ) -> impl Future<Output = Result<(), ApiError>>;
+
   /// Publishes the organizer-signed admitters of the meeting whose chat this is
   /// (`PUT /conversations/{id}/meeting-admitters`, the organizer only); `409` when the server
   /// holds the same or a newer sequence.

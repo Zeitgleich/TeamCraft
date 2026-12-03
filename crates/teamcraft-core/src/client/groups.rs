@@ -377,11 +377,30 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     maybe_meeting: Option<MeetingId>,
     list: &InviteeList,
   ) -> Result<bool, CoreError> {
+    // A space-wide meeting's chat is the space's members group (docs/calendar.md §6.2): its
+    // members follow the space, never a meeting's invitee list, and nobody founds it as a meeting's.
+    if self.is_space_members_chat(id).await? {
+      return Ok(true);
+    }
     if let Some(meeting) = maybe_meeting {
       self.note_meeting_of_chat(id, meeting)?;
     }
     let admitted = self.meeting_invitees_to_add(id, list).await?;
     self.set_up_meeting_chat_with(id, &admitted).await
+  }
+
+  /// Whether `id` is a space's members group (as this device knows it, else as the server says:
+  /// the server can only make this device leave a chat alone).
+  async fn is_space_members_chat(&mut self, id: ConversationId) -> Result<bool, CoreError> {
+    let maybe_kind = self
+      .cached_conversations()?
+      .get(&id)
+      .map(|known| known.kind.clone());
+    let kind = match maybe_kind {
+      Some(kind) => kind,
+      None => self.api.conversation(id).await?.kind,
+    };
+    Ok(kind == ConversationKind::SpaceMembers)
   }
 
   /// Notes the meeting the app named for a meeting chat, for its founding.
@@ -522,6 +541,9 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     list: &InviteeList,
     removed: &[UserId],
   ) -> Result<bool, CoreError> {
+    if self.is_space_members_chat(id).await? {
+      return Ok(true);
+    }
     if let Some(meeting) = maybe_meeting {
       self.note_meeting_of_chat(id, meeting)?;
     }

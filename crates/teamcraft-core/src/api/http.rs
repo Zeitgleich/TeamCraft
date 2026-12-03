@@ -1280,6 +1280,37 @@ impl<T: AccessTokenSource> ServerApi for HttpServerApi<T> {
       .await
   }
 
+  async fn list_meetings(
+    &self,
+    query: &teamcraft_proto::ListMeetingsQuery,
+  ) -> Result<teamcraft_proto::ListMeetingsResponse, ApiError> {
+    let mut parameters = Vec::new();
+    if let Some(from) = query.maybe_from {
+      parameters.push(format!("from={}", from.0));
+    }
+    if let Some(to) = query.maybe_to {
+      parameters.push(format!("to={}", to.0));
+    }
+    if let Some(limit) = query.maybe_limit {
+      parameters.push(format!("limit={limit}"));
+    }
+    self.get(&format!("/meetings?{}", parameters.join("&"))).await
+  }
+
+  async fn set_meeting_rsvp(
+    &self,
+    meeting: MeetingId,
+    status: teamcraft_proto::RsvpStatus,
+  ) -> Result<(), ApiError> {
+    self
+      .send_without_response(
+        Method::PUT,
+        &format!("/meetings/{meeting}/rsvp"),
+        Some(&teamcraft_proto::SetRsvpRequest { status }),
+      )
+      .await
+  }
+
   async fn put_meeting_admitters(
     &self,
     conversation: ConversationId,

@@ -481,6 +481,19 @@ pub fn pending_writes(store: &impl LocalStore) -> Result<Vec<(String, PendingWri
   records::list_json_with_prefix(store, Table::CalendarOutbox, "")
 }
 
+/// The meeting records the stored entries of every calendar are linked to (docs/calendar.md §6.1):
+/// the calendar shows a listed meeting from the meeting list only while none of them is.
+pub fn linked_meetings(store: &impl LocalStore) -> Result<BTreeSet<teamcraft_proto::MeetingId>, CoreError> {
+  let mut linked = BTreeSet::new();
+  for calendar in calendars(store)? {
+    for event in event_objects(store, calendar.server.id)? {
+      let entries = event.maybe_series.iter().chain(&event.overrides);
+      linked.extend(entries.filter_map(|shown| shown.entry.maybe_meeting));
+    }
+  }
+  Ok(linked)
+}
+
 /// The calendar screens and the reminders read again (`LiveMarks`).
 pub fn note_changed(store: &impl LocalStore) -> Result<(), CoreError> {
   crate::read_state::update_marks(store, |marks| {
@@ -706,6 +719,20 @@ pub fn range(store: &impl LocalStore, query: &RangeQuery, now_ms: i64) -> Result
       }
     }
   }
+  lay_out(&mut result, query);
+  Ok(result)
+}
+
+/// Sorts the range's occurrences and lays them out for the query's view (again, after entries from
+/// elsewhere were added: the meetings without an entry, docs/calendar.md §6.1).
+pub fn lay_out(result: &mut CalendarRange, query: &RangeQuery) {
+  let viewer = viewer_zone(query.maybe_zone.as_deref());
+  let (Ok(from), Ok(to)) = (
+    Timestamp::from_millisecond(query.from_ms),
+    Timestamp::from_millisecond(query.to_ms),
+  ) else {
+    return;
+  };
   result.occurrences.sort_by_key(|occurrence| {
     (
       occurrence.starts_at_ms,
@@ -720,7 +747,6 @@ pub fn range(store: &impl LocalStore, query: &RangeQuery, now_ms: i64) -> Result
       result.weeks = month_rows(&result.occurrences, from, to, &viewer, max_lanes);
     },
   }
-  Ok(result)
 }
 
 /// The tasks of the shown calendars (the Tasks panel, docs/calendar.md §4.3): every task series
@@ -1238,6 +1264,8 @@ fn occurrence_view(
     is_done,
     show_as,
     has_meeting: entry.maybe_meeting.is_some(),
+    maybe_meeting_id: entry.maybe_meeting,
+    maybe_invitation: None,
     write_state: shown.write_state.clone(),
     author: shown.author,
   }

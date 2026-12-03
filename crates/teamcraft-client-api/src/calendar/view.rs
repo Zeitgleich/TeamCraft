@@ -176,8 +176,41 @@ pub struct OccurrenceView {
   pub show_as: ShowAsView,
   /// Linked to a meeting record (not end-to-end encrypted, docs/calendar.md §5.3).
   pub has_meeting: bool,
+  /// The meeting record it is linked to: Join joins it directly (docs/calendar.md §6.1).
+  #[serde(rename = "meeting_id", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_meeting_id: Option<teamcraft_proto::MeetingId>,
+  /// A meeting the user is invited to that has no entry of theirs yet (it comes from the meeting
+  /// list, not from a calendar): shown in the default calendar, answered with
+  /// [`CalendarCommand::AnswerMeeting`], not edited.
+  #[serde(rename = "invitation", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_invitation: Option<InvitationView>,
   pub write_state: WriteState,
   pub author: AuthorMark,
+}
+
+/// A meeting invitation in the calendar (docs/calendar.md §6.1, §6.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvitationView {
+  pub meeting_id: teamcraft_proto::MeetingId,
+  pub organizer: UserId,
+  /// The user's answer so far.
+  pub answer: MeetingAnswer,
+  /// Invited as one of everyone in this space ("Everyone in Space A").
+  #[serde(rename = "space_id", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_space: Option<SpaceId>,
+  /// The user organizes it (an old meeting from before the calendar, or one whose entry is gone).
+  #[serde(default)]
+  pub is_organizer: bool,
+}
+
+/// An answer to a meeting (iCalendar `PARTSTAT`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MeetingAnswer {
+  NeedsAction,
+  Accepted,
+  Tentative,
+  Declined,
 }
 
 /// Event or task.
@@ -299,6 +332,10 @@ pub struct EntryDraft {
   /// The repeat rule as an iCalendar `RRULE` value; `None`: doesn't repeat.
   #[serde(rename = "rule", default, skip_serializing_if = "Option::is_none")]
   pub maybe_rule: Option<String>,
+  /// The meeting record the entry is linked to (docs/calendar.md §6.1): set when the editor saved
+  /// a meeting, kept by later edits.
+  #[serde(rename = "meeting", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_meeting: Option<teamcraft_proto::MeetingId>,
 }
 
 /// An event's time span in the editor.
@@ -617,6 +654,13 @@ pub enum CalendarCommand {
   Refresh,
   /// The calendar screens found no default calendar: make it (once across devices, §4.1).
   EnsureDefault,
+  /// Answer a meeting invitation (docs/calendar.md §6.1): the answer goes to the server; accepting
+  /// (or "maybe") also keeps the meeting as an entry of the default calendar, so it stays there
+  /// after the meeting record is gone; declining takes that entry away again.
+  AnswerMeeting {
+    meeting: teamcraft_proto::MeetingId,
+    answer: MeetingAnswer,
+  },
   /// Ask the server when people are busy ("Find a time", §6.3); the answer is read with
   /// `ChatBackend::free_busy`, which queues this by itself.
   LookUpFreeBusy {
@@ -708,6 +752,7 @@ pub fn draft_of(entry: &CalendarEntry) -> EntryDraft {
     show_as,
     reminder_minutes: reminder_minutes(entry),
     maybe_rule: entry.recurrence.maybe_rule.as_ref().map(RecurrenceRule::to_ical),
+    maybe_meeting: entry.maybe_meeting,
   }
 }
 
@@ -761,6 +806,7 @@ pub fn apply_draft(
     entry.recurrence.maybe_rule = maybe_rule;
   }
   entry.reminders = reminders_for(&entry, &draft.reminder_minutes);
+  entry.maybe_meeting = draft.maybe_meeting;
   if is_changed_for_others {
     entry.sequence = entry.sequence.saturating_add(1);
   }
@@ -1145,6 +1191,7 @@ mod tests {
       show_as: ShowAsView::Busy,
       reminder_minutes: vec![10],
       maybe_rule: None,
+      maybe_meeting: None,
     }
   }
 

@@ -17,6 +17,8 @@ pub mod bug_reports;
 #[cfg(feature = "ui")]
 mod calendar_anchors;
 #[cfg(feature = "ui")]
+mod calendar_meetings;
+#[cfg(feature = "ui")]
 mod calendar_retention;
 #[cfg(feature = "ui")]
 mod calendar_writes;
@@ -123,14 +125,16 @@ pub use abandoned::SIGN_OUT_REVOKE_PATIENCE;
 pub use account::stored_account_data;
 pub use bug_reports::BugReportError;
 #[cfg(feature = "ui")]
+pub use calendar_meetings::{meeting_entry_id, meeting_occurrences, own_answer};
+#[cfg(feature = "ui")]
 pub use calendars::ProtectionSwitchOutcome;
+pub use devices::OwnDeviceCheck;
+#[cfg(feature = "ui")]
+pub(crate) use enroll::{WRAPPED_KEYS_KEY, decode_wrapped_keys};
 #[cfg(feature = "ui")]
 pub use free_busy::BusyPublishOutcome;
 #[cfg(feature = "ui")]
 pub(crate) use free_busy::{free_busy_view, note_free_busy_asked};
-pub use devices::OwnDeviceCheck;
-#[cfg(feature = "ui")]
-pub(crate) use enroll::{WRAPPED_KEYS_KEY, decode_wrapped_keys};
 pub use space_members::{ProtectionCommit, pending_space_member_removals_in};
 #[cfg(feature = "ui")]
 pub(crate) use stickers::sticker_message;

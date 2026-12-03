@@ -327,6 +327,7 @@ pub fn new_draft(
     },
     reminder_minutes,
     maybe_rule: None,
+    maybe_meeting: None,
   }
 }
 
@@ -421,6 +422,30 @@ pub fn task_group(task: &OccurrenceView, now_ms: i64, today: Date, zone: &TimeZo
   } else {
     TaskGroup::Upcoming
   }
+}
+
+/// The instants of a timed draft (start, end, in Unix milliseconds), read in its zone (floating:
+/// `viewer`'s); `None` for all-day or unreadable times. What a meeting record linked to the entry
+/// is moved to (docs/calendar.md §6.1).
+pub fn timing_ms(timing: &DraftTiming, viewer: &TimeZone) -> Option<(i64, i64)> {
+  let DraftTiming::Timed {
+    start,
+    end,
+    maybe_zone,
+  } = timing
+  else {
+    return None;
+  };
+  let zone = match maybe_zone.as_deref() {
+    Some("UTC") => TimeZone::UTC,
+    Some(name) => named(name)?,
+    None => viewer.clone(),
+  };
+  let instant = |text: &str| {
+    let local = text.parse::<DateTime>().ok()?;
+    resolve(local, &zone).map(Timestamp::as_millisecond)
+  };
+  Some((instant(start)?, instant(end)?))
 }
 
 /// Whether a meeting shows its join button: from [`JOIN_EARLY_MS`] before its start until its end.
@@ -573,6 +598,29 @@ mod tests {
 
   mod views {
     use super::*;
+
+    #[test]
+    fn a_timed_draft_is_read_in_its_zone() {
+      let timing = DraftTiming::Timed {
+        start: "2027-01-20T10:00".into(),
+        end: "2027-01-20T11:30".into(),
+        maybe_zone: Some("Europe/Berlin".into()),
+      };
+      let (start, end) = timing_ms(&timing, &TimeZone::UTC).unwrap();
+      assert_eq!(
+        start,
+        "2027-01-20T09:00:00Z"
+          .parse::<Timestamp>()
+          .unwrap()
+          .as_millisecond()
+      );
+      assert_eq!(end - start, 90 * 60_000);
+      let all_day = DraftTiming::AllDay {
+        first_day: "2027-01-20".into(),
+        last_day: "2027-01-20".into(),
+      };
+      assert_eq!(timing_ms(&all_day, &TimeZone::UTC), None);
+    }
 
     #[test]
     fn the_week_starts_on_the_first_day_of_the_week() {
@@ -802,6 +850,8 @@ mod tests {
         is_done,
         show_as: ShowAsView::Free,
         has_meeting: false,
+        maybe_meeting_id: None,
+        maybe_invitation: None,
         write_state: WriteState::Synced,
         author: AuthorMark::Verified,
       };

@@ -509,6 +509,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       CalendarCommand::Refresh => self.sync_calendars(true).await.map(drop),
       CalendarCommand::EnsureDefault => self.ensure_default_calendar().await.map(drop),
       CalendarCommand::LookUpFreeBusy { lookup } => self.look_up_free_busy(&lookup).await,
+      CalendarCommand::AnswerMeeting { meeting, answer } => self.answer_meeting(meeting, answer).await,
       CalendarCommand::Unknown => Ok(()),
     }
   }

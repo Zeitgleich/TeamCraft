@@ -802,6 +802,21 @@ impl<A: ServerApi> ServerApi for ReadOnlyApi<A> {
     self.refused("cancel_meeting")
   }
 
+  fn list_meetings(
+    &self,
+    query: &teamcraft_proto::ListMeetingsQuery,
+  ) -> impl Future<Output = Result<teamcraft_proto::ListMeetingsResponse, ApiError>> {
+    self.inner.list_meetings(query)
+  }
+
+  fn set_meeting_rsvp(
+    &self,
+    _meeting: MeetingId,
+    _status: teamcraft_proto::RsvpStatus,
+  ) -> impl Future<Output = Result<(), ApiError>> {
+    self.refused("set_meeting_rsvp")
+  }
+
   fn put_meeting_admitters(
     &self,
     _conversation: ConversationId,

@@ -186,6 +186,7 @@ fn standup(title: &str) -> EntryDraft {
     show_as: ShowAsView::Busy,
     reminder_minutes: Vec::new(),
     maybe_rule: Some("FREQ=WEEKLY;COUNT=6".into()),
+    maybe_meeting: None,
   }
 }
 

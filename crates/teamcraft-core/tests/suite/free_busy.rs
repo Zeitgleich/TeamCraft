@@ -284,6 +284,7 @@ async fn save(
     show_as,
     reminder_minutes: Vec::new(),
     maybe_rule: None,
+    maybe_meeting: None,
   };
   peer
     .client

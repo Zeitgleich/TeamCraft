@@ -371,6 +371,7 @@ fn event(title: &str, start: &str, end: &str) -> EntryDraft {
     show_as: ShowAsView::Busy,
     reminder_minutes: vec![10],
     maybe_rule: None,
+    maybe_meeting: None,
   }
 }
 

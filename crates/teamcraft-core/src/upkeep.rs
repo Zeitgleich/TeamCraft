@@ -95,6 +95,10 @@ pub struct Upkeep {
   /// When reading the calendars last failed: not again before the interval.
   #[cfg(feature = "ui")]
   maybe_calendar_failed_ms: Option<i64>,
+  /// The gateway connection and meetings mark the calendar's meetings were read for
+  /// (docs/calendar.md §6.1): again on a new connection and after a `meeting_update`.
+  #[cfg(feature = "ui")]
+  maybe_calendar_meetings_read: Option<(Option<u64>, u64)>,
   /// The gateway connection the published busy records were checked against the server for
   /// (docs/calendar.md §6.3).
   #[cfg(feature = "ui")]
@@ -147,6 +151,8 @@ impl Upkeep {
       maybe_calendar_connection: None,
       #[cfg(feature = "ui")]
       maybe_calendar_failed_ms: None,
+      #[cfg(feature = "ui")]
+      maybe_calendar_meetings_read: None,
       #[cfg(feature = "ui")]
       maybe_busy_connection: None,
       #[cfg(feature = "ui")]
@@ -355,6 +361,22 @@ impl Upkeep {
           self.maybe_calendar_failed_ms = Some(now);
           tracing::debug!(%error, "the calendars were not read yet");
           return false;
+        },
+      }
+    }
+    // docs/calendar.md §6.1: the meetings without an entry, read again when they changed.
+    let meetings_mark = client.meetings_mark().unwrap_or(0);
+    let read_for = Some((maybe_connection, meetings_mark));
+    if maybe_connection.is_some() && self.maybe_calendar_meetings_read != read_for {
+      match client.sync_calendar_meetings().await {
+        Ok(changed) => {
+          self.maybe_calendar_meetings_read = read_for;
+          is_changed |= changed;
+        },
+        Err(error) => {
+          self.maybe_calendar_failed_ms = Some(now);
+          tracing::debug!(%error, "the calendar's meetings were not read yet");
+          return is_changed;
         },
       }
     }

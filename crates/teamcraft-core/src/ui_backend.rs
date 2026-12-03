@@ -3445,11 +3445,21 @@ impl<S: LocalStore> ChatBackend for CoreChatBackend<S> {
     if let Some(zone) = &query.maybe_zone {
       self.read(crate::calendar_store::note_viewer_zone(&self.store, zone));
     }
-    let range = self.read(crate::calendar_store::range(
+    let mut range = self.read(crate::calendar_store::range(
       &self.store,
       query,
       self.clock.now_ms(),
     ));
+    // The meetings without an entry of the user's (invitations, docs/calendar.md §6.1).
+    let meetings = self.read(crate::client::meeting_occurrences(
+      &self.store,
+      query,
+      self.me().id,
+    ));
+    if !meetings.is_empty() {
+      range.occurrences.extend(meetings);
+      crate::calendar_store::lay_out(&mut range, query);
+    }
     if range.is_loading_older {
       self.command(CoreCommand::Calendar(Box::new(
         teamcraft_client_api::calendar::view::CalendarCommand::LoadOlder {

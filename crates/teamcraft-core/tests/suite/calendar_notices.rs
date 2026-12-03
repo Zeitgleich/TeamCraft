@@ -138,5 +138,6 @@ fn draft(title: &str) -> EntryDraft {
     show_as: ShowAsView::Busy,
     reminder_minutes: Vec::new(),
     maybe_rule: None,
+    maybe_meeting: None,
   }
 }
