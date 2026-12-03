@@ -158,11 +158,12 @@ impl Default for PeekState {
 pub fn PeekCard() -> impl IntoView {
   let ctx = expect_context::<CalendarCtx>();
   let peek = ctx.peek;
-  let _escape = window_event_listener(leptos::ev::keydown, move |ev| {
+  let escape = window_event_listener(leptos::ev::keydown, move |ev| {
     if ev.key() == "Escape" {
       peek.hide();
     }
   });
+  on_cleanup(move || escape.remove());
   move || peek.shown.get().map(|shown| view! { <PeekBody shown=shown /> })
 }
 

@@ -272,10 +272,13 @@ pub fn CalendarArea() -> impl IntoView {
     let query = range_query(&shown.get(), kind, &ctx);
     state.read(|backend| backend.calendar_range(&query))
   });
-  let on_keydown = move |ev: web_sys::KeyboardEvent| area_keydown(&ev, state, ctx);
+  // The view keys work wherever the focus is while the calendar is shown (after a click on the
+  // rail it is still there), except while typing or with a dialog open.
+  let keys = window_event_listener(leptos::ev::keydown, move |ev| area_keydown(&ev, state, ctx));
+  on_cleanup(move || keys.remove());
 
   view! {
-    <section class="calendar-view page-view" aria-label=move || i18n.t("calendar-title") on:keydown=on_keydown>
+    <section class="calendar-view page-view" aria-label=move || i18n.t("calendar-title")>
       <CalendarHeader shown=shown />
       <ConflictNotices />
       <ColleaguesNoticeLine colleagues=colleagues />
@@ -332,7 +335,8 @@ fn range_query(shown: &ShownDays, kind: CalendarViewKind, ctx: &CalendarCtx) -> 
 /// The area's keys (docs/calendar.md §10.1): `1` to `5` switch the view, `T` goes to today, `N`
 /// makes a new event. Not while typing, and not with modifier keys (the app's shortcuts).
 fn area_keydown(ev: &web_sys::KeyboardEvent, state: AppState, ctx: CalendarCtx) {
-  if ev.ctrl_key()
+  if ev.default_prevented()
+    || ev.ctrl_key()
     || ev.meta_key()
     || ev.alt_key()
     || is_typing(ev)
