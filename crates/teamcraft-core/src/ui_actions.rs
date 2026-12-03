@@ -1078,7 +1078,8 @@ impl<S: LocalStore> CoreChatBackend<S> {
     });
     extras.maybe_send_state = Some(state);
     if state == SendState::Queued {
-      extras.maybe_send_wait = *maybe_send_wait.get_or_init(|| self.read(send_wait::noted(self.store_ref())));
+      extras.maybe_send_wait =
+        *maybe_send_wait.get_or_init(|| self.read(send_wait::noted(self.store_ref())).map(SendWait::from));
     }
   }
 

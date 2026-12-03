@@ -2,7 +2,7 @@
 //! be reached, the messages stay in the outbox and are tried again: after a growing pause, never
 //! before the server's `Retry-After`. Once that is more than a blip (a few failed tries, or a wait
 //! the server asked for that is longer than a moment), the reason is noted in the store, where the
-//! UI's reads find it and show it at the waiting messages ([`teamcraft_client_api::send_state`]).
+//! UI's reads find it and show it at the waiting messages (`teamcraft_client_api::send_state`).
 //! The first message that goes through ends the wait.
 //!
 //! The pause lives in memory: a restart, a reconnect or a network change tries at once (the
@@ -12,7 +12,7 @@
 use std::time::Duration;
 
 use rand_core::{OsRng, RngCore};
-use teamcraft_client_api::send_state::{SendWait, SendWaitReason};
+use serde::{Deserialize, Serialize};
 
 use crate::api::{ApiError, MAX_RETRY_AFTER};
 use crate::error::CoreError;
@@ -62,7 +62,29 @@ enum Noted {
   #[default]
   Unknown,
   Nothing,
-  Reason(SendWait),
+  Reason(OutboxWait),
+}
+
+/// Why the outbox waits, as noted in the store; the UI shows it as
+/// `teamcraft_client_api::send_state::SendWait` (same wire form).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutboxWait {
+  pub reason: OutboxWaitReason,
+  /// When the outbox tries again (device clock, milliseconds); unknown while offline.
+  #[serde(rename = "retry_at_ms", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_retry_at_ms: Option<i64>,
+}
+
+/// What stands in the way of the outbox (`SendWaitReason` in the UI).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutboxWaitReason {
+  RateLimited,
+  ServerUnavailable,
+  Unreachable,
+  SignInRequired,
+  #[serde(other)]
+  Unknown,
 }
 
 impl Default for SendRetrySettings {
@@ -118,10 +140,10 @@ impl SendBackoff {
     if !is_worth_saying {
       return Ok(false);
     }
-    let wait = SendWait {
+    let wait = OutboxWait {
       reason,
       // Offline, the next try comes with the network, not at a time worth naming.
-      maybe_retry_at_ms: (reason != SendWaitReason::Unreachable).then_some(self.retry_at_ms),
+      maybe_retry_at_ms: (reason != OutboxWaitReason::Unreachable).then_some(self.retry_at_ms),
     };
     self.note(store, Some(wait))
   }
@@ -142,7 +164,7 @@ impl SendBackoff {
   }
 
   /// Notes `maybe_wait` where the UI reads it, if it differs from what is noted.
-  fn note(&mut self, store: &impl LocalStore, maybe_wait: Option<SendWait>) -> Result<bool, CoreError> {
+  fn note(&mut self, store: &impl LocalStore, maybe_wait: Option<OutboxWait>) -> Result<bool, CoreError> {
     let wanted = maybe_wait.map_or(Noted::Nothing, Noted::Reason);
     // Unknown after a start: read what an earlier run noted, so a stale reason is cleared.
     let current = match self.noted {
@@ -162,18 +184,35 @@ impl SendBackoff {
 }
 
 /// Why the outbox waits, as noted in `store`; `None` while messages go out.
-pub fn noted(store: &impl LocalStore) -> Result<Option<SendWait>, CoreError> {
+pub fn noted(store: &impl LocalStore) -> Result<Option<OutboxWait>, CoreError> {
   records::get_json(store, Table::SyncState, SEND_WAIT_KEY)
 }
 
+#[cfg(feature = "ui")]
+impl From<OutboxWait> for teamcraft_client_api::send_state::SendWait {
+  fn from(wait: OutboxWait) -> Self {
+    use teamcraft_client_api::send_state::SendWaitReason;
+    Self {
+      reason: match wait.reason {
+        OutboxWaitReason::RateLimited => SendWaitReason::RateLimited,
+        OutboxWaitReason::ServerUnavailable => SendWaitReason::ServerUnavailable,
+        OutboxWaitReason::Unreachable => SendWaitReason::Unreachable,
+        OutboxWaitReason::SignInRequired => SendWaitReason::SignInRequired,
+        OutboxWaitReason::Unknown => SendWaitReason::Unknown,
+      },
+      maybe_retry_at_ms: wait.maybe_retry_at_ms,
+    }
+  }
+}
+
 /// The reason a failed try names.
-fn reason_of(error: &CoreError) -> SendWaitReason {
+fn reason_of(error: &CoreError) -> OutboxWaitReason {
   match error {
-    CoreError::Api(api) if api.is_sign_in_required() => SendWaitReason::SignInRequired,
-    CoreError::Api(api) if api.is_unreachable() => SendWaitReason::Unreachable,
-    CoreError::Api(ApiError::Status { status: 429, .. }) => SendWaitReason::RateLimited,
-    CoreError::Api(ApiError::Status { .. }) => SendWaitReason::ServerUnavailable,
-    _ => SendWaitReason::Unreachable,
+    CoreError::Api(api) if api.is_sign_in_required() => OutboxWaitReason::SignInRequired,
+    CoreError::Api(api) if api.is_unreachable() => OutboxWaitReason::Unreachable,
+    CoreError::Api(ApiError::Status { status: 429, .. }) => OutboxWaitReason::RateLimited,
+    CoreError::Api(ApiError::Status { .. }) => OutboxWaitReason::ServerUnavailable,
+    _ => OutboxWaitReason::Unreachable,
   }
 }
 
@@ -268,8 +307,8 @@ mod tests {
       assert!(fail(&mut backoff, &store, &unreachable()));
       assert_eq!(
         noted(&store).unwrap(),
-        Some(SendWait {
-          reason: SendWaitReason::Unreachable,
+        Some(OutboxWait {
+          reason: OutboxWaitReason::Unreachable,
           maybe_retry_at_ms: None,
         })
       );
@@ -282,8 +321,8 @@ mod tests {
       assert!(fail(&mut backoff, &store, &rate_limited(Some(30))));
       assert_eq!(
         noted(&store).unwrap(),
-        Some(SendWait {
-          reason: SendWaitReason::RateLimited,
+        Some(OutboxWait {
+          reason: OutboxWaitReason::RateLimited,
           maybe_retry_at_ms: Some(NOW + 30_000),
         })
       );
@@ -298,25 +337,25 @@ mod tests {
       assert!(fail(&mut backoff, &store, &rate_limited(Some(1))));
       assert_eq!(
         noted(&store).unwrap().map(|wait| wait.reason),
-        Some(SendWaitReason::RateLimited)
+        Some(OutboxWaitReason::RateLimited)
       );
     }
 
     #[test]
     fn the_reason_follows_the_error() {
-      assert_eq!(reason_of(&rate_limited(None)), SendWaitReason::RateLimited);
-      assert_eq!(reason_of(&unreachable()), SendWaitReason::Unreachable);
-      assert_eq!(reason_of(&status(503)), SendWaitReason::ServerUnavailable);
-      assert_eq!(reason_of(&status(500)), SendWaitReason::ServerUnavailable);
+      assert_eq!(reason_of(&rate_limited(None)), OutboxWaitReason::RateLimited);
+      assert_eq!(reason_of(&unreachable()), OutboxWaitReason::Unreachable);
+      assert_eq!(reason_of(&status(503)), OutboxWaitReason::ServerUnavailable);
+      assert_eq!(reason_of(&status(500)), OutboxWaitReason::ServerUnavailable);
       assert_eq!(
         reason_of(&CoreError::Api(ApiError::Status {
           status: 502,
           maybe_body: None,
           maybe_retry_after: None,
         })),
-        SendWaitReason::Unreachable
+        OutboxWaitReason::Unreachable
       );
-      assert_eq!(reason_of(&status(401)), SendWaitReason::SignInRequired);
+      assert_eq!(reason_of(&status(401)), OutboxWaitReason::SignInRequired);
     }
 
     #[test]
