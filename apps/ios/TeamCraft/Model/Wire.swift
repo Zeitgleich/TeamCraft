@@ -929,6 +929,11 @@ struct Meeting: Decodable, Equatable, Identifiable, Sendable {
 
   var isRepeating: Bool { recurrence != nil }
 
+  /// The addresses of the people invited by e-mail (no account), for "Send by e-mail".
+  var emailInvitees: [String] {
+    (attendees ?? []).filter { $0.userId == nil }.compactMap(\.email)
+  }
+
   var startDate: Date { Date(timeIntervalSince1970: TimeInterval(startsAt) / 1000) }
   /// One occurrence of a repeating meeting: the series' ID and its start.
   var occurrenceKey: String { "\(id)-\(startsAt)" }
@@ -946,6 +951,11 @@ struct MeetingRecurrenceMark: Decodable, Equatable, Sendable {}
 struct MeetingAttendee: Decodable, Equatable, Sendable {
   let userId: String?
   let rsvp: String
+  /// The address of somebody invited by e-mail (no account).
+  var email: String? = nil
+  var name: String? = nil
+  /// The organizer mails this invitee from their own mail program; the server doesn't.
+  var sentByOrganizer: Bool? = nil
 }
 
 struct MeetingList: Decodable, Sendable {
