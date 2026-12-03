@@ -519,6 +519,14 @@ Where the code settles or departs from §6.1, §6.2 and §6.4:
   space as chips (Android) or a picker (iOS) next to the people search, the note, invitations with
   Accept / Maybe / Decline and Join, and "This and following".
 
+**Known limits of the joiner check** (crypto review on #2544):
+
+- "Vouched" means a non-guest member of the workspace by the signed roster, not of the space: the
+  roster doesn't sign space membership. A member of a space-wide meeting can therefore add a
+  workspace member from outside the space. That needs an insider; the server can't do it alone.
+- Without a signed roster (a workspace that never signed one), the space-wide rule falls back to the
+  ordinary meeting rule, where any member of the meeting chat can add anybody.
+
 ## 7. CalDAV access
 
 ### 7.1 What is served
