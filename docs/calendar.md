@@ -364,6 +364,12 @@ conflict merge, reminder planning. The shells only draw and schedule what the co
   2026") as a date picker, the view switch (day, work week, week, month, agenda; remembered per
   device), and on the right "Join with a link or code", "Meet now" and the primary **New meeting**
   with "New event" next to it (§6.1).
+- **View menu:** a button in the header that names the current view with its icon ("Work week"),
+  tooltip "Change the calendar view", opening a menu of Day, Work week, Week, Month and Agenda with
+  a check mark at the current one. Keyboard: `1` to `5` switch directly, the menu is a proper ARIA
+  menu. The choice is remembered per device (a phone and a desktop want different views); default
+  work week on desktop and web, agenda on phones, 3-day/week on tablets. Work week follows the
+  user's work days (§10.4).
 - **Grid:** working hours shown first (from the user's settings, §10.4) and scrolled to
   the current time; a line marks now; today's column is highlighted. Dragging over empty time (or
   a double click, or Enter on a focused slot) opens a short form with title, time, calendar and
