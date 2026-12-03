@@ -9,7 +9,7 @@ use jiff::ToSpan;
 use jiff::civil::{Date, Weekday};
 use leptos::html;
 use leptos::prelude::*;
-use teamcraft_client_api::calendar::screen::{day_start_ms, zone_or_utc};
+use teamcraft_client_api::calendar::screen::{CalendarViewKind, day_start_ms, zone_or_utc};
 use teamcraft_client_api::calendar::settings::CalendarSettings;
 
 use crate::calendar_nav::{CalendarNav, today};
@@ -35,14 +35,18 @@ pub fn MiniMonth(settings: Memo<CalendarSettings>) -> impl IntoView {
   });
   let first_day =
     Memo::new(move |_| settings.with(|settings| settings.first_day_of_week(i18n.locale().tag())));
+  // The days a day or week view shows; a month or the agenda would mark the whole small month.
   let shown = Memo::new(move |_| {
+    let kind = nav.kind.get();
+    if matches!(kind, CalendarViewKind::Month | CalendarViewKind::Agenda) {
+      return Vec::new();
+    }
     let work_days = settings.with(CalendarSettings::work_days);
-    nav
-      .kind
-      .get()
+    kind
       .shown_days(nav.anchor.get(), first_day.get(), &work_days)
       .days
   });
+
   let weeks = Memo::new(move |_| month_weeks(month.get(), first_day.get()));
   let grid = NodeRef::<html::Div>::new();
   let page = move |months: i32| {
