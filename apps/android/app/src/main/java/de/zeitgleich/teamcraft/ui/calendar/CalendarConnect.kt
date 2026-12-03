@@ -22,16 +22,17 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -105,13 +106,35 @@ private const val MAX_PEOPLE = 50
 /** The free times "Find a time" offers as chips. */
 private const val MAX_FREE_CHOICES = 8
 
+/** Where the dialog is. */
+private enum class ConnectStep {
+  /** "Use in another app…" on a calendar that can't be shared: why. */
+  CANNOT_SHARE,
+
+  /** The one-time notice before the calendar is shared. */
+  NOTICE,
+
+  /** The switch is sent; the dialog goes on once the calendar reads as shared. */
+  SHARING,
+
+  /** Shared: looking whether an app connection shows it already. */
+  CHECKING,
+
+  /** It will appear in the connected apps. */
+  SHARED,
+
+  /** "Connect a calendar app": the form. */
+  FORM,
+}
+
 /**
- * "Connect a calendar app" (docs/calendar.md §7.2): the user names the device, the app makes a new
- * app password for the user's calendars and shows it once with the server address and username. An
- * encrypted calendar the user may switch is made readable for it after a one-time notice per
- * calendar (remembered in the synced settings); the password goes once the switch is through.
- * With [maybeCalendarId] ("Use in another app…") it is for
- * that calendar, where a read-only subscribe link can be chosen when the policy allows.
+ * Calendars in other apps (docs/calendar.md §7.2). With [maybeCalendarId] ("Use in another app…")
+ * the calendar is shared: a one-time notice (remembered in the synced settings), the switch to
+ * readable with the name apps show for it; then a user with an app connection for every shared
+ * calendar is told it will appear there, anyone else goes on to the form. Without it ("Connect a
+ * calendar app…") the form makes an app password, shown once, that reaches every shared calendar
+ * (also those shared later) unless the user picks "Only these calendars". From "Use in another
+ * app…" a read-only subscribe link for that calendar can be chosen when the policy allows.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -119,46 +142,87 @@ fun CalendarConnectDialog(viewModel: MainViewModel, maybeCalendarId: String?, de
   val scope = rememberCoroutineScope()
   val mark = rememberCalendarMark(viewModel)
   var maybePlan by remember { mutableStateOf<ConnectPlan?>(null) }
+  // The plan narrowed to the calendar being shared: its notice is the one marked seen.
+  var maybeTargetPlan by remember { mutableStateOf<ConnectPlan?>(null) }
   var isPlanFailed by remember { mutableStateOf(false) }
   LaunchedEffect(mark) {
-    viewModel.access { plan(maybeCalendarId) }.onSuccess { maybePlan = it }.onFailure { isPlanFailed = maybePlan == null }
+    viewModel.access { plan(null) }.onSuccess { maybePlan = it }.onFailure { isPlanFailed = maybePlan == null }
+    if (maybeCalendarId != null) viewModel.access { plan(maybeCalendarId) }.onSuccess { maybeTargetPlan = it }
   }
+  var maybeStep by remember { mutableStateOf<ConnectStep?>(null) }
+  var isSwitchPending by remember { mutableStateOf(false) }
+  var isShareDue by remember { mutableStateOf(false) }
   var name by remember { mutableStateOf("") }
   var isReadOnly by remember { mutableStateOf(false) }
   var isLink by remember { mutableStateOf(false) }
+  var isOnlyChosen by remember { mutableStateOf(false) }
+  var chosen by remember { mutableStateOf<List<String>>(emptyList()) }
   var problems by remember { mutableStateOf<List<String>>(emptyList()) }
   var wasRefused by remember { mutableStateOf(false) }
   var isSaving by remember { mutableStateOf(false) }
   var maybeFailure by remember { mutableStateOf<Int?>(null) }
   var maybeMade by remember { mutableStateOf<Made?>(null) }
-  // The one-time notice is up (with the request waiting behind it); then the switch and the request.
-  var maybeNoticeFor by remember { mutableStateOf<String?>(null) }
-  var maybeSwitchingFor by remember { mutableStateOf<String?>(null) }
   val nameFocus = remember { FocusRequester() }
+  val maybeTarget = maybeCalendarId?.let { id -> maybePlan?.calendar(id) }
+
+  // Where the dialog starts, once the plan is in.
+  LaunchedEffect(maybePlan == null, maybeTargetPlan == null) {
+    val plan = maybePlan ?: return@LaunchedEffect
+    if (maybeStep != null) return@LaunchedEffect
+    if (maybeCalendarId == null) {
+      maybeStep = ConnectStep.FORM
+      return@LaunchedEffect
+    }
+    if (maybeTargetPlan == null) return@LaunchedEffect
+    val target = plan.calendar(maybeCalendarId)
+    maybeStep = when {
+      target == null -> ConnectStep.CANNOT_SHARE
+      target.isShared -> ConnectStep.CHECKING
+      target.isToSwitch && target.needsNotice -> ConnectStep.NOTICE
+      target.isToSwitch -> ConnectStep.SHARING
+      else -> ConnectStep.CANNOT_SHARE
+    }
+    // Opened with the notice seen before: shares right away.
+    isShareDue = maybeStep == ConnectStep.SHARING
+  }
+
+  /** Shares the calendar: the settings with its notice seen, then the switch with the name apps show. */
+  fun share() {
+    val targetPlan = maybeTargetPlan ?: return
+    val calendarId = maybeCalendarId ?: return
+    val calendarJson = targetPlan.calendarJson(calendarId) ?: return
+    maybeStep = ConnectStep.SHARING
+    isSwitchPending = true
+    scope.launch {
+      val access = viewModel.calendarAccess
+      val settings = viewModel.readCalendar { settings() }
+      val isQueued = settings == null || viewModel.calendarCommand(CalendarCommands.setSettings(access.settingsWithNoticesSeen(settings, targetPlan)))
+      val sharedName = access.sharedName(calendarJson, defaultName)
+      val isSwitched = isQueued && viewModel.calendarCommand(CalendarCommands.setProtection(calendarId, isReadable = true, maybeSharedName = sharedName))
+      isSwitchPending = false
+      if (!isSwitched) maybeStep = ConnectStep.NOTICE
+    }
+  }
+
+  LaunchedEffect(isShareDue) {
+    if (!isShareDue) return@LaunchedEffect
+    isShareDue = false
+    share()
+  }
+  // Once the calendar reads as shared (the calendar mark moves; no polling), look for a connection.
+  LaunchedEffect(maybeStep, maybeTarget?.isShared, isSwitchPending) {
+    if (maybeStep == ConnectStep.SHARING && maybeTarget?.isShared == true && !isSwitchPending) maybeStep = ConnectStep.CHECKING
+  }
+  LaunchedEffect(maybeStep) {
+    if (maybeStep != ConnectStep.CHECKING) return@LaunchedEffect
+    maybeStep = if (viewModel.access { hasAppConnection() }.getOrDefault(false)) ConnectStep.SHARED else ConnectStep.FORM
+  }
 
   fun requestOf(plan: ConnectPlan): ConnectRequest {
     val access = viewModel.calendarAccess
-    if (!isLink) return access.appPasswordRequest(name, isReadOnly, plan, defaultName)
-    val calendarJson = plan.reached.firstOrNull()?.let { plan.calendarJson(it.calendarId) }
-      ?: return ConnectRequest(null, listOf(ConnectRequest.NO_CALENDARS))
-    return access.subscribeLinkRequest(name, calendarJson, defaultName)
-  }
-
-  /** Remembers the notices, switches the calendars to readable; the request goes once they are. */
-  fun switchThenMake(plan: ConnectPlan, body: String) {
-    maybeNoticeFor = null
-    isSaving = true
-    maybeSwitchingFor = body
-    if (plan.isReady) return
-    scope.launch {
-      val settings = viewModel.readCalendar { settings() }
-      val isQueued = settings == null || viewModel.calendarCommand(CalendarCommands.setSettings(viewModel.calendarAccess.settingsWithNoticesSeen(settings, plan)))
-      val areSwitched = isQueued && plan.toSwitch.all { viewModel.calendarCommand(CalendarCommands.setProtection(it.calendarId, isReadable = true)) }
-      if (!areSwitched) {
-        maybeSwitchingFor = null
-        isSaving = false
-      }
-    }
+    if (!isLink) return access.appPasswordRequest(name, isReadOnly, if (isOnlyChosen) chosen else null, plan)
+    val calendarJson = maybeCalendarId?.let(plan::calendarJson) ?: return ConnectRequest(null, listOf(ConnectRequest.NO_CALENDARS))
+    return access.subscribeLinkRequest(name, calendarJson)
   }
 
   fun submit() {
@@ -172,26 +236,24 @@ fun CalendarConnectDialog(viewModel: MainViewModel, maybeCalendarId: String?, de
       return
     }
     maybeFailure = null
-    if (plan.needingNotice.isNotEmpty()) maybeNoticeFor = body else switchThenMake(plan, body)
+    isSaving = true
+    scope.launch {
+      val origin = viewModel.serverOrigin().orEmpty()
+      val myId = viewModel.readChat { snapshot() }?.me?.id.orEmpty()
+      val sharedNow = plan.shared.map { it.calendarId }
+      viewModel.access { if (isLink) createSubscribeLink(body) else createAppPassword(body) }
+        .onSuccess { created -> maybeMade = Made.of(viewModel.calendarAccess, created, origin, myId, sharedNow) }
+        .onFailure { failure -> maybeFailure = if (isCaldavNotAllowed(failure)) R.string.calendar_connect_not_allowed_error else R.string.error_generic }
+      isSaving = false
+    }
   }
 
-  // The request goes once the plan reads every calendar as readable (the calendar mark moves).
-  LaunchedEffect(maybeSwitchingFor, maybePlan) {
-    val body = maybeSwitchingFor ?: return@LaunchedEffect
-    if (maybePlan?.isReady != true) return@LaunchedEffect
-    maybeSwitchingFor = null
-    val origin = viewModel.serverOrigin().orEmpty()
-    val myId = viewModel.readChat { snapshot() }?.me?.id.orEmpty()
-    viewModel.access { if (isLink) createSubscribeLink(body) else createAppPassword(body) }
-      .onSuccess { created -> maybeMade = Made.of(viewModel.calendarAccess, created, origin, myId) }
-      .onFailure { failure -> maybeFailure = if (isCaldavNotAllowed(failure)) R.string.calendar_connect_not_allowed_error else R.string.error_generic }
-    isSaving = false
-  }
   if (wasRefused) {
     // Errors follow the input once a submit was refused (forms.md).
     maybePlan?.let { plan -> problems = requestOf(plan).problems }
   }
 
+  val step = maybeStep
   Dialog(onDismissRequest = onDone, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
     BackHandler(onBack = onDone)
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
@@ -202,23 +264,22 @@ fun CalendarConnectDialog(viewModel: MainViewModel, maybeCalendarId: String?, de
             title = {
               val title = when {
                 maybeMade != null -> R.string.calendar_connect_made_title
-                maybeCalendarId != null -> R.string.calendar_connect_one_title
-                else -> R.string.calendar_connect_title
+                step == ConnectStep.FORM -> R.string.calendar_connect_title
+                else -> R.string.calendar_connect_one_title
               }
               Text(stringResource(title), maxLines = 1)
             },
             actions = {
-              if (maybeMade == null) {
-                val plan = maybePlan
-                Button(onClick = ::submit, enabled = !isSaving && plan != null && !plan.isCaldavForbidden, modifier = Modifier.padding(end = Spacing.s)) {
+              val plan = maybePlan
+              when {
+                maybeMade != null || step != ConnectStep.FORM -> TextButton(onClick = onDone) { Text(stringResource(R.string.calendar_connect_done)) }
+                else -> Button(onClick = ::submit, enabled = !isSaving && plan != null && !plan.isCaldavForbidden, modifier = Modifier.padding(end = Spacing.s)) {
                   if (isSaving) {
                     CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
                   } else {
                     Text(stringResource(if (isLink) R.string.calendar_connect_make_link else R.string.calendar_connect_make))
                   }
                 }
-              } else {
-                TextButton(onClick = onDone) { Text(stringResource(R.string.calendar_connect_done)) }
               }
             },
           )
@@ -230,13 +291,33 @@ fun CalendarConnectDialog(viewModel: MainViewModel, maybeCalendarId: String?, de
         ) {
           val made = maybeMade
           val plan = maybePlan
+          val targetName = maybeTarget?.let { connectName(it, defaultName, spaceNames) }.orEmpty()
           when {
             made != null -> MadeContent(made, spaceNames, defaultName, plan)
             plan == null && isPlanFailed -> Text(stringResource(R.string.calendar_connect_unavailable))
-            plan == null -> CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally))
+            plan == null || step == null -> CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally))
+            step == ConnectStep.CANNOT_SHARE -> Text(
+              stringResource(
+                when {
+                  plan.isCaldavForbidden -> R.string.calendar_connect_forbidden
+                  maybeTarget?.standing?.isNotAllowed == true -> R.string.calendar_share_not_allowed
+                  maybeTarget?.standing?.isEncrypted == true -> R.string.calendar_share_not_yours
+                  else -> R.string.calendar_connect_unavailable
+                },
+              ),
+            )
+            step == ConnectStep.NOTICE || step == ConnectStep.SHARING || step == ConnectStep.CHECKING -> Text(
+              stringResource(R.string.calendar_connect_switching),
+              style = MaterialTheme.typography.bodyMedium,
+              modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+            step == ConnectStep.SHARED -> {
+              Text(stringResource(R.string.calendar_connect_shared, targetName), modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+              TextButton(onClick = { maybeStep = ConnectStep.FORM }) { Text(stringResource(R.string.calendar_connect_another)) }
+            }
             else -> ConnectForm(
               plan = plan,
-              isOne = maybeCalendarId != null,
+              canLink = maybeTarget?.isShared == true && plan.allowsSubscribeLinks,
               name = name,
               onName = { name = it },
               nameFocus = nameFocus,
@@ -244,17 +325,14 @@ fun CalendarConnectDialog(viewModel: MainViewModel, maybeCalendarId: String?, de
               onReadOnly = { isReadOnly = it },
               isLink = isLink,
               onLink = { isLink = it },
+              isOnlyChosen = isOnlyChosen,
+              onOnlyChosen = { isOnlyChosen = it },
+              chosen = chosen,
+              onToggle = { id -> chosen = if (id in chosen) chosen - id else chosen + id },
               problems = if (wasRefused) problems else emptyList(),
               isEnabled = !isSaving,
               defaultName = defaultName,
               spaceNames = spaceNames,
-            )
-          }
-          if (maybeSwitchingFor != null) {
-            Text(
-              stringResource(if (plan?.isReady == true) R.string.calendar_connect_making else R.string.calendar_connect_switching),
-              style = MaterialTheme.typography.bodyMedium,
-              modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             )
           }
           maybeFailure?.let { failure ->
@@ -264,47 +342,45 @@ fun CalendarConnectDialog(viewModel: MainViewModel, maybeCalendarId: String?, de
       }
     }
   }
-  val noticePlan = maybePlan
-  val noticeBody = maybeNoticeFor
-  if (noticePlan != null && noticeBody != null) {
+  val target = maybeTarget
+  if (step == ConnectStep.NOTICE && target != null) {
     NoticeDialog(
-      calendars = noticePlan.needingNotice.map { it to connectName(it, defaultName, spaceNames) },
-      onConfirm = { switchThenMake(noticePlan, noticeBody) },
-      onDismiss = { maybeNoticeFor = null },
+      calendar = target,
+      name = connectName(target, defaultName, spaceNames),
+      onConfirm = ::share,
+      onDismiss = onDone,
     )
   }
 }
 
 /**
- * The one-time notice per encrypted calendar (docs/calendar.md §7.2): calendar apps need the server
- * to read it, from now on; for a team calendar, the whole calendar with the other members' entries.
- * The facts of §5.1 one tap further, under "More".
+ * The one-time notice (docs/calendar.md §7.2): calendar apps need the server to read the calendar,
+ * from now on; for a team calendar, the whole calendar with the other members' entries. The facts
+ * of §5.1 one tap further, under "More".
  */
 @Composable
-private fun NoticeDialog(calendars: List<Pair<ConnectCalendar, String>>, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+private fun NoticeDialog(calendar: ConnectCalendar, name: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
   var isMoreOpen by remember { mutableStateOf(false) }
   AlertDialog(
     onDismissRequest = onDismiss,
     title = { Text(stringResource(R.string.calendar_connect_notice_title)) },
     text = {
       Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(Spacing.s)) {
-        calendars.forEach { (calendar, name) ->
-          Text(stringResource(R.string.calendar_connect_notice, name))
-          if (calendar.isTeam) Text(stringResource(R.string.calendar_connect_notice_team))
-        }
+        Text(stringResource(R.string.calendar_connect_notice, name))
+        if (calendar.isTeam) Text(stringResource(R.string.calendar_connect_notice_team))
         TextButton(onClick = { isMoreOpen = !isMoreOpen }) { Text(stringResource(R.string.calendar_connect_notice_more)) }
         if (isMoreOpen) Text(stringResource(R.string.calendar_readable_consequences), style = MaterialTheme.typography.bodySmall)
       }
     },
     confirmButton = { TextButton(onClick = onConfirm) { Text(stringResource(R.string.calendar_connect_notice_confirm)) } },
-    dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.calendar_connect_back)) } },
+    dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
   )
 }
 
 @Composable
 private fun ConnectForm(
   plan: ConnectPlan,
-  isOne: Boolean,
+  canLink: Boolean,
   name: String,
   onName: (String) -> Unit,
   nameFocus: FocusRequester,
@@ -312,6 +388,10 @@ private fun ConnectForm(
   onReadOnly: (Boolean) -> Unit,
   isLink: Boolean,
   onLink: (Boolean) -> Unit,
+  isOnlyChosen: Boolean,
+  onOnlyChosen: (Boolean) -> Unit,
+  chosen: List<String>,
+  onToggle: (String) -> Unit,
   problems: List<String>,
   isEnabled: Boolean,
   defaultName: String,
@@ -340,7 +420,7 @@ private fun ConnectForm(
     modifier = Modifier.fillMaxWidth().focusRequester(nameFocus),
   )
   LaunchedEffect(Unit) { runCatching { nameFocus.requestFocus() } }
-  if (isOne && plan.allowsSubscribeLinks && plan.reached.isNotEmpty()) {
+  if (canLink) {
     ChoiceGroup(
       title = R.string.calendar_connect_kind,
       choices = listOf(false to R.string.calendar_connect_kind_password, true to R.string.calendar_connect_kind_link),
@@ -350,51 +430,53 @@ private fun ConnectForm(
     )
     if (isLink) Text(stringResource(R.string.calendar_connect_link_warning), style = MaterialTheme.typography.bodySmall)
   }
-  if (!isLink) {
-    ChoiceGroup(
-      title = R.string.calendar_connect_access,
-      choices = listOf(false to R.string.calendar_connect_read_write, true to R.string.calendar_connect_read_only),
-      selected = isReadOnly,
-      isEnabled = isEnabled,
-      onSelect = onReadOnly,
-    )
+  if (isLink) return
+  ChoiceGroup(
+    title = R.string.calendar_connect_access,
+    choices = listOf(false to R.string.calendar_connect_read_write, true to R.string.calendar_connect_read_only),
+    selected = isReadOnly,
+    isEnabled = isEnabled,
+    onSelect = onReadOnly,
+  )
+  val shared = plan.shared
+  val isMissing = ConnectRequest.NO_CALENDARS in problems
+  Column(Modifier.selectableGroup()) {
+    Text(stringResource(R.string.calendar_connect_calendars), style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() })
+    ChoiceRow(R.string.calendar_connect_reach_all, isSelected = !isOnlyChosen, isEnabled = isEnabled) { onOnlyChosen(false) }
+    Text(stringResource(R.string.calendar_connect_reach_all_hint), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(start = Spacing.xl))
+    ChoiceRow(R.string.calendar_connect_reach_only, isSelected = isOnlyChosen, isEnabled = isEnabled && shared.isNotEmpty()) { onOnlyChosen(true) }
   }
-  Text(stringResource(R.string.calendar_connect_calendars), style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() })
-  val included = plan.calendars.filter { it.standing.isIncluded }
-  if (plan.reached.isEmpty()) Text(stringResource(R.string.calendar_connect_none_included), style = MaterialTheme.typography.bodyMedium)
-  included.forEach { calendar -> CalendarLine(connectName(calendar, defaultName, spaceNames)) }
-  if (plan.toSwitch.isNotEmpty()) {
-    LeftOutTitle(R.string.calendar_connect_switched, R.drawable.ic_lock_open)
-    plan.toSwitch.forEach { calendar -> CalendarLine(connectName(calendar, defaultName, spaceNames)) }
+  shared.forEach { calendar ->
+    val isChecked = !isOnlyChosen || calendar.calendarId in chosen
+    Row(
+      Modifier
+        .fillMaxWidth()
+        .padding(start = Spacing.l)
+        .toggleable(value = isChecked, enabled = isEnabled && isOnlyChosen, role = Role.Checkbox) { onToggle(calendar.calendarId) },
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Checkbox(checked = isChecked, onCheckedChange = null, enabled = isEnabled && isOnlyChosen)
+      Text(connectName(calendar, defaultName, spaceNames), modifier = Modifier.padding(start = Spacing.s))
+    }
   }
-  val leftOut = plan.calendars.filter { it.standing.isEncrypted && !it.isToSwitch }
-  if (leftOut.isNotEmpty()) {
-    LeftOutTitle(R.string.calendar_connect_encrypted, R.drawable.ic_lock)
-    leftOut.forEach { calendar -> Text(connectName(calendar, defaultName, spaceNames), color = MaterialTheme.colorScheme.onSurfaceVariant) }
-  }
-  val notAllowed = plan.calendars.filter { it.standing.isNotAllowed }
-  if (notAllowed.isNotEmpty()) {
-    LeftOutTitle(R.string.calendar_connect_not_allowed, R.drawable.ic_shield)
-    notAllowed.forEach { calendar -> Text(connectName(calendar, defaultName, spaceNames), color = MaterialTheme.colorScheme.onSurfaceVariant) }
-  }
-  if (ConnectRequest.NO_CALENDARS in problems) {
+  Text(
+    stringResource(if (shared.isEmpty()) R.string.calendar_connect_none_shared else R.string.calendar_connect_add_hint),
+    style = MaterialTheme.typography.bodySmall,
+    color = MaterialTheme.colorScheme.onSurfaceVariant,
+  )
+  if (isMissing) {
     Text(stringResource(R.string.calendar_connect_error_calendars), color = MaterialTheme.colorScheme.error, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
   }
 }
 
 @Composable
-private fun CalendarLine(name: String) {
-  Row(horizontalArrangement = Arrangement.spacedBy(Spacing.s), verticalAlignment = Alignment.CenterVertically) {
-    Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
-    Text(name)
-  }
-}
-
-@Composable
-private fun LeftOutTitle(text: Int, icon: Int) {
-  Row(horizontalArrangement = Arrangement.spacedBy(Spacing.s), verticalAlignment = Alignment.Top) {
-    Icon(painterResource(icon), contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-    Text(stringResource(text), style = MaterialTheme.typography.bodySmall)
+private fun ChoiceRow(label: Int, isSelected: Boolean, isEnabled: Boolean, onSelect: () -> Unit) {
+  Row(
+    Modifier.fillMaxWidth().selectable(selected = isSelected, enabled = isEnabled, role = Role.RadioButton, onClick = onSelect).padding(vertical = Spacing.xs),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    RadioButton(selected = isSelected, onClick = null, enabled = isEnabled)
+    Text(stringResource(label), modifier = Modifier.padding(start = Spacing.s))
   }
 }
 
@@ -417,11 +499,11 @@ private fun ChoiceGroup(title: Int, choices: List<Pair<Boolean, Int>>, selected:
 /** What the dialog shows once the server made it: the secret, never again. */
 private class Made(val created: CreatedCalendarAccess, val addresses: ConnectAddresses, val maybeLink: String?) {
   companion object {
-    fun of(access: CalendarAccessClient, created: CreatedCalendarAccess, origin: String, userId: String): Made {
+    fun of(access: CalendarAccessClient, created: CreatedCalendarAccess, origin: String, userId: String, sharedNow: List<String>): Made {
       val isLink = created.access.isLink
       return Made(
         created,
-        access.addresses(origin, created, userId),
+        access.addresses(origin, created, userId, sharedNow),
         if (isLink) access.subscribeUrl(origin, created.path) else null,
       )
     }
@@ -444,7 +526,9 @@ private fun MadeContent(made: Made, spaceNames: Map<String, String>, defaultName
   ValueRow(R.string.calendar_connect_server, made.addresses.serverUrl, isSecret = false)
   ValueRow(R.string.calendar_connect_username, made.created.username, isSecret = false)
   ValueRow(R.string.calendar_connect_password, made.created.secret, isSecret = true)
-  Text(stringResource(R.string.calendar_connect_calendar_urls), style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() })
+  if (made.addresses.calendarUrls.isNotEmpty()) {
+    Text(stringResource(R.string.calendar_connect_calendar_urls), style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() })
+  }
   made.addresses.calendarUrls.forEach { url ->
     val maybeCalendar = maybePlan?.calendars?.firstOrNull { it.calendarId == url.calendarId }
     Text(maybeCalendar?.let { connectName(it, defaultName, spaceNames) }.orEmpty(), style = MaterialTheme.typography.bodySmall)
@@ -489,6 +573,12 @@ private fun connectName(calendar: ConnectCalendar, defaultName: String, spaceNam
 @Composable
 fun AppPasswordsSection(viewModel: MainViewModel, defaultName: String) {
   val scope = rememberCoroutineScope()
+  val mark = rememberCalendarMark(viewModel)
+  // The chosen calendars' names as this app shows them; one it doesn't know any more is left out.
+  var calendarNames by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+  LaunchedEffect(mark) {
+    viewModel.access { plan(null) }.onSuccess { plan -> calendarNames = plan.calendars.associate { it.calendarId to connectName(it, defaultName, emptyMap()) } }
+  }
   var version by remember { mutableStateOf(0) }
   var maybeTokens by remember { mutableStateOf<List<CalendarAccessToken>?>(null) }
   var isFailed by remember { mutableStateOf(false) }
@@ -518,8 +608,13 @@ fun AppPasswordsSection(viewModel: MainViewModel, defaultName: String) {
               Column(Modifier.weight(1f)) {
                 Text(token.name, style = MaterialTheme.typography.bodyLarge)
                 val kind = stringResource(if (token.isLink) R.string.calendar_app_passwords_link else R.string.calendar_app_passwords_password)
-                val calendars = pluralStringResource(R.plurals.calendar_app_passwords_calendars, token.calendars.size, token.calendars.size)
-                val names = token.calendars.mapNotNull { it.maybeDisplayName }.joinToString(", ")
+                val chosen = token.reach.calendars
+                val calendars = if (token.reach.isAllShared) {
+                  stringResource(R.string.calendar_app_passwords_all_shared)
+                } else {
+                  pluralStringResource(R.plurals.calendar_app_passwords_calendars, chosen.size, chosen.size)
+                }
+                val names = if (token.reach.isAllShared) "" else chosen.mapNotNull(calendarNames::get).joinToString(", ")
                 Text(listOf(kind, calendars, names).filter { it.isNotEmpty() }.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 val made = stringResource(R.string.calendar_app_passwords_created, dateFormat.format(Date(token.createdAt)))
                 val used = token.maybeLastUsedAt?.let { stringResource(R.string.calendar_app_passwords_last_used, dateFormat.format(Date(it))) }

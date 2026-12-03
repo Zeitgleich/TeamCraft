@@ -229,8 +229,9 @@ enum CalendarCommand: Equatable {
   case retryWrites(maybeCalendarId: String?)
   case discardWrite(EntryRef)
   case confirmReadable(calendarId: String)
-  /// Readable by the server for calendar apps, or end-to-end encrypted again (§5.1, §7.2).
-  case setProtection(calendarId: String, isReadable: Bool)
+  /// Readable by the server for calendar apps, or end-to-end encrypted again (§5.1, §7.2). Sharing a
+  /// personal calendar passes the name calendar apps show for it (its own is sealed).
+  case setProtection(calendarId: String, isReadable: Bool, maybeSharedName: String? = nil)
   case setSettings(CalendarSettings)
   /// The user's own reminders of an entry (a team calendar's: account data, not the shared entry).
   case setEntryReminders(EntryRef, minutes: [Int])
@@ -261,8 +262,9 @@ enum CalendarCommand: Equatable {
       fields = ["command": .string("discard_write"), "entry": Self.value(entry)]
     case .confirmReadable(let calendarId):
       fields = ["command": .string("confirm_readable"), "calendar": .string(calendarId)]
-    case .setProtection(let calendarId, let isReadable):
+    case .setProtection(let calendarId, let isReadable, let maybeSharedName):
       fields = ["command": .string("set_protection"), "calendar": .string(calendarId), "is_readable": .bool(isReadable)]
+      if let sharedName = maybeSharedName { fields["shared_name"] = .string(sharedName) }
     case .setSettings(let settings):
       fields = ["command": .string("set_settings"), "settings": settings.json]
     case .setEntryReminders(let entry, let minutes):

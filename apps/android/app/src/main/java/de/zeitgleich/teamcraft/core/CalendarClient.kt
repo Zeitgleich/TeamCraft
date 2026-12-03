@@ -176,7 +176,6 @@ object CalendarCommands {
   const val SCOPE_FOLLOWING = "this_and_following"
   const val SCOPE_SERIES = "series"
 
-
   fun setTaskDone(entry: EntryRef, isDone: Boolean) = command("set_task_done") {
     put("entry", entryJson(entry))
     put("is_done", isDone)
@@ -190,10 +189,14 @@ object CalendarCommands {
 
   fun setSettings(settings: CalendarSettings) = command("set_settings") { put("settings", settings.json) }
 
-  /** Switches a calendar to readable by the server (for calendar apps) or back to encrypted (§5.1). */
-  fun setProtection(calendar: String, isReadable: Boolean) = command("set_protection") {
+  /**
+   * Switches a calendar to readable by the server (for calendar apps) or back to encrypted (§5.1).
+   * Sharing a personal calendar passes [maybeSharedName], the name calendar apps show for it.
+   */
+  fun setProtection(calendar: String, isReadable: Boolean, maybeSharedName: String? = null) = command("set_protection") {
     put("calendar", calendar)
     put("is_readable", isReadable)
+    maybeSharedName?.let { put("shared_name", it) }
   }
 
   /** The user's own reminders of an entry (on a team calendar: account data, not the shared entry). */
