@@ -7,12 +7,14 @@ pub mod guest_scope;
 pub mod ical;
 pub mod mailer;
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use secrecy::ExposeSecret;
 use subtle::ConstantTimeEq;
-use teamcraft_proto::MeetingId;
+use teamcraft_proto::{MeetingId, UserId};
+use time::OffsetDateTime;
 use url::Url;
 
 use crate::config::MeetingsConfig;
@@ -30,6 +32,10 @@ pub struct MeetingService {
   tokens: GuestTokens,
   guest_grace: Duration,
   max_shared_link_guests: u32,
+  /// Since when each admitted guest has been neither in the meeting's call nor connected, as the
+  /// guest sweep saw it (docs/meetings.md, "Guests in the browser"). Kept in memory on purpose:
+  /// after a restart every guest's time starts anew, so a restart never ends a guest.
+  guest_absence: Mutex<HashMap<UserId, OffsetDateTime>>,
   /// Token of the inbox handler that forwards RSVP e-mail; `None` disables that endpoint.
   maybe_inbox_token: Option<Vec<u8>>,
 }
@@ -80,6 +86,7 @@ impl MeetingService {
       tokens: GuestTokens::new(&config.guest_token_secret)?,
       guest_grace: Duration::from_secs(config.guest_grace_secs),
       max_shared_link_guests: config.max_shared_link_guests,
+      guest_absence: Mutex::new(HashMap::new()),
       maybe_inbox_token: config
         .maybe_inbox_token
         .as_ref()
@@ -113,6 +120,12 @@ impl MeetingService {
   /// How long after the end of a meeting guests may still use their link and session.
   pub fn guest_grace(&self) -> Duration {
     self.guest_grace
+  }
+
+  /// Since when each admitted guest has been away, as the guest sweep keeps it.
+  pub fn guest_absence(&self) -> MutexGuard<'_, HashMap<UserId, OffsetDateTime>> {
+    // The map holds plain timestamps: a panic while it was locked leaves nothing half-done.
+    self.guest_absence.lock().unwrap_or_else(PoisonError::into_inner)
   }
 
   /// Most guests one shared guest link lets into the lobby.

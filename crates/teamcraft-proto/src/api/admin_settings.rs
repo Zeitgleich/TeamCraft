@@ -537,6 +537,11 @@ pub struct ServerRulesSettings {
   /// running until the last person leaves. Absent from older servers: on, the default.
   #[serde(default = "default_one_to_one_call_ends_for_both")]
   pub one_to_one_call_ends_for_both: bool,
+  /// A meeting guest who is neither in the meeting's call nor connected for this long is treated
+  /// as having left (docs/meetings.md, "Guests in the browser"): a lost connection, a reload or a
+  /// sleeping laptop may come back within it. Absent from older servers: the default.
+  #[serde(default = "default_guest_reconnect_secs")]
+  pub guest_reconnect_secs: u32,
 }
 
 /// How long an admin's request to join a private channel waits for an owner by default: a week
@@ -549,6 +554,14 @@ fn default_admin_join_request_days() -> u32 {
 
 fn default_one_to_one_call_ends_for_both() -> bool {
   true
+}
+
+/// How long a disconnected meeting guest may take to come back by default: ten minutes cover a
+/// reload, a train tunnel or a short sleep, and a guest gone longer has left.
+pub const DEFAULT_GUEST_RECONNECT_SECS: u32 = 600;
+
+fn default_guest_reconnect_secs() -> u32 {
+  DEFAULT_GUEST_RECONNECT_SECS
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

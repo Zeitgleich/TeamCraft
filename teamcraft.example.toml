@@ -195,6 +195,9 @@ admin_join_request_days = 7
 # A 1:1 direct message call ends for both as soon as one side leaves (hangs up, closes the app, or
 # is dropped after the reconnect grace period). false: it runs until the last person leaves.
 one_to_one_call_ends_for_both = true
+# A meeting guest who is neither in the meeting's call nor connected for this long (a lost
+# connection, a reload, a sleeping laptop) is treated as having left; 30 to 86400 seconds.
+guest_reconnect_secs = 600
 # Direct messages deleted with a deleted account are remembered this many days for the other
 # participants, so a device offline that long still drops them with their local history.
 deleted_conversations_kept_days = 180
@@ -635,7 +638,8 @@ served_hostnames = []
 # Required. Signs the personal join links and guest sessions; at least 32 random bytes. Prefer
 # TEAMCRAFT_MEETINGS__GUEST_TOKEN_SECRET (e.g. `openssl rand -base64 48`).
 # guest_token_secret = "..."
-# Guests may use their link until this long after the meeting's end.
+# Guests may use their link until this long after the meeting's end at the latest. Guests let into
+# a call leave with it (`[policy] guest_reconnect_secs`), so this matters for guests nobody let in yet.
 # guest_grace_secs = 7200
 # Most guests one shared guest link of a meeting lets into the lobby; every one of them still waits
 # for a host.

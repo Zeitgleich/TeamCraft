@@ -215,6 +215,7 @@ const SERVER_RULES: &[FieldDef] = &[
   optional_amount("remove_deactivated_after_days", 1, 3_650, DAYS),
   amount("admin_join_request_days", 1, 90, DAYS),
   flag("one_to_one_call_ends_for_both"),
+  amount("guest_reconnect_secs", 30, 86_400, SECONDS),
 ];
 const TOKEN_BINDING: &[FieldDef] = &[
   FieldDef {

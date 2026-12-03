@@ -523,6 +523,7 @@ settings-f-default_channels = Public channels they join with them
 settings-f-remove_deactivated_after_days = Remove deactivated users from all chats after (empty: never)
 settings-f-admin_join_request_days = Admins' requests to join a private channel expire after
 settings-f-one_to_one_call_ends_for_both = 1:1 calls end for both when one side hangs up
+settings-f-guest_reconnect_secs = Meeting guests who lost the connection may come back within
 settings-f-read_receipts_default = Send read receipts by default
 settings-f-default_level = Notify by default about
 settings-f-urgent_repeat_interval_secs = Repeat urgent messages every

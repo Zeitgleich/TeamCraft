@@ -1257,6 +1257,52 @@ impl Database {
       .collect()
   }
 
+  /// Active guests a host let into the meeting whose chat is `conversation`. Empty for a
+  /// conversation that is no meeting chat.
+  pub async fn admitted_guests_of_chat(&self, conversation: ConversationId) -> Result<Vec<UserId>, DbError> {
+    let ids = sqlx::query_scalar!(
+      r#"SELECT DISTINCT l.user_id
+         FROM meetings m
+         JOIN meeting_lobby l ON l.meeting_id = m.id
+         JOIN users u ON u.id = l.user_id
+         WHERE m.conversation_id = $1 AND l.state = 'admitted'
+           AND u.kind = 'guest' AND u.deactivated_at IS NULL
+         ORDER BY l.user_id"#,
+      to_db(conversation),
+    )
+    .fetch_all(self.pool())
+    .await?;
+    ids.into_iter().map(from_db).collect()
+  }
+
+  /// Active guests a host let into a scheduled meeting, with the meeting's chat: a page of at
+  /// most `limit` by guest, after `maybe_after`.
+  pub async fn list_admitted_guests(
+    &self,
+    maybe_after: Option<UserId>,
+    limit: i64,
+  ) -> Result<Vec<(ConversationId, UserId)>, DbError> {
+    let rows = sqlx::query!(
+      r#"SELECT DISTINCT l.user_id, m.conversation_id
+         FROM meeting_lobby l
+         JOIN meetings m ON m.id = l.meeting_id
+         JOIN users u ON u.id = l.user_id
+         WHERE l.state = 'admitted' AND m.status = 'scheduled'
+           AND u.kind = 'guest' AND u.deactivated_at IS NULL
+           AND l.user_id > $1
+         ORDER BY l.user_id
+         LIMIT $2"#,
+      maybe_after.map_or(i64::MIN, to_db),
+      limit,
+    )
+    .fetch_all(self.pool())
+    .await?;
+    rows
+      .into_iter()
+      .map(|row| Ok((from_db(row.conversation_id)?, from_db(row.user_id)?)))
+      .collect()
+  }
+
   /// The meeting's link token, stored as `candidate` if the meeting has none yet (meetings from
   /// before #987 get theirs on first need).
   pub async fn ensure_meeting_link(&self, meeting: MeetingId, candidate: &str) -> Result<String, DbError> {

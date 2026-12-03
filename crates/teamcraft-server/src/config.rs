@@ -320,6 +320,10 @@ pub struct PolicyConfig {
   /// or is dropped after the reconnect grace period (issue #997). Off, it keeps running until the
   /// last person leaves.
   pub one_to_one_call_ends_for_both: bool,
+  /// A meeting guest who is neither in the meeting's call nor connected for this long is treated
+  /// as having left: their session ends like after "Leave" (docs/meetings.md, "Guests in the
+  /// browser").
+  pub guest_reconnect_secs: u32,
   /// Days a direct message deleted with a deleted account is remembered for the remaining
   /// participants, so their devices that were offline that long still drop it with its local
   /// history on the next sync (admin.md §3.2.1). After that it only leaves the list.
@@ -1303,7 +1307,9 @@ pub struct MeetingsConfig {
   /// Key that signs the personal join links and guest sessions (at least 32 bytes of randomness).
   /// Prefer `TEAMCRAFT_MEETINGS__GUEST_TOKEN_SECRET`.
   pub guest_token_secret: SecretString,
-  /// Guests may use their link until this long after the meeting's end.
+  /// Guests may use their link and session until this long after the meeting's end at the latest.
+  /// Guests let into a call leave with it (`policy.guest_reconnect_secs`, docs/meetings.md), so
+  /// this matters for guests nobody let into a call yet.
   #[serde(default = "default_guest_grace_secs")]
   pub guest_grace_secs: u64,
   /// Most guests one shared guest link of a meeting lets into the lobby (docs/meetings.md).
@@ -1815,6 +1821,7 @@ impl Default for PolicyConfig {
       maybe_remove_deactivated_after_days: None,
       admin_join_request_days: teamcraft_proto::DEFAULT_ADMIN_JOIN_REQUEST_DAYS,
       one_to_one_call_ends_for_both: true,
+      guest_reconnect_secs: teamcraft_proto::DEFAULT_GUEST_RECONNECT_SECS,
       deleted_conversations_kept_days: 180,
       strict_channels: false,
     }

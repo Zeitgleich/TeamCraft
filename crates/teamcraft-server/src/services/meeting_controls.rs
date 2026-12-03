@@ -138,19 +138,29 @@ async fn end_meeting(
     &json!({"action": "end"}),
   )
   .await?;
-  let Some((calls, call_id)) = maybe_running else {
-    return Ok(());
+  let stopped = match maybe_running {
+    None => Ok(()),
+    Some((calls, call_id)) => {
+      let sent = calls
+        .send_control(&SfuControlRequest {
+          call_id,
+          by_user_id: caller.user.id,
+          action: SfuControlAction::End,
+        })
+        .await;
+      match sent {
+        // The call ended on its own meanwhile: nothing is left to stop.
+        Err(error) if error.error_code() == ErrorCode::CallNotFound => Ok(()),
+        other => other,
+      }
+    },
   };
-  let sent = calls
-    .send_control(&SfuControlRequest {
-      call_id,
-      by_user_id: caller.user.id,
-      action: SfuControlAction::End,
-    })
-    .await;
-  match sent {
-    // The call ended on its own meanwhile: nothing is left to stop.
-    Err(error) if error.error_code() == ErrorCode::CallNotFound => Ok(()),
-    other => other,
+  // The guests a host let in leave with the end, also of a series' occurrence (docs/meetings.md,
+  // "Guests in the browser"); a later occurrence admits them anew. After the call's stop, so
+  // their pages hear that the meeting ended, not that they were removed. Without a call there is
+  // nothing else to end them; a failure here leaves them to the absence sweep.
+  if let Err(error) = super::meeting_guests::end_admitted_guests(state, meeting.conversation).await {
+    warn!(%error, meeting_id = %meeting.id, "ending the admitted guests of an ended meeting failed");
   }
+  stopped
 }

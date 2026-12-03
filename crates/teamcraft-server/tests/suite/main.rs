@@ -56,6 +56,7 @@ mod last_seen;
 mod legal_hold;
 mod local_accounts;
 mod log_hygiene;
+mod meeting_guest_calls;
 mod meeting_guests;
 mod meeting_hosts;
 mod meeting_mail;
