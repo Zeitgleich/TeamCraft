@@ -1649,3 +1649,105 @@ mod call_recordings {
     id
   }
 }
+
+mod calendars {
+  use teamcraft_db::{
+    CalendarScope, CreateCalendarOutcome, NewCalendar, ObjectChange, ObjectPayload, ObjectWrite,
+    ObjectWriteOutcome, StoredDetails,
+  };
+  use teamcraft_proto::{
+    Base64Bytes, CalendarEntryKind, CalendarEventId, CalendarProtection, DeviceId, SealedCalendarPayload,
+  };
+
+  use super::*;
+
+  /// docs/calendar.md §11: revisions come from the calendar's change number, a retried write
+  /// changes nothing, and pruning tombstones raises the position below which tokens expire.
+  #[tokio::test]
+  async fn revisions_grow_and_pruned_tombstones_expire_old_positions() {
+    let Some(test_db) = TestDatabase::create().await else {
+      return;
+    };
+    let db = &test_db.db;
+    let ids = SnowflakeGenerator::new(1).unwrap();
+    let user = db
+      .upsert_oidc_user(&identity("c", "Cal"), ids.next_id().unwrap())
+      .await
+      .unwrap()
+      .id;
+    let device: DeviceId = ids.next_id().unwrap();
+    let sealed = SealedCalendarPayload {
+      content_key_id: Base64Bytes::new(vec![1]),
+      maybe_mls_epoch: None,
+      ciphertext: Base64Bytes::new(vec![2]),
+    };
+    let CreateCalendarOutcome::Created(calendar) = db
+      .create_calendar(&NewCalendar {
+        id: ids.next_id().unwrap(),
+        scope: CalendarScope::Personal(user),
+        protection: &CalendarProtection::Encrypted,
+        details: StoredDetails::Sealed(&sealed),
+        maybe_anchor: None,
+        is_default: true,
+        created_by: user,
+        maybe_idempotency_key: None,
+        max_calendars: 10,
+      })
+      .await
+      .unwrap()
+    else {
+      panic!("not created");
+    };
+    let event = CalendarEventId::random();
+    let write = |base_revision, change| ObjectWrite {
+      calendar_id: calendar.id,
+      event_id: event,
+      maybe_occurrence: None,
+      base_revision,
+      change,
+      writer_user_id: user,
+      writer_device_id: device,
+      max_objects: 10,
+    };
+    let put = ObjectChange::Put {
+      entry_kind: &CalendarEntryKind::Event,
+      payload: ObjectPayload::Sealed(&sealed),
+    };
+    let ObjectWriteOutcome::Written(first) = db.write_calendar_object(&write(0, put)).await.unwrap() else {
+      panic!("not written");
+    };
+    assert_eq!(first.revision, 1);
+    assert!(matches!(
+      db.write_calendar_object(&write(0, put)).await.unwrap(),
+      ObjectWriteOutcome::Unchanged(_)
+    ));
+    let delete = ObjectChange::Delete {
+      maybe_tombstone: None,
+    };
+    let ObjectWriteOutcome::Written(tombstone) = db.write_calendar_object(&write(1, delete)).await.unwrap()
+    else {
+      panic!("not deleted");
+    };
+    assert!(tombstone.is_deleted);
+    assert_eq!(tombstone.revision, 2);
+    assert_eq!(
+      db.write_calendar_object(&write(1, put)).await.unwrap(),
+      ObjectWriteOutcome::Conflict { current_revision: 2 }
+    );
+
+    let changes = db.calendar_changes(calendar.id, 0, 10).await.unwrap().unwrap();
+    assert_eq!(
+      (changes.objects.len(), changes.change_seq, changes.pruned_seq),
+      (1, 2, 0)
+    );
+    let later = time::OffsetDateTime::now_utc() + time::Duration::days(1);
+    assert_eq!(db.prune_calendar_tombstones(later).await.unwrap(), 1);
+    let changes = db.calendar_changes(calendar.id, 0, 10).await.unwrap().unwrap();
+    assert_eq!((changes.objects.len(), changes.pruned_seq), (0, 2));
+    // Created again after pruning: the revision still grows.
+    let ObjectWriteOutcome::Written(again) = db.write_calendar_object(&write(0, put)).await.unwrap() else {
+      panic!("not written again");
+    };
+    assert_eq!(again.revision, 3);
+  }
+}

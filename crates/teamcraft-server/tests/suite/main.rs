@@ -17,6 +17,7 @@ mod brand;
 mod brand_mail;
 mod brand_shares;
 mod caldav_calcraft;
+mod calendars;
 mod call_e2e;
 mod call_features;
 mod call_move;
