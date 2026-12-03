@@ -8,10 +8,17 @@
   <string name="media_flash_off">Blitz aus</string>
   <string name="media_flash_auto">Blitz automatisch</string>
   <string name="media_flash_on">Blitz an</string>
+  <string name="media_ratio">Seitenverhältnis</string>
+  <string name="media_ratio_standard">4:3</string>
+  <string name="media_ratio_wide">16:9</string>
+  <string name="media_ratio_full">Vollbild</string>
+  <string name="media_ratio_full_short">Voll</string>
+  <string name="media_capture_failed">Das Foto ließ sich nicht aufnehmen. Versuch es noch einmal.</string>
   <string name="media_zoom">Zoom %1$s×</string>
   <string name="media_shutter_photo">Foto aufnehmen</string>
   <string name="media_shutter_video">Video aufnehmen</string>
   <string name="media_shutter_hold">Halten, um ein Video aufzunehmen</string>
+  <string name="media_shutter_processing">Foto wird verarbeitet</string>
   <string name="media_mode_photo">Foto</string>
   <string name="media_mode_video">Video</string>
   <string name="media_gallery">Galerie</string>
@@ -40,6 +47,7 @@
   <string name="media_saved">Auf dem Gerät gespeichert</string>
   <string name="media_save_failed">Konnte nicht auf dem Gerät gespeichert werden.</string>
   <string name="media_add_more">Weitere hinzufügen</string>
+  <string name="media_take_more">Weitere aufnehmen</string>
   <string name="media_remove_item">Aus dieser Nachricht entfernen</string>
   <string name="media_caption">Nachricht hinzufügen</string>
   <string name="media_send_failed">Die Fotos und Videos konnten nicht vorbereitet werden. Nichts wurde gesendet; versuch es noch einmal.</string>

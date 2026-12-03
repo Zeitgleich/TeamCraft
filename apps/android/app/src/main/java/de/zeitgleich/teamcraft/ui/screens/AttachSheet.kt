@@ -68,6 +68,8 @@ import de.zeitgleich.teamcraft.R
 import de.zeitgleich.teamcraft.core.PickedFile
 import de.zeitgleich.teamcraft.ui.MainViewModel
 import de.zeitgleich.teamcraft.ui.media.MediaFlowLaunch
+import de.zeitgleich.teamcraft.ui.media.rememberSystemMediaPicker
+import de.zeitgleich.teamcraft.ui.pickedMedia
 
 /** The composer's "+": the camera, the gallery (the app's own, #1358), or any file. */
 class AttachmentPickers(
@@ -90,13 +92,19 @@ fun rememberAttachmentPickers(
   onPicked: (List<PickedFile>) -> Unit,
 ): AttachmentPickers {
   val scope = rememberCoroutineScope()
+  val context = LocalContext.current
   val files = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
     scope.launch { onPicked(uris.mapNotNull { viewModel.importFile(it) }) }
   }
-  return remember(files, onMediaFlow) {
+  // The Play build has no gallery of its own: the tile opens the system's picker at once and what
+  // is picked goes straight to the review (#2527), with no screen of the app in between.
+  val systemPicker = rememberSystemMediaPicker { uris ->
+    scope.launch { onMediaFlow(MediaFlowLaunch.review(pickedMedia(context, uris))) }
+  }
+  return remember(files, systemPicker, onMediaFlow) {
     AttachmentPickers(
       openCamera = { onMediaFlow(MediaFlowLaunch.camera()) },
-      openGallery = { onMediaFlow(MediaFlowLaunch.gallery()) },
+      openGallery = { if (MediaAccess.isOffered) onMediaFlow(MediaFlowLaunch.gallery()) else systemPicker() },
       pickFiles = { files.launch("*/*") },
       reviewMedia = { onMediaFlow(MediaFlowLaunch.review(it)) },
     )

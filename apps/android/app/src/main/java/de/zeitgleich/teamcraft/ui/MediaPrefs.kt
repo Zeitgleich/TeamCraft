@@ -5,6 +5,8 @@ import android.net.ConnectivityManager
 import de.zeitgleich.teamcraft.settings.LocalSettingChanges
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import de.zeitgleich.teamcraft.ui.media.CameraRatio
+import de.zeitgleich.teamcraft.ui.media.FlashChoice
 import de.zeitgleich.teamcraft.ui.media.MediaQuality
 import uniffi.teamcraft_ffi.OriginalDownload
 import uniffi.teamcraft_ffi.fetchesOriginalAutomatically
@@ -62,8 +64,43 @@ class MediaPrefs private constructor(private val context: Context) {
     prefs.edit().putBoolean(KEY_SEND_MOTION, isOn).apply()
   }
 
+  /**
+   * The in-app camera's aspect ratio for photos (#2527), 4:3 until changed in the camera. Kept on
+   * this device.
+   */
+  val photoRatio: CameraRatio get() = CameraRatio.of(prefs.getString(KEY_PHOTO_RATIO, null), CameraRatio.PHOTO)
+
+  fun setPhotoRatio(choice: CameraRatio) {
+    prefs.edit().putString(KEY_PHOTO_RATIO, choice.name).apply()
+  }
+
+  /** The camera's flash as last set, off until changed. */
+  val cameraFlash: FlashChoice get() = FlashChoice.entries.firstOrNull { it.name == prefs.getString(KEY_CAMERA_FLASH, null) } ?: FlashChoice.Off
+
+  fun setCameraFlash(choice: FlashChoice) {
+    prefs.edit().putString(KEY_CAMERA_FLASH, choice.name).apply()
+  }
+
+  /** Whether the camera opens on the front camera (it was switched to last), else the back one. */
+  val isFrontCamera: Boolean get() = prefs.getBoolean(KEY_FRONT_CAMERA, false)
+
+  fun setFrontCamera(isFront: Boolean) {
+    prefs.edit().putBoolean(KEY_FRONT_CAMERA, isFront).apply()
+  }
+
+  /** The in-app camera's aspect ratio for videos (#2527), 16:9 until changed. */
+  val videoRatio: CameraRatio get() = CameraRatio.of(prefs.getString(KEY_VIDEO_RATIO, null), CameraRatio.VIDEO)
+
+  fun setVideoRatio(choice: CameraRatio) {
+    prefs.edit().putString(KEY_VIDEO_RATIO, choice.name).apply()
+  }
+
   companion object {
     private const val FILE = "media_prefs"
+    private const val KEY_PHOTO_RATIO = "camera_photo_ratio"
+    private const val KEY_VIDEO_RATIO = "camera_video_ratio"
+    private const val KEY_CAMERA_FLASH = "camera_flash"
+    private const val KEY_FRONT_CAMERA = "camera_front"
     private const val KEY_SEND_MOTION = "send_motion"
     private const val KEY_SEND_QUALITY = "send_quality"
     private const val KEY_ORIGINAL_DOWNLOAD = "original_download"

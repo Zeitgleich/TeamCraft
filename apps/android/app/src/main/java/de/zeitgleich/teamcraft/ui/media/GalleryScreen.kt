@@ -85,6 +85,18 @@ import de.zeitgleich.teamcraft.ui.recentMediaThumbnail
 const val MAX_MEDIA_ITEMS = 32
 
 /**
+ * The system's photo picker (photos and videos, several at once), opened by the returned function.
+ * Needs no access to the media library; nothing picked (cancelled) calls nothing.
+ */
+@Composable
+fun rememberSystemMediaPicker(onPicked: (List<Uri>) -> Unit): () -> Unit {
+  val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_MEDIA_ITEMS)) { uris ->
+    if (uris.isNotEmpty()) onPicked(uris)
+  }
+  return remember(picker) { { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) } }
+}
+
+/**
  * The gallery as in the common messengers (#1358): albums as a grid (Camera, all media, the
  * device's folders) with the camera top right; an album is a dense grid where a tap selects with a
  * number, videos show their length, and the selection is a strip at the bottom with its count and
@@ -106,12 +118,10 @@ fun GalleryScreen(
     access = MediaAccess.of(context)
   }
   // The system's picker works without any access; what it returns is added like a selection.
-  val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_MEDIA_ITEMS)) { uris ->
-    if (uris.isNotEmpty()) onPicked(uris)
-  }
-  fun openPicker() = picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
-  // A build without the media library (Play) goes straight to the system's picker; this screen
-  // stays behind it with a button to open it again.
+  val openPicker = rememberSystemMediaPicker(onPicked)
+  // A build without the media library (Play) opens the system's picker from the button itself and
+  // never shows this screen (#2527); only a flow restored on this stage lands here, and the
+  // picker opens over it, with a button to open it again.
   LaunchedEffect(Unit) { if (!MediaAccess.isOffered) openPicker() }
   val maybeAlbum = draft.maybeAlbum
   Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -142,7 +152,7 @@ fun GalleryScreen(
         when {
           access == MediaAccess.None -> NoAccess(
             maybeOnAllow = if (MediaAccess.isOffered) ({ ask.launch(MediaAccess.permissions()) }) else null,
-            onPicker = ::openPicker,
+            onPicker = openPicker,
             modifier = Modifier.padding(gridBottom),
           )
           maybeAlbum == null -> Albums(
