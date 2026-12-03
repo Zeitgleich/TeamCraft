@@ -42,6 +42,10 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["r
 # of the key are cleared after use. Both were in the tree through the web client and the crypto.
 qrcode = { version = "0.14", default-features = false }
 zeroize = "1.9.1"
+# The calendar (src/calendar): civil dates, IANA zones and the zone database compiled in, the same
+# crate and database the server expands meeting series with. Only the calendar area links it (its
+# own wasm chunk on the web).
+jiff.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # The log's wall clock in the browser (`Date.now()`); already in the tree through the web client.
