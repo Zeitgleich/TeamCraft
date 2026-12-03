@@ -977,6 +977,7 @@ mod protection {
 
 mod anchors {
   use super::*;
+  use crate::calendar::anchor::SealedDetails;
   use crate::ids::{ConversationId, SpaceId};
   use crate::membership::tests::{TestDirectory, TestUser};
 
@@ -1029,20 +1030,68 @@ mod anchors {
   #[test]
   fn sealed_details_open_only_for_their_calendar() {
     let ring = CalendarKeyRing::generate(CALENDAR, &mut OsRng);
-    let sealed = seal_calendar_details(&ring, b"{\"name\":\"Sport\"}", &mut OsRng).unwrap();
-    assert_eq!(
-      open_calendar_details(&ring, &sealed).unwrap().expose_secret(),
-      b"{\"name\":\"Sport\"}"
-    );
+    let sealed = seal_calendar_details(&ring, b"{\"name\":\"Sport\"}", 1, &device(), &mut OsRng).unwrap();
+    assert_eq!(calendar_details_writer(&sealed).unwrap(), writer());
+    let opened = open_calendar_details(&ring, &sealed, &device_key()).unwrap();
+    assert_eq!(opened.body.expose_secret(), b"{\"name\":\"Sport\"}");
+    assert_eq!((opened.version, opened.writer), (1, writer()));
     let mut other = CalendarKeyRing::empty(CalendarId::new(501));
     other.insert(ring.current().unwrap().duplicate()).unwrap();
-    assert!(matches!(
-      open_calendar_details(&other, &sealed),
-      Err(CalendarCryptoError::DecryptionFailed)
-    ));
+    assert!(open_calendar_details(&other, &sealed, &device_key()).is_err());
     // Short and long names fill the same bucket.
-    let long = seal_calendar_details(&ring, &[b'x'; 100], &mut OsRng).unwrap();
+    let long = seal_calendar_details(&ring, &[b'x'; 100], 1, &device(), &mut OsRng).unwrap();
     assert_eq!(long.envelope.len(), sealed.envelope.len());
+  }
+
+  /// Review note on sealed details: a removed device that kept the ring key can seal details, but
+  /// not as a listed device of the owner: its signature is checked against the key the caller
+  /// takes from the owner's signed device list.
+  #[test]
+  fn sealed_details_signed_by_another_device_fail() {
+    let ring = CalendarKeyRing::generate(CALENDAR, &mut OsRng);
+    let removed = DeviceKeyPair::generate(OWNER, DeviceId::new(66), &mut OsRng);
+    let sealed = seal_calendar_details(&ring, b"x", 2, &removed, &mut OsRng).unwrap();
+    // Claims to be the listed device: the listed key doesn't verify it.
+    let mut envelope = SealedDetails::tls_deserialize_exact_bytes(&sealed.envelope).unwrap();
+    envelope.writer_device_id = DeviceId::new(10);
+    let relabelled = SealedObject {
+      envelope: envelope.tls_serialize_detached().unwrap(),
+      ..sealed.clone()
+    };
+    assert!(matches!(
+      open_calendar_details(&ring, &relabelled, &device_key()),
+      Err(CalendarCryptoError::InvalidSignature)
+    ));
+    // Under its own ID it opens only with its own key, which an unlisted device has none of on
+    // the owner's list (the caller refuses it).
+    assert_eq!(
+      calendar_details_writer(&sealed).unwrap().device_id,
+      DeviceId::new(66)
+    );
+  }
+
+  /// Review note on sealed details: a rename can't be rolled back by serving the older details.
+  #[test]
+  fn older_sealed_details_are_refused() {
+    let ring = CalendarKeyRing::generate(CALENDAR, &mut OsRng);
+    let old = seal_calendar_details(&ring, b"old", 1, &device(), &mut OsRng).unwrap();
+    let new = seal_calendar_details(&ring, b"new", 2, &device(), &mut OsRng).unwrap();
+    let opened_new = open_calendar_details(&ring, &new, &device_key()).unwrap();
+    check_details_version(None, &opened_new).unwrap();
+    let opened_old = open_calendar_details(&ring, &old, &device_key()).unwrap();
+    assert!(matches!(
+      check_details_version(Some(opened_new.version), &opened_old),
+      Err(CalendarCryptoError::RolledBack { floor: 2, offered: 1 })
+    ));
+    check_details_version(Some(2), &opened_new).unwrap();
+    // The version is bound: relabelling it breaks the signature.
+    let mut envelope = SealedDetails::tls_deserialize_exact_bytes(&old.envelope).unwrap();
+    envelope.version = 3;
+    let relabelled = SealedObject {
+      envelope: envelope.tls_serialize_detached().unwrap(),
+      ..old
+    };
+    assert!(open_calendar_details(&ring, &relabelled, &device_key()).is_err());
   }
 
   fn sign(member: &TestUser, name: &str, version: u64) -> SignedTeamCalendarAnchor {

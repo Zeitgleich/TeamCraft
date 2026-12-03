@@ -117,6 +117,9 @@ pub struct OpenedDetails {
   pub name: String,
   #[serde(rename = "color", default, skip_serializing_if = "Option::is_none")]
   pub maybe_color: Option<String>,
+  /// The sealed details' version: a lower one is refused (a rolled-back rename).
+  #[serde(default)]
+  pub version: u64,
 }
 
 /// A verified protection switch of a personal calendar.

@@ -34,8 +34,9 @@ use tls_codec::{
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 pub use self::anchor::{
-  SignedTeamCalendarAnchor, TeamCalendarProperties, VerifiedTeamCalendarAnchor, open_calendar_details,
-  seal_calendar_details, team_calendar_name_hash,
+  OpenedCalendarDetails, SignedTeamCalendarAnchor, TeamCalendarProperties, VerifiedTeamCalendarAnchor,
+  calendar_details_writer, check_details_version, open_calendar_details, seal_calendar_details,
+  team_calendar_name_hash,
 };
 pub use self::keys::{CalendarKeyRing, OccurrenceKey, SeriesSecret};
 pub use self::protection::{

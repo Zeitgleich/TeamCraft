@@ -302,7 +302,14 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
           name: new_name.clone(),
           maybe_color: new_color,
         }),
-        (true, false) => Some(self.seal_personal_details(calendar, &new_name, new_color)?),
+        (true, false) => {
+          let version = stored
+            .maybe_opened_details
+            .as_ref()
+            .map_or(0, |opened| opened.version)
+            .saturating_add(1);
+          Some(self.seal_personal_details(calendar, &new_name, new_color, version)?)
+        },
       };
       let maybe_anchor = if is_team && new_name != name {
         let version = stored.maybe_anchor_version.unwrap_or(1).saturating_add(1);
@@ -527,7 +534,12 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     if maybe_anchor_version.is_some() {
       stored.maybe_anchor_version = maybe_anchor_version;
     }
-    stored.maybe_opened_details = self.open_personal_details(&server);
+    if let Some(opened) = self
+      .open_personal_details(&server, stored.maybe_opened_details.as_ref())
+      .await?
+    {
+      stored.maybe_opened_details = Some(opened);
+    }
     stored.is_waiting_for_access = match (server.kind == CalendarKind::Team, server.maybe_conversation_id) {
       (false, _) => false,
       (true, Some(group)) => !self.has_group(group)?,
@@ -1074,7 +1086,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   }
 
   /// Where one of this user's devices stands on their signed device list.
-  async fn own_device_listing(
+  pub(super) async fn own_device_listing(
     &mut self,
     device: DeviceId,
     maybe_seen_flag: Option<bool>,
@@ -1115,7 +1127,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
 
   /// The verified signing key of a writer's device: this device's own, a recorded one, or from the
   /// writer's signed device list (fetched once when unknown). `None` while it can't be had.
-  async fn calendar_writer_key(
+  pub(super) async fn calendar_writer_key(
     &mut self,
     user: UserId,
     device: DeviceId,

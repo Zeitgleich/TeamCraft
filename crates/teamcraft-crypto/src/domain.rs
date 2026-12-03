@@ -124,6 +124,8 @@ pub(crate) const TEAM_CALENDAR_ANCHOR: &str = "TeamCraft-v1 team calendar anchor
 pub(crate) const TEAM_CALENDAR_NAME: &str = "TeamCraft-v1 team calendar name";
 /// Associated data of a personal calendar's sealed name and colour.
 pub(crate) const CALENDAR_DETAILS_AAD: &str = "TeamCraft-v1 calendar details";
+/// The owner's device signature on a personal calendar's sealed details.
+pub(crate) const CALENDAR_DETAILS_SIGNATURE: &str = "TeamCraft-v1 calendar details signature";
 
 /// Returns `len(label) || label || body`.
 pub(crate) fn labeled(label: &str, body: &[u8]) -> Vec<u8> {
@@ -140,7 +142,7 @@ pub(crate) fn labeled(label: &str, body: &[u8]) -> Vec<u8> {
 mod tests {
   use super::*;
 
-  const ALL_LABELS: [&str; 70] = [
+  const ALL_LABELS: [&str; 71] = [
     DEVICE_CERTIFICATE,
     IDENTITY_FINGERPRINT,
     MESSAGE_AAD,
@@ -211,6 +213,7 @@ mod tests {
     TEAM_CALENDAR_ANCHOR,
     TEAM_CALENDAR_NAME,
     CALENDAR_DETAILS_AAD,
+    CALENDAR_DETAILS_SIGNATURE,
   ];
 
   #[test]

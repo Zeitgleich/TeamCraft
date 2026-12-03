@@ -108,6 +108,62 @@ async fn a_personal_calendars_name_is_sealed() {
   assert_eq!(shown, vec![("Doctor".to_owned(), Some("#336699".to_owned()))]);
 }
 
+/// The server serves a personal calendar's older sealed details again (a rolled-back rename):
+/// the device keeps the newer name.
+#[tokio::test]
+async fn a_rolled_back_rename_of_a_personal_calendar_is_refused() {
+  let server = FakeServer::new();
+  let mut alice = Peer::enroll(&server, "Alice").await;
+  let calendar = alice
+    .client
+    .create_personal_calendar("Doctor", None)
+    .await
+    .unwrap();
+  let details_of = |listed: Vec<teamcraft_proto::CalendarResponse>| {
+    listed
+      .into_iter()
+      .find(|entry| entry.id == calendar)
+      .unwrap()
+      .details
+  };
+  let old_details = details_of(alice.api.list_calendars().await.unwrap().calendars);
+  alice
+    .client
+    .change_calendar(
+      calendar,
+      &CalendarChanges {
+        maybe_name: Some("Dentist".into()),
+        color: ColorChange::Keep,
+        maybe_is_archived: None,
+      },
+    )
+    .await
+    .unwrap();
+  assert_eq!(names(&alice), vec!["Dentist".to_owned()]);
+
+  let listed = alice.api.list_calendars().await.unwrap().calendars;
+  let current = listed.iter().find(|entry| entry.id == calendar).unwrap();
+  alice
+    .api
+    .update_calendar(
+      calendar,
+      &UpdateCalendarRequest {
+        expected_version: current.version,
+        maybe_details: Some(old_details),
+        maybe_anchor: None,
+        maybe_is_archived: None,
+      },
+    )
+    .await
+    .unwrap();
+  alice.client.sync_calendars(true).await.unwrap();
+  assert_eq!(
+    names(&alice),
+    vec!["Dentist".to_owned()],
+    "the older name is refused"
+  );
+}
+
 /// The calendars a peer's screens list, by name (the default calendar left out).
 fn names(peer: &Peer) -> Vec<String> {
   let ui =

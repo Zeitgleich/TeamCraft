@@ -13,12 +13,12 @@ use rand_core::CryptoRngCore;
 use sha2::{Digest, Sha256};
 use tls_codec::{DeserializeBytes as _, Serialize as _, TlsDeserializeBytes, TlsSerialize, TlsSize};
 
-use super::{CalendarCryptoError, CalendarKeyRing, SealedObject};
+use super::{CalendarCryptoError, CalendarKeyRing, SealedObject, Writer};
 use crate::aead::{self, NONCE_LEN};
 use crate::content_key::ContentKeyId;
 use crate::domain;
-use crate::identity::{DeviceKeyPair, Ed25519Signature, SignedDeviceCertificate};
-use crate::ids::{CalendarId, ConversationId, SpaceId, UserId};
+use crate::identity::{DeviceKeyPair, DeviceSigningPublicKey, Ed25519Signature, SignedDeviceCertificate};
+use crate::ids::{CalendarId, ConversationId, DeviceId, SpaceId, UserId};
 use crate::membership::{IdentityDirectory, MembershipError};
 use crate::padding;
 use crate::secret::SecretBytes;
@@ -64,12 +64,17 @@ pub struct VerifiedTeamCalendarAnchor {
 }
 
 /// The encoding of a personal calendar's sealed details (the `ciphertext` of its
-/// `SealedCalendarPayload`).
-#[derive(TlsSerialize, TlsDeserializeBytes, TlsSize)]
-struct SealedDetails {
-  format: u8,
-  nonce: [u8; NONCE_LEN],
-  ciphertext: Vec<u8>,
+/// `SealedCalendarPayload`): a version that grows with every change (devices refuse a lower one),
+/// the writing device, and its signature over the associated data, nonce and ciphertext.
+#[derive(Clone, Debug, PartialEq, Eq, TlsSerialize, TlsDeserializeBytes, TlsSize)]
+pub(super) struct SealedDetails {
+  pub(super) format: u8,
+  pub(super) version: u64,
+  pub(super) writer_user_id: UserId,
+  pub(super) writer_device_id: DeviceId,
+  pub(super) nonce: [u8; NONCE_LEN],
+  pub(super) ciphertext: Vec<u8>,
+  pub(super) signature: Ed25519Signature,
 }
 
 #[derive(TlsSerialize, TlsSize)]
@@ -77,6 +82,18 @@ struct DetailsAad {
   format: u8,
   calendar_id: CalendarId,
   content_key_id: ContentKeyId,
+  version: u64,
+  writer_user_id: UserId,
+  writer_device_id: DeviceId,
+}
+
+/// A personal calendar's opened details: the app's encoding of name and colour, their version,
+/// and the device that wrote them (verified).
+#[derive(Debug)]
+pub struct OpenedCalendarDetails {
+  pub body: SecretBytes,
+  pub version: u64,
+  pub writer: Writer,
 }
 
 /// The hash a team calendar's anchor carries for `name` (exactly as sent in the request).
@@ -190,21 +207,36 @@ impl SignedTeamCalendarAnchor {
 }
 
 /// Seals a personal calendar's details (the app's encoding of its name and colour) under the
-/// ring's current key, bound to the calendar, padded like objects.
+/// ring's current key, bound to the calendar and `version` (one above the version this device
+/// saw), padded like objects and signed by `signer`.
 pub fn seal_calendar_details(
   ring: &CalendarKeyRing,
   details: &[u8],
+  version: u64,
+  signer: &DeviceKeyPair,
   rng: &mut impl CryptoRngCore,
 ) -> Result<SealedObject, CalendarCryptoError> {
   let key = ring.current().ok_or(CalendarCryptoError::NoCurrentKey)?;
-  let aad = details_aad(ring.calendar_id(), key.id())?;
+  let writer = Writer {
+    user_id: signer.user_id(),
+    device_id: signer.device_id(),
+  };
+  let aad = details_aad(ring.calendar_id(), key.id(), version, writer)?;
   let padded = padding::pad(details).map_err(|_| CalendarCryptoError::EncryptionFailed)?;
   let (nonce, ciphertext) =
     aead::seal(key.key(), &aad, &padded, rng).map_err(|_| CalendarCryptoError::EncryptionFailed)?;
+  let signature = signer.sign_labeled(
+    domain::CALENDAR_DETAILS_SIGNATURE,
+    &details_signing_input(&aad, &nonce, &ciphertext),
+  );
   let envelope = SealedDetails {
     format: DETAILS_FORMAT,
+    version,
+    writer_user_id: writer.user_id,
+    writer_device_id: writer.device_id,
     nonce,
     ciphertext,
+    signature,
   }
   .tls_serialize_detached()?;
   Ok(SealedObject {
@@ -214,11 +246,24 @@ pub fn seal_calendar_details(
   })
 }
 
-/// Opens a personal calendar's sealed details with its ring.
+/// The device that claims to have written sealed details: whose signing key to look up (on the
+/// owner's signed device list) before [`open_calendar_details`].
+pub fn calendar_details_writer(sealed: &SealedObject) -> Result<Writer, CalendarCryptoError> {
+  let details = SealedDetails::tls_deserialize_exact_bytes(&sealed.envelope)?;
+  Ok(Writer {
+    user_id: details.writer_user_id,
+    device_id: details.writer_device_id,
+  })
+}
+
+/// Opens a personal calendar's sealed details with its ring, checking the writer's signature
+/// (`writer_key` from the writing device's verified listing). The caller refuses a version below
+/// the one it saw and a writer that isn't the owner's listed device.
 pub fn open_calendar_details(
   ring: &CalendarKeyRing,
   sealed: &SealedObject,
-) -> Result<SecretBytes, CalendarCryptoError> {
+  writer_key: &DeviceSigningPublicKey,
+) -> Result<OpenedCalendarDetails, CalendarCryptoError> {
   if sealed.maybe_epoch.is_some() {
     return Err(CalendarCryptoError::EpochMismatch);
   }
@@ -226,16 +271,46 @@ pub fn open_calendar_details(
   if details.format != DETAILS_FORMAT {
     return Err(CalendarCryptoError::UnsupportedVersion(details.format));
   }
+  let writer = Writer {
+    user_id: details.writer_user_id,
+    device_id: details.writer_device_id,
+  };
   let key = ring
     .get(sealed.content_key_id)
     .ok_or(CalendarCryptoError::UnknownKey(sealed.content_key_id))?;
-  let aad = details_aad(ring.calendar_id(), sealed.content_key_id)?;
+  let aad = details_aad(ring.calendar_id(), sealed.content_key_id, details.version, writer)?;
+  writer_key
+    .verify_labeled(
+      domain::CALENDAR_DETAILS_SIGNATURE,
+      &details_signing_input(&aad, &details.nonce, &details.ciphertext),
+      &details.signature,
+    )
+    .map_err(|_| CalendarCryptoError::InvalidSignature)?;
   let padded = aead::open(key.key(), &details.nonce, &aad, &details.ciphertext)
     .map_err(|_| CalendarCryptoError::DecryptionFailed)?;
   let plaintext = padding::unpad(padded.expose_secret())
     .map_err(|_| CalendarCryptoError::Malformed)?
     .to_vec();
-  Ok(SecretBytes::new(plaintext))
+  Ok(OpenedCalendarDetails {
+    body: SecretBytes::new(plaintext),
+    version: details.version,
+    writer,
+  })
+}
+
+/// Refuses details older than the version this device saw (the server serving a rename's
+/// predecessor again); the same version is the same details delivered again.
+pub fn check_details_version(
+  maybe_seen: Option<u64>,
+  opened: &OpenedCalendarDetails,
+) -> Result<(), CalendarCryptoError> {
+  match maybe_seen {
+    Some(seen) if opened.version < seen => Err(CalendarCryptoError::RolledBack {
+      floor: seen,
+      offered: opened.version,
+    }),
+    _ => Ok(()),
+  }
 }
 
 fn anchor_body(
@@ -252,14 +327,28 @@ fn anchor_body(
 fn details_aad(
   calendar_id: CalendarId,
   content_key_id: ContentKeyId,
+  version: u64,
+  writer: Writer,
 ) -> Result<Vec<u8>, CalendarCryptoError> {
   let aad = DetailsAad {
     format: DETAILS_FORMAT,
     calendar_id,
     content_key_id,
+    version,
+    writer_user_id: writer.user_id,
+    writer_device_id: writer.device_id,
   };
   Ok(domain::labeled(
     domain::CALENDAR_DETAILS_AAD,
     &aad.tls_serialize_detached()?,
   ))
+}
+
+fn details_signing_input(aad: &[u8], nonce: &[u8; NONCE_LEN], ciphertext: &[u8]) -> Vec<u8> {
+  let mut input = Vec::with_capacity(aad.len() + 8 + NONCE_LEN + ciphertext.len());
+  input.extend_from_slice(&(aad.len() as u64).to_be_bytes());
+  input.extend_from_slice(aad);
+  input.extend_from_slice(nonce);
+  input.extend_from_slice(ciphertext);
+  input
 }

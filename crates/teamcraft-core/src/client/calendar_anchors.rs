@@ -13,8 +13,8 @@
 use rand_core::OsRng;
 use serde::{Deserialize, Serialize};
 use teamcraft_crypto::calendar::{
-  SealedObject, SignedTeamCalendarAnchor, TeamCalendarProperties, open_calendar_details,
-  seal_calendar_details, team_calendar_name_hash,
+  DeviceListing, SealedObject, SignedTeamCalendarAnchor, TeamCalendarProperties, calendar_details_writer,
+  check_details_version, open_calendar_details, seal_calendar_details, team_calendar_name_hash,
 };
 use teamcraft_crypto::content_key::ContentKeyId;
 use teamcraft_proto::{
@@ -193,12 +193,14 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     Ok(anchored)
   }
 
-  /// A personal calendar's name and colour sealed under its ring, as the details of a request.
+  /// A personal calendar's name and colour sealed under its ring at `version`, signed by this
+  /// device, as the details of a request.
   pub(super) fn seal_personal_details(
     &self,
     calendar: CalendarId,
     name: &str,
     maybe_color: Option<String>,
+    version: u64,
   ) -> Result<CalendarDetails, CoreError> {
     let ring = self
       .account
@@ -212,8 +214,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       maybe_color,
     })
     .map_err(|error| CoreError::InvalidRequest(error.to_string()))?;
-    let sealed =
-      seal_calendar_details(ring, &plain, &mut OsRng).map_err(teamcraft_crypto::mls::MlsError::from)?;
+    let sealed = seal_calendar_details(ring, &plain, version, &self.account.device, &mut OsRng)
+      .map_err(teamcraft_crypto::mls::MlsError::from)?;
     Ok(CalendarDetails::Sealed(SealedCalendarPayload {
       content_key_id: Base64Bytes::new(sealed.content_key_id.as_bytes().to_vec()),
       maybe_mls_epoch: None,
@@ -221,28 +223,62 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     }))
   }
 
-  /// Opens a personal calendar's sealed details; `None` while its keys aren't here or they don't
-  /// open (shown without a name until they do).
-  pub(super) fn open_personal_details(&self, calendar: &CalendarResponse) -> Option<OpenedDetails> {
+  /// Opens a personal calendar's sealed details: signed by a device of the owner on the owner's
+  /// signed device list, at no lower version than `maybe_known` (what this device showed before).
+  /// `None` keeps what this device had: keys not here yet, a writer not listed (a removed device
+  /// holding the ring key), an older version (a rollback), or anything that doesn't open.
+  pub(super) async fn open_personal_details(
+    &mut self,
+    calendar: &CalendarResponse,
+    maybe_known: Option<&OpenedDetails>,
+  ) -> Result<Option<OpenedDetails>, CoreError> {
     let CalendarDetails::Sealed(payload) = &calendar.details else {
-      return None;
+      return Ok(None);
     };
-    let ring = self
-      .account
-      .key_bag
-      .calendar_ring(convert::calendar(calendar.id))?;
-    let key_id = <[u8; 16]>::try_from(payload.content_key_id.as_slice()).ok()?;
+    let Ok(key_id) = <[u8; 16]>::try_from(payload.content_key_id.as_slice()) else {
+      return Ok(None);
+    };
     let sealed = SealedObject {
       content_key_id: ContentKeyId::from_bytes(key_id),
       maybe_epoch: payload.maybe_mls_epoch,
       envelope: payload.ciphertext.as_slice().to_vec(),
     };
-    let plain = open_calendar_details(ring, &sealed).ok()?;
-    let details: DetailsPlain = serde_json::from_slice(plain.expose_secret()).ok()?;
-    Some(OpenedDetails {
+    let Ok(writer) = calendar_details_writer(&sealed) else {
+      return Ok(None);
+    };
+    let Ok(writer_user) = convert::user_from_crypto(writer.user_id) else {
+      return Ok(None);
+    };
+    let Ok(writer_device) = convert::device_from_crypto(writer.device_id) else {
+      return Ok(None);
+    };
+    if writer_user != self.account.user_id
+      || self.own_device_listing(writer_device, Some(false)).await? != DeviceListing::Listed
+    {
+      tracing::warn!(calendar_id = %calendar.id, "a calendar's details from a device not on the owner's list are left out");
+      return Ok(None);
+    }
+    let Some(writer_key) = self.calendar_writer_key(writer_user, writer_device).await? else {
+      return Ok(None);
+    };
+    let Some(ring) = self.account.key_bag.calendar_ring(convert::calendar(calendar.id)) else {
+      return Ok(None);
+    };
+    let Ok(opened) = open_calendar_details(ring, &sealed, &writer_key) else {
+      return Ok(None);
+    };
+    if check_details_version(maybe_known.map(|known| known.version), &opened).is_err() {
+      tracing::warn!(calendar_id = %calendar.id, "older calendar details than this device showed are left out");
+      return Ok(None);
+    }
+    let Ok(details) = serde_json::from_slice::<DetailsPlain>(opened.body.expose_secret()) else {
+      return Ok(None);
+    };
+    Ok(Some(OpenedDetails {
       name: details.name,
       maybe_color: details.maybe_color,
-    })
+      version: opened.version,
+    }))
   }
 }
 
