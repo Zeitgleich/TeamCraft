@@ -710,6 +710,23 @@ pub struct LimitSettings {
   /// [`MAX_MOTION_BYTES_LIMIT`](crate::MAX_MOTION_BYTES_LIMIT).
   #[serde(default = "default_max_motion_part_bytes")]
   pub max_motion_part_bytes: u64,
+  /// Personal calendars one user may have, the default one included (docs/calendar.md §4.1).
+  /// Absent from older clients' requests: the default.
+  #[serde(default = "default_max_personal_calendars")]
+  pub max_personal_calendars: u32,
+  /// Team calendars one space may have (docs/calendar.md §4.2).
+  #[serde(default = "default_max_team_calendars_per_space")]
+  pub max_team_calendars_per_space: u32,
+  /// Live objects (events, tasks, overrides) one calendar may hold (docs/calendar.md §11).
+  #[serde(default = "default_max_events_per_calendar")]
+  pub max_events_per_calendar: u32,
+  /// Largest object of a calendar: its ciphertext or iCalendar text.
+  #[serde(default = "default_max_calendar_payload_bytes")]
+  pub max_calendar_payload_bytes: u64,
+  /// How long deleted calendar objects are still reported to syncing devices; a device that
+  /// synced last before that lists its calendars fully.
+  #[serde(default = "default_calendar_tombstone_retention_days")]
+  pub calendar_tombstone_retention_days: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -824,6 +841,26 @@ fn default_max_sticker_bytes() -> u64 {
 
 fn default_max_sticker_side_px() -> u32 {
   crate::DEFAULT_MAX_STICKER_SIDE_PX
+}
+
+fn default_max_personal_calendars() -> u32 {
+  crate::DEFAULT_MAX_PERSONAL_CALENDARS
+}
+
+fn default_max_team_calendars_per_space() -> u32 {
+  crate::DEFAULT_MAX_TEAM_CALENDARS_PER_SPACE
+}
+
+fn default_max_events_per_calendar() -> u32 {
+  crate::DEFAULT_MAX_EVENTS_PER_CALENDAR
+}
+
+fn default_max_calendar_payload_bytes() -> u64 {
+  crate::DEFAULT_MAX_CALENDAR_PAYLOAD_BYTES
+}
+
+fn default_calendar_tombstone_retention_days() -> u32 {
+  crate::DEFAULT_CALENDAR_TOMBSTONE_RETENTION_DAYS
 }
 
 /// Texts of the server's own mail. Placeholders: invitation `{inviter}` `{space}` `{role}` `{url}`,

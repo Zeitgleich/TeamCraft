@@ -511,6 +511,41 @@ const LIMITS: &[FieldDef] = &[
     MEGABYTES,
     "settings-error-motion-bytes",
   ),
+  ranged(
+    "max_personal_calendars",
+    1,
+    (1, 100),
+    ENTRIES,
+    "settings-error-personal-calendars",
+  ),
+  ranged(
+    "max_team_calendars_per_space",
+    1,
+    (0, 1000),
+    ENTRIES,
+    "settings-error-team-calendars",
+  ),
+  ranged(
+    "max_events_per_calendar",
+    1,
+    (100, 1_000_000),
+    ENTRIES,
+    "settings-error-calendar-events",
+  ),
+  ranged(
+    "max_calendar_payload_bytes",
+    KIB,
+    (KIB, MIB),
+    KILOBYTES,
+    "settings-error-calendar-payload",
+  ),
+  ranged(
+    "calendar_tombstone_retention_days",
+    1,
+    (1, 3650),
+    DAYS,
+    "settings-error-calendar-tombstones",
+  ),
 ];
 const INTEGRATION: &[FieldDef] = &[
   amount("default_retention_days", 1, U32_MAX, DAYS),

@@ -1,0 +1,27 @@
+//! Calendars (docs/calendar.md): the caller's calendars, team calendars of a space, objects and sync.
+
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
+
+use crate::handlers;
+use crate::state::AppState;
+
+pub(super) fn routes() -> OpenApiRouter<AppState> {
+  OpenApiRouter::new()
+    .routes(routes!(
+      handlers::list_calendars_handler,
+      handlers::create_personal_calendar_handler
+    ))
+    .routes(routes!(handlers::create_team_calendar_handler))
+    .routes(routes!(
+      handlers::update_calendar_handler,
+      handlers::delete_calendar_handler
+    ))
+    .routes(routes!(
+      handlers::put_calendar_object_handler,
+      handlers::delete_calendar_object_handler
+    ))
+    .routes(routes!(handlers::set_calendar_protection_handler))
+    .routes(routes!(handlers::list_calendar_objects_handler))
+    .routes(routes!(handlers::calendar_changes_handler))
+}

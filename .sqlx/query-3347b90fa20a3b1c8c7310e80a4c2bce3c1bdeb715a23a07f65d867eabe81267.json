@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT archived_at, change_seq, object_count FROM calendars WHERE id = $1 FOR NO KEY UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "archived_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "calendars",
+            "name": "archived_at"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "change_seq",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "calendars",
+            "name": "change_seq"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "object_count",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "calendars",
+            "name": "object_count"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "3347b90fa20a3b1c8c7310e80a4c2bce3c1bdeb715a23a07f65d867eabe81267"
+}

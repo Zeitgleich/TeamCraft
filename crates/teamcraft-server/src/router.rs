@@ -12,6 +12,7 @@ mod announcements;
 mod attachments;
 mod auth;
 mod brand;
+mod calendars;
 mod calls;
 mod conversations;
 mod custom_emoji;
@@ -136,6 +137,7 @@ pub(crate) fn routes() -> OpenApiRouter<AppState> {
     .merge(attachments::routes())
     .merge(auth::routes())
     .merge(brand::routes())
+    .merge(calendars::routes())
     .merge(calls::routes())
     .merge(conversations::routes())
     .merge(custom_emoji::routes())

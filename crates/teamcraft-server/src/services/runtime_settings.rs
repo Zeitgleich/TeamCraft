@@ -358,6 +358,11 @@ fn apply(settings: &mut Settings, section: &RuntimeSettingsSection) {
       limits.max_poll_open_days = values.max_poll_open_days;
       limits.allows_motion_parts = values.allows_motion_parts;
       limits.max_motion_part_bytes = values.max_motion_part_bytes;
+      limits.max_personal_calendars = values.max_personal_calendars;
+      limits.max_team_calendars_per_space = values.max_team_calendars_per_space;
+      limits.max_events_per_calendar = values.max_events_per_calendar;
+      limits.max_calendar_payload_bytes = values.max_calendar_payload_bytes;
+      limits.calendar_tombstone_retention_days = values.calendar_tombstone_retention_days;
     },
     RuntimeSettingsSection::Integration(values) => {
       settings.integration.default_retention_days = values.default_retention_days;
@@ -486,6 +491,11 @@ fn view(settings: &Settings, sources: Vec<RuntimeSettingsState>) -> RuntimeSetti
       max_poll_open_days: limits.max_poll_open_days,
       allows_motion_parts: limits.allows_motion_parts,
       max_motion_part_bytes: limits.max_motion_part_bytes,
+      max_personal_calendars: limits.max_personal_calendars,
+      max_team_calendars_per_space: limits.max_team_calendars_per_space,
+      max_events_per_calendar: limits.max_events_per_calendar,
+      max_calendar_payload_bytes: limits.max_calendar_payload_bytes,
+      calendar_tombstone_retention_days: limits.calendar_tombstone_retention_days,
     },
     integration: IntegrationSettings {
       default_retention_days: settings.integration.default_retention_days,
@@ -798,7 +808,8 @@ fn validate(section: &RuntimeSettingsSection) -> Result<(), ApiError> {
         values.max_motion_part_bytes,
         teamcraft_proto::MIN_MOTION_BYTES_LIMIT,
         teamcraft_proto::MAX_MOTION_BYTES_LIMIT,
-      )
+      )?;
+      check_calendar_limits(values)
     },
     RuntimeSettingsSection::Integration(values) => {
       check_range(
@@ -1049,6 +1060,41 @@ fn check_sign_in_page(values: &SignInPageSettings) -> Result<(), ApiError> {
     }
   }
   Ok(())
+}
+
+/// The calendar limits (docs/calendar.md §11): wide ranges, but none that turns calendars off for
+/// a user or lets one object or one calendar grow without bound.
+fn check_calendar_limits(values: &LimitSettings) -> Result<(), ApiError> {
+  check_range(
+    "max_personal_calendars",
+    u64::from(values.max_personal_calendars),
+    1,
+    100,
+  )?;
+  check_range(
+    "max_team_calendars_per_space",
+    u64::from(values.max_team_calendars_per_space),
+    0,
+    1000,
+  )?;
+  check_range(
+    "max_events_per_calendar",
+    u64::from(values.max_events_per_calendar),
+    100,
+    1_000_000,
+  )?;
+  check_range(
+    "max_calendar_payload_bytes",
+    values.max_calendar_payload_bytes,
+    1024,
+    1024 * 1024,
+  )?;
+  check_range(
+    "calendar_tombstone_retention_days",
+    u64::from(values.calendar_tombstone_retention_days),
+    1,
+    3650,
+  )
 }
 
 fn check_range(name: &str, value: u64, min: u64, max: u64) -> Result<(), ApiError> {

@@ -13,6 +13,7 @@ pub mod bots;
 pub mod brand_mail;
 pub mod brands;
 pub mod calendar_settings;
+pub mod calendars;
 pub mod call_history;
 pub mod call_probe;
 pub mod call_recordings;

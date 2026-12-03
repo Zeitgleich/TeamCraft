@@ -477,6 +477,11 @@ fn default_runtime() -> RuntimeSettingsResponse {
       max_poll_open_days: teamcraft_proto::DEFAULT_MAX_POLL_OPEN_DAYS,
       allows_motion_parts: true,
       max_motion_part_bytes: teamcraft_proto::DEFAULT_MAX_MOTION_BYTES,
+      max_personal_calendars: teamcraft_proto::DEFAULT_MAX_PERSONAL_CALENDARS,
+      max_team_calendars_per_space: teamcraft_proto::DEFAULT_MAX_TEAM_CALENDARS_PER_SPACE,
+      max_events_per_calendar: teamcraft_proto::DEFAULT_MAX_EVENTS_PER_CALENDAR,
+      max_calendar_payload_bytes: teamcraft_proto::DEFAULT_MAX_CALENDAR_PAYLOAD_BYTES,
+      calendar_tombstone_retention_days: teamcraft_proto::DEFAULT_CALENDAR_TOMBSTONE_RETENTION_DAYS,
     },
     integration: IntegrationSettings {
       default_retention_days: 30,

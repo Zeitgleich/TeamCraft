@@ -71,6 +71,18 @@ pub enum ApiError {
   /// The anonymous poll is closed: its ballot box takes no ballot (e2ee.md §4.12.1).
   #[error("the poll is closed")]
   PollClosed,
+  /// The sync token is older than the kept deletions, or not one of this calendar: resync fully.
+  #[error("the sync token can't be served; list the calendar fully")]
+  CalendarSyncTokenExpired,
+  /// As many calendars, or objects in one calendar, as the workspace allows.
+  #[error("at most {max} {what}")]
+  CalendarLimit { what: &'static str, max: u32 },
+  /// The calendar is archived: its objects can't be written.
+  #[error("the calendar is archived")]
+  CalendarArchived,
+  /// The user's default personal calendar can't be deleted.
+  #[error("the default calendar can't be deleted")]
+  CalendarIsDefault,
   /// Compare-and-swap on a versioned object failed.
   #[error("the stored version is {current_version}, not the expected one")]
   VersionConflict { current_version: u64 },
@@ -386,6 +398,13 @@ impl ApiError {
     }
   }
 
+  pub fn calendar_not_found() -> Self {
+    Self::NotFound {
+      code: ErrorCode::CalendarNotFound,
+      what: "calendar",
+    }
+  }
+
   pub fn key_bag_not_found() -> Self {
     Self::NotFound {
       code: ErrorCode::KeyBagNotFound,
@@ -460,6 +479,9 @@ impl ApiError {
       | Self::NotSpaceMember => StatusCode::BAD_REQUEST,
       Self::Conflict(_)
       | Self::PollClosed
+      | Self::CalendarLimit { .. }
+      | Self::CalendarArchived
+      | Self::CalendarIsDefault
       | Self::AdminJoinRequestTooSoon
       | Self::CallDeviceLimit { .. }
       | Self::CannotDeleteSelf
@@ -485,7 +507,7 @@ impl ApiError {
         StatusCode::SERVICE_UNAVAILABLE
       },
       Self::Database(error) if error.is_transient() => StatusCode::SERVICE_UNAVAILABLE,
-      Self::ShareUnavailable => StatusCode::GONE,
+      Self::ShareUnavailable | Self::CalendarSyncTokenExpired => StatusCode::GONE,
       Self::LocalAccountsDisabled => StatusCode::FORBIDDEN,
       Self::UnknownHost => StatusCode::MISDIRECTED_REQUEST,
       Self::Database(_) | Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
@@ -542,6 +564,10 @@ impl ApiError {
       Self::InvalidKeyPackage(_) => ErrorCode::InvalidKeyPackage,
       Self::ScheduledMessagesDisabled => ErrorCode::ScheduledMessagesDisabled,
       Self::PollClosed => ErrorCode::PollClosed,
+      Self::CalendarSyncTokenExpired => ErrorCode::CalendarSyncTokenExpired,
+      Self::CalendarLimit { .. } => ErrorCode::CalendarLimit,
+      Self::CalendarArchived => ErrorCode::CalendarArchived,
+      Self::CalendarIsDefault => ErrorCode::CalendarIsDefault,
       Self::ScheduledMessageLimit { .. } => ErrorCode::ScheduledMessageLimit,
       Self::ScheduledTimeInvalid(_) => ErrorCode::ScheduledTimeInvalid,
       Self::EpochConflict { .. } => ErrorCode::EpochConflict,
@@ -1049,6 +1075,54 @@ mod tests {
         ApiError::ScheduledTimeInvalid("x".into()),
         StatusCode::BAD_REQUEST,
         ErrorCode::ScheduledTimeInvalid,
+      ),
+    ] {
+      assert_eq!(error.status(), status, "{error}");
+      assert_eq!(error.error_code(), code, "{error}");
+    }
+  }
+
+  /// docs/calendar.md §11: a stale write is a `version_conflict` with the current revision.
+  #[test]
+  fn calendar_errors_have_their_status_and_code() {
+    for (error, status, code) in [
+      (
+        ApiError::calendar_not_found(),
+        StatusCode::NOT_FOUND,
+        ErrorCode::CalendarNotFound,
+      ),
+      (
+        ApiError::CalendarSyncTokenExpired,
+        StatusCode::GONE,
+        ErrorCode::CalendarSyncTokenExpired,
+      ),
+      (
+        ApiError::CalendarLimit {
+          what: "calendars",
+          max: 10,
+        },
+        StatusCode::CONFLICT,
+        ErrorCode::CalendarLimit,
+      ),
+      (
+        ApiError::CalendarArchived,
+        StatusCode::CONFLICT,
+        ErrorCode::CalendarArchived,
+      ),
+      (
+        ApiError::CalendarIsDefault,
+        StatusCode::CONFLICT,
+        ErrorCode::CalendarIsDefault,
+      ),
+      (
+        ApiError::VersionConflict { current_version: 4 },
+        StatusCode::CONFLICT,
+        ErrorCode::VersionConflict,
+      ),
+      (
+        ApiError::PayloadTooLarge("x".into()),
+        StatusCode::PAYLOAD_TOO_LARGE,
+        ErrorCode::PayloadTooLarge,
       ),
     ] {
       assert_eq!(error.status(), status, "{error}");

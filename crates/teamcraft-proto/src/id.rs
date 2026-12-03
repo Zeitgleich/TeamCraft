@@ -200,6 +200,10 @@ define_id!(
   ScheduledMessageId
 );
 define_id!(
+  /// A personal or team calendar (docs/calendar.md §4).
+  CalendarId
+);
+define_id!(
   /// A pending invitation.
   InviteId
 );

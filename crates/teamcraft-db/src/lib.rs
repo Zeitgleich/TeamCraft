@@ -10,6 +10,7 @@ mod attachment;
 mod audit;
 mod background;
 mod bot;
+mod calendar;
 mod call_history;
 mod call_recording;
 mod channel_deletion;
@@ -88,6 +89,11 @@ pub use attachment::{Attachment, NewAttachment, RemovedAttachment};
 pub use audit::{AuditEntry, AuditQuery, NewAuditEntry};
 pub use background::UserBackground;
 pub use bot::{BOT_ISSUER, StoredBot};
+pub use calendar::{
+  CalendarChanges, CalendarScope, CreateCalendarOutcome, NewCalendar, ObjectChange, ObjectChanges,
+  ObjectPage, ObjectPayload, ObjectWrite, ObjectWriteOutcome, ProtectionOutcome, ProtectionSwitch,
+  StoredCalendar, StoredCalendarObject, StoredDetails, UpdateCalendarOutcome,
+};
 pub use call_history::{MissedCall, StoredCall};
 pub use call_recording::{CallRecordingStart, EndedCallRecording, RecordingAudit, RunningCallRecording};
 pub use channel_deletion::{

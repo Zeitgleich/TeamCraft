@@ -11,11 +11,11 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-  AdminJoinRequestChange, Base64Bytes, CallEndCause, CallId, CallRosterEntry, ConversationId, CustomStatus,
-  DeviceActivity, DeviceId, DeviceLinkClosedReason, DeviceLinkRequest, ErrorBody, LobbyState, MeetingId,
-  MessageId, MessageResponse, MlsMessageResponse, PresenceState, RecoveryRequestId, RingEndCause,
-  SignedChannelDeletion, SignedSpaceDeletion, SpaceId, SystemEventResponse, ThreadId, UnixMillis,
-  UserGroupId, UserId, UserSummary, WorkspaceLogKind,
+  AdminJoinRequestChange, Base64Bytes, CalendarId, CalendarSyncToken, CallEndCause, CallId, CallRosterEntry,
+  ConversationId, CustomStatus, DeviceActivity, DeviceId, DeviceLinkClosedReason, DeviceLinkRequest,
+  ErrorBody, LobbyState, MeetingId, MessageId, MessageResponse, MlsMessageResponse, PresenceState,
+  RecoveryRequestId, RingEndCause, SignedChannelDeletion, SignedSpaceDeletion, SpaceId, SystemEventResponse,
+  ThreadId, UnixMillis, UserGroupId, UserId, UserSummary, WorkspaceLogKind,
 };
 
 /// How long a client waits before it reports that the user stopped being attentive, so the server
@@ -236,6 +236,15 @@ pub enum GatewayEvent {
   /// The user's scheduled messages changed: one was added, changed, cancelled, released or held. Sent
   /// to the user's own devices, which read the list again (docs/scheduled-messages.md).
   ScheduledMessagesUpdate,
+  /// A calendar or its objects changed (docs/calendar.md §11): created, renamed, archived, deleted,
+  /// or an object written. Sent to the owner of a personal calendar and to the non-guest members of
+  /// a team calendar's space. A device whose token differs asks for the changes since its own; one
+  /// whose `version` differs reads the list of calendars again (a deleted one is gone from it).
+  CalendarUpdate {
+    calendar_id: CalendarId,
+    sync_token: CalendarSyncToken,
+    version: u64,
+  },
   /// The announcement banner changed or ended. Clients fetch it again.
   AnnouncementUpdate,
   /// An admin changed the largest attachment the server takes (`max_attachment_bytes`, bytes of
@@ -458,6 +467,7 @@ impl GatewayEvent {
       Self::OrgRecoveryUpdate { .. } => "org_recovery_update",
       Self::KeyBagUpdate { .. } => "key_bag_update",
       Self::ScheduledMessagesUpdate => "scheduled_messages_update",
+      Self::CalendarUpdate { .. } => "calendar_update",
       Self::AnnouncementUpdate => "announcement_update",
       Self::AttachmentLimitUpdate { .. } => "attachment_limit_update",
       Self::HealthAlertUpdate => "health_alert_update",
@@ -900,6 +910,19 @@ mod tests {
     let json = r#"{"type":"attachment_limit_update","max_attachment_bytes":1024}"#;
     assert_eq!(serde_json::to_string(&event).unwrap(), json);
     assert_eq!(serde_json::from_str::<GatewayEvent>(json).unwrap(), event);
+  }
+
+  #[test]
+  fn calendar_update_has_a_stable_wire_format() {
+    let event = GatewayEvent::CalendarUpdate {
+      calendar_id: CalendarId::from_snowflake(Snowflake::new(5).unwrap()),
+      sync_token: CalendarSyncToken::new("1.9".into()),
+      version: 2,
+    };
+    let json = r#"{"type":"calendar_update","calendar_id":"5","sync_token":"1.9","version":2}"#;
+    assert_eq!(serde_json::to_string(&event).unwrap(), json);
+    assert_eq!(serde_json::from_str::<GatewayEvent>(json).unwrap(), event);
+    assert_eq!(event.kind(), "calendar_update");
   }
 
   #[test]

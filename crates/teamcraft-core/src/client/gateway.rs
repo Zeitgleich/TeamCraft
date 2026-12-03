@@ -870,6 +870,9 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       },
       #[cfg(not(feature = "ui"))]
       GatewayEvent::ScheduledMessagesUpdate => Ok(()),
+      // Calendar sync (docs/calendar.md §11) comes with the core's calendar store, the next step of
+      // the milestone; until then the event is only a hint nobody reads.
+      GatewayEvent::CalendarUpdate { .. } => Ok(()),
       // The UI (the admin console's) reads the health itself; the mark tells it to now.
       GatewayEvent::HealthAlertUpdate => {
         read_state::update_marks(&self.store, |marks| marks.health_alerts += 1)

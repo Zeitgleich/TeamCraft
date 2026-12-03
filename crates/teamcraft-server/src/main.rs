@@ -837,6 +837,11 @@ fn spawn_account_housekeeping(state: AppState) {
       if let Err(error) = teamcraft_server::services::role_evidence::prune(&state).await {
         warn!(%error, "deleting old role evidence failed");
       }
+      match teamcraft_server::services::calendars::prune_tombstones(&state, now).await {
+        Ok(0) => {},
+        Ok(pruned) => info!(pruned, "pruned old calendar tombstones"),
+        Err(error) => warn!(%error, "pruning calendar tombstones failed"),
+      }
       match state.database.delete_expired_create_keys().await {
         Ok(0) => {},
         Ok(deleted) => info!(deleted, "deleted expired idempotency keys"),

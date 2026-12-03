@@ -401,6 +401,16 @@ pub struct LimitsConfig {
   pub allows_motion_parts: bool,
   /// Largest motion part of a Live Photo or Motion Photo (plain size).
   pub max_motion_part_bytes: u64,
+  /// Personal calendars one user may have, the default one included (docs/calendar.md §4.1).
+  pub max_personal_calendars: u32,
+  /// Team calendars one space may have (docs/calendar.md §4.2).
+  pub max_team_calendars_per_space: u32,
+  /// Live objects (events, tasks, overrides) one calendar may hold.
+  pub max_events_per_calendar: u32,
+  /// Largest calendar object: its ciphertext or iCalendar text.
+  pub max_calendar_payload_bytes: u64,
+  /// Days deleted calendar objects are still reported to syncing devices.
+  pub calendar_tombstone_retention_days: u32,
   /// How long a request for organization recovery waits for approvals.
   pub org_recovery_request_ttl_secs: u64,
   /// Largest sealed share or sealed backup key.
@@ -1931,6 +1941,11 @@ impl Default for LimitsConfig {
       max_poll_open_days: teamcraft_proto::DEFAULT_MAX_POLL_OPEN_DAYS,
       allows_motion_parts: true,
       max_motion_part_bytes: teamcraft_proto::DEFAULT_MAX_MOTION_BYTES,
+      max_personal_calendars: teamcraft_proto::DEFAULT_MAX_PERSONAL_CALENDARS,
+      max_team_calendars_per_space: teamcraft_proto::DEFAULT_MAX_TEAM_CALENDARS_PER_SPACE,
+      max_events_per_calendar: teamcraft_proto::DEFAULT_MAX_EVENTS_PER_CALENDAR,
+      max_calendar_payload_bytes: teamcraft_proto::DEFAULT_MAX_CALENDAR_PAYLOAD_BYTES,
+      calendar_tombstone_retention_days: teamcraft_proto::DEFAULT_CALENDAR_TOMBSTONE_RETENTION_DAYS,
       org_recovery_request_ttl_secs: 86_400,
       max_recovery_blob_bytes: 8192,
       max_profile_text_chars: 100,

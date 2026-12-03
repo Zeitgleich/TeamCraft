@@ -99,6 +99,17 @@ wire_enum! {
     BallotBoxNotFound => "ballot_box_not_found",
     /// The poll is closed: it takes no ballot any more.
     PollClosed => "poll_closed",
+    /// No such calendar, or the caller may not read it (docs/calendar.md §4).
+    CalendarNotFound => "calendar_not_found",
+    /// The sync token is older than the deletions the server still keeps, or unknown: list the
+    /// calendar fully (`GET /calendars/{id}/objects`) and sync on from that listing's token.
+    CalendarSyncTokenExpired => "calendar_sync_token_expired",
+    /// As many calendars, or objects in one calendar, as the workspace allows.
+    CalendarLimit => "calendar_limit",
+    /// The calendar is archived: its objects can't be written until it is restored.
+    CalendarArchived => "calendar_archived",
+    /// The user's default personal calendar can't be deleted.
+    CalendarIsDefault => "calendar_is_default",
     Conflict => "conflict",
     EpochConflict => "epoch_conflict",
     VersionConflict => "version_conflict",
@@ -385,6 +396,11 @@ mod tests {
       ErrorCode::ScheduledTimeInvalid,
       ErrorCode::BallotBoxNotFound,
       ErrorCode::PollClosed,
+      ErrorCode::CalendarNotFound,
+      ErrorCode::CalendarSyncTokenExpired,
+      ErrorCode::CalendarLimit,
+      ErrorCode::CalendarArchived,
+      ErrorCode::CalendarIsDefault,
       ErrorCode::Conflict,
       ErrorCode::EpochConflict,
       ErrorCode::VersionConflict,

@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT protection, protection_counter, protection_record FROM calendars WHERE id = $1 FOR NO KEY UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "protection",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "calendars",
+            "name": "protection"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "protection_counter",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "calendars",
+            "name": "protection_counter"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "protection_record",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "calendars",
+            "name": "protection_record"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "495efd9baecaacd78a425af07f0ebf901aaf96ff1d9f1f22d9fe156e92965106"
+}

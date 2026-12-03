@@ -1,4 +1,4 @@
-//! Idempotency keys of create requests (space, channel, meeting).
+//! Idempotency keys of create requests (space, channel, meeting, calendar).
 
 use sqlx::{Postgres, Transaction};
 use teamcraft_proto::{IdempotencyKey, UserId};
@@ -26,6 +26,7 @@ pub(crate) enum IdempotentKind {
   Space,
   Channel,
   Meeting,
+  Calendar,
 }
 
 impl IdempotentKind {
@@ -34,6 +35,7 @@ impl IdempotentKind {
       Self::Space => "space",
       Self::Channel => "channel",
       Self::Meeting => "meeting",
+      Self::Calendar => "calendar",
     }
   }
 }
