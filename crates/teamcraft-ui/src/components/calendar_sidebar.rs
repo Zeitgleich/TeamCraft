@@ -606,13 +606,24 @@ fn NameField(
       input.select();
     }
   });
+  // Once the name is taken or dropped the row goes, and its field's blur comes after: that blur
+  // must neither save again nor save what Escape dropped.
+  let is_finished = StoredValue::new(false);
+  let finish = move || {
+    if is_finished.try_set_value(true).is_none() {
+      on_done.run(());
+    }
+  };
   let commit = move || {
-    if pending.is_pending() {
+    if is_finished.try_get_value() != Some(false) || pending.is_pending() {
       return;
     }
-    let name = text.get_untracked().trim().to_owned();
+    let Some(name) = text.try_get_untracked() else {
+      return;
+    };
+    let name = name.trim().to_owned();
     if name.is_empty() {
-      on_done.run(());
+      finish();
       return;
     }
     if name.chars().count() > MAX_NAME_CHARS {
@@ -622,9 +633,9 @@ fn NameField(
     match save.run(name) {
       Some(command) => pending.run_and_then(
         move || state.write(|backend| backend.calendar_command(command)),
-        move || on_done.run(()),
+        finish,
       ),
-      None => on_done.run(()),
+      None => finish(),
     }
   };
   view! {
@@ -650,7 +661,7 @@ fn NameField(
         on:keydown=move |ev| {
           if ev.key() == "Escape" {
             ev.stop_propagation();
-            on_done.run(());
+            finish();
           }
         }
         on:blur=move |_| commit()

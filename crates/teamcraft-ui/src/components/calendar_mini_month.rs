@@ -208,7 +208,7 @@ fn add_months(day: Date, months: i32) -> Date {
 /// After the arrow keys moved the focused day, the focus follows it (it is drawn by then).
 fn focus_day(grid: NodeRef<html::Div>) {
   request_animation_frame(move || {
-    let Some(grid) = grid.get_untracked() else {
+    let Some(grid) = grid.try_get_untracked().flatten() else {
       return;
     };
     if let Ok(Some(day)) = grid.query_selector(".cal-mini-day[tabindex=\"0\"]")
