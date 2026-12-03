@@ -732,6 +732,17 @@ impl Hub {
     inner.last_aggregate.remove(&user);
   }
 
+  /// `true` if any device of the user has a live gateway connection.
+  pub fn is_user_connected(&self, user: UserId) -> bool {
+    let inner = self.lock();
+    inner.by_user.get(&user).into_iter().flatten().any(|id| {
+      inner
+        .sessions
+        .get(id)
+        .is_some_and(|session| session.maybe_connection.is_some())
+    })
+  }
+
   /// `true` if the device has a live gateway connection (it gets events directly, no push needed).
   pub fn is_device_connected(&self, user: UserId, device: DeviceId) -> bool {
     self.has_connected_session(user, device, |_| true)

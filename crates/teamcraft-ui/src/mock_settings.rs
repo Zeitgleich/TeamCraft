@@ -393,6 +393,7 @@ fn default_runtime() -> RuntimeSettingsResponse {
       maybe_remove_deactivated_after_days: None,
       admin_join_request_days: teamcraft_proto::DEFAULT_ADMIN_JOIN_REQUEST_DAYS,
       one_to_one_call_ends_for_both: true,
+      guest_reconnect_secs: teamcraft_proto::DEFAULT_GUEST_RECONNECT_SECS,
     },
     notifications: NotificationRuntimeSettings {
       read_receipts_default: true,

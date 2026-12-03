@@ -523,6 +523,7 @@ settings-f-default_channels = Öffentliche Kanäle, denen sie mit beitreten
 settings-f-remove_deactivated_after_days = Deaktivierte Nutzer aus allen Chats entfernen nach (leer: nie)
 settings-f-admin_join_request_days = Beitrittsanfragen von Admins zu privaten Kanälen laufen ab nach
 settings-f-one_to_one_call_ends_for_both = 1:1-Anrufe enden für beide, wenn eine Seite auflegt
+settings-f-guest_reconnect_secs = Gäste von Besprechungen mit unterbrochener Verbindung können zurückkommen innerhalb von
 settings-f-read_receipts_default = Lesebestätigungen standardmäßig senden
 settings-f-default_level = Standardmäßig benachrichtigen über
 settings-f-urgent_repeat_interval_secs = Dringende Nachrichten wiederholen alle

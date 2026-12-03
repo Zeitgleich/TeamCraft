@@ -273,9 +273,10 @@ the call by the host controls.
 
 **Ending for everyone** (`POST /meetings/{id}/controls` with `end`, #1931) ends the meeting, not
 only its call, and works whether or not a call runs and whether or not the host is in it: a
-meeting that doesn't repeat is marked `ended`, its guests' sessions end at once (the guest sweep
-runs right away instead of waiting for its next round), the invited users get `meeting_update`,
-and a running call is stopped on the SFU (a call the SFU no longer knows is fine). Muting, locking
+meeting that doesn't repeat is marked `ended`, the invited users get `meeting_update`, a running
+call is stopped on the SFU (a call the SFU no longer knows is fine), and then every guest a host
+let in leaves at once, also of a series' occurrence (after the stop, so their pages say the
+meeting ended; "Guests in the browser", step 5). Muting, locking
 and removing act on the call and answer `call_not_found` without one; the apps only offer them
 while a call runs. Every refusal reaches the user worded by its `error_code`.
 
@@ -608,7 +609,7 @@ A guest's page keeps going after "You are in" (#446; design in e2ee.md §4.6, "M
    chat (history from the join on) and the call, nothing else of the app (no sidebar, spaces or
    settings). Everybody sees the guest as "Guest (unverified)".
 3. **Token scope and expiry.** The session token is valid until the meeting's end plus
-   `guest_grace_secs` and is accepted only on a short list of routes (conversation and messages of
+   `guest_grace_secs` at the latest and is accepted only on a short list of routes (conversation and messages of
    the guest's chats, the MLS and key routes of their own device, device registration, the lobby state
    of the meeting, `leave`, calls). Anything else answers 403. Guests only ever see conversations
    they are members of, which for a guest is the one meeting chat.
@@ -618,15 +619,44 @@ A guest's page keeps going after "You are in" (#446; design in e2ee.md §4.6, "M
    epoch, so nothing said before the admission is readable. The page checks that the device that
    added it is a host's by the signed host lists that follow from the fingerprint `v` of the link
    (the organizer, also after a handover, or a co-host; #1720), or an admitter's the current
-   organizer signed for the meeting. Guest sessions are also ended by the server when the
-   meeting's access ends (end plus `guest_grace_secs`) or it is cancelled, by a sweep at least
-   every ten minutes. A guest sees the other attendees' names, never their e-mail addresses. A
+   organizer signed for the meeting. A guest sees the other attendees' names, never their e-mail addresses. A
    guest can't replace their identity key.
-5. **Leaving.** `POST /meetings/{id}/leave` (guests only) ends the guest's session: their place in
-   the lobby is closed, the account is deactivated (devices flagged removed, gateway connections
-   closed, removed from the chat and the call) and the hosts' devices commit the removal from the
-   encryption group. The page wipes its store. A guest who is turned away, or whose access ends, is
-   treated the same.
+5. **Leaving: a guest leaves with the call.** `POST /meetings/{id}/leave` (guests only) ends the
+   guest's session: their place in the lobby is closed, the account is deactivated (devices
+   flagged removed, gateway connections closed, removed from the chat and the call) and the hosts'
+   devices commit the removal from the encryption group. The page wipes its store. Everything
+   below ends a guest the same way, and is idempotent (a guest ended twice is ended once):
+   - **Hanging up** is leaving: the guest page's hang-up and "Leave the meeting" both call `leave`
+     and show "You left …".
+   - **A lost connection may come back while the call runs.** Network loss, a reload, a sleeping
+     laptop: the session stays valid and the guest rejoins the call without the lobby (they were
+     let in), through the page's reconnect and reload paths below. A guest who is neither in the
+     meeting's call nor connected to the gateway for `guest_reconnect_secs` (server rules in the
+     admin console, default 600 s, 30 s to a day) has left. The server notes since when each
+     admitted guest is away by a sweep that runs a tenth of that window apart (5 s to 60 s). It
+     keeps that in memory on purpose: after a restart every guest's time starts anew, so a restart
+     never ends the guests of a running call (it takes the call over from the SFU's roster), and
+     a call's end the restarted server never heard of ends its guests one window later.
+   - **The call's end ends every guest at once.** When the SFU reports the meeting's call ended
+     (the last one left), or the last member left it and only guests remain, every guest a host let
+     in is ended at once, also those only in the chat; guests still waiting in the lobby keep
+     their place. A call with only guests left is stopped on the SFU first, so their pages hear
+     "The meeting has ended" rather than that they were removed; a page that only had the chat
+     open sees its token refused and shows the same. Guests alone in a call no member was in yet
+     wait for them: only a member's leaving ends a call for its guests. An SFU that falls silent
+     (`roster_timeout_secs`) proves nothing about the call and ends nobody; its guests come back
+     with its roster or are ended after the window.
+   - **"End for everyone"** (below) ends every admitted guest, also of a series' occurrence.
+   - **The meeting's access ends**: guests' sessions also end when the meeting is cancelled or
+     over plus `guest_grace_secs` (default 2 h), by the same sweep. With the rules above that grace
+     only matters for guests nobody let into a call yet: a guest who came before the start and
+     waits in the lobby, or one let in before anybody of the meeting joined its call.
+   - Turned away by a host, or removed with their personal invitee link.
+
+   **Coming back later.** The shared meeting link still leads into the lobby for a later call or
+   the next occurrence of a series; a host lets them in again, as a new guest with a new identity
+   added at the current epoch, so nothing of the earlier chat is readable to them. Personal
+   one-time links are spent.
 6. **Limits.** Joining counts against the per-address limits (above); a guest's writes count
    against `user_writes_per_minute`; devices and key packages against `limits.max_devices_per_user`
    and the key package limits like any user's. The shared link's guest limit bounds how many guests

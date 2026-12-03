@@ -370,6 +370,7 @@ async fn run() -> anyhow::Result<()> {
   teamcraft_server::holidays::feed::load(&state).await;
   teamcraft_server::holidays::feed::spawn(state.clone());
   spawn_call_roster_sweeper(state.clone());
+  spawn_guest_sweeper(state.clone());
   // Before anybody asks for a join token: calls that ran on through this restart are taken over,
   // not opened a second time next to themselves (at most the SFU control timeout).
   calls::adopt_running_calls(&state).await;
@@ -556,10 +557,33 @@ fn spawn_background_sweeper(state: AppState) {
       if let Err(error) = storage_cleanup::sweep(&state).await {
         warn!(%error, "deleting queued objects failed");
       }
+    }
+  });
+}
+
+/// Ends the sessions of meeting guests whose meeting's access is over, and of admitted guests who
+/// stayed away longer than `guest_reconnect_secs` (docs/meetings.md, "Guests in the browser"). Runs
+/// a tenth of that window apart (between 5 s and a minute), read anew each round so a change in the
+/// admin console applies. Only with meetings configured.
+fn spawn_guest_sweeper(state: AppState) {
+  if state.maybe_meetings.is_none() {
+    return;
+  }
+  tokio::spawn(async move {
+    loop {
+      tokio::time::sleep(meeting_guests::absence_sweep_interval(&state)).await;
       match meeting_guests::sweep_expired_guests(&state).await {
         Ok(0) => {},
         Ok(ended) => info!(ended, "ended sessions of guests whose meeting is over"),
         Err(error) => warn!(%error, "ending expired guest sessions failed"),
+      }
+      match meeting_guests::sweep_absent_guests(&state).await {
+        Ok(0) => {},
+        Ok(ended) => info!(
+          ended,
+          "ended sessions of guests who stayed away from their meeting"
+        ),
+        Err(error) => warn!(%error, "ending the sessions of absent guests failed"),
       }
     }
   });

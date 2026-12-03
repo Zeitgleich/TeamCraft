@@ -54,6 +54,9 @@ const MAX_APP_ID_CHARS: usize = 255;
 const SHA256_BYTES: usize = 32;
 /// Longest repeat or grace interval an admin can set: a day.
 const MAX_INTERVAL_SECS: u64 = 86_400;
+/// Shortest time a disconnected meeting guest may take to come back: below this a reload on a
+/// slow link would end their part in the meeting.
+const MIN_GUEST_RECONNECT_SECS: u64 = 30;
 /// Longest period before deactivated users are removed from all chats automatically (ten years).
 const MAX_REMOVAL_DAYS: u64 = 3_650;
 /// Longest time an admin's request to join a private channel may stay open (a quarter).
@@ -301,6 +304,7 @@ fn apply(settings: &mut Settings, section: &RuntimeSettingsSection) {
       settings.policy.maybe_remove_deactivated_after_days = rules.maybe_remove_deactivated_after_days;
       settings.policy.admin_join_request_days = rules.admin_join_request_days;
       settings.policy.one_to_one_call_ends_for_both = rules.one_to_one_call_ends_for_both;
+      settings.policy.guest_reconnect_secs = rules.guest_reconnect_secs;
     },
     RuntimeSettingsSection::Notifications(values) => {
       let notifications = &mut settings.notifications;
@@ -445,6 +449,7 @@ fn view(settings: &Settings, sources: Vec<RuntimeSettingsState>) -> RuntimeSetti
       maybe_remove_deactivated_after_days: settings.policy.maybe_remove_deactivated_after_days,
       admin_join_request_days: settings.policy.admin_join_request_days,
       one_to_one_call_ends_for_both: settings.policy.one_to_one_call_ends_for_both,
+      guest_reconnect_secs: settings.policy.guest_reconnect_secs,
     },
     notifications: NotificationRuntimeSettings {
       read_receipts_default: notifications.read_receipts_default,
@@ -621,6 +626,12 @@ fn validate(section: &RuntimeSettingsSection) -> Result<(), ApiError> {
     },
     RuntimeSettingsSection::ServerRules(rules) => {
       check_count("default_spaces", rules.default_spaces.len())?;
+      check_range(
+        "guest_reconnect_secs",
+        u64::from(rules.guest_reconnect_secs),
+        MIN_GUEST_RECONNECT_SECS,
+        MAX_INTERVAL_SECS,
+      )?;
       check_count("default_channels", rules.default_channels.len())?;
       check_range(
         "admin_join_request_days",

@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT DISTINCT l.user_id\n         FROM meetings m\n         JOIN meeting_lobby l ON l.meeting_id = m.id\n         JOIN users u ON u.id = l.user_id\n         WHERE m.conversation_id = $1 AND l.state = 'admitted'\n           AND u.kind = 'guest' AND u.deactivated_at IS NULL\n         ORDER BY l.user_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "meeting_lobby",
+            "name": "user_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "49cc659f165e87426414468e2ba1b790d584f3f92d2430bb701da5c96b5ddf88"
+}

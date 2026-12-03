@@ -12,11 +12,13 @@ use std::collections::HashSet;
 use teamcraft_crypto::meeting_link::is_meeting_link_token;
 use teamcraft_db::{LobbyRow, SharedInviteClaim, StoredMeeting, StoredMeetingInvite};
 use teamcraft_proto::{
-  ChannelRole, ConversationId, CreateGuestLinkRequest, GatewayEvent, GuestDeviceReadyRequest,
-  GuestLinkResponse, JoinMeetingRequest, JoinMeetingResponse, KnockByLinkResponse, ListLobbyResponse,
-  LobbyEntry, LobbyState, LobbyStateResponse, MeetingId, MeetingInviteId, MeetingStatus, UserId, UserKind,
+  ChannelRole, ConversationId, CreateGuestLinkRequest, DeactivationReason, GatewayEvent,
+  GuestDeviceReadyRequest, GuestLinkResponse, JoinMeetingRequest, JoinMeetingResponse, KnockByLinkResponse,
+  ListLobbyResponse, LobbyEntry, LobbyState, LobbyStateResponse, MeetingId, MeetingInviteId, MeetingStatus,
+  SfuControlAction, SfuControlRequest, UserId, UserKind,
 };
 use time::OffsetDateTime;
+use tracing::{info, warn};
 
 use super::access::is_guest;
 use super::accounts;
@@ -37,6 +39,14 @@ const LOBBY_PLACE_TIMEOUT: time::Duration = time::Duration::minutes(15);
 const FINGERPRINT_HEX_LEN: usize = 64;
 /// Guests ended per sweep; a larger backlog is worked off over the next sweeps.
 const SWEEP_BATCH: i64 = 200;
+/// Admitted guests the absence sweep reads per page.
+const ABSENCE_PAGE: i64 = 500;
+/// The absence sweep runs this many times per `guest_reconnect_secs`, so a guest who stays away
+/// is ended at most a tenth of the window late.
+const ABSENCE_SWEEPS_PER_WINDOW: u64 = 10;
+/// Bounds of the absence sweep's interval.
+const MIN_ABSENCE_SWEEP: std::time::Duration = std::time::Duration::from_secs(5);
+const MAX_ABSENCE_SWEEP: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Trades a meeting link (its token, or a personal link's one-time `#invite=` token) for a guest
 /// session and puts the guest into the lobby. Needs no authentication: the token is the
@@ -521,6 +531,166 @@ pub async fn sweep_expired_guests_at(state: &AppState, now: OffsetDateTime) -> R
       guest,
       teamcraft_proto::DeactivationReason::Left,
       "the meeting's access ended",
+      super::admin::AfterDeactivation::RemoveFromChats,
+    )
+    .await?
+    {
+      ended += 1;
+    }
+  }
+  Ok(ended)
+}
+
+/// A meeting guest's part follows the meeting's call (docs/meetings.md, "Guests in the browser"):
+/// called after `left` dropped out of the call of `chat`. When the call ended, or its last member
+/// left and only guests remain, every guest a host let in leaves the meeting at once, as after
+/// "Leave": their session ends and the hosts' devices commit their removal. A call with only
+/// guests left is stopped on the SFU first, so the guests' pages say the meeting ended. A
+/// conversation without admitted guests costs one query. Failures are logged: the absence sweep
+/// ends the guests later.
+pub async fn after_call_left(state: &AppState, chat: ConversationId, left: &[UserId]) {
+  if state.maybe_meetings.is_none() {
+    return;
+  }
+  match end_guests_if_call_over(state, chat, left).await {
+    Ok(0) => {},
+    Ok(ended) => info!(conversation_id = %chat, ended, "the meeting's call is over: its guests left"),
+    Err(error) => warn!(conversation_id = %chat, %error, "ending the guests of a finished call failed"),
+  }
+}
+
+async fn end_guests_if_call_over(
+  state: &AppState,
+  chat: ConversationId,
+  left: &[UserId],
+) -> Result<usize, ApiError> {
+  let Some(calls) = state.maybe_calls.as_ref() else {
+    return Ok(0);
+  };
+  let guests: HashSet<UserId> = state
+    .database
+    .admitted_guests_of_chat(chat)
+    .await?
+    .into_iter()
+    .collect();
+  if guests.is_empty() {
+    return Ok(0);
+  }
+  if let Some(call_id) = calls.running_call(chat) {
+    // Guests alone in a call nobody of the meeting was in yet wait for them; only a member's
+    // leaving ends the call for the guests.
+    let Some(member) = left.iter().copied().find(|user| !guests.contains(user)) else {
+      return Ok(0);
+    };
+    if calls.call_users(chat).iter().any(|user| !guests.contains(user)) {
+      return Ok(0);
+    }
+    if calls.has_controls() {
+      let request = SfuControlRequest {
+        call_id,
+        by_user_id: member,
+        action: SfuControlAction::End,
+      };
+      // Not stopped: ending the guests below still evicts each of them from the call.
+      if let Err(error) = calls.send_control(&request).await {
+        info!(conversation_id = %chat, %error, "the SFU did not stop a call only guests were left in");
+      }
+    }
+  }
+  end_guests(state, &guests, "the meeting's call ended").await
+}
+
+/// Ends the sessions of every guest a host let into the meeting whose chat is `chat` ("End for
+/// everyone", also of a series' occurrence). Returns how many it ended.
+pub async fn end_admitted_guests(state: &AppState, chat: ConversationId) -> Result<usize, ApiError> {
+  let guests = state.database.admitted_guests_of_chat(chat).await?;
+  end_guests(state, &guests, "the meeting was ended for everyone").await
+}
+
+/// Ends the sessions of admitted guests who have been neither in their meeting's call nor
+/// connected for `guest_reconnect_secs` (docs/meetings.md, "Guests in the browser"): a lost
+/// connection, a reload or a sleeping laptop may come back within that time, a guest away longer
+/// has left. Also catches a call's end this server missed. Returns how many it ended.
+pub async fn sweep_absent_guests(state: &AppState) -> Result<usize, ApiError> {
+  sweep_absent_guests_at(state, OffsetDateTime::now_utc()).await
+}
+
+/// [`sweep_absent_guests`] as of `now`.
+pub async fn sweep_absent_guests_at(state: &AppState, now: OffsetDateTime) -> Result<usize, ApiError> {
+  let Some(service) = state.maybe_meetings.as_deref() else {
+    return Ok(0);
+  };
+  let away = absent_guests(state).await?;
+  let window = time::Duration::seconds(i64::from(state.settings.get().policy.guest_reconnect_secs));
+  let due: Vec<UserId> = {
+    let mut absence = service.guest_absence();
+    absence.retain(|guest, _| away.contains(guest));
+    for guest in &away {
+      absence.entry(*guest).or_insert(now);
+    }
+    absence
+      .iter()
+      .filter(|(_, since)| now - **since >= window)
+      .map(|(guest, _)| *guest)
+      .collect()
+  };
+  let ended = end_guests(state, &due, "the guest stayed away from the meeting").await?;
+  let mut absence = service.guest_absence();
+  for guest in &due {
+    absence.remove(guest);
+  }
+  Ok(ended)
+}
+
+/// How often [`sweep_absent_guests`] runs: a tenth of `guest_reconnect_secs`, between 5 s and a
+/// minute.
+pub fn absence_sweep_interval(state: &AppState) -> std::time::Duration {
+  let window = u64::from(state.settings.get().policy.guest_reconnect_secs);
+  std::time::Duration::from_secs(window / ABSENCE_SWEEPS_PER_WINDOW)
+    .clamp(MIN_ABSENCE_SWEEP, MAX_ABSENCE_SWEEP)
+}
+
+/// Admitted guests of scheduled meetings who are neither in the meeting's call nor connected.
+async fn absent_guests(state: &AppState) -> Result<HashSet<UserId>, ApiError> {
+  let mut away = HashSet::new();
+  let mut maybe_after = None;
+  loop {
+    let page = state
+      .database
+      .list_admitted_guests(maybe_after, ABSENCE_PAGE)
+      .await?;
+    let is_last = page.len() < usize::try_from(ABSENCE_PAGE).unwrap_or(usize::MAX);
+    for (chat, guest) in page {
+      maybe_after = Some(guest);
+      let is_in_call = state
+        .maybe_calls
+        .as_ref()
+        .is_some_and(|calls| calls.is_user_in_call(chat, guest));
+      if !is_in_call && !state.hub.is_user_connected(guest) {
+        away.insert(guest);
+      }
+    }
+    if is_last {
+      return Ok(away);
+    }
+  }
+}
+
+/// Ends guests' sessions as "Leave" does (the lobby place is decided already). Returns how many
+/// were still active.
+async fn end_guests<'a>(
+  state: &AppState,
+  guests: impl IntoIterator<Item = &'a UserId>,
+  note: &str,
+) -> Result<usize, ApiError> {
+  let mut ended = 0;
+  for guest in guests {
+    if super::admin::deactivate_user(
+      state,
+      None,
+      *guest,
+      DeactivationReason::Left,
+      note,
       super::admin::AfterDeactivation::RemoveFromChats,
     )
     .await?

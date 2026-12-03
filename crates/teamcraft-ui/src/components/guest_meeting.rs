@@ -8,10 +8,11 @@ use std::rc::Rc;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use teamcraft_client_api::failure::{CallFailure, FailureKind};
+use teamcraft_client_api::remote::{CORE_CHANGED_EVENT, CoreConnection};
 use teamcraft_proto::MeetingId;
 
 use crate::areas::{self, Place, lazy_area};
-use crate::auth::{AppConfig, Authenticator};
+use crate::auth::{AppConfig, Authenticator, tauri};
 use crate::backend::Backend;
 use crate::calls::{CallEndReason, CallKind, CallPhase, CallRequest};
 use crate::components::app::connect_calls;
@@ -227,6 +228,7 @@ fn GuestShell(
     })
   };
   follow_call_end(state, end_session, rejoin);
+  follow_session_end(end_session);
 
   view! {
     <div class="app guest-meeting">
@@ -306,6 +308,22 @@ fn follow_call_end(
     }
     (phase, failures)
   });
+}
+
+/// The server ended the guest's session while the page was open (docs/meetings.md, "Guests in the
+/// browser"): the meeting's call ended, its access ran out, or the guest stayed away longer than
+/// the server waits for a lost connection. The gateway then refuses the token, and the page says
+/// the meeting ended instead of trying on.
+fn follow_session_end(end_session: StoredValue<Rc<dyn Fn(GuestEnd)>, LocalStorage>) {
+  let check = move || {
+    spawn_local(async move {
+      if let Ok(CoreConnection::SignInRequired { .. }) = crate::remote_backend::connection_state().await {
+        // The page may be gone by now: then there is nothing left to end.
+        let _ = end_session.try_with_value(|end_session| end_session(GuestEnd::Ended));
+      }
+    });
+  };
+  tauri::listen(CORE_CHANGED_EVENT, check);
 }
 
 /// How a guest's call ending ends their part of the meeting: `None` keeps them in the chat (a

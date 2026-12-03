@@ -998,6 +998,15 @@ impl CallService {
       .is_some_and(|call| call.participants.iter().any(|entry| entry.user_id == user))
   }
 
+  /// The users with a device in the conversation's call; empty without a call.
+  pub fn call_users(&self, conversation_id: ConversationId) -> HashSet<UserId> {
+    self
+      .lock()
+      .get(&conversation_id)
+      .map(|call| call.participants.iter().map(|entry| entry.user_id).collect())
+      .unwrap_or_default()
+  }
+
   /// Ends the ringing of `call_id` if it still rings.
   fn stop_ringing(&self, conversation_id: ConversationId, call_id: CallId) -> Option<CallSnapshot> {
     let mut active = self.lock();
@@ -1599,6 +1608,7 @@ pub async fn report_left(state: &AppState, report: SfuParticipantReport) -> Resu
   }
   publish_leave(state, conversation_id, change).await?;
   refresh_caller_presence(state, report.user_id).await;
+  super::meeting_guests::after_call_left(state, conversation_id, &[report.user_id]).await;
   Ok(())
 }
 
@@ -1613,7 +1623,14 @@ pub async fn report_roster(state: &AppState, report: SfuRosterReport) -> Result<
       .note_call_quality(time::OffsetDateTime::now_utc(), quality.clone());
   }
   let changes = calls.reconcile(&report, Instant::now(), unix_now_millis()?);
+  let changed_calls = changed_conversations(&changes);
+  let left: Vec<UserId> = changes.users.iter().copied().collect();
   publish_roster_changes(state, changes).await;
+  // Only the SFU's own word ends a meeting's guests: an SFU that fell silent
+  // (`expire_silent_sfu`) proves nothing about the call, and its guests come back with its roster.
+  for conversation_id in changed_calls {
+    super::meeting_guests::after_call_left(state, conversation_id, &left).await;
+  }
   super::call_recordings::reconcile(state, &report, calls.is_roster_settled(&report)).await;
   Ok(())
 }
@@ -1707,6 +1724,7 @@ pub async fn leave_call_everywhere(
   }
   info!(%conversation_id, %call_id, "a user leaves the call on all devices");
   publish_roster_changes(state, calls.drop_user(conversation_id, user)).await;
+  super::meeting_guests::after_call_left(state, conversation_id, &[user]).await;
   Ok(())
 }
 
@@ -1757,6 +1775,24 @@ pub async fn decline_call(
     },
   }
   Ok(())
+}
+
+/// The conversations whose call lost somebody or ended in `changes`.
+fn changed_conversations(changes: &RosterChanges) -> Vec<ConversationId> {
+  let mut conversations: Vec<ConversationId> = changes
+    .changes
+    .iter()
+    .filter_map(|change| match change {
+      LeaveChange::Unchanged => None,
+      LeaveChange::Updated(snapshot) => Some(snapshot.conversation_id),
+      LeaveChange::Ended { conversation_id, .. } | LeaveChange::EndedForBoth { conversation_id, .. } => {
+        Some(*conversation_id)
+      },
+    })
+    .collect();
+  conversations.sort_unstable();
+  conversations.dedup();
+  conversations
 }
 
 /// Tells the members what dropping participants changed, joins the devices the SFU had that the
@@ -1948,8 +1984,11 @@ pub async fn evict_from_call(state: &AppState, conversation_id: ConversationId, 
     by_user_id: user,
     action: SfuControlAction::RemoveParticipant { user_id: user },
   };
-  if let Err(error) = calls.send_control(&request).await {
-    warn!(%conversation_id, %error, "evicting a removed member from the call failed");
+  match calls.send_control(&request).await {
+    Ok(()) => {},
+    // The call ended on the SFU meanwhile (a meeting's guests leave with its end): nothing to evict.
+    Err(ApiError::NotFound { .. }) => debug!(%conversation_id, "no call on the SFU to evict from"),
+    Err(error) => warn!(%conversation_id, %error, "evicting a removed member from the call failed"),
   }
 }
 

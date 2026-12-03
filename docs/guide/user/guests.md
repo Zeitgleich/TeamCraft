@@ -42,4 +42,11 @@ The link works **once** and only until shortly after the meeting ends (two hours
 If you see *This link does not work*, it was used, expired or the meeting was cancelled: ask the
 organizer for a new one. Audio and video for browser guests are coming soon.
 
+When you hang up, you leave the meeting: the chat goes with it and nothing stays in your browser.
+If only your connection drops (or you reload the page), you can come back into the call without
+waiting in the lobby again, as long as the call is still running and you are back within ten
+minutes (your admin may set another time). When the call ends, the meeting ends for you too. With
+the meeting link you can ask to join a later call; a host lets you in again, and you don't see
+the earlier chat.
+
 Meeting guests show up to others as "Guest (unverified)": nobody has verified your keys.
