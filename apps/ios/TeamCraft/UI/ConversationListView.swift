@@ -53,6 +53,10 @@ struct ConversationListView: View {
   @AppStorage("home_selected_space") private var rememberedSpaceId = ""
   /// Chats, Channels, Meetings and Activity (#1786); the app starts on Chats.
   @State private var tab: ChatTab = .chats
+  /// "New meeting / event / task" of the bar's button on the Calendar tab, for the calendar to open.
+  @State private var calendarNew: CalendarNewKind?
+  /// The iPad's calendar list in the sidebar while the Calendar tab shows (docs/calendar.md §10.1).
+  @State private var calendarListStore = CalendarStore()
   /// The Channels tab's sections the user collapsed, on this device (keys:
   /// `ConversationSection.collapseKey`; the stored name is from when the tab was Home).
   @AppStorage("home_collapsed_sections") private var collapsedRaw = ""
@@ -161,7 +165,9 @@ struct ConversationListView: View {
           }
         }
     } detail: {
-      if let conversation = conversations.first(where: { $0.id == selection }) {
+      if shownTab == .calendar && sizeClass != .compact {
+        CalendarScreen(account: account, isWide: true, newRequest: $calendarNew)
+      } else if let conversation = conversations.first(where: { $0.id == selection }) {
         ChatPane(conversation: conversation, threadId: nil, account: account)
           .id(conversation.id)
       } else if let selection {
@@ -258,6 +264,10 @@ struct ConversationListView: View {
     }
     // A meetings link lands on the Meetings tab (#1786); on a phone the open conversation closes, so
     // the tab is on screen.
+    // A calendar reminder's tap lands on the Calendar tab, which opens the entry (§8.1).
+    .onChange(of: model.calendarToOpen != nil, initial: true) { _, isAsked in
+      if isAsked { openCalendarTab() }
+    }
     .onChange(of: model.isMeetingsTabAsked, initial: true) { _, isAsked in
       if isAsked {
         model.isMeetingsTabAsked = false
@@ -323,6 +333,13 @@ struct ConversationListView: View {
         tab = .channels
       }
     }
+  }
+
+  private func openCalendarTab() {
+    query = ""
+    isSearchOpen = false
+    tab = .calendar
+    if sizeClass == .compact { selection = nil }
   }
 
   /// The text and the filters in the core's query syntax.
@@ -429,6 +446,13 @@ struct ConversationListView: View {
       }
     } else if shownTab == .meetings {
       MeetingsView(account: account)
+    } else if shownTab == .calendar {
+      // The iPhone shows the calendar here; the iPad its list, the calendar in the detail column.
+      if sizeClass == .compact {
+        CalendarScreen(account: account, isWide: false, newRequest: $calendarNew)
+      } else {
+        CalendarListView(store: calendarListStore, isSheet: false)
+      }
     } else {
       conversationList
     }
@@ -672,7 +696,7 @@ struct ConversationListView: View {
         + homeSections(
           conversations, lastActivity: lastActivity, listsArchived: !canBrowseChannels, favoritesSort: favoritesSort,
           favoriteOrder: favoriteOrder)
-    case .meetings:
+    case .meetings, .calendar:
       return []
     case .activity:
       let waiting = activityConversations(conversations, lastActivity: lastActivity)
@@ -702,7 +726,18 @@ struct ConversationListView: View {
   /// space, a space, browsing, the directory.
   @ViewBuilder
   private var composeButton: some View {
-    if shownTab == .chats && !isList {
+    if shownTab == .calendar {
+      // The calendar's "New" (§10.1): a meeting, an event or a task.
+      Menu {
+        ForEach(CalendarNewKind.allCases) { kind in
+          Button(kind.titleKey, systemImage: kind.symbol) { calendarNew = kind }
+        }
+      } label: {
+        ComposeMark(symbol: "plus")
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel(Text("calendar_new"))
+    } else if shownTab == .chats && !isList {
       Button { maybeBrowseTab = .people } label: { ComposeMark(symbol: "square.and.pencil") }
         .buttonStyle(.plain)
         .accessibilityLabel(Text("new_chat"))

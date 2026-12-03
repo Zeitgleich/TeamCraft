@@ -124,6 +124,7 @@ extension ChatTab {
     case .chats: return "nav_chats"
     case .channels: return "nav_channels"
     case .meetings: return "nav_meetings"
+    case .calendar: return "nav_calendar"
     case .activity: return "nav_activity"
     }
   }
@@ -132,7 +133,8 @@ extension ChatTab {
     switch self {
     case .chats: return "bubble.left.and.bubble.right"
     case .channels: return "number"
-    case .meetings: return "calendar"
+    case .meetings: return "video"
+    case .calendar: return "calendar"
     case .activity: return "bell"
     }
   }

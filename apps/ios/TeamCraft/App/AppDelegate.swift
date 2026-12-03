@@ -25,6 +25,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     // Background tasks must be registered before launch finishes.
     SegmentPrefetchTask.register()
     ScheduledSealTask.register()
+    CalendarRefillTask.register()
     QuickActions.shared.publish()
     return true
   }
@@ -91,6 +92,15 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
       await AppModel.shared.handle(
         linkArrivalRemoval: info, tag: info[NotificationAuthenticator.tagKey] as? String,
         notificationId: response.notification.request.identifier)
+      return
+    }
+    // A calendar reminder or change notice the app scheduled itself (docs/calendar.md §8.1): its
+    // actions, a clearing (dismissed on every device) and a tap (opens the entry).
+    if let kind = info[NotificationKeys.kind] as? String,
+      kind == CalendarReminders.kind || kind == CalendarReminders.noticeKind
+    {
+      await AppModel.shared.handleCalendarNotification(
+        action: response.actionIdentifier, info: info, notificationId: response.notification.request.identifier)
       return
     }
     // A meeting's notice dealt with here (Join, or cleared): the server takes it down on the user's
