@@ -61,8 +61,15 @@ Keep `/api/internal/` off the public internet.
 The organizer or a host creates a personal one-time link for a person without an account:
 `<base>/meeting/<id>#invite=<token>`. The token sits in the URL fragment and never reaches servers
 in requests until the page sends it. The guest enters a name, waits in the lobby and a host admits
-or turns them away. Guests are ordinary guest users limited to the meeting until its end plus the
-grace time. `has_lobby: false` skips the lobby.
+or turns them away. Guests are ordinary guest users limited to the meeting. `has_lobby: false`
+skips the lobby.
+
+A guest leaves with the call: hanging up ends their session, and when the meeting's call ends (or
+only guests are left in it, or a host ends it for everyone) every guest leaves at once. A guest
+whose connection dropped may come back into the running call without the lobby within *Meeting
+guests who lost the connection may come back within* (Administration > Settings > Server rules,
+`guest_reconnect_secs`, default 10 minutes); after that they have left. The grace time after the
+meeting's end only matters for guests nobody let into a call yet.
 
 Rotating `guest_token_secret` invalidates open links and guest sessions; do it between meetings.
 

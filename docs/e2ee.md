@@ -2703,11 +2703,15 @@ never by the server's member list:
     announced as a guest). That is the price of links that work from an e-mail the server sends
     anyway; the codes and the lobby are the controls (the lobby is on by default in the schedule
     dialog).
-  - *Removal.* A guest's session ends when the guest leaves (`POST /meetings/{id}/leave`), is
-    turned away, or the meeting's access ends: the server then deactivates the guest and reports
-    the removal (`membership_remove`, `device_remove`). The sweep that ends sessions of guests whose
-    meeting is over or cancelled runs on the server at least every ten minutes and acts at `ends_at`
-    plus `guest_grace_secs`, so no guest stays a member on the server. Clients still sign removals
+  - *Removal.* A guest's session ends when the guest leaves (`POST /meetings/{id}/leave`, also by
+    hanging up), is turned away, the meeting's call ends, the guest stays away (neither in the
+    call nor connected) longer than `guest_reconnect_secs`, or the meeting's access ends: the
+    server then deactivates the guest and reports the removal (`membership_remove`,
+    `device_remove`); docs/meetings.md, "Guests in the browser", step 5. The sweep that ends
+    sessions of absent guests and of guests whose meeting is over or cancelled runs on the server
+    at least every minute and acts at `ends_at` plus `guest_grace_secs` at the latest, so no guest
+    stays a member on the server. Only the server's timing changed: members' devices commit the
+    removal on the same report as before. Clients still sign removals
     themselves (§3): a report is only a hint. Every online device of a group member that sees
     `membership_remove` for a user it knows as a guest of that meeting (admitted by a host's
     device, which is recorded in the group's signed adds as the guest's add) commits the signed
