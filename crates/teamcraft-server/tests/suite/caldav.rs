@@ -1,7 +1,8 @@
 //! CalDAV against a real server and Postgres (docs/calendar.md §7, issue #2554): discovery, what
 //! is listed (never an encrypted calendar), writes with ETags and preconditions, sync tokens, range
-//! queries over recurrences, app password scopes, revocation on deactivation, on the switch back to
-//! encrypted and on losing a space, the instance policy, subscribe links and hostile input.
+//! queries over recurrences, app passwords for every shared calendar or chosen ones, revocation on
+//! deactivation, on the switch back to encrypted and on losing a space, the instance policy,
+//! subscribe links and hostile input.
 #![cfg(feature = "integration")]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -102,7 +103,7 @@ mod discovery {
       .post(
         &alice,
         "/me/calendar-access/app-passwords",
-        json!({"name": "Laptop", "mode": "read", "calendars": [{"calendar_id": encrypted}]}),
+        json!({"name": "Laptop", "mode": "read", "reach": {"kind": "selected", "calendars": [encrypted]}}),
       )
       .await;
     assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
@@ -510,9 +511,9 @@ mod tokens {
     )
     .await;
     let listed = app.get(&carol, "/me/calendar-access").await;
-    let scopes = listed.body["tokens"][0]["calendars"].as_array().unwrap();
+    let scopes = listed.body["tokens"][0]["reach"]["calendars"].as_array().unwrap();
     assert_eq!(scopes.len(), 1);
-    assert_eq!(scopes[0]["calendar_id"], work.as_str());
+    assert_eq!(scopes[0], work.as_str());
 
     // Switching the last calendar back to encrypted ends the token.
     let switched = app
@@ -589,7 +590,7 @@ mod tokens {
       .post(
         &alice,
         "/me/calendar-access/app-passwords",
-        json!({"name": "Laptop", "mode": "read", "calendars": [{"calendar_id": work}]}),
+        json!({"name": "Laptop", "mode": "read", "reach": {"kind": "selected", "calendars": [work]}}),
       )
       .await;
     assert_eq!(refused.error_code(), "caldav_not_allowed");
@@ -610,7 +611,7 @@ mod tokens {
     let app = app!();
     let alice = owner();
     let work = personal_calendar(&app, &alice, "server_readable", "Work").await;
-    let request = json!({"name": "Phone", "calendar": {"calendar_id": work}});
+    let request = json!({"name": "Phone", "calendar_id": work});
     let refused = app
       .post(&alice, "/me/calendar-access/subscribe-links", request.clone())
       .await;
@@ -656,6 +657,168 @@ mod tokens {
       dav(&app, "GET", &path, None, &[], "").await.status,
       StatusCode::NOT_FOUND
     );
+    app.stop().await;
+  }
+}
+
+mod all_shared {
+  use super::*;
+
+  /// docs/calendar.md §7.2: one app password shows every calendar the user shares with other apps,
+  /// also those shared after it was made; one switched back, one of a space left or one the policy
+  /// keeps out just isn't there, and the password lives on while nothing is shared.
+  #[tokio::test]
+  async fn one_password_follows_what_is_shared() {
+    let app = app!();
+    let (alice, carol) = (owner(), member("carol"));
+    let space = create_space(&app, &alice, "Team", "invite_only").await;
+    let carol_id = user_id(&app, &carol).await;
+    add_space_member(&app, &alice, &space, &carol_id, "member").await;
+    let tool = all_shared_password(&app, &carol, "read").await;
+    let listed = app.get(&carol, "/me/calendar-access").await;
+    assert_eq!(listed.body["tokens"][0]["reach"], json!({"kind": "all_shared"}));
+    assert_eq!(home_listing(&app, &tool).await, Vec::<String>::new());
+
+    // Sharing a sealed personal calendar: it appears under the name its device passed along.
+    let holidays = sealed_calendar(&app, &carol).await;
+    assert_eq!(home_listing(&app, &tool).await, Vec::<String>::new());
+    let shared = app
+      .put(
+        &carol,
+        &format!("/calendars/{holidays}/protection"),
+        json!({"protection": "server_readable", "counter": 1, "signed_record": "cmVjb3Jk", "dav_name": "Holidays"}),
+      )
+      .await;
+    assert_eq!(shared.status, StatusCode::OK, "{}", shared.body);
+    assert_eq!(home_listing(&app, &tool).await, vec![holidays.clone()]);
+    let home = propfind(&app, Some(tool.auth()), &tool.home, "1", DISPLAY_NAME).await;
+    assert!(home.body.contains("Holidays"), "{}", home.body);
+
+    // A team calendar shared later appears too; a password for chosen calendars doesn't see it.
+    let chosen = app_password(&app, &carol, &[&holidays], "read").await;
+    let team = team_calendar(&app, &alice, &space).await;
+    let mut both = vec![holidays.clone(), team.clone()];
+    both.sort();
+    assert_eq!(home_listing(&app, &tool).await, both);
+    assert_eq!(home_listing(&app, &chosen).await, vec![holidays.clone()]);
+
+    // The policy keeps personal calendars out while it allows team calendars only.
+    set_policy(&app, |policy| {
+      policy.calendar_caldav = CalendarCaldavPolicy::TeamCalendarsOnly
+    });
+    assert_eq!(home_listing(&app, &tool).await, vec![team.clone()]);
+    assert_eq!(
+      propfind(
+        &app,
+        Some(tool.auth()),
+        &format!("{}{holidays}/", tool.home),
+        "0",
+        DISPLAY_NAME
+      )
+      .await
+      .status,
+      StatusCode::NOT_FOUND
+    );
+    set_policy(&app, |policy| {
+      policy.calendar_caldav = CalendarCaldavPolicy::Allowed
+    });
+
+    // Switched back to encrypted: gone, with its name; the chosen password dies with it.
+    let encrypted = app
+      .put(
+        &carol,
+        &format!("/calendars/{holidays}/protection"),
+        json!({"protection": "encrypted", "counter": 2, "signed_record": "cmVjb3Jk"}),
+      )
+      .await;
+    assert_eq!(encrypted.status, StatusCode::OK, "{}", encrypted.body);
+    assert_eq!(home_listing(&app, &tool).await, vec![team.clone()]);
+    assert_eq!(
+      count(
+        &app,
+        &format!("SELECT count(*) FROM calendars WHERE id = {holidays} AND dav_name IS NOT NULL")
+      )
+      .await,
+      0
+    );
+    let tokens = app.get(&carol, "/me/calendar-access").await;
+    assert_eq!(tokens.body["tokens"].as_array().unwrap().len(), 1);
+
+    // A guest of the space doesn't see its team calendars; a member again does; leaving ends it.
+    let role = |role: &str| {
+      format!("UPDATE space_members SET role = '{role}' WHERE space_id = {space} AND user_id = {carol_id}")
+    };
+    sqlx_exec(&app, &role("guest")).await;
+    assert_eq!(home_listing(&app, &tool).await, Vec::<String>::new());
+    sqlx_exec(&app, &role("member")).await;
+    assert_eq!(home_listing(&app, &tool).await, vec![team.clone()]);
+    sqlx_exec(
+      &app,
+      &format!("DELETE FROM space_members WHERE space_id = {space} AND user_id = {carol_id}"),
+    )
+    .await;
+    assert_eq!(home_listing(&app, &tool).await, Vec::<String>::new());
+
+    // Reaching nothing, the password stays.
+    let principal = propfind(&app, Some(tool.auth()), "/dav/", "0", CURRENT_PRINCIPAL).await;
+    assert_eq!(principal.status, StatusCode::MULTI_STATUS);
+    let tokens = app.get(&carol, "/me/calendar-access").await;
+    assert_eq!(tokens.body["tokens"].as_array().unwrap().len(), 1);
+
+    // With calendar apps forbidden, none can be made.
+    set_policy(&app, |policy| {
+      policy.calendar_caldav = CalendarCaldavPolicy::Forbidden
+    });
+    let refused = app
+      .post(
+        &carol,
+        "/me/calendar-access/app-passwords",
+        json!({"name": "Phone", "mode": "read"}),
+      )
+      .await;
+    assert_eq!(refused.error_code(), "caldav_not_allowed");
+    app.stop().await;
+  }
+
+  /// A personal calendar renamed while shared shows the new name; sharing it again brings a name
+  /// to one shared before it went along.
+  #[tokio::test]
+  async fn the_shared_name_follows_the_calendar() {
+    let app = app!();
+    let alice = owner();
+    let tool = all_shared_password(&app, &alice, "read").await;
+    let holidays = sealed_calendar(&app, &alice).await;
+    let switch = json!({"protection": "server_readable", "counter": 1, "signed_record": "cmVjb3Jk"});
+    let shared = app
+      .put(
+        &alice,
+        &format!("/calendars/{holidays}/protection"),
+        switch.clone(),
+      )
+      .await;
+    assert_eq!(shared.status, StatusCode::OK, "{}", shared.body);
+    let home = propfind(&app, Some(tool.auth()), &tool.home, "1", DISPLAY_NAME).await;
+    assert!(home.body.contains("Calendar"), "{}", home.body);
+
+    let mut again = switch;
+    again["dav_name"] = json!("Holidays");
+    let restated = app
+      .put(&alice, &format!("/calendars/{holidays}/protection"), again)
+      .await;
+    assert_eq!(restated.status, StatusCode::OK, "{}", restated.body);
+    let home = propfind(&app, Some(tool.auth()), &tool.home, "1", DISPLAY_NAME).await;
+    assert!(home.body.contains("Holidays"), "{}", home.body);
+
+    let renamed = app
+      .patch(
+        &alice,
+        &format!("/calendars/{holidays}"),
+        json!({"expected_version": restated.body["version"], "dav_name": "Trips"}),
+      )
+      .await;
+    assert_eq!(renamed.status, StatusCode::OK, "{}", renamed.body);
+    let home = propfind(&app, Some(tool.auth()), &tool.home, "1", DISPLAY_NAME).await;
+    assert!(home.body.contains("Trips"), "{}", home.body);
     app.stop().await;
   }
 }
@@ -733,15 +896,36 @@ async fn team_calendar(app: &TestApp, admin: &TestUser, space: &str) -> String {
   reply.id()
 }
 
+/// An app password for the chosen calendars only.
 async fn app_password(app: &TestApp, user: &TestUser, calendars: &[&str], mode: &str) -> Tool {
-  let scopes: Vec<Value> = calendars.iter().map(|id| json!({"calendar_id": id})).collect();
+  let reach = json!({"kind": "selected", "calendars": calendars});
+  app_password_reaching(app, user, reach, mode).await
+}
+
+/// An app password for every calendar the user shares with other apps (the default).
+async fn all_shared_password(app: &TestApp, user: &TestUser, mode: &str) -> Tool {
   let reply = app
     .post(
       user,
       "/me/calendar-access/app-passwords",
-      json!({"name": "Laptop", "mode": mode, "calendars": scopes}),
+      json!({"name": "Laptop", "mode": mode}),
     )
     .await;
+  tool_of(app, user, reply).await
+}
+
+async fn app_password_reaching(app: &TestApp, user: &TestUser, reach: Value, mode: &str) -> Tool {
+  let reply = app
+    .post(
+      user,
+      "/me/calendar-access/app-passwords",
+      json!({"name": "Laptop", "mode": mode, "reach": reach}),
+    )
+    .await;
+  tool_of(app, user, reply).await
+}
+
+async fn tool_of(app: &TestApp, user: &TestUser, reply: teamcraft_server::testing::Reply) -> Tool {
   assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
   assert_eq!(reply.body["path"], "/dav/");
   let id = user_id(app, user).await;
@@ -750,6 +934,36 @@ async fn app_password(app: &TestApp, user: &TestUser, calendars: &[&str], mode: 
     password: reply.body["secret"].as_str().unwrap().to_owned(),
     home: format!("/dav/calendars/{id}/"),
   }
+}
+
+/// A personal calendar with sealed details, encrypted: the server can't read its name.
+async fn sealed_calendar(app: &TestApp, user: &TestUser) -> String {
+  let reply = app
+    .post(
+      user,
+      "/me/calendars",
+      json!({"protection": "encrypted", "details": {"form": "sealed", "content_key_id": "AQID", "ciphertext": "BAUG"}}),
+    )
+    .await;
+  assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+  reply.id()
+}
+
+/// The calendars an app password's home lists, by ID, sorted.
+async fn home_listing(app: &TestApp, tool: &Tool) -> Vec<String> {
+  let home = propfind(app, Some(tool.auth()), &tool.home, "1", DISPLAY_NAME).await;
+  assert_eq!(home.status, StatusCode::MULTI_STATUS, "{}", home.body);
+  let mut found: Vec<String> = home
+    .body
+    .split(&tool.home)
+    .skip(1)
+    .filter_map(|rest| rest.split('/').next())
+    .filter(|segment| !segment.is_empty() && segment.chars().all(|c| c.is_ascii_digit()))
+    .map(str::to_owned)
+    .collect();
+  found.sort();
+  found.dedup();
+  found
 }
 
 fn set_policy(app: &TestApp, edit: impl FnOnce(&mut WorkspacePolicy)) {

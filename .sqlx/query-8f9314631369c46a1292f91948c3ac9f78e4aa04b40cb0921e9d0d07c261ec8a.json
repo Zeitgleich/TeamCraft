@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, user_id, kind, name, access, created_at, last_used_at FROM calendar_access_tokens\n       WHERE user_id = $1 ORDER BY id DESC",
+  "query": "INSERT INTO calendar_access_tokens (id, user_id, kind, name, access, token_hash, reach)\n       VALUES ($1, $2, $3, $4, $5, $6, $7)\n       RETURNING id, user_id, kind, name, access, reach, created_at, last_used_at",
   "describe": {
     "columns": [
       {
@@ -60,6 +60,17 @@
       },
       {
         "ordinal": 5,
+        "name": "reach",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "calendar_access_tokens",
+            "name": "reach"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -70,7 +81,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 7,
         "name": "last_used_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -83,7 +94,13 @@
     ],
     "parameters": {
       "Left": [
-        "Int8"
+        "Int8",
+        "Int8",
+        "Text",
+        "Text",
+        "Text",
+        "Bytea",
+        "Text"
       ]
     },
     "nullable": [
@@ -93,8 +110,9 @@
       false,
       false,
       false,
+      false,
       true
     ]
   },
-  "hash": "19e4014ad632d16b6cec64c29cdaffa8ff64757e9b6d08825cf82538dd69cbe5"
+  "hash": "8f9314631369c46a1292f91948c3ac9f78e4aa04b40cb0921e9d0d07c261ec8a"
 }

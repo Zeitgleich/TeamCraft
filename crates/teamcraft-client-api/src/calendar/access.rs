@@ -1,14 +1,16 @@
-//! "Connect a calendar app" (docs/calendar.md §7.2, §10.6): which of the user's calendars an app
-//! password reaches, which encrypted ones become readable for it (after a one-time notice per
-//! calendar), the request that makes the password and the addresses the apps show once. The same
-//! rules for every app (desktop, web, phones), so a calendar is offered alike everywhere; the server
-//! and the other members' devices check again.
+//! Calendars in other apps (docs/calendar.md §7.2, §10.6). "Use in another app…" shares one
+//! calendar with other apps (readable by the server, after a one-time notice per calendar); an app
+//! password made with "Connect a calendar app" reaches every shared calendar, also those shared
+//! later, or only chosen ones. Here: where each calendar stands, the notices, the requests and the
+//! addresses the apps show once. The same rules for every app (desktop, web, phones), so a calendar
+//! is offered alike everywhere; the server and the other members' devices check again.
 
 use serde::{Deserialize, Serialize};
 use teamcraft_proto::{
-  CALDAV_PATH, CalendarAccessMode, CalendarAccessScope, CalendarCaldavPolicy, CalendarFreeBusyPolicy,
-  CalendarId, CalendarSubscribeLinkPolicy, CreateCalendarAppPasswordRequest,
-  CreateCalendarSubscribeLinkRequest, MAX_CALENDAR_ACCESS_NAME_CHARS, UserId, WorkspacePolicy,
+  CALDAV_PATH, CalendarAccessKind, CalendarAccessMode, CalendarAccessReach, CalendarAccessResponse,
+  CalendarCaldavPolicy, CalendarFreeBusyPolicy, CalendarId, CalendarSubscribeLinkPolicy,
+  CreateCalendarAppPasswordRequest, CreateCalendarSubscribeLinkRequest, MAX_CALENDAR_ACCESS_NAME_CHARS,
+  UserId, WorkspacePolicy,
 };
 
 use super::settings::CalendarSettings;
@@ -32,11 +34,11 @@ pub struct CalendarAccessRules {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "standing", rename_all = "snake_case")]
 pub enum CaldavStanding {
-  /// Readable by the server: an app password reaches it.
+  /// Shared with other apps (readable by the server): connected apps show it.
   Included,
-  /// End-to-end encrypted. `can_make_readable`: the user may switch it to readable (the owner of
-  /// a personal calendar, any member of a team or whole-team calendar) and the policy allows it;
-  /// the dialog then includes it and switches it on "Make app password". Otherwise it is left out.
+  /// End-to-end encrypted. `can_make_readable`: the user may share it with other apps ("Use in
+  /// another app…": the owner of a personal calendar, any member of a team or whole-team calendar)
+  /// and the policy allows it.
   Encrypted { can_make_readable: bool },
   /// The policy keeps it from calendar apps (`calendar_caldav`).
   NotAllowed,
@@ -44,7 +46,7 @@ pub enum CaldavStanding {
   Unknown,
 }
 
-/// One calendar in the "Connect a calendar app" dialog.
+/// One calendar as "Use in another app…" and "Connect a calendar app" see it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConnectCalendar {
   pub calendar_id: CalendarId,
@@ -59,10 +61,10 @@ pub struct ConnectCalendar {
   pub needs_notice: bool,
 }
 
-/// What the "Connect a calendar app" dialog shows.
+/// Where the user's calendars stand for other apps.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConnectPlan {
-  /// Readable ones first, then the encrypted ones the user may switch, then the rest; each group in
+  /// Shared ones first, then the encrypted ones the user may share, then the rest; each group in
   /// the calendar list's order.
   pub calendars: Vec<ConnectCalendar>,
   /// The policy allows no calendar apps at all: the entries are disabled with the reason.
@@ -79,7 +81,7 @@ pub enum ConnectProblem {
   NameMissing,
   /// The device name is longer than [`MAX_CALENDAR_ACCESS_NAME_CHARS`].
   NameTooLong,
-  /// No calendar the password could reach.
+  /// "Only these calendars" with none chosen, or a calendar that isn't shared.
   NoCalendars,
 }
 
@@ -88,7 +90,8 @@ pub enum ConnectProblem {
 pub struct ConnectAddresses {
   /// The CalDAV root (`https://host/dav/`): apps discover the calendars from it.
   pub server_url: String,
-  /// Each included calendar's own address, for apps that take one calendar at a time.
+  /// Each calendar's own address the password reaches now, for apps that take one calendar at a
+  /// time.
   pub calendar_urls: Vec<CalendarUrl>,
   /// What a phone reads from the QR code: `caldavs://user@host/dav/` (DAVx5 fills in the server
   /// and the username from it). No password: the user types or pastes it.
@@ -177,18 +180,12 @@ impl CaldavStanding {
 }
 
 impl ConnectCalendar {
-  /// Whether a new app password reaches it: readable already, or switched for it.
-  pub fn is_reached(&self) -> bool {
-    matches!(
-      self.standing,
-      CaldavStanding::Included
-        | CaldavStanding::Encrypted {
-          can_make_readable: true
-        }
-    )
+  /// Whether it is shared with other apps: an app password can reach it.
+  pub fn is_shared(&self) -> bool {
+    self.standing == CaldavStanding::Included
   }
 
-  /// Whether it is switched to readable before the password is made.
+  /// Whether "Use in another app…" switches it to readable.
   pub fn is_to_switch(&self) -> bool {
     self.standing
       == CaldavStanding::Encrypted {
@@ -198,12 +195,13 @@ impl ConnectCalendar {
 }
 
 impl ConnectPlan {
-  /// The calendars a new app password reaches, readable now or after the switch.
-  pub fn reached(&self) -> impl Iterator<Item = &ConnectCalendar> {
-    self.calendars.iter().filter(|calendar| calendar.is_reached())
+  /// The calendars shared with other apps: what an app password for every shared calendar reaches
+  /// now, and what "Only these calendars" offers.
+  pub fn shared(&self) -> impl Iterator<Item = &ConnectCalendar> {
+    self.calendars.iter().filter(|calendar| calendar.is_shared())
   }
 
-  /// The encrypted calendars switched to readable before the password is made.
+  /// The encrypted calendars "Use in another app…" switches to readable.
   pub fn to_switch(&self) -> impl Iterator<Item = &ConnectCalendar> {
     self.calendars.iter().filter(|calendar| calendar.is_to_switch())
   }
@@ -213,15 +211,15 @@ impl ConnectPlan {
     self.to_switch().filter(|calendar| calendar.needs_notice)
   }
 
-  /// Whether every calendar the password reaches is readable by now (after the switch).
+  /// Whether every calendar of the plan that may be shared is shared by now (after the switch).
   pub fn is_ready(&self) -> bool {
     self.to_switch().next().is_none()
   }
 }
 
-/// The dialog's view of `calendars` (the list's order): all of them, or with `maybe_only` the one
-/// it was opened for ("Use in another app…"). Archived calendars are left out. `settings` say which
-/// one-time notices the user has confirmed.
+/// Where `calendars` (the list's order) stand: all of them, or with `maybe_only` the one "Use in
+/// another app…" was opened for. Archived calendars are left out. `settings` say which one-time
+/// notices the user has confirmed.
 pub fn connect_plan(
   calendars: &[CalendarView],
   rules: &CalendarAccessRules,
@@ -286,49 +284,76 @@ pub fn with_notices_seen(settings: &CalendarSettings, plan: &ConnectPlan) -> Cal
   next
 }
 
-/// The request for a new app password for every calendar `plan` reaches. `default_name` is
-/// the app's word for the default calendar: a personal calendar's name is sealed, so the tools
-/// would otherwise only show its kind. Every problem at once, in the dialog's field order.
+/// Whether the user has an app connection that shows every shared calendar: then "Use in another
+/// app…" only shares the calendar ("It will appear in your connected calendar apps"); otherwise it
+/// goes on to "Connect a calendar app".
+pub fn has_app_connection(tokens: &[CalendarAccessResponse]) -> bool {
+  tokens.iter().any(|token| {
+    token.kind == CalendarAccessKind::AppPassword && token.reach == CalendarAccessReach::AllShared
+  })
+}
+
+/// The plain name calendar apps show for a personal calendar shared with them, passed with the
+/// switch (its own name is sealed): its name, or `default_name` (the app's word for the default
+/// calendar). `None` for team calendars, whose names are plain anyway.
+pub fn shared_name(calendar: &ConnectCalendar, default_name: &str) -> Option<String> {
+  if calendar.scope != CalendarScope::Personal {
+    return None;
+  }
+  let name = if calendar.name.trim().is_empty() {
+    default_name.trim()
+  } else {
+    calendar.name.trim()
+  };
+  let name: String = name.chars().take(MAX_CALENDAR_ACCESS_NAME_CHARS).collect();
+  (!name.is_empty()).then_some(name)
+}
+
+/// The request for a new app password named `name`: for every shared calendar (`maybe_only` is
+/// `None`, the default), or only the chosen ones, each of them shared (`plan`). Every problem at
+/// once, in the dialog's field order.
 pub fn app_password_request(
   name: &str,
   mode: CalendarAccessMode,
+  maybe_only: Option<&[CalendarId]>,
   plan: &ConnectPlan,
-  default_name: &str,
 ) -> Result<CreateCalendarAppPasswordRequest, Vec<ConnectProblem>> {
   let mut problems = Vec::new();
   let maybe_name = checked_name(name).map_err(|problem| problems.push(problem)).ok();
-  let calendars: Vec<CalendarAccessScope> = plan
-    .reached()
-    .map(|calendar| scope_of(calendar, default_name))
-    .collect();
-  if calendars.is_empty() {
-    problems.push(ConnectProblem::NoCalendars);
-  }
+  let reach = match maybe_only {
+    None => CalendarAccessReach::AllShared,
+    Some(chosen) => {
+      let calendars: Vec<CalendarId> = plan
+        .shared()
+        .map(|calendar| calendar.calendar_id)
+        .filter(|id| chosen.contains(id))
+        .collect();
+      if calendars.is_empty() || calendars.len() != chosen.len() {
+        problems.push(ConnectProblem::NoCalendars);
+      }
+      CalendarAccessReach::Selected { calendars }
+    },
+  };
   match maybe_name {
-    Some(name) if problems.is_empty() => Ok(CreateCalendarAppPasswordRequest {
-      name,
-      mode,
-      calendars,
-    }),
+    Some(name) if problems.is_empty() => Ok(CreateCalendarAppPasswordRequest { name, mode, reach }),
     _ => Err(problems),
   }
 }
 
-/// The request for a read-only subscribe link to `calendar` (readable, or switched for it).
+/// The request for a read-only subscribe link to `calendar`, which must be shared.
 pub fn subscribe_link_request(
   name: &str,
   calendar: &ConnectCalendar,
-  default_name: &str,
 ) -> Result<CreateCalendarSubscribeLinkRequest, Vec<ConnectProblem>> {
   let mut problems = Vec::new();
   let maybe_name = checked_name(name).map_err(|problem| problems.push(problem)).ok();
-  if !calendar.is_reached() {
+  if !calendar.is_shared() {
     problems.push(ConnectProblem::NoCalendars);
   }
   match maybe_name {
     Some(name) if problems.is_empty() => Ok(CreateCalendarSubscribeLinkRequest {
       name,
-      calendar: scope_of(calendar, default_name),
+      calendar_id: calendar.calendar_id,
     }),
     _ => Err(problems),
   }
@@ -390,19 +415,6 @@ fn percent_encoded(text: &str) -> String {
   encoded
 }
 
-fn scope_of(calendar: &ConnectCalendar, default_name: &str) -> CalendarAccessScope {
-  let name = if calendar.name.trim().is_empty() {
-    default_name.trim()
-  } else {
-    calendar.name.trim()
-  };
-  let name: String = name.chars().take(MAX_CALENDAR_ACCESS_NAME_CHARS).collect();
-  CalendarAccessScope {
-    calendar_id: calendar.calendar_id,
-    maybe_display_name: (!name.is_empty()).then_some(name),
-  }
-}
-
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -445,7 +457,7 @@ mod tests {
         .map(|calendar| calendar.calendar_id.to_string())
         .collect();
       assert_eq!(switched, ["1", "3"]);
-      assert_eq!(plan.reached().count(), 4);
+      assert_eq!(plan.shared().count(), 2);
       assert_eq!(plan.needing_notice().count(), 2);
       assert!(!plan.is_ready());
       assert!(!plan.is_caldav_forbidden);
@@ -475,14 +487,14 @@ mod tests {
       let settings = CalendarSettings::default();
       let team_only = rules(CalendarCaldavPolicy::TeamCalendarsOnly);
       let plan = connect_plan(&calendars, &team_only, &settings, None);
-      assert_eq!(plan.reached().count(), 1);
+      assert_eq!(plan.shared().count(), 1);
       assert_eq!(plan.calendars[1].standing, CaldavStanding::NotAllowed);
       assert!(!plan.calendars[1].needs_notice);
 
       let forbidden = rules(CalendarCaldavPolicy::Forbidden);
       let plan = connect_plan(&calendars, &forbidden, &settings, None);
       assert!(plan.is_caldav_forbidden);
-      assert_eq!(plan.reached().count(), 0);
+      assert_eq!(plan.shared().count(), 0);
 
       let unknown = rules(CalendarCaldavPolicy::Unknown("later".to_owned()));
       assert!(connect_plan(&calendars, &unknown, &settings, None).is_caldav_forbidden);
@@ -513,32 +525,47 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_app_password_names_every_calendar_it_reaches() {
-      let calendars = [
-        calendar_named(1, "", ProtectionView::ServerReadable),
-        calendar_named(2, "Holidays", ProtectionView::Encrypted),
-        calendar(3, ProtectionView::Encrypted, CalendarScope::Personal, false),
-      ];
+    fn an_app_password_reaches_every_shared_calendar_by_default() {
       let plan = connect_plan(
-        &calendars,
+        &[calendar(
+          3,
+          ProtectionView::Encrypted,
+          CalendarScope::Personal,
+          false,
+        )],
+        &CalendarAccessRules::default(),
+        &CalendarSettings::default(),
+        None,
+      );
+      // Nothing is shared yet: the password still works for what is shared later.
+      let request =
+        app_password_request("  Laptop  ", CalendarAccessMode::ReadWrite, None, &plan).expect("valid");
+      assert_eq!(request.name, "Laptop");
+      assert_eq!(request.reach, CalendarAccessReach::AllShared);
+    }
+
+    #[test]
+    fn only_shared_calendars_can_be_chosen() {
+      let plan = connect_plan(
+        &[
+          calendar_named(1, "", ProtectionView::ServerReadable),
+          calendar_named(2, "Holidays", ProtectionView::Encrypted),
+        ],
         &CalendarAccessRules::default(),
         &CalendarSettings::default(),
         None,
       );
       let request =
-        app_password_request("  Laptop  ", CalendarAccessMode::ReadWrite, &plan, "Calendar").expect("valid");
-      assert_eq!(request.name, "Laptop");
-      let names: Vec<_> = request
-        .calendars
-        .iter()
-        .map(|scope| (scope.calendar_id, scope.maybe_display_name.clone()))
-        .collect();
+        app_password_request("Phone", CalendarAccessMode::Read, Some(&[cid(1)]), &plan).expect("valid");
       assert_eq!(
-        names,
-        vec![
-          (cid(1), Some("Calendar".to_owned())),
-          (cid(2), Some("Holidays".to_owned()))
-        ]
+        request.reach,
+        CalendarAccessReach::Selected {
+          calendars: vec![cid(1)]
+        }
+      );
+      assert_eq!(
+        app_password_request("Phone", CalendarAccessMode::Read, Some(&[cid(1), cid(2)]), &plan),
+        Err(vec![ConnectProblem::NoCalendars])
       );
     }
 
@@ -556,13 +583,13 @@ mod tests {
         None,
       );
       assert_eq!(
-        app_password_request(" ", CalendarAccessMode::Read, &plan, "Calendar"),
+        app_password_request(" ", CalendarAccessMode::Read, Some(&[]), &plan),
         Err(vec![ConnectProblem::NameMissing, ConnectProblem::NoCalendars])
       );
       let long = "x".repeat(MAX_CALENDAR_ACCESS_NAME_CHARS + 1);
       assert_eq!(checked_name(&long), Err(ConnectProblem::NameTooLong));
       assert_eq!(
-        subscribe_link_request("Phone", &plan.calendars[0], "Calendar"),
+        subscribe_link_request("Phone", &plan.calendars[0]),
         Err(vec![ConnectProblem::NoCalendars])
       );
     }
@@ -575,9 +602,56 @@ mod tests {
         &CalendarSettings::default(),
         None,
       );
-      let request = subscribe_link_request("Web calendar", &plan.calendars[0], "Calendar").expect("valid");
-      assert_eq!(request.calendar.calendar_id, cid(2));
-      assert_eq!(request.calendar.maybe_display_name.as_deref(), Some("Holidays"));
+      let request = subscribe_link_request("Web calendar", &plan.calendars[0]).expect("valid");
+      assert_eq!(request.calendar_id, cid(2));
+    }
+
+    #[test]
+    fn a_personal_calendar_takes_its_name_along_when_shared() {
+      let plan = connect_plan(
+        &[
+          calendar_named(1, "", ProtectionView::Encrypted),
+          calendar_named(2, " Holidays ", ProtectionView::Encrypted),
+          calendar(3, ProtectionView::Encrypted, team(), false),
+        ],
+        &CalendarAccessRules::default(),
+        &CalendarSettings::default(),
+        None,
+      );
+      let names: Vec<Option<String>> = plan
+        .calendars
+        .iter()
+        .map(|calendar| shared_name(calendar, "My calendar"))
+        .collect();
+      assert_eq!(
+        names,
+        vec![Some("My calendar".to_owned()), Some("Holidays".to_owned()), None]
+      );
+    }
+
+    #[test]
+    fn a_connection_for_every_shared_calendar_counts() {
+      let token = |kind: CalendarAccessKind, reach: CalendarAccessReach| CalendarAccessResponse {
+        id: "1".parse().expect("id"),
+        kind,
+        name: "Laptop".to_owned(),
+        mode: CalendarAccessMode::Read,
+        reach,
+        created_at: teamcraft_proto::UnixMillis(0),
+        maybe_last_used_at: None,
+      };
+      let only = CalendarAccessReach::Selected {
+        calendars: vec![cid(1)],
+      };
+      assert!(!has_app_connection(&[]));
+      assert!(!has_app_connection(&[
+        token(CalendarAccessKind::AppPassword, only.clone()),
+        token(CalendarAccessKind::SubscribeLink, only),
+      ]));
+      assert!(has_app_connection(&[token(
+        CalendarAccessKind::AppPassword,
+        CalendarAccessReach::AllShared
+      )]));
     }
   }
 

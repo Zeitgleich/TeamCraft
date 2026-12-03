@@ -39,19 +39,23 @@ the apps check the signature, so a server can't change them.
 | `max_free_busy_users`           | 50      | People in one "Find a time" lookup                   |
 | `max_free_busy_range_days`      | 62      | Days in one lookup                                   |
 | `max_calendar_access_per_user`  | 20      | App passwords and subscribe links of one person      |
-| `max_calendars_per_access`      | 50      | Calendars one app password reaches                   |
+| `max_calendars_per_access`      | 50      | Calendars one app password chooses ("Only these")    |
 
 ## CalDAV
 
 The server answers calendar apps under `/dav/` (discovery at `/.well-known/caldav`) for calendars
 that are readable by the server, and only those. People make their own **app passwords** in the app
-("Connect a calendar app…"): each is shown once, reaches the calendars it names and can be revoked.
+("Connect a calendar app…"): each is shown once and can be revoked. A password shows every calendar
+the person shares with other apps ("Use in another app…"), also ones shared later, unless they chose
+"Only these calendars".
 Your reverse proxy must pass `/dav/` and `/.well-known/caldav` to the server, with `PROPFIND`,
 `REPORT` and the other WebDAV methods.
 
 **Admin console → Calendars → CalDAV access of a person** lists one person's app passwords and
-subscribe links (name, calendars, last use) and revokes them. Passwords end by themselves when the
-person is deactivated, leaves the space of a team calendar, or the calendar is encrypted again.
+subscribe links (name, "All shared calendars" or how many were chosen, last use) and revokes them.
+All of them end when the person is deactivated. A calendar encrypted again, or a team calendar of a
+space the person left, disappears from their apps; a password for chosen calendars ends with the
+last of them.
 
 ## Team calendars
 

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE calendars SET\n         name = CASE WHEN $3 THEN $4 ELSE name END,\n         color = CASE WHEN $3 THEN $5 ELSE color END,\n         details_key_id = CASE WHEN $3 THEN $6 ELSE details_key_id END,\n         details_epoch = CASE WHEN $3 THEN $7 ELSE details_epoch END,\n         details_ciphertext = CASE WHEN $3 THEN $8 ELSE details_ciphertext END,\n         anchor = COALESCE($9, anchor),\n         edit_rule = COALESCE($11, edit_rule),\n         archived_at = CASE\n           WHEN $10::boolean IS NULL THEN archived_at\n           WHEN $10 THEN COALESCE(archived_at, now())\n           ELSE NULL END,\n         version = version + 1,\n         updated_at = now()\n       WHERE id = $1 AND version = $2\n       RETURNING id, kind, owner_user_id, space_id, conversation_id, protection, protection_counter, protection_record, name, color, details_key_id,\n         details_epoch, details_ciphertext, anchor, edit_rule, is_default, archived_at, version, change_seq, pruned_seq,\n         object_count, created_at",
+  "query": "INSERT INTO calendars\n         (id, kind, owner_user_id, space_id, conversation_id, protection, name, color, details_key_id,\n          details_epoch, details_ciphertext, anchor, is_default, created_by, edit_rule)\n       VALUES ($1, $2, $3, $4,\n         -- A team calendar is sealed under the space's members group, a whole-team calendar under\n         -- the workspace's (docs/calendar.md §5.2, §4.2a).\n         (SELECT c.id FROM conversations c\n          WHERE ((c.space_id = $4 AND c.kind = 'space_members')\n              OR ($2 = 'workspace' AND c.kind = 'workspace_members'))\n            AND c.deleted_at IS NULL),\n         $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)\n       RETURNING id, kind, owner_user_id, space_id, conversation_id, protection, protection_counter, protection_record, name, color, details_key_id,\n         details_epoch, details_ciphertext, anchor, edit_rule, is_default, archived_at, version, change_seq, pruned_seq,\n         object_count, created_at, dav_name",
   "describe": {
     "columns": [
       {
@@ -244,20 +244,34 @@
             "name": "created_at"
           }
         }
+      },
+      {
+        "ordinal": 22,
+        "name": "dav_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "calendars",
+            "name": "dav_name"
+          }
+        }
       }
     ],
     "parameters": {
       "Left": [
         "Int8",
+        "Text",
         "Int8",
-        "Bool",
+        "Int8",
         "Text",
         "Text",
+        "Text",
         "Bytea",
         "Int8",
         "Bytea",
         "Bytea",
         "Bool",
+        "Int8",
         "Text"
       ]
     },
@@ -283,8 +297,9 @@
       false,
       false,
       false,
-      false
+      false,
+      true
     ]
   },
-  "hash": "333138ca5f0cdb7db23723f141b505d8da0eef704c221abd602d308df39b1e6f"
+  "hash": "97b6f771e10835a67550c02e8c9e93a6809ffb1f76e357d0b0b5a17ac1313e00"
 }

@@ -1,21 +1,25 @@
-//! "Connect a calendar app" (docs/calendar.md §7.2, §10.6): the user names the device, the app makes
-//! a new app password for the user's calendars and shows it once with the server address, the
-//! username, a QR code for phones and short hints per app. An encrypted calendar the user may switch
-//! is made readable for it, after a one-time notice per calendar (remembered in the synced
-//! settings); the password is made once the switch is through. Calendars the policy keeps from
-//! calendar apps are left out with the reason. Opened from the calendar list: for every calendar, or
-//! for one ("Use in another app…"), where a read-only subscribe link can be chosen when the policy
-//! allows.
+//! Calendars in other apps (docs/calendar.md §7.2, §10.6), one dialog for two entries:
+//!
+//! - "Use in another app…" on a calendar shares it with other apps: a one-time notice (remembered in
+//!   the synced settings), then the switch to readable with the name apps show for it. Once it is
+//!   shared, a user who has an app connection for every shared calendar is told it will appear
+//!   there; anyone else goes on to make one.
+//! - "Connect a calendar app…" makes an app password, shown once with the server address, the
+//!   username, a QR code for phones and short hints per app. It reaches every shared calendar, also
+//!   those shared later, unless the user picks "Only these calendars". From "Use in another app…"
+//!   a read-only subscribe link for that calendar can be chosen instead when the policy allows.
 
 use leptos::prelude::*;
 use std::sync::Arc;
 
 use teamcraft_client_api::calendar::access::{
   CaldavStanding, ConnectCalendar, ConnectPlan, ConnectProblem, app_password_request, connect_addresses,
-  connect_plan, subscribe_link_request, subscribe_url, with_notices_seen,
+  connect_plan, has_app_connection, shared_name, subscribe_link_request, subscribe_url, with_notices_seen,
 };
 use teamcraft_client_api::calendar::view::{CalendarCommand, CalendarScope};
-use teamcraft_proto::{CalendarAccessKind, CalendarAccessMode, CalendarId, CreatedCalendarAccessResponse};
+use teamcraft_proto::{
+  CalendarAccessKind, CalendarAccessMode, CalendarAccessReach, CalendarId, CreatedCalendarAccessResponse,
+};
 
 use crate::calendar_access::{CalendarAccessHub, use_calendar_access};
 use crate::components::copy_button::CopyButton;
@@ -39,6 +43,13 @@ enum Making {
   SubscribeLink,
 }
 
+/// Which calendars a new app password reaches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reach {
+  AllShared,
+  OnlyChosen,
+}
+
 /// What the dialog shows once the server made it: the secret, never again.
 #[derive(Clone)]
 struct Made {
@@ -50,6 +61,24 @@ struct Made {
   calendars: Vec<CalendarId>,
 }
 
+/// Where the dialog is.
+#[derive(Clone)]
+enum Step {
+  /// "Use in another app…" on a calendar that can't be shared: why.
+  CannotShare,
+  /// "Calendar apps need the server to read this calendar", before it is shared.
+  Notice,
+  /// The switch is sent; the dialog goes on once the calendar reads as shared.
+  Sharing,
+  /// The calendar is shared: looking whether an app connection shows it already.
+  Checking,
+  /// It will appear in the connected apps; nothing else to do.
+  Shared,
+  /// "Connect a calendar app": the form.
+  Form,
+  Made(Made),
+}
+
 #[component]
 pub fn CalendarConnectDialog(maybe_calendar: Option<CalendarId>) -> impl IntoView {
   let state = use_app_state();
@@ -58,16 +87,16 @@ pub fn CalendarConnectDialog(maybe_calendar: Option<CalendarId>) -> impl IntoVie
     let calendars = state.read(|backend| backend.calendars());
     let rules = state.read(|backend| backend.calendar_access_rules());
     let settings = state.read(|backend| backend.personal_calendar_settings());
-    connect_plan(&calendars, &rules, &settings, maybe_calendar)
+    connect_plan(&calendars, &rules, &settings, None)
   });
-  let step = RwSignal::new(Step::Form);
+  let first = plan.with_untracked(|plan| first_step(plan, maybe_calendar));
+  let step = RwSignal::new(first);
   let maybe_hub = use_calendar_access();
   let title = move || {
     let key = match step.get() {
       Step::Made(_) => "calendar-connect-made-title",
-      Step::Notice(_) => "calendar-connect-notice-title",
-      _ if maybe_calendar.is_some() => "calendar-connect-one-title",
-      _ => "calendar-connect-title",
+      Step::Form => "calendar-connect-title",
+      _ => "calendar-connect-one-title",
     };
     i18n.t(key)
   };
@@ -80,7 +109,7 @@ pub fn CalendarConnectDialog(maybe_calendar: Option<CalendarId>) -> impl IntoVie
         </button>
       </header>
       {move || match maybe_hub {
-        Some(hub) => view! { <ConnectSteps plan=plan hub=hub step=step is_one=maybe_calendar.is_some() /> }.into_any(),
+        Some(hub) => view! { <ConnectSteps plan=plan hub=hub step=step maybe_calendar=maybe_calendar /> }.into_any(),
         None => view! {
           <div class="modal-body"><p>{move || i18n.t("calendar-connect-unavailable")}</p></div>
         }
@@ -90,16 +119,19 @@ pub fn CalendarConnectDialog(maybe_calendar: Option<CalendarId>) -> impl IntoVie
   }
 }
 
-/// Where the dialog is: the form, the one-time notice, switching calendars and making the
-/// password, or the password shown once.
-#[derive(Clone)]
-enum Step {
-  Form,
-  /// "Calendar apps need the server to read this calendar", for the request waiting behind it.
-  Notice(Arc<Request>),
-  /// The calendars are switched to readable; the request goes once every one of them is.
-  Switching(Arc<Request>),
-  Made(Made),
+/// Where the dialog starts: the form for "Connect a calendar app"; for "Use in another app…" the
+/// notice, the switch right away (notice seen before), the check for a connection (shared
+/// already), or why it can't be shared.
+fn first_step(plan: &ConnectPlan, maybe_calendar: Option<CalendarId>) -> Step {
+  let Some(id) = maybe_calendar else {
+    return Step::Form;
+  };
+  match plan.calendars.iter().find(|calendar| calendar.calendar_id == id) {
+    Some(calendar) if calendar.is_shared() => Step::Checking,
+    Some(calendar) if calendar.is_to_switch() && calendar.needs_notice => Step::Notice,
+    Some(calendar) if calendar.is_to_switch() => Step::Sharing,
+    _ => Step::CannotShare,
+  }
 }
 
 #[component]
@@ -107,99 +139,220 @@ fn ConnectSteps(
   plan: Memo<ConnectPlan>,
   hub: CalendarAccessHub,
   step: RwSignal<Step>,
-  is_one: bool,
+  maybe_calendar: Option<CalendarId>,
 ) -> impl IntoView {
   let state = use_app_state();
-  let switching = PendingAction::new();
-  let making = PendingAction::new();
-  // Makes the password once every calendar it reaches is readable (the calendar list moves when
-  // the switch is through; no polling).
-  Effect::new(move |_| {
-    let Step::Switching(request) = step.get() else {
+  let i18n = use_i18n();
+  let sharing = PendingAction::new();
+  let checking = PendingAction::new();
+  let maybe_target = Memo::new(move |_| {
+    maybe_calendar.and_then(|id| {
+      plan.with(|plan| {
+        plan
+          .calendars
+          .iter()
+          .find(|calendar| calendar.calendar_id == id)
+          .cloned()
+      })
+    })
+  });
+  let is_target_shared =
+    Memo::new(move |_| maybe_target.with(|target| target.as_ref().is_some_and(ConnectCalendar::is_shared)));
+  let is_sharing = Memo::new(move |_| matches!(step.get(), Step::Sharing));
+  let is_checking = Memo::new(move |_| matches!(step.get(), Step::Checking));
+  // Shares the calendar: the settings with its notice seen, then the switch with the name apps show.
+  let share = Callback::new(move |()| {
+    let Some(target) = maybe_target.get_untracked() else {
       return;
     };
-    if !plan.with(ConnectPlan::is_ready) || switching.is_pending() || making.is_pending() {
-      return;
-    }
-    let request = Arc::clone(&request);
-    making.spawn(async move {
-      let result = send(hub, &request).await;
-      match result {
-        Ok(made) => {
-          let _ = step.try_set(Step::Made(made));
-          Ok(())
-        },
-        Err(failure) => {
-          let _ = step.try_set(Step::Form);
-          Err(failure)
-        },
-      }
-    });
-  });
-  // The notices are confirmed (or there were none): remember them and switch the calendars.
-  let go = Callback::new(move |request: Arc<Request>| {
-    let current = plan.get_untracked();
-    if current.is_ready() {
-      step.set(Step::Switching(request));
-      return;
-    }
     let settings = state.read(|backend| backend.personal_calendar_settings());
-    let seen = with_notices_seen(&settings, &current);
-    let to_switch: Vec<CalendarId> = current.to_switch().map(|calendar| calendar.calendar_id).collect();
-    step.set(Step::Switching(request));
-    switching.run_or_else(
+    let seen = plan.with_untracked(|plan| with_notices_seen(&settings, &only(plan, target.calendar_id)));
+    let maybe_shared_name = shared_name(&target, &i18n.t("calendar-default-name"));
+    step.set(Step::Sharing);
+    sharing.run_or_else(
       move || {
         state.write(|backend| {
           if seen != settings {
             backend.calendar_command(CalendarCommand::SetSettings { settings: seen });
           }
-          for calendar in to_switch {
-            backend.calendar_command(CalendarCommand::SetProtection {
-              calendar,
-              is_readable: true,
-            });
-          }
+          backend.calendar_command(CalendarCommand::SetProtection {
+            calendar: target.calendar_id,
+            is_readable: true,
+            maybe_shared_name,
+          });
         })
       },
       move |_| {
-        let _ = step.try_set(Step::Form);
+        let _ = step.try_set(Step::Notice);
       },
     );
   });
-  move || match step.get() {
-    Step::Form => view! { <ConnectForm plan=plan step=step go=go is_one=is_one /> }.into_any(),
-    Step::Notice(request) => view! { <NoticeView plan=plan request=request step=step go=go /> }.into_any(),
-    Step::Switching(_) => view! { <SwitchingView plan=plan step=step /> }.into_any(),
-    Step::Made(made) => view! { <MadeView made=made /> }.into_any(),
+  // Opened with the notice seen before: shares right away, once mounted (tracks nothing).
+  Effect::new(move |_| {
+    untrack(|| {
+      if matches!(step.get(), Step::Sharing) && !sharing.is_pending() {
+        share.run(());
+      }
+    });
+  });
+  // Once the calendar reads as shared (the calendar list moves; no polling), looks whether an app
+  // connection shows it already. Reads only the two flags, so its own writes don't wake it.
+  Effect::new(move |_| {
+    if is_sharing.get() && is_target_shared.get() && !sharing.is_pending() {
+      untrack(|| step.set(Step::Checking));
+    }
+  });
+  Effect::new(move |_| {
+    if !is_checking.get() {
+      return;
+    }
+    untrack(|| {
+      checking.spawn(async move {
+        match hub.list().await {
+          Ok(list) => {
+            let next = if has_app_connection(&list.tokens) {
+              Step::Shared
+            } else {
+              Step::Form
+            };
+            let _ = step.try_set(next);
+            Ok(())
+          },
+          Err(error) => {
+            // The calendar is shared; making a connection is still the way on.
+            let _ = step.try_set(Step::Form);
+            Err(error.to_failure())
+          },
+        }
+      });
+    });
+  });
+  let target_label = move || {
+    maybe_target
+      .get()
+      .map(|target| connect_calendar_label(state, i18n, &target))
+      .unwrap_or_default()
+  };
+  move || {
+    match step.get() {
+    Step::CannotShare => view! { <CannotShareView plan=plan target=maybe_target /> }.into_any(),
+    Step::Notice => view! { <NoticeView target=maybe_target share=share /> }.into_any(),
+    Step::Sharing | Step::Checking => view! {
+      <div class="modal-body cal-connect">
+        <p role="status"><span class="spinner" aria-hidden="true"></span>" "{move || i18n.t("calendar-connect-switching")}</p>
+      </div>
+      <footer class="modal-foot">
+        <span class="grow"></span>
+        <button type="button" class="btn" on:click=move |_| state.close_overlay()>{move || i18n.t("cancel")}</button>
+      </footer>
+    }
+    .into_any(),
+    Step::Shared => view! {
+      <div class="modal-body cal-connect">
+        <p role="status">{move || i18n.t_with("calendar-connect-shared", &[("name", target_label().as_str())])}</p>
+      </div>
+      <footer class="modal-foot">
+        <button type="button" class="btn" on:click=move |_| step.set(Step::Form)>{move || i18n.t("calendar-connect-another")}</button>
+        <span class="grow"></span>
+        <button type="button" class="btn btn-primary" data-autofocus on:click=move |_| state.close_overlay()>{move || i18n.t("calendar-connect-done")}</button>
+      </footer>
+    }
+    .into_any(),
+    Step::Form => view! { <ConnectForm plan=plan hub=hub step=step maybe_target=maybe_target /> }.into_any(),
+    Step::Made(made) => view! { <MadeView made=made plan=plan /> }.into_any(),
   }
+  }
+}
+
+/// Why "Use in another app…" can't share this calendar.
+#[component]
+fn CannotShareView(plan: Memo<ConnectPlan>, target: Memo<Option<ConnectCalendar>>) -> impl IntoView {
+  let state = use_app_state();
+  let i18n = use_i18n();
+  let key = move || {
+    if plan.with(|plan| plan.is_caldav_forbidden) {
+      return "calendar-connect-forbidden";
+    }
+    match target.get().map(|target| target.standing) {
+      Some(CaldavStanding::NotAllowed) => "calendar-share-not-allowed",
+      Some(CaldavStanding::Encrypted { .. }) => "calendar-share-not-yours",
+      _ => "calendar-connect-unavailable",
+    }
+  };
+  view! {
+    <div class="modal-body cal-connect">
+      <p class="cal-connect-note" role="note">
+        <Icon name=IconName::Lock />
+        <span>{move || i18n.t(key())}</span>
+      </p>
+    </div>
+    <footer class="modal-foot">
+      <span class="grow"></span>
+      <button type="button" class="btn btn-primary" data-autofocus on:click=move |_| state.close_overlay()>{move || i18n.t("calendar-connect-done")}</button>
+    </footer>
+  }
+}
+
+/// The one-time notice (docs/calendar.md §7.2): the calendar becomes readable by the server from
+/// now on; for a team calendar, for everyone in it. The facts of §5.1 under "More".
+#[component]
+fn NoticeView(target: Memo<Option<ConnectCalendar>>, share: Callback<()>) -> impl IntoView {
+  let state = use_app_state();
+  let i18n = use_i18n();
+  let Some(calendar) = target.get_untracked() else {
+    return ().into_any();
+  };
+  let is_team = calendar.scope != CalendarScope::Personal;
+  let name = connect_calendar_label(state, i18n, &calendar);
+  view! {
+    <div class="modal-body cal-connect" role="alertdialog" aria-labelledby="cal-connect-title">
+      <div class="cal-connect-notice">
+        <p>{move || i18n.t_with("calendar-connect-notice", &[("name", name.as_str())])}</p>
+        {is_team.then(|| view! { <p>{move || i18n.t("calendar-connect-notice-team")}</p> })}
+      </div>
+      <details class="cal-connect-more">
+        <summary>{move || i18n.t("calendar-connect-notice-more")}</summary>
+        <p class="small">{move || i18n.t("calendar-readable-consequences")}</p>
+      </details>
+    </div>
+    <footer class="modal-foot">
+      <span class="grow"></span>
+      <button type="button" class="btn" on:click=move |_| state.close_overlay()>{move || i18n.t("cancel")}</button>
+      <button type="button" class="btn btn-primary" data-autofocus on:click=move |_| share.run(())>
+        {move || i18n.t("calendar-connect-notice-confirm")}
+      </button>
+    </footer>
+  }
+  .into_any()
 }
 
 #[component]
 fn ConnectForm(
   plan: Memo<ConnectPlan>,
+  hub: CalendarAccessHub,
   step: RwSignal<Step>,
-  go: Callback<Arc<Request>>,
-  is_one: bool,
+  maybe_target: Memo<Option<ConnectCalendar>>,
 ) -> impl IntoView {
   let state = use_app_state();
   let i18n = use_i18n();
   let errors = FormErrors::new();
+  let making_it = PendingAction::new();
   let name = RwSignal::new(String::new());
   let is_read_only = RwSignal::new(false);
   let making = RwSignal::new(Making::AppPassword);
-  let can_link =
-    move || is_one && plan.with(|plan| plan.allows_subscribe_links && plan.reached().next().is_some());
+  let reach = RwSignal::new(Reach::AllShared);
+  let chosen = RwSignal::new(Vec::<CalendarId>::new());
+  let shared = Memo::new(move |_| plan.with(|plan| plan.shared().cloned().collect::<Vec<_>>()));
+  let can_link = move || {
+    plan.with(|plan| plan.allows_subscribe_links)
+      && maybe_target.with(|target| target.as_ref().is_some_and(ConnectCalendar::is_shared))
+  };
   let is_forbidden = move || plan.with(|plan| plan.is_caldav_forbidden);
   let check = move || -> Result<Request, FieldErrors> {
-    let default_name = i18n.t("calendar-default-name");
-    let plan = plan.get_untracked();
     let result = match making.get_untracked() {
-      Making::SubscribeLink => plan
-        .reached()
-        .next()
-        .map(|calendar| {
-          subscribe_link_request(&name.get_untracked(), calendar, &default_name).map(Request::Link)
-        })
+      Making::SubscribeLink => maybe_target
+        .get_untracked()
+        .map(|target| subscribe_link_request(&name.get_untracked(), &target).map(Request::Link))
         .unwrap_or(Err(vec![ConnectProblem::NoCalendars])),
       Making::AppPassword => {
         let mode = if is_read_only.get_untracked() {
@@ -207,7 +360,11 @@ fn ConnectForm(
         } else {
           CalendarAccessMode::ReadWrite
         };
-        app_password_request(&name.get_untracked(), mode, &plan, &default_name).map(Request::Password)
+        let picked = chosen.get_untracked();
+        let maybe_only = (reach.get_untracked() == Reach::OnlyChosen).then_some(picked.as_slice());
+        plan.with_untracked(|plan| {
+          app_password_request(&name.get_untracked(), mode, maybe_only, plan).map(Request::Password)
+        })
       },
     };
     result.map_err(|problems| field_errors(i18n, &problems))
@@ -222,11 +379,26 @@ fn ConnectForm(
       },
     };
     errors.clear();
-    if plan.with_untracked(|plan| plan.needing_notice().next().is_some()) {
-      step.set(Step::Notice(request));
-    } else {
-      go.run(request);
-    }
+    let shared_now: Vec<CalendarId> = shared
+      .get_untracked()
+      .iter()
+      .map(|calendar| calendar.calendar_id)
+      .collect();
+    making_it.spawn(async move {
+      let made = send(hub, &request, shared_now).await?;
+      let _ = step.try_set(Step::Made(made));
+      Ok(())
+    });
+  };
+  let toggle = move |id: CalendarId| {
+    chosen.update(|chosen| {
+      if let Some(index) = chosen.iter().position(|known| *known == id) {
+        chosen.remove(index);
+      } else {
+        chosen.push(id);
+      }
+    });
+    errors.follow(check().err().unwrap_or_default());
   };
   view! {
     <form id=FORM_ID class="modal-body cal-connect" novalidate on:submit=submit>
@@ -286,24 +458,54 @@ fn ConnectForm(
             <span>{move || i18n.t("calendar-connect-read-only")}</span>
           </label>
         </fieldset>
+        <fieldset
+          class="field cal-connect-choice cal-connect-calendars"
+          id=CALENDARS_ID
+          tabindex="-1"
+          aria-invalid=errors.invalid(CALENDARS_ID)
+          aria-describedby=errors.described(CALENDARS_ID)
+        >
+          <legend>{move || i18n.t("calendar-connect-calendars")}</legend>
+          <label class="radio">
+            <input type="radio" name="cal-connect-reach" prop:checked=move || reach.get() == Reach::AllShared on:change=move |_| { reach.set(Reach::AllShared); errors.follow(check().err().unwrap_or_default()); } />
+            <span>{move || i18n.t("calendar-connect-reach-all")}</span>
+          </label>
+          <p class="muted-text small cal-connect-indent">{move || i18n.t("calendar-connect-reach-all-hint")}</p>
+          <label class="radio">
+            <input type="radio" name="cal-connect-reach" prop:disabled=move || shared.with(Vec::is_empty) prop:checked=move || reach.get() == Reach::OnlyChosen on:change=move |_| reach.set(Reach::OnlyChosen) />
+            <span>{move || i18n.t("calendar-connect-reach-only")}</span>
+          </label>
+          <ul class="cal-connect-list cal-connect-indent">
+            <For each=move || shared.get() key=|calendar| calendar.calendar_id let:calendar>
+              {
+                let id = calendar.calendar_id;
+                let label = connect_calendar_label(state, i18n, &calendar);
+                view! {
+                  <li>
+                    <label class="checkbox">
+                      <input
+                        type="checkbox"
+                        prop:disabled=move || reach.get() != Reach::OnlyChosen
+                        prop:checked=move || reach.get() == Reach::AllShared || chosen.with(|chosen| chosen.contains(&id))
+                        on:change=move |_| toggle(id)
+                      />
+                      <span class="grow" translate="no">{label}</span>
+                    </label>
+                  </li>
+                }
+              }
+            </For>
+          </ul>
+          <p class="muted-text small">
+            {move || i18n.t(if shared.with(Vec::is_empty) { "calendar-connect-none-shared" } else { "calendar-connect-add-hint" })}
+          </p>
+          <FieldError errors=errors field=CALENDARS_ID />
+        </fieldset>
       </Show>
-      <div
-        class="field cal-connect-calendars"
-        id=CALENDARS_ID
-        role="group"
-        tabindex="-1"
-        aria-labelledby="cal-connect-calendars-label"
-        aria-invalid=errors.invalid(CALENDARS_ID)
-        aria-describedby=errors.described(CALENDARS_ID)
-      >
-        <span class="field-label" id="cal-connect-calendars-label">{move || i18n.t("calendar-connect-calendars")}</span>
-        <CalendarGroups plan=plan />
-        <FieldError errors=errors field=CALENDARS_ID />
-      </div>
       <footer class="modal-foot">
         <span class="grow"></span>
         <button type="button" class="btn" on:click=move |_| state.close_overlay()>{move || i18n.t("cancel")}</button>
-        <button type="submit" class="btn btn-primary" prop:disabled=is_forbidden>
+        <button type="submit" class="btn btn-primary" prop:disabled=move || is_forbidden() || making_it.is_pending()>
           {move || i18n.t(if making.get() == Making::SubscribeLink { "calendar-connect-make-link" } else { "calendar-connect-make" })}
         </button>
       </footer>
@@ -311,141 +513,24 @@ fn ConnectForm(
   }
 }
 
-/// The calendars the password reaches, those switched to readable for it, and those it can't
-/// reach with the reason.
-#[component]
-fn CalendarGroups(plan: Memo<ConnectPlan>) -> impl IntoView {
-  let i18n = use_i18n();
-  let group = move |pick: fn(&ConnectCalendar) -> bool| {
-    Memo::new(move |_| {
-      plan.with(|plan| {
-        plan
-          .calendars
-          .iter()
-          .filter(|calendar| pick(calendar))
-          .cloned()
-          .collect::<Vec<_>>()
-      })
-    })
-  };
-  let included = group(|calendar| calendar.standing == CaldavStanding::Included);
-  let switched = group(ConnectCalendar::is_to_switch);
-  let left_out =
-    group(|calendar| !calendar.is_reached() && matches!(calendar.standing, CaldavStanding::Encrypted { .. }));
-  let not_allowed = group(|calendar| calendar.standing == CaldavStanding::NotAllowed);
-  let list = move |calendars: Memo<Vec<ConnectCalendar>>, icon: IconName, is_left_out: bool| {
-    view! {
-      <ul class="cal-connect-list" class:is-left-out=is_left_out>
-        <For each=move || calendars.get() key=|calendar| calendar.calendar_id let:calendar>
-          <li><Icon name=icon /><CalendarName calendar=calendar /></li>
-        </For>
-      </ul>
-    }
-  };
-  view! {
-    <Show when=move || included.with(Vec::is_empty) && switched.with(Vec::is_empty) fallback=|| ()>
-      <p class="muted-text small">{move || i18n.t("calendar-connect-none-included")}</p>
-    </Show>
-    {list(included, IconName::Check, false)}
-    <Show when=move || !switched.with(Vec::is_empty) fallback=|| ()>
-      <p class="small cal-connect-left-out">
-        <Icon name=IconName::Eye />
-        <span>{move || i18n.t("calendar-connect-switched")}</span>
-      </p>
-      {list(switched, IconName::Check, false)}
-    </Show>
-    <Show when=move || !left_out.with(Vec::is_empty) fallback=|| ()>
-      <p class="small cal-connect-left-out">
-        <Icon name=IconName::Lock />
-        <span>{move || i18n.t("calendar-connect-encrypted")}</span>
-      </p>
-      {list(left_out, IconName::Lock, true)}
-    </Show>
-    <Show when=move || !not_allowed.with(Vec::is_empty) fallback=|| ()>
-      <p class="small cal-connect-left-out">
-        <Icon name=IconName::Shield />
-        <span>{move || i18n.t("calendar-connect-not-allowed")}</span>
-      </p>
-      {list(not_allowed, IconName::Shield, true)}
-    </Show>
-  }
-}
-
-/// The one-time notice per encrypted calendar (docs/calendar.md §7.2): it becomes readable by the
-/// server from now on; for a team calendar, for everyone in it. The facts of §5.1 under "More".
-#[component]
-fn NoticeView(
-  plan: Memo<ConnectPlan>,
-  request: Arc<Request>,
-  step: RwSignal<Step>,
-  go: Callback<Arc<Request>>,
-) -> impl IntoView {
-  let state = use_app_state();
-  let i18n = use_i18n();
-  let calendars: Vec<ConnectCalendar> = plan.with_untracked(|plan| plan.needing_notice().cloned().collect());
-  let request = StoredValue::new(request);
-  view! {
-    <div class="modal-body cal-connect" role="alertdialog" aria-labelledby="cal-connect-title">
-      {calendars
-        .into_iter()
-        .map(|calendar| {
-          let is_team = calendar.scope != CalendarScope::Personal;
-          let name = connect_calendar_label(state, i18n, &calendar);
-          view! {
-            <div class="cal-connect-notice">
-              <p>{move || i18n.t_with("calendar-connect-notice", &[("name", name.as_str())])}</p>
-              {is_team.then(|| view! { <p>{move || i18n.t("calendar-connect-notice-team")}</p> })}
-            </div>
-          }
-        })
-        .collect_view()}
-      <details class="cal-connect-more">
-        <summary>{move || i18n.t("calendar-connect-notice-more")}</summary>
-        <p class="small">{move || i18n.t("calendar-readable-consequences")}</p>
-      </details>
-    </div>
-    <footer class="modal-foot">
-      <span class="grow"></span>
-      <button type="button" class="btn" on:click=move |_| step.set(Step::Form)>{move || i18n.t("calendar-connect-back")}</button>
-      <button type="button" class="btn btn-primary" data-autofocus on:click=move |_| go.run(request.get_value())>
-        {move || i18n.t("calendar-connect-notice-confirm")}
-      </button>
-    </footer>
-  }
-}
-
-/// While the calendars are switched and the password is made: what is happening, and a way back.
-#[component]
-fn SwitchingView(plan: Memo<ConnectPlan>, step: RwSignal<Step>) -> impl IntoView {
-  let i18n = use_i18n();
-  let key = move || {
-    if plan.with(ConnectPlan::is_ready) {
-      "calendar-connect-making"
-    } else {
-      "calendar-connect-switching"
-    }
-  };
-  view! {
-    <div class="modal-body cal-connect">
-      <p role="status"><span class="spinner" aria-hidden="true"></span>" "{move || i18n.t(key())}</p>
-    </div>
-    <footer class="modal-foot">
-      <span class="grow"></span>
-      <button type="button" class="btn" on:click=move |_| step.set(Step::Form)>{move || i18n.t("cancel")}</button>
-    </footer>
-  }
-}
-
-/// Sends the request: the password or link, with its secret.
-async fn send(hub: CalendarAccessHub, request: &Request) -> Result<Made, crate::feedback::ActionFailure> {
+/// Sends the request: the password or link, with its secret. An app password for every shared
+/// calendar shows the addresses of those shared now.
+async fn send(
+  hub: CalendarAccessHub,
+  request: &Request,
+  shared_now: Vec<CalendarId>,
+) -> Result<Made, crate::feedback::ActionFailure> {
   let (created, calendars) = match request {
     Request::Password(request) => {
-      let calendars = request.calendars.iter().map(|scope| scope.calendar_id).collect();
+      let calendars = match &request.reach {
+        CalendarAccessReach::AllShared => shared_now,
+        reach => reach.selected().to_vec(),
+      };
       (hub.create_app_password(request).await, calendars)
     },
     Request::Link(request) => (
       hub.create_subscribe_link(request).await,
-      vec![request.calendar.calendar_id],
+      vec![request.calendar_id],
     ),
   };
   created
@@ -453,17 +538,9 @@ async fn send(hub: CalendarAccessHub, request: &Request) -> Result<Made, crate::
     .map_err(|error| error.to_failure())
 }
 
-#[component]
-fn CalendarName(calendar: ConnectCalendar) -> impl IntoView {
-  let state = use_app_state();
-  let i18n = use_i18n();
-  let text = connect_calendar_label(state, i18n, &calendar);
-  view! { <span class="grow" translate="no">{text}</span> }
-}
-
 /// The password, shown once, with what each app needs.
 #[component]
-fn MadeView(made: Made) -> impl IntoView {
+fn MadeView(made: Made, plan: Memo<ConnectPlan>) -> impl IntoView {
   let state = use_app_state();
   let i18n = use_i18n();
   let origin = web_origin().unwrap_or_default();
@@ -476,15 +553,20 @@ fn MadeView(made: Made) -> impl IntoView {
     .calendar_urls
     .iter()
     .map(|url| {
-      let name = state
-        .read(|backend| backend.calendars())
-        .into_iter()
-        .find(|calendar| calendar.id == url.calendar_id)
-        .map(|calendar| crate::components::calendar_view::calendar_label(state, i18n, &calendar))
+      let name = plan
+        .with_untracked(|plan| {
+          plan
+            .calendars
+            .iter()
+            .find(|calendar| calendar.calendar_id == url.calendar_id)
+            .cloned()
+        })
+        .map(|calendar| connect_calendar_label(state, i18n, &calendar))
         .unwrap_or_default();
       (name, url.url.clone())
     })
     .collect();
+  let has_urls = !calendar_names.is_empty();
   let name = made.name.clone();
   view! {
     <div class="modal-body cal-connect cal-connect-made">
@@ -510,18 +592,20 @@ fn MadeView(made: Made) -> impl IntoView {
               <p class="muted-text small">{move || i18n.t("calendar-connect-qr-hint")}</p>
             </div>
           })}
-          <details class="cal-connect-urls">
-            <summary>{move || i18n.t("calendar-connect-calendar-urls")}</summary>
-            {calendar_names
-              .into_iter()
-              .map(|(name, url)| view! {
-                <div class="cal-connect-url">
-                  <span class="small" translate="no">{name}</span>
-                  <SecretRow label_key="calendar-connect-calendar-url" value=url is_secret=false />
-                </div>
-              })
-              .collect_view()}
-          </details>
+          {has_urls.then(|| view! {
+            <details class="cal-connect-urls">
+              <summary>{move || i18n.t("calendar-connect-calendar-urls")}</summary>
+              {calendar_names
+                .into_iter()
+                .map(|(name, url)| view! {
+                  <div class="cal-connect-url">
+                    <span class="small" translate="no">{name}</span>
+                    <SecretRow label_key="calendar-connect-calendar-url" value=url is_secret=false />
+                  </div>
+                })
+                .collect_view()}
+            </details>
+          })}
           <section class="cal-connect-hints" aria-labelledby="cal-connect-hints-title">
             <h3 id="cal-connect-hints-title" class="small">{move || i18n.t("calendar-connect-hints")}</h3>
             <ul class="small">
@@ -575,6 +659,19 @@ impl Made {
       path: created.path,
       calendars,
     }
+  }
+}
+
+/// The plan narrowed to one calendar (its notice is the one confirmed).
+fn only(plan: &ConnectPlan, id: CalendarId) -> ConnectPlan {
+  ConnectPlan {
+    calendars: plan
+      .calendars
+      .iter()
+      .filter(|calendar| calendar.calendar_id == id)
+      .cloned()
+      .collect(),
+    ..plan.clone()
   }
 }
 

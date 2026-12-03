@@ -1,14 +1,18 @@
 //! Settings > Devices > App passwords (docs/calendar.md §7.2): the passwords and subscribe links
-//! the user made for calendar apps, with their name, calendars, when they were made and last used;
+//! the user made for calendar apps, with their name, what they reach ("All shared calendars" or the
+//! chosen ones), when they were made and last used;
 //! each can be revoked after a confirm. New ones are made in the calendar ("Connect a calendar
 //! app…"); a secret is never shown again here.
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use teamcraft_proto::{CalendarAccessKind, CalendarAccessResponse, ListCalendarAccessResponse};
+use teamcraft_proto::{
+  CalendarAccessKind, CalendarAccessReach, CalendarAccessResponse, ListCalendarAccessResponse,
+};
 
 use crate::calendar_access::{CalendarAccessHub, use_calendar_access};
 use crate::clock::{format_date, format_relative, now_ms};
+use crate::components::calendar_view::calendar_label;
 use crate::components::icons::{Icon, IconName};
 use crate::components::pending_button::PendingButton;
 use crate::components::settings_rows::{SettingsCard, row_id};
@@ -90,6 +94,7 @@ pub fn AppPasswordsCard() -> impl IntoView {
 
 #[component]
 fn AppPasswordItem(hub: CalendarAccessHub, token: CalendarAccessResponse) -> impl IntoView {
+  let state = use_app_state();
   let i18n = use_i18n();
   let is_confirming = RwSignal::new(false);
   let pending = PendingAction::new();
@@ -100,13 +105,19 @@ fn AppPasswordItem(hub: CalendarAccessHub, token: CalendarAccessResponse) -> imp
   } else {
     "settings-app-passwords-password"
   };
-  let calendars = token
-    .calendars
-    .iter()
-    .filter_map(|scope| scope.maybe_display_name.clone())
-    .collect::<Vec<_>>()
-    .join(", ");
-  let calendar_count = token.calendars.len();
+  let is_all_shared = token.reach == CalendarAccessReach::AllShared;
+  let chosen = token.reach.selected().to_vec();
+  let calendar_count = chosen.len();
+  // The chosen calendars by the names this app shows; one it doesn't know any more is left out.
+  let calendars = move || {
+    let known = state.read(|backend| backend.calendars());
+    chosen
+      .iter()
+      .filter_map(|id| known.iter().find(|calendar| calendar.id == *id))
+      .map(|calendar| calendar_label(state, i18n, calendar))
+      .collect::<Vec<_>>()
+      .join(", ")
+  };
   let created = token.created_at.0;
   let maybe_last_used = token.maybe_last_used_at.map(|at| at.0);
   let locale = move || i18n.locale().tag();
@@ -124,8 +135,15 @@ fn AppPasswordItem(hub: CalendarAccessHub, token: CalendarAccessResponse) -> imp
         <p class="muted-text small">
           {move || i18n.t(kind_key)}
           " · "
-          {move || i18n.t_count("settings-app-passwords-calendars", calendar_count)}
-          {(!calendars.is_empty()).then(|| view! { <span translate="no">{format!(": {calendars}")}</span> })}
+          {move || if is_all_shared {
+            i18n.t("settings-app-passwords-all-shared")
+          } else {
+            i18n.t_count("settings-app-passwords-calendars", calendar_count)
+          }}
+          {move || {
+            let names = calendars();
+            (!is_all_shared && !names.is_empty()).then(|| view! { <span translate="no">{format!(": {names}")}</span> })
+          }}
         </p>
         <p class="muted-text small">
           {move || i18n.t_with("settings-app-passwords-created", &[("when", &format_date(created, locale()))])}

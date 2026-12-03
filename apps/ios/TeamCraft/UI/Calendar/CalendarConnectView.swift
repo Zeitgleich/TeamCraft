@@ -2,12 +2,30 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// "Connect a calendar app" (docs/calendar.md §7.2): the user names the device, the app makes a new
-/// app password for the user's calendars and shows it once with the server address and username.
-/// An encrypted calendar the user may switch is made readable for it after a one-time notice per
-/// calendar (remembered in the synced settings); the password is made once the switch is through
-/// (the calendar mark moves, no polling). With `maybeCalendarId` ("Use in another app…") it is for
-/// that calendar, where a read-only subscribe link can be chosen when the policy allows.
+/// Where the sheet is.
+private enum ConnectStep: Equatable {
+  /// "Use in another app…" on a calendar that can't be shared: why.
+  case cannotShare
+  /// The one-time notice before the calendar is shared.
+  case notice
+  /// The switch is sent; the sheet goes on once the calendar reads as shared.
+  case sharing
+  /// Shared: looking whether an app connection shows it already.
+  case checking
+  /// It will appear in the connected apps.
+  case shared
+  /// "Connect a calendar app": the form.
+  case form
+}
+
+/// Calendars in other apps (docs/calendar.md §7.2). With `maybeCalendarId` ("Use in another app…")
+/// the calendar is shared: a one-time notice (remembered in the synced settings), then the switch to
+/// readable with the name apps show for it; once it reads as shared (the calendar mark moves, no
+/// polling), a user with an app connection for every shared calendar is told it will appear there,
+/// anyone else goes on to the form. Without it ("Connect a calendar app…") the form makes an app
+/// password, shown once, for every shared calendar (also those shared later) unless the user picks
+/// "Only these calendars". From "Use in another app…" a read-only subscribe link for that calendar
+/// can be chosen when the policy allows.
 struct CalendarConnectView: View {
   @Environment(AppModel.self) private var model
   @Environment(\.dismiss) private var dismiss
@@ -15,13 +33,18 @@ struct CalendarConnectView: View {
   let spaceNames: [String: String]
 
   @State private var maybePlan: ConnectPlan?
+  /// The plan narrowed to the calendar being shared: its notice is the one marked seen.
+  @State private var maybeTargetPlan: ConnectPlan?
   @State private var isPlanFailed = false
+  @State private var maybeStep: ConnectStep?
+  @State private var isSwitchPending = false
+  @State private var isNoticeShown = false
   @State private var name = ""
   @State private var isReadOnly = false
   @State private var isLink = false
+  @State private var isOnlyChosen = false
+  @State private var chosen: Set<String> = []
   @State private var wasRefused = false
-  @State private var isNoticeShown = false
-  @State private var maybeSwitchingBody: String?
   @State private var isSaving = false
   @State private var maybeFailure: LocalizedStringKey?
   @State private var maybeMade: CreatedCalendarAccess?
@@ -32,8 +55,8 @@ struct CalendarConnectView: View {
       Form {
         if let made = maybeMade {
           MadeSections(made: made, plan: maybePlan, spaceNames: spaceNames)
-        } else if let plan = maybePlan {
-          formSections(plan)
+        } else if let plan = maybePlan, let step = maybeStep {
+          stepSections(step, plan: plan)
         } else if isPlanFailed {
           Text("calendar_connect_unavailable")
         } else {
@@ -44,26 +67,32 @@ struct CalendarConnectView: View {
       .navigationBarTitleDisplayMode(.inline)
       .toolbar { toolbar }
       .task(id: model.changeCount) { await readPlan() }
+      .task(id: maybeStep) { await checkConnection() }
       .alert("calendar_connect_notice_title", isPresented: $isNoticeShown) {
-        Button("calendar_connect_notice_confirm") { switchThenMake() }
-        Button("calendar_connect_back", role: .cancel) {}
+        Button("calendar_connect_notice_confirm") { share() }
+        Button("cancel", role: .cancel) { dismiss() }
       } message: {
         Text(verbatim: noticeText)
       }
     }
   }
 
+  private var maybeTarget: ConnectCalendar? {
+    guard let calendarId = maybeCalendarId else { return nil }
+    return maybePlan?.calendar(calendarId)
+  }
+
   private var title: LocalizedStringKey {
     if maybeMade != nil { return "calendar_connect_made_title" }
-    return maybeCalendarId == nil ? "calendar_connect_title" : "calendar_connect_one_title"
+    return maybeStep == .form ? "calendar_connect_title" : "calendar_connect_one_title"
   }
 
   @ToolbarContentBuilder
   private var toolbar: some ToolbarContent {
     ToolbarItem(placement: .cancellationAction) {
-      Button(maybeMade == nil ? "cancel" : "calendar_connect_done") { dismiss() }
+      Button(maybeMade == nil && maybeStep == .form ? "cancel" : "calendar_connect_done") { dismiss() }
     }
-    if maybeMade == nil {
+    if maybeMade == nil && maybeStep == .form {
       ToolbarItem(placement: .confirmationAction) {
         if isSaving {
           ProgressView()
@@ -72,6 +101,37 @@ struct CalendarConnectView: View {
             .disabled(maybePlan == nil || maybePlan?.isCaldavForbidden == true)
         }
       }
+    }
+  }
+
+  @ViewBuilder
+  private func stepSections(_ step: ConnectStep, plan: ConnectPlan) -> some View {
+    switch step {
+    case .cannotShare:
+      Section { Text(cannotShareKey(plan)) }
+    case .notice, .sharing, .checking:
+      Section {
+        HStack {
+          ProgressView()
+          Text("calendar_connect_switching")
+        }
+      }
+    case .shared:
+      Section {
+        Text("calendar_connect_shared \(maybeTarget.map(connectName) ?? "")")
+        Button("calendar_connect_another") { maybeStep = .form }
+      }
+    case .form:
+      formSections(plan)
+    }
+  }
+
+  private func cannotShareKey(_ plan: ConnectPlan) -> LocalizedStringKey {
+    if plan.isCaldavForbidden { return "calendar_connect_forbidden" }
+    switch maybeTarget?.standing.standing {
+    case "not_allowed": return "calendar_share_not_allowed"
+    case "encrypted": return "calendar_share_not_yours"
+    default: return "calendar_connect_unavailable"
     }
   }
 
@@ -96,7 +156,7 @@ struct CalendarConnectView: View {
       } footer: {
         Text("calendar_connect_name_hint")
       }
-      if maybeCalendarId != nil && plan.allowsSubscribeLinks && !plan.reached.isEmpty {
+      if maybeTarget?.isShared == true && plan.allowsSubscribeLinks {
         Section {
           Picker("calendar_connect_kind", selection: $isLink) {
             Text("calendar_connect_kind_password").tag(false)
@@ -115,12 +175,7 @@ struct CalendarConnectView: View {
           }
           .pickerStyle(.inline)
         }
-      }
-      calendarSections(plan)
-      if maybeSwitchingBody != nil {
-        Section {
-          Text(plan.isReady ? "calendar_connect_making" : "calendar_connect_switching")
-        }
+        calendarSection(plan)
       }
       if let failure = maybeFailure {
         Section { Text(failure).foregroundStyle(Theme.danger) }
@@ -129,65 +184,129 @@ struct CalendarConnectView: View {
   }
 
   @ViewBuilder
-  private func calendarSections(_ plan: ConnectPlan) -> some View {
+  private func calendarSection(_ plan: ConnectPlan) -> some View {
+    let isMissing = wasRefused && requestOf(plan).problems.contains(ConnectRequest.noCalendars)
     Section {
-      let included = plan.calendars.filter { $0.standing.standing == "included" }
-      if plan.reached.isEmpty { Text("calendar_connect_none_included") }
-      ForEach(included) { calendar in Label(connectName(calendar), systemImage: "checkmark") }
-      if wasRefused && requestOf(plan).problems.contains(ConnectRequest.noCalendars) {
+      Picker("calendar_connect_calendars", selection: $isOnlyChosen) {
+        Text("calendar_connect_reach_all").tag(false)
+        Text("calendar_connect_reach_only").tag(true)
+      }
+      .pickerStyle(.inline)
+      .labelsHidden()
+      .disabled(plan.shared.isEmpty)
+      ForEach(plan.shared) { calendar in
+        let isOn = !isOnlyChosen || chosen.contains(calendar.calendarId)
+        Toggle(
+          isOn: Binding(
+            get: { isOn },
+            set: { isChosen in
+              if isChosen { chosen.insert(calendar.calendarId) } else { chosen.remove(calendar.calendarId) }
+            })
+        ) {
+          Text(verbatim: connectName(calendar))
+        }
+        .disabled(!isOnlyChosen)
+      }
+      if isMissing {
         Text("calendar_connect_error_calendars").font(.app(.footnote)).foregroundStyle(Theme.danger)
       }
     } header: {
       Text("calendar_connect_calendars")
-    }
-    if !plan.toSwitch.isEmpty {
-      Section {
-        ForEach(plan.toSwitch) { calendar in Label(connectName(calendar), systemImage: "lock.open") }
-      } header: {
-        Text("calendar_connect_switched")
+    } footer: {
+      VStack(alignment: .leading, spacing: 4) {
+        if !isOnlyChosen { Text("calendar_connect_reach_all_hint") }
+        Text(plan.shared.isEmpty ? "calendar_connect_none_shared" : "calendar_connect_add_hint")
       }
     }
-    let leftOut = plan.calendars.filter { $0.standing.standing == "encrypted" && !$0.isToSwitch }
-    if !leftOut.isEmpty {
-      Section {
-        ForEach(leftOut) { calendar in Label(connectName(calendar), systemImage: "lock") }
-      } header: {
-        Text("calendar_connect_encrypted")
-      }
-    }
-    let notAllowed = plan.calendars.filter { $0.standing.standing == "not_allowed" }
-    if !notAllowed.isEmpty {
-      Section {
-        ForEach(notAllowed) { calendar in Label(connectName(calendar), systemImage: "nosign") }
-      } header: {
-        Text("calendar_connect_not_allowed")
-      }
-    }
+    .accessibilityHint(isMissing ? Text("calendar_connect_error_calendars") : Text(verbatim: ""))
   }
 
-  /// The notice per calendar, and for a team calendar what changes for everyone in it.
+  /// The notice, and for a team calendar what changes for everyone in it.
   private var noticeText: String {
-    let lines = (maybePlan?.needingNotice ?? []).flatMap { calendar -> [String] in
-      let line = String(localized: "calendar_connect_notice \(connectName(calendar))")
-      return calendar.isTeam ? [line, String(localized: "calendar_connect_notice_team")] : [line]
-    }
-    return (lines + [String(localized: "calendar_readable_consequences")]).joined(separator: "\n\n")
+    guard let calendar = maybeTarget else { return "" }
+    var lines = [String(localized: "calendar_connect_notice \(connectName(calendar))")]
+    if calendar.isTeam { lines.append(String(localized: "calendar_connect_notice_team")) }
+    lines.append(String(localized: "calendar_readable_consequences"))
+    return lines.joined(separator: "\n\n")
   }
 
   private func readPlan() async {
-    if let plan = await model.connectPlan(calendarId: maybeCalendarId) {
+    if let plan = await model.connectPlan(calendarId: nil) {
       maybePlan = plan
-      await makeWhenReady()
     } else if maybePlan == nil {
       isPlanFailed = true
     }
+    if let calendarId = maybeCalendarId, let targetPlan = await model.connectPlan(calendarId: calendarId) {
+      maybeTargetPlan = targetPlan
+    }
+    advance()
+  }
+
+  /// Where the sheet starts once the plans are in, and the step after the switch once the calendar
+  /// reads as shared.
+  private func advance() {
+    guard let plan = maybePlan else { return }
+    guard let calendarId = maybeCalendarId else {
+      if maybeStep == nil { maybeStep = .form }
+      return
+    }
+    if maybeStep == .sharing && !isSwitchPending && maybeTarget?.isShared == true {
+      maybeStep = .checking
+      return
+    }
+    guard maybeStep == nil, maybeTargetPlan != nil else { return }
+    let target = plan.calendar(calendarId)
+    if target?.isShared == true {
+      maybeStep = .checking
+    } else if target?.isToSwitch == true {
+      if target?.needsNotice == true {
+        maybeStep = .notice
+        isNoticeShown = true
+      } else {
+        share()
+      }
+    } else {
+      maybeStep = .cannotShare
+    }
+  }
+
+  /// Shares the calendar: the settings with its notice seen, then the switch with the name apps show.
+  private func share() {
+    guard let calendarId = maybeCalendarId, let targetPlan = maybeTargetPlan else { return }
+    maybeStep = .sharing
+    isSwitchPending = true
+    Task {
+      var isQueued = true
+      if let settings = await model.calendarSettings(), let seen = model.settingsWithNoticesSeen(settings, plan: targetPlan) {
+        isQueued = await model.calendarCommand(.setSettings(seen))
+      }
+      let sharedName = model.sharedName(
+        calendarId: calendarId, plan: targetPlan, defaultName: String(localized: "calendar_default_name"))
+      if isQueued {
+        isQueued = await model.calendarCommand(
+          .setProtection(calendarId: calendarId, isReadable: true, maybeSharedName: sharedName))
+      }
+      isSwitchPending = false
+      if isQueued {
+        advance()
+      } else {
+        maybeStep = .notice
+        isNoticeShown = true
+      }
+    }
+  }
+
+  private func checkConnection() async {
+    guard maybeStep == .checking else { return }
+    maybeStep = await model.hasCalendarAppConnection() ? .shared : .form
   }
 
   private func requestOf(_ plan: ConnectPlan) -> ConnectRequest {
-    let defaultName = String(localized: "calendar_default_name")
-    return isLink
-      ? model.subscribeLinkRequest(name: name, plan: plan, defaultName: defaultName)
-      : model.appPasswordRequest(name: name, isReadOnly: isReadOnly, plan: plan, defaultName: defaultName)
+    if isLink, let calendarId = maybeCalendarId {
+      return model.subscribeLinkRequest(name: name, calendarId: calendarId, plan: plan)
+    }
+    let maybeOnly = isOnlyChosen ? plan.shared.map(\.calendarId).filter(chosen.contains) : nil
+    return model.appPasswordRequest(name: name, isReadOnly: isReadOnly, maybeOnly: maybeOnly, plan: plan)
   }
 
   private func nameErrorKey(_ plan: ConnectPlan) -> LocalizedStringKey? {
@@ -201,49 +320,21 @@ struct CalendarConnectView: View {
   private func submit() {
     guard let plan = maybePlan else { return }
     let request = requestOf(plan)
-    guard request.maybeBody != nil else {
+    guard let body = request.maybeBody else {
       wasRefused = true
       if request.problems.contains(where: { $0 != ConnectRequest.noCalendars }) { isNameFocused = true }
       return
     }
     maybeFailure = nil
-    if plan.needingNotice.isEmpty { switchThenMake() } else { isNoticeShown = true }
-  }
-
-  /// Remembers the notices and switches the calendars; the request goes once they are readable.
-  private func switchThenMake() {
-    guard let plan = maybePlan, let body = requestOf(plan).maybeBody else { return }
     isSaving = true
-    maybeSwitchingBody = body
     Task {
-      if !plan.isReady {
-        var isQueued = true
-        if let settings = await model.calendarSettings(), let seen = model.settingsWithNoticesSeen(settings, plan: plan) {
-          isQueued = await model.calendarCommand(.setSettings(seen))
-        }
-        for calendar in plan.toSwitch where isQueued {
-          isQueued = await model.calendarCommand(.setProtection(calendarId: calendar.calendarId, isReadable: true))
-        }
-        if !isQueued {
-          maybeSwitchingBody = nil
-          isSaving = false
-          maybeFailure = "calendar_connect_failed"
-          return
-        }
+      switch await model.createCalendarAccess(body: body, isLink: isLink) {
+      case .success(let created): maybeMade = created
+      case .failure(.notAllowed): maybeFailure = "calendar_connect_not_allowed_error"
+      case .failure(.other): maybeFailure = "calendar_connect_failed"
       }
-      await makeWhenReady()
+      isSaving = false
     }
-  }
-
-  private func makeWhenReady() async {
-    guard let body = maybeSwitchingBody, maybePlan?.isReady == true else { return }
-    maybeSwitchingBody = nil
-    switch await model.createCalendarAccess(body: body, isLink: isLink) {
-    case .success(let created): maybeMade = created
-    case .failure(.notAllowed): maybeFailure = "calendar_connect_not_allowed_error"
-    case .failure(.other): maybeFailure = "calendar_connect_failed"
-    }
-    isSaving = false
   }
 
   private func connectName(_ calendar: ConnectCalendar) -> String {
@@ -276,7 +367,7 @@ private struct MadeSections: View {
         Text("calendar_connect_link_warning")
       }
     } else {
-      let maybeAddresses = model.connectAddresses(made)
+      let maybeAddresses = model.connectAddresses(made, sharedNow: plan?.shared.map(\.calendarId) ?? [])
       Section {
         if let addresses = maybeAddresses {
           ValueRow(label: "calendar_connect_server", value: addresses.serverUrl, isSecret: false)
@@ -347,6 +438,8 @@ struct AppPasswordsSection: View {
   @State private var version = 0
   @State private var isConnecting = false
   @State private var maybeRevoking: CalendarAccessToken?
+  /// The chosen calendars' names as this app shows them; one it doesn't know any more is left out.
+  @State private var calendarNames: [String: String] = [:]
 
   var body: some View {
     Section {
@@ -363,6 +456,11 @@ struct AppPasswordsSection: View {
       Text("calendar_app_passwords")
     } footer: {
       Text("calendar_app_passwords_footer")
+    }
+    .task(id: model.changeCount) {
+      guard let plan = await model.connectPlan(calendarId: nil) else { return }
+      calendarNames = Dictionary(
+        plan.calendars.map { ($0.calendarId, connectCalendarName($0, spaceNames: [:])) }, uniquingKeysWith: { first, _ in first })
     }
     .task(id: version) {
       if let tokens = await model.calendarAccessTokens() {
@@ -397,8 +495,12 @@ struct AppPasswordsSection: View {
         Text(verbatim: token.name)
         Text(token.isLink ? "calendar_app_passwords_link" : "calendar_app_passwords_password")
           .font(.app(.footnote)).foregroundStyle(Theme.textMuted)
-        Text(verbatim: token.calendars.compactMap(\.maybeDisplayName).joined(separator: ", "))
-          .font(.app(.footnote)).foregroundStyle(Theme.textMuted)
+        if token.reach.isAllShared {
+          Text("calendar_app_passwords_all_shared").font(.app(.footnote)).foregroundStyle(Theme.textMuted)
+        } else {
+          Text(verbatim: token.reach.calendars.compactMap { calendarNames[$0] }.joined(separator: ", "))
+            .font(.app(.footnote)).foregroundStyle(Theme.textMuted)
+        }
         Text(usedText(token)).font(.app(.footnote)).foregroundStyle(Theme.textMuted)
       }
       .frame(maxWidth: .infinity, alignment: .leading)

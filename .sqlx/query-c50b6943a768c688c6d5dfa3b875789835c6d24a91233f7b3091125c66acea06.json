@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO calendars\n         (id, kind, owner_user_id, space_id, conversation_id, protection, name, color, details_key_id,\n          details_epoch, details_ciphertext, anchor, is_default, created_by, edit_rule)\n       VALUES ($1, $2, $3, $4,\n         -- A team calendar is sealed under the space's members group, a whole-team calendar under\n         -- the workspace's (docs/calendar.md §5.2, §4.2a).\n         (SELECT c.id FROM conversations c\n          WHERE ((c.space_id = $4 AND c.kind = 'space_members')\n              OR ($2 = 'workspace' AND c.kind = 'workspace_members'))\n            AND c.deleted_at IS NULL),\n         $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)\n       RETURNING id, kind, owner_user_id, space_id, conversation_id, protection, protection_counter, protection_record, name, color, details_key_id,\n         details_epoch, details_ciphertext, anchor, edit_rule, is_default, archived_at, version, change_seq, pruned_seq,\n         object_count, created_at",
+  "query": "SELECT id, kind, owner_user_id, space_id, conversation_id, protection, protection_counter, protection_record, name, color, details_key_id,\n         details_epoch, details_ciphertext, anchor, edit_rule, is_default, archived_at, version, change_seq, pruned_seq,\n         object_count, created_at, dav_name\n       FROM calendars\n       WHERE space_id = $1\n       ORDER BY id",
   "describe": {
     "columns": [
       {
@@ -244,24 +244,22 @@
             "name": "created_at"
           }
         }
+      },
+      {
+        "ordinal": 22,
+        "name": "dav_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "calendars",
+            "name": "dav_name"
+          }
+        }
       }
     ],
     "parameters": {
       "Left": [
-        "Int8",
-        "Text",
-        "Int8",
-        "Int8",
-        "Text",
-        "Text",
-        "Text",
-        "Bytea",
-        "Int8",
-        "Bytea",
-        "Bytea",
-        "Bool",
-        "Int8",
-        "Text"
+        "Int8"
       ]
     },
     "nullable": [
@@ -286,8 +284,9 @@
       false,
       false,
       false,
-      false
+      false,
+      true
     ]
   },
-  "hash": "76f6f7312ff6a6a176fe05c4a5bd3ac0587642b85aa095aa26282afe552cefa0"
+  "hash": "c50b6943a768c688c6d5dfa3b875789835c6d24a91233f7b3091125c66acea06"
 }

@@ -481,7 +481,8 @@ fn CalendarAccessRow(user: UserId, token: CalendarAccessResponse) -> impl IntoVi
     CalendarAccessKind::SubscribeLink => "admin-calendars-access-link",
     _ => "admin-calendars-access-password",
   };
-  let calendars = token.calendars.len();
+  let is_all_shared = token.reach == teamcraft_proto::CalendarAccessReach::AllShared;
+  let calendars = token.reach.selected().len();
   let maybe_last_used = token.maybe_last_used_at.map(|at| at.0);
   let locale = move || i18n.locale().tag();
   view! {
@@ -490,7 +491,11 @@ fn CalendarAccessRow(user: UserId, token: CalendarAccessResponse) -> impl IntoVi
       <p class="muted-text small">
         {move || i18n.t(kind_key)}
         " · "
-        {move || i18n.t_count("admin-calendars-access-calendars", calendars)}
+        {move || if is_all_shared {
+          i18n.t("admin-calendars-access-all-shared")
+        } else {
+          i18n.t_count("admin-calendars-access-calendars", calendars)
+        }}
         " · "
         {move || match maybe_last_used {
           Some(at) => i18n.t_with("admin-calendars-access-last-used", &[("when", &format_relative(at, now_ms(), locale()))]),

@@ -1,5 +1,5 @@
 /* ---- Calendar apps and "Find a time" (docs/calendar.md §6.3, §7.2) ----
-   The connect dialog lists what an app password reaches, then shows the password once with its
+   The connect dialog offers every shared calendar or chosen ones, then shows the password once with its
    addresses and a QR code. "Find a time" lays one day out per person below the editor's time row:
    busy blocks placed by percentages of the shown hours (set per element), the working hours shaded,
    the chosen time outlined. */
@@ -11,8 +11,7 @@
 }
 
 .cal-connect-note,
-.cal-connect-once,
-.cal-connect-left-out {
+.cal-connect-once {
   display: flex;
   align-items: flex-start;
   gap: var(--space-2);
@@ -44,25 +43,16 @@
   gap: var(--space-1);
 }
 
-.cal-connect-list > li {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-}
-
-.cal-connect-list:not(.is-left-out) > li,
+.cal-connect-list > li,
 .cal-connect-line {
+  display: flex;
   flex-direction: row;
   align-items: center;
   gap: var(--space-2);
 }
 
-.cal-connect-line {
-  display: flex;
-}
-
-.cal-connect-list.is-left-out {
-  color: var(--text-muted);
+.cal-connect-indent {
+  margin-block: 0;
   padding-inline-start: var(--space-4);
 }
 

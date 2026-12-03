@@ -3,12 +3,13 @@ import OSLog
 
 private let accessLog = Logger(subsystem: "de.zeitgleich.teamcraft", category: "calendar-access")
 
-// "Connect a calendar app" and "Find a time" (docs/calendar.md §6.3, §7.2): the core decides which
-// calendars an app password reaches, which need the one-time notice, checks the form and lays out
-// the day (`calendar_connect.rs` of teamcraft-ffi); the passwords are plain server calls
-// (`/me/calendar-access`). Same shapes as the Android app's `CalendarAccess.kt`.
+// Calendars in other apps and "Find a time" (docs/calendar.md §6.3, §7.2): "Use in another app…"
+// shares a calendar, an app password reaches every shared calendar (also those shared later) or
+// chosen ones. The core decides where each calendar stands, which need the one-time notice, checks
+// the form and lays out the day (`calendar_connect.rs` of teamcraft-ffi); the passwords are plain
+// server calls (`/me/calendar-access`). Same shapes as the Android app's `CalendarAccess.kt`.
 
-/// The connect sheet's calendars and rules; `json` goes back to the core unchanged.
+/// Where the user's calendars stand for other apps; `json` goes back to the core unchanged.
 struct ConnectPlan: Equatable, Sendable {
   let json: String
   let calendars: [ConnectCalendar]
@@ -23,16 +24,12 @@ struct ConnectPlan: Equatable, Sendable {
     allowsSubscribeLinks = wire.allowsSubscribeLinks
   }
 
-  /// The calendars a new password reaches: readable now, or switched for it.
-  var reached: [ConnectCalendar] { calendars.filter(\.isReached) }
-  /// Encrypted calendars switched to readable before the password is made.
-  var toSwitch: [ConnectCalendar] { calendars.filter(\.isToSwitch) }
-  /// Those of `toSwitch` whose one-time notice the user hasn't confirmed yet.
-  var needingNotice: [ConnectCalendar] { toSwitch.filter { $0.needsNotice == true } }
-  /// Every calendar the password reaches is readable by now.
-  var isReady: Bool { toSwitch.isEmpty }
+  /// The calendars shared with other apps: what "All shared calendars" reaches now, what "Only these" offers.
+  var shared: [ConnectCalendar] { calendars.filter(\.isShared) }
 
-  /// One calendar of the plan as JSON, for a subscribe link.
+  func calendar(_ calendarId: String) -> ConnectCalendar? { calendars.first { $0.calendarId == calendarId } }
+
+  /// One calendar of the plan as JSON, for a subscribe link or its shared name.
   func calendarJson(_ calendarId: String) -> String? {
     guard case .object(let fields) = JSONValue.parse(json), case .array(let list) = fields["calendars"] else { return nil }
     return list.first { $0.maybeObject?["calendar_id"]?.maybeString == calendarId }?.text
@@ -55,8 +52,10 @@ struct ConnectCalendar: Decodable, Equatable, Identifiable, Sendable {
 
   var id: String { calendarId }
   var isTeam: Bool { scope.kind != "personal" }
+  /// "Use in another app…" may share it (switch it to readable).
   var isToSwitch: Bool { standing.standing == "encrypted" && standing.canMakeReadable == true }
-  var isReached: Bool { standing.standing == "included" || isToSwitch }
+  /// Shared with other apps: connected apps show it.
+  var isShared: Bool { standing.standing == "included" }
 }
 
 /// `included`, `encrypted` (switchable or not) or `not_allowed`.
@@ -103,26 +102,30 @@ struct CalendarAccessToken: Decodable, Equatable, Identifiable, Sendable {
   let id: String
   let kind: String
   let name: String
-  let calendars: [CalendarAccessScope]
+  let reach: CalendarAccessReach
   let createdAt: Int64
   var maybeLastUsedAt: Int64?
 
   enum CodingKeys: String, CodingKey {
-    case id, kind, name, calendars, createdAt
+    case id, kind, name, reach, createdAt
     case maybeLastUsedAt = "lastUsedAt"
   }
 
   var isLink: Bool { kind == "subscribe_link" }
 }
 
-struct CalendarAccessScope: Decodable, Equatable, Sendable {
-  let calendarId: String
-  var maybeDisplayName: String?
+/// What a token reaches: `all_shared` (every shared calendar, also later ones) or `selected` calendars.
+struct CalendarAccessReach: Decodable, Equatable, Sendable {
+  let kind: String
+  var maybeCalendars: [String]?
 
   enum CodingKeys: String, CodingKey {
-    case calendarId
-    case maybeDisplayName = "displayName"
+    case kind
+    case maybeCalendars = "calendars"
   }
+
+  var isAllShared: Bool { kind == "all_shared" }
+  var calendars: [String] { maybeCalendars ?? [] }
 }
 
 private struct CalendarAccessList: Decodable {
@@ -188,7 +191,7 @@ enum CalendarAccessFailure: Error, Equatable {
 }
 
 extension AppModel {
-  /// The connect sheet's plan for every calendar or one (`maybeCalendarId`).
+  /// Where every calendar stands, or one (`maybeCalendarId`).
   func connectPlan(calendarId maybeCalendarId: String?) async -> ConnectPlan? {
     guard let json = try? await core().calendarConnectPlanJson(maybeCalendarId: maybeCalendarId) else { return nil }
     return ConnectPlan(json: json)
@@ -202,19 +205,35 @@ extension AppModel {
     return CalendarSettings(value)
   }
 
-  func appPasswordRequest(name: String, isReadOnly: Bool, plan: ConnectPlan, defaultName: String) -> ConnectRequest {
+  /// An app password for every shared calendar (`maybeOnly` nil) or only the chosen, shared ones.
+  func appPasswordRequest(name: String, isReadOnly: Bool, maybeOnly: [String]?, plan: ConnectPlan) -> ConnectRequest {
     guard
       let json = try? calendarAppPasswordRequestJson(
-        name: name, isReadOnly: isReadOnly, planJson: plan.json, defaultName: defaultName)
+        name: name, isReadOnly: isReadOnly, onlyCalendarIds: maybeOnly, planJson: plan.json)
     else { return ConnectRequest(maybeBody: nil, problems: []) }
     return ConnectRequest(json: json)
   }
 
-  func subscribeLinkRequest(name: String, plan: ConnectPlan, defaultName: String) -> ConnectRequest {
-    guard let calendar = plan.reached.first, let calendarJson = plan.calendarJson(calendar.calendarId),
-      let json = try? calendarSubscribeLinkRequestJson(name: name, calendarJson: calendarJson, defaultName: defaultName)
+  func subscribeLinkRequest(name: String, calendarId: String, plan: ConnectPlan) -> ConnectRequest {
+    guard let calendarJson = plan.calendarJson(calendarId),
+      let json = try? calendarSubscribeLinkRequestJson(name: name, calendarJson: calendarJson)
     else { return ConnectRequest(maybeBody: nil, problems: [ConnectRequest.noCalendars]) }
     return ConnectRequest(json: json)
+  }
+
+  /// The name calendar apps show for a personal calendar shared with them (its own is sealed); nil for team calendars.
+  func sharedName(calendarId: String, plan: ConnectPlan, defaultName: String) -> String? {
+    guard let calendarJson = plan.calendarJson(calendarId) else { return nil }
+    return (try? calendarSharedName(calendarJson: calendarJson, defaultName: defaultName)) ?? nil
+  }
+
+  /// Whether an app connection shows every shared calendar: "Use in another app…" then only shares.
+  /// False when it couldn't be read (the form is the way on then).
+  func hasCalendarAppConnection() async -> Bool {
+    guard let json = try? await core().apiRequest(method: "GET", path: "/me/calendar-access", maybeBody: nil) else {
+      return false
+    }
+    return (try? calendarHasAppConnection(listJson: json)) ?? false
   }
 
   /// Makes the app password (or the subscribe link) of `body`.
@@ -248,11 +267,13 @@ extension AppModel {
     }
   }
 
-  func connectAddresses(_ created: CreatedCalendarAccess) -> ConnectAddresses? {
+  /// The addresses of a new password; `sharedNow` are the calendars an all-shared one reaches now.
+  func connectAddresses(_ created: CreatedCalendarAccess, sharedNow: [String]) -> ConnectAddresses? {
+    let reach = created.access.reach
     guard let origin = currentServerOrigin, let userId = maybeUserId,
       let json = try? calendarConnectAddressesJson(
         origin: origin, path: created.path, username: created.username, userId: userId,
-        calendarIds: created.access.calendars.map(\.calendarId))
+        calendarIds: reach.isAllShared ? sharedNow : reach.calendars)
     else { return nil }
     return CalendarJSON.decode(ConnectAddresses.self, from: json)
   }

@@ -270,7 +270,7 @@ fn CalendarRow(calendar: CalendarView, settings: Memo<CalendarSettings>) -> impl
             step=step
             text_keys=&["calendar-encrypt-question", "calendar-encrypt-consequences"]
             confirm_key="calendar-encrypt-confirm"
-            command=CalendarCommand::SetProtection { calendar: id, is_readable: false }
+            command=CalendarCommand::SetProtection { calendar: id, is_readable: false, maybe_shared_name: None }
           />
         }
         .into_any(),

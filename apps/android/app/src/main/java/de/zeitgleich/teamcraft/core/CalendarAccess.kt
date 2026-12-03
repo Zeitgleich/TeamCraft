@@ -9,34 +9,34 @@ import kotlinx.serialization.json.jsonObject
 import uniffi.teamcraft_ffi.TeamCraft
 import uniffi.teamcraft_ffi.calendarAppPasswordRequestJson
 import uniffi.teamcraft_ffi.calendarConnectAddressesJson
+import uniffi.teamcraft_ffi.calendarHasAppConnection
 import uniffi.teamcraft_ffi.calendarSettingsWithNoticesSeen
+import uniffi.teamcraft_ffi.calendarSharedName
 import uniffi.teamcraft_ffi.calendarSubscribeLinkRequestJson
 import uniffi.teamcraft_ffi.calendarSubscribeUrl
 import uniffi.teamcraft_ffi.findTimeGridJson
 import uniffi.teamcraft_ffi.findTimeLookupJson
 
 /*
- * "Connect a calendar app" and "Find a time" (docs/calendar.md §6.3, §7.2): the core decides which
- * calendars an app password reaches, checks the form and lays out the day (calendar_connect.rs of
- * teamcraft-ffi); the passwords themselves are plain server calls (`/me/calendar-access`).
+ * Calendars in other apps and "Find a time" (docs/calendar.md §6.3, §7.2): "Use in another app…"
+ * shares a calendar, an app password reaches every shared calendar (also those shared later) or
+ * chosen ones. The core decides where each calendar stands, checks the form and lays out the day
+ * (calendar_connect.rs of teamcraft-ffi); the passwords themselves are plain server calls
+ * (`/me/calendar-access`).
  */
 
-/** The connect dialog's calendars and rules; [json] goes back to the core unchanged for the request. */
+/** Where the user's calendars stand for other apps; [json] goes back to the core unchanged for the request. */
 class ConnectPlan(val json: String) {
   private val decoded: ConnectPlanWire = WireJson.decodeFromString(ConnectPlanWire.serializer(), json)
   val calendars: List<ConnectCalendar> get() = decoded.calendars
   val isCaldavForbidden: Boolean get() = decoded.isCaldavForbidden
   val allowsSubscribeLinks: Boolean get() = decoded.allowsSubscribeLinks
-  /** The calendars a new password reaches: readable now, or switched for it. */
-  val reached: List<ConnectCalendar> get() = calendars.filter { it.isReached }
-  /** Encrypted calendars switched to readable before the password is made. */
-  val toSwitch: List<ConnectCalendar> get() = calendars.filter { it.isToSwitch }
-  /** Those of [toSwitch] whose one-time notice the user hasn't confirmed yet. */
-  val needingNotice: List<ConnectCalendar> get() = toSwitch.filter { it.needsNotice }
-  /** Every calendar the password reaches is readable by now. */
-  val isReady: Boolean get() = toSwitch.isEmpty()
+  /** The calendars shared with other apps: what "All shared calendars" reaches now and "Only these" offers. */
+  val shared: List<ConnectCalendar> get() = calendars.filter { it.isShared }
 
-  /** The JSON of one calendar of the plan, for a subscribe link. */
+  fun calendar(calendarId: String): ConnectCalendar? = calendars.firstOrNull { it.calendarId == calendarId }
+
+  /** The JSON of one calendar of the plan, for a subscribe link or its shared name. */
   fun calendarJson(calendarId: String): String? =
     WireJson.parseToJsonElement(json).jsonObject["calendars"]?.jsonArray?.firstOrNull { (it as? JsonObject)?.get("calendar_id")?.toString()?.trim('"') == calendarId }?.toString()
 }
@@ -59,8 +59,10 @@ data class ConnectCalendar(
   @SerialName("needs_notice") val needsNotice: Boolean = false,
 ) {
   val isTeam: Boolean get() = scope.kind != "personal"
+  /** "Use in another app…" may share it (switch it to readable). */
   val isToSwitch: Boolean get() = standing.isEncrypted && standing.canMakeReadable
-  val isReached: Boolean get() = standing.isIncluded || isToSwitch
+  /** Shared with other apps: connected apps show it. */
+  val isShared: Boolean get() = standing.isIncluded
 }
 
 /** Where a calendar stands for calendar apps: `included`, `encrypted` (maybe switchable) or `not_allowed`. */
@@ -105,7 +107,7 @@ data class CalendarAccessToken(
   val kind: String = KIND_APP_PASSWORD,
   val name: String = "",
   val mode: String = "read_write",
-  val calendars: List<CalendarAccessScope> = emptyList(),
+  val reach: CalendarAccessReach = CalendarAccessReach(),
   @SerialName("created_at") val createdAt: Long = 0,
   @SerialName("last_used_at") val maybeLastUsedAt: Long? = null,
 ) {
@@ -117,11 +119,14 @@ data class CalendarAccessToken(
   }
 }
 
+/** What a token reaches: `all_shared` (every shared calendar, also later ones) or `selected` [calendars]. */
 @Serializable
-data class CalendarAccessScope(
-  @SerialName("calendar_id") val calendarId: String,
-  @SerialName("display_name") val maybeDisplayName: String? = null,
-)
+data class CalendarAccessReach(
+  val kind: String = "all_shared",
+  val calendars: List<String> = emptyList(),
+) {
+  val isAllShared: Boolean get() = kind == "all_shared"
+}
 
 @Serializable
 private data class CalendarAccessList(val tokens: List<CalendarAccessToken> = emptyList())
@@ -177,14 +182,22 @@ class CalendarAccessClient(private val core: suspend () -> TeamCraft) {
   fun settingsWithNoticesSeen(settings: CalendarSettings, plan: ConnectPlan): CalendarSettings =
     CalendarSettings(WireJson.parseToJsonElement(calendarSettingsWithNoticesSeen(settings.json.toString(), plan.json)).jsonObject)
 
-  fun appPasswordRequest(name: String, isReadOnly: Boolean, plan: ConnectPlan, defaultName: String): ConnectRequest =
-    ConnectRequest.of(calendarAppPasswordRequestJson(name, isReadOnly, plan.json, defaultName))
+  /** An app password for every shared calendar ([maybeOnly] null) or only the chosen, shared ones. */
+  fun appPasswordRequest(name: String, isReadOnly: Boolean, maybeOnly: List<String>?, plan: ConnectPlan): ConnectRequest =
+    ConnectRequest.of(calendarAppPasswordRequestJson(name, isReadOnly, maybeOnly, plan.json))
 
-  fun subscribeLinkRequest(name: String, calendarJson: String, defaultName: String): ConnectRequest =
-    ConnectRequest.of(calendarSubscribeLinkRequestJson(name, calendarJson, defaultName))
+  fun subscribeLinkRequest(name: String, calendarJson: String): ConnectRequest =
+    ConnectRequest.of(calendarSubscribeLinkRequestJson(name, calendarJson))
 
-  suspend fun list(): List<CalendarAccessToken> =
-    WireJson.decodeFromString(CalendarAccessList.serializer(), core().apiRequest("GET", ACCESS_PATH, null)).tokens
+  /** The name calendar apps show for a personal calendar shared with them (its own is sealed); null for team calendars. */
+  fun sharedName(calendarJson: String, defaultName: String): String? = calendarSharedName(calendarJson, defaultName)
+
+  suspend fun list(): List<CalendarAccessToken> = listJson().let { WireJson.decodeFromString(CalendarAccessList.serializer(), it).tokens }
+
+  /** Whether an app connection shows every shared calendar: "Use in another app…" then only shares. */
+  suspend fun hasAppConnection(): Boolean = calendarHasAppConnection(listJson())
+
+  private suspend fun listJson(): String = core().apiRequest("GET", ACCESS_PATH, null)
 
   suspend fun createAppPassword(body: String): CreatedCalendarAccess =
     WireJson.decodeFromString(CreatedCalendarAccess.serializer(), core().apiRequest("POST", "$ACCESS_PATH/app-passwords", body))
@@ -201,11 +214,12 @@ class CalendarAccessClient(private val core: suspend () -> TeamCraft) {
     }
   }
 
-  fun addresses(origin: String, created: CreatedCalendarAccess, userId: String): ConnectAddresses =
-    WireJson.decodeFromString(
-      ConnectAddresses.serializer(),
-      calendarConnectAddressesJson(origin, created.path, created.username, userId, created.access.calendars.map { it.calendarId }),
-    )
+  /** The addresses of a new password; [sharedNow] are the calendars an all-shared one reaches now. */
+  fun addresses(origin: String, created: CreatedCalendarAccess, userId: String, sharedNow: List<String>): ConnectAddresses {
+    val reach = created.access.reach
+    val calendars = if (reach.isAllShared) sharedNow else reach.calendars
+    return WireJson.decodeFromString(ConnectAddresses.serializer(), calendarConnectAddressesJson(origin, created.path, created.username, userId, calendars))
+  }
 
   fun subscribeUrl(origin: String, path: String): String = calendarSubscribeUrl(origin, path)
 

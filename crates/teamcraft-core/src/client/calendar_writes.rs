@@ -494,7 +494,11 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       CalendarCommand::SetProtection {
         calendar,
         is_readable,
-      } => match self.switch_calendar_protection(calendar, is_readable).await? {
+        maybe_shared_name,
+      } => match self
+        .switch_calendar_protection(calendar, is_readable, maybe_shared_name.as_deref())
+        .await?
+      {
         ProtectionSwitchOutcome::Switched | ProtectionSwitchOutcome::Unchanged => Ok(()),
         ProtectionSwitchOutcome::Refused => Err(CoreError::InvalidRequest(
           "the workspace's signed rules or roles don't allow this protection switch".into(),

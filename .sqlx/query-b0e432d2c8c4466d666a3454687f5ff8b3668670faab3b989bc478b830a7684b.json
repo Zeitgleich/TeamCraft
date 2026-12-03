@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, kind, owner_user_id, space_id, conversation_id, protection, protection_counter, protection_record, name, color, details_key_id,\n         details_epoch, details_ciphertext, anchor, edit_rule, is_default, archived_at, version, change_seq, pruned_seq,\n         object_count, created_at\n       FROM calendars\n       WHERE space_id = $1\n       ORDER BY id",
+  "query": "SELECT id, kind, owner_user_id, space_id, conversation_id, protection, protection_counter, protection_record, name, color, details_key_id,\n         details_epoch, details_ciphertext, anchor, edit_rule, is_default, archived_at, version, change_seq, pruned_seq,\n         object_count, created_at, dav_name\n       FROM calendars\n       WHERE protection = 'server_readable'\n         AND (owner_user_id = $1\n           OR (space_id IN (SELECT space_id FROM space_members WHERE user_id = $1 AND role <> 'guest')\n               AND EXISTS (SELECT 1 FROM users WHERE id = $1 AND kind <> 'guest'))\n           OR (kind = 'workspace' AND EXISTS (SELECT 1 FROM users WHERE id = $1 AND kind = 'member')))\n       ORDER BY id",
   "describe": {
     "columns": [
       {
@@ -244,6 +244,17 @@
             "name": "created_at"
           }
         }
+      },
+      {
+        "ordinal": 22,
+        "name": "dav_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "calendars",
+            "name": "dav_name"
+          }
+        }
       }
     ],
     "parameters": {
@@ -273,8 +284,9 @@
       false,
       false,
       false,
-      false
+      false,
+      true
     ]
   },
-  "hash": "35b20aa93ac7dde0e2cec5abdc5bc2b239a9ee1264e0a5e45afc35c482fcb91a"
+  "hash": "b0e432d2c8c4466d666a3454687f5ff8b3668670faab3b989bc478b830a7684b"
 }

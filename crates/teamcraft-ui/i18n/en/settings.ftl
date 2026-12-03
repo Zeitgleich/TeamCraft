@@ -620,12 +620,13 @@ settings-device-others = Other devices
 settings-device-active-now = Active now
 settings-device-no-others = You are signed in on this device only.
 settings-app-passwords = App passwords
-settings-app-passwords-hint = Passwords and links you made for calendar apps. Each one reaches only the calendars it names; revoke the ones you no longer use.
+settings-app-passwords-hint = Passwords and links you made for calendar apps. A password shows all calendars you share with other apps, or only those you chose. Revoke the ones you no longer use.
 settings-app-passwords-loading = Loading app passwords…
 settings-app-passwords-failed = The app passwords couldn't be loaded.
 settings-app-passwords-empty = You haven't connected a calendar app yet.
 settings-app-passwords-password = App password
 settings-app-passwords-link = Subscribe link
+settings-app-passwords-all-shared = All shared calendars
 settings-app-passwords-calendars = { $count ->
     [one] One calendar
    *[other] { $count } calendars

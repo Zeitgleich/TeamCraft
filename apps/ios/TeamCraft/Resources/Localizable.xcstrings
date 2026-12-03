@@ -32522,13 +32522,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Passwords and links you made for calendar apps. Each one reaches only the calendars it names; revoke the ones you no longer use."
+            "value": "Passwords and links you made for calendar apps. A password shows all calendars you share with other apps, or only those you chose. Revoke the ones you no longer use."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Passwörter und Links, die du für Kalender-Apps erstellt hast. Jedes erreicht nur die Kalender, die es nennt; widerrufe die, die du nicht mehr brauchst."
+            "value": "Passwörter und Links, die du für Kalender-Apps erstellt hast. Ein Passwort zeigt alle Kalender, die du für andere Apps freigibst, oder nur die gewählten. Widerrufe die, die du nicht mehr brauchst."
           }
         }
       }
@@ -32661,22 +32661,6 @@
         }
       }
     },
-    "calendar_connect_back": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Back"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Zurück"
-          }
-        }
-      }
-    },
     "calendar_connect_calendar_url": {
       "localizations": {
         "en": {
@@ -32757,22 +32741,6 @@
         }
       }
     },
-    "calendar_connect_encrypted": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Not included: only those who manage the calendar can share it with other apps."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Nicht dabei: Nur wer den Kalender verwaltet, kann ihn für andere Apps freigeben."
-          }
-        }
-      }
-    },
     "calendar_connect_entry": {
       "localizations": {
         "en": {
@@ -32794,13 +32762,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "None of these calendars can be used in calendar apps."
+            "value": "Pick at least one calendar."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Keiner dieser Kalender lässt sich in Kalender-Apps nutzen."
+            "value": "Wähle mindestens einen Kalender."
           }
         }
       }
@@ -32954,13 +32922,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Calendar apps like Thunderbird, Apple Calendar, DAVx5 or Outlook with a CalDAV add-in can show and change your calendars. They can't use your sign-in, so each app gets its own password."
+            "value": "Calendar apps like Thunderbird, Apple Calendar, DAVx5 or Outlook can show and change the calendars you share with other apps. They can't use your sign-in, so each app gets its own password."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Kalender-Apps wie Thunderbird, Apple Kalender, DAVx5 oder Outlook mit einem CalDAV-Add-in können deine Kalender zeigen und ändern. Deine Anmeldung können sie nicht nutzen, darum bekommt jede App ein eigenes Passwort."
+            "value": "Kalender-Apps wie Thunderbird, Apple Kalender, DAVx5 oder Outlook können die Kalender zeigen und ändern, die du für andere Apps freigibst. Deine Anmeldung können sie nicht nutzen, darum bekommt jede App ein eigenes Passwort."
           }
         }
       }
@@ -33109,22 +33077,6 @@
         }
       }
     },
-    "calendar_connect_making": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Making the app password…"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Das App-Passwort wird erstellt …"
-          }
-        }
-      }
-    },
     "calendar_connect_name": {
       "localizations": {
         "en": {
@@ -33173,38 +33125,6 @@
         }
       }
     },
-    "calendar_connect_none_included": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "None of these calendars can be used in calendar apps."
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Keiner dieser Kalender lässt sich in Kalender-Apps nutzen."
-          }
-        }
-      }
-    },
-    "calendar_connect_not_allowed": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Left out: your organization doesn't allow calendar apps for them"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Nicht dabei: Deine Organisation erlaubt Kalender-Apps dafür nicht"
-          }
-        }
-      }
-    },
     "calendar_connect_not_allowed_error": {
       "localizations": {
         "en": {
@@ -33242,13 +33162,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Share and continue"
+            "value": "Share"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Freigeben und fortfahren"
+            "value": "Freigeben"
           }
         }
       }
@@ -33381,34 +33301,18 @@
         }
       }
     },
-    "calendar_connect_switched": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Shared with other calendar apps when you continue:"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Wird beim Fortfahren für andere Kalender-Apps freigegeben:"
-          }
-        }
-      }
-    },
     "calendar_connect_switching": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Sharing the calendars…"
+            "value": "Sharing the calendar…"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Die Kalender werden freigegeben …"
+            "value": "Der Kalender wird freigegeben …"
           }
         }
       }
@@ -33961,6 +33865,166 @@
           "stringUnit": {
             "state": "translated",
             "value": "Kalender anzeigen"
+          }
+        }
+      }
+    },
+    "calendar_connect_reach_all": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All shared calendars"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alle freigegebenen Kalender"
+          }
+        }
+      }
+    },
+    "calendar_connect_reach_all_hint": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Calendars you share later show up in the app too, without a new password."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kalender, die du später freigibst, erscheinen auch in der App, ohne neues Passwort."
+          }
+        }
+      }
+    },
+    "calendar_connect_reach_only": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only these calendars"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nur diese Kalender"
+          }
+        }
+      }
+    },
+    "calendar_connect_none_shared": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You don't share a calendar with other apps yet. To add one, choose “Use in another app…” on it."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Du gibst noch keinen Kalender für andere Apps frei. Wähle dazu „In einer anderen App nutzen …“ beim Kalender."
+          }
+        }
+      }
+    },
+    "calendar_connect_add_hint": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "To add another calendar, choose “Use in another app…” on it."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Für einen weiteren Kalender wähle „In einer anderen App nutzen …“ bei ihm."
+          }
+        }
+      }
+    },
+    "calendar_connect_shared %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@” will appear in your connected calendar apps the next time they update."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "„%@“ erscheint in deinen verbundenen Kalender-Apps, sobald sie das nächste Mal abgleichen."
+          }
+        }
+      }
+    },
+    "calendar_connect_another": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect another app…"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Weitere App verbinden …"
+          }
+        }
+      }
+    },
+    "calendar_share_not_yours": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only those who manage this calendar can share it with other apps."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nur wer diesen Kalender verwaltet, kann ihn für andere Apps freigeben."
+          }
+        }
+      }
+    },
+    "calendar_share_not_allowed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your organization doesn't allow calendar apps for this calendar."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deine Organisation erlaubt Kalender-Apps für diesen Kalender nicht."
+          }
+        }
+      }
+    },
+    "calendar_app_passwords_all_shared": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All shared calendars"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alle freigegebenen Kalender"
           }
         }
       }

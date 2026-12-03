@@ -72,6 +72,7 @@ async fn a_team_calendar_the_server_renamed_is_left_out_and_a_signed_rename_show
         maybe_anchor: None,
         maybe_edit_rule: None,
         maybe_is_archived: None,
+        maybe_dav_name: None,
       },
     )
     .await
@@ -156,6 +157,7 @@ async fn a_rolled_back_rename_of_a_personal_calendar_is_refused() {
         maybe_anchor: None,
         maybe_edit_rule: None,
         maybe_is_archived: None,
+        maybe_dav_name: None,
       },
     )
     .await
@@ -201,6 +203,7 @@ async fn details_signed_by_an_unlisted_device_are_refused() {
         maybe_anchor: None,
         maybe_edit_rule: None,
         maybe_is_archived: None,
+        maybe_dav_name: None,
       },
     )
     .await

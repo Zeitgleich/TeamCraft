@@ -1,4 +1,5 @@
-//! "Connect a calendar app" and "Find a time" for the phone apps (docs/calendar.md §6.3, §7.2):
+//! "Use in another app…", "Connect a calendar app" and "Find a time" for the phone apps
+//! (docs/calendar.md §6.3, §7.2):
 //! the same plan, checks, addresses and day grid as desktop and web (`teamcraft_client_api::
 //! calendar::{access, find_time}`). The app passwords themselves go to the server through
 //! [`TeamCraft::api_request`] (`/me/calendar-access`); nothing here touches the network.
@@ -6,12 +7,12 @@
 use teamcraft_client_api::backend::ChatBackend as _;
 use teamcraft_client_api::calendar::access::{
   ConnectCalendar, ConnectPlan, ConnectProblem, app_password_request, connect_addresses, connect_plan,
-  subscribe_link_request, subscribe_url, with_notices_seen,
+  has_app_connection, shared_name, subscribe_link_request, subscribe_url, with_notices_seen,
 };
 use teamcraft_client_api::calendar::find_time::{day_lookup, grid};
 use teamcraft_client_api::calendar::screen::{parse_day, zone_or_utc};
 use teamcraft_client_api::calendar::settings::CalendarSettings;
-use teamcraft_proto::{CalendarAccessMode, CalendarId, UserFreeBusy, UserId};
+use teamcraft_proto::{CalendarAccessMode, CalendarId, ListCalendarAccessResponse, UserFreeBusy, UserId};
 
 use crate::TeamCraft;
 use crate::bridge::{from_json, to_json};
@@ -20,13 +21,14 @@ use crate::error::TeamCraftError;
 
 #[uniffi::export]
 impl TeamCraft {
-  /// The "Connect a calendar app" dialog (`ConnectPlan` JSON): every calendar of the user that
+  /// Where the user's calendars stand for other apps (`ConnectPlan` JSON): every calendar that
   /// isn't archived, or only `maybe_calendar_id` ("Use in another app…"), with where each stands
-  /// under the verified policy (readable, encrypted and switched for the password when the user may,
-  /// not allowed), which still need the one-time notice, and whether subscribe links are offered.
-  /// The app shows the notices, sends [`calendar_settings_with_notices_seen`] and a
-  /// `set_protection` command per calendar to switch, then makes the password once the plan reads
-  /// every calendar as readable (the calendar mark moves).
+  /// under the verified policy (shared, encrypted and shareable by the user, not allowed), which
+  /// still need the one-time notice, and whether subscribe links are offered. "Use in another
+  /// app…" shows the notice, sends [`calendar_settings_with_notices_seen`] and a `set_protection`
+  /// command with [`calendar_shared_name`], and waits until the plan reads the calendar as shared
+  /// (the calendar mark moves); then it confirms when [`calendar_has_app_connection`], otherwise it
+  /// goes on to "Connect a calendar app".
   pub async fn calendar_connect_plan_json(
     &self,
     maybe_calendar_id: Option<String>,
@@ -61,16 +63,16 @@ pub fn calendar_settings_with_notices_seen(
   to_json(&with_notices_seen(&settings, &plan))
 }
 
-/// The body of `POST /me/calendar-access/app-passwords` for the calendars of `plan_json`
-/// (a `ConnectPlan`), named `name`, read-only or not; `default_name` is the app's word for the
-/// default calendar. Answers `{"request": …}` or `{"problems": ["name_missing", …]}` (each at its
-/// field, in the form's order).
+/// The body of `POST /me/calendar-access/app-passwords` named `name`, read-only or not: for every
+/// shared calendar (`only_calendar_ids` absent, the default), or only the chosen ones, each shared
+/// in `plan_json` (a `ConnectPlan`). Answers `{"request": …}` or `{"problems": ["name_missing", …]}`
+/// (each at its field, in the form's order).
 #[uniffi::export]
 pub fn calendar_app_password_request_json(
   name: String,
   is_read_only: bool,
+  only_calendar_ids: Option<Vec<String>>,
   plan_json: String,
-  default_name: String,
 ) -> Result<String, TeamCraftError> {
   let plan: ConnectPlan = from_json(&plan_json)?;
   let mode = if is_read_only {
@@ -78,28 +80,48 @@ pub fn calendar_app_password_request_json(
   } else {
     CalendarAccessMode::ReadWrite
   };
+  let maybe_only = only_calendar_ids
+    .as_deref()
+    .map(parse_ids::<CalendarId>)
+    .transpose()?;
   to_json(&RequestAnswer::of(app_password_request(
     &name,
     mode,
+    maybe_only.as_deref(),
     &plan,
-    &default_name,
   )))
 }
 
-/// The body of `POST /me/calendar-access/subscribe-links` for one calendar (`ConnectCalendar`
-/// JSON), as `{"request": …}` or `{"problems": […]}`.
+/// The body of `POST /me/calendar-access/subscribe-links` for one shared calendar
+/// (`ConnectCalendar` JSON), as `{"request": …}` or `{"problems": […]}`.
 #[uniffi::export]
 pub fn calendar_subscribe_link_request_json(
   name: String,
   calendar_json: String,
-  default_name: String,
 ) -> Result<String, TeamCraftError> {
   let calendar: ConnectCalendar = from_json(&calendar_json)?;
-  to_json(&RequestAnswer::of(subscribe_link_request(
-    &name,
-    &calendar,
-    &default_name,
-  )))
+  to_json(&RequestAnswer::of(subscribe_link_request(&name, &calendar)))
+}
+
+/// The `shared_name` of a `set_protection` command sharing a calendar (`ConnectCalendar` JSON):
+/// the plain name calendar apps show for a personal calendar, `default_name` for the default one;
+/// `None` for team calendars (their names are plain).
+#[uniffi::export]
+pub fn calendar_shared_name(
+  calendar_json: String,
+  default_name: String,
+) -> Result<Option<String>, TeamCraftError> {
+  let calendar: ConnectCalendar = from_json(&calendar_json)?;
+  Ok(shared_name(&calendar, &default_name))
+}
+
+/// Whether the user has an app connection for every shared calendar (`ListCalendarAccessResponse`
+/// JSON of `GET /me/calendar-access`): then "Use in another app…" only confirms that the calendar
+/// appears in the connected apps; otherwise it goes on to "Connect a calendar app".
+#[uniffi::export]
+pub fn calendar_has_app_connection(list_json: String) -> Result<bool, TeamCraftError> {
+  let list: ListCalendarAccessResponse = from_json(&list_json)?;
+  Ok(has_app_connection(&list.tokens))
 }
 
 /// The addresses to show once for a new app password (`ConnectAddresses` JSON): the server's
@@ -181,12 +203,30 @@ mod tests {
   use super::*;
 
   #[test]
-  fn a_plan_without_readable_calendars_names_the_problems() {
+  fn a_plan_without_shared_calendars_names_the_problems() {
     let plan = r#"{"calendars":[],"is_caldav_forbidden":false,"allows_subscribe_links":false}"#;
-    let answer =
-      calendar_app_password_request_json(String::new(), false, plan.to_owned(), "Calendar".to_owned())
-        .expect("json");
+    let answer = calendar_app_password_request_json(String::new(), false, Some(Vec::new()), plan.to_owned())
+      .expect("json");
     assert_eq!(answer, r#"{"problems":["name_missing","no_calendars"]}"#);
+    // Every shared calendar: also with none shared yet.
+    let answer =
+      calendar_app_password_request_json("Laptop".to_owned(), true, None, plan.to_owned()).expect("json");
+    assert_eq!(
+      answer,
+      r#"{"request":{"name":"Laptop","mode":"read","reach":{"kind":"all_shared"}}}"#
+    );
+  }
+
+  #[test]
+  fn a_connection_is_one_for_every_shared_calendar() {
+    let list = r#"{"tokens":[{"id":"1","kind":"app_password","name":"Phone","mode":"read",
+      "reach":{"kind":"selected","calendars":["5"]},"created_at":0}]}"#;
+    assert_eq!(calendar_has_app_connection(list.to_owned()).ok(), Some(false));
+    let list = list.replace(
+      r#"{"kind":"selected","calendars":["5"]}"#,
+      r#"{"kind":"all_shared"}"#,
+    );
+    assert_eq!(calendar_has_app_connection(list).ok(), Some(true));
   }
 
   #[test]

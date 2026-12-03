@@ -1,16 +1,18 @@
-//! A user's app passwords and subscribe links for CalDAV access (docs/calendar.md §7.2): made for
-//! the user's own readable calendars, shown once, kept as a hash, revoked one by one. They carry no
-//! other right (no chat API). They die with the account's deactivation, and with a calendar
-//! switched back to `Encrypted` or one the user can no longer use (migration 0119's triggers; the
-//! DAV side checks again on every request).
+//! A user's app passwords and subscribe links for CalDAV access (docs/calendar.md §7.2): an app
+//! password reaches every calendar the user shares with other apps (also ones shared later) or
+//! chosen ones, a subscribe link one calendar; shown once, kept as a hash, revoked one by one. They
+//! carry no other right (no chat API). They die with the account's deactivation; one for chosen
+//! calendars also with the last of them switched back to `Encrypted` or lost (migration 0119's
+//! triggers). The DAV side checks every calendar again on every request.
 
 use serde_json::json;
 use teamcraft_db::{CalendarScope, CreateCalendarAccessOutcome, NewCalendarAccess, StoredCalendarAccess};
 use teamcraft_proto::{
   CALDAV_PATH, CALENDAR_SUBSCRIBE_PATH, CalendarAccessId, CalendarAccessKind, CalendarAccessMode,
-  CalendarAccessResponse, CalendarAccessScope, CalendarProtection, CalendarSubscribeLinkPolicy,
-  CreateCalendarAppPasswordRequest, CreateCalendarSubscribeLinkRequest, CreatedCalendarAccessResponse,
-  ListCalendarAccessResponse, MAX_CALENDAR_ACCESS_NAME_CHARS, WebhookSecretText,
+  CalendarAccessReach, CalendarAccessResponse, CalendarCaldavPolicy, CalendarId, CalendarProtection,
+  CalendarSubscribeLinkPolicy, CreateCalendarAppPasswordRequest, CreateCalendarSubscribeLinkRequest,
+  CreatedCalendarAccessResponse, ListCalendarAccessResponse, MAX_CALENDAR_ACCESS_NAME_CHARS,
+  WebhookSecretText,
 };
 
 use super::access::is_guest;
@@ -40,7 +42,7 @@ pub async fn list(
   })
 }
 
-/// An app password for some of the caller's readable calendars.
+/// An app password for every calendar the caller shares with other apps, or for chosen ones.
 pub async fn create_app_password(
   state: &AppState,
   caller: &AuthenticatedUser,
@@ -49,13 +51,30 @@ pub async fn create_app_password(
   if matches!(request.mode, CalendarAccessMode::Unknown(_)) {
     return Err(ApiError::InvalidRequest("unknown access mode".into()));
   }
-  let max_calendars = state.settings.get().limits.max_calendars_per_access;
-  if request.calendars.is_empty()
-    || request.calendars.len() > usize::try_from(max_calendars).unwrap_or(usize::MAX)
-  {
-    return Err(ApiError::InvalidRequest(format!(
-      "an app password reaches 1 to {max_calendars} calendars"
-    )));
+  match &request.reach {
+    CalendarAccessReach::AllShared => {
+      // Nothing to check per calendar: the DAV side serves what is shared at each request.
+      let caldav = state.policy.get().calendar_caldav.clone();
+      if !matches!(
+        caldav,
+        CalendarCaldavPolicy::Allowed | CalendarCaldavPolicy::TeamCalendarsOnly
+      ) {
+        return Err(ApiError::CaldavNotAllowed(
+          "the workspace policy doesn't allow calendar apps".into(),
+        ));
+      }
+    },
+    CalendarAccessReach::Selected { calendars } => {
+      let max_calendars = state.settings.get().limits.max_calendars_per_access;
+      if calendars.is_empty() || calendars.len() > usize::try_from(max_calendars).unwrap_or(usize::MAX) {
+        return Err(ApiError::InvalidRequest(format!(
+          "an app password reaches 1 to {max_calendars} calendars"
+        )));
+      }
+    },
+    CalendarAccessReach::Unknown => {
+      return Err(ApiError::InvalidRequest("unknown calendar reach".into()));
+    },
   }
   create(
     state,
@@ -63,7 +82,7 @@ pub async fn create_app_password(
     &CalendarAccessKind::AppPassword,
     &request.name,
     &request.mode,
-    &request.calendars,
+    &request.reach,
   )
   .await
 }
@@ -85,7 +104,9 @@ pub async fn create_subscribe_link(
     &CalendarAccessKind::SubscribeLink,
     &request.name,
     &CalendarAccessMode::Read,
-    std::slice::from_ref(&request.calendar),
+    &CalendarAccessReach::Selected {
+      calendars: vec![request.calendar_id],
+    },
   )
   .await
 }
@@ -117,10 +138,10 @@ async fn create(
   kind: &CalendarAccessKind,
   name: &str,
   mode: &CalendarAccessMode,
-  scopes: &[CalendarAccessScope],
+  reach: &CalendarAccessReach,
 ) -> Result<CreatedCalendarAccessResponse, ApiError> {
   let name = validate_name(name, "name", MAX_CALENDAR_ACCESS_NAME_CHARS)?;
-  let scopes = checked_scopes(state, caller, scopes).await?;
+  check_calendars(state, caller, reach.selected()).await?;
   let prefix = match kind {
     CalendarAccessKind::SubscribeLink => SUBSCRIBE_LINK_PREFIX,
     _ => APP_PASSWORD_PREFIX,
@@ -137,7 +158,7 @@ async fn create(
       name: &name,
       mode,
       token_hash: &hash,
-      scopes: &scopes,
+      reach,
       max_per_user: usize::try_from(max_per_user).unwrap_or(usize::MAX),
     })
     .await?
@@ -157,7 +178,10 @@ async fn create(
     &json!({
       "kind": kind.as_str(),
       "mode": mode.as_str(),
-      "calendars": scopes.iter().map(|scope| scope.calendar_id.to_string()).collect::<Vec<_>>(),
+      "reach": match reach {
+        CalendarAccessReach::AllShared => json!("all_shared"),
+        _ => json!(reach.selected().iter().map(ToString::to_string).collect::<Vec<_>>()),
+      },
     }),
   )
   .await?;
@@ -177,22 +201,21 @@ async fn create(
   })
 }
 
-/// The scopes with their names checked, each a calendar the caller uses that is readable by the
-/// server and allowed by the instance's `calendar_caldav` rule. One the caller doesn't know of is
-/// not found; one that isn't readable is refused.
-async fn checked_scopes(
+/// Checks the chosen calendars: each a calendar the caller uses that is readable by the server and
+/// allowed by the instance's `calendar_caldav` rule. One the caller doesn't know of is not found;
+/// one that isn't readable is refused.
+async fn check_calendars(
   state: &AppState,
   caller: &AuthenticatedUser,
-  scopes: &[CalendarAccessScope],
-) -> Result<Vec<CalendarAccessScope>, ApiError> {
-  let mut checked: Vec<CalendarAccessScope> = Vec::with_capacity(scopes.len());
-  for scope in scopes {
-    if checked.iter().any(|known| known.calendar_id == scope.calendar_id) {
+  calendars: &[CalendarId],
+) -> Result<(), ApiError> {
+  for (index, id) in calendars.iter().enumerate() {
+    if calendars[..index].contains(id) {
       return Err(ApiError::InvalidRequest("a calendar is named twice".into()));
     }
     let calendar = state
       .database
-      .get_calendar(scope.calendar_id)
+      .get_calendar(*id)
       .await?
       .ok_or_else(ApiError::calendar_not_found)?;
     let is_team = matches!(calendar.scope, CalendarScope::Team(_));
@@ -209,17 +232,8 @@ async fn checked_scopes(
         "the workspace policy doesn't allow CalDAV for this calendar".into(),
       ));
     }
-    let maybe_display_name = scope
-      .maybe_display_name
-      .as_deref()
-      .map(|name| validate_name(name, "display_name", MAX_CALENDAR_ACCESS_NAME_CHARS))
-      .transpose()?;
-    checked.push(CalendarAccessScope {
-      calendar_id: scope.calendar_id,
-      maybe_display_name,
-    });
   }
-  Ok(checked)
+  Ok(())
 }
 
 pub(crate) fn response(stored: &StoredCalendarAccess) -> CalendarAccessResponse {
@@ -228,7 +242,7 @@ pub(crate) fn response(stored: &StoredCalendarAccess) -> CalendarAccessResponse 
     kind: stored.kind.clone(),
     name: stored.name.clone(),
     mode: stored.mode.clone(),
-    calendars: stored.scopes.clone(),
+    reach: stored.reach.clone(),
     created_at: unix_millis(stored.created_at),
     maybe_last_used_at: stored.maybe_last_used_at.map(unix_millis),
   }
