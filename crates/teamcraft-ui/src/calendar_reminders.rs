@@ -84,14 +84,16 @@ pub fn start(state: AppState, i18n: I18n) {
   let calendar_mark = Memo::new(move |_| state.read(|backend| backend.calendar_mark()));
   {
     let planner = planner.clone();
+    // Only the marks wake the planner: what it reads and writes itself must not, or each of its
+    // own writes would run it again.
     Effect::new(move |_| {
       let _ = reminders_mark.get();
-      planner.plan();
+      untrack(|| planner.plan());
     });
   }
   Effect::new(move |_| {
     let _ = calendar_mark.get();
-    planner.show_changes();
+    untrack(|| planner.show_changes());
   });
 }
 
