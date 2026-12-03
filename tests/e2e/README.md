@@ -105,9 +105,11 @@ full-page screenshot to `target/e2e-artifacts/<test>.png`.
 `tests/e2e/web/build.sh` builds `crates/teamcraft-ui` with `trunk build --release` in a container
 (`web/Containerfile`: `rust:1.99.1-trixie`, the `wasm32-unknown-unknown` target and trunk, which
 downloads the `wasm-bindgen` version of `Cargo.lock`) into `target/e2e-web`. Cargo's registry and the
-build output are kept in the Docker volumes `teamcraft-e2e-web-cargo` and `teamcraft-e2e-web-target-<id>`
-(one per checkout, which are all mounted at the same path) so reruns are incremental (`docker volume rm`
-them to reclaim the disk space). The server under test serves
+build output are kept so reruns are incremental: the registry in the Docker volume
+`teamcraft-e2e-web-cargo`, the build output in `$CARGO_TARGET_DIR/e2e-web-target` when `CARGO_TARGET_DIR`
+is set (on the disk of the other builds, removed with them), else in the volume
+`teamcraft-e2e-web-target-<id>` (one per checkout, which are all mounted at the same path; `docker volume
+rm` them to reclaim the disk space). The server under test serves
 that directory as its web client (`[web] static_dir`).
 
 The dev realm registers `http://127.0.0.1:8082/*` and `:8083/*` as the web client's redirect URIs, so the
