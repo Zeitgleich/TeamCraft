@@ -115,6 +115,16 @@ wire_enum! {
     /// The signed workspace policy doesn't allow this calendar to be readable by the server
     /// (`calendar_caldav`), or doesn't allow subscribe links (`calendar_subscribe_links`).
     CaldavNotAllowed => "caldav_not_allowed",
+    /// The signed workspace policy turned e-mail reminders off (`calendar_email_reminders`);
+    /// cancelling (an empty set) still works (docs/calendar.md §8.2).
+    EmailRemindersOff => "email_reminders_off",
+    /// The server can't send this user mail (no mail server for their brand); try again later.
+    EmailRemindersUnavailable => "email_reminders_unavailable",
+    /// The account has no e-mail address to remind by.
+    EmailRemindersNoAddress => "email_reminders_no_address",
+    /// The user waits for as many e-mail reminders as the server allows
+    /// (`[limits] max_email_reminders_per_user`).
+    EmailReminderLimit => "email_reminder_limit",
     Conflict => "conflict",
     EpochConflict => "epoch_conflict",
     VersionConflict => "version_conflict",
@@ -408,6 +418,10 @@ mod tests {
       ErrorCode::CalendarIsDefault,
       ErrorCode::CalendarAccessNotFound,
       ErrorCode::CaldavNotAllowed,
+      ErrorCode::EmailRemindersOff,
+      ErrorCode::EmailRemindersUnavailable,
+      ErrorCode::EmailRemindersNoAddress,
+      ErrorCode::EmailReminderLimit,
       ErrorCode::Conflict,
       ErrorCode::EpochConflict,
       ErrorCode::VersionConflict,

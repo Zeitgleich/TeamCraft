@@ -65,6 +65,7 @@ pub struct MetricsConfig {
 pub enum BackgroundJob {
   DatabaseCheck,
   EmailDigest,
+  EmailReminders,
   GuestExpiry,
   KeyPackagePruning,
   OidcSync,
@@ -149,9 +150,10 @@ impl DpopOutcome {
 }
 
 impl BackgroundJob {
-  const ALL: [Self; 10] = [
+  const ALL: [Self; 11] = [
     Self::DatabaseCheck,
     Self::EmailDigest,
+    Self::EmailReminders,
     Self::GuestExpiry,
     Self::KeyPackagePruning,
     Self::OidcSync,
@@ -166,6 +168,7 @@ impl BackgroundJob {
     match self {
       Self::DatabaseCheck => "database_check",
       Self::EmailDigest => "email_digest",
+      Self::EmailReminders => "email_reminders",
       Self::GuestExpiry => "guest_expiry",
       Self::KeyPackagePruning => "key_package_pruning",
       Self::OidcSync => "oidc_sync",

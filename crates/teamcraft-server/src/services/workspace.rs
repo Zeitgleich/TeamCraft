@@ -120,16 +120,23 @@ pub async fn append(
   }
 
   let mut is_free_busy_off = false;
+  let mut are_email_reminders_off = false;
   let maybe_self_join = maybe_document.map(|document| {
     let self_join = document.policy.admin_self_join.clone();
     is_free_busy_off =
       document.policy.calendar_free_busy != teamcraft_proto::CalendarFreeBusyPolicy::Published;
+    are_email_reminders_off =
+      document.policy.calendar_email_reminders != teamcraft_proto::CalendarEmailReminderPolicy::Allowed;
     state.policy.set(document.policy);
     self_join
   });
   if is_free_busy_off {
     // docs/calendar.md §6.3: with free/busy off the server keeps no busy records.
     super::free_busy::forget_all(state).await?;
+  }
+  if are_email_reminders_off {
+    // docs/calendar.md §8.2: with e-mail reminders off nothing waits to be sent.
+    super::email_reminders::forget_pending(state).await?;
   }
   audit::record(
     state,
@@ -460,6 +467,11 @@ fn check_policy_payload(payload: &[u8], expected_new_version: u64) -> Result<Pol
   if !policy.calendar_retention.is_valid() {
     return Err(ApiError::InvalidRequest(
       "calendar_retention.months is out of range".into(),
+    ));
+  }
+  if !policy.is_calendar_max_reminders_valid() {
+    return Err(ApiError::InvalidRequest(
+      "calendar_max_reminders is out of range".into(),
     ));
   }
   policy

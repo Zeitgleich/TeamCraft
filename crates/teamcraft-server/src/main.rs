@@ -50,8 +50,8 @@ use teamcraft_server::services::scheduled_messages;
 use teamcraft_server::services::session::{self, PolicyHolder};
 use teamcraft_server::services::{
   admin, admin_join_requests, attachments, backgrounds, brand_mail, brands, conversations, email_digest,
-  guests, inactivity, key_packages, mail_settings, meeting_guests, meeting_notices, oidc, retention,
-  runtime_settings, storage_cleanup, urgent,
+  email_reminders, guests, inactivity, key_packages, mail_settings, meeting_guests, meeting_notices, oidc,
+  retention, runtime_settings, storage_cleanup, urgent,
 };
 use teamcraft_server::state::{
   AppState, MeetingMailConfig, OidcSyncSettings, PushSettings, PushTtls, RetryPolicy, Settings,
@@ -63,6 +63,9 @@ use tracing::{info, warn};
 const SESSION_SWEEP_INTERVAL: Duration = Duration::from_secs(30);
 /// How often the server looks for meeting reminders that are due.
 const MEETING_NOTICE_PERIOD: Duration = Duration::from_secs(20);
+/// How often the server looks for calendar e-mail reminders that are due: a mail is at most this
+/// late, and a pass with nothing due is one indexed query.
+const EMAIL_REMINDER_PERIOD: Duration = Duration::from_secs(30);
 const BACKGROUND_SWEEP_INTERVAL: Duration = Duration::from_secs(600);
 /// `[storage].max_attachment_bytes` when there is no storage (attachments are off then anyway).
 const DEFAULT_MAX_ATTACHMENT_BYTES: u64 = 100 * 1024 * 1024;
@@ -360,6 +363,7 @@ async fn run() -> anyhow::Result<()> {
   spawn_meeting_notices(state.clone());
   spawn_scheduled_messages(state.clone());
   spawn_email_digests(state.clone());
+  spawn_email_reminders(state.clone());
   spawn_account_housekeeping(state.clone());
   spawn_inactivity_housekeeping(state.clone());
   spawn_background_sweeper(state.clone());
@@ -936,6 +940,23 @@ fn spawn_email_digests(state: AppState) {
       match email_digest::run_due(&state, now).await {
         Ok(_) => state.metrics.job_succeeded(BackgroundJob::EmailDigest, now),
         Err(error) => warn!(%error, "mention digests failed"),
+      }
+    }
+  });
+}
+
+/// Mails the calendar e-mail reminders that are due (docs/calendar.md §8.2), on every instance:
+/// they take different reminders, so each goes out once. Runs always: the signed policy switches
+/// them on and off, and a pass with them off forgets what waits.
+fn spawn_email_reminders(state: AppState) {
+  tokio::spawn(async move {
+    let mut interval = tokio::time::interval(EMAIL_REMINDER_PERIOD);
+    loop {
+      interval.tick().await;
+      let now = time::OffsetDateTime::now_utc();
+      match email_reminders::run_due(&state, now).await {
+        Ok(_) => state.metrics.job_succeeded(BackgroundJob::EmailReminders, now),
+        Err(error) => warn!(%error, "calendar e-mail reminders failed"),
       }
     }
   });

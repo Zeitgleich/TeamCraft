@@ -28,6 +28,9 @@ pub const MAX_EMAIL_REMINDER_TEXT_CHARS: usize = 500;
 pub const MAX_EMAIL_REMINDER_URL_CHARS: usize = 2048;
 /// Longest registration key (occurrence and reminder), in characters.
 pub const MAX_EMAIL_REMINDER_KEY_CHARS: usize = 128;
+/// Default of `[limits] max_email_reminders_per_user`: e-mail reminders one user may wait for over
+/// all entries.
+pub const DEFAULT_MAX_EMAIL_REMINDERS_PER_USER: u32 = 1000;
 
 wire_enum! {
   /// How a reminder reaches the user (`VALARM` `ACTION`, docs/calendar.md §8): a notification on

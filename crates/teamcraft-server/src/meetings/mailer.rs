@@ -26,7 +26,7 @@ pub struct OutgoingMail {
   pub method: Method,
   /// The VCALENDAR object (CRLF line endings); empty for a plain text message.
   pub ics: String,
-  /// The HTML body next to `text` (same content), for invitations.
+  /// The HTML body next to `text` (same content), for invitations and reminders.
   pub maybe_html: Option<String>,
   /// Sender name and address of the recipient's brand; unset parts come from the mail server's
   /// configuration.
@@ -119,23 +119,19 @@ impl Mailer for SmtpMailer {
   }
 }
 
-/// The RFC 6047 message for one invitation.
+/// The message for one mail: plain text alone, or `multipart/alternative` with the HTML body and,
+/// for an invitation, the calendar object (RFC 6047).
 fn build_message(default_from: &Mailbox, mail: &OutgoingMail) -> Result<Message, MailError> {
-  let from = &sender(default_from, mail)?;
-  if mail.ics.is_empty() {
-    return Message::builder()
-      .from(from.clone())
-      .to(mailbox(&mail.to_address, mail.maybe_to_name.as_deref())?)
-      .subject(mail.subject.clone())
+  let from = sender(default_from, mail)?;
+  let builder = Message::builder()
+    .from(from)
+    .to(mailbox(&mail.to_address, mail.maybe_to_name.as_deref())?)
+    .subject(mail.subject.clone());
+  if mail.ics.is_empty() && mail.maybe_html.is_none() {
+    return builder
       .body(mail.text.clone())
       .map_err(|error| MailError::Build(error.to_string()));
   }
-  let method = match mail.method {
-    Method::Request => "REQUEST",
-    Method::Cancel => "CANCEL",
-  };
-  let calendar_type = ContentType::parse(&format!("text/calendar; charset=UTF-8; method={method}"))
-    .map_err(|error| MailError::Build(error.to_string()))?;
   let mut body = MultiPart::alternative().singlepart(
     SinglePart::builder()
       .header(ContentType::TEXT_PLAIN)
@@ -150,16 +146,21 @@ fn build_message(default_from: &Mailbox, mail: &OutgoingMail) -> Result<Message,
         .body(html.clone()),
     );
   }
-  let body = body.singlepart(
-    SinglePart::builder()
-      .header(calendar_type)
-      .header(ContentTransferEncoding::Base64)
-      .body(mail.ics.clone()),
-  );
-  Message::builder()
-    .from(from.clone())
-    .to(mailbox(&mail.to_address, mail.maybe_to_name.as_deref())?)
-    .subject(mail.subject.clone())
+  if !mail.ics.is_empty() {
+    let method = match mail.method {
+      Method::Request => "REQUEST",
+      Method::Cancel => "CANCEL",
+    };
+    let calendar_type = ContentType::parse(&format!("text/calendar; charset=UTF-8; method={method}"))
+      .map_err(|error| MailError::Build(error.to_string()))?;
+    body = body.singlepart(
+      SinglePart::builder()
+        .header(calendar_type)
+        .header(ContentTransferEncoding::Base64)
+        .body(mail.ics.clone()),
+    );
+  }
+  builder
     .multipart(body)
     .map_err(|error| MailError::Build(error.to_string()))
 }
@@ -220,6 +221,26 @@ mod tests {
       raw[calendar..].contains("Content-Transfer-Encoding: base64"),
       "{raw}"
     );
+  }
+
+  #[test]
+  fn a_mail_with_html_and_no_calendar_is_text_and_html() {
+    let from = mailbox("noreply@example.com", None).unwrap();
+    let mail = OutgoingMail {
+      to_address: "gus@example.org".into(),
+      maybe_to_name: None,
+      subject: "Reminder: Planning".into(),
+      text: "Planning".into(),
+      method: Method::Request,
+      ics: String::new(),
+      maybe_html: Some("<b>Planning</b>".into()),
+      maybe_from_name: None,
+      maybe_from_address: None,
+    };
+    let raw = String::from_utf8(build_message(&from, &mail).unwrap().formatted()).unwrap();
+    let plain = raw.find("text/plain").expect("plain part");
+    let html = raw.find("text/html").expect("html part");
+    assert!(plain < html && !raw.contains("text/calendar"), "{raw}");
   }
 
   #[test]

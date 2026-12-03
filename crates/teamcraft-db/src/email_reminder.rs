@@ -142,7 +142,8 @@ impl Database {
     )
     .fetch_one(&mut *tx)
     .await?;
-    if counts.user_pending > i64::from(max_pending) {
+    // Cancelling always works, also for a user above a limit that was lowered.
+    if !reminders.is_empty() && counts.user_pending > i64::from(max_pending) {
       // Dropping the transaction undoes the replacement.
       return Ok(ReplaceEmailRemindersOutcome::LimitReached);
     }
