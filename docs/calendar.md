@@ -181,9 +181,11 @@ the admin console; same rule here).
 
 ### 6.1 Meetings become events
 
-- "New event" and "New meeting" are one editor. An event with invitees or with "Online meeting"
-  ticked creates a meeting record (docs/meetings.md) and carries its `MeetingId`; without either it
-  is a plain event and creates nothing on the server but the (encrypted) event object.
+- Two ways in, one editor: **New meeting** (invitees, online meeting on) and **New event** (a plain
+  appointment, nobody invited). Adding invitees or ticking "Online meeting" turns an event into a
+  meeting, removing both turns it back. A meeting creates a meeting record (docs/meetings.md) and
+  carries its `MeetingId`; a plain event creates nothing on the server but the (encrypted) event
+  object.
 - The meeting record keeps what it has today: title, time, recurrence, invitee list, RSVPs, chat,
   call, guests, lobby, hosts. These stay server-readable as today, because the server sends iMIP
   mail, reminders and start notices for them and lets guests in.
@@ -201,6 +203,28 @@ the admin console; same rule here).
 | Member             | Meeting record, push  | Same record; shows in the personal calendar with Accept / Maybe / Decline; push and gateway event `meeting_update` as today                    |
 | External (e-mail)  | iMIP mail from server | Unchanged: `REQUEST`/`CANCEL` with `invite.ics` and join link; replies through the inbox endpoint. Built-in IMAP reply fetching is later (§13) |
 | Guest of the space | Meeting guest link    | Unchanged; guests can be invited to a meeting but never see a team calendar                                                                    |
+
+#### Picking invitees
+
+- **People of the server** through the one people search of the app (#1536): name, address, role;
+  people one shares spaces or recent chats with first; guests marked as guests. External people by
+  e-mail address in the same field.
+- **Space members as one invitee:** the field offers "Everyone in Space A" for each space the
+  organizer is a member of. It stands for the space's non-guest members *at each occurrence*, not a
+  copy of today's list: people who join the space later get the future occurrences, leavers drop out.
+  Single people and external addresses can be added next to it.
+- **Choosing a team calendar preselects its space:** when the organizer picks "Team calendar B of
+  Space A" as the calendar, "Everyone in Space A" is put into the invitees (removable, decision D9).
+  A meeting in a personal calendar starts with no invitees.
+- Big audiences stay quiet: a space-wide meeting shows up in members' calendars and in the gateway
+  event, but is not pushed as a new invitation to each member (`space_meeting_notifies`, default
+  off); reminders and the start notice go to those who haven't declined, as for any meeting. Answers
+  are optional; the organizer sees counts and the list.
+- The meeting record stores the space as an invitee (`Invitee::SpaceMembers(SpaceId)` next to users and
+  addresses). Its chat's encryption group follows the space's non-guest members like a team
+  calendar's group (§5.2); the organizer's signed invitee list names the space, and member apps
+  check membership against the space's signed roster before they admit or add anybody (crypto review
+  item, e2ee.md §4.6.5 "Meetings").
 
 End-to-end encrypted invitations between members (iTIP messages inside MLS, so the server doesn't
 learn titles of internal-only meetings) are possible later (decision D4); they would need their own
@@ -332,9 +356,19 @@ conflict merge, reminder planning. The shells only draw and schedule what the co
 | Month            | Yes, with event chips and "+n more"                                           | Yes, dots on phones, chips on tablets | Yes, dots on phones, chips on iPad |
 | Calendar list    | Sidebar: personal calendars, then team calendars per space; colour, show/hide | Drawer                                | Sheet                              |
 
-- A "Calendar" area next to the chat (one navigation, polished-UX umbrella #273), lazy-loaded on the
-  web (`areas.rs`) so neither the guest's nor the signed-in first-visit download budget grows
-  (robustness.md, "Performance and resources").
+- **A Calendar entry in the navigation rail** (desktop/web, next to chats and calls; a tab on the
+  phones), opening the calendar as its own area, the way Teams and Outlook do it. One navigation
+  (polished-UX umbrella #273). Lazy-loaded on the web (`areas.rs`) so neither the guest's nor the
+  signed-in first-visit download budget grows (robustness.md, "Performance and resources").
+- **Header of the area:** "Today", previous / next, the shown range ("30 November – 4 December
+  2026") as a date picker, the view switch (day, work week, week, month, agenda; remembered per
+  device), and on the right "Join with a link or code", "Meet now" and the primary **New meeting**
+  with "New event" next to it (§6.1).
+- **Grid:** working hours shown first (from the user's settings, default 08:00–18:00) and scrolled to
+  the current time; a line marks now; today's column is highlighted. Dragging over empty time (or
+  a double click, or Enter on a focused slot) opens a short form with title, time, calendar and
+  "Make it a meeting"; "More" opens the full editor. Events are coloured by calendar; a meeting
+  shows its join button from ten minutes before its start.
 - Today's next events in the sidebar or home ("Next: Meeting A in 10 min, Join").
 - Keyboard: arrow keys move between days and events, `N` new event, `T` today; the grid is a proper
   ARIA grid; screen readers read "Meeting A, Tuesday 10:00 to 11:00, Team calendar B"
@@ -346,6 +380,11 @@ conflict merge, reminder planning. The shells only draw and schedule what the co
 - Title, calendar, start/end or all-day, time zone (default: the user's profile zone; another zone
   per event, e.g. a flight), location, description (Markdown like messages), colour, "Show as"
   (busy, tentative, free), reminders, invitees and "Online meeting" (§6.1).
+- **Calendar first:** the calendar picker sits next to the title and lists the personal calendars and
+  the team calendars of the user's spaces (not for guests). Picking a team calendar preselects
+  "Everyone in Space A" as invitees (§6.2, "Picking invitees").
+- **Invitees** with the people search and the space entries of §6.2, each with its answer; "Find a
+  time" shows everyone's busy times (§6.3) next to the chosen slot.
 - **Recurrence:** daily, weekly (days), monthly (day of month, or "second Tuesday"), yearly, every n,
   ending never / after n / on a date; holidays as in meetings. Imported or CalDAV-written events may
   carry any RFC 5545 rule; the editor shows those as "Custom" and keeps them unless changed.
@@ -393,27 +432,28 @@ conflict merge, reminder planning. The shells only draw and schedule what the co
 | D6 | Who edits an event in a team calendar                                               | Every member (requirement), with a per-calendar option "creator and admins only"                                     |
 | D7 | Free/busy published to the server (§6.3)                                            | On by default (it powers "in a meeting" and "Find a time"); users exclude calendars and events                       |
 | D8 | Remove the CalCraft mirror without a transition (§6.4)                              | Yes; alpha, few users                                                                                                |
+| D9 | Meeting in a team calendar: preselect "Everyone in the space" as invitees (§6.2)    | Yes, removable; no per-member invitation push for space-wide meetings                                                |
 
 ## 13. Milestone and issues
 
 Milestone **Calendar**. Order is the dependency order; 3–5 can run in parallel after 2, the client
 issues after 4.
 
-| #  | Issue                                                                                                                                                                                                      | Depends on |
-|----|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|------------|
-| 1  | Calendar design review: settle D1–D8, finalise this document, crypto review of §5.2                                                                                                                        | –          |
-| 2  | Wire and storage: proto types (`CalendarId`, kinds, protection, payloads, sync API), DB tables and migrations, REST endpoints, `calendar_update` gateway event, limits, permission checks (guests refused) | 1          |
-| 3  | Crypto and groups: personal calendar keys in the key bag; team calendar as an anchored `calendar` conversation of the space's non-guest members; event sealing and signing; leaver and guest removal       | 2          |
-| 4  | Core: event model and iCalendar mapping (evaluate `calcraft-ical`), recurrence and time zones, local store, sync by token, outbox, revision merge, day-layout algorithm, UniFFI exports                    | 2          |
-| 5  | Core: reminder planning for shells; server-held web wake-ups (opt-in)                                                                                                                                      | 4          |
-| 6  | Desktop/web: Calendar area (agenda, day, week, month), event editor with recurrence and time zones, calendar list, lazy chunk, accessibility                                                               | 4          |
-| 7  | Android: calendar screens, editor, reminders via `AlarmManager`                                                                                                                                            | 4, 5       |
-| 8  | iOS: calendar screens, editor, reminders via `UNUserNotificationCenter` (assigned to the Mac/iOS owner)                                                                                                    | 4, 5       |
-| 9  | Meetings as events: one editor, meetings in personal calendars, RSVP in the calendar, occurrence overrides for series; remove the CalCraft mirror and dev stack service                                    | 4, 6       |
-| 10 | Free/busy: busy records, server-side expansion, "in a meeting" from them, "Find a time" in the editor, policy                                                                                              | 4, 9       |
-| 11 | CalDAV: `/dav/` for server-readable calendars, discovery, sync-collection, app passwords with scopes, protection switch with signed statement, fuzz targets                                                | 3, 4       |
-| 12 | Admin and compliance: console for team calendars, policies, CalDAV tokens, audit log, export `.ics`, retention, vault membership, leaver sequence                                                          | 3, 11      |
-| 13 | User and admin guide pages; acceptance tests across devices                                                                                                                                                | 6–12       |
+| #  | Issue                                                                                                                                                                                                                                                        | Depends on |
+|----|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|------------|
+| 1  | Calendar design review: settle D1–D8, finalise this document, crypto review of §5.2                                                                                                                                                                          | –          |
+| 2  | Wire and storage: proto types (`CalendarId`, kinds, protection, payloads, sync API), DB tables and migrations, REST endpoints, `calendar_update` gateway event, limits, permission checks (guests refused)                                                   | 1          |
+| 3  | Crypto and groups: personal calendar keys in the key bag; team calendar as an anchored `calendar` conversation of the space's non-guest members; event sealing and signing; leaver and guest removal                                                         | 2          |
+| 4  | Core: event model and iCalendar mapping (evaluate `calcraft-ical`), recurrence and time zones, local store, sync by token, outbox, revision merge, day-layout algorithm, UniFFI exports                                                                      | 2          |
+| 5  | Core: reminder planning for shells; server-held web wake-ups (opt-in)                                                                                                                                                                                        | 4          |
+| 6  | Desktop/web: Calendar entry in the rail, area with header (Today, range, views, Meet now, New meeting / New event), agenda, day, work week, week, month, quick create, event editor with recurrence and time zones, calendar list, lazy chunk, accessibility | 4          |
+| 7  | Android: calendar screens, editor, reminders via `AlarmManager`                                                                                                                                                                                              | 4, 5       |
+| 8  | iOS: calendar screens, editor, reminders via `UNUserNotificationCenter` (assigned to the Mac/iOS owner)                                                                                                                                                      | 4, 5       |
+| 9  | Meetings as events: one editor, invitees by people search and "Everyone in Space A" (`Invitee::SpaceMembers`), meetings in personal calendars, RSVP in the calendar, occurrence overrides for series; remove the CalCraft mirror and dev stack service       | 4, 6       |
+| 10 | Free/busy: busy records, server-side expansion, "in a meeting" from them, "Find a time" in the editor, policy                                                                                                                                                | 4, 9       |
+| 11 | CalDAV: `/dav/` for server-readable calendars, discovery, sync-collection, app passwords with scopes, protection switch with signed statement, fuzz targets                                                                                                  | 3, 4       |
+| 12 | Admin and compliance: console for team calendars, policies, CalDAV tokens, audit log, export `.ics`, retention, vault membership, leaver sequence                                                                                                            | 3, 11      |
+| 13 | User and admin guide pages; acceptance tests across devices                                                                                                                                                                                                  | 6–12       |
 
 Later (milestone after Calendar): import of `.ics` files and from another CalDAV server (CalCraft's
 `migrate` code), read-only `webcal` subscriptions to external calendars, the phones' system calendars
