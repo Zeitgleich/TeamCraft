@@ -102,6 +102,7 @@ const ENTRIES: &[(SettingsTab, &str)] = &[
   (SettingsTab::Devices, "settings-device-others"),
   (SettingsTab::Devices, "settings-device-link"),
   (SettingsTab::Devices, "settings-device-sign-out-others"),
+  (SettingsTab::Devices, "settings-app-passwords"),
   (SettingsTab::Security, "security-backup-title"),
   (SettingsTab::Security, "security-recovery-row"),
   (SettingsTab::Security, "security-verify"),
@@ -207,6 +208,7 @@ mod tests {
   fn every_entry_has_an_element_to_jump_to() {
     let sources = [
       include_str!("settings_account.rs"),
+      include_str!("settings_app_passwords.rs"),
       include_str!("settings_calendar.rs"),
       include_str!("settings_color_theme.rs"),
       include_str!("settings_data_export.rs"),

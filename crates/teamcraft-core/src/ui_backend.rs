@@ -3500,6 +3500,10 @@ impl<S: LocalStore> ChatBackend for CoreChatBackend<S> {
     ))
   }
 
+  fn calendar_access_rules(&self) -> teamcraft_client_api::calendar::access::CalendarAccessRules {
+    crate::workspace::calendar_access_rules(&self.store).unwrap_or_default()
+  }
+
   fn next_calendar_reminders(
     &self,
     now_ms: TimestampMs,

@@ -15,6 +15,9 @@ struct CalendarListView: View {
 
   @State private var maybeConfirming: CalendarInfo?
   @State private var maybeColoring: CalendarInfo?
+  /// "Connect a calendar app" (§7.2): for every calendar (empty ID) or one.
+  @State private var maybeConnecting: ConnectTarget?
+  @State private var maybeEncrypting: CalendarInfo?
   /// Names for the protection notice ("Space admin A made this calendar readable").
   @State private var userNames: [String: String] = [:]
 
@@ -33,6 +36,7 @@ struct CalendarListView: View {
         }
       }
       Section {
+        Button("calendar_connect_entry", systemImage: "iphone.and.arrow.forward") { maybeConnecting = ConnectTarget(maybeCalendarId: nil) }
         Button("calendar_list_refresh", systemImage: "arrow.clockwise") {
           Task { await model.calendarCommand(.refresh) }
         }
@@ -62,6 +66,21 @@ struct CalendarListView: View {
       Button("cancel", role: .cancel) {}
     } message: { calendar in
       Text("calendar_readable_keep_text \(calendarName(calendar))")
+    }
+    .sheet(item: $maybeConnecting) { target in
+      CalendarConnectView(maybeCalendarId: target.maybeCalendarId, spaceNames: store.spaceNames)
+    }
+    .alert(
+      "calendar_encrypt_question",
+      isPresented: Binding(get: { maybeEncrypting != nil }, set: { if !$0 { maybeEncrypting = nil } }),
+      presenting: maybeEncrypting
+    ) { calendar in
+      Button("calendar_encrypt_confirm", role: .destructive) {
+        Task { await model.calendarCommand(.setProtection(calendarId: calendar.id, isReadable: false)) }
+      }
+      Button("cancel", role: .cancel) {}
+    } message: { _ in
+      Text("calendar_encrypt_consequences")
     }
     .sheet(item: $maybeColoring) { calendar in
       ColorChoiceSheet(calendar: calendar, selected: calendar.maybeColor) { maybeColor in
@@ -97,7 +116,21 @@ struct CalendarListView: View {
       onNotify: { isOn in
         guard let settings = store.maybeSettings else { return }
         Task { await store.save(settings.withNotifiesChanges(calendar.id, isOn), model) }
-      })
+      },
+      onKeepPrivate: { isOn in
+        guard let settings = store.maybeSettings else { return }
+        Task { await store.save(settings.withFreeBusyExcluded(calendar.id, isOn), model) }
+      },
+      onConnect: { maybeConnecting = ConnectTarget(maybeCalendarId: calendar.id) },
+      onEncrypt: canEncryptAgain(calendar) ? { maybeEncrypting = calendar } : nil)
+  }
+
+  /// Who made a team calendar readable may encrypt it again, besides its managers (§7.2).
+  private func canEncryptAgain(_ calendar: CalendarInfo) -> Bool {
+    guard !calendar.isEncrypted else { return false }
+    if calendar.canManage { return true }
+    guard let notice = calendar.maybeProtectionNotice, notice.isReadable, let changedBy = notice.maybeChangedBy else { return false }
+    return changedBy == model.maybeUserId
   }
 
   /// Show/hide and the own colour are the user's synced settings (`CalendarLook`, §10.4).
@@ -116,6 +149,9 @@ private struct CalendarListRow: View {
   let onColor: () -> Void
   let onConfirm: () -> Void
   let onNotify: (Bool) -> Void
+  let onKeepPrivate: (Bool) -> Void
+  let onConnect: () -> Void
+  let onEncrypt: (() -> Void)?
 
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
@@ -151,7 +187,12 @@ private struct CalendarListRow: View {
         .accessibilityLabel(Text("calendar_color_change \(calendarName(calendar))"))
       }
       if let notice = calendar.maybeProtectionNotice {
-        Text(noticeKey(notice)).font(.app(.footnote)).foregroundStyle(Theme.textMuted)
+        // Who and when (§7.2).
+        HStack(spacing: 4) {
+          Text(noticeKey(notice))
+          Text(verbatim: "· " + Date(timeIntervalSince1970: Double(notice.atMs) / 1000).formatted(.relative(presentation: .named)))
+        }
+        .font(.app(.footnote)).foregroundStyle(Theme.textMuted)
       }
       // Only a device restored from a backup alone asks, once (§5.1, case 4).
       if calendar.needsReadableConfirmation {
@@ -166,6 +207,21 @@ private struct CalendarListRow: View {
         )
         .font(.app(.footnote))
       }
+      // "Keep private" (§6.3): colleagues don't see busy times from this calendar.
+      if let settings = maybeSettings {
+        Toggle(
+          "calendar_keep_private",
+          isOn: Binding(get: { settings.isFreeBusyExcluded(calendar.id) }, set: { onKeepPrivate($0) })
+        )
+        .font(.app(.footnote))
+      }
+      HStack {
+        Button("calendar_use_in_app", action: onConnect).buttonStyle(.borderless)
+        if let onEncrypt {
+          Button("calendar_encrypt_again", action: onEncrypt).buttonStyle(.borderless)
+        }
+      }
+      .font(.app(.subheadline))
     }
   }
 
@@ -244,4 +300,11 @@ private struct ColorChoiceSheet: View {
       }
     }
   }
+}
+
+/// Which calendars the connect sheet is for: all (nil) or one.
+struct ConnectTarget: Identifiable, Equatable {
+  let maybeCalendarId: String?
+
+  var id: String { maybeCalendarId ?? "" }
 }

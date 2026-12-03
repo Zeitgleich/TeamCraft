@@ -110,6 +110,7 @@ fun CalendarSettingsPage(viewModel: MainViewModel) {
       )
     }
   }
+  AppPasswordsSection(viewModel, defaultName = stringResource(R.string.calendar_default_name))
   maybeEditingHour?.let { isStart ->
     val current = minuteTime(if (isStart) settings.workStartMinute else settings.workEndMinute)
     val state = rememberTimePickerState(initialHour = current.hour, initialMinute = current.minute)

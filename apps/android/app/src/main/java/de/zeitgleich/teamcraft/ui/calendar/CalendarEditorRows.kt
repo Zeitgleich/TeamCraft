@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import de.zeitgleich.teamcraft.R
 import de.zeitgleich.teamcraft.core.CalendarInfo
 import de.zeitgleich.teamcraft.core.CalendarSettings
+import de.zeitgleich.teamcraft.core.MinuteSpan
 import de.zeitgleich.teamcraft.core.REPEAT_CUSTOM
 import de.zeitgleich.teamcraft.core.REPEAT_PRESETS
 import de.zeitgleich.teamcraft.core.RepeatCustom
@@ -144,6 +145,15 @@ internal fun EditorRows(
   }
   HorizontalDivider()
   if (form.isTask) TaskTimeRows(form, errors, focus, isEnabled, change) else EventTimeRows(form, errors, focus, isEnabled, meeting?.takeIf { isMeeting }, change)
+  // "Find a time" (§6.3): with people invited, for a timed meeting.
+  val invitees = meeting?.takeIf { isMeeting }?.form?.inviteeUserIds.orEmpty()
+  if (!form.isTask && !form.isAllDay && invitees.isNotEmpty() && isEnabled) {
+    val startMinute = form.start.hour * 60 + form.start.minute
+    val chosen = form.lengthMinutes?.takeIf { it > 0 && form.end.toLocalDate() == form.start.toLocalDate() }?.let { MinuteSpan(startMinute, startMinute + it.toInt()) }
+    FindTimeSection(viewModel, form.start.toLocalDate(), form.zone, chosen, invitees, maybeSettings) { minute ->
+      change(form.startingAt(form.start.toLocalDate().atTime(minute / 60, minute % 60)))
+    }
+  }
   HorizontalDivider()
   if (isMeeting && meeting != null) {
     RepeatSection(meeting.form, meeting.isSavedSeries, meeting::errorOf, meeting.focus, !isEnabled, meeting.change)

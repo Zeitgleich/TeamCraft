@@ -1052,6 +1052,10 @@ impl<C: ChatBackend + 'static> ChatBackend for Hybrid<C> {
     self.chat.space_pending_removals(space)
   }
 
+  fn calendar_access_rules(&self) -> teamcraft_client_api::calendar::access::CalendarAccessRules {
+    self.chat.calendar_access_rules()
+  }
+
   fn calendar_conflicts(&self) -> Vec<teamcraft_client_api::calendar::view::ConflictNotice> {
     self.chat.calendar_conflicts()
   }

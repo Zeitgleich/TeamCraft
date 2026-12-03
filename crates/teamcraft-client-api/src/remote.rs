@@ -2329,6 +2329,8 @@ pub enum ChatQuery {
   SpacePendingRemovals {
     space: SpaceId,
   },
+  /// [`ChatBackend::calendar_access_rules`].
+  CalendarAccessRules,
   /// [`ChatBackend::next_calendar_reminders`].
   CalendarReminders {
     now_ms: TimestampMs,
@@ -2623,6 +2625,9 @@ pub enum ChatAnswer {
   SpacePendingRemovals {
     users: Vec<UserId>,
   },
+  CalendarAccessRules {
+    rules: crate::calendar::access::CalendarAccessRules,
+  },
   Unsupported,
 }
 
@@ -2656,6 +2661,9 @@ impl ChatQuery {
       },
       Self::SpacePendingRemovals { space } => ChatAnswer::SpacePendingRemovals {
         users: backend.space_pending_removals(space),
+      },
+      Self::CalendarAccessRules => ChatAnswer::CalendarAccessRules {
+        rules: backend.calendar_access_rules(),
       },
       Self::CalendarReminders {
         now_ms,

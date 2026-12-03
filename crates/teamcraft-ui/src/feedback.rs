@@ -217,6 +217,7 @@ pub fn failure_message_key(failure: &ActionFailure) -> &'static str {
       ErrorCode::AttachmentNotFound => "error-attachment-gone",
       ErrorCode::Unavailable | ErrorCode::Internal => "error-server-trouble",
       ErrorCode::Conflict | ErrorCode::EpochConflict | ErrorCode::VersionConflict => "error-conflict",
+      ErrorCode::CaldavNotAllowed => "error-caldav-not-allowed",
       ErrorCode::GuestDmNotAllowed => "error-guest-dm-not-allowed",
       ErrorCode::RecoveryPassphraseNotAllowed => "error-recovery-passphrase-not-allowed",
       ErrorCode::AvatarFromIdentityProvider => "profile-avatar-from-provider",

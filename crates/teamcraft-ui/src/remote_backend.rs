@@ -3030,6 +3030,13 @@ impl ChatBackend for RemoteChat {
     }
   }
 
+  fn calendar_access_rules(&self) -> teamcraft_client_api::calendar::access::CalendarAccessRules {
+    match self.ask(ChatQuery::CalendarAccessRules) {
+      Some(ChatAnswer::CalendarAccessRules { rules }) => rules,
+      _ => teamcraft_client_api::calendar::access::CalendarAccessRules::default(),
+    }
+  }
+
   fn calendar_conflicts(&self) -> Vec<teamcraft_client_api::calendar::view::ConflictNotice> {
     match self.ask(ChatQuery::CalendarSettings) {
       Some(ChatAnswer::CalendarSettings { conflicts, .. }) => conflicts,

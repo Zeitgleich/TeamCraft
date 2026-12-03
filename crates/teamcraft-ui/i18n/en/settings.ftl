@@ -704,6 +704,22 @@ settings-device-this = This device
 settings-device-others = Other devices
 settings-device-active-now = Active now
 settings-device-no-others = You are signed in on this device only.
+settings-app-passwords = App passwords
+settings-app-passwords-hint = Passwords and links you made for calendar apps. Each one reaches only the calendars it names; revoke the ones you no longer use.
+settings-app-passwords-loading = Loading app passwords…
+settings-app-passwords-failed = The app passwords couldn't be loaded.
+settings-app-passwords-empty = You haven't connected a calendar app yet.
+settings-app-passwords-password = App password
+settings-app-passwords-link = Subscribe link
+settings-app-passwords-calendars = { $count ->
+    [one] One calendar
+   *[other] { $count } calendars
+}
+settings-app-passwords-created = Made { $when }
+settings-app-passwords-last-used = last used { $when }
+settings-app-passwords-never-used = never used
+settings-app-passwords-revoke = Revoke
+settings-app-passwords-revoke-question = Revoke “{ $name }”? The app using it can't reach your calendars any more.
 settings-device-sign-out-question = Sign out { $name }? It can no longer read your messages.
 settings-device-sign-out-others = Sign out all other devices
 settings-device-sign-out-others-confirm = { $count ->

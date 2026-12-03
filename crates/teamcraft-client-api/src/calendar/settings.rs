@@ -82,6 +82,9 @@ pub struct CalendarLook {
   /// ID: the server isn't told which calendar a busy time comes from.
   #[serde(rename = "busy_source")]
   pub maybe_busy_source: Option<String>,
+  /// The one-time notice "Calendar apps need the server to read this calendar" was shown and
+  /// confirmed (docs/calendar.md §7.2): later app passwords for it switch it without asking.
+  pub has_seen_caldav_notice: bool,
 }
 
 impl Default for CalendarSettings {
@@ -285,6 +288,7 @@ mod tests {
         notifies_changes: true,
         is_free_busy_excluded: true,
         maybe_busy_source: Some("b-0123456789abcdef".to_owned()),
+        has_seen_caldav_notice: true,
       },
     );
     settings.maybe_second_time_zone = Some("America/New_York".to_owned());

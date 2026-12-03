@@ -13,6 +13,7 @@ For the people who install and run TeamCraft. Start with the installation overvi
 | [Security policy](security-policy.md)                 | `admin_self_join`, recovery, history, retention                       |
 | [Integrations and the bridge](integrations-bridge.md) | Put logs and webhooks into encrypted channels                         |
 | [Meetings](meetings.md)                               | Mail, RSVP, guest lobby, space-wide meetings                          |
+| [Calendars](calendars.md)                             | Calendar rules, limits, CalDAV, team calendars, leavers               |
 | [Calls and the SFU](calls-sfu.md)                     | Run the media server and rotate keys                                  |
 | [Push](push.md)                                       | Web Push (VAPID); APNs and FCM status                                 |
 | [Backups and upgrades](backups-upgrades.md)           | Back up, restore, upgrade ([docs/operations.md](../../operations.md)) |

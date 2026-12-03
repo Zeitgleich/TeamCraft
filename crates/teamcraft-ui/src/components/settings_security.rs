@@ -15,6 +15,7 @@ use crate::clock::{format_relative, now_ms};
 use crate::components::icons::{Icon, IconName};
 use crate::components::pending_button::PendingButton;
 use crate::components::recovery_kit_setup::RecoveryKitSetup;
+use crate::components::settings_app_passwords::AppPasswordsCard;
 use crate::components::settings_rows::{
   ListFilter, MAX_LIST_ENTRIES, SelectRow, SettingRow, SettingsCard, SwitchRow, matches_filter, row_id,
   slug_options,
@@ -114,6 +115,10 @@ pub fn DevicesSection() -> impl IntoView {
         </Show>
       </div>
     </SettingsCard>
+    // App passwords for calendar apps (docs/calendar.md §7.2); a guest has no calendar of their own.
+    <Show when=move || !crate::channel_access::is_guest(state) fallback=|| ()>
+      <AppPasswordsCard />
+    </Show>
   }
 }
 

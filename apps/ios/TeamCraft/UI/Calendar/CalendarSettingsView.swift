@@ -19,6 +19,7 @@ struct CalendarSettingsView: View {
         viewsSection(settings)
         newSection(settings)
       }
+      AppPasswordsSection()
     }
     .navigationTitle("calendar_settings_title")
     .navigationBarTitleDisplayMode(.inline)

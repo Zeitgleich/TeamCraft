@@ -303,3 +303,76 @@ calendar-invitation-answer = Your answer
 calendar-answer-accept = Accept
 calendar-answer-maybe = Maybe
 calendar-answer-decline = Decline
+
+## Calendar apps (docs/calendar.md §7.2) and keeping busy times private (§6.3)
+calendar-keep-private = Keep private
+calendar-keep-private-hint = Colleagues don't see when you're busy from this calendar.
+calendar-use-in-app = Use in another app…
+calendar-connect-entry = Connect a calendar app…
+calendar-connect-title = Connect a calendar app
+calendar-connect-one-title = Use in another app
+calendar-connect-made-title = Your new app password
+calendar-connect-intro = Calendar apps like Thunderbird, Apple Calendar, DAVx5 or Outlook with a CalDAV add-in can show and change your calendars. They can't use your sign-in, so each app gets its own password.
+calendar-connect-unavailable = Calendar apps can't be connected from here.
+calendar-connect-forbidden = Your organization doesn't allow calendar apps.
+calendar-connect-name = Device name
+calendar-connect-name-example = Thunderbird on my laptop
+calendar-connect-name-hint = So you can tell your app passwords apart and revoke the right one.
+calendar-connect-kind = What to make
+calendar-connect-kind-password = An app password
+calendar-connect-kind-link = A read-only subscribe link
+calendar-connect-link-warning = Anyone who has the link can read this calendar. Revoke it in Settings > Devices if it gets out.
+calendar-connect-access = Access
+calendar-connect-read-write = Read and change
+calendar-connect-read-only = Read only
+calendar-connect-calendars = Calendars
+calendar-connect-none-included = None of these calendars can be used in calendar apps.
+calendar-connect-encrypted = Left out because they are end-to-end encrypted and only their owner can make them readable.
+calendar-connect-not-allowed = Left out because your organization doesn't allow calendar apps for them.
+calendar-connect-make = Make app password
+calendar-connect-make-link = Make subscribe link
+calendar-connect-error-name = Name the device or app this password is for.
+calendar-connect-error-name-long = Use at most 100 characters.
+calendar-connect-error-calendars = None of these calendars can be used in calendar apps.
+calendar-connect-once = Copy the password for “{ $name }” now: it is shown only this once. If it gets lost, make a new one.
+calendar-connect-link-once = Copy the link for “{ $name }” now: it is shown only this once.
+calendar-connect-server = Server address
+calendar-connect-username = Username
+calendar-connect-password = Password
+calendar-connect-link = Subscribe link
+calendar-connect-qr-hint = On a phone, scan this with DAVx5: it fills in the server and the username. Then paste the password.
+calendar-connect-calendar-urls = Addresses of single calendars
+calendar-connect-calendar-url = Calendar address
+calendar-connect-hints = In your app
+calendar-connect-hint-thunderbird = Thunderbird: New Calendar > On the Network, enter the username and the server address.
+calendar-connect-hint-apple = Apple Calendar: Settings > Accounts > Add Account > Other CalDAV Account, choose Manual.
+calendar-connect-hint-davx5 = DAVx5: scan the code, or log in with URL and username.
+calendar-connect-hint-outlook = Outlook: install a CalDAV add-in, then add the server address.
+calendar-connect-switched = Encrypted end to end now; made readable by the server for calendar apps when you continue:
+calendar-connect-notice-title = Readable by the server
+calendar-connect-notice = Calendar apps need the server to read “{ $name }”. It will be readable by the server from now on.
+calendar-connect-notice-team = The server can then read and change this whole calendar, including the other members' entries.
+calendar-connect-notice-more = More
+calendar-connect-notice-confirm = Make readable and continue
+calendar-connect-back = Back
+calendar-connect-switching = Making the calendars readable…
+calendar-connect-making = Making the app password…
+calendar-connect-done = Done
+
+## Find a time (docs/calendar.md §6.3)
+calendar-find-time = Find a time
+calendar-find-time-loading = Looking up busy times…
+calendar-find-time-failed = Busy times couldn't be loaded. The grid shows none.
+calendar-find-time-you = You
+calendar-find-time-row = { $count ->
+    [0] { $name }: free all day
+    [one] { $name }: busy once
+   *[other] { $name }: busy { $count } times
+}
+calendar-find-time-truncated = Later busy times may be missing.
+calendar-find-time-free = Everyone is free at:
+calendar-find-time-none-free = Nobody's shared times leave a free slot this day.
+calendar-find-time-busy = Busy
+calendar-find-time-tentative = Tentative
+calendar-find-time-away = Out of office
+calendar-find-time-working = Your working hours
