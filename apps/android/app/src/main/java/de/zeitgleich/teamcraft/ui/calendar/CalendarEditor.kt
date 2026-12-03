@@ -182,7 +182,7 @@ fun CalendarEditorSheet(
         found.maybeFirst?.let { focus[it]?.requestFocus() }
         return@launch
       }
-      val isTeam = calendars.firstOrNull { it.id == calendarId }?.isTeam == true
+      val isTeam = calendars.firstOrNull { it.id == calendarId }?.isShared == true
       val initialReminders = maybeInitial?.reminderMinutes.orEmpty()
       // On a team calendar the reminders are the user's own choice, not a change of the shared entry (§8).
       val shared = if (isTeam && details != null) maybeDraft.copy(reminderMinutes = details.draft.reminderMinutes) else maybeDraft

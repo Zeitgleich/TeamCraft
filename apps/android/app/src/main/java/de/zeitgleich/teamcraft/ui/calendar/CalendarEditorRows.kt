@@ -721,7 +721,7 @@ private fun MoreOptions(
           FilterChip(selected = form.priority == value, onClick = { change(form.copy(priority = value)) }, label = { Text(stringResource(label)) }, enabled = isEnabled)
         }
       }
-      if (calendars.firstOrNull { it.id == form.calendarId }?.isTeam == true) {
+      if (calendars.firstOrNull { it.id == form.calendarId }?.isShared == true) {
         OptionTitle(R.string.calendar_editor_assignees)
         // The space's members only would need the space's roster here; the server refuses others (§4.3).
         PeoplePicker(

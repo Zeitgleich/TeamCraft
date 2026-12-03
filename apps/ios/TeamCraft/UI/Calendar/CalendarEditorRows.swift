@@ -536,7 +536,7 @@ private struct MoreOptions: View {
       Text("calendar_priority_medium").tag(5)
       Text("calendar_priority_low").tag(9)
     }
-    if calendars.first(where: { $0.id == form.maybeCalendarId })?.isTeam == true {
+    if calendars.first(where: { $0.id == form.maybeCalendarId })?.isShared == true {
       // The space's members only would need the space's roster here; the server refuses others (§4.3).
       NavigationLink {
         PeoplePicker(picked: $form.assignees)

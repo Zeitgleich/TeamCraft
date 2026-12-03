@@ -317,7 +317,7 @@ struct CalendarEditorView: View {
         refuse(found)
         return
       }
-      let isTeam = data.byId[calendarId]?.isTeam == true
+      let isTeam = data.byId[calendarId]?.isShared == true
       // On a team calendar the reminders are the user's own choice, not a change of the shared entry (§8).
       if isTeam, let details = maybeDetails { draft.reminderMinutes = details.draft.reminderMinutes }
       draft.maybeMeeting = maybeMeetingId ?? maybeDetails?.draft.maybeMeeting
