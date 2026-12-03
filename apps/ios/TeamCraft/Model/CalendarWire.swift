@@ -55,6 +55,10 @@ struct CalendarInfo: Decodable, Equatable, Identifiable, Sendable {
   }
 
   var isTeam: Bool { scope.kind == "team" }
+  /// A whole-team calendar of the workspace (docs/calendar.md §4.2a).
+  var isWorkspace: Bool { scope.kind == "workspace" }
+  /// Shared with others (a space's or the whole team's): change notices, the edit rule.
+  var isShared: Bool { isTeam || isWorkspace }
   var isEncrypted: Bool { protection == "encrypted" }
   var needsReadableConfirmation: Bool { protection == "server_readable_unconfirmed" }
   var isWaiting: Bool { isWaitingForAccess == true }

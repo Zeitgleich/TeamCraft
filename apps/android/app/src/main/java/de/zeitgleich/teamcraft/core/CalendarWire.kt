@@ -33,8 +33,15 @@ data class CalendarInfo(
 ) {
   val isTeam: Boolean get() = scope.kind == SCOPE_TEAM
 
+  /** A whole-team calendar of the workspace (docs/calendar.md §4.2a). */
+  val isWorkspace: Boolean get() = scope.kind == SCOPE_WORKSPACE
+
+  /** Shared with others (a space's or the whole team's): change notices, the edit rule. */
+  val isShared: Boolean get() = isTeam || isWorkspace
+
   companion object {
     const val SCOPE_TEAM = "team"
+    const val SCOPE_WORKSPACE = "workspace"
     const val PROTECTION_ENCRYPTED = "encrypted"
     const val PROTECTION_READABLE = "server_readable"
     const val PROTECTION_UNCONFIRMED = "server_readable_unconfirmed"
