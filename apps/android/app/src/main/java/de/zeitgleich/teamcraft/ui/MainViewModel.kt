@@ -84,6 +84,7 @@ import de.zeitgleich.teamcraft.core.PermalinkTarget
 import de.zeitgleich.teamcraft.core.PickedFile
 import de.zeitgleich.teamcraft.core.PickedMotion
 import de.zeitgleich.teamcraft.core.SearchHit
+import de.zeitgleich.teamcraft.core.StoreChanges
 import de.zeitgleich.teamcraft.core.TypingPlace
 import de.zeitgleich.teamcraft.push.UnifiedPushBackend
 import de.zeitgleich.teamcraft.push.UnifiedPushStatus
@@ -113,7 +114,6 @@ import uniffi.teamcraft_ffi.CheckedServer
 import uniffi.teamcraft_ffi.ConnectionState
 import uniffi.teamcraft_ffi.ConversationItem
 import uniffi.teamcraft_ffi.ConversationKind
-import uniffi.teamcraft_ffi.ConversationRevision
 import uniffi.teamcraft_ffi.CreateOutcome
 import de.zeitgleich.teamcraft.ui.forms.AddPeopleFailure
 import de.zeitgleich.teamcraft.ui.forms.CreateResult
@@ -270,8 +270,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
   val appState: StateFlow<AppState> = state
   val isBusy: StateFlow<Boolean> = busy
-  /** Increments on every store change; screens re-read when it changes. */
-  val changeCount: StateFlow<Long> = graph.core.changeCount
+  /**
+   * The store's changes, scoped for each reader (#2533): a screen of one conversation follows
+   * [StoreChanges.conversation], one of what every screen shows [StoreChanges.shared], and only
+   * readers of what the core keeps in memory (the chat list, typing, calls) every change.
+   */
+  val storeChanges: StoreChanges = graph.core.storeChanges
 
   /** Moves when the user's meetings changed or the app came back (#2258): the meeting screens read again then. */
   val meetingsChanges: StateFlow<Long> = graph.meetingWatch.meetingsChanges
@@ -279,7 +283,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   /** The chat features over the core's JSON bridge. */
   val chat = ChatClient(
     ::deletedUserName,
-    maybeChanges = { graph.core.changeCount.value },
+    maybeChanges = { storeChanges.any.value },
     generation = { graph.core.accountGeneration.value },
   ) { graph.core.core() }
   private val failures = MutableStateFlow<Int?>(null)
@@ -420,11 +424,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
       }
     }
     viewModelScope.launch(Dispatchers.IO) { MediaDraftStore.sweep(getApplication(), System.currentTimeMillis()) }
-    viewModelScope.launch { graph.core.changeCount.collect { isStartCacheStale = true } }
+    viewModelScope.launch { storeChanges.any.collect { isStartCacheStale = true } }
     // A refused queued action (deleting a channel or space, …) shows like any failed action (#2242).
     viewModelScope.launch { graph.core.commandFailures.collect { failures.value = commandFailureText(it) } }
     viewModelScope.launch {
-      graph.core.changeCount.collectLatest {
+      storeChanges.any.collectLatest {
         while (true) {
           refreshTyping()
           if (typingPlacesState.value.isEmpty()) break
@@ -432,7 +436,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
       }
     }
-    viewModelScope.launch(Dispatchers.IO) { graph.core.changeCount.collect { dropDraftsOfDroppedConversations() } }
+    viewModelScope.launch(Dispatchers.IO) { storeChanges.any.collect { dropDraftsOfDroppedConversations() } }
     ProcessLifecycleOwner.get().lifecycle.addObserver(startCacheOnLeave)
     refresh()
     retryServerWhenOnline()
@@ -935,19 +939,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
   /** How far the first sync of a newly set up device is; `null` when none runs. */
   suspend fun firstSync(): FirstSyncItem? = read { firstSync() }
-
-  /**
-   * Where what [conversationId]'s screen reads stands (#2533): it reads again only when this moved.
-   * `null` when the core can't tell now (opening, stopped): the screen reads again then.
-   */
-  suspend fun conversationRevision(conversationId: String): ConversationRevision? =
-    try {
-      graph.core.core().conversationRevision(conversationId)
-    } catch (failure: CancellationException) {
-      throw failure
-    } catch (failure: Exception) {
-      null
-    }
 
   /** How far conversations waiting for message keys have caught up (issue #888); `null` while none waits. */
   suspend fun keyCatchUp(): KeyCatchUpItem? = read { keyCatchUp() }
@@ -2012,13 +2003,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
   /**
    * The app shows what the store holds before the core's client opened. Should that find the store
-   * unreadable after all, the core says so on the next change (issue #414).
+   * unreadable after all, the core says so on the next change (issue #414). Asked on every change
+   * with a getter over memory (#2533): the account's state was a read on the store's lane each time.
    */
   private fun leaveWhenStoreTurnsUnreadable() = viewModelScope.launch {
-    changeCount.collect {
+    storeChanges.any.collect {
       if (state.value !is AppState.Ready) return@collect
-      val maybeAccount = runCatching { graph.core.core().accountState() }.getOrNull()
-      if (maybeAccount is AccountState.StoreUnreadable) state.value = AppState.StoreUnreadable(maybeAccount.problem)
+      val maybeProblem = try {
+        graph.core.core().storeProblem()
+      } catch (failure: CancellationException) {
+        throw failure
+      } catch (failure: Exception) {
+        // Signed out or another account meanwhile: nothing to leave for.
+        null
+      }
+      if (maybeProblem != null) state.value = AppState.StoreUnreadable(maybeProblem)
     }
   }
 

@@ -302,7 +302,7 @@ fun ChatListScreen(
     ProcessLifecycleOwner.get().lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
       // Every read finishes before the next starts: while syncing, changes come faster than a full
       // pass over all conversations, and restarting on each would never show the previews.
-      viewModel.changeCount.collect {
+      viewModel.storeChanges.any.collect {
         viewModel.refreshChatList(accountUserId)
         maybeFirstSync = viewModel.firstSync()
         joinRequests = viewModel.joinRequests.list()

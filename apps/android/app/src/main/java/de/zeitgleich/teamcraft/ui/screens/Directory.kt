@@ -149,7 +149,7 @@ fun DirectoryContent(
   modifier: Modifier = Modifier,
   contentPadding: PaddingValues = PaddingValues(),
 ) {
-  val changes by viewModel.changeCount.collectAsState()
+  val changes by viewModel.storeChanges.any.collectAsState()
   var snapshot by remember { mutableStateOf<ChatSnapshot?>(null) }
   LaunchedEffect(changes) { viewModel.readChat { snapshot() }?.let { snapshot = it } }
   val isGuest = snapshot?.me?.isGuest == true

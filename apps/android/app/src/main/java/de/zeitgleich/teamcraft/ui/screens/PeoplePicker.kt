@@ -44,6 +44,7 @@ import de.zeitgleich.teamcraft.ui.presenceLabel
 import de.zeitgleich.teamcraft.ui.presenceOf
 import de.zeitgleich.teamcraft.ui.theme.Spacing
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 
 /** How long the picker waits after a keystroke before it asks the directory. */
 private const val SEARCH_PAUSE_MS = 250L
@@ -62,14 +63,15 @@ internal enum class PickMode {
 
 /**
  * The one people picker of the app (#1534): a search over the directory through the core
- * (`ChatClient.searchPeople`), the same everywhere people are picked. [search] runs again on
- * [changes], since the server's directory answers as a change. People in [excluded] aren't
- * offered; picked people stay on top while the search changes.
+ * (`ChatClient.searchPeople`), the same everywhere people are picked. [search] runs again on every
+ * value of [changes] (the store's changes: the server's directory answers as a change), collected,
+ * not read as state, so the sheet redraws only when the answer differs (#2533). People in
+ * [excluded] aren't offered; picked people stay on top while the search changes.
  */
 @Composable
 internal fun PeoplePicker(
   search: suspend (String) -> List<User>?,
-  changes: Long,
+  changes: Flow<*>,
   picked: List<String>,
   onPick: (User) -> Unit,
   modifier: Modifier = Modifier,
@@ -84,7 +86,7 @@ internal fun PeoplePicker(
   var known by remember { mutableStateOf(mapOf<String, User>()) }
   LaunchedEffect(changes, query) {
     if (query.isNotEmpty()) delay(SEARCH_PAUSE_MS)
-    search(query.trim())?.let { found -> maybeFound = found }
+    changes.collect { search(query.trim())?.let { found -> maybeFound = found } }
   }
   val found = maybeFound.orEmpty().filter { it.id !in excluded }
   val shown = picked.mapNotNull { id -> found.firstOrNull { it.id == id } ?: known[id] } + found.filter { it.id !in picked }

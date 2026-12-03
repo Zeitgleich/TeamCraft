@@ -18,7 +18,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -37,6 +36,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import de.zeitgleich.teamcraft.R
 import de.zeitgleich.teamcraft.ui.MainViewModel
+import de.zeitgleich.teamcraft.ui.rememberConversationChanges
 import de.zeitgleich.teamcraft.ui.theme.Spacing
 import kotlinx.coroutines.launch
 import uniffi.teamcraft_ffi.StrictChannelItem
@@ -49,13 +49,16 @@ import uniffi.teamcraft_ffi.StrictStepItem
 // what to show and which action to offer (`StrictChannelItem`); these only render it. Nothing shows
 // while the core returns no item, so the app claims no protection it doesn't give.
 
-/** The channel's strict mode, read again on every change; [refresh] reads it afresh first. */
+/**
+ * The channel's strict mode, read again whenever the channel changed (#2533); [refresh] reads it
+ * afresh first.
+ */
 @Composable
 fun rememberStrictChannel(viewModel: MainViewModel, conversationId: String, refresh: Boolean): StrictChannelItem? {
-  val changes by viewModel.changeCount.collectAsState()
+  val changes = rememberConversationChanges(viewModel, conversationId)
   var maybeStrict by remember(conversationId) { mutableStateOf<StrictChannelItem?>(null) }
   LaunchedEffect(conversationId, refresh) { if (refresh) viewModel.refreshStrictChannel(conversationId) }
-  LaunchedEffect(conversationId, changes) { maybeStrict = viewModel.strictChannel(conversationId) }
+  LaunchedEffect(changes) { changes.collect { maybeStrict = viewModel.strictChannel(conversationId) } }
   return maybeStrict
 }
 

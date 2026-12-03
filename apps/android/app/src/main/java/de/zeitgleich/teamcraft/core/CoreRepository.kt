@@ -27,6 +27,7 @@ import uniffi.teamcraft_ffi.ConnectionState
 import uniffi.teamcraft_ffi.ConversationItem
 import uniffi.teamcraft_ffi.EventListener
 import uniffi.teamcraft_ffi.TeamCraft
+import uniffi.teamcraft_ffi.TeamCraftException
 import uniffi.teamcraft_ffi.TokenProvider
 import uniffi.teamcraft_ffi.setDeletedUserName
 
@@ -43,17 +44,22 @@ class CoreRepository(
 ) {
   private val lock = Mutex()
 
-  @Volatile private var maybeCore: TeamCraft? = null
+  /** The open core and whose it is, read without [lock] on the hot path ([core]). */
+  @Volatile private var maybeOpen: OpenCore? = null
   @Volatile private var maybeStaging: Pair<TeamCraft, String>? = null
-  private var maybeAccount: String? = null
-  private val changes = MutableStateFlow(0L)
   private val generation = MutableStateFlow(0L)
   private val connection = MutableStateFlow<ConnectionState?>(null)
   private val conversationsLock = Mutex()
   private val keptConversations = KeptValue<List<ConversationItem>>()
 
-  /** Increments whenever the local store changed; screens re-read on every value. */
-  val changeCount: StateFlow<Long> = changes
+  /**
+   * The store's changes, scoped for each reader (#2533): the one way the app follows the store. The
+   * revisions are asked of the core open now, never by opening one or waiting for [lock].
+   */
+  val storeChanges = StoreChanges(
+    conversationRevisionOf = { conversationId -> askOpenCore { it.conversationRevision(conversationId) } },
+    sharedRevisionOf = { askOpenCore { it.sharedRevision() } },
+  )
 
   private val commandFailureQueue = Channel<CommandFailure>(Channel.BUFFERED)
 
@@ -71,7 +77,7 @@ class CoreRepository(
 
   /** The network changed: the open core checks its connection now. Opens no core. */
   fun networkChanged() {
-    maybeCore?.networkChanged()
+    maybeOpen?.core?.networkChanged()
   }
 
   /**
@@ -80,20 +86,37 @@ class CoreRepository(
    */
   fun reportActivity(activity: AppActivity) {
     // A core closed meanwhile (sign-out, another account) has nothing to report to.
-    runCatching { maybeCore?.reportActivity(activity) }
+    runCatching { maybeOpen?.core?.reportActivity(activity) }
   }
 
-  /** The core of the signed-in account, opened on first use (and again after a server change). */
-  suspend fun core(): TeamCraft = lock.withLock {
+  /**
+   * The core of the signed-in account, opened on first use (and again after a server or account
+   * change). Every call into the core asks for it: while the open core is the signed-in account's,
+   * it comes without the lock (#2533).
+   */
+  suspend fun core(): TeamCraft = openCoreNow() ?: lock.withLock { openCore() }
+
+  /** The open core when it belongs to the signed-in account on the active server; no lock, no wait. */
+  private fun openCoreNow(): TeamCraft? {
+    val open = maybeOpen ?: return null
+    val server = auth.server ?: return null
+    val subject = auth.account ?: return null
+    return open.core.takeIf { open.isFor(server.address.origin, subject) }
+  }
+
+  /** Under [lock]: the signed-in account's core, the one open or a new one in place of another's. */
+  private suspend fun openCore(): TeamCraft {
     val server = auth.server ?: throw NotSignedInException("no server")
     val subject = auth.account ?: throw NotSignedInException("not signed in")
     val storageKey = server.address.storageKey
-    val account = "${server.address.origin} $subject"
-    maybeCore?.takeIf { maybeAccount == account }?.let { return it }
+    val origin = server.address.origin
+    maybeOpen?.takeIf { it.isFor(origin, subject) }?.let { return it.core }
     maybeTokens?.maybeCore = null
     maybeTokens = null
-    maybeCore?.let {
-      it.close()
+    maybeOpen?.let {
+      // Gone first: nothing that asks without the lock gets a closed core.
+      maybeOpen = null
+      it.core.close()
       onAccountClosed()
     }
     val tokens = Tokens(auth)
@@ -115,7 +138,8 @@ class CoreRepository(
         tokens,
         deviceKey,
         Changes {
-          changes.update { it + 1 }
+          storeChanges.noteChanged()
+          val maybeCore = maybeOpen?.core
           connection.value = maybeCore?.connectionState()
           // Cheap getter over memory, called on the core's thread for the app.
           runCatching { maybeCore?.takeCommandFailures() }.getOrNull()?.forEach { commandFailureQueue.trySend(it) }
@@ -125,11 +149,10 @@ class CoreRepository(
     tokens.maybeCore = core
     maybeTokens = tokens
     core.noteIdToken(auth.idToken())
-    maybeCore = core
-    maybeAccount = account
+    maybeOpen = OpenCore(core, origin, subject)
     newGeneration()
     connection.value = core.connectionState()
-    core
+    return core
   }
 
   /**
@@ -153,23 +176,23 @@ class CoreRepository(
    */
   suspend fun conversations(): List<ConversationItem> = conversationsLock.withLock {
     val account = generation.value
-    val version = changes.value
+    val version = storeChanges.any.value
     keptConversations.at(account, version) ?: core().conversations().also { keptConversations.keep(account, version, it) }
   }
 
   /** A time the screens show passed (a poll's closing): they read again, as after a change. */
   fun noteTimePassed() {
-    changes.update { it + 1 }
+    storeChanges.noteTimePassed()
   }
 
   /** Closes the core; local data stays (it belongs to the account, not the session). */
   suspend fun close() = lock.withLock {
     maybeTokens?.maybeCore = null
     maybeTokens = null
-    maybeCore?.close()
+    val maybeClosing = maybeOpen
+    maybeOpen = null
+    maybeClosing?.core?.close()
     onAccountClosed()
-    maybeCore = null
-    maybeAccount = null
     newGeneration()
     connection.value = null
   }
@@ -178,7 +201,24 @@ class CoreRepository(
   private fun newGeneration() {
     keptConversations.clear()
     generation.update { it + 1 }
-    changes.update { it + 1 }
+    storeChanges.noteChanged()
+  }
+
+  /**
+   * [ask] of the core open now, for its getters over memory that never wait: `null` when none is
+   * open or it can't answer now (the engine stopped or opening again, closed meanwhile).
+   */
+  private inline fun <T> askOpenCore(ask: (TeamCraft) -> T): T? {
+    val core = maybeOpen?.core ?: return null
+    return try {
+      ask(core)
+    } catch (failure: TeamCraftException) {
+      // Stopped or opening again: the caller reads as if it moved.
+      null
+    } catch (failure: IllegalStateException) {
+      // Closed after it was taken (an account change); the next core answers.
+      null
+    }
   }
 
   /** The token source of the open core, so it stops talking to that core when it closes. */
@@ -219,6 +259,11 @@ class CoreRepository(
         else -> AccessToken.SignedOut
       }
     }
+  }
+
+  /** A core and the account it was opened for: the server's origin and the account's subject. */
+  private class OpenCore(val core: TeamCraft, private val origin: String, private val subject: String) {
+    fun isFor(origin: String, subject: String): Boolean = this.origin == origin && this.subject == subject
   }
 
   private class Changes(private val onChange: () -> Unit) : EventListener {

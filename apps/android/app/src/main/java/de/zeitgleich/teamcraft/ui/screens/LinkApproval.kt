@@ -47,13 +47,13 @@ import uniffi.teamcraft_ffi.LinkRequestItem
  */
 @Composable
 fun LinkRequestPrompts(viewModel: MainViewModel, modifier: Modifier = Modifier) {
-  val changeCount by viewModel.changeCount.collectAsState()
+  val changes by viewModel.storeChanges.any.collectAsState()
   val requests by viewModel.linkRequests.collectAsState()
   val maybeReview by viewModel.linkReview.collectAsState()
   val maybeFailure by viewModel.linkPromptFailure.collectAsState()
   // The core tells the app about every change, including a request that arrived or was taken by
   // another device; reading the list is cheap.
-  LaunchedEffect(changeCount) { viewModel.refreshLinkRequests() }
+  LaunchedEffect(changes) { viewModel.refreshLinkRequests() }
   Column(modifier.statusBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
     maybeReview?.let { review ->
       Card(Modifier.fillMaxWidth()) {

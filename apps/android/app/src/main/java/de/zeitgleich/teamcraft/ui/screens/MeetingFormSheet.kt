@@ -44,7 +44,6 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -162,7 +161,6 @@ internal fun MeetingFormSheet(
   onDismiss: () -> Unit,
   maybeSpaceId: String? = null,
 ) {
-  val changes by viewModel.changeCount.collectAsState()
   val scope = rememberCoroutineScope()
   var maybeForm by remember {
     mutableStateOf<MeetingForm?>(
@@ -291,7 +289,7 @@ internal fun MeetingFormSheet(
       maybeNotetaker?.let { bot -> NotetakerRow(form, bot, isSaving, change) }
       PeoplePicker(
         search = { query -> viewModel.readChat { searchPeople(query, PEOPLE_SHOWN) } },
-        changes = changes,
+        changes = viewModel.storeChanges.any,
         picked = form.inviteeUserIds,
         onPick = { user ->
           names = names + (user.id to user.displayName)

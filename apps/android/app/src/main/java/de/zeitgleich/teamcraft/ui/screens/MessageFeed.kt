@@ -366,6 +366,11 @@ fun MessageFeed(
   gaps: List<PlacedGap> = emptyList(),
   /** The reader came near a hole, or asked again after a failure: a page of it from that side. */
   onFillGap: (GapRequest) -> Unit = {},
+  /**
+   * Whether the list shows its newest end, told when it starts and whenever that turns (#2533): a
+   * conversation's feed reads only its newest page there ([de.zeitgleich.teamcraft.ui.PagedFeed]).
+   */
+  onNewestShown: (Boolean) -> Unit = {},
 ) {
   // Newest first in a reversed list: the bottom stays anchored when the keyboard opens or a picture
   // above grows, and the rows keep their place by key (the message ID) when new ones arrive.
@@ -461,6 +466,13 @@ fun MessageFeed(
     snapshotFlow { listState.firstVisibleItemIndex == 0 }.collect { isNewestVisible ->
       if (isNewestVisible) decide(FeedScrollEvent.ReachedBottom, isNearBottom = true)
     }
+  }
+  // Where the jump-down button shows, the reader is away from the newest messages: a message opened
+  // from a link or the unread line scrolls there before the reader does. Followed without a
+  // recomposition.
+  val onNewest by rememberUpdatedState(onNewestShown)
+  LaunchedEffect(listState) {
+    snapshotFlow { !showsJumpDown }.collect { isShown -> onNewest(isShown) }
   }
   PageBack(listState, items.size, older)
   FillGaps(listState, items, onFillGap)

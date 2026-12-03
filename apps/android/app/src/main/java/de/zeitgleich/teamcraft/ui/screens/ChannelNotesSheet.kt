@@ -78,10 +78,12 @@ import de.zeitgleich.teamcraft.ui.AppState
 import de.zeitgleich.teamcraft.ui.ComposerPrefs
 import de.zeitgleich.teamcraft.ui.MainViewModel
 import de.zeitgleich.teamcraft.ui.ServerHistory
+import de.zeitgleich.teamcraft.ui.rememberConversationChanges
 import de.zeitgleich.teamcraft.ui.theme.LocalTeamCraftColors
 import de.zeitgleich.teamcraft.ui.theme.Spacing
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import uniffi.teamcraft_ffi.CanvasBlockItem
 import uniffi.teamcraft_ffi.CanvasBlockKind
 import uniffi.teamcraft_ffi.CanvasEdit
@@ -119,7 +121,9 @@ fun ChannelNotesSheet(
   maybeRequest: NotesRequest? = null,
   onDismiss: () -> Unit,
 ) {
-  val changes by viewModel.changeCount.collectAsState()
+  // The page, its history and files are read whenever the channel changed (#2533): its edits are
+  // messages and records of the channel.
+  val changes = rememberConversationChanges(viewModel, conversationId)
   var maybePageId by rememberSaveable(conversationId) { mutableStateOf(maybeRequest?.maybePageId) }
   val maybeMeId = (viewModel.appState.collectAsState().value as? AppState.Ready)?.userId
   // Opened from a mention (#2361): scrolled to the user's first mention once the page shows it.
@@ -127,23 +131,27 @@ fun ChannelNotesSheet(
   val listState = rememberLazyListState()
   var maybePage by remember(conversationId) { mutableStateOf<CanvasPageItem?>(null) }
   val editing = rememberNotesEditing(viewModel, conversationId, maybePageId) { maybePage = it }
-  LaunchedEffect(conversationId, maybePageId, changes, editing) {
-    val read = editing.maybeEditor?.let { viewModel.canvasEditorPage(it) } ?: viewModel.canvasPage(conversationId, maybePageId)
-    maybePage = read ?: maybePage
-    // A page deleted meanwhile falls back to the first one, which then gets an editor of its own.
-    if (read != null && read.maybePageId != maybePageId) maybePageId = read.maybePageId
+  LaunchedEffect(maybePageId, changes, editing) {
+    changes.collect {
+      val read = editing.maybeEditor?.let { viewModel.canvasEditorPage(it) } ?: viewModel.canvasPage(conversationId, maybePageId)
+      maybePage = read ?: maybePage
+      // A page deleted meanwhile falls back to the first one, which then gets an editor of its own.
+      if (read != null && read.maybePageId != maybePageId) maybePageId = read.maybePageId
+    }
   }
   var isShowingHistory by rememberSaveable(conversationId, maybePageId) { mutableStateOf(false) }
   var serverHistory by remember(conversationId) { mutableStateOf(ServerHistory.COMPLETE) }
   var historyPages by remember(conversationId) { mutableIntStateOf(0) }
-  LaunchedEffect(conversationId, changes) {
-    serverHistory = viewModel.readChat { query(ChatQueries.olderHistory(conversationId)).olderHistory } ?: serverHistory
-    if (serverHistory == ServerHistory.AVAILABLE && historyPages < MAX_HISTORY_PAGES) {
-      historyPages += 1
-      viewModel.act(ChatActions.loadOlderHistory(conversationId))
+  LaunchedEffect(changes) {
+    changes.collect {
+      serverHistory = viewModel.readChat { query(ChatQueries.olderHistory(conversationId)).olderHistory } ?: serverHistory
+      if (serverHistory == ServerHistory.AVAILABLE && historyPages < MAX_HISTORY_PAGES) {
+        historyPages += 1
+        viewModel.act(ChatActions.loadOlderHistory(conversationId))
+      }
     }
   }
-  val presence = rememberPagePresence(viewModel, conversationId, maybePageId, changes)
+  val presence = rememberPagePresence(viewModel, conversationId, maybePageId)
   val files = rememberNoteFiles(viewModel, conversationId, maybePage?.blocks)
   val context = LocalContext.current
   LaunchedEffect(maybePage, isSeekingMention, maybeMeId) {
@@ -245,13 +253,13 @@ object NotesToOpen {
 /**
  * Who else has the shown page open and who edited it lately (#1456, e2ee.md §4.11, "Who has the page
  * open"), and this device's own word that it has: asked when the page opens, every
- * [PRESENCE_CHECK_MS] and on every change while the app is in the foreground. Going to the
- * background, switching pages or closing the sheet says "closed", so the others drop the phone at
- * once; the core paces the rest. "Show when I'm typing" off: the phone says nothing, but still shows
- * the others.
+ * [PRESENCE_CHECK_MS] and on every change while the app is in the foreground (the core keeps it in
+ * memory: no conversation's revision counts it). Going to the background, switching pages or
+ * closing the sheet says "closed", so the others drop the phone at once; the core paces the rest.
+ * "Show when I'm typing" off: the phone says nothing, but still shows the others.
  */
 @Composable
-private fun rememberPagePresence(viewModel: MainViewModel, conversationId: String, maybePageId: String?, changes: Long): CanvasPresenceItem? {
+private fun rememberPagePresence(viewModel: MainViewModel, conversationId: String, maybePageId: String?): CanvasPresenceItem? {
   val context = LocalContext.current
   val isShared = remember { ComposerPrefs.prefs(context).isSharingTyping }
   var presence by remember(conversationId, maybePageId) { mutableStateOf<CanvasPresenceItem?>(null) }
@@ -264,10 +272,13 @@ private fun rememberPagePresence(viewModel: MainViewModel, conversationId: Strin
       viewModel.leaveCanvasPage(conversationId, maybePageId, isShared)
     }
   }
-  LaunchedEffect(conversationId, maybePageId, isStarted, changes) {
-    while (isStarted) {
-      presence = viewModel.canvasPresence(conversationId, maybePageId, isShared) ?: presence
-      delay(PRESENCE_CHECK_MS)
+  LaunchedEffect(conversationId, maybePageId, isStarted) {
+    if (!isStarted) return@LaunchedEffect
+    viewModel.storeChanges.any.collectLatest {
+      while (true) {
+        presence = viewModel.canvasPresence(conversationId, maybePageId, isShared) ?: presence
+        delay(PRESENCE_CHECK_MS)
+      }
     }
   }
   return presence
@@ -352,12 +363,14 @@ private fun EmptyNotes(canEdit: Boolean) {
 
 /**
  * The files [blocks] name, each read on its own (#2509): a page names a few, while the channel may
- * hold thousands, so the channel's file list is never read for it. Read again on store changes.
+ * hold thousands, so the channel's file list is never read for it. Read again whenever the channel
+ * changed (#2533).
  */
 @Composable
 internal fun rememberNoteFiles(viewModel: MainViewModel, conversationId: String, blocks: List<CanvasBlockItem>?): List<FileInfo> {
   val refs = blocks.orEmpty().mapNotNull { it.maybeFile }.distinct()
-  val files = rememberRead(viewModel, key = conversationId to refs, enabled = refs.isNotEmpty()) {
+  val changes = rememberConversationChanges(viewModel, conversationId)
+  val files = rememberRead(viewModel, key = conversationId to refs, enabled = refs.isNotEmpty(), changes = changes) {
     refs.mapNotNull { ref -> query(ChatQueries.conversationFile(conversationId, ref.messageId, ref.fileId)).maybeFile }
   }
   return files.maybeValue.orEmpty()

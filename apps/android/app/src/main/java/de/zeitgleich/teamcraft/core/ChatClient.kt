@@ -60,7 +60,7 @@ class ChatClient(
   /** The app's "Deleted user" in the user's language; `null` for readers that show no old messages. */
   private val deletedUserName: (() -> String)? = null,
   /**
-   * The store's change counter ([CoreRepository.changeCount]) and the account's generation
+   * The store's change counter ([StoreChanges.any]) and the account's generation
    * ([CoreRepository.accountGeneration]), when the reader has them: the snapshot is then read and
    * decoded once per change and shared by every screen that asks, never across accounts.
    */

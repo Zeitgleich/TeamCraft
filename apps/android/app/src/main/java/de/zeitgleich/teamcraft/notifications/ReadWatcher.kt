@@ -22,7 +22,7 @@ class ReadWatcher(
   @OptIn(FlowPreview::class)
   fun start() {
     scope.launch {
-      core.changeCount.drop(1).debounce(DEBOUNCE_MS).collect { check() }
+      core.storeChanges.any.drop(1).debounce(DEBOUNCE_MS).collect { check() }
     }
   }
 

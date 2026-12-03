@@ -31,7 +31,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
@@ -78,6 +77,7 @@ import de.zeitgleich.teamcraft.core.ChatActions
 import de.zeitgleich.teamcraft.core.FileInfo
 import de.zeitgleich.teamcraft.ui.MainViewModel
 import de.zeitgleich.teamcraft.ui.PictureTarget
+import de.zeitgleich.teamcraft.ui.rememberConversationChanges
 import de.zeitgleich.teamcraft.ui.rememberMotionReduced
 import de.zeitgleich.teamcraft.ui.rememberSwipeDismissState
 import de.zeitgleich.teamcraft.ui.swipeDismiss
@@ -129,7 +129,8 @@ fun VideoViewer(viewModel: MainViewModel, target: PictureTarget, onDismiss: () -
 /** The file's state as the core reports it, and what fits it: the player, its download, or why neither. */
 @Composable
 private fun BoxScope.VideoContent(viewModel: MainViewModel, target: PictureTarget) {
-  val changes by viewModel.changeCount.collectAsState()
+  // The file and its transfer are the conversation's records and the shared transfers (#2533).
+  val changes = rememberConversationChanges(viewModel, target.conversation)
   var maybeFile by remember(target) { mutableStateOf<FileInfo?>(null) }
   var isRead by remember(target) { mutableStateOf(false) }
   // Not saved: a restored viewer whose download died with the process asks again.
@@ -142,7 +143,7 @@ private fun BoxScope.VideoContent(viewModel: MainViewModel, target: PictureTarge
     maybeFile = maybeExtras[target.message]?.files?.firstOrNull { it.fileId == target.fileId }
     isRead = true
   }
-  LaunchedEffect(target, changes) { read() }
+  LaunchedEffect(target, changes) { changes.collect { read() } }
   LaunchedEffect(maybeFile?.transfer?.isMoving) {
     while (maybeFile?.transfer?.isMoving == true) {
       delay(DOWNLOAD_POLL_MS)
