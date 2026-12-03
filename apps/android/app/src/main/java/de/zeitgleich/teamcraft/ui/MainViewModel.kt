@@ -73,6 +73,7 @@ import de.zeitgleich.teamcraft.core.SendAttempt
 import de.zeitgleich.teamcraft.core.DraftFiles
 import de.zeitgleich.teamcraft.ui.media.MediaDraftStore
 import de.zeitgleich.teamcraft.ui.media.SealedCaptures
+import de.zeitgleich.teamcraft.core.CalendarAccessClient
 import de.zeitgleich.teamcraft.core.CalendarClient
 import de.zeitgleich.teamcraft.core.ChatClient
 import de.zeitgleich.teamcraft.core.Meeting
@@ -284,6 +285,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   ) { graph.core.core() }
   /** The calendar of the core (docs/calendar.md §10): local reads and queued commands. */
   val calendar = CalendarClient { graph.core.core() }
+  /** App passwords for calendar apps and "Find a time" (docs/calendar.md §6.3, §7.2). */
+  val calendarAccess = CalendarAccessClient { graph.core.core() }
   private val failures = MutableStateFlow<Int?>(null)
 
   /** Files picked in a composer and not sent yet, by conversation and thread ([pickedKey]). */
@@ -1409,6 +1412,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
       // No server or no account any more (signed out while a screen still reads): nothing to show.
       null
     }
+
+  /** The signed-in server's origin (`https://host`), for the addresses calendar apps are given. */
+  suspend fun serverOrigin(): String? = withContext(Dispatchers.IO) { graph.auth.server?.address?.origin }
 
   /** A calendar read, off the main thread; `null` when the core can't answer. */
   suspend fun <T> readCalendar(block: suspend CalendarClient.() -> T): T? =

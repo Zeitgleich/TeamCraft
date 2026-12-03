@@ -46,6 +46,8 @@ import de.zeitgleich.teamcraft.core.CalendarCommands
 import de.zeitgleich.teamcraft.core.CalendarInfo
 import de.zeitgleich.teamcraft.core.CalendarSettings
 import de.zeitgleich.teamcraft.core.ProtectionNotice
+import de.zeitgleich.teamcraft.core.isFreeBusyExcluded
+import de.zeitgleich.teamcraft.core.withFreeBusyExcluded
 import de.zeitgleich.teamcraft.ui.MainViewModel
 import de.zeitgleich.teamcraft.ui.theme.Spacing
 import kotlinx.coroutines.launch
@@ -67,11 +69,18 @@ fun CalendarDrawer(
   val scope = rememberCoroutineScope()
   var maybeColoring by remember { mutableStateOf<CalendarInfo?>(null) }
   var maybeConfirming by remember { mutableStateOf<CalendarInfo?>(null) }
+  // "Connect a calendar app" (§7.2): for every calendar (empty string) or one.
+  var maybeConnecting by remember { mutableStateOf<String?>(null) }
   // Names for the quiet "Space admin A made this calendar readable" line (§5.1).
   var userNames by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+  var maybeMyId by remember { mutableStateOf<String?>(null) }
+  var maybeEncrypting by remember { mutableStateOf<CalendarInfo?>(null) }
   LaunchedEffect(calendars) {
     if (calendars.any { it.maybeProtectionNotice?.maybeChangedBy != null }) {
-      viewModel.readChat { snapshot() }?.let { snapshot -> userNames = snapshot.users.associate { it.id to it.displayName } }
+      viewModel.readChat { snapshot() }?.let { snapshot ->
+        userNames = snapshot.users.associate { it.id to it.displayName }
+        maybeMyId = snapshot.me.id
+      }
     }
   }
   val change: (CalendarInfo, Boolean, String?) -> Unit = { calendar, isHidden, maybeColor ->
@@ -84,6 +93,12 @@ fun CalendarDrawer(
       scope.launch { viewModel.calendarCommand(CalendarCommands.setSettings(settings.withNotifiesChanges(calendar.id, isOn))) }
     }
   }
+  val keepPrivate: (CalendarInfo, Boolean) -> Unit = { calendar, isOn ->
+    maybeSettings?.let { settings ->
+      scope.launch { viewModel.calendarCommand(CalendarCommands.setSettings(settings.withFreeBusyExcluded(calendar.id, isOn))) }
+    }
+  }
+  val rowActions = RowActions(onNotify = notify, onKeepPrivate = keepPrivate, onConnect = { maybeConnecting = it.id }, onEncrypt = { maybeEncrypting = it }, maybeMyId = maybeMyId)
   ModalDrawerSheet {
     Column(Modifier.verticalScroll(rememberScrollState()).padding(vertical = Spacing.l)) {
       Text(
@@ -94,16 +109,19 @@ fun CalendarDrawer(
       val (personal, team) = calendars.filterNot { it.isArchived }.partition { !it.isTeam }
       GroupTitle(stringResource(R.string.calendar_list_personal))
       personal.forEach { calendar ->
-        CalendarRow(calendar, calendarName(calendar, defaultName), maybeSettings, change, onColor = { maybeColoring = it }, onConfirm = { maybeConfirming = it }, onNotify = notify, userNames = userNames)
+        CalendarRow(calendar, calendarName(calendar, defaultName), maybeSettings, change, onColor = { maybeColoring = it }, onConfirm = { maybeConfirming = it }, actions = rowActions, userNames = userNames)
       }
       team.groupBy { it.scope.maybeSpaceId.orEmpty() }.forEach { (spaceId, inSpace) ->
         HorizontalDivider(Modifier.padding(vertical = Spacing.s))
         GroupTitle(stringResource(R.string.calendar_list_team, spaceNames[spaceId] ?: stringResource(R.string.calendar_list_space_unknown)))
         inSpace.forEach { calendar ->
-          CalendarRow(calendar, calendarName(calendar, defaultName), maybeSettings, change, onColor = { maybeColoring = it }, onConfirm = { maybeConfirming = it }, onNotify = notify, userNames = userNames)
+          CalendarRow(calendar, calendarName(calendar, defaultName), maybeSettings, change, onColor = { maybeColoring = it }, onConfirm = { maybeConfirming = it }, actions = rowActions, userNames = userNames)
         }
       }
       HorizontalDivider(Modifier.padding(vertical = Spacing.s))
+      TextButton(onClick = { maybeConnecting = "" }, modifier = Modifier.padding(horizontal = Spacing.l)) {
+        Text(stringResource(R.string.calendar_connect_entry))
+      }
       TextButton(
         onClick = {
           scope.launch { viewModel.calendarCommand(CalendarCommands.refresh()) }
@@ -122,6 +140,23 @@ fun CalendarDrawer(
         maybeColoring = null
       },
       onDismiss = { maybeColoring = null },
+    )
+  }
+  maybeConnecting?.let { calendarId ->
+    CalendarConnectDialog(viewModel, maybeCalendarId = calendarId.ifEmpty { null }, defaultName = defaultName, spaceNames = spaceNames) { maybeConnecting = null }
+  }
+  maybeEncrypting?.let { calendar ->
+    AlertDialog(
+      onDismissRequest = { maybeEncrypting = null },
+      title = { Text(stringResource(R.string.calendar_encrypt_question)) },
+      text = { Text(stringResource(R.string.calendar_encrypt_consequences)) },
+      confirmButton = {
+        TextButton(onClick = {
+          scope.launch { viewModel.calendarCommand(CalendarCommands.setProtection(calendar.id, isReadable = false)) }
+          maybeEncrypting = null
+        }) { Text(stringResource(R.string.calendar_encrypt_confirm)) }
+      },
+      dismissButton = { TextButton(onClick = { maybeEncrypting = null }) { Text(stringResource(R.string.cancel)) } },
     )
   }
   maybeConfirming?.let { calendar ->
@@ -158,7 +193,7 @@ private fun CalendarRow(
   change: (CalendarInfo, Boolean, String?) -> Unit,
   onColor: (CalendarInfo) -> Unit,
   onConfirm: (CalendarInfo) -> Unit,
-  onNotify: (CalendarInfo, Boolean) -> Unit,
+  actions: RowActions,
   userNames: Map<String, String>,
 ) {
   val isShown = !calendar.isHidden
@@ -189,13 +224,31 @@ private fun CalendarRow(
       if (calendar.isTeam && maybeSettings != null) {
         val isOn = maybeSettings.notifiesChanges(calendar.id)
         Row(
-          Modifier.toggleable(value = isOn, role = Role.Switch) { onNotify(calendar, it) }.padding(vertical = Spacing.xs),
+          Modifier.toggleable(value = isOn, role = Role.Switch) { actions.onNotify(calendar, it) }.padding(vertical = Spacing.xs),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(Spacing.s),
         ) {
           Text(stringResource(R.string.calendar_list_notify_changes), style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f, fill = false))
           Switch(checked = isOn, onCheckedChange = null, modifier = Modifier.scale(0.8f))
         }
+      }
+      // "Keep private" (§6.3): colleagues don't see busy times from this calendar.
+      if (maybeSettings != null) {
+        val isPrivate = maybeSettings.isFreeBusyExcluded(calendar.id)
+        Row(
+          Modifier.toggleable(value = isPrivate, role = Role.Switch) { actions.onKeepPrivate(calendar, it) }.padding(vertical = Spacing.xs),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(Spacing.s),
+        ) {
+          Text(stringResource(R.string.calendar_keep_private), style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f, fill = false))
+          Switch(checked = isPrivate, onCheckedChange = null, modifier = Modifier.scale(0.8f))
+        }
+      }
+      TextButton(onClick = { actions.onConnect(calendar) }) { Text(stringResource(R.string.calendar_use_in_app)) }
+      // Who made a team calendar readable may encrypt it again, besides its managers (§7.2).
+      val isSwitcher = calendar.maybeProtectionNotice?.let { it.isReadable && it.maybeChangedBy != null && it.maybeChangedBy == actions.maybeMyId } == true
+      if (calendar.protection != CalendarInfo.PROTECTION_ENCRYPTED && (calendar.canManage || isSwitcher)) {
+        TextButton(onClick = { actions.onEncrypt(calendar) }) { Text(stringResource(R.string.calendar_encrypt_again)) }
       }
     }
     ProtectionBadge(calendar.protection)
@@ -209,6 +262,15 @@ private fun CalendarRow(
     ) { ColorDot(calendar.maybeColor, size = 18.dp) }
   }
 }
+
+/** What a calendar's row can change besides showing it: its notices, privacy, and calendar apps. */
+private class RowActions(
+  val onNotify: (CalendarInfo, Boolean) -> Unit,
+  val onKeepPrivate: (CalendarInfo, Boolean) -> Unit,
+  val onConnect: (CalendarInfo) -> Unit,
+  val onEncrypt: (CalendarInfo) -> Unit,
+  val maybeMyId: String?,
+)
 
 /** The lock for an end-to-end encrypted calendar, the open lock for one the server can read (§5.1). */
 @Composable
@@ -226,7 +288,7 @@ fun ProtectionBadge(protection: String) {
 @Composable
 private fun noticeText(notice: ProtectionNotice, userNames: Map<String, String>): String {
   val maybeChangedBy = notice.maybeChangedBy
-  return when {
+  val text = when {
     maybeChangedBy == null && notice.isReadable -> stringResource(R.string.calendar_protection_notice_readable_own)
     maybeChangedBy == null -> stringResource(R.string.calendar_protection_notice_encrypted_own)
     else -> {
@@ -234,6 +296,9 @@ private fun noticeText(notice: ProtectionNotice, userNames: Map<String, String>)
       stringResource(if (notice.isReadable) R.string.calendar_protection_notice_readable else R.string.calendar_protection_notice_encrypted, name)
     }
   }
+  // Who and when (§7.2).
+  val whenText = android.text.format.DateUtils.getRelativeTimeSpanString(notice.atMs, System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS)
+  return "$text · $whenText"
 }
 
 /** Where a calendar's copy stands, in words; `null` when all is well. */
