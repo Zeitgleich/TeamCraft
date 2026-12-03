@@ -81,18 +81,13 @@ fn MonthWeek(days: Vec<Date>, row: usize, range: Memo<CalendarRange>) -> impl In
         .unwrap_or_default()
     })
   });
-  let hidden = Memo::new(move |_| {
+  // Per day of the row, how many occurrences its "+n more" stands for (the core's count).
+  let more_counts = Memo::new(move |_| {
     range.with(|range| {
       range
         .weeks
         .get(row)
-        .map(|week| {
-          week
-            .more
-            .iter()
-            .filter_map(|index| occurrence_at(range, *index).cloned())
-            .collect::<Vec<_>>()
-        })
+        .map(|week| week.more.clone())
         .unwrap_or_default()
     })
   });
@@ -104,8 +99,7 @@ fn MonthWeek(days: Vec<Date>, row: usize, range: Memo<CalendarRange>) -> impl In
       let day = *day;
       let at = day_start_ms(day, &ctx.zone());
       let more = Memo::new(move |_| {
-        let zone = ctx.zone();
-        hidden.with(|hidden| hidden.iter().filter(|occurrence| covers(occurrence, day, &zone)).count())
+        more_counts.with(|counts| counts.get(column).copied().map_or(0, |count| count as usize))
       });
       let open_day = move || {
         ctx.anchor.set(day);
