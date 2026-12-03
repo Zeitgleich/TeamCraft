@@ -40,6 +40,8 @@ pub enum ProtectionCommit {
   /// The members wouldn't take it: this user isn't a workspace owner or admin of the fresh signed
   /// roster, or the signed policy doesn't allow a server-readable calendar.
   Refused,
+  /// This device can't verify the roster or the policy yet (read again later): nothing was sent.
+  Unjudgeable,
 }
 
 /// The epochs each device was a member of a space's members group in, as this device saw them.
@@ -124,6 +126,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     calendar: CalendarId,
     protection: CalendarProtection,
   ) -> Result<ProtectionCommit, CoreError> {
+    // Judged on the newest roster and policy, which the change names (crypto review 2, point 3).
+    Box::pin(self.sync_workspace()).await?;
     let attempts = self.settings.max_commit_attempts.max(1);
     for _ in 0..attempts {
       self.resolve_pending_commit(conversation).await?;
@@ -156,6 +160,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       ) {
         Ok(output) => output,
         Err(MlsError::CalendarProtectionRefused(_)) => return Ok(ProtectionCommit::Refused),
+        Err(error) if error.is_calendar_retry() => return Ok(ProtectionCommit::Unjudgeable),
         Err(error) => return Err(error.into()),
       };
       if self.post_commit(conversation, output, &[]).await?.is_some() {
@@ -191,10 +196,42 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     self.admin_remove_member(conversation, user).await
   }
 
+  /// Removes the users a space's members group has left over (in the encryption group, no longer on
+  /// the server's list, confirmed twice): what a space admin's removal or demotion leaves, which
+  /// only a workspace owner's or admin's signature takes out (crypto review 2, point 4). Runs on
+  /// every such device in the group; a failure stays for the next check.
+  pub(crate) async fn remove_space_member_leftovers(
+    &mut self,
+    conversation: ConversationId,
+    users: &[UserId],
+  ) -> Result<(), CoreError> {
+    let me = self.account.user_id;
+    if users.is_empty() || !self.is_space_members_group(conversation)? || !self.workspace()?.is_admin(me) {
+      return Ok(());
+    }
+    for user in users.iter().copied().filter(|user| *user != me) {
+      if let Err(error) = self.admin_remove_group_leftover(conversation, user).await {
+        tracing::warn!(conversation_id = %conversation, %error, "removing somebody who left the space from its members group failed; tried again on the next check");
+      }
+    }
+    Ok(())
+  }
+
+  /// The people removed from the space (or made guests) whom its members group still holds, as
+  /// this device sees it: they still get the team calendars' new keys until a workspace owner's or
+  /// admin's device removes them. For the space's member list ("removal pending").
+  pub fn pending_space_member_removals(&self, space: SpaceId) -> Result<Vec<UserId>, CoreError> {
+    match self.space_members_group(space)? {
+      Some(conversation) => self.leftover_users(conversation),
+      None => Ok(Vec::new()),
+    }
+  }
+
   /// In which epochs `device` of `user` was a member of the group, as far as this device saw it
   /// (for [`teamcraft_crypto::calendar::judge_team_writer`]): from the commits it verified; a
   /// member already in the group when this device came in counts from epoch 0. `None` for a device
-  /// this device never saw in the group: nothing it wrote is taken as a member's.
+  /// this device never saw in the group (left before it joined): its objects are shown as by an
+  /// author no longer verifiable, never dropped (crypto review 2, point 5).
   pub fn calendar_signer_standing(
     &mut self,
     conversation: ConversationId,
@@ -279,6 +316,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     protection: CalendarProtection,
     counter: u64,
   ) -> Result<SignedTeamProtectionChange, CoreError> {
+    let policy_version = self.workspace()?.policy_version;
     let epoch = self.group_or_error(conversation)?.epoch();
     Ok(
       TeamProtectionChange {
@@ -288,6 +326,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         protection,
         counter,
         signed_for_epoch: epoch,
+        policy_version,
       }
       .sign(&self.account.device, self.account.certificate.clone())
       .map_err(MlsError::from)?,

@@ -1749,7 +1749,11 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       && group.strict_roles()?.is_some_and(|roles| {
         teamcraft_crypto::mls::strict_commit_reads_roster(message.payload.as_slice(), &roles)
       });
-    if reads_roster {
+    // A team calendar's protection change is judged on the roster and the policy version it
+    // names (crypto review 2, point 3): read them first, as for strict channels.
+    let is_protection_commit = message.kind == MlsMessageKind::Commit
+      && teamcraft_crypto::mls::calendar_protection_change_of(message.payload.as_slice()).is_some();
+    if reads_roster || is_protection_commit {
       // A change a workspace signer may have made in a strict channel: judged on the newest
       // roster, read first (e2ee.md §4.6.2, "Workspace signers"). First, not on a retry:
       // processing spends the epoch's handshake secret, so the commit can't be judged twice. A
@@ -1764,16 +1768,15 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       .ok_or(CoreError::NoGroup(conversation))?;
     let before = group.members()?;
     let result = group.process_message(&self.provider, message.payload.as_slice(), &directory, &authority);
-    if is_strict_commit
-      && let Err(error) = &result
-      && error.is_strict_retry()
+    if let Err(error) = &result
+      && ((is_strict_commit && error.is_strict_retry()) || error.is_calendar_retry())
     {
       // No roster judges the signer, the newest read included (withheld or stale): this device
       // can't follow, and is brought back like one that fell out (§4.6.2, "Epoch conflicts and
       // convergence"). The commit was decrypted, so it can't be judged again on this group: the
       // cursor goes past it and the device asks to be added back now, as nothing later in the
       // queue may show it behind.
-      tracing::warn!(conversation_id = %conversation, mls_message_id = %message.id, %error, "no roster to judge a strict channel's commit by; asking to be added back");
+      tracing::warn!(conversation_id = %conversation, mls_message_id = %message.id, %error, "no roster or policy to judge the commit by; asking to be added back");
       self.persist_group_at(conversation, message)?;
       let query = ListMlsMessagesQuery {
         maybe_after: None,
@@ -3573,7 +3576,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       .is_some_and(|response| response.kind == ConversationKind::SpaceMembers);
     let mut authority = WorkspaceAuthority::new(members, admins, workspace.policy.admin_self_join.clone())
       .with_roster(roster)
-      .with_calendar_caldav(&workspace.policy.calendar_caldav)
+      .with_calendar_caldav(&workspace.policy.calendar_caldav, workspace.policy_version)
       .with_guests(guests)
       .with_signed_channel_admins(maybe_signed_admins)
       .for_public_channel(is_public_channel)

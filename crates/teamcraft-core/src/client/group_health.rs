@@ -139,7 +139,21 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       Table::AppliedChanges,
       &leftovers_key(conversation),
       &still,
-    )
+    )?;
+    // A space's members group doesn't wait for an admin to look (crypto review 2, point 4).
+    Box::pin(self.remove_space_member_leftovers(conversation, &still)).await
+  }
+
+  /// The users this device suspects or confirmed as left over in the group: in its encryption
+  /// group, but no longer on the server's member list.
+  pub(crate) fn leftover_users(&self, conversation: ConversationId) -> Result<Vec<UserId>, CoreError> {
+    let mut users = self.leftover_suspects(conversation)?.users;
+    for user in group_leftovers(&self.store, conversation)? {
+      if !users.contains(&user) {
+        users.push(user);
+      }
+    }
+    Ok(users)
   }
 
   /// The server refused the group's queue (403/404). Quiet only when that is expected: this

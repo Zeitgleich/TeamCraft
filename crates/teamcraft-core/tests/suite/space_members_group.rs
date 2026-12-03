@@ -96,6 +96,35 @@ async fn the_signed_policy_can_forbid_readable_calendars() {
   );
 }
 
+/// Crypto review 2, point 4: somebody a space admin takes out of the space stays in the members
+/// group until a workspace owner's or admin's device removes them; such a device in the group does
+/// so by itself once two fresh member lists agree, and shows it as pending until then.
+#[tokio::test]
+async fn a_workspace_admins_device_removes_who_left_the_space_from_its_members_group() {
+  let (server, mut alice, mut bob, mut carol) = space_of_three().await;
+  let space = alice.space().await;
+  let group = alice.client.ensure_space_members_group(space).await.unwrap();
+  bob.client.full_sync().await.unwrap();
+  settle(&mut [&mut alice, &mut bob, &mut carol]).await;
+  let bob_id = bob.client.user_id();
+  assert!(alice.client.group_users(group).unwrap().contains(&bob_id));
+
+  // The server drops Bob's membership (a space admin removed him), signing nothing.
+  server.remove_member_as_admin(group, bob_id);
+  settle(&mut [&mut alice, &mut bob, &mut carol]).await;
+  assert_eq!(
+    alice.client.pending_space_member_removals(space).unwrap(),
+    vec![bob_id],
+    "pending while one list said so"
+  );
+  alice.client.full_sync().await.unwrap();
+  settle(&mut [&mut alice, &mut bob, &mut carol]).await;
+  assert!(
+    !alice.client.group_users(group).unwrap().contains(&bob_id),
+    "removed by the workspace owner's device"
+  );
+}
+
 /// Alice owns the workspace, Bob is an admin on the signed roster, Carol is on nobody's list.
 async fn space_of_three() -> (FakeServer, Peer, Peer, Peer) {
   let server = FakeServer::new();
@@ -106,6 +135,12 @@ async fn space_of_three() -> (FakeServer, Peer, Peer, Peer) {
   alice
     .client
     .publish_roster(&[(alice_id, RosterRole::Owner), (bob_id, RosterRole::Admin)])
+    .await
+    .unwrap();
+  // A server-readable calendar is judged by the signed policy (allowed by default, D3).
+  alice
+    .client
+    .publish_policy(WorkspacePolicy::default())
     .await
     .unwrap();
   settle(&mut [&mut alice, &mut bob, &mut carol]).await;

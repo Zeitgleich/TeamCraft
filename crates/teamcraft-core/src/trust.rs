@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use teamcraft_crypto::calendar::CaldavPolicy;
+use teamcraft_crypto::calendar::{CaldavPolicy, HeldCaldavPolicy};
 use teamcraft_crypto::channel_anchor::{Judged, Standing};
 use teamcraft_crypto::device_list::VerifiedDeviceList;
 use teamcraft_crypto::identity::{IdentityPublicKey, VerifiedDevice};
@@ -64,7 +64,7 @@ pub(crate) struct WorkspaceAuthority {
   /// Only they get in, by themselves or added by a member; nobody else manages anybody.
   maybe_vouched_in_space: Option<HashSet<crypto::UserId>>,
   /// The verified policy's `calendar_caldav`; `None` without one (docs/calendar.md §5.1).
-  maybe_calendar_caldav: Option<CaldavPolicy>,
+  maybe_calendar_caldav: Option<HeldCaldavPolicy>,
 }
 
 /// The verified roster behind [`WorkspaceAuthority`]'s admins.
@@ -188,11 +188,12 @@ impl WorkspaceAuthority {
 
   /// The verified policy's rule for making calendars readable by the server, which team calendar
   /// protection commits are held to. A value this version doesn't know allows nothing.
-  pub(crate) fn with_calendar_caldav(mut self, policy: &CalendarCaldavPolicy) -> Self {
-    self.maybe_calendar_caldav = Some(match policy {
-      CalendarCaldavPolicy::Allowed => CaldavPolicy::Allowed,
-      CalendarCaldavPolicy::TeamCalendarsOnly => CaldavPolicy::TeamCalendarsOnly,
-      CalendarCaldavPolicy::Forbidden | CalendarCaldavPolicy::Unknown(_) => CaldavPolicy::Forbidden,
+  /// `version`: the verified policy's version, which protection changes name (crypto review 2,
+  /// point 3); 0 while no policy is verified, which holds none.
+  pub(crate) fn with_calendar_caldav(mut self, policy: &CalendarCaldavPolicy, version: u64) -> Self {
+    self.maybe_calendar_caldav = (version > 0).then(|| HeldCaldavPolicy {
+      version,
+      policy: caldav_policy(policy),
     });
     self
   }
@@ -331,8 +332,18 @@ impl MembershipAuthority for WorkspaceAuthority {
     self.workspace_signer(user_id, 0, Judged::Newest)
   }
 
-  fn calendar_caldav(&self) -> Option<CaldavPolicy> {
+  fn calendar_caldav(&self) -> Option<HeldCaldavPolicy> {
     self.maybe_calendar_caldav
+  }
+}
+
+/// The signed policy's `calendar_caldav` as the crypto layer judges it; a value this version
+/// doesn't know allows nothing.
+pub(crate) fn caldav_policy(policy: &CalendarCaldavPolicy) -> CaldavPolicy {
+  match policy {
+    CalendarCaldavPolicy::Allowed => CaldavPolicy::Allowed,
+    CalendarCaldavPolicy::TeamCalendarsOnly => CaldavPolicy::TeamCalendarsOnly,
+    CalendarCaldavPolicy::Forbidden | CalendarCaldavPolicy::Unknown(_) => CaldavPolicy::Forbidden,
   }
 }
 
