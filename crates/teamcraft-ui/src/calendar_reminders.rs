@@ -85,12 +85,12 @@ pub fn start(state: AppState, i18n: I18n) {
   {
     let planner = planner.clone();
     Effect::new(move |_| {
-      reminders_mark.track();
+      let _ = reminders_mark.get();
       planner.plan();
     });
   }
   Effect::new(move |_| {
-    calendar_mark.track();
+    let _ = calendar_mark.get();
     planner.show_changes();
   });
 }

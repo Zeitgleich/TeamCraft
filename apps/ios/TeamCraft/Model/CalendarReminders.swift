@@ -16,17 +16,17 @@ import UserNotifications
 @MainActor
 final class CalendarReminders {
   /// iOS keeps 64 pending notifications per app; the rest are the app's own (lobby, requests).
-  static let maxPending: UInt32 = 50
-  static let identifierPrefix = "calendar-reminder."
-  static let noticePrefix = "calendar-notice."
-  static let kind = "calendar_reminder"
-  static let noticeKind = "calendar_notice"
-  static let reminderIdKey = "calendar_reminder_id"
-  static let calendarIdKey = "calendar_id"
-  static let eventIdKey = "calendar_event_id"
-  static let recurrenceKeyKey = "calendar_recurrence_key"
-  static let startsAtKey = "calendar_starts_at"
-  static let fireAtKey = "calendar_fire_at"
+  nonisolated static let maxPending: UInt32 = 50
+  nonisolated static let identifierPrefix = "calendar-reminder."
+  nonisolated static let noticePrefix = "calendar-notice."
+  nonisolated static let kind = "calendar_reminder"
+  nonisolated static let noticeKind = "calendar_notice"
+  nonisolated static let reminderIdKey = "calendar_reminder_id"
+  nonisolated static let calendarIdKey = "calendar_id"
+  nonisolated static let eventIdKey = "calendar_event_id"
+  nonisolated static let recurrenceKeyKey = "calendar_recurrence_key"
+  nonisolated static let startsAtKey = "calendar_starts_at"
+  nonisolated static let fireAtKey = "calendar_fire_at"
 
   private static let log = Logger(subsystem: "de.zeitgleich.teamcraft", category: "calendar-reminders")
   private static let handedKey = "calendar_reminders_handed"
@@ -199,7 +199,7 @@ final class CalendarReminders {
     return UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
   }
 
-  static func info(_ entry: EntryRef, startsAtMs: Int64, kind: String) -> [AnyHashable: Any] {
+  nonisolated static func info(_ entry: EntryRef, startsAtMs: Int64, kind: String) -> [AnyHashable: Any] {
     var info: [AnyHashable: Any] = [
       NotificationKeys.kind: kind, calendarIdKey: entry.calendarId, eventIdKey: entry.eventId,
       startsAtKey: String(startsAtMs),
@@ -208,7 +208,7 @@ final class CalendarReminders {
     return info
   }
 
-  static func entry(_ info: [AnyHashable: Any]) -> EntryRef? {
+  nonisolated static func entry(_ info: [AnyHashable: Any]) -> EntryRef? {
     guard let calendarId = info[calendarIdKey] as? String, let eventId = info[eventIdKey] as? String else { return nil }
     return EntryRef(calendarId: calendarId, eventId: eventId, maybeRecurrenceKey: info[recurrenceKeyKey] as? String)
   }

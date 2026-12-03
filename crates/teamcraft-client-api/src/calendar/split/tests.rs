@@ -151,9 +151,9 @@ fn starts(entry: &CalendarEntry) -> Vec<String> {
   .occurrences
   .into_iter()
   .take(60)
-  .filter_map(|occurrence| match occurrence.start {
-    CalendarTime::Time(wall) => Some(wall.local.to_string()),
-    CalendarTime::Date(day) => Some(day.to_string()),
+  .map(|occurrence| match occurrence.start {
+    CalendarTime::Time(wall) => wall.local.to_string(),
+    CalendarTime::Date(day) => day.to_string(),
   })
   .collect()
 }
