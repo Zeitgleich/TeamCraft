@@ -1,0 +1,68 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT u.user_id AS \"user_id!\", m.id, m.starts_at, m.ends_at,\n           (m.recurrence_rule IS NOT NULL) AS \"is_series!\"\n         FROM meetings m\n         JOIN LATERAL (\n           SELECT m.organizer_user_id AS user_id\n           UNION\n           SELECT a.user_id FROM meeting_attendees a\n            WHERE a.meeting_id = m.id AND a.user_id IS NOT NULL AND a.rsvp <> 'declined'\n         ) u ON true\n         WHERE m.status = 'scheduled' AND u.user_id = ANY($1) AND m.starts_at < $3\n           AND (m.ends_at > $2 OR m.recurrence_rule IS NOT NULL)\n         ORDER BY u.user_id, m.starts_at, m.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user_id!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "meetings",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "starts_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "meetings",
+            "name": "starts_at"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "ends_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "meetings",
+            "name": "ends_at"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "is_series!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8Array",
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "84c52e5cbb15157c2bd392733b44e9499d025b258cdb4607c21a83d58de07d23"
+}

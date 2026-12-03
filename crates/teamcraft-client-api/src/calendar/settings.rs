@@ -74,6 +74,14 @@ pub struct CalendarLook {
   /// "Tell me about new and changed events" (§8): changes others make to this team calendar
   /// notify. Off by default.
   pub notifies_changes: bool,
+  /// Left out of free/busy (docs/calendar.md §6.3): a private calendar's times stay invisible to
+  /// colleagues and to "in a meeting". Included by default.
+  pub is_free_busy_excluded: bool,
+  /// The opaque key the calendar's busy records are published under (§6.3), made by the first of
+  /// the user's devices that publishes it, so the others replace the same set. Never the calendar's
+  /// ID: the server isn't told which calendar a busy time comes from.
+  #[serde(rename = "busy_source")]
+  pub maybe_busy_source: Option<String>,
 }
 
 impl Default for CalendarSettings {
@@ -166,6 +174,14 @@ impl CalendarSettings {
 
   pub fn is_calendar_hidden(&self, calendar: CalendarId) -> bool {
     self.calendars.get(&calendar).is_some_and(|look| look.is_hidden)
+  }
+
+  /// Whether the user left the calendar out of free/busy (docs/calendar.md §6.3).
+  pub fn is_free_busy_excluded(&self, calendar: CalendarId) -> bool {
+    self
+      .calendars
+      .get(&calendar)
+      .is_some_and(|look| look.is_free_busy_excluded)
   }
 }
 
@@ -267,6 +283,8 @@ mod tests {
         is_hidden: true,
         maybe_color: Some("#336699".to_owned()),
         notifies_changes: true,
+        is_free_busy_excluded: true,
+        maybe_busy_source: Some("b-0123456789abcdef".to_owned()),
       },
     );
     settings.maybe_second_time_zone = Some("America/New_York".to_owned());

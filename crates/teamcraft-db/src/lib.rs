@@ -10,6 +10,7 @@ mod attachment;
 mod audit;
 mod background;
 mod bot;
+mod busy_record;
 mod calendar;
 mod calendar_access;
 mod calendar_admin;
@@ -92,6 +93,7 @@ pub use attachment::{Attachment, NewAttachment, RemovedAttachment};
 pub use audit::{AuditEntry, AuditQuery, NewAuditEntry};
 pub use background::UserBackground;
 pub use bot::{BOT_ISSUER, StoredBot};
+pub use busy_record::{BusyMeeting, BusyRecordLimits, NewBusyRecord, ReplaceBusyOutcome, StoredBusyRecord};
 pub use calendar::{
   BatchWriteOutcome, CalendarChanges, CalendarScope, CreateCalendarOutcome, NewCalendar, ObjectChange,
   ObjectChanges, ObjectPage, ObjectPayload, ObjectWrite, ObjectWriteOutcome, ProtectionOutcome,
