@@ -35,9 +35,11 @@ impl WriteGroup {
   pub(crate) fn begin(&mut self, connection: &Connection) -> Result<(), StoreError> {
     if self.depth == 0 {
       // IMMEDIATE takes the write lock now, so the commit can't fail on a reader upgrading late.
+      let asked = Instant::now();
       connection
         .execute_batch("BEGIN IMMEDIATE")
         .map_err(sqlite_error)?;
+      Self::note_begin_wait(asked.elapsed());
       self.has_failed = false;
       self.maybe_began = Some(Instant::now());
     }
@@ -134,6 +136,21 @@ impl WriteGroup {
     } else {
       self.tally.lost = self.tally.lost.saturating_add(1);
     }
+  }
+
+  /// Logs a group that waited long for SQLite's write lock (issue #2530): another connection held
+  /// it, the log purge's truncation, or another process. It counts in no group's length.
+  fn note_begin_wait(waited: Duration) {
+    if waited < LONG_GROUP {
+      return;
+    }
+    let site = GroupSite::current().map_or_else(|| "unknown".to_owned(), site_label);
+    tracing::info!(
+      target: "teamcraft_lifecycle",
+      site = %site,
+      waited_ms = waited.as_millis(),
+      "write group waited for the database"
+    );
   }
 
   /// Logs a group that held the write lock for long: `held` from its beginning to the end of its

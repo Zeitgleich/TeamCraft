@@ -36,6 +36,13 @@ const SCHEDULED_READ_PACE_MS: i64 = 5_000;
 #[cfg(feature = "ui")]
 const SCHEDULED_SEAL_BACKOFF_MAX_MS: i64 = 600_000;
 
+/// How often at most the local search index takes in what was written since (issue #2530): each
+/// step commits and saves the index on the client's thread, about a second on a phone, and a
+/// channel an integration posts to every second paid it on every tick. Searches read what waits
+/// anyway, so a minute of messages waiting changes no answer. A backlog goes on every tick.
+#[cfg(not(target_arch = "wasm32"))]
+const SEARCH_INDEX_PACE_MS: i64 = 60_000;
+
 /// What runs on every tick, with the state of the work that runs less often.
 #[derive(Clone, Debug)]
 pub struct Upkeep {
@@ -79,6 +86,9 @@ pub struct Upkeep {
   maybe_call_lines_connection: Option<u64>,
   /// When reading the call history last failed.
   maybe_call_lines_failed_ms: Option<i64>,
+  /// When the local search index is brought up to date next ([`SEARCH_INDEX_PACE_MS`]).
+  #[cfg(not(target_arch = "wasm32"))]
+  next_search_index_ms: i64,
   uploads: UploadMode,
 }
 
@@ -118,6 +128,8 @@ impl Upkeep {
       maybe_scheduled_connection: None,
       maybe_call_lines_connection: None,
       maybe_call_lines_failed_ms: None,
+      #[cfg(not(target_arch = "wasm32"))]
+      next_search_index_ms: i64::MIN,
       uploads: UploadMode::Inline,
     }
   }
@@ -218,11 +230,23 @@ impl Upkeep {
       Ok(loaded) => is_changed |= loaded > 0,
       Err(error) => tracing::debug!(%error, "imported history not read further yet"),
     }
-    // The local search index (issue #154): one bounded batch of what was written since; a read of
-    // the queue while nothing waits. Searches find what waits anyway, so nothing shown changes.
+    // The local search index (issue #154): one bounded batch of what was written since, at most
+    // every [`SEARCH_INDEX_PACE_MS`] unless a backlog waits. Searches find what waits anyway, so
+    // nothing shown changes.
     #[cfg(not(target_arch = "wasm32"))]
-    if let Err(error) = client.index_search_step(crate::search_index::DEFAULT_STEP_MESSAGES) {
-      tracing::warn!(%error, "the local search index was not brought up to date");
+    if now >= self.next_search_index_ms {
+      let is_backlog = match client.index_search_step(crate::search_index::DEFAULT_STEP_MESSAGES) {
+        Ok(step) => !step.is_done,
+        Err(error) => {
+          tracing::warn!(%error, "the local search index was not brought up to date");
+          false
+        },
+      };
+      self.next_search_index_ms = if is_backlog {
+        now
+      } else {
+        now.saturating_add(SEARCH_INDEX_PACE_MS)
+      };
     }
     // On the heap: the read is rare, and its future would add to every tick's frame.
     is_changed |= Box::pin(self.tend_call_lines(client, now, interval_ms)).await;

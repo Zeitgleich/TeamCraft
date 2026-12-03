@@ -51,6 +51,9 @@ const IDLE_RETRY_PAUSE: Duration = Duration::from_millis(500);
 /// normal case: a read that waits for a held-back write (through a channel the store can't see)
 /// would otherwise never end. Reaching it is logged.
 const MAX_WRITE_HOLD: Duration = Duration::from_secs(5);
+/// A truncation that held the writer this long, or a group of writes held back this long for an
+/// overdue purge, is logged: like a long group of writes, every write waited for it.
+const LONG_TRUNCATION: Duration = super::sql_group::LONG_GROUP;
 
 /// The purge's timing (docs/e2ee.md §4.3.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -302,12 +305,21 @@ impl LogPurge {
       return;
     }
     let _waiting = crate::timing::Mark::purge_hold();
+    let started = Instant::now();
     let (schedule, waited) = self
       .changed
       .wait_timeout_while(schedule, MAX_WRITE_HOLD, |schedule| {
         schedule.is_holding_writes && !schedule.is_closing
       })
       .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let held = started.elapsed();
+    if held >= LONG_TRUNCATION && !waited.timed_out() {
+      tracing::info!(
+        target: "teamcraft_lifecycle",
+        waited_ms = held.as_millis(),
+        "a write waited for the overdue log purge"
+      );
+    }
     if waited.timed_out() {
       tracing::warn!(
         open_transactions = schedule.open.len(),
@@ -528,7 +540,7 @@ fn run(purge: &LogPurge, connection: &Connection) {
         let started = Instant::now();
         schedule.begin_attempt(started);
         drop(schedule);
-        let outcome = checkpoint_truncate_now(connection);
+        let outcome = purge_log(connection);
         let mut schedule = purge.lock();
         schedule.end_attempt(&outcome, started);
         purge.changed.notify_all();
@@ -536,6 +548,30 @@ fn run(purge: &LogPurge, connection: &Connection) {
       },
     };
   }
+}
+
+/// Truncates the log, after writing it back without the writer's lock (issue #2530): a truncating
+/// checkpoint takes SQLite's write lock while it writes the log back and syncs, and every group of
+/// writes waits for it in SQLite (the actions' thread, a sent message, for seconds on a phone's
+/// flash after half a minute of a busy channel). A passive checkpoint first writes back what the
+/// readers allow, beside the writes; the truncation then only has the rest left.
+fn purge_log(connection: &Connection) -> Result<bool, StoreError> {
+  if let Err(error) = connection.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(())) {
+    // The truncation writes back everything itself; only slower.
+    tracing::debug!(%error, "could not write the write-ahead log back before truncating it");
+  }
+  let started = Instant::now();
+  let outcome = checkpoint_truncate_now(connection);
+  let held = started.elapsed();
+  if held >= LONG_TRUNCATION {
+    tracing::info!(
+      target: "teamcraft_lifecycle",
+      held_ms = held.as_millis(),
+      is_done = matches!(outcome, Ok(true)),
+      "log purge held the writer"
+    );
+  }
+  outcome
 }
 
 /// The purge's own connection: it never waits for a lock, so a checkpoint that can't finish

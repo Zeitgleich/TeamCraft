@@ -103,9 +103,6 @@ pub(crate) enum Slice<R> {
   More(SliceJob<R>),
 }
 
-/// An action's answer: the engine ran what it queued for the client.
-pub(crate) type Dispatched = oneshot::Receiver<Result<(), TeamCraftError>>;
-
 /// Where a read's result goes.
 type Reply<R> = oneshot::Sender<Result<R, TeamCraftError>>;
 
@@ -358,8 +355,12 @@ impl ReadQueue {
   }
 
   /// Runs an action's local half on the actions' thread and hands what it queued to the engine, in
-  /// the order of the actions; answers once the engine took it, like before this thread existed.
-  /// It waits there for the store's write lock, and the reads don't wait with it (issue #1756).
+  /// the order of the actions; answers once the local half committed. It waits there for the
+  /// store's write lock, and the reads don't wait with it (issue #1756). It doesn't wait for the
+  /// engine (issue #2530): a sent message is in the outbox once committed, and the composer waited
+  /// behind the sync loop and the client's opening for seconds, offline for the outbox's flush.
+  /// What the engine makes of the queued commands fails like a queued command of the sync loop:
+  /// in [`crate::command_failures`], and on the message itself for a send.
   pub(crate) async fn act<R, F>(&self, job: F) -> Result<R, TeamCraftError>
   where
     R: Send + 'static,
@@ -376,11 +377,9 @@ impl ReadQueue {
       },
       // Once the store is let go (issue #2225): handing on what the action queued tells the app,
       // and the action held the writer for as long as that took.
-      |reads, value| Ok((value, reads.dispatch()?)),
+      |reads, value| reads.dispatch().map(|()| value),
     )?;
-    let (value, dispatched) = answer.await.map_err(|_| TeamCraftError::EngineStopped)??;
-    dispatched.await.map_err(|_| TeamCraftError::EngineStopped)??;
-    Ok(value)
+    answer.await.map_err(|_| TeamCraftError::EngineStopped)?
   }
 
   /// Hands a command that touches nothing in the store (a read marker) to the engine, in the order
@@ -399,7 +398,7 @@ impl ReadQueue {
       move |reads| {
         job(reads)?;
         // Queued with the engine; what it makes of it is not waited for (see above).
-        reads.dispatch().map(drop)
+        reads.dispatch()
       },
     )?;
     answer.await.map_err(|_| TeamCraftError::EngineStopped)?
@@ -932,20 +931,14 @@ impl Reads {
   }
 
   /// Tells the app what an action wrote locally, before the server hears of it, and queues the
-  /// rest for the client on the engine thread.
-  fn dispatch(&self) -> Result<Dispatched, TeamCraftError> {
+  /// rest for the client on the engine thread. Nobody waits for the engine to run it
+  /// ([`crate::engine::Engine::run_dispatched`]).
+  fn dispatch(&self) -> Result<(), TeamCraftError> {
     let commands = self.backend()?.drain_commands();
     self.listener.on_change();
     let engine = self.engine.upgrade().ok_or(TeamCraftError::EngineStopped)?;
-    let (reply, answer) = oneshot::channel();
-    let job: Job = Box::new(move |engine| {
-      Box::pin(async move {
-        // The caller may have given up waiting; nothing to tell it then.
-        let _ = reply.send(engine.run_commands(commands).await);
-      })
-    });
-    engine.send(job).map_err(|_| TeamCraftError::EngineStopped)?;
-    Ok(answer)
+    let job: Job = Box::new(move |engine| Box::pin(engine.run_dispatched(commands)));
+    engine.send(job).map_err(|_| TeamCraftError::EngineStopped)
   }
 
   /// The chat list the app shows ([`ReadQueue::conversations`]). The first ask after the start
