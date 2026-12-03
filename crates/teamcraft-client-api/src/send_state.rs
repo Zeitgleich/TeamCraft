@@ -13,6 +13,10 @@ use serde::{Deserialize, Serialize};
 use crate::actions::MessageExtras;
 use crate::model::{Message, MessageId, TimestampMs, UserId, is_pending};
 
+/// Messages one person writes less than this apart form one block of bubbles (one header, as in
+/// most chat apps); every platform groups them alike.
+pub const MESSAGE_BLOCK_WINDOW_MS: i64 = 5 * 60_000;
+
 /// An own message's state, as the ticks show it. Others' messages have none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -125,6 +129,16 @@ impl SendState {
   }
 }
 
+/// Whether a waiting own message sent at `sent_at` carries the line that says why the outbox waits
+/// (#2535): only the newest of a block of waiting messages does, so a burst of messages shows it
+/// once, under the last one. `waiting` are the send times of the conversation's (or thread's) own
+/// messages that wait, this one included.
+pub fn shows_wait_line(sent_at: TimestampMs, waiting: &[TimestampMs]) -> bool {
+  !waiting
+    .iter()
+    .any(|later| *later > sent_at && *later - sent_at < MESSAGE_BLOCK_WINDOW_MS)
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -226,6 +240,32 @@ mod tests {
       let mut stale = MessageExtras::new(pending());
       stale.maybe_send_state = Some(SendState::Queued);
       assert_eq!(SendState::shown(&sent, Some(&stale), me()), Some(SendState::Sent));
+    }
+  }
+
+  mod wait_line {
+    use super::*;
+
+    #[test]
+    fn a_burst_shows_it_under_the_newest_only() {
+      let waiting = [1_000, 2_000, 3_000];
+      assert!(!shows_wait_line(1_000, &waiting));
+      assert!(!shows_wait_line(2_000, &waiting));
+      assert!(shows_wait_line(3_000, &waiting));
+    }
+
+    #[test]
+    fn a_new_block_after_a_pause_shows_it_again() {
+      let later = 1_000 + MESSAGE_BLOCK_WINDOW_MS;
+      let waiting = [1_000, later];
+      assert!(shows_wait_line(1_000, &waiting));
+      assert!(shows_wait_line(later, &waiting));
+    }
+
+    #[test]
+    fn a_single_waiting_message_shows_it() {
+      assert!(shows_wait_line(1_000, &[1_000]));
+      assert!(shows_wait_line(1_000, &[]));
     }
   }
 

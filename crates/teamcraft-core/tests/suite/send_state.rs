@@ -182,6 +182,21 @@ mod waiting {
     let retry_at = wait.maybe_retry_at_ms.expect("when it tries again");
     assert!(retry_at >= START_MS + 30_000, "never before Retry-After");
 
+    // A second message of the burst: the line moves under it, the first keeps just the clock.
+    clock.advance(1_000);
+    alice_ui.post_message(dm, None, "anyone there?");
+    run_commands(&mut alice, &alice_ui).await;
+    let newest = last(&alice_ui, dm);
+    assert_ne!(newest.id, queued.id);
+    assert_eq!(state_of(&alice_ui, dm, &queued), Some(SendState::Queued));
+    assert_eq!(extras_of(&alice_ui, dm, &queued).maybe_send_wait, None);
+    assert_eq!(
+      extras_of(&alice_ui, dm, &newest)
+        .maybe_send_wait
+        .map(|wait| wait.reason),
+      Some(SendWaitReason::RateLimited)
+    );
+
     // Within Retry-After nothing is asked, also not on a reconnect or another send.
     let calls = server.rest_call_count(me);
     clock.advance(10_000);
