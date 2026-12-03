@@ -162,7 +162,7 @@ impl fmt::Display for Session {
 
 impl RendererInputs<'_> {
   /// Whether this is the system the shared memory fallback is for.
-  fn is_intel_wayland(&self) -> bool {
+  pub fn is_intel_wayland(&self) -> bool {
     let is_intel = self
       .maybe_gpu
       .as_ref()
