@@ -435,10 +435,10 @@ pub fn QuickCreateCard(draft: EntryDraft) -> impl IntoView {
   let ctx = expect_context::<CalendarCtx>();
   let title = RwSignal::new(String::new());
   let calendar = RwSignal::new(ctx.default_calendar());
-  let kind = RwSignal::new(QuickKind::Event);
   let is_refused = RwSignal::new(false);
   let pending = PendingAction::new();
   let draft = StoredValue::new(draft);
+  let kind = RwSignal::new(QuickKind::Event);
   let when = Memo::new(move |_| {
     let locale = i18n.locale().tag();
     let zone = ctx.zone();
@@ -446,10 +446,18 @@ pub fn QuickCreateCard(draft: EntryDraft) -> impl IntoView {
       let fields = TimeFields::of(draft.maybe_timing.as_ref());
       let day = parse_day(&fields.start_date)
         .map(|day| format_calendar(day_start_ms(day, &zone), CalendarLabel::FullDay, locale));
+      let is_task = kind.get() == QuickKind::Task;
       match (&draft.maybe_timing, day) {
+        (Some(DraftTiming::AllDay { .. }), Some(day)) if is_task => {
+          i18n.t_with("calendar-quick-due-at", &[("when", &day)])
+        },
         (Some(DraftTiming::AllDay { .. }), Some(day)) => {
           i18n.t_with("calendar-when-all-day", &[("day", &day)])
         },
+        (_, Some(day)) if is_task => i18n.t_with(
+          "calendar-quick-due-at",
+          &[("when", &format!("{day}, {}", fields.start_time))],
+        ),
         (_, Some(day)) => format!("{day}, {} – {}", fields.start_time, fields.end_time),
         _ => String::new(),
       }
@@ -574,7 +582,6 @@ pub fn QuickCreateCard(draft: EntryDraft) -> impl IntoView {
           <Icon name=IconName::Clock />
           <span>
             {move || when.get()}
-            {move || (kind.get() == QuickKind::Task).then(|| view! { <span class="muted-text">{format!(" · {}", i18n.t("calendar-quick-due"))}</span> })}
           </span>
         </div>
         {move || (kind.get() == QuickKind::Meeting).then(|| view! {

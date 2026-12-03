@@ -401,6 +401,6 @@ calendar-kind-event = Termin
 calendar-kind-meeting = Besprechung
 calendar-kind-task = Aufgabe
 calendar-quick-title-placeholder = Titel hinzufügen
-calendar-quick-due = fällig
+calendar-quick-due-at = Fällig { $when }
 calendar-quick-meeting-hint = Mit Anruf und eigenem Chat; Teilnehmende lädst du im nächsten Schritt ein.
 calendar-quick-continue = Weiter

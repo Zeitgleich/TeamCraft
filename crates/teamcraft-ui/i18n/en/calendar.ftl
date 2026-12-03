@@ -407,6 +407,6 @@ calendar-kind-event = Event
 calendar-kind-meeting = Meeting
 calendar-kind-task = Task
 calendar-quick-title-placeholder = Add a title
-calendar-quick-due = due
+calendar-quick-due-at = Due { $when }
 calendar-quick-meeting-hint = With a call and its own chat; invite people in the next step.
 calendar-quick-continue = Continue
