@@ -755,9 +755,13 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         }
         Ok(())
       },
-      GatewayEvent::SpaceUpdate { .. }
-      | GatewayEvent::SpaceMemberAdd { .. }
-      | GatewayEvent::SpaceMemberRemove { .. } => self.refresh_spaces().await,
+      GatewayEvent::SpaceUpdate { .. } => self.refresh_spaces().await,
+      GatewayEvent::SpaceMemberAdd { .. } | GatewayEvent::SpaceMemberRemove { .. } => {
+        // Team calendars come and go with the space (docs/calendar.md §4.2).
+        #[cfg(feature = "ui")]
+        self.note_calendar_list_stale()?;
+        self.refresh_spaces().await
+      },
       GatewayEvent::WorkspaceUpdate { kind, .. } => {
         // After a handover the new owner has the policy to sign under the new roster, and the previous
         // owner could otherwise still sign one naming an older roster (A7).
@@ -870,8 +874,14 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       },
       #[cfg(not(feature = "ui"))]
       GatewayEvent::ScheduledMessagesUpdate => Ok(()),
-      // Calendar sync (docs/calendar.md §11) comes with the core's calendar store, the next step of
-      // the milestone; until then the event is only a hint nobody reads.
+      // Read by the upkeep (docs/calendar.md §11), so a burst of events costs one read.
+      #[cfg(feature = "ui")]
+      GatewayEvent::CalendarUpdate {
+        calendar_id,
+        sync_token,
+        version,
+      } => self.note_calendar_update(calendar_id, &sync_token, version),
+      #[cfg(not(feature = "ui"))]
       GatewayEvent::CalendarUpdate { .. } => Ok(()),
       // The UI (the admin console's) reads the health itself; the mark tells it to now.
       GatewayEvent::HealthAlertUpdate => {

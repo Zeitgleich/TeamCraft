@@ -128,6 +128,29 @@ pub struct AccountData {
   /// of the rest (e2ee.md §6.4).
   #[serde(default, skip_serializing_if = "StoredSettings::is_empty")]
   pub settings: StoredSettings,
+  /// Calendar reminders (docs/calendar.md §8, §8.1), keyed by
+  /// `calendar_store::reminder_choice_key` (this user's own reminders of a team entry,
+  /// which aren't a change of the shared entry) and `calendar_store::reminder_handled_key`
+  /// (a reminder dismissed, snoozed or its task completed on one device, so the others withdraw or
+  /// move theirs). Last change wins; an older app drops the field on upload, and the next newer
+  /// device puts it back.
+  #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+  pub calendar_reminders: BTreeMap<String, Stamped<CalendarReminderNote>>,
+}
+
+/// What the user decided about calendar reminders on one of their devices.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CalendarReminderNote {
+  /// The user's own reminders of an entry, minutes before its start (empty: none).
+  Choice { minutes: Vec<u32> },
+  /// The reminder of one occurrence was dismissed (or its task completed): withdrawn everywhere.
+  Dismissed,
+  /// The reminder of one occurrence fires again then (Unix milliseconds).
+  Snoozed { until_ms: i64 },
+  /// A note of a newer version.
+  #[serde(other)]
+  Unknown,
 }
 
 /// When a device last left a conversation, and when it was last added back, in server times.
@@ -300,6 +323,7 @@ impl AccountData {
     merge_map(&mut self.marked_unread, &other.marked_unread);
     merge_map(&mut self.pins, &other.pins);
     merge_map(&mut self.backgrounds, &other.backgrounds);
+    merge_map(&mut self.calendar_reminders, &other.calendar_reminders);
     for (key, theirs) in &other.pruned_senders {
       let entry = self.pruned_senders.entry(key.clone()).or_insert(*theirs);
       entry.left_at_ms = entry.left_at_ms.max(theirs.left_at_ms);
@@ -385,6 +409,12 @@ impl AccountData {
     self
       .backgrounds
       .retain(|_, entry| is_fresh(entry.is_removed, entry.updated_at_ms));
+    // A handled reminder matters until its occurrence is long past; tombstones like the others.
+    self.calendar_reminders.retain(|_, entry| {
+      let is_spent_note = !matches!(entry.value, CalendarReminderNote::Choice { .. })
+        && now_ms.saturating_sub(entry.updated_at_ms) >= TOMBSTONE_LIFETIME_MS;
+      is_fresh(entry.is_removed, entry.updated_at_ms) && !is_spent_note
+    });
     self
       .pruned_senders
       .retain(|_, tombstone| is_fresh(true, tombstone.pruned_at_ms));

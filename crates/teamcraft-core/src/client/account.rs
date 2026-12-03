@@ -244,10 +244,20 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     }
     let mut data = self.account_data();
     let settings_before = data.settings.entries.clone();
+    let reminders_before = data.calendar_reminders.clone();
     data.merge(&remote_data, self.now_ms());
     self.store_account_data(&data)?;
     if data.settings.entries != settings_before {
-      read_state::update_marks(&self.store, |marks| marks.settings += 1)?;
+      // The calendar settings are among them (hidden calendars, docs/calendar.md §10.4).
+      read_state::update_marks(&self.store, |marks| {
+        marks.settings += 1;
+        marks.calendars += 1;
+        marks.calendar_reminders += 1;
+      })?;
+    }
+    if data.calendar_reminders != reminders_before {
+      // Another device dismissed, snoozed or chose reminders (docs/calendar.md §8.1).
+      read_state::update_marks(&self.store, |marks| marks.calendar_reminders += 1)?;
     }
     // Removals another device of the user saw count here before the next message is decrypted.
     self.apply_shared_removals()?;

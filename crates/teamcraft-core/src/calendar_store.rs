@@ -1,0 +1,1409 @@
+//! The calendars on this device (docs/calendar.md §11): what the store keeps of each calendar and
+//! its objects, the writes waiting for the server, and the reads the screens and shells make from
+//! them (ranges with their layout, the editor's view, the next reminders). Everything here is a
+//! local read or write; the sync and the outbox are `client::calendars`.
+//!
+//! - [`Table::Calendars`]: one [`StoredCalendar`] per calendar.
+//! - [`Table::CalendarObjects`]: one [`StoredObject`] per object, keyed `calendar/event/occurrence`
+//!   with the server's occurrence key (`-` for a series), holding the opened iCalendar text.
+//! - [`Table::CalendarOutbox`]: one [`PendingWrite`] per object this device changed and the server
+//!   didn't take yet, keyed like the object. The screens show the pending content.
+//!
+//! The store keeps entries from 13 months back to all future ([`KEPT_PAST_MS`]); an entry that
+//! ended before that is kept as its revision floor only ([`StoredObject::is_pruned`]) and read
+//! again from the server when the user goes there.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp};
+use serde::{Deserialize, Serialize};
+use teamcraft_client_api::calendar::entry::{CalendarEntry, EntryDetails};
+use teamcraft_client_api::calendar::expand::{ExpansionLimits, occurrences_between};
+use teamcraft_client_api::calendar::ical::ParseLimits;
+use teamcraft_client_api::calendar::layout::{DaySpan, MonthItem, layout_day, layout_month};
+use teamcraft_client_api::calendar::mapping::CalendarObject;
+use teamcraft_client_api::calendar::reminders::{ReminderQuery, ReminderSource, plan_reminders};
+use teamcraft_client_api::calendar::settings::CalendarSettings;
+use teamcraft_client_api::calendar::time::{CalendarTime, named};
+use teamcraft_client_api::calendar::view::{
+  AuthorMark, CalendarRange, CalendarScope, CalendarSyncState, CalendarView, ConflictNotice, DayColumn,
+  EntryDetailsView, EntryKindView, EntryRef, MonthChipView, OccurrenceView, ProtectionView, RangeLayout,
+  RangeQuery, ReminderView, TimedPlacement, WeekRowView, WriteFailure, WriteState, draft_of, recurrence_key,
+  show_as_view,
+};
+use teamcraft_proto::{
+  Base64Bytes, CalendarDetails, CalendarEntryKind, CalendarEventId, CalendarId, CalendarKind,
+  CalendarOccurrenceKey, CalendarPayload, CalendarProtection, CalendarResponse, CalendarSyncToken, DeviceId,
+  UserId,
+};
+
+use crate::account_data::{AccountData, CalendarReminderNote};
+use crate::error::CoreError;
+use crate::records;
+use crate::store::{LocalStore, Table};
+
+/// How far back the store keeps entries: 13 months (docs/calendar.md §11).
+pub const KEPT_PAST_MS: i64 = 396 * DAY_MS;
+/// The synced setting that holds [`CalendarSettings`] (e2ee.md §6.4).
+pub const SETTINGS_KEY: &str = "calendar";
+/// Most conflict notices kept for the screens; older ones are dropped.
+const MAX_CONFLICT_NOTICES: usize = 50;
+/// Where the conflict notices wait, in [`Table::SyncState`].
+const NOTICES_KEY: &str = "calendar_notices";
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+const MINUTES_PER_DAY: u32 = 24 * 60;
+
+/// A calendar as this device knows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredCalendar {
+  /// The server's record as last listed.
+  pub server: CalendarResponse,
+  /// Where this device's copy of the objects stands; `None` until it listed them once.
+  #[serde(rename = "token", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_token: Option<CalendarSyncToken>,
+  /// The gateway (or a listing) said the objects changed since [`Self::maybe_token`].
+  #[serde(default)]
+  pub is_stale: bool,
+  /// The last read of its objects failed.
+  #[serde(default)]
+  pub has_failed: bool,
+  /// A personal calendar's highest verified protection switch this device saw (docs/calendar.md
+  /// §5.1): never lowered, whatever the server lists later.
+  #[serde(rename = "seen_switch", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_seen_switch: Option<SeenSwitch>,
+  /// A team calendar's protection in its members group's context when the list was last read
+  /// (the server's field only mirrors it): what the screens show. Uploads read the context itself.
+  #[serde(rename = "group_protection", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_group_protection: Option<SeenSwitch>,
+  /// The protection counter at which the user confirmed on this device that the calendar is
+  /// readable by the server: plaintext goes up only after that.
+  #[serde(
+    rename = "confirmed_readable",
+    default,
+    skip_serializing_if = "Option::is_none"
+  )]
+  pub maybe_confirmed_readable: Option<u64>,
+  /// Per key (its order: the epoch of a team calendar, the position in a personal ring), the
+  /// lowest `based_on_revision` of an object sealed under it: what [`Self::superseded_at`] reads.
+  #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+  pub key_marks: BTreeMap<u64, u64>,
+  /// Entries that ended before this are kept as floors only; `None`: [`KEPT_PAST_MS`] back.
+  #[serde(rename = "kept_from_ms", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_kept_from_ms: Option<i64>,
+}
+
+/// A verified protection switch of a personal calendar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeenSwitch {
+  pub counter: u64,
+  pub is_readable: bool,
+}
+
+/// An object as this device opened it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredObject {
+  pub calendar_id: CalendarId,
+  pub event_id: CalendarEventId,
+  #[serde(rename = "occurrence", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_occurrence: Option<CalendarOccurrenceKey>,
+  pub entry_kind: CalendarEntryKind,
+  /// The server's revision.
+  pub revision: u64,
+  /// The highest `based_on_revision` this device accepted for the object (signed objects): an
+  /// older one is a rollback (e2ee.md §4.15).
+  #[serde(rename = "floor", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_floor: Option<u64>,
+  #[serde(default)]
+  pub is_deleted: bool,
+  /// Ended before the kept window: only the floor is kept.
+  #[serde(default)]
+  pub is_pruned: bool,
+  /// The iCalendar text; absent for a tombstone or a pruned object.
+  #[serde(rename = "ical", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_ical: Option<String>,
+  /// A series' secret (encrypted calendars), to seal its edits and open its overrides.
+  #[serde(rename = "series_secret", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_series_secret: Option<Base64Bytes>,
+  /// The override's `RECURRENCE-ID` as [`recurrence_key`] writes it.
+  #[serde(rename = "recurrence_key", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_recurrence_key: Option<String>,
+  pub author: AuthorMark,
+  pub writer_user_id: UserId,
+  pub writer_device_id: DeviceId,
+  /// This revision was first seen here only after its writer's device was removed or revoked
+  /// (crypto review 2): judged again with the same answer.
+  #[serde(default)]
+  pub is_first_seen_after_removal: bool,
+  /// A server object this device couldn't judge yet (its keys or its writer's key haven't
+  /// arrived): tried again with every sync of the calendar.
+  #[serde(rename = "parked", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_parked: Option<Box<teamcraft_proto::CalendarObjectResponse>>,
+}
+
+/// A write this device made that the server didn't take yet (docs/calendar.md §11, "Offline
+/// actions").
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingWrite {
+  pub calendar_id: CalendarId,
+  pub event_id: CalendarEventId,
+  #[serde(rename = "occurrence", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_occurrence: Option<CalendarOccurrenceKey>,
+  /// An override's `RECURRENCE-ID` key (to seal it and to show it).
+  #[serde(rename = "recurrence_key", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_recurrence_key: Option<String>,
+  /// The series' secret for a series this device creates (encrypted calendars): kept until the
+  /// server took it, then with the object.
+  #[serde(rename = "series_secret", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_series_secret: Option<Base64Bytes>,
+  pub entry_kind: CalendarEntryKind,
+  pub op: PendingOp,
+  /// The revision this write is based on (0: a new object).
+  pub base_revision: u64,
+  /// What the user's change started from, to merge against when somebody else wrote meanwhile.
+  #[serde(rename = "base_ical", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_base_ical: Option<String>,
+  /// The request body as first sent for this base: sent again unchanged on a retry, so a retry
+  /// after a lost answer is taken as the same write (the server answers it unchanged).
+  #[serde(rename = "sent", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_sent: Option<SentWrite>,
+  pub state: PendingState,
+  #[serde(default)]
+  pub attempts: u32,
+  /// Not tried again before this (device clock).
+  #[serde(default)]
+  pub next_attempt_ms: i64,
+}
+
+/// What a pending write does.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum PendingOp {
+  Put { ical: String },
+  Delete,
+}
+
+/// The body of a pending write as sent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SentWrite {
+  pub base_revision: u64,
+  /// The payload of a put, or the tombstone of a delete.
+  #[serde(rename = "payload", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_payload: Option<CalendarPayload>,
+}
+
+/// Where a pending write stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum PendingState {
+  Waiting,
+  /// Plaintext would go up, and this device's user hasn't confirmed the calendar is readable.
+  NeedsConfirmation,
+  Failed {
+    reason: WriteFailure,
+  },
+}
+
+/// A group of conflict notices waiting for the screens.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Notices {
+  next_id: u64,
+  notices: Vec<ConflictNotice>,
+}
+
+/// One event's objects as the reads assemble them.
+struct EventObjects {
+  calendar: CalendarId,
+  event: CalendarEventId,
+  maybe_series: Option<Shown>,
+  overrides: Vec<Shown>,
+}
+
+/// An entry as shown: the stored or pending content with its state.
+struct Shown {
+  entry: CalendarEntry,
+  write_state: WriteState,
+  author: AuthorMark,
+  maybe_writer: Option<UserId>,
+}
+
+impl StoredCalendar {
+  pub fn new(server: CalendarResponse) -> Self {
+    Self {
+      server,
+      maybe_token: None,
+      is_stale: true,
+      has_failed: false,
+      maybe_seen_switch: None,
+      maybe_group_protection: None,
+      maybe_confirmed_readable: None,
+      key_marks: BTreeMap::new(),
+      maybe_kept_from_ms: None,
+    }
+  }
+
+  /// The protection this device acts on: a personal calendar's verified switch, else the
+  /// server's (team calendars: the caller reads the group context, which decides).
+  pub fn is_readable(&self) -> bool {
+    let maybe_held = match self.server.kind {
+      CalendarKind::Personal => self.maybe_seen_switch,
+      _ => self.maybe_group_protection,
+    };
+    match maybe_held {
+      Some(held) => held.is_readable,
+      None if self.server.kind == CalendarKind::Personal => false,
+      None => self.server.protection == CalendarProtection::ServerReadable,
+    }
+  }
+
+  /// Whether this device may upload plaintext: readable, and confirmed here (personal calendars).
+  pub fn may_upload_plaintext(&self) -> bool {
+    if !self.is_readable() {
+      return false;
+    }
+    if self.server.kind != CalendarKind::Personal {
+      return true;
+    }
+    let counter = self
+      .maybe_seen_switch
+      .map_or(self.server.protection_counter, |switch| switch.counter);
+    self
+      .maybe_confirmed_readable
+      .is_some_and(|confirmed| confirmed >= counter)
+  }
+
+  /// The lowest `based_on_revision` sealed under a key after `order` (`KeyStanding`).
+  pub fn superseded_at(&self, order: u64) -> Option<u64> {
+    self
+      .key_marks
+      .range(order.saturating_add(1)..)
+      .map(|(_, revision)| *revision)
+      .min()
+  }
+
+  /// Notes an object sealed under the key `order` and based on `based_on`.
+  pub fn note_key_mark(&mut self, order: u64, based_on: u64) {
+    let mark = self.key_marks.entry(order).or_insert(based_on);
+    *mark = (*mark).min(based_on);
+  }
+
+  /// Where the kept window starts at `now_ms`.
+  pub fn kept_from_ms(&self, now_ms: i64) -> i64 {
+    let default = now_ms.saturating_sub(KEPT_PAST_MS);
+    self.maybe_kept_from_ms.map_or(default, |from| from.min(default))
+  }
+
+  /// The calendar's name: a team calendar's plain one; a personal calendar's, if plain (the
+  /// default calendar's is empty: the UI shows its own word for it).
+  pub fn name(&self) -> String {
+    match &self.server.details {
+      CalendarDetails::Plain { name, .. } => name.clone(),
+      _ => String::new(),
+    }
+  }
+
+  fn color(&self) -> Option<String> {
+    match &self.server.details {
+      CalendarDetails::Plain { maybe_color, .. } => maybe_color.clone(),
+      _ => None,
+    }
+  }
+}
+
+impl StoredObject {
+  /// The object's entries, as stored.
+  pub fn entries(&self) -> Vec<CalendarEntry> {
+    self.maybe_ical.as_deref().map(parse_entries).unwrap_or_default()
+  }
+}
+
+impl PendingWrite {
+  pub fn is_failed(&self) -> bool {
+    matches!(self.state, PendingState::Failed { .. })
+  }
+
+  fn write_state(&self) -> WriteState {
+    match self.state {
+      PendingState::Waiting => WriteState::Pending,
+      PendingState::NeedsConfirmation => WriteState::NeedsConfirmation,
+      PendingState::Failed { reason } => WriteState::Failed { reason },
+    }
+  }
+}
+
+/// The key of an object or pending write.
+pub fn object_key(
+  calendar: CalendarId,
+  event: CalendarEventId,
+  maybe_occurrence: Option<&CalendarOccurrenceKey>,
+) -> String {
+  let occurrence = maybe_occurrence.map_or("-", CalendarOccurrenceKey::as_str);
+  format!("{calendar}/{event}/{occurrence}")
+}
+
+fn calendar_prefix(calendar: CalendarId) -> String {
+  format!("{calendar}/")
+}
+
+/// The account data key of this user's own reminders of an entry (docs/calendar.md §8).
+pub fn reminder_choice_key(calendar: CalendarId, event: CalendarEventId) -> String {
+  format!("choice/{calendar}/{event}")
+}
+
+/// The account data key of one occurrence's reminder handled on a device (§8.1).
+pub fn reminder_handled_key(
+  calendar: CalendarId,
+  event: CalendarEventId,
+  occurrence_starts_at_ms: i64,
+) -> String {
+  format!("handled/{calendar}/{event}/{occurrence_starts_at_ms}")
+}
+
+pub fn calendar(store: &impl LocalStore, id: CalendarId) -> Result<Option<StoredCalendar>, CoreError> {
+  records::get_json(store, Table::Calendars, &id.to_string())
+}
+
+pub fn put_calendar(store: &impl LocalStore, calendar: &StoredCalendar) -> Result<(), CoreError> {
+  records::put_json(store, Table::Calendars, &calendar.server.id.to_string(), calendar)
+}
+
+pub fn calendars(store: &impl LocalStore) -> Result<Vec<StoredCalendar>, CoreError> {
+  Ok(
+    records::list_json::<serde_json::Value>(store, Table::Calendars)?
+      .into_iter()
+      .filter_map(|value| serde_json::from_value(value).ok())
+      .collect(),
+  )
+}
+
+/// Forgets a calendar with its objects and pending writes (deleted, or the user left its space).
+pub fn forget_calendar(store: &impl LocalStore, id: CalendarId) -> Result<(), CoreError> {
+  for (key, _) in store.list_prefix(Table::CalendarObjects, &calendar_prefix(id))? {
+    store.delete(Table::CalendarObjects, &key)?;
+  }
+  for (key, _) in store.list_prefix(Table::CalendarOutbox, &calendar_prefix(id))? {
+    store.delete(Table::CalendarOutbox, &key)?;
+  }
+  store.delete(Table::Calendars, &id.to_string())?;
+  Ok(())
+}
+
+pub fn object(store: &impl LocalStore, key: &str) -> Result<Option<StoredObject>, CoreError> {
+  records::get_json(store, Table::CalendarObjects, key)
+}
+
+pub fn put_object(store: &impl LocalStore, object: &StoredObject) -> Result<(), CoreError> {
+  let key = object_key(
+    object.calendar_id,
+    object.event_id,
+    object.maybe_occurrence.as_ref(),
+  );
+  records::put_json(store, Table::CalendarObjects, &key, object)
+}
+
+pub fn objects(store: &impl LocalStore, calendar: CalendarId) -> Result<Vec<StoredObject>, CoreError> {
+  Ok(
+    records::list_json_with_prefix(store, Table::CalendarObjects, &calendar_prefix(calendar))?
+      .into_iter()
+      .map(|(_, object)| object)
+      .collect(),
+  )
+}
+
+pub fn pending(store: &impl LocalStore, key: &str) -> Result<Option<PendingWrite>, CoreError> {
+  records::get_json(store, Table::CalendarOutbox, key)
+}
+
+pub fn put_pending(store: &impl LocalStore, write: &PendingWrite) -> Result<(), CoreError> {
+  let key = object_key(write.calendar_id, write.event_id, write.maybe_occurrence.as_ref());
+  records::put_json(store, Table::CalendarOutbox, &key, write)
+}
+
+pub fn drop_pending(store: &impl LocalStore, key: &str) -> Result<(), CoreError> {
+  Ok(store.delete(Table::CalendarOutbox, key)?)
+}
+
+/// Every pending write, oldest key first.
+pub fn pending_writes(store: &impl LocalStore) -> Result<Vec<(String, PendingWrite)>, CoreError> {
+  records::list_json_with_prefix(store, Table::CalendarOutbox, "")
+}
+
+/// The calendar screens and the reminders read again (`LiveMarks`).
+pub fn note_changed(store: &impl LocalStore) -> Result<(), CoreError> {
+  crate::read_state::update_marks(store, |marks| {
+    marks.calendars += 1;
+    marks.calendar_reminders += 1;
+  })
+}
+
+/// Keeps a notice for the screens: somebody else changed `fields` while this device's change
+/// waited.
+pub fn note_conflict(store: &impl LocalStore, mut notice: ConflictNotice) -> Result<(), CoreError> {
+  let mut notices: Notices = records::get_json(store, Table::SyncState, NOTICES_KEY)?.unwrap_or_default();
+  notices.next_id += 1;
+  notice.id = notices.next_id;
+  notices.notices.push(notice);
+  let excess = notices.notices.len().saturating_sub(MAX_CONFLICT_NOTICES);
+  notices.notices.drain(..excess);
+  records::put_json(store, Table::SyncState, NOTICES_KEY, &notices)
+}
+
+/// The notices not dismissed yet.
+pub fn conflict_notices(store: &impl LocalStore) -> Result<Vec<ConflictNotice>, CoreError> {
+  let notices: Notices = records::get_json(store, Table::SyncState, NOTICES_KEY)?.unwrap_or_default();
+  Ok(notices.notices)
+}
+
+/// The user saw the notice: it goes.
+pub fn dismiss_conflict(store: &impl LocalStore, id: u64) -> Result<(), CoreError> {
+  let mut notices: Notices = records::get_json(store, Table::SyncState, NOTICES_KEY)?.unwrap_or_default();
+  notices.notices.retain(|notice| notice.id != id);
+  records::put_json(store, Table::SyncState, NOTICES_KEY, &notices)
+}
+
+/// The user's calendar settings (§10.4) from the account's synced settings; defaults when unset
+/// or unreadable.
+pub fn settings(data: &AccountData) -> CalendarSettings {
+  data
+    .settings
+    .entries
+    .get(SETTINGS_KEY)
+    .and_then(|entry| serde_json::from_value(entry.value.clone()).ok())
+    .unwrap_or_default()
+}
+
+/// The iCalendar text's entries; unreadable text has none.
+pub fn parse_entries(text: &str) -> Vec<CalendarEntry> {
+  match CalendarObject::parse(text, &ParseLimits::default()) {
+    Ok(object) => object.entries,
+    Err(error) => {
+      tracing::debug!(%error, "a stored calendar object doesn't parse");
+      Vec::new()
+    },
+  }
+}
+
+/// Whether an entry ended before `before_ms`: kept as a floor only. Series that repeat and tasks
+/// that aren't done stay.
+pub fn ended_before(entry: &CalendarEntry, before_ms: i64) -> bool {
+  if entry.is_recurring() {
+    return false;
+  }
+  let end = match &entry.details {
+    EntryDetails::Event(event) => event.timing.end(),
+    EntryDetails::Task(task) => match (&task.maybe_due, task.progress.is_done()) {
+      (Some(due), true) => due.clone(),
+      _ => return false,
+    },
+  };
+  end
+    .to_timestamp(&TimeZone::UTC)
+    .is_some_and(|end| end.as_millisecond() < before_ms)
+}
+
+/// The viewer's zone from an IANA name; UTC when unknown.
+pub fn viewer_zone(maybe_name: Option<&str>) -> TimeZone {
+  maybe_name.and_then(named).unwrap_or(TimeZone::UTC)
+}
+
+/// The calendars for the list of the calendar area.
+pub fn calendar_views(store: &impl LocalStore) -> Result<Vec<CalendarView>, CoreError> {
+  let data = crate::client::stored_account_data(store)?;
+  let settings = settings(&data);
+  let writes = pending_writes(store)?;
+  let mut views: Vec<CalendarView> = calendars(store)?
+    .into_iter()
+    .map(|calendar| {
+      let id = calendar.server.id;
+      let look = settings.calendars.get(&id);
+      let (pending, failed) = writes.iter().filter(|(_, write)| write.calendar_id == id).fold(
+        (0, 0),
+        |(pending, failed), (_, write)| {
+          if write.is_failed() {
+            (pending, failed + 1)
+          } else {
+            (pending + 1, failed)
+          }
+        },
+      );
+      CalendarView {
+        id,
+        scope: match calendar.server.maybe_space_id {
+          Some(space_id) => CalendarScope::Team { space_id },
+          None => CalendarScope::Personal,
+        },
+        name: calendar.name(),
+        maybe_color: look
+          .and_then(|look| look.maybe_color.clone())
+          .or_else(|| calendar.color()),
+        protection: protection_view(&calendar),
+        is_default: calendar.server.is_default,
+        is_archived: calendar.server.is_archived,
+        is_hidden: look.is_some_and(|look| look.is_hidden),
+        can_manage: calendar.server.can_manage || calendar.server.kind == CalendarKind::Personal,
+        can_write: !calendar.server.is_archived,
+        sync: if calendar.has_failed {
+          CalendarSyncState::Failed
+        } else if calendar.is_stale || calendar.maybe_token.is_none() {
+          CalendarSyncState::Stale
+        } else {
+          CalendarSyncState::Synced
+        },
+        pending_writes: pending,
+        failed_writes: failed,
+      }
+    })
+    .collect();
+  // The default calendar first, then personal ones, then team calendars, each by name.
+  views.sort_by_key(|view| {
+    (
+      !view.is_default,
+      matches!(view.scope, CalendarScope::Team { .. }),
+      view.name.to_lowercase(),
+      view.id,
+    )
+  });
+  Ok(views)
+}
+
+fn protection_view(calendar: &StoredCalendar) -> ProtectionView {
+  if !calendar.is_readable() {
+    ProtectionView::Encrypted
+  } else if calendar.may_upload_plaintext() {
+    ProtectionView::ServerReadable
+  } else {
+    ProtectionView::ServerReadableUnconfirmed
+  }
+}
+
+/// A range of the calendars, expanded and laid out (docs/calendar.md §10.1). Reads the store only.
+pub fn range(store: &impl LocalStore, query: &RangeQuery, now_ms: i64) -> Result<CalendarRange, CoreError> {
+  let viewer = viewer_zone(query.maybe_zone.as_deref());
+  let (Ok(from), Ok(to)) = (
+    Timestamp::from_millisecond(query.from_ms),
+    Timestamp::from_millisecond(query.to_ms),
+  ) else {
+    return Ok(CalendarRange::default());
+  };
+  let data = crate::client::stored_account_data(store)?;
+  let settings = settings(&data);
+  let mut result = CalendarRange::default();
+  let limits = ExpansionLimits::default();
+  for calendar in shown_calendars(store, &settings, &query.calendars)? {
+    if query.from_ms < calendar.kept_from_ms(now_ms) {
+      result.is_loading_older = true;
+    }
+    let color = settings
+      .calendars
+      .get(&calendar.server.id)
+      .and_then(|look| look.maybe_color.clone())
+      .or_else(|| calendar.color());
+    for event in event_objects(store, calendar.server.id)? {
+      let Some(series) = &event.maybe_series else {
+        continue;
+      };
+      let overrides: Vec<CalendarEntry> = event.overrides.iter().map(|shown| shown.entry.clone()).collect();
+      let expanded = occurrences_between(&series.entry, &overrides, from, to, &viewer, &limits);
+      result.is_truncated |= expanded.is_truncated;
+      for occurrence in expanded.occurrences {
+        let shown = occurrence
+          .maybe_override
+          .and_then(|index| event.overrides.get(index))
+          .unwrap_or(series);
+        result.occurrences.push(occurrence_view(
+          &event,
+          shown,
+          occurrence.maybe_recurrence_id.as_ref(),
+          occurrence.maybe_override.is_some(),
+          (occurrence.starts_at, occurrence.ends_at),
+          (&occurrence.start, &occurrence.end),
+          series.entry.is_recurring(),
+          color.as_ref(),
+        ));
+      }
+    }
+  }
+  result.occurrences.sort_by_key(|occurrence| {
+    (
+      occurrence.starts_at_ms,
+      occurrence.ends_at_ms,
+      occurrence.title.clone(),
+    )
+  });
+  match query.layout {
+    RangeLayout::Agenda => {},
+    RangeLayout::Days => result.days = day_columns(&result.occurrences, from, to, &viewer),
+    RangeLayout::Month { max_lanes } => {
+      result.weeks = month_rows(&result.occurrences, from, to, &viewer, max_lanes);
+    },
+  }
+  Ok(result)
+}
+
+/// The tasks of the shown calendars (the Tasks panel, docs/calendar.md §4.3): every task series
+/// with its due time; the panel groups them.
+pub fn tasks(store: &impl LocalStore) -> Result<Vec<OccurrenceView>, CoreError> {
+  let data = crate::client::stored_account_data(store)?;
+  let settings = settings(&data);
+  let mut tasks = Vec::new();
+  for calendar in shown_calendars(store, &settings, &[])? {
+    let color = calendar.color();
+    for event in event_objects(store, calendar.server.id)? {
+      let Some(series) = &event.maybe_series else {
+        continue;
+      };
+      let EntryDetails::Task(task) = &series.entry.details else {
+        continue;
+      };
+      let due = task.maybe_due.clone();
+      let instant = due
+        .as_ref()
+        .and_then(|due| due.to_timestamp(&TimeZone::UTC))
+        .unwrap_or(Timestamp::UNIX_EPOCH);
+      let maybe_due_text = due.as_ref().map(CalendarTime::date);
+      let mut view = occurrence_view(
+        &event,
+        series,
+        None,
+        false,
+        (instant, instant),
+        (
+          &due
+            .clone()
+            .unwrap_or(CalendarTime::Date(Date::constant(1970, 1, 1))),
+          &due.unwrap_or(CalendarTime::Date(Date::constant(1970, 1, 1))),
+        ),
+        series.entry.is_recurring(),
+        color.as_ref(),
+      );
+      if maybe_due_text.is_none() {
+        view.first_day.clear();
+        view.last_day.clear();
+        view.starts_at_ms = 0;
+        view.ends_at_ms = 0;
+      }
+      tasks.push(view);
+    }
+  }
+  tasks.sort_by_key(|task| {
+    (
+      task.is_done,
+      task.starts_at_ms == 0,
+      task.starts_at_ms,
+      task.title.clone(),
+    )
+  });
+  Ok(tasks)
+}
+
+/// The editor's view of an entry: the series, or the occurrence the reference names (its override,
+/// or the series' values at that occurrence).
+pub fn entry_details(
+  store: &impl LocalStore,
+  entry: &EntryRef,
+) -> Result<Option<EntryDetailsView>, CoreError> {
+  let Some(calendar) = calendar(store, entry.calendar_id)? else {
+    return Ok(None);
+  };
+  let Some(event) = event_objects(store, entry.calendar_id)?
+    .into_iter()
+    .find(|event| event.event == entry.event_id)
+  else {
+    return Ok(None);
+  };
+  let maybe_override = entry.maybe_recurrence_key.as_ref().and_then(|key| {
+    event.overrides.iter().find(|shown| {
+      shown
+        .entry
+        .maybe_recurrence_id
+        .as_ref()
+        .and_then(recurrence_key)
+        .as_ref()
+        == Some(key)
+    })
+  });
+  let Some(shown) = maybe_override.or(event.maybe_series.as_ref()) else {
+    return Ok(None);
+  };
+  Ok(Some(EntryDetailsView {
+    entry: entry.clone(),
+    draft: draft_of(&shown.entry),
+    is_recurring: event
+      .maybe_series
+      .as_ref()
+      .is_some_and(|series| series.entry.is_recurring()),
+    write_state: shown.write_state.clone(),
+    author: shown.author,
+    maybe_writer: shown.maybe_writer,
+    can_edit: !calendar.server.is_archived,
+  }))
+}
+
+/// The series entry and its overrides of one event as shown (pending content included).
+pub fn event_entries(
+  store: &impl LocalStore,
+  calendar: CalendarId,
+  event: CalendarEventId,
+) -> Result<(Option<CalendarEntry>, Vec<CalendarEntry>), CoreError> {
+  let Some(objects) = event_objects(store, calendar)?
+    .into_iter()
+    .find(|candidate| candidate.event == event)
+  else {
+    return Ok((None, Vec::new()));
+  };
+  Ok((
+    objects.maybe_series.map(|shown| shown.entry),
+    objects.overrides.into_iter().map(|shown| shown.entry).collect(),
+  ))
+}
+
+/// The next reminders to hand to the OS (docs/calendar.md §8, §8.1), soonest first: entries of the
+/// calendars not hidden, with this user's own choices for team entries, without what was
+/// dismissed on any of the user's devices and with snoozed ones moved.
+pub fn next_reminders(
+  store: &impl LocalStore,
+  now_ms: i64,
+  maybe_missed_since_ms: Option<i64>,
+  maybe_zone: Option<&str>,
+  max: usize,
+) -> Result<Vec<ReminderView>, CoreError> {
+  let viewer = viewer_zone(maybe_zone);
+  let Ok(now) = Timestamp::from_millisecond(now_ms) else {
+    return Ok(Vec::new());
+  };
+  let data = crate::client::stored_account_data(store)?;
+  let settings = settings(&data);
+  let mut held: Vec<(CalendarId, String, CalendarEntry, Vec<CalendarEntry>, bool)> = Vec::new();
+  for calendar in shown_calendars(store, &settings, &[])? {
+    let is_team = calendar.server.kind == CalendarKind::Team;
+    for event in event_objects(store, calendar.server.id)? {
+      let Some(series) = event.maybe_series else {
+        continue;
+      };
+      let mut series_entry = series.entry;
+      let mut overrides: Vec<CalendarEntry> = event.overrides.into_iter().map(|shown| shown.entry).collect();
+      if is_team && let Some(minutes) = own_choice(&data, calendar.server.id, event.event) {
+        series_entry.reminders = choice_reminders(&minutes);
+        for entry in &mut overrides {
+          entry.reminders = choice_reminders(&minutes);
+        }
+      }
+      let has_server_push = series_entry.maybe_meeting.is_some();
+      held.push((
+        calendar.server.id,
+        calendar.name(),
+        series_entry,
+        overrides,
+        has_server_push,
+      ));
+    }
+  }
+  let sources: Vec<ReminderSource<'_>> = held
+    .iter()
+    .map(
+      |(calendar_id, _, series, overrides, has_server_push)| ReminderSource {
+        calendar_id: *calendar_id,
+        series,
+        overrides,
+        has_server_push: *has_server_push,
+        are_reminders_on: true,
+      },
+    )
+    .collect();
+  let mut query = ReminderQuery::new(now);
+  query.max_reminders = max.saturating_mul(2).max(max);
+  query.maybe_missed_since = maybe_missed_since_ms.and_then(|since| Timestamp::from_millisecond(since).ok());
+  let planned = plan_reminders(&sources, &query, &viewer);
+  let mut views = Vec::new();
+  for reminder in planned {
+    let Some(event) = reminder.uid.event_id() else {
+      continue;
+    };
+    let starts_ms = reminder.occurrence_starts_at.as_millisecond();
+    let mut fire_at_ms = reminder.fire_at.as_millisecond();
+    match handled(&data, reminder.calendar_id, event, starts_ms) {
+      Some(CalendarReminderNote::Dismissed) => continue,
+      Some(CalendarReminderNote::Snoozed { until_ms }) => fire_at_ms = until_ms,
+      _ => {},
+    }
+    let Some((_, calendar_name, series, overrides, _)) = held
+      .iter()
+      .find(|(calendar, _, series, _, _)| *calendar == reminder.calendar_id && series.uid == reminder.uid)
+    else {
+      continue;
+    };
+    let entry = reminder
+      .maybe_recurrence_id
+      .as_ref()
+      .and_then(|recurrence| {
+        overrides
+          .iter()
+          .find(|candidate| candidate.maybe_recurrence_id.as_ref() == Some(recurrence))
+      })
+      .unwrap_or(series);
+    let maybe_recurrence_key = reminder.maybe_recurrence_id.as_ref().and_then(recurrence_key);
+    let duration = entry_length(entry);
+    views.push(ReminderView {
+      id: format!(
+        "{}/{event}/{starts_ms}/{}",
+        reminder.calendar_id, reminder.reminder_index
+      ),
+      entry: EntryRef {
+        calendar_id: reminder.calendar_id,
+        event_id: event,
+        maybe_recurrence_key,
+      },
+      kind: if entry.is_task() {
+        EntryKindView::Task
+      } else {
+        EntryKindView::Event
+      },
+      fire_at_ms,
+      occurrence_starts_at_ms: starts_ms,
+      occurrence_ends_at_ms: starts_ms.saturating_add(duration.as_millis().try_into().unwrap_or(0)),
+      is_missed: fire_at_ms < now_ms,
+      title: entry.title.clone(),
+      maybe_location: entry.maybe_location.clone(),
+      calendar_name: calendar_name.clone(),
+      is_all_day: matches!(&entry.details, EntryDetails::Event(event) if event.timing.is_all_day()),
+      maybe_meeting: entry.maybe_meeting,
+      maybe_organizer: organizer(entry),
+      assignees: match &entry.details {
+        EntryDetails::Task(task) => task.assignees.clone(),
+        EntryDetails::Event(_) => Vec::new(),
+      },
+    });
+  }
+  views.sort_by_key(|view| (view.fire_at_ms, view.id.clone()));
+  views.truncate(max);
+  Ok(views)
+}
+
+/// The user's own reminders of a team entry, if they chose any.
+fn own_choice(data: &AccountData, calendar: CalendarId, event: CalendarEventId) -> Option<Vec<u32>> {
+  match data.calendar_reminders.get(&reminder_choice_key(calendar, event)) {
+    Some(stamped) if !stamped.is_removed => match &stamped.value {
+      CalendarReminderNote::Choice { minutes } => Some(minutes.clone()),
+      _ => None,
+    },
+    _ => None,
+  }
+}
+
+fn handled(
+  data: &AccountData,
+  calendar: CalendarId,
+  event: CalendarEventId,
+  starts_ms: i64,
+) -> Option<CalendarReminderNote> {
+  data
+    .calendar_reminders
+    .get(&reminder_handled_key(calendar, event, starts_ms))
+    .filter(|stamped| !stamped.is_removed)
+    .map(|stamped| stamped.value.clone())
+}
+
+fn choice_reminders(minutes: &[u32]) -> Vec<teamcraft_client_api::calendar::entry::Reminder> {
+  minutes
+    .iter()
+    .map(|minute| {
+      teamcraft_client_api::calendar::entry::Reminder::before_start(SignedDuration::from_mins(i64::from(
+        *minute,
+      )))
+    })
+    .collect()
+}
+
+/// The `CN` (or address) of the entry's organizer, kept as an extra property.
+fn organizer(entry: &CalendarEntry) -> Option<String> {
+  let property = entry
+    .extra_properties
+    .iter()
+    .find(|property| property.name == "ORGANIZER")?;
+  property
+    .parameter("CN")
+    .map(str::to_owned)
+    .or_else(|| Some(property.value.trim_start_matches("mailto:").to_owned()))
+}
+
+fn entry_length(entry: &CalendarEntry) -> SignedDuration {
+  match &entry.details {
+    EntryDetails::Event(event) => {
+      let start = event.timing.start().to_timestamp(&TimeZone::UTC);
+      let end = event.timing.end().to_timestamp(&TimeZone::UTC);
+      match (start, end) {
+        (Some(start), Some(end)) => end.duration_since(start),
+        _ => SignedDuration::ZERO,
+      }
+    },
+    EntryDetails::Task(_) => SignedDuration::ZERO,
+  }
+}
+
+/// The calendars a read shows: `only` if named, else every one not hidden.
+fn shown_calendars(
+  store: &impl LocalStore,
+  settings: &CalendarSettings,
+  only: &[CalendarId],
+) -> Result<Vec<StoredCalendar>, CoreError> {
+  let only: BTreeSet<CalendarId> = only.iter().copied().collect();
+  Ok(
+    calendars(store)?
+      .into_iter()
+      .filter(|calendar| {
+        if only.is_empty() {
+          !settings.is_calendar_hidden(calendar.server.id)
+        } else {
+          only.contains(&calendar.server.id)
+        }
+      })
+      .collect(),
+  )
+}
+
+/// A calendar's objects grouped by event, with the pending writes laid over them.
+fn event_objects(store: &impl LocalStore, calendar: CalendarId) -> Result<Vec<EventObjects>, CoreError> {
+  let mut events: BTreeMap<CalendarEventId, EventObjects> = BTreeMap::new();
+  let pending: BTreeMap<String, PendingWrite> =
+    records::list_json_with_prefix(store, Table::CalendarOutbox, &calendar_prefix(calendar))?
+      .into_iter()
+      .collect();
+  let mut seen = BTreeSet::new();
+  for object in objects(store, calendar)? {
+    let key = object_key(
+      object.calendar_id,
+      object.event_id,
+      object.maybe_occurrence.as_ref(),
+    );
+    seen.insert(key.clone());
+    let maybe_pending = pending.get(&key);
+    let (text, write_state) = match maybe_pending {
+      Some(write) => match (&write.op, write.is_failed()) {
+        (PendingOp::Put { ical }, _) => (Some(ical.clone()), write.write_state()),
+        // A failed deletion shows the entry with its failure; a waiting one hides it.
+        (PendingOp::Delete, true) => (object.maybe_ical.clone(), write.write_state()),
+        (PendingOp::Delete, false) => (None, write.write_state()),
+      },
+      None if object.is_deleted || object.is_pruned => (None, WriteState::Synced),
+      None => (object.maybe_ical.clone(), WriteState::Synced),
+    };
+    let Some(text) = text else {
+      continue;
+    };
+    let author = if maybe_pending.is_some() {
+      AuthorMark::Verified
+    } else {
+      object.author
+    };
+    add_shown(
+      &mut events,
+      calendar,
+      object.event_id,
+      object.maybe_occurrence.is_some(),
+      &text,
+      write_state,
+      author,
+      Some(object.writer_user_id),
+    );
+  }
+  for (key, write) in pending {
+    if seen.contains(&key) {
+      continue;
+    }
+    if let PendingOp::Put { ical } = &write.op {
+      add_shown(
+        &mut events,
+        calendar,
+        write.event_id,
+        write.maybe_occurrence.is_some(),
+        ical,
+        write.write_state(),
+        AuthorMark::Verified,
+        None,
+      );
+    }
+  }
+  Ok(events.into_values().collect())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn add_shown(
+  events: &mut BTreeMap<CalendarEventId, EventObjects>,
+  calendar: CalendarId,
+  event: CalendarEventId,
+  is_override: bool,
+  text: &str,
+  write_state: WriteState,
+  author: AuthorMark,
+  maybe_writer: Option<UserId>,
+) {
+  let slot = events.entry(event).or_insert_with(|| EventObjects {
+    calendar,
+    event,
+    maybe_series: None,
+    overrides: Vec::new(),
+  });
+  for entry in parse_entries(text) {
+    let shown = Shown {
+      entry,
+      write_state: write_state.clone(),
+      author,
+      maybe_writer,
+    };
+    if is_override || shown.entry.maybe_recurrence_id.is_some() {
+      slot.overrides.push(shown);
+    } else {
+      slot.maybe_series = Some(shown);
+    }
+  }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn occurrence_view(
+  event: &EventObjects,
+  shown: &Shown,
+  maybe_recurrence_id: Option<&CalendarTime>,
+  is_changed_occurrence: bool,
+  (starts_at, ends_at): (Timestamp, Timestamp),
+  (start, end): (&CalendarTime, &CalendarTime),
+  is_recurring: bool,
+  maybe_calendar_color: Option<&String>,
+) -> OccurrenceView {
+  let entry = &shown.entry;
+  let is_all_day = start.is_date();
+  let (first_day, last_day) = if is_all_day {
+    let first = start.date();
+    let last = end.date().yesterday().unwrap_or(first).max(first);
+    (first.to_string(), last.to_string())
+  } else {
+    (String::new(), String::new())
+  };
+  let (kind, is_done, show_as) = match &entry.details {
+    EntryDetails::Event(details) => (EntryKindView::Event, false, show_as_view(details.show_as)),
+    EntryDetails::Task(task) => (
+      EntryKindView::Task,
+      task.progress.is_done(),
+      teamcraft_client_api::calendar::view::ShowAsView::Free,
+    ),
+  };
+  OccurrenceView {
+    entry: EntryRef {
+      calendar_id: event.calendar,
+      event_id: event.event,
+      maybe_recurrence_key: maybe_recurrence_id.and_then(recurrence_key),
+    },
+    kind,
+    title: entry.title.clone(),
+    maybe_location: entry.maybe_location.clone(),
+    maybe_color: entry
+      .maybe_color
+      .clone()
+      .or_else(|| maybe_calendar_color.cloned()),
+    starts_at_ms: starts_at.as_millisecond(),
+    ends_at_ms: ends_at.as_millisecond(),
+    is_all_day,
+    first_day,
+    last_day,
+    is_recurring,
+    is_changed_occurrence,
+    is_cancelled: entry.is_cancelled(),
+    is_done,
+    show_as,
+    has_meeting: entry.maybe_meeting.is_some(),
+    write_state: shown.write_state.clone(),
+    author: shown.author,
+  }
+}
+
+/// One column per day of the range in the viewer's zone, with its all-day items and the timed
+/// ones placed side by side.
+fn day_columns(
+  occurrences: &[OccurrenceView],
+  from: Timestamp,
+  to: Timestamp,
+  viewer: &TimeZone,
+) -> Vec<DayColumn> {
+  let first = viewer.to_datetime(from).date();
+  let last = viewer
+    .to_datetime(to.checked_sub(SignedDuration::from_millis(1)).unwrap_or(to))
+    .date();
+  let mut columns = Vec::new();
+  let mut day = first;
+  while day <= last && columns.len() < 62 {
+    let Some(day_start) = CalendarTime::Date(day).to_timestamp(viewer) else {
+      break;
+    };
+    let Ok(next) = day.tomorrow() else {
+      break;
+    };
+    let Some(day_end) = CalendarTime::Date(next).to_timestamp(viewer) else {
+      break;
+    };
+    let (start_ms, end_ms) = (day_start.as_millisecond(), day_end.as_millisecond());
+    let text = day.to_string();
+    let mut all_day = Vec::new();
+    let mut timed: Vec<(u32, u32, u32)> = Vec::new();
+    for (index, occurrence) in occurrences.iter().enumerate() {
+      let Ok(index) = u32::try_from(index) else {
+        break;
+      };
+      if occurrence.is_all_day {
+        if occurrence.first_day <= text && text <= occurrence.last_day {
+          all_day.push(index);
+        }
+        continue;
+      }
+      let is_inside = occurrence.starts_at_ms < end_ms
+        && (occurrence.ends_at_ms > start_ms || occurrence.starts_at_ms >= start_ms);
+      if !is_inside {
+        continue;
+      }
+      let minute = |at_ms: i64| {
+        u32::try_from((at_ms.clamp(start_ms, end_ms) - start_ms) / 60_000)
+          .unwrap_or(0)
+          .min(MINUTES_PER_DAY)
+      };
+      timed.push((
+        index,
+        minute(occurrence.starts_at_ms),
+        minute(occurrence.ends_at_ms),
+      ));
+    }
+    let spans: Vec<DaySpan> = timed
+      .iter()
+      .map(|(_, start, end)| DaySpan {
+        start: i64::from(*start),
+        end: i64::from(*end),
+      })
+      .collect();
+    let placements = layout_day(&spans, 15);
+    columns.push(DayColumn {
+      day: text,
+      all_day,
+      timed: timed
+        .iter()
+        .zip(placements)
+        .map(
+          |((occurrence, start_minute, end_minute), placement)| TimedPlacement {
+            occurrence: *occurrence,
+            start_minute: *start_minute,
+            end_minute: *end_minute,
+            column: placement.column,
+            span: placement.span,
+            columns: placement.columns,
+          },
+        )
+        .collect(),
+    });
+    day = next;
+  }
+  columns
+}
+
+/// Week rows from the range's first day.
+fn month_rows(
+  occurrences: &[OccurrenceView],
+  from: Timestamp,
+  to: Timestamp,
+  viewer: &TimeZone,
+  max_lanes: u16,
+) -> Vec<WeekRowView> {
+  let first = viewer.to_datetime(from).date();
+  let last = viewer
+    .to_datetime(to.checked_sub(SignedDuration::from_millis(1)).unwrap_or(to))
+    .date();
+  let first_number = day_number(first);
+  let days = day_number(last) - first_number + 1;
+  let weeks = u16::try_from((days.max(1) + 6) / 7).unwrap_or(6).min(8);
+  let items: Vec<MonthItem> = occurrences
+    .iter()
+    .map(|occurrence| {
+      let (first_day, last_day) = if occurrence.is_all_day {
+        (
+          occurrence.first_day.parse().map_or(first_number, day_number),
+          occurrence.last_day.parse().map_or(first_number, day_number),
+        )
+      } else {
+        let start = Timestamp::from_millisecond(occurrence.starts_at_ms).unwrap_or(from);
+        let end_ms = occurrence.ends_at_ms.max(occurrence.starts_at_ms + 1) - 1;
+        let end = Timestamp::from_millisecond(end_ms).unwrap_or(start);
+        (
+          day_number(viewer.to_datetime(start).date()),
+          day_number(viewer.to_datetime(end).date()),
+        )
+      };
+      MonthItem { first_day, last_day }
+    })
+    .collect();
+  layout_month(&items, first_number, weeks, max_lanes)
+    .into_iter()
+    .map(|row| WeekRowView {
+      chips: row
+        .chips
+        .into_iter()
+        .map(|chip| MonthChipView {
+          occurrence: u32::try_from(chip.item).unwrap_or(u32::MAX),
+          first_column: chip.first_column,
+          span: chip.span,
+          lane: chip.lane,
+          continues_from_before: chip.continues_from_before,
+          continues_after: chip.continues_after,
+        })
+        .collect(),
+      more: row.more,
+    })
+    .collect()
+}
+
+fn day_number(date: Date) -> i64 {
+  TimeZone::UTC
+    .to_timestamp(date.to_datetime(jiff::civil::Time::midnight()))
+    .map_or(0, |instant| instant.as_second().div_euclid(86_400))
+}
+
+#[cfg(test)]
+mod tests {
+  use teamcraft_client_api::calendar::entry::{EntryUid, EventTiming};
+  use teamcraft_client_api::calendar::mapping::CalendarObject;
+  use teamcraft_proto::{Id, Snowflake, UnixMillis};
+
+  use super::*;
+  use crate::store::MemoryStore;
+
+  #[test]
+  fn a_range_expands_and_lays_out_days() {
+    let store = MemoryStore::new();
+    let calendar = stored_calendar();
+    put_calendar(&store, &calendar).unwrap();
+    put_object(
+      &store,
+      &object(&calendar, 1, "2026-12-03T09:00:00Z", "2026-12-03T10:00:00Z"),
+    )
+    .unwrap();
+    put_object(
+      &store,
+      &object(&calendar, 2, "2026-12-03T09:30:00Z", "2026-12-03T11:00:00Z"),
+    )
+    .unwrap();
+    let query = RangeQuery {
+      from_ms: ms("2026-12-03T00:00:00Z"),
+      to_ms: ms("2026-12-04T00:00:00Z"),
+      maybe_zone: Some("UTC".into()),
+      layout: RangeLayout::Days,
+      calendars: Vec::new(),
+    };
+    let range = range(&store, &query, ms("2026-12-03T08:00:00Z")).unwrap();
+    assert_eq!(range.occurrences.len(), 2);
+    assert_eq!(range.days.len(), 1);
+    let placements = &range.days[0].timed;
+    assert_eq!(placements[0].start_minute, 9 * 60);
+    assert_eq!(placements[0].columns, 2);
+    assert_ne!(placements[0].column, placements[1].column);
+  }
+
+  #[test]
+  fn a_pending_deletion_hides_the_entry_and_a_pending_put_shows_its_state() {
+    let store = MemoryStore::new();
+    let calendar = stored_calendar();
+    put_calendar(&store, &calendar).unwrap();
+    let first = object(&calendar, 1, "2026-12-03T09:00:00Z", "2026-12-03T10:00:00Z");
+    put_object(&store, &first).unwrap();
+    let mut write = PendingWrite {
+      calendar_id: calendar.server.id,
+      event_id: first.event_id,
+      maybe_occurrence: None,
+      maybe_recurrence_key: None,
+      maybe_series_secret: None,
+      entry_kind: CalendarEntryKind::Event,
+      op: PendingOp::Delete,
+      base_revision: 1,
+      maybe_base_ical: None,
+      maybe_sent: None,
+      state: PendingState::Waiting,
+      attempts: 0,
+      next_attempt_ms: 0,
+    };
+    put_pending(&store, &write).unwrap();
+    let query = RangeQuery {
+      from_ms: ms("2026-12-01T00:00:00Z"),
+      to_ms: ms("2026-12-08T00:00:00Z"),
+      maybe_zone: None,
+      layout: RangeLayout::Agenda,
+      calendars: Vec::new(),
+    };
+    assert!(range(&store, &query, 0).unwrap().occurrences.is_empty());
+    write.op = PendingOp::Put {
+      ical: first.maybe_ical.clone().unwrap(),
+    };
+    put_pending(&store, &write).unwrap();
+    assert_eq!(
+      range(&store, &query, 0).unwrap().occurrences[0].write_state,
+      WriteState::Pending
+    );
+  }
+
+  #[test]
+  fn only_ended_single_entries_leave_the_window() {
+    let calendar = stored_calendar();
+    let old = object(&calendar, 1, "2024-01-03T09:00:00Z", "2024-01-03T10:00:00Z");
+    let entry = &old.entries()[0];
+    assert!(ended_before(entry, ms("2025-11-01T00:00:00Z")));
+    assert!(!ended_before(entry, ms("2023-11-01T00:00:00Z")));
+  }
+
+  fn stored_calendar() -> StoredCalendar {
+    StoredCalendar::new(CalendarResponse {
+      id: Id::from_snowflake(Snowflake::new(77).unwrap()),
+      kind: CalendarKind::Personal,
+      protection: CalendarProtection::Encrypted,
+      protection_counter: 0,
+      maybe_protection_record: None,
+      maybe_space_id: None,
+      maybe_conversation_id: None,
+      details: CalendarDetails::Plain {
+        name: String::new(),
+        maybe_color: None,
+      },
+      maybe_anchor: None,
+      is_default: true,
+      is_archived: false,
+      version: 1,
+      sync_token: CalendarSyncToken::new("1.0".into()),
+      object_count: 0,
+      created_at: UnixMillis(0),
+      can_manage: true,
+    })
+  }
+
+  fn object(calendar: &StoredCalendar, seed: u8, start: &str, end: &str) -> StoredObject {
+    let event_id = CalendarEventId::from_bytes([seed; 16]);
+    let timing = EventTiming::Timed {
+      start: teamcraft_client_api::calendar::time::WallTime::utc(start.parse().unwrap()),
+      end: teamcraft_client_api::calendar::time::WallTime::utc(end.parse().unwrap()),
+    };
+    let entry = CalendarEntry::event(EntryUid::from(event_id), format!("Entry {seed}"), timing);
+    StoredObject {
+      calendar_id: calendar.server.id,
+      event_id,
+      maybe_occurrence: None,
+      entry_kind: CalendarEntryKind::Event,
+      revision: 1,
+      maybe_floor: Some(0),
+      is_deleted: false,
+      is_pruned: false,
+      maybe_ical: Some(CalendarObject::single(entry).to_ical()),
+      maybe_series_secret: None,
+      maybe_recurrence_key: None,
+      author: AuthorMark::Verified,
+      writer_user_id: Id::from_snowflake(Snowflake::new(5).unwrap()),
+      writer_device_id: Id::from_snowflake(Snowflake::new(6).unwrap()),
+      is_first_seen_after_removal: false,
+      maybe_parked: None,
+    }
+  }
+
+  fn ms(text: &str) -> i64 {
+    text.parse::<Timestamp>().unwrap().as_millisecond()
+  }
+}

@@ -794,6 +794,56 @@ pub trait ChatBackend {
       self.remove_draft_file(conversation, maybe_thread, &file.id);
     }
   }
+  /// Moves whenever the calendars or their entries on this device changed (docs/calendar.md §11):
+  /// the calendar screens read again. 0 in backends without calendars.
+  fn calendar_mark(&self) -> u64 {
+    0
+  }
+  /// Moves whenever the reminders to schedule may have changed (§8): the shells read
+  /// [`Self::next_calendar_reminders`] and reschedule.
+  fn calendar_reminders_mark(&self) -> u64 {
+    0
+  }
+  /// The calendars, the default one first.
+  fn calendars(&self) -> Vec<crate::calendar::view::CalendarView> {
+    Vec::new()
+  }
+  /// A range of the calendars, expanded and laid out (local store only, no request).
+  fn calendar_range(&self, _query: &crate::calendar::view::RangeQuery) -> crate::calendar::view::CalendarRange {
+    crate::calendar::view::CalendarRange::default()
+  }
+  /// Every task of the calendars shown, for the Tasks panel.
+  fn calendar_tasks(&self) -> Vec<crate::calendar::view::OccurrenceView> {
+    Vec::new()
+  }
+  /// The editor's view of an entry or occurrence.
+  fn calendar_entry(
+    &self,
+    _entry: &crate::calendar::view::EntryRef,
+  ) -> Option<crate::calendar::view::EntryDetailsView> {
+    None
+  }
+  /// The user's calendar settings (synced, §10.4).
+  fn calendar_settings(&self) -> crate::calendar::settings::CalendarSettings {
+    crate::calendar::settings::CalendarSettings::default()
+  }
+  /// Merge notices not dismissed yet ("Changed by someone else while you edited").
+  fn calendar_conflicts(&self) -> Vec<crate::calendar::view::ConflictNotice> {
+    Vec::new()
+  }
+  /// The next reminders, soonest first, at most `max` (§8.1): what the shells hand to the OS.
+  fn next_calendar_reminders(
+    &self,
+    _now_ms: TimestampMs,
+    _maybe_missed_since_ms: Option<TimestampMs>,
+    _maybe_zone: Option<&str>,
+    _max: u32,
+  ) -> Vec<crate::calendar::view::ReminderView> {
+    Vec::new()
+  }
+  /// Queues a calendar command for the core.
+  fn calendar_command(&self, _command: crate::calendar::view::CalendarCommand) {}
+
   /// The messages waiting for their time, and the rule that applies (docs/scheduled-messages.md).
   /// A backend that can't keep them answers with scheduling off, so nothing offers it.
   fn scheduled_overview(&self) -> ScheduledOverview {

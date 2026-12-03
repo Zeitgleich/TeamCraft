@@ -17,3 +17,4 @@ pub mod reminders;
 pub mod rrule;
 pub mod settings;
 pub mod time;
+pub mod view;

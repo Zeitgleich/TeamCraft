@@ -424,6 +424,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
 
   async fn run_member(&mut self, command: CoreCommand) -> Result<(), CoreError> {
     match command {
+      CoreCommand::Calendar(command) => Box::pin(self.run_calendar_command(command)).await,
       CoreCommand::SetFavorite {
         conversation,
         is_favorite,

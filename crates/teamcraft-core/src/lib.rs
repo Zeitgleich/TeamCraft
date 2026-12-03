@@ -7,6 +7,8 @@ pub mod anchoring;
 pub mod api;
 pub mod asset_ledger;
 pub mod attestation;
+#[cfg(feature = "ui")]
+pub mod calendar_store;
 pub mod call_answer;
 pub mod call_group_wait;
 pub mod canvas;

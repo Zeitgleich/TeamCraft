@@ -89,6 +89,12 @@ pub struct Upkeep {
   /// When the local search index is brought up to date next ([`SEARCH_INDEX_PACE_MS`]).
   #[cfg(not(target_arch = "wasm32"))]
   next_search_index_ms: i64,
+  /// The gateway connection the calendars were read for (docs/calendar.md §11).
+  #[cfg(feature = "ui")]
+  maybe_calendar_connection: Option<u64>,
+  /// When reading the calendars last failed: not again before the interval.
+  #[cfg(feature = "ui")]
+  maybe_calendar_failed_ms: Option<i64>,
   uploads: UploadMode,
 }
 
@@ -130,6 +136,10 @@ impl Upkeep {
       maybe_call_lines_failed_ms: None,
       #[cfg(not(target_arch = "wasm32"))]
       next_search_index_ms: i64::MIN,
+      #[cfg(feature = "ui")]
+      maybe_calendar_connection: None,
+      #[cfg(feature = "ui")]
+      maybe_calendar_failed_ms: None,
       uploads: UploadMode::Inline,
     }
   }
@@ -254,6 +264,7 @@ impl Upkeep {
     {
       // On the heap: sealing catches groups up, too big a future for the frame of every tick's caller.
       is_changed |= Box::pin(self.tend_scheduled(client, now)).await;
+      is_changed |= Box::pin(self.tend_calendars(client, now, interval_ms)).await;
     }
     let is_flushed = match self.uploads {
       UploadMode::Inline => flush(client).await,
@@ -299,6 +310,51 @@ impl Upkeep {
         false
       },
     }
+  }
+
+  /// Keeps the calendars (docs/calendar.md §11): all of them read once per gateway connection,
+  /// in between only what a `calendar_update` event (or a membership change) marked stale, and the
+  /// calendar outbox sent while something in it is due. No request while nothing is stale or due.
+  #[cfg(feature = "ui")]
+  async fn tend_calendars<A: ServerApi, S: LocalStore>(
+    &mut self,
+    client: &mut Client<A, S>,
+    now: i64,
+    interval_ms: i64,
+  ) -> bool {
+    let has_failed_lately = self
+      .maybe_calendar_failed_ms
+      .is_some_and(|failed| now.abs_diff(failed) < interval_ms.unsigned_abs());
+    if has_failed_lately {
+      return false;
+    }
+    let maybe_connection = client.gateway_connections();
+    let is_new_connection = maybe_connection.is_some() && maybe_connection != self.maybe_calendar_connection;
+    let is_stale = client.are_calendars_stale().unwrap_or(false);
+    let mut is_changed = false;
+    if is_new_connection || is_stale {
+      match client.sync_calendars(is_new_connection).await {
+        Ok(changed) => {
+          if is_new_connection {
+            self.maybe_calendar_connection = maybe_connection;
+          }
+          is_changed |= changed;
+        },
+        Err(error) => {
+          self.maybe_calendar_failed_ms = Some(now);
+          tracing::debug!(%error, "the calendars were not read yet");
+          return false;
+        },
+      }
+    }
+    if client.has_due_calendar_writes().unwrap_or(false) {
+      match client.flush_calendar_outbox().await {
+        Ok(taken) => is_changed |= taken > 0,
+        Err(error) => tracing::debug!(%error, "calendar changes wait for the server"),
+      }
+    }
+    self.maybe_calendar_failed_ms = None;
+    is_changed
   }
 
   /// Asks the members again where this device can't write (e2ee.md §4.6, "Asking again for a lost

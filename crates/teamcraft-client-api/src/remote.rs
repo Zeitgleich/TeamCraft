@@ -826,6 +826,10 @@ impl Drop for SecretText {
 // An action lives for one user gesture; boxing the policy would only add noise at every call site.
 #[allow(clippy::large_enum_variant)]
 pub enum ChatAction {
+  /// A calendar command ([`ChatBackend::calendar_command`]).
+  Calendar {
+    command: crate::calendar::view::CalendarCommand,
+  },
   PostMessage {
     conversation: ConversationId,
     #[serde(default)]
@@ -1604,6 +1608,7 @@ impl ChatAction {
   /// some of them itself (enrollment state, admin flows); returns them back.
   pub fn apply_to(self, backend: &(impl ChatBackend + SearchBackend)) -> Option<Self> {
     match self {
+      Self::Calendar { command } => backend.calendar_command(command),
       Self::PostMessage {
         conversation,
         maybe_thread,
@@ -2300,6 +2305,29 @@ pub enum ChatQuery {
   SearchPeople {
     query: String,
   },
+  /// [`ChatBackend::calendars`] and the marks.
+  Calendars,
+  /// [`ChatBackend::calendar_range`].
+  CalendarRange {
+    query: crate::calendar::view::RangeQuery,
+  },
+  /// [`ChatBackend::calendar_tasks`].
+  CalendarTasks,
+  /// [`ChatBackend::calendar_entry`].
+  CalendarEntry {
+    entry: crate::calendar::view::EntryRef,
+  },
+  /// [`ChatBackend::calendar_settings`] and [`ChatBackend::calendar_conflicts`].
+  CalendarSettings,
+  /// [`ChatBackend::next_calendar_reminders`].
+  CalendarReminders {
+    now_ms: TimestampMs,
+    #[serde(rename = "missed_since_ms", default, skip_serializing_if = "Option::is_none")]
+    maybe_missed_since_ms: Option<TimestampMs>,
+    #[serde(rename = "zone", default, skip_serializing_if = "Option::is_none")]
+    maybe_zone: Option<String>,
+    max: u32,
+  },
   #[serde(other)]
   Unknown,
 }
@@ -2554,6 +2582,28 @@ pub enum ChatAnswer {
   GroupLeftovers {
     leftovers: Vec<(ConversationId, UserId)>,
   },
+  Calendars {
+    calendars: Vec<crate::calendar::view::CalendarView>,
+    mark: u64,
+    reminders_mark: u64,
+  },
+  CalendarRange {
+    range: crate::calendar::view::CalendarRange,
+  },
+  CalendarTasks {
+    tasks: Vec<crate::calendar::view::OccurrenceView>,
+  },
+  CalendarEntry {
+    #[serde(rename = "details", default, skip_serializing_if = "Option::is_none")]
+    maybe_details: Option<Box<crate::calendar::view::EntryDetailsView>>,
+  },
+  CalendarSettings {
+    settings: crate::calendar::settings::CalendarSettings,
+    conflicts: Vec<crate::calendar::view::ConflictNotice>,
+  },
+  CalendarReminders {
+    reminders: Vec<crate::calendar::view::ReminderView>,
+  },
   Unsupported,
 }
 
@@ -2561,6 +2611,32 @@ impl ChatQuery {
   /// Answers the query from a backend (the host side of the IPC).
   pub fn answer(self, backend: &(impl ChatBackend + SearchBackend)) -> ChatAnswer {
     match self {
+      Self::Calendars => ChatAnswer::Calendars {
+        calendars: backend.calendars(),
+        mark: backend.calendar_mark(),
+        reminders_mark: backend.calendar_reminders_mark(),
+      },
+      Self::CalendarRange { query } => ChatAnswer::CalendarRange {
+        range: backend.calendar_range(&query),
+      },
+      Self::CalendarTasks => ChatAnswer::CalendarTasks {
+        tasks: backend.calendar_tasks(),
+      },
+      Self::CalendarEntry { entry } => ChatAnswer::CalendarEntry {
+        maybe_details: backend.calendar_entry(&entry).map(Box::new),
+      },
+      Self::CalendarSettings => ChatAnswer::CalendarSettings {
+        settings: backend.calendar_settings(),
+        conflicts: backend.calendar_conflicts(),
+      },
+      Self::CalendarReminders {
+        now_ms,
+        maybe_missed_since_ms,
+        maybe_zone,
+        max,
+      } => ChatAnswer::CalendarReminders {
+        reminders: backend.next_calendar_reminders(now_ms, maybe_missed_since_ms, maybe_zone.as_deref(), max),
+      },
       Self::MessageExtras {
         conversation,
         messages,

@@ -356,6 +356,82 @@ impl<A: ServerApi> ServerApi for ReadOnlyApi<A> {
     self.refused("ensure_space_members_group")
   }
 
+  fn list_calendars(&self) -> impl Future<Output = Result<teamcraft_proto::ListCalendarsResponse, ApiError>> {
+    self.inner.list_calendars()
+  }
+
+  fn create_personal_calendar(
+    &self,
+    _request: &teamcraft_proto::CreatePersonalCalendarRequest,
+  ) -> impl Future<Output = Result<teamcraft_proto::CalendarResponse, ApiError>> {
+    self.refused("create_personal_calendar")
+  }
+
+  fn create_team_calendar(
+    &self,
+    _space: SpaceId,
+    _request: &teamcraft_proto::CreateTeamCalendarRequest,
+  ) -> impl Future<Output = Result<teamcraft_proto::CalendarResponse, ApiError>> {
+    self.refused("create_team_calendar")
+  }
+
+  fn update_calendar(
+    &self,
+    _calendar: teamcraft_proto::CalendarId,
+    _request: &teamcraft_proto::UpdateCalendarRequest,
+  ) -> impl Future<Output = Result<teamcraft_proto::CalendarResponse, ApiError>> {
+    self.refused("update_calendar")
+  }
+
+  fn delete_calendar(
+    &self,
+    _calendar: teamcraft_proto::CalendarId,
+  ) -> impl Future<Output = Result<(), ApiError>> {
+    self.refused("delete_calendar")
+  }
+
+  fn set_calendar_protection(
+    &self,
+    _calendar: teamcraft_proto::CalendarId,
+    _request: &teamcraft_proto::SetCalendarProtectionRequest,
+  ) -> impl Future<Output = Result<teamcraft_proto::CalendarResponse, ApiError>> {
+    self.refused("set_calendar_protection")
+  }
+
+  fn put_calendar_object(
+    &self,
+    _calendar: teamcraft_proto::CalendarId,
+    _event: teamcraft_proto::CalendarEventId,
+    _request: &teamcraft_proto::PutCalendarObjectRequest,
+  ) -> impl Future<Output = Result<teamcraft_proto::CalendarObjectWriteResponse, ApiError>> {
+    self.refused("put_calendar_object")
+  }
+
+  fn delete_calendar_object(
+    &self,
+    _calendar: teamcraft_proto::CalendarId,
+    _event: teamcraft_proto::CalendarEventId,
+    _request: &teamcraft_proto::DeleteCalendarObjectRequest,
+  ) -> impl Future<Output = Result<teamcraft_proto::CalendarObjectWriteResponse, ApiError>> {
+    self.refused("delete_calendar_object")
+  }
+
+  fn list_calendar_objects(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    query: &teamcraft_proto::ListCalendarObjectsQuery,
+  ) -> impl Future<Output = Result<teamcraft_proto::ListCalendarObjectsResponse, ApiError>> {
+    self.inner.list_calendar_objects(calendar, query)
+  }
+
+  fn calendar_changes(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    query: &teamcraft_proto::CalendarChangesQuery,
+  ) -> impl Future<Output = Result<teamcraft_proto::CalendarChangesResponse, ApiError>> {
+    self.inner.calendar_changes(calendar, query)
+  }
+
   fn create_dm(
     &self,
     _request: &CreateDmRequest,

@@ -14,6 +14,10 @@ mod backgrounds;
 mod backup_rotation;
 mod ballots;
 pub mod bug_reports;
+#[cfg(feature = "ui")]
+mod calendar_writes;
+#[cfg(feature = "ui")]
+mod calendars;
 mod call_lines;
 mod calls;
 pub mod canvas_presence;
@@ -112,6 +116,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 pub use abandoned::SIGN_OUT_REVOKE_PATIENCE;
 pub use account::stored_account_data;
 pub use bug_reports::BugReportError;
+#[cfg(feature = "ui")]
+pub use calendars::ProtectionSwitchOutcome;
 pub use devices::OwnDeviceCheck;
 #[cfg(feature = "ui")]
 pub(crate) use enroll::{WRAPPED_KEYS_KEY, decode_wrapped_keys};

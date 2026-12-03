@@ -234,6 +234,8 @@ pub enum CoreCommand {
   },
   /// Opening, voting in, closing or reading an anonymous poll's ballot box (e2ee.md §4.12.1).
   Ballot(crate::client::BallotCommand),
+  /// A calendar command (docs/calendar.md; `client::calendars`, `client::calendar_writes`).
+  Calendar(teamcraft_client_api::calendar::view::CalendarCommand),
   /// The server's pin flag (the encrypted pin message is already in the outbox).
   SetServerPin {
     conversation: ConversationId,
@@ -737,7 +739,8 @@ impl CoreCommand {
       | Self::ReopenMeetingRecords { .. }
       | Self::SyncMeetingAdmitters { .. }
       | Self::CheckMeetingAdmission { .. }
-      | Self::ChangeMeetingHosts { .. } => CommandPart::Member,
+      | Self::ChangeMeetingHosts { .. }
+      | Self::Calendar(_) => CommandPart::Member,
       Self::FlushOutbox
       | Self::Typing { .. }
       | Self::AnnounceCanvas { .. }
@@ -3411,6 +3414,78 @@ impl<S: LocalStore> ChatBackend for CoreChatBackend<S> {
 
   fn remove_draft_file(&self, conversation: ConversationId, _maybe_thread: Option<ThreadId>, id: &str) {
     self.ui_remove_draft_file(conversation, id);
+  }
+
+  fn calendar_mark(&self) -> u64 {
+    self.read(crate::read_state::marks(&self.store)).calendars
+  }
+
+  fn calendar_reminders_mark(&self) -> u64 {
+    self
+      .read(crate::read_state::marks(&self.store))
+      .calendar_reminders
+  }
+
+  fn calendars(&self) -> Vec<teamcraft_client_api::calendar::view::CalendarView> {
+    self.read(crate::calendar_store::calendar_views(&self.store))
+  }
+
+  fn calendar_range(
+    &self,
+    query: &teamcraft_client_api::calendar::view::RangeQuery,
+  ) -> teamcraft_client_api::calendar::view::CalendarRange {
+    let range = self.read(crate::calendar_store::range(
+      &self.store,
+      query,
+      self.clock.now_ms(),
+    ));
+    if range.is_loading_older {
+      self.command(CoreCommand::Calendar(
+        teamcraft_client_api::calendar::view::CalendarCommand::LoadOlder {
+          from_ms: query.from_ms,
+        },
+      ));
+    }
+    range
+  }
+
+  fn calendar_tasks(&self) -> Vec<teamcraft_client_api::calendar::view::OccurrenceView> {
+    self.read(crate::calendar_store::tasks(&self.store))
+  }
+
+  fn calendar_entry(
+    &self,
+    entry: &teamcraft_client_api::calendar::view::EntryRef,
+  ) -> Option<teamcraft_client_api::calendar::view::EntryDetailsView> {
+    self.read(crate::calendar_store::entry_details(&self.store, entry))
+  }
+
+  fn calendar_settings(&self) -> teamcraft_client_api::calendar::settings::CalendarSettings {
+    crate::calendar_store::settings(&self.read(crate::client::stored_account_data(&self.store)))
+  }
+
+  fn calendar_conflicts(&self) -> Vec<teamcraft_client_api::calendar::view::ConflictNotice> {
+    self.read(crate::calendar_store::conflict_notices(&self.store))
+  }
+
+  fn next_calendar_reminders(
+    &self,
+    now_ms: TimestampMs,
+    maybe_missed_since_ms: Option<TimestampMs>,
+    maybe_zone: Option<&str>,
+    max: u32,
+  ) -> Vec<teamcraft_client_api::calendar::view::ReminderView> {
+    self.read(crate::calendar_store::next_reminders(
+      &self.store,
+      now_ms,
+      maybe_missed_since_ms,
+      maybe_zone,
+      usize::try_from(max).unwrap_or(usize::MAX),
+    ))
+  }
+
+  fn calendar_command(&self, command: teamcraft_client_api::calendar::view::CalendarCommand) {
+    self.command(CoreCommand::Calendar(command));
   }
 
   fn scheduled_overview(&self) -> ScheduledOverview {

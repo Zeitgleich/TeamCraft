@@ -352,6 +352,63 @@ pub trait ServerApi {
     &self,
     space: SpaceId,
   ) -> impl Future<Output = Result<SpaceMembersGroupResponse, ApiError>>;
+  /// `GET /me/calendars`: the user's personal calendars and their spaces' team calendars
+  /// (docs/calendar.md §4).
+  fn list_calendars(&self) -> impl Future<Output = Result<teamcraft_proto::ListCalendarsResponse, ApiError>>;
+  /// `POST /me/calendars`.
+  fn create_personal_calendar(
+    &self,
+    request: &teamcraft_proto::CreatePersonalCalendarRequest,
+  ) -> impl Future<Output = Result<teamcraft_proto::CalendarResponse, ApiError>>;
+  /// `POST /spaces/{id}/calendars`.
+  fn create_team_calendar(
+    &self,
+    space: SpaceId,
+    request: &teamcraft_proto::CreateTeamCalendarRequest,
+  ) -> impl Future<Output = Result<teamcraft_proto::CalendarResponse, ApiError>>;
+  /// `PATCH /calendars/{id}`.
+  fn update_calendar(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    request: &teamcraft_proto::UpdateCalendarRequest,
+  ) -> impl Future<Output = Result<teamcraft_proto::CalendarResponse, ApiError>>;
+  /// `DELETE /calendars/{id}`.
+  fn delete_calendar(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+  ) -> impl Future<Output = Result<(), ApiError>>;
+  /// `PUT /calendars/{id}/protection`.
+  fn set_calendar_protection(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    request: &teamcraft_proto::SetCalendarProtectionRequest,
+  ) -> impl Future<Output = Result<teamcraft_proto::CalendarResponse, ApiError>>;
+  /// `PUT /calendars/{id}/objects/{event_id}`.
+  fn put_calendar_object(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    event: teamcraft_proto::CalendarEventId,
+    request: &teamcraft_proto::PutCalendarObjectRequest,
+  ) -> impl Future<Output = Result<teamcraft_proto::CalendarObjectWriteResponse, ApiError>>;
+  /// `DELETE /calendars/{id}/objects/{event_id}` (with a JSON body).
+  fn delete_calendar_object(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    event: teamcraft_proto::CalendarEventId,
+    request: &teamcraft_proto::DeleteCalendarObjectRequest,
+  ) -> impl Future<Output = Result<teamcraft_proto::CalendarObjectWriteResponse, ApiError>>;
+  /// `GET /calendars/{id}/objects`: one page of the live objects.
+  fn list_calendar_objects(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    query: &teamcraft_proto::ListCalendarObjectsQuery,
+  ) -> impl Future<Output = Result<teamcraft_proto::ListCalendarObjectsResponse, ApiError>>;
+  /// `GET /calendars/{id}/changes?since=`: changes after a sync token; `410` when it expired.
+  fn calendar_changes(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    query: &teamcraft_proto::CalendarChangesQuery,
+  ) -> impl Future<Output = Result<teamcraft_proto::CalendarChangesResponse, ApiError>>;
   fn create_group_dm(
     &self,
     request: &CreateGroupDmRequest,

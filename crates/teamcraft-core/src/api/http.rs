@@ -832,6 +832,111 @@ impl<T: AccessTokenSource> ServerApi for HttpServerApi<T> {
       .await
   }
 
+  async fn list_calendars(&self) -> Result<teamcraft_proto::ListCalendarsResponse, ApiError> {
+    self.get("/me/calendars").await
+  }
+
+  async fn create_personal_calendar(
+    &self,
+    request: &teamcraft_proto::CreatePersonalCalendarRequest,
+  ) -> Result<teamcraft_proto::CalendarResponse, ApiError> {
+    self.send_json(Method::POST, "/me/calendars", request).await
+  }
+
+  async fn create_team_calendar(
+    &self,
+    space: SpaceId,
+    request: &teamcraft_proto::CreateTeamCalendarRequest,
+  ) -> Result<teamcraft_proto::CalendarResponse, ApiError> {
+    self
+      .send_json(Method::POST, &format!("/spaces/{space}/calendars"), request)
+      .await
+  }
+
+  async fn update_calendar(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    request: &teamcraft_proto::UpdateCalendarRequest,
+  ) -> Result<teamcraft_proto::CalendarResponse, ApiError> {
+    self
+      .send_json(Method::PATCH, &format!("/calendars/{calendar}"), request)
+      .await
+  }
+
+  async fn delete_calendar(&self, calendar: teamcraft_proto::CalendarId) -> Result<(), ApiError> {
+    self
+      .send_without_response::<()>(Method::DELETE, &format!("/calendars/{calendar}"), None)
+      .await
+  }
+
+  async fn set_calendar_protection(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    request: &teamcraft_proto::SetCalendarProtectionRequest,
+  ) -> Result<teamcraft_proto::CalendarResponse, ApiError> {
+    self
+      .send_json(Method::PUT, &format!("/calendars/{calendar}/protection"), request)
+      .await
+  }
+
+  async fn put_calendar_object(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    event: teamcraft_proto::CalendarEventId,
+    request: &teamcraft_proto::PutCalendarObjectRequest,
+  ) -> Result<teamcraft_proto::CalendarObjectWriteResponse, ApiError> {
+    self
+      .send_json(
+        Method::PUT,
+        &format!("/calendars/{calendar}/objects/{event}"),
+        request,
+      )
+      .await
+  }
+
+  async fn delete_calendar_object(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    event: teamcraft_proto::CalendarEventId,
+    request: &teamcraft_proto::DeleteCalendarObjectRequest,
+  ) -> Result<teamcraft_proto::CalendarObjectWriteResponse, ApiError> {
+    self
+      .send_json(
+        Method::DELETE,
+        &format!("/calendars/{calendar}/objects/{event}"),
+        request,
+      )
+      .await
+  }
+
+  async fn list_calendar_objects(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    query: &teamcraft_proto::ListCalendarObjectsQuery,
+  ) -> Result<teamcraft_proto::ListCalendarObjectsResponse, ApiError> {
+    let parameters = query_string(&[
+      ("after", query.maybe_after.map(|after| after.to_string())),
+      ("limit", query.maybe_limit.map(|limit| limit.to_string())),
+    ]);
+    self
+      .get(&format!("/calendars/{calendar}/objects{parameters}"))
+      .await
+  }
+
+  async fn calendar_changes(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    query: &teamcraft_proto::CalendarChangesQuery,
+  ) -> Result<teamcraft_proto::CalendarChangesResponse, ApiError> {
+    let parameters = encoded_query(&[
+      ("since", Some(query.since.as_str().to_owned())),
+      ("limit", query.maybe_limit.map(|limit| limit.to_string())),
+    ]);
+    self
+      .get(&format!("/calendars/{calendar}/changes{parameters}"))
+      .await
+  }
+
   async fn create_dm(&self, request: &CreateDmRequest) -> Result<ConversationResponse, ApiError> {
     self.send_json(Method::POST, "/dms", request).await
   }

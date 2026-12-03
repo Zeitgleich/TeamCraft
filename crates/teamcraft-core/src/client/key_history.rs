@@ -616,6 +616,30 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     Ok(history.has_record_starting_after(&member_key(member)?, joined))
   }
 
+  /// The epochs a content key of the conversation's group was the current key in, as this device
+  /// noted them (for judging team calendar writers, e2ee.md §4.15): from the first epoch it had
+  /// the key to the first epoch of a key it noted later. `None` for a key it can't place.
+  pub(crate) fn key_epoch_span(
+    &self,
+    conversation: ConversationId,
+    key: ContentKeyId,
+  ) -> Result<Option<teamcraft_crypto::calendar::KeyEpochs>, CoreError> {
+    let history = self.key_history(conversation)?;
+    let Some(introduced) = history.key_epochs.get(&key_hex(key)).copied() else {
+      return Ok(None);
+    };
+    let maybe_replaced = history
+      .key_epochs
+      .values()
+      .copied()
+      .filter(|epoch| *epoch > introduced)
+      .min();
+    Ok(Some(teamcraft_crypto::calendar::KeyEpochs {
+      introduced_epoch: introduced,
+      maybe_replaced_epoch: maybe_replaced,
+    }))
+  }
+
   fn key_history(&self, conversation: ConversationId) -> Result<KeyHistory, CoreError> {
     Ok(
       records::get_json(&self.store, Table::AppliedChanges, &key_history_key(conversation))?

@@ -1,0 +1,1311 @@
+//! Calendar sync (docs/calendar.md §4, §5, §11, e2ee.md §4.15): the calendar list, each calendar's
+//! objects by sync token, opening and judging what the server hands over, the default calendar, team
+//! calendar management and the protection switch. The writes and their outbox are
+//! [`super::calendar_writes`]; what the screens read is [`crate::calendar_store`].
+//!
+//! - **No polling.** The list and every calendar are read once per gateway connection; in between
+//!   `calendar_update` events mark a calendar stale (or the list, when its version moved) and the
+//!   upkeep reads just that ([`Client::sync_calendars`]). Space membership changes and commits of a
+//!   members group mark the list stale too.
+//! - **Tokens.** Changes come by `changes?since=`; an expired token (`410`) lists the calendar
+//!   fully, keeps the first page's token and asks for the changes since it.
+//! - **Judging.** Every sealed object is opened with the calendar's keys, checked against the
+//!   highest revision this device accepted (`check_revision`) and its writer judged; the result is
+//!   a mark the screens show ([`AuthorMark`]), never a silent drop, except for what crypto refuses
+//!   outright. Plaintext objects of readable calendars are marked unsigned. An object whose keys
+//!   haven't arrived is parked and tried again with the next sync.
+
+use std::collections::BTreeSet;
+
+use rand_core::OsRng;
+use serde::{Deserialize, Serialize};
+use teamcraft_client_api::calendar::view::{AuthorMark, CalendarChanges, ColorChange, recurrence_key};
+use teamcraft_crypto::calendar::{
+  Authorship, CalendarCryptoError, CalendarKeyRing, CalendarProtection as CryptoProtection, DeviceListing,
+  KeyStanding, ObjectAddress, OccurrenceKey, OpeningKeys, ProtectionAdvance, ProtectionSwitch, SealInfo,
+  SealedObject, SeriesSecret, SignedProtectionSwitch, TeamWriterFacts, Writer, accept_protection_switch,
+  check_revision, judge_personal_writer, judge_team_writer, open_object, open_tombstone,
+};
+use teamcraft_crypto::content_key::ContentKeyId;
+use teamcraft_crypto::identity::DeviceSigningPublicKey;
+use teamcraft_proto::{
+  Base64Bytes, CalendarChangesQuery, CalendarDetails, CalendarEntryKind, CalendarEventId, CalendarId,
+  CalendarKind, CalendarObjectResponse, CalendarPayload, CalendarProtection, CalendarResponse,
+  CalendarSyncToken, CreatePersonalCalendarRequest, CreateTeamCalendarRequest, DeviceId, ErrorCode,
+  IdempotencyKey, ListCalendarObjectsQuery, SetCalendarProtectionRequest, SpaceId, UpdateCalendarRequest,
+  UserId,
+};
+
+use super::{Client, ProtectionCommit};
+use crate::api::ServerApi;
+use crate::calendar_store::{
+  self, PendingOp, PendingState, PendingWrite, SeenSwitch, StoredCalendar, StoredObject,
+};
+use crate::convert;
+use crate::error::CoreError;
+use crate::records;
+use crate::store::{LocalStore, Table};
+
+/// Where the calendar list's state is kept, in [`Table::SyncState`].
+const LIST_STATE_KEY: &str = "calendar_list";
+
+/// What came of switching a calendar's protection (docs/calendar.md §5.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProtectionSwitchOutcome {
+  /// Switched; the history goes up in the new form through the outbox.
+  Switched,
+  /// It already was so.
+  Unchanged,
+  /// Not allowed: the signed policy (`calendar_caldav`) forbids it, or (team calendars) this user
+  /// isn't a workspace owner or admin of the signed roster.
+  Refused,
+  /// This device can't judge the roster or policy yet, or has no members group: try again later.
+  NotYet,
+}
+
+/// The calendar list's sync state.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct ListState {
+  /// The list (or a calendar's metadata) changed since it was last read.
+  #[serde(default)]
+  is_stale: bool,
+  /// The list was read at least once.
+  #[serde(default)]
+  is_listed: bool,
+}
+
+/// How an object from the server was judged.
+enum Judged {
+  Taken(Box<StoredObject>),
+  /// Not judgeable yet (keys, writer's key, series secret): tried again later.
+  Parked,
+  /// Refused for good: kept as before.
+  Refused(String),
+}
+
+impl<A: ServerApi, S: LocalStore> Client<A, S> {
+  /// Brings the calendars up to date: the list when it is stale (or `is_full`, after a gateway
+  /// connection), then every calendar marked stale (all of them when `is_full`). Creates the
+  /// user's default calendar once (§4.1). Returns whether anything shown changed.
+  pub async fn sync_calendars(&mut self, is_full: bool) -> Result<bool, CoreError> {
+    let state = self.calendar_list_state()?;
+    let mut is_changed = false;
+    if is_full || state.is_stale || !state.is_listed {
+      is_changed |= self.refresh_calendar_list().await?;
+    }
+    for calendar in calendar_store::calendars(&self.store)? {
+      let has_parked = calendar_store::objects(&self.store, calendar.server.id)?
+        .iter()
+        .any(|object| object.maybe_parked.is_some());
+      let is_due = is_full || calendar.is_stale || calendar.maybe_token.is_none() || has_parked;
+      if !is_due {
+        continue;
+      }
+      match self.sync_calendar(calendar.server.id).await {
+        Ok(changed) => is_changed |= changed,
+        Err(error) if error.is_transient() => return Err(error),
+        Err(error) => {
+          tracing::warn!(calendar_id = %calendar.server.id, %error, "a calendar could not be synced");
+          if let Some(mut stored) = calendar_store::calendar(&self.store, calendar.server.id)? {
+            stored.has_failed = true;
+            calendar_store::put_calendar(&self.store, &stored)?;
+          }
+          is_changed = true;
+        },
+      }
+    }
+    if is_changed {
+      calendar_store::note_changed(&self.store)?;
+    }
+    Ok(is_changed)
+  }
+
+  /// Whether a calendar or the list waits for a read: the upkeep asks before it syncs.
+  pub fn are_calendars_stale(&self) -> Result<bool, CoreError> {
+    let state = self.calendar_list_state()?;
+    if state.is_stale || !state.is_listed {
+      return Ok(true);
+    }
+    Ok(
+      calendar_store::calendars(&self.store)?
+        .iter()
+        .any(|calendar| calendar.is_stale || calendar.maybe_token.is_none()),
+    )
+  }
+
+  /// A `calendar_update` event (docs/calendar.md §11): a new token marks the calendar stale, a new
+  /// version (or an unknown calendar) the list.
+  pub(crate) fn note_calendar_update(
+    &mut self,
+    calendar: CalendarId,
+    token: &CalendarSyncToken,
+    version: u64,
+  ) -> Result<(), CoreError> {
+    let Some(mut stored) = calendar_store::calendar(&self.store, calendar)? else {
+      return self.note_calendar_list_stale();
+    };
+    if stored.server.version != version {
+      self.note_calendar_list_stale()?;
+    }
+    if stored.maybe_token.as_ref() != Some(token) && !stored.is_stale {
+      stored.is_stale = true;
+      calendar_store::put_calendar(&self.store, &stored)?;
+    }
+    Ok(())
+  }
+
+  /// The calendar list may have changed: a space membership changed, or a members group's
+  /// commit (protection and members, e2ee.md §4.15). Read with the next upkeep tick.
+  pub(crate) fn note_calendar_list_stale(&self) -> Result<(), CoreError> {
+    let mut state = self.calendar_list_state()?;
+    if !state.is_stale {
+      state.is_stale = true;
+      records::put_json(&self.store, Table::SyncState, LIST_STATE_KEY, &state)?;
+    }
+    // The protection a members group holds may have moved: the screens and the outbox read again.
+    calendar_store::note_changed(&self.store)
+  }
+
+  /// Reads entries before what the store keeps (13 months back): the calendars are listed again,
+  /// keeping what ended after `from_ms` (docs/calendar.md §11, "Large data").
+  pub async fn load_older_calendar_entries(&mut self, from_ms: i64) -> Result<bool, CoreError> {
+    let now = self.now_ms();
+    let mut is_changed = false;
+    for mut calendar in calendar_store::calendars(&self.store)? {
+      if calendar.kept_from_ms(now) <= from_ms {
+        continue;
+      }
+      calendar.maybe_kept_from_ms = Some(from_ms);
+      // Listed again: the objects kept only as floors open again.
+      calendar.maybe_token = None;
+      calendar_store::put_calendar(&self.store, &calendar)?;
+      for mut object in calendar_store::objects(&self.store, calendar.server.id)? {
+        if object.is_pruned {
+          object.revision = 0;
+          calendar_store::put_object(&self.store, &object)?;
+        }
+      }
+      is_changed |= self.sync_calendar(calendar.server.id).await?;
+    }
+    if is_changed {
+      calendar_store::note_changed(&self.store)?;
+    }
+    Ok(is_changed)
+  }
+
+  /// Creates a personal calendar (§4.1) with a key ring of its own, uploaded with the key bag
+  /// before anything is sealed with it.
+  pub async fn create_personal_calendar(
+    &mut self,
+    name: &str,
+    maybe_color: Option<String>,
+  ) -> Result<CalendarId, CoreError> {
+    let request = CreatePersonalCalendarRequest {
+      protection: CalendarProtection::Encrypted,
+      details: CalendarDetails::Plain {
+        name: name.trim().to_owned(),
+        maybe_color,
+      },
+      is_default: false,
+      maybe_idempotency_key: Some(IdempotencyKey::random()),
+    };
+    let created = self.api.create_personal_calendar(&request).await?;
+    self.take_created_calendar(created, true).await
+  }
+
+  /// Creates a team calendar in a space (§4.2; space admins and server admins). The space's
+  /// members group is made (and founded by this device) if it is missing.
+  ///
+  /// Not yet signed: the anchor (creator, space and name signed, e2ee.md §4.6.5) needs a signed
+  /// record type of the crypto crate that doesn't exist yet; the request carries none.
+  pub async fn create_team_calendar(
+    &mut self,
+    space: SpaceId,
+    name: &str,
+    maybe_color: Option<String>,
+  ) -> Result<CalendarId, CoreError> {
+    let request = CreateTeamCalendarRequest {
+      protection: CalendarProtection::Encrypted,
+      name: name.trim().to_owned(),
+      maybe_color,
+      maybe_anchor: None,
+      maybe_idempotency_key: Some(IdempotencyKey::random()),
+    };
+    let created = self.api.create_team_calendar(space, &request).await?;
+    self.ensure_space_members_group(space).await?;
+    self.take_created_calendar(created, false).await
+  }
+
+  /// Renames, recolours, archives or restores a calendar. On a version conflict the list is read
+  /// again and the change made on top.
+  pub async fn change_calendar(
+    &mut self,
+    calendar: CalendarId,
+    changes: &CalendarChanges,
+  ) -> Result<(), CoreError> {
+    let attempts = self.settings.max_commit_attempts.max(1);
+    for _ in 0..attempts {
+      let stored = self.known_calendar(calendar)?;
+      let (name, color) = match &stored.server.details {
+        CalendarDetails::Plain { name, maybe_color } => (name.clone(), maybe_color.clone()),
+        _ => (String::new(), None),
+      };
+      let is_detail_change = changes.maybe_name.is_some() || changes.color != ColorChange::Keep;
+      let new_color = match &changes.color {
+        ColorChange::Keep => color,
+        ColorChange::Set { color } => Some(color.clone()),
+        ColorChange::Clear => None,
+      };
+      let request = UpdateCalendarRequest {
+        expected_version: stored.server.version,
+        maybe_details: is_detail_change.then(|| CalendarDetails::Plain {
+          name: changes
+            .maybe_name
+            .clone()
+            .map_or(name, |name| name.trim().to_owned()),
+          maybe_color: new_color,
+        }),
+        maybe_anchor: None,
+        maybe_is_archived: changes.maybe_is_archived,
+      };
+      match self.api.update_calendar(calendar, &request).await {
+        Ok(server) => {
+          self.take_listed_calendar(server).await?;
+          calendar_store::note_changed(&self.store)?;
+          return Ok(());
+        },
+        Err(error) if error.is_version_conflict() => {
+          self.refresh_calendar_list().await?;
+        },
+        Err(error) => return Err(error.into()),
+      }
+    }
+    Err(CoreError::GaveUp {
+      attempts,
+      reason: "the calendar kept changing".into(),
+    })
+  }
+
+  /// Deletes a calendar (not the default one), with everything this device kept of it.
+  pub async fn delete_calendar(&mut self, calendar: CalendarId) -> Result<(), CoreError> {
+    match self.api.delete_calendar(calendar).await {
+      Ok(()) => {},
+      Err(error) if error.error_code() == Some(&ErrorCode::CalendarNotFound) => {},
+      Err(error) => return Err(error.into()),
+    }
+    calendar_store::forget_calendar(&self.store, calendar)?;
+    calendar_store::note_changed(&self.store)
+  }
+
+  /// Switches a calendar between end-to-end encrypted and readable by the server (§5.1). A
+  /// personal calendar's switch is a record this device signs; a team calendar's a commit of its
+  /// members group, mirrored to the server. Switching to readable is the user's confirmation on
+  /// this device (the UI asked: the whole history goes up readable). The history goes up again in
+  /// the new form through the outbox.
+  pub async fn switch_calendar_protection(
+    &mut self,
+    calendar: CalendarId,
+    is_readable: bool,
+  ) -> Result<ProtectionSwitchOutcome, CoreError> {
+    let stored = self.known_calendar(calendar)?;
+    let is_team = stored.server.kind == CalendarKind::Team;
+    let protection = if is_readable {
+      CryptoProtection::ServerReadable
+    } else {
+      CryptoProtection::Encrypted
+    };
+    if is_readable && !self.policy_allows_readable(is_team)? {
+      return Ok(ProtectionSwitchOutcome::Refused);
+    }
+    let outcome = if is_team {
+      self.switch_team_protection(stored, protection).await?
+    } else {
+      self.switch_personal_protection(stored, protection).await?
+    };
+    if outcome == ProtectionSwitchOutcome::Switched {
+      self.requeue_history(calendar)?;
+      calendar_store::note_changed(&self.store)?;
+    }
+    Ok(outcome)
+  }
+
+  /// The user confirmed on this device that a calendar switched elsewhere is readable by the
+  /// server (§5.1): its writes waiting for that go up now.
+  pub fn confirm_calendar_readable(&mut self, calendar: CalendarId) -> Result<(), CoreError> {
+    let mut stored = self.known_calendar(calendar)?;
+    let counter = stored
+      .maybe_seen_switch
+      .map_or(stored.server.protection_counter, |switch| switch.counter);
+    stored.maybe_confirmed_readable = Some(counter);
+    calendar_store::put_calendar(&self.store, &stored)?;
+    for (_, mut write) in calendar_store::pending_writes(&self.store)? {
+      if write.calendar_id == calendar && write.state == PendingState::NeedsConfirmation {
+        write.state = PendingState::Waiting;
+        write.next_attempt_ms = 0;
+        calendar_store::put_pending(&self.store, &write)?;
+      }
+    }
+    calendar_store::note_changed(&self.store)
+  }
+
+  /// Whether this device may put plaintext of the calendar on the server now: readable by its
+  /// verified protection (a personal calendar's signed switch, a team calendar's group context),
+  /// confirmed here for a personal calendar, and still allowed by the signed policy (review 2).
+  pub(crate) fn calendar_plaintext_state(
+    &mut self,
+    calendar: &StoredCalendar,
+  ) -> Result<PlaintextState, CoreError> {
+    let is_team = calendar.server.kind == CalendarKind::Team;
+    let (is_readable, counter) = self.verified_protection(calendar)?;
+    if !is_readable {
+      return Ok(PlaintextState::Sealed { counter });
+    }
+    if !self.policy_allows_readable(is_team)? {
+      return Ok(PlaintextState::Held);
+    }
+    if !is_team && !calendar.may_upload_plaintext() {
+      return Ok(PlaintextState::NeedsConfirmation);
+    }
+    Ok(PlaintextState::Plain { counter })
+  }
+
+  /// The protection this device holds for verified, and its counter: a team calendar's from its
+  /// members group's context (the server's mirror otherwise, until the group is here: nothing is
+  /// sealed or uploaded without the group anyway), a personal calendar's from its switch.
+  pub(crate) fn verified_protection(&mut self, calendar: &StoredCalendar) -> Result<(bool, u64), CoreError> {
+    if calendar.server.kind == CalendarKind::Team {
+      if let Some(group) = calendar.server.maybe_conversation_id
+        && self.has_group(group)?
+      {
+        let held = self
+          .calendar_protections(group)?
+          .get(convert::calendar(calendar.server.id));
+        return Ok((held.protection == CryptoProtection::ServerReadable, held.counter));
+      }
+      return Ok((
+        calendar.server.protection == CalendarProtection::ServerReadable,
+        calendar.server.protection_counter,
+      ));
+    }
+    Ok(match calendar.maybe_seen_switch {
+      Some(switch) => (switch.is_readable, switch.counter),
+      None => (false, 0),
+    })
+  }
+
+  /// The personal key ring of a calendar, made when this device just created the calendar, or when
+  /// the account holds none after reading the key bag again and the calendar is empty (a creation
+  /// that crashed before its ring went up). Uploaded with the key bag before it seals anything.
+  pub(crate) async fn ensure_calendar_ring(
+    &mut self,
+    calendar: &StoredCalendar,
+    is_new: bool,
+  ) -> Result<bool, CoreError> {
+    let id = convert::calendar(calendar.server.id);
+    if self.account.key_bag.calendar_ring(id).is_some() {
+      return Ok(true);
+    }
+    if !is_new {
+      self.sync_account_data().await?;
+      if self.account.key_bag.calendar_ring(id).is_some() {
+        return Ok(true);
+      }
+      if calendar.server.object_count > 0 {
+        // Objects sealed under a ring this device hasn't got: it waits for the key bag.
+        return Ok(false);
+      }
+    }
+    self
+      .account
+      .key_bag
+      .add_calendar_ring(CalendarKeyRing::generate(id, &mut OsRng))?;
+    self.persist_keys()?;
+    self.upload_key_bag().await?;
+    Ok(true)
+  }
+
+  /// This device's view of the calendar the server answered.
+  async fn take_created_calendar(
+    &mut self,
+    created: CalendarResponse,
+    is_personal: bool,
+  ) -> Result<CalendarId, CoreError> {
+    let id = created.id;
+    let stored = self.take_listed_calendar(created).await?;
+    if is_personal {
+      self.ensure_calendar_ring(&stored, true).await?;
+    }
+    calendar_store::note_changed(&self.store)?;
+    Ok(id)
+  }
+
+  /// Stores the server's record of a calendar, checking a personal calendar's protection record.
+  async fn take_listed_calendar(&mut self, server: CalendarResponse) -> Result<StoredCalendar, CoreError> {
+    let mut stored = calendar_store::calendar(&self.store, server.id)?
+      .unwrap_or_else(|| StoredCalendar::new(server.clone()));
+    if stored.maybe_token.as_ref() != Some(&server.sync_token) {
+      stored.is_stale = true;
+    }
+    stored.server = server;
+    self.check_protection_record(&mut stored).await?;
+    if stored.server.kind == CalendarKind::Team {
+      // The group's context decides; the server's field only mirrors it (§5.1).
+      let (is_readable, counter) = self.verified_protection(&stored)?;
+      stored.maybe_group_protection = Some(SeenSwitch { counter, is_readable });
+    }
+    calendar_store::put_calendar(&self.store, &stored)?;
+    Ok(stored)
+  }
+
+  /// Reads the calendar list: new and changed calendars kept, gone ones forgotten (with what this
+  /// device kept of them), the default calendar made once.
+  async fn refresh_calendar_list(&mut self) -> Result<bool, CoreError> {
+    let listed = self.api.list_calendars().await?.calendars;
+    let mut gone: BTreeSet<CalendarId> = calendar_store::calendars(&self.store)?
+      .into_iter()
+      .map(|calendar| calendar.server.id)
+      .collect();
+    let mut is_changed = false;
+    for server in listed {
+      gone.remove(&server.id);
+      let maybe_before = calendar_store::calendar(&self.store, server.id)?;
+      let after = self.take_listed_calendar(server).await?;
+      is_changed |= maybe_before.as_ref() != Some(&after);
+    }
+    for calendar in gone {
+      calendar_store::forget_calendar(&self.store, calendar)?;
+      is_changed = true;
+    }
+    is_changed |= self.ensure_default_calendar().await?;
+    let state = ListState {
+      is_stale: false,
+      is_listed: true,
+    };
+    records::put_json(&self.store, Table::SyncState, LIST_STATE_KEY, &state)?;
+    Ok(is_changed)
+  }
+
+  /// The user's default calendar (§4.1): made by the first device that finds none in the list,
+  /// exactly once across devices (the server answers a second default with the first one).
+  async fn ensure_default_calendar(&mut self) -> Result<bool, CoreError> {
+    let has_default = calendar_store::calendars(&self.store)?
+      .iter()
+      .any(|calendar| calendar.server.kind == CalendarKind::Personal && calendar.server.is_default);
+    if has_default {
+      return Ok(false);
+    }
+    let request = CreatePersonalCalendarRequest {
+      protection: CalendarProtection::Encrypted,
+      // Its name is the app's own word for it, in each device's language.
+      details: CalendarDetails::Plain {
+        name: String::new(),
+        maybe_color: None,
+      },
+      is_default: true,
+      maybe_idempotency_key: Some(IdempotencyKey::random()),
+    };
+    let created = self.api.create_personal_calendar(&request).await?;
+    // Another device may have made it a moment before: its ring comes with the key bag then.
+    let is_new = created.object_count == 0;
+    let stored = self.take_listed_calendar(created).await?;
+    self
+      .ensure_calendar_ring(&stored, is_new && self.is_only_ring_maker(&stored))
+      .await?;
+    Ok(true)
+  }
+
+  /// Whether nobody else can have made the calendar's ring: the account's key bag (just read)
+  /// holds none and the calendar is empty.
+  fn is_only_ring_maker(&self, calendar: &StoredCalendar) -> bool {
+    calendar.server.object_count == 0
+      && self
+        .account
+        .key_bag
+        .calendar_ring(convert::calendar(calendar.server.id))
+        .is_none()
+  }
+
+  /// Reads one calendar's changes since its token, or lists it fully without one (or when the
+  /// token expired), then tries the parked objects again.
+  async fn sync_calendar(&mut self, id: CalendarId) -> Result<bool, CoreError> {
+    let Some(mut calendar) = calendar_store::calendar(&self.store, id)? else {
+      return Ok(false);
+    };
+    let mut is_changed = match calendar.maybe_token.clone() {
+      None => self.list_calendar_fully(&mut calendar).await?,
+      Some(token) => match self.read_calendar_changes(&mut calendar, token).await {
+        Ok(changed) => changed,
+        Err(CoreError::Api(error)) if error.error_code() == Some(&ErrorCode::CalendarSyncTokenExpired) => {
+          self.list_calendar_fully(&mut calendar).await?
+        },
+        Err(CoreError::Api(error)) if error.error_code() == Some(&ErrorCode::CalendarNotFound) => {
+          calendar_store::forget_calendar(&self.store, id)?;
+          return Ok(true);
+        },
+        Err(error) => return Err(error),
+      },
+    };
+    for object in calendar_store::objects(&self.store, id)? {
+      if let Some(parked) = object.maybe_parked {
+        is_changed |= self.take_object(&mut calendar, *parked).await?;
+      }
+    }
+    calendar.is_stale = false;
+    calendar.has_failed = false;
+    calendar_store::put_calendar(&self.store, &calendar)?;
+    Ok(is_changed)
+  }
+
+  async fn read_calendar_changes(
+    &mut self,
+    calendar: &mut StoredCalendar,
+    token: CalendarSyncToken,
+  ) -> Result<bool, CoreError> {
+    let mut since = token;
+    let mut is_changed = false;
+    loop {
+      let query = CalendarChangesQuery {
+        since: since.clone(),
+        maybe_limit: None,
+      };
+      let page = self.api.calendar_changes(calendar.server.id, &query).await?;
+      for object in page.changes {
+        is_changed |= self.take_object(calendar, object).await?;
+      }
+      since = page.sync_token;
+      calendar.maybe_token = Some(since.clone());
+      calendar_store::put_calendar(&self.store, calendar)?;
+      if !page.has_more {
+        return Ok(is_changed);
+      }
+    }
+  }
+
+  /// A full listing (first sync, expired token): every live object, then the changes since the
+  /// first page's token. Objects this device kept that the listing leaves out were deleted and
+  /// their tombstones pruned.
+  async fn list_calendar_fully(&mut self, calendar: &mut StoredCalendar) -> Result<bool, CoreError> {
+    let id = calendar.server.id;
+    let mut query = ListCalendarObjectsQuery::default();
+    let mut maybe_first_token = None;
+    let mut listed = BTreeSet::new();
+    let mut is_changed = false;
+    loop {
+      let page = self.api.list_calendar_objects(id, &query).await?;
+      maybe_first_token.get_or_insert(page.sync_token.clone());
+      for object in page.objects {
+        listed.insert(calendar_store::object_key(
+          id,
+          object.event_id,
+          object.maybe_occurrence.as_ref(),
+        ));
+        is_changed |= self.take_object(calendar, object).await?;
+      }
+      match page.maybe_next_after {
+        Some(after) => query.maybe_after = Some(after),
+        None => break,
+      }
+    }
+    for object in calendar_store::objects(&self.store, id)? {
+      let key = calendar_store::object_key(id, object.event_id, object.maybe_occurrence.as_ref());
+      if !listed.contains(&key) && !object.is_deleted && object.maybe_parked.is_none() {
+        let mut gone = object;
+        gone.is_deleted = true;
+        gone.maybe_ical = None;
+        calendar_store::put_object(&self.store, &gone)?;
+        is_changed = true;
+      }
+    }
+    let Some(first_token) = maybe_first_token else {
+      return Ok(is_changed);
+    };
+    calendar.maybe_token = Some(first_token.clone());
+    is_changed |= self.read_calendar_changes(calendar, first_token).await?;
+    Ok(is_changed)
+  }
+
+  /// Opens and judges one object from the server and keeps it if it is taken.
+  async fn take_object(
+    &mut self,
+    calendar: &mut StoredCalendar,
+    object: CalendarObjectResponse,
+  ) -> Result<bool, CoreError> {
+    let key = calendar_store::object_key(
+      object.calendar_id,
+      object.event_id,
+      object.maybe_occurrence.as_ref(),
+    );
+    let maybe_existing = calendar_store::object(&self.store, &key)?;
+    let is_known = maybe_existing
+      .as_ref()
+      .is_some_and(|existing| existing.revision >= object.revision && existing.maybe_parked.is_none());
+    if is_known || object.calendar_id != calendar.server.id {
+      return Ok(false);
+    }
+    match self
+      .judge_object(calendar, &object, maybe_existing.as_ref())
+      .await?
+    {
+      Judged::Taken(stored) => {
+        let mut stored = *stored;
+        let kept_from = calendar.kept_from_ms(self.now_ms());
+        let entries = stored.entries();
+        if !entries.is_empty()
+          && entries
+            .iter()
+            .all(|entry| calendar_store::ended_before(entry, kept_from))
+        {
+          stored.is_pruned = true;
+          stored.maybe_ical = None;
+        }
+        calendar_store::put_object(&self.store, &stored)?;
+        Ok(true)
+      },
+      Judged::Parked => {
+        let mut parked = maybe_existing.unwrap_or_else(|| placeholder(&object));
+        parked.maybe_parked = Some(Box::new(object));
+        calendar_store::put_object(&self.store, &parked)?;
+        Ok(false)
+      },
+      Judged::Refused(reason) => {
+        tracing::warn!(
+          calendar_id = %object.calendar_id,
+          revision = object.revision,
+          %reason,
+          "refused a calendar object"
+        );
+        if let Some(mut existing) = maybe_existing.filter(|existing| existing.maybe_parked.is_some()) {
+          existing.maybe_parked = None;
+          calendar_store::put_object(&self.store, &existing)?;
+        }
+        Ok(false)
+      },
+    }
+  }
+
+  async fn judge_object(
+    &mut self,
+    calendar: &mut StoredCalendar,
+    object: &CalendarObjectResponse,
+    maybe_existing: Option<&StoredObject>,
+  ) -> Result<Judged, CoreError> {
+    match &object.maybe_payload {
+      Some(CalendarPayload::Plain { ical }) if !object.is_deleted => Ok(Judged::Taken(Box::new(
+        plain_object(object, ical.as_str(), maybe_existing),
+      ))),
+      None if object.is_deleted => {
+        // A deletion nobody signed: only a calendar readable by the server takes one (a CalDAV
+        // tool can't sign); in an encrypted one it could bring nothing back, but hide anything.
+        let (is_readable, _) = self.verified_protection(calendar)?;
+        if !is_readable {
+          return Ok(Judged::Refused(
+            "an unsigned deletion in an encrypted calendar".into(),
+          ));
+        }
+        let mut stored = plain_object(object, "", maybe_existing);
+        stored.maybe_ical = None;
+        stored.is_deleted = true;
+        Ok(Judged::Taken(Box::new(stored)))
+      },
+      Some(CalendarPayload::Sealed(sealed)) => {
+        self.judge_sealed(calendar, object, sealed, maybe_existing).await
+      },
+      _ => Ok(Judged::Refused("a payload of an unknown form".into())),
+    }
+  }
+
+  async fn judge_sealed(
+    &mut self,
+    calendar: &mut StoredCalendar,
+    object: &CalendarObjectResponse,
+    payload: &teamcraft_proto::SealedCalendarPayload,
+    maybe_existing: Option<&StoredObject>,
+  ) -> Result<Judged, CoreError> {
+    let Ok(key_id) = <[u8; 16]>::try_from(payload.content_key_id.as_slice()) else {
+      return Ok(Judged::Refused("a malformed key ID".into()));
+    };
+    let sealed = SealedObject {
+      content_key_id: ContentKeyId::from_bytes(key_id),
+      maybe_epoch: payload.maybe_mls_epoch,
+      envelope: payload.ciphertext.as_slice().to_vec(),
+    };
+    let maybe_occurrence = match &object.maybe_occurrence {
+      Some(key) => match OccurrenceKey::parse(key.as_str()) {
+        Ok(key) => Some(key),
+        Err(error) => return Ok(Judged::Refused(error.to_string())),
+      },
+      None => None,
+    };
+    let address = ObjectAddress {
+      calendar_id: convert::calendar(calendar.server.id),
+      event_id: crypto_event(object.event_id),
+      maybe_occurrence,
+    };
+    let writer = Writer {
+      user_id: convert::user(object.writer_user_id),
+      device_id: convert::device(object.writer_device_id),
+    };
+    let Some(writer_key) = self
+      .calendar_writer_key(object.writer_user_id, object.writer_device_id)
+      .await?
+    else {
+      return Ok(Judged::Parked);
+    };
+    let maybe_series_secret = if object.maybe_occurrence.is_some() {
+      let series_key = calendar_store::object_key(calendar.server.id, object.event_id, None);
+      match calendar_store::object(&self.store, &series_key)?
+        .and_then(|series| series.maybe_series_secret)
+        .and_then(|bytes| <[u8; 32]>::try_from(bytes.as_slice()).ok())
+      {
+        Some(bytes) => Some(SeriesSecret::from_bytes(bytes)),
+        None if object.is_deleted => None,
+        None => return Ok(Judged::Parked),
+      }
+    } else {
+      None
+    };
+    let opened = {
+      let keys = match self.opening_keys(calendar) {
+        Some(keys) => keys,
+        None => return Ok(Judged::Parked),
+      };
+      if object.is_deleted {
+        open_tombstone(keys, &address, writer, &sealed, &writer_key).map(|info| (info, None))
+      } else {
+        open_object(
+          keys,
+          &address,
+          crypto_kind(&object.entry_kind),
+          writer,
+          &sealed,
+          &writer_key,
+          maybe_series_secret.as_ref(),
+        )
+        .map(|opened| (opened.info, Some(opened)))
+      }
+    };
+    let (info, maybe_opened) = match opened {
+      Ok(opened) => opened,
+      // The key may still come (the key bag, a welcome).
+      Err(CalendarCryptoError::UnknownKey(_)) => return Ok(Judged::Parked),
+      Err(error) => return Ok(Judged::Refused(error.to_string())),
+    };
+    if let Err(error) = check_revision(
+      maybe_existing.and_then(|existing| existing.maybe_floor),
+      object.revision,
+      &info,
+    ) {
+      return Ok(Judged::Refused(error.to_string()));
+    }
+    let (verdict, is_first_seen_after_removal) = match self
+      .judge_writer(calendar, object, &info, writer, maybe_existing)
+      .await?
+    {
+      Some(judged) => judged,
+      None => return Ok(Judged::Parked),
+    };
+    let author = match verdict {
+      Ok(Authorship::Verified) => AuthorMark::Verified,
+      Ok(Authorship::UnverifiableAuthor) => AuthorMark::UnverifiableAuthor,
+      Ok(Authorship::StaleKey) => AuthorMark::Suspicious,
+      Err(error) => return Ok(Judged::Refused(error.to_string())),
+    };
+    let order = self.key_order(calendar, &info);
+    calendar.note_key_mark(order, info.position());
+    let floor = maybe_existing
+      .and_then(|existing| existing.maybe_floor)
+      .map_or(info.based_on_revision, |floor| floor.max(info.based_on_revision));
+    let (maybe_ical, maybe_series_secret, maybe_recurrence_key) = match maybe_opened {
+      Some(opened) => {
+        let Ok(text) = String::from_utf8(opened.body.expose_secret().to_vec()) else {
+          return Ok(Judged::Refused("the body isn't text".into()));
+        };
+        let maybe_secret = opened
+          .maybe_series_secret
+          .map(|secret| Base64Bytes::new(secret.to_bytes().to_vec()))
+          .or_else(|| maybe_existing.and_then(|existing| existing.maybe_series_secret.clone()));
+        let maybe_key = calendar_store::parse_entries(&text)
+          .first()
+          .and_then(|entry| entry.maybe_recurrence_id.as_ref())
+          .and_then(recurrence_key);
+        (Some(text), maybe_secret, maybe_key)
+      },
+      None => (
+        None,
+        maybe_existing.and_then(|existing| existing.maybe_series_secret.clone()),
+        maybe_existing.and_then(|existing| existing.maybe_recurrence_key.clone()),
+      ),
+    };
+    Ok(Judged::Taken(Box::new(StoredObject {
+      calendar_id: object.calendar_id,
+      event_id: object.event_id,
+      maybe_occurrence: object.maybe_occurrence.clone(),
+      entry_kind: object.entry_kind.clone(),
+      revision: object.revision,
+      maybe_floor: Some(floor),
+      is_deleted: object.is_deleted,
+      is_pruned: false,
+      maybe_ical,
+      maybe_series_secret,
+      maybe_recurrence_key,
+      author,
+      writer_user_id: object.writer_user_id,
+      writer_device_id: object.writer_device_id,
+      is_first_seen_after_removal,
+      maybe_parked: None,
+    })))
+  }
+
+  /// The writer's verdict (crypto review 2): a team writer by its membership in the members group
+  /// and the key's epochs, a personal one by the owner's signed device list. `None`: the group
+  /// isn't here yet.
+  async fn judge_writer(
+    &mut self,
+    calendar: &StoredCalendar,
+    object: &CalendarObjectResponse,
+    info: &SealInfo,
+    writer: Writer,
+    maybe_existing: Option<&StoredObject>,
+  ) -> Result<Option<(Result<Authorship, CalendarCryptoError>, bool)>, CoreError> {
+    let order = self.key_order(calendar, info);
+    let maybe_seen_flag = maybe_existing
+      .filter(|existing| existing.revision == object.revision)
+      .map(|existing| existing.is_first_seen_after_removal);
+    if calendar.server.kind == CalendarKind::Team {
+      let Some(group) = calendar.server.maybe_conversation_id else {
+        return Ok(None);
+      };
+      if !self.has_group(group)? {
+        return Ok(None);
+      }
+      let maybe_signer =
+        self.calendar_signer_standing(group, object.writer_user_id, object.writer_device_id)?;
+      let is_first_seen_after_removal = maybe_seen_flag
+        .unwrap_or_else(|| maybe_signer.is_some_and(|signer| signer.maybe_removed_epoch.is_some()));
+      let key = KeyStanding {
+        maybe_superseded_at_revision: calendar.superseded_at(order),
+        maybe_epochs: self.key_epoch_span(group, info.content_key_id)?,
+      };
+      let facts = TeamWriterFacts {
+        maybe_signer,
+        key,
+        is_first_seen_after_removal,
+      };
+      return Ok(Some((
+        judge_team_writer(info, facts),
+        is_first_seen_after_removal,
+      )));
+    }
+    let me = self.account.user_id;
+    let listing = self
+      .own_device_listing(object.writer_device_id, maybe_seen_flag)
+      .await?;
+    let is_first_seen = matches!(
+      listing,
+      DeviceListing::Revoked {
+        is_first_seen_after_revocation: true
+      }
+    );
+    let key = KeyStanding {
+      maybe_superseded_at_revision: calendar.superseded_at(order),
+      maybe_epochs: None,
+    };
+    Ok(Some((
+      judge_personal_writer(info, convert::user(me), writer, listing, key),
+      is_first_seen,
+    )))
+  }
+
+  /// Where one of this user's devices stands on their signed device list.
+  async fn own_device_listing(
+    &mut self,
+    device: DeviceId,
+    maybe_seen_flag: Option<bool>,
+  ) -> Result<DeviceListing, CoreError> {
+    if device == self.account.device_id {
+      return Ok(DeviceListing::Listed);
+    }
+    let me = self.account.user_id;
+    let identity = self.account.identity_public_key();
+    let mut maybe_list = self.stored_device_list(me, &identity)?;
+    let is_named = |list: &teamcraft_crypto::device_list::VerifiedDeviceList| {
+      list.is_revoked(convert::device(device))
+        || list
+          .devices()
+          .iter()
+          .any(|entry| entry.device_id == convert::device(device))
+    };
+    if !maybe_list.as_ref().is_some_and(is_named) {
+      maybe_list = self.fetch_device_list(me, &identity).await?;
+    }
+    let Some(list) = maybe_list else {
+      return Ok(DeviceListing::Unlisted);
+    };
+    if list.is_revoked(convert::device(device)) {
+      return Ok(DeviceListing::Revoked {
+        is_first_seen_after_revocation: maybe_seen_flag.unwrap_or(true),
+      });
+    }
+    if list
+      .devices()
+      .iter()
+      .any(|entry| entry.device_id == convert::device(device))
+    {
+      return Ok(DeviceListing::Listed);
+    }
+    Ok(DeviceListing::Unlisted)
+  }
+
+  /// The verified signing key of a writer's device: this device's own, a recorded one, or from the
+  /// writer's signed device list (fetched once when unknown). `None` while it can't be had.
+  async fn calendar_writer_key(
+    &mut self,
+    user: UserId,
+    device: DeviceId,
+  ) -> Result<Option<DeviceSigningPublicKey>, CoreError> {
+    if device == self.account.device_id {
+      return Ok(Some(self.account.device.public_keys().signing_key));
+    }
+    if let Some(key) = records::device_signing_key(&self.store, user, device)? {
+      return Ok(Some(key));
+    }
+    let directory = self.trusted_directory([user]).await?;
+    let maybe_entry = self
+      .stored_device_lists(&directory, &[user])
+      .iter()
+      .flat_map(|list| list.devices().to_vec())
+      .find(|entry| entry.device_id == convert::device(device));
+    if let Some(entry) = maybe_entry {
+      records::put_device_signing_key(&self.store, user, device, &entry.signing_key)?;
+      return Ok(Some(entry.signing_key));
+    }
+    Ok(None)
+  }
+
+  /// The keys that open the calendar's objects: the personal ring, or the members group's.
+  fn opening_keys(&self, calendar: &StoredCalendar) -> Option<OpeningKeys<'_>> {
+    match calendar.server.kind {
+      CalendarKind::Team => calendar
+        .server
+        .maybe_conversation_id
+        .and_then(|group| self.account.key_bag.ring(convert::conversation(group)))
+        .map(OpeningKeys::Team),
+      _ => self
+        .account
+        .key_bag
+        .calendar_ring(convert::calendar(calendar.server.id))
+        .map(OpeningKeys::Personal),
+    }
+  }
+
+  /// The order of the key an object was sealed under: the epoch (team) or its place in the ring.
+  pub(crate) fn key_order(&self, calendar: &StoredCalendar, info: &SealInfo) -> u64 {
+    if let Some(epoch) = info.maybe_epoch {
+      return epoch;
+    }
+    self
+      .account
+      .key_bag
+      .calendar_ring(convert::calendar(calendar.server.id))
+      .and_then(|ring| ring.keys().iter().position(|key| key.id() == info.content_key_id))
+      .and_then(|position| u64::try_from(position).ok())
+      .unwrap_or(0)
+  }
+
+  /// Checks a personal calendar's protection record and keeps the highest verified switch (never
+  /// lowered: a rolled-back or forked record is refused, §5.1).
+  async fn check_protection_record(&mut self, calendar: &mut StoredCalendar) -> Result<(), CoreError> {
+    let Some(record) = calendar.server.maybe_protection_record.clone() else {
+      return Ok(());
+    };
+    if calendar.server.kind != CalendarKind::Personal {
+      return Ok(());
+    }
+    let switch = match SignedProtectionSwitch::from_bytes(record.as_slice()) {
+      Ok(switch) => switch,
+      Err(error) => {
+        tracing::warn!(calendar_id = %calendar.server.id, %error, "an unreadable protection record");
+        return Ok(());
+      },
+    };
+    let signer = convert::device_from_crypto(switch.signer_device_id())?;
+    let listing = self.own_device_listing(signer, None).await?;
+    if listing != DeviceListing::Listed {
+      tracing::warn!(calendar_id = %calendar.server.id, "a protection record of a device not on the list");
+      return Ok(());
+    }
+    let Some(key) = self.calendar_writer_key(self.account.user_id, signer).await? else {
+      return Ok(());
+    };
+    let verified = match switch.verify(
+      convert::calendar(calendar.server.id),
+      convert::user(self.account.user_id),
+      &key,
+    ) {
+      Ok(verified) => *verified,
+      Err(error) => {
+        tracing::warn!(calendar_id = %calendar.server.id, %error, "refused a protection record");
+        return Ok(());
+      },
+    };
+    let maybe_seen = calendar.maybe_seen_switch.map(|seen| {
+      (
+        seen.counter,
+        if seen.is_readable {
+          CryptoProtection::ServerReadable
+        } else {
+          CryptoProtection::Encrypted
+        },
+      )
+    });
+    match accept_protection_switch(&verified, maybe_seen) {
+      Ok(ProtectionAdvance::Newer) => {
+        calendar.maybe_seen_switch = Some(SeenSwitch {
+          counter: verified.counter,
+          is_readable: verified.protection == CryptoProtection::ServerReadable,
+        });
+      },
+      Ok(ProtectionAdvance::Same) => {},
+      Err(error) => {
+        tracing::warn!(calendar_id = %calendar.server.id, %error, "refused a protection switch");
+      },
+    }
+    Ok(())
+  }
+
+  async fn switch_personal_protection(
+    &mut self,
+    mut calendar: StoredCalendar,
+    protection: CryptoProtection,
+  ) -> Result<ProtectionSwitchOutcome, CoreError> {
+    let is_readable = protection == CryptoProtection::ServerReadable;
+    let (held_readable, held_counter) = self.verified_protection(&calendar)?;
+    if held_readable == is_readable && calendar.maybe_seen_switch.is_some() {
+      if is_readable && !calendar.may_upload_plaintext() {
+        self.confirm_calendar_readable(calendar.server.id)?;
+      }
+      return Ok(ProtectionSwitchOutcome::Unchanged);
+    }
+    let counter = held_counter
+      .max(calendar.server.protection_counter)
+      .saturating_add(1);
+    let switch = ProtectionSwitch {
+      calendar_id: convert::calendar(calendar.server.id),
+      owner: convert::user(self.account.user_id),
+      protection,
+      counter,
+      signed_at_ms: u64::try_from(self.now_ms()).unwrap_or(0),
+    }
+    .sign(&self.account.device)?;
+    let request = SetCalendarProtectionRequest {
+      protection: wire_protection(protection),
+      counter,
+      maybe_signed_record: Some(Base64Bytes::new(switch.to_bytes()?)),
+    };
+    let server = self
+      .api
+      .set_calendar_protection(calendar.server.id, &request)
+      .await?;
+    calendar.server = server;
+    calendar.maybe_seen_switch = Some(SeenSwitch { counter, is_readable });
+    if is_readable {
+      calendar.maybe_confirmed_readable = Some(counter);
+    }
+    calendar_store::put_calendar(&self.store, &calendar)?;
+    Ok(ProtectionSwitchOutcome::Switched)
+  }
+
+  async fn switch_team_protection(
+    &mut self,
+    mut calendar: StoredCalendar,
+    protection: CryptoProtection,
+  ) -> Result<ProtectionSwitchOutcome, CoreError> {
+    let Some(space) = calendar.server.maybe_space_id else {
+      return Ok(ProtectionSwitchOutcome::Refused);
+    };
+    let group = self.ensure_space_members_group(space).await?;
+    if !self.has_group(group)? {
+      return Ok(ProtectionSwitchOutcome::NotYet);
+    }
+    let counter = match self
+      .commit_calendar_protection(group, space, calendar.server.id, protection)
+      .await?
+    {
+      ProtectionCommit::Committed { counter } => counter,
+      ProtectionCommit::Unchanged => {
+        let held = self
+          .calendar_protections(group)?
+          .get(convert::calendar(calendar.server.id));
+        if calendar.server.protection == wire_protection(protection) {
+          return Ok(ProtectionSwitchOutcome::Unchanged);
+        }
+        held.counter
+      },
+      ProtectionCommit::Refused => return Ok(ProtectionSwitchOutcome::Refused),
+      ProtectionCommit::Unjudgeable => return Ok(ProtectionSwitchOutcome::NotYet),
+    };
+    // The server's mirror of the group context (no record: the commit is the record).
+    let request = SetCalendarProtectionRequest {
+      protection: wire_protection(protection),
+      counter,
+      maybe_signed_record: None,
+    };
+    calendar.server = self
+      .api
+      .set_calendar_protection(calendar.server.id, &request)
+      .await?;
+    calendar_store::put_calendar(&self.store, &calendar)?;
+    Ok(ProtectionSwitchOutcome::Switched)
+  }
+
+  /// After a switch, every entry goes up again in the new form (plaintext of the whole history, or
+  /// sealed again, replacing the server's plaintext; §5.1): a put of the current content based on
+  /// the stored revision. Overrides are filed under another key in each form, so the old one is
+  /// deleted and the new one written.
+  fn requeue_history(&mut self, calendar: CalendarId) -> Result<(), CoreError> {
+    for object in calendar_store::objects(&self.store, calendar)? {
+      if object.is_deleted || object.maybe_parked.is_some() {
+        continue;
+      }
+      let key = calendar_store::object_key(calendar, object.event_id, object.maybe_occurrence.as_ref());
+      if let Some(mut pending) = calendar_store::pending(&self.store, &key)? {
+        // Its form is decided when it is sent.
+        pending.maybe_sent = None;
+        pending.state = PendingState::Waiting;
+        calendar_store::put_pending(&self.store, &pending)?;
+        continue;
+      }
+      let Some(text) = object.maybe_ical.clone() else {
+        // Kept as a floor only (older than 13 months): written again once read again.
+        continue;
+      };
+      let write = PendingWrite {
+        calendar_id: calendar,
+        event_id: object.event_id,
+        maybe_occurrence: object.maybe_occurrence.clone(),
+        maybe_recurrence_key: object.maybe_recurrence_key.clone(),
+        maybe_series_secret: None,
+        entry_kind: object.entry_kind.clone(),
+        op: PendingOp::Put { ical: text.clone() },
+        base_revision: object.revision,
+        maybe_base_ical: Some(text),
+        maybe_sent: None,
+        state: PendingState::Waiting,
+        attempts: 0,
+        next_attempt_ms: 0,
+      };
+      calendar_store::put_pending(&self.store, &write)?;
+    }
+    Ok(())
+  }
+
+  /// Whether the verified policy allows a readable calendar of this kind (docs/calendar.md §5.1).
+  fn policy_allows_readable(&self, is_team: bool) -> Result<bool, CoreError> {
+    let workspace = self.workspace()?;
+    Ok(
+      crate::trust::caldav_policy(&workspace.policy.calendar_caldav)
+        .allows(CryptoProtection::ServerReadable, is_team),
+    )
+  }
+
+  fn known_calendar(&self, calendar: CalendarId) -> Result<StoredCalendar, CoreError> {
+    calendar_store::calendar(&self.store, calendar)?
+      .ok_or_else(|| CoreError::InvalidRequest(format!("calendar {calendar} isn't known on this device")))
+  }
+
+  fn calendar_list_state(&self) -> Result<ListState, CoreError> {
+    Ok(records::get_json(&self.store, Table::SyncState, LIST_STATE_KEY)?.unwrap_or_default())
+  }
+}
+
+/// What a write may put on the server now (docs/calendar.md §5.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PlaintextState {
+  /// Sealed, at this protection counter.
+  Sealed { counter: u64 },
+  /// iCalendar text, at this protection counter.
+  Plain { counter: u64 },
+  /// Readable, but this device's user hasn't confirmed it here.
+  NeedsConfirmation,
+  /// Readable by the context, but the signed policy no longer allows it: nothing goes up.
+  Held,
+}
+
+/// An object of a readable calendar: plaintext, nobody's signature.
+fn plain_object(
+  object: &CalendarObjectResponse,
+  text: &str,
+  maybe_existing: Option<&StoredObject>,
+) -> StoredObject {
+  let maybe_recurrence_key = calendar_store::parse_entries(text)
+    .first()
+    .and_then(|entry| entry.maybe_recurrence_id.as_ref())
+    .and_then(recurrence_key);
+  StoredObject {
+    calendar_id: object.calendar_id,
+    event_id: object.event_id,
+    maybe_occurrence: object.maybe_occurrence.clone(),
+    entry_kind: object.entry_kind.clone(),
+    revision: object.revision,
+    maybe_floor: maybe_existing.and_then(|existing| existing.maybe_floor),
+    is_deleted: object.is_deleted,
+    is_pruned: false,
+    maybe_ical: Some(text.to_owned()),
+    maybe_series_secret: maybe_existing.and_then(|existing| existing.maybe_series_secret.clone()),
+    maybe_recurrence_key,
+    author: AuthorMark::Unsigned,
+    writer_user_id: object.writer_user_id,
+    writer_device_id: object.writer_device_id,
+    is_first_seen_after_removal: false,
+    maybe_parked: None,
+  }
+}
+
+/// Holds a parked object's place until it can be judged: shows nothing.
+fn placeholder(object: &CalendarObjectResponse) -> StoredObject {
+  StoredObject {
+    calendar_id: object.calendar_id,
+    event_id: object.event_id,
+    maybe_occurrence: object.maybe_occurrence.clone(),
+    entry_kind: object.entry_kind.clone(),
+    revision: 0,
+    maybe_floor: None,
+    is_deleted: false,
+    is_pruned: false,
+    maybe_ical: None,
+    maybe_series_secret: None,
+    maybe_recurrence_key: None,
+    author: AuthorMark::Unknown,
+    writer_user_id: object.writer_user_id,
+    writer_device_id: object.writer_device_id,
+    is_first_seen_after_removal: false,
+    maybe_parked: None,
+  }
+}
+
+pub(crate) fn crypto_event(event: CalendarEventId) -> teamcraft_crypto::ids::CalendarEventId {
+  teamcraft_crypto::ids::CalendarEventId::from_bytes(*event.as_bytes())
+}
+
+pub(crate) fn crypto_kind(kind: &CalendarEntryKind) -> teamcraft_crypto::calendar::CalendarEntryKind {
+  match kind {
+    CalendarEntryKind::Task => teamcraft_crypto::calendar::CalendarEntryKind::Task,
+    _ => teamcraft_crypto::calendar::CalendarEntryKind::Event,
+  }
+}
+
+pub(crate) fn wire_protection(protection: CryptoProtection) -> CalendarProtection {
+  match protection {
+    CryptoProtection::Encrypted => CalendarProtection::Encrypted,
+    CryptoProtection::ServerReadable => CalendarProtection::ServerReadable,
+  }
+}
+
+/// The change number a sync token stands for (the server's `1.<n>`); 0 for one it can't read.
+pub(crate) fn token_position(maybe_token: Option<&CalendarSyncToken>) -> u64 {
+  maybe_token
+    .and_then(|token| token.as_str().rsplit('.').next())
+    .and_then(|number| number.parse().ok())
+    .unwrap_or(0)
+}

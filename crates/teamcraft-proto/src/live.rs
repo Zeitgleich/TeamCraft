@@ -40,6 +40,14 @@ pub struct LiveMarks {
   /// The workspace's sticker packs changed, or the roster that decides whose count (issue #2132).
   #[serde(default)]
   pub sticker_packs: u64,
+  /// The calendars or their entries on this device changed (docs/calendar.md §11): the calendar
+  /// screens read their range again.
+  #[serde(default)]
+  pub calendars: u64,
+  /// The reminders to schedule may have changed (an entry, a setting, a dismissal on another
+  /// device; docs/calendar.md §8): the shells read the next reminders and reschedule them.
+  #[serde(default)]
+  pub calendar_reminders: u64,
 }
 
 /// A meeting notice the user joined or swiped away on another device, from a
