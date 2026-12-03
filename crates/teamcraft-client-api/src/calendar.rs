@@ -9,6 +9,7 @@
 
 pub mod access;
 pub mod busy;
+pub mod colleagues;
 pub mod entry;
 pub mod expand;
 pub mod find_time;

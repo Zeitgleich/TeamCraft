@@ -9,6 +9,7 @@ use jiff::civil::{Time, Weekday};
 use serde::{Deserialize, Serialize};
 use teamcraft_proto::{CalendarId, Weekday as WeekdayProto};
 
+use super::colleagues::ColleagueLook;
 use super::rrule::{RecurrenceRule, weekday_from_proto, weekday_to_proto};
 use super::time::ZoneName;
 
@@ -37,6 +38,9 @@ pub struct CalendarSettings {
   /// A second zone column in the week and day views (desktop).
   #[serde(rename = "second_time_zone")]
   pub maybe_second_time_zone: Option<String>,
+  /// Colleagues' calendars the user opened next to their own (docs/calendar.md §6.3), in order.
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub colleagues: Vec<ColleagueLook>,
 }
 
 /// The hours shown first and not shaded in the day and week views.
@@ -103,6 +107,7 @@ impl Default for CalendarSettings {
       maybe_default_reminder_minutes: Some(minutes(DEFAULT_REMINDER)),
       calendars: BTreeMap::new(),
       maybe_second_time_zone: None,
+      colleagues: Vec::new(),
     }
   }
 }

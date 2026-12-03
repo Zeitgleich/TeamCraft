@@ -8,6 +8,7 @@
 
 use teamcraft_client_api::backend::ChatBackend as _;
 use teamcraft_client_api::calendar::busy::{FreeBusyLookup, FreeBusyState};
+use teamcraft_client_api::calendar::colleagues::{ColleagueChange, ColleaguesNotice, ColleaguesQuery};
 use teamcraft_client_api::calendar::view::{
   DraftTiming, EditScope, EntryDraft, EntryKindView, EntryRef, ShowAsView,
 };
@@ -229,6 +230,86 @@ mod find_a_time {
     assert_eq!(view.users[0].periods.len(), 1);
     assert_eq!(view.users[0].periods[0].starts_at.0, FEB_3_NINE_MS);
     assert!(backend.drain_commands().is_empty(), "asked once");
+  }
+}
+
+mod colleagues {
+  use super::*;
+
+  #[tokio::test]
+  async fn opened_calendars_show_blocks_next_to_a_find_a_time_answer() {
+    let server = FakeServer::new();
+    let mut alice = owner_with_policy(&server, WorkspacePolicy::default()).await;
+    let calendar = default_calendar(&mut alice).await;
+    save(
+      &mut alice,
+      calendar,
+      None,
+      "Dentist",
+      "2027-02-03",
+      ShowAsView::Busy,
+    )
+    .await;
+    alice.client.publish_busy_records(true).await.unwrap();
+    let me = alice.client.user_id();
+    let settings = teamcraft_core::calendar_store::settings(&alice.client.account_data())
+      .with_colleague(me, ColleagueChange::Open);
+    alice.client.set_calendar_settings(&settings).unwrap();
+
+    let backend = common::backend_of(&alice);
+    let query = ColleaguesQuery {
+      from_ms: FEB_1_MS,
+      to_ms: FEB_8_MS,
+      maybe_zone: None,
+    };
+    // "Find a time" asks a different question at the same time: both answers are kept.
+    let day = FreeBusyLookup {
+      users: vec![me],
+      from_ms: FEB_1_MS,
+      to_ms: FEB_1_MS + 86_400_000,
+    };
+    assert!(backend.colleague_calendars(&query).is_loading);
+    assert_eq!(backend.free_busy(&day).state, FreeBusyState::Loading);
+    common::run_commands(&mut alice, &backend).await;
+
+    let laid_out = backend.colleague_calendars(&query);
+    assert!(!laid_out.is_loading);
+    assert_eq!(laid_out.maybe_notice, None);
+    assert_eq!(laid_out.people.len(), 1);
+    let wednesday = &laid_out.people[0].days[2];
+    assert_eq!(wednesday.day, "2027-02-03");
+    assert_eq!(wednesday.blocks.len(), 1);
+    assert_eq!(wednesday.blocks[0].kind, BusyKind::Busy);
+    assert_eq!(laid_out.overlay[2].blocks.len(), 1);
+    assert_eq!(backend.free_busy(&day).state, FreeBusyState::Ready);
+    assert!(
+      backend.drain_commands().is_empty(),
+      "neither answer pushed the other out"
+    );
+  }
+
+  #[tokio::test]
+  async fn with_the_policy_off_the_views_say_so() {
+    let server = FakeServer::new();
+    let policy = WorkspacePolicy {
+      calendar_free_busy: CalendarFreeBusyPolicy::Off,
+      ..WorkspacePolicy::default()
+    };
+    let mut alice = owner_with_policy(&server, policy).await;
+    let me = alice.client.user_id();
+    let settings = teamcraft_core::calendar_store::settings(&alice.client.account_data())
+      .with_colleague(me, ColleagueChange::Open);
+    alice.client.set_calendar_settings(&settings).unwrap();
+    let backend = common::backend_of(&alice);
+    let query = ColleaguesQuery {
+      from_ms: FEB_1_MS,
+      to_ms: FEB_8_MS,
+      maybe_zone: None,
+    };
+    assert_eq!(
+      backend.colleague_calendars(&query).maybe_notice,
+      Some(ColleaguesNotice::BusyTimesOff)
+    );
   }
 }
 
