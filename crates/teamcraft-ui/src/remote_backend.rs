@@ -2974,6 +2974,18 @@ impl ChatBackend for RemoteChat {
     }
   }
 
+  fn free_busy(
+    &self,
+    lookup: &teamcraft_client_api::calendar::busy::FreeBusyLookup,
+  ) -> teamcraft_client_api::calendar::busy::FreeBusyView {
+    match self.ask(ChatQuery::FreeBusy {
+      lookup: lookup.clone(),
+    }) {
+      Some(ChatAnswer::FreeBusy { view }) => view,
+      _ => teamcraft_client_api::calendar::busy::FreeBusyView::unavailable(),
+    }
+  }
+
   fn space_pending_removals(&self, space: SpaceId) -> Vec<UserId> {
     match self.ask(ChatQuery::SpacePendingRemovals { space }) {
       Some(ChatAnswer::SpacePendingRemovals { users }) => users,

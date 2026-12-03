@@ -48,6 +48,7 @@ mod files;
 mod files_search_budget;
 mod first_add_back;
 mod first_sync;
+mod free_busy;
 mod group_mentions;
 mod guest_meetings;
 mod import;

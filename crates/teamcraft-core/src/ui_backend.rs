@@ -3442,6 +3442,9 @@ impl<S: LocalStore> ChatBackend for CoreChatBackend<S> {
     &self,
     query: &teamcraft_client_api::calendar::view::RangeQuery,
   ) -> teamcraft_client_api::calendar::view::CalendarRange {
+    if let Some(zone) = &query.maybe_zone {
+      self.read(crate::calendar_store::note_viewer_zone(&self.store, zone));
+    }
     let range = self.read(crate::calendar_store::range(
       &self.store,
       query,
@@ -3494,6 +3497,9 @@ impl<S: LocalStore> ChatBackend for CoreChatBackend<S> {
     maybe_zone: Option<&str>,
     max: u32,
   ) -> Vec<teamcraft_client_api::calendar::view::ReminderView> {
+    if let Some(zone) = maybe_zone {
+      self.read(crate::calendar_store::note_viewer_zone(&self.store, zone));
+    }
     self.read(crate::calendar_store::next_reminders(
       &self.store,
       now_ms,
@@ -3501,6 +3507,35 @@ impl<S: LocalStore> ChatBackend for CoreChatBackend<S> {
       maybe_zone,
       usize::try_from(max).unwrap_or(usize::MAX),
     ))
+  }
+
+  fn free_busy(
+    &self,
+    lookup: &teamcraft_client_api::calendar::busy::FreeBusyLookup,
+  ) -> teamcraft_client_api::calendar::busy::FreeBusyView {
+    let now_ms = self.clock.now_ms();
+    let (view, is_due) = match crate::client::free_busy_view(&self.store, lookup, now_ms) {
+      Ok(found) => found,
+      Err(error) => {
+        tracing::warn!(%error, "the free/busy answer couldn't be read");
+        return teamcraft_client_api::calendar::busy::FreeBusyView::unavailable();
+      },
+    };
+    if is_due {
+      // Noted first, so the next read while the question is out doesn't ask again.
+      self.read(crate::client::note_free_busy_asked(
+        &self.store,
+        lookup,
+        &view,
+        now_ms,
+      ));
+      self.command(CoreCommand::Calendar(Box::new(
+        teamcraft_client_api::calendar::view::CalendarCommand::LookUpFreeBusy {
+          lookup: lookup.clone(),
+        },
+      )));
+    }
+    view
   }
 
   fn calendar_command(&self, command: teamcraft_client_api::calendar::view::CalendarCommand) {

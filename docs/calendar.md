@@ -373,6 +373,59 @@ answer path and server-blind reminders, and they lose server-side start notices.
   exclude single calendars ("Private" stays invisible) and single events ("Show as free").
 - This is a deliberate leak of times; with it off, "in a meeting" comes only from meeting records and
   calls, and "Find a time" shows only meetings.
+**As built (C3, #2553).** Server, core and FFI; the "Find a time" grid in the editors comes with the
+meetings-as-events UI (C2).
+
+- **Records** (`teamcraft_proto::BusyRecord`): `id` (opaque, unique in its source), `kind`
+  (`busy` | `tentative` | `out_of_office` + unknown), `start` (wall clock `2026-12-07T09:00:00`),
+  `zone` (IANA name or `UTC`), `duration_secs` (at most 92 days), optional `rule` (`RRULE` value),
+  `excluded` and `extra` (occurrence starts in the same zone, `EXDATE` / `RDATE`). No title, no
+  calendar or event ID. A single entry is a record without rule; whole days go from midnight to
+  midnight in the user's zone.
+- **Sources:** the apps publish one replace-set per *source*, a random key kept in the synced
+  calendar settings (`CalendarLook.busy_source`), so all of a user's devices replace the same set and
+  the server can't map a set to a calendar. Routes (tag `calendars`): `PUT /me/busy-records/{source}`
+  `{ records }` → 204 (an empty set removes the source), `GET /me/busy-records` →
+  `{ sources: [{ source, records }] }`, `GET /free-busy?users=<ids>&from=<ms>&to=<ms>` →
+  `{ users: [{ user_id, periods: [{ starts_at, ends_at, kind }], is_truncated? }] }` (every asked-for
+  user, in the order asked; overlapping periods of one kind merged).
+- **Expansion:** one implementation, `teamcraft_client_api::calendar::busy`: the apps turn entries
+  into records (`records_of`, `number_records`), the server checks them (`check`: zone, start, rule,
+  limits; the window of all occurrences is stored for range questions, open for an endless series)
+  and expands them (`periods_between`) with the calendar's engine, on the record's wall clock across
+  daylight-saving changes. Each record's expansion per question is capped (2 000 instances).
+- **What is published:** events of every calendar the device holds, except calendars the user left
+  out (`CalendarLook.is_free_busy_excluded`, synced; the switch in the calendar settings comes with
+  the UI), entries shown as free, cancelled entries and occurrences, tasks, and entries that already
+  ended. Overrides: the series leaves the occurrence out (`excluded`) and a moved one is its own
+  record. Floating times and whole days are read in the zone the apps last showed the calendar in
+  (the `zone` of a range or reminder read), `UTC` before any.
+- **When:** the upkeep's calendar round, after the outbox flush, when the calendar mark or the
+  verified policy's version moved; once per gateway connection it reads the server's sets first, so
+  drift and sources of calendars deleted elsewhere (or keys two devices made at once) are removed.
+  Only sources that differ are sent: a repeated round sends nothing.
+- **Find a time:** `ChatBackend::free_busy(&FreeBusyLookup { users, from_ms, to_ms }) ->
+  FreeBusyView { state: loading | ready | failed, users }` reads what the device has and queues
+  `CalendarCommand::LookUpFreeBusy` when the answer is missing or older than a minute; the calendar
+  mark moves when it arrives. Desktop/web forward it (`ChatQuery::FreeBusy`), phones call
+  `free_busy_json(lookup_json)`. Core: `Client::free_busy(users, from_ms, to_ms)`.
+- **Who may ask:** members; guests get 403. At most `max_free_busy_users` (50) people and
+  `max_free_busy_range_days` (62) days per question. The answer also holds the asked-for users'
+  meetings (organizer, or invited and not declined; series expanded, cancelled and holiday-skipped
+  occurrences left out), so with the policy off "Find a time" still shows meetings.
+- **Limits** (`[limits]`, defaults in `teamcraft_proto`): `max_busy_sources_per_user` 50,
+  `max_busy_records_per_user` 5 000, `max_busy_record_dates` 500 (left-out plus extra occurrences
+  per record), `max_free_busy_users` 50, `max_free_busy_range_days` 62. Not in the admin console's
+  Settings > Limits yet (that needs the console's fields, #2555 follow-up).
+- **"In a meeting":** the server's derived status takes the later end of a current meeting record
+  and a current busy record of kind `busy` or `out_of_office` (tentative doesn't count); a call still
+  beats both. A replaced set refreshes the user's presence at once; the periodic refresh of online
+  users covers the rest. No remote calendar is polled.
+- **Policy off:** appending a signed policy with `calendar_free_busy` other than `published` deletes
+  every busy record at once; `PUT` is refused (403) while it is off, reads answer no busy times, and
+  the apps publish nothing (they judge by the verified policy, not the server's word).
+- **Leavers:** deactivating an account deletes its busy records at once (a trigger on
+  `users.deactivated_at`, like C1's tokens).
 
 ### 6.4 Migration from the CalCraft mirror
 

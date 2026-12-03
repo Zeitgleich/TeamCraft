@@ -95,6 +95,13 @@ pub struct Upkeep {
   /// When reading the calendars last failed: not again before the interval.
   #[cfg(feature = "ui")]
   maybe_calendar_failed_ms: Option<i64>,
+  /// The gateway connection the published busy records were checked against the server for
+  /// (docs/calendar.md §6.3).
+  #[cfg(feature = "ui")]
+  maybe_busy_connection: Option<u64>,
+  /// The calendar mark and policy version the busy records were last published for.
+  #[cfg(feature = "ui")]
+  maybe_busy_published_for: Option<(u64, u64)>,
   uploads: UploadMode,
 }
 
@@ -140,6 +147,10 @@ impl Upkeep {
       maybe_calendar_connection: None,
       #[cfg(feature = "ui")]
       maybe_calendar_failed_ms: None,
+      #[cfg(feature = "ui")]
+      maybe_busy_connection: None,
+      #[cfg(feature = "ui")]
+      maybe_busy_published_for: None,
       uploads: UploadMode::Inline,
     }
   }
@@ -357,8 +368,38 @@ impl Upkeep {
         Err(error) => tracing::debug!(%error, "calendar changes wait for the server"),
       }
     }
+    self.publish_busy_records(client, maybe_connection).await;
     self.maybe_calendar_failed_ms = None;
     is_changed
+  }
+
+  /// Publishes the busy records (docs/calendar.md §6.3) when the calendars or the policy changed
+  /// since the last round, and checks them against the server once per gateway connection. No
+  /// request while nothing changed; a failure tries again with the next round.
+  #[cfg(feature = "ui")]
+  async fn publish_busy_records<A: ServerApi, S: LocalStore>(
+    &mut self,
+    client: &mut Client<A, S>,
+    maybe_connection: Option<u64>,
+  ) {
+    if maybe_connection.is_none() {
+      return;
+    }
+    let is_full = maybe_connection != self.maybe_busy_connection;
+    let Ok(round) = client.busy_round_key() else {
+      return;
+    };
+    if !is_full && self.maybe_busy_published_for == Some(round) {
+      return;
+    }
+    match client.publish_busy_records(is_full).await {
+      Ok(_) => {
+        self.maybe_busy_connection = maybe_connection;
+        // Publishing may have given calendars their keys, which moves the mark once more.
+        self.maybe_busy_published_for = client.busy_round_key().ok();
+      },
+      Err(error) => tracing::debug!(%error, "busy records wait for the server"),
+    }
   }
 
   /// Asks the members again where this device can't write (e2ee.md §4.6, "Asking again for a lost

@@ -54,6 +54,8 @@ const MAX_CONFLICT_NOTICES: usize = 50;
 const NOTICES_KEY: &str = "calendar_notices";
 /// Where [`CalendarChangeNotice`]s wait, in [`Table::SyncState`].
 const CHANGE_NOTICES_KEY: &str = "calendar_change_notices";
+/// Where the zone the apps last showed the calendar in is kept (free/busy, §6.3).
+const VIEWER_ZONE_KEY: &str = "calendar_viewer_zone";
 /// Most change notices kept: the oldest go first.
 const MAX_CHANGE_NOTICES: usize = 100;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -844,6 +846,43 @@ pub fn event_entries(
     objects.maybe_series.map(|shown| shown.entry),
     objects.overrides.into_iter().map(|shown| shown.entry).collect(),
   ))
+}
+
+/// Every event of a calendar as shown (pending content included), as series with their overrides,
+/// for free/busy (docs/calendar.md §6.3). Overrides whose series this device doesn't hold are left
+/// out.
+pub fn shown_events(
+  store: &impl LocalStore,
+  calendar: CalendarId,
+) -> Result<Vec<(CalendarEntry, Vec<CalendarEntry>)>, CoreError> {
+  Ok(
+    event_objects(store, calendar)?
+      .into_iter()
+      .filter_map(|objects| {
+        let series = objects.maybe_series?.entry;
+        Some((
+          series,
+          objects.overrides.into_iter().map(|shown| shown.entry).collect(),
+        ))
+      })
+      .collect(),
+  )
+}
+
+/// The zone the apps last showed the calendar in (an IANA name), for reading whole days and
+/// floating times when publishing free/busy (§6.3); `UTC` before any.
+pub fn viewer_zone_name(store: &impl LocalStore) -> Result<String, CoreError> {
+  let maybe_zone: Option<String> = records::get_json(store, Table::SyncState, VIEWER_ZONE_KEY)?;
+  Ok(maybe_zone.unwrap_or_else(|| "UTC".to_owned()))
+}
+
+/// Keeps the zone the apps show the calendar in; written only when it changed.
+pub fn note_viewer_zone(store: &impl LocalStore, zone: &str) -> Result<(), CoreError> {
+  let is_known = zone == "UTC" || teamcraft_client_api::calendar::time::named(zone).is_some();
+  if !is_known || viewer_zone_name(store)? == zone {
+    return Ok(());
+  }
+  records::put_json(store, Table::SyncState, VIEWER_ZONE_KEY, &zone.to_owned())
 }
 
 /// The next reminders to hand to the OS (docs/calendar.md §8, §8.1), soonest first: entries of the

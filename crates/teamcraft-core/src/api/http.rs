@@ -937,6 +937,32 @@ impl<T: AccessTokenSource> ServerApi for HttpServerApi<T> {
       .await
   }
 
+  async fn list_busy_records(&self) -> Result<teamcraft_proto::ListBusyRecordsResponse, ApiError> {
+    self.get("/me/busy-records").await
+  }
+
+  async fn put_busy_records(
+    &self,
+    source: &teamcraft_proto::BusySourceKey,
+    request: &teamcraft_proto::PutBusyRecordsRequest,
+  ) -> Result<(), ApiError> {
+    self
+      .send_without_response(Method::PUT, &format!("/me/busy-records/{source}"), Some(request))
+      .await
+  }
+
+  async fn free_busy(
+    &self,
+    query: &teamcraft_proto::FreeBusyQuery,
+  ) -> Result<teamcraft_proto::FreeBusyResponse, ApiError> {
+    let parameters = encoded_query(&[
+      ("users", Some(query.users.clone())),
+      ("from", Some(query.from.to_string())),
+      ("to", Some(query.to.to_string())),
+    ]);
+    self.get(&format!("/free-busy{parameters}")).await
+  }
+
   async fn create_dm(&self, request: &CreateDmRequest) -> Result<ConversationResponse, ApiError> {
     self.send_json(Method::POST, "/dms", request).await
   }

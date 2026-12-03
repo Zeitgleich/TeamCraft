@@ -851,6 +851,15 @@ pub trait ChatBackend {
   fn calendar_change_notices(&self) -> Vec<crate::calendar::view::CalendarChangeNotice> {
     Vec::new()
   }
+  /// "Find a time" (docs/calendar.md §6.3): the answer to `lookup` as far as it is in, asked of the
+  /// server when it isn't or is older than a minute (`Loading` until then; the calendar mark moves
+  /// when it arrives). Never waits on the network.
+  fn free_busy(
+    &self,
+    _lookup: &crate::calendar::busy::FreeBusyLookup,
+  ) -> crate::calendar::busy::FreeBusyView {
+    crate::calendar::busy::FreeBusyView::unavailable()
+  }
   /// People removed from the space (or made guests) whom its team calendars' group still holds
   /// until a workspace owner's or admin's device removes them: "removal pending" in the space's
   /// member list (e2ee.md §4.15).

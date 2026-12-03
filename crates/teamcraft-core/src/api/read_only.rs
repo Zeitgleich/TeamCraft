@@ -432,6 +432,27 @@ impl<A: ServerApi> ServerApi for ReadOnlyApi<A> {
     self.inner.calendar_changes(calendar, query)
   }
 
+  fn list_busy_records(
+    &self,
+  ) -> impl Future<Output = Result<teamcraft_proto::ListBusyRecordsResponse, ApiError>> {
+    self.inner.list_busy_records()
+  }
+
+  fn put_busy_records(
+    &self,
+    _source: &teamcraft_proto::BusySourceKey,
+    _request: &teamcraft_proto::PutBusyRecordsRequest,
+  ) -> impl Future<Output = Result<(), ApiError>> {
+    self.refused("put_busy_records")
+  }
+
+  fn free_busy(
+    &self,
+    query: &teamcraft_proto::FreeBusyQuery,
+  ) -> impl Future<Output = Result<teamcraft_proto::FreeBusyResponse, ApiError>> {
+    self.inner.free_busy(query)
+  }
+
   fn create_dm(
     &self,
     _request: &CreateDmRequest,

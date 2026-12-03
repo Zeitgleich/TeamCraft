@@ -2321,6 +2321,10 @@ pub enum ChatQuery {
   CalendarSettings,
   /// [`ChatBackend::calendar_change_notices`].
   CalendarChangeNotices,
+  /// [`ChatBackend::free_busy`].
+  FreeBusy {
+    lookup: crate::calendar::busy::FreeBusyLookup,
+  },
   /// [`ChatBackend::space_pending_removals`].
   SpacePendingRemovals {
     space: SpaceId,
@@ -2613,6 +2617,9 @@ pub enum ChatAnswer {
   CalendarChangeNotices {
     notices: Vec<crate::calendar::view::CalendarChangeNotice>,
   },
+  FreeBusy {
+    view: crate::calendar::busy::FreeBusyView,
+  },
   SpacePendingRemovals {
     users: Vec<UserId>,
   },
@@ -2643,6 +2650,9 @@ impl ChatQuery {
       },
       Self::CalendarChangeNotices => ChatAnswer::CalendarChangeNotices {
         notices: backend.calendar_change_notices(),
+      },
+      Self::FreeBusy { lookup } => ChatAnswer::FreeBusy {
+        view: backend.free_busy(&lookup),
       },
       Self::SpacePendingRemovals { space } => ChatAnswer::SpacePendingRemovals {
         users: backend.space_pending_removals(space),

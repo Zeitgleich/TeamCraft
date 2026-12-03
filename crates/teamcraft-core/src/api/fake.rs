@@ -138,6 +138,10 @@ pub struct FakeGateway {
 struct State {
   /// Calendars and their objects (docs/calendar.md §4).
   calendars: calendars::Calendars,
+  /// Published busy records per user and source (docs/calendar.md §6.3), and how many
+  /// replacements each user sent.
+  busy_records: BTreeMap<UserId, BTreeMap<teamcraft_proto::BusySourceKey, Vec<teamcraft_proto::BusyRecord>>>,
+  busy_puts: BTreeMap<UserId, usize>,
   /// `GET /client-compatibility`'s minimum; `None`: `1.0.0`.
   maybe_minimum_client_version: Option<String>,
   /// `GET /user-groups/rosters` as a real server answers it.
@@ -2489,6 +2493,34 @@ impl FakeServer {
     self.lock().calendars.serve_protection(calendar, previous);
   }
 
+  /// The busy records `user`'s devices published, by source (docs/calendar.md §6.3).
+  pub fn busy_records(
+    &self,
+    user: UserId,
+  ) -> BTreeMap<teamcraft_proto::BusySourceKey, Vec<teamcraft_proto::BusyRecord>> {
+    self.lock().busy_records.get(&user).cloned().unwrap_or_default()
+  }
+
+  /// Puts a set of busy records under `source` as if one of `user`'s devices had.
+  pub fn put_busy_records_of(
+    &self,
+    user: UserId,
+    source: teamcraft_proto::BusySourceKey,
+    records: Vec<teamcraft_proto::BusyRecord>,
+  ) {
+    self
+      .lock()
+      .busy_records
+      .entry(user)
+      .or_default()
+      .insert(source, records);
+  }
+
+  /// How many busy record replacements `user`'s devices sent.
+  pub fn busy_puts(&self, user: UserId) -> usize {
+    self.lock().busy_puts.get(&user).copied().unwrap_or_default()
+  }
+
   /// How many personal calendars `user` has on the server.
   pub fn personal_calendar_count(&self, user: UserId) -> usize {
     self
@@ -4078,6 +4110,67 @@ impl ServerApi for FakeServerApi {
         ));
       }
       state.calendars.changes(calendar, &query.since, query.maybe_limit)
+    })
+  }
+
+  async fn list_busy_records(&self) -> Result<teamcraft_proto::ListBusyRecordsResponse, ApiError> {
+    self.with(|state, me| {
+      let sources = state
+        .busy_records
+        .get(&me)
+        .into_iter()
+        .flatten()
+        .map(|(source, records)| teamcraft_proto::BusySource {
+          source: source.clone(),
+          records: records.clone(),
+        })
+        .collect();
+      Ok(teamcraft_proto::ListBusyRecordsResponse { sources })
+    })
+  }
+
+  async fn put_busy_records(
+    &self,
+    source: &teamcraft_proto::BusySourceKey,
+    request: &teamcraft_proto::PutBusyRecordsRequest,
+  ) -> Result<(), ApiError> {
+    self.with(|state, me| {
+      *state.busy_puts.entry(me).or_default() += 1;
+      let sources = state.busy_records.entry(me).or_default();
+      if request.records.is_empty() {
+        sources.remove(source);
+      } else {
+        sources.insert(source.clone(), request.records.clone());
+      }
+      Ok(())
+    })
+  }
+
+  async fn free_busy(
+    &self,
+    query: &teamcraft_proto::FreeBusyQuery,
+  ) -> Result<teamcraft_proto::FreeBusyResponse, ApiError> {
+    self.with(|state, _| {
+      let mut users = Vec::new();
+      for part in query.users.split(',').filter(|part| !part.is_empty()) {
+        let user: UserId = part
+          .parse()
+          .map_err(|_| ApiError::status(400, ErrorCode::InvalidRequest, "invalid user ID"))?;
+        let mut periods: Vec<teamcraft_proto::BusyPeriod> = state
+          .busy_records
+          .get(&user)
+          .into_iter()
+          .flat_map(|sources| sources.values().flatten())
+          .flat_map(|record| fake_busy_periods(record, query.from, query.to))
+          .collect();
+        periods.sort_by_key(|period| period.starts_at.0);
+        users.push(teamcraft_proto::UserFreeBusy {
+          user_id: user,
+          periods,
+          is_truncated: false,
+        });
+      }
+      Ok(teamcraft_proto::FreeBusyResponse { users })
     })
   }
 
@@ -9692,4 +9785,47 @@ fn calendar_event(calendar: &teamcraft_proto::CalendarResponse) -> GatewayEvent 
     sync_token: calendar.sync_token.clone(),
     version: calendar.version,
   }
+}
+
+/// A busy record's periods in `from_ms..to_ms`, expanded like the server does (docs/calendar.md
+/// §6.3); none without the calendar model.
+#[cfg(feature = "ui")]
+fn fake_busy_periods(
+  record: &teamcraft_proto::BusyRecord,
+  from_ms: i64,
+  to_ms: i64,
+) -> Vec<teamcraft_proto::BusyPeriod> {
+  use teamcraft_client_api::calendar::busy;
+  use teamcraft_client_api::calendar::expand::ExpansionLimits;
+  let (Ok(from), Ok(to)) = (
+    jiff::Timestamp::from_millisecond(from_ms),
+    jiff::Timestamp::from_millisecond(to_ms),
+  ) else {
+    return Vec::new();
+  };
+  busy::periods_between(
+    record,
+    from,
+    to,
+    teamcraft_proto::DEFAULT_MAX_BUSY_RECORD_DATES,
+    &ExpansionLimits::default(),
+  )
+  .map(|found| found.periods)
+  .unwrap_or_default()
+  .into_iter()
+  .map(|period| teamcraft_proto::BusyPeriod {
+    starts_at: teamcraft_proto::UnixMillis(period.starts_at.as_millisecond()),
+    ends_at: teamcraft_proto::UnixMillis(period.ends_at.as_millisecond()),
+    kind: period.kind,
+  })
+  .collect()
+}
+
+#[cfg(not(feature = "ui"))]
+fn fake_busy_periods(
+  _record: &teamcraft_proto::BusyRecord,
+  _from_ms: i64,
+  _to_ms: i64,
+) -> Vec<teamcraft_proto::BusyPeriod> {
+  Vec::new()
 }

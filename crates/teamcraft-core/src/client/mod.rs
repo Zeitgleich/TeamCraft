@@ -38,6 +38,8 @@ pub mod draft_files;
 mod enroll;
 pub mod files;
 mod first_sync;
+#[cfg(feature = "ui")]
+mod free_busy;
 mod gateway;
 #[cfg(feature = "ui")]
 pub use ballots::BallotCommand;
@@ -122,6 +124,10 @@ pub use account::stored_account_data;
 pub use bug_reports::BugReportError;
 #[cfg(feature = "ui")]
 pub use calendars::ProtectionSwitchOutcome;
+#[cfg(feature = "ui")]
+pub use free_busy::BusyPublishOutcome;
+#[cfg(feature = "ui")]
+pub(crate) use free_busy::{free_busy_view, note_free_busy_asked};
 pub use devices::OwnDeviceCheck;
 #[cfg(feature = "ui")]
 pub(crate) use enroll::{WRAPPED_KEYS_KEY, decode_wrapped_keys};

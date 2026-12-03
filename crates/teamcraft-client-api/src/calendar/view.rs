@@ -617,6 +617,11 @@ pub enum CalendarCommand {
   Refresh,
   /// The calendar screens found no default calendar: make it (once across devices, §4.1).
   EnsureDefault,
+  /// Ask the server when people are busy ("Find a time", §6.3); the answer is read with
+  /// `ChatBackend::free_busy`, which queues this by itself.
+  LookUpFreeBusy {
+    lookup: super::busy::FreeBusyLookup,
+  },
   #[serde(other)]
   Unknown,
 }

@@ -508,6 +508,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       CalendarCommand::LoadOlder { from_ms } => self.load_older_calendar_entries(from_ms).await.map(drop),
       CalendarCommand::Refresh => self.sync_calendars(true).await.map(drop),
       CalendarCommand::EnsureDefault => self.ensure_default_calendar().await.map(drop),
+      CalendarCommand::LookUpFreeBusy { lookup } => self.look_up_free_busy(&lookup).await,
       CalendarCommand::Unknown => Ok(()),
     }
   }

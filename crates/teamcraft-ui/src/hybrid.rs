@@ -997,6 +997,13 @@ impl<C: ChatBackend + 'static> ChatBackend for Hybrid<C> {
     self.chat.calendar_change_notices()
   }
 
+  fn free_busy(
+    &self,
+    lookup: &teamcraft_client_api::calendar::busy::FreeBusyLookup,
+  ) -> teamcraft_client_api::calendar::busy::FreeBusyView {
+    self.chat.free_busy(lookup)
+  }
+
   fn space_pending_removals(&self, space: SpaceId) -> Vec<UserId> {
     self.chat.space_pending_removals(space)
   }

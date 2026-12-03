@@ -409,6 +409,21 @@ pub trait ServerApi {
     calendar: teamcraft_proto::CalendarId,
     query: &teamcraft_proto::CalendarChangesQuery,
   ) -> impl Future<Output = Result<teamcraft_proto::CalendarChangesResponse, ApiError>>;
+  /// `GET /me/busy-records`: what the user's devices published for free/busy.
+  fn list_busy_records(
+    &self,
+  ) -> impl Future<Output = Result<teamcraft_proto::ListBusyRecordsResponse, ApiError>>;
+  /// `PUT /me/busy-records/{source}`: replaces one source's busy records; empty removes it.
+  fn put_busy_records(
+    &self,
+    source: &teamcraft_proto::BusySourceKey,
+    request: &teamcraft_proto::PutBusyRecordsRequest,
+  ) -> impl Future<Output = Result<(), ApiError>>;
+  /// `GET /free-busy`: when the named users are busy in a range.
+  fn free_busy(
+    &self,
+    query: &teamcraft_proto::FreeBusyQuery,
+  ) -> impl Future<Output = Result<teamcraft_proto::FreeBusyResponse, ApiError>>;
   fn create_group_dm(
     &self,
     request: &CreateGroupDmRequest,

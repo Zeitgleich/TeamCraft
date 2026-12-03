@@ -7,6 +7,7 @@
 //! `CalendarCommand` JSON. What the shells schedule with the OS, the reminders, comes typed.
 
 use teamcraft_client_api::backend::ChatBackend as _;
+use teamcraft_client_api::calendar::busy::FreeBusyLookup;
 use teamcraft_client_api::calendar::repeat::{
   RepeatCustom, RepeatPreset, RepeatProblem, custom_rule, preset_rule, repeat_view,
 };
@@ -82,6 +83,19 @@ impl TeamCraft {
       .read(move |reads| {
         let query: RangeQuery = from_json(&query_json)?;
         to_json(&reads.backend()?.calendar_range(&query))
+      })
+      .await
+  }
+
+  /// "Find a time" (docs/calendar.md §6.3): a `FreeBusyLookup` JSON (`users`, `from_ms`, `to_ms`)
+  /// answered with a `FreeBusyView` JSON from what the device has. `loading` means the server was
+  /// asked; [`CalendarMarks::calendars`] moves when the answer is in, then read again. An answer is
+  /// asked again after a minute.
+  pub async fn free_busy_json(&self, lookup_json: String) -> Result<String, TeamCraftError> {
+    self
+      .read(move |reads| {
+        let lookup: FreeBusyLookup = from_json(&lookup_json)?;
+        to_json(&reads.backend()?.free_busy(&lookup))
       })
       .await
   }

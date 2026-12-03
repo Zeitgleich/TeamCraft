@@ -5,6 +5,7 @@
 //! The signed policy `calendar_free_busy` decides: with it off the server keeps no records (they go
 //! when the policy is appended), refuses new ones, and answers from meetings alone.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
 use jiff::Timestamp;
@@ -258,7 +259,7 @@ async fn meeting_periods(
       found.push((meeting.user, UnixMillis(first_ms), UnixMillis(last_ms)));
       continue;
     }
-    if !series_starts.contains_key(&meeting.meeting) {
+    if let Entry::Vacant(slot) = series_starts.entry(meeting.meeting) {
       let starts = match state.database.get_meeting(meeting.meeting).await? {
         // Occurrences that started before `from` may still run into it.
         Some(stored) => {
@@ -267,7 +268,7 @@ async fn meeting_periods(
         },
         None => Vec::new(),
       };
-      series_starts.insert(meeting.meeting, starts);
+      slot.insert(starts);
     }
     for start in series_starts.get(&meeting.meeting).into_iter().flatten() {
       let end = start.saturating_add(duration_ms);
