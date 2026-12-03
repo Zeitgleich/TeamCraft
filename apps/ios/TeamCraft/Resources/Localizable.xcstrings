@@ -32132,6 +32132,22 @@
           }
         }
       }
+    },
+    "calendar_space_chat_history": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The chat is visible to everyone in the space, also to people who join later."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Chat ist für alle im Space sichtbar, auch für Personen, die später beitreten."
+          }
+        }
+      }
     }
   },
   "version": "1.0"

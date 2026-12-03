@@ -415,8 +415,8 @@ meetings-as-events UI (C2).
   occurrences left out), so with the policy off "Find a time" still shows meetings.
 - **Limits** (`[limits]`, defaults in `teamcraft_proto`): `max_busy_sources_per_user` 50,
   `max_busy_records_per_user` 5 000, `max_busy_record_dates` 500 (left-out plus extra occurrences
-  per record), `max_free_busy_users` 50, `max_free_busy_range_days` 62. Admins change them in the
-  console (Settings > Limits); the server reads them at every request.
+  per record), `max_free_busy_users` 50, `max_free_busy_range_days` 62. Not in the admin console's
+  Settings > Limits yet (that needs the console's fields, #2555 follow-up).
 - **"In a meeting":** the server's derived status takes the later end of a current meeting record
   and a current busy record of kind `busy` or `out_of_office` (tentative doesn't count); a call still
   beats both. A replaced set refreshes the user's presence at once; the periodic refresh of online
@@ -474,7 +474,17 @@ Where the code settles or departs from §6.1, §6.2 and §6.4:
   person who isn't its member and every e-mail address (400): the meeting's chat is the space's
   members group (§5.2, one group per space), which only the space's members who aren't guests are
   in, so outsiders and guests couldn't be let into its chat or call. Such a meeting has no lobby,
-  admitters or hosts of its own; several space-wide meetings of a space share that chat and its call.
+  admitters or hosts of its own.
+- **Decision: the chat is the space's, with its history.** The members group takes joiners with full
+  history (§5.2), so everyone who joins the space later reads the whole chat of every space-wide
+  meeting, unlike a meeting chat of invited people. The editors say so when "Everyone in Space A" is
+  chosen ("The chat is visible to everyone in the space, also to people who join later").
+- **One call at a time per space.** A conversation has one call, and all space-wide meetings of a
+  space share the members group: so the server refuses a space-wide meeting (scheduled, changed or
+  one occurrence moved) that would overlap another scheduled one of the same space (409, checked
+  over 400 days from now; a retried create passes). A call room per meeting would need calls keyed
+  by meeting instead of conversation across server, SFU and apps; that is a later step if spaces
+  need parallel all-hands. Two creates racing at the same moment can still both pass the check.
   The invitees are resolved at every read: listing, `meeting_update`, reminders and start notices go
   to the space's members who aren't guests now and haven't declined. A member's answer is a row of
   its own (`meeting_attendees.is_from_space`), counted for the organizer (`space_answers`) and gone
@@ -572,8 +582,7 @@ Where the code settles or departs from §6.1, §6.2 and §6.4:
   calendars (each with an optional display name, since a personal calendar's name is sealed), read or
   read-write; the secret (`tcd_…` password, `tcs_…` link) is shown once and kept as SHA-256 (the
   bots' token helper). HTTP Basic with the user ID or username; nothing else accepts them. At most 20
-  per user and 50 calendars each (`[limits] max_calendar_access_per_user`, `max_calendars_per_access`;
-  Settings > Limits in the console). Every calendar must be
+  per user and 50 calendars each (constants; a console setting with #2555). Every calendar must be
   `ServerReadable`, the user's to use, and allowed by `calendar_caldav`. Creating and revoking go to
   the audit log (`calendar_access_created`, `calendar_access_revoked`). Last use is noted to five
   minutes.

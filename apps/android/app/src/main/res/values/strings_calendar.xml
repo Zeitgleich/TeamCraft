@@ -259,6 +259,7 @@
   <string name="calendar_scope_following_events">This and following events</string>
   <string name="calendar_scope_following_tasks">This and following tasks</string>
   <string name="calendar_everyone_in">Everyone in %1$s</string>
+  <string name="calendar_space_chat_history">The chat is visible to everyone in the space, also to people who join later.</string>
   <string name="calendar_meeting_not_e2ee">Meeting details (title, time, invitees) are not end-to-end encrypted: the server sends the invitations and reminders. The meeting’s chat and call are encrypted.</string>
   <string name="calendar_mark_not_e2ee">Meeting, not end-to-end encrypted</string>
   <string name="calendar_mark_unanswered">Invitation, not answered yet</string>

@@ -288,7 +288,7 @@ fn EditorBody(
         .and_then(|id| ctx.calendar(id))
         .and_then(|calendar| match calendar.scope {
           CalendarScope::Team { space_id } => Some(space_id),
-          CalendarScope::Personal => None,
+          CalendarScope::Personal | CalendarScope::Workspace => None,
         });
       if is_new && is_meeting_now {
         chosen_space.set(maybe_space);
@@ -426,7 +426,7 @@ fn EditorBody(
             .calendar(calendar_id)
             .and_then(|calendar| match calendar.scope {
               CalendarScope::Team { space_id } => Some(space_id),
-              CalendarScope::Personal => None,
+              CalendarScope::Personal | CalendarScope::Workspace => None,
             })
         });
         let me = state.me().id;
@@ -621,6 +621,9 @@ fn EditorBody(
                   maybe_chosen_space=chosen_space
                 />
                 <FieldError errors=errors field=INVITEES_ID />
+                <Show when=move || chosen_space.with(Option::is_some) fallback=|| ()>
+                  <p class="muted-text small" role="note">{move || i18n.t("calendar-space-chat-history")}</p>
+                </Show>
               </div>
             </div>
             <div class="cal-row">

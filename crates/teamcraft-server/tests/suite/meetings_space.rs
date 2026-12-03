@@ -277,7 +277,15 @@ mod space_members {
         .body["space_meeting_notifies"],
       true
     );
-    let again = scene.schedule(&scene.alice, scene.everyone(), Value::Null).await;
+    // The next day: space-wide meetings of one space don't overlap.
+    let again = scene
+      .app
+      .post(
+        &scene.alice,
+        "/meetings",
+        json!({"title": "All hands", "starts_at": STARTS_AT + DAY, "ends_at": ENDS_AT + DAY, "invitees": scene.everyone()}),
+      )
+      .await;
     assert_eq!(again.status, StatusCode::CREATED, "{}", again.body);
     assert_eq!(scene.mails_to("carol@example.com"), 1);
     scene.app.stop().await;
@@ -319,6 +327,116 @@ mod space_members {
       )
       .await;
     assert!(guest.status.is_client_error(), "{}", guest.body);
+    scene.app.stop().await;
+  }
+}
+
+mod overlaps {
+  use super::*;
+
+  /// docs/calendar.md §6.5: space-wide meetings of one space share the members group's one call,
+  /// so two at the same time are refused when scheduled, changed or moved.
+  #[tokio::test]
+  async fn space_wide_meetings_of_a_space_never_overlap() {
+    let scene = scene!();
+    let first = scene.schedule(&scene.alice, scene.everyone(), Value::Null).await;
+    assert_eq!(first.status, StatusCode::CREATED, "{}", first.body);
+    let first_id = first.body["id"].as_str().unwrap().to_owned();
+
+    let same_time = scene.schedule(&scene.carol, scene.everyone(), Value::Null).await;
+    assert_eq!(same_time.status, StatusCode::CONFLICT, "{}", same_time.body);
+    // Right after it is fine; so is a meeting of people at the same time.
+    let after = scene
+      .app
+      .post(
+        &scene.carol,
+        "/meetings",
+        json!({"title": "Retro", "starts_at": ENDS_AT, "ends_at": ENDS_AT + 3_600_000, "invitees": scene.everyone()}),
+      )
+      .await;
+    assert_eq!(after.status, StatusCode::CREATED, "{}", after.body);
+    let after_id = after.body["id"].as_str().unwrap().to_owned();
+    let people = scene.schedule(&scene.carol, json!([]), Value::Null).await;
+    assert_eq!(people.status, StatusCode::CREATED, "{}", people.body);
+
+    // A daily series starting a day earlier reaches the first meeting's time.
+    let series = scene
+      .app
+      .post(
+        &scene.alice,
+        "/meetings",
+        json!({
+          "title": "Standup", "starts_at": STARTS_AT - DAY, "ends_at": ENDS_AT - DAY,
+          "invitees": scene.everyone(),
+          "recurrence": {"frequency": "daily", "interval": 1, "count": 3},
+        }),
+      )
+      .await;
+    assert_eq!(series.status, StatusCode::CONFLICT, "{}", series.body);
+
+    // Moving the later one onto the first is refused; a retry of a create isn't refused.
+    let moved = scene
+      .app
+      .patch(
+        &scene.carol,
+        &format!("/meetings/{after_id}"),
+        json!({"starts_at": STARTS_AT + 1_800_000, "ends_at": ENDS_AT + 1_800_000}),
+      )
+      .await;
+    assert_eq!(moved.status, StatusCode::CONFLICT, "{}", moved.body);
+    let key = "0123456789abcdef0123456789abcdef";
+    let body = json!({
+      "title": "Planning", "starts_at": STARTS_AT + 2 * DAY, "ends_at": ENDS_AT + 2 * DAY,
+      "invitees": scene.everyone(), "idempotency_key": key,
+    });
+    let made = scene.app.post(&scene.alice, "/meetings", body.clone()).await;
+    let again = scene.app.post(&scene.alice, "/meetings", body).await;
+    assert!(made.status.is_success(), "{}", made.body);
+    assert!(again.status.is_success(), "{}", again.body);
+    assert_eq!(made.body["id"], again.body["id"]);
+    // Cancelled, the first one leaves the time free.
+    let cancel = scene
+      .app
+      .delete(&scene.alice, &format!("/meetings/{first_id}"))
+      .await;
+    assert_eq!(cancel.status, StatusCode::OK, "{}", cancel.body);
+    let now_free = scene.schedule(&scene.carol, scene.everyone(), Value::Null).await;
+    assert_eq!(now_free.status, StatusCode::CREATED, "{}", now_free.body);
+    scene.app.stop().await;
+  }
+
+  #[tokio::test]
+  async fn a_moved_occurrence_may_not_land_on_another_space_wide_meeting() {
+    let scene = scene!();
+    let series = scene
+      .schedule(
+        &scene.alice,
+        scene.everyone(),
+        json!({"frequency": "daily", "interval": 1, "count": 3}),
+      )
+      .await;
+    assert_eq!(series.status, StatusCode::CREATED, "{}", series.body);
+    let id = series.body["id"].as_str().unwrap().to_owned();
+    let evening = STARTS_AT + DAY + 8 * 3_600_000;
+    let other = scene
+      .app
+      .post(
+        &scene.carol,
+        "/meetings",
+        json!({"title": "Party", "starts_at": evening, "ends_at": evening + 3_600_000, "invitees": scene.everyone()}),
+      )
+      .await;
+    assert_eq!(other.status, StatusCode::CREATED, "{}", other.body);
+    let second = STARTS_AT + DAY;
+    let onto = scene
+      .app
+      .put(
+        &scene.alice,
+        &format!("/meetings/{id}/occurrences/{second}"),
+        json!({"starts_at": evening, "ends_at": evening + 1_800_000}),
+      )
+      .await;
+    assert_eq!(onto.status, StatusCode::CONFLICT, "{}", onto.body);
     scene.app.stop().await;
   }
 }

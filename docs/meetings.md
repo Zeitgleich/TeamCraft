@@ -705,7 +705,10 @@ out), never to those who declined. At most one space per meeting, set when it is
 organizer must be a member of the space who isn't a guest (403 otherwise); next to the space only
 its members can be named, no e-mail address (400). Its chat is the space's members group, shared by
 the space's team calendars and its other space-wide meetings (docs/calendar.md §6.5): no lobby,
-guest links or hosts of its own. Members' answers are kept per member and counted for the
+guest links or hosts of its own. Everyone who joins the space later reads that chat's whole
+history. Because the space-wide meetings of a space share one call, one that would overlap another
+of the same space is refused (409) when it is scheduled, changed or one meeting of it moved.
+Members' answers are kept per member and counted for the
 organizer (`space_answers`). Invitation mail goes only to members who turned
 `space_meeting_notifies` on in their notification settings (default off).
 

@@ -18,12 +18,12 @@ use teamcraft_db::{
   NewMeeting, StoredAttendee, StoredMeeting,
 };
 use teamcraft_proto::{
-  CancelMeetingQuery, CancelScope, ConversationKind, ConversationVisibility, CreateInstantMeetingRequest,
-  CreateMeetingRequest, GatewayEvent, HistoryPolicy, ListMeetingsQuery, ListMeetingsResponse,
-  MeetingAttendeeResponse, MeetingId, MeetingInvitee, MeetingKind, MeetingRecurrence, MeetingReplyResponse,
-  MeetingResponse, MeetingStatus, MoveOccurrenceRequest, RecurrenceFrequency, RestoreMeetingRequest,
-  RsvpStatus, SetRsvpRequest, SpaceAnswerCounts, SpaceId, SpaceRole, UnixMillis, UpdateMeetingRequest,
-  UserId,
+  CancelMeetingQuery, CancelScope, ConversationId, ConversationKind, ConversationVisibility,
+  CreateInstantMeetingRequest, CreateMeetingRequest, GatewayEvent, HistoryPolicy, Id as _, ListMeetingsQuery,
+  ListMeetingsResponse, MeetingAttendeeResponse, MeetingId, MeetingInvitee, MeetingKind, MeetingRecurrence,
+  MeetingReplyResponse, MeetingResponse, MeetingStatus, MoveOccurrenceRequest, RecurrenceFrequency,
+  RestoreMeetingRequest, RsvpStatus, SetRsvpRequest, SpaceAnswerCounts, SpaceId, SpaceRole, UnixMillis,
+  UpdateMeetingRequest, UserId,
 };
 use time::{Duration, OffsetDateTime};
 use tracing::warn;
@@ -81,6 +81,20 @@ pub async fn create_meeting(
     .transpose()?;
   let invitees = resolve_invitees(state, caller.user.id, &request.invitees).await?;
   let maybe_space = own_space(state, caller, request.maybe_space).await?;
+  if let Some(space) = invitees.maybe_space {
+    let is_retry = match &request.maybe_idempotency_key {
+      Some(key) => state
+        .database
+        .meeting_of_create_key(caller.user.id, key)
+        .await?
+        .is_some(),
+      None => false,
+    };
+    if !is_retry {
+      let candidate = candidate_meeting(caller.user.id, starts_at, ends_at, maybe_rule.as_deref(), space);
+      refuse_space_overlap(state, &candidate, None).await?;
+    }
+  }
   let maybe_invited_space = match invitees.maybe_space {
     Some(space) => Some(InvitedSpace {
       space,
@@ -439,6 +453,21 @@ pub async fn update_meeting(
     None => None,
   };
 
+  if let Some(space) = before.maybe_invited_space {
+    let is_moved =
+      request.maybe_starts_at.is_some() || request.maybe_ends_at.is_some() || maybe_rule.is_some();
+    if is_moved {
+      let candidate = StoredMeeting {
+        starts_at,
+        ends_at,
+        maybe_recurrence_rule: maybe_rule
+          .clone()
+          .or_else(|| before.maybe_recurrence_rule.clone()),
+        ..candidate_meeting(before.organizer, starts_at, ends_at, None, space)
+      };
+      refuse_space_overlap(state, &candidate, Some(before.id)).await?;
+    }
+  }
   let users_before = state.database.meeting_user_ids(&before).await?;
   let Some(updated) = state
     .database
@@ -729,6 +758,10 @@ pub async fn move_occurrence(
     ));
   }
   let (starts_at, ends_at) = validated_times(request.starts_at, request.ends_at)?;
+  if let Some(space) = meeting.maybe_invited_space {
+    let candidate = candidate_meeting(meeting.organizer, starts_at, ends_at, None, space);
+    refuse_space_overlap(state, &candidate, Some(id)).await?;
+  }
   let moved = state.database.moved_occurrences(&[id]).await?;
   let original_start = time_from_millis(occurrence)?;
   let is_moved_already = moved
@@ -2018,6 +2051,84 @@ async fn respond_with_link(
       .collect(),
     undelivered_invitations,
   })
+}
+
+/// How far ahead the meetings of a space are compared for overlaps (a series beyond it isn't).
+const SPACE_OVERLAP_HORIZON: Duration = Duration::days(400);
+
+/// A meeting not stored yet (or a change of one), for [`refuse_space_overlap`].
+fn candidate_meeting(
+  organizer: UserId,
+  starts_at: OffsetDateTime,
+  ends_at: OffsetDateTime,
+  maybe_rule: Option<&str>,
+  space: SpaceId,
+) -> StoredMeeting {
+  StoredMeeting {
+    id: MeetingId::from_snowflake(teamcraft_proto::Snowflake::ZERO),
+    uid: String::new(),
+    organizer,
+    conversation: ConversationId::from_snowflake(teamcraft_proto::Snowflake::ZERO),
+    maybe_space: None,
+    maybe_invited_space: Some(space),
+    title: String::new(),
+    maybe_description: None,
+    starts_at,
+    ends_at,
+    maybe_recurrence_rule: maybe_rule.map(str::to_owned),
+    skips_holidays: false,
+    kind: MeetingKind::Scheduled.as_str().to_owned(),
+    status: MeetingStatus::Scheduled.as_str().to_owned(),
+    has_lobby: false,
+    sequence: 0,
+    maybe_cancelled_at: None,
+  }
+}
+
+/// Refuses a space-wide meeting (or a change of one) that would overlap another scheduled
+/// space-wide meeting of the same space: they share the space's members group as their chat, and a
+/// conversation has one call, so two at the same time would end up in one call (docs/calendar.md
+/// §6.5). Compared from now (or the meeting's start, if earlier) over [`SPACE_OVERLAP_HORIZON`].
+async fn refuse_space_overlap(
+  state: &AppState,
+  candidate: &StoredMeeting,
+  maybe_except: Option<MeetingId>,
+) -> Result<(), ApiError> {
+  let Some(space) = candidate.maybe_invited_space else {
+    return Ok(());
+  };
+  let others = state.database.space_wide_meetings(space, maybe_except).await?;
+  if others.is_empty() {
+    return Ok(());
+  }
+  let from = OffsetDateTime::now_utc().min(candidate.starts_at);
+  let to = from.max(candidate.starts_at) + SPACE_OVERLAP_HORIZON;
+  let (from_ms, to_ms) = (unix_millis(from).0, unix_millis(to).0);
+  let spans = |meeting: &StoredMeeting, starts: Vec<i64>| {
+    let length = unix_millis(meeting.ends_at).0 - unix_millis(meeting.starts_at).0;
+    starts.into_iter().map(move |start| (start, start + length))
+  };
+  let mine: Vec<(i64, i64)> = spans(
+    candidate,
+    occurrence_starts(state, candidate, from_ms, to_ms).await?,
+  )
+  .collect();
+  for other in &others {
+    let theirs: Vec<(i64, i64)> =
+      spans(other, occurrence_starts(state, other, from_ms, to_ms).await?).collect();
+    let overlaps = mine.iter().any(|(start, end)| {
+      theirs
+        .iter()
+        .any(|(other_start, other_end)| start < other_end && other_start < end)
+    });
+    if overlaps {
+      return Err(ApiError::Conflict(format!(
+        "another meeting for everyone in this space overlaps it ({}): they would share one call",
+        other.id
+      )));
+    }
+  }
+  Ok(())
 }
 
 fn count(value: i64) -> u32 {

@@ -7,6 +7,7 @@ rail-calendar-tip = Your events, meetings and tasks, and the team calendars of y
 calendar-title = Calendar
 calendar-default-name = Calendar
 calendar-team-label = { $name } ({ $space })
+calendar-workspace-label = { $name } (whole team)
 calendar-loading = Loading…
 calendar-loading-older = Loading older entries…
 
@@ -293,6 +294,7 @@ settings-calendar-zone-unknown = This time zone is unknown. Use a name like Euro
 ## Meetings in the calendar (docs/calendar.md §6)
 calendar-scope-following = This and following events
 calendar-everyone-in = Everyone in { $space }
+calendar-space-chat-history = The chat is visible to everyone in the space, also to people who join later.
 calendar-field-externals = Invite by email
 calendar-externals-placeholder = name@example.com, one per line
 calendar-meeting-not-e2ee = Meeting details (title, time, invitees) are not end-to-end encrypted: the server sends the invitations and reminders. The meeting's chat and call are encrypted.

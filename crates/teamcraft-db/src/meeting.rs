@@ -360,6 +360,49 @@ impl Database {
     Ok(meetings)
   }
 
+  /// The meeting an earlier create request of `user` with this key made, if any (a retry).
+  pub async fn meeting_of_create_key(
+    &self,
+    user: UserId,
+    key: &IdempotencyKey,
+  ) -> Result<Option<MeetingId>, DbError> {
+    let maybe_id = sqlx::query_scalar!(
+      r#"SELECT resource_id FROM create_idempotency_keys
+         WHERE user_id = $1 AND kind = 'meeting' AND idempotency_key = $2"#,
+      to_db(user),
+      key.as_bytes().as_slice(),
+    )
+    .fetch_optional(self.pool())
+    .await?;
+    maybe_id.map(from_db).transpose()
+  }
+
+  /// The scheduled meetings that invite everyone in `space` (their chat and call are the space's
+  /// members group, docs/calendar.md §6.5), with their series; `except` left out.
+  pub async fn space_wide_meetings(
+    &self,
+    space: SpaceId,
+    maybe_except: Option<MeetingId>,
+  ) -> Result<Vec<StoredMeeting>, DbError> {
+    let ids = sqlx::query_scalar!(
+      r#"SELECT id FROM meetings
+         WHERE invited_space_id = $1 AND status = 'scheduled' AND kind = 'scheduled'
+           AND hidden_at IS NULL AND id <> $2
+         ORDER BY id"#,
+      to_db(space),
+      maybe_except.map_or(0, to_db),
+    )
+    .fetch_all(self.pool())
+    .await?;
+    let mut meetings = Vec::with_capacity(ids.len());
+    for id in ids {
+      if let Some(meeting) = self.get_meeting(from_db(id)?).await? {
+        meetings.push(meeting);
+      }
+    }
+    Ok(meetings)
+  }
+
   /// Users among `users` that are in a meeting at `now` (organizer, or invited and not declined; not
   /// cancelled), with the end of the latest such meeting.
   pub async fn users_in_meeting(
