@@ -11,7 +11,7 @@ use teamcraft_core::api::fake::FakeServer;
 use teamcraft_core::store::MemoryStore;
 use teamcraft_core::ui_backend::CoreChatBackend;
 use teamcraft_core::workspace::RosterRole;
-use teamcraft_proto::{CalendarDetails, UpdateCalendarRequest};
+use teamcraft_proto::{CalendarDetails, Id as _, UpdateCalendarRequest};
 
 use crate::common::{self, Peer, settle};
 
@@ -161,6 +161,50 @@ async fn a_rolled_back_rename_of_a_personal_calendar_is_refused() {
     names(&alice),
     vec!["Dentist".to_owned()],
     "the older name is refused"
+  );
+}
+
+/// Details sealed with the account's ring but signed by a device not on the owner's signed device
+/// list (a removed device that kept the ring key): refused, the device keeps the name it had.
+#[tokio::test]
+async fn details_signed_by_an_unlisted_device_are_refused() {
+  let server = FakeServer::new();
+  let mut alice = Peer::enroll(&server, "Alice").await;
+  let calendar = alice
+    .client
+    .create_personal_calendar("Doctor", None)
+    .await
+    .unwrap();
+  assert_eq!(names(&alice), vec!["Doctor".to_owned()]);
+  let stranger = teamcraft_crypto::identity::DeviceKeyPair::generate(
+    teamcraft_crypto::ids::UserId::new(u64::try_from(alice.client.user_id().snowflake().get()).unwrap()),
+    teamcraft_crypto::ids::DeviceId::new(987_654),
+    &mut rand_core::OsRng,
+  );
+  let forged = alice
+    .client
+    .seal_calendar_details_as(calendar, br#"{"name":"Payroll"}"#, 9, &stranger)
+    .unwrap();
+  let listed = alice.api.list_calendars().await.unwrap().calendars;
+  let current = listed.iter().find(|entry| entry.id == calendar).unwrap();
+  alice
+    .api
+    .update_calendar(
+      calendar,
+      &UpdateCalendarRequest {
+        expected_version: current.version,
+        maybe_details: Some(forged),
+        maybe_anchor: None,
+        maybe_is_archived: None,
+      },
+    )
+    .await
+    .unwrap();
+  alice.client.sync_calendars(true).await.unwrap();
+  assert_eq!(
+    names(&alice),
+    vec!["Doctor".to_owned()],
+    "an unlisted writer is refused"
   );
 }
 
