@@ -797,9 +797,17 @@ pub fn entry_details(
   let Some(shown) = maybe_override.or(event.maybe_series.as_ref()) else {
     return Ok(None);
   };
+  // An occurrence without an override shows its own start and end, with the series' fields.
+  let draft = match (&entry.maybe_recurrence_key, maybe_override) {
+    (Some(key), None) => {
+      teamcraft_client_api::calendar::split::entry_at_occurrence(&shown.entry, key, &TimeZone::UTC)
+        .map_or_else(|| draft_of(&shown.entry), |at| draft_of(&at))
+    },
+    _ => draft_of(&shown.entry),
+  };
   Ok(Some(EntryDetailsView {
     entry: entry.clone(),
-    draft: draft_of(&shown.entry),
+    draft,
     is_recurring: event
       .maybe_series
       .as_ref()

@@ -18,5 +18,6 @@ pub mod repeat;
 pub mod rrule;
 pub mod screen;
 pub mod settings;
+pub mod split;
 pub mod time;
 pub mod view;

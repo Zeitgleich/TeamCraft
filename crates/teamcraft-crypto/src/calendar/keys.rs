@@ -6,7 +6,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use rand_core::CryptoRngCore;
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use super::{CalendarCryptoError, MAX_RECURRENCE_ID_BYTES};
@@ -155,4 +155,19 @@ impl OccurrenceKey {
   pub fn as_str(&self) -> &str {
     &self.0
   }
+}
+
+/// The event ID of the series that a split of `event` at its occurrence `occurrence` (the
+/// override key or `RECURRENCE-ID` text the app names it by) starts (docs/calendar.md §10.2):
+/// derived, so a retry or another device making the same split writes the same series, never a
+/// second one. A UUID of version 8 (RFC 9562) from SHA-256 over a label, the event and the key.
+pub fn split_event_id(event: CalendarEventId, occurrence: &str) -> CalendarEventId {
+  let mut body = event.as_bytes().to_vec();
+  body.extend_from_slice(occurrence.as_bytes());
+  let digest = Sha256::digest(domain::labeled(domain::CALENDAR_SPLIT_EVENT, &body));
+  let mut bytes = [0u8; 16];
+  bytes.copy_from_slice(&digest[..16]);
+  bytes[6] = (bytes[6] & 0x0f) | 0x80;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  CalendarEventId::from_bytes(bytes)
 }

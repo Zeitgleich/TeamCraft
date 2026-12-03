@@ -22,7 +22,11 @@ use teamcraft_client_api::calendar::expand::{ExpansionLimits, occurrences_betwee
 use teamcraft_client_api::calendar::ical::ParseLimits;
 use teamcraft_client_api::calendar::mapping::{CalendarObject, entry_to_component, plain_occurrence_key};
 use teamcraft_client_api::calendar::merge::merge_entries;
+use teamcraft_client_api::calendar::rrule::RecurrenceRule;
 use teamcraft_client_api::calendar::settings::CalendarSettings;
+use teamcraft_client_api::calendar::split::{
+  is_from, moved_override, split_series, start_shift, truncate_series,
+};
 use teamcraft_client_api::calendar::time::CalendarTime;
 use teamcraft_client_api::calendar::view::{
   AuthorMark, CalendarCommand, ConflictNotice, EditScope, EntryDraft, EntryKindView, EntryRef,
@@ -96,6 +100,21 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       EntryKindView::Event => CalendarEntryKind::Event,
     };
     match (scope, maybe_key, maybe_series) {
+      (EditScope::ThisAndFollowing, Some(key), Some(series)) if series.is_recurring() => {
+        let maybe_split = self.split_for_edit(&stored, entry, &key, series, &overrides, draft, now)?;
+        match maybe_split {
+          Some(new_entry) => Ok(new_entry),
+          // The first occurrence: the whole series is meant.
+          None => self.save_calendar_entry(
+            &EntryRef {
+              maybe_recurrence_key: None,
+              ..entry.clone()
+            },
+            EditScope::Series,
+            draft,
+          ),
+        }
+      },
       (EditScope::ThisOccurrence, Some(key), Some(series)) if series.is_recurring() => {
         let base = match overrides.iter().find(|entry| {
           entry
@@ -135,6 +154,22 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     let stored = self.writable_calendar(entry.calendar_id)?;
     let now = self.now_timestamp();
     let (maybe_series, _) = calendar_store::event_entries(&self.store, entry.calendar_id, entry.event_id)?;
+    let viewer = TimeZone::UTC;
+    let maybe_truncated = match (scope, &entry.maybe_recurrence_key, &maybe_series) {
+      (EditScope::ThisAndFollowing, Some(key), Some(series)) if series.is_recurring() => {
+        recurrence_id_of(series, key)
+          .and_then(|at| truncate_series(series, &at, &viewer).map(|before| (at, before)))
+      },
+      _ => None,
+    };
+    if let Some((at, before)) = maybe_truncated {
+      // The series ends before the occurrence; its overrides from there on go with it.
+      self.atomically(|client| {
+        client.queue_entry(&stored, entry.event_id, kind_of(&before), before, now)?;
+        client.drop_overrides_from(&stored, entry.event_id, &at)
+      })?;
+      return calendar_store::note_changed(&self.store);
+    }
     match (scope, &entry.maybe_recurrence_key, maybe_series) {
       (EditScope::ThisOccurrence, Some(key), Some(mut series)) if series.is_recurring() => {
         if let Some(recurrence_id) = recurrence_id_of(&series, key) {
@@ -167,6 +202,94 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       },
     }
     calendar_store::note_changed(&self.store)
+  }
+
+  /// "This and following" (§10.2): the series ends before the occurrence `key`, a new series
+  /// starts there with the edit, and the overrides from there on move to it (shifted with its
+  /// start). The new series' event ID is derived from the old one and the occurrence, so a retry or
+  /// a second device making the same split writes the same object; all writes go into the outbox
+  /// in one group of writes, so a crash leaves both or neither. `None` at the series' first
+  /// occurrence.
+  #[allow(clippy::too_many_arguments)]
+  fn split_for_edit(
+    &mut self,
+    stored: &StoredCalendar,
+    entry: &EntryRef,
+    key: &str,
+    series: CalendarEntry,
+    overrides: &[CalendarEntry],
+    draft: &EntryDraft,
+    now: Timestamp,
+  ) -> Result<Option<EntryRef>, CoreError> {
+    let viewer = TimeZone::UTC;
+    let at = recurrence_id_of(&series, key)
+      .ok_or_else(|| CoreError::InvalidRequest("no such occurrence in the series".into()))?;
+    let new_event = split_event_id(entry.event_id, key);
+    let new_uid = EntryUid::from(new_event);
+    let Some(split) = split_series(&series, &at, new_uid.clone(), &viewer) else {
+      return Ok(None);
+    };
+    let mut after = apply_draft(Some(&split.after), new_uid.clone(), draft, now).map_err(draft_error)?;
+    // The editor shows the original's repetition (its COUNT included): unless the user changed it,
+    // the new series repeats as the split worked out.
+    let original_rule = series.recurrence.maybe_rule.as_ref().map(RecurrenceRule::to_ical);
+    if draft.maybe_rule == original_rule {
+      after.recurrence.maybe_rule = split.after.recurrence.maybe_rule.clone();
+    }
+    after.recurrence.excluded_dates = split.after.recurrence.excluded_dates.clone();
+    after.recurrence.extra_dates = split.after.recurrence.extra_dates.clone();
+    let shift = start_shift(&at, &after).unwrap_or(SignedDuration::ZERO);
+    let moved: Vec<CalendarEntry> = overrides
+      .iter()
+      .filter(|entry| is_from(entry, &at, &viewer))
+      .filter_map(|entry| moved_override(entry, &new_uid, shift))
+      .collect();
+    let new_kind = kind_of(&after);
+    self.atomically(|client| {
+      client.queue_entry(stored, entry.event_id, kind_of(&split.before), split.before, now)?;
+      client.queue_entry(stored, new_event, new_kind, after, now)?;
+      for moved in moved {
+        client.queue_entry(stored, new_event, kind_of(&moved), moved, now)?;
+      }
+      client.drop_overrides_from(stored, entry.event_id, &at)
+    })?;
+    calendar_store::note_changed(&self.store)?;
+    Ok(Some(EntryRef {
+      calendar_id: entry.calendar_id,
+      event_id: new_event,
+      maybe_recurrence_key: None,
+    }))
+  }
+
+  /// Deletes the event's overrides of occurrences from `at` on (stored ones, and new ones that
+  /// only wait in the outbox).
+  fn drop_overrides_from(
+    &mut self,
+    stored: &StoredCalendar,
+    event: CalendarEventId,
+    at: &CalendarTime,
+  ) -> Result<(), CoreError> {
+    let viewer = TimeZone::UTC;
+    let Some(at_instant) = at.to_timestamp(&viewer) else {
+      return Ok(());
+    };
+    let is_from =
+      |key: &str| recurrence_key_instant(key, &viewer).is_some_and(|instant| instant >= at_instant);
+    for object in self.event_objects_stored(stored.server.id, event)? {
+      if object.maybe_recurrence_key.as_deref().is_some_and(is_from) {
+        self.queue_delete(&object)?;
+      }
+    }
+    for (pending_key, write) in calendar_store::pending_writes(&self.store)? {
+      let is_new_override = write.calendar_id == stored.server.id
+        && write.event_id == event
+        && write.base_revision == 0
+        && write.maybe_recurrence_key.as_deref().is_some_and(is_from);
+      if is_new_override {
+        calendar_store::drop_pending(&self.store, &pending_key)?;
+      }
+    }
+    Ok(())
   }
 
   /// Checks a task off (or on again): the series, or one occurrence of a repeating task.
@@ -1168,4 +1291,11 @@ fn failure_of(error: &ApiError) -> WriteFailure {
 fn retry_delay_ms(attempts: u32) -> i64 {
   let shift = attempts.saturating_sub(1).min(10);
   RETRY_BASE_MS.saturating_mul(1_i64 << shift).min(RETRY_MAX_MS)
+}
+
+/// The event ID of the series a split of `event` at the occurrence `key` starts (e2ee.md §4.15).
+fn split_event_id(event: CalendarEventId, key: &str) -> CalendarEventId {
+  CalendarEventId::from_bytes(
+    *teamcraft_crypto::calendar::split_event_id(crypto_event(event), key).as_bytes(),
+  )
 }

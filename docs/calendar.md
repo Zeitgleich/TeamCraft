@@ -643,6 +643,15 @@ and the notetaker. Close with unsaved changes asks first.
 - Forms follow forms.md: errors at the field ("End is before start."), units visible, the dialog
   closes only once the change is stored locally and queued.
 
+
+*As built: "this and following".* The series ends before the chosen occurrence: a rule with `COUNT`
+keeps as many instances as fell before it and the new series gets the rest; any other rule ends with
+`UNTIL` one second before it in UTC (the day before for all-day series), so a daylight-saving change in
+between can't move it. A new series starts there with the edit; exceptions and extra dates go with the
+part they fall in, and overrides from the occurrence on move to the new series, shifted with its start.
+The new series' ID is derived from the old one and the occurrence, and all writes enter the outbox in
+one group, so a crash or a retry leaves both parts or neither, never two new series. Deleting "this and
+following" ends the series there and deletes its later overrides.
 ### 10.3 Time zones
 
 - Timed events are stored as wall-clock time plus IANA zone (`TZID`), all-day events as dates, UTC

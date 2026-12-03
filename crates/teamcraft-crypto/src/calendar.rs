@@ -38,7 +38,7 @@ pub use self::anchor::{
   calendar_details_writer, check_details_version, open_calendar_details, seal_calendar_details,
   team_calendar_name_hash,
 };
-pub use self::keys::{CalendarKeyRing, OccurrenceKey, SeriesSecret};
+pub use self::keys::{CalendarKeyRing, OccurrenceKey, SeriesSecret, split_event_id};
 pub use self::protection::{
   CALENDAR_PROTECTION_AAD_MAGIC, CALENDAR_PROTECTIONS_EXTENSION_TYPE, CaldavPolicy, HeldCaldavPolicy,
   ProtectionAdvance, ProtectionSwitch, SignedProtectionSwitch, SignedTeamProtectionChange,

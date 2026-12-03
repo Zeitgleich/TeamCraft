@@ -239,6 +239,9 @@ pub enum EditScope {
   ThisOccurrence,
   /// The whole series (or the single entry).
   Series,
+  /// The occurrence the [`EntryRef`] names and all after it: the series is split there
+  /// (docs/calendar.md §10.2, [`crate::calendar::split`]). On the first occurrence, the whole series.
+  ThisAndFollowing,
 }
 
 /// The editor's fields (docs/calendar.md §10.2). Times are local wall-clock times as typed.
