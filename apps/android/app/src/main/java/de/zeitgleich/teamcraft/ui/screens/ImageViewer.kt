@@ -178,8 +178,9 @@ fun ImageViewer(
   var isForwarding by remember { mutableStateOf(false) }
   // A tap on "Load original" or "Try again": the downloads are looked at again.
   var requests by remember { mutableIntStateOf(0) }
-  val changes by viewModel.changeCount.collectAsState()
   val prefs = remember { MediaPrefs.prefs(context) }
+  // Whether originals load by themselves on this network: looked at again on every page and change.
+  var isAutomatic by remember { mutableStateOf(prefs.fetchesOriginalNow()) }
   val configuration = LocalConfiguration.current
   val density = LocalDensity.current
   val screenPx = with(density) { maxOf(configuration.screenWidthDp, configuration.screenHeightDp).dp.roundToPx() }
@@ -195,7 +196,15 @@ fun ImageViewer(
       state.load()
     }
   }
-  LaunchedEffect(state, changes) { state.refresh() }
+  // After changes, paced (the viewer's scope may span more than one conversation), collected, not
+  // read as state: the viewer redraws only when what it shows differs (#2533).
+  LaunchedEffect(state) {
+    viewModel.storeChanges.paced.collect {
+      isAutomatic = prefs.fetchesOriginalNow()
+      state.refresh()
+    }
+  }
+  LaunchedEffect(state.currentIndex) { isAutomatic = prefs.fetchesOriginalNow() }
   LaunchedEffect(state.isDownloading) {
     // Downloads report their end in the store, not every chunk: follow them while one runs here.
     while (state.isDownloading) {
@@ -238,7 +247,6 @@ fun ImageViewer(
     val isMotionReduced = rememberMotionReduced()
     // The backdrop fades with the swipe, the picture follows the finger (#1999).
     Box(Modifier.fillMaxSize().drawBehind { drawRect(Color.Black, alpha = 1f - dismissal.progress) }) {
-      val isAutomatic = remember(state.currentIndex, changes) { prefs.fetchesOriginalNow() }
       if (state.items.isEmpty()) {
         // The opened message is still being read: nothing to page through yet.
         LoadingBadge(null, Modifier.align(Alignment.Center))
@@ -704,7 +712,8 @@ internal suspend fun downloadAndSaveToGallery(viewModel: MainViewModel, context:
   val maybeLocal = try {
     withTimeoutOrNull(SAVE_DOWNLOAD_TIMEOUT_MS) {
       if (file.transfer.state != "local") viewModel.act(ChatActions.downloadAttachment(file.conversation, file.message, file.fileId))
-      viewModel.changeCount.mapNotNull {
+      // The download's end moves the conversation's revision (its file, the transfers): looked at then.
+      viewModel.storeChanges.conversation(file.conversation).mapNotNull {
         viewModel.chat.extras(file.conversation, listOf(file.message))[file.message]?.files
           ?.firstOrNull { it.fileId == file.fileId }
           ?.transfer?.takeIf { it.state == "local" || it.state == "failed" }
@@ -736,7 +745,7 @@ internal suspend fun downloadAndSaveMotion(viewModel: MainViewModel, context: Co
   val maybeLocal = try {
     withTimeoutOrNull(SAVE_DOWNLOAD_TIMEOUT_MS) {
       if (motion.transfer.state != "local") viewModel.act(ChatActions.downloadAttachment(file.conversation, file.message, motion.fileId))
-      viewModel.changeCount.mapNotNull {
+      viewModel.storeChanges.conversation(file.conversation).mapNotNull {
         viewModel.chat.extras(file.conversation, listOf(file.message))[file.message]?.files
           ?.firstOrNull { it.fileId == file.fileId }
           ?.maybeMotion?.transfer?.takeIf { it.state == "local" || it.state == "failed" }

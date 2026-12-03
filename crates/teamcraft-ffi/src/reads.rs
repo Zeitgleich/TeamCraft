@@ -53,6 +53,7 @@ use teamcraft_core::prefetch::{load_segment_prefetch, save_segment_prefetch};
 use teamcraft_core::push_guard;
 use teamcraft_core::push_preview::{device_push_content, push_content_mode, save_device_push_content};
 use teamcraft_core::records;
+use teamcraft_core::store::ViewRevisions;
 use teamcraft_core::store::{Table, read_together, write_group};
 use teamcraft_core::transfers::Transfers;
 use teamcraft_core::ui_backend::{CoreChatBackend, CountedTallies, EntryNeed};
@@ -116,6 +117,8 @@ pub(crate) struct ReadQueue {
   act_jobs: mpsc::Sender<ReadJob>,
   /// The chat list's read, shared by everyone who asks while one waits to start (issue #1466).
   conversations: Arc<SharedRead<Vec<ConversationItem>>>,
+  /// What each conversation's screen reads, moved by the store's writes (issue #2533).
+  views: ViewRevisions,
 }
 
 /// The store as each read thread sees it ([`teamcraft_core::store::LaneStore`]).
@@ -271,6 +274,7 @@ impl ReadQueue {
     engine: tokio_mpsc::WeakUnboundedSender<Job>,
     hold: &StoreHold,
   ) -> Result<Self, TeamCraftError> {
+    let views = lanes.main.view_revisions();
     let act_jobs = spawn_lane(
       "teamcraft-actions",
       lanes.act,
@@ -305,7 +309,13 @@ impl ReadQueue {
       query_jobs,
       act_jobs,
       conversations: Arc::new(SharedRead::new()),
+      views,
     })
+  }
+
+  /// The numbers of what each conversation's screen reads; asking never waits for a thread.
+  pub(crate) fn views(&self) -> &ViewRevisions {
+    &self.views
   }
 
   /// Runs `job` on the read thread and waits for its result. Skipped when the caller gave up

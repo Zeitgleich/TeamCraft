@@ -18,6 +18,55 @@ use teamcraft_proto::{
   TestPushOutcome as TestPushOutcomeProto, TestPushResponse,
 };
 
+/// Where what one conversation's screen reads stands (issue #2533,
+/// [`crate::TeamCraft::conversation_revision`]): the screen reads again only once it differs from
+/// the one its last pass read at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ConversationRevision {
+  /// Moves with the conversation's own messages and records.
+  pub conversation: u64,
+  /// Moves with what every conversation's screen may read (names, spaces, the workspace).
+  pub shared: u64,
+  /// Moves with people's presence and custom status, shown next to names.
+  pub presence: u64,
+}
+
+impl From<teamcraft_core::store::ViewRevision> for ConversationRevision {
+  fn from(revision: teamcraft_core::store::ViewRevision) -> Self {
+    Self {
+      conversation: revision.conversation,
+      shared: revision.shared,
+      presence: revision.presence,
+    }
+  }
+}
+
+/// What moved of the screens' numbers since a reader's last look ([`crate::TeamCraft::view_moves_since`],
+/// issue #2533): one call per change for all of an app's screens, instead of one per screen.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ViewMovesItem {
+  /// Where the reader stands now: pass it to the next call.
+  pub at: u64,
+  /// What every screen may read moved (people, spaces, the workspace, records not placed); it
+  /// covers presence and every conversation too.
+  pub is_shared: bool,
+  /// People's presence or custom status moved: a screen that shows them reads its names again.
+  pub is_presence: bool,
+  /// The conversations whose own records or messages moved.
+  pub conversation_ids: Vec<String>,
+}
+
+impl From<teamcraft_core::store::ViewMovesSince> for ViewMovesItem {
+  fn from(moves: teamcraft_core::store::ViewMovesSince) -> Self {
+    Self {
+      at: moves.at,
+      is_shared: moves.is_shared,
+      is_presence: moves.is_presence,
+      conversation_ids: moves.conversations.iter().map(ToString::to_string).collect(),
+    }
+  }
+}
+
 /// Where the app keeps an account's data.
 #[derive(uniffi::Record)]
 pub struct AppConfig {

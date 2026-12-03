@@ -63,7 +63,7 @@ class HomeWidgets(
     scope.launch {
       merge(
         // The first value is the store opening, not a change; the next ones are.
-        core.changeCount.drop(1).map {},
+        core.storeChanges.any.drop(1).map {},
         contentPrefs.content.drop(1).map {},
         previewWanted.drop(1).map {},
         requests,

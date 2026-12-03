@@ -36,6 +36,8 @@ pub struct FlushReport {
   pub pending: usize,
   /// Rejected by the server; kept with the error for the UI to offer "retry" or "delete".
   pub failed: usize,
+  /// Why the outbox waits changed (#2535): the UI reads it again.
+  pub is_wait_changed: bool,
 }
 
 /// Which outbox entries a flush sends.
@@ -285,7 +287,9 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         .flatten()
         .map_or(0, |m| m.sent_at_ms)
     });
-    let mut is_offline = false;
+    let now = self.now_ms();
+    // The server asked to wait, or failed just now: nothing is tried before the pause ends (#2535).
+    let mut is_offline = !self.send_backoff.is_due(now);
     // Per conversation whose entries were tried: whether one was held back for a missing key.
     let mut held_for_key: HashMap<ConversationId, bool> = HashMap::new();
     for mut entry in entries {
@@ -309,6 +313,10 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         Err(error) if error.is_transient() => {
           is_offline = true;
           report.pending += 1;
+          report.is_wait_changed |=
+            self
+              .send_backoff
+              .failed(&self.store, &self.settings.send_retry, now, &error)?;
           continue;
         },
         // Not something a retry fixes; holding the message back for good would be worse.
@@ -320,6 +328,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         Ok(true) => {
           held_for_key.entry(entry.conversation_id).or_insert(false);
           report.sent += 1;
+          report.is_wait_changed |= self.send_backoff.succeeded(&self.store)?;
         },
         Ok(false) => {
           held_for_key.insert(entry.conversation_id, true);
@@ -328,6 +337,10 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         Err(error) if error.is_retry_later() => {
           is_offline = true;
           report.pending += 1;
+          report.is_wait_changed |=
+            self
+              .send_backoff
+              .failed(&self.store, &self.settings.send_retry, now, &error)?;
         },
         Err(error) => {
           tracing::warn!(conversation_id = %entry.conversation_id, %error, "message rejected");

@@ -208,6 +208,8 @@ async fn outbox_survives_being_offline() {
   assert_eq!(bob.client.flush_outbox().await.unwrap().pending, 1);
 
   server.set_offline(bob.client.user_id(), false);
+  // The runner does this when the connection comes back: the outbox's pause ends (#2535).
+  bob.client.retry_sends_now();
   let report = bob.client.flush_outbox().await.unwrap();
   assert_eq!(report.sent, 1);
   settle(&mut [&mut alice, &mut bob]).await;
@@ -275,6 +277,8 @@ async fn an_expired_token_keeps_queued_messages_pending() {
   assert_eq!((report.pending, report.failed), (2, 0));
 
   server.set_signed_out(alice.client.user_id(), false);
+  // Signed in again, the gateway reconnects and the outbox's pause ends (#2535).
+  alice.client.retry_sends_now();
   assert_eq!(alice.client.flush_outbox().await.unwrap().sent, 2);
 }
 
@@ -296,6 +300,8 @@ async fn a_captive_portal_keeps_queued_messages_pending() {
   assert_eq!((report.pending, report.failed), (1, 0));
 
   server.set_behind_captive_portal(alice.client.user_id(), false);
+  // Past the portal, the gateway reconnects and the outbox's pause ends (#2535).
+  alice.client.retry_sends_now();
   assert_eq!(alice.client.flush_outbox().await.unwrap().sent, 1);
 }
 

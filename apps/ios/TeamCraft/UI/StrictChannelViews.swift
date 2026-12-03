@@ -208,8 +208,11 @@ struct StrictChannelNotice: View {
         if let rejoin = strict.maybeRejoin { rejoinNotice(rejoin) }
       }
     }
-    .task(id: "\(conversationId)/\(model.changeCount)") {
-      maybeStrict = await model.strictChannel(conversationId)
+    // Read again after each change that concerns the channel (#2533).
+    .task(id: conversationId) {
+      await model.storeChanges.follow(.conversation(conversationId)) {
+        maybeStrict = await model.strictChannel(conversationId)
+      }
     }
   }
 

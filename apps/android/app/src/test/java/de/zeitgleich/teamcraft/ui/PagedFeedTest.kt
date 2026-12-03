@@ -48,15 +48,44 @@ class PagedFeedTest {
   }
 
   @Test
-  fun rereadsKeepTheOldestRowShown() = runBlocking {
+  fun rereadsAwayFromTheNewestKeepTheOldestRowShown() = runBlocking {
     val reads = mutableListOf<Pair<String?, Int>>()
     val feed = PagedFeed(firstPage = 200, pageBack = 100) { maybeOldest, older ->
       reads += maybeOldest?.id to older
       tail(message("5"), message("6"))
     }
     feed.reread()
+    feed.isAtNewest = false
     feed.reread()
     assertEquals(listOf(null to 200, "5" to 0), reads)
+  }
+
+  /** A busy channel left open: each reread at the newest messages stays one page long (#2533). */
+  @Test
+  fun rereadsAtTheNewestStayOnePage() = runBlocking {
+    val reads = mutableListOf<Pair<String?, Int>>()
+    val feed = PagedFeed(firstPage = 200, pageBack = 100) { maybeOldest, older ->
+      reads += maybeOldest?.id to older
+      tail(message("5"), message("6"))
+    }
+    repeat(3) { feed.reread() }
+    assertEquals(listOf(null to 200, null to 200, null to 200), reads)
+  }
+
+  @Test
+  fun backAtTheNewestThePagedBackRowsGo() = runBlocking {
+    val reads = mutableListOf<Pair<String?, Int>>()
+    val feed = PagedFeed(firstPage = 200, pageBack = 100) { maybeOldest, older ->
+      reads += maybeOldest?.id to older
+      tail(message("5"))
+    }
+    feed.reread()
+    feed.isAtNewest = false
+    feed.older()
+    feed.reread()
+    feed.isAtNewest = true
+    feed.reread()
+    assertEquals(listOf(null to 200, "5" to 100, "5" to 0, null to 200), reads)
   }
 
   @Test

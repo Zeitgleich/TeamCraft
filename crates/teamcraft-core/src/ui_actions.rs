@@ -14,12 +14,14 @@ use teamcraft_client_api::model::{
 use teamcraft_client_api::polls::NewPoll;
 use teamcraft_client_api::receipts::{is_delivered, is_read_by_all, seen_by};
 use teamcraft_client_api::scheduled::{ScheduledMessage, ScheduledOverview, ScheduledStatus, status_of};
+use teamcraft_client_api::send_state::{SendFacts, SendState, SendWait, shows_wait_line};
 use teamcraft_proto::{
   Base64Bytes, CanvasPageId, ClientMessageId, ConversationResponse, LinkPreviewPolicy, SourceChange, SourceId,
 };
 
 use crate::client::previews::queue_preview;
 use crate::client::scheduled::{message_priority, read_list};
+use crate::client::send_wait;
 use crate::client::{
   ForwardScope, album_attachment, apply_control, forward_content, imported_author_name, reply_excerpt,
   reply_ref, stored_account_data,
@@ -982,6 +984,8 @@ impl<S: LocalStore> CoreChatBackend<S> {
   ) -> Vec<MessageExtras> {
     let data = self.read(stored_account_data(self.store_ref()));
     let ticks = Ticks::read(self, conversation);
+    // Why the outbox waits and which messages wait, read once and only if a row waits (#2535).
+    let waiting = std::cell::OnceCell::new();
     let maybe_importer = self.importer();
     messages
       .iter()
@@ -1045,9 +1049,70 @@ impl<S: LocalStore> CoreChatBackend<S> {
             stored.client_message_id,
           ));
         }
+        self.fill_send_state(&mut extras, stored, &waiting);
         Some(extras)
       })
       .collect()
+  }
+
+  /// The state the ticks of an own message show (#2536), from what `extras` says of it; a waiting
+  /// one also says why the outbox waits, once that is noted (#2535). Others' messages and the
+  /// lines the device writes itself have none.
+  fn fill_send_state(
+    &self,
+    extras: &mut MessageExtras,
+    stored: &StoredMessage,
+    waiting: &std::cell::OnceCell<Waiting>,
+  ) {
+    if stored.sender_user_id != self.me_id()
+      || stored.is_local_line()
+      || matches!(stored.content, MessageContent::Event { .. })
+    {
+      return;
+    }
+    let state = SendState::of(SendFacts {
+      is_pending: is_pending(extras.message),
+      is_send_failed: extras.is_send_failed,
+      is_delivered: extras.is_delivered,
+      is_read: extras.is_read,
+    });
+    extras.maybe_send_state = Some(state);
+    if state == SendState::Queued {
+      let waiting = waiting.get_or_init(|| self.waiting_in(stored.conversation_id));
+      // Once per block of waiting messages, under the newest of them.
+      let block: Vec<i64> = waiting
+        .sent_at
+        .iter()
+        .filter(|(thread, _)| *thread == stored.maybe_thread_id)
+        .map(|(_, sent_at)| *sent_at)
+        .collect();
+      if shows_wait_line(stored.sent_at_ms, &block) {
+        extras.maybe_send_wait = waiting.maybe_wait;
+      }
+    }
+  }
+
+  /// Why the outbox waits, and when the own messages of `conversation` that wait were sent.
+  fn waiting_in(&self, conversation: ConversationId) -> Waiting {
+    let maybe_wait = self.read(send_wait::noted(self.store_ref())).map(SendWait::from);
+    let sent_at = match maybe_wait {
+      None => Vec::new(),
+      Some(_) => self
+        .read(records::outbox(self.store_ref()))
+        .into_iter()
+        .filter(|entry| entry.conversation_id == conversation && entry.maybe_last_error.is_none())
+        .filter_map(|entry| {
+          let stored = self.read(
+            self
+              .store_ref()
+              .message(conversation, entry.client_message_id)
+              .map_err(CoreError::from),
+          )?;
+          Some((stored.maybe_thread_id, stored.sent_at_ms))
+        })
+        .collect(),
+    };
+    Waiting { maybe_wait, sent_at }
   }
 
   /// The newest `CallMoved` announced in `conversation` (issue #1321), named as
@@ -1161,6 +1226,14 @@ impl<S: LocalStore> CoreChatBackend<S> {
     }
     self.enqueue(conversation, None, content);
   }
+}
+
+/// Why the outbox waits and which own messages of a conversation wait (#2535), read once per
+/// request for extras when a row waits.
+struct Waiting {
+  maybe_wait: Option<SendWait>,
+  /// Thread and send time of each waiting message.
+  sent_at: Vec<(Option<ThreadId>, i64)>,
 }
 
 /// What the two ticks of the user's own messages need, read once per conversation: its members

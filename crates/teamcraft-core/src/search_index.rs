@@ -68,6 +68,10 @@ const CHUNK_BYTES: usize = 512 * 1024;
 const MAX_GROUP_BYTES: usize = 2 * CHUNK_BYTES;
 /// Chunks of files that went deleted in one group: deletions are cheap, but not free.
 const DELETES_PER_GROUP: usize = 256;
+/// Handled queue records dropped in one group after a save (issue #2534): each is a read and a
+/// delete, and dropping all of a big step's records in the group that names the files held the
+/// store for 1.8 s on a phone. Dropping is idempotent, so the groups can follow the naming.
+const DROPS_PER_GROUP: usize = 128;
 /// Messages one [`SearchIndexer::step`] indexes by default (a conversation queued whole counts all
 /// of its messages, and is taken whole). About 50 ms of indexing on a laptop.
 pub const DEFAULT_STEP_MESSAGES: usize = 5_000;
@@ -200,8 +204,8 @@ impl SearchIndexer {
     };
     let pending = read_pending(store)?;
     if pending.is_empty() {
-      // Nothing to do until messages are written: the memory goes back.
-      self.maybe_loaded = None;
+      // Nothing to do until messages are written; the copy in memory stays for the next step
+      // ([`Self::release`] gives it back).
       return Ok(IndexStep {
         handled: 0,
         is_done: true,
@@ -217,6 +221,18 @@ impl SearchIndexer {
       handled,
       is_done: read_pending(store)?.is_empty(),
     })
+  }
+
+  /// Gives back the copy of the index held in memory; the next step reads it from the store again.
+  /// A host calls it once the indexer idled for a while: reading the copy back decrypts every file
+  /// of the index, which a step after a minute of messages shouldn't pay (issue #2534).
+  pub fn release(&mut self) {
+    self.maybe_loaded = None;
+  }
+
+  /// Whether a copy of the index is held in memory.
+  pub fn is_loaded(&self) -> bool {
+    self.maybe_loaded.is_some()
   }
 
   /// Indexes queued records up to `budget` messages (whole conversations first, at least one
@@ -783,7 +799,7 @@ fn save(
     &in_flight
   };
   let maybe_saved = write_group(store, || {
-    name_files(store, expected, loaded, live, batch, &added, generation)
+    name_files(store, expected, loaded, live, &added, generation)
   })?;
   let Some(saved) = maybe_saved else {
     tracing::debug!("the local search index was saved by another writer; this step is dropped");
@@ -791,6 +807,7 @@ fn save(
     delete_files(store, &added, &BTreeMap::new())?;
     return Ok(None);
   };
+  drop_handled(store, batch)?;
   finish_leftovers(store, &saved)?;
   Ok(Some(Manifest {
     retired: BTreeMap::new(),
@@ -798,15 +815,13 @@ fn save(
   }))
 }
 
-/// In one group: the manifest names the files of the committed index, the rewritten ones are
-/// written, and the queue records `batch` handled are dropped. `None`, and nothing written, if the
-/// store's manifest isn't `expected` any more.
+/// In one group: the manifest names the files of the committed index and the rewritten ones are
+/// written. `None`, and nothing written, if the store's manifest isn't `expected` any more.
 fn name_files(
   store: &impl LocalStore,
   expected: &Manifest,
   loaded: &LoadedIndex,
   live: &BTreeSet<PathBuf>,
-  batch: &Batch,
   added: &BTreeMap<String, FileRecord>,
   generation: u64,
 ) -> Result<Option<Manifest>, CoreError> {
@@ -846,17 +861,39 @@ fn name_files(
     retired,
   };
   write_manifest(store, &saved)?;
-  for (conversation, nonce) in &batch.conversations {
-    drop_if_unchanged(store, &conversation.to_string(), nonce)?;
-  }
-  for (conversation, client_message_id, nonce) in &batch.messages {
-    drop_if_unchanged(
-      store,
-      &format!("{conversation}/{}", client_message_id.to_hex()),
-      nonce,
-    )?;
-  }
   Ok(Some(saved))
+}
+
+/// Drops the queue records `batch` handled, unless somebody wrote them again meanwhile, in groups of
+/// [`DROPS_PER_GROUP`] after the save named the files (issue #2534). A record left by a crash in
+/// between only makes the next step index its message again, and a search meanwhile reads it from
+/// the store, as for any record that waits.
+fn drop_handled(store: &impl LocalStore, batch: &Batch) -> Result<(), CoreError> {
+  let keys: Vec<(String, &[u8])> = batch
+    .conversations
+    .iter()
+    .map(|(conversation, nonce)| (conversation.to_string(), nonce.as_slice()))
+    .chain(
+      batch
+        .messages
+        .iter()
+        .map(|(conversation, client_message_id, nonce)| {
+          (
+            format!("{conversation}/{}", client_message_id.to_hex()),
+            nonce.as_slice(),
+          )
+        }),
+    )
+    .collect();
+  for group in keys.chunks(DROPS_PER_GROUP) {
+    write_group(store, || -> Result<(), CoreError> {
+      for (key, nonce) in group {
+        drop_if_unchanged(store, key, nonce)?;
+      }
+      Ok(())
+    })?;
+  }
+  Ok(())
 }
 
 /// Deletes what a save left behind (`pending` of one that didn't finish, `retired` of one that

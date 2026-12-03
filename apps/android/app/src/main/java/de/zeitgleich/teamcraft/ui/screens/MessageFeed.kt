@@ -155,6 +155,8 @@ import de.zeitgleich.teamcraft.core.Message
 import de.zeitgleich.teamcraft.core.MessageExtras
 import de.zeitgleich.teamcraft.core.ReplyAttachmentPreview
 import de.zeitgleich.teamcraft.core.ReplyPreview
+import de.zeitgleich.teamcraft.core.SendState
+import de.zeitgleich.teamcraft.core.SendWait
 import de.zeitgleich.teamcraft.core.StickerRef
 import de.zeitgleich.teamcraft.core.UnseenReactions
 import de.zeitgleich.teamcraft.core.User
@@ -366,6 +368,11 @@ fun MessageFeed(
   gaps: List<PlacedGap> = emptyList(),
   /** The reader came near a hole, or asked again after a failure: a page of it from that side. */
   onFillGap: (GapRequest) -> Unit = {},
+  /**
+   * Whether the list shows its newest end, told when it starts and whenever that turns (#2533): a
+   * conversation's feed reads only its newest page there ([de.zeitgleich.teamcraft.ui.PagedFeed]).
+   */
+  onNewestShown: (Boolean) -> Unit = {},
 ) {
   // Newest first in a reversed list: the bottom stays anchored when the keyboard opens or a picture
   // above grows, and the rows keep their place by key (the message ID) when new ones arrive.
@@ -461,6 +468,13 @@ fun MessageFeed(
     snapshotFlow { listState.firstVisibleItemIndex == 0 }.collect { isNewestVisible ->
       if (isNewestVisible) decide(FeedScrollEvent.ReachedBottom, isNearBottom = true)
     }
+  }
+  // Where the jump-down button shows, the reader is away from the newest messages: a message opened
+  // from a link or the unread line scrolls there before the reader does. Followed without a
+  // recomposition.
+  val onNewest by rememberUpdatedState(onNewestShown)
+  LaunchedEffect(listState) {
+    snapshotFlow { !showsJumpDown }.collect { isShown -> onNewest(isShown) }
   }
   PageBack(listState, items.size, older)
   FillGaps(listState, items, onFillGap)
@@ -1697,7 +1711,12 @@ private fun BelowBubble(
   maybeOnAddReaction: (() -> Unit)? = null,
 ) {
   val haptics = LocalHapticFeedback.current
-  if (maybeExtras?.isSendFailed == true) NotSentLine(viewModel, message)
+  // Refused: "not sent" with what to do. Waiting longer than a blip: why (issue #2535).
+  val maybeSendWait = maybeExtras?.sendWait
+  when {
+    SendState.shown(message, maybeExtras) == SendState.Failed -> NotSentLine(viewModel, message)
+    maybeSendWait != null && message.isPending -> SendWaitLine(maybeSendWait)
+  }
   // Reactions on screen before this composition: one added while the message is shown pops in,
   // ones already there when it scrolls into view don't (#302).
   val shownReactions = remember(message.id) { ShownReactions() }
@@ -1898,8 +1917,6 @@ private fun Footer(
   showsTime: Boolean = true,
 ) {
   val context = LocalContext.current
-  // A rejected message says "not sent" below instead of "sending…" forever.
-  val isSending = message.isPending && maybeExtras?.isSendFailed != true
   Row(
     modifier.padding(top = 2.dp, bottom = 2.dp),
     verticalAlignment = Alignment.CenterVertically,
@@ -1919,36 +1936,39 @@ private fun Footer(
     }
     if (message.isEdited) FooterLabel(stringResource(R.string.edited), colors.muted)
     if (showsTime) FooterLabel(DateUtils.formatDateTime(context, message.sentAt, DateUtils.FORMAT_SHOW_TIME), colors.muted)
-    when {
-      !isMine -> {}
-      isSending -> Icon(
-        painterResource(R.drawable.ic_schedule),
-        contentDescription = stringResource(R.string.pending),
-        tint = colors.muted,
-        modifier = Modifier.size(14.dp),
-      )
-      maybeExtras?.isSendFailed == true -> Icon(
-        painterResource(R.drawable.ic_warning),
-        contentDescription = stringResource(R.string.not_sent),
-        tint = colors.content,
-        modifier = Modifier.size(14.dp),
-      )
-      // The other member of the DM read it: two ticks at the bubble's full text colour, where the
-      // single "sent" tick is muted (desktop and web: two accent ticks, #769).
-      maybeExtras?.isRead == true -> Icon(
-        painterResource(R.drawable.ic_done_all),
-        contentDescription = stringResource(R.string.message_read),
-        tint = colors.content,
-        modifier = Modifier.size(14.dp),
-      )
-      // A device of every other member has it: two muted ticks (issue #598).
-      maybeExtras?.isDelivered == true -> Icon(
-        painterResource(R.drawable.ic_done_all),
-        contentDescription = stringResource(R.string.message_delivered),
-        tint = colors.muted,
-        modifier = Modifier.size(14.dp),
-      )
-      else -> Icon(Icons.Filled.Done, contentDescription = stringResource(R.string.message_sent), tint = colors.muted, modifier = Modifier.size(14.dp))
+    // The state the core decided (issue #2536), mapped to its icon only.
+    if (isMine) {
+      when (SendState.shown(message, maybeExtras)) {
+        SendState.Queued -> Icon(
+          painterResource(R.drawable.ic_schedule),
+          contentDescription = stringResource(R.string.pending),
+          tint = colors.muted,
+          modifier = Modifier.size(14.dp),
+        )
+        // Refused: "not sent" below says what to do.
+        SendState.Failed -> Icon(
+          painterResource(R.drawable.ic_warning),
+          contentDescription = stringResource(R.string.not_sent),
+          tint = colors.content,
+          modifier = Modifier.size(14.dp),
+        )
+        // The other member of the DM read it: two ticks at the bubble's full text colour, where the
+        // single "sent" tick is muted (desktop and web: two accent ticks, #769).
+        SendState.Read -> Icon(
+          painterResource(R.drawable.ic_done_all),
+          contentDescription = stringResource(R.string.message_read),
+          tint = colors.content,
+          modifier = Modifier.size(14.dp),
+        )
+        // A device of every other member has it: two muted ticks (issue #598).
+        SendState.Delivered -> Icon(
+          painterResource(R.drawable.ic_done_all),
+          contentDescription = stringResource(R.string.message_delivered),
+          tint = colors.muted,
+          modifier = Modifier.size(14.dp),
+        )
+        SendState.Sent -> Icon(Icons.Filled.Done, contentDescription = stringResource(R.string.message_sent), tint = colors.muted, modifier = Modifier.size(14.dp))
+      }
     }
   }
 }
@@ -1958,7 +1978,7 @@ private fun Footer(
  * is still sending, failed, was delivered or read. The plain "sent" tick alone isn't worth a line.
  */
 private fun hasFooterMarks(message: Message, maybeExtras: MessageExtras?, isMine: Boolean): Boolean =
-  (isMine && (message.isPending || maybeExtras?.isSendFailed == true || maybeExtras?.isRead == true || maybeExtras?.isDelivered == true)) || message.isEdited || maybeExtras?.isPinned == true || maybeExtras?.priority == "urgent" || maybeExtras?.priority == "important"
+  (isMine && SendState.shown(message, maybeExtras).isWorthALine) || message.isEdited || maybeExtras?.isPinned == true || maybeExtras?.priority == "urgent" || maybeExtras?.priority == "important"
 
 @Composable
 private fun FooterLabel(text: String, color: Color, isBold: Boolean = false) {
@@ -2027,6 +2047,43 @@ private fun isOnlyFileLabel(body: String, maybeExtras: MessageExtras?): Boolean 
 }
 
 /** An own message the server rejected: say so, and offer to send it again or drop it. */
+/**
+ * Why an own message waits in the outbox (issue #2535), under its bubble: muted, as the message
+ * goes out by itself; only signing in again asks something of the user. Polite to TalkBack, which
+ * reads it once it appears.
+ */
+@Composable
+private fun SendWaitLine(wait: SendWait) {
+  val text = stringResource(
+    when (wait.reason) {
+      "rate_limited" -> R.string.send_wait_rate_limited
+      "server_unavailable" -> R.string.send_wait_server_unavailable
+      "unreachable" -> R.string.send_wait_unreachable
+      "sign_in_required" -> R.string.send_wait_sign_in
+      else -> R.string.send_wait_other
+    },
+  )
+  Row(
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(4.dp),
+    modifier = Modifier
+      .padding(horizontal = 4.dp, vertical = 2.dp)
+      .semantics { liveRegion = LiveRegionMode.Polite },
+  ) {
+    Icon(
+      painterResource(R.drawable.ic_schedule),
+      contentDescription = null,
+      tint = MaterialTheme.colorScheme.onSurfaceVariant,
+      modifier = Modifier.size(14.dp),
+    )
+    Text(
+      text,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+      style = MaterialTheme.typography.labelMedium,
+    )
+  }
+}
+
 @Composable
 private fun NotSentLine(viewModel: MainViewModel, message: Message) {
   Row(verticalAlignment = Alignment.CenterVertically) {

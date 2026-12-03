@@ -144,8 +144,9 @@ fun CustomEmojiPicture(
     try {
       val core = graph.core.core()
       CustomEmoji.want(core)
-      // The core reports a change when the picture arrived; look again until it did.
-      graph.core.changeCount.takeWhile {
+      // The core reports a change when the picture arrived (the workspace's records, shared by every
+      // screen); look again until it did, not on every message of a busy channel (#2533).
+      graph.core.storeChanges.shared.takeWhile {
         value = CustomEmoji.picture(core, sha256)
         value == null
       }.collect {}

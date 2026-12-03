@@ -255,6 +255,8 @@ struct State {
   /// Users the server answers 503 with this `Retry-After` (seconds): a dependency outage or a
   /// restart behind the proxy (`set_unavailable`).
   unavailable_users: HashMap<UserId, u64>,
+  /// Users whose REST calls get 429 with this `Retry-After` (seconds).
+  rate_limited_users: HashMap<UserId, u64>,
   /// Gateway connects answered with that 503.
   unavailable_connects: u64,
   /// Users whose access token the server rejects (401), as after an expired session.
@@ -1152,6 +1154,17 @@ impl FakeServer {
   /// Ends [`Self::set_unavailable`].
   pub fn clear_unavailable(&self, user: UserId) {
     self.lock().unavailable_users.remove(&user);
+  }
+
+  /// While set, the server answers this user's REST calls with 429, code `rate_limited` and
+  /// `Retry-After: retry_after` (the rate limit of the device's address).
+  pub fn set_rate_limited(&self, user: UserId, retry_after: std::time::Duration) {
+    self.lock().rate_limited_users.insert(user, retry_after.as_secs());
+  }
+
+  /// Ends [`Self::set_rate_limited`].
+  pub fn clear_rate_limited(&self, user: UserId) {
+    self.lock().rate_limited_users.remove(&user);
   }
 
   /// How many gateway connects [`Self::set_unavailable`] answered with 503.
@@ -9413,6 +9426,16 @@ impl Conversation {
 impl State {
   /// The 503 the server gives `user` while [`FakeServer::set_unavailable`] holds.
   fn unavailable_answer(&self, user: UserId) -> Option<ApiError> {
+    if let Some(retry_after_secs) = self.rate_limited_users.get(&user).copied() {
+      return Some(ApiError::Status {
+        status: 429,
+        maybe_body: Some(
+          ErrorBody::new(ErrorCode::RateLimited, "fake server: too many requests")
+            .with_retry_after_secs(retry_after_secs),
+        ),
+        maybe_retry_after: Some(std::time::Duration::from_secs(retry_after_secs)),
+      });
+    }
     let retry_after_secs = *self.unavailable_users.get(&user)?;
     Some(ApiError::Status {
       status: 503,

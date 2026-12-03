@@ -23,6 +23,9 @@ pub struct SnapshotCursor {
   /// The presence log's revision the reader has (the log has its own numbering).
   #[serde(default)]
   pub presence: u64,
+  /// How far the reader has seen the screens' numbers ([`ViewMoves`], issue #2533).
+  #[serde(default)]
+  pub views: u64,
 }
 
 /// The answer to "what changed since this cursor".
@@ -57,6 +60,22 @@ pub struct SnapshotChanges {
   /// The live state, when it changed; its presence holds only what is newer than the cursor.
   #[serde(rename = "live", default, skip_serializing_if = "Option::is_none")]
   pub maybe_live: Option<LiveSnapshot>,
+  /// Whose screens may show something else since the cursor, by what the core wrote or showed
+  /// (issue #2533): wider than the snapshot's parts (a conversation's older history, its unseen
+  /// reactions, a file's progress). `None` when the core can't tell: every answer is read again.
+  #[serde(rename = "views", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_view_moves: Option<ViewMoves>,
+}
+
+/// The screens whose numbers moved ([`SnapshotChanges::maybe_view_moves`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewMoves {
+  /// Something every screen may show moved (people, spaces, a file's progress).
+  #[serde(default)]
+  pub is_everything: bool,
+  /// The conversations whose own records or messages moved.
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub conversations: Vec<ConversationId>,
 }
 
 /// One conversation's part of the snapshot.
@@ -105,6 +124,13 @@ impl SnapshotChanges {
       && self.maybe_order.is_none()
       && self.maybe_security.is_none()
       && self.maybe_live.is_none()
+  }
+}
+
+impl ViewMoves {
+  /// Whether what a screen of `conversation` shows may differ.
+  pub fn touches(&self, conversation: ConversationId) -> bool {
+    self.is_everything || self.conversations.contains(&conversation)
   }
 }
 
@@ -607,12 +633,13 @@ mod tests {
         epoch: 1,
         revision: 2,
         presence: 3,
+        views: 4,
       },
       ..SnapshotChanges::default()
     };
     assert_eq!(
       serde_json::to_value(&changes).unwrap(),
-      serde_json::json!({ "cursor": { "epoch": 1, "revision": 2, "presence": 3 } })
+      serde_json::json!({ "cursor": { "epoch": 1, "revision": 2, "presence": 3, "views": 4 } })
     );
   }
 

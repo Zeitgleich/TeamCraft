@@ -32,6 +32,7 @@ use std::thread::{self, ThreadId as ThreadIdStd};
 use teamcraft_proto::{AttachmentId, ClientMessageId, ConversationId, MessageId, ThreadId, UserId};
 
 use super::message_cache::MessageCache;
+use super::view_revisions::{ViewRevisions, ViewScope, view_scope};
 use super::{
   Attached, AttachedRange, AttachmentRef, FeedVersion, LocalStore, MessageContent, MessageEdge,
   MessageFilter, MessageOrder, MessageSlot, StoreError, StoredMessage, Table, UserLink, WordProbe,
@@ -87,6 +88,11 @@ pub struct TrackedStore<S> {
   /// The number of the newest commit whose notes were published: a reader's snapshot must hold it
   /// before the reader takes them.
   published: Arc<AtomicU64>,
+  /// What each conversation's screen reads moved by the writes (issue #2533).
+  views: ViewRevisions,
+  /// [`WriteTally::foreign`] when [`Self::views`] last looked: another process's commit moves every
+  /// screen.
+  views_seen_foreign: Arc<AtomicU64>,
 }
 
 /// The notes of the open group of writes over a store with numbered commits, held back until the
@@ -102,6 +108,8 @@ struct GroupNotes {
   written: Vec<(ConversationId, Written, bool)>,
   /// Conversations the group wrote to: a reader keeps nothing derived from them meanwhile.
   conversations: BTreeSet<ConversationId>,
+  /// What the writes move of the screens' numbers ([`ViewRevisions`]).
+  views: Vec<ViewScope>,
 }
 
 /// The newest writes of messages, by number: a reader that keeps its own number since asks what
@@ -270,6 +278,8 @@ impl<S: LocalStore> TrackedStore<S> {
       seen_foreign: Arc::default(),
       group: Arc::default(),
       published: Arc::default(),
+      views: ViewRevisions::default(),
+      views_seen_foreign: Arc::default(),
     }
   }
 
@@ -298,6 +308,12 @@ impl<S: LocalStore> TrackedStore<S> {
   pub fn with_conversation_purges(mut self) -> Self {
     self.notes_conversation_purges = true;
     self
+  }
+
+  /// The numbers of what each conversation's screen reads (issue #2533), shared with every clone
+  /// and view of this store; they move once a write committed.
+  pub fn view_revisions(&self) -> ViewRevisions {
+    self.views.clone()
   }
 
   /// The image attachments whose message went away since the last call.
@@ -400,6 +416,7 @@ impl<S: LocalStore> TrackedStore<S> {
     let mut changes = std::mem::take(&mut *self.lock());
     self.catch_up();
     if is_foreign {
+      self.views.publish_everything();
       changes.is_foreign = true;
       changes.is_everything = true;
       changes.is_live = true;
@@ -506,6 +523,27 @@ impl<S: LocalStore> TrackedStore<S> {
     let maybe_tally = self.inner.write_tally();
     self.cache().follow_disk(maybe_tally);
     self.journal().follow_disk(maybe_tally);
+    if let Some(tally) = maybe_tally
+      && self.views_seen_foreign.swap(tally.foreign, Ordering::Relaxed) != tally.foreign
+    {
+      self.views.publish_everything();
+    }
+  }
+
+  /// Notes what a write moves of the screens' numbers: inside a group over numbered commits, once
+  /// the group ends (a reader that sees the number must find the write).
+  fn note_view(&self, scope: ViewScope) {
+    if scope == ViewScope::Unseen {
+      return;
+    }
+    if self.is_numbered {
+      let mut group = self.group();
+      if group.is_mine() {
+        group.views.push(scope);
+        return;
+      }
+    }
+    self.views.publish([scope]);
   }
 
   /// Notes that a message (or a whole conversation) was written, before the write: inside a group
@@ -578,6 +616,7 @@ impl<S: LocalStore> TrackedStore<S> {
     for change in notes.changes {
       self.publish_change(change);
     }
+    self.views.publish(notes.views);
   }
 
   fn delete_grouped(&self, table: Table, key: &str) -> Result<(), StoreError> {
@@ -596,6 +635,7 @@ impl<S: LocalStore> TrackedStore<S> {
     }
     self.inner.delete(table, key)?;
     self.note(classify(table, key));
+    self.note_view(view_scope(table, key));
     Ok(())
   }
 
@@ -628,6 +668,7 @@ impl<S: LocalStore> TrackedStore<S> {
     self.follow_disk();
     self.cache().upsert(message);
     self.note(Change::Conversation(message.conversation_id));
+    self.note_view(ViewScope::Conversation(message.conversation_id));
     Ok(())
   }
 
@@ -645,6 +686,7 @@ impl<S: LocalStore> TrackedStore<S> {
     self.follow_disk();
     self.cache().remove_conversation(conversation);
     self.note(Change::Conversation(conversation));
+    self.note_view(ViewScope::Conversation(conversation));
     Ok(())
   }
 
@@ -666,6 +708,7 @@ impl<S: LocalStore> TrackedStore<S> {
     self.follow_disk();
     self.cache().remove(conversation, client_message_id);
     self.note(Change::Conversation(conversation));
+    self.note_view(ViewScope::Conversation(conversation));
     Ok(())
   }
 
@@ -726,6 +769,7 @@ impl<S: LocalStore> LocalStore for TrackedStore<S> {
       }
       self.inner.put(table, key, value)?;
       self.note(change);
+      self.note_view(view_scope(table, key));
       Ok(())
     })
   }
@@ -813,6 +857,10 @@ impl<S: LocalStore> LocalStore for TrackedStore<S> {
     slot: MessageSlot,
   ) -> Result<Vec<StoredMessage>, StoreError> {
     self.inner.messages_at(conversation, slot)
+  }
+
+  fn note_shown_change(&self) {
+    self.views.publish_everything();
   }
 
   fn message_revision(&self, conversation: ConversationId) -> Option<u64> {

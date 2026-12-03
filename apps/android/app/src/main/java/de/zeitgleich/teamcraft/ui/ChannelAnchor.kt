@@ -8,7 +8,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -76,15 +75,16 @@ fun channelDeleteText(maybeMarks: ChannelAnchorMarksItem?): String {
 
 /**
  * The channel's anchor marks while [isShown]: verified again first (at most every 5 minutes per
- * channel, the core keeps the pace), then read on every change. `null` for a DM or nothing held.
+ * channel, the core keeps the pace), then read whenever the channel changed (#2533). `null` for a DM
+ * or nothing held.
  */
 @Composable
 fun rememberChannelAnchorMarks(viewModel: MainViewModel, conversationId: String, isShown: Boolean): ChannelAnchorMarksItem? {
-  val changes by viewModel.changeCount.collectAsState()
+  val changes = rememberConversationChanges(viewModel, conversationId)
   var maybeMarks by remember(conversationId) { mutableStateOf<ChannelAnchorMarksItem?>(null) }
   LaunchedEffect(conversationId, isShown) { if (isShown) viewModel.refreshChannelAnchor(conversationId) }
-  LaunchedEffect(conversationId, isShown, changes) {
-    if (isShown) maybeMarks = viewModel.channelAnchorMarks(conversationId)
+  LaunchedEffect(changes, isShown) {
+    if (isShown) changes.collect { maybeMarks = viewModel.channelAnchorMarks(conversationId) }
   }
   return maybeMarks
 }
@@ -95,9 +95,9 @@ fun rememberChannelAnchorMarks(viewModel: MainViewModel, conversationId: String,
  */
 @Composable
 fun ChannelUnreachableBanner(viewModel: MainViewModel, conversationId: String) {
-  val changes by viewModel.changeCount.collectAsState()
+  val changes = rememberConversationChanges(viewModel, conversationId)
   var isUnreachable by remember(conversationId) { mutableStateOf(false) }
-  LaunchedEffect(conversationId, changes) { isUnreachable = viewModel.isChannelUnreachable(conversationId) }
+  LaunchedEffect(changes) { changes.collect { isUnreachable = viewModel.isChannelUnreachable(conversationId) } }
   if (!isUnreachable) return
   Surface(color = MaterialTheme.colorScheme.errorContainer, modifier = Modifier.fillMaxWidth()) {
     Text(

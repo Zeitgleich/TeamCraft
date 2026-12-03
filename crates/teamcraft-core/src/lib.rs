@@ -83,6 +83,8 @@ pub mod runner;
 pub mod search;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod search_index;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod search_index_thread;
 pub mod search_scope;
 pub mod stickers;
 pub mod store;
