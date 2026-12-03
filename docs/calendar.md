@@ -436,6 +436,61 @@ meetings-as-events UI (C2).
   `deny.toml` exception go with them. The admin guide says how to export the old mirror collection
   if anybody used it.
 
+### 6.5 As built (C2, #2552)
+
+Where the code settles or departs from §6.1, §6.2 and §6.4:
+
+- **Mirror gone:** `[meetings.caldav]` (and `[presence] calendar_poll_interval_secs`,
+  `calendar_lookahead_secs`) still load but do nothing; the server logs a warning. The admin
+  console's "Calendar server" page, its endpoints (`/admin/settings/calendar`), the holiday job that
+  rewrote mirrored events and its health check `holiday_resync` are gone, and so is
+  `meetings.calendar_holidays`. "In a meeting" comes from meeting records and calls until busy
+  records (§6.3). The meetings' RRULE text (`services/meetings.rs`) and the iMIP writer and reply
+  parser (`meetings/ical.rs`) run on `teamcraft_client_api::calendar` (`RecurrenceRule::from_meeting`,
+  `to_meeting`, `shift_weekdays`; `ical::Component`, `ical::parse`): one implementation.
+- **Linking:** the editor makes the meeting record first (its request key makes a retry return the
+  same one), then saves the entry with the meeting's ID (`EntryDraft::maybe_meeting`,
+  `X-TEAMCRAFT-MEETING`); a refused meeting saves nothing. Nothing goes missing in between: the core
+  keeps the user's meetings from `GET /meetings` (`client/calendar_meetings.rs`, read on every
+  gateway connection and after `meeting_update`) and shows every listed meeting no entry is linked to
+  in the default calendar (`OccurrenceView::maybe_invitation`), so a meeting without its entry (a
+  crash, an old meeting, an organizer's meeting from before the calendar) still shows. Occurrences
+  carry `maybe_meeting_id`; Join joins directly. Editing a linked entry's series (title, description,
+  time) changes the meeting record when the user organizes it (desktop and web); a meeting changed
+  elsewhere reaches invitees through the list at once, an organizer's linked entry keeps its own
+  values until edited (a reconcile is a follow-up).
+- **Invitations:** `CalendarCommand::AnswerMeeting { meeting, answer }` answers the server, then keeps
+  an accepted ("maybe" too) meeting as an entry of the default calendar under an ID made from the
+  meeting's (`meeting_entry_id`: the same on every device, kept once), declining removes it.
+- **Occurrence overrides on the meeting record:** `PUT /meetings/{id}/occurrences/{start}` moves one
+  occurrence (`meeting_moved_occurrences`); the list shows it at its new time with
+  `occurrence_of` (its start in the series), reminders and start notices follow, invitees get a
+  REQUEST with its `RECURRENCE-ID`; `POST .../restore` with the occurrence puts it back. Moving one
+  meeting from the calendar's editor (rather than the API) is a follow-up; "This and following" of a
+  linked series changes the entry only.
+- **Everyone in Space A** (`MeetingInvitee::SpaceMembers { space_id }`, `meetings.invited_space_id`):
+  at most one space, set when the meeting is scheduled (an edit can't change it). The server refuses
+  an organizer who isn't a member of the space or is its guest (403), and, next to the space, any
+  person who isn't its member and every e-mail address (400): the meeting's chat is the space's
+  members group (§5.2, one group per space), which only the space's members who aren't guests are
+  in, so outsiders and guests couldn't be let into its chat or call. Such a meeting has no lobby,
+  admitters or hosts of its own; several space-wide meetings of a space share that chat and its call.
+  The invitees are resolved at every read: listing, `meeting_update`, reminders and start notices go
+  to the space's members who aren't guests now and haven't declined. A member's answer is a row of
+  its own (`meeting_attendees.is_from_space`), counted for the organizer (`space_answers`) and gone
+  once they leave the space. Invitation mail goes only to members who turned
+  `space_meeting_notifies` on (default off; desktop and web settings, the phones later).
+  Member apps show a space-wide meeting only while the signed roster vouches for its organizer and,
+  where the device is in the members group, the organizer is in it too (crypto review point 7); a
+  device never founds or changes the members group as a meeting chat (`set_up_meeting_chat` and
+  `update_meeting_chat_members` leave a members group alone).
+- **Editors:** desktop and web offer "Everyone in Space A" inside the people search (a team calendar
+  preselects its space), e-mail invitees, the "not end-to-end encrypted" note, and "This and
+  following"; the Meetings page's "Schedule" opens the calendar's editor (editing a meeting from the
+  Meetings page still uses its own form). Android and iOS: the calendar picker for new meetings, the
+  space as chips (Android) or a picker (iOS) next to the people search, the note, invitations with
+  Accept / Maybe / Decline and Join, and "This and following".
+
 ## 7. CalDAV access
 
 ### 7.1 What is served

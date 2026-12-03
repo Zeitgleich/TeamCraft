@@ -1,14 +1,15 @@
 # Meetings
 
 Server side of PLAN.md §9 and ARCHITECTURE.md §6.4: scheduled and instant meetings with their own
-chat, CalDAV events, iMIP invitations, RSVP handling, and guests without an account who wait in a
+chat, events in the apps' calendars (docs/calendar.md §6), iMIP invitations, RSVP handling, and guests without an account who wait in a
 lobby. Media (the call itself) is the existing call stack; a meeting's chat conversation is the
 conversation the call belongs to.
 
 ## What is visible to the server
 
-Title, time, description and the invitee list are **not** end-to-end encrypted: they live in the
-calendar and in the invitation e-mails anyway. The meeting **chat and media are encrypted** like any
+Title, time, description and the invitee list are **not** end-to-end encrypted: they are in the
+invitation e-mails anyway, and the apps mark meeting events "not end-to-end encrypted" in their
+calendars (docs/calendar.md §5.3). The meeting **chat and media are encrypted** like any
 other conversation (e2ee.md). Guests get an ephemeral device and show up as "Guest (unverified)".
 The server creates the chat without an encryption group; the organizer's app sets it up with the
 users the organizer invited, and a host's "admit" lets an admitted person in (e2ee.md §4.6,
@@ -22,7 +23,7 @@ besides knocks at the lobby (#1726).
 
 | Thing              | Notes                                                                                            |
 |--------------------|--------------------------------------------------------------------------------------------------|
-| Meeting            | `scheduled` (planned, in the calendar, mailed) or `instant` ("Meet now", shared by link)         |
+| Meeting            | `scheduled` (planned, in the calendars, mailed) or `instant` ("Meet now", shared by link)         |
 | Meeting chat       | A conversation of kind `meeting` (no space). Organizer = admin, invited users = members          |
 | Space of a meeting | The space it was scheduled or started in, if the organizer is a member of it (`space_id`, #954)  |
 | Invitee            | A TeamCraft user or an external person identified by e-mail; carries the answer (`rsvp`)         |
@@ -34,10 +35,10 @@ besides knocks at the lobby (#1726).
 
 ## Flows
 
-1. **Schedule** (`POST /meetings`): chat and invitees are stored, the iCalendar event with the join
-   link is written to the configured CalDAV calendar (the meeting is rolled back if the calendar
-   rejects it) and every invitee with an address gets an iMIP e-mail (REQUEST). The mail, the
-   calendar event (`URL`, `LOCATION`, description) and "Copy link" carry the same meeting link. With "Notetaker joins the calls" (the first entry of the people to
+1. **Schedule** (`POST /meetings`): chat and invitees are stored and every invitee with an address
+   gets an iMIP e-mail (REQUEST). The mail's iCalendar object (`URL`, `LOCATION`, description) and
+   "Copy link" carry the same meeting link. The apps show the meeting in the organizer's and the
+   invitees' calendars (docs/calendar.md §6.1); the server writes no calendar of its own. With "Notetaker joins the calls" (the first entry of the people to
    invite, when the signed policy has the notetaker on and lets the organizer ask it in, e2ee.md
    §8.2) the notetaker's bot account is invited like a member, so it is in the chat's group before
    any call, and the organizer's device puts a standing `join` request into the chat after setting
@@ -58,7 +59,7 @@ besides knocks at the lobby (#1726).
    #1726), and the organizer's device signs the new list into the admitters statement.
 3. **Answer**: invitees answer in the app (`PUT /meetings/{id}/rsvp`) or by e-mail. The e-mail path
    is `POST /api/internal/v1/meetings/replies` with the iMIP REPLY as `text/calendar`, called by the
-   inbox handler that receives the mail (or by CalCraft) with the `inbox_token`. That caller vouches
+   inbox handler that receives the mail with the `inbox_token`. That caller vouches
    for the sender by passing the authenticated envelope sender in `X-Envelope-Sender`; the server does
    not authenticate mail itself, but accepts a reply only for exactly that address. A reply answers
    for one attendee (RFC 5546) and is short; anything else is refused.
@@ -305,9 +306,9 @@ co-hosts on the server; the organizer's next list leaves them out.
 
 **Handover.** "Hand over host role" signs a list naming the new organizer (a person in the meeting
 chat) and keeps the former organizer as a co-host. The server makes them the meeting's organizer
-(and the chat's admin, the former one a member and an invitee who accepted), raises the calendar
-`SEQUENCE`, writes the event again with the new `ORGANIZER` and sends the invitees the update
-(a calendar or mailer that is down doesn't undo the handover; the next change writes the event).
+(and the chat's admin, the former one a member and an invitee who accepted), raises the iCalendar
+`SEQUENCE` and sends the invitees the update with the new `ORGANIZER` (a mailer that is down
+doesn't undo the handover).
 From then on the new organizer changes, cancels and names hosts. A series is handed over as a
 whole: hosts belong to the meeting, not to one occurrence. Links made before keep working until
 they expire or are made anew: they carry the former organizer's fingerprint, and guests follow the
@@ -457,7 +458,7 @@ series optionally only on chosen days of the week (`BYDAY`, the organizer's days
 Friday"), and ends never, after a number of meetings (`COUNT`) or on a date (`UNTIL`, the end of
 that day in the organizer's time zone; not both). The first meeting is the stored start, also on a
 day the rule doesn't name (RFC 5545); the app asks for its day to be one of the chosen ones. The
-calendar gets the rule next to a UTC `DTSTART`, so its `BYDAY` days move with the start when the
+mailed iCalendar object has the rule next to a UTC `DTSTART`, so its `BYDAY` days move with the start when the
 organizer's day and the UTC day differ (a meeting at 00:30 in Berlin).
 
 Cancelling a meeting of a series asks what to cancel (`DELETE /meetings/{id}?scope=…&occurrence=…`,
@@ -465,13 +466,20 @@ Cancelling a meeting of a series asks what to cancel (`DELETE /meetings/{id}?sco
 
 | Scope        | What happens                                                                                                                                     |
 |--------------|--------------------------------------------------------------------------------------------------------------------------------------------------|
-| `occurrence` | That meeting is listed as cancelled (`is_occurrence_cancelled`), the calendar event gets an `EXDATE`, invitees a CANCEL with its `RECURRENCE-ID` |
+| `occurrence` | That meeting is listed as cancelled (`is_occurrence_cancelled`), later mails have it as `EXDATE`, invitees get a CANCEL with its `RECURRENCE-ID` |
 | `following`  | The series ends before it (`UNTIL`, `COUNT` dropped), invitees get the changed series; from the first meeting on it is the whole series          |
 | `series`     | The default, and the only scope of a meeting that doesn't repeat: the whole meeting is cancelled as before                                       |
 
+**Moving one meeting** of a series (an occurrence override, docs/calendar.md §6.5):
+`PUT /meetings/{id}/occurrences/{start}` with the new `starts_at` and `ends_at`, `start` the
+occurrence's start in the series. The list shows it at its new time with `occurrence_of` (its
+start in the series, which names it for cancelling, restoring and moving it again); reminders and
+the start notice come at the new time; invitees get a REQUEST with its `RECURRENCE-ID`. Restoring
+the occurrence puts it back at its time in the series.
+
 `POST /meetings/{id}/restore` takes a cancellation back: with `occurrence` that one meeting (the
 `EXDATE` goes, invitees get the series again), without it the cancelled meeting (scheduled again,
-calendar event and update mails, chat no longer archived) while it is not over. A cancelled series
+update mails, chat no longer archived) while it is not over. A cancelled series
 is listed once, marked, at the meeting that was next when it was cancelled, then it is gone; the
 organizer can restore it there or take it off everybody's lists at once (`POST
 /meetings/{id}/hide`). At most 1000 meetings of a series are cancelled one by one; beyond that the
@@ -528,46 +536,27 @@ opened, so it shows the skipped occurrences without more.
 Without a region (the organizer's or the instance's) or a feed copy nothing is skipped.
 
 A skipped meeting is listed like a cancelled one (`is_occurrence_cancelled`), marked
-`is_occurrence_holiday` ("Holiday"); the calendar event and the invitations have it as `EXDATE`
+`is_occurrence_holiday` ("Holiday"); the invitations have it as `EXDATE`
 (for the series' past and the next two years), and it doesn't ring. Restoring it keeps that
 meeting (`meeting_kept_holidays`, at most 1000 per series); cancelling it is refused with 409, it
 is off already. Like `EXDATE`, skipped meetings count towards `COUNT`.
 
-**Calendar events stay current** (#1441, `holidays/resync.rs`). Every write of a series' event
-records the holiday starts it left out (`meetings.calendar_holidays`). A background task walks
-the scheduled series that skip holidays and writes the event of each again whose holidays are
-not the recorded ones any more: a new feed copy with other dates, other holiday settings, an
-organizer's new region, or the two years ahead moving on. It runs 30 s after the console's
-holiday settings change, after a fetched feed copy differs from the one before, and after an
-organizer picks another region (their series only), so changes that come together are one run;
-otherwise once a week (10 % at random on top), and ten minutes after the start, which also catches
-what was asked for before a restart (the requests are only in memory, the records are not). It
-reads 50 series at a time with a second's pause between pages; a series whose event is current
-costs a few queries and no write, so a second run writes nothing. Each write takes the meeting's
-calendar lock and reads the meeting under it, the same lock every other write and the removal of
-the event take, so the task never puts back an older event over a change made meanwhile. Nothing
-else changes: the same `SEQUENCE`, and no mail, since the invitees' calendars follow the CalDAV
-event and an update mail per holiday change would be noise. A series whose event can't be
-written keeps its old record and is tried again by the next run, an hour later instead of a week;
-five failures in a row end a run (the calendar or the database is down). The weekly run's last
-success is the health check `holiday_resync` (late after three missed runs); without a calendar a
-run has nothing to do.
+The apps' calendars read the listed meetings, so they follow a holiday change with the next list;
+there is no calendar on the server to rewrite (the CalDAV mirror and its holiday job are gone,
+docs/calendar.md §6.4).
 
 | Condition                                | What happens                                                                                                                                           |
 |------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------|
-| No region set, or the region changes     | Lists and ringing follow at once; calendar events with the holiday task, 30 s later                                                                    |
-| An organizer picks another region        | Their lists and ringing follow at once; their series' calendar events 30 s later                                                                       |
+| No region set, or the region changes     | Lists and ringing follow at once                                                                                                                       |
+| An organizer picks another region        | Their lists and ringing follow at once                                                                                                                 |
 | The feed is down, slow or not a calendar | The last good copy stays in use (also over a restart); the console and `holiday_feed` say so                                                           |
-| The feed changes                         | Lists and ringing follow with the next fetch; calendar events with the task right after it                                                             |
-| The calendar is down for the task        | The events keep their old holidays; the task tries again after an hour; `holiday_resync` after three weeks                                             |
-| Restart while a run is asked for         | The run of the start, ten minutes later, compares every series and catches up                                                                          |
+| The feed changes                         | Lists and ringing follow with the next fetch                                                                                                           |
 | A holiday is also cancelled              | Listed as cancelled; restoring takes the cancellation back and keeps the meeting on the holiday                                                        |
 | Old clients                              | They see a skipped meeting as cancelled and can restore it; changing the rule there turns skipping off; the region isn't part of the profile they save |
 
 | Condition                        | What happens                                                                                                          |
 |----------------------------------|-----------------------------------------------------------------------------------------------------------------------|
 | Two devices cancel the same date | The second gets 409 (cancelled already); the list converges on the next `meeting_update`                              |
-| Calendar down while cancelling   | The cancellation stands (logged); the event follows on the next change of the meeting                                 |
 | The series' start moves          | Cancelled dates are kept by their old start and no longer match; the moved series has all its meetings                |
 | Server restart while ringing     | Rings live in memory: the ring is lost, the meeting's call goes on and shows in the list                              |
 | Old clients                      | They see a cancelled occurrence as a cancelled meeting, ignore `weekdays` and `until`, and cancel only whole meetings |
@@ -589,8 +578,8 @@ server resolves it to the meeting, and it is all the server needs. The **fragmen
 fingerprint of the organizer's identity key: no secret, it lets a guest's page check that the
 device admitting it is the organizer's. Browsers never send the fragment to a server.
 `MeetingResponse.join_url` is the full link with the fingerprint of the key the server holds; the
-app copies it with the fingerprint the copying device has pinned. The invitation e-mails and the
-calendar event carry `join_url`. The organizer makes the link anew with "New link" (old links stop
+app copies it with the fingerprint the copying device has pinned. The invitation e-mails carry
+`join_url`. The organizer makes the link anew with "New link" (old links stop
 working, updated invitations go out).
 
 The web client shows the meetings screen for `/meeting/<token>` or `/meeting/<id>` when signed in
@@ -707,6 +696,19 @@ last signed it) lets nobody's device in, and the guest waits for another; the si
 what a guest downloads is not measured yet (the guest entry path is the initial chunk; the
 chat and call chunks load after admission).
 
+## Everyone in a space
+
+"Everyone in Space A" (`{"kind": "space_members", "space_id": …}`) invites a space's members who
+aren't guests, as they are at each meeting: listing, `meeting_update`, reminders and start notices
+go to the space's members now (joiners get the later meetings, leavers and people made guests drop
+out), never to those who declined. At most one space per meeting, set when it is scheduled. The
+organizer must be a member of the space who isn't a guest (403 otherwise); next to the space only
+its members can be named, no e-mail address (400). Its chat is the space's members group, shared by
+the space's team calendars and its other space-wide meetings (docs/calendar.md §6.5): no lobby,
+guest links or hosts of its own. Members' answers are kept per member and counted for the
+organizer (`space_answers`). Invitation mail goes only to members who turned
+`space_meeting_notifies` on in their notification settings (default off).
+
 ## Gateway events
 
 | Event                 | To                                                               | When                                                   |
@@ -720,28 +722,21 @@ chat and call chunks load after admission).
 ## Configuration
 
 `[meetings]` in the server configuration (`teamcraft.example.toml` documents every key). Without it
-the endpoints answer 503. `guest_token_secret` is required (at least 32 bytes). CalDAV, SMTP and the
-inbox token are optional; without SMTP no e-mail is sent, without CalDAV nothing is stored in a
-calendar. E-mail subjects and texts are templates in the configuration, so admins translate them
-there.
-
-All meetings go into one CalDAV collection written by one account: per-organizer calendars would
-need per-user credentials, which the server does not hold. Users see their meetings in TeamCraft and
-in the invitation e-mails.
+the endpoints answer 503. `guest_token_secret` is required (at least 32 bytes). SMTP and the inbox
+token are optional; without SMTP no e-mail is sent. `[meetings.caldav]` is no longer used (the
+server logs a warning). E-mail subjects and texts are templates in the configuration, so admins
+translate them there.
 
 ## Development
 
-`docker compose -f docker-compose.dev.yml up -d mailpit calcraft` starts Mailpit (SMTP on
-`127.0.0.1:1025`, mails at <http://127.0.0.1:8025>) and CalCraft built from a pinned commit (CalDAV
-on `127.0.0.1:5232`). `dev/init-calcraft.sh` creates the account the server writes with. Tests use a
-fake calendar and mailer; one test sends through the real SMTP sender to Mailpit when it runs.
+`docker compose -f docker-compose.dev.yml up -d mailpit` starts Mailpit (SMTP on `127.0.0.1:1025`,
+mails at <http://127.0.0.1:8025>). Tests use a fake mailer; one test sends through the real SMTP
+sender to Mailpit when it runs.
 
 ## Not done yet
 
-- "In a meeting" presence from the calendar (PLAN.md §9), moving a single meeting of a series (only
-  cancelling one), holidays per organizer, host controls (mute all, remove, lock, end for everyone) and
+- "In a meeting" presence from the apps' calendars (free/busy, docs/calendar.md §6.3) and
   meetings created in other CalDAV clients.
-- Per-organizer calendars (see above).
 - Hosts (#1720, #1859): the apps' schedule dialog has no co-host field; the apps show the lobby
   only in the meeting's call, not on the meeting list; the apps' lobby and the reminder after
   leaving from CallKit are untested on an iPhone.

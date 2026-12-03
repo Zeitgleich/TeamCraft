@@ -5964,6 +5964,14 @@ drops their membership and tells the group; every workspace owner's or admin's d
 removes them by itself once two fresh member lists agree (the leftover check of §4.6), and lists them as
 "removal pending" until then.
 
+**Space-wide meetings** (docs/calendar.md §6.5). A meeting that invites everyone in a space has the
+space's members group as its chat: the server refuses such a meeting from an organizer who isn't a
+member of the space or is its guest, and refuses outsiders, guests and e-mail invitees next to the
+space. Member devices show it only while the signed roster vouches for the organizer and (where the
+device is in the group) the organizer is a member of the group; they never found or change the group
+as a meeting chat (no meeting anchor, no invitee list signed into it). So an outsider can't pull a
+space into a group they control, and no guest gets in through a meeting.
+
 **Founding and re-founding.** The device whose request made the members group founds it and publishes
 its group information at once; the server keeps the first group information of epoch 0. A member
 device that finds the group on the server with no group information and no commit (its maker crashed

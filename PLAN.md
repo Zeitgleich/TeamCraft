@@ -135,8 +135,8 @@ Threads are first-class (Slack model), not just quotes.
 | **Do not disturb** (manual, for a duration, or scheduled e.g. 18:00–08:00)     | v1    | Suppresses push; mentions still collected                   |
 | **Appear offline** (invisible)                                                 | v1    |                                                             |
 | **In a call** (automatic)                                                      | v1    |                                                             |
-| **In a meeting** (automatic from CalCraft free/busy)                           | v1    | Needs CalCraft integration                                  |
-| **Out of office** with until-date and optional auto-reply in DMs               | v1.x  | Synced from CalCraft/Keycloak or set manually               |
+| **In a meeting** (automatic from meetings; calendar free/busy later)           | v1    | docs/calendar.md §6.3                                       |
+| **Out of office** with until-date and optional auto-reply in DMs               | v1.x  | From the calendar or Keycloak later, or set manually        |
 | Custom status: emoji + text + expiry ("🌴 Vacation until Mon")                 | v1    | Server-visible (low sensitivity), could be encrypted later  |
 | Last seen                                                                      | v1    | Respect "appear offline"                                    |
 | Working hours + time zone, local time shown in profile and DM header           | v1    | "It's 22:14 for Anna"                                       |
@@ -260,11 +260,14 @@ Video effects pipeline (all on the device, before encoding):
 Shared parts (mask smoothing over time, edge feathering, blur kernel, background scaling) live in
 `teamcraft-media` as WGSL shaders, so all platforms look the same.
 
-## 9. Meetings (CalCraft)
+## 9. Meetings
+
+Meetings are events of TeamCraft's own calendar ([docs/calendar.md](docs/calendar.md)); the CalCraft
+mirror of earlier versions is gone.
 
 | Feature                                                                          | Prio  | Notes                            |
 |----------------------------------------------------------------------------------|-------|----------------------------------|
-| Schedule meeting from TeamCraft (title, time, invitees, recurring)               | v1    | Creates CalDAV event in CalCraft |
+| Schedule meeting from TeamCraft (title, time, invitees, recurring)               | v1    | The calendar's editor            |
 | Invitations by email (iMIP + `.ics` + join link)                                 | v1    |                                  |
 | RSVP handling (accept/decline shows in TeamCraft)                                | v1    |                                  |
 | Join link for externals, browser join, lobby, host admits                        | v1    |                                  |
@@ -272,12 +275,12 @@ Shared parts (mask smoothing over time, edge feathering, blur kernel, background
 | Instant meeting ("Meet now") with shareable link                                 | v1    |                                  |
 | Host controls: mute all, remove, lock, end for everyone                          | v1    |                                  |
 | Meetings created in any CalDAV client (special property or "add TeamCraft link") | v1.x  |                                  |
-| Calendar view inside TeamCraft (embed CalCraft)                                  | v1.x  |                                  |
+| Calendar view inside TeamCraft                                                   | v1.x  | docs/calendar.md                 |
 | "In a meeting" status from calendar                                              | v1    |                                  |
 | Breakout rooms                                                                   | later |                                  |
 | Webinar mode (many viewers, few speakers)                                        | later |                                  |
 
-Server sees: meeting title, time, invitees (they are in CalDAV and email anyway). Meeting chat and media
+Server sees: meeting title, time, invitees (they are in the e-mails anyway). Meeting chat and media
 are encrypted.
 
 ## 10. Telephony and AI hotline
@@ -376,7 +379,7 @@ channel scope. Role and scheme assignments are signed like admin actions ([docs/
 | Built-in slash commands: `/away` `/online` `/dnd` `/offline` `/status`, `/topic` `/purpose` `/rename`, `/join` `/open` `/leave` `/kick`, `/invite`, `/msg` `/groupmsg`, `/mute`, `/me` `/shrug` `/code`, `/search`, `/settings`, `/shortcuts`, `/help`, `/remind`, `/meet` | v1    | All run client-side                      |
 | Interactive messages for bots (buttons, menus, cards)                                                                                                                                                                                                                      | v1.x  | Used by the `#hotline` bot ("Take call") |
 | Webhook display name + icon override                                                                                                                                                                                                                                       | v1.x  |                                          |
-| CalCraft integration                                                                                                                                                                                                                                                       | v1    |                                          |
+| Calendar and CalDAV access (docs/calendar.md)                                                                                                                                                                                                                              | v1    |                                          |
 
 ## 15. Clients
 
@@ -408,7 +411,7 @@ Each milestone ends with something usable. M0–M10 make up v1.
 | **M4**  | Desktop + web client v0                 | Leptos UI: sidebar, conversations, composer, threads, reactions, edits, files, search (shared encrypted index segments), desktop notifications                                                                 |
 | **M5**  | Threads, status, notifications complete | Threads inbox, DND/OOO/custom status, notification rules, priority/acknowledgement, Web Push                                                                                                                   |
 | **M6**  | Calls                                   | WebTransport SFU, Opus, DAVE, 1:1 and group calls, huddles, screen share, video effects (blur, backgrounds)                                                                                                    |
-| **M7**  | Meetings                                | CalCraft integration, iMIP invites, browser guest join with lobby, meeting chat, "in a meeting" status                                                                                                         |
+| **M7**  | Meetings                                | Meetings as calendar events, iMIP invites, browser guest join with lobby, meeting chat, "in a meeting" status                                                                                                  |
 | **M8**  | Mobile                                  | Android + iOS shells: chat, E2EE push (NSE / FCM / UnifiedPush), calls (CallKit / Jetpack Telecom), Android Auto, CarPlay                                                                                      |
 | **M9**  | Admin, guests, integration channels     | Admin panel, deprovisioning, audit log, guest expiry, retention, `teamcraft-bridge` + incoming webhooks, log view                                                                                              |
 | **M10** | Company rollout (v1)                    | Hardening, fuzzing, external security review, packaging (dmg, Flatpak/AppImage/rpm/deb, App Store, Play Store closed testing), migration guide                                                                 |

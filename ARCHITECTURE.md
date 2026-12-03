@@ -15,7 +15,8 @@ limit – see §1.1 for scale targets.
 - **E2EE that users don't notice** (WhatsApp/Threema-level usability)
 - Spaces (projects) with channels, DMs, group DMs, threads
 - Presence and status (online, away, DND, in a call, in a meeting, out of office, custom status)
-- 1:1 calls, group calls, scheduled meetings with e-mail invitations (iMIP) via CalCraft (CalDAV)
+- 1:1 calls, group calls, scheduled meetings with e-mail invitations (iMIP), and calendars
+  ([docs/calendar.md](docs/calendar.md))
 - Login via OIDC (reference setup: Keycloak); optional local accounts
 - External guests who only see the spaces/channels they were invited to and cannot search the directory
 - Clients: macOS, Linux, web, iOS, Android
@@ -69,7 +70,7 @@ The server is **honest-but-curious, possibly compromised**:
 |---------------------------------------------------------------------------------|---------------------------------------------|
 | Who exists, who is in which channel/call, when messages are sent, message sizes | Message text, attachments, reactions, edits |
 | Encrypted blobs, RTP headers, audio levels (for speaker detection)              | Audio/video frames                          |
-| Calendar data in CalCraft, invitation e-mails                                   | — (e-mail and CalDAV are not E2EE)          |
+| Meeting records, invitation e-mails, calendars made server-readable for CalDAV  | Encrypted calendars (docs/calendar.md §5.3) |
 
 A malicious server could try to inject its own device keys for a user (MITM). Mitigation:
 device cross-signing by the user's identity key, identity-key change warnings and optional
@@ -97,9 +98,9 @@ Google nor a gateway can read or forge them; a malicious gateway can only drop, 
 ```
                          OIDC provider (separate server)
                                   ▲
-┌──────────────┐  HTTPS / WSS  ┌──┴─────────────────┐  CalDAV  ┌──────────┐
-│ Desktop      │──────────────▶│  teamcraft-server  │─────────▶│ CalCraft │
-│ (Tauri)      │               │  REST API, gateway │          └──────────┘
+┌──────────────┐  HTTPS / WSS  ┌──┴─────────────────┐  CalDAV (/dav/, server-readable
+│ Desktop      │──────────────▶│  teamcraft-server  │◀──────── calendars, calendar tools)
+│ (Tauri)      │               │  REST API, gateway │
 ├──────────────┤               │  auth, permissions │  SMTP
 │ Web (WASM)   │               │  MLS delivery, push│─────────▶ e-mail (iMIP invites)
 ├──────────────┤               └──┬──────────┬──────┘
@@ -115,7 +116,7 @@ Clients ⇄ S3 (any provider) via presigned URLs: encrypted attachments, key bag
 
 Binaries:
 
-- **`teamcraft-server`** – REST API, real-time gateway (WebSocket), auth, permissions, MLS delivery service, CalCraft/SMTP integration. Starts as a single process (no Redis/NATS); stateless enough to run several instances behind a load balancer later.
+- **`teamcraft-server`** – REST API, real-time gateway (WebSocket), auth, permissions, MLS delivery service, calendars and CalDAV access, SMTP integration. Starts as a single process (no Redis/NATS); stateless enough to run several instances behind a load balancer later.
 - **`teamcraft-bridge`** – optional, runs next to log/webhook sources: encrypts their output into integration channels.
 - **`teamcraft-recorder`** – optional recorder bot, runs on a host the organization trusts: a call participant (bot account and device) that records the calls of the conversations it is a member of and posts the recordings, encrypted, into them. Off by default, owner-signed policy, visible to everyone in the call (e2ee.md §8.3, #2273).
 - **`teamcraft-notetaker`** – optional AI notetaker, runs on a host the organization trusts: a call participant (bot account and device) that people ask into a call; it sends the call's audio to OpenRouter for transcription and posts a summary. Off by default, owner-signed policy, visible to everyone in the call (e2ee.md §8.2).
@@ -304,7 +305,8 @@ guest  = "external"
   user is automatic). An automatic away (idle device, workspace away timeout) ends with the next
   activity; a manual status stays until its end or until the user picks another one
   (docs/gateway.md, "Presence").
-- "In a meeting" comes from CalCraft free/busy; "in a call" from the SFU roster.
+- "In a meeting" comes from meeting records (busy records of the calendars later,
+  [docs/calendar.md](docs/calendar.md) §6.3); "in a call" from the SFU roster.
 - Presence also drives push routing (no phone push while the desktop is active).
 - **Last seen**: the server stores when a user's devices last stopped being active (`users.last_seen_at`)
   and returns it in `GET /presence` only while the user is offline, never for somebody who appears
@@ -599,15 +601,15 @@ The same approach Fluxer announced for its new voice system (see https://fluxer.
 - Codecs: Opus (audio, 48 kHz, DTX, in-band FEC planned for the measured uplink loss, §6.5); video H.264 everywhere, AV1 for detail screen shares where sender and every viewer support it (negotiated, see "Video codecs" above).
 - The server tells the SFU directly who may join which call (roster + short-lived join tokens); clients never decide that.
 
-### 6.4 Meetings with CalCraft
+### 6.4 Meetings
 
-1. User schedules a meeting in TeamCraft (or in a CalDAV client).
-2. `teamcraft-server` creates the event in the organizer's CalCraft calendar via CalDAV, with the join link in `LOCATION`/`URL`/description.
+1. User schedules a meeting in TeamCraft's calendar editor; the meeting record (call, chat, invitees) and the calendar event are linked ([docs/calendar.md](docs/calendar.md) §6).
+2. The apps show it in the organizer's and the invitees' calendars; the server writes no calendar of its own.
 3. Invitations go out by e-mail as iMIP (RFC 6047): `text/calendar; method=REQUEST` + `.ics` attachment + join link. SMTP via `lettre`.
 4. External invitees get a signed join token in their link → browser client → lobby → host admits → joins the DAVE group as "unverified guest".
-5. RSVPs (`method=REPLY`) are processed by CalCraft / an inbox handler and shown in TeamCraft.
+5. RSVPs (`method=REPLY`) are processed by an inbox handler and shown in TeamCraft.
 
-The meeting title, time and invitee list are **not** E2EE (they live in CalDAV and e-mail). Meeting chat is.
+The meeting title, time and invitee list are **not** E2EE (they are in the e-mails; the apps mark meeting events as not E2EE). Meeting chat is.
 
 ### 6.5 Mobile networks and lost connections
 
@@ -1449,7 +1451,7 @@ when their milestone starts.
 | `crates/teamcraft-ops`         | lib    | no   | Helpers of the server binaries: container health probe (`healthcheck` subcommand), graceful shutdown signal                                   |
 | `crates/teamcraft-core`        | lib    | yes  | Client state, sync, local store (SQLCipher), search (tantivy + shared encrypted segments), notification rules                                 |
 | `crates/teamcraft-ffi`         | lib    | no   | UniFFI bindings of `teamcraft-core` for Swift and Kotlin                                                                                      |
-| `crates/teamcraft-server`      | bin    | no   | REST API, gateway, auth, permissions, presence, MLS delivery, push, CalCraft/SMTP                                                             |
+| `crates/teamcraft-server`      | bin    | no   | REST API, gateway, auth, permissions, presence, MLS delivery, push, calendars, CalDAV, SMTP                                                    |
 | `crates/teamcraft-sfu`         | bin    | no   | WebTransport SFU                                                                                                                              |
 | `crates/teamcraft-vault`       | bin    | no   | Optional trusted vault node: compliance archive, file text extraction                                                                         |
 | `crates/teamcraft-bridge`      | bin    | no   | Integration bridge: local webhooks/log ingestion → E2EE messages, builds index segments                                                       |
