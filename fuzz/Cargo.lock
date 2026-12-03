@@ -5567,7 +5567,7 @@ name = "teamcraft-client-api"
 version = "1.0.48"
 dependencies = [
  "base64 0.23.1",
- "jiff 1.0.1",
+ "jiff",
  "js-sys",
  "oauth2",
  "psl",
@@ -5678,7 +5678,7 @@ name = "teamcraft-fuzz"
 version = "0.0.0"
 dependencies = [
  "arbitrary",
- "jiff 1.0.1",
+ "jiff",
  "libfuzzer-sys",
  "serde",
  "serde_json",
