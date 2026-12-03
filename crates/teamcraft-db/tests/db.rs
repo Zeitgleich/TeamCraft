@@ -1852,3 +1852,98 @@ mod calendars {
     assert_eq!(again.revision, 3);
   }
 }
+
+mod calendar_access {
+  use teamcraft_proto::CalendarAccessReach;
+
+  use super::*;
+
+  /// Migration 0135: an app password made for a list of calendars reaches every shared calendar
+  /// now and lives on without its list; a subscribe link keeps its calendar; the name an app passed
+  /// for a personal calendar becomes the calendar's own name for calendar apps.
+  #[tokio::test]
+  async fn old_app_passwords_reach_every_shared_calendar() {
+    let Some(test_db) = TestDatabase::create_migrated_to(130).await else {
+      return;
+    };
+    let db = &test_db.db;
+    let ids = SnowflakeGenerator::new(1).unwrap();
+    let alice = db
+      .upsert_oidc_user(&identity("a", "Alice"), ids.next_id().unwrap())
+      .await
+      .unwrap()
+      .id;
+    let calendar: i64 = 501;
+    sqlx::query(
+      "INSERT INTO calendars (id, kind, owner_user_id, protection, details_key_id, details_ciphertext, created_by)
+       VALUES ($1, 'personal', $2, 'server_readable', '\\x01', '\\x02', $2)",
+    )
+    .bind(calendar)
+    .bind(alice.snowflake().get())
+    .execute(&test_db.pool)
+    .await
+    .unwrap();
+    for (token, kind, access) in [
+      (601_i64, "app_password", "read_write"),
+      (602, "subscribe_link", "read"),
+    ] {
+      sqlx::query(
+        "INSERT INTO calendar_access_tokens (id, user_id, kind, name, access, token_hash)
+         VALUES ($1, $2, $3, 'Laptop', $4, $5)",
+      )
+      .bind(token)
+      .bind(alice.snowflake().get())
+      .bind(kind)
+      .bind(access)
+      .bind(vec![u8::try_from(token % 200).unwrap(); 32])
+      .execute(&test_db.pool)
+      .await
+      .unwrap();
+      sqlx::query(
+        "INSERT INTO calendar_access_scopes (token_id, calendar_id, display_name) VALUES ($1, $2, 'Holidays')",
+      )
+      .bind(token)
+      .bind(calendar)
+      .execute(&test_db.pool)
+      .await
+      .unwrap();
+    }
+
+    db.migrate().await.unwrap();
+
+    let tokens = db.list_calendar_access(alice).await.unwrap();
+    let reaches: Vec<(String, CalendarAccessReach)> = tokens
+      .iter()
+      .map(|token| (token.kind.as_str().to_owned(), token.reach.clone()))
+      .collect();
+    let calendar_id = calendar.to_string().parse().unwrap();
+    assert_eq!(
+      reaches,
+      vec![
+        (
+          "subscribe_link".to_owned(),
+          CalendarAccessReach::Selected {
+            calendars: vec![calendar_id]
+          }
+        ),
+        ("app_password".to_owned(), CalendarAccessReach::AllShared),
+      ]
+    );
+    let stored = db.get_calendar(calendar_id).await.unwrap().unwrap();
+    assert_eq!(stored.maybe_dav_name.as_deref(), Some("Holidays"));
+    let shared = db.list_shared_calendars_for_user(alice).await.unwrap();
+    assert_eq!(shared.len(), 1);
+
+    // Deleting the calendar takes the link with it; the app password stays, reaching nothing.
+    db.delete_calendar(calendar_id).await.unwrap();
+    let left: Vec<CalendarAccessReach> = db
+      .list_calendar_access(alice)
+      .await
+      .unwrap()
+      .into_iter()
+      .map(|token| token.reach)
+      .collect();
+    assert_eq!(left, vec![CalendarAccessReach::AllShared]);
+    test_db.drop_database().await;
+  }
+}

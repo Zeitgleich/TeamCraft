@@ -66,6 +66,7 @@ impl AdminLive {
       maybe_anchor: None,
       maybe_edit_rule: None,
       maybe_is_archived: Some(is_archived),
+      maybe_dav_name: None,
     };
     if let Ok(body) = serde_json::to_string(&request) {
       self.send_stored(

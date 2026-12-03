@@ -347,10 +347,10 @@ async fn subscribe(state: &AppState, method: &Method, secret: &str) -> Result<Re
     return Err(DavError::NotFound);
   };
   caldav::ensure_served(state)?;
-  let Some(scope) = caller.access.scopes.first() else {
+  let Some(calendar_id) = caller.access.reach.selected().first().copied() else {
     return Err(DavError::NotFound);
   };
-  let calendar = caldav::calendar(state, &caller, scope.calendar_id).await?;
+  let calendar = caldav::calendar(state, &caller, calendar_id).await?;
   let text = caldav::whole_calendar(state, &calendar.calendar, Timestamp::now()).await?;
   Ok(calendar_response(
     StatusCode::OK,

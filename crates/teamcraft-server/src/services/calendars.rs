@@ -21,10 +21,11 @@ use teamcraft_proto::{
   CalendarObjectWriteResponse, CalendarOccurrenceKey, CalendarPayload, CalendarProtection, CalendarResponse,
   CalendarSyncToken, ConversationId, CreatePersonalCalendarRequest, CreateTeamCalendarRequest,
   DEFAULT_CALENDAR_PAGE_SIZE, DeleteCalendarObjectRequest, DeviceId, GatewayEvent, ListCalendarObjectsQuery,
-  ListCalendarObjectsResponse, ListCalendarsResponse, MAX_CALENDAR_ANCHOR_BYTES, MAX_CALENDAR_PAGE_SIZE,
-  MAX_CALENDAR_PROTECTION_RECORD_BYTES, MAX_SEALED_CALENDAR_DETAILS_BYTES, Permission,
-  PutCalendarObjectRequest, SealedCalendarPayload, SetCalendarProtectionRequest, SpaceId,
-  SpaceMembersGroupResponse, SpaceRole, UpdateCalendarRequest, UserId, UserKind, is_brand_hex_color,
+  ListCalendarObjectsResponse, ListCalendarsResponse, MAX_CALENDAR_ACCESS_NAME_CHARS,
+  MAX_CALENDAR_ANCHOR_BYTES, MAX_CALENDAR_PAGE_SIZE, MAX_CALENDAR_PROTECTION_RECORD_BYTES,
+  MAX_SEALED_CALENDAR_DETAILS_BYTES, Permission, PutCalendarObjectRequest, SealedCalendarPayload,
+  SetCalendarProtectionRequest, SpaceId, SpaceMembersGroupResponse, SpaceRole, UpdateCalendarRequest, UserId,
+  UserKind, is_brand_hex_color,
 };
 use time::OffsetDateTime;
 
@@ -361,7 +362,9 @@ pub async fn update_calendar(
     }
     check_edit_rule(rule)?;
   }
+  let maybe_dav_name = checked_dav_name(&calendar.scope, request.maybe_dav_name.as_deref())?;
   let changes = CalendarChanges {
+    maybe_dav_name: maybe_dav_name.as_deref(),
     maybe_details,
     maybe_anchor: request.maybe_anchor.as_ref().map(|anchor| anchor.as_slice()),
     maybe_edit_rule: request.maybe_edit_rule.as_ref(),
@@ -522,10 +525,12 @@ pub async fn set_calendar_protection(
   if i64::try_from(request.counter).is_err() {
     return Err(ApiError::InvalidRequest("counter is out of range".into()));
   }
+  let maybe_dav_name = checked_dav_name(&calendar.scope, request.maybe_dav_name.as_deref())?;
   let switch = ProtectionSwitch {
     protection: &request.protection,
     counter: request.counter,
     maybe_record,
+    maybe_dav_name: maybe_dav_name.as_deref(),
   };
   match state.database.set_calendar_protection(id, &switch).await? {
     ProtectionOutcome::Switched => {
@@ -647,6 +652,19 @@ pub async fn prune_tombstones(state: &AppState, now: OffsetDateTime) -> Result<u
 /// Whether `user` reads and writes the calendar's objects: its owner (personal), or a member of
 /// the space who isn't a guest (team). The one rule of §4.1, §4.2 for objects, also for CalDAV
 /// tokens (which carry the account, not a role).
+/// The name calendar apps show for a personal calendar shared with them (docs/calendar.md §7.2),
+/// checked like a name; other calendars' names are plain already, so theirs is dropped.
+fn checked_dav_name(scope: &CalendarScope, maybe_name: Option<&str>) -> Result<Option<String>, ApiError> {
+  match (scope, maybe_name) {
+    (CalendarScope::Personal(_), Some(name)) => Ok(Some(validate_name(
+      name,
+      "dav_name",
+      MAX_CALENDAR_ACCESS_NAME_CHARS,
+    )?)),
+    _ => Ok(None),
+  }
+}
+
 pub(crate) async fn user_may_use(
   state: &AppState,
   user: &User,

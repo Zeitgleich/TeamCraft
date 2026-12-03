@@ -203,7 +203,7 @@ async fn switch(peer: &mut Peer, calendar: CalendarId, is_readable: bool) {
   assert_eq!(
     peer
       .client
-      .switch_calendar_protection(calendar, is_readable)
+      .switch_calendar_protection(calendar, is_readable, None)
       .await
       .unwrap(),
     ProtectionSwitchOutcome::Switched

@@ -212,6 +212,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       maybe_anchor: Some(self.sign_team_anchor(&calendar, &name, &calendar.edit_rule, 1)?),
       maybe_edit_rule: None,
       maybe_is_archived: None,
+      maybe_dav_name: None,
     };
     let anchored = self.api.update_calendar(calendar.id, &request).await?;
     self.store.delete(Table::SyncState, &pending_key(calendar.id))?;

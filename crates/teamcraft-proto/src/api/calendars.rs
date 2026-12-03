@@ -296,6 +296,10 @@ pub struct UpdateCalendarRequest {
   pub maybe_edit_rule: Option<CalendarEditRule>,
   #[serde(rename = "is_archived", default, skip_serializing_if = "Option::is_none")]
   pub maybe_is_archived: Option<bool>,
+  /// A personal calendar shared with other apps: its new name as calendar apps show it (its own
+  /// name is sealed). Ignored for other calendars.
+  #[serde(rename = "dav_name", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_dav_name: Option<String>,
 }
 
 /// `PUT /api/v1/calendars/{id}/objects/{event_id}`: writes an object if the stored revision is
@@ -338,6 +342,10 @@ pub struct SetCalendarProtectionRequest {
   /// calendar's switch is a commit of its group; this request only mirrors it.
   #[serde(rename = "signed_record", default, skip_serializing_if = "Option::is_none")]
   pub maybe_signed_record: Option<Base64Bytes>,
+  /// A personal calendar switched to `ServerReadable`: the plain name calendar apps show for it
+  /// (its own name is sealed; docs/calendar.md §7.2). A switch to encrypted drops the stored one.
+  #[serde(rename = "dav_name", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_dav_name: Option<String>,
 }
 
 /// The stored object after a write, and where the calendar stands with it.

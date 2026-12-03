@@ -1652,6 +1652,7 @@ admin-calendars-access-calendars = { $count ->
     [one] { $count } calendar
    *[other] { $count } calendars
 }
+admin-calendars-access-all-shared = All shared calendars
 admin-calendars-access-last-used = last used { $when }
 admin-calendars-access-never-used = never used
 admin-calendars-access-revoke = Revoke…

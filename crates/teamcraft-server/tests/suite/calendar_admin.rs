@@ -132,7 +132,7 @@ async fn server_admins_see_and_revoke_a_persons_caldav_access() {
     .post(
       &scene.carol,
       "/me/calendar-access/app-passwords",
-      json!({"name": "Laptop", "mode": "read", "calendars": [{"calendar_id": readable.id()}]}),
+      json!({"name": "Laptop", "mode": "read", "reach": {"kind": "selected", "calendars": [readable.id()]}}),
     )
     .await;
   assert_eq!(created.status, StatusCode::OK, "{}", created.body);
@@ -335,7 +335,8 @@ async fn the_free_busy_and_caldav_limits_are_runtime_settings() {
     )
     .await;
   let calendar = readable.id();
-  let body = json!({"name": "Laptop", "mode": "read", "calendars": [{"calendar_id": calendar}]});
+  let body =
+    json!({"name": "Laptop", "mode": "read", "reach": {"kind": "selected", "calendars": [calendar]}});
   let first = app
     .post(&scene.carol, "/me/calendar-access/app-passwords", body.clone())
     .await;

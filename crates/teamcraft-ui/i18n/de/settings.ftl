@@ -620,12 +620,13 @@ settings-device-others = Andere Geräte
 settings-device-active-now = Gerade aktiv
 settings-device-no-others = Du bist nur auf diesem Gerät angemeldet.
 settings-app-passwords = App-Passwörter
-settings-app-passwords-hint = Passwörter und Links, die du für Kalender-Apps erstellt hast. Jedes erreicht nur die Kalender, die es nennt; widerrufe die, die du nicht mehr brauchst.
+settings-app-passwords-hint = Passwörter und Links, die du für Kalender-Apps erstellt hast. Ein Passwort zeigt alle Kalender, die du für andere Apps freigibst, oder nur die gewählten. Widerrufe die, die du nicht mehr brauchst.
 settings-app-passwords-loading = App-Passwörter werden geladen …
 settings-app-passwords-failed = Die App-Passwörter ließen sich nicht laden.
 settings-app-passwords-empty = Du hast noch keine Kalender-App verbunden.
 settings-app-passwords-password = App-Passwort
 settings-app-passwords-link = Abo-Link
+settings-app-passwords-all-shared = Alle freigegebenen Kalender
 settings-app-passwords-calendars = { $count ->
     [one] Ein Kalender
    *[other] { $count } Kalender

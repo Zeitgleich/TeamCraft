@@ -37,8 +37,8 @@ use teamcraft_proto::{
   Base64Bytes, CalendarChangesQuery, CalendarDetails, CalendarEditRule, CalendarEntryKind, CalendarEventId,
   CalendarId, CalendarKind, CalendarObjectResponse, CalendarPayload, CalendarProtection, CalendarResponse,
   CalendarSyncToken, CreatePersonalCalendarRequest, CreateTeamCalendarRequest, DeviceId, ErrorCode,
-  IdempotencyKey, ListCalendarObjectsQuery, SetCalendarProtectionRequest, SpaceId, UpdateCalendarRequest,
-  UserId,
+  IdempotencyKey, ListCalendarObjectsQuery, MAX_CALENDAR_ACCESS_NAME_CHARS, SetCalendarProtectionRequest,
+  SpaceId, UpdateCalendarRequest, UserId,
 };
 
 use super::calendar_anchors::AnchorVerdict;
@@ -428,6 +428,17 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         maybe_anchor,
         maybe_edit_rule: (is_team && is_rule_change).then_some(new_rule),
         maybe_is_archived: changes.maybe_is_archived,
+        // A personal calendar shared with other apps: they show the new name too (§7.2).
+        maybe_dav_name: (!is_team
+          && changes.maybe_name.is_some()
+          && stored.server.protection == CalendarProtection::ServerReadable)
+          .then(|| {
+            new_name
+              .chars()
+              .take(MAX_CALENDAR_ACCESS_NAME_CHARS)
+              .collect::<String>()
+          })
+          .filter(|name| !name.is_empty()),
       };
       match self.api.update_calendar(calendar, &request).await {
         Ok(server) => {
@@ -462,11 +473,14 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   /// personal calendar's switch is a record this device signs; a team calendar's a commit of its
   /// members group, mirrored to the server. Switching to readable is the user's confirmation on
   /// this device (the UI asked: the whole history goes up readable). The history goes up again in
-  /// the new form through the outbox.
+  /// the new form through the outbox. `maybe_shared_name` is the name calendar apps show for a
+  /// personal calendar switched to readable (its own is sealed; docs/calendar.md §7.2); without one
+  /// its own name goes along.
   pub async fn switch_calendar_protection(
     &mut self,
     calendar: CalendarId,
     is_readable: bool,
+    maybe_shared_name: Option<&str>,
   ) -> Result<ProtectionSwitchOutcome, CoreError> {
     let stored = self.known_calendar(calendar)?;
     let is_team = stored.server.kind.is_group();
@@ -481,7 +495,18 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     let outcome = if is_team {
       self.switch_team_protection(stored, protection).await?
     } else {
-      self.switch_personal_protection(stored, protection).await?
+      let maybe_dav_name = is_readable
+        .then(|| {
+          maybe_shared_name
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map_or_else(|| stored.name().trim().to_owned(), str::to_owned)
+        })
+        .filter(|name| !name.is_empty())
+        .map(|name| name.chars().take(MAX_CALENDAR_ACCESS_NAME_CHARS).collect());
+      self
+        .switch_personal_protection(stored, protection, maybe_dav_name)
+        .await?
     };
     if outcome == ProtectionSwitchOutcome::Switched {
       self.requeue_history(calendar)?;
@@ -1514,12 +1539,16 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     &mut self,
     mut calendar: StoredCalendar,
     protection: CryptoProtection,
+    maybe_dav_name: Option<String>,
   ) -> Result<ProtectionSwitchOutcome, CoreError> {
     let is_readable = protection == CryptoProtection::ServerReadable;
     let (held_readable, held_counter) = self.verified_protection(&calendar)?;
     if held_readable == is_readable && calendar.maybe_seen_switch.is_some() {
       if is_readable && !calendar.may_upload_plaintext() {
         self.confirm_calendar_readable(calendar.server.id)?;
+      }
+      if is_readable {
+        self.restate_dav_name(&calendar, maybe_dav_name).await?;
       }
       return Ok(ProtectionSwitchOutcome::Unchanged);
     }
@@ -1538,6 +1567,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       protection: wire_protection(protection),
       counter,
       maybe_signed_record: Some(Base64Bytes::new(switch.to_bytes()?)),
+      maybe_dav_name,
     };
     let server = self
       .api
@@ -1555,6 +1585,31 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       data.note_calendar_protection(&calendar_key, CalendarProtectionFloor { counter, is_readable })
     })?;
     Ok(ProtectionSwitchOutcome::Switched)
+  }
+
+  /// Shares a personal calendar again that is shared already: the server's stored switch once more
+  /// (it changes nothing), with the name calendar apps show, so a calendar shared before the name
+  /// went along gets one.
+  async fn restate_dav_name(
+    &mut self,
+    calendar: &StoredCalendar,
+    maybe_dav_name: Option<String>,
+  ) -> Result<(), CoreError> {
+    let (Some(dav_name), Some(record)) = (maybe_dav_name, calendar.server.maybe_protection_record.clone())
+    else {
+      return Ok(());
+    };
+    let request = SetCalendarProtectionRequest {
+      protection: calendar.server.protection.clone(),
+      counter: calendar.server.protection_counter,
+      maybe_signed_record: Some(record),
+      maybe_dav_name: Some(dav_name),
+    };
+    self
+      .api
+      .set_calendar_protection(calendar.server.id, &request)
+      .await?;
+    Ok(())
   }
 
   async fn switch_team_protection(
@@ -1591,6 +1646,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       protection: wire_protection(protection),
       counter,
       maybe_signed_record: None,
+      maybe_dav_name: None,
     };
     calendar.server = self
       .api

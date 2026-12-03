@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, kind, owner_user_id, space_id, conversation_id, protection, protection_counter, protection_record, name, color, details_key_id,\n         details_epoch, details_ciphertext, anchor, edit_rule, is_default, archived_at, version, change_seq, pruned_seq,\n         object_count, created_at\n       FROM calendars\n       WHERE owner_user_id = $1\n          OR space_id IN (SELECT space_id FROM space_members WHERE user_id = $1 AND role <> 'guest')\n          OR (kind = 'workspace' AND EXISTS (SELECT 1 FROM users WHERE id = $1 AND kind = 'member'))\n       ORDER BY id",
+  "query": "UPDATE calendars SET\n         name = CASE WHEN $3 THEN $4 ELSE name END,\n         color = CASE WHEN $3 THEN $5 ELSE color END,\n         details_key_id = CASE WHEN $3 THEN $6 ELSE details_key_id END,\n         details_epoch = CASE WHEN $3 THEN $7 ELSE details_epoch END,\n         details_ciphertext = CASE WHEN $3 THEN $8 ELSE details_ciphertext END,\n         anchor = COALESCE($9, anchor),\n         edit_rule = COALESCE($11, edit_rule),\n         dav_name = CASE WHEN protection = 'server_readable' THEN COALESCE($12, dav_name) ELSE dav_name END,\n         archived_at = CASE\n           WHEN $10::boolean IS NULL THEN archived_at\n           WHEN $10 THEN COALESCE(archived_at, now())\n           ELSE NULL END,\n         version = version + 1,\n         updated_at = now()\n       WHERE id = $1 AND version = $2\n       RETURNING id, kind, owner_user_id, space_id, conversation_id, protection, protection_counter, protection_record, name, color, details_key_id,\n         details_epoch, details_ciphertext, anchor, edit_rule, is_default, archived_at, version, change_seq, pruned_seq,\n         object_count, created_at, dav_name",
   "describe": {
     "columns": [
       {
@@ -244,11 +244,33 @@
             "name": "created_at"
           }
         }
+      },
+      {
+        "ordinal": 22,
+        "name": "dav_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "calendars",
+            "name": "dav_name"
+          }
+        }
       }
     ],
     "parameters": {
       "Left": [
-        "Int8"
+        "Int8",
+        "Int8",
+        "Bool",
+        "Text",
+        "Text",
+        "Bytea",
+        "Int8",
+        "Bytea",
+        "Bytea",
+        "Bool",
+        "Text",
+        "Text"
       ]
     },
     "nullable": [
@@ -273,8 +295,9 @@
       false,
       false,
       false,
-      false
+      false,
+      true
     ]
   },
-  "hash": "7afec2dd39471ecb153fe734d3e23e8732c2c68fd8ae07e17803a6b9b7632ffc"
+  "hash": "241b3e2107ff44f215877fbab4aabd1fe31e8d4c565b57d3089a12641aec75e0"
 }

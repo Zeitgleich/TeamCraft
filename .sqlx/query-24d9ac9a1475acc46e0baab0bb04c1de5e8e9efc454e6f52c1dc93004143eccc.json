@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, user_id, kind, name, access, created_at, last_used_at FROM calendar_access_tokens\n       WHERE id = $1 AND user_id = $2 FOR UPDATE",
+  "query": "SELECT id, user_id, kind, name, access, reach, created_at, last_used_at FROM calendar_access_tokens\n       WHERE id = $1 AND user_id = $2 FOR UPDATE",
   "describe": {
     "columns": [
       {
@@ -60,6 +60,17 @@
       },
       {
         "ordinal": 5,
+        "name": "reach",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "calendar_access_tokens",
+            "name": "reach"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -70,7 +81,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 7,
         "name": "last_used_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -94,8 +105,9 @@
       false,
       false,
       false,
+      false,
       true
     ]
   },
-  "hash": "30c8ebcfaf6678e9c7b86e34886b0fb625970c302473e1053331f854beec469b"
+  "hash": "24d9ac9a1475acc46e0baab0bb04c1de5e8e9efc454e6f52c1dc93004143eccc"
 }

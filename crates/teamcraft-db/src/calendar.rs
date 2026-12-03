@@ -47,6 +47,9 @@ pub struct StoredCalendar {
   pub pruned_seq: u64,
   pub object_count: u32,
   pub created_at: OffsetDateTime,
+  /// The plain name calendar apps show for a personal calendar shared with them (its own name is
+  /// sealed), stored by the device that shared it; `None` while it is encrypted.
+  pub maybe_dav_name: Option<String>,
 }
 
 /// Whose calendar it is.
@@ -120,6 +123,9 @@ pub struct CalendarChanges<'a> {
   pub maybe_anchor: Option<&'a [u8]>,
   pub maybe_edit_rule: Option<&'a CalendarEditRule>,
   pub maybe_is_archived: Option<bool>,
+  /// A personal calendar's new plain name for calendar apps, kept only while it is shared with
+  /// them (`ServerReadable`).
+  pub maybe_dav_name: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,6 +142,9 @@ pub struct ProtectionSwitch<'a> {
   pub counter: u64,
   /// A personal calendar's signed record, opaque here.
   pub maybe_record: Option<&'a [u8]>,
+  /// The plain name calendar apps show for a personal calendar switched to readable; a switch to
+  /// encrypted drops the stored one.
+  pub maybe_dav_name: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -247,6 +256,7 @@ struct CalendarRow {
   pruned_seq: i64,
   object_count: i32,
   created_at: OffsetDateTime,
+  dav_name: Option<String>,
 }
 
 struct ObjectRow {
@@ -380,7 +390,7 @@ impl Database {
          $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
        RETURNING id, kind, owner_user_id, space_id, conversation_id, protection, protection_counter, protection_record, name, color, details_key_id,
          details_epoch, details_ciphertext, anchor, edit_rule, is_default, archived_at, version, change_seq, pruned_seq,
-         object_count, created_at",
+         object_count, created_at, dav_name",
       to_db(new.id),
       kind.as_str(),
       maybe_owner,
@@ -407,7 +417,7 @@ impl Database {
       CalendarRow,
       "SELECT id, kind, owner_user_id, space_id, conversation_id, protection, protection_counter, protection_record, name, color, details_key_id,
          details_epoch, details_ciphertext, anchor, edit_rule, is_default, archived_at, version, change_seq, pruned_seq,
-         object_count, created_at
+         object_count, created_at, dav_name
        FROM calendars WHERE id = $1",
       to_db(id),
     )
@@ -422,7 +432,7 @@ impl Database {
       CalendarRow,
       "SELECT id, kind, owner_user_id, space_id, conversation_id, protection, protection_counter, protection_record, name, color, details_key_id,
          details_epoch, details_ciphertext, anchor, edit_rule, is_default, archived_at, version, change_seq, pruned_seq,
-         object_count, created_at
+         object_count, created_at, dav_name
        FROM calendars
        WHERE space_id = $1
        ORDER BY id",
@@ -439,7 +449,7 @@ impl Database {
       CalendarRow,
       "SELECT id, kind, owner_user_id, space_id, conversation_id, protection, protection_counter, protection_record, name, color, details_key_id,
          details_epoch, details_ciphertext, anchor, edit_rule, is_default, archived_at, version, change_seq, pruned_seq,
-         object_count, created_at
+         object_count, created_at, dav_name
        FROM calendars
        WHERE kind = 'workspace'
        ORDER BY id",
@@ -457,11 +467,36 @@ impl Database {
       CalendarRow,
       "SELECT id, kind, owner_user_id, space_id, conversation_id, protection, protection_counter, protection_record, name, color, details_key_id,
          details_epoch, details_ciphertext, anchor, edit_rule, is_default, archived_at, version, change_seq, pruned_seq,
-         object_count, created_at
+         object_count, created_at, dav_name
        FROM calendars
        WHERE owner_user_id = $1
           OR space_id IN (SELECT space_id FROM space_members WHERE user_id = $1 AND role <> 'guest')
           OR (kind = 'workspace' AND EXISTS (SELECT 1 FROM users WHERE id = $1 AND kind = 'member'))
+       ORDER BY id",
+      to_db(user),
+    )
+    .fetch_all(self.pool())
+    .await?;
+    rows.into_iter().map(stored_calendar).collect()
+  }
+
+  /// The calendars the user may use that are shared with other apps (`server_readable`): their
+  /// personal ones, the team calendars of spaces they belong to as more than a guest (not for a
+  /// guest account) and, for a member account, the whole-team calendars; oldest first. What an app
+  /// password for every shared calendar reaches (docs/calendar.md §7.2). Bounded like
+  /// [`Self::list_calendars_for_user`].
+  pub async fn list_shared_calendars_for_user(&self, user: UserId) -> Result<Vec<StoredCalendar>, DbError> {
+    let rows = sqlx::query_as!(
+      CalendarRow,
+      "SELECT id, kind, owner_user_id, space_id, conversation_id, protection, protection_counter, protection_record, name, color, details_key_id,
+         details_epoch, details_ciphertext, anchor, edit_rule, is_default, archived_at, version, change_seq, pruned_seq,
+         object_count, created_at, dav_name
+       FROM calendars
+       WHERE protection = 'server_readable'
+         AND (owner_user_id = $1
+           OR (space_id IN (SELECT space_id FROM space_members WHERE user_id = $1 AND role <> 'guest')
+               AND EXISTS (SELECT 1 FROM users WHERE id = $1 AND kind <> 'guest'))
+           OR (kind = 'workspace' AND EXISTS (SELECT 1 FROM users WHERE id = $1 AND kind = 'member')))
        ORDER BY id",
       to_db(user),
     )
@@ -497,6 +532,7 @@ impl Database {
          details_ciphertext = CASE WHEN $3 THEN $8 ELSE details_ciphertext END,
          anchor = COALESCE($9, anchor),
          edit_rule = COALESCE($11, edit_rule),
+         dav_name = CASE WHEN protection = 'server_readable' THEN COALESCE($12, dav_name) ELSE dav_name END,
          archived_at = CASE
            WHEN $10::boolean IS NULL THEN archived_at
            WHEN $10 THEN COALESCE(archived_at, now())
@@ -506,7 +542,7 @@ impl Database {
        WHERE id = $1 AND version = $2
        RETURNING id, kind, owner_user_id, space_id, conversation_id, protection, protection_counter, protection_record, name, color, details_key_id,
          details_epoch, details_ciphertext, anchor, edit_rule, is_default, archived_at, version, change_seq, pruned_seq,
-         object_count, created_at",
+         object_count, created_at, dav_name",
       to_db(id),
       expected,
       has_details,
@@ -518,6 +554,7 @@ impl Database {
       changes.maybe_anchor,
       changes.maybe_is_archived,
       changes.maybe_edit_rule.map(|rule| rule.as_str()),
+      changes.maybe_dav_name,
     )
     .fetch_optional(self.pool())
     .await?;
@@ -554,6 +591,19 @@ impl Database {
       let is_same = counter == current.protection_counter
         && current.protection == switch.protection.as_str()
         && current.protection_record.as_deref() == switch.maybe_record;
+      if is_same && current.protection == CalendarProtection::ServerReadable.as_str() {
+        // The same switch again may bring the name calendar apps show (one shared before it went
+        // along); nothing else changes.
+        sqlx::query!(
+          "UPDATE calendars SET dav_name = COALESCE($2, dav_name) WHERE id = $1",
+          to_db(id),
+          switch.maybe_dav_name,
+        )
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        return Ok(ProtectionOutcome::Unchanged);
+      }
       tx.rollback().await?;
       return Ok(if is_same {
         ProtectionOutcome::Unchanged
@@ -565,12 +615,14 @@ impl Database {
     }
     sqlx::query!(
       "UPDATE calendars SET protection = $2, protection_counter = $3, protection_record = $4,
+         dav_name = CASE WHEN $2 = 'server_readable' THEN COALESCE($5, dav_name) ELSE NULL END,
          version = version + 1, updated_at = now()
        WHERE id = $1",
       to_db(id),
       switch.protection.as_str(),
       counter,
       switch.maybe_record,
+      switch.maybe_dav_name,
     )
     .execute(&mut *tx)
     .await?;
@@ -585,7 +637,7 @@ impl Database {
       "DELETE FROM calendars WHERE id = $1
        RETURNING id, kind, owner_user_id, space_id, conversation_id, protection, protection_counter, protection_record, name, color, details_key_id,
          details_epoch, details_ciphertext, anchor, edit_rule, is_default, archived_at, version, change_seq, pruned_seq,
-         object_count, created_at",
+         object_count, created_at, dav_name",
       to_db(id),
     )
     .fetch_optional(self.pool())
@@ -1039,6 +1091,7 @@ fn stored_calendar(row: CalendarRow) -> Result<StoredCalendar, DbError> {
     object_count: u32::try_from(row.object_count)
       .map_err(|_| DbError::InvalidStoredValue("object count".into()))?,
     created_at: row.created_at,
+    maybe_dav_name: row.dav_name,
   })
 }
 

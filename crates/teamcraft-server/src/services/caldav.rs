@@ -15,8 +15,8 @@ use teamcraft_db::{
   ObjectWriteOutcome, StoredCalendar, StoredCalendarAccess, StoredCalendarObject, User,
 };
 use teamcraft_proto::{
-  CalendarAccessKind, CalendarAccessMode, CalendarCaldavPolicy, CalendarDetails, CalendarEntryKind,
-  CalendarEventId, CalendarId, CalendarOccurrenceKey, CalendarPayload, CalendarProtection,
+  CalendarAccessKind, CalendarAccessMode, CalendarAccessReach, CalendarCaldavPolicy, CalendarDetails,
+  CalendarEntryKind, CalendarEventId, CalendarId, CalendarOccurrenceKey, CalendarPayload, CalendarProtection,
   CalendarSubscribeLinkPolicy, DeviceId, ICalendarText, Id, Snowflake,
 };
 use thiserror::Error;
@@ -39,7 +39,7 @@ const SYNC_ROWS_PER_ANSWER: u32 = 500;
 /// to `max_calendar_payload_bytes`.
 pub const MAX_PUT_BYTES: usize = 1024 * 1024;
 /// The name a calendar has over CalDAV when its own can't be read (a personal calendar's name is
-/// sealed) and the token's maker passed none.
+/// sealed) and the device that shared it stored none.
 const FALLBACK_PERSONAL_NAME: &str = "Calendar";
 
 /// Who a CalDAV request is: an account and the token it came with.
@@ -213,15 +213,35 @@ pub fn ensure_served(state: &AppState) -> Result<(), DavError> {
   }
 }
 
-/// The calendars the token reaches and may be served now.
+/// The calendars the token reaches and may be served now: every calendar the user shares with
+/// other apps right now, or those of the chosen ones that still are.
 pub async fn calendars(state: &AppState, caller: &DavCaller) -> Result<Vec<DavCalendar>, ApiError> {
-  let mut found = Vec::with_capacity(caller.access.scopes.len());
-  for scope in &caller.access.scopes {
-    if let Some(calendar) = servable(state, caller, scope.calendar_id).await? {
-      found.push(calendar);
-    }
+  match &caller.access.reach {
+    CalendarAccessReach::AllShared => {
+      let shared = state
+        .database
+        .list_shared_calendars_for_user(caller.user.id)
+        .await?;
+      let policy = state.policy.get().calendar_caldav.clone();
+      Ok(
+        shared
+          .into_iter()
+          .filter(|calendar| policy_allows(&policy, &calendar.scope))
+          .map(|calendar| dav_calendar(caller, calendar))
+          .collect(),
+      )
+    },
+    CalendarAccessReach::Selected { calendars } => {
+      let mut found = Vec::with_capacity(calendars.len());
+      for id in calendars {
+        if let Some(calendar) = servable(state, caller, *id).await? {
+          found.push(calendar);
+        }
+      }
+      Ok(found)
+    },
+    CalendarAccessReach::Unknown => Ok(Vec::new()),
   }
-  Ok(found)
 }
 
 /// One calendar the token reaches; any other answers not found.
@@ -584,9 +604,14 @@ async fn servable(
   caller: &DavCaller,
   id: CalendarId,
 ) -> Result<Option<DavCalendar>, ApiError> {
-  let Some(scope) = caller.access.scopes.iter().find(|scope| scope.calendar_id == id) else {
-    return Ok(None);
+  let is_reached = match &caller.access.reach {
+    CalendarAccessReach::AllShared => true,
+    CalendarAccessReach::Selected { calendars } => calendars.contains(&id),
+    CalendarAccessReach::Unknown => false,
   };
+  if !is_reached {
+    return Ok(None);
+  }
   let Some(calendar) = state.database.get_calendar(id).await? else {
     return Ok(None);
   };
@@ -596,16 +621,22 @@ async fn servable(
   if !is_servable {
     return Ok(None);
   }
-  let display_name = match (&scope.maybe_display_name, &calendar.details) {
-    (Some(name), _) => name.clone(),
-    (None, CalendarDetails::Plain { name, .. }) if !name.is_empty() => name.clone(),
+  Ok(Some(dav_calendar(caller, calendar)))
+}
+
+/// A servable calendar with the name calendar apps show: a team calendar's plain one, the name the
+/// sharing device stored for a personal one.
+fn dav_calendar(caller: &DavCaller, calendar: StoredCalendar) -> DavCalendar {
+  let display_name = match (&calendar.details, &calendar.maybe_dav_name) {
+    (CalendarDetails::Plain { name, .. }, _) if !name.is_empty() => name.clone(),
+    (_, Some(name)) => name.clone(),
     _ => FALLBACK_PERSONAL_NAME.to_owned(),
   };
-  Ok(Some(DavCalendar {
+  DavCalendar {
     calendar,
     display_name,
     mode: caller.access.mode.clone(),
-  }))
+  }
 }
 
 fn ensure_writable(state: &AppState, caller: &DavCaller, calendar: &DavCalendar) -> Result<(), DavError> {

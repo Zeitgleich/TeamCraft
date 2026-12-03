@@ -357,7 +357,7 @@ async fn every_member_sees_who_made_a_whole_team_calendar_readable() {
   assert_eq!(
     bob
       .client
-      .switch_calendar_protection(calendar, true)
+      .switch_calendar_protection(calendar, true, None)
       .await
       .unwrap(),
     teamcraft_core::client::ProtectionSwitchOutcome::Switched
@@ -383,7 +383,7 @@ async fn every_member_sees_who_made_a_whole_team_calendar_readable() {
 
   bob
     .client
-    .switch_calendar_protection(calendar, false)
+    .switch_calendar_protection(calendar, false, None)
     .await
     .unwrap();
   settle(&mut [&mut alice, &mut bob, &mut carol]).await;

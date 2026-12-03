@@ -1,12 +1,14 @@
 //! App passwords and subscribe links for CalDAV access (docs/calendar.md §7.2), and the resource
 //! names and UIDs of objects CalDAV tools wrote.
 //!
-//! Tokens die with what they reach, by triggers (migration 0119): a calendar switched back to
-//! `encrypted` or deleted leaves every token's scope, losing a space leaves its team calendars, a
-//! token left with no calendar is deleted, and a deactivated account loses all its tokens.
+//! A token reaches every calendar the user shares with other apps (`all_shared`, resolved on each
+//! request) or chosen ones (`selected`, rows in `calendar_access_scopes`). Chosen calendars leave by
+//! triggers (migrations 0119, 0135): a calendar switched back to `encrypted` or deleted leaves every
+//! token's list, losing a space leaves its team calendars, and a token for chosen calendars left with
+//! none is deleted. A deactivated account loses all its tokens.
 
 use teamcraft_proto::{
-  CalendarAccessId, CalendarAccessKind, CalendarAccessMode, CalendarAccessScope, CalendarEventId, CalendarId,
+  CalendarAccessId, CalendarAccessKind, CalendarAccessMode, CalendarAccessReach, CalendarEventId, CalendarId,
   UserId,
 };
 use time::OffsetDateTime;
@@ -17,6 +19,10 @@ use crate::ids::{from_db, to_db};
 
 /// How long a token's last use may be off: a busy tool doesn't write a row on every request.
 const LAST_USED_GRANULARITY_SECONDS: f64 = 300.0;
+/// `reach` of a token for every calendar the user shares with other apps.
+const REACH_ALL_SHARED: &str = "all_shared";
+/// `reach` of a token for chosen calendars.
+const REACH_SELECTED: &str = "selected";
 
 /// An app password or subscribe link as stored (without its hash).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,7 +32,7 @@ pub struct StoredCalendarAccess {
   pub kind: CalendarAccessKind,
   pub name: String,
   pub mode: CalendarAccessMode,
-  pub scopes: Vec<CalendarAccessScope>,
+  pub reach: CalendarAccessReach,
   pub created_at: OffsetDateTime,
   pub maybe_last_used_at: Option<OffsetDateTime>,
 }
@@ -41,7 +47,8 @@ pub struct NewCalendarAccess<'a> {
   pub mode: &'a CalendarAccessMode,
   /// SHA-256 of the secret.
   pub token_hash: &'a [u8],
-  pub scopes: &'a [CalendarAccessScope],
+  /// Every shared calendar, or the chosen ones (checked by the caller).
+  pub reach: &'a CalendarAccessReach,
   /// Tokens the user may hold.
   pub max_per_user: usize,
 }
@@ -66,6 +73,7 @@ struct TokenRow {
   kind: String,
   name: String,
   access: String,
+  reach: String,
   created_at: OffsetDateTime,
   last_used_at: Option<OffsetDateTime>,
 }
@@ -101,24 +109,24 @@ impl Database {
     }
     let row = sqlx::query_as!(
       TokenRow,
-      "INSERT INTO calendar_access_tokens (id, user_id, kind, name, access, token_hash)
-       VALUES ($1, $2, $3, $4, $5, $6)
-       RETURNING id, user_id, kind, name, access, created_at, last_used_at",
+      "INSERT INTO calendar_access_tokens (id, user_id, kind, name, access, token_hash, reach)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       RETURNING id, user_id, kind, name, access, reach, created_at, last_used_at",
       to_db(new.id),
       to_db(new.user_id),
       new.kind.as_str(),
       new.name,
       new.mode.as_str(),
       new.token_hash,
+      reach_column(new.reach)?,
     )
     .fetch_one(&mut *tx)
     .await?;
-    for scope in new.scopes {
+    for calendar in new.reach.selected() {
       sqlx::query!(
-        "INSERT INTO calendar_access_scopes (token_id, calendar_id, display_name) VALUES ($1, $2, $3)",
+        "INSERT INTO calendar_access_scopes (token_id, calendar_id) VALUES ($1, $2)",
         to_db(new.id),
-        to_db(scope.calendar_id),
-        scope.maybe_display_name.as_deref(),
+        to_db(*calendar),
       )
       .execute(&mut *tx)
       .await?;
@@ -126,7 +134,7 @@ impl Database {
     tx.commit().await?;
     Ok(CreateCalendarAccessOutcome::Created(stored_access(
       row,
-      new.scopes.to_vec(),
+      new.reach.selected().to_vec(),
     )?))
   }
 
@@ -134,7 +142,7 @@ impl Database {
   pub async fn list_calendar_access(&self, user: UserId) -> Result<Vec<StoredCalendarAccess>, DbError> {
     let rows = sqlx::query_as!(
       TokenRow,
-      "SELECT id, user_id, kind, name, access, created_at, last_used_at FROM calendar_access_tokens
+      "SELECT id, user_id, kind, name, access, reach, created_at, last_used_at FROM calendar_access_tokens
        WHERE user_id = $1 ORDER BY id DESC",
       to_db(user),
     )
@@ -157,7 +165,7 @@ impl Database {
     let mut tx = self.pool().begin().await?;
     let Some(row) = sqlx::query_as!(
       TokenRow,
-      "SELECT id, user_id, kind, name, access, created_at, last_used_at FROM calendar_access_tokens
+      "SELECT id, user_id, kind, name, access, reach, created_at, last_used_at FROM calendar_access_tokens
        WHERE id = $1 AND user_id = $2 FOR UPDATE",
       to_db(id),
       to_db(user),
@@ -182,7 +190,7 @@ impl Database {
   ) -> Result<Option<StoredCalendarAccess>, DbError> {
     let Some(row) = sqlx::query_as!(
       TokenRow,
-      "SELECT id, user_id, kind, name, access, created_at, last_used_at FROM calendar_access_tokens
+      "SELECT id, user_id, kind, name, access, reach, created_at, last_used_at FROM calendar_access_tokens
        WHERE token_hash = $1",
       token_hash,
     )
@@ -241,41 +249,45 @@ impl Database {
     row.map(object_name).transpose()
   }
 
-  async fn calendar_access_scopes(&self, token: i64) -> Result<Vec<CalendarAccessScope>, DbError> {
+  async fn calendar_access_scopes(&self, token: i64) -> Result<Vec<CalendarId>, DbError> {
     let mut connection = self.pool().acquire().await?;
     scopes_of(&mut connection, token).await
   }
 }
 
-async fn scopes_of(
-  connection: &mut sqlx::PgConnection,
-  token: i64,
-) -> Result<Vec<CalendarAccessScope>, DbError> {
-  let rows = sqlx::query!(
-    "SELECT calendar_id, display_name FROM calendar_access_scopes WHERE token_id = $1 ORDER BY calendar_id",
+async fn scopes_of(connection: &mut sqlx::PgConnection, token: i64) -> Result<Vec<CalendarId>, DbError> {
+  let rows = sqlx::query_scalar!(
+    "SELECT calendar_id FROM calendar_access_scopes WHERE token_id = $1 ORDER BY calendar_id",
     token,
   )
   .fetch_all(&mut *connection)
   .await?;
-  rows
-    .into_iter()
-    .map(|row| {
-      Ok(CalendarAccessScope {
-        calendar_id: from_db(row.calendar_id)?,
-        maybe_display_name: row.display_name,
-      })
-    })
-    .collect()
+  rows.into_iter().map(from_db).collect()
 }
 
-fn stored_access(row: TokenRow, scopes: Vec<CalendarAccessScope>) -> Result<StoredCalendarAccess, DbError> {
+/// The `reach` column of a reach; one this version doesn't know isn't stored.
+fn reach_column(reach: &CalendarAccessReach) -> Result<&'static str, DbError> {
+  match reach {
+    CalendarAccessReach::AllShared => Ok(REACH_ALL_SHARED),
+    CalendarAccessReach::Selected { .. } => Ok(REACH_SELECTED),
+    CalendarAccessReach::Unknown => Err(DbError::InvalidStoredValue("calendar access reach".into())),
+  }
+}
+
+/// The token's row and its chosen calendars (none for every shared calendar).
+fn stored_access(row: TokenRow, selected: Vec<CalendarId>) -> Result<StoredCalendarAccess, DbError> {
+  let reach = match row.reach.as_str() {
+    REACH_ALL_SHARED => CalendarAccessReach::AllShared,
+    REACH_SELECTED => CalendarAccessReach::Selected { calendars: selected },
+    _ => return Err(DbError::InvalidStoredValue("calendar access reach".into())),
+  };
   Ok(StoredCalendarAccess {
     id: from_db(row.id)?,
     user_id: from_db(row.user_id)?,
     kind: CalendarAccessKind::from(row.kind),
     name: row.name,
     mode: CalendarAccessMode::from(row.access),
-    scopes,
+    reach,
     created_at: row.created_at,
     maybe_last_used_at: row.last_used_at,
   })

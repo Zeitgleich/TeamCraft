@@ -656,6 +656,11 @@ pub enum CalendarCommand {
   SetProtection {
     calendar: CalendarId,
     is_readable: bool,
+    /// Switching a personal calendar to readable: the name calendar apps show for it (its own is
+    /// sealed; docs/calendar.md §7.2), the name the UI shows. Without one the core takes the
+    /// calendar's own name.
+    #[serde(rename = "shared_name", default, skip_serializing_if = "Option::is_none")]
+    maybe_shared_name: Option<String>,
   },
   /// The user confirmed on this device a switch to readable made on another device.
   ConfirmReadable {
