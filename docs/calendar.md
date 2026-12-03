@@ -502,8 +502,9 @@ and the notetaker. Close with unsaved changes asks first.
 - Timed events are stored as wall-clock time plus IANA zone (`TZID`), all-day events as dates, UTC
   only for instants (reminder trigger times, revision times). Recurrence expands in the event's zone,
   so "every Monday 09:00 Berlin" stays 09:00 across daylight-saving changes (as meetings do today).
-- The zone database ships with the app (`chrono-tz` or CalCraft's choice); iCalendar `VTIMEZONE`
-  blocks from external tools are mapped to IANA names where they match and kept otherwise.
+- The zone database ships with the app (`jiff` with its bundled tzdb, the crate the server's meeting
+  series already used; one expansion serves both); iCalendar `VTIMEZONE` blocks from external tools
+  are mapped to IANA names where they match and kept otherwise (unknown zones read as the viewer's).
 - Views show the user's current device zone; an optional second zone column on desktop.
 
 ### 10.4 Personal calendar settings
