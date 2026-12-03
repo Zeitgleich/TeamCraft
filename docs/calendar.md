@@ -1,0 +1,422 @@
+# Calendar (design draft, for decision)
+
+Status: **proposal, nothing built.** This document plans a calendar as a core feature of TeamCraft:
+a personal calendar for every user, team calendars per space, and CalDAV access for external tools.
+It replaces the CalCraft integration of meetings (ARCHITECTURE.md §6.4, PLAN.md §9) and closes the
+PLAN.md entries "Calendar view inside TeamCraft" and "In a meeting status from calendar". The open
+decisions are collected in §12; nothing below them is final until they are made.
+
+## 1. Goals
+
+| Goal                                                                                                   | Section |
+|--------------------------------------------------------------------------------------------------------|---------|
+| Every user has a personal calendar, created automatically, used in the app like Outlook or Teams       | §4.1    |
+| Space admins and owners create team calendars; every member of the space reads and edits them          | §4.2    |
+| Guests never see a space's team calendars                                                              | §4.2    |
+| Meetings are events: scheduled from the calendar, shown in it, answered in it                          | §6      |
+| External tools (Thunderbird, Apple Calendar, DAVx5, Outlook with a CalDAV add-in) reach calendars      | §7      |
+| Free/busy ("in a meeting", picking a time that suits everyone)                                         | §6.3    |
+| Reminders that fire offline and on every platform                                                      | §8      |
+| Day, week, month and agenda views; editor with recurrence and time zones on desktop, web, Android, iOS | §10     |
+
+Out of scope for the first milestone (§13 lists them as later issues): room and resource calendars,
+subscriptions to external `webcal://` feeds, tasks (`VTODO`), CardDAV, end-to-end encrypted
+invitations between members (§6.2), and the operating systems' own calendar stores on the phones.
+
+## 2. The current state: why the CalCraft integration doesn't work
+
+What exists (docs/meetings.md, `crates/teamcraft-server/src/meetings/`):
+
+- Meetings live in TeamCraft's own database (`meetings`, invitees, RSVP, occurrences, holidays).
+  The app's meeting list, reminders and pushes all read that table.
+- When `[meetings.caldav]` is set, the server additionally writes each meeting as an iCalendar
+  event (`ical.rs`) into **one CalDAV collection, written by one service account** (`caldav.rs`).
+  It is a write-only mirror: nothing is read back from it.
+- Invitations go out as iMIP mail (`mailer.rs`); replies by mail need an inbox handler the operator
+  builds and runs (`POST /api/internal/v1/meetings/replies`).
+- "In a meeting" asks a per-user CalDAV URL (`free_busy_url_template`) for busy periods.
+
+Why that is "barely functional" in practice:
+
+| Gap                                                                                                                                                  | Consequence                                                                     |
+|------------------------------------------------------------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------|
+| One collection for all meetings of the instance, written by a service account                                                                        | Nobody has *their* calendar; the shared collection is everyone's meetings mixed |
+| No calendar in TeamCraft (PLAN.md §9: "embed CalCraft", v1.x)                                                                                        | Users see a meeting list, not a calendar; private appointments have no place    |
+| Events made in other CalDAV clients are not read                                                                                                     | The calendar can't be the source of anything                                    |
+| `free_busy_url_template` points at per-user calendars TeamCraft never writes, read by a service account that needs access to all of them             | "In a meeting" is empty unless people keep a second calendar by hand            |
+| CalCraft accounts are separate from TeamCraft's (own users, own app passwords, own ACLs); no team or group calendars (CalCraft PLAN.md: ACL M5 open) | Spaces, roles, guests and leavers have no counterpart there                     |
+| CalCraft is alpha (0.1.0-alpha.4), built from a pinned commit in the dev stack, tested only nightly; its iMIP (stage B) is open                      | Operators run a second, unfinished service for a mirror nobody reads            |
+| RSVP by mail needs an operator-built inbox handler; recurring-series exceptions are not done                                                         | Answers by mail don't arrive in most setups                                     |
+
+The integration is a mirror bolted onto meetings, not a calendar. Fixing it inside CalCraft would
+still leave two identity systems and two permission models (§3).
+
+## 3. Rework CalCraft or build into TeamCraft?
+
+| Criterion                       | Rework CalCraft as the calendar backend                                                                                          | Calendar in TeamCraft's core (recommended)                                                        |
+|---------------------------------|----------------------------------------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------------|
+| Identity and sign-in            | Second account system; TeamCraft needs per-user CalCraft credentials or an all-powerful service account (today's problem)        | One identity (OIDC, device keys); CalDAV app passwords are issued by TeamCraft itself             |
+| Spaces, roles, guests, leavers  | Must be mirrored into CalCraft ACLs (not built there) and kept in sync; every sync gap is a leak (a guest or leaver with access) | Same membership, signed roles and leaver sequence as channels (e2ee.md §4.6, provisioning.md)     |
+| End-to-end encryption           | Impossible: a CalDAV server stores plaintext by design                                                                           | Possible per calendar (§5); CalDAV only where chosen                                              |
+| Offline, multi-device, push     | CalDAV sync in every TeamCraft app plus a second connection; no gateway events, no encrypted push                                | Existing store, outbox, gateway events and push                                                   |
+| Meetings, chat, calls, presence | Glue code across two servers (today's integration)                                                                               | An event *is* the meeting's record; one place to join, answer, remind                             |
+| Standards and external tools    | Full CalDAV, scheduling between local users (RFC 6638 stage A) already done                                                      | CalDAV must be served by `teamcraft-server` (§7) — a subset, but only for calendars that allow it |
+| Operations                      | Two services, two databases, two backups, two upgrade paths                                                                      | One server, one database                                                                          |
+| Build cost                      | Lower server cost, higher integration cost, the integration cost never ends                                                      | Higher one-off cost (model, sync, UI on three platforms); reuse CalCraft's crates to lower it     |
+
+**Recommendation: build the calendar into TeamCraft's core** and reuse CalCraft's code as
+libraries where it fits: `calcraft-ical` (iCalendar parsing and writing, recurrence; it builds for
+`wasm32`) and the DAV request handling of `calcraft-dav` for §7. Both are AGPL-3.0 like TeamCraft.
+Whether they are taken as git dependencies, published crates or vendored, and whether their APIs fit,
+is the first check of the core issue (§13); `cargo deny` must pass. CalCraft stays a standalone
+product; TeamCraft stops depending on it (the dev stack's `calcraft` service, `[meetings.caldav]`,
+the nightly CalCraft tests go away with the migration, §6.4). TeamCraft is alpha with a handful of
+users, so no compatibility period is needed for the old mirror.
+
+## 4. Model
+
+| Thing               | What it is                                                                                                                                                       |
+|---------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Calendar            | A named collection of events with an owner scope: one user (personal) or one space (team). `CalendarId` (Snowflake newtype)                                      |
+| Calendar kind       | `CalendarKind::Personal`, `CalendarKind::Team`; `Unknown(String)` on the wire                                                                                    |
+| Protection          | `CalendarProtection::Encrypted` or `CalendarProtection::ServerReadable` (§5); per calendar, changed only by a signed decision                                    |
+| Event               | One `VEVENT` series or single event: `EventId` (client-made UUID, also the iCalendar `UID`), revision, payload                                                   |
+| Occurrence override | A changed or cancelled single occurrence of a series (`RECURRENCE-ID`), stored as its own object under the event so editing one doesn't conflict with the series |
+| Payload             | The event's iCalendar data (`teamcraft-client-api` model, serialized as iCalendar): encrypted, or plaintext for server-readable calendars                        |
+| Busy record         | Start, end, recurrence rule and transparency of an event, no title (§6.3); published only where policy allows                                                    |
+| Meeting link        | An event may carry a `MeetingId`: the meeting record (call, chat, invitees, guests) of docs/meetings.md                                                          |
+
+### 4.1 Personal calendar
+
+- Created by the user's first device on first start after the feature ships, no question asked; one
+  per user, named "Calendar" (i18n), cannot be deleted. Further personal calendars ("Private",
+  "Sport") are allowed, limited per user (`max_personal_calendars`, default 10).
+- Visible only to the user's own devices. Delegation ("my assistant manages my calendar") is later.
+- The organizer's meetings and the meetings a user accepted appear in it (§6).
+
+### 4.2 Team calendars
+
+- **Created** by space admins and server admins (admin.md §1) in a space, any number up to
+  `max_team_calendars_per_space` (default 20). Name, colour, description. Created like a channel:
+  the creation, the space and the name are signed by the creator's device (e2ee.md §4.6.5,
+  "Anchoring a channel's founder, space and name"), so the server can't invent a team calendar or
+  move it to another space.
+- **Members:** every member of the space who is not a guest, automatically, including later joiners.
+  Read and write for all of them: create, edit, move and delete any event. Space admins also rename,
+  recolour, archive and delete the calendar. (Decision D6: should events be editable by everybody or
+  only by their creator plus admins? The requirement says everybody; recommended default as stated,
+  with a per-calendar setting "Only the creator and admins edit an event".)
+- **Guests never:** a guest is not added to the calendar's group and the server refuses them every
+  calendar request of the space. Both sides check: the server by role, member apps by the signed role
+  (e2ee.md §3.1.3) before they add anybody to the group. A member who becomes a guest is removed like
+  a leaver (§9.3).
+- **History for joiners:** a new space member sees all events, past and future, like a public channel
+  with full history (e2ee.md §4.3).
+- In the app, each member can hide a team calendar or turn its notifications off; that is account
+  data (e2ee.md §6.4), not a membership change.
+
+## 5. Encryption and CalDAV: the options
+
+The server is untrusted (ARCHITECTURE.md §2). Calendar contents — who meets whom, a doctor's
+appointment, a customer visit — are as sensitive as messages. CalDAV clients, however, talk HTTP to a
+server and expect plaintext iCalendar; they know nothing of MLS or device keys. Every option below is
+a different answer to "who decrypts for the external tool?".
+
+| Option                                                         | How                                                                                                                                                               | External tools                                                                         | What the server sees                                       | Cost and risk                                                                                                                                           |
+|----------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------|------------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------|
+| **A. All calendars server-readable**                           | The server stores iCalendar plaintext and is a CalDAV server; apps sync through the TeamCraft API                                                                 | Every calendar, everywhere, incl. phones' built-in apps                                | Everything                                                 | Simplest; full interop, server-side reminders, search and free/busy. Breaks "everything is end-to-end encrypted" for a whole feature                    |
+| **B. All calendars encrypted, CalDAV on the device**           | Events encrypted like channel content; the desktop app serves CalDAV on loopback; Android writes into the system calendar (`CalendarContract`); iOS into EventKit | Only tools on a device that runs TeamCraft; no Thunderbird on another PC, no web tools | Ciphertext, sizes, change times                            | Strongest; three device-side bridges, each with platform limits (iOS can't serve CalDAV to other apps; desktop bridge only while the app runs)          |
+| **C. Encrypted by default, CalDAV per calendar (recommended)** | Each calendar is `Encrypted` or `ServerReadable`. Turning CalDAV on for a calendar makes *that* calendar server-readable, by a visible, signed decision           | Any tool, for the calendars that allow it                                              | Ciphertext for encrypted calendars; plaintext for the rest | One model, two payload forms; the server's CalDAV part only touches server-readable calendars. Members must understand the difference (shown in the UI) |
+| D. Encrypted, CalDAV through a trusted gateway node            | A headless TeamCraft client (like `teamcraft-bridge` and the vault, e2ee.md §11.1) on the organisation's hardware is a member of the calendars and serves CalDAV  | Any tool that can reach the gateway                                                    | Ciphertext                                                 | Keeps the VPS blind, but the organisation runs and secures one more node, and whoever runs it reads every calendar it serves. Good later add-on to C    |
+
+**Recommendation: C**, with D as a later option for organisations that need CalDAV without trusting
+the VPS. Reasons:
+
+- It keeps TeamCraft's default promise (calendars are as private as chats) and still meets "CalDAV
+  links for external tools" where somebody consciously wants them.
+- One data model and one sync path in the apps; the payload is either ciphertext or plaintext
+  iCalendar (`CalendarPayload::Sealed` / `CalendarPayload::Plain`). Not two implementations.
+- Meetings are already server-readable today (docs/meetings.md, "What is visible to the server");
+  C doesn't make anything worse than it is and makes private appointments and team calendars better.
+
+### 5.1 Who decides the protection
+
+| Calendar      | Who may switch to `ServerReadable` (CalDAV)         | How members learn it                                                                                                                                                      |
+|---------------|-----------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Personal      | The user                                            | Only the user's devices; a confirmation says what the server can then read                                                                                                |
+| Team          | Space admins                                        | A line in the calendar ("Space admin A made this calendar readable by the server for CalDAV access"), a lock badge on the calendar while encrypted, its absence otherwise |
+| Instance rule | Server owners, in the signed policy (admin.md §2.3) | `calendar_caldav`: `forbidden` (default), `allowed`, or `team_calendars_only`                                                                                             |
+
+The decision is a signed statement in the calendar's own history (like a channel's signed settings),
+so a hostile server can't flip a calendar to readable: member apps upload plaintext only for a
+calendar whose verified protection is `ServerReadable`. Switching back deletes the plaintext copy on
+the server (member apps re-encrypt and upload); copies external tools already fetched stay with them.
+
+### 5.2 Keys
+
+- **Personal calendars:** one content key per calendar, kept in the key bag (e2ee.md §6.4) like the
+  other personal keys, so every device of the user and a restored account have it. Rotation on demand
+  (device removed) re-encrypts nothing old: new events use the new key, the key bag keeps both.
+- **Team calendars:** the calendar is a group like a channel (MLS group of the space's non-guest
+  members, e2ee.md §4), with membership commits, signed removals and key rotation as for channels.
+  Concretely a conversation of a new kind `calendar` that the apps never show as a chat. Reusing the
+  conversation machinery buys anchoring, joiners, leavers, the compliance vault (§9.2) and history
+  sharing for free; the calendar's events are not messages but objects encrypted with the group's
+  current content key (the shared-notes approach, e2ee.md §4.11, without Yjs).
+- **Event payload:** AEAD over the serialized event with the calendar ID, event ID and revision as
+  associated data (no moving an event between calendars or replaying an old revision unnoticed),
+  signed by the writing device like a message, so members see who changed what and the server can't
+  forge an edit. Crypto lives in `teamcraft-crypto`.
+
+### 5.3 What the server learns from an encrypted calendar
+
+That the calendar exists, its kind, its space (team) or user (personal), its member list (team),
+how many events it holds, their sizes, when they were written and by which device. Not titles, times,
+places, descriptions, attendees or recurrence — except what the user chooses to publish as busy
+records (§6.3) or attaches to a meeting (§6.1). The name of a team calendar is in the signed anchor
+and readable by the server, like a channel's name (decision: encrypt it? The channel name isn't, for
+the admin console; same rule here).
+
+## 6. Meetings, invitations and free/busy
+
+### 6.1 Meetings become events
+
+- "New event" and "New meeting" are one editor. An event with invitees or with "Online meeting"
+  ticked creates a meeting record (docs/meetings.md) and carries its `MeetingId`; without either it
+  is a plain event and creates nothing on the server but the (encrypted) event object.
+- The meeting record keeps what it has today: title, time, recurrence, invitee list, RSVPs, chat,
+  call, guests, lobby, hosts. These stay server-readable as today, because the server sends iMIP
+  mail, reminders and start notices for them and lets guests in.
+- The organizer's event lives in the calendar it was created in (personal or team). Each internal
+  invitee's apps show the meeting in that invitee's personal calendar as soon as it is listed for them
+  (`GET /meetings` already returns it), marked by their answer; accepting adds a local event object
+  so it stays in the calendar after the meeting record is gone (cancelled, history).
+- Series exceptions (one occurrence moved or cancelled) are occurrence overrides on both sides,
+  which also closes "Recurring-series exceptions" from docs/meetings.md "Not done yet".
+
+### 6.2 Invitations
+
+| Invitee            | Today                 | With the calendar                                                                                                                              |
+|--------------------|-----------------------|------------------------------------------------------------------------------------------------------------------------------------------------|
+| Member             | Meeting record, push  | Same record; shows in the personal calendar with Accept / Maybe / Decline; push and gateway event `meeting_update` as today                    |
+| External (e-mail)  | iMIP mail from server | Unchanged: `REQUEST`/`CANCEL` with `invite.ics` and join link; replies through the inbox endpoint. Built-in IMAP reply fetching is later (§13) |
+| Guest of the space | Meeting guest link    | Unchanged; guests can be invited to a meeting but never see a team calendar                                                                    |
+
+End-to-end encrypted invitations between members (iTIP messages inside MLS, so the server doesn't
+learn titles of internal-only meetings) are possible later (decision D4); they would need their own
+answer path and server-blind reminders, and they lose server-side start notices.
+
+### 6.3 Free/busy
+
+- Each user's apps publish **busy records** for the user's calendars: start, end (or start, duration
+  and the recurrence rule with its exceptions), and whether it is busy or tentative. No title, no
+  calendar ID. The server expands recurrences itself, so a series is published once and stays right
+  without a device online.
+- The server uses them for "in a meeting" (replacing `free_busy_url_template` and its polling) and
+  answers `GET /free-busy?users=…&from=…&to=…` to members of the instance (not guests) for the
+  meeting editor's "Find a time".
+- **Policy:** `calendar_free_busy` in the signed policy: `published` (default) or `off`; a user can
+  exclude single calendars ("Private" stays invisible) and single events ("Show as free").
+- This is a deliberate leak of times; with it off, "in a meeting" comes only from meeting records and
+  calls, and "Find a time" shows only meetings.
+
+### 6.4 Migration from the CalCraft mirror
+
+- Existing meeting records stay; they appear in organizers' and invitees' calendars from the first
+  start of the new app.
+- `[meetings.caldav]` and `free_busy_url_template` are removed; `caldav.rs`, the dev stack's
+  `calcraft` service, `dev/init-calcraft.sh`, the `TEST_CALCRAFT_REQUIRED` tests and the
+  `deny.toml` exception go with them. The admin guide says how to export the old mirror collection
+  if anybody used it.
+
+## 7. CalDAV access
+
+### 7.1 What is served
+
+- `teamcraft-server` serves CalDAV (RFC 4791) under `/dav/` for calendars with
+  `ServerReadable` protection only, with `/.well-known/caldav` discovery (RFC 6764). Encrypted
+  calendars don't exist for CalDAV (not listed, 404), so a tool can't even see their names.
+- Subset: `PROPFIND` (principal, home set, calendars), `REPORT` `calendar-query` with time ranges,
+  `calendar-multiget`, `sync-collection` (RFC 6578), `GET`/`PUT`/`DELETE` with ETags and
+  `If-Match`/`If-None-Match`, `free-busy-query` on the user's own calendars. No `MKCALENDAR` (calendars
+  are created in the app), no ACL editing, no scheduling inbox/outbox (RFC 6638): invitations stay in
+  the app (an event with attendees written through CalDAV is stored, but sends nothing; decision for
+  later).
+- A `PUT` from a tool is validated (size, component count, recurrence limits, no `VTODO` yet) and
+  stored as a new revision, then announced to members' apps by the same gateway event as an app
+  edit. Plaintext calendars are therefore also editable by tools.
+- Parsing and DAV handling reuse CalCraft's hardened code where it fits (§3); a fuzz target covers
+  the iCalendar and XML parsers (security.md).
+
+### 7.2 Access tokens ("CalDAV link")
+
+- CalDAV clients can't do OIDC with DPoP; they use **app passwords**: random tokens a user creates in
+  the app ("Connect a calendar app"), shown once with the server URL and a username, revocable one by
+  one, with a name and the time of last use. The server stores a hash only.
+- A token is scoped to the user and to a chosen list of the user's readable calendars, read-only or
+  read-write; it inherits nothing else (no chat API). Rate-limited, failed logins counted per client.
+- A read-only "subscribe" URL (`webcal://`) with a secret in the path is offered too, for tools that
+  only subscribe (Outlook on the web, Google Calendar). It is a secret in a URL by nature (security.md
+  allows only fragments); hence off by default (`calendar_subscribe_links` policy), revocable and
+  clearly marked as such. Decision D5.
+- Tokens of a user die with the user's deactivation (the server refuses them at once, §9.3) and when
+  a calendar is switched back to `Encrypted` or the user loses access to it.
+
+## 8. Reminders and notifications
+
+| Platform | How a reminder fires                                                                                                                                   | Offline |
+|----------|--------------------------------------------------------------------------------------------------------------------------------------------------------|---------|
+| Android  | The app schedules the next reminders with `AlarmManager` (inexact window by default, exact where the user granted it), rescheduled after boot and sync | Yes     |
+| iOS      | `UNUserNotificationCenter` with calendar triggers; at most 64 pending, so the app keeps the next 50 and refills on sync and background refresh         | Yes     |
+| Desktop  | The running app's timer for the next reminder; missed ones show once on resume                                                                         | Yes     |
+| Web      | Optional server-held wake-up: the app registers (time, opaque reminder ID) and gets an encrypted push then (e2ee.md §7); off by default                | No      |
+
+- Reminder texts are built on the device from the decrypted event; the server never sends a title
+  for an encrypted calendar. Meetings keep their server push (reminder and start notice) as today; the
+  device suppresses its own reminder for an event that has one.
+- Changes to team calendars do not notify by default (noise); a member can turn on "Tell me about new
+  and changed events" per calendar. Invitations and changes to meetings one is invited to notify as
+  today.
+- The server-held web wake-up reveals reminder times to the server (roughly event times); that is
+  why it is opt-in and only for the web.
+
+## 9. Admin, compliance, leavers
+
+### 9.1 Admin console
+
+- Space admins: list, create, rename, archive and delete team calendars of their space without
+  reading them (admin.md §2): name, member count, event count, protection, last change.
+- Server admins: the instance policy (`calendar_caldav`, `calendar_free_busy`,
+  `calendar_subscribe_links`, limits), the list of CalDAV tokens per user (name, last use; revoke),
+  no contents. Settings live in the admin console, not the TOML file.
+- Audit log entries for creating, deleting and switching the protection of team calendars and for
+  creating and revoking CalDAV tokens.
+
+### 9.2 Export, retention, compliance
+
+- "Export my data" (docs/data-export.md) adds `calendars/<name>.ics` for each personal calendar and
+  each team calendar the user can read.
+- Retention: the instance's message retention doesn't touch calendars by default; a calendar
+  retention setting (`calendar_retention`, default "keep") can drop events that ended more than N
+  months ago. Legal hold keeps calendar objects like messages.
+- The compliance vault (e2ee.md §11) can be a member of team calendars when archive mode covers them;
+  personal calendars are as private as DMs and follow the same archive rule.
+
+### 9.3 Leavers and guests (provisioning.md)
+
+- On deactivation the server refuses the leaver's API and CalDAV tokens at once. Admin apps remove
+  the leaver from every team calendar group with signed removals and the key rotates, in the same run
+  as their channels (provisioning.md §3).
+- Events the leaver created in team calendars stay; they belong to the team. Meetings the leaver
+  organized: future occurrences are listed to the space admins (and co-hosts) to take over or cancel;
+  nothing is cancelled silently.
+- The leaver's personal calendars are deleted with the account (after the account deletion period),
+  their busy records at once.
+- A member demoted to guest is removed from team calendars like a leaver; their personal calendar
+  stays theirs.
+
+## 10. Clients
+
+All calendar logic is in `teamcraft-core` (and `teamcraft-client-api` for the shared model), behind
+UniFFI for the phones: event model, iCalendar mapping, recurrence expansion for a visible range, time
+zone conversion, the layout of overlapping events in a day column, the sync engine, outbox and
+conflict merge, reminder planning. The shells only draw and schedule what the core hands them.
+
+### 10.1 Views
+
+| View             | Desktop / web                                                                 | Android (Compose)                     | iOS (SwiftUI)                      |
+|------------------|-------------------------------------------------------------------------------|---------------------------------------|------------------------------------|
+| Agenda (list)    | Side panel and its own view                                                   | Default view on phones                | Default view on phones             |
+| Day              | Yes                                                                           | Yes, swipe between days               | Yes, swipe between days            |
+| Week / work week | Default on desktop, drag to create, move and resize                           | 3-day on phones, week on tablets      | 3-day on phones, week on iPad      |
+| Month            | Yes, with event chips and "+n more"                                           | Yes, dots on phones, chips on tablets | Yes, dots on phones, chips on iPad |
+| Calendar list    | Sidebar: personal calendars, then team calendars per space; colour, show/hide | Drawer                                | Sheet                              |
+
+- A "Calendar" area next to the chat (one navigation, polished-UX umbrella #273), lazy-loaded on the
+  web (`areas.rs`) so neither the guest's nor the signed-in first-visit download budget grows
+  (robustness.md, "Performance and resources").
+- Today's next events in the sidebar or home ("Next: Meeting A in 10 min, Join").
+- Keyboard: arrow keys move between days and events, `N` new event, `T` today; the grid is a proper
+  ARIA grid; screen readers read "Meeting A, Tuesday 10:00 to 11:00, Team calendar B"
+  (docs/accessibility.md).
+- Design follows the `apple-design` skill (design.md); no emoji as icons.
+
+### 10.2 Event editor
+
+- Title, calendar, start/end or all-day, time zone (default: the user's profile zone; another zone
+  per event, e.g. a flight), location, description (Markdown like messages), colour, "Show as"
+  (busy, tentative, free), reminders, invitees and "Online meeting" (§6.1).
+- **Recurrence:** daily, weekly (days), monthly (day of month, or "second Tuesday"), yearly, every n,
+  ending never / after n / on a date; holidays as in meetings. Imported or CalDAV-written events may
+  carry any RFC 5545 rule; the editor shows those as "Custom" and keeps them unless changed.
+- Editing an occurrence asks "This event / This and following / All events"; deleting likewise.
+- Forms follow forms.md: errors at the field ("End is before start."), units visible, the dialog
+  closes only once the change is stored locally and queued.
+
+### 10.3 Time zones
+
+- Timed events are stored as wall-clock time plus IANA zone (`TZID`), all-day events as dates, UTC
+  only for instants (reminder trigger times, revision times). Recurrence expands in the event's zone,
+  so "every Monday 09:00 Berlin" stays 09:00 across daylight-saving changes (as meetings do today).
+- The zone database ships with the app (`chrono-tz` or CalCraft's choice); iCalendar `VTIMEZONE`
+  blocks from external tools are mapped to IANA names where they match and kept otherwise.
+- Views show the user's current device zone; an optional second zone column on desktop.
+
+## 11. Robustness (robustness.md checklist)
+
+| Condition                                        | Behaviour                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+|--------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Network loss and change                          | Calendar sync rides the gateway connection (heartbeat, reconnect with backoff). After reconnect the app asks `GET /calendars/{id}/changes?since=<sync token>`; an expired token means a full resync of that calendar                                                                                                                                                                                                                                                                   |
+| Offline actions                                  | Create, edit, move, delete, answer are applied locally and queued in the outbox, persisted across restarts, shown as pending/failed with retry. The event ID is client-made, so a retried create can't duplicate                                                                                                                                                                                                                                                                       |
+| Concurrent edits (multi-device, several members) | Every write names the revision it is based on; the server refuses a stale one. The app fetches the current revision, merges field by field against the common base (title, time, place, description, attendees, recurrence separately) and retries; when both sides changed the same field the later save wins and the losing value is shown once ("Changed by B while you edited"). Overrides are separate objects, so editing one occurrence never conflicts with editing the series |
+| Ordering and monotonic state                     | Revisions only grow; a late or replayed write is refused as stale; the sync token only advances                                                                                                                                                                                                                                                                                                                                                                                        |
+| Lifecycle                                        | Mobile: edits survive process death (outbox), reminders are scheduled with the OS, not held in memory. Desktop: sleep/resume triggers a sync and reschedules timers. Web: several tabs share one store owner (e2ee.md §9.4)                                                                                                                                                                                                                                                            |
+| App update                                       | Local store migration forward-only and tested; queued edits keep their payload format version                                                                                                                                                                                                                                                                                                                                                                                          |
+| Hostile networks                                 | Calendar payloads are small; per-phase timeouts as everywhere. CalDAV endpoint: request size, depth and rate limits; a captive portal gives a clear error in the app                                                                                                                                                                                                                                                                                                                   |
+| Long absence, key rotation                       | A device offline for weeks catches up by sync token or full resync; team calendar keys reach it like channel keys (welcome or key bag)                                                                                                                                                                                                                                                                                                                                                 |
+| Server restart, deploy                           | Everything is in Postgres; the CalDAV endpoint is stateless; wake-ups for web reminders persist like push retries                                                                                                                                                                                                                                                                                                                                                                      |
+| Dependencies down                                | Postgres or push unavailable: requests fail with clear errors, the app keeps the edit queued; reminders on phones and desktop don't need the server at all                                                                                                                                                                                                                                                                                                                             |
+| Large data                                       | The app keeps events from 13 months back to all future in its store; older ones are fetched per range when the user scrolls there. Series are stored once and expanded only for the visible range. Limits: events per calendar (`max_events_per_calendar`, default 50 000), payload size (64 KiB), attendees (as meetings), occurrences expanded per request                                                                                                                           |
+| Performance                                      | Opening the calendar reads the local store only (target: first paint of the week view within the channel-switch budget, ≤ 100 ms desktop/web, ≤ 150 ms mobile); no work proportional to the calendar's size on scroll; no timers except the next reminder; no polling                                                                                                                                                                                                                  |
+| Time                                             | Ordering by server revision, not client clocks; reminders use the device clock by nature (a wrong clock fires at the wrong time, as any alarm); relative labels tolerate skew                                                                                                                                                                                                                                                                                                          |
+| User-visible status                              | Sync state per calendar, pending/failed edits marked on the event, failures as toasts through `feedback::report_failure`                                                                                                                                                                                                                                                                                                                                                               |
+
+## 12. Decisions for the product owner
+
+| ID | Decision                                                                            | Recommendation                                                                                                       |
+|----|-------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------|
+| D1 | Build into TeamCraft or rework CalCraft (§3)                                        | TeamCraft core, reusing CalCraft crates as libraries                                                                 |
+| D2 | Encryption and CalDAV model (§5)                                                    | C: encrypted by default, CalDAV per calendar makes it server-readable; D (gateway node) later                        |
+| D3 | Instance default for CalDAV (`calendar_caldav`)                                     | `allowed`, so team calendars can be connected without an extra step by the owner; switch per calendar stays explicit |
+| D4 | Meetings with only internal invitees: server-readable as today, or E2EE invitations | As today for now; E2EE invitations as a later issue                                                                  |
+| D5 | Read-only subscribe links with a secret in the URL                                  | Off by default, admin may allow                                                                                      |
+| D6 | Who edits an event in a team calendar                                               | Every member (requirement), with a per-calendar option "creator and admins only"                                     |
+| D7 | Free/busy published to the server (§6.3)                                            | On by default (it powers "in a meeting" and "Find a time"); users exclude calendars and events                       |
+| D8 | Remove the CalCraft mirror without a transition (§6.4)                              | Yes; alpha, few users                                                                                                |
+
+## 13. Milestone and issues
+
+Milestone **Calendar**. Order is the dependency order; 3–5 can run in parallel after 2, the client
+issues after 4.
+
+| #  | Issue                                                                                                                                                                                                      | Depends on |
+|----|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|------------|
+| 1  | Calendar design review: settle D1–D8, finalise this document, crypto review of §5.2                                                                                                                        | –          |
+| 2  | Wire and storage: proto types (`CalendarId`, kinds, protection, payloads, sync API), DB tables and migrations, REST endpoints, `calendar_update` gateway event, limits, permission checks (guests refused) | 1          |
+| 3  | Crypto and groups: personal calendar keys in the key bag; team calendar as an anchored `calendar` conversation of the space's non-guest members; event sealing and signing; leaver and guest removal       | 2          |
+| 4  | Core: event model and iCalendar mapping (evaluate `calcraft-ical`), recurrence and time zones, local store, sync by token, outbox, revision merge, day-layout algorithm, UniFFI exports                    | 2          |
+| 5  | Core: reminder planning for shells; server-held web wake-ups (opt-in)                                                                                                                                      | 4          |
+| 6  | Desktop/web: Calendar area (agenda, day, week, month), event editor with recurrence and time zones, calendar list, lazy chunk, accessibility                                                               | 4          |
+| 7  | Android: calendar screens, editor, reminders via `AlarmManager`                                                                                                                                            | 4, 5       |
+| 8  | iOS: calendar screens, editor, reminders via `UNUserNotificationCenter` (assigned to the Mac/iOS owner)                                                                                                    | 4, 5       |
+| 9  | Meetings as events: one editor, meetings in personal calendars, RSVP in the calendar, occurrence overrides for series; remove the CalCraft mirror and dev stack service                                    | 4, 6       |
+| 10 | Free/busy: busy records, server-side expansion, "in a meeting" from them, "Find a time" in the editor, policy                                                                                              | 4, 9       |
+| 11 | CalDAV: `/dav/` for server-readable calendars, discovery, sync-collection, app passwords with scopes, protection switch with signed statement, fuzz targets                                                | 3, 4       |
+| 12 | Admin and compliance: console for team calendars, policies, CalDAV tokens, audit log, export `.ics`, retention, vault membership, leaver sequence                                                          | 3, 11      |
+| 13 | User and admin guide pages; acceptance tests across devices                                                                                                                                                | 6–12       |
+
+Later (milestone after Calendar): import of `.ics` files and from another CalDAV server (CalCraft's
+`migrate` code), read-only `webcal` subscriptions to external calendars, the phones' system calendars
+(Android `CalendarContract` sync adapter, iOS EventKit), a loopback CalDAV bridge in the desktop app
+for encrypted calendars, the trusted CalDAV gateway node (option D), E2EE invitations between members
+(D4), IMAP fetching of iMIP replies, room and resource calendars, delegation, tasks (`VTODO`).
