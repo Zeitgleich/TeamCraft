@@ -92,6 +92,47 @@ async fn text_with_files_arrives_with_thumbnails_and_downloads() {
   std::fs::remove_dir_all(&directory).unwrap();
 }
 
+/// An album of 22 photos from the web or desktop composer (#2526): each picture comes with the
+/// thumbnail the app drew, which the core takes instead of decoding the photo again, and the
+/// message carries as many of them as fit its budget, the first ones, so it stays within the
+/// server's limit.
+#[tokio::test]
+async fn an_album_carries_the_apps_thumbnails_within_its_budget() {
+  let (_server, mut alice, mut bob, channel) = channel_with_two().await;
+  let (alice_ui, bob_ui) = (backend_of(&alice), backend_of(&bob));
+  let drawn = |index: u8| {
+    let mut thumbnail = vec![index; 90 * 1024];
+    thumbnail[..2].copy_from_slice(&[0xFF, 0xD8]);
+    thumbnail
+  };
+  let photos = (0..22_u8)
+    .map(|index| OutgoingFile {
+      maybe_thumbnail: Some(drawn(index)),
+      ..file(&format!("photo-{index}.jpg"), "image/jpeg", jpeg())
+    })
+    .collect();
+  alice_ui.send_message(with_files(channel, "", photos));
+  run_commands(&mut alice, &alice_ui).await;
+  settle(&mut [&mut alice, &mut bob]).await;
+
+  let received = last(&bob_ui, channel);
+  let files = bob_ui.message_extras(channel, &[received.id])[0].files.clone();
+  assert_eq!(files.len(), 22);
+  assert_eq!(
+    files[0].maybe_thumbnail_png.as_deref(),
+    Some(drawn(0).as_slice()),
+    "the app's thumbnail, not one the core made"
+  );
+  let thumbnails: Vec<usize> = files
+    .iter()
+    .filter_map(|file| file.maybe_thumbnail_png.as_ref().map(Vec::len))
+    .collect();
+  assert!(thumbnails.len() >= 4, "the album's tiles have theirs");
+  assert!(
+    thumbnails.iter().sum::<usize>() <= teamcraft_core::client::direct_uploads::MAX_MESSAGE_THUMBNAIL_BYTES
+  );
+}
+
 /// The image viewer opens one file of an album in memory, and saves only that one.
 #[tokio::test]
 async fn one_file_of_an_album_opens_in_memory_and_downloads_alone() {

@@ -104,7 +104,8 @@ struct PendingFile {
 }
 
 /// A small file is read into memory at once; a large one stays the browser's `File` until it is sent
-/// (`large_files`), so it never sits in memory whole.
+/// (`large_files`), so it never sits in memory whole. In the desktop app a file read into memory
+/// still reaches the core as a staged copy, never as bytes in a message to the shell (#2526).
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum FileContent {
   Read(Vec<u8>),
@@ -115,9 +116,13 @@ enum FileContent {
 }
 
 impl FileContent {
-  /// The file as the core is handed it when it isn't read into memory.
+  /// The file as the core is handed it when its bytes don't go along: one not read into memory, or
+  /// any file in the desktop app, which stages it (`large_files::stages_every_file`).
   fn large_file(&self) -> Option<LargeFile> {
     match self {
+      Self::Read(bytes) if large_files::stages_every_file() => {
+        large_files::in_memory(bytes).map(LargeFile::Picked)
+      },
       Self::Read(_) => None,
       Self::Large(file) => Some(file.clone()),
       Self::Reading(file) => Some(LargeFile::Picked(file.clone())),
@@ -540,7 +545,7 @@ pub fn Composer(
       });
       return;
     }
-    let FileContent::Large(picked) = file.content.clone() else {
+    let Some(picked) = file.content.large_file() else {
       return;
     };
     let Some(handover) =
@@ -2631,9 +2636,11 @@ async fn send_after_handover(
 /// handed over first).
 fn draft_upload(file: &PendingFile) -> Option<OutgoingFile> {
   let source = match (&file.content, &file.maybe_staged) {
-    (FileContent::Read(bytes), _) => FileSource::Bytes { bytes: bytes.clone() },
-    (FileContent::Large(_), Some(staged)) => staged.clone(),
-    (FileContent::Large(_), None) | (FileContent::Reading(_), _) => return None,
+    (FileContent::Read(_) | FileContent::Large(_), Some(staged)) => staged.clone(),
+    (FileContent::Read(bytes), None) if !large_files::stages_every_file() => {
+      FileSource::Bytes { bytes: bytes.clone() }
+    },
+    (FileContent::Read(_) | FileContent::Large(_), None) | (FileContent::Reading(_), _) => return None,
   };
   Some(OutgoingFile {
     file_name: file.name.clone(),

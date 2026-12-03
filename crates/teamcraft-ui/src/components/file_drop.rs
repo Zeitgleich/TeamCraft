@@ -253,6 +253,11 @@ pub(crate) async fn attach_from_shell(
     let text = i18n.t_with("composer-file-too-large", &[("name", name), ("limit", &limit)]);
     state.show_error(text, "the dropped file is larger than the limit".to_owned());
   }
+  // Never silently fewer than were dropped.
+  if taken.left_out > 0 {
+    let text = i18n.t_count("drop-files-left-out", taken.left_out);
+    state.show_error(text, "a drop had more files than one drop takes".to_owned());
+  }
   match maybe_target {
     Some(DroppedFiles(target, in_shell)) if !taken.files.is_empty() || !taken.in_shell.is_empty() => {
       target.set_if_alive(taken.files);

@@ -359,8 +359,10 @@ impl From<UploadError> for DirectUploadError {
 }
 
 /// Keeps the thumbnails of the first files up to [`MAX_MESSAGE_THUMBNAIL_BYTES`] together; the rest
-/// go without.
-fn within_thumbnail_budget(mut attachments: Vec<AttachmentRef>) -> Vec<AttachmentRef> {
+/// go without. Also for a message from the outbox (`files::finished_attachments`): 22 photos with
+/// theirs were over the server's limit and the message was refused (#2526). An album shows four
+/// tiles; the others load their picture when opened.
+pub(super) fn within_thumbnail_budget(mut attachments: Vec<AttachmentRef>) -> Vec<AttachmentRef> {
   let mut used = 0;
   for attachment in &mut attachments {
     let Some(thumbnail) = &attachment.maybe_thumbnail else {

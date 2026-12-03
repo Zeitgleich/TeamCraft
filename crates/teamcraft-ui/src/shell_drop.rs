@@ -22,8 +22,18 @@ pub struct ShellDrop {
   pub in_shell: Vec<ShellFile>,
   /// Names of files above the limit, left out.
   pub too_large: Vec<String>,
+  /// Files beyond the shell's limit of one drop, left out (`MAX_FILES_PER_DROP` there: 100).
+  pub left_out: usize,
   /// Whether the shell knew of a drop at all.
   pub was_dropped: bool,
+}
+
+/// The shell's answer to `dropped_files_take`.
+#[derive(Default, Deserialize)]
+struct TakenDrop {
+  files: Vec<ShellFile>,
+  #[serde(default)]
+  left_out: usize,
 }
 
 /// A file the shell knows by path, as the page knows it: an ID, never the path.
@@ -44,13 +54,14 @@ impl ShellFile {
 /// Reads the small files of the drop that just happened; files above `maybe_max_size_bytes` are
 /// only named.
 pub async fn take(maybe_max_size_bytes: Option<u64>) -> Result<ShellDrop, String> {
-  let listed: Vec<ShellFile> =
+  let listed: TakenDrop =
     tauri::call("dropped_files_take", &serde_json::json!({ "is_handled": false })).await?;
   let mut taken = ShellDrop {
-    was_dropped: !listed.is_empty(),
+    was_dropped: !listed.files.is_empty(),
+    left_out: listed.left_out,
     ..ShellDrop::default()
   };
-  for file in listed {
+  for file in listed.files {
     if maybe_max_size_bytes.is_some_and(|limit| file.size_bytes > limit) {
       taken.too_large.push(file.name);
     } else if file.is_read_whole() {
@@ -66,7 +77,7 @@ pub async fn take(maybe_max_size_bytes: Option<u64>) -> Result<ShellDrop, String
 pub fn forget() {
   leptos::task::spawn_local(async {
     let args = serde_json::json!({ "is_handled": true });
-    if let Err(error) = tauri::call::<Vec<serde_json::Value>>("dropped_files_take", &args).await {
+    if let Err(error) = tauri::call::<serde_json::Value>("dropped_files_take", &args).await {
       tracing::debug!(%error, "could not tell the shell the drop was handled");
     }
   });

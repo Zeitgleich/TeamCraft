@@ -114,6 +114,7 @@ jobs:
           libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
           libclang-dev cmake pkg-config libssl-dev
           xvfb xauth dbus-daemon gnome-keyring openbox
+          python3-gi gir1.2-gtk-3.0 python3-xlib python3-pil
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: e2e-web
@@ -140,6 +141,11 @@ jobs:
           export E2E_DESKTOP_BIN="$GITHUB_WORKSPACE/target/debug/teamcraft-desktop" E2E_DESKTOP_REQUIRED=1
           xvfb-run -a -s "-screen 0 1600x1000x24" sh -c \
             'openbox & scripts/e2e.sh --prebuilt-web --desktop -- desktop_call_mini::'
+      - name: Photos dropped from a file manager (#2526), a real XDND drag moved with XTest
+        timeout-minutes: 20
+        run: |
+          export E2E_DESKTOP_BIN="$GITHUB_WORKSPACE/target/debug/teamcraft-desktop" E2E_DESKTOP_REQUIRED=1
+          xvfb-run -a -s "-screen 0 1600x1000x24" scripts/e2e.sh --prebuilt-web --desktop -- --nocapture desktop_drop::
       - name: The numbers and, on failure, the process logs
         if: always()
         run: |

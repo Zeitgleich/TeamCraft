@@ -14,9 +14,22 @@ const APP_THUMBNAIL_TYPES: [&str; 7] = [
   "image/x-icon",
 ];
 
-/// Extensions of image files that browsers often hand over without a type (HEIC on Windows and
-/// Linux, AVIF and JPEG XL in older browsers).
-const TYPES_BY_EXTENSION: [(&str, &str); 9] = [
+/// Extensions of pictures and videos, for files whose type nobody gave: browsers often hand over
+/// HEIC (Windows, Linux), AVIF and JPEG XL without one, and the desktop shell names dropped and
+/// shared files only by their name (#2526). Audio and documents are told by their name where they
+/// are shown (`AudioFormat`, `PreviewKind`).
+const TYPES_BY_EXTENSION: [(&str, &str); 20] = [
+  ("jpg", "image/jpeg"),
+  ("jpeg", "image/jpeg"),
+  ("jfif", "image/jpeg"),
+  ("png", "image/png"),
+  ("gif", "image/gif"),
+  ("tif", "image/tiff"),
+  ("tiff", "image/tiff"),
+  ("mp4", "video/mp4"),
+  ("m4v", "video/mp4"),
+  ("mov", "video/quicktime"),
+  ("webm", "video/webm"),
   ("svg", "image/svg+xml"),
   ("avif", "image/avif"),
   ("heic", "image/heic"),
@@ -205,6 +218,12 @@ mod tests {
     assert_eq!(media_type_for("photo.avif", "image/avif"), "image/avif");
     assert_eq!(media_type_for("notes.txt", "text/plain"), "text/plain");
     assert_eq!(media_type_for("archive", ""), "application/octet-stream");
+    // The desktop shell names dropped files only by their name (#2526).
+    assert_eq!(media_type_for("PXL_20261202_150616121.jpg", ""), "image/jpeg");
+    assert_eq!(media_type_for("SCAN.JPEG", ""), "image/jpeg");
+    assert_eq!(media_type_for("screen.png", ""), "image/png");
+    assert_eq!(media_type_for("clip.MOV", ""), "video/quicktime");
+    assert_eq!(media_type_for("report.pdf", ""), "application/octet-stream");
     assert_eq!(media_type_for("weird.", ""), "application/octet-stream");
   }
 

@@ -188,6 +188,10 @@ crop-uploading = Saving…
 ## Daily-use improvements (docs/ux-backlog.md)
 drop-files-here = Drop to attach
 drop-files-unreadable = The dropped files couldn’t be read. Attach them with the + button instead.
+drop-files-left-out = { $count ->
+    [one] { $count } file was left out: one drop takes up to 100 files. Drop it separately.
+   *[other] { $count } files were left out: one drop takes up to 100 files. Drop them separately.
+  }
 paste-picture-failed = The picture on the clipboard couldn’t be pasted.
 
 ## Window controls of the desktop app's own title bar

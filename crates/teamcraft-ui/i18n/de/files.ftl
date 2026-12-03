@@ -188,6 +188,10 @@ crop-uploading = Wird gespeichert …
 ## Daily-use improvements (docs/ux-backlog.md)
 drop-files-here = Zum Anhängen hier ablegen
 drop-files-unreadable = Die abgelegten Dateien konnten nicht gelesen werden. Hänge sie stattdessen mit der Plus-Schaltfläche an.
+drop-files-left-out = { $count ->
+    [one] { $count } Datei wurde ausgelassen: Eine Ablage nimmt bis zu 100 Dateien. Lege sie einzeln ab.
+   *[other] { $count } Dateien wurden ausgelassen: Eine Ablage nimmt bis zu 100 Dateien. Lege sie getrennt ab.
+  }
 paste-picture-failed = Das Bild aus der Zwischenablage konnte nicht eingefügt werden.
 
 ## Window controls of the desktop app's own title bar
