@@ -7,9 +7,10 @@ use std::collections::BTreeMap;
 use jiff::SignedDuration;
 use jiff::civil::{Time, Weekday};
 use serde::{Deserialize, Serialize};
-use teamcraft_proto::{CalendarId, Weekday as WeekdayProto};
+use teamcraft_proto::{CalendarId, ReminderChannel, Weekday as WeekdayProto};
 
 use super::colleagues::ColleagueLook;
+use super::reminder_draft::{ReminderDraft, ReminderWhen};
 use super::rrule::{RecurrenceRule, weekday_from_proto, weekday_to_proto};
 use super::time::ZoneName;
 
@@ -30,9 +31,18 @@ pub struct CalendarSettings {
   pub first_day_of_week: FirstDayOfWeek,
   /// Length of new events and meetings.
   pub default_length_minutes: u32,
-  /// Reminder of new events; `None`: no reminder.
+  /// Reminder of new events; `None`: no reminder. Read by older apps; this version reads
+  /// [`Self::maybe_default_timed_reminders`] first and keeps this one in step
+  /// ([`Self::set_default_timed_reminders`]).
   #[serde(rename = "default_reminder_minutes")]
   pub maybe_default_reminder_minutes: Option<u32>,
+  /// Reminder rows of new timed events and tasks with a due time (§10.4); `None`: as
+  /// [`Self::maybe_default_reminder_minutes`] says.
+  #[serde(rename = "default_timed_reminders", skip_serializing_if = "Option::is_none")]
+  pub maybe_default_timed_reminders: Option<Vec<ReminderDraft>>,
+  /// Reminder rows of new all-day events and tasks due on a day; none by default.
+  #[serde(skip_serializing_if = "Vec::is_empty")]
+  pub default_all_day_reminders: Vec<ReminderDraft>,
   /// Per calendar: hidden, and the user's own colour for it.
   pub calendars: BTreeMap<CalendarId, CalendarLook>,
   /// A second zone column in the week and day views (desktop).
@@ -105,6 +115,8 @@ impl Default for CalendarSettings {
       first_day_of_week: FirstDayOfWeek::FromLocale,
       default_length_minutes: minutes(DEFAULT_EVENT_LENGTH),
       maybe_default_reminder_minutes: Some(minutes(DEFAULT_REMINDER)),
+      maybe_default_timed_reminders: None,
+      default_all_day_reminders: Vec::new(),
       calendars: BTreeMap::new(),
       maybe_second_time_zone: None,
       colleagues: Vec::new(),
@@ -161,6 +173,36 @@ impl CalendarSettings {
     self
       .maybe_default_reminder_minutes
       .map(|minutes| SignedDuration::from_mins(i64::from(minutes.min(MAX_SETTING_MINUTES))))
+  }
+
+  /// Reminder rows of new timed entries.
+  pub fn default_timed_reminders(&self) -> Vec<ReminderDraft> {
+    match &self.maybe_default_timed_reminders {
+      Some(rows) => rows.clone(),
+      None => self
+        .default_reminder()
+        .and_then(|before| u32::try_from(before.as_mins()).ok())
+        .map(ReminderDraft::app_before_minutes)
+        .into_iter()
+        .collect(),
+    }
+  }
+
+  /// Reminder rows of new all-day entries and tasks due on a day.
+  pub fn default_all_day_reminders(&self) -> Vec<ReminderDraft> {
+    self.default_all_day_reminders.clone()
+  }
+
+  /// Sets the timed default rows, and the older single minute value to the first app row before
+  /// the start (for apps that only read that).
+  pub fn set_default_timed_reminders(&mut self, rows: Vec<ReminderDraft>) {
+    self.maybe_default_reminder_minutes = rows.iter().find_map(|row| match (&row.channel, &row.when) {
+      (ReminderChannel::App, ReminderWhen::Before { amount, unit }) => {
+        u32::try_from(i64::from(*amount).saturating_mul(unit.minutes())).ok()
+      },
+      _ => None,
+    });
+    self.maybe_default_timed_reminders = Some(rows);
   }
 
   /// The working hours as times; the defaults when the stored ones are out of order.
@@ -321,6 +363,30 @@ mod tests {
       serde_json::from_str::<CalendarSettings>("{}").unwrap(),
       CalendarSettings::default()
     );
+  }
+
+  #[test]
+  fn default_reminder_rows_read_the_older_minutes_and_keep_them_in_step() {
+    let mut settings = CalendarSettings::default();
+    assert_eq!(
+      settings.default_timed_reminders(),
+      vec![ReminderDraft::app_before_minutes(10)]
+    );
+    assert!(settings.default_all_day_reminders().is_empty());
+    settings.set_default_timed_reminders(vec![
+      ReminderDraft {
+        channel: ReminderChannel::Email,
+        when: ReminderWhen::before_minutes(24 * 60),
+      },
+      ReminderDraft::app_before_minutes(120),
+    ]);
+    assert_eq!(settings.maybe_default_reminder_minutes, Some(120));
+    let json = serde_json::to_string(&settings).unwrap();
+    let back: CalendarSettings = serde_json::from_str(&json).unwrap();
+    assert_eq!(back.default_timed_reminders().len(), 2);
+    settings.set_default_timed_reminders(Vec::new());
+    assert_eq!(settings.maybe_default_reminder_minutes, None);
+    assert!(settings.default_timed_reminders().is_empty());
   }
 
   #[test]

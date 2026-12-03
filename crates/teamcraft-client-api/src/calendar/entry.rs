@@ -1,10 +1,10 @@
 //! The entries of a calendar (docs/calendar.md §4.3): events (`VEVENT`) and tasks (`VTODO`), one
 //! model for both. An entry is a series (or single entry) or an occurrence override of one, keyed by
 //! its `RECURRENCE-ID`. Everything the model doesn't know (attendees, `X-…` properties of other
-//! tools, alarms with other actions) is kept and written back unchanged.
+//! tools, alarm properties it doesn't read) is kept and written back unchanged.
 
 use jiff::{SignedDuration, Timestamp};
-use teamcraft_proto::{CalendarEventId, MeetingId, UserId};
+use teamcraft_proto::{CalendarEventId, MeetingId, ReminderChannel, UserId};
 
 use super::ical::{Component, Property};
 use super::rrule::RecurrenceRule;
@@ -37,7 +37,7 @@ pub struct CalendarEntry {
   /// Properties this version doesn't model, in their original order. `ATTENDEE` and `ORGANIZER`
   /// are among them until meetings become events (#2552).
   pub extra_properties: Vec<Property>,
-  /// Sub-components this version doesn't model (alarms with other actions are kept as reminders).
+  /// Sub-components this version doesn't model (alarms without a readable trigger among them).
   pub extra_components: Vec<Component>,
 }
 
@@ -122,8 +122,13 @@ pub enum TaskProgress {
 /// A reminder (`VALARM`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reminder {
+  /// `ACTION`: `DISPLAY` and `AUDIO` are [`ReminderChannel::App`], `EMAIL` is
+  /// [`ReminderChannel::Email`]; any other action is kept as [`ReminderChannel::Unknown`] with its
+  /// name and never fires.
+  pub channel: ReminderChannel,
   pub trigger: ReminderTrigger,
-  /// The alarm's other properties (`ACTION`, `DESCRIPTION`, `REPEAT`, …), kept for the round trip.
+  /// The alarm's other properties (`DESCRIPTION`, `REPEAT`, an `AUDIO` action, …), kept for the
+  /// round trip.
   pub extra_properties: Vec<Property>,
 }
 
@@ -313,11 +318,25 @@ impl TaskProgress {
 }
 
 impl Reminder {
-  /// A display reminder `before` the start.
-  pub fn before_start(before: SignedDuration) -> Self {
+  /// A reminder on `channel` at `trigger`.
+  pub fn new(channel: ReminderChannel, trigger: ReminderTrigger) -> Self {
     Self {
-      trigger: ReminderTrigger::RelativeToStart(-before.abs()),
+      channel,
+      trigger,
       extra_properties: Vec::new(),
     }
+  }
+
+  /// A display reminder `before` the start.
+  pub fn before_start(before: SignedDuration) -> Self {
+    Self::new(
+      ReminderChannel::App,
+      ReminderTrigger::RelativeToStart(-before.abs()),
+    )
+  }
+
+  /// Whether the user's devices show it (the reminder planner only plans these).
+  pub fn is_app(&self) -> bool {
+    self.channel == ReminderChannel::App
   }
 }

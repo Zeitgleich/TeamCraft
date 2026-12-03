@@ -3,17 +3,21 @@
 //! the desktop's one timer). The device builds the text from the decrypted entry; the server never
 //! learns when a reminder fires.
 //!
+//! Only reminders of one channel are planned ([`ReminderQuery::channel`]): app reminders for the
+//! OS, e-mail reminders for the core to register with the server (docs/calendar.md §8.2).
+//!
 //! Left out: meetings whose server push already reminds (the device stays quiet for them), entries
 //! of calendars with reminders turned off, cancelled entries and occurrences, done tasks and tasks
 //! already overdue (an overdue task is shown, not pushed again).
 
+use jiff::civil::Time;
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
-use teamcraft_proto::CalendarId;
+use teamcraft_proto::{CalendarId, ReminderChannel};
 
 use super::entry::{CalendarEntry, EntryDetails, EntryUid, ReminderTrigger};
 use super::expand::{ExpansionLimits, Occurrence, occurrences_between};
-use super::time::CalendarTime;
+use super::time::{CalendarTime, add_days, resolve};
 
 /// How far ahead reminders are planned by default.
 pub const DEFAULT_REMINDER_HORIZON: SignedDuration = SignedDuration::from_hours(14 * 24);
@@ -33,7 +37,7 @@ pub struct ReminderSource<'a> {
 }
 
 /// What to plan.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReminderQuery {
   /// The device clock, passed in.
   pub now: Timestamp,
@@ -42,6 +46,8 @@ pub struct ReminderQuery {
   pub horizon: SignedDuration,
   pub max_reminders: usize,
   pub limits: ExpansionLimits,
+  /// Which reminders: app reminders by default.
+  pub channel: ReminderChannel,
 }
 
 /// One reminder to schedule.
@@ -68,6 +74,7 @@ impl ReminderQuery {
       horizon: DEFAULT_REMINDER_HORIZON,
       max_reminders: DEFAULT_MAX_REMINDERS,
       limits: ExpansionLimits::default(),
+      channel: ReminderChannel::App,
     }
   }
 }
@@ -128,7 +135,10 @@ fn source_reminders(
   // back, one before reaches ahead.
   let entries = std::iter::once(source.series).chain(source.overrides.iter());
   let (mut latest_after, mut earliest_before) = (SignedDuration::ZERO, SignedDuration::ZERO);
-  for reminder in entries.flat_map(|entry| entry.reminders.iter()) {
+  for reminder in entries
+    .flat_map(|entry| entry.reminders.iter())
+    .filter(|reminder| reminder.channel == query.channel)
+  {
     if let ReminderTrigger::RelativeToStart(offset) | ReminderTrigger::RelativeToEnd(offset) =
       reminder.trigger
     {
@@ -153,8 +163,16 @@ fn source_reminders(
       continue;
     }
     for (reminder_index, reminder) in entry.reminders.iter().enumerate() {
+      if reminder.channel != query.channel {
+        continue;
+      }
       let maybe_fire_at = match reminder.trigger {
-        ReminderTrigger::RelativeToStart(offset) => occurrence.starts_at.checked_add(offset).ok(),
+        ReminderTrigger::RelativeToStart(offset) => match &occurrence.start {
+          // A whole day's reminder is a time of day ("the day before at 17:00"), also across a
+          // daylight-saving change.
+          CalendarTime::Date(day) => day_reminder_at(*day, offset, viewer),
+          CalendarTime::Time(_) => occurrence.starts_at.checked_add(offset).ok(),
+        },
         ReminderTrigger::RelativeToEnd(offset) => occurrence.ends_at.checked_add(offset).ok(),
         // An absolute trigger fires once, for the occurrence it falls before.
         ReminderTrigger::At(at) => {
@@ -179,6 +197,22 @@ fn source_reminders(
     }
   }
   planned
+}
+
+/// The instant of a reminder `offset` from the start of `day` (midnight), read as days and a
+/// wall-clock time in `viewer`.
+fn day_reminder_at(day: jiff::civil::Date, offset: SignedDuration, viewer: &TimeZone) -> Option<Timestamp> {
+  let minutes = offset.as_mins();
+  let reminder_day = add_days(day, minutes.div_euclid(24 * 60))?;
+  let minute_of_day = minutes.rem_euclid(24 * 60);
+  let time = Time::new(
+    i8::try_from(minute_of_day / 60).ok()?,
+    i8::try_from(minute_of_day % 60).ok()?,
+    0,
+    0,
+  )
+  .ok()?;
+  resolve(reminder_day.to_datetime(time), viewer)
 }
 
 /// Done and overdue tasks get no reminder.
@@ -280,10 +314,10 @@ mod tests {
       TaskProgress::NeedsAction,
     );
     // A reminder after the due time would still be in the window; an overdue task isn't pushed.
-    overdue.reminders = vec![Reminder {
-      trigger: ReminderTrigger::RelativeToStart(SignedDuration::from_hours(22)),
-      extra_properties: Vec::new(),
-    }];
+    overdue.reminders = vec![Reminder::new(
+      ReminderChannel::App,
+      ReminderTrigger::RelativeToStart(SignedDuration::from_hours(22)),
+    )];
     let sources = [
       source(1, &due_later, &[]),
       source(1, &done, &[]),
@@ -316,6 +350,48 @@ mod tests {
         at(date(2026, 12, 3).at(8, 50, 0, 0)),
         at(date(2026, 12, 4).at(13, 0, 0, 0))
       ]
+    );
+  }
+
+  #[test]
+  fn e_mail_reminders_are_planned_only_when_asked_for() {
+    let mut entry = event("mail", date(2026, 12, 3).at(11, 0, 0, 0), 10);
+    entry.reminders.push(Reminder::new(
+      ReminderChannel::Email,
+      ReminderTrigger::RelativeToStart(SignedDuration::from_mins(-60)),
+    ));
+    let now = at(date(2026, 12, 3).at(9, 0, 0, 0));
+    let sources = [source(1, &entry, &[])];
+    let app = plan_reminders(&sources, &ReminderQuery::new(now), &TimeZone::UTC);
+    assert_eq!(app.len(), 1);
+    assert_eq!(app[0].fire_at, at(date(2026, 12, 3).at(10, 50, 0, 0)));
+    let mut query = ReminderQuery::new(now);
+    query.channel = ReminderChannel::Email;
+    let mail = plan_reminders(&sources, &query, &TimeZone::UTC);
+    assert_eq!(mail.len(), 1);
+    assert_eq!(mail[0].fire_at, at(date(2026, 12, 3).at(10, 0, 0, 0)));
+    assert_eq!(mail[0].reminder_index, 1);
+  }
+
+  #[test]
+  fn a_whole_day_reminder_keeps_its_time_of_day_across_a_clock_change() {
+    // Europe/Berlin leaves summer time on 2026-10-25.
+    let berlin = TimeZone::get("Europe/Berlin").unwrap();
+    let mut entry = CalendarEntry::event(
+      EntryUid::new("day").unwrap(),
+      "day",
+      EventTiming::all_day(date(2026, 10, 26), 1),
+    );
+    entry.reminders = vec![Reminder::new(
+      ReminderChannel::App,
+      // The day before at 17:00.
+      ReminderTrigger::RelativeToStart(SignedDuration::from_hours(-7)),
+    )];
+    let now = berlin.to_timestamp(date(2026, 10, 20).at(0, 0, 0, 0)).unwrap();
+    let planned = plan_reminders(&[source(1, &entry, &[])], &ReminderQuery::new(now), &berlin);
+    assert_eq!(
+      planned[0].fire_at,
+      berlin.to_timestamp(date(2026, 10, 25).at(17, 0, 0, 0)).unwrap()
     );
   }
 

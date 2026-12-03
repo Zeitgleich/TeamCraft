@@ -13,6 +13,7 @@ use teamcraft_proto::{
   UserId, WorkspacePolicy,
 };
 
+use super::reminder_draft::ReminderRules;
 use super::settings::CalendarSettings;
 use super::view::{CalendarScope, CalendarView, ProtectionView};
 
@@ -28,6 +29,10 @@ pub struct CalendarAccessRules {
   /// when they are off.
   #[serde(default)]
   pub free_busy: CalendarFreeBusyPolicy,
+  /// How many reminders an entry may have and whether "E-mail" is offered (docs/calendar.md §8):
+  /// the policy, and what the server last said about sending mail to this user.
+  #[serde(default)]
+  pub reminders: ReminderRules,
 }
 
 /// Where one calendar stands for calendar apps.
@@ -118,6 +123,7 @@ impl CalendarAccessRules {
       caldav: policy.calendar_caldav.clone(),
       subscribe_links: policy.calendar_subscribe_links.clone(),
       free_busy: policy.calendar_free_busy.clone(),
+      reminders: ReminderRules::of(policy, None),
     }
   }
 
@@ -707,6 +713,7 @@ mod tests {
       caldav,
       subscribe_links: CalendarSubscribeLinkPolicy::Forbidden,
       free_busy: CalendarFreeBusyPolicy::Published,
+      reminders: ReminderRules::default(),
     }
   }
 

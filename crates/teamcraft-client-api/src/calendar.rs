@@ -18,6 +18,7 @@ pub mod invitation;
 pub mod layout;
 pub mod mapping;
 pub mod merge;
+pub mod reminder_draft;
 pub mod reminders;
 pub mod repeat;
 pub mod rrule;
