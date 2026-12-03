@@ -13,6 +13,7 @@ use teamcraft_proto::{
 };
 use time::OffsetDateTime;
 
+use crate::calendar_access::CalendarObjectName;
 use crate::database::Database;
 use crate::error::DbError;
 use crate::idempotency::{IdempotentKind, claim_key};
@@ -187,6 +188,15 @@ pub enum ObjectWriteOutcome {
   Archived,
   LimitReached,
   CalendarGone,
+}
+
+/// What a batch of object writes ran into.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BatchWriteOutcome {
+  /// All of them, in order (retries as they were stored).
+  Written(Vec<StoredCalendarObject>),
+  /// The first write that was refused; nothing was written.
+  Refused(ObjectWriteOutcome),
 }
 
 /// Objects changed after a change number, and where the calendar stands.
@@ -545,108 +555,76 @@ impl Database {
   /// calendar's next change number as its revision.
   pub async fn write_calendar_object(&self, write: &ObjectWrite<'_>) -> Result<ObjectWriteOutcome, DbError> {
     let mut tx = self.pool().begin().await?;
-    let Some(calendar) = sqlx::query!(
-      "SELECT archived_at, change_seq, object_count FROM calendars WHERE id = $1 FOR NO KEY UPDATE",
-      to_db(write.calendar_id),
-    )
-    .fetch_optional(&mut *tx)
-    .await?
-    else {
+    let Some(mut calendar) = lock_for_writes(&mut tx, write.calendar_id).await? else {
       return Ok(ObjectWriteOutcome::CalendarGone);
     };
-    let occurrence = write.maybe_occurrence.map_or("", CalendarOccurrenceKey::as_str);
-    let maybe_existing = sqlx::query_as!(
+    let outcome = write_one(&mut tx, &mut calendar, write).await?;
+    if matches!(outcome, ObjectWriteOutcome::Written(_)) {
+      tx.commit().await?;
+    }
+    Ok(outcome)
+  }
+
+  /// Writes several objects of one calendar together (a CalDAV resource: a series and its
+  /// overrides), and the name and UID the tool gave them: all of them or none. The first write that
+  /// isn't stored or a retry ends it with that outcome.
+  pub async fn write_calendar_objects(
+    &self,
+    calendar_id: CalendarId,
+    writes: &[ObjectWrite<'_>],
+    maybe_name: Option<&CalendarObjectName>,
+  ) -> Result<BatchWriteOutcome, DbError> {
+    let mut tx = self.pool().begin().await?;
+    let Some(mut calendar) = lock_for_writes(&mut tx, calendar_id).await? else {
+      return Ok(BatchWriteOutcome::Refused(ObjectWriteOutcome::CalendarGone));
+    };
+    let mut written = Vec::with_capacity(writes.len());
+    for write in writes {
+      if write.calendar_id != calendar_id {
+        return Err(DbError::InvalidStoredValue(
+          "a batch write of another calendar".into(),
+        ));
+      }
+      match write_one(&mut tx, &mut calendar, write).await? {
+        ObjectWriteOutcome::Written(object) | ObjectWriteOutcome::Unchanged(object) => written.push(object),
+        refused => return Ok(BatchWriteOutcome::Refused(refused)),
+      }
+    }
+    if let Some(name) = maybe_name {
+      sqlx::query!(
+        "INSERT INTO calendar_object_names (calendar_id, event_id, name, uid) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (calendar_id, event_id) DO UPDATE SET name = EXCLUDED.name, uid = EXCLUDED.uid",
+        to_db(calendar_id),
+        name.event_id.as_bytes().as_slice(),
+        name.name,
+        name.uid,
+      )
+      .execute(&mut *tx)
+      .await?;
+    }
+    tx.commit().await?;
+    Ok(BatchWriteOutcome::Written(written))
+  }
+
+  /// Every stored row of these events of the calendar, tombstones included, in revision order.
+  pub async fn calendar_event_objects(
+    &self,
+    calendar: CalendarId,
+    events: &[CalendarEventId],
+  ) -> Result<Vec<StoredCalendarObject>, DbError> {
+    let ids: Vec<Vec<u8>> = events.iter().map(|event| event.as_bytes().to_vec()).collect();
+    let rows = sqlx::query_as!(
       ObjectRow,
       "SELECT id, calendar_id, event_id, occurrence, entry_kind, revision, based_on, payload_form,
          content_key_id, mls_epoch, ciphertext, ical, writer_user_id, writer_device_id, updated_at, deleted_at
-       FROM calendar_objects WHERE calendar_id = $1 AND event_id = $2 AND occurrence = $3",
-      to_db(write.calendar_id),
-      write.event_id.as_bytes().as_slice(),
-      occurrence,
+       FROM calendar_objects WHERE calendar_id = $1 AND event_id = ANY($2)
+       ORDER BY revision",
+      to_db(calendar),
+      &ids,
     )
-    .fetch_optional(&mut *tx)
-    .await?
-    .map(stored_object)
-    .transpose()?;
-    if let Some(existing) = &maybe_existing
-      && is_same_write(existing, write)
-    {
-      return Ok(ObjectWriteOutcome::Unchanged(existing.clone()));
-    }
-    let current_revision = maybe_existing.as_ref().map_or(0, |existing| existing.revision);
-    if write.base_revision != current_revision {
-      return Ok(ObjectWriteOutcome::Conflict { current_revision });
-    }
-    if calendar.archived_at.is_some() {
-      return Ok(ObjectWriteOutcome::Archived);
-    }
-    let (entry_kind, maybe_payload, count_change) = match (&write.change, &maybe_existing) {
-      (ObjectChange::Put { entry_kind, payload }, maybe_existing) => {
-        let was_live = maybe_existing
-          .as_ref()
-          .is_some_and(|existing| !existing.is_deleted);
-        (*entry_kind, Some(payload_columns(payload)?), i32::from(!was_live))
-      },
-      (ObjectChange::Delete { maybe_tombstone }, Some(existing)) if !existing.is_deleted => (
-        &existing.entry_kind,
-        maybe_tombstone.as_ref().map(payload_columns).transpose()?,
-        -1,
-      ),
-      // Deleted already: nothing changes.
-      (ObjectChange::Delete { .. }, Some(existing)) => {
-        return Ok(ObjectWriteOutcome::Unchanged(existing.clone()));
-      },
-      // Nothing stored to delete.
-      (ObjectChange::Delete { .. }, None) => return Ok(ObjectWriteOutcome::Conflict { current_revision: 0 }),
-    };
-    let is_delete = matches!(write.change, ObjectChange::Delete { .. });
-    if count_change > 0 && i64::from(calendar.object_count) >= i64::from(write.max_objects) {
-      return Ok(ObjectWriteOutcome::LimitReached);
-    }
-    let revision = calendar.change_seq + 1;
-    sqlx::query!(
-      "UPDATE calendars SET change_seq = $2, object_count = object_count + $3 WHERE id = $1",
-      to_db(write.calendar_id),
-      revision,
-      count_change,
-    )
-    .execute(&mut *tx)
+    .fetch_all(self.pool())
     .await?;
-    let payload = maybe_payload;
-    let row = sqlx::query_as!(
-      ObjectRow,
-      "INSERT INTO calendar_objects
-         (calendar_id, event_id, occurrence, entry_kind, revision, based_on, payload_form, content_key_id,
-          mls_epoch, ciphertext, ical, writer_user_id, writer_device_id, deleted_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
-               CASE WHEN $14 THEN now() END)
-       ON CONFLICT (calendar_id, event_id, occurrence) DO UPDATE SET
-         entry_kind = EXCLUDED.entry_kind, revision = EXCLUDED.revision, based_on = EXCLUDED.based_on,
-         payload_form = EXCLUDED.payload_form, content_key_id = EXCLUDED.content_key_id,
-         mls_epoch = EXCLUDED.mls_epoch, ciphertext = EXCLUDED.ciphertext, ical = EXCLUDED.ical,
-         writer_user_id = EXCLUDED.writer_user_id, writer_device_id = EXCLUDED.writer_device_id,
-         updated_at = now(), deleted_at = EXCLUDED.deleted_at
-       RETURNING id, calendar_id, event_id, occurrence, entry_kind, revision, based_on, payload_form,
-         content_key_id, mls_epoch, ciphertext, ical, writer_user_id, writer_device_id, updated_at, deleted_at",
-      to_db(write.calendar_id),
-      write.event_id.as_bytes().as_slice(),
-      occurrence,
-      entry_kind.as_str(),
-      revision,
-      to_i64(write.base_revision, "revision")?,
-      payload.as_ref().map(|columns| columns.form),
-      payload.as_ref().and_then(|columns| columns.maybe_key_id),
-      payload.as_ref().and_then(|columns| columns.maybe_epoch),
-      payload.as_ref().and_then(|columns| columns.maybe_ciphertext),
-      payload.as_ref().and_then(|columns| columns.maybe_ical),
-      to_db(write.writer_user_id),
-      to_db(write.writer_device_id),
-      is_delete,
-    )
-    .fetch_one(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    Ok(ObjectWriteOutcome::Written(stored_object(row)?))
+    rows.into_iter().map(stored_object).collect()
   }
 
   /// Objects written after `since`, oldest change first, at most `limit` plus one (to tell whether
@@ -760,6 +738,14 @@ impl Database {
         .execute(&mut *tx)
         .await?;
       }
+      // Names of objects whose last row went: nothing reports them any more.
+      sqlx::query!(
+        "DELETE FROM calendar_object_names n WHERE n.calendar_id = $1 AND NOT EXISTS
+           (SELECT 1 FROM calendar_objects o WHERE o.calendar_id = n.calendar_id AND o.event_id = n.event_id)",
+        calendar,
+      )
+      .execute(&mut *tx)
+      .await?;
       pruned += u64::try_from(gone.count).unwrap_or(0);
       tx.commit().await?;
     }
@@ -773,6 +759,133 @@ impl Database {
       .ok_or_else(|| DbError::InvalidStoredValue("calendar went away".into()))?;
     Ok(CreateCalendarOutcome::Existing(calendar))
   }
+}
+
+/// The calendar's write state, locked for this transaction.
+struct WriteState {
+  is_archived: bool,
+  change_seq: i64,
+  object_count: i32,
+}
+
+/// Locks the calendar's row for object writes; `None` if it is gone.
+async fn lock_for_writes(
+  tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+  calendar: CalendarId,
+) -> Result<Option<WriteState>, DbError> {
+  let row = sqlx::query!(
+    "SELECT archived_at, change_seq, object_count FROM calendars WHERE id = $1 FOR NO KEY UPDATE",
+    to_db(calendar),
+  )
+  .fetch_optional(&mut **tx)
+  .await?;
+  Ok(row.map(|row| WriteState {
+    is_archived: row.archived_at.is_some(),
+    change_seq: row.change_seq,
+    object_count: row.object_count,
+  }))
+}
+
+/// One write inside a transaction that holds the calendar's lock.
+async fn write_one(
+  tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+  calendar: &mut WriteState,
+  write: &ObjectWrite<'_>,
+) -> Result<ObjectWriteOutcome, DbError> {
+  let occurrence = write.maybe_occurrence.map_or("", CalendarOccurrenceKey::as_str);
+  let maybe_existing = sqlx::query_as!(
+    ObjectRow,
+    "SELECT id, calendar_id, event_id, occurrence, entry_kind, revision, based_on, payload_form,
+       content_key_id, mls_epoch, ciphertext, ical, writer_user_id, writer_device_id, updated_at, deleted_at
+     FROM calendar_objects WHERE calendar_id = $1 AND event_id = $2 AND occurrence = $3",
+    to_db(write.calendar_id),
+    write.event_id.as_bytes().as_slice(),
+    occurrence,
+  )
+  .fetch_optional(&mut **tx)
+  .await?
+  .map(stored_object)
+  .transpose()?;
+  if let Some(existing) = &maybe_existing
+    && is_same_write(existing, write)
+  {
+    return Ok(ObjectWriteOutcome::Unchanged(existing.clone()));
+  }
+  let current_revision = maybe_existing.as_ref().map_or(0, |existing| existing.revision);
+  if write.base_revision != current_revision {
+    return Ok(ObjectWriteOutcome::Conflict { current_revision });
+  }
+  if calendar.is_archived {
+    return Ok(ObjectWriteOutcome::Archived);
+  }
+  let (entry_kind, maybe_payload, count_change) = match (&write.change, &maybe_existing) {
+    (ObjectChange::Put { entry_kind, payload }, maybe_existing) => {
+      let was_live = maybe_existing
+        .as_ref()
+        .is_some_and(|existing| !existing.is_deleted);
+      (*entry_kind, Some(payload_columns(payload)?), i32::from(!was_live))
+    },
+    (ObjectChange::Delete { maybe_tombstone }, Some(existing)) if !existing.is_deleted => (
+      &existing.entry_kind,
+      maybe_tombstone.as_ref().map(payload_columns).transpose()?,
+      -1,
+    ),
+    // Deleted already: nothing changes.
+    (ObjectChange::Delete { .. }, Some(existing)) => {
+      return Ok(ObjectWriteOutcome::Unchanged(existing.clone()));
+    },
+    // Nothing stored to delete.
+    (ObjectChange::Delete { .. }, None) => return Ok(ObjectWriteOutcome::Conflict { current_revision: 0 }),
+  };
+  let is_delete = matches!(write.change, ObjectChange::Delete { .. });
+  if count_change > 0 && i64::from(calendar.object_count) >= i64::from(write.max_objects) {
+    return Ok(ObjectWriteOutcome::LimitReached);
+  }
+  let revision = calendar.change_seq + 1;
+  sqlx::query!(
+    "UPDATE calendars SET change_seq = $2, object_count = object_count + $3 WHERE id = $1",
+    to_db(write.calendar_id),
+    revision,
+    count_change,
+  )
+  .execute(&mut **tx)
+  .await?;
+  calendar.change_seq = revision;
+  calendar.object_count += count_change;
+  let payload = maybe_payload;
+  let row = sqlx::query_as!(
+    ObjectRow,
+    "INSERT INTO calendar_objects
+       (calendar_id, event_id, occurrence, entry_kind, revision, based_on, payload_form, content_key_id,
+        mls_epoch, ciphertext, ical, writer_user_id, writer_device_id, deleted_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
+             CASE WHEN $14 THEN now() END)
+     ON CONFLICT (calendar_id, event_id, occurrence) DO UPDATE SET
+       entry_kind = EXCLUDED.entry_kind, revision = EXCLUDED.revision, based_on = EXCLUDED.based_on,
+       payload_form = EXCLUDED.payload_form, content_key_id = EXCLUDED.content_key_id,
+       mls_epoch = EXCLUDED.mls_epoch, ciphertext = EXCLUDED.ciphertext, ical = EXCLUDED.ical,
+       writer_user_id = EXCLUDED.writer_user_id, writer_device_id = EXCLUDED.writer_device_id,
+       updated_at = now(), deleted_at = EXCLUDED.deleted_at
+     RETURNING id, calendar_id, event_id, occurrence, entry_kind, revision, based_on, payload_form,
+       content_key_id, mls_epoch, ciphertext, ical, writer_user_id, writer_device_id, updated_at, deleted_at",
+    to_db(write.calendar_id),
+    write.event_id.as_bytes().as_slice(),
+    occurrence,
+    entry_kind.as_str(),
+    revision,
+    to_i64(write.base_revision, "revision")?,
+    payload.as_ref().map(|columns| columns.form),
+    payload.as_ref().and_then(|columns| columns.maybe_key_id),
+    payload.as_ref().and_then(|columns| columns.maybe_epoch),
+    payload.as_ref().and_then(|columns| columns.maybe_ciphertext),
+    payload.as_ref().and_then(|columns| columns.maybe_ical),
+    to_db(write.writer_user_id),
+    to_db(write.writer_device_id),
+    is_delete,
+  )
+  .fetch_one(&mut **tx)
+  .await?;
+  Ok(ObjectWriteOutcome::Written(stored_object(row)?))
 }
 
 /// Whether the stored object is exactly what this write would store on its base: a retry.

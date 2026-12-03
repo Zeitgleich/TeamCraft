@@ -83,6 +83,10 @@ pub enum ApiError {
   /// The user's default personal calendar can't be deleted.
   #[error("the default calendar can't be deleted")]
   CalendarIsDefault,
+  /// The signed instance policy doesn't allow CalDAV access (or subscribe links) for this calendar
+  /// (docs/calendar.md §5.1, §7.2).
+  #[error("forbidden by the workspace policy: {0}")]
+  CaldavNotAllowed(String),
   /// Compare-and-swap on a versioned object failed.
   #[error("the stored version is {current_version}, not the expected one")]
   VersionConflict { current_version: u64 },
@@ -405,6 +409,13 @@ impl ApiError {
     }
   }
 
+  pub fn calendar_access_not_found() -> Self {
+    Self::NotFound {
+      code: ErrorCode::CalendarAccessNotFound,
+      what: "app password or subscribe link",
+    }
+  }
+
   pub fn key_bag_not_found() -> Self {
     Self::NotFound {
       code: ErrorCode::KeyBagNotFound,
@@ -458,6 +469,7 @@ impl ApiError {
       ) => StatusCode::UNAUTHORIZED,
       Self::Auth(AuthError::NoTeamcraftRole | AuthError::AccountDeactivated)
       | Self::Forbidden(_)
+      | Self::CaldavNotAllowed(_)
       | Self::ScheduledMessagesDisabled
       | Self::GuestDmNotAllowed
       | Self::ImportNotAllowed
@@ -524,6 +536,7 @@ impl ApiError {
       Self::Auth(AuthError::AccountDeactivated) => ErrorCode::AccountDeactivated,
       Self::Auth(AuthError::AccountDeleted) => ErrorCode::AccountDeleted,
       Self::Forbidden(_) => ErrorCode::Forbidden,
+      Self::CaldavNotAllowed(_) => ErrorCode::CaldavNotAllowed,
       Self::GuestDmNotAllowed => ErrorCode::GuestDmNotAllowed,
       Self::ImportNotAllowed => ErrorCode::ImportNotAllowed,
       Self::ImportWindowFull => ErrorCode::ImportWindowFull,
@@ -1113,6 +1126,16 @@ mod tests {
         ApiError::CalendarIsDefault,
         StatusCode::CONFLICT,
         ErrorCode::CalendarIsDefault,
+      ),
+      (
+        ApiError::CaldavNotAllowed("x".into()),
+        StatusCode::FORBIDDEN,
+        ErrorCode::CaldavNotAllowed,
+      ),
+      (
+        ApiError::calendar_access_not_found(),
+        StatusCode::NOT_FOUND,
+        ErrorCode::CalendarAccessNotFound,
       ),
       (
         ApiError::VersionConflict { current_version: 4 },

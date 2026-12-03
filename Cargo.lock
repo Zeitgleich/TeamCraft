@@ -11510,6 +11510,7 @@ dependencies = [
  "jsonwebtoken",
  "lettre",
  "p256",
+ "quick-xml 0.42.0",
  "rand_core 0.6.4",
  "reqwest",
  "rustix 1.1.6",

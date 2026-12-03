@@ -204,6 +204,10 @@ define_id!(
   CalendarId
 );
 define_id!(
+  /// An app password or subscribe link of a user for CalDAV access (docs/calendar.md §7.2).
+  CalendarAccessId
+);
+define_id!(
   /// A pending invitation.
   InviteId
 );

@@ -6,10 +6,7 @@
 //! SHA-256 is stored, so a database leak does not yield working tokens, and tokens can be rotated
 //! and revoked without an identity provider.
 
-use aws_lc_rs::digest;
 use axum::body::Bytes;
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::json;
 use teamcraft_db::StoredBot;
 use teamcraft_proto::{
@@ -22,6 +19,7 @@ use super::admin::{AfterDeactivation, deactivate_user};
 use super::audit::{self, Target as AuditTarget};
 use super::convert::unix_millis;
 use super::profiles;
+use super::secret_tokens::{hash_secret_token, new_secret_token};
 use super::space_images::WhenBusy;
 use super::validate_name;
 use crate::auth::AuthenticatedUser;
@@ -30,7 +28,6 @@ use crate::state::AppState;
 
 /// Prefix that tells bot tokens from identity provider tokens.
 pub const TOKEN_PREFIX: &str = "tcb_";
-const TOKEN_BYTES: usize = 32;
 const MAX_NAME_CHARS: usize = 100;
 
 pub async fn create_bot(
@@ -48,7 +45,7 @@ pub async fn create_bot(
   if let Some(text) = maybe_description {
     super::validate_text(text, "description", state.settings.get().limits.max_text_length)?;
   }
-  let (token, hash) = new_token()?;
+  let (token, hash) = new_secret_token(TOKEN_PREFIX)?;
   let user: UserId = state.next_id()?;
   let bot = state
     .database
@@ -83,7 +80,7 @@ pub async fn rotate_token(
   bot: UserId,
 ) -> Result<BotTokenResponse, ApiError> {
   require(state, caller, Permission::ManageUsers, &Target::Instance)?;
-  let (token, hash) = new_token()?;
+  let (token, hash) = new_secret_token(TOKEN_PREFIX)?;
   if !state
     .database
     .replace_bot_token(bot, &hash, caller.user.id)
@@ -142,21 +139,12 @@ pub async fn find_by_token(state: &AppState, token: &str) -> Result<Option<Store
   if !token.starts_with(TOKEN_PREFIX) {
     return Ok(None);
   }
-  Ok(state.database.find_bot_by_token_hash(&hash_token(token)).await?)
-}
-
-fn new_token() -> Result<(String, Vec<u8>), ApiError> {
-  let mut bytes = [0_u8; TOKEN_BYTES];
-  aws_lc_rs::rand::fill(&mut bytes).map_err(|_| ApiError::Internal("random source failed".into()))?;
-  let token = format!("{TOKEN_PREFIX}{}", URL_SAFE_NO_PAD.encode(bytes));
-  let hash = hash_token(&token);
-  Ok((token, hash))
-}
-
-fn hash_token(token: &str) -> Vec<u8> {
-  digest::digest(&digest::SHA256, token.as_bytes())
-    .as_ref()
-    .to_vec()
+  Ok(
+    state
+      .database
+      .find_bot_by_token_hash(&hash_secret_token(token))
+      .await?,
+  )
 }
 
 /// Sets a bot's picture (docs/bridge.md, "Bots"): a profile picture like anybody's, directory data
@@ -216,19 +204,5 @@ fn bot_response(bot: &StoredBot) -> BotResponse {
     created_at: unix_millis(bot.created_at),
     is_revoked: bot.is_revoked,
     is_paused: bot.is_paused && !bot.is_revoked,
-  }
-}
-
-#[cfg(test)]
-mod tests {
-  use super::*;
-
-  #[test]
-  fn tokens_are_prefixed_long_and_hashed_deterministically() {
-    let (token, hash) = new_token().unwrap();
-    assert!(token.starts_with(TOKEN_PREFIX) && token.len() >= 40);
-    assert_eq!(hash, hash_token(&token));
-    assert_eq!(hash.len(), 32);
-    assert_ne!(new_token().unwrap().0, token);
   }
 }

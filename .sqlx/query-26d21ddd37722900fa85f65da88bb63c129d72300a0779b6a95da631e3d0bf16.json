@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO calendar_objects\n         (calendar_id, event_id, occurrence, entry_kind, revision, based_on, payload_form, content_key_id,\n          mls_epoch, ciphertext, ical, writer_user_id, writer_device_id, deleted_at)\n       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,\n               CASE WHEN $14 THEN now() END)\n       ON CONFLICT (calendar_id, event_id, occurrence) DO UPDATE SET\n         entry_kind = EXCLUDED.entry_kind, revision = EXCLUDED.revision, based_on = EXCLUDED.based_on,\n         payload_form = EXCLUDED.payload_form, content_key_id = EXCLUDED.content_key_id,\n         mls_epoch = EXCLUDED.mls_epoch, ciphertext = EXCLUDED.ciphertext, ical = EXCLUDED.ical,\n         writer_user_id = EXCLUDED.writer_user_id, writer_device_id = EXCLUDED.writer_device_id,\n         updated_at = now(), deleted_at = EXCLUDED.deleted_at\n       RETURNING id, calendar_id, event_id, occurrence, entry_kind, revision, based_on, payload_form,\n         content_key_id, mls_epoch, ciphertext, ical, writer_user_id, writer_device_id, updated_at, deleted_at",
+  "query": "SELECT id, calendar_id, event_id, occurrence, entry_kind, revision, based_on, payload_form,\n       content_key_id, mls_epoch, ciphertext, ical, writer_user_id, writer_device_id, updated_at, deleted_at\n     FROM calendar_objects WHERE calendar_id = $1 AND event_id = $2 AND occurrence = $3",
   "describe": {
     "columns": [
       {
@@ -184,18 +184,7 @@
       "Left": [
         "Int8",
         "Bytea",
-        "Text",
-        "Text",
-        "Int8",
-        "Int8",
-        "Text",
-        "Bytea",
-        "Int8",
-        "Bytea",
-        "Text",
-        "Int8",
-        "Int8",
-        "Bool"
+        "Text"
       ]
     },
     "nullable": [
@@ -217,5 +206,5 @@
       true
     ]
   },
-  "hash": "723340c8b40a5c3bcd4fc6f085c115d47912188bffc31582eab1b94f546c997a"
+  "hash": "26d21ddd37722900fa85f65da88bb63c129d72300a0779b6a95da631e3d0bf16"
 }

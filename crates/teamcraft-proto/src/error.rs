@@ -110,6 +110,11 @@ wire_enum! {
     CalendarArchived => "calendar_archived",
     /// The user's default personal calendar can't be deleted.
     CalendarIsDefault => "calendar_is_default",
+    /// No such app password or subscribe link of the caller (docs/calendar.md §7.2).
+    CalendarAccessNotFound => "calendar_access_not_found",
+    /// The signed workspace policy doesn't allow this calendar to be readable by the server
+    /// (`calendar_caldav`), or doesn't allow subscribe links (`calendar_subscribe_links`).
+    CaldavNotAllowed => "caldav_not_allowed",
     Conflict => "conflict",
     EpochConflict => "epoch_conflict",
     VersionConflict => "version_conflict",
@@ -401,6 +406,8 @@ mod tests {
       ErrorCode::CalendarLimit,
       ErrorCode::CalendarArchived,
       ErrorCode::CalendarIsDefault,
+      ErrorCode::CalendarAccessNotFound,
+      ErrorCode::CaldavNotAllowed,
       ErrorCode::Conflict,
       ErrorCode::EpochConflict,
       ErrorCode::VersionConflict,

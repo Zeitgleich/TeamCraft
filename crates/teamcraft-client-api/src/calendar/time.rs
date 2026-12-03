@@ -311,7 +311,7 @@ pub(crate) fn parse_date(value: &str) -> Option<Date> {
 
 /// `YYYYMMDDTHHMMSS` with an optional `Z`; the flag says whether it was UTC. A leap second (60)
 /// is read as 59.
-pub(crate) fn parse_date_time(value: &str) -> Option<(DateTime, bool)> {
+pub fn parse_date_time(value: &str) -> Option<(DateTime, bool)> {
   let (body, is_utc) = match value.strip_suffix(['Z', 'z']) {
     Some(body) => (body, true),
     None => (value, false),
@@ -339,7 +339,7 @@ pub(crate) fn format_date(date: Date) -> String {
 }
 
 /// `YYYYMMDDTHHMMSS`, with `Z` when `is_utc`.
-pub(crate) fn format_date_time(local: DateTime, is_utc: bool) -> String {
+pub fn format_date_time(local: DateTime, is_utc: bool) -> String {
   format!(
     "{}T{:02}{:02}{:02}{}",
     format_date(local.date()),

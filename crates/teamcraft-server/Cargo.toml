@@ -44,6 +44,9 @@ image = { version = "0.25.9", default-features = false, features = ["png", "jpeg
 jsonwebtoken.workspace = true
 lettre.workspace = true
 rand_core.workspace = true
+# CalDAV request bodies (src/dav/xml.rs): a namespace-aware pull parser without DTD or entity
+# expansion, the one CalCraft's hardened DAV parser uses; already in the tree.
+quick-xml = "0.42.0"
 reqwest.workspace = true
 rusty-s3.workspace = true
 secrecy.workspace = true

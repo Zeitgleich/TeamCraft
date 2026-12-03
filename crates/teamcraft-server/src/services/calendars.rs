@@ -12,7 +12,7 @@ use serde_json::json;
 use teamcraft_db::{
   CalendarChanges, CalendarScope, CreateCalendarOutcome, Created, NewCalendar, ObjectChange, ObjectPayload,
   ObjectWrite, ObjectWriteOutcome, ProtectionOutcome, ProtectionSwitch, StoredCalendar, StoredCalendarObject,
-  StoredDetails, UpdateCalendarOutcome,
+  StoredDetails, UpdateCalendarOutcome, User,
 };
 use teamcraft_proto::{
   Base64Bytes, CalendarChangesQuery, CalendarChangesResponse, CalendarDetails, CalendarEntryKind,
@@ -29,10 +29,12 @@ use time::OffsetDateTime;
 
 use super::access::{allows, is_guest, load_space, space_target};
 use super::audit::{self, Target as AuditTarget};
+use super::caldav;
 use super::convert::unix_millis;
 use super::messages::MAX_CONTENT_KEY_ID_BYTES;
 use super::{validate_channel_name, validate_name};
 use crate::auth::AuthenticatedUser;
+use crate::dav::ical as dav_ical;
 use crate::error::ApiError;
 use crate::state::AppState;
 
@@ -74,6 +76,11 @@ pub async fn create_personal_calendar(
   request: CreatePersonalCalendarRequest,
 ) -> Result<CalendarResponse, ApiError> {
   check_protection(&request.protection)?;
+  check_caldav_policy(
+    state,
+    &request.protection,
+    &CalendarScope::Personal(caller.user.id),
+  )?;
   let details = personal_details(state, &request.details)?;
   let max_calendars = state.settings.get().limits.max_personal_calendars;
   let outcome = state
@@ -165,6 +172,7 @@ pub async fn create_team_calendar(
     return Err(ApiError::Conflict("the space is archived".into()));
   }
   check_protection(&request.protection)?;
+  check_caldav_policy(state, &request.protection, &CalendarScope::Team(space))?;
   let limits = state.settings.get().limits.clone();
   // Kept byte for byte: the anchor signs it.
   validate_channel_name(&request.name, limits.max_name_length)?;
@@ -364,6 +372,7 @@ pub async fn set_calendar_protection(
 ) -> Result<CalendarResponse, ApiError> {
   let calendar = managed_calendar(state, caller, id).await?;
   check_protection(&request.protection)?;
+  check_caldav_policy(state, &request.protection, &calendar.scope)?;
   let maybe_record = request
     .maybe_signed_record
     .as_ref()
@@ -487,6 +496,24 @@ pub async fn prune_tombstones(state: &AppState, now: OffsetDateTime) -> Result<u
   Ok(state.database.prune_calendar_tombstones(before).await?)
 }
 
+/// Whether `user` reads and writes the calendar's objects: its owner (personal), or a member of
+/// the space who isn't a guest (team). The one rule of §4.1, §4.2 for objects, also for CalDAV
+/// tokens (which carry the account, not a role).
+pub(crate) async fn user_may_use(
+  state: &AppState,
+  user: &User,
+  calendar: &StoredCalendar,
+) -> Result<bool, ApiError> {
+  Ok(match calendar.scope {
+    CalendarScope::Personal(owner) => owner == user.id,
+    CalendarScope::Team(_) if user.kind == UserKind::Guest => false,
+    CalendarScope::Team(space) => matches!(
+      state.database.space_role(space, user.id).await?,
+      Some(SpaceRole::Member | SpaceRole::SpaceAdmin)
+    ),
+  })
+}
+
 /// What the caller may do with the calendar: the one rule of docs/calendar.md §4.1, §4.2.
 async fn rights(
   state: &AppState,
@@ -509,7 +536,7 @@ async fn rights(
         });
       }
       let maybe_role = state.database.space_role(space, caller.user.id).await?;
-      let is_member = matches!(maybe_role, Some(SpaceRole::Member | SpaceRole::SpaceAdmin));
+      let is_member = user_may_use(state, &caller.user, calendar).await?;
       let can_manage = allows(
         state,
         caller,
@@ -647,7 +674,7 @@ async fn announce(state: &AppState, calendar: &StoredCalendar) -> Result<(), Api
   publish(state, calendar, sync_token(calendar.change_seq), calendar.version).await
 }
 
-async fn publish(
+pub(crate) async fn publish(
   state: &AppState,
   calendar: &StoredCalendar,
   sync_token: CalendarSyncToken,
@@ -702,6 +729,23 @@ fn check_protection(protection: &CalendarProtection) -> Result<(), ApiError> {
       "unknown calendar protection {other}"
     ))),
   }
+}
+
+/// The signed instance rule (§5.1, D3): the server refuses to hold plaintext the policy forbids,
+/// whatever a device signed.
+fn check_caldav_policy(
+  state: &AppState,
+  protection: &CalendarProtection,
+  scope: &CalendarScope,
+) -> Result<(), ApiError> {
+  if *protection == CalendarProtection::ServerReadable
+    && !caldav::policy_allows(&state.policy.get().calendar_caldav, scope)
+  {
+    return Err(ApiError::CaldavNotAllowed(
+      "the workspace policy doesn't allow this calendar to be readable by the server".into(),
+    ));
+  }
+  Ok(())
 }
 
 fn check_entry_kind(kind: &CalendarEntryKind) -> Result<(), ApiError> {
@@ -827,6 +871,10 @@ fn object_payload<'a>(
           "ical is larger than {max_bytes} bytes"
         )));
       }
+      // The checks a CalDAV tool's object goes through (§7.1), so readers get no less from apps.
+      let limits = dav_ical::put_limits(usize::try_from(max_bytes).unwrap_or(usize::MAX));
+      dav_ical::split_resource(ical.as_str(), &limits)
+        .map_err(|error| ApiError::InvalidRequest(format!("ical: {error}")))?;
       Ok(ObjectPayload::Plain(ical))
     },
     (CalendarProtection::Encrypted, _) => Err(ApiError::InvalidRequest(
@@ -878,12 +926,12 @@ fn object_response(object: &StoredCalendarObject) -> CalendarObjectResponse {
   }
 }
 
-fn sync_token(position: u64) -> CalendarSyncToken {
+pub(crate) fn sync_token(position: u64) -> CalendarSyncToken {
   CalendarSyncToken::new(format!("{SYNC_TOKEN_PREFIX}{position}"))
 }
 
 /// The change number a token stands for; `None` for anything this server didn't make.
-fn parse_sync_token(token: &CalendarSyncToken) -> Option<u64> {
+pub(crate) fn parse_sync_token(token: &CalendarSyncToken) -> Option<u64> {
   let digits = token.as_str().strip_prefix(SYNC_TOKEN_PREFIX)?;
   if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
     return None;

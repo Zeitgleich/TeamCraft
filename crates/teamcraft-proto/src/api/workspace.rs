@@ -900,6 +900,10 @@ pub struct WorkspacePolicy {
   /// allowed when absent. Member apps check it before they accept a team calendar's switch.
   #[serde(default)]
   pub calendar_caldav: CalendarCaldavPolicy,
+  /// Read-only subscribe links with a secret in the URL (docs/calendar.md §7.2, D5); forbidden
+  /// when absent.
+  #[serde(default)]
+  pub calendar_subscribe_links: crate::CalendarSubscribeLinkPolicy,
   /// How the admin roster follows the identity provider (e2ee.md §3.1.3). Absent means automatic.
   /// A policy that doesn't name it doesn't change it: an older owner's app re-signs without it, so
   /// clients keep the last one they verified. Boxed: every client future that holds a policy holds this.
@@ -1132,6 +1136,7 @@ impl Default for WorkspacePolicy {
       leavers: LeaverPolicy::default(),
       direct_media: crate::DirectMediaPolicy::default(),
       calendar_caldav: CalendarCaldavPolicy::default(),
+      calendar_subscribe_links: crate::CalendarSubscribeLinkPolicy::default(),
     }
   }
 }

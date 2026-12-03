@@ -382,7 +382,7 @@ mod objects {
       .await
       .id();
     let readable_path = format!("/calendars/{readable}/objects/{EVENT_A}");
-    let ical = json!({"device_id": device, "entry_kind": "task", "base_revision": 0, "payload": {"form": "plain", "ical": "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n"}});
+    let ical = json!({"device_id": device, "entry_kind": "task", "base_revision": 0, "payload": {"form": "plain", "ical": format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:{EVENT_A}\r\nSUMMARY:Call back\r\nEND:VTODO\r\nEND:VCALENDAR\r\n")}});
     let stored = app.put(&carol, &readable_path, ical).await;
     assert_eq!(stored.status, StatusCode::OK, "{}", stored.body);
     assert_eq!(stored.body["object"]["entry_kind"], "task");
