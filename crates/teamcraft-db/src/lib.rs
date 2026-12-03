@@ -12,6 +12,7 @@ mod background;
 mod bot;
 mod calendar;
 mod calendar_access;
+mod calendar_admin;
 mod call_history;
 mod call_recording;
 mod channel_deletion;
@@ -99,6 +100,7 @@ pub use calendar::{
 pub use calendar_access::{
   CalendarObjectName, CreateCalendarAccessOutcome, NewCalendarAccess, StoredCalendarAccess,
 };
+pub use calendar_admin::{LeftBehindMeeting, LeftBehindScope, TeamCalendarRow};
 pub use call_history::{MissedCall, StoredCall};
 pub use call_recording::{CallRecordingStart, EndedCallRecording, RecordingAudit, RunningCallRecording};
 pub use channel_deletion::{

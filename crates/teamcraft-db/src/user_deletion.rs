@@ -511,6 +511,15 @@ async fn delete_user_rows(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, id: i6
   sqlx::query!("DELETE FROM urgent_reminders WHERE user_id = $1", id)
     .execute(&mut **tx)
     .await?;
+  // Personal calendars go with the account (docs/calendar.md §9.3), their objects and CalDAV
+  // tokens with them; a legal hold on the person (not only their direct messages) keeps them.
+  sqlx::query!(
+    "DELETE FROM calendars WHERE owner_user_id = $1
+       AND NOT EXISTS (SELECT 1 FROM legal_hold_people WHERE user_id = $1 AND NOT direct_only)",
+    id
+  )
+  .execute(&mut **tx)
+  .await?;
   // Held ciphertext goes with the account (docs/scheduled-messages.md).
   sqlx::query!("DELETE FROM scheduled_messages WHERE user_id = $1", id)
     .execute(&mut **tx)

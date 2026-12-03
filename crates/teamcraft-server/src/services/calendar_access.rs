@@ -219,7 +219,7 @@ async fn checked_scopes(
   Ok(checked)
 }
 
-fn response(stored: &StoredCalendarAccess) -> CalendarAccessResponse {
+pub(crate) fn response(stored: &StoredCalendarAccess) -> CalendarAccessResponse {
   CalendarAccessResponse {
     id: stored.id,
     kind: stored.kind.clone(),

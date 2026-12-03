@@ -531,6 +531,17 @@ async fn cancel_series(
   respond(state, service, &cancelled, undelivered).await
 }
 
+/// Cancels the whole meeting of an organizer who left (docs/calendar.md §9.3), like the organizer's
+/// own cancellation; `calendar_admin` checked who asks.
+pub(super) async fn cancel_for_leaver(state: &AppState, id: MeetingId) -> Result<MeetingResponse, ApiError> {
+  let service = service_of(state)?;
+  let meeting = load_meeting(state, id).await?;
+  if meeting.status != MeetingStatus::Scheduled.as_str() {
+    return Err(ApiError::Conflict("the meeting is not scheduled".into()));
+  }
+  cancel_series(state, service, meeting).await
+}
+
 /// Cancels one occurrence of a series: it leaves the calendar (`EXDATE`) and the invitees get a
 /// cancellation of that occurrence only.
 async fn cancel_occurrence(

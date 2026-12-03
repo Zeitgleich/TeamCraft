@@ -284,6 +284,10 @@ pub async fn delete_calendar(
   if calendar.is_default {
     return Err(ApiError::CalendarIsDefault);
   }
+  // docs/calendar.md §9.2: a legal hold keeps calendar objects like messages.
+  if super::calendar_admin::is_held(state, &calendar).await? {
+    return Err(ApiError::LegalHold);
+  }
   let deleted = state
     .database
     .delete_calendar(id)
@@ -406,7 +410,24 @@ pub async fn set_calendar_protection(
     maybe_record,
   };
   match state.database.set_calendar_protection(id, &switch).await? {
-    ProtectionOutcome::Switched | ProtectionOutcome::Unchanged => {},
+    ProtectionOutcome::Switched => {
+      // docs/calendar.md §9.1: a team calendar's switch is the space admins' decision, audited.
+      if let CalendarScope::Team(space) = calendar.scope {
+        audit::record(
+          state,
+          Some(caller.user.id),
+          "team_calendar_protection_changed",
+          Some(AuditTarget::new("calendar", id)),
+          &json!({
+            "space_id": space.to_string(),
+            "protection": request.protection.as_str(),
+            "counter": request.counter,
+          }),
+        )
+        .await?;
+      }
+    },
+    ProtectionOutcome::Unchanged => {},
     ProtectionOutcome::Stale { current_counter } => {
       return Err(ApiError::VersionConflict {
         current_version: current_counter,

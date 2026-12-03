@@ -450,6 +450,11 @@ fn check_policy_payload(payload: &[u8], expected_new_version: u64) -> Result<Pol
       "scheduled_messages limits are out of range".into(),
     ));
   }
+  if !policy.calendar_retention.is_valid() {
+    return Err(ApiError::InvalidRequest(
+      "calendar_retention.months is out of range".into(),
+    ));
+  }
   policy
     .compliance_archive
     .check_holds()

@@ -29,4 +29,10 @@ pub(super) fn routes() -> OpenApiRouter<AppState> {
     .routes(routes!(handlers::create_calendar_app_password_handler))
     .routes(routes!(handlers::create_calendar_subscribe_link_handler))
     .routes(routes!(handlers::delete_calendar_access_handler))
+    // Administration (docs/calendar.md §9).
+    .routes(routes!(handlers::list_team_calendars_handler))
+    .routes(routes!(handlers::admin_list_user_calendar_access_handler))
+    .routes(routes!(handlers::admin_delete_user_calendar_access_handler))
+    .routes(routes!(handlers::list_left_behind_meetings_handler))
+    .routes(routes!(handlers::cancel_left_behind_meeting_handler))
 }
