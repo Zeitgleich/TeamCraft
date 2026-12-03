@@ -8,19 +8,20 @@ decisions are collected in §12; nothing below them is final until they are made
 
 ## 1. Goals
 
-| Goal                                                                                                   | Section |
-|--------------------------------------------------------------------------------------------------------|---------|
-| Every user has a personal calendar, created automatically, used in the app like Outlook or Teams       | §4.1    |
-| Space admins and owners create team calendars; every member of the space reads and edits them          | §4.2    |
-| Guests never see a space's team calendars                                                              | §4.2    |
-| Meetings are events: scheduled from the calendar, shown in it, answered in it                          | §6      |
-| External tools (Thunderbird, Apple Calendar, DAVx5, Outlook with a CalDAV add-in) reach calendars      | §7      |
-| Free/busy ("in a meeting", picking a time that suits everyone)                                         | §6.3    |
-| Reminders that fire offline and on every platform                                                      | §8      |
-| Day, week, month and agenda views; editor with recurrence and time zones on desktop, web, Android, iOS | §10     |
+| Goal                                                                                                                                                    | Section  |
+|---------------------------------------------------------------------------------------------------------------------------------------------------------|----------|
+| Every user has a personal calendar, created automatically, used in the app like Outlook or Teams                                                        | §4.1     |
+| Space admins and owners create team calendars; every member of the space reads and edits them                                                           | §4.2     |
+| Guests never see a space's team calendars                                                                                                               | §4.2     |
+| A universal calendar, not a meeting list: plain events (appointments, out of office, reminders to self), tasks with due dates and meetings side by side | §4.3, §6 |
+| Meetings are events: scheduled from the calendar, shown in it, answered in it                                                                           | §6       |
+| External tools (Thunderbird, Apple Calendar, DAVx5, Outlook with a CalDAV add-in) reach calendars                                                       | §7       |
+| Free/busy ("in a meeting", picking a time that suits everyone)                                                                                          | §6.3     |
+| Reminders that fire offline and on every platform                                                                                                       | §8       |
+| Day, week, month and agenda views; editor with recurrence and time zones on desktop, web, Android, iOS                                                  | §10      |
 
 Out of scope for the first milestone (§13 lists them as later issues): room and resource calendars,
-subscriptions to external `webcal://` feeds, tasks (`VTODO`), CardDAV, end-to-end encrypted
+subscriptions to external `webcal://` feeds, CardDAV, end-to-end encrypted
 invitations between members (§6.2), and the operating systems' own calendar stores on the phones.
 
 ## 2. The current state: why the CalCraft integration doesn't work
@@ -83,6 +84,7 @@ users, so no compatibility period is needed for the old mirror.
 | Event               | One `VEVENT` series or single event: `EventId` (client-made UUID, also the iCalendar `UID`), revision, payload                                                   |
 | Occurrence override | A changed or cancelled single occurrence of a series (`RECURRENCE-ID`), stored as its own object under the event so editing one doesn't conflict with the series |
 | Payload             | The event's iCalendar data (`teamcraft-client-api` model, serialized as iCalendar): encrypted, or plaintext for server-readable calendars                        |
+| Task                | A `VTODO`: to-do with optional due date, in the same calendars and with the same payload, encryption and sync as events (§4.3)                                   |
 | Busy record         | Start, end, recurrence rule and transparency of an event, no title (§6.3); published only where policy allows                                                    |
 | Meeting link        | An event may carry a `MeetingId`: the meeting record (call, chat, invitees, guests) of docs/meetings.md                                                          |
 
@@ -114,6 +116,34 @@ users, so no compatibility period is needed for the old mirror.
   with full history (e2ee.md §4.3).
 - In the app, each member can hide a team calendar or turn its notifications off; that is account
   data (e2ee.md §6.4), not a membership change.
+
+### 4.3 What goes into a calendar
+
+The calendar is general-purpose, not a meeting planner. Three kinds of entries share one model, one
+store, one sync path and one encryption (§5); only the editor's fields differ:
+
+| Entry   | What it is                                                                                 | Server record besides the encrypted object |
+|---------|--------------------------------------------------------------------------------------------|--------------------------------------------|
+| Event   | An appointment: dentist, customer visit, out of office, a blocked focus time, a birthday   | None                                       |
+| Meeting | An event with invitees or an online meeting (call, chat, lobby) (§6.1)                     | The meeting record of docs/meetings.md     |
+| Task    | A to-do (`VTODO`): title, optional due date or time, optional start, priority, notes, done | None                                       |
+
+**Tasks:**
+
+- Shown in the calendar at their due date (a row with a check box in the all-day area, or at the due
+  time), and in a **Tasks** list: a side panel of the calendar area and a filter of the agenda, grouped
+  as overdue, today, upcoming, no date, done. Checking one off marks it done (`COMPLETED`), keeps it
+  visible as done for the day, then only in "Done".
+- Repeating tasks ("every Monday: send the report") use the same recurrence as events; checking off
+  an occurrence completes only that one.
+- In a **team calendar** a task can be assigned to one or more members of the space (not guests);
+  the assignee gets a notification and sees the task in their own Tasks list as well. Every member can
+  edit and check it off (D6 applies).
+- Reminders like events (§8); an overdue task is shown, not pushed again.
+- Through CalDAV (§7) tasks are `VTODO` components in the same collections, so tools with tasks
+  support (Thunderbird, the phones' task apps through DAVx5) show them.
+- Not in the first milestone: subtasks, checklists inside a task, boards. Tasks attached to a chat
+  message ("make this a task") are a later issue.
 
 ## 5. Encryption and CalDAV: the options
 
@@ -266,7 +296,7 @@ answer path and server-blind reminders, and they lose server-side start notices.
   are created in the app), no ACL editing, no scheduling inbox/outbox (RFC 6638): invitations stay in
   the app (an event with attendees written through CalDAV is stored, but sends nothing; decision for
   later).
-- A `PUT` from a tool is validated (size, component count, recurrence limits, no `VTODO` yet) and
+- A `PUT` from a tool is validated (size, component count, recurrence limits, `VEVENT` and `VTODO` only) and
   stored as a new revision, then announced to members' apps by the same gateway event as an app
   edit. Plaintext calendars are therefore also editable by tools.
 - Parsing and DAV handling reuse CalCraft's hardened code where it fits (§3); a fuzz target covers
@@ -363,7 +393,7 @@ conflict merge, reminder planning. The shells only draw and schedule what the co
 - **Header of the area:** "Today", previous / next, the shown range ("30 November – 4 December
   2026") as a date picker, the view switch (day, work week, week, month, agenda; remembered per
   device), and on the right "Join with a link or code", "Meet now" and the primary **New meeting**
-  with "New event" next to it (§6.1).
+  with a menu next to it for "New event" and "New task" (§4.3, §6.1).
 - **View menu:** a button in the header that names the current view with its icon ("Work week"),
   tooltip "Change the calendar view", opening a menu of Day, Work week, Week, Month and Agenda with
   a check mark at the current one. Keyboard: `1` to `5` switch directly, the menu is a proper ARIA
@@ -475,17 +505,18 @@ settings rule), so the server doesn't learn them:
 
 ## 12. Decisions for the product owner
 
-| ID | Decision                                                                            | Recommendation                                                                                                       |
-|----|-------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------|
-| D1 | Build into TeamCraft or rework CalCraft (§3)                                        | TeamCraft core, reusing CalCraft crates as libraries                                                                 |
-| D2 | Encryption and CalDAV model (§5)                                                    | C: encrypted by default, CalDAV per calendar makes it server-readable; D (gateway node) later                        |
-| D3 | Instance default for CalDAV (`calendar_caldav`)                                     | `allowed`, so team calendars can be connected without an extra step by the owner; switch per calendar stays explicit |
-| D4 | Meetings with only internal invitees: server-readable as today, or E2EE invitations | As today for now; E2EE invitations as a later issue                                                                  |
-| D5 | Read-only subscribe links with a secret in the URL                                  | Off by default, admin may allow                                                                                      |
-| D6 | Who edits an event in a team calendar                                               | Every member (requirement), with a per-calendar option "creator and admins only"                                     |
-| D7 | Free/busy published to the server (§6.3)                                            | On by default (it powers "in a meeting" and "Find a time"); users exclude calendars and events                       |
-| D8 | Remove the CalCraft mirror without a transition (§6.4)                              | Yes; alpha, few users                                                                                                |
-| D9 | Meeting in a team calendar: preselect "Everyone in the space" as invitees (§6.2)    | Yes, removable; no per-member invitation push for space-wide meetings                                                |
+| ID  | Decision                                                                            | Recommendation                                                                                                       |
+|-----|-------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------|
+| D1  | Build into TeamCraft or rework CalCraft (§3)                                        | TeamCraft core, reusing CalCraft crates as libraries                                                                 |
+| D2  | Encryption and CalDAV model (§5)                                                    | C: encrypted by default, CalDAV per calendar makes it server-readable; D (gateway node) later                        |
+| D3  | Instance default for CalDAV (`calendar_caldav`)                                     | `allowed`, so team calendars can be connected without an extra step by the owner; switch per calendar stays explicit |
+| D4  | Meetings with only internal invitees: server-readable as today, or E2EE invitations | As today for now; E2EE invitations as a later issue                                                                  |
+| D5  | Read-only subscribe links with a secret in the URL                                  | Off by default, admin may allow                                                                                      |
+| D6  | Who edits an event in a team calendar                                               | Every member (requirement), with a per-calendar option "creator and admins only"                                     |
+| D7  | Free/busy published to the server (§6.3)                                            | On by default (it powers "in a meeting" and "Find a time"); users exclude calendars and events                       |
+| D8  | Remove the CalCraft mirror without a transition (§6.4)                              | Yes; alpha, few users                                                                                                |
+| D9  | Meeting in a team calendar: preselect "Everyone in the space" as invitees (§6.2)    | Yes, removable; no per-member invitation push for space-wide meetings                                                |
+| D10 | Tasks (`VTODO`) in the first calendar milestone (§4.3)                              | Yes, as their own issue after events; subtasks and "task from message" later                                         |
 
 ## 13. Milestone and issues
 
@@ -494,7 +525,7 @@ issues after 4.
 
 | #  | Issue                                                                                                                                                                                                                                                        | Depends on |
 |----|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|------------|
-| 1  | Calendar design review: settle D1–D8, finalise this document, crypto review of §5.2                                                                                                                                                                          | –          |
+| 1  | Calendar design review: settle D1–D10, finalise this document, crypto review of §5.2                                                                                                                                                                         | –          |
 | 2  | Wire and storage: proto types (`CalendarId`, kinds, protection, payloads, sync API), DB tables and migrations, REST endpoints, `calendar_update` gateway event, limits, permission checks (guests refused)                                                   | 1          |
 | 3  | Crypto and groups: personal calendar keys in the key bag; team calendar as an anchored `calendar` conversation of the space's non-guest members; event sealing and signing; leaver and guest removal                                                         | 2          |
 | 4  | Core: event model and iCalendar mapping (evaluate `calcraft-ical`), recurrence and time zones, local store, sync by token, outbox, revision merge, day-layout algorithm, UniFFI exports                                                                      | 2          |
@@ -506,10 +537,11 @@ issues after 4.
 | 10 | Free/busy: busy records, server-side expansion, "in a meeting" from them, "Find a time" in the editor, policy                                                                                                                                                | 4, 9       |
 | 11 | CalDAV: `/dav/` for server-readable calendars, discovery, sync-collection, app passwords with scopes, protection switch with signed statement, fuzz targets                                                                                                  | 3, 4       |
 | 12 | Admin and compliance: console for team calendars, policies, CalDAV tokens, audit log, export `.ics`, retention, vault membership, leaver sequence                                                                                                            | 3, 11      |
-| 13 | User and admin guide pages; acceptance tests across devices                                                                                                                                                                                                  | 6–12       |
+| 13 | Tasks: `VTODO` in the model and mapping, Tasks list and check-off on all clients, assignment in team calendars with notification, CalDAV `VTODO`                                                                                                             | 4, 6–8     |
+| 14 | User and admin guide pages; acceptance tests across devices                                                                                                                                                                                                  | 6–13       |
 
 Later (milestone after Calendar): import of `.ics` files and from another CalDAV server (CalCraft's
 `migrate` code), read-only `webcal` subscriptions to external calendars, the phones' system calendars
 (Android `CalendarContract` sync adapter, iOS EventKit), a loopback CalDAV bridge in the desktop app
 for encrypted calendars, the trusted CalDAV gateway node (option D), E2EE invitations between members
-(D4), IMAP fetching of iMIP replies, room and resource calendars, delegation, tasks (`VTODO`).
+(D4), IMAP fetching of iMIP replies, room and resource calendars, delegation, subtasks, tasks from chat messages.
