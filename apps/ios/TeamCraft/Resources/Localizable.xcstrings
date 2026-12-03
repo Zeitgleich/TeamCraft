@@ -28404,6 +28404,86 @@
           }
         }
       }
+    },
+    "send_wait_rate_limited": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting for the server (too many requests), sends automatically"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wartet auf den Server (zu viele Anfragen), wird automatisch gesendet"
+          }
+        }
+      }
+    },
+    "send_wait_server_unavailable": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting for the server (unavailable), sends automatically"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wartet auf den Server (nicht verfügbar), wird automatisch gesendet"
+          }
+        }
+      }
+    },
+    "send_wait_unreachable": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting for the server (can't be reached), sends automatically"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wartet auf den Server (nicht erreichbar), wird automatisch gesendet"
+          }
+        }
+      }
+    },
+    "send_wait_sign_in": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting: sign in again to send"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wartet: Zum Senden erneut anmelden"
+          }
+        }
+      }
+    },
+    "send_wait_other": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not sent yet, retrying automatically"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Noch nicht gesendet, wird automatisch wiederholt"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

@@ -84,6 +84,7 @@ mod role_signing;
 mod runner;
 mod scheduled;
 mod search;
+mod send_state;
 mod sending;
 mod server_changes;
 mod settings_sync;

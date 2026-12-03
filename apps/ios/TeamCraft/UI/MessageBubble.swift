@@ -640,10 +640,7 @@ struct BubbleFooter: View {
   /// Whether the list's footer has anything to say: pinned, edited, or an own message that is
   /// still sending, failed, was delivered or read. The plain "sent" tick alone isn't worth a line.
   static func hasMarks(message: Message, maybeExtras: MessageExtras?, isMine: Bool) -> Bool {
-    let ownState =
-      isMine
-      && (message.isPending || maybeExtras?.isSendFailed == true || maybeExtras?.isRead == true
-        || maybeExtras?.isDelivered == true)
+    let ownState = isMine && SendState.shown(message, maybeExtras).isWorthALine
     return ownState || message.isEdited || maybeExtras?.isPinned == true
   }
 
@@ -662,21 +659,23 @@ struct BubbleFooter: View {
     .accessibilityElement(children: .combine)
   }
 
+  /// The state the core decided (#2536), mapped to its icon only.
   @ViewBuilder
   private var stateIcon: some View {
-    if maybeExtras?.isSendFailed == true {
+    switch SendState.shown(message, maybeExtras) {
+    case .failed:
       Image(systemName: "exclamationmark.circle").accessibilityLabel(Text("not_sent"))
-    } else if message.isPending {
+    case .queued:
       // Not confirmed by the server yet; the core keeps retrying in the background.
       Image(systemName: "clock").accessibilityLabel(Text("pending"))
-    } else if maybeExtras?.isRead == true {
+    case .read:
       // The other member of the DM read it: two ticks at the bubble's full text colour, where the
       // single "sent" tick is muted (desktop and web: two accent ticks, #769).
       DoubleCheckmark().foregroundStyle(Theme.onOwnBubble).accessibilityLabel(Text("message_read"))
-    } else if maybeExtras?.isDelivered == true {
+    case .delivered:
       // A device of every other member has it: two muted ticks (#598).
       DoubleCheckmark().accessibilityLabel(Text("message_delivered"))
-    } else {
+    case .sent:
       Image(systemName: "checkmark").accessibilityLabel(Text("message_sent"))
     }
   }
@@ -709,7 +708,12 @@ struct BelowBubble: View {
   var maybeOnReact: ((String) -> Void)?
 
   var body: some View {
-    if maybeExtras?.isSendFailed == true { notSentLine }
+    if SendState.shown(message, maybeExtras) == .failed {
+      notSentLine
+    } else if message.isPending, let wait = maybeExtras?.sendWait {
+      // Waiting longer than a blip: why (#2535).
+      sendWaitLine(wait)
+    }
     if !message.reactions.isEmpty {
       FlowStack(spacing: 4) {
         ForEach(message.reactions, id: \.emoji) { reaction in
@@ -747,6 +751,21 @@ struct BelowBubble: View {
   }
 
   /// An own message the server rejected: say so, and offer to send it again or drop it.
+  /// Why an own message waits in the outbox (#2535): muted, as it goes out by itself.
+  private func sendWaitLine(_ wait: SendWait) -> some View {
+    let key: LocalizedStringKey =
+      switch wait.reason {
+      case "rate_limited": "send_wait_rate_limited"
+      case "server_unavailable": "send_wait_server_unavailable"
+      case "unreachable": "send_wait_unreachable"
+      case "sign_in_required": "send_wait_sign_in"
+      default: "send_wait_other"
+      }
+    return Label(key, systemImage: "clock")
+      .font(.app(.caption))
+      .foregroundStyle(Theme.textMuted)
+  }
+
   private var notSentLine: some View {
     HStack(spacing: 12) {
       Label("not_sent", systemImage: "exclamationmark.circle").font(.app(.caption)).foregroundStyle(Theme.danger)
