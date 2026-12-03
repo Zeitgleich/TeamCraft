@@ -421,6 +421,10 @@ pub struct LimitsConfig {
   pub max_free_busy_users: u32,
   /// Days one `GET /free-busy` covers at most.
   pub max_free_busy_range_days: u32,
+  /// CalDAV app passwords and subscribe links one user may hold together (docs/calendar.md §7.2).
+  pub max_calendar_access_per_user: u32,
+  /// Calendars one CalDAV app password reaches.
+  pub max_calendars_per_access: u32,
   /// How long a request for organization recovery waits for approvals.
   pub org_recovery_request_ttl_secs: u64,
   /// Largest sealed share or sealed backup key.
@@ -1289,9 +1293,10 @@ pub struct MeetingsConfig {
   pub public_base_url: String,
   /// Address used as organizer of iCalendar events when the organizer has no e-mail address.
   pub organizer_fallback_address: String,
-  /// The calendar server events are written to; without it meetings are not stored in a calendar.
-  #[serde(default)]
-  pub caldav: Option<CalDavConfig>,
+  /// No longer used: meetings are not written to a CalDAV server any more, they are events in the
+  /// apps' calendars (docs/calendar.md §6.4). Accepted so existing configuration files still load.
+  #[serde(rename = "caldav", default)]
+  pub maybe_legacy_caldav: Option<serde::de::IgnoredAny>,
   /// Most invitees of one meeting.
   #[serde(default = "default_max_meeting_invitees")]
   pub max_invitees: usize,
@@ -1367,27 +1372,6 @@ pub struct MailTexts {
   pub update_body: String,
   pub cancellation_subject: String,
   pub cancellation_body: String,
-}
-
-/// A calendar collection on a CalDAV server and the account that writes to it. Events of all
-/// meetings go into this one calendar (per-organizer calendars need per-user credentials, which the
-/// server does not hold).
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CalDavConfig {
-  /// URL of the calendar collection, e.g. `https://cal.example.com/dav/calendars/teamcraft/meetings/`.
-  pub calendar_url: String,
-  pub username: String,
-  /// Password or app password of the account. Prefer `TEAMCRAFT_MEETINGS__CALDAV__PASSWORD`.
-  pub password: SecretString,
-  #[serde(default = "default_caldav_timeout_secs")]
-  pub request_timeout_secs: u64,
-  /// Where one user's calendar lives, with `{email}` for their e-mail address, e.g.
-  /// `https://cal.example.com/dav/calendars/{email}/personal/`. When set, the server asks it
-  /// for the busy periods of people who are online (a CalDAV free-busy report) and shows them as
-  /// "in a meeting". The account above needs read access to those calendars.
-  #[serde(rename = "free_busy_url_template", default)]
-  pub maybe_free_busy_url_template: Option<String>,
 }
 
 /// Notification defaults and the persistent-notification scheduler for urgent direct messages
@@ -1591,19 +1575,21 @@ impl Default for SharesConfig {
 pub struct PresenceConfig {
   /// How often derived statuses and the away timeout are re-evaluated for online users.
   pub auto_status_interval_secs: u64,
-  /// How often the calendar server is asked when online users are busy (needs
-  /// `meetings.caldav.free_busy_url_template`).
-  pub calendar_poll_interval_secs: u64,
-  /// Busy periods starting within this time are fetched, so the status can switch on at their start.
-  pub calendar_lookahead_secs: u64,
+  /// No longer used (the CalDAV free/busy poll is gone, docs/calendar.md §6.3); accepted so
+  /// existing configuration files still load.
+  #[serde(rename = "calendar_poll_interval_secs")]
+  pub maybe_legacy_calendar_poll_interval_secs: Option<serde::de::IgnoredAny>,
+  /// No longer used, like `calendar_poll_interval_secs`.
+  #[serde(rename = "calendar_lookahead_secs")]
+  pub maybe_legacy_calendar_lookahead_secs: Option<serde::de::IgnoredAny>,
 }
 
 impl Default for PresenceConfig {
   fn default() -> Self {
     Self {
       auto_status_interval_secs: 30,
-      calendar_poll_interval_secs: 300,
-      calendar_lookahead_secs: 900,
+      maybe_legacy_calendar_poll_interval_secs: None,
+      maybe_legacy_calendar_lookahead_secs: None,
     }
   }
 }
@@ -1961,6 +1947,8 @@ impl Default for LimitsConfig {
       max_busy_record_dates: teamcraft_proto::DEFAULT_MAX_BUSY_RECORD_DATES,
       max_free_busy_users: teamcraft_proto::DEFAULT_MAX_FREE_BUSY_USERS,
       max_free_busy_range_days: teamcraft_proto::DEFAULT_MAX_FREE_BUSY_RANGE_DAYS,
+      max_calendar_access_per_user: teamcraft_proto::DEFAULT_MAX_CALENDAR_ACCESS_PER_USER,
+      max_calendars_per_access: teamcraft_proto::DEFAULT_MAX_CALENDARS_PER_ACCESS,
       org_recovery_request_ttl_secs: 86_400,
       max_recovery_blob_bytes: 8192,
       max_profile_text_chars: 100,
@@ -2191,10 +2179,6 @@ fn default_smtp_timeout_secs() -> u64 {
 
 fn default_max_meeting_invitees() -> usize {
   200
-}
-
-fn default_caldav_timeout_secs() -> u64 {
-  10
 }
 
 fn default_ring_timeout_secs() -> u64 {

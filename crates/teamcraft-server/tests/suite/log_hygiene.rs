@@ -13,7 +13,7 @@ use common::*;
 use reqwest::Method;
 use serde_json::json;
 use teamcraft_server::config::{MailTexts, MeetingsConfig, UnknownHostPolicy};
-use teamcraft_server::testing::{FakeCalendar, FakeMailer, TestApp};
+use teamcraft_server::testing::{FakeMailer, TestApp};
 use tracing_subscriber::fmt::MakeWriter;
 
 #[derive(Clone, Default)]
@@ -56,7 +56,7 @@ async fn credentials_and_ciphertext_do_not_appear_in_trace_level_logs() {
   let config = MeetingsConfig {
     public_base_url: "https://chat.example.com".into(),
     organizer_fallback_address: "meetings@example.com".into(),
-    caldav: None,
+    maybe_legacy_caldav: None,
     max_invitees: 5,
     guest_token_secret: "0123456789abcdef0123456789abcdef".to_owned().into(),
     guest_grace_secs: 7200,
@@ -67,15 +67,10 @@ async fn credentials_and_ciphertext_do_not_appear_in_trace_level_logs() {
     mail_texts: MailTexts::default(),
   };
   let mailer = Arc::new(FakeMailer::default());
-  let Some(app) = TestApp::start_with_meetings_and_settings(
-    &config,
-    Arc::new(FakeCalendar::default()),
-    mailer.clone(),
-    |settings| {
-      settings.branding.served_hostnames = vec!["chat.a.example.com".into()];
-      settings.branding.unknown_host = UnknownHostPolicy::Default;
-    },
-  )
+  let Some(app) = TestApp::start_with_meetings_and_settings(&config, mailer.clone(), |settings| {
+    settings.branding.served_hostnames = vec!["chat.a.example.com".into()];
+    settings.branding.unknown_host = UnknownHostPolicy::Default;
+  })
   .await
   else {
     return;

@@ -418,6 +418,9 @@ pub fn apply_global(prefs: &mut Preferences, server: &NotificationSettings) {
   if let Some(notifies) = server.maybe_notifies_meeting_start {
     notes.notifies_meeting_start = notifies;
   }
+  if let Some(notifies) = server.maybe_space_meeting_notifies {
+    notes.notifies_space_meetings = notifies;
+  }
   notes.push_when = match server.push_mode {
     PushMode::Always => PushWhen::Always,
     PushMode::AwayOnly | PushMode::Unknown(_) => PushWhen::AwayOrOffline,
@@ -475,6 +478,9 @@ pub fn global_from_prefs(
     maybe_notifies_meeting_start: (previous.maybe_notifies_meeting_start.is_some()
       || !notes.notifies_meeting_start)
       .then_some(notes.notifies_meeting_start),
+    maybe_space_meeting_notifies: (previous.maybe_space_meeting_notifies.is_some()
+      || notes.notifies_space_meetings)
+      .then_some(notes.notifies_space_meetings),
     // Only a choice goes out to a server that says nothing (older ones): no write otherwise.
     maybe_send_delivery_receipts: (previous.maybe_send_delivery_receipts.is_some()
       || !prefs.privacy.share_delivery_receipts)
@@ -824,6 +830,7 @@ mod tests {
         maybe_default_level: Some(NotificationLevel::All),
         maybe_meeting_reminder_minutes: None,
         maybe_notifies_meeting_start: None,
+        maybe_space_meeting_notifies: None,
         maybe_send_delivery_receipts: None,
       };
       apply_global(&mut prefs, &server);
@@ -961,6 +968,7 @@ mod tests {
         maybe_default_level: None,
         maybe_meeting_reminder_minutes: None,
         maybe_notifies_meeting_start: None,
+        maybe_space_meeting_notifies: None,
         maybe_send_delivery_receipts: None,
       };
       apply_global(&mut prefs, &server);
@@ -1169,6 +1177,7 @@ mod tests {
         maybe_default_level,
         maybe_meeting_reminder_minutes: None,
         maybe_notifies_meeting_start: None,
+        maybe_space_meeting_notifies: None,
         maybe_send_delivery_receipts: None,
       }
     }

@@ -10,13 +10,12 @@ use std::collections::HashSet;
 
 use teamcraft_proto::synced_settings::{SettingWrite, SyncedSettings};
 use teamcraft_proto::{
-  AdminBrandsResponse, AdminCalendarSettingsResponse, AdminHealthResponse, AdminInstanceResponse,
-  AdminMailSettingsResponse, AdminOidcSyncPreviewResponse, AdminOidcSyncResponse, AnnouncementResponse,
-  AttachmentId, BackgroundId, BrandAssetSlot, CategoryId, ChannelModeration, CreateBrandRequest,
-  HistoryPolicy, OrgBackgroundId, PermissionSchemeResponse, Role, RuntimeSettingsKey,
-  RuntimeSettingsResponse, RuntimeSettingsSection, ScheduledMessageId, SchemeChange, SendTestMailRequest,
-  SetAnnouncementRequest, SettingsTestResponse, UpdateBrandMailServerRequest, UpdateBrandRequest,
-  UpdateCalendarSettingsRequest, UpdateMailSettingsRequest, WorkspacePolicy,
+  AdminBrandsResponse, AdminHealthResponse, AdminInstanceResponse, AdminMailSettingsResponse,
+  AdminOidcSyncPreviewResponse, AdminOidcSyncResponse, AnnouncementResponse, AttachmentId, BackgroundId,
+  BrandAssetSlot, CategoryId, ChannelModeration, CreateBrandRequest, HistoryPolicy, OrgBackgroundId,
+  PermissionSchemeResponse, Role, RuntimeSettingsKey, RuntimeSettingsResponse, RuntimeSettingsSection,
+  ScheduledMessageId, SchemeChange, SendTestMailRequest, SetAnnouncementRequest, SettingsTestResponse,
+  UpdateBrandMailServerRequest, UpdateBrandRequest, UpdateMailSettingsRequest, WorkspacePolicy,
 };
 
 use crate::actions::{
@@ -1902,12 +1901,6 @@ pub trait AdminBackend {
   /// Back to the values of the configuration file.
   fn reset_mail_settings(&self) {}
   fn send_test_mail(&self, _request: SendTestMailRequest) {}
-  fn calendar_settings(&self) -> Option<AdminCalendarSettingsResponse> {
-    None
-  }
-  fn save_calendar_settings(&self, _request: UpdateCalendarSettingsRequest) {}
-  fn reset_calendar_settings(&self) {}
-  fn test_calendar(&self) {}
   /// The outgoing webhooks; loaded once the console shows their page, `None` until then.
   fn admin_webhooks(&self) -> Option<teamcraft_proto::AdminWebhooksResponse> {
     None

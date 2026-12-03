@@ -5,7 +5,7 @@ use crate::components::admin_announcement::AnnouncementSection;
 use crate::components::admin_audit::AuditSection;
 use crate::components::admin_backgrounds::BackgroundsSection;
 use crate::components::admin_brands::BrandsSection;
-use crate::components::admin_calendar::CalendarSection;
+use crate::components::admin_calendars::CalendarsSection;
 use crate::components::admin_channels::ChannelsSection;
 use crate::components::admin_emoji::EmojiSection;
 use crate::components::admin_health::HealthSection;
@@ -17,7 +17,6 @@ use crate::components::admin_notetaker::NotetakerSection;
 use crate::components::admin_people::PeopleSection;
 use crate::components::admin_permissions::PermissionsSection;
 use crate::components::admin_retention::RetentionSection;
-use crate::components::admin_calendars::CalendarsSection;
 use crate::components::admin_save::refusal_text;
 use crate::components::admin_security::SecuritySection;
 use crate::components::admin_settings::SettingsSection;
@@ -86,7 +85,6 @@ pub fn AdminConsole(section: AdminSection) -> impl IntoView {
           AdminSection::Stickers => view! { <StickersSection /> }.into_any(),
           AdminSection::Brands => view! { <BrandsSection /> }.into_any(),
           AdminSection::Mail => view! { <MailSection /> }.into_any(),
-          AdminSection::Calendar => view! { <CalendarSection /> }.into_any(),
           AdminSection::Settings => view! { <SettingsSection /> }.into_any(),
           AdminSection::Health => view! { <HealthSection /> }.into_any(),
           AdminSection::Instance => view! { <InstanceSection /> }.into_any(),
@@ -420,7 +418,6 @@ fn section_icon(section: AdminSection) -> IconName {
     AdminSection::Instance => IconName::Monitor,
     AdminSection::Settings => IconName::Sliders,
     AdminSection::Mail => IconName::Send,
-    AdminSection::Calendar => IconName::Calendar,
     AdminSection::Updates => IconName::Download,
     AdminSection::Integrations => IconName::Terminal,
     AdminSection::Webhooks => IconName::Link,

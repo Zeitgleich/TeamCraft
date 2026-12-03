@@ -449,7 +449,7 @@ fn meetings_config() -> MeetingsConfig {
   MeetingsConfig {
     public_base_url: "https://chat.example.com".into(),
     organizer_fallback_address: "meetings@example.com".into(),
-    caldav: None,
+    maybe_legacy_caldav: None,
     max_invitees: 10,
     max_shared_link_guests: 50,
     start_ring_lead_secs: 3600,

@@ -1,13 +1,14 @@
-# Meetings with CalCraft and mail
+# Meetings and mail
 
-Scheduled and instant meetings with their own chat, calendar events, invitation e-mail, RSVP handling
-and guests who wait in a lobby. Reference: [docs/meetings.md](../../meetings.md). Without the
+Scheduled and instant meetings with their own chat, invitation e-mail, RSVP handling and guests who
+wait in a lobby. Meetings show up as events in the apps' calendars ([docs/calendar.md](../../calendar.md)
+§6). Reference: [docs/meetings.md](../../meetings.md). Without the
 `[meetings]` section the meetings endpoints answer 503.
 
 ## What leaves end-to-end encryption
 
-Title, time, description and the invitee list are **not** encrypted: they are in the calendar and in
-the invitation e-mails anyway. The meeting chat and media are encrypted like any other conversation.
+Title, time, description and the invitee list are **not** encrypted: they are in the invitation
+e-mails anyway, and the apps mark meeting events as not end-to-end encrypted. The meeting chat and media are encrypted like any other conversation.
 
 ## Configure
 
@@ -22,18 +23,15 @@ Uncomment and fill `[meetings]` in the server file ([example](../../../teamcraft
 | `max_invitees`               | Default 200                                                                                |
 | `inbox_token`                | Bearer token of the inbox handler for RSVP e-mail; without it that endpoint answers 503    |
 
-### Calendar (CalCraft or any CalDAV server)
+### The CalDAV mirror is gone
 
-```toml
-[meetings.caldav]
-calendar_url = "https://cal.example.com/dav/calendars/teamcraft/meetings/"
-username = "teamcraft"
-# password via TEAMCRAFT_MEETINGS__CALDAV__PASSWORD (an app password works)
-```
-
-All meetings go into **one collection written by one account**; per-organizer calendars would need
-per-user credentials the server does not hold. A meeting is rolled back if the calendar rejects the
-event. Without this section nothing is stored in a calendar.
+Earlier versions wrote every meeting into one CalDAV collection (`[meetings.caldav]`, often a
+CalCraft account). That mirror is removed: meetings are events in the organizer's and the
+invitees' calendars in the apps, and calendar tools connect to TeamCraft's own CalDAV access for
+server-readable calendars ([docs/calendar.md](../../calendar.md) §7). A `[meetings.caldav]`
+section still loads but does nothing (the server logs a warning); delete it. To keep the old
+collection, export it with any CalDAV client (or the CalDAV server's own export) before you shut
+the server down, and import the `.ics` into a calendar tool of your choice.
 
 ### Mail (iMIP)
 
@@ -53,7 +51,7 @@ sent.
 
 ### RSVP by e-mail
 
-Invitees can answer by mail. Your inbox handler (or CalCraft) forwards the iMIP REPLY as
+Invitees can answer by mail. Your inbox handler forwards the iMIP REPLY as
 `text/calendar` to `POST /api/internal/v1/meetings/replies` with `Authorization: Bearer <inbox_token>`.
 The handler vouches for the sender (check DKIM/SPF there): the server does not authenticate mail.
 Keep `/api/internal/` off the public internet.
@@ -78,19 +76,21 @@ new join token; after *End for everyone* nobody can join.
 
 ## "In a meeting" status
 
-With `[meetings.caldav] free_busy_url_template` (for example
-`https://cal.example.com/dav/calendars/{email}/personal/`, `{email}` is the person's address) the
-server asks the calendar for the busy periods of people who are online and shows them as "in a
-meeting"; `[presence]` sets the polling interval. Being in a call or a TeamCraft meeting sets the
-status by itself.
+Being in a call or in a TeamCraft meeting sets the status by itself. Busy times from the apps'
+calendars are a later step (free/busy, [docs/calendar.md](../../calendar.md) §6.3).
+
+## Space-wide meetings
+
+"Everyone in Space A" invites the space's members who aren't guests, as they are at each meeting:
+joiners get the later meetings, leavers drop out. Such meetings don't mail each member an
+invitation unless the member turned "Invitations to space-wide meetings" on in their notification
+settings; reminders and start notices go to everybody who hasn't declined.
 
 ## Not done yet
 
-Recurring-series exceptions, meetings created in other CalDAV clients, per-organizer calendars, and
-browser audio/video for guests.
+Meetings created in other CalDAV clients and browser audio/video for guests.
 
 ## Development
 
-`docker compose -f docker-compose.dev.yml up -d mailpit calcraft` starts a mail catcher (SMTP
-`127.0.0.1:1025`, UI `http://127.0.0.1:8025`) and CalCraft (CalDAV `127.0.0.1:5232`);
-`dev/init-calcraft.sh` creates the account.
+`docker compose -f docker-compose.dev.yml up -d mailpit` starts a mail catcher (SMTP
+`127.0.0.1:1025`, UI `http://127.0.0.1:8025`).

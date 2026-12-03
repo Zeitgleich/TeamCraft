@@ -121,6 +121,7 @@ meeting-error-count = Gib die Anzahl der Meetings ein, von 1 bis 1000.
 meeting-error-until = Wähle das Datum des letzten Meetings.
 meeting-error-until-before = Das letzte Datum liegt vor dem ersten Meeting.
 meeting-error-email = „{ $email }" ist keine gültige E-Mail-Adresse.
+meeting-error-externals-space = Entferne die E-Mail-Adressen oder den ganzen Space: Eine Besprechung für alle in einem Space lädt nur seine Mitglieder ein.
 guest-title = Dem Meeting beitreten
 guest-subtitle = Gib deinen Namen ein, damit die Gastgeber wissen, wer beitritt. Du brauchst kein Konto.
 guest-name = Dein Name

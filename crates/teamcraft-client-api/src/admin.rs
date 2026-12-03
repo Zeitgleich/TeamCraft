@@ -485,7 +485,6 @@ impl AuditAction {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SettingsTestKind {
   Mail,
-  Calendar,
   /// The own mail server of the brand with this id.
   BrandMail(String),
   /// The test event sent to one webhook.
@@ -1009,8 +1008,6 @@ pub enum AdminSection {
   /// Team calendars, the calendar rules of the signed policy, CalDAV tokens and the meetings of
   /// people who left (docs/calendar.md §9).
   Calendars,
-  /// The calendar server meetings are written to.
-  Calendar,
   /// Limits, rules and texts that used to need the configuration file.
   Settings,
   Retention,
@@ -1034,7 +1031,7 @@ pub enum AdminSection {
 impl AdminSection {
   /// Every section in the order of the console's navigation: group by group (`AdminGroup::ALL`).
   /// The first one is what `/admin` opens: how the instance stands, before any setting.
-  pub const ALL: [AdminSection; 23] = [
+  pub const ALL: [AdminSection; 22] = [
     Self::Health,
     Self::Users,
     Self::People,
@@ -1053,7 +1050,6 @@ impl AdminSection {
     Self::Instance,
     Self::Settings,
     Self::Mail,
-    Self::Calendar,
     Self::Updates,
     Self::Integrations,
     Self::Webhooks,
@@ -1068,7 +1064,7 @@ impl AdminSection {
       Self::Channels | Self::Announcement | Self::Retention | Self::Calendars => AdminGroup::Conversations,
       Self::Security | Self::Audit | Self::Import => AdminGroup::Security,
       Self::Brands | Self::Backgrounds | Self::Emoji | Self::Stickers => AdminGroup::Appearance,
-      Self::Instance | Self::Settings | Self::Mail | Self::Calendar | Self::Updates => AdminGroup::Server,
+      Self::Instance | Self::Settings | Self::Mail | Self::Updates => AdminGroup::Server,
       Self::Integrations | Self::Webhooks | Self::Notetaker => AdminGroup::Integrations,
     }
   }
@@ -1087,7 +1083,6 @@ impl AdminSection {
       Self::Brands => "brands",
       Self::Mail => "mail",
       Self::Calendars => "calendars",
-      Self::Calendar => "calendar",
       Self::Settings => "settings",
       Self::Retention => "retention",
       Self::Updates => "updates",

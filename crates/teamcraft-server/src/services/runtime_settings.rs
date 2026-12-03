@@ -135,7 +135,6 @@ pub async fn put_settings(
   }
   if key == RuntimeSettingsKey::Holidays {
     state.holiday_feed.settings_changed();
-    state.holiday_resync.holidays_changed();
   }
   audit::record(
     state,
@@ -363,6 +362,13 @@ fn apply(settings: &mut Settings, section: &RuntimeSettingsSection) {
       limits.max_events_per_calendar = values.max_events_per_calendar;
       limits.max_calendar_payload_bytes = values.max_calendar_payload_bytes;
       limits.calendar_tombstone_retention_days = values.calendar_tombstone_retention_days;
+      limits.max_busy_sources_per_user = values.max_busy_sources_per_user;
+      limits.max_busy_records_per_user = values.max_busy_records_per_user;
+      limits.max_busy_record_dates = values.max_busy_record_dates;
+      limits.max_free_busy_users = values.max_free_busy_users;
+      limits.max_free_busy_range_days = values.max_free_busy_range_days;
+      limits.max_calendar_access_per_user = values.max_calendar_access_per_user;
+      limits.max_calendars_per_access = values.max_calendars_per_access;
     },
     RuntimeSettingsSection::Integration(values) => {
       settings.integration.default_retention_days = values.default_retention_days;
@@ -496,6 +502,13 @@ fn view(settings: &Settings, sources: Vec<RuntimeSettingsState>) -> RuntimeSetti
       max_events_per_calendar: limits.max_events_per_calendar,
       max_calendar_payload_bytes: limits.max_calendar_payload_bytes,
       calendar_tombstone_retention_days: limits.calendar_tombstone_retention_days,
+      max_busy_sources_per_user: limits.max_busy_sources_per_user,
+      max_busy_records_per_user: limits.max_busy_records_per_user,
+      max_busy_record_dates: limits.max_busy_record_dates,
+      max_free_busy_users: limits.max_free_busy_users,
+      max_free_busy_range_days: limits.max_free_busy_range_days,
+      max_calendar_access_per_user: limits.max_calendar_access_per_user,
+      max_calendars_per_access: limits.max_calendars_per_access,
     },
     integration: IntegrationSettings {
       default_retention_days: settings.integration.default_retention_days,
@@ -1062,8 +1075,8 @@ fn check_sign_in_page(values: &SignInPageSettings) -> Result<(), ApiError> {
   Ok(())
 }
 
-/// The calendar limits (docs/calendar.md §11): wide ranges, but none that turns calendars off for
-/// a user or lets one object or one calendar grow without bound.
+/// The calendar limits (docs/calendar.md §6.3, §7.2, §11): wide ranges, but none that turns
+/// calendars off for a user or lets one object or one calendar grow without bound.
 fn check_calendar_limits(values: &LimitSettings) -> Result<(), ApiError> {
   check_range(
     "max_personal_calendars",
@@ -1094,6 +1107,49 @@ fn check_calendar_limits(values: &LimitSettings) -> Result<(), ApiError> {
     u64::from(values.calendar_tombstone_retention_days),
     1,
     3650,
+  )?;
+  // Free/busy (§6.3) and CalDAV tokens (§7.2): none of them can turn the feature off.
+  check_range(
+    "max_busy_sources_per_user",
+    u64::from(values.max_busy_sources_per_user),
+    1,
+    1_000,
+  )?;
+  check_range(
+    "max_busy_records_per_user",
+    u64::from(values.max_busy_records_per_user),
+    100,
+    1_000_000,
+  )?;
+  check_range(
+    "max_busy_record_dates",
+    u64::from(values.max_busy_record_dates),
+    10,
+    10_000,
+  )?;
+  check_range(
+    "max_free_busy_users",
+    u64::from(values.max_free_busy_users),
+    1,
+    500,
+  )?;
+  check_range(
+    "max_free_busy_range_days",
+    u64::from(values.max_free_busy_range_days),
+    1,
+    366,
+  )?;
+  check_range(
+    "max_calendar_access_per_user",
+    u64::from(values.max_calendar_access_per_user),
+    1,
+    200,
+  )?;
+  check_range(
+    "max_calendars_per_access",
+    u64::from(values.max_calendars_per_access),
+    1,
+    500,
   )
 }
 

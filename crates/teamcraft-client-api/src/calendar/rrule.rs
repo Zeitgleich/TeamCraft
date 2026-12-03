@@ -188,6 +188,69 @@ impl RecurrenceRule {
     Some(rule)
   }
 
+  /// The meeting form of a rule ([`RecurrenceRule::from_meeting`] back): daily, weekly or monthly,
+  /// the interval, plain weekdays and the end. `None` for a rule a meeting can't hold (another
+  /// frequency, ordinal weekdays, other BYxxx parts than a monthly day, an end on a date without a
+  /// time). The monthly day is the first occurrence's, so `BYMONTHDAY` is not carried over.
+  /// `skips_holidays` is not part of a rule: it comes back `false`.
+  pub fn to_meeting(&self) -> Option<MeetingRecurrence> {
+    let frequency = match self.frequency {
+      Frequency::Daily => RecurrenceFrequency::Daily,
+      Frequency::Weekly => RecurrenceFrequency::Weekly,
+      Frequency::Monthly => RecurrenceFrequency::Monthly,
+      _ => return None,
+    };
+    let has_other_parts = !self.by_second.is_empty()
+      || !self.by_minute.is_empty()
+      || !self.by_hour.is_empty()
+      || !self.by_year_day.is_empty()
+      || !self.by_week_no.is_empty()
+      || !self.by_month.is_empty()
+      || !self.extra_parts.is_empty()
+      || (self.frequency != Frequency::Monthly
+        && (!self.by_month_day.is_empty() || !self.by_set_pos.is_empty()))
+      || (self.frequency == Frequency::Monthly && !self.by_day.is_empty())
+      || self.by_day.iter().any(|day| day.ordinal != 0);
+    if has_other_parts {
+      return None;
+    }
+    let (maybe_count, maybe_until) = match &self.end {
+      RuleEnd::Never => (None, None),
+      RuleEnd::Count(count) => (Some(*count), None),
+      RuleEnd::Until(until) => {
+        let instant = until.to_timestamp(&jiff::tz::TimeZone::UTC)?;
+        (None, Some(teamcraft_proto::UnixMillis(instant.as_millisecond())))
+      },
+    };
+    Some(MeetingRecurrence {
+      frequency,
+      interval: self.interval.max(1),
+      weekdays: self
+        .by_day
+        .iter()
+        .map(|day| weekday_to_proto(day.weekday))
+        .collect(),
+      maybe_count,
+      maybe_until,
+      skips_holidays: false,
+    })
+  }
+
+  /// Moves the plain `BYDAY` weekdays by `days` (a series written next to a UTC `DTSTART` whose
+  /// day in UTC differs from the organizer's: a meeting at 00:30 in Berlin is the evening before
+  /// in UTC). Ordinal weekdays stay: they belong to monthly and yearly rules.
+  pub fn shift_weekdays(&mut self, days: i64) {
+    for day in &mut self.by_day {
+      if day.ordinal == 0 {
+        day.weekday = weekday_from_index(weekday_index(day.weekday) + days);
+      }
+    }
+    self
+      .by_day
+      .sort_by_key(|day| (day.ordinal, weekday_index(day.weekday)));
+    self.by_day.dedup();
+  }
+
   /// Parses an `RRULE` value. Errors for a rule that can't mean anything (no or unknown FREQ, bad
   /// COUNT/UNTIL/INTERVAL, values out of range); parts this version doesn't evaluate are kept in
   /// [`RecurrenceRule::extra_parts`].
@@ -989,6 +1052,84 @@ mod tests {
 
   use super::*;
   use crate::calendar::time::{naive_seconds, naive_to_datetime};
+
+  mod meeting_form {
+    use teamcraft_proto::UnixMillis;
+
+    use super::*;
+
+    #[test]
+    fn meeting_rules_round_trip_through_the_rule() {
+      let first = date(2030, 1, 7).at(9, 0, 0, 0);
+      for recurrence in [
+        meeting(RecurrenceFrequency::Daily, 1, &[], None, None),
+        meeting(
+          RecurrenceFrequency::Weekly,
+          2,
+          &[WeekdayProto::Monday, WeekdayProto::Thursday],
+          Some(6),
+          None,
+        ),
+        meeting(
+          RecurrenceFrequency::Daily,
+          1,
+          &[
+            WeekdayProto::Monday,
+            WeekdayProto::Tuesday,
+            WeekdayProto::Wednesday,
+            WeekdayProto::Thursday,
+            WeekdayProto::Friday,
+          ],
+          None,
+          Some(UnixMillis(1_924_991_999_000)),
+        ),
+        meeting(RecurrenceFrequency::Monthly, 3, &[], Some(4), None),
+      ] {
+        let rule = RecurrenceRule::from_meeting(&recurrence, first).unwrap();
+        let again = RecurrenceRule::parse(&rule.to_ical()).unwrap();
+        assert_eq!(again.to_meeting(), Some(recurrence.clone()), "{}", rule.to_ical());
+      }
+    }
+
+    #[test]
+    fn rules_a_meeting_cant_hold_are_refused() {
+      for text in [
+        "FREQ=YEARLY",
+        "FREQ=MONTHLY;BYDAY=2TU",
+        "FREQ=WEEKLY;BYHOUR=9",
+        "FREQ=DAILY;X-NAME=1",
+      ] {
+        assert_eq!(RecurrenceRule::parse(text).unwrap().to_meeting(), None, "{text}");
+      }
+    }
+
+    #[test]
+    fn weekdays_move_with_the_day_and_wrap() {
+      let mut rule = RecurrenceRule::parse("FREQ=WEEKLY;BYDAY=MO,WE,SU").unwrap();
+      rule.shift_weekdays(-1);
+      assert_eq!(rule.to_ical(), "FREQ=WEEKLY;BYDAY=TU,SA,SU");
+      let mut ordinal = RecurrenceRule::parse("FREQ=MONTHLY;BYDAY=-1FR").unwrap();
+      ordinal.shift_weekdays(1);
+      assert_eq!(ordinal.to_ical(), "FREQ=MONTHLY;BYDAY=-1FR");
+    }
+
+    fn meeting(
+      frequency: RecurrenceFrequency,
+      interval: u32,
+      weekdays: &[WeekdayProto],
+      maybe_count: Option<u32>,
+      maybe_until: Option<UnixMillis>,
+    ) -> MeetingRecurrence {
+      MeetingRecurrence {
+        frequency,
+        interval,
+        weekdays: weekdays.to_vec(),
+        maybe_count,
+        maybe_until,
+        skips_holidays: false,
+      }
+    }
+  }
 
   mod text_form {
     use super::*;

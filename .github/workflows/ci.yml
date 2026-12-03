@@ -190,8 +190,8 @@ jobs:
   # without it, so TEST_DATABASE_REQUIRED makes a missing database a failure (#1280). The S3 tests
   # (shares, attachments, images) run against a Garage, and the Mailpit tests against a Mailpit, both
   # started in the job container below; TEST_SERVICES_REQUIRED makes a missing one a failure (#1284).
-  # The CalCraft tests and the `dev_stack` tests of core and ffi need a CalCraft image and a running
-  # server with Keycloak: e2e.yml (nightly, scripts/e2e.sh) has that stack.
+  # The `dev_stack` tests of core and ffi need a running server with Keycloak: e2e.yml (nightly,
+  # scripts/e2e.sh) has that stack.
   test:
     needs: [plan]
     if: needs.plan.outputs.run_ci == 'true'

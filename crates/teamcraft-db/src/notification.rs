@@ -28,6 +28,8 @@ pub struct StoredUserSettings {
   pub maybe_meeting_reminder_minutes: Option<i16>,
   /// Whether a meeting's start notifies; `None`: never chose.
   pub maybe_notifies_meeting_start: Option<bool>,
+  /// Whether space-wide meetings are mailed as invitations; `None`: never chose (no).
+  pub maybe_space_meeting_notifies: Option<bool>,
 }
 
 impl Default for StoredUserSettings {
@@ -42,6 +44,7 @@ impl Default for StoredUserSettings {
       maybe_level: None,
       maybe_meeting_reminder_minutes: None,
       maybe_notifies_meeting_start: None,
+      maybe_space_meeting_notifies: None,
     }
   }
 }
@@ -77,7 +80,7 @@ impl Database {
       r#"SELECT u.auto_follow_mentioned_threads,
                 COALESCE(s.push_mode, 'away_only') AS "push_mode!", s.send_read_receipts, s.dnd_schedule,
                 s.uses_desktop_attention, s.notification_level, s.meeting_reminder_minutes,
-                s.notifies_meeting_start, s.send_delivery_receipts
+                s.notifies_meeting_start, s.send_delivery_receipts, s.space_meeting_notifies
          FROM users u LEFT JOIN user_notification_settings s ON s.user_id = u.id
          WHERE u.id = $1"#,
       to_db(user),
@@ -95,6 +98,7 @@ impl Database {
         maybe_level: row.notification_level.map(NotificationLevel::from),
         maybe_meeting_reminder_minutes: row.meeting_reminder_minutes,
         maybe_notifies_meeting_start: row.notifies_meeting_start,
+        maybe_space_meeting_notifies: row.space_meeting_notifies,
       }),
     )
   }
@@ -116,15 +120,16 @@ impl Database {
     sqlx::query!(
       r#"INSERT INTO user_notification_settings
            (user_id, push_mode, send_read_receipts, dnd_schedule, uses_desktop_attention, notification_level,
-            meeting_reminder_minutes, notifies_meeting_start, send_delivery_receipts)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            meeting_reminder_minutes, notifies_meeting_start, send_delivery_receipts, space_meeting_notifies)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
          ON CONFLICT (user_id) DO UPDATE SET push_mode = EXCLUDED.push_mode,
            send_read_receipts = EXCLUDED.send_read_receipts, dnd_schedule = EXCLUDED.dnd_schedule,
            uses_desktop_attention = EXCLUDED.uses_desktop_attention,
            notification_level = EXCLUDED.notification_level,
            meeting_reminder_minutes = EXCLUDED.meeting_reminder_minutes,
            notifies_meeting_start = EXCLUDED.notifies_meeting_start,
-           send_delivery_receipts = EXCLUDED.send_delivery_receipts, updated_at = now()"#,
+           send_delivery_receipts = EXCLUDED.send_delivery_receipts,
+           space_meeting_notifies = EXCLUDED.space_meeting_notifies, updated_at = now()"#,
       to_db(user),
       settings.push_mode,
       settings.maybe_send_read_receipts,
@@ -134,6 +139,7 @@ impl Database {
       settings.maybe_meeting_reminder_minutes,
       settings.maybe_notifies_meeting_start,
       settings.maybe_send_delivery_receipts,
+      settings.maybe_space_meeting_notifies,
     )
     .execute(&mut *tx)
     .await?;

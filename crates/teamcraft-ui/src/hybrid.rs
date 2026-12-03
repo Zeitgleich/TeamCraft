@@ -17,12 +17,11 @@ use teamcraft_client_api::calls::{
 use teamcraft_proto::OrgBackgroundId;
 
 use teamcraft_proto::{
-  AdminBrandsResponse, AdminCalendarSettingsResponse, AdminHealthResponse, AdminInstanceResponse,
-  AdminMailSettingsResponse, AdminOidcSyncPreviewResponse, AdminOidcSyncResponse, AnnouncementResponse,
-  AttachmentId, BrandAssetSlot, ChannelModeration, CreateBrandRequest, PermissionSchemeResponse, Role,
-  RuntimeSettingsKey, RuntimeSettingsResponse, RuntimeSettingsSection, SchemeChange, SendTestMailRequest,
-  SetAnnouncementRequest, SettingsTestResponse, UpdateBrandRequest, UpdateCalendarSettingsRequest,
-  UpdateMailSettingsRequest, WorkspacePolicy,
+  AdminBrandsResponse, AdminHealthResponse, AdminInstanceResponse, AdminMailSettingsResponse,
+  AdminOidcSyncPreviewResponse, AdminOidcSyncResponse, AnnouncementResponse, AttachmentId, BrandAssetSlot,
+  ChannelModeration, CreateBrandRequest, PermissionSchemeResponse, Role, RuntimeSettingsKey,
+  RuntimeSettingsResponse, RuntimeSettingsSection, SchemeChange, SendTestMailRequest, SetAnnouncementRequest,
+  SettingsTestResponse, UpdateBrandRequest, UpdateMailSettingsRequest, WorkspacePolicy,
 };
 
 use teamcraft_client_api::actions::{
@@ -2202,7 +2201,10 @@ impl<C: ChatBackend> AdminBackend for Hybrid<C> {
   }
 
   fn admin_team_calendars(&self, space: SpaceId) -> Option<teamcraft_proto::TeamCalendarsResponse> {
-    self.maybe_admin.as_ref().and_then(|admin| admin.team_calendars(space))
+    self
+      .maybe_admin
+      .as_ref()
+      .and_then(|admin| admin.team_calendars(space))
   }
 
   fn admin_set_team_calendar_archived(
@@ -2223,7 +2225,10 @@ impl<C: ChatBackend> AdminBackend for Hybrid<C> {
   }
 
   fn admin_user_calendar_access(&self, user: UserId) -> Option<teamcraft_proto::ListCalendarAccessResponse> {
-    self.maybe_admin.as_ref().and_then(|admin| admin.user_calendar_access(user))
+    self
+      .maybe_admin
+      .as_ref()
+      .and_then(|admin| admin.user_calendar_access(user))
   }
 
   fn admin_revoke_user_calendar_access(&self, user: UserId, access: teamcraft_proto::CalendarAccessId) {
@@ -2233,7 +2238,10 @@ impl<C: ChatBackend> AdminBackend for Hybrid<C> {
   }
 
   fn admin_left_behind_meetings(&self) -> Option<teamcraft_proto::LeaverMeetingsResponse> {
-    self.maybe_admin.as_ref().and_then(AdminLive::left_behind_meetings)
+    self
+      .maybe_admin
+      .as_ref()
+      .and_then(AdminLive::left_behind_meetings)
   }
 
   fn admin_cancel_left_behind_meeting(&self, meeting: teamcraft_proto::MeetingId) {
@@ -2642,31 +2650,6 @@ impl<C: ChatBackend> AdminBackend for Hybrid<C> {
   fn send_test_mail(&self, request: SendTestMailRequest) {
     if let Some(admin) = &self.maybe_admin {
       admin.send_test_mail(request);
-    }
-  }
-
-  fn calendar_settings(&self) -> Option<AdminCalendarSettingsResponse> {
-    self
-      .maybe_admin
-      .as_ref()
-      .and_then(|admin| admin.calendar_settings())
-  }
-
-  fn save_calendar_settings(&self, request: UpdateCalendarSettingsRequest) {
-    if let Some(admin) = &self.maybe_admin {
-      admin.save_calendar_settings(request);
-    }
-  }
-
-  fn reset_calendar_settings(&self) {
-    if let Some(admin) = &self.maybe_admin {
-      admin.reset_calendar_settings();
-    }
-  }
-
-  fn test_calendar(&self) {
-    if let Some(admin) = &self.maybe_admin {
-      admin.test_calendar();
     }
   }
 

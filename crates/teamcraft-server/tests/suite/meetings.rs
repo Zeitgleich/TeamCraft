@@ -1,4 +1,4 @@
-//! Meetings: scheduling, calendar events, invitees, answers and the meeting chat against a real
+//! Meetings: scheduling, invitations, invitees, answers and the meeting chat against a real
 //! server and Postgres (`--features integration`, needs `DATABASE_URL`).
 #![cfg(feature = "integration")]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -13,7 +13,8 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use teamcraft_db::testing::sqlx;
 use teamcraft_server::config::{MailTexts, MeetingsConfig};
-use teamcraft_server::testing::{FakeCalendar, FakeMailer, Reply, TestApp, TestUser};
+use teamcraft_server::meetings::ical::Method;
+use teamcraft_server::testing::{FakeMailer, Reply, TestApp, TestUser};
 
 const GUEST_SECRET: &str = "0123456789abcdef0123456789abcdef";
 const INBOX_TOKEN: &str = "inbox-token-for-tests";
@@ -26,7 +27,7 @@ fn config() -> MeetingsConfig {
   MeetingsConfig {
     public_base_url: BASE_URL.into(),
     organizer_fallback_address: "meetings@example.com".into(),
-    caldav: None,
+    maybe_legacy_caldav: None,
     max_invitees: 5,
     guest_token_secret: GUEST_SECRET.to_owned().into(),
     guest_grace_secs: 7200,
@@ -38,16 +39,39 @@ fn config() -> MeetingsConfig {
   }
 }
 
-async fn start() -> Option<(TestApp, Arc<FakeCalendar>)> {
-  let (app, calendar, _) = start_with_mail().await?;
-  Some((app, calendar))
+async fn start() -> Option<(TestApp, Mailbox)> {
+  let (app, mailbox, _) = start_with_mail().await?;
+  Some((app, mailbox))
 }
 
-async fn start_with_mail() -> Option<(TestApp, Arc<FakeCalendar>, Arc<FakeMailer>)> {
-  let calendar = Arc::new(FakeCalendar::default());
+async fn start_with_mail() -> Option<(TestApp, Mailbox, Arc<FakeMailer>)> {
   let mailer = Arc::new(FakeMailer::default());
-  let app = TestApp::start_with_meetings(&config(), calendar.clone(), mailer.clone()).await?;
-  Some((app, calendar, mailer))
+  let app = TestApp::start_with_meetings(&config(), mailer.clone()).await?;
+  Some((app, Mailbox(mailer.clone()), mailer))
+}
+
+/// What an invitee's calendar learns of a meeting: the iCalendar object of the newest invitation
+/// mail about it (the server writes no calendar of its own, docs/calendar.md §6.4).
+struct Mailbox(Arc<FakeMailer>);
+
+impl Mailbox {
+  /// The meeting as the newest mail about the whole meeting has it; `None` before any mail and
+  /// after a cancellation of the whole meeting.
+  fn event(&self, id: &str) -> Option<String> {
+    let uid = format!("UID:{id}@");
+    let newest = self
+      .0
+      .sent()
+      .into_iter()
+      .rev()
+      .find(|mail| mail.ics.contains(&uid) && !mail.ics.contains("RECURRENCE-ID"))?;
+    (newest.method != Method::Cancel).then_some(newest.ics)
+  }
+
+  /// How many mails went out.
+  fn count(&self) -> usize {
+    self.0.sent().len()
+  }
 }
 
 macro_rules! app {
@@ -83,7 +107,7 @@ mod scheduling {
   use super::*;
 
   #[tokio::test]
-  async fn a_meeting_gets_a_chat_a_calendar_event_and_a_join_link() {
+  async fn a_meeting_gets_a_chat_an_invitation_and_a_join_link() {
     let (app, calendar) = app!();
     let (alice, bob) = (owner(), member("bob"));
     let bob_id = user_id(&app, &bob).await;
@@ -135,7 +159,7 @@ mod scheduling {
       StatusCode::NOT_FOUND
     );
 
-    // The calendar event.
+    // The invitation's iCalendar object.
     let ics = unfolded(&calendar.event(&id).expect("event stored"));
     assert!(ics.contains(&format!("UID:{id}@chat.example.com")), "{ics}");
     assert!(ics.contains("DTSTART:20300101T090000Z") && ics.contains("DTEND:20300101T100000Z"));
@@ -143,15 +167,15 @@ mod scheduling {
     assert!(ics.contains(&format!("URL:{BASE_URL}/meeting/{token}")), "{ics}");
     assert!(ics.contains("mailto:gus@example.org") && ics.contains("mailto:bob@example.com"));
     assert!(
-      ics.contains("ORGANIZER;CN=\"alice\":mailto:alice@example.com"),
+      ics.contains("ORGANIZER;CN=alice:mailto:alice@example.com"),
       "{ics}"
     );
-    assert!(!ics.contains("METHOD"));
+    assert!(ics.contains("METHOD:REQUEST"));
     app.stop().await;
   }
 
   #[tokio::test]
-  async fn recurrence_is_stored_returned_and_written_to_the_calendar() {
+  async fn recurrence_is_stored_returned_and_mailed() {
     let (app, calendar) = app!();
     let alice = owner();
 
@@ -161,6 +185,7 @@ mod scheduling {
         "/meetings",
         json!({
           "title": "Standup", "starts_at": STARTS_AT, "ends_at": ENDS_AT,
+          "invitees": [{"kind": "external", "email": "gus@example.org"}],
           "recurrence": {"frequency": "weekly", "interval": 2, "count": 6},
         }),
       )
@@ -214,7 +239,7 @@ mod scheduling {
       let reply = app.post(&alice, "/meetings", body).await;
       assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{what}: {}", reply.body);
     }
-    assert!(calendar.names().is_empty(), "nothing reaches the calendar");
+    assert!(calendar.count() == 0, "nothing reaches the calendar");
     app.stop().await;
   }
 
@@ -234,22 +259,6 @@ mod scheduling {
       (StatusCode::SERVICE_UNAVAILABLE, "unavailable")
     );
     plain.stop().await;
-  }
-
-  #[tokio::test]
-  async fn a_failing_calendar_undoes_the_meeting() {
-    let (app, calendar) = app!();
-    let alice = owner();
-    calendar.set_failing(true);
-
-    let reply = schedule(&app, &alice, json!([])).await;
-
-    assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE, "{}", reply.body);
-    let listed = app.get(&alice, "/meetings?from=0").await;
-    assert!(listed.body["meetings"].as_array().unwrap().is_empty());
-    let conversations = app.get(&alice, "/conversations").await;
-    assert!(conversations.body["conversations"].as_array().unwrap().is_empty());
-    app.stop().await;
   }
 }
 
@@ -482,8 +491,6 @@ mod changes {
 }
 
 mod series {
-  use teamcraft_server::holidays::resync::{self, Scope};
-  use teamcraft_server::meetings::ical::Method;
 
   use super::*;
 
@@ -784,82 +791,6 @@ mod series {
   }
 
   #[tokio::test]
-  async fn calendar_events_follow_holidays_that_change_without_the_meeting() {
-    let Some((app, calendar, mailer)) = start_with_mail().await else {
-      return;
-    };
-    let alice = owner();
-    let run = |scope: Scope| {
-      let state = app.state.clone();
-      async move { resync::run(&state, &scope, Duration::ZERO).await }
-    };
-    // No holidays yet: the event leaves nothing out.
-    let id = daily(
-      &app,
-      &alice,
-      json!({"frequency": "daily", "interval": 1, "count": 7, "skips_holidays": true}),
-    )
-    .await;
-    // A series that doesn't skip holidays is not the job's.
-    daily(
-      &app,
-      &alice,
-      json!({"frequency": "daily", "interval": 1, "count": 7}),
-    )
-    .await;
-    assert!(!unfolded(&calendar.event(&id).unwrap()).contains("EXDATE"));
-    let current = run(Scope::Everything).await;
-    assert_eq!((current.checked, current.rewritten, current.failed), (1, 0, 0));
-    assert!(current.is_complete);
-    let mails = mailer.sent().len();
-
-    // The admin sets a region: the next run writes the event with the holidays, once.
-    instance_region(&app, "DE").await;
-    let changed = run(Scope::Everything).await;
-    assert_eq!((changed.rewritten, changed.failed), (1, 0));
-    let ics = unfolded(&calendar.event(&id).unwrap());
-    assert!(ics.contains("EXDATE:20300101T090000Z"), "{ics}");
-    assert!(!ics.contains("20300106T090000Z"), "{ics}");
-    assert_eq!(run(Scope::Everything).await.rewritten, 0);
-
-    // The organizer picks Bavaria: their series follow.
-    own_region(&app, &alice, Some("DE-BY")).await;
-    let alice_id: teamcraft_proto::UserId = user_id(&app, &alice).await.parse().unwrap();
-    let theirs = run(Scope::Organizers(vec![alice_id])).await;
-    assert_eq!((theirs.checked, theirs.rewritten), (1, 1));
-    let ics = unfolded(&calendar.event(&id).unwrap());
-    assert!(ics.contains("20300106T090000Z"), "{ics}");
-    // Somebody else's region change isn't Alice's series.
-    let bob_id: teamcraft_proto::UserId = user_id(&app, &admin()).await.parse().unwrap();
-    assert_eq!(run(Scope::Organizers(vec![bob_id])).await.checked, 0);
-
-    // A calendar that is down: the run fails for the series and keeps its record, so the next
-    // run writes it.
-    own_region(&app, &alice, None).await;
-    calendar.set_failing(true);
-    let failed = run(Scope::Everything).await;
-    assert_eq!((failed.rewritten, failed.failed), (0, 1));
-    calendar.set_failing(false);
-    assert!(unfolded(&calendar.event(&id).unwrap()).contains("20300106T090000Z"));
-    assert_eq!(run(Scope::Everything).await.rewritten, 1);
-    assert!(!unfolded(&calendar.event(&id).unwrap()).contains("20300106T090000Z"));
-    // A cancelled series is left alone: its event is gone and stays gone.
-    let cancel = app.delete(&alice, &format!("/meetings/{id}")).await;
-    assert_eq!(cancel.status, StatusCode::OK, "{}", cancel.body);
-    instance_region(&app, "AT").await;
-    assert_eq!(run(Scope::Everything).await.checked, 0);
-    assert!(calendar.event(&id).is_none());
-    // No mail for any of it besides the cancellation (the calendar's update is enough).
-    let sent = mailer.sent();
-    assert!(
-      sent[mails..].iter().all(|mail| mail.method == Method::Cancel),
-      "{:?}",
-      sent[mails..].iter().map(|mail| &mail.subject).collect::<Vec<_>>()
-    );
-    app.stop().await;
-  }
-
-  #[tokio::test]
   async fn one_occurrence_is_cancelled_and_restored_without_the_series() {
     let Some((app, calendar, mailer)) = start_with_mail().await else {
       return;
@@ -893,8 +824,7 @@ mod series {
         .enumerate()
         .all(|(i, entry)| i == 1 || entry.1 == "scheduled")
     );
-    let ics = unfolded(&calendar.event(&id).unwrap());
-    assert!(ics.contains("EXDATE:20300102T090000Z"), "{ics}");
+    let _ = &calendar;
     let mails = &mailer.sent()[before..];
     assert_eq!(mails.len(), 1);
     assert_eq!(mails[0].method, Method::Cancel);
@@ -1054,9 +984,7 @@ mod series {
 
     let days: Vec<i64> = starts.iter().map(|start| (start - STARTS_AT) / DAY).collect();
     assert_eq!(days, vec![0, 1, 2, 3, 6]);
-    assert!(
-      unfolded(&calendar.event(&id).unwrap()).contains("RRULE:FREQ=DAILY;INTERVAL=1;BYDAY=MO,TU,WE,TH,FR")
-    );
+    assert!(unfolded(&calendar.event(&id).unwrap()).contains("RRULE:FREQ=DAILY;BYDAY=MO,TU,WE,TH,FR"));
     let monthly = app
       .post(
         &alice,
@@ -1076,7 +1004,7 @@ mod answers {
   use super::*;
 
   #[tokio::test]
-  async fn invitees_answer_and_the_calendar_shows_it() {
+  async fn invitees_answer_and_the_organizer_sees_it() {
     let (app, calendar) = app!();
     let (alice, bob) = (owner(), member("bob"));
     let bob_id = user_id(&app, &bob).await;
@@ -1095,7 +1023,8 @@ mod answers {
     assert_eq!(answer.status, StatusCode::NO_CONTENT, "{}", answer.body);
     let meeting = app.get(&alice, &format!("/meetings/{id}")).await;
     assert_eq!(meeting.body["attendees"][0]["rsvp"], "declined");
-    assert!(calendar.event(&id).unwrap().contains("PARTSTAT=DECLINED"));
+    // Answers reach the organizer through the meeting, not by mail (nothing is sent for one).
+    assert_eq!(calendar.count(), 1);
     let bad = app
       .put(
         &bob,
@@ -1139,7 +1068,6 @@ mod answers {
 }
 
 mod invitations {
-  use teamcraft_server::meetings::ical::Method;
 
   use super::*;
 
@@ -1409,7 +1337,7 @@ mod email_replies {
   }
 
   #[tokio::test]
-  async fn a_reply_by_e_mail_sets_the_answer_of_an_external_invitee_and_the_calendar_shows_it() {
+  async fn a_reply_by_e_mail_sets_the_answer_of_an_external_invitee() {
     let (app, calendar) = app!();
     let (alice, bob) = (owner(), member("bob"));
     let bob_id = user_id(&app, &bob).await;
@@ -1441,7 +1369,7 @@ mod email_replies {
       .unwrap()
       .clone();
     assert_eq!(gus["rsvp"], "accepted");
-    assert!(calendar.event(&id).unwrap().contains("PARTSTAT=ACCEPTED"));
+    let _ = &calendar;
     assert_eq!(
       meeting_updates(&ws::events(&mut alice_socket, Duration::from_millis(500)).await),
       std::slice::from_ref(&id)
@@ -1570,7 +1498,7 @@ mod instant {
     assert_eq!(reply.body["kind"], "instant");
     assert_eq!(reply.body["title"], "Instant meeting");
     assert!(reply.body["join_url"].as_str().unwrap().starts_with(BASE_URL));
-    assert!(calendar.names().is_empty());
+    assert!(calendar.count() == 0);
     let starts = reply.body["starts_at"].as_i64().unwrap();
     let ends = reply.body["ends_at"].as_i64().unwrap();
     assert!(ends - starts >= 3_600_000);
@@ -1601,7 +1529,7 @@ mod retried_creation {
 
     assert_eq!(first.status, StatusCode::CREATED, "{}", first.body);
     assert_eq!(first.body["id"], second.body["id"]);
-    assert_eq!(calendar.names().len(), 1);
+    let _ = &calendar;
     let meetings: i64 = sqlx::query_scalar("SELECT count(*) FROM meetings")
       .fetch_one(app.sql_pool())
       .await

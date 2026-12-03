@@ -10,7 +10,7 @@
 use serde::{Deserialize, Serialize};
 use teamcraft_proto::{
   CreateMeetingRequest, IdempotencyKey, MeetingId, MeetingInvitee, MeetingRecurrence, MeetingResponse,
-  MeetingStatus, RecurrenceFrequency, UnixMillis, UpdateMeetingRequest, Weekday,
+  MeetingStatus, RecurrenceFrequency, SpaceId, UnixMillis, UpdateMeetingRequest, Weekday,
 };
 
 use crate::meeting_invitees::attending_users;
@@ -64,6 +64,9 @@ pub struct MeetingDraft {
   pub members: Vec<UserId>,
   /// People invited by e-mail address (no account).
   pub externals: Vec<ExternalInvitee>,
+  /// "Everyone in Space A" (docs/calendar.md §6.2): the space's members who aren't guests, at each
+  /// meeting. Set when the meeting is scheduled; an edit keeps it.
+  pub maybe_invited_space: Option<SpaceId>,
   pub repeat: RepeatRule,
   pub has_lobby: bool,
   /// The notetaker's account when "Notetaker joins the calls" is ticked (e2ee.md §8.2): invited
@@ -137,6 +140,8 @@ pub enum DraftProblem {
   UntilBeforeStart,
   /// This address can't be one.
   InvalidEmail(String),
+  /// Next to everyone in a space, nobody by e-mail address: the meeting's chat is the space's.
+  ExternalsBesideSpace,
 }
 
 /// The fields of the form a problem can belong to.
@@ -164,6 +169,7 @@ impl MeetingDraft {
       duration_minutes: 30,
       members: Vec::new(),
       externals: Vec::new(),
+      maybe_invited_space: None,
       repeat: RepeatRule::default(),
       has_lobby: true,
       maybe_notetaker: None,
@@ -201,6 +207,7 @@ impl MeetingDraft {
       duration_minutes: u32::try_from(minutes).unwrap_or(0),
       members,
       externals,
+      maybe_invited_space: meeting.maybe_invited_space,
       repeat: meeting
         .maybe_recurrence
         .as_ref()
@@ -393,6 +400,12 @@ impl MeetingDraft {
       .into_iter()
       .map(|user_id| MeetingInvitee::User { user_id })
       .collect();
+    if let Some(space_id) = self.maybe_invited_space {
+      invitees.push(MeetingInvitee::SpaceMembers { space_id });
+      if !self.externals.is_empty() {
+        problems.push(DraftProblem::ExternalsBesideSpace);
+      }
+    }
     for external in &self.externals {
       let email = external.email.trim();
       if !is_plausible_email(email) {
@@ -509,7 +522,7 @@ impl DraftProblem {
       Self::NoWeekday | Self::StartOffWeekdays => DraftField::Weekdays,
       Self::InvalidCount => DraftField::Count,
       Self::InvalidUntil | Self::UntilBeforeStart => DraftField::Until,
-      Self::InvalidEmail(_) => DraftField::Externals,
+      Self::InvalidEmail(_) | Self::ExternalsBesideSpace => DraftField::Externals,
     }
   }
 }
@@ -548,7 +561,7 @@ pub fn invited_users(request: &CreateMeetingRequest) -> Vec<UserId> {
     .iter()
     .filter_map(|invitee| match invitee {
       MeetingInvitee::User { user_id } => Some(*user_id),
-      MeetingInvitee::External { .. } => None,
+      _ => None,
     })
     .collect()
 }
@@ -566,7 +579,7 @@ pub fn invitee_change(
     .iter()
     .filter_map(|invitee| match invitee {
       MeetingInvitee::User { user_id } => Some(*user_id),
-      MeetingInvitee::External { .. } => None,
+      _ => None,
     })
     .collect();
   let removed = attending_users(before)
@@ -742,6 +755,9 @@ mod tests {
       is_occurrence_holiday: false,
       can_host_lobby: false,
       co_host_user_ids: Vec::new(),
+      maybe_invited_space: None,
+      maybe_space_answers: None,
+      maybe_occurrence_of: None,
       attendees: Vec::new(),
       undelivered_invitations: Vec::new(),
     }

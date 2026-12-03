@@ -19,7 +19,7 @@ use teamcraft_server::config::{MailTexts, MeetingsConfig};
 use teamcraft_server::push::crypto::open_wakeup;
 use teamcraft_server::push::{PushDispatcher, PushError, PushMessage, PushSender, PushTarget};
 use teamcraft_server::services::meeting_notices;
-use teamcraft_server::testing::{FakeCalendar, FakeMailer, Reply, TestApp, TestUser};
+use teamcraft_server::testing::{FakeMailer, Reply, TestApp, TestUser};
 use time::OffsetDateTime;
 
 const MINUTE: i64 = 60_000;
@@ -29,7 +29,7 @@ fn config() -> MeetingsConfig {
   MeetingsConfig {
     public_base_url: "https://teamcraft.example.com".into(),
     organizer_fallback_address: "meetings@example.com".into(),
-    caldav: None,
+    maybe_legacy_caldav: None,
     max_invitees: 5,
     guest_token_secret: "guest-secret-for-the-tests-only-012345".to_owned().into(),
     guest_grace_secs: 7200,
@@ -75,7 +75,6 @@ impl Recorder {
 async fn start(recorder: &Recorder) -> Option<TestApp> {
   TestApp::start_with_meetings_and_push(
     &config(),
-    Arc::new(FakeCalendar::default()),
     Arc::new(FakeMailer::default()),
     PushDispatcher::new(8)
       .with_sender(&PushProvider::Apns, Arc::new(recorder.clone()))

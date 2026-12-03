@@ -203,6 +203,9 @@ mod tests {
       is_occurrence_holiday: false,
       can_host_lobby: false,
       co_host_user_ids: co_hosts.iter().map(|raw| user(*raw)).collect(),
+      maybe_invited_space: None,
+      maybe_space_answers: None,
+      maybe_occurrence_of: None,
       attendees: invited
         .iter()
         .map(|raw| MeetingAttendeeResponse {

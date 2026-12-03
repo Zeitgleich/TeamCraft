@@ -178,6 +178,7 @@ pub const SERVER_PREFS: &[&str] = &[
   "notifications.maybe_dnd_until",
   "notifications.maybe_meeting_reminder_minutes",
   "notifications.notifies_meeting_start",
+  "notifications.notifies_space_meetings",
   "notifications.conversations",
   "notifications.filters",
   "notifications.spaces",

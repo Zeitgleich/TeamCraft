@@ -12,10 +12,10 @@ use teamcraft_proto::{
 
 use crate::brand::{Brand, BrandStore};
 use crate::config::{
-  BrandConfig, BrandingConfig, CalDavConfig, GatewayConfig, GuestsConfig, InactivityConfig,
-  IntegrationConfig, LimitsConfig, LocalAccountsConfig, MailConfig, MailTexts, NotificationsConfig,
-  PolicyConfig, PresenceConfig, RendezvousConfig, RetentionJobConfig, RoleNames, SecurityConfig,
-  SharesConfig, SignInPageConfig, SmtpConfig, WebConfig, WebhooksConfig,
+  BrandConfig, BrandingConfig, GatewayConfig, GuestsConfig, InactivityConfig, IntegrationConfig,
+  LimitsConfig, LocalAccountsConfig, MailConfig, MailTexts, NotificationsConfig, PolicyConfig,
+  PresenceConfig, RendezvousConfig, RetentionJobConfig, RoleNames, SecurityConfig, SharesConfig,
+  SignInPageConfig, SmtpConfig, WebConfig, WebhooksConfig,
 };
 use crate::error::ApiError;
 use crate::gateway::Hub;
@@ -97,7 +97,6 @@ pub struct AppState {
   /// The holiday feed's last good copy and how fetching it goes (#1426).
   pub holiday_feed: Arc<crate::holidays::HolidayFeed>,
   /// The runs asked for of the job that keeps calendar events current with the holidays (#1441).
-  pub holiday_resync: Arc<crate::holidays::resync::HolidayResync>,
   /// Pictures imported from the identity provider this run (issue #2071).
   pub provider_pictures: Arc<crate::services::provider_avatars::ProviderPictures>,
   /// Forwards the apps' crash reports to the backend in the instance settings.
@@ -156,8 +155,6 @@ pub struct Settings {
   pub meeting_mail: MeetingMailConfig,
   /// The mail server of the configuration file (`[mail.smtp]`, else `[meetings.smtp]`).
   pub maybe_mail_seed: Option<SmtpConfig>,
-  /// The calendar of the configuration file (`[meetings.caldav]`).
-  pub maybe_calendar_seed: Option<CalDavConfig>,
 }
 
 /// Limits and texts of meeting invitations.

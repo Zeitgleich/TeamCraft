@@ -99,6 +99,13 @@ pub enum MeetingInvitee {
     #[serde(rename = "name", default, skip_serializing_if = "Option::is_none")]
     maybe_name: Option<String>,
   },
+  /// "Everyone in Space A": the space's members who aren't guests, as they are at each meeting
+  /// (docs/calendar.md §6.2). At most one per meeting, set when it is scheduled; the organizer must
+  /// be a member of the space who isn't a guest. The meeting's chat is the space's members group.
+  SpaceMembers { space_id: SpaceId },
+  /// An invitee kind of a newer version; refused by the server.
+  #[serde(other)]
+  Unknown,
 }
 
 /// `POST /api/v1/meetings`: schedules a meeting.
@@ -249,6 +256,18 @@ pub struct MeetingResponse {
   /// ask for the lobby of the meetings a chat admin hosts too (#1305); absent from older servers.
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   pub can_host_lobby: bool,
+  /// The space whose members are invited ("Everyone in Space A", `MeetingInvitee::SpaceMembers`).
+  #[serde(rename = "invited_space_id", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_invited_space: Option<SpaceId>,
+  /// The answers of the space's members to a space-wide meeting, for the organizer's counts; the
+  /// people who answered are in `attendees` as well.
+  #[serde(rename = "space_answers", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_space_answers: Option<SpaceAnswerCounts>,
+  /// This occurrence of the series was moved: its start in the series, which names it for
+  /// cancelling, restoring and moving it again (`starts_at` is where it is now). Listed occurrences
+  /// only.
+  #[serde(rename = "occurrence_of", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_occurrence_of: Option<UnixMillis>,
   /// The co-hosts as the server holds them (#1720): users who host the meeting with the
   /// organizer, from the organizer's last signed host list. For the badge and the menus; whose
   /// devices may let guests in is the signed list's word (`PUT .../meeting-hosts`), not this.
@@ -258,6 +277,25 @@ pub struct MeetingResponse {
   /// Invitees whose invitation e-mail could not be sent (only set in replies to create and update).
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub undelivered_invitations: Vec<String>,
+}
+
+/// How the members of the invited space answered a space-wide meeting.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SpaceAnswerCounts {
+  /// The space's members who aren't guests now (the organizer included).
+  pub members: u32,
+  pub accepted: u32,
+  pub tentative: u32,
+  pub declined: u32,
+}
+
+/// `PUT /api/v1/meetings/{id}/occurrences/{occurrence}` (organizer only): moves one occurrence of a
+/// series, named by its start in the series, to another time (an occurrence override). The
+/// invitees get an update for that occurrence; `POST .../restore` with the occurrence puts it back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct MoveOccurrenceRequest {
+  pub starts_at: UnixMillis,
+  pub ends_at: UnixMillis,
 }
 
 /// Query of `GET /api/v1/meetings`: the caller's meetings in a time range, soonest first.
@@ -512,7 +550,21 @@ mod tests {
         maybe_name: Some("Guest".into())
       }
     );
-    assert!(serde_json::from_str::<MeetingInvitee>(r#"{"kind":"robot"}"#).is_err());
+    assert_eq!(
+      serde_json::from_str::<MeetingInvitee>(r#"{"kind":"robot"}"#).unwrap(),
+      MeetingInvitee::Unknown
+    );
+    let space: MeetingInvitee = serde_json::from_str(r#"{"kind":"space_members","space_id":"7"}"#).unwrap();
+    assert_eq!(
+      space,
+      MeetingInvitee::SpaceMembers {
+        space_id: <SpaceId as crate::Id>::from_snowflake(crate::Snowflake::new(7).unwrap())
+      }
+    );
+    assert_eq!(
+      serde_json::to_string(&space).unwrap(),
+      r#"{"kind":"space_members","space_id":"7"}"#
+    );
   }
 
   #[test]

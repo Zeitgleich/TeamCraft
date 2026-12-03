@@ -49,9 +49,9 @@ use teamcraft_server::services::presence::{self, refresh_presence};
 use teamcraft_server::services::scheduled_messages;
 use teamcraft_server::services::session::{self, PolicyHolder};
 use teamcraft_server::services::{
-  admin, admin_join_requests, attachments, backgrounds, brand_mail, brands, calendar_settings, conversations,
-  email_digest, guests, inactivity, key_packages, mail_settings, meeting_guests, meeting_notices, oidc,
-  retention, runtime_settings, storage_cleanup, urgent,
+  admin, admin_join_requests, attachments, backgrounds, brand_mail, brands, conversations, email_digest,
+  guests, inactivity, key_packages, mail_settings, meeting_guests, meeting_notices, oidc, retention,
+  runtime_settings, storage_cleanup, urgent,
 };
 use teamcraft_server::state::{
   AppState, MeetingMailConfig, OidcSyncSettings, PushSettings, PushTtls, RetryPolicy, Settings,
@@ -301,10 +301,6 @@ async fn run() -> anyhow::Result<()> {
           .as_ref()
           .and_then(|meetings| meetings.smtp.clone())
       }),
-      maybe_calendar_seed: config
-        .meetings
-        .as_ref()
-        .and_then(|meetings| meetings.caldav.clone()),
     })),
     rate_limits: Arc::new(RateLimits::new(&config.security.rate_limits)),
     directory_filters: Arc::default(),
@@ -320,7 +316,6 @@ async fn run() -> anyhow::Result<()> {
       time::OffsetDateTime::now_utc(),
     )),
     holiday_feed: Arc::default(),
-    holiday_resync: Arc::default(),
     provider_pictures: Arc::new(
       teamcraft_server::services::provider_avatars::ProviderPictures::new(
         config.limits.max_concurrent_avatar_imports,
@@ -374,9 +369,6 @@ async fn run() -> anyhow::Result<()> {
   health::spawn(state.clone());
   teamcraft_server::holidays::feed::load(&state).await;
   teamcraft_server::holidays::feed::spawn(state.clone());
-  if state.maybe_meetings.is_some() {
-    teamcraft_server::holidays::resync::spawn(state.clone());
-  }
   spawn_call_roster_sweeper(state.clone());
   // Before anybody asks for a join token: calls that ran on through this restart are taken over,
   // not opened a second time next to themselves (at most the SFU control timeout).
@@ -637,20 +629,14 @@ fn spawn_session_sweeper(state: AppState) {
   });
 }
 
-/// Keeps derived presence current: "in a meeting" / "in a call" for online users (asking the
-/// calendar server now and then) and the away timeout.
+/// Keeps derived presence current: "in a meeting" / "in a call" for online users and the away
+/// timeout.
 fn spawn_derived_presence(state: AppState) {
   tokio::spawn(async move {
     let settings = state.settings.get().presence.clone();
     let mut interval = tokio::time::interval(Duration::from_secs(settings.auto_status_interval_secs.max(1)));
-    let poll_every = Duration::from_secs(settings.calendar_poll_interval_secs.max(1));
-    let mut maybe_last_poll: Option<tokio::time::Instant> = None;
     loop {
       interval.tick().await;
-      let is_poll_due = maybe_last_poll.is_none_or(|at| at.elapsed() >= poll_every);
-      if is_poll_due {
-        maybe_last_poll = Some(tokio::time::Instant::now());
-      }
       if let Some(minutes) = state.policy.get().presence.effective_away_timeout_minutes() {
         let cutoff = tokio::time::Instant::now().checked_sub(Duration::from_secs(u64::from(minutes) * 60));
         if let Some(cutoff) = cutoff
@@ -659,9 +645,7 @@ fn spawn_derived_presence(state: AppState) {
           warn!(%error, "applying the away timeout failed");
         }
       }
-      if let Err(error) =
-        presence::refresh_derived_statuses(&state, time::OffsetDateTime::now_utc(), is_poll_due).await
-      {
+      if let Err(error) = presence::refresh_derived_statuses(&state).await {
         warn!(%error, "refreshing derived statuses failed");
       }
     }
@@ -714,15 +698,19 @@ fn build_local_auth(config: &Config) -> anyhow::Result<Option<LocalAuth>> {
 }
 
 /// The meeting feature, if `[meetings]` is configured. Its mail goes through the server's mail
-/// server; the calendar is put in place with the other runtime settings.
+/// server.
 fn build_meetings(config: &Config, mailer: &Arc<Slot<dyn Mailer>>) -> anyhow::Result<Option<MeetingService>> {
   let Some(meetings) = &config.meetings else {
     return Ok(None);
   };
+  if meetings.maybe_legacy_caldav.is_some() {
+    warn!(
+      "[meetings.caldav] is no longer used: meetings are events in the apps' calendars (docs/calendar.md)"
+    );
+  }
   MeetingService::new(
     meetings,
     MeetingBackends {
-      calendar: Arc::default(),
       mailer: Arc::clone(mailer),
     },
   )
@@ -730,8 +718,8 @@ fn build_meetings(config: &Config, mailer: &Arc<Slot<dyn Mailer>>) -> anyhow::Re
   .context("configuring meetings")
 }
 
-/// Puts the admin console's settings on top of the configuration: instance settings, mail server,
-/// calendar and brands.
+/// Puts the admin console's settings on top of the configuration: instance settings, mail server
+/// and brands.
 async fn load_runtime_settings(state: &AppState) -> anyhow::Result<()> {
   runtime_settings::load(state)
     .await
@@ -739,9 +727,6 @@ async fn load_runtime_settings(state: &AppState) -> anyhow::Result<()> {
   mail_settings::load(state)
     .await
     .context("loading the mail server settings")?;
-  calendar_settings::load(state)
-    .await
-    .context("loading the calendar settings")?;
   brands::load(state).await.context("loading the brands")?;
   // After the brands: a brand's transport sends as that brand.
   brand_mail::load(state)
@@ -954,12 +939,6 @@ fn job_schedules(config: &Config, has_oidc_sync: bool) -> JobSchedules {
       )
     }),
     maybe_partition_maintenance: Some(every(PARTITION_MAINTENANCE_INTERVAL.as_secs(), 0)),
-    maybe_holiday_resync: config.meetings.is_some().then(|| {
-      every(
-        teamcraft_server::holidays::resync::INTERVAL.as_secs(),
-        teamcraft_server::holidays::resync::FIRST_RUN.as_secs(),
-      )
-    }),
   }
 }
 

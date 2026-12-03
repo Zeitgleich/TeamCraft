@@ -332,7 +332,7 @@ mod host_controls {
     MeetingsConfig {
       public_base_url: "https://chat.example.com".into(),
       organizer_fallback_address: "meetings@example.com".into(),
-      caldav: None,
+      maybe_legacy_caldav: None,
       max_invitees: 5,
       guest_token_secret: "0123456789abcdef0123456789abcdef".to_owned().into(),
       guest_grace_secs: 7200,

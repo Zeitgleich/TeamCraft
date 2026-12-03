@@ -376,9 +376,13 @@ fn property_line(property: &Property) -> String {
 }
 
 /// Quotes a parameter value that contains a separator; a double quote can't be represented and is
-/// dropped (RFC 5545 §3.2).
+/// dropped (RFC 5545 §3.2), and so are control characters.
 fn quote_parameter(value: &str) -> String {
-  let clean: String = value.chars().filter(|character| *character != '"').collect();
+  // Control characters would end the content line (a display name from elsewhere).
+  let clean: String = value
+    .chars()
+    .filter(|character| *character != '"' && !character.is_control())
+    .collect();
   if clean.contains([':', ';', ',']) {
     format!("\"{clean}\"")
   } else {

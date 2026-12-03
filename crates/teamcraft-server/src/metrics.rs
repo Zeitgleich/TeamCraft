@@ -66,7 +66,6 @@ pub enum BackgroundJob {
   DatabaseCheck,
   EmailDigest,
   GuestExpiry,
-  HolidayResync,
   KeyPackagePruning,
   OidcSync,
   PartitionMaintenance,
@@ -150,11 +149,10 @@ impl DpopOutcome {
 }
 
 impl BackgroundJob {
-  const ALL: [Self; 11] = [
+  const ALL: [Self; 10] = [
     Self::DatabaseCheck,
     Self::EmailDigest,
     Self::GuestExpiry,
-    Self::HolidayResync,
     Self::KeyPackagePruning,
     Self::OidcSync,
     Self::PartitionMaintenance,
@@ -169,7 +167,6 @@ impl BackgroundJob {
       Self::DatabaseCheck => "database_check",
       Self::EmailDigest => "email_digest",
       Self::GuestExpiry => "guest_expiry",
-      Self::HolidayResync => "holiday_resync",
       Self::KeyPackagePruning => "key_package_pruning",
       Self::OidcSync => "oidc_sync",
       Self::PartitionMaintenance => "partition_maintenance",
@@ -922,7 +919,6 @@ mod tests {
             "database",
             "disk_space",
             "holiday_feed",
-            "holiday_resync",
             "identity_provider",
             "media_server",
             "media_udp_ipv4",
@@ -952,7 +948,6 @@ mod tests {
             "database_check",
             "email_digest",
             "guest_expiry",
-            "holiday_resync",
             "key_package_pruning",
             "meeting_notices",
             "oidc_sync",

@@ -243,6 +243,9 @@ fn meeting(id: u64, title: &str, starts_at: TimestampMs, minutes: i64, organizer
     is_occurrence_holiday: false,
     can_host_lobby: organizer == me(),
     co_host_user_ids: Vec::new(),
+    maybe_invited_space: None,
+    maybe_space_answers: None,
+    maybe_occurrence_of: None,
     attendees: Vec::new(),
     undelivered_invitations: Vec::new(),
   }

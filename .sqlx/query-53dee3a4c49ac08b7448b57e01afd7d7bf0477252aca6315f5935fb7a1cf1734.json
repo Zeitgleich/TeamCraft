@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM meeting_moved_occurrences WHERE meeting_id = $1 AND original_start = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "53dee3a4c49ac08b7448b57e01afd7d7bf0477252aca6315f5935fb7a1cf1734"
+}

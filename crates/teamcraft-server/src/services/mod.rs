@@ -14,7 +14,6 @@ pub mod brand_mail;
 pub mod brands;
 pub mod caldav;
 pub mod calendar_access;
-pub mod calendar_settings;
 pub mod calendar_admin;
 pub mod calendars;
 pub mod call_history;

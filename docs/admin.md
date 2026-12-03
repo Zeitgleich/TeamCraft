@@ -1600,7 +1600,6 @@ never a password. All endpoints need `manage_workspace` (instance admins and own
 |-------------------|----------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------|
 | Brands            | Administration → Brands                      | `[[brands]]` (seed, read-only until taken over), `[branding]`                                                                          |
 | Mail server       | Administration → Mail                        | `[mail.smtp]` (seed; `[meetings.smtp]` if that is missing)                                                                             |
-| Calendar (CalDAV) | Administration → Calendar                    | `[meetings.caldav]` (seed); `[meetings]` itself is bootstrap                                                                           |
 | Instance settings | Administration → Settings                    | `[policy]`, `[notifications]`, `[shares]`, `[limits]`, `[integration]`, `[local_accounts]`, `[mail]` texts, `[meetings]` texts (seeds) |
 | Signed policy     | Security, Retention, Updates, Backgrounds, … | none: owner-signed, see §2.3                                                                                                           |
 
@@ -1649,9 +1648,6 @@ server, which would send with the wrong SPF and DKIM. Jobs that mail many people
 server side by side. On every server, the instance's own too (#743), one mail is limited to three
 network timeouts, and a server that could not be reached is left alone for a minute (those mails
 fail at once and take their usual failure path, a test mail still asks the server). A changed server is in force at once, without a restart.
-
-The CalDAV calendar of meetings has URL, account, password and the
-optional free/busy URL template, and a connection test; it needs `[meetings]`.
 
 **Passwords are write-only.** They are never sent back (the console sees "has password"). Before they
 reach the database they are encrypted with the server's **settings key** (XChaCha20-Poly1305 under a

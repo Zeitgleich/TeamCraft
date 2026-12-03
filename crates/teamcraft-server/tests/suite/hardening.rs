@@ -347,7 +347,7 @@ mod d7_quotas {
   use std::sync::Arc;
 
   use teamcraft_server::config::{MailTexts, MeetingsConfig};
-  use teamcraft_server::testing::{FakeCalendar, FakeMailer};
+  use teamcraft_server::testing::FakeMailer;
 
   use super::*;
 
@@ -423,7 +423,7 @@ mod d7_quotas {
     let config = MeetingsConfig {
       public_base_url: "https://chat.example.com".into(),
       organizer_fallback_address: "meetings@example.com".into(),
-      caldav: None,
+      maybe_legacy_caldav: None,
       max_invitees: 10,
       guest_token_secret: "0123456789abcdef0123456789abcdef".to_owned().into(),
       guest_grace_secs: 7200,
@@ -433,12 +433,9 @@ mod d7_quotas {
       smtp: None,
       mail_texts: MailTexts::default(),
     };
-    let Some(app) = TestApp::start_with_meetings_and_settings(
-      &config,
-      Arc::new(FakeCalendar::default()),
-      mailer.clone(),
-      |settings| settings.limits.max_meeting_mails_per_user_per_hour = 3,
-    )
+    let Some(app) = TestApp::start_with_meetings_and_settings(&config, mailer.clone(), |settings| {
+      settings.limits.max_meeting_mails_per_user_per_hour = 3
+    })
     .await
     else {
       return;

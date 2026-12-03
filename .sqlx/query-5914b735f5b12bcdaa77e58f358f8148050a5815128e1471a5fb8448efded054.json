@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT m.id FROM meetings m\n         WHERE (m.ends_at > $2 OR m.recurrence_rule IS NOT NULL) AND ($3::timestamptz IS NULL OR m.starts_at < $3)\n           AND m.hidden_at IS NULL\n           AND (m.organizer_user_id = $1\n                OR EXISTS (SELECT 1 FROM meeting_attendees a\n                           WHERE a.meeting_id = m.id AND a.user_id = $1 AND NOT a.is_from_space)\n                OR EXISTS (SELECT 1 FROM space_members sm\n                           WHERE sm.space_id = m.invited_space_id AND sm.user_id = $1 AND sm.role <> 'guest'))\n         ORDER BY m.starts_at, m.id LIMIT $4",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "meetings",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Timestamptz",
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "5914b735f5b12bcdaa77e58f358f8148050a5815128e1471a5fb8448efded054"
+}

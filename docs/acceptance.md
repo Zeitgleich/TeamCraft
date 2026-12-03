@@ -31,7 +31,6 @@ What the suite does **not** prove today, and why:
 | Push delivery (Web Push, APNs, FCM) and the content mode | Only registration is exercised; dispatch is covered by the server's own tests with fakes |
 | Keyword notifications, "also send to channel"            | Client-side features of the UI, not reachable through the core API                       |
 | Search from shared index segments for a new member       | Segments are published for closed months; the real clock can't close one inside a test   |
-| "In a meeting" status from CalCraft free/busy            | Needs the CalCraft container (heavy build), not part of the default dev stack run        |
 | Urgent messages, read receipts                           | Covered by the server's integration tests, no e2e scenario yet                           |
 | Telephony and the AI hotline (§10)                       | Not v1                                                                                   |
 

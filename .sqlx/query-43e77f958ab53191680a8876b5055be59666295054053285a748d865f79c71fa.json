@@ -1,16 +1,16 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT calendar_holidays FROM meetings WHERE id = $1",
+  "query": "SELECT id FROM meetings WHERE conversation_id = $1 AND invited_space_id IS NULL",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "calendar_holidays",
-        "type_info": "TimestamptzArray",
+        "name": "id",
+        "type_info": "Int8",
         "origin": {
           "Table": {
             "table": "meetings",
-            "name": "calendar_holidays"
+            "name": "id"
           }
         }
       }
@@ -21,8 +21,8 @@
       ]
     },
     "nullable": [
-      true
+      false
     ]
   },
-  "hash": "dc24fcf73283a233649155db9f2b41bbcb993098cb673f51b70606c2e65ec134"
+  "hash": "43e77f958ab53191680a8876b5055be59666295054053285a748d865f79c71fa"
 }

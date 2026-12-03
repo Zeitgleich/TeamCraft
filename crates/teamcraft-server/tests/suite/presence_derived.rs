@@ -1,4 +1,4 @@
-//! Derived presence: "in a call", "in a meeting" (TeamCraft meetings and calendar free/busy), the
+//! Derived presence: "in a call", "in a meeting" (TeamCraft meetings), the
 //! admin switches and presets of the signed policy, and the away timeout.
 #![cfg(feature = "integration")]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -14,9 +14,8 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use teamcraft_proto::{DeviceActivity, GatewayClientMessage, GatewayEvent, PolicyDocument, WorkspacePolicy};
 use teamcraft_server::config::{CallsConfig, MailTexts, MeetingsConfig};
-use teamcraft_server::meetings::caldav::BusyPeriod;
 use teamcraft_server::services::presence::{demote_idle_devices, refresh_derived_statuses};
-use teamcraft_server::testing::{FakeCalendar, FakeMailer, TestApp, TestUser};
+use teamcraft_server::testing::{FakeMailer, TestApp, TestUser};
 use time::OffsetDateTime;
 
 const SIGNING_KEY_PEM: &str = "-----BEGIN PRIVATE KEY-----
@@ -30,7 +29,7 @@ fn meetings_config() -> MeetingsConfig {
   MeetingsConfig {
     public_base_url: "https://chat.example.com".into(),
     organizer_fallback_address: "meetings@example.com".into(),
-    caldav: None,
+    maybe_legacy_caldav: None,
     max_invitees: 5,
     guest_token_secret: "0123456789abcdef0123456789abcdef".to_owned().into(),
     guest_grace_secs: 7200,
@@ -42,15 +41,15 @@ fn meetings_config() -> MeetingsConfig {
   }
 }
 
-async fn with_meetings() -> Option<(TestApp, Arc<FakeCalendar>)> {
-  let calendar = Arc::new(FakeCalendar::default());
-  let app = TestApp::start_with_meetings(
-    &meetings_config(),
-    calendar.clone(),
-    Arc::new(FakeMailer::default()),
-  )
-  .await?;
-  Some((app, calendar))
+async fn with_meetings() -> Option<(TestApp, ())> {
+  let app = TestApp::start_with_meetings(&meetings_config(), Arc::new(FakeMailer::default())).await?;
+  Some((app, ()))
+}
+
+/// Puts `user` into a meeting that is going on now (Meet now).
+async fn in_a_meeting(app: &TestApp, user: &TestUser) {
+  let meeting = app.post(user, "/meetings/instant", json!({})).await;
+  assert_eq!(meeting.status, StatusCode::CREATED, "{}", meeting.body);
 }
 
 /// The presence of `user` as `viewer` sees it.
@@ -106,9 +105,7 @@ mod meetings {
     assert!(presence_of(&app, &carol, &alice_id).await.get("status").is_none());
     let meeting = app.post(&alice, "/meetings/instant", json!({})).await;
     assert_eq!(meeting.status, StatusCode::CREATED, "{}", meeting.body);
-    refresh_derived_statuses(&app.state, OffsetDateTime::now_utc(), false)
-      .await
-      .unwrap();
+    refresh_derived_statuses(&app.state).await.unwrap();
     let shown = presence_of(&app, &carol, &alice_id).await;
     assert_eq!(shown["state"], "online");
     assert_eq!(shown["status"]["activity"], "in_meeting");
@@ -119,85 +116,22 @@ mod meetings {
       app.delete(&alice, &format!("/meetings/{id}")).await.status,
       StatusCode::OK
     );
-    refresh_derived_statuses(&app.state, OffsetDateTime::now_utc(), false)
-      .await
-      .unwrap();
-    assert!(presence_of(&app, &carol, &alice_id).await.get("status").is_none());
-    app.stop().await;
-  }
-
-  #[tokio::test]
-  async fn the_calendar_of_an_online_user_marks_them_busy() {
-    let Some((app, calendar)) = with_meetings().await else {
-      return;
-    };
-    let (alice, carol) = (owner(), member("carol"));
-    let alice_id = user_id(&app, &alice).await;
-    let device = register_device(&app, &alice).await;
-    let mut socket = ws::connect(&app, &alice, &device).await;
-    let carol_device = register_device(&app, &carol).await;
-    let mut carol_socket = ws::connect(&app, &carol, &carol_device).await;
-    channel_with(&app, &[&carol]).await;
-    ws::events(&mut carol_socket, QUIET).await;
-    let _ = &mut socket;
-
-    let now = OffsetDateTime::now_utc();
-    let end = now + time::Duration::minutes(30);
-    calendar.set_busy(
-      "alice@example.com",
-      vec![
-        BusyPeriod {
-          start: now - time::Duration::minutes(5),
-          end,
-        },
-        BusyPeriod {
-          start: now + time::Duration::hours(3),
-          end: now + time::Duration::hours(4),
-        },
-      ],
-    );
-    // The poll sees both periods; only the current one counts.
-    refresh_derived_statuses(&app.state, now, true).await.unwrap();
-    let shown = presence_of(&app, &carol, &alice_id).await;
-    assert_eq!(shown["status"]["activity"], "in_meeting");
-    assert_eq!(
-      shown["status"]["expires_at"],
-      i64::try_from(end.unix_timestamp_nanos() / 1_000_000).unwrap()
-    );
-    let events = ws::events(&mut carol_socket, QUIET).await;
-    assert!(
-      events.iter().any(|event| matches!(
-        event,
-        GatewayEvent::PresenceUpdate { maybe_status: Some(status), .. } if status.maybe_activity.is_some()
-      )),
-      "{events:?}"
-    );
-
-    // Free again at the next poll.
-    calendar.set_busy("alice@example.com", vec![]);
-    refresh_derived_statuses(&app.state, now, true).await.unwrap();
+    refresh_derived_statuses(&app.state).await.unwrap();
     assert!(presence_of(&app, &carol, &alice_id).await.get("status").is_none());
     app.stop().await;
   }
 
   #[tokio::test]
   async fn a_status_the_user_set_wins_and_offline_users_show_nothing() {
-    let Some((app, calendar)) = with_meetings().await else {
+    let Some((app, ())) = with_meetings().await else {
       return;
     };
     let (alice, carol) = (owner(), member("carol"));
     let alice_id = user_id(&app, &alice).await;
     let device = register_device(&app, &alice).await;
     let socket = ws::connect(&app, &alice, &device).await;
-    let now = OffsetDateTime::now_utc();
-    calendar.set_busy(
-      "alice@example.com",
-      vec![BusyPeriod {
-        start: now - time::Duration::minutes(5),
-        end: now + time::Duration::minutes(30),
-      }],
-    );
-    refresh_derived_statuses(&app.state, now, true).await.unwrap();
+    in_a_meeting(&app, &alice).await;
+    refresh_derived_statuses(&app.state).await.unwrap();
     assert_eq!(
       presence_of(&app, &carol, &alice_id).await["status"]["activity"],
       "in_meeting"
@@ -314,7 +248,7 @@ mod switches {
 
   #[tokio::test]
   async fn statuses_can_be_switched_off_for_everybody() {
-    let Some((app, calendar)) = with_meetings().await else {
+    let Some((app, ())) = with_meetings().await else {
       return;
     };
     let (alice, carol) = (owner(), member("carol"));
@@ -322,15 +256,8 @@ mod switches {
     let device = register_device(&app, &alice).await;
     let _socket = ws::connect(&app, &alice, &device).await;
     app.put(&alice, "/me/status", json!({"text": "Heads down"})).await;
-    let now = OffsetDateTime::now_utc();
-    calendar.set_busy(
-      "alice@example.com",
-      vec![BusyPeriod {
-        start: now - time::Duration::minutes(1),
-        end: now + time::Duration::minutes(30),
-      }],
-    );
-    refresh_derived_statuses(&app.state, now, true).await.unwrap();
+    in_a_meeting(&app, &alice).await;
+    refresh_derived_statuses(&app.state).await.unwrap();
     assert!(presence_of(&app, &carol, &alice_id).await.get("status").is_some());
 
     publish_policy(&app, 1, |p| {
@@ -338,7 +265,7 @@ mod switches {
     })
     .await;
     assert!(presence_of(&app, &carol, &alice_id).await.get("status").is_none());
-    refresh_derived_statuses(&app.state, now, false).await.unwrap();
+    refresh_derived_statuses(&app.state).await.unwrap();
     assert!(presence_of(&app, &carol, &alice_id).await.get("status").is_none());
     let denied = app.put(&alice, "/me/status", json!({"text": "Again"})).await;
     assert_eq!(

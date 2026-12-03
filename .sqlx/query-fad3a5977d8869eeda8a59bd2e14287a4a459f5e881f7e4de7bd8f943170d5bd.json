@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, uid, organizer_user_id, conversation_id, title, description, starts_at, ends_at,\n                recurrence_rule, kind, status, has_lobby, sequence, cancelled_at, space_id, skips_holidays\n         FROM meetings WHERE id = $1",
+  "query": "SELECT id, uid, organizer_user_id, conversation_id, title, description, starts_at, ends_at,\n                recurrence_rule, kind, status, has_lobby, sequence, cancelled_at, space_id, skips_holidays,\n                invited_space_id\n         FROM meetings WHERE id = $1",
   "describe": {
     "columns": [
       {
@@ -178,6 +178,17 @@
             "name": "skips_holidays"
           }
         }
+      },
+      {
+        "ordinal": 16,
+        "name": "invited_space_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "meetings",
+            "name": "invited_space_id"
+          }
+        }
       }
     ],
     "parameters": {
@@ -201,8 +212,9 @@
       false,
       true,
       true,
-      false
+      false,
+      true
     ]
   },
-  "hash": "8c4e3bcf5a079a5be5d58953ed63d5ed570f295b9bb5a73ba6e93c48775ffe8e"
+  "hash": "fad3a5977d8869eeda8a59bd2e14287a4a459f5e881f7e4de7bd8f943170d5bd"
 }

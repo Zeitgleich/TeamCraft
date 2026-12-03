@@ -1,14 +1,17 @@
-//! iCalendar (RFC 5545) rendering of meetings for CalDAV and iMIP (RFC 6047), and the small part of
-//! parsing needed for RSVP replies.
+//! iCalendar (RFC 5545) objects of meetings for iMIP (RFC 6047) mail, and the small part of parsing
+//! needed for RSVP replies. Content lines, escaping and folding are the calendar engine's
+//! (`teamcraft_client_api::calendar::ical`, one implementation for the apps and the server).
 
+use teamcraft_client_api::calendar::ical::{self as engine, Component, IcalError, ParseLimits, Property};
 use teamcraft_proto::RsvpStatus;
 use time::OffsetDateTime;
 
 const PRODUCT_ID: &str = "-//TeamCraft//Meetings//EN";
-/// Content lines are folded at this many octets (RFC 5545 §3.1).
-const FOLD_OCTETS: usize = 75;
+/// An iMIP REPLY is short: one event, one attendee (RFC 5546 §3.2.3).
+const MAX_REPLY_LINES: usize = 200;
+const MAX_REPLY_BYTES: usize = 64 * 1024;
 
-/// The iMIP method (RFC 5546) of a message; `None` renders a plain calendar object for CalDAV.
+/// The iMIP method (RFC 5546) of a message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
   Request,
@@ -44,7 +47,7 @@ pub struct EventData<'a> {
   pub maybe_description: Option<&'a str>,
   pub starts_at: OffsetDateTime,
   pub ends_at: OffsetDateTime,
-  /// RRULE value without the property name, for example `FREQ=WEEKLY;INTERVAL=1;COUNT=4`.
+  /// RRULE value without the property name, for example `FREQ=WEEKLY;COUNT=4`.
   pub maybe_recurrence_rule: Option<&'a str>,
   /// Cancelled occurrences of the series (`EXDATE`), by their start in the series.
   pub excluded_starts: Vec<OffsetDateTime>,
@@ -58,74 +61,80 @@ pub struct EventData<'a> {
   pub attendees: Vec<EventAttendee>,
 }
 
-/// Renders a VCALENDAR with one VEVENT, CRLF line endings, folded lines.
+/// Renders a VCALENDAR with one VEVENT, CRLF line endings, folded lines; `None` renders a plain
+/// object without `METHOD`.
 pub fn render_event(event: &EventData<'_>, maybe_method: Option<Method>) -> String {
-  let mut lines = vec![
-    "BEGIN:VCALENDAR".to_owned(),
-    "VERSION:2.0".to_owned(),
-    format!("PRODID:{PRODUCT_ID}"),
-    "CALSCALE:GREGORIAN".to_owned(),
-  ];
+  let mut calendar = Component::new("VCALENDAR");
+  calendar.properties.push(Property::new("VERSION", "2.0"));
+  calendar.properties.push(Property::new("PRODID", PRODUCT_ID));
+  calendar.properties.push(Property::new("CALSCALE", "GREGORIAN"));
   if let Some(method) = maybe_method {
-    lines.push(format!(
-      "METHOD:{}",
-      match method {
-        Method::Request => "REQUEST",
-        Method::Cancel => "CANCEL",
-      }
-    ));
+    let name = match method {
+      Method::Request => "REQUEST",
+      Method::Cancel => "CANCEL",
+    };
+    calendar.properties.push(Property::new("METHOD", name));
   }
-  lines.push("BEGIN:VEVENT".to_owned());
-  lines.push(format!("UID:{}", plain(event.uid)));
+  calendar.components.push(vevent(event));
+  calendar.to_ical()
+}
+
+fn vevent(event: &EventData<'_>) -> Component {
+  let mut vevent = Component::new("VEVENT");
+  let properties = &mut vevent.properties;
+  properties.push(Property::new("UID", plain(event.uid)));
   if let Some(recurrence_id) = event.maybe_recurrence_id {
-    lines.push(format!("RECURRENCE-ID:{}", format_utc(recurrence_id)));
+    properties.push(Property::new("RECURRENCE-ID", format_utc(recurrence_id)));
   }
-  lines.push(format!("DTSTAMP:{}", format_utc(event.stamp)));
-  lines.push(format!("DTSTART:{}", format_utc(event.starts_at)));
-  lines.push(format!("DTEND:{}", format_utc(event.ends_at)));
-  lines.push(format!("SEQUENCE:{}", event.sequence));
-  lines.push(format!("SUMMARY:{}", escape_text(event.summary)));
+  properties.push(Property::new("DTSTAMP", format_utc(event.stamp)));
+  properties.push(Property::new("DTSTART", format_utc(event.starts_at)));
+  properties.push(Property::new("DTEND", format_utc(event.ends_at)));
+  properties.push(Property::new("SEQUENCE", event.sequence.to_string()));
+  properties.push(Property::new("SUMMARY", engine::escape_text(event.summary)));
   let description = match event.maybe_description {
     Some(text) if !text.is_empty() => format!("{text}\n\nJoin: {}", event.join_url),
     _ => format!("Join: {}", event.join_url),
   };
-  lines.push(format!("DESCRIPTION:{}", escape_text(&description)));
-  lines.push(format!("LOCATION:{}", escape_text(event.join_url)));
-  lines.push(format!("URL:{}", plain(event.join_url)));
+  properties.push(Property::new("DESCRIPTION", engine::escape_text(&description)));
+  properties.push(Property::new("LOCATION", engine::escape_text(event.join_url)));
+  properties.push(Property::new("URL", plain(event.join_url)));
   if let Some(rule) = event.maybe_recurrence_rule {
-    lines.push(format!("RRULE:{}", plain(rule)));
+    properties.push(Property::new("RRULE", plain(rule)));
     for excluded in &event.excluded_starts {
-      lines.push(format!("EXDATE:{}", format_utc(*excluded)));
+      properties.push(Property::new("EXDATE", format_utc(*excluded)));
     }
   }
-  lines.push(format!(
-    "STATUS:{}",
-    match event.status {
-      EventStatus::Confirmed => "CONFIRMED",
-      EventStatus::Cancelled => "CANCELLED",
-    }
-  ));
-  lines.push(format!(
-    "ORGANIZER{}:mailto:{}",
-    common_name(&event.organizer),
-    plain(&event.organizer.email)
-  ));
+  let status = match event.status {
+    EventStatus::Confirmed => "CONFIRMED",
+    EventStatus::Cancelled => "CANCELLED",
+  };
+  properties.push(Property::new("STATUS", status));
+  properties.push(person("ORGANIZER", &event.organizer));
   for attendee in &event.attendees {
-    lines.push(format!(
-      "ATTENDEE{};PARTSTAT={};RSVP=TRUE:mailto:{}",
-      common_name(&attendee.person),
-      partstat(&attendee.rsvp),
-      plain(&attendee.person.email)
-    ));
+    properties.push(
+      person("ATTENDEE", &attendee.person)
+        .with_parameter("PARTSTAT", partstat(&attendee.rsvp))
+        .with_parameter("RSVP", "TRUE"),
+    );
   }
-  lines.push("END:VEVENT".to_owned());
-  lines.push("END:VCALENDAR".to_owned());
+  vevent
+}
 
-  let mut out = String::new();
-  for line in lines {
-    fold_into(&line, &mut out);
+/// `ORGANIZER` or `ATTENDEE` with the address and, if there is one, the name (`CN`).
+fn person(name: &str, person: &EventPerson) -> Property {
+  let property = Property::new(name, format!("mailto:{}", plain(&person.email)));
+  let cleaned: String = person
+    .maybe_name
+    .as_deref()
+    .unwrap_or_default()
+    .chars()
+    .filter(|c| *c != '"' && !c.is_control())
+    .collect();
+  if cleaned.is_empty() {
+    property
+  } else {
+    property.with_parameter("CN", cleaned)
   }
-  out
 }
 
 /// An invitee's answer found in a REPLY.
@@ -159,62 +168,56 @@ pub enum ReplyError {
   TooLong,
 }
 
-/// An iMIP REPLY is short: one event, one attendee (RFC 5546 §3.2.3).
-const MAX_REPLY_LINES: usize = 200;
-
 /// Parses an iMIP REPLY: `METHOD:REPLY`, the event's `UID` and its `ATTENDEE` lines with `PARTSTAT`.
 pub fn parse_reply(text: &str) -> Result<Reply, ReplyError> {
-  let lines = unfold(text);
-  if lines.len() > MAX_REPLY_LINES {
-    return Err(ReplyError::TooLong);
-  }
-  if !lines
-    .iter()
-    .any(|line| line.eq_ignore_ascii_case("BEGIN:VCALENDAR"))
-  {
+  let limits = ParseLimits {
+    max_bytes: MAX_REPLY_BYTES,
+    max_properties: MAX_REPLY_LINES,
+    ..ParseLimits::default()
+  };
+  let calendar = engine::parse(text, &limits).map_err(|error| match error {
+    IcalError::TooLarge { .. } | IcalError::Limit(_) => ReplyError::TooLong,
+    _ => ReplyError::NotACalendar,
+  })?;
+  if calendar.name != "VCALENDAR" {
     return Err(ReplyError::NotACalendar);
   }
-  let is_reply = lines.iter().any(|line| line.eq_ignore_ascii_case("METHOD:REPLY"));
+  let is_reply = calendar
+    .property("METHOD")
+    .is_some_and(|method| method.value.trim().eq_ignore_ascii_case("REPLY"));
   if !is_reply {
     return Err(ReplyError::NotAReply);
   }
-  let mut in_event = false;
-  let mut maybe_uid = None;
-  let mut entries = Vec::new();
-  let mut attendee_lines = 0;
-  for line in &lines {
-    if line.eq_ignore_ascii_case("BEGIN:VEVENT") {
-      in_event = true;
-    } else if line.eq_ignore_ascii_case("END:VEVENT") {
-      in_event = false;
-    } else if in_event {
-      let (name_and_params, value) = line.split_once(':').unwrap_or((line.as_str(), ""));
-      let mut parts = name_and_params.split(';');
-      let name = parts.next().unwrap_or("");
-      if name.eq_ignore_ascii_case("UID") {
-        maybe_uid = Some(value.trim().to_owned());
-      } else if name.eq_ignore_ascii_case("ATTENDEE") {
-        attendee_lines += 1;
-        let status = parts
-          .filter_map(|param| param.split_once('='))
-          .find(|(key, _)| key.eq_ignore_ascii_case("PARTSTAT"))
-          .and_then(|(_, status)| parse_partstat(status));
-        let email = value
-          .trim()
-          .strip_prefix_ignore_case("mailto:")
-          .map(str::to_lowercase);
-        if let (Some(rsvp), Some(email)) = (status, email) {
-          entries.push(ReplyEntry { email, rsvp });
-        }
-      }
-    }
-  }
-  let uid = maybe_uid
+  let events: Vec<&Component> = calendar
+    .components
+    .iter()
+    .filter(|component| component.name == "VEVENT")
+    .collect();
+  let uid = events
+    .iter()
+    .find_map(|event| event.property("UID"))
+    .map(|uid| uid.value.trim().to_owned())
     .filter(|uid| !uid.is_empty())
     .ok_or(ReplyError::MissingUid)?;
-  if attendee_lines > 1 {
+  let attendees: Vec<&Property> = events
+    .iter()
+    .flat_map(|event| event.properties_named("ATTENDEE"))
+    .collect();
+  if attendees.len() > 1 {
     return Err(ReplyError::TooManyAttendees);
   }
+  let entries: Vec<ReplyEntry> = attendees
+    .into_iter()
+    .filter_map(|attendee| {
+      let rsvp = attendee.parameter("PARTSTAT").and_then(parse_partstat)?;
+      let email = attendee
+        .value
+        .trim()
+        .strip_prefix_ignore_case("mailto:")?
+        .to_lowercase();
+      Some(ReplyEntry { email, rsvp })
+    })
+    .collect();
   if entries.is_empty() {
     return Err(ReplyError::NoAnswer);
   }
@@ -240,42 +243,11 @@ fn partstat(status: &RsvpStatus) -> &'static str {
   }
 }
 
-/// `;CN="Name"` or nothing. Quoted parameter values may not contain `"` or control characters.
-fn common_name(person: &EventPerson) -> String {
-  match &person.maybe_name {
-    Some(name) => {
-      let cleaned: String = name.chars().filter(|c| *c != '"' && !c.is_control()).collect();
-      if cleaned.is_empty() {
-        String::new()
-      } else {
-        format!(";CN=\"{cleaned}\"")
-      }
-    },
-    None => String::new(),
-  }
-}
-
 /// A value that is not TEXT (URI, UID, mailto address): it cannot be escaped, so control characters
 /// that would end the line are dropped. The values come from the server and the identity provider,
 /// not from invitees, but a content line must never be breakable by its values.
 fn plain(value: &str) -> String {
   value.chars().filter(|c| !c.is_control()).collect()
-}
-
-/// RFC 5545 §3.3.11 TEXT escaping.
-fn escape_text(text: &str) -> String {
-  let mut out = String::with_capacity(text.len());
-  for c in text.chars() {
-    match c {
-      '\\' => out.push_str("\\\\"),
-      ';' => out.push_str("\\;"),
-      ',' => out.push_str("\\,"),
-      '\r' => {},
-      '\n' => out.push_str("\\n"),
-      other => out.push(other),
-    }
-  }
-  out
 }
 
 /// `YYYYMMDDTHHMMSSZ`.
@@ -290,38 +262,6 @@ fn format_utc(time: OffsetDateTime) -> String {
     utc.minute(),
     utc.second()
   )
-}
-
-/// Appends `line` folded to 75 octets per physical line, never inside a UTF-8 sequence.
-fn fold_into(line: &str, out: &mut String) {
-  let mut octets_on_line = 0;
-  for c in line.chars() {
-    let width = c.len_utf8();
-    if octets_on_line + width > FOLD_OCTETS {
-      out.push_str("\r\n ");
-      // The continuation space counts as one octet of the new line.
-      octets_on_line = 1;
-    }
-    out.push(c);
-    octets_on_line += width;
-  }
-  out.push_str("\r\n");
-}
-
-/// Joins folded lines (a line starting with space or tab continues the previous one).
-fn unfold(text: &str) -> Vec<String> {
-  let mut lines: Vec<String> = Vec::new();
-  for raw in text.split('\n') {
-    let line = raw.strip_suffix('\r').unwrap_or(raw);
-    if let Some(continuation) = line.strip_prefix([' ', '\t'])
-      && let Some(last) = lines.last_mut()
-    {
-      last.push_str(continuation);
-    } else if !line.is_empty() {
-      lines.push(line.to_owned());
-    }
-  }
-  lines
 }
 
 trait StripPrefixIgnoreCase {
@@ -354,16 +294,17 @@ mod tests {
       assert!(ics.contains("\r\nDTSTART:20261105T093000Z\r\n"));
       assert!(ics.contains("\r\nDTEND:20261105T103000Z\r\n"));
       assert!(ics.contains("\r\nSEQUENCE:2\r\n"));
-      assert!(ics.contains("\r\nORGANIZER;CN=\"Olive Organizer\":mailto:olive@example.com\r\n"));
-      assert!(unfolded(&ics).contains(
-        "\r\nATTENDEE;CN=\"Gus Guest\";PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:gus@example.org\r\n"
-      ));
+      assert!(ics.contains("\r\nORGANIZER;CN=Olive Organizer:mailto:olive@example.com\r\n"));
+      assert!(
+        unfolded(&ics)
+          .contains("\r\nATTENDEE;CN=Gus Guest;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:gus@example.org\r\n")
+      );
       assert!(ics.contains("\r\nURL:https://chat.example.com/meeting/42\r\n"));
       assert!(ics.ends_with("END:VEVENT\r\nEND:VCALENDAR\r\n"));
     }
 
     #[test]
-    fn caldav_objects_have_no_method_and_cancellations_say_so() {
+    fn plain_objects_have_no_method_and_cancellations_say_so() {
       assert!(!render_event(&event(), None).contains("METHOD"));
       let mut cancelled = event();
       cancelled.status = EventStatus::Cancelled;
@@ -391,7 +332,7 @@ mod tests {
       data.summary = &title;
       let ics = render_event(&data, None);
       for line in ics.split("\r\n") {
-        assert!(line.len() <= FOLD_OCTETS, "{} octets: {line}", line.len());
+        assert!(line.len() <= 75, "{} octets: {line}", line.len());
       }
       assert!(unfolded(&ics).contains(&format!("SUMMARY:{title}")));
     }
@@ -420,11 +361,11 @@ mod tests {
     #[test]
     fn recurrence_and_odd_names_are_handled() {
       let mut data = event();
-      data.maybe_recurrence_rule = Some("FREQ=WEEKLY;INTERVAL=1;COUNT=4");
+      data.maybe_recurrence_rule = Some("FREQ=WEEKLY;COUNT=4");
       data.organizer.maybe_name = Some("Quo\"te\r\nd".into());
       let ics = render_event(&data, None);
-      assert!(ics.contains("\r\nRRULE:FREQ=WEEKLY;INTERVAL=1;COUNT=4\r\n"));
-      assert!(ics.contains("ORGANIZER;CN=\"Quoted\":mailto:olive@example.com"));
+      assert!(ics.contains("\r\nRRULE:FREQ=WEEKLY;COUNT=4\r\n"));
+      assert!(ics.contains("ORGANIZER;CN=Quoted:mailto:olive@example.com"));
     }
 
     #[test]

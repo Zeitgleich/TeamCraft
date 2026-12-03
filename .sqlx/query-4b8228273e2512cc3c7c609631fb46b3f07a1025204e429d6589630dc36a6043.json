@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, meeting_id, user_id, email, display_name, rsvp FROM meeting_attendees\n         WHERE meeting_id = $1 ORDER BY id",
+  "query": "SELECT a.id, a.meeting_id, a.user_id, a.email, a.display_name, a.rsvp, a.is_from_space\n         FROM meeting_attendees a JOIN meetings m ON m.id = a.meeting_id\n         WHERE a.meeting_id = $1\n           AND (NOT a.is_from_space\n                OR EXISTS (SELECT 1 FROM space_members sm\n                           WHERE sm.space_id = m.invited_space_id AND sm.user_id = a.user_id\n                             AND sm.role <> 'guest'))\n         ORDER BY a.id",
   "describe": {
     "columns": [
       {
@@ -68,6 +68,17 @@
             "name": "rsvp"
           }
         }
+      },
+      {
+        "ordinal": 6,
+        "name": "is_from_space",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "meeting_attendees",
+            "name": "is_from_space"
+          }
+        }
       }
     ],
     "parameters": {
@@ -81,8 +92,9 @@
       true,
       true,
       true,
+      false,
       false
     ]
   },
-  "hash": "be6064a18e67e8b8a5e8ed2e995e0b1d5d825dba766edaac7325c7140c761ab8"
+  "hash": "4b8228273e2512cc3c7c609631fb46b3f07a1025204e429d6589630dc36a6043"
 }

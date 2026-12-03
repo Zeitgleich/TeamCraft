@@ -1,5 +1,5 @@
-//! Runtime settings of the admin console: brands, the mail server, the calendar and the instance
-//! settings (admin.md §6). Every endpoint is for instance admins only and leaves an audit entry.
+//! Runtime settings of the admin console: brands, the mail server and the instance settings
+//! (admin.md §6). Every endpoint is for instance admins only and leaves an audit entry.
 #![cfg(feature = "integration")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
 
@@ -12,14 +12,13 @@ use common::*;
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use teamcraft_proto::GatewayEvent;
-use teamcraft_server::config::{BrandConfig, MailTexts, MeetingsConfig, UnknownHostPolicy};
+use teamcraft_server::config::{BrandConfig, UnknownHostPolicy};
 use teamcraft_server::services::brands;
-use teamcraft_server::testing::{FakeCalendar, FakeMailer, TestApp, TestUser};
+use teamcraft_server::testing::{FakeMailer, TestApp, TestUser};
 
 const HOST_A: &str = "chat.a.example.com";
 const HOST_C: &str = "chat.c.example.com";
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0\x1f\x15\xc4\x89";
-const CALCRAFT_URL: &str = "http://127.0.0.1:5232/dav/calendars/teamcraft/default/";
 const MAILPIT_PORT: u16 = 1025;
 
 macro_rules! app {
@@ -46,22 +45,6 @@ async fn branded() -> Option<TestApp> {
     settings.branding.unknown_host = UnknownHostPolicy::Default;
   })
   .await
-}
-
-fn meetings_config() -> MeetingsConfig {
-  MeetingsConfig {
-    public_base_url: "https://chat.example.com".into(),
-    organizer_fallback_address: "meetings@example.com".into(),
-    caldav: None,
-    max_invitees: 10,
-    guest_token_secret: "0123456789abcdef0123456789abcdef".to_owned().into(),
-    guest_grace_secs: 7200,
-    max_shared_link_guests: 50,
-    start_ring_lead_secs: 3600,
-    maybe_inbox_token: None,
-    smtp: None,
-    mail_texts: MailTexts::default(),
-  }
 }
 
 fn brand_settings(name: &str, hosts: &[&str]) -> Value {
@@ -198,16 +181,6 @@ mod permissions {
       ),
       (Method::DELETE, "/admin/settings/mail", None),
       (Method::POST, "/admin/settings/mail/test", Some(json!({}))),
-      (Method::GET, "/admin/settings/calendar", None),
-      (
-        Method::PUT,
-        "/admin/settings/calendar",
-        Some(
-          json!({"calendar_url": "https://cal.example.com/", "username": "u", "password": {"action": "keep"}}),
-        ),
-      ),
-      (Method::DELETE, "/admin/settings/calendar", None),
-      (Method::POST, "/admin/settings/calendar/test", None),
       (Method::GET, "/admin/settings", None),
       (
         Method::PUT,
@@ -811,135 +784,6 @@ mod mail_settings {
     assert_eq!(test.body["is_ok"], true, "{}", test.body);
     let status = app.get(&bob, "/admin/settings/mail").await.body["status"].clone();
     assert!(status.get("last_success_at").is_some(), "{status}");
-    app.stop().await;
-  }
-}
-
-mod calendar_settings {
-  use super::*;
-
-  async fn with_meetings() -> Option<TestApp> {
-    TestApp::start_with_meetings(
-      &meetings_config(),
-      Arc::new(FakeCalendar::default()),
-      Arc::new(FakeMailer::default()),
-    )
-    .await
-  }
-
-  fn caldav_request(url: &str, password: Value) -> Value {
-    json!({
-      "calendar_url": url,
-      "username": "teamcraft",
-      "password": password,
-      "free_busy_url_template": "http://127.0.0.1:5232/dav/calendars/{email}/personal/",
-    })
-  }
-
-  #[tokio::test]
-  async fn without_meetings_there_is_no_calendar() {
-    let app = app!(TestApp::start());
-    let bob = admin();
-    let got = app.get(&bob, "/admin/settings/calendar").await;
-    assert_eq!(got.body["is_available"], false);
-    let put = app
-      .put(
-        &bob,
-        "/admin/settings/calendar",
-        caldav_request("http://127.0.0.1:1/dav/", json!({"action": "set", "value": "pw"})),
-      )
-      .await;
-    assert_eq!(put.status, StatusCode::SERVICE_UNAVAILABLE);
-    app.stop().await;
-  }
-
-  #[tokio::test]
-  async fn the_calendar_is_replaced_tested_and_reset() {
-    let app = app!(with_meetings());
-    let bob = admin();
-    let initial = app.get(&bob, "/admin/settings/calendar").await;
-    assert_eq!(initial.body["is_available"], true);
-    assert_eq!(initial.body["source"], "config");
-    // The fake calendar of the test server answers the test.
-    let fake = app.post(&bob, "/admin/settings/calendar/test", json!({})).await;
-    assert_eq!(fake.body["is_ok"], true);
-
-    for (url, password) in [
-      (
-        "http://cal.example.com/dav/",
-        json!({"action": "set", "value": "pw"}),
-      ),
-      ("http://127.0.0.1:1/dav/", json!({"action": "clear"})),
-      ("http://127.0.0.1:1/dav/", json!({"action": "keep"})),
-    ] {
-      let refused = app
-        .put(&bob, "/admin/settings/calendar", caldav_request(url, password))
-        .await;
-      assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{url}");
-    }
-    let saved = app
-      .put(
-        &bob,
-        "/admin/settings/calendar",
-        caldav_request(
-          "http://127.0.0.1:1/dav/",
-          json!({"action": "set", "value": "cal-secret-pw"}),
-        ),
-      )
-      .await;
-    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
-    assert_eq!(saved.body["source"], "database");
-    assert_eq!(saved.body["caldav"]["has_password"], true);
-    assert!(!saved.body.to_string().contains("cal-secret-pw"));
-    let failing = app.post(&bob, "/admin/settings/calendar/test", json!({})).await;
-    assert_eq!(failing.body["is_ok"], false);
-    assert!(failing.body["error"].as_str().is_some());
-
-    let reset = app.delete(&bob, "/admin/settings/calendar").await;
-    assert_eq!(reset.body["source"], "config");
-    let actions = audit_actions(&app, &bob).await;
-    for action in [
-      "calendar_settings_updated",
-      "calendar_test",
-      "calendar_settings_reset",
-    ] {
-      assert!(
-        actions.iter().any(|a| a == action),
-        "{action} missing in {actions:?}"
-      );
-    }
-    app.stop().await;
-  }
-
-  #[tokio::test]
-  async fn the_dev_calendar_server_passes_the_test() {
-    // CalCraft with the account of `dev/init-calcraft.sh`. A calendar is a collection: it answers
-    // PROPFIND (207), a GET with 405.
-    let propfind = reqwest::Method::from_bytes(b"PROPFIND").unwrap();
-    let probe = reqwest::Client::new()
-      .request(propfind, CALCRAFT_URL)
-      .header("Depth", "0")
-      .basic_auth("teamcraft", Some("teamcraft-dev-only"))
-      .send()
-      .await;
-    if !probe.is_ok_and(|response| response.status().is_success()) {
-      teamcraft_server::testing::skip_or_fail_calcraft(&format!("no CalCraft account at {CALCRAFT_URL}"));
-      return;
-    }
-    let app = app!(with_meetings());
-    let bob = admin();
-    app
-      .put(
-        &bob,
-        "/admin/settings/calendar",
-        caldav_request(
-          CALCRAFT_URL,
-          json!({"action": "set", "value": "teamcraft-dev-only"}),
-        ),
-      )
-      .await;
-    let test = app.post(&bob, "/admin/settings/calendar/test", json!({})).await;
-    assert_eq!(test.body["is_ok"], true, "{}", test.body);
     app.stop().await;
   }
 }

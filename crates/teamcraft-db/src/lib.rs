@@ -145,8 +145,9 @@ pub use leavers::{LeaverClaim, StoredLeaver};
 pub use legal_hold::{HeldPerson, HoldEvidence, PendingDeletionsApplied, Withdrawal};
 pub use local_account::{LOCAL_ISSUER, LocalAccount, SessionLimits, SessionState};
 pub use meeting::{
-  AttendeeDiff, AttendeeKey, Handover, HostListOutcome, LobbyRow, MeetingChanges, NewAttendee, NewHostList,
-  NewMeeting, SharedInviteClaim, StoredAttendee, StoredMeeting, StoredMeetingInvite,
+  AttendeeDiff, AttendeeKey, Handover, HostListOutcome, InvitedSpace, LobbyRow, MeetingChanges,
+  MovedOccurrence, NewAttendee, NewHostList, NewMeeting, SharedInviteClaim, SpaceAnswers, StoredAttendee,
+  StoredMeeting, StoredMeetingInvite,
 };
 pub use meeting_notice::{MeetingNoticeDismissal, MeetingNoticeKind, MeetingNoticeRecipient};
 pub use message::{HistoryQuery, NewMessage, StoreOutcome, StoredMessage};

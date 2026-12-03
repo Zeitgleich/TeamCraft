@@ -4,7 +4,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use teamcraft_proto::{CustomStatus, DeviceActivity, DeviceId, GatewayEvent, Id, PresenceState, UserId};
-use time::OffsetDateTime;
 use tokio::sync::{Notify, mpsc};
 use tokio::time::Instant;
 use tracing::{debug, warn};
@@ -199,8 +198,6 @@ struct Inner {
   next_connection_id: u64,
   /// Sum of every session's `buffer_bytes`.
   total_buffer_bytes: usize,
-  /// Busy periods from the users' calendars, as last polled.
-  busy: HashMap<UserId, Vec<(OffsetDateTime, OffsetDateTime)>>,
 }
 
 struct Session {
@@ -608,28 +605,6 @@ impl Hub {
       }
     }
     active
-  }
-
-  /// Remembers when the user's calendar says they are busy (replaces the earlier answer).
-  pub fn set_busy_periods(&self, user: UserId, periods: Vec<(OffsetDateTime, OffsetDateTime)>) {
-    let mut inner = self.lock();
-    if periods.is_empty() {
-      inner.busy.remove(&user);
-    } else {
-      inner.busy.insert(user, periods);
-    }
-  }
-
-  /// The end of the busy period the user is in at `now`, if any.
-  pub fn busy_until(&self, user: UserId, now: OffsetDateTime) -> Option<OffsetDateTime> {
-    self
-      .lock()
-      .busy
-      .get(&user)?
-      .iter()
-      .filter(|(start, end)| *start <= now && now < *end)
-      .map(|(_, end)| *end)
-      .max()
   }
 
   /// Numbers the event per session, buffers it and delivers it to connected sessions of `users`.

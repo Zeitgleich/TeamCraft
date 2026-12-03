@@ -660,6 +660,8 @@ pub struct ScheduleForm {
   pub duration_minutes: u32,
   pub members: Vec<UserId>,
   pub externals: Vec<ExternalInvitee>,
+  /// "Everyone in Space A" (docs/calendar.md §6.2).
+  pub maybe_invited_space: Option<teamcraft_proto::SpaceId>,
   pub repeat: Repeat,
   /// Every n-th day, week or month; 0 when the field holds no number.
   pub interval: u32,
@@ -693,6 +695,7 @@ impl ScheduleForm {
       duration_minutes: 30,
       members: Vec::new(),
       externals: Vec::new(),
+      maybe_invited_space: None,
       repeat: rule.repeat,
       interval: rule.interval,
       weekdays: rule.weekdays,
@@ -766,6 +769,7 @@ impl ScheduleForm {
       duration_minutes: self.duration_minutes,
       members: self.members.clone(),
       externals: self.externals.clone(),
+      maybe_invited_space: self.maybe_invited_space,
       repeat: RepeatRule {
         repeat: self.repeat,
         interval: self.interval,
@@ -793,6 +797,7 @@ impl ScheduleForm {
       duration_minutes: draft.duration_minutes,
       members: draft.members,
       externals: draft.externals,
+      maybe_invited_space: draft.maybe_invited_space,
       repeat: draft.repeat.repeat,
       interval: draft.repeat.interval,
       weekdays: draft.repeat.weekdays,
@@ -844,6 +849,7 @@ pub fn error_key(error: &FormError) -> &'static str {
     FormError::InvalidUntil => "meeting-error-until",
     FormError::UntilBeforeStart => "meeting-error-until-before",
     FormError::InvalidEmail(_) => "meeting-error-email",
+    FormError::ExternalsBesideSpace => "meeting-error-externals-space",
   }
 }
 
@@ -1383,6 +1389,9 @@ mod tests {
       is_occurrence_holiday: false,
       can_host_lobby: false,
       co_host_user_ids: Vec::new(),
+      maybe_invited_space: None,
+      maybe_space_answers: None,
+      maybe_occurrence_of: None,
       attendees: Vec::new(),
       undelivered_invitations: Vec::new(),
     };
@@ -1471,6 +1480,9 @@ mod tests {
       is_occurrence_holiday: false,
       can_host_lobby: false,
       co_host_user_ids: Vec::new(),
+      maybe_invited_space: None,
+      maybe_space_answers: None,
+      maybe_occurrence_of: None,
       attendees: Vec::new(),
       undelivered_invitations: Vec::new(),
     }

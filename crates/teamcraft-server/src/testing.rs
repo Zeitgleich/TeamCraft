@@ -27,9 +27,7 @@ use crate::config::{CallsConfig, MeetingsConfig, RoleNames, StorageConfig};
 use crate::dependencies::Dependencies;
 use crate::gateway::{Hub, HubOptions};
 use crate::listener::bind_listener;
-use time::OffsetDateTime;
 
-use crate::meetings::caldav::{BusyPeriod, CalendarError, CalendarStore};
 use crate::meetings::mailer::{MailError, Mailer, OutgoingMail};
 use crate::meetings::{MeetingBackends, MeetingService};
 use crate::push::{PushDispatcher, spawn_retry_workers};
@@ -47,96 +45,6 @@ use crate::storage::BlobStore;
 
 pub const TEST_ISSUER: &str = "https://auth.example.com/realms/test";
 pub const TEST_CLIENT: &str = "teamcraft";
-
-/// A calendar for tests: keeps the written events in memory and can be told to fail.
-#[derive(Default)]
-pub struct FakeCalendar {
-  events: std::sync::Mutex<std::collections::BTreeMap<String, String>>,
-  busy: std::sync::Mutex<std::collections::BTreeMap<String, Vec<BusyPeriod>>>,
-  is_failing: std::sync::atomic::AtomicBool,
-}
-
-impl FakeCalendar {
-  /// The stored event, if there is one.
-  pub fn event(&self, object_name: &str) -> Option<String> {
-    self.events.lock().unwrap().get(object_name).cloned()
-  }
-
-  /// Names of all stored events.
-  pub fn names(&self) -> Vec<String> {
-    self.events.lock().unwrap().keys().cloned().collect()
-  }
-
-  /// What the calendar of `email` answers to free-busy queries from now on.
-  pub fn set_busy(&self, email: &str, periods: Vec<BusyPeriod>) {
-    self.busy.lock().unwrap().insert(email.to_owned(), periods);
-  }
-
-  /// Makes every following write fail as if the calendar server were down.
-  pub fn set_failing(&self, is_failing: bool) {
-    self.is_failing.store(is_failing, Ordering::SeqCst);
-  }
-
-  fn fail_if_down(&self) -> Result<(), CalendarError> {
-    if self.is_failing.load(Ordering::SeqCst) {
-      Err(CalendarError::Unreachable("the fake calendar is down".into()))
-    } else {
-      Ok(())
-    }
-  }
-}
-
-impl CalendarStore for FakeCalendar {
-  fn check(&self) -> BoxFuture<'_, Result<(), CalendarError>> {
-    Box::pin(async move { self.fail_if_down() })
-  }
-
-  fn put_event<'a>(&'a self, object_name: &'a str, ics: &'a str) -> BoxFuture<'a, Result<(), CalendarError>> {
-    Box::pin(async move {
-      self.fail_if_down()?;
-      self
-        .events
-        .lock()
-        .unwrap()
-        .insert(object_name.to_owned(), ics.to_owned());
-      Ok(())
-    })
-  }
-
-  fn delete_event<'a>(&'a self, object_name: &'a str) -> BoxFuture<'a, Result<(), CalendarError>> {
-    Box::pin(async move {
-      self.fail_if_down()?;
-      self.events.lock().unwrap().remove(object_name);
-      Ok(())
-    })
-  }
-
-  fn busy_periods<'a>(
-    &'a self,
-    email: &'a str,
-    from: OffsetDateTime,
-    to: OffsetDateTime,
-  ) -> BoxFuture<'a, Result<Vec<BusyPeriod>, CalendarError>> {
-    Box::pin(async move {
-      self.fail_if_down()?;
-      Ok(
-        self
-          .busy
-          .lock()
-          .unwrap()
-          .get(email)
-          .map(|periods| {
-            periods
-              .iter()
-              .filter(|p| p.end > from && p.start < to)
-              .copied()
-              .collect()
-          })
-          .unwrap_or_default(),
-      )
-    })
-  }
-}
 
 static NEXT_LOGOUT_TOKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
@@ -358,10 +266,7 @@ impl TestApp {
     let meeting_mail = meeting_mail_of(meetings);
     let meetings = MeetingService::new(
       meetings,
-      MeetingBackends::fixed(
-        Some(Arc::new(FakeCalendar::default())),
-        Some(Arc::new(FakeMailer::default())),
-      ),
+      MeetingBackends::fixed(Some(Arc::new(FakeMailer::default()))),
     )
     .unwrap();
     let calls = CallService::new(calls, signing_key_pem.as_bytes()).unwrap();
@@ -379,11 +284,10 @@ impl TestApp {
   /// Like [`Self::start_with_meetings`] with the settings changed first.
   pub async fn start_with_meetings_and_settings(
     config: &MeetingsConfig,
-    calendar: Arc<dyn CalendarStore>,
     mailer: Arc<dyn Mailer>,
     customize: impl FnOnce(&mut Settings),
   ) -> Option<Self> {
-    let meetings = MeetingService::new(config, MeetingBackends::fixed(Some(calendar), Some(mailer))).unwrap();
+    let meetings = MeetingService::new(config, MeetingBackends::fixed(Some(mailer))).unwrap();
     Self::start_full(
       |settings: &mut Settings| {
         settings.meeting_mail = meeting_mail_of(config);
@@ -397,14 +301,9 @@ impl TestApp {
     .await
   }
 
-  /// Like [`Self::start`] with meetings enabled. Calendar writes go to `calendar`, invitation mail
-  /// to `mailer`.
-  pub async fn start_with_meetings(
-    config: &MeetingsConfig,
-    calendar: Arc<dyn CalendarStore>,
-    mailer: Arc<dyn Mailer>,
-  ) -> Option<Self> {
-    let meetings = MeetingService::new(config, MeetingBackends::fixed(Some(calendar), Some(mailer))).unwrap();
+  /// Like [`Self::start`] with meetings enabled; invitation mail goes to `mailer`.
+  pub async fn start_with_meetings(config: &MeetingsConfig, mailer: Arc<dyn Mailer>) -> Option<Self> {
+    let meetings = MeetingService::new(config, MeetingBackends::fixed(Some(mailer))).unwrap();
     Self::start_full(
       |settings: &mut Settings| {
         settings.meeting_mail = meeting_mail_of(config);
@@ -478,11 +377,10 @@ impl TestApp {
   /// Like [`Self::start_with_meetings`] with `dispatcher` as the push senders.
   pub async fn start_with_meetings_and_push(
     config: &MeetingsConfig,
-    calendar: Arc<dyn CalendarStore>,
     mailer: Arc<dyn Mailer>,
     dispatcher: PushDispatcher,
   ) -> Option<Self> {
-    let meetings = MeetingService::new(config, MeetingBackends::fixed(Some(calendar), Some(mailer))).unwrap();
+    let meetings = MeetingService::new(config, MeetingBackends::fixed(Some(mailer))).unwrap();
     Self::start_full(
       |settings: &mut Settings| settings.meeting_mail = meeting_mail_of(config),
       Extras {
@@ -607,7 +505,6 @@ impl TestApp {
       )),
       oidc_sync: Arc::default(),
       holiday_feed: Arc::default(),
-      holiday_resync: Arc::default(),
       provider_pictures: Arc::new(crate::services::provider_avatars::ProviderPictures::new(
         settings.limits.max_concurrent_avatar_imports,
       )),
@@ -886,22 +783,12 @@ impl JwkSource for StaticKeys {
 /// Names of the variables CI sets so that a missing service fails a test instead of skipping it. Not
 /// `TEAMCRAFT_...`: the server's configuration refuses variables with that prefix it doesn't know.
 const SERVICES_REQUIRED: &str = "TEST_SERVICES_REQUIRED";
-/// CalCraft is built from source and only runs in the nightly e2e job, so it has a flag of its own.
-const CALCRAFT_REQUIRED: &str = "TEST_CALCRAFT_REQUIRED";
 
 /// A test whose dependency (S3, Mailpit) is not running skips itself with a note, unless
 /// `TEST_SERVICES_REQUIRED` is set (CI): then it fails, because a skipped suite looks like a passed
 /// one (#1284). Call it, then return, where the test would skip.
 pub fn skip_or_fail(reason: &str) {
-  skip_unless_required(SERVICES_REQUIRED, reason);
-}
-
-/// Like [`skip_or_fail`] for the tests that need CalCraft (`TEST_CALCRAFT_REQUIRED`).
-pub fn skip_or_fail_calcraft(reason: &str) {
-  skip_unless_required(CALCRAFT_REQUIRED, reason);
-}
-
-fn skip_unless_required(variable: &str, reason: &str) {
+  let variable = SERVICES_REQUIRED;
   assert!(
     std::env::var_os(variable).is_none(),
     "{variable} is set, so this test may not skip, but: {reason}"

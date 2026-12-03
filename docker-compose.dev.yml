@@ -1,5 +1,5 @@
-# Local development stack: Postgres, Keycloak (OIDC), Garage (S3), Mailpit (mail catcher) and CalCraft
-# (CalDAV). Mailpit shows every invitation e-mail at http://127.0.0.1:8025 instead of sending it.
+# Local development stack: Postgres, Keycloak (OIDC), Garage (S3) and Mailpit (mail catcher). Mailpit
+# shows every invitation e-mail at http://127.0.0.1:8025 instead of sending it.
 # Start:  docker compose -f docker-compose.dev.yml up -d && ./dev/init-garage.sh
 # Every credential below is dev-only and must never be used outside a developer machine.
 # Ports are bound to loopback only, on IPv4 (127.0.0.1) and IPv6 ([::1]).
@@ -68,24 +68,8 @@ services:
       - "127.0.0.1:8025:8025"
       - "[::1]:8025:8025" # web UI and API
 
-  # CalDAV server for meetings. The image is built from a pinned CalCraft commit (v0.1.0-alpha.2, no public image);
-  # the first build compiles the web UI and takes a while. Create the account the server uses with
-  # ./dev/init-calcraft.sh.
-  calcraft:
-    build:
-      context: https://github.com/Zeitgleich/CalCraft.git#bfe9ce0a203b556e7528c76f055f69b39488e8a8
-    environment:
-      CALCRAFT_SERVER__BIND: "0.0.0.0:5232"
-      CALCRAFT_STORAGE__DATABASE: /data/calcraft.db
-      CALCRAFT_SECURITY__SECURE_COOKIES: "false"
-    ports:
-      - "127.0.0.1:5232:5232"
-      - "[::1]:5232:5232"
-    volumes:
-      - calcraft-data:/data
 
 volumes:
   postgres-data:
-  calcraft-data:
   garage-meta:
   garage-data:

@@ -67,6 +67,10 @@ pub struct MeetingForm {
   pub invitee_user_ids: Vec<String>,
   /// People invited by e-mail address.
   pub external_invitees: Vec<MeetingExternalInvitee>,
+  /// "Everyone in Space A" (docs/calendar.md §6.2): the space's ID. Set when the meeting is
+  /// scheduled (choosing a team calendar preselects its space); an edit keeps it.
+  #[uniffi(default = None)]
+  pub maybe_invited_space_id: Option<String>,
   pub repeat_rule: MeetingRepeatForm,
   pub has_lobby: bool,
   /// "Notetaker joins the calls" ticked: the notetaker of [`crate::TeamCraft::meeting_notetaker`].
@@ -136,6 +140,8 @@ pub enum MeetingFormProblem {
   InvalidEmail {
     email: String,
   },
+  /// Next to everyone in a space, nobody can be invited by e-mail address.
+  ExternalsBesideSpace,
 }
 
 /// A meeting the server saved, for the app to show and join.
@@ -872,6 +878,7 @@ fn form_of(draft: &MeetingDraft) -> MeetingForm {
         name: external.name.clone(),
       })
       .collect(),
+    maybe_invited_space_id: draft.maybe_invited_space.map(|space| space.to_string()),
     repeat_rule: MeetingRepeatForm {
       frequency: match rule.repeat {
         Repeat::Never => MeetingRepeat::Never,
@@ -919,6 +926,7 @@ fn draft_of(form: &MeetingForm) -> Result<MeetingDraft, TeamCraftError> {
         name: external.name.clone(),
       })
       .collect(),
+    maybe_invited_space: form.maybe_invited_space_id.as_deref().map(parse_id).transpose()?,
     repeat: RepeatRule {
       repeat: repeat_of(repeat.frequency),
       interval: repeat.interval,
@@ -979,6 +987,7 @@ fn problems_of(problems: &[DraftProblem]) -> Vec<MeetingFormProblem> {
       DraftProblem::InvalidUntil => MeetingFormProblem::InvalidUntil,
       DraftProblem::UntilBeforeStart => MeetingFormProblem::UntilBeforeStart,
       DraftProblem::InvalidEmail(email) => MeetingFormProblem::InvalidEmail { email: email.clone() },
+      DraftProblem::ExternalsBesideSpace => MeetingFormProblem::ExternalsBesideSpace,
     })
     .collect()
 }

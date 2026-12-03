@@ -272,6 +272,11 @@ pub fn NotificationsSection() -> impl IntoView {
         value=Signal::derive(move || notes.get().notifies_meeting_start)
         on_change=Callback::new(move |value: bool| edit(Box::new(move |n| n.notifies_meeting_start = value)))
       />
+      <SwitchRow
+        label="notif-space-meetings"
+        value=Signal::derive(move || notes.get().notifies_space_meetings)
+        on_change=Callback::new(move |value: bool| edit(Box::new(move |n| n.notifies_space_meetings = value)))
+      />
     </SettingsCard>
     <DndCard />
     <PerConversationCard />
