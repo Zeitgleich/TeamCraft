@@ -58,24 +58,34 @@ final class StoreChanges {
   }
 
   /// A screen's passes over `scope`, one after the other, until the calling task ends: `fullPass`
-  /// at once and after each change that moved the scope, `quickPass` after the other changes, for
-  /// what lives outside the store. A change during a pass is read after it, once however many
-  /// came. The revision is taken before `fullPass` reads; one that returns `false` (a read failed)
-  /// keeps nothing, so the next change reads in full again.
+  /// at once and after each change that moved the scope; after the other changes `presencePass`
+  /// when people's presence or custom status moved (a screen that shows them next to names reads
+  /// only those; `fullPass` reads them too), then `quickPass`, for what lives outside the store. A
+  /// change during a pass is read after it, once however many came. The revisions are taken before
+  /// a pass reads; a pass that returns `false` (a read failed) keeps nothing, so the next change
+  /// reads again.
   func runPasses(
     _ scope: StoreScope,
     quickPass: @MainActor () async -> Void = {},
+    presencePass: @MainActor () async -> Bool = { true },
     fullPass: @MainActor () async -> Bool
   ) async {
     var gate = RevisionGate<UInt64>()
+    var presenceGate = RevisionGate<UInt64>()
     for await _ in wakeUpStream() {
       let maybeRevision = revision(of: scope)
-      guard gate.isMoved(maybeRevision) else {
-        await quickPass()
+      let maybePresence = revision(of: .presence)
+      if gate.isMoved(maybeRevision) {
+        let isRead = await fullPass()
+        gate.passed(at: maybeRevision, isRead: isRead)
+        presenceGate.passed(at: maybePresence, isRead: isRead)
         continue
       }
-      let isRead = await fullPass()
-      gate.passed(at: maybeRevision, isRead: isRead)
+      if presenceGate.isMoved(maybePresence) {
+        let isRead = await presencePass()
+        presenceGate.passed(at: maybePresence, isRead: isRead)
+      }
+      await quickPass()
     }
   }
 
@@ -122,6 +132,9 @@ enum StoreScope: Hashable {
   case any
   /// What every screen may read: people, spaces, the workspace, custom emoji and stickers.
   case shared
+  /// People's presence and custom status, shown next to names; a move of the shared scope covers
+  /// it. No other scope moves with it.
+  case presence
   /// What one conversation's screen reads: its own messages and records, and the shared ones.
   case conversation(String)
   /// What a reader of several conversations reads: theirs, and the shared records (the scheduled
@@ -135,20 +148,24 @@ struct ViewMoves: Equatable {
   var at: UInt64
   /// What every screen may read moved; so does everything after the core opened again.
   var isShared: Bool
+  /// People's presence or custom status moved.
+  var isPresence = false
   /// The conversations whose own records or messages moved.
   var conversationIds: [String]
 }
 
 /// The app's copy of the core's change ledger, kept from one look per change (`StoreChanges`): a
-/// revision per conversation that moved since the shared one last did, and the shared one. Each
-/// move takes a new number of its own, so a conversation's revision is its own number, or the
-/// shared one where that is newer. A shared move forgets the conversations' numbers (the shared one
-/// is newer than all of them), so the ledger holds only what moved since.
+/// revision per conversation that moved since the shared one last did, the shared one, and one of
+/// people's presence. Each move takes a new number of its own, so a conversation's revision is its
+/// own number, or the shared one where that is newer. A shared move forgets the conversations'
+/// numbers (the shared one is newer than all of them), so the ledger holds only what moved since,
+/// and moves presence too.
 struct ChangeLedger {
   /// Where the core's ledger stood at the last look that told.
   private(set) var lastAt: UInt64 = 0
   private var lastMove: UInt64 = 0
   private var shared: UInt64 = 0
+  private var presence: UInt64 = 0
   private var conversations: [String: UInt64] = [:]
 
   /// Notes one look; `nil` (the core couldn't tell) moves everything.
@@ -162,6 +179,7 @@ struct ChangeLedger {
       moveEverything()
       return
     }
+    if moves.isPresence { presence = nextMove() }
     for conversationId in moves.conversationIds {
       conversations[conversationId] = nextMove()
     }
@@ -170,6 +188,7 @@ struct ChangeLedger {
   /// Every scope moved.
   mutating func moveEverything() {
     shared = nextMove()
+    presence = shared
     conversations.removeAll(keepingCapacity: true)
   }
 
@@ -180,6 +199,8 @@ struct ChangeLedger {
       return nil
     case .shared:
       return shared
+    case .presence:
+      return presence
     case .conversation(let conversationId):
       return conversations[conversationId] ?? shared
     case .conversations(let conversationIds):

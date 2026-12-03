@@ -2092,7 +2092,8 @@ final class AppModel {
   /// main actor; it opens no core.
   private func lookViewMoves(since: UInt64) -> ViewMoves? {
     guard let core = maybeCore, let moves = try? core.viewMovesSince(since: since) else { return nil }
-    return ViewMoves(at: moves.at, isShared: moves.isShared, conversationIds: moves.conversationIds)
+    return ViewMoves(
+      at: moves.at, isShared: moves.isShared, isPresence: moves.isPresence, conversationIds: moves.conversationIds)
   }
 
   private func adopt(_ state: AccountState) async {

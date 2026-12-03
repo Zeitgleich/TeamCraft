@@ -271,7 +271,13 @@ struct ChatPane: View {
     // have been missed meanwhile (#2206). The passes keep the view they started with, so the list's
     // catch-up mark, which the catch-up measure reads, starts them again (`observePerf`).
     .task(id: passKey) {
-      await model.storeChanges.runPasses(.conversation(conversation.id), quickPass: { await quickPass() }) {
+      await model.storeChanges.runPasses(
+        .conversation(conversation.id), quickPass: { await quickPass() },
+        presencePass: {
+          await readMentionMembers()
+          return true
+        }
+      ) {
         await fullPass()
       }
     }
@@ -2033,8 +2039,15 @@ struct ChatPane: View {
     if isChannel { maybeAnchorMarks = await model.channelAnchorMarks(conversation.id) }
     if threadId == nil { maybeLegalHold = await model.legalHold(on: conversation.id) }
     mentionableGroups = await model.mentionableGroups(conversation.id)
-    (mentionPeople, memberCount) = await model.mentionMembers(conversation.id)
+    await readMentionMembers()
     return isRead
+  }
+
+  /// The members the composer offers after `@`, with their presence and custom status: also after
+  /// a change that moved only those (#2533), which leaves the feed and its extras alone. The header
+  /// shows the list's row, which follows every change.
+  private func readMentionMembers() async {
+    (mentionPeople, memberCount) = await model.mentionMembers(conversation.id)
   }
 
   /// After a change that moved nothing of this conversation's (#2533), only while they last: the

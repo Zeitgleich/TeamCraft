@@ -86,6 +86,25 @@ final class StoreChangesTests: XCTestCase {
     XCTAssertNotEqual(ledger.revision(of: scope), before)
   }
 
+  func testPresenceMovesOnlyItsOwnScope() {
+    var ledger = ChangeLedger()
+    ledger.note(moves(at: 1, isShared: true))
+    let before = revisions(ledger)
+    let presence = ledger.revision(of: .presence)
+    ledger.note(ViewMoves(at: 2, isShared: false, isPresence: true, conversationIds: []))
+    XCTAssertNotEqual(ledger.revision(of: .presence), presence)
+    XCTAssertEqual(revisions(ledger).a, before.a)
+    XCTAssertEqual(revisions(ledger).shared, before.shared)
+  }
+
+  func testASharedMoveCoversPresence() {
+    var ledger = ChangeLedger()
+    ledger.note(moves(at: 1, isShared: true))
+    let presence = ledger.revision(of: .presence)
+    ledger.note(moves(at: 2, isShared: true))
+    XCTAssertNotEqual(ledger.revision(of: .presence), presence)
+  }
+
   func testTheAnyScopeHasNoRevision() {
     XCTAssertNil(ChangeLedger().revision(of: .any))
   }
@@ -120,10 +139,13 @@ final class StoreChangesTests: XCTestCase {
     core.next = moves(at: 2, "a")
     changes.changed()
     XCTAssertEqual(changes.sharedCount, first)
+    core.next = ViewMoves(at: 3, isShared: false, isPresence: true, conversationIds: [])
+    changes.changed()
+    XCTAssertEqual(changes.sharedCount, first)
     core.next = nil
     changes.changed()
     XCTAssertEqual(changes.sharedCount, first + 1)
-    core.next = moves(at: 3)
+    core.next = moves(at: 4)
     changes.everythingChanged()
     XCTAssertEqual(changes.sharedCount, first + 2)
   }
@@ -207,6 +229,39 @@ final class StoreChangesTests: XCTestCase {
     task.cancel()
   }
 
+  func testAPresenceMoveRunsOnlyThePresencePass() async {
+    let core = FakeLooks()
+    let changes = StoreChanges(lookMoves: core.look)
+    let passes = PassRecorder()
+    let task = passes.run(Self.conversation, on: changes)
+    _ = await passes.next()
+    core.next = ViewMoves(at: 1, isShared: false, isPresence: true, conversationIds: [])
+    changes.changed()
+    let second = await passes.next()
+    let third = await passes.next()
+    core.next = moves(at: 2, "elsewhere")
+    changes.changed()
+    let fourth = await passes.next()
+    XCTAssertEqual([second, third, fourth], [.presence, .quick, .quick])
+    task.cancel()
+  }
+
+  func testAFullPassReadsPresenceToo() async {
+    let core = FakeLooks()
+    let changes = StoreChanges(lookMoves: core.look)
+    let passes = PassRecorder()
+    let task = passes.run(Self.conversation, on: changes)
+    _ = await passes.next()
+    core.next = moves(at: 1, isShared: true)
+    changes.changed()
+    let second = await passes.next()
+    core.next = moves(at: 2, "elsewhere")
+    changes.changed()
+    let third = await passes.next()
+    XCTAssertEqual([second, third], [.full, .quick])
+    task.cancel()
+  }
+
   func testTheAnyScopeReadsEverythingOnEveryChange() async {
     let core = FakeLooks()
     let changes = StoreChanges(lookMoves: core.look)
@@ -282,7 +337,7 @@ private final class FakeLooks {
 @MainActor
 private final class PassRecorder {
   enum Pass: Equatable {
-    case full, quick
+    case full, presence, quick
   }
 
   private var isFailing: Bool
@@ -293,7 +348,13 @@ private final class PassRecorder {
 
   func run(_ scope: StoreScope, on changes: StoreChanges) -> Task<Void, Never> {
     Task { @MainActor in
-      await changes.runPasses(scope, quickPass: { self.end(.quick) }) {
+      await changes.runPasses(
+        scope, quickPass: { self.end(.quick) },
+        presencePass: {
+          self.end(.presence)
+          return true
+        }
+      ) {
         let isRead = !self.isFailing
         self.isFailing = false
         self.end(.full)
