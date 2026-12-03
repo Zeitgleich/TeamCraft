@@ -631,6 +631,30 @@ kept per device. Day, three days, weeks and months swipe (a pager). Where it dif
   meeting before its start. Change notices of followed team calendars post silently on the same
   channel and are dismissed in the core once posted.
 
+**As built (B3, iOS).** The calendar is a tab of the floating tab bar next to Meetings
+(`UI/Calendar`); on the iPhone it fills the screen, on the iPad the calendar list is the sidebar and
+the views the detail column. Views: agenda (iPhone default), day, three days (iPhone) or work week
+and week (iPad default week), month (dots on the iPhone, the core's chips with "+n" on the iPad)
+and Tasks, from a menu with a check mark, kept per device (`@AppStorage`). Day, three days, weeks
+and months swipe (a paging scroll view). The tab bar's round button is "New" on this tab (meeting,
+event, task). Where it differs from §10.2 and §8.1:
+
+- The editor is a sheet with Close and Save in the toolbar and Delete at the end of the form; the
+  scope question is the same as Android's ("This event / All events", no "this and following").
+  `MeetingFormView` opens this editor in its meeting form (one implementation); a meeting is saved
+  as before. Time zone line, calendar picker, repeat presets and the custom form are the shared
+  core exports (`calendar_repeat_json`, `calendar_preset_rule`, `calendar_custom_rule`); the
+  description is plain text without a toolbar.
+- Reminders: the next 50 go to `UNUserNotificationCenter` with calendar triggers and are replaced by
+  ID on every change of the reminder mark, at launch, after an action and in a background app
+  refresh (`de.zeitgleich.teamcraft.calendar-refill`, a few times a day). Due ones the system
+  didn't show (the app planned them late) are posted at once without a sound; ones the core no
+  longer lists are withdrawn. Categories per kind: a meeting's Join, Open chat and Snooze 5 min; an
+  event's Snooze 15 min and Dismiss; a task's Done, Snooze 15 min and Tomorrow (09:00). Clearing a
+  reminder dismisses it on every device. Meetings are time-sensitive where the user allows it; the
+  thread is the calendar. Texts follow the notification preview setting and the app lock. Change
+  notices post as passive notifications and are dismissed in the core once posted.
+
 ## 11. Robustness (robustness.md checklist)
 
 | Condition                                        | Behaviour                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
