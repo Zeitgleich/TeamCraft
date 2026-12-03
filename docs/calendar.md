@@ -605,6 +605,32 @@ settings rule), so the server doesn't learn them:
   time" may later grey out times outside other people's working hours; that would publish them as
   part of the busy records and is a decision for the free/busy issue.
 
+**As built (B2, Android).** The calendar is the fourth tab of the floating tab bar (`ui/calendar`).
+Views: agenda (phone default), day, three days (phones) or work week and week (from 600 dp; tablet
+default week), month (dots on phones, the core's chips with "+n" on tablets) and Tasks; the choice is
+kept per device. Day, three days, weeks and months swipe (a pager). Where it differs from §10.2:
+
+- The editor is a full-screen dialog with Save and Delete in its top bar. A series asks "This event /
+  All events" for a change or a delete of one occurrence; the core has no "this and following" scope
+  yet, so it isn't offered.
+- One editor for events, tasks and meetings: the old meeting form (`MeetingFormSheet`) opens it in
+  its meeting form. A meeting is still the meeting record of docs/meetings.md, saved as before (its
+  people, e-mail invitees, co-hosts, notetaker, repeat with holidays and lobby rows are the meeting
+  form's); "Invite people" or "Online meeting" on a new event turns it into one. Meetings in the
+  calendar, the calendar picker and the location for meetings and "Everyone in Space A" come with the
+  meetings issue (#2552). The description is plain text (Markdown like messages) without a toolbar.
+- The repeat menu's presets and the custom form ("every n days/weeks/months/years, on days, ends
+  never/after n/on a day") are `teamcraft_client_api::calendar::repeat` (shared with desktop and web),
+  exported to the phones as `calendar_repeat_json`, `calendar_preset_rule`, `calendar_custom_rule`;
+  the week start as `calendar_week_start`.
+- Reminders: one alarm for the next reminder (`setExactAndAllowWhileIdle` where exact alarms are
+  allowed, else `setAndAllowWhileIdle`); at its time the receiver asks the core again, so no title
+  goes into an alarm. A run posts what is due, withdraws shown reminders the core no longer lists
+  (handled on another device) and sets the next alarm; it runs on the reminder mark, at the alarm,
+  after boot, an update and clock or zone changes. Snooze offers 15 minutes, or "at start" for a
+  meeting before its start. Change notices of followed team calendars post silently on the same
+  channel and are dismissed in the core once posted.
+
 ## 11. Robustness (robustness.md checklist)
 
 | Condition                                        | Behaviour                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |

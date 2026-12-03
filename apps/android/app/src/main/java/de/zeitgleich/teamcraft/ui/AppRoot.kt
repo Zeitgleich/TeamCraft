@@ -44,6 +44,13 @@ import de.zeitgleich.teamcraft.ui.theme.rememberScreenTransitions
 import de.zeitgleich.teamcraft.ui.screens.BrowseScreen
 import de.zeitgleich.teamcraft.ui.screens.DirectoryScreen
 import de.zeitgleich.teamcraft.ui.screens.ChatListScreen
+import de.zeitgleich.teamcraft.ui.screens.FloatingTabBar
+import de.zeitgleich.teamcraft.ui.calendar.CalendarIntent
+import de.zeitgleich.teamcraft.ui.theme.AppearancePrefs
+import de.zeitgleich.teamcraft.ui.theme.ChatListLayout
+import de.zeitgleich.teamcraft.ui.calendar.CalendarOpenRequest
+import de.zeitgleich.teamcraft.ui.calendar.CalendarScreen
+import de.zeitgleich.teamcraft.ui.calendar.CalendarToOpen
 import de.zeitgleich.teamcraft.ui.screens.ConnectionStripBar
 import de.zeitgleich.teamcraft.ui.screens.ConfirmServerScreen
 import de.zeitgleich.teamcraft.ui.screens.ServerEntryScreen
@@ -254,6 +261,9 @@ private fun ReadyNavigation(
   val isWide = LocalConfiguration.current.screenWidthDp >= TWO_PANE_MIN_WIDTH_DP
   // The conversation next to the list in a wide window; here, so an entry from outside can set it.
   var maybeSelected by rememberSaveable { mutableStateOf<String?>(null) }
+  // The main navigation's tab; here, so a reminder notification can open the calendar.
+  var mainTab by rememberSaveable { mutableStateOf(ChatTab.Home) }
+  var maybeCalendarOpen by remember { mutableStateOf<CalendarOpenRequest?>(null) }
   // A notification, bubble or link: the conversation replaces what was open, Back leads to the list
   // (#2240). A wide window shows it next to the list.
   val openConversationFromOutside: (String) -> Unit = { id ->
@@ -330,6 +340,28 @@ private fun ReadyNavigation(
       onConversationOpened()
     }
   }
+  // A reminder notification (docs/calendar.md §8.1): the entry in the calendar, a meeting's call or its chat.
+  val maybeCalendarIntent by CalendarToOpen.pending.collectAsState()
+  LaunchedEffect(maybeCalendarIntent) {
+    val calendarIntent = maybeCalendarIntent ?: return@LaunchedEffect
+    CalendarToOpen.pending.value = null
+    when (calendarIntent) {
+      is CalendarIntent.Open -> {
+        navigation.showHomeFromOutside()
+        mainTab = ChatTab.Calendar
+        maybeCalendarOpen = calendarIntent.request
+      }
+      is CalendarIntent.Join, is CalendarIntent.OpenChat -> {
+        val meetingId = if (calendarIntent is CalendarIntent.Join) calendarIntent.meetingId else (calendarIntent as CalendarIntent.OpenChat).meetingId
+        val maybeMeeting = viewModel.readChat { meetings() }?.firstOrNull { it.id == meetingId }
+        when {
+          maybeMeeting == null -> viewModel.showFailure(R.string.calendar_meeting_unavailable)
+          calendarIntent is CalendarIntent.Join -> viewModel.joinMeeting(maybeMeeting)
+          else -> openConversationFromOutside(maybeMeeting.conversationId)
+        }
+      }
+    }
+  }
   val maybeShareId = (maybeShare as? ShareState.Ready)?.share?.id
   LaunchedEffect(maybeShare != null, maybeShareId) {
     // Over the list, so Back from the picker leads there; not again over itself (a rotation).
@@ -379,6 +411,27 @@ private fun ReadyNavigation(
           navigation.openConversation(selected)
         }
       }
+      BackHandler(enabled = mainTab == ChatTab.Calendar) { mainTab = ChatTab.Home }
+      if (mainTab == ChatTab.Calendar) {
+        val chatList by viewModel.chatList.collectAsState()
+        val layout by remember { AppearancePrefs.prefs(context).chatListLayout }.collectAsState()
+        CalendarScreen(
+          viewModel = viewModel,
+          tabBar = { modifier ->
+            FloatingTabBar(
+              selected = ChatTab.Calendar,
+              isList = layout == ChatListLayout.List,
+              conversations = chatList.maybeConversations.orEmpty(),
+              joinRequestCount = 0,
+              onSelect = { mainTab = it },
+              modifier = modifier,
+            )
+          },
+          onOpenEntry = maybeCalendarOpen,
+          onEntryOpened = { maybeCalendarOpen = null },
+        )
+        return@composable
+      }
       val list = @Composable {
         ChatListScreen(
           viewModel = viewModel,
@@ -388,6 +441,8 @@ private fun ReadyNavigation(
           onSettings = { navigation.navigate("settings") },
           onNavigate = { route -> navigation.navigate(route) },
           maybeSelectedId = maybeSelected.takeIf { isWide },
+          tab = mainTab,
+          onTab = { mainTab = it },
         )
       }
       if (!isWide) {

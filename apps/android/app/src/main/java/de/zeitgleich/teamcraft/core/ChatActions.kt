@@ -588,6 +588,9 @@ object ChatQueries {
 
   fun expiringGuests() = query("expiring_guests") {}
 
+  /** Members of [space] whose removal waits for an owner's or admin's device (docs/calendar.md §5.2). */
+  fun spacePendingRemovals(space: String) = query("space_pending_removals") { put("space", space) }
+
   /** Open spaces the user isn't in, from the stored space list (#1526). */
   fun joinableSpaces() = query("joinable_spaces") {}
 

@@ -237,6 +237,9 @@ fun ChatListScreen(
   onSettings: () -> Unit,
   onNavigate: (String) -> Unit,
   maybeSelectedId: String? = null,
+  /** The selected tab, kept by the caller: the Calendar tab replaces this screen ([ChatTab.Calendar]). */
+  tab: ChatTab = ChatTab.Home,
+  onTab: (ChatTab) -> Unit = {},
 ) {
   val kept by viewModel.chatList.collectAsState()
   val typing by viewModel.typingNames.collectAsState()
@@ -249,7 +252,6 @@ fun ChatListScreen(
   // Long-press starts selecting several conversations, as in WhatsApp; back or the close button ends it.
   var selection by rememberSaveable { mutableStateOf(listOf<String>()) }
   var maybeNotifying by remember { mutableStateOf<String?>(null) }
-  var tab by rememberSaveable { mutableStateOf(ChatTab.Home) }
   // An account stays a guest or not; read again only when the list changes size (the first sync
   // is what names the user).
   var isGuest by remember { mutableStateOf(false) }
@@ -286,12 +288,12 @@ fun ChatListScreen(
   val isList = layout == ChatListLayout.List
   BackHandler(enabled = selection.isNotEmpty()) { selection = emptyList() }
   // Back on DMs or Activity goes Home first, as in other apps with a bottom navigation.
-  BackHandler(enabled = selection.isEmpty() && tab != ChatTab.Home) { tab = ChatTab.Home }
+  BackHandler(enabled = selection.isEmpty() && tab != ChatTab.Home) { onTab(ChatTab.Home) }
   // A channel opened from elsewhere (notification, link) while the DMs show: Home has it. Home
   // lists DMs with something new too, so a DM opened from there stays highlighted there.
   LaunchedEffect(maybeSelectedId, conversations, isList) {
     conversations?.firstOrNull { it.id == maybeSelectedId }?.let { selected ->
-      if (tab == ChatTab.Direct && (isList || !selected.isDirect)) tab = ChatTab.Home
+      if (tab == ChatTab.Direct && (isList || !selected.isDirect)) onTab(ChatTab.Home)
     }
   }
   var maybeFirstSync by remember { mutableStateOf<FirstSyncItem?>(null) }
@@ -356,7 +358,7 @@ fun ChatListScreen(
     maybeRememberedSpaceId = maybeRememberedSpace,
     onSwitchSpace = { isSwitchingSpace = true },
     tab = tab,
-    onTab = { tab = it },
+    onTab = onTab,
     maybeConversations = loaded,
     isSyncing = maybeFirstSync != null,
     maybeReadFailure = kept.maybeReadFailure,
@@ -461,7 +463,7 @@ fun ChatListScreen(
       },
       onSelect = { spaceId ->
         spaceChoice.select(spaceId)
-        tab = ChatTab.Home
+        onTab(ChatTab.Home)
         isSwitchingSpace = false
       },
       onBrowse = {
@@ -521,7 +523,7 @@ fun ChatListScreen(
         maybeCreating = null
         createdSpaces++
         spaceChoice.select(id)
-        tab = ChatTab.Home
+        onTab(ChatTab.Home)
       },
       onDismiss = { maybeCreating = null },
     )
@@ -604,7 +606,7 @@ internal fun MainScaffold(
   }
   val query = HomeQuery(if (area.isSearchOpen) area.query else "", area.chip)
   val maybeChipRow = when (shownTab) {
-    ChatTab.Activity -> null
+    ChatTab.Activity, ChatTab.Calendar -> null
     ChatTab.Direct -> HomeChipRow(quickAccess, maybeFilterChannels = false)
     ChatTab.Home -> HomeChipRow(quickAccess, maybeFilterChannels = if (isList) true else null)
   }

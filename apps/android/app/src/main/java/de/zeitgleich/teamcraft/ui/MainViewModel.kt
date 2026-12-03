@@ -73,6 +73,7 @@ import de.zeitgleich.teamcraft.core.SendAttempt
 import de.zeitgleich.teamcraft.core.DraftFiles
 import de.zeitgleich.teamcraft.ui.media.MediaDraftStore
 import de.zeitgleich.teamcraft.ui.media.SealedCaptures
+import de.zeitgleich.teamcraft.core.CalendarClient
 import de.zeitgleich.teamcraft.core.ChatClient
 import de.zeitgleich.teamcraft.core.Meeting
 import de.zeitgleich.teamcraft.core.ChatQueries
@@ -281,6 +282,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     maybeChanges = { graph.core.changeCount.value },
     generation = { graph.core.accountGeneration.value },
   ) { graph.core.core() }
+  /** The calendar of the core (docs/calendar.md §10): local reads and queued commands. */
+  val calendar = CalendarClient { graph.core.core() }
   private val failures = MutableStateFlow<Int?>(null)
 
   /** Files picked in a composer and not sent yet, by conversation and thread ([pickedKey]). */
@@ -1405,6 +1408,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     } catch (failure: IllegalStateException) {
       // No server or no account any more (signed out while a screen still reads): nothing to show.
       null
+    }
+
+  /** A calendar read, off the main thread; `null` when the core can't answer. */
+  suspend fun <T> readCalendar(block: suspend CalendarClient.() -> T): T? =
+    try {
+      withContext(Dispatchers.Default) { calendar.block() }
+    } catch (failure: TeamCraftException) {
+      null
+    } catch (failure: kotlinx.serialization.SerializationException) {
+      null
+    } catch (failure: CancellationException) {
+      throw failure
+    } catch (failure: IllegalStateException) {
+      null
+    }
+
+  /**
+   * Queues a calendar command ([de.zeitgleich.teamcraft.core.CalendarCommands]); `false`, with the
+   * failure shown, when the core refused to queue it. What the server refuses later comes as a
+   * command failure.
+   */
+  suspend fun calendarCommand(command: kotlinx.serialization.json.JsonObject): Boolean =
+    try {
+      withContext(Dispatchers.Default) { calendar.command(command) }
+      true
+    } catch (failure: TeamCraftException) {
+      showFailure(errorText(failure))
+      false
+    } catch (failure: CancellationException) {
+      throw failure
+    } catch (failure: IllegalStateException) {
+      showFailure(R.string.error_signed_out)
+      false
     }
 
   fun pickedKey(conversation: String, maybeThread: String?) = "$conversation/${maybeThread.orEmpty()}"

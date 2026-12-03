@@ -51,7 +51,8 @@ data class Section(val title: SectionTitle, val conversations: List<Conversation
  * Home (the quick-access cards, the DMs with something new and the channels by space), the DMs,
  * and Activity (what waits for the user).
  */
-enum class ChatTab { Home, Direct, Activity }
+/** The main navigation's tabs; Calendar opens the calendar area (docs/calendar.md §10.1). */
+enum class ChatTab { Home, Direct, Activity, Calendar }
 
 /**
  * The Activity tab: every conversation with a mention, or unread and not muted (the Unread filter
