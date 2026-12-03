@@ -691,6 +691,38 @@ wire_enum! {
   }
 }
 
+wire_enum! {
+  /// Whether members' busy times (start, end, no title) are published to colleagues for
+  /// scheduling (docs/calendar.md §6.3, D7). An app that doesn't know the value publishes nothing.
+  /// `published` when absent.
+  #[derive(Default)]
+  pub enum CalendarFreeBusyPolicy {
+    #[default]
+    Published => "published",
+    Off => "off",
+  }
+}
+
+/// How long calendar entries are kept after they ended (docs/calendar.md §9.2): the devices of a
+/// calendar's owner or managers delete older ones with signed tombstones. Kept for good when
+/// absent; the message retention never touches calendars.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CalendarRetentionPolicy {
+  /// Entries that ended more than this many months ago go; `None` keeps everything. 1 to
+  /// [`crate::MAX_CALENDAR_RETENTION_MONTHS`].
+  #[serde(rename = "months", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_months: Option<u32>,
+}
+
+impl CalendarRetentionPolicy {
+  /// Whether the months are in their allowed range.
+  pub fn is_valid(&self) -> bool {
+    self
+      .maybe_months
+      .is_none_or(|months| (1..=crate::MAX_CALENDAR_RETENTION_MONTHS).contains(&months))
+  }
+}
+
 /// The most a workspace may let one device remove on its own per 24 hours.
 pub const MAX_LEAVER_MAX_PER_DAY: u32 = 1_000;
 
@@ -904,6 +936,13 @@ pub struct WorkspacePolicy {
   /// when absent.
   #[serde(default)]
   pub calendar_subscribe_links: crate::CalendarSubscribeLinkPolicy,
+  /// Busy times for scheduling (docs/calendar.md §6.3, D7); published when absent.
+  #[serde(default)]
+  pub calendar_free_busy: CalendarFreeBusyPolicy,
+  /// How long calendar entries are kept after they ended (docs/calendar.md §9.2); for good when
+  /// absent.
+  #[serde(default)]
+  pub calendar_retention: CalendarRetentionPolicy,
   /// How the admin roster follows the identity provider (e2ee.md §3.1.3). Absent means automatic.
   /// A policy that doesn't name it doesn't change it: an older owner's app re-signs without it, so
   /// clients keep the last one they verified. Boxed: every client future that holds a policy holds this.
@@ -1137,6 +1176,8 @@ impl Default for WorkspacePolicy {
       direct_media: crate::DirectMediaPolicy::default(),
       calendar_caldav: CalendarCaldavPolicy::default(),
       calendar_subscribe_links: crate::CalendarSubscribeLinkPolicy::default(),
+      calendar_free_busy: CalendarFreeBusyPolicy::default(),
+      calendar_retention: CalendarRetentionPolicy::default(),
     }
   }
 }
