@@ -321,6 +321,14 @@ impl PendingEnrollment {
         super::member_device::KEY_BAG_FROM_LINK_KEY,
         &is_linked,
       )?;
+      // Restored from the server alone (a backup, no other device): what it reads first is the
+      // server's to show (docs/calendar.md §5.1, case 4).
+      records::put_json(
+        &client.store,
+        Table::Account,
+        super::member_device::RESTORED_WITHOUT_LINK_KEY,
+        &(!is_linked && !is_new_identity),
+      )?;
       if enrolled_as == EnrolledAs::Guest {
         super::guest::mark_guest_device(&client.store)?;
       }

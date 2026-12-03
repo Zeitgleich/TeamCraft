@@ -53,6 +53,13 @@ pub struct CalendarView {
   /// the signed roster doesn't vouch for yet (docs/calendar.md §4.2).
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   pub is_waiting_for_access: bool,
+  /// The last protection change applied here by itself, for a quiet line in the calendar.
+  #[serde(
+    rename = "protection_notice",
+    default,
+    skip_serializing_if = "Option::is_none"
+  )]
+  pub maybe_protection_notice: Option<ProtectionNoticeView>,
 }
 
 /// "Tell me about new and changed events" (docs/calendar.md §8): somebody else made, changed or
@@ -98,9 +105,24 @@ pub enum ProtectionView {
   Encrypted,
   /// Readable by the server (CalDAV); this device uploads plaintext.
   ServerReadable,
-  /// Switched to readable on another device: this device uploads nothing in plaintext until the
-  /// user confirmed it here once (the confirmation says the whole history goes up readable).
+  /// Readable by the server, but this device can't tell whether that is still the latest choice:
+  /// it was restored from a backup without another device, and the switch is the server's to show.
+  /// Asked once ("This calendar is readable by the server. Keep it so?"); nothing goes up in
+  /// plaintext before (docs/calendar.md §5.1, case 4).
   ServerReadableUnconfirmed,
+}
+
+/// A quiet line in the calendar about the last protection change this device applied by itself:
+/// "Space admin A made this calendar readable for CalDAV", "Made readable for CalDAV on another of
+/// your devices" (docs/calendar.md §5.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProtectionNoticeView {
+  pub is_readable: bool,
+  /// Who changed it (team calendars); `None`: the user on another of their devices.
+  #[serde(rename = "changed_by", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_changed_by: Option<UserId>,
+  /// When this device applied it.
+  pub at_ms: i64,
 }
 
 /// Where a calendar's copy on this device stands.

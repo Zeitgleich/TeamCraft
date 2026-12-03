@@ -177,7 +177,7 @@ the VPS. Reasons:
 
 | Calendar      | Who may switch to `ServerReadable` (CalDAV)         | How members learn it                                                                                                                                                      |
 |---------------|-----------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Personal      | The user                                            | Only the user's devices; a confirmation says what the server can then read                                                                                                |
+| Personal      | The user                                            | Only the user's devices: a confirmation on the device that switches, a quiet line on the others ("Made readable … on another of your devices")                            |
 | Team          | Space admins                                        | A line in the calendar ("Space admin A made this calendar readable by the server for CalDAV access"), a lock badge on the calendar while encrypted, its absence otherwise |
 | Instance rule | Server owners, in the signed policy (admin.md §2.3) | `calendar_caldav`: `allowed` (default, D3), `forbidden`, or `team_calendars_only`                                                                                         |
 
@@ -194,9 +194,25 @@ The protection is state the server can't withhold or roll back (crypto review on
   uploaded only while the current epoch says `ServerReadable`.
 - **Personal calendars:** there is no group, so the switch is a record signed by one of the user's
   devices with a monotonic counter. Each device keeps the highest counter it has seen and never
-  accepts a lower one, and uploads plaintext only after it has shown "this calendar is readable by the
-  server" on that device once. A rolled-back or withheld switch-back (an older key bag served) can
-  then only affect devices that already agreed, never a new or restored one.
+  accepts a lower one. The highest counter and its state also go into the account data in the key
+  bag, so they travel to a new device with the device-linking transfer (device to device, not the
+  server's word, e2ee.md §4.15).
+- **No per-device confirmation (UX decision after review):** the confirmation is shown once, on
+  the device where the user (or for a team calendar, the space admin) makes the switch. Elsewhere:
+  1. *Team calendars* apply the protection of the current epoch directly; the MLS group context
+     rules out a rollback or fork. The calendar shows a quiet line: "Space admin A made this
+     calendar readable by the server for CalDAV".
+  2. *Personal calendars, existing devices:* a device that knew counter n-1 and verifies counter n,
+     signed by one of the owner's listed devices, applies it by itself with the same quiet line. A
+     lower counter (rollback) is still refused.
+  3. *Personal calendars, linked devices* take the counters from the linking transfer, so they know
+     the true latest state and ask nothing; a rolled-back record the server serves them is refused
+     like on any other device.
+  4. *Only a device restored without another device* (backup restore, no linking transfer) that
+     first sees a personal calendar as readable asks once, during setup ("This device was restored
+     from a backup and can't confirm on its own that this is still your latest choice"): its key bag
+     came from the server and may be an older one. Until the user keeps it readable, it uploads
+     nothing in plaintext. Later switches on that device follow rule 2.
 - **What the confirmation says:** the server can *read and change* the calendar, and the *whole
   history* is uploaded in plaintext, not only new events. Tools write unsigned iCalendar and the
   server stores it, so integrity goes along with confidentiality: apps mark revisions not signed by a

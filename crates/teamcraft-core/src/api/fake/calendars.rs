@@ -54,6 +54,15 @@ impl Calendars {
       .ok_or_else(|| ApiError::status(404, ErrorCode::CalendarNotFound, "no such calendar"))
   }
 
+  /// Lists a calendar's protection as given, as a hostile server could (an older signed switch).
+  pub(super) fn serve_protection(&mut self, id: CalendarId, previous: &CalendarResponse) {
+    if let Some(calendar) = self.calendars.get_mut(&id) {
+      calendar.response.protection = previous.protection.clone();
+      calendar.response.protection_counter = previous.protection_counter;
+      calendar.response.maybe_protection_record = previous.maybe_protection_record.clone();
+    }
+  }
+
   pub(super) fn all(&self) -> impl Iterator<Item = &Calendar> {
     self.calendars.values()
   }

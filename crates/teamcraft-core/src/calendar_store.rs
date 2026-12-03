@@ -30,8 +30,8 @@ use teamcraft_client_api::calendar::time::{CalendarTime, named};
 use teamcraft_client_api::calendar::view::{
   AuthorMark, CalendarChangeNotice, CalendarRange, CalendarScope, CalendarSyncState, CalendarView,
   ConflictNotice, DayColumn, EntryDetailsView, EntryKindView, EntryRef, MonthChipView, OccurrenceView,
-  ProtectionView, RangeLayout, RangeQuery, ReminderView, TimedPlacement, WeekRowView, WriteFailure,
-  WriteState, draft_of, recurrence_key, show_as_view,
+  ProtectionNoticeView, ProtectionView, RangeLayout, RangeQuery, ReminderView, TimedPlacement, WeekRowView,
+  WriteFailure, WriteState, draft_of, recurrence_key, show_as_view,
 };
 use teamcraft_proto::{
   Base64Bytes, CalendarDetails, CalendarEntryKind, CalendarEventId, CalendarId, CalendarKind,
@@ -109,6 +109,13 @@ pub struct StoredCalendar {
   /// others' changes then make change notices (§8). Never stored.
   #[serde(skip)]
   pub is_reading_news: bool,
+  /// The last protection change this device applied by itself, for the calendar's quiet line.
+  #[serde(
+    rename = "protection_notice",
+    default,
+    skip_serializing_if = "Option::is_none"
+  )]
+  pub maybe_protection_notice: Option<ProtectionNoticeView>,
 }
 
 /// A personal calendar's name and colour, opened from its sealed details.
@@ -279,6 +286,7 @@ impl StoredCalendar {
       maybe_anchor_version: None,
       is_waiting_for_access: false,
       is_reading_news: false,
+      maybe_protection_notice: None,
     }
   }
 
@@ -623,6 +631,7 @@ pub fn calendar_views(store: &impl LocalStore) -> Result<Vec<CalendarView>, Core
         pending_writes: pending,
         failed_writes: failed,
         is_waiting_for_access: calendar.is_waiting_for_access,
+        maybe_protection_notice: calendar.maybe_protection_notice.clone(),
       }
     })
     .collect();

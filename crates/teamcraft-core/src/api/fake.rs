@@ -2479,6 +2479,16 @@ impl FakeServer {
       .map(|calendar| calendar.response.clone())
   }
 
+  /// Lists `calendar` with the protection (and signed record) of `previous`, as a hostile server
+  /// serving an older switch could.
+  pub fn serve_calendar_protection(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    previous: &teamcraft_proto::CalendarResponse,
+  ) {
+    self.lock().calendars.serve_protection(calendar, previous);
+  }
+
   /// How many personal calendars `user` has on the server.
   pub fn personal_calendar_count(&self, user: UserId) -> usize {
     self

@@ -22,7 +22,8 @@ use serde::{Deserialize, Serialize};
 #[cfg(doc)]
 use teamcraft_client_api::calendar::view::CalendarCommand;
 use teamcraft_client_api::calendar::view::{
-  AuthorMark, CalendarChangeNotice, CalendarChanges, ColorChange, EntryChange, EntryRef, recurrence_key,
+  AuthorMark, CalendarChangeNotice, CalendarChanges, ColorChange, EntryChange, EntryRef,
+  ProtectionNoticeView, recurrence_key,
 };
 use teamcraft_crypto::calendar::{
   Authorship, CalendarCryptoError, CalendarKeyRing, CalendarProtection as CryptoProtection, DeviceListing,
@@ -42,6 +43,7 @@ use teamcraft_proto::{
 
 use super::calendar_anchors::AnchorVerdict;
 use super::{Client, ProtectionCommit};
+use crate::account_data::CalendarProtectionFloor;
 use crate::api::ServerApi;
 use crate::calendar_store::{
   self, PendingOp, PendingState, PendingWrite, SeenSwitch, StoredCalendar, StoredObject,
@@ -497,6 +499,15 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       .ok_or_else(|| CoreError::InvalidRequest("the new team calendar's anchor doesn't hold".into()))?;
     if is_personal {
       self.ensure_calendar_ring(&stored, true).await?;
+      // This device made it: it knows its protection from the start.
+      if stored.maybe_seen_switch.is_none() {
+        let mut known = stored;
+        known.maybe_seen_switch = Some(SeenSwitch {
+          counter: known.server.protection_counter,
+          is_readable: false,
+        });
+        calendar_store::put_calendar(&self.store, &known)?;
+      }
     }
     calendar_store::note_changed(&self.store)?;
     Ok(id)
@@ -553,6 +564,17 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     if stored.server.kind == CalendarKind::Team {
       // The group's context decides; the server's field only mirrors it (§5.1).
       let (is_readable, counter) = self.verified_protection(&stored)?;
+      // A change of the group's context is applied by itself; the calendar shows a quiet line.
+      if stored
+        .maybe_group_protection
+        .is_some_and(|held| held.counter < counter)
+      {
+        stored.maybe_protection_notice = Some(ProtectionNoticeView {
+          is_readable,
+          maybe_changed_by: self.calendar_protection_changer(stored.server.id, counter)?,
+          at_ms: self.now_ms(),
+        });
+      }
       stored.maybe_group_protection = Some(SeenSwitch { counter, is_readable });
     }
     calendar_store::put_calendar(&self.store, &stored)?;
@@ -1183,13 +1205,38 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
 
   /// Checks a personal calendar's protection record and keeps the highest verified switch (never
   /// lowered: a rolled-back or forked record is refused, §5.1).
+  /// Takes a personal calendar's protection switch (docs/calendar.md §5.1): the newest one the
+  /// user's devices verified (account data, which a link carries device to device) and the record
+  /// the server lists, if one of the owner's listed devices signed it and its counter is above what
+  /// this device knows. A device that already followed the calendar, was linked, or is the
+  /// account's first applies it by itself, with a quiet line; only a device restored from a backup
+  /// alone that first sees the calendar readable asks once (`ServerReadableUnconfirmed`).
   async fn check_protection_record(&mut self, calendar: &mut StoredCalendar) -> Result<(), CoreError> {
-    let Some(record) = calendar.server.maybe_protection_record.clone() else {
-      return Ok(());
-    };
     if calendar.server.kind != CalendarKind::Personal {
       return Ok(());
     }
+    let calendar_key = calendar.server.id.to_string();
+    let is_restored_alone = self.is_restored_without_link()?;
+    let is_followed = calendar.maybe_seen_switch.is_some() || !is_restored_alone;
+    // The user's devices' newest: never take a lower one, whatever the server lists.
+    if let Some(floor) = self.account_data().calendar_protection(&calendar_key).cloned()
+      && calendar
+        .maybe_seen_switch
+        .is_none_or(|seen| seen.counter < floor.counter)
+    {
+      self.apply_protection(calendar, floor.counter, floor.is_readable, is_followed);
+    }
+    // Counter 0 is the encrypted start every calendar has: the baseline a later switch counts from
+    // (it then shows its quiet line).
+    if calendar.maybe_seen_switch.is_none() && calendar.server.protection_counter == 0 {
+      calendar.maybe_seen_switch = Some(SeenSwitch {
+        counter: 0,
+        is_readable: false,
+      });
+    }
+    let Some(record) = calendar.server.maybe_protection_record.clone() else {
+      return Ok(());
+    };
     let switch = match SignedProtectionSwitch::from_bytes(record.as_slice()) {
       Ok(switch) => switch,
       Err(error) => {
@@ -1229,10 +1276,18 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     });
     match accept_protection_switch(&verified, maybe_seen) {
       Ok(ProtectionAdvance::Newer) => {
-        calendar.maybe_seen_switch = Some(SeenSwitch {
-          counter: verified.counter,
-          is_readable: verified.protection == CryptoProtection::ServerReadable,
-        });
+        let is_readable = verified.protection == CryptoProtection::ServerReadable;
+        let is_followed = calendar.maybe_seen_switch.is_some() || !is_restored_alone;
+        self.apply_protection(calendar, verified.counter, is_readable, is_followed);
+        self.update_account_data(|data, _| {
+          data.note_calendar_protection(
+            &calendar_key,
+            CalendarProtectionFloor {
+              counter: verified.counter,
+              is_readable,
+            },
+          )
+        })?;
       },
       Ok(ProtectionAdvance::Same) => {},
       Err(error) => {
@@ -1240,6 +1295,29 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       },
     }
     Ok(())
+  }
+
+  /// Takes a newer protection switch. Applied by itself (`is_followed`): readable goes up without a
+  /// question, and a device that held an earlier state shows a quiet line about it.
+  fn apply_protection(
+    &self,
+    calendar: &mut StoredCalendar,
+    counter: u64,
+    is_readable: bool,
+    is_followed: bool,
+  ) {
+    let had_state = calendar.maybe_seen_switch.is_some();
+    calendar.maybe_seen_switch = Some(SeenSwitch { counter, is_readable });
+    if is_readable && is_followed {
+      calendar.maybe_confirmed_readable = Some(counter);
+    }
+    if had_state && is_followed {
+      calendar.maybe_protection_notice = Some(ProtectionNoticeView {
+        is_readable,
+        maybe_changed_by: None,
+        at_ms: self.now_ms(),
+      });
+    }
   }
 
   async fn switch_personal_protection(
@@ -1281,6 +1359,11 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       calendar.maybe_confirmed_readable = Some(counter);
     }
     calendar_store::put_calendar(&self.store, &calendar)?;
+    // The user's other devices (and a device linked later) take it as the newest.
+    let calendar_key = calendar.server.id.to_string();
+    self.update_account_data(|data, _| {
+      data.note_calendar_protection(&calendar_key, CalendarProtectionFloor { counter, is_readable })
+    })?;
     Ok(ProtectionSwitchOutcome::Switched)
   }
 

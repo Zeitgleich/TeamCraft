@@ -1855,6 +1855,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         }
         self.note_member_changes(conversation, &before, &update)?;
         self.note_space_member_changes(conversation, &update)?;
+        self.note_calendar_protection_changes(&update)?;
         // Never silent (admin.md §2.4): told from the commit just verified, not from a message.
         let after = self.group_or_error(conversation)?.members()?;
         self.note_admin_joins(

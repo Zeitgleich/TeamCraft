@@ -12,13 +12,11 @@ use teamcraft_client_api::calendar::view::{
   AuthorMark, CalendarRange, DraftTiming, EditScope, EntryDraft, EntryKindView, EntryRef, ProtectionView,
   RangeLayout, RangeQuery, ReminderAction, ShowAsView, WriteState,
 };
-use teamcraft_core::api::ServerApi as _;
 use teamcraft_core::api::fake::FakeServer;
-use teamcraft_core::client::ProtectionSwitchOutcome;
 use teamcraft_core::store::MemoryStore;
 use teamcraft_core::ui_backend::CoreChatBackend;
 use teamcraft_core::workspace::RosterRole;
-use teamcraft_proto::{CalendarEventId, CalendarId, CalendarPayload, ListCalendarObjectsQuery};
+use teamcraft_proto::{CalendarEventId, CalendarId};
 
 use crate::common::{self, Peer, TestClient, settle};
 
@@ -190,59 +188,6 @@ async fn an_expired_token_lists_the_calendar_again() {
     .collect();
   titles.sort();
   assert_eq!(titles, vec!["Second".to_owned(), "Third".to_owned()]);
-}
-
-#[tokio::test]
-async fn plaintext_goes_up_only_after_this_device_confirmed() {
-  let server = FakeServer::new();
-  let mut alice = Peer::enroll(&server, "Alice").await;
-  let calendar = default_calendar(&mut alice).await;
-  let entry = new_entry(calendar);
-  alice
-    .client
-    .save_calendar_entry(&entry, EditScope::Series, &event("Gym", "07:00", "08:00"))
-    .unwrap();
-  alice.client.flush_calendar_outbox().await.unwrap();
-  let (mut phone, phone_store) = linked(&mut alice).await;
-  phone.sync_calendars(true).await.unwrap();
-
-  assert_eq!(
-    alice
-      .client
-      .switch_calendar_protection(calendar, true)
-      .await
-      .unwrap(),
-    ProtectionSwitchOutcome::Switched
-  );
-  alice.client.flush_calendar_outbox().await.unwrap();
-  let forms = payload_forms(&alice, calendar).await;
-  assert_eq!(forms, vec![true], "the history went up readable");
-
-  // The phone learns of the switch, but uploads nothing readable before its user confirms.
-  phone.sync_calendars(true).await.unwrap();
-  let phone_backend = CoreChatBackend::new(phone_store, phone.user_id(), common::clock());
-  assert_eq!(
-    phone_backend.calendars()[0].protection,
-    ProtectionView::ServerReadableUnconfirmed
-  );
-  let later = new_entry(calendar);
-  phone
-    .save_calendar_entry(&later, EditScope::Series, &event("Run", "18:00", "19:00"))
-    .unwrap();
-  assert_eq!(phone.flush_calendar_outbox().await.unwrap(), 0);
-  assert_eq!(server.calendar(calendar).unwrap().object_count, 1);
-  assert_eq!(
-    week(&phone_backend)
-      .occurrences
-      .iter()
-      .find(|occurrence| occurrence.title == "Run")
-      .unwrap()
-      .write_state,
-    WriteState::NeedsConfirmation
-  );
-  phone.confirm_calendar_readable(calendar).unwrap();
-  assert_eq!(phone.flush_calendar_outbox().await.unwrap(), 1);
-  assert_eq!(payload_forms(&alice, calendar).await, vec![true, true]);
 }
 
 #[tokio::test]
@@ -438,19 +383,6 @@ fn week(backend: &CoreChatBackend<Arc<MemoryStore>>) -> CalendarRange {
     layout: RangeLayout::Agenda,
     calendars: Vec::new(),
   })
-}
-
-/// Whether each live object on the server is plaintext.
-async fn payload_forms(peer: &Peer, calendar: CalendarId) -> Vec<bool> {
-  peer
-    .api
-    .list_calendar_objects(calendar, &ListCalendarObjectsQuery::default())
-    .await
-    .unwrap()
-    .objects
-    .into_iter()
-    .map(|object| matches!(object.maybe_payload, Some(CalendarPayload::Plain { .. })))
-    .collect()
 }
 
 fn ms(text: &str) -> i64 {

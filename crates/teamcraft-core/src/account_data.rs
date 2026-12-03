@@ -136,6 +136,18 @@ pub struct AccountData {
   /// device puts it back.
   #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
   pub calendar_reminders: BTreeMap<String, Stamped<CalendarReminderNote>>,
+  /// The newest protection switch of each personal calendar the user's devices verified
+  /// (docs/calendar.md §5.1), by calendar ID, merged by counter. It travels with the key bag, also
+  /// device to device in a link, so a linked device knows the true latest state without asking.
+  #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+  pub calendar_protections: BTreeMap<String, CalendarProtectionFloor>,
+}
+
+/// A personal calendar's newest verified protection switch, as the user's devices hold it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CalendarProtectionFloor {
+  pub counter: u64,
+  pub is_readable: bool,
 }
 
 /// What the user decided about calendar reminders on one of their devices.
@@ -324,6 +336,9 @@ impl AccountData {
     merge_map(&mut self.pins, &other.pins);
     merge_map(&mut self.backgrounds, &other.backgrounds);
     merge_map(&mut self.calendar_reminders, &other.calendar_reminders);
+    for (calendar, theirs) in &other.calendar_protections {
+      self.note_calendar_protection(calendar, theirs.clone());
+    }
     for (key, theirs) in &other.pruned_senders {
       let entry = self.pruned_senders.entry(key.clone()).or_insert(*theirs);
       entry.left_at_ms = entry.left_at_ms.max(theirs.left_at_ms);
@@ -499,6 +514,24 @@ impl AccountData {
       return false;
     }
     entry.maybe_back_at_ms = Some(back_at_ms);
+    true
+  }
+
+  /// The newest verified protection switch of a personal calendar the user's devices hold.
+  pub fn calendar_protection(&self, calendar: &str) -> Option<&CalendarProtectionFloor> {
+    self.calendar_protections.get(calendar)
+  }
+
+  /// Keeps a verified switch if it is newer than the one held; returns whether it was.
+  pub fn note_calendar_protection(&mut self, calendar: &str, floor: CalendarProtectionFloor) -> bool {
+    if self
+      .calendar_protections
+      .get(calendar)
+      .is_some_and(|held| held.counter >= floor.counter)
+    {
+      return false;
+    }
+    self.calendar_protections.insert(calendar.to_owned(), floor);
     true
   }
 

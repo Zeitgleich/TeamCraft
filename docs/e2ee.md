@@ -5939,6 +5939,18 @@ back like a strict channel's member that can't judge (§4.6.2), since the commit
 twice. Plaintext goes to the server only while the context says `server_readable` **and** the policy in
 force allows it.
 
+**Who confirms a switch** (calendar.md §5.1). Only the device that makes it; the others apply it with
+a quiet line in the calendar (`CalendarView.protection_notice`: the new state and, for a team calendar,
+the signer of the commit). A team calendar follows its epoch. A device applies a personal switch by
+itself when the record carries the next counter and verifies against one of the owner's listed
+devices; a lower counter stays refused. The highest counter and its state also go into the account
+data (`calendar_protections`, merged by the higher counter), so they travel in the key bag of the
+device-linking transfer: a linked device starts from the true latest state, device to device, and
+refuses an older record the server serves. A device restored from a backup without another device
+(`restored_without_link`, recorded at enrollment) only has a key bag the server handed out, possibly an
+older one: the first time it sees a personal calendar readable it asks once
+(`server_readable_unconfirmed`) and uploads no plaintext until the user keeps it readable.
+
 **Membership.** The server makes the group on first need (`PUT /spaces/{id}/members-group`, also when
 a team calendar is created) with every member of the space who isn't a guest, and keeps its list so by
 a trigger on the space's members; the device whose request made it founds the encryption group. The

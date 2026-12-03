@@ -18,7 +18,7 @@ use teamcraft_crypto::calendar::{
   TeamProtectionChange,
 };
 use teamcraft_crypto::mls::{GroupMember, MembershipUpdate, MlsError};
-use teamcraft_proto::{CalendarId, ConversationId, ConversationKind, DeviceId, SpaceId, UserId};
+use teamcraft_proto::{CalendarId, ConversationId, ConversationKind, DeviceId, Id as _, SpaceId, UserId};
 
 use super::Client;
 use super::member_device::GroupInfoOutcome;
@@ -234,6 +234,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         Err(error) => return Err(error.into()),
       };
       if self.post_commit(conversation, output, &[]).await?.is_some() {
+        self.note_calendar_protection_changer(calendar, counter, self.account.user_id)?;
         return Ok(ProtectionCommit::Committed { counter });
       }
       self.sync_mls(conversation).await?;
@@ -400,6 +401,56 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     self.note_member_spans(conversation, &added, &removed, epoch)
   }
 
+  /// Notes who signed a team calendar protection change another member's commit made, for the
+  /// calendar's quiet line.
+  pub(crate) fn note_calendar_protection_changes(
+    &mut self,
+    update: &MembershipUpdate,
+  ) -> Result<(), CoreError> {
+    let Some(signed) = &update.maybe_calendar_protection_change else {
+      return Ok(());
+    };
+    let change = signed.unverified();
+    let calendar = CalendarId::from_snowflake(
+      i64::try_from(change.calendar_id.get())
+        .ok()
+        .and_then(|raw| teamcraft_proto::Snowflake::new(raw).ok())
+        .ok_or_else(|| CoreError::InvalidRequest("a calendar ID out of range".into()))?,
+    );
+    let signer = convert::user_from_crypto(signed.signer_user())?;
+    self.note_calendar_protection_changer(calendar, change.counter, signer)
+  }
+
+  /// Who made a team calendar's protection change at `counter`, if this device noted it.
+  #[cfg(feature = "ui")]
+  pub(crate) fn calendar_protection_changer(
+    &self,
+    calendar: CalendarId,
+    counter: u64,
+  ) -> Result<Option<UserId>, CoreError> {
+    let maybe_noted: Option<ProtectionChanger> =
+      records::get_json(&self.store, Table::AppliedChanges, &changer_key(calendar))?;
+    Ok(
+      maybe_noted
+        .filter(|noted| noted.counter == counter)
+        .map(|noted| noted.user),
+    )
+  }
+
+  fn note_calendar_protection_changer(
+    &self,
+    calendar: CalendarId,
+    counter: u64,
+    user: UserId,
+  ) -> Result<(), CoreError> {
+    records::put_json(
+      &self.store,
+      Table::AppliedChanges,
+      &changer_key(calendar),
+      &ProtectionChanger { counter, user },
+    )
+  }
+
   fn is_space_members_group(&self, conversation: ConversationId) -> Result<bool, CoreError> {
     let maybe_known: Option<teamcraft_proto::ConversationResponse> =
       records::get_json(&self.store, Table::Conversations, &conversation.to_string())?;
@@ -480,6 +531,17 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       &spans,
     )
   }
+}
+
+/// Who made a team calendar's protection change, at which counter.
+#[derive(Serialize, Deserialize)]
+struct ProtectionChanger {
+  counter: u64,
+  user: UserId,
+}
+
+fn changer_key(calendar: CalendarId) -> String {
+  format!("calendar-protection-by/{calendar}")
 }
 
 fn spans_key(conversation: ConversationId) -> String {
