@@ -3172,6 +3172,20 @@ After #2530 a busy channel still cost the phones work it didn't need to:
   manifest names the files (one group held the store 1.8 s), and the thread keeps its copy of the
   index between the paced steps instead of decrypting every file again each minute; it lets it go
   after five idle minutes.
+- **One change-routing layer on the phones.** Android (`core/StoreChanges.kt`) and iOS
+  (`Model/StoreChanges.swift`) turn the core's change counter into scopes: a conversation's
+  numbers, the shared number, or every change for what needs it (the chat list, typing). No view of
+  an open chat reads the raw counter any more; before, every change recomposed the whole chat
+  screen. Android's `core()` no longer takes a lock or parses the ID token on every FFI call.
+- **The open busy channel.** The feed kept the oldest row of its first read as anchor while the chat
+  was open, so in an open log channel each reread grew by every new message until new messages no
+  longer showed. At the newest end a reread now reads the newest page again.
+
+Measured on a OnePlus 5T (debug APK, release core; a local dev server; 30 messages a second into a
+channel of another space while a chat is open; 120 s): full passes of the open chat 1,848 before,
+0 after; Kotlin garbage 12.8 MB/s before, 3.4 MB/s after; an engine-thread probe every 250 ms peaked
+at 330 ms before (one "Engine lane blocked: sync_loop") and 72 ms after. With the log channel itself
+open at 30 messages a second, new messages kept showing.
 
 ### Search on a large workspace (issue #154)
 
