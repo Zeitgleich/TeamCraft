@@ -966,7 +966,8 @@ fn check_sealed(sealed: &SealedCalendarPayload, max_bytes: u64, what: &str) -> R
   Ok(())
 }
 
-/// A personal calendar's details: a plain name (trimmed, as other names) or sealed ones.
+/// A personal calendar's details: a plain name (trimmed, as other names; empty for the apps' own
+/// word) or sealed ones.
 fn personal_details<'a>(
   state: &AppState,
   details: &'a CalendarDetails,
@@ -974,7 +975,9 @@ fn personal_details<'a>(
   match details {
     CalendarDetails::Plain { name, maybe_color } => {
       let max_chars = state.settings.get().limits.max_name_length;
-      if validate_name(name, "calendar name", max_chars)? != *name {
+      // Empty: the apps show their own word for it (the default calendar, §4.1, whose name each
+      // device shows in its language) or keep the real name in sealed details later.
+      if !name.is_empty() && validate_name(name, "calendar name", max_chars)? != *name {
         return Err(ApiError::InvalidRequest(
           "calendar name must not start or end with spaces".into(),
         ));

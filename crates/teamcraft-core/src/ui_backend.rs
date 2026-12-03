@@ -946,6 +946,10 @@ pub struct CoreChatBackend<S> {
   /// The unread rows of conversations whose counts follow the store's journal of writes
   /// ([`EntryNeed::Unread`]): a change costs a read of what it changed (issue #1466).
   live_unread: RefCell<HashMap<ConversationId, LiveUnread>>,
+  /// Whether this backend already asked for the default calendar (§4.1): once per backend, since
+  /// the calendar screens read the calendars on every render and a refused request must not
+  /// repeat at render speed.
+  has_asked_default_calendar: std::cell::Cell<bool>,
   /// When the tallies of followed counts were last handed to the store.
   followed_kept_at: std::cell::Cell<Option<TimestampMs>>,
   /// The feed rows of the conversations read last, kept while their messages don't change.
@@ -1055,6 +1059,7 @@ impl<S: LocalStore> CoreChatBackend<S> {
       maybe_tally_keeper: None,
       entry_need: EntryNeed::Everything,
       live_unread: RefCell::default(),
+      has_asked_default_calendar: std::cell::Cell::new(false),
       followed_kept_at: std::cell::Cell::new(None),
       feeds: RefCell::default(),
       layouts: RefCell::default(),
@@ -3433,8 +3438,10 @@ impl<S: LocalStore> ChatBackend for CoreChatBackend<S> {
 
   fn calendars(&self) -> Vec<teamcraft_client_api::calendar::view::CalendarView> {
     let calendars = self.read(crate::calendar_store::calendar_views(&self.store));
-    if !calendars.iter().any(|calendar| calendar.is_default) {
-      // The first look at the calendars makes the default one (docs/calendar.md §4.1).
+    if !calendars.iter().any(|calendar| calendar.is_default) && !self.has_asked_default_calendar.replace(true)
+    {
+      // The first look at the calendars makes the default one (docs/calendar.md §4.1); asked once
+      // per backend (a failure shows, and the next start asks again).
       self.command(CoreCommand::Calendar(Box::new(
         teamcraft_client_api::calendar::view::CalendarCommand::EnsureDefault,
       )));
