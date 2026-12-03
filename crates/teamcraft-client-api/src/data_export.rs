@@ -47,6 +47,9 @@ pub struct DataExportLabels {
   pub manifest_text: String,
   /// "Made on {date}": the UI leaves `{date}` in, the core puts the date there.
   pub made_on: String,
+  /// The name of the default personal calendar, whose name the server holds empty ("Calendar").
+  #[serde(default)]
+  pub default_calendar_name: String,
 }
 
 /// The one request of `core_data_export`.
@@ -83,6 +86,8 @@ pub enum DataExportPhase {
   Messages,
   /// Downloading and decrypting the user's files.
   Files,
+  /// Writing the user's calendars as iCalendar files (docs/calendar.md §9.2).
+  Calendars,
   /// The index and the manifest.
   Finishing,
 }
@@ -177,6 +182,8 @@ impl DataExportProgress {
     match self.maybe_phase? {
       DataExportPhase::Account => Some(0.0),
       DataExportPhase::Finishing => Some(0.99),
+      // After every conversation, before the index.
+      DataExportPhase::Calendars => Some(0.98),
       DataExportPhase::History | DataExportPhase::Messages | DataExportPhase::Files if total == 0 => {
         Some(0.98)
       },

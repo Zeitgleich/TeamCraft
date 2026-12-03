@@ -132,6 +132,68 @@ async fn the_own_scope_holds_only_what_the_user_wrote() {
 }
 
 #[tokio::test]
+async fn every_calendar_goes_in_as_one_icalendar_file() {
+  let server = FakeServer::new();
+  let mut alice = Peer::enroll(&server, "Alice").await;
+  alice.client.ensure_default_calendar().await.unwrap();
+  let calendar = teamcraft_core::calendar_store::calendars(&alice.store)
+    .unwrap()
+    .into_iter()
+    .find(|calendar| calendar.server.is_default)
+    .unwrap()
+    .server
+    .id;
+  let entry = teamcraft_client_api::calendar::view::EntryRef {
+    calendar_id: calendar,
+    event_id: teamcraft_proto::CalendarEventId::random(),
+    maybe_recurrence_key: None,
+  };
+  let draft = teamcraft_client_api::calendar::view::EntryDraft {
+    kind: teamcraft_client_api::calendar::view::EntryKindView::Event,
+    title: "Dentist".into(),
+    maybe_timing: Some(teamcraft_client_api::calendar::view::DraftTiming::Timed {
+      start: "2027-01-20T09:00".into(),
+      end: "2027-01-20T10:00".into(),
+      maybe_zone: Some("UTC".into()),
+    }),
+    maybe_location: None,
+    maybe_description: None,
+    maybe_color: None,
+    maybe_due: None,
+    priority: 0,
+    is_done: false,
+    assignees: Vec::new(),
+    show_as: teamcraft_client_api::calendar::view::ShowAsView::Busy,
+    reminder_minutes: Vec::new(),
+    maybe_rule: None,
+    maybe_meeting: None,
+  };
+  alice
+    .client
+    .save_calendar_entry(
+      &entry,
+      teamcraft_client_api::calendar::view::EditScope::Series,
+      &draft,
+    )
+    .unwrap();
+  alice.client.flush_calendar_outbox().await.unwrap();
+
+  let archive = export(&mut alice, DataExportOptions::default()).await;
+
+  let path = format!("teamcraft-export/calendars/{calendar}-Calendar.ics");
+  let text = archive.text(&path);
+  assert!(text.starts_with("BEGIN:VCALENDAR\r\n"));
+  assert!(
+    text.contains("X-WR-CALNAME:Calendar\r\n"),
+    "the default calendar is named by the label"
+  );
+  assert!(text.contains("SUMMARY:Dentist\r\n"));
+  assert_eq!(text.matches("BEGIN:VEVENT").count(), 1);
+  let manifest = archive.json("teamcraft-export/manifest.json");
+  assert_eq!(manifest["counts"]["calendars"], 1);
+}
+
+#[tokio::test]
 async fn a_network_failure_waits_and_the_export_goes_on() {
   let (server, mut alice, mut bob, channel) = bob_joins_a_busy_channel().await;
   settle(&mut [&mut alice, &mut bob]).await;
@@ -296,6 +358,7 @@ fn labels() -> DataExportLabels {
     language: "en".into(),
     title: "Your TeamCraft data".into(),
     made_on: "Made on {date}".into(),
+    default_calendar_name: "Calendar".into(),
     ..DataExportLabels::default()
   }
 }

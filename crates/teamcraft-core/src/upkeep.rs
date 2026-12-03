@@ -347,6 +347,10 @@ impl Upkeep {
         },
       }
     }
+    // docs/calendar.md §9.2: once a day, the entries the signed retention lets go join the outbox.
+    if let Err(error) = client.prune_expired_calendar_entries() {
+      tracing::debug!(%error, "calendar retention waits");
+    }
     if client.has_due_calendar_writes().unwrap_or(false) {
       match client.flush_calendar_outbox().await {
         Ok(taken) => is_changed |= taken > 0,

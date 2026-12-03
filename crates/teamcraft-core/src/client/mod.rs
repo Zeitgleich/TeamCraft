@@ -17,6 +17,8 @@ pub mod bug_reports;
 #[cfg(feature = "ui")]
 mod calendar_anchors;
 #[cfg(feature = "ui")]
+mod calendar_retention;
+#[cfg(feature = "ui")]
 mod calendar_writes;
 #[cfg(feature = "ui")]
 mod calendars;
