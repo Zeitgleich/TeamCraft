@@ -950,6 +950,7 @@ mod tests {
           BTreeSet::from([
             "database_check",
             "email_digest",
+            "email_reminders",
             "guest_expiry",
             "key_package_pruning",
             "meeting_notices",

@@ -38,6 +38,7 @@ mod device_gaps;
 mod directory;
 mod dpop;
 mod dpop_clients;
+mod email_reminders;
 mod first_sight;
 mod free_busy;
 mod gateway;
