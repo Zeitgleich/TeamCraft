@@ -5,7 +5,8 @@
 
 .calendar-view {
   --cal-hour-h: 48px;
-  --cal-gutter-w: 56px;
+  --cal-gutter-w: 64px;
+  container: cal / inline-size;
   --cal-color: var(--accent);
   flex: 1;
   min-width: 0;
@@ -15,9 +16,15 @@
 }
 
 .cal-header {
-  flex-wrap: wrap;
-  row-gap: var(--space-2);
-  padding-block: var(--space-2);
+  flex-wrap: nowrap;
+  gap: var(--space-2);
+}
+
+/* A full-width tool like the chat, not a centred page: the chat header's size and edge. */
+.page-view .cal-header {
+  min-height: 52px;
+  padding-inline: 16px 12px;
+  border-bottom-color: var(--border);
 }
 
 .cal-nav,
@@ -27,10 +34,20 @@
   gap: var(--space-1);
 }
 
+.cal-nav {
+  min-width: 0;
+}
+
 .cal-actions {
-  flex-wrap: wrap;
-  justify-content: flex-end;
+  flex: none;
   gap: var(--space-2);
+}
+
+/* The buttons beside New meeting lose their words before anything wraps: one header row. */
+@container cal (max-width: 1180px) {
+  .cal-actions .cal-label-wide {
+    display: none;
+  }
 }
 
 .cal-range-btn {
@@ -45,10 +62,16 @@
 }
 
 .cal-range {
+  overflow: hidden;
   font-size: var(--text-lg);
   font-weight: var(--weight-semibold);
   letter-spacing: var(--tracking-lg);
+  text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.cal-range-btn {
+  min-width: 0;
 }
 
 @media (hover: hover) {
@@ -174,6 +197,9 @@
   display: grid;
   grid-template-columns: var(--cal-gutter-w) repeat(var(--cal-days), minmax(0, 1fr));
   border-bottom: 1px solid var(--border);
+  /* The same gutter as the scrolling hours below, so the day columns line up with theirs. */
+  overflow-y: hidden;
+  scrollbar-gutter: stable;
 }
 
 .cal-gutter {
@@ -190,10 +216,11 @@
 
 .cal-day-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: center;
   gap: var(--space-1);
   padding: var(--space-2) var(--space-1);
+  border-left: 1px solid var(--border);
   color: var(--text-muted);
   font-size: var(--text-sm);
 }
@@ -225,6 +252,9 @@
 
 .cal-allday-label {
   align-self: center;
+  padding-top: 0;
+  font-size: var(--text-2xs);
+  overflow-wrap: anywhere;
 }
 
 .cal-allday-cell {
@@ -301,6 +331,7 @@
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
 
 .cal-timed {
@@ -335,14 +366,24 @@
   touch-action: pan-y;
 }
 
-/* Off hours are shaded; the working hours sit on the surface. Hour lines are the background. */
+/* Off hours are shaded; the working hours sit on the surface. The hour lines (solid) and half
+   hours (dotted) lie over both, under the events. */
 .cal-col {
   position: relative;
   border-left: 1px solid var(--border);
-  background:
-    repeating-linear-gradient(to bottom, transparent 0, transparent calc(var(--cal-hour-h) - 1px), var(--border) calc(var(--cal-hour-h) - 1px), var(--border) var(--cal-hour-h)),
-    var(--surface-2);
+  background: var(--surface-2);
   outline: none;
+}
+
+.cal-col::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background:
+    repeating-linear-gradient(to bottom, transparent 0 calc(var(--cal-hour-h) - 1px), var(--border) calc(var(--cal-hour-h) - 1px) var(--cal-hour-h)),
+    repeating-linear-gradient(to bottom, transparent 0 calc(var(--cal-hour-h) / 2 - 1px), color-mix(in srgb, var(--border) 45%, transparent) calc(var(--cal-hour-h) / 2 - 1px) calc(var(--cal-hour-h) / 2));
+  pointer-events: none;
 }
 
 .cal-col:focus-visible {
@@ -355,7 +396,6 @@
   top: calc(var(--cal-work-start) / 60 * var(--cal-hour-h));
   height: calc((var(--cal-work-end) - var(--cal-work-start)) / 60 * var(--cal-hour-h));
   background: var(--surface);
-  opacity: 0.85;
   pointer-events: none;
 }
 
@@ -369,6 +409,7 @@
 
 .cal-event {
   position: absolute;
+  z-index: 2;
   top: calc(var(--cal-start) / 60 * var(--cal-hour-h) + 1px);
   height: max(20px, calc((var(--cal-end) - var(--cal-start)) / 60 * var(--cal-hour-h) - 2px));
   left: calc(var(--cal-col) / var(--cal-cols) * 100% + 2px);
@@ -459,6 +500,7 @@
 
 .cal-now {
   position: absolute;
+  z-index: 3;
   inset-inline: 0;
   top: calc(var(--cal-now) / 60 * var(--cal-hour-h));
   height: 2px;
@@ -479,6 +521,7 @@
 
 .cal-ghost {
   position: absolute;
+  z-index: 2;
   inset-inline: 2px;
   top: calc(var(--cal-start) / 60 * var(--cal-hour-h));
   height: calc((var(--cal-end) - var(--cal-start)) / 60 * var(--cal-hour-h));
@@ -724,8 +767,29 @@
   box-shadow: var(--dialog-shadow);
 }
 
+.cal-quick-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: calc(var(--space-1) * -1) calc(var(--space-2) * -1) var(--space-1) 0;
+}
+
+.cal-quick-head h2 {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+}
+
 .cal-quick-title {
   font-size: var(--text-md);
+}
+
+.cal-quick .field {
+  margin-top: var(--space-1);
+}
+
+.cal-quick-actions {
+  margin-top: var(--space-2);
 }
 
 .cal-quick-when {
@@ -1006,8 +1070,11 @@
   gap: var(--space-2);
 }
 
-.cal-list-add {
-  width: 100%;
+/* Sidebar rows keep the sidebar's own width and inset (`.sb-item`). */
+.cal-list-add .sb-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* ---- Narrow widths ---- */
@@ -1081,6 +1148,7 @@
 .cal-busy-layer {
   position: absolute;
   inset: 0;
+  z-index: 1;
   pointer-events: none;
 }
 

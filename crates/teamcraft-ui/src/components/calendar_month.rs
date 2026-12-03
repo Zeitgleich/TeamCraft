@@ -528,7 +528,12 @@ pub fn QuickCreateCard(draft: EntryDraft) -> impl IntoView {
           }
         }
       >
-        <h2 id="cal-quick-title" class="visually-hidden">{move || i18n.t("calendar-new-event")}</h2>
+        <header class="cal-quick-head">
+          <h2 id="cal-quick-title">{move || i18n.t("calendar-new-event")}</h2>
+          <button type="button" class="icon-btn" aria-label=move || i18n.t("close") title=move || i18n.t("close") on:click=move |_| ctx.quick.set(None)>
+            <Icon name=IconName::Close />
+          </button>
+        </header>
         <label class="visually-hidden" for="cal-quick-name">{move || i18n.t("calendar-field-title")}</label>
         <input
           id="cal-quick-name"
@@ -557,7 +562,7 @@ pub fn QuickCreateCard(draft: EntryDraft) -> impl IntoView {
           <span>{move || i18n.t("calendar-make-meeting")}</span>
         </label>
         <div class="cal-quick-actions">
-          <button type="button" class="btn" on:click=more>{move || i18n.t("calendar-more-options")}</button>
+          <button type="button" class="btn btn-quiet" on:click=more>{move || i18n.t("calendar-more-options")}</button>
           <span class="grow"></span>
           <button type="submit" class="btn btn-primary" prop:disabled=move || pending.is_pending()>
             {move || i18n.t("calendar-save")}

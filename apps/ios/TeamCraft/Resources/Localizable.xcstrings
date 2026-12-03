@@ -29162,13 +29162,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Readable by the server"
+            "value": "Usable in other apps"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Für den Server lesbar"
+            "value": "In anderen Apps nutzbar"
           }
         }
       }
@@ -29178,13 +29178,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Keep it readable"
+            "value": "Keep sharing"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Lesbar lassen"
+            "value": "Freigabe behalten"
           }
         }
       }
@@ -29194,13 +29194,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Readable by the server (CalDAV). This device was restored from a backup and can't confirm on its own that this is still your latest choice."
+            "value": "This calendar is shared with other calendar apps. This device was restored from a backup and can't check on its own whether that is still wanted."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Für den Server lesbar (CalDAV). Dieses Gerät wurde aus einer Sicherung wiederhergestellt und kann allein nicht bestätigen, dass das noch deine aktuelle Wahl ist."
+            "value": "Dieser Kalender ist für andere Kalender-Apps freigegeben. Dieses Gerät wurde aus einer Sicherung wiederhergestellt und kann nicht selbst prüfen, ob das noch so gewollt ist."
           }
         }
       }
@@ -29210,13 +29210,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Keep this calendar readable?"
+            "value": "Keep sharing with other apps?"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Diesen Kalender lesbar lassen?"
+            "value": "Freigabe für andere Apps behalten?"
           }
         }
       }
@@ -29226,13 +29226,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Keep readable"
+            "value": "Keep sharing"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Lesbar lassen"
+            "value": "Freigabe behalten"
           }
         }
       }
@@ -31066,13 +31066,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Confirm that %@ stays readable by the server: it can then read and change it, and its whole history goes up readable."
+            "value": "“%@” stays usable in other calendar apps. For that the server reads the calendar too and could also change it."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bestätige, dass %@ für den Server lesbar bleibt: Er kann ihn dann lesen und ändern, und sein ganzer Verlauf wird lesbar hochgeladen."
+            "value": "„%@“ bleibt in anderen Kalender-Apps nutzbar. Der Server liest den Kalender dafür mit und könnte ihn auch ändern."
           }
         }
       }
@@ -31082,13 +31082,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@ made this calendar readable by the server for CalDAV."
+            "value": "%@ also uses this calendar in other calendar apps."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@ hat diesen Kalender für CalDAV für den Server lesbar gemacht."
+            "value": "%@ nutzt diesen Kalender auch in anderen Kalender-Apps."
           }
         }
       }
@@ -31098,13 +31098,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@ made this calendar end-to-end encrypted again."
+            "value": "%@ stopped using this calendar in other apps."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@ hat diesen Kalender wieder Ende-zu-Ende-verschlüsselt."
+            "value": "%@ nutzt diesen Kalender nicht mehr in anderen Apps."
           }
         }
       }
@@ -31114,13 +31114,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Made readable by the server for CalDAV on another of your devices."
+            "value": "Shared with other calendar apps on another of your devices."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Auf einem anderen deiner Geräte für CalDAV für den Server lesbar gemacht."
+            "value": "Auf einem anderen deiner Geräte für andere Kalender-Apps freigegeben."
           }
         }
       }
@@ -31130,13 +31130,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Made end-to-end encrypted again on another of your devices."
+            "value": "Stopped sharing with other apps on another of your devices."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Auf einem anderen deiner Geräte wieder Ende-zu-Ende-verschlüsselt."
+            "value": "Auf einem anderen deiner Geräte die Freigabe für andere Apps beendet."
           }
         }
       }
@@ -32762,13 +32762,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Left out: end-to-end encrypted, and only their owner can make them readable"
+            "value": "Not included: only those who manage the calendar can share it with other apps."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Nicht dabei: Ende-zu-Ende-verschlüsselt, und nur wem der Kalender gehört, kann ihn lesbar machen"
+            "value": "Nicht dabei: Nur wer den Kalender verwaltet, kann ihn für andere Apps freigeben."
           }
         }
       }
@@ -33226,13 +33226,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Calendar apps need the server to read “%@”. It will be readable by the server from now on."
+            "value": "So calendar apps can show “%@”, the server reads the calendar from now on and could also change it."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Damit Kalender-Apps „%@“ nutzen können, muss der Server ihn lesen können. Er ist ab jetzt für den Server lesbar."
+            "value": "Damit Kalender-Apps „%@“ zeigen können, liest der Server den Kalender ab jetzt mit und könnte ihn auch ändern."
           }
         }
       }
@@ -33242,13 +33242,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Make readable and continue"
+            "value": "Share and continue"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Lesbar machen und fortfahren"
+            "value": "Freigeben und fortfahren"
           }
         }
       }
@@ -33274,13 +33274,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Readable by the server"
+            "value": "Share with other apps"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Für den Server lesbar"
+            "value": "Für andere Apps freigeben"
           }
         }
       }
@@ -33386,13 +33386,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Encrypted end to end now; made readable by the server for calendar apps when you continue"
+            "value": "Shared with other calendar apps when you continue:"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Jetzt Ende-zu-Ende-verschlüsselt; wird beim Fortfahren für Kalender-Apps vom Server lesbar"
+            "value": "Wird beim Fortfahren für andere Kalender-Apps freigegeben:"
           }
         }
       }
@@ -33402,13 +33402,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Making the calendars readable…"
+            "value": "Sharing the calendars…"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Die Kalender werden lesbar gemacht …"
+            "value": "Die Kalender werden freigegeben …"
           }
         }
       }
@@ -33466,13 +33466,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Encrypt again…"
+            "value": "Stop using in other apps…"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Wieder verschlüsseln …"
+            "value": "Nicht mehr in anderen Apps nutzen …"
           }
         }
       }
@@ -33482,13 +33482,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Encrypt"
+            "value": "Stop using"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Verschlüsseln"
+            "value": "Nicht mehr nutzen"
           }
         }
       }
@@ -33498,13 +33498,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The readable copy on the server is deleted. Copies CalDAV apps already fetched stay with them."
+            "value": "Connected calendar apps get no more changes, and the server can no longer read the calendar. What the apps already loaded stays with them."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Die lesbare Kopie auf dem Server wird gelöscht. Kopien, die CalDAV-Apps schon abgerufen haben, bleiben bei ihnen."
+            "value": "Verbundene Kalender-Apps bekommen keine Änderungen mehr, und der Server kann den Kalender nicht mehr lesen. Was die Apps schon geladen haben, bleibt dort."
           }
         }
       }
@@ -33514,13 +33514,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Encrypt this calendar end to end again?"
+            "value": "Stop using this calendar in other apps?"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Diesen Kalender wieder Ende-zu-Ende verschlüsseln?"
+            "value": "Diesen Kalender nicht mehr in anderen Apps nutzen?"
           }
         }
       }
@@ -33674,13 +33674,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The server can then read and change it, and its whole history is uploaded readable, not only new entries. Entries that CalDAV apps write aren't signed by a member; they are marked."
+            "value": "So other calendar apps can show it, the server then reads this calendar too and could also change it. That covers all earlier entries as well. What another app adds is marked."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Der Server kann ihn dann lesen und ändern, und sein ganzer Verlauf wird lesbar hochgeladen, nicht nur neue Einträge. Einträge, die CalDAV-Apps schreiben, sind von keinem Mitglied signiert; sie werden markiert."
+            "value": "Damit andere Kalender-Apps ihn zeigen können, liest der Server diesen Kalender dann mit und könnte ihn auch ändern. Das gilt auch für alle bisherigen Einträge. Was eine andere App einträgt, wird markiert."
           }
         }
       }

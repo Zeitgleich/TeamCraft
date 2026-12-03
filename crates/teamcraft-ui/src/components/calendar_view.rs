@@ -398,13 +398,13 @@ fn CalendarHeader(shown: Memo<ShownDays>) -> impl IntoView {
         <ViewMenu />
         <button
           type="button"
-          class="icon-btn"
+          class="btn"
           aria-pressed=move || ctx.is_tasks_open.get().to_string()
-          aria-label=move || i18n.t("calendar-tasks")
           title=move || i18n.t("calendar-tasks")
           on:click=move |_| ctx.is_tasks_open.update(|open| *open = !*open)
         >
-          <Icon name=IconName::Check />
+          <Icon name=IconName::List />
+          <span class="cal-label-wide">{move || i18n.t("calendar-tasks")}</span>
         </button>
         <Show when=move || can_meet fallback=|| ()>
           <JoinByLink />
@@ -626,6 +626,7 @@ fn JoinByLink() -> impl IntoView {
         class="btn"
         aria-haspopup="dialog"
         aria-expanded=move || is_open.get().to_string()
+        title=move || i18n.t("calendar-join-link")
         on:click=move |_| is_open.update(|open| *open = !*open)
       >
         <Icon name=IconName::Link />

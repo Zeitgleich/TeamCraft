@@ -185,9 +185,12 @@ pub fn CalendarEditor(open: EditorOpen) -> impl IntoView {
     form.set(Some(filled));
   });
 
+  // Only whether the form is there decides what the dialog draws: tracking the whole form would
+  // rebuild the body on every edit, and the body's own first edits would rebuild it forever.
+  let has_form = Memo::new(move |_| form.with(Option::is_some));
   view! {
     <Modal labelled_by="cal-editor-title" class="modal-wide cal-editor-modal">
-      {move || match form.get().is_some() {
+      {move || match has_form.get() {
         true => view! {
           <EditorBody
             form=form

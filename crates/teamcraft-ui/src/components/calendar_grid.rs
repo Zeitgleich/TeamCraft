@@ -27,6 +27,8 @@ use crate::i18n::use_i18n;
 use crate::state::{AppState, use_app_state};
 
 /// Pixels a pointer moves before a press on an event becomes a drag.
+/// Room above the first shown hour for its label, which sits centred on the hour line.
+const LABEL_ROOM_PX: f64 = 10.0;
 const DRAG_THRESHOLD_PX: f64 = 4.0;
 /// Minutes shown above now when the grid scrolls to it.
 const NOW_LEAD_MINUTES: u32 = 60;
@@ -111,7 +113,9 @@ pub fn TimeGrid(shown: Memo<ShownDays>, range: Memo<CalendarRange>) -> impl Into
     request_animation_frame(move || {
       if let Some(element) = scroller.try_get_untracked().flatten() {
         let hour_px = f64::from(element.scroll_height()) / 24.0;
-        element.set_scroll_top((hour_px * f64::from(target) / 60.0) as i32);
+        // A few pixels above the hour, so its label (centred on the line) isn't cut off.
+        let top = (hour_px * f64::from(target) / 60.0 - LABEL_ROOM_PX).max(0.0);
+        element.set_scroll_top(top as i32);
       }
     });
   });

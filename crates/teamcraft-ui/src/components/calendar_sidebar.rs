@@ -38,7 +38,6 @@ enum RowStep {
   Idle,
   Rename,
   Color,
-  ConfirmReadable,
   ConfirmEncrypted,
   ConfirmDelete,
 }
@@ -266,15 +265,6 @@ fn CalendarRow(calendar: CalendarView, settings: Memo<CalendarSettings>) -> impl
         RowStep::Idle => ().into_any(),
         RowStep::Rename => view! { <RenameForm calendar=calendar step=step /> }.into_any(),
         RowStep::Color => view! { <ColorPicker id=id settings=settings step=step is_manager=can_manage /> }.into_any(),
-        RowStep::ConfirmReadable => view! {
-          <Confirm
-            step=step
-            text_keys=&["calendar-readable-question", "calendar-readable-consequences"]
-            confirm_key="calendar-readable-confirm"
-            command=CalendarCommand::SetProtection { calendar: id, is_readable: true }
-          />
-        }
-        .into_any(),
         RowStep::ConfirmEncrypted => view! {
           <Confirm
             step=step
@@ -479,10 +469,9 @@ fn RowMenu(
           })}
           {can_manage.then(|| view! {
             {item(IconName::Compose, "calendar-rename", RowStep::Rename)}
-            {match protection {
-              ProtectionView::Encrypted => item(IconName::Eye, "calendar-make-readable", RowStep::ConfirmReadable).into_any(),
-              _ => item(IconName::Lock, "calendar-make-encrypted", RowStep::ConfirmEncrypted).into_any(),
-            }}
+            // Making it readable is part of "Use in another app…" (§7.2): one way in, with its notice.
+            {(protection != ProtectionView::Encrypted)
+              .then(|| item(IconName::Lock, "calendar-make-encrypted", RowStep::ConfirmEncrypted))}
             {(scope != CalendarScope::Personal).then(|| view! {
               <button
                 type="button"
