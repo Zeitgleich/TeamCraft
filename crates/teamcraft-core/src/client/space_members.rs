@@ -513,6 +513,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         signed_for_epoch: epoch,
         policy_version: workspace.policy_version,
         roster_version: workspace.roster.version,
+        signed_at_ms: u64::try_from(self.now_ms()).unwrap_or(0),
       }
       .sign(&self.account.device, self.account.certificate.clone())
       .map_err(MlsError::from)?,

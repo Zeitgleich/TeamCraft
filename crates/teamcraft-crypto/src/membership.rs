@@ -97,6 +97,14 @@ pub trait MembershipAuthority {
     Standing::Unknown
   }
 
+  /// Whether the user was a member of `scope` the signed roster vouches for as no guest, as of
+  /// `roster_version` (docs/calendar.md §5.1: any such member may make a group calendar readable).
+  /// `Unknown` while the device can't tell: read the roster first; it grants nothing.
+  fn calendar_member(&self, user_id: UserId, scope: CalendarScope, roster_version: u64) -> Standing {
+    let _ = (user_id, scope, roster_version);
+    Standing::Unknown
+  }
+
   /// The signed instance policy's `calendar_caldav` rule with the policy version it is from;
   /// `None` while no verified policy is held, which allows nothing but switching back to encrypted.
   fn calendar_caldav(&self) -> Option<HeldCaldavPolicy> {

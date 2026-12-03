@@ -346,3 +346,53 @@ async fn a_joiner_reads_what_a_team_calendar_held_before() {
   }
   assert_eq!(title_of(&bob, calendar, event), Some("Before".into()));
 }
+
+/// docs/calendar.md §5.1: every member sees who made a group calendar readable and when, from the
+/// group's context (the switching device too), and the mark goes when it is encrypted again.
+#[tokio::test]
+async fn every_member_sees_who_made_a_whole_team_calendar_readable() {
+  let (_server, mut alice, mut bob, mut carol) = workspace_of_three().await;
+  let calendar = whole_team(&mut alice, CalendarEditRule::Everyone).await;
+  join(&mut [&mut alice, &mut bob, &mut carol]).await;
+  assert_eq!(
+    bob
+      .client
+      .switch_calendar_protection(calendar, true)
+      .await
+      .unwrap(),
+    teamcraft_core::client::ProtectionSwitchOutcome::Switched
+  );
+  settle(&mut [&mut alice, &mut bob, &mut carol]).await;
+  alice.client.sync_calendars(true).await.unwrap();
+  bob.client.sync_calendars(true).await.unwrap();
+  for peer in [&alice, &bob] {
+    let readable_by = teamcraft_core::calendar_store::calendar(&peer.store, calendar)
+      .unwrap()
+      .unwrap()
+      .maybe_readable_by
+      .unwrap();
+    assert_eq!(readable_by.user, bob.client.user_id());
+    assert!(readable_by.at_ms > 0);
+  }
+  let notice = teamcraft_core::calendar_store::calendar(&alice.store, calendar)
+    .unwrap()
+    .unwrap()
+    .maybe_protection_notice
+    .unwrap();
+  assert_eq!(notice.maybe_changed_by, Some(bob.client.user_id()));
+
+  bob
+    .client
+    .switch_calendar_protection(calendar, false)
+    .await
+    .unwrap();
+  settle(&mut [&mut alice, &mut bob, &mut carol]).await;
+  alice.client.sync_calendars(true).await.unwrap();
+  assert!(
+    teamcraft_core::calendar_store::calendar(&alice.store, calendar)
+      .unwrap()
+      .unwrap()
+      .maybe_readable_by
+      .is_none()
+  );
+}

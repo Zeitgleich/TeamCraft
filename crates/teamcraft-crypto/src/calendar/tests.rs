@@ -909,11 +909,12 @@ mod protection {
       signed_for_epoch: 4,
       policy_version: 1,
       roster_version: 1,
+      signed_at_ms: 1,
     };
     empty
       .check_change(&change, conversation, CalendarScope::Space { space_id: space }, 5)
       .unwrap();
-    let changed = empty.with_change(&change);
+    let changed = empty.with_change(&change, UserId::new(1));
     assert_eq!(
       TeamCalendarProtections::from_bytes(&changed.to_bytes().unwrap()).unwrap(),
       changed
@@ -978,11 +979,15 @@ mod protection {
           calendar_id: CalendarId::new(2),
           protection: CalendarProtection::Encrypted,
           counter: 1,
+          maybe_readable_by: None,
+          readable_since_ms: 0,
         },
         TeamCalendarProtection {
           calendar_id: CalendarId::new(1),
           protection: CalendarProtection::Encrypted,
           counter: 1,
+          maybe_readable_by: None,
+          readable_since_ms: 0,
         },
       ],
     };

@@ -1385,7 +1385,28 @@ impl ConversationGroup {
     let current = self.calendar_protections()?;
     current.check_change(change, self.conversation_id, scope, self.epoch())?;
     let signer = signed.verify(directory)?.user_id();
-    match authority.calendar_admin(signer, scope, change.roster_version) {
+    // docs/calendar.md §5.1: readable by any member the roster vouches for (and in the group); back
+    // to encrypted by an admin or by the member who made it readable.
+    let is_in_group = self.members()?.iter().any(|member| member.user_id == signer);
+    let as_admin = authority.calendar_admin(signer, scope, change.roster_version);
+    let standing = match change.protection {
+      CalendarProtection::ServerReadable if is_in_group => {
+        match (
+          as_admin,
+          authority.calendar_member(signer, scope, change.roster_version),
+        ) {
+          (Standing::Confirmed, _) | (_, Standing::Confirmed) => Standing::Confirmed,
+          (Standing::Unknown, _) | (_, Standing::Unknown) => Standing::Unknown,
+          _ => Standing::Refused,
+        }
+      },
+      CalendarProtection::Encrypted if current.get(change.calendar_id).maybe_readable_by == Some(signer) => {
+        Standing::Confirmed
+      },
+      CalendarProtection::Encrypted => as_admin,
+      CalendarProtection::ServerReadable => Standing::Refused,
+    };
+    match standing {
       Standing::Confirmed => {},
       Standing::Unknown => return Err(MlsError::CalendarRosterNeeded(signer)),
       Standing::Refused => return Err(MlsError::CalendarProtectionRefused(signer)),
@@ -1411,7 +1432,7 @@ impl ConversationGroup {
     if !is_allowed {
       return Err(MlsError::CalendarProtectionRefused(signer));
     }
-    Ok(current.with_change(change))
+    Ok(current.with_change(change, signer))
   }
 
   /// The anchor of the current context, parsed; a group without one has nothing to change.

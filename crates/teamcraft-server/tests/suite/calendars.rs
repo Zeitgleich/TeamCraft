@@ -167,6 +167,35 @@ mod roles {
     app.stop().await;
   }
 
+  /// docs/calendar.md §5.1: any member mirrors a team calendar's protection switch (the group's
+  /// signed context decides), a guest can't, and the audit log names who did it.
+  #[tokio::test]
+  async fn a_member_mirrors_a_team_calendars_switch_and_it_is_audited() {
+    let app = app!();
+    let scene = scene(&app).await;
+    let calendar = team_calendar(&app, &scene, "encrypted").await;
+    let path = format!("/calendars/{calendar}/protection");
+    let readable = json!({"protection": "server_readable", "counter": 1});
+    assert_eq!(
+      app.put(&scene.gina, &path, readable.clone()).await.status,
+      StatusCode::NOT_FOUND
+    );
+    let switched = app.put(&scene.carol, &path, readable).await;
+    assert_eq!(switched.status, StatusCode::OK, "{}", switched.body);
+    assert_eq!(switched.body["protection"], "server_readable");
+    let carol_id = user_id(&app, &scene.carol).await;
+    let audited: i64 =
+      teamcraft_db::testing::sqlx::query_scalar(teamcraft_db::testing::sqlx::AssertSqlSafe(format!(
+        "SELECT count(*) FROM audit_log WHERE action = 'team_calendar_protection_changed'
+       AND target_id = {calendar} AND actor_user_id = {carol_id}"
+      )))
+      .fetch_one(app.sql_pool())
+      .await
+      .unwrap();
+    assert_eq!(audited, 1);
+    app.stop().await;
+  }
+
   /// The workspace's one members group: every member account, no guest; asked again, the same.
   #[tokio::test]
   async fn the_workspace_has_one_members_group_of_its_member_accounts() {

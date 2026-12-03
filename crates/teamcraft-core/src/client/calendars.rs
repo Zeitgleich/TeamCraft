@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use teamcraft_client_api::calendar::view::CalendarCommand;
 use teamcraft_client_api::calendar::view::{
   AuthorMark, CalendarChangeNotice, CalendarChanges, ColorChange, EntryChange, EntryRef,
-  ProtectionNoticeView, recurrence_key,
+  ProtectionNoticeView, ReadableByView, recurrence_key,
 };
 use teamcraft_crypto::calendar::{
   Authorship, CalendarCryptoError, CalendarKeyRing, CalendarProtection as CryptoProtection, DeviceListing,
@@ -460,6 +460,30 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   /// The protection this device holds for verified, and its counter: a team calendar's from its
   /// members group's context (the server's mirror otherwise, until the group is here: nothing is
   /// sealed or uploaded without the group anyway), a personal calendar's from its switch.
+  /// Who made a group calendar readable and when, as its group's context says; `None` while it is
+  /// encrypted or this device isn't in the group.
+  fn readable_by(&mut self, calendar: &StoredCalendar) -> Result<Option<ReadableByView>, CoreError> {
+    let Some(group) = calendar.server.maybe_conversation_id else {
+      return Ok(None);
+    };
+    if !self.has_group(group)? {
+      return Ok(None);
+    }
+    let held = self
+      .calendar_protections(group)?
+      .get(convert::calendar(calendar.server.id));
+    let Some(user) = held
+      .maybe_readable_by
+      .filter(|_| held.protection == CryptoProtection::ServerReadable)
+    else {
+      return Ok(None);
+    };
+    Ok(Some(ReadableByView {
+      user: convert::user_from_crypto(user)?,
+      at_ms: i64::try_from(held.readable_since_ms).unwrap_or(i64::MAX),
+    }))
+  }
+
   pub(crate) fn verified_protection(&mut self, calendar: &StoredCalendar) -> Result<(bool, u64), CoreError> {
     if calendar.server.kind.is_group() {
       if let Some(group) = calendar.server.maybe_conversation_id
@@ -602,6 +626,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     if stored.server.kind.is_group() {
       // The group's context decides; the server's field only mirrors it (§5.1).
       let (is_readable, counter) = self.verified_protection(&stored)?;
+      stored.maybe_readable_by = self.readable_by(&stored)?;
       // A change of the group's context is applied by itself; the calendar shows a quiet line.
       if stored
         .maybe_group_protection
@@ -609,8 +634,11 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       {
         stored.maybe_protection_notice = Some(ProtectionNoticeView {
           is_readable,
-          maybe_changed_by: self.calendar_protection_changer(stored.server.id, counter)?,
-          at_ms: self.now_ms(),
+          maybe_changed_by: match stored.maybe_readable_by {
+            Some(by) => Some(by.user),
+            None => self.calendar_protection_changer(stored.server.id, counter)?,
+          },
+          at_ms: stored.maybe_readable_by.map_or(self.now_ms(), |by| by.at_ms),
         });
       }
       stored.maybe_group_protection = Some(SeenSwitch { counter, is_readable });

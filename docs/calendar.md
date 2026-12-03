@@ -212,22 +212,25 @@ the VPS. Reasons:
 
 ### 5.1 Who decides the protection
 
-| Calendar      | Who may switch to `ServerReadable` (CalDAV)         | How members learn it                                                                                                                                                      |
-|---------------|-----------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Personal      | The user                                            | Only the user's devices: a confirmation on the device that switches, a quiet line on the others ("Made readable … on another of your devices")                            |
-| Team          | Space admins                                        | A line in the calendar ("Space admin A made this calendar readable by the server for CalDAV access"), a lock badge on the calendar while encrypted, its absence otherwise |
-| Instance rule | Server owners, in the signed policy (admin.md §2.3) | `calendar_caldav`: `allowed` (default, D3), `forbidden`, or `team_calendars_only`                                                                                         |
+| Calendar         | Who may switch to `ServerReadable` (CalDAV)                        | Who may switch back                                             | How members learn it                                                                                                                                                      |
+|------------------|--------------------------------------------------------------------|-----------------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Personal         | The user                                                           | The user                                                        | Only the user's devices: a confirmation on the device that switches, a quiet line on the others ("Made readable … on another of your devices")                            |
+| Team, whole team | Any member the signed roster vouches for as no guest (§4.2, §4.2a) | Workspace owners and admins, or the member who made it readable | A line in the calendar ("A made this calendar readable by the server for CalDAV", with the time), a lock badge while encrypted, its absence otherwise; an audit log entry |
+| Instance rule    | Server owners, in the signed policy (admin.md §2.3)                | –                                                               | `calendar_caldav`: `allowed` (default, D3), `forbidden`, or `team_calendars_only`                                                                                         |
 
 The protection is state the server can't withhold or roll back (crypto review on #2544, points 1, 2, 6):
 
 - **Team calendars:** the protection is part of the MLS group context (a GroupContext extension,
   like the anchor), changed only by a commit. Every member agrees on it per epoch; the server can't
-  keep one device on an older value without forking the group. Apps accept the commit only when its
-  signer is a space admin by the space's signed roster at that epoch *and* the signed instance policy
-  (`calendar_caldav`) allows it; otherwise the commit is refused, not just hidden. *As built (A2):*
-  space admins aren't signed facts (e2ee.md §4.6), so the signer must be a workspace owner or admin
-  of the fresh verified roster; a space admin who isn't one asks one. Lifted once space roles are
-  signed. Plaintext is
+  keep one device on an older value without forking the group. *Product decision:* any member of
+  the group the signed roster vouches for as no guest, judged as of the roster version the change
+  names, may switch it to `ServerReadable`, as far as the signed instance policy (`calendar_caldav`)
+  allows; switching back to `Encrypted` takes a workspace owner or admin of that roster (space
+  admins aren't signed facts, e2ee.md §4.6) or the member who made it readable. Anything else is
+  refused, not just hidden. The context keeps who made it readable and their (signed, shown-only)
+  time, so every member sees it (`CalendarView.readable_by`, the quiet line), and the server's
+  mirror of the switch goes into the audit log under that member. The apps switch a calendar when
+  the user first includes it in a CalDAV link, after a one-time notice (D3's). Plaintext is
   uploaded only while the current epoch says `ServerReadable`.
 - **Personal calendars:** there is no group, so the switch is a record signed by one of the user's
   devices with a monotonic counter. Each device keeps the highest counter it has seen and never

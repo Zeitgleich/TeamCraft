@@ -30,8 +30,8 @@ use teamcraft_client_api::calendar::time::{CalendarTime, named};
 use teamcraft_client_api::calendar::view::{
   AuthorMark, CalendarChangeNotice, CalendarRange, CalendarScope, CalendarSyncState, CalendarView,
   ConflictNotice, DayColumn, EntryDetailsView, EntryKindView, EntryRef, MonthChipView, OccurrenceView,
-  ProtectionNoticeView, ProtectionView, RangeLayout, RangeQuery, ReminderView, TimedPlacement, WeekRowView,
-  WriteFailure, WriteState, draft_of, recurrence_key, show_as_view,
+  ProtectionNoticeView, ProtectionView, RangeLayout, RangeQuery, ReadableByView, ReminderView,
+  TimedPlacement, WeekRowView, WriteFailure, WriteState, draft_of, recurrence_key, show_as_view,
 };
 use teamcraft_proto::{
   Base64Bytes, CalendarDetails, CalendarEditRule, CalendarEntryKind, CalendarEventId, CalendarId,
@@ -126,6 +126,10 @@ pub struct StoredCalendar {
     skip_serializing_if = "Option::is_none"
   )]
   pub maybe_protection_notice: Option<ProtectionNoticeView>,
+  /// While a team or whole-team calendar is readable: who made it so and when, from the group's
+  /// context (docs/calendar.md §5.1).
+  #[serde(rename = "readable_by", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_readable_by: Option<ReadableByView>,
 }
 
 /// This device's user as an editor of a calendar with an edit rule.
@@ -306,6 +310,7 @@ impl StoredCalendar {
       is_waiting_for_access: false,
       is_reading_news: false,
       maybe_protection_notice: None,
+      maybe_readable_by: None,
     }
   }
 
@@ -678,6 +683,7 @@ pub fn calendar_views(store: &impl LocalStore) -> Result<Vec<CalendarView>, Core
         failed_writes: failed,
         is_waiting_for_access: calendar.is_waiting_for_access,
         maybe_protection_notice: calendar.maybe_protection_notice.clone(),
+        maybe_readable_by: calendar.maybe_readable_by,
       }
     })
     .collect();

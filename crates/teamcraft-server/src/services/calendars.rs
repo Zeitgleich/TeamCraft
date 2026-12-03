@@ -489,7 +489,10 @@ pub async fn set_calendar_protection(
   id: CalendarId,
   request: SetCalendarProtectionRequest,
 ) -> Result<CalendarResponse, ApiError> {
-  let calendar = managed_calendar(state, caller, id).await?;
+  // Any member of a team or whole-team calendar may mirror a switch (docs/calendar.md §5.1: any
+  // vouched member makes it readable); the members' apps judge the signed change in the group, and
+  // the audit log names who did it.
+  let calendar = usable_calendar(state, caller, id).await?;
   check_protection(&request.protection)?;
   check_caldav_policy(state, &request.protection, &calendar.scope)?;
   let maybe_record = request

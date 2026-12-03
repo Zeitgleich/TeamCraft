@@ -214,6 +214,97 @@ fn a_members_switch_is_refused_not_hidden() {
   assert_eq!(world.alice_group.epoch(), epoch);
 }
 
+/// docs/calendar.md §5.1 (product decision): any member the roster vouches for makes a group
+/// calendar readable; the member who did may switch it back, another member may not, an admin may.
+#[test]
+fn a_vouched_member_makes_it_readable_and_may_switch_it_back() {
+  let mut world = SpaceWorld::new(Some(CaldavPolicy::Allowed));
+  world.authority.vouched.push(UserId::new(CAROL));
+  let readable = world.carol_change(CalendarProtection::ServerReadable, 1);
+  let output = world
+    .carol_group
+    .commit_calendar_protection(
+      &world.carol.provider,
+      &world.carol.user.device,
+      &readable,
+      &world.directory,
+      &world.authority,
+    )
+    .unwrap();
+  world.carol_group.confirm_commit(&world.carol.provider).unwrap();
+  world.alice_processes(&output.commit).unwrap();
+  let entry = world.alice_group.calendar_protections().unwrap().get(CALENDAR);
+  assert_eq!(entry.protection, CalendarProtection::ServerReadable);
+  assert_eq!(entry.maybe_readable_by, Some(UserId::new(CAROL)));
+  assert_eq!(entry.readable_since_ms, 1_700_000_000_000);
+
+  // Carol switches it back herself.
+  let back = world.carol_change(CalendarProtection::Encrypted, 2);
+  let output = world
+    .carol_group
+    .commit_calendar_protection(
+      &world.carol.provider,
+      &world.carol.user.device,
+      &back,
+      &world.directory,
+      &world.authority,
+    )
+    .unwrap();
+  world.carol_group.confirm_commit(&world.carol.provider).unwrap();
+  world.alice_processes(&output.commit).unwrap();
+  let entry = world.alice_group.calendar_protections().unwrap().get(CALENDAR);
+  assert_eq!(entry.protection, CalendarProtection::Encrypted);
+  assert_eq!(entry.maybe_readable_by, None);
+
+  // Made readable by Alice now: Carol, a plain member, can't switch it back; a raw commit of hers
+  // is refused by the members.
+  world.alice_commits(CalendarProtection::ServerReadable, 3);
+  let not_hers = world.carol_change(CalendarProtection::Encrypted, 4);
+  assert!(matches!(
+    world.carol_group.commit_calendar_protection(
+      &world.carol.provider,
+      &world.carol.user.device,
+      &not_hers,
+      &world.directory,
+      &world.authority,
+    ),
+    Err(MlsError::CalendarProtectionRefused(_))
+  ));
+  let commit = world.carol_raw_commit(&not_hers);
+  assert!(matches!(
+    world.alice_processes(&commit),
+    Err(MlsError::CalendarProtectionRefused(_))
+  ));
+}
+
+/// As of the roster version the change names: a member a newer roster than the device holds would
+/// have to vouch for waits for that roster; one the held roster doesn't vouch for is refused.
+#[test]
+fn a_members_readable_switch_is_judged_by_the_named_roster() {
+  let mut world = SpaceWorld::new(Some(CaldavPolicy::Allowed));
+  world.authority.vouched.push(UserId::new(CAROL));
+  let mut ahead = change(
+    CalendarProtection::ServerReadable,
+    1,
+    world.carol_group.epoch(),
+    CalendarScope::Space { space_id: SPACE },
+  );
+  ahead.roster_version = ROSTER_VERSION + 1;
+  let ahead = ahead
+    .sign(&world.carol.user.device, world.carol.user.certificate.clone())
+    .unwrap();
+  assert!(matches!(
+    world.carol_group.commit_calendar_protection(
+      &world.carol.provider,
+      &world.carol.user.device,
+      &ahead,
+      &world.directory,
+      &world.authority,
+    ),
+    Err(MlsError::CalendarRosterNeeded(_))
+  ));
+}
+
 #[test]
 fn the_instance_policy_must_allow_readable() {
   // Without a verified policy readable waits for one; a policy that forbids it refuses.
@@ -260,6 +351,7 @@ fn a_channel_group_takes_no_calendar_protection() {
     is_unread: false,
     roster_version: ROSTER_VERSION,
     maybe_demoted_at: None,
+    vouched: Vec::new(),
   };
   let anchor = found(&alice, AnchorKind::Channel);
   let mut group = ConversationGroup::create_anchored(
@@ -446,6 +538,7 @@ impl SpaceWorld {
       is_unread: false,
       roster_version: ROSTER_VERSION,
       maybe_demoted_at: None,
+      vouched: Vec::new(),
     };
     let kind = match scope {
       CalendarScope::Space { space_id } => AnchorKind::SpaceMembers { space_id },
@@ -526,7 +619,7 @@ impl SpaceWorld {
       .carol_group
       .calendar_protections()
       .unwrap()
-      .with_change(signed.unverified());
+      .with_change(signed.unverified(), signed.signer_user());
     let extensions = with_calendar_protections(
       self.carol_group.group.extensions(),
       protections.to_bytes().unwrap(),
@@ -551,7 +644,7 @@ impl SpaceWorld {
       .alice_group
       .calendar_protections()
       .unwrap()
-      .with_change(signed.unverified());
+      .with_change(signed.unverified(), signed.signer_user());
     let extensions = with_calendar_protections(
       self.alice_group.group.extensions(),
       protections.to_bytes().unwrap(),
@@ -593,6 +686,8 @@ struct SpaceAuthority {
   roster_version: u64,
   /// The roster that took the admins off (their tenure ended there).
   maybe_demoted_at: Option<u64>,
+  /// Members the roster vouches for as no guests (besides the admins).
+  vouched: Vec<UserId>,
 }
 
 impl MembershipAuthority for SpaceAuthority {
@@ -612,6 +707,16 @@ impl MembershipAuthority for SpaceAuthority {
     if self.is_unread || roster_version > self.roster_version {
       Standing::Unknown
     } else if was_admin_then {
+      Standing::Confirmed
+    } else {
+      Standing::Refused
+    }
+  }
+
+  fn calendar_member(&self, user_id: UserId, _scope: CalendarScope, roster_version: u64) -> Standing {
+    if self.is_unread || roster_version > self.roster_version {
+      Standing::Unknown
+    } else if self.vouched.contains(&user_id) {
       Standing::Confirmed
     } else {
       Standing::Refused
@@ -641,6 +746,7 @@ fn change(
     signed_for_epoch: epoch,
     policy_version: POLICY_VERSION,
     roster_version: ROSTER_VERSION,
+    signed_at_ms: 1_700_000_000_000,
   }
 }
 

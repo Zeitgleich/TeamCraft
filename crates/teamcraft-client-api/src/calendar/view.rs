@@ -63,6 +63,9 @@ pub struct CalendarView {
     skip_serializing_if = "Option::is_none"
   )]
   pub maybe_protection_notice: Option<ProtectionNoticeView>,
+  /// While a team or whole-team calendar is readable: who made it so, and when.
+  #[serde(rename = "readable_by", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_readable_by: Option<ReadableByView>,
 }
 
 /// "Tell me about new and changed events" (docs/calendar.md §8): somebody else made, changed or
@@ -128,7 +131,18 @@ pub struct ProtectionNoticeView {
   /// Who changed it (team calendars); `None`: the user on another of their devices.
   #[serde(rename = "changed_by", default, skip_serializing_if = "Option::is_none")]
   pub maybe_changed_by: Option<UserId>,
-  /// When this device applied it.
+  /// When it happened: for a team calendar made readable, the switching member's clock (signed);
+  /// otherwise when this device applied it.
+  pub at_ms: i64,
+}
+
+/// Who made a team or whole-team calendar readable by the server, and when (docs/calendar.md §5.1):
+/// from the group's signed context, so every member sees it, the switching device too. They may
+/// also switch it back to encrypted, besides the admins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadableByView {
+  pub user: UserId,
+  /// The member's clock when they switched it (shown, not trusted for anything).
   pub at_ms: i64,
 }
 
