@@ -7,9 +7,11 @@
 //! [`rrule::RecurrenceRule::from_meeting`]): one implementation, so a meeting and its calendar
 //! event agree on every occurrence.
 
+pub mod access;
 pub mod busy;
 pub mod entry;
 pub mod expand;
+pub mod find_time;
 pub mod ical;
 pub mod layout;
 pub mod mapping;

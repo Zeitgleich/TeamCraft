@@ -14,6 +14,7 @@ mod beside_engine;
 mod blocking;
 mod bridge;
 mod calendar;
+mod calendar_connect;
 mod call_captions;
 mod calls;
 mod canvas;

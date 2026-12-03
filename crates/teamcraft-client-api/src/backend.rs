@@ -865,6 +865,12 @@ pub trait ChatBackend {
   fn space_pending_removals(&self, _space: SpaceId) -> Vec<UserId> {
     Vec::new()
   }
+  /// The verified policy's rules for calendar apps (docs/calendar.md §7.2): which calendars an app
+  /// password may reach and whether subscribe links are offered. The defaults before a policy was
+  /// verified; the server checks either way.
+  fn calendar_access_rules(&self) -> crate::calendar::access::CalendarAccessRules {
+    crate::calendar::access::CalendarAccessRules::default()
+  }
 
   /// The messages waiting for their time, and the rule that applies (docs/scheduled-messages.md).
   /// A backend that can't keep them answers with scheduling off, so nothing offers it.
