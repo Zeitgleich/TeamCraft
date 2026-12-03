@@ -3118,6 +3118,37 @@ TEAMCRAFT_STORE_BUDGET_MESSAGES=100000 cargo test --release -p teamcraft-core --
   A catalog from before the feed indexes is built again under a new generation too, and SQLCipher
   fills its new columns from every record in one layout step when it opens.
 
+### Sending while a busy channel syncs (issue #2530)
+
+Logging channels take 60–85k messages a day. GlitchTip showed the actions' thread (a send's local
+half, `queue.act`) at a p50 of about 1 s on phones, jobs that ran seconds with a few milliseconds of
+CPU ("Read lane blocked: act", "Slow core job: act"), the engine blocked behind the sync loop, and
+the local search index's step at about 1 s per upkeep tick (`search_index_step`, p95 1.8 s). What
+changed:
+
+- A send answers once its local half committed; it no longer waits for the engine thread to take
+  the queued commands (the sync loop, the client's opening, offline the outbox's flush). A command
+  the client refuses while the loop isn't running is reported like the loop's own
+  (`command_failures`).
+- Android shows a plain text message in the list in the frame of the tap (`ShownSends`), as desktop
+  and web do (#778); the core's row replaces it under the same pending ID.
+- The local search index takes in what was written at most once a minute, every tick only while a
+  backlog waits (`SEARCH_INDEX_PACE_MS`): each step commits and saves the index on the engine thread.
+- The log purge writes the log back with a passive checkpoint before truncating it, so the
+  truncation holds SQLite's write lock for what came since, not for 30 s of a busy channel.
+- New lifecycle lines say where a write waited: `write group waited for the database` (SQLite's
+  lock, before the group's own time is counted), `log purge held the writer`, and `a write waited
+  for the overdue log purge`.
+
+Measured on a OnePlus 5T (Android 13, debug APK with a release core) against a local dev server, a
+channel flooded with 5 messages a second, 12 sends 12 s apart, screen recorded at 30 fps: the send
+button showed its spinner for 33–133 ms on every send before (p50 67 ms), and not at all after, the
+row appearing in the frame of the tap; clock to tick took 0.4–0.6 s in both. A burst of 30 messages
+a second (20,000) and a cold start into it gave the same picture before. The multi-second waits
+from GlitchTip did not appear on this fresh store; the new lifecycle lines are there to name them
+in the field. On a desktop (`dev_stack::send_stays_instant_while_a_busy_channel_syncs`, 20–60
+messages a second) `act` stayed below 31 ms before and after.
+
 ### Search on a large workspace (issue #154)
 
 Every search used to read every stored message, build a tantivy index of them in memory (with a

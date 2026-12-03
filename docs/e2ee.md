@@ -991,7 +991,9 @@ for months must keep fresh ones on the server:
   - **On mobile (sealed SQLite, issue #1684)** the purge runs on a connection and a thread of its own, never on
     the engine's writing connection: nothing waits for a purge that can't finish. Every connection
     of the store in the process (the writer and the read threads' connections, §9.5) reports when
-    its transactions begin and end, and the purge truncates as soon as they are all idle.
+    its transactions begin and end, and the purge truncates as soon as they are all idle. It
+    writes the log back with a passive checkpoint first, beside the writes, so the truncation, which
+    holds SQLite's write lock, only has what came since (issue #2530); the bound is the same.
     **The bound:** a deleted record leaves the files at most `max_delay` (default 10 s,
     `LogPurgeLimits`) after its group of writes committed, plus the time the reads open at that
     moment still take and a few checkpoints; a saved MLS storage's old version at most 30 s plus

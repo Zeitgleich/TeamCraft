@@ -3140,23 +3140,23 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_message_shows_before_the_engine_thread_is_free() {
+    async fn a_send_answers_before_the_engine_thread_is_free() {
       let directory = TestDir::new("held-send");
       enroll(&directory).await;
       let (changed, changes) = mpsc::channel();
       let core = open_with(&directory, Arc::new(NoTokens), Arc::new(Changes(changed)));
       let held = hold_engine(&core);
 
-      let sending = {
-        let core = core.clone();
-        tokio::spawn(async move { core.send_message(CONVERSATION.into(), None, "hello".into()).await })
-      };
+      // Issue #2530: the composer waited for the engine, behind the sync loop or the client's
+      // opening; the send answers once the message is in the outbox.
+      core
+        .send_message(CONVERSATION.into(), None, "hello".into())
+        .await
+        .unwrap();
       changes.recv().unwrap();
       assert_eq!(tail_bodies(&core).await, ["hello"], "written locally already");
-      assert!(!sending.is_finished(), "the client hasn't had it yet");
 
       held.release().await;
-      sending.await.unwrap().unwrap();
     }
 
     /// Issue #1876: the chat list's lines are the feed's messages with their authors, in one read;

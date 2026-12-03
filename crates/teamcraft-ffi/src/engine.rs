@@ -344,6 +344,15 @@ struct PendingApproval {
   misses: u8,
 }
 
+/// Where a UI command's failure goes ([`Engine::run_commands`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CommandErrors {
+  /// To the caller, who waits for the commands.
+  Return,
+  /// To the app's command failures: nobody waits (an action's local half, issue #2530).
+  Report,
+}
+
 /// What a background run of the sync loop waits for ([`Engine::begin_drain`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DrainGoal {
@@ -2049,6 +2058,24 @@ impl Engine {
   /// Hands what an action queued to the client. The app is already told what it wrote locally
   /// ([`ReadQueue`]).
   pub(crate) async fn run_commands(&mut self, commands: Vec<CoreCommand>) -> Result<(), TeamCraftError> {
+    self.run_commands_with(commands, CommandErrors::Return).await
+  }
+
+  /// [`Self::run_commands`] for the commands of an action's local half, which nobody waits for
+  /// (issue #2530): a command the client refuses while the sync loop isn't running reaches the app
+  /// like one the loop refuses ([`crate::command_failures`], issue #2242).
+  pub(crate) async fn run_dispatched(&mut self, commands: Vec<CoreCommand>) {
+    if let Err(error) = self.run_commands_with(commands, CommandErrors::Report).await {
+      // Only without an account; the action that queued them failed with the same reason.
+      tracing::warn!(%error, "queued commands not handed on");
+    }
+  }
+
+  async fn run_commands_with(
+    &mut self,
+    commands: Vec<CoreCommand>,
+    errors: CommandErrors,
+  ) -> Result<(), TeamCraftError> {
     // The composer's link previews are fetched beside the loop: a slow site never holds up sending
     // (#2073).
     let (fetches, commands): (Vec<_>, Vec<_>) =
@@ -2069,7 +2096,16 @@ impl Engine {
       },
       ClientSlot::Idle(client) => {
         for command in commands {
-          run_offline_tolerant(client, command).await?;
+          match (run_offline_tolerant(client, command).await, errors) {
+            (Ok(()), _) => {},
+            (Err(error), CommandErrors::Return) => return Err(error.into()),
+            (Err(error), CommandErrors::Report) => {
+              tracing::warn!(%error, "UI command failed");
+              if self.signals.command_failures.report(error.to_failure()) {
+                self.listener.on_change();
+              }
+            },
+          }
         }
       },
       ClientSlot::Missing => return Err(TeamCraftError::NotEnrolled),
@@ -2337,11 +2373,10 @@ async fn prepare_call(
   })
 }
 
-async fn run_offline_tolerant(client: &mut CoreClient, command: CoreCommand) -> Result<(), TeamCraftError> {
+async fn run_offline_tolerant(client: &mut CoreClient, command: CoreCommand) -> Result<(), CoreError> {
   match client.run_ui_command(command).await {
-    Ok(()) => Ok(()),
     Err(error) if error.is_transient() => Ok(()),
-    Err(error) => Err(error.into()),
+    result => result,
   }
 }
 
