@@ -205,6 +205,69 @@ pub fn format_date_time(ts: TimestampMs, locale: &str) -> String {
   }
 }
 
+/// The calendar's labels of a day (docs/calendar.md §10.1), in the user's locale and time zone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CalendarLabel {
+  /// "3": the day of the month (month grid cells, day columns).
+  Day,
+  /// "Thu": the short weekday (column and month headers).
+  Weekday,
+  /// "December 2026": the month view's title.
+  Month,
+  /// "3 December": a day in a range ("30 November – 4 December 2026").
+  MonthDay,
+  /// "Thursday, 3 December 2026": the day view's title and what screen readers read.
+  FullDay,
+}
+
+/// `ts` as one of the calendar's labels.
+pub fn format_calendar(ts: TimestampMs, label: CalendarLabel, locale: &str) -> String {
+  #[cfg(target_arch = "wasm32")]
+  {
+    match label {
+      CalendarLabel::Day => formatted(ts, locale, Format::CalendarDay, &[("day", "numeric")]),
+      CalendarLabel::Weekday => formatted(ts, locale, Format::CalendarWeekday, &[("weekday", "short")]),
+      CalendarLabel::Month => formatted(
+        ts,
+        locale,
+        Format::CalendarMonth,
+        &[("month", "long"), ("year", "numeric")],
+      ),
+      CalendarLabel::MonthDay => formatted(
+        ts,
+        locale,
+        Format::CalendarMonthDay,
+        &[("month", "long"), ("day", "numeric")],
+      ),
+      CalendarLabel::FullDay => formatted(
+        ts,
+        locale,
+        Format::CalendarFullDay,
+        &[
+          ("weekday", "long"),
+          ("month", "long"),
+          ("day", "numeric"),
+          ("year", "numeric"),
+        ],
+      ),
+    }
+  }
+  #[cfg(not(target_arch = "wasm32"))]
+  {
+    let _ = locale;
+    let (year, month, day) = civil_from_days(local_day(ts));
+    match label {
+      CalendarLabel::Day => day.to_string(),
+      CalendarLabel::Weekday => ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"]
+        [usize::try_from(local_day(ts).rem_euclid(7)).unwrap_or(0)]
+      .to_owned(),
+      CalendarLabel::Month => format!("{year}-{month:02}"),
+      CalendarLabel::MonthDay => format!("{month:02}-{day:02}"),
+      CalendarLabel::FullDay => format!("{year}-{month:02}-{day:02}"),
+    }
+  }
+}
+
 /// The formats of this module, each one `Intl.DateTimeFormat` per locale ([`formatted`]).
 #[cfg(target_arch = "wasm32")]
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -214,6 +277,11 @@ enum Format {
   Date,
   DateWithYear,
   DateTime,
+  CalendarDay,
+  CalendarWeekday,
+  CalendarMonth,
+  CalendarMonthDay,
+  CalendarFullDay,
 }
 
 /// `ts` in `format` for `locale`, with `options` making the format the first time. A format is

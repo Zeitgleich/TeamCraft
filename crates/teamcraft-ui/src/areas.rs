@@ -32,6 +32,8 @@ use crate::components::activity_view::{ActivityHome, ActivitySidebar};
 use crate::components::add_to_call::AddToCallDialog;
 use crate::components::admin_console::AdminConsole;
 use crate::components::bookmarks::BookmarksDialog;
+use crate::components::calendar_sidebar::CalendarSidebar;
+use crate::components::calendar_view::CalendarArea;
 use crate::components::call_prejoin::PreJoinScreen;
 use crate::components::call_recording::CallRecordingTakeCard;
 use crate::components::call_screen::CallScreen;
@@ -222,6 +224,10 @@ areas! {
   /// A finished call recording waiting to be posted or deleted (e2ee.md §8.3); it outlives the call.
   call_recording_take(_unit: ()) => calls: view! { <CallRecordingTakeCard /> };
   meetings(_unit: ()) => meetings: view! { <MeetingsView /> };
+  /// The calendar (docs/calendar.md §10): its views and editor, and its calendar list in the
+  /// sidebar's place. Neither a guest's page nor a first visit loads it.
+  calendar(_unit: ()) => calendar: view! { <CalendarArea /> };
+  calendar_sidebar(_unit: ()) => calendar: view! { <CalendarSidebar /> };
   schedule_meeting(_unit: ()) => meetings: view! { <ScheduleMeetingDialog /> };
   edit_meeting(meeting: MeetingId) => meetings: view! { <ScheduleMeetingDialog maybe_edit=meeting /> };
   cancel_meeting(meeting: MeetingId, occurrence: i64) => meetings: view! { <CancelMeetingDialog meeting=meeting occurrence=occurrence /> };

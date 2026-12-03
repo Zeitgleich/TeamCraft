@@ -67,6 +67,12 @@ const ENTRIES: &[(SettingsTab, &str)] = &[
   (SettingsTab::Preferences, "settings-sidebar-grouped"),
   (SettingsTab::Preferences, "settings-reopen-last"),
   (SettingsTab::Preferences, "settings-sidebar-sort"),
+  (SettingsTab::Preferences, "settings-calendar-work-days"),
+  (SettingsTab::Preferences, "settings-calendar-hours"),
+  (SettingsTab::Preferences, "settings-calendar-first-day"),
+  (SettingsTab::Preferences, "settings-calendar-length"),
+  (SettingsTab::Preferences, "settings-calendar-reminder"),
+  (SettingsTab::Preferences, "settings-calendar-second-zone"),
   (SettingsTab::Preferences, "settings-media-cache"),
   (SettingsTab::Preferences, "settings-media-cache-age"),
   (SettingsTab::Preferences, "settings-preview-limit"),
@@ -201,6 +207,7 @@ mod tests {
   fn every_entry_has_an_element_to_jump_to() {
     let sources = [
       include_str!("settings_account.rs"),
+      include_str!("settings_calendar.rs"),
       include_str!("settings_color_theme.rs"),
       include_str!("settings_data_export.rs"),
       include_str!("settings_font.rs"),

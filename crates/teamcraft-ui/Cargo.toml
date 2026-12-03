@@ -66,6 +66,9 @@ zeroize = "1.9.1"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+# Calendar days and weeks in the calendar area (docs/calendar.md §10); the client model's date
+# library, already in the tree through teamcraft-client-api.
+jiff.workspace = true
 # Image previews of the brand editor are data: URLs (the page's CSP allows data: images).
 base64.workspace = true
 secrecy.workspace = true

@@ -304,6 +304,7 @@ pub fn Shell(backend: Rc<dyn Backend>, settings: Settings) -> impl IntoView {
   let sidebar_place = Memo::new(move |_| match (rail.get(), state.is_list_layout()) {
     (RailEntry::Activity, _) => SidebarPlace::Activity,
     (RailEntry::Files, _) => SidebarPlace::Files,
+    (RailEntry::Calendar, _) => SidebarPlace::Calendar,
     (_, true) => SidebarPlace::List,
     (RailEntry::Chats, false) => SidebarPlace::Chats,
     (RailEntry::Space, false) => SidebarPlace::Space,
@@ -327,6 +328,7 @@ pub fn Shell(backend: Rc<dyn Backend>, settings: Settings) -> impl IntoView {
         RailEntry::Space => "space",
         RailEntry::Activity => "activity",
         RailEntry::Files => "files",
+        RailEntry::Calendar => "calendar",
       }
       class:has-bottom-nav=move || has_bottom_nav(state)
     >
@@ -371,6 +373,7 @@ pub fn Shell(backend: Rc<dyn Backend>, settings: Settings) -> impl IntoView {
             SidebarPlace::Space => view! { <Sidebar /> }.into_any(),
             SidebarPlace::Activity => lazy_area(Place::Sidebar, || areas::activity_list(())),
             SidebarPlace::Files => lazy_area(Place::Sidebar, || areas::files_sidebar(())),
+            SidebarPlace::Calendar => lazy_area(Place::Sidebar, || areas::calendar_sidebar(())),
           }}
           // Drag the sidebar's edge to resize it (#842); the phone layout has its own panes.
           <Show when=move || !state.is_compact() fallback=|| ()>
@@ -383,6 +386,7 @@ pub fn Shell(backend: Rc<dyn Backend>, settings: Settings) -> impl IntoView {
             MainView::Admin(section) => areas::admin_console_area(section),
             MainView::Search => lazy_area(Place::Pane, || areas::search(())),
             MainView::Meetings => lazy_area(Place::Pane, || areas::meetings(())),
+            MainView::Calendar => lazy_area(Place::Pane, || areas::calendar(())),
             MainView::Saved => lazy_area(Place::Pane, || areas::saved(())),
             MainView::Scheduled => lazy_area(Place::Pane, || areas::scheduled(())),
             MainView::Drafts => lazy_area(Place::Pane, || areas::drafts(())),
@@ -546,6 +550,8 @@ pub fn Shell(backend: Rc<dyn Backend>, settings: Settings) -> impl IntoView {
         Overlay::CallsUnavailable => lazy_area(Place::Overlay, || areas::calls_unavailable(())),
         Overlay::ReportProblem => lazy_area(Place::Overlay, || areas::report_problem(())),
         Overlay::Accounts => lazy_area(Place::Overlay, || areas::accounts(())),
+        // The calendar area draws its editor itself: what it edits is the area's.
+        Overlay::CalendarEditor => ().into_any(),
         // The admin console renders its own dialog, in its part of the app.
         // The downloads list hangs under its button in the top bar.
         Overlay::None | Overlay::StatusMenu | Overlay::Downloads | Overlay::DeleteUser(_) => ().into_any(),
@@ -1665,6 +1671,8 @@ enum SidebarPlace {
   Activity,
   /// The Files view's filters and scopes (#1510).
   Files,
+  /// The calendar list (docs/calendar.md §10.1).
+  Calendar,
 }
 
 /// Two reports from the same input: no input for "Away after" marks this device idle (the server

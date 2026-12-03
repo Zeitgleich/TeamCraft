@@ -993,6 +993,14 @@ impl<C: ChatBackend + 'static> ChatBackend for Hybrid<C> {
     self.chat.personal_calendar_settings()
   }
 
+  fn calendar_change_notices(&self) -> Vec<teamcraft_client_api::calendar::view::CalendarChangeNotice> {
+    self.chat.calendar_change_notices()
+  }
+
+  fn space_pending_removals(&self, space: SpaceId) -> Vec<UserId> {
+    self.chat.space_pending_removals(space)
+  }
+
   fn calendar_conflicts(&self) -> Vec<teamcraft_client_api::calendar::view::ConflictNotice> {
     self.chat.calendar_conflicts()
   }

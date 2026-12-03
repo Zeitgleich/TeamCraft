@@ -655,6 +655,33 @@ event, task). Where it differs from §10.2 and §8.1:
   thread is the calendar. Texts follow the notification preview setting and the app lock. Change
   notices post as passive notifications and are dismissed in the core once posted.
 
+### 10.5 As built (B1, desktop and web)
+
+- **Place:** a Calendar entry in the rail (`RailEntry::Calendar`, `/calendar`), the calendar list in
+  the sidebar's place and the views in the main column, both in the `calendar` chunk (`areas.rs`);
+  the reminder planner (`calendar_reminders.rs`) is small and in the signed-in app, as it runs
+  without the area. Phones' web width has no bottom-navigation tab yet (the five tabs are full);
+  `/calendar` opens it.
+- **Views:** day, work week (the user's work days), week, month and agenda from `calendar_range`
+  with the core's layout; date arithmetic in `teamcraft-client-api` `calendar::screen` (tested).
+  The view is remembered per device (local storage), keys `1`–`5`, `T`, `N`.
+- **Drags:** create, move (across days) and resize on the grid; a move of one occurrence of a series
+  saves "this occurrence" without asking (the editor asks).
+- **Editor:** one dialog for events, meetings and tasks. "This and following" is not offered: the
+  core's `EditScope` has only this occurrence and the series (needs a split command, follow-up).
+  A new meeting saves its calendar entry and creates the meeting through the schedule dialog's own
+  path (`meetings_view::create_meeting`); linking the two (`MeetingId` on the entry) and the
+  space-wide invitee are #2552. Until then the grid's Join button opens the Meetings page
+  (occurrences carry `has_meeting`, not the meeting's ID); reminders, which carry it, join directly.
+- **Reminders:** one timer for the next reminder, missed ones once on start or resume (desktop);
+  in a browser only while a tab of the account runs (the server-held web wake-up is not built:
+  no server endpoint yet). Snooze is 5 min (events, meetings) or tomorrow 09:00 (tasks); the
+  notification has no submenu for the other choices.
+- **Change notices** ("Tell me about new and changed events", §8): a check item in a team
+  calendar's menu; each notice shows once as a notification (a click opens the entry) and is
+  dismissed in the core. "Waiting for access" (`is_waiting_for_access`) shows under the calendar
+  and keeps it out of the pickers; "Removal pending" lists people under the space's members.
+
 ## 11. Robustness (robustness.md checklist)
 
 | Condition                                        | Behaviour                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |

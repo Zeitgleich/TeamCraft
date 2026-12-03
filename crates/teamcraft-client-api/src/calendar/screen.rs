@@ -1,7 +1,7 @@
 //! What the calendar screens of the desktop and web app compute besides the core's reads
 //! (docs/calendar.md §10.1, §10.2): which days a view shows and how it pages, the editor's defaults
-//! and time fields, the repeat menu's presets and the custom rule, the Tasks panel's groups and the
-//! grid's drag arithmetic. Pure functions on dates and texts, so they are tested here and the UI
+//! and time fields, the Tasks panel's groups and the grid's drag arithmetic (the repeat menu is
+//! [`super::repeat`]). Pure functions on dates and texts, so they are tested here and the UI
 //! only draws; the layout of events in a day or a month stays in the core ([`super::layout`]).
 
 use jiff::civil::{Date, DateTime, Time, Weekday};
@@ -9,9 +9,8 @@ use jiff::tz::TimeZone;
 use jiff::{Span, Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
 
-use super::rrule::{Frequency, RecurrenceRule, RuleEnd, WeekdayNum};
 use super::settings::CalendarSettings;
-use super::time::{CalendarTime, WallTime, named, resolve};
+use super::time::{named, resolve};
 use super::view::{DraftTiming, EntryDraft, EntryKindView, OccurrenceView, ShowAsView};
 
 /// Days the agenda shows per page.
@@ -51,54 +50,6 @@ pub struct ShownDays {
   pub first: Date,
   /// Day after the range (exclusive).
   pub end: Date,
-}
-
-/// The editor's repeat menu.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RepeatChoice {
-  Never,
-  EveryWorkingDay,
-  Daily,
-  Weekly,
-  Monthly,
-  Yearly,
-  /// Any other rule: the custom rule editor, or a rule from another tool kept as it is.
-  Custom,
-}
-
-/// The custom rule editor's fields.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CustomRepeat {
-  pub frequency: CustomFrequency,
-  /// Every n-th period; at least 1.
-  pub interval: u32,
-  /// Weekly: the days; empty means the start's day.
-  pub weekdays: Vec<Weekday>,
-  /// Monthly: on the start's day of the month, or on its weekday ("the second Tuesday").
-  pub monthly: MonthlyBy,
-  pub end: CustomEnd,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CustomFrequency {
-  Daily,
-  Weekly,
-  Monthly,
-  Yearly,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MonthlyBy {
-  DayOfMonth,
-  NthWeekday,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CustomEnd {
-  Never,
-  After(u32),
-  /// The last day an occurrence may start on.
-  On(Date),
 }
 
 /// The Tasks panel's groups (docs/calendar.md §4.3), in their order.
@@ -206,173 +157,6 @@ impl ShownDays {
   /// The last day shown.
   pub fn last(&self) -> Date {
     self.end.yesterday().unwrap_or(self.end)
-  }
-}
-
-impl CustomRepeat {
-  /// The editor's fields for a new custom rule starting on `start`.
-  pub fn new(start: Date) -> Self {
-    Self {
-      frequency: CustomFrequency::Weekly,
-      interval: 1,
-      weekdays: vec![start.weekday()],
-      monthly: MonthlyBy::DayOfMonth,
-      end: CustomEnd::Never,
-    }
-  }
-
-  /// The fields of a rule, when the editor can show it; `None` for rules only "Custom" (kept as
-  /// they are) can stand for.
-  pub fn from_rule(text: &str) -> Option<Self> {
-    let rule = RecurrenceRule::parse(text).ok()?;
-    let is_plain = rule.by_second.is_empty()
-      && rule.by_minute.is_empty()
-      && rule.by_hour.is_empty()
-      && rule.by_year_day.is_empty()
-      && rule.by_week_no.is_empty()
-      && rule.by_month.is_empty()
-      && rule.by_set_pos.is_empty()
-      && rule.extra_parts.is_empty();
-    if !is_plain {
-      return None;
-    }
-    let frequency = match rule.frequency {
-      Frequency::Daily if rule.by_day.is_empty() && rule.by_month_day.is_empty() => CustomFrequency::Daily,
-      Frequency::Weekly if rule.by_month_day.is_empty() && rule.by_day.iter().all(|day| day.ordinal == 0) => {
-        CustomFrequency::Weekly
-      },
-      Frequency::Monthly => CustomFrequency::Monthly,
-      Frequency::Yearly if rule.by_day.is_empty() && rule.by_month_day.is_empty() => CustomFrequency::Yearly,
-      _ => return None,
-    };
-    let monthly = match (frequency, rule.by_day.as_slice(), rule.by_month_day.as_slice()) {
-      (CustomFrequency::Monthly, [], []) => MonthlyBy::DayOfMonth,
-      (CustomFrequency::Monthly, [], [day]) if *day > 0 => MonthlyBy::DayOfMonth,
-      (CustomFrequency::Monthly, [day], []) if day.ordinal != 0 => MonthlyBy::NthWeekday,
-      (CustomFrequency::Monthly, _, _) => return None,
-      _ => MonthlyBy::DayOfMonth,
-    };
-    let end = match &rule.end {
-      RuleEnd::Never => CustomEnd::Never,
-      RuleEnd::Count(count) => CustomEnd::After(*count),
-      RuleEnd::Until(until) => CustomEnd::On(until.date()),
-    };
-    Some(Self {
-      frequency,
-      interval: rule.interval.max(1),
-      weekdays: match frequency {
-        CustomFrequency::Weekly => rule.by_day.iter().map(|day| day.weekday).collect(),
-        _ => Vec::new(),
-      },
-      monthly,
-      end,
-    })
-  }
-
-  /// The rule text for a series whose first occurrence is `start`; `zone` turns an end date of a
-  /// timed series into the instant RFC 5545 wants (the end of that day there).
-  pub fn to_rule(&self, start: Date, is_all_day: bool, zone: &TimeZone) -> String {
-    let mut rule = RecurrenceRule::new(match self.frequency {
-      CustomFrequency::Daily => Frequency::Daily,
-      CustomFrequency::Weekly => Frequency::Weekly,
-      CustomFrequency::Monthly => Frequency::Monthly,
-      CustomFrequency::Yearly => Frequency::Yearly,
-    });
-    rule.interval = self.interval.max(1);
-    match self.frequency {
-      CustomFrequency::Weekly => {
-        let mut days = self.weekdays.clone();
-        if days.is_empty() {
-          days.push(start.weekday());
-        }
-        days.sort_by_key(|day| day.to_monday_zero_offset());
-        days.dedup();
-        rule.by_day = days
-          .into_iter()
-          .map(|weekday| WeekdayNum { ordinal: 0, weekday })
-          .collect();
-      },
-      CustomFrequency::Monthly if self.monthly == MonthlyBy::NthWeekday => {
-        rule.by_day = vec![WeekdayNum {
-          ordinal: nth_of_month(start),
-          weekday: start.weekday(),
-        }];
-      },
-      CustomFrequency::Daily | CustomFrequency::Monthly | CustomFrequency::Yearly => {},
-    }
-    rule.end = match self.end {
-      CustomEnd::Never => RuleEnd::Never,
-      CustomEnd::After(count) => RuleEnd::Count(count.max(1)),
-      CustomEnd::On(day) if is_all_day => RuleEnd::Until(CalendarTime::Date(day)),
-      CustomEnd::On(day) => {
-        let last_moment = day.to_datetime(Time::constant(23, 59, 59, 0));
-        match resolve(last_moment, zone) {
-          Some(instant) => RuleEnd::Until(CalendarTime::Time(WallTime::utc(instant))),
-          None => RuleEnd::Until(CalendarTime::Date(day)),
-        }
-      },
-    };
-    rule.to_ical()
-  }
-}
-
-impl RepeatChoice {
-  pub const MENU: [Self; 7] = [
-    Self::Never,
-    Self::EveryWorkingDay,
-    Self::Daily,
-    Self::Weekly,
-    Self::Monthly,
-    Self::Yearly,
-    Self::Custom,
-  ];
-
-  /// The menu entry a rule reads as, for a series starting on `start`.
-  pub fn of_rule(maybe_rule: Option<&str>, start: Date, settings: &CalendarSettings) -> Self {
-    let Some(text) = maybe_rule.map(str::trim).filter(|text| !text.is_empty()) else {
-      return Self::Never;
-    };
-    let Ok(rule) = RecurrenceRule::parse(text) else {
-      return Self::Custom;
-    };
-    let canonical = rule.to_ical();
-    Self::MENU
-      .into_iter()
-      .filter(|choice| !matches!(choice, Self::Never | Self::Custom))
-      .find(|choice| choice.rule(start, settings).as_deref() == Some(canonical.as_str()))
-      .unwrap_or(Self::Custom)
-  }
-
-  /// The rule of a preset; `None` for "does not repeat" and "Custom" (the custom editor's rule).
-  pub fn rule(self, start: Date, settings: &CalendarSettings) -> Option<String> {
-    let rule = match self {
-      Self::Never | Self::Custom => return None,
-      Self::EveryWorkingDay => settings.every_working_day()?,
-      Self::Daily => RecurrenceRule::new(Frequency::Daily),
-      Self::Weekly => {
-        let mut rule = RecurrenceRule::new(Frequency::Weekly);
-        rule.by_day = vec![WeekdayNum {
-          ordinal: 0,
-          weekday: start.weekday(),
-        }];
-        rule
-      },
-      Self::Monthly => RecurrenceRule::new(Frequency::Monthly),
-      Self::Yearly => RecurrenceRule::new(Frequency::Yearly),
-    };
-    Some(rule.to_ical())
-  }
-
-  pub fn slug(self) -> &'static str {
-    match self {
-      Self::Never => "never",
-      Self::EveryWorkingDay => "working-days",
-      Self::Daily => "daily",
-      Self::Weekly => "weekly",
-      Self::Monthly => "monthly",
-      Self::Yearly => "yearly",
-      Self::Custom => "custom",
-    }
   }
 }
 
@@ -750,21 +534,6 @@ fn days_between(from: Date, to: Date) -> i32 {
     .map_or(0, |span: Span| span.get_days())
 }
 
-/// Which `weekday` of its month `day` is: 1 to 4, or −1 for the last one (so "the last Friday"
-/// stays the last in months with five).
-fn nth_of_month(day: Date) -> i8 {
-  let nth = (day.day() - 1) / 7 + 1;
-  if nth >= 4
-    && day
-      .checked_add(7.days())
-      .is_ok_and(|later| later.month() != day.month())
-  {
-    -1
-  } else {
-    nth
-  }
-}
-
 fn minute_on(day: Date, minute: u32) -> DateTime {
   day
     .to_datetime(Time::midnight())
@@ -976,73 +745,6 @@ mod tests {
         TimeFields::of(moved.maybe_timing.as_ref()).start_date,
         "2026-12-04"
       );
-    }
-  }
-
-  mod repeat {
-    use super::*;
-
-    #[test]
-    fn presets_read_back_as_themselves() {
-      let settings = CalendarSettings::default();
-      let start = date(2026, 12, 3);
-      for choice in RepeatChoice::MENU {
-        let maybe_rule = choice.rule(start, &settings);
-        let read = RepeatChoice::of_rule(maybe_rule.as_deref(), start, &settings);
-        match choice {
-          RepeatChoice::Custom => assert_eq!(read, RepeatChoice::Never),
-          other => assert_eq!(read, other, "{other:?}"),
-        }
-      }
-      assert_eq!(
-        RepeatChoice::EveryWorkingDay.rule(start, &settings).as_deref(),
-        Some("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR")
-      );
-    }
-
-    #[test]
-    fn other_rules_are_custom() {
-      let settings = CalendarSettings::default();
-      let start = date(2026, 12, 3);
-      for rule in ["FREQ=WEEKLY;INTERVAL=2;BYDAY=TH", "FREQ=DAILY;COUNT=5", "garbage"] {
-        assert_eq!(
-          RepeatChoice::of_rule(Some(rule), start, &settings),
-          RepeatChoice::Custom
-        );
-      }
-    }
-
-    #[test]
-    fn the_custom_editor_round_trips() {
-      let zone = zone_or_utc(Some(BERLIN));
-      let start = date(2026, 12, 8);
-      let custom = CustomRepeat {
-        frequency: CustomFrequency::Monthly,
-        interval: 2,
-        weekdays: Vec::new(),
-        monthly: MonthlyBy::NthWeekday,
-        end: CustomEnd::After(6),
-      };
-      let rule = custom.to_rule(start, false, &zone);
-      assert_eq!(rule, "FREQ=MONTHLY;INTERVAL=2;COUNT=6;BYDAY=2TU");
-      assert_eq!(CustomRepeat::from_rule(&rule), Some(custom));
-      let weekly = CustomRepeat {
-        end: CustomEnd::On(date(2027, 3, 1)),
-        weekdays: vec![Weekday::Friday, Weekday::Monday],
-        ..CustomRepeat::new(start)
-      };
-      let rule = weekly.to_rule(start, false, &zone);
-      assert_eq!(rule, "FREQ=WEEKLY;UNTIL=20270301T225959Z;BYDAY=MO,FR");
-      let read = CustomRepeat::from_rule(&rule).map(|read| read.end);
-      assert_eq!(read, Some(CustomEnd::On(date(2027, 3, 1))));
-      assert_eq!(CustomRepeat::from_rule("FREQ=MONTHLY;BYSETPOS=-1;BYDAY=FR"), None);
-    }
-
-    #[test]
-    fn the_last_weekday_of_a_month_stays_the_last() {
-      assert_eq!(nth_of_month(date(2026, 12, 29)), -1);
-      assert_eq!(nth_of_month(date(2026, 12, 22)), 4);
-      assert_eq!(nth_of_month(date(2026, 12, 1)), 1);
     }
   }
 

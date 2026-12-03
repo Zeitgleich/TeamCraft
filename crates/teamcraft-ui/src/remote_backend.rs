@@ -2967,6 +2967,20 @@ impl ChatBackend for RemoteChat {
     }
   }
 
+  fn calendar_change_notices(&self) -> Vec<teamcraft_client_api::calendar::view::CalendarChangeNotice> {
+    match self.ask(ChatQuery::CalendarChangeNotices) {
+      Some(ChatAnswer::CalendarChangeNotices { notices }) => notices,
+      _ => Vec::new(),
+    }
+  }
+
+  fn space_pending_removals(&self, space: SpaceId) -> Vec<UserId> {
+    match self.ask(ChatQuery::SpacePendingRemovals { space }) {
+      Some(ChatAnswer::SpacePendingRemovals { users }) => users,
+      _ => Vec::new(),
+    }
+  }
+
   fn calendar_conflicts(&self) -> Vec<teamcraft_client_api::calendar::view::ConflictNotice> {
     match self.ask(ChatQuery::CalendarSettings) {
       Some(ChatAnswer::CalendarSettings { conflicts, .. }) => conflicts,

@@ -15,6 +15,7 @@ use crate::components::bundle_banner::AboutSection;
 use crate::components::call_video::can_choose_speakers;
 use crate::components::icons::{Icon, IconName};
 use crate::components::message_actions::copy_and_confirm;
+use crate::components::settings_calendar::CalendarSettingsCard;
 use crate::components::settings_color_theme::ColorThemeCard;
 use crate::components::settings_font::FontRow;
 use crate::components::settings_rows::{
@@ -417,6 +418,10 @@ pub fn PreferencesSection() -> impl IntoView {
         })
       />
     </SettingsCard>
+    // The calendar's settings (docs/calendar.md §10.4); a guest has no calendar of their own.
+    <Show when=move || !crate::channel_access::is_guest(state) fallback=|| ()>
+      <CalendarSettingsCard />
+    </Show>
     <SettingsCard heading="settings-storage">
       <SelectRow
         label="settings-media-cache"

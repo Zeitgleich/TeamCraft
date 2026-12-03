@@ -54,6 +54,8 @@ pub enum Route {
   Activity,
   Calls,
   Meetings,
+  /// `/calendar`: the calendar (docs/calendar.md §10.1).
+  Calendar,
   /// `/meeting/{meeting}`: the link of a meeting (docs/meetings.md). It opens the meeting, or asks
   /// the hosts to let the member in; the address bar then shows `/meetings`. A guest link is the
   /// same path with `#invite=` and never gets here (`app.rs` shows the guest page first).
@@ -150,6 +152,7 @@ impl Route {
       ["activity"] => Some(Self::Activity),
       ["calls"] => Some(Self::Calls),
       ["meetings"] => Some(Self::Meetings),
+      ["calendar"] => Some(Self::Calendar),
       ["meeting", meeting] => MeetingHandle::parse(meeting).map(Self::Meeting),
       ["people"] => Some(Self::People),
       ["saved"] => Some(Self::Saved),
@@ -210,6 +213,7 @@ impl Route {
       Self::Activity => "/activity".to_owned(),
       Self::Calls => "/calls".to_owned(),
       Self::Meetings => "/meetings".to_owned(),
+      Self::Calendar => "/calendar".to_owned(),
       Self::Meeting(meeting) => format!("/meeting/{}", meeting.path_segment()),
       Self::People => "/people".to_owned(),
       Self::Saved => "/saved".to_owned(),
@@ -248,6 +252,7 @@ impl Route {
       | Self::Activity
       | Self::Calls
       | Self::Meetings
+      | Self::Calendar
       | Self::Meeting(_)
       | Self::People
       | Self::Saved
@@ -681,6 +686,7 @@ mod tests {
       Route::Activity,
       Route::Calls,
       Route::Meetings,
+      Route::Calendar,
       Route::Meeting(MeetingHandle::Id(id_from_raw(MEETING))),
       Route::Meeting(MeetingHandle::Token(
         LinkToken::parse("AbCdEfGhIjKlMnOpQrStUvWxYz012345").unwrap(),

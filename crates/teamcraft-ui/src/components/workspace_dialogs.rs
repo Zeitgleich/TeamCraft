@@ -1872,6 +1872,21 @@ fn SpaceMembersSection(space: Space) -> impl IntoView {
     }
   });
   let invites = Memo::new(move |_| state.read(|backend| backend.space_invites(id)));
+  // People removed from the space whom its calendars' encryption group still holds until an owner's
+  // or admin's device takes them out (e2ee.md §4.15).
+  let pending_removals = Memo::new(move |_| {
+    state.read(|backend| {
+      backend
+        .space_pending_removals(id)
+        .into_iter()
+        .map(|user| {
+          backend
+            .user(user)
+            .map_or_else(|| user.to_string(), |user| user.display_name)
+        })
+        .collect::<Vec<_>>()
+    })
+  });
   view! {
     <div class="settings-row">
       <label class="visually-hidden" for="ss-member-filter">{move || i18n.t("space-members-filter")}</label>
@@ -1900,6 +1915,18 @@ fn SpaceMembersSection(space: Space) -> impl IntoView {
         </ul>
       }.into_any(),
     }}
+    <Show when=move || !is_guest && !pending_removals.with(Vec::is_empty) fallback=|| ()>
+      <h3>{move || i18n.t("space-removals-pending")}</h3>
+      <p class="hint">{move || i18n.t("space-removals-pending-hint")}</p>
+      <ul class="settings-member-list">
+        {move || pending_removals.get().into_iter().map(|name| view! {
+          <li class="settings-member">
+            <Icon name=IconName::Clock />
+            <span class="member-name" translate="no">{name}</span>
+          </li>
+        }).collect_view()}
+      </ul>
+    </Show>
     <Show when=move || !invites.with(Vec::is_empty) fallback=|| ()>
       <h3>{move || i18n.t("space-invites-pending")}</h3>
       <ul class="settings-member-list">

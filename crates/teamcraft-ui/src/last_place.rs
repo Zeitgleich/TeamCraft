@@ -136,6 +136,7 @@ mod tests {
       Route::Threads,
       Route::Calls,
       Route::Files,
+      Route::Calendar,
       Route::Saved,
       Route::People,
       Route::Meetings,
