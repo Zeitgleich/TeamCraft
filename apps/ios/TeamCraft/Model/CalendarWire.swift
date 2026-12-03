@@ -116,6 +116,10 @@ struct Occurrence: Decodable, Equatable, Identifiable, Sendable {
   let isDone: Bool
   let showAs: String
   let hasMeeting: Bool
+  /// The meeting record it is linked to: Join joins it directly (§6.1).
+  var maybeMeetingId: String?
+  /// A meeting the user is invited to without an entry of theirs: answered, not edited (§6.1).
+  var maybeInvitation: Invitation?
   let writeState: WriteState
   /// `verified`, `unsigned`, `unverifiable_author` or `suspicious`.
   let author: String
@@ -125,11 +129,29 @@ struct Occurrence: Decodable, Equatable, Identifiable, Sendable {
     case isChangedOccurrence, isCancelled, isDone, showAs, hasMeeting, writeState, author
     case maybeLocation = "location"
     case maybeColor = "color"
+    case maybeMeetingId = "meetingId"
+    case maybeInvitation = "invitation"
   }
 
   var id: String { entry.key }
   var isTask: Bool { kind == "task" }
   var hasDueDate: Bool { startsAtMs != 0 }
+}
+
+/// An invitation in the calendar (§6.1, §6.2): the meeting, its organizer, the user's answer and the
+/// invited space.
+struct Invitation: Decodable, Equatable, Sendable {
+  let meetingId: String
+  let organizer: String
+  /// `needs_action`, `accepted`, `tentative` or `declined`.
+  let answer: String
+  var maybeSpaceId: String?
+  var isOrganizer: Bool?
+
+  enum CodingKeys: String, CodingKey {
+    case meetingId, organizer, answer, isOrganizer
+    case maybeSpaceId = "spaceId"
+  }
 }
 
 /// Whether this device's change of an entry is out: `synced`, `pending`, `needs_confirmation`, `failed`.
@@ -201,6 +223,8 @@ struct EntryDraft: Codable, Equatable, Sendable {
   var showAs = "busy"
   var reminderMinutes: [Int] = []
   var maybeRule: String?
+  /// The meeting record the entry is linked to (§6.1); kept by edits.
+  var maybeMeeting: String?
 
   enum CodingKeys: String, CodingKey {
     case kind, title, priority, isDone, assignees, showAs, reminderMinutes
@@ -210,6 +234,7 @@ struct EntryDraft: Codable, Equatable, Sendable {
     case maybeTiming = "timing"
     case maybeDue = "due"
     case maybeRule = "rule"
+    case maybeMeeting = "meeting"
   }
 
   init() {}
@@ -229,6 +254,7 @@ struct EntryDraft: Codable, Equatable, Sendable {
     showAs = try values.decodeIfPresent(String.self, forKey: .showAs) ?? "busy"
     reminderMinutes = try values.decodeIfPresent([Int].self, forKey: .reminderMinutes) ?? []
     maybeRule = try values.decodeIfPresent(String.self, forKey: .maybeRule)
+    maybeMeeting = try values.decodeIfPresent(String.self, forKey: .maybeMeeting)
   }
 }
 

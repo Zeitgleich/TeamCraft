@@ -145,7 +145,8 @@ final class CalendarTests: XCTestCase {
     draft.title = "Dentist"
     draft.maybeTiming = .allDay(first: "2026-12-03", last: "2026-12-03")
     draft.reminderMinutes = [420]
-    let save = try XCTUnwrap(CalendarCommand.save(entry, isSeries: true, draft: draft).json.maybeObject)
+    draft.maybeMeeting = "42"
+    let save = try XCTUnwrap(CalendarCommand.save(entry, scope: .series, draft: draft).json.maybeObject)
     XCTAssertEqual(save["command"], .string("save_entry"))
     XCTAssertEqual(save["scope"], .string("series"))
     XCTAssertEqual(save["entry"], .object(["calendar_id": .string("7"), "event_id": .string("e1")]))
@@ -153,6 +154,12 @@ final class CalendarTests: XCTestCase {
     XCTAssertEqual(sentDraft["reminder_minutes"], .array([.int(420)]))
     XCTAssertEqual(sentDraft["timing"]?.maybeObject?["first_day"], .string("2026-12-03"))
     XCTAssertNil(sentDraft["location"])
+    XCTAssertEqual(sentDraft["meeting"], .string("42"))
+    let following = try XCTUnwrap(CalendarCommand.delete(entry, scope: .thisAndFollowing).json.maybeObject)
+    XCTAssertEqual(following["scope"], .string("this_and_following"))
+    let answer = try XCTUnwrap(CalendarCommand.answerMeeting(meetingId: "42", answer: "accepted").json.maybeObject)
+    XCTAssertEqual(answer["command"], .string("answer_meeting"))
+    XCTAssertEqual(answer["answer"], .string("accepted"))
     let snooze = CalendarCommand.handleReminder(entry, occurrenceStartsAtMs: 5, action: .snooze(untilMs: 9)).json.text
     XCTAssertTrue(snooze.contains(#""action":{"action":"snooze","until_ms":9}"#))
   }

@@ -103,6 +103,8 @@ struct CalendarScreen: View {
   @AppStorage("calendar_view") private var viewRaw = ""
   @State private var anchor = Calendar.current.startOfDay(for: Date())
   @State private var maybeEditor: EditorTarget?
+  /// A meeting the user is invited to without an entry of theirs: answered, not edited (§6.1).
+  @State private var maybeInvitation: Occurrence?
   @State private var isShowingList = false
   @State private var isPickingDate = false
   @State private var agendaLength = agendaDays
@@ -123,6 +125,10 @@ struct CalendarScreen: View {
       CalendarScreenSheets(
         store: store, account: account, maybeEditor: $maybeEditor, isShowingList: $isShowingList,
         isPickingDate: $isPickingDate, anchor: $anchor, newRequest: $newRequest))
+    .sheet(item: $maybeInvitation) { occurrence in
+      CalendarInvitationView(account: account, occurrence: occurrence)
+        .presentationDetents([.medium, .large])
+    }
     .task(id: model.changeCount) { await store.refresh(model) }
     .onChange(of: model.calendarToOpen, initial: true) { _, request in open(request) }
   }
@@ -146,7 +152,14 @@ struct CalendarScreen: View {
 
   private var actions: CalendarActions {
     CalendarActions(
-      open: { maybeEditor = .edit($0.entry) },
+      open: { occurrence in
+        if occurrence.maybeInvitation != nil {
+          maybeInvitation = occurrence
+        } else {
+          maybeEditor = .edit(occurrence.entry)
+        }
+      },
+      join: { meetingId in Task { await model.joinMeeting(id: meetingId, userId: account.userId) } },
       toggleDone: { occurrence in
         Task { await model.calendarCommand(.setTaskDone(occurrence.entry, isDone: !occurrence.isDone)) }
       },

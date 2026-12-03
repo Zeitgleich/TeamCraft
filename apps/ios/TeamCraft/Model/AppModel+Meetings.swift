@@ -91,6 +91,16 @@ extension AppModel {
     try await core().cancelMeeting(meetingId: meeting.id, scope: scope, occurrenceStartsAtMs: meeting.startsAt)
   }
 
+  /// Joins the meeting `id` from the calendar (§6.1): found in the meeting list; when it isn't on
+  /// this device yet, the Meetings tab says what it has.
+  func joinMeeting(id: String, userId: String) async {
+    guard let meeting = await meetingsWithLobbies()?.meetings.first(where: { $0.id == id }) else {
+      meetingsLog.info("a calendar meeting to join is not in the meeting list yet")
+      return
+    }
+    joinMeeting(meeting, userId: userId)
+  }
+
   /// Joins a meeting's call. On its organizer's device the core first sets up a meeting chat that
   /// has no encryption group yet (meetings from before 1.0.3); the call starts either way.
   func joinMeeting(_ meeting: Meeting, userId: String) {

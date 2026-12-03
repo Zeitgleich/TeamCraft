@@ -186,6 +186,11 @@ extension Occurrence {
       marks.append(EntryMark(text: "calendar_mark_pending", isWarning: false))
     }
     if let author = EntryMark.author(author) { marks.append(author) }
+    if maybeInvitation?.answer == "needs_action" {
+      marks.append(EntryMark(text: "calendar_mark_unanswered", isWarning: false))
+    }
+    // Meeting details are server-readable (§5.3).
+    if hasMeeting { marks.append(EntryMark(text: "calendar_mark_not_e2ee", isWarning: false)) }
     return marks
   }
 }

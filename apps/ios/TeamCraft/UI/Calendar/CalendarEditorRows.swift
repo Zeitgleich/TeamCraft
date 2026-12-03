@@ -39,9 +39,39 @@ struct EditorFields: View {
         Section { Text("meeting_form_series_hint").foregroundStyle(Theme.textMuted) }
       }
       TitleSection(
-        form: $form, calendars: calendars, spaceNames: spaceNames, isMeeting: isMeeting, errors: errors,
-        focused: focused, accessibilityFocused: accessibilityFocused)
+        form: Binding(
+          get: { form },
+          set: { changed in
+            // A new meeting in a team calendar invites everyone in its space (§6.2, D9).
+            if isMeeting && changed.maybeCalendarId != form.maybeCalendarId {
+              let picked = calendars.first { $0.id == changed.maybeCalendarId }
+              meeting?.maybeInvitedSpaceId = picked?.isTeam == true ? picked?.scope.spaceId : nil
+            }
+            form = changed
+          }),
+        calendars: calendars, spaceNames: spaceNames, showsCalendar: !isMeeting || canChangeKind,
+        isMeeting: isMeeting, errors: errors, focused: focused, accessibilityFocused: accessibilityFocused)
       people
+      if isMeeting {
+        Section {
+          if meeting != nil && !spaceNames.isEmpty {
+            Picker(
+              "calendar_everyone_title",
+              selection: Binding(
+                get: { meeting?.maybeInvitedSpaceId ?? "" },
+                set: { meeting?.maybeInvitedSpaceId = $0.isEmpty ? nil : $0 })
+            ) {
+              Text("calendar_everyone_nobody").tag("")
+              ForEach(spaceNames.sorted { $0.value < $1.value }, id: \.key) { space in
+                Text("calendar_everyone_in \(space.value)").tag(space.key)
+              }
+            }
+            .disabled(!canChangeKind)
+          }
+        } footer: {
+          Text("calendar_meeting_not_e2ee")
+        }
+      }
       TimeSection(
         form: $form, isMeeting: isMeeting, errors: errors, meetingProblems: meetingProblems,
         accessibilityFocused: accessibilityFocused)
@@ -121,6 +151,8 @@ private struct TitleSection: View {
   @Binding var form: EditorForm
   let calendars: [CalendarInfo]
   let spaceNames: [String: String]
+  /// A new meeting goes into a calendar too (§6.1); a saved one stays where it is.
+  let showsCalendar: Bool
   let isMeeting: Bool
   let errors: FieldErrors<EditorField, EditorProblem>
   var focused: FocusState<EditorField?>.Binding
@@ -138,7 +170,7 @@ private struct TitleSection: View {
         .submitLabel(.next)
         .id(EditorField.title)
       FieldMessage(maybeError: errors[.title]?.message)
-      if !isMeeting { calendarPicker }
+      if showsCalendar { calendarPicker }
     } header: {
       if !isMeeting && !form.isTask && !form.isAllDay { zoneLine }
     }

@@ -79,7 +79,7 @@ struct CalendarEditorView: View {
     }
     .modifier(
       ScopeQuestions(
-        question: $maybeScopeQuestion, isTask: maybeForm?.isTask == true, onSave: saveEntry, onDelete: delete))
+        question: $maybeScopeQuestion, isTask: maybeForm?.isTask == true, onSave: { saveEntry(scope: $0) }, onDelete: { delete(scope: $0) }))
   }
 
   @ToolbarContentBuilder
@@ -283,7 +283,7 @@ struct CalendarEditorView: View {
     } else if isOccurrence {
       maybeScopeQuestion = .save
     } else {
-      saveEntry(isSeries: true)
+      saveEntry(scope: .series)
     }
   }
 
@@ -302,7 +302,8 @@ struct CalendarEditorView: View {
     }
   }
 
-  private func saveEntry(isSeries: Bool) {
+  /// Saves the entry; `maybeMeetingId` links it to the meeting just made (§6.1).
+  private func saveEntry(scope: EditScope, maybeMeetingId: String? = nil, onSaved: @escaping () -> Void = {}) {
     guard let form = maybeForm, let calendarId = form.maybeCalendarId else {
       maybeFailure = .noCalendarToWrite
       return
@@ -319,10 +320,11 @@ struct CalendarEditorView: View {
       let isTeam = data.byId[calendarId]?.isTeam == true
       // On a team calendar the reminders are the user's own choice, not a change of the shared entry (§8).
       if isTeam, let details = maybeDetails { draft.reminderMinutes = details.draft.reminderMinutes }
+      draft.maybeMeeting = maybeMeetingId ?? maybeDetails?.draft.maybeMeeting
       let entry =
         maybeDetails?.entry
         ?? EntryRef(calendarId: calendarId, eventId: UUID().uuidString.lowercased(), maybeRecurrenceKey: nil)
-      guard await model.calendarCommand(.save(entry, isSeries: isSeries || !isOccurrence, draft: draft)) else {
+      guard await model.calendarCommand(.save(entry, scope: isOccurrence ? scope : .series, draft: draft)) else {
         maybeFailure = .generic
         return
       }
@@ -332,6 +334,7 @@ struct CalendarEditorView: View {
         await model.calendarCommand(.setEntryReminders(target, minutes: form.reminderMinutes.sorted()))
       }
       dismiss()
+      onSaved()
     }
   }
 
@@ -373,9 +376,12 @@ struct CalendarEditorView: View {
         switch outcome {
         case .saved(let saved):
           await onMeetingSaved()
-          dismiss()
-          if case .editMeeting = target { return }
-          onMeetingCreated(saved)
+          if case .editMeeting = target {
+            dismiss()
+            return
+          }
+          // The meeting record first, then its entry, linked (§6.1): a refused meeting saves nothing.
+          saveEntry(scope: .series, maybeMeetingId: saved.meetingId) { onMeetingCreated(saved) }
         case .refused:
           wasRefused = true
         }
@@ -386,10 +392,10 @@ struct CalendarEditorView: View {
     }
   }
 
-  private func delete(isSeries: Bool) {
+  private func delete(scope: EditScope) {
     guard let entry = maybeDetails?.entry else { return }
     Task {
-      if await model.calendarCommand(.delete(entry, isSeries: isSeries || !isOccurrence)) { dismiss() }
+      if await model.calendarCommand(.delete(entry, scope: isOccurrence ? scope : .series)) { dismiss() }
     }
   }
 }
@@ -412,13 +418,13 @@ enum ScopeQuestion: Identifiable {
   var id: Self { self }
 }
 
-/// "This event / All events" for an occurrence of a series (the core has no "this and following"
-/// yet, §10.2), and the confirmation of a delete that says what happens (forms.md).
+/// "This event / This and following / All events" for an occurrence of a series, and the
+/// confirmation of a delete that says what happens (forms.md).
 private struct ScopeQuestions: ViewModifier {
   @Binding var question: ScopeQuestion?
   let isTask: Bool
-  let onSave: (Bool) -> Void
-  let onDelete: (Bool) -> Void
+  let onSave: (EditScope) -> Void
+  let onDelete: (EditScope) -> Void
 
   func body(content: Content) -> some View {
     content.confirmationDialog(
@@ -427,13 +433,15 @@ private struct ScopeQuestions: ViewModifier {
     ) { question in
       switch question {
       case .deleteSingle:
-        Button("calendar_editor_delete", role: .destructive) { onDelete(true) }
+        Button("calendar_editor_delete", role: .destructive) { onDelete(.series) }
       case .delete:
-        Button(thisKey, role: .destructive) { onDelete(false) }
-        Button(allKey, role: .destructive) { onDelete(true) }
+        Button(thisKey, role: .destructive) { onDelete(.thisOccurrence) }
+        Button(followingKey, role: .destructive) { onDelete(.thisAndFollowing) }
+        Button(allKey, role: .destructive) { onDelete(.series) }
       case .save:
-        Button(thisKey) { onSave(false) }
-        Button(allKey) { onSave(true) }
+        Button(thisKey) { onSave(.thisOccurrence) }
+        Button(followingKey) { onSave(.thisAndFollowing) }
+        Button(allKey) { onSave(.series) }
       }
       Button("cancel", role: .cancel) {}
     } message: { question in
@@ -443,6 +451,9 @@ private struct ScopeQuestions: ViewModifier {
 
   private var thisKey: LocalizedStringKey { isTask ? "calendar_scope_this_task" : "calendar_scope_this_event" }
   private var allKey: LocalizedStringKey { isTask ? "calendar_scope_all_tasks" : "calendar_scope_all_events" }
+  private var followingKey: LocalizedStringKey {
+    isTask ? "calendar_scope_following_tasks" : "calendar_scope_following_events"
+  }
 
   private var titleKey: LocalizedStringKey {
     switch question {

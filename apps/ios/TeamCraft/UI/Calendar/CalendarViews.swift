@@ -4,6 +4,8 @@ import SwiftUI
 /// retry or discard a failed write.
 struct CalendarActions {
   let open: (Occurrence) -> Void
+  /// Joins the meeting an occurrence is linked to (§6.1).
+  let join: (String) -> Void
   let toggleDone: (Occurrence) -> Void
   let createAt: (Date, Bool) -> Void
   let openDay: (Date) -> Void
@@ -198,11 +200,15 @@ struct OccurrenceRow: View {
         .foregroundStyle(Theme.textMuted)
         .accessibilityLabel(Text("calendar_mark_repeats"))
     }
-    if occurrence.hasMeeting {
+    if let meetingId = occurrence.maybeMeetingId, canJoin(occurrence, now: Date()) {
+      Button("calendar_join") { actions.join(meetingId) }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.small)
+    } else if occurrence.hasMeeting {
       Image(systemName: "video")
         .font(.app(.caption))
         .foregroundStyle(Theme.textMuted)
-        .accessibilityLabel(Text("calendar_mark_meeting"))
+        .accessibilityLabel(Text("calendar_mark_not_e2ee"))
     }
   }
 

@@ -221,8 +221,10 @@ func customRepeatRule(_ custom: RepeatCustom, isAllDay: Bool, maybeZone: String?
 /// The core's `CalendarCommand`s (tag `command`).
 enum CalendarCommand: Equatable {
   /// A new entry carries a fresh random event ID, so a retry can't make two.
-  case save(EntryRef, isSeries: Bool, draft: EntryDraft)
-  case delete(EntryRef, isSeries: Bool)
+  case save(EntryRef, scope: EditScope, draft: EntryDraft)
+  case delete(EntryRef, scope: EditScope)
+  /// The user's answer to a meeting (§6.1): accepting also keeps it as an entry of the default calendar.
+  case answerMeeting(meetingId: String, answer: String)
   case setTaskDone(EntryRef, isDone: Bool)
   case retryWrites(maybeCalendarId: String?)
   case discardWrite(EntryRef)
@@ -239,13 +241,15 @@ enum CalendarCommand: Equatable {
   var json: JSONValue {
     var fields: [String: JSONValue]
     switch self {
-    case .save(let entry, let isSeries, let draft):
+    case .save(let entry, let scope, let draft):
       fields = [
-        "command": .string("save_entry"), "entry": Self.value(entry), "scope": Self.scope(isSeries),
+        "command": .string("save_entry"), "entry": Self.value(entry), "scope": .string(scope.rawValue),
         "draft": JSONValue.parse(CalendarJSON.encode(draft)) ?? .null,
       ]
-    case .delete(let entry, let isSeries):
-      fields = ["command": .string("delete_entry"), "entry": Self.value(entry), "scope": Self.scope(isSeries)]
+    case .delete(let entry, let scope):
+      fields = ["command": .string("delete_entry"), "entry": Self.value(entry), "scope": .string(scope.rawValue)]
+    case .answerMeeting(let meetingId, let answer):
+      fields = ["command": .string("answer_meeting"), "meeting": .string(meetingId), "answer": .string(answer)]
     case .setTaskDone(let entry, let isDone):
       fields = ["command": .string("set_task_done"), "entry": Self.value(entry), "is_done": .bool(isDone)]
     case .retryWrites(let maybeCalendarId):
@@ -279,13 +283,18 @@ enum CalendarCommand: Equatable {
     return .object(fields)
   }
 
-  private static func scope(_ isSeries: Bool) -> JSONValue { .string(isSeries ? "series" : "this_occurrence") }
-
   private static func value(_ entry: EntryRef) -> JSONValue {
     var fields: [String: JSONValue] = ["calendar_id": .string(entry.calendarId), "event_id": .string(entry.eventId)]
     if let key = entry.maybeRecurrenceKey { fields["recurrence_key"] = .string(key) }
     return .object(fields)
   }
+}
+
+/// Which occurrences a change of a series covers (the core's `EditScope`).
+enum EditScope: String, Equatable {
+  case thisOccurrence = "this_occurrence"
+  case thisAndFollowing = "this_and_following"
+  case series
 }
 
 /// What the user did on a reminder (§8.1): recorded in account data, so every device withdraws it.
