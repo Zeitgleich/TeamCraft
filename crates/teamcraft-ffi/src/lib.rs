@@ -421,25 +421,27 @@ impl TeamCraft {
 
   /// Where what `conversation_id`'s screen reads stands (issue #2533): its messages, their
   /// reactions, files and receipts, pins, unseen reactions, older history, names. After a change
-  /// ([`EventListener::on_change`]) the open conversation reads again only when this differs from
-  /// what its last pass read at: a busy channel elsewhere no longer makes it read everything again.
-  /// A cheap getter over memory; it never waits. An error (the engine stopped or is opening): read
-  /// as before.
+  /// ([`EventListener::on_change`]) a screen of the conversation reads again only when this differs
+  /// from what it read at: a busy channel elsewhere no longer makes it read everything again. A
+  /// cheap getter over memory; it never waits. An error (the engine stopped or is opening): read.
   pub fn conversation_revision(
     &self,
     conversation_id: String,
   ) -> Result<ConversationRevision, TeamCraftError> {
     let conversation = engine::parse_id(&conversation_id)?;
-    // Only while nobody holds the slot to open the engine again: that waits for the old threads.
-    let views = match self.threads.try_read() {
-      Ok(slot) => match &*slot {
-        EngineSlot::Open(threads) => threads.reads.views().clone(),
-        EngineSlot::Unreadable => return Err(unreadable_store()),
-        EngineSlot::Suspended(_) => return Err(TeamCraftError::EngineStopped),
-      },
-      Err(_) => return Err(TeamCraftError::EngineStopped),
-    };
-    Ok(views.of(conversation).into())
+    Ok(self.view_revisions()?.of(conversation).into())
+  }
+
+  /// [`ConversationRevision::shared`] alone: what every screen may read (people, spaces, the
+  /// workspace, custom emoji), for a screen that shows no one conversation. Never waits.
+  pub fn shared_revision(&self) -> Result<u64, TeamCraftError> {
+    Ok(self.view_revisions()?.shared())
+  }
+
+  /// Why the local store can't be read, while it can't (issue #414): the app leaves for the
+  /// recovery screen. A getter over memory, cheap on every change.
+  pub fn store_problem(&self) -> Option<StoreProblem> {
+    self.unreadable_problem()
   }
 
   /// What the user does with the app, for presence (issue #472): `Foreground` when the app comes
@@ -2679,6 +2681,20 @@ impl TeamCraft {
   }
 
   /// Why the local store can't be read, while it can't.
+  /// The screens' numbers of the open engine ([`Self::conversation_revision`]), without waiting:
+  /// while the engine is opened again (its slot held) or stopped, an error, and the app reads.
+  fn view_revisions(&self) -> Result<teamcraft_core::store::ViewRevisions, TeamCraftError> {
+    let slot = self
+      .threads
+      .try_read()
+      .map_err(|_| TeamCraftError::EngineStopped)?;
+    match &*slot {
+      EngineSlot::Open(threads) => Ok(threads.reads.views().clone()),
+      EngineSlot::Unreadable => Err(unreadable_store()),
+      EngineSlot::Suspended(_) => Err(TeamCraftError::EngineStopped),
+    }
+  }
+
   fn unreadable_problem(&self) -> Option<StoreProblem> {
     self
       .recovery

@@ -9,8 +9,8 @@
 //! the next pass while it is the same.
 //!
 //! Conservative by construction: a record this module doesn't know is shared, so a new kind of
-//! record costs re-reads, never a stale screen. Only records no screen reads (MLS state, the
-//! search index, the sidebar's tallies) move nothing. The numbers move once the write committed
+//! record costs re-reads, never a stale screen. Only records no conversation's screen reads (MLS
+//! state, the search index, the sidebar's tallies and unread counts, the sync cursor) move nothing. The numbers move once the write committed
 //! ([`super::TrackedStore`] publishes its notes then), so a reader that sees a new number reads
 //! what it counts. They live in memory; the numbers are handed out from one count for the whole
 //! process, and a new ledger starts with a shared number of its own, so a core opened again (after
@@ -126,6 +126,11 @@ impl ViewRevisions {
     }
   }
 
+  /// Where what every screen may read stands ([`ViewRevision::shared`]).
+  pub fn shared(&self) -> u64 {
+    self.lock().shared
+  }
+
   /// What moved after `since` (a [`ViewMovesSince::at`] of this process): for a reader that keeps
   /// answers of many conversations (the desktop and web UI) and asks once per change.
   pub fn moved_since(&self, since: u64) -> ViewMovesSince {
@@ -197,6 +202,10 @@ pub(crate) fn view_scope(table: Table, key: &str) -> ViewScope {
     | Table::BallotBoxes
     | Table::Undecrypted => leading_conversation(key),
     Table::SyncState if UNSEEN_SYNC_RECORDS.contains(&key) => ViewScope::Unseen,
+    // The server's unread counts of every conversation, amended with each message: only the
+    // sidebar's counts read them (the live snapshot), never a conversation's own screen. A busy
+    // channel rewrites it with every message.
+    Table::Unread if key == crate::read_state::UNREAD_KEY => ViewScope::Unseen,
     Table::SyncState | Table::Account => CONVERSATION_RECORD_PREFIXES
       .iter()
       .find_map(|prefix| key.strip_prefix(prefix))
@@ -289,6 +298,7 @@ mod tests {
       (Table::SearchQueue, "8/0011"),
       (Table::EntryTallies, "8"),
       (Table::SyncState, crate::records::SYNC_KEY),
+      (Table::Unread, crate::read_state::UNREAD_KEY),
     ] {
       revisions.publish([view_scope(table, key)]);
     }

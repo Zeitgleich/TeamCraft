@@ -344,10 +344,8 @@ fun ConversationScreen(
       }
       isAskingServer = false
     }
-    // Besides the store: the key catch-up, calls and join requests (small records), and while it
-    // waits, the server's answer for older history and the notified message.
+    // Besides the store: calls and join requests (small records the core keeps in memory).
     suspend fun readAround() {
-      maybeKeyCatchUp = viewModel.keyCatchUp()
       joinRequests = requestsIn(conversationId, viewModel.joinRequests.list())
       runningCallCount = viewModel.runningCalls()[conversationId] ?: 0
     }
@@ -355,8 +353,11 @@ fun ConversationScreen(
       changes = viewModel.changeCount,
       revisionOf = { viewModel.conversationRevision(conversationId) },
       quickPass = {
+        // While they last: the server's answer for older history, the notified message, and the
+        // key catch-up's progress, which moves with other conversations' records.
         if (isAskingServer || serverHistory == ServerHistory.LOADING) readOlderHistory()
         if (maybeNotified != null) viewModel.notifiedConversation(conversationId).onSuccess { maybeNotified = it }
+        if (maybeKeyCatchUp != null) maybeKeyCatchUp = viewModel.keyCatchUp()
         readAround()
       },
     ) {
@@ -396,6 +397,7 @@ fun ConversationScreen(
       // Read now: opened again, it starts at the end without an unread line.
       viewModel.keepFeedSeed(conversationId, FeedSeed(messages, hasOlder, extras, FirstUnread.None))
       readOlderHistory()
+      maybeKeyCatchUp = viewModel.keyCatchUp()
       // After the messages: once the store has the notified one, the core no longer names it. A
       // read that failed keeps the row shown, until one says the store has it (#2354).
       viewModel.notifiedConversation(conversationId).onSuccess { maybeNotified = it }
