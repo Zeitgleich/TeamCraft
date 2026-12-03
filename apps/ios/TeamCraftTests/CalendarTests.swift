@@ -100,7 +100,7 @@ final class CalendarTests: XCTestCase {
     let form = EditorForm.new(isTask: false, at: nil, isAllDay: false, calendarId: "1", settings: nil, now: now)
     XCTAssertEqual(WireDates.timeText(form.start, zone: .current), "2026-12-03T10:30")
     XCTAssertEqual(form.lengthMinutes, 30)
-    XCTAssertEqual(form.reminderMinutes, [10])
+    XCTAssertEqual(form.reminders, [.newTimed])
     let moved = form.starting(at: form.start.addingTimeInterval(3600))
     XCTAssertEqual(moved.lengthMinutes, 30)
   }
@@ -144,14 +144,22 @@ final class CalendarTests: XCTestCase {
     var draft = EntryDraft()
     draft.title = "Dentist"
     draft.maybeTiming = .allDay(first: "2026-12-03", last: "2026-12-03")
-    draft.reminderMinutes = [420]
+    draft.reminders = [.dayAt(daysBefore: 1, minuteOfDay: 17 * 60, channel: ReminderDraft.email)]
     draft.maybeMeeting = "42"
     let save = try XCTUnwrap(CalendarCommand.save(entry, scope: .series, draft: draft).json.maybeObject)
     XCTAssertEqual(save["command"], .string("save_entry"))
     XCTAssertEqual(save["scope"], .string("series"))
     XCTAssertEqual(save["entry"], .object(["calendar_id": .string("7"), "event_id": .string("e1")]))
     let sentDraft = try XCTUnwrap(save["draft"]?.maybeObject)
-    XCTAssertEqual(sentDraft["reminder_minutes"], .array([.int(420)]))
+    XCTAssertEqual(
+      sentDraft["reminders"],
+      .array([
+        .object([
+          "channel": .string("email"),
+          "when": .object(["kind": .string("day_at"), "days_before": .int(1), "minute_of_day": .int(1020)]),
+        ])
+      ]))
+    XCTAssertNil(sentDraft["reminder_minutes"])
     XCTAssertEqual(sentDraft["timing"]?.maybeObject?["first_day"], .string("2026-12-03"))
     XCTAssertNil(sentDraft["location"])
     XCTAssertEqual(sentDraft["meeting"], .string("42"))
@@ -160,6 +168,17 @@ final class CalendarTests: XCTestCase {
     let answer = try XCTUnwrap(CalendarCommand.answerMeeting(meetingId: "42", answer: "accepted").json.maybeObject)
     XCTAssertEqual(answer["command"], .string("answer_meeting"))
     XCTAssertEqual(answer["answer"], .string("accepted"))
+    let reminders = try XCTUnwrap(
+      CalendarCommand.setEntryReminders(entry, reminders: [.before(2, .hours)]).json.maybeObject)
+    XCTAssertEqual(reminders["command"], .string("set_entry_reminders"))
+    XCTAssertEqual(
+      reminders["reminders"],
+      .array([
+        .object([
+          "channel": .string("app"),
+          "when": .object(["kind": .string("before"), "amount": .int(2), "unit": .string("hours")]),
+        ])
+      ]))
     let snooze = CalendarCommand.handleReminder(entry, occurrenceStartsAtMs: 5, action: .snooze(untilMs: 9)).json.text
     XCTAssertTrue(snooze.contains(#""action":{"action":"snooze","until_ms":9}"#))
   }
@@ -174,6 +193,95 @@ final class CalendarTests: XCTestCase {
     XCTAssertEqual(changed.workDays, ["mon", "fri"])
     XCTAssertTrue(changed.notifiesChanges("9"))
     XCTAssertNil(settings.with("default_reminder_minutes", .null).maybeDefaultReminderMinutes)
+  }
+
+  // MARK: Reminders
+
+  /// §8: a newer version's row reads and stays, not editable.
+  func testANewerReminderRowIsKept() throws {
+    let rows = try XCTUnwrap(
+      CalendarJSON.decode(
+        [ReminderDraft].self,
+        from: #"[{"channel":"sms","when":{"kind":"later"}},{"when":{"kind":"before","amount":10,"unit":"minutes"}}]"#))
+    XCTAssertFalse(rows[0].isKnown)
+    XCTAssertEqual(rows[0].timing.kind, "later")
+    XCTAssertEqual(rows[1], .newTimed)
+    XCTAssertTrue(CalendarJSON.encode(rows).contains(#""channel":"sms""#))
+  }
+
+  /// The core's row problems go to their rows, the others to their fields.
+  func testReminderProblemsGoToTheirRows() throws {
+    let problems = try XCTUnwrap(
+      CalendarJSON.decode(
+        [DraftProblem].self,
+        from: """
+          [{"problem":"empty_title"},
+          {"problem":"invalid_reminder","index":1,"issue":{"reason":"amount_out_of_range","min":0,"max":28}},
+          {"problem":"too_many_reminders","max":2}]
+          """))
+    let errors = ReminderErrors.of(problems)
+    XCTAssertEqual(errors.byIndex[1]?.reason, ReminderIssue.amountOutOfRange)
+    XCTAssertEqual(errors.byIndex[1]?.max, 28)
+    XCTAssertEqual(errors.maybeTooMany, 2)
+    XCTAssertEqual(errors.maybeFirstIndex, 1)
+    XCTAssertTrue(editorErrors(Array(problems.dropFirst()), repeatProblem: nil).isValid)
+  }
+
+  /// The rules read with their defaults; the reason only when e-mail isn't offered.
+  func testReminderRulesDecode() throws {
+    let rules = try XCTUnwrap(
+      CalendarJSON.decode(ReminderRules.self, from: #"{"max_per_entry":3,"allows_email":false,"email_unavailable":"no_address"}"#))
+    XCTAssertEqual(rules, ReminderRules(maxPerEntry: 3, allowsEmail: false, maybeEmailUnavailable: "no_address"))
+    XCTAssertEqual(CalendarJSON.decode(ReminderRules.self, from: "{}"), ReminderRules())
+  }
+
+  /// The settings page checks rows as the core does before it saves them.
+  func testSettingsRowsAreCheckedLikeTheCore() {
+    let rules = ReminderRules(maxPerEntry: 2, allowsEmail: false, maybeEmailUnavailable: "policy_off")
+    let email = ReminderDraft.before(1, .hours, channel: ReminderDraft.email)
+    let rows: [ReminderDraft] = [
+      .newTimed, .before(41, .days), email, .newTimed, .dayAt(daysBefore: 0, minuteOfDay: 24 * 60),
+    ]
+    let errors = checkReminderRows(rows, rules: rules, savedRows: nil)
+    XCTAssertEqual(errors.byIndex[1]?.reason, ReminderIssue.amountOutOfRange)
+    XCTAssertEqual(errors.byIndex[2]?.reason, ReminderIssue.emailNotAllowed)
+    XCTAssertEqual(errors.byIndex[3]?.reason, ReminderIssue.duplicate)
+    XCTAssertEqual(errors.byIndex[4]?.reason, ReminderIssue.invalidTime)
+    XCTAssertNil(errors.byIndex[0])
+    XCTAssertEqual(errors.maybeTooMany, 2)
+    // An e-mail reminder saved before may stay while e-mail is off.
+    XCTAssertTrue(checkReminderRows([email], rules: rules, savedRows: [email]).isValid)
+  }
+
+  /// The all-day switch turns timed rows into days and times, and back.
+  func testRowsFollowTheAllDaySwitch() {
+    let timed: [ReminderDraft] = [
+      .before(0, .minutes), .newTimed, .before(2, .days, channel: ReminderDraft.email), .before(1, .hours),
+    ]
+    let days = convertedReminders(timed, toDayBased: true)
+    XCTAssertEqual(
+      days,
+      [
+        .dayAt(daysBefore: 0, minuteOfDay: 9 * 60), .newDay,
+        .dayAt(daysBefore: 2, minuteOfDay: 17 * 60, channel: ReminderDraft.email),
+      ])
+    XCTAssertEqual(
+      convertedReminders(days, toDayBased: false),
+      [.before(0, .minutes), .before(1, .days), .before(2, .days, channel: ReminderDraft.email)])
+  }
+
+  /// Default rows: the older single minute value without them; writing them keeps it in step.
+  func testDefaultReminderRows() throws {
+    let older = CalendarSettings(try XCTUnwrap(JSONValue.parse(#"{"default_reminder_minutes":120}"#)))
+    XCTAssertEqual(older.defaultTimedReminders, [.before(2, .hours)])
+    XCTAssertEqual(older.defaultAllDayReminders, [])
+    let none = CalendarSettings(try XCTUnwrap(JSONValue.parse(#"{"default_reminder_minutes":null}"#)))
+    XCTAssertEqual(none.defaultTimedReminders, [])
+    let changed = older.withDefaultTimedReminders([.before(1, .days, channel: ReminderDraft.email), .before(30, .minutes)])
+    XCTAssertEqual(changed.fields["default_reminder_minutes"], .int(30))
+    XCTAssertEqual(changed.defaultTimedReminders.count, 2)
+    XCTAssertEqual(older.withDefaultTimedReminders([]).fields["default_reminder_minutes"], .null)
+    XCTAssertEqual(older.withDefaultAllDayReminders([.newDay]).defaultAllDayReminders, [.newDay])
   }
 
   // MARK: Helpers

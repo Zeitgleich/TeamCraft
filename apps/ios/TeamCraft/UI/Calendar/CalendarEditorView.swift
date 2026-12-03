@@ -35,12 +35,15 @@ struct CalendarEditorView: View {
   @State private var isSaving = false
   @State private var wasRefused = false
   @State private var errors = FieldErrors<EditorField, EditorProblem>()
+  @State private var reminderErrors = ReminderErrors()
   @State private var maybeFailure: AppFailure?
   @State private var isAskingClose = false
   @State private var maybeScopeQuestion: ScopeQuestion?
   @FocusState private var focused: EditorField?
   @FocusState private var meetingFocus: MeetingField?
   @AccessibilityFocusState private var accessibilityFocused: EditorField?
+  @FocusState private var reminderFocused: Int?
+  @AccessibilityFocusState private var reminderAccessibilityFocused: Int?
 
   var body: some View {
     NavigationStack {
@@ -53,7 +56,10 @@ struct CalendarEditorView: View {
               errors: shownErrors, meetingProblems: meetingProblems, maybeFailure: maybeFailure,
               isSaving: isSaving, isSavedSeries: isSavedSeries, canChangeKind: canChangeKind,
               maybeNotetaker: maybeNotetaker, names: names, focused: $focused, meetingFocus: $meetingFocus,
-              accessibilityFocused: $accessibilityFocused, onMakeMeeting: makeMeeting,
+              accessibilityFocused: $accessibilityFocused, reminderRules: data.reminderRules,
+              reminderErrors: wasRefused ? reminderErrors : ReminderErrors(),
+              reminderFocused: $reminderFocused, reminderAccessibilityFocused: $reminderAccessibilityFocused,
+              onMakeMeeting: makeMeeting,
               onDelete: { maybeScopeQuestion = isOccurrence ? .delete : .deleteSingle }
             )
             .onChange(of: wasRefused ? maybeFirstProblemAnchor : nil) { _, anchor in
@@ -71,6 +77,13 @@ struct CalendarEditorView: View {
     .interactiveDismissDisabled(isChanged || isSaving)
     .task { await load() }
     .task(id: maybeForm) { await follow() }
+    // The all-day switch or a task's due time changes the kind of reminder rows (§8).
+    .onChange(of: maybeForm?.isDayBased) { maybeWasDayBased, maybeIsDayBased in
+      guard let wasDayBased = maybeWasDayBased, let isDayBased = maybeIsDayBased, wasDayBased != isDayBased,
+        let rows = maybeForm?.reminders
+      else { return }
+      maybeForm?.reminders = convertedReminders(rows, toDayBased: isDayBased)
+    }
     .confirmationDialog("calendar_editor_discard_title", isPresented: $isAskingClose, titleVisibility: .visible) {
       Button("calendar_editor_discard", role: .destructive) { dismiss() }
       Button("calendar_editor_keep_editing", role: .cancel) {}
@@ -147,11 +160,15 @@ struct CalendarEditorView: View {
   private var maybeFirstProblemAnchor: String? {
     if let field = shownErrors.maybeFirst { return "editor-\(field)" }
     if let field = meetingProblems.map(\.field).min() { return "meeting-\(field.rawValue)" }
+    if let index = reminderErrors.maybeFirstIndex { return reminderRowId(index) }
+    if reminderErrors.maybeTooMany != nil { return reminderAddId }
     return nil
   }
 
   private func scroll(to anchor: String, proxy: ScrollViewProxy) {
-    if anchor.hasPrefix("editor-"), let field = EditorField.allCases.first(where: { "editor-\($0)" == anchor }) {
+    if anchor.hasPrefix("reminder-") {
+      scrollToMiddle(anchor, in: proxy, reduceMotion: reduceMotion)
+    } else if anchor.hasPrefix("editor-"), let field = EditorField.allCases.first(where: { "editor-\($0)" == anchor }) {
       scrollToMiddle(field, in: proxy, reduceMotion: reduceMotion)
     } else if let raw = Int(anchor.dropFirst("meeting-".count)), let field = MeetingField(rawValue: raw) {
       // The shared rows carry the editor's ids; the meeting's own rows their own.
@@ -243,7 +260,7 @@ struct CalendarEditorView: View {
       editor.title = form.title
       editor.description = form.description
       editor.end = form.startDate.addingTimeInterval(TimeInterval(form.durationMinutes) * 60)
-      editor.reminderMinutes = []
+      editor.reminders = []
       setForm(editor)
     } catch {
       maybeFailure = AppFailure(CoreFailure(error))
@@ -273,7 +290,9 @@ struct CalendarEditorView: View {
   /// After a refused save, the errors follow the input (forms.md).
   private func follow() async {
     guard wasRefused, !isMeeting, let form = maybeForm else { return }
-    errors = await check(form).errors
+    let found = await check(form)
+    errors = found.errors
+    reminderErrors = found.reminders
   }
 
   private func save() {
@@ -289,16 +308,19 @@ struct CalendarEditorView: View {
 
   /// The core's checks and the repeat form's; the draft when it can be saved.
   private func check(_ form: EditorForm) async -> (
-    errors: FieldErrors<EditorField, EditorProblem>, maybeDraft: EntryDraft?
+    errors: FieldErrors<EditorField, EditorProblem>, reminders: ReminderErrors, maybeDraft: EntryDraft?
   ) {
     switch form.draft(settings: data.maybeSettings) {
     case .failure(let problem):
-      let problems = await model.checkCalendarDraft(form.draft(settings: nil).draftOrBase(form)) ?? []
-      return (editorErrors(problems, repeatProblem: problem), nil)
+      let problems =
+        await model.checkCalendarDraft(
+          form.draft(settings: nil).draftOrBase(form), savedReminders: form.maybeSavedReminders) ?? []
+      return (editorErrors(problems, repeatProblem: problem), ReminderErrors.of(problems), nil)
     case .success(let draft):
-      let problems = await model.checkCalendarDraft(draft) ?? []
+      let problems = await model.checkCalendarDraft(draft, savedReminders: form.maybeSavedReminders) ?? []
       let found = editorErrors(problems, repeatProblem: nil)
-      return (found, found.isValid ? draft : nil)
+      let reminders = ReminderErrors.of(problems)
+      return (found, reminders, found.isValid && reminders.isValid ? draft : nil)
     }
   }
 
@@ -312,14 +334,14 @@ struct CalendarEditorView: View {
     maybeFailure = nil
     Task {
       defer { isSaving = false }
-      let (found, maybeDraft) = await check(form)
+      let (found, reminders, maybeDraft) = await check(form)
       guard var draft = maybeDraft else {
-        refuse(found)
+        refuse(found, reminders: reminders)
         return
       }
       let isTeam = data.byId[calendarId]?.isShared == true
       // On a team calendar the reminders are the user's own choice, not a change of the shared entry (§8).
-      if isTeam, let details = maybeDetails { draft.reminderMinutes = details.draft.reminderMinutes }
+      if isTeam, let details = maybeDetails { draft.reminders = details.draft.reminders }
       draft.maybeMeeting = maybeMeetingId ?? maybeDetails?.draft.maybeMeeting
       let entry =
         maybeDetails?.entry
@@ -328,21 +350,28 @@ struct CalendarEditorView: View {
         maybeFailure = .generic
         return
       }
-      let initialReminders = maybeInitial?.reminderMinutes.sorted() ?? []
-      if isTeam && form.reminderMinutes.sorted() != initialReminders {
+      let initialReminders = maybeInitial?.reminders ?? []
+      if isTeam && form.reminders != initialReminders {
         let target = maybeDetails?.entry ?? entry
-        await model.calendarCommand(.setEntryReminders(target, minutes: form.reminderMinutes.sorted()))
+        await model.calendarCommand(.setEntryReminders(target, reminders: form.reminders))
       }
       dismiss()
       onSaved()
     }
   }
 
-  private func refuse(_ found: FieldErrors<EditorField, EditorProblem>) {
+  private func refuse(_ found: FieldErrors<EditorField, EditorProblem>, reminders: ReminderErrors) {
     wasRefused = true
     errors = found
-    focused = found.maybeFirst
-    accessibilityFocused = found.maybeFirst
+    reminderErrors = reminders
+    if let field = found.maybeFirst {
+      focused = field
+      accessibilityFocused = field
+    } else if let index = reminders.maybeFirstIndex {
+      // The reminder rows sit below every other field (in "More options").
+      reminderFocused = index
+      reminderAccessibilityFocused = index
+    }
   }
 
   private func saveMeeting() {
@@ -407,6 +436,7 @@ extension Result where Success == EntryDraft, Failure == EditorProblem {
     if case .success(let draft) = self { return draft }
     var base = form.base
     base.title = form.title
+    base.reminders = form.reminders
     return base
   }
 }

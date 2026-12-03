@@ -225,13 +225,14 @@ struct EntryDraft: Codable, Equatable, Sendable {
   var isDone = false
   var assignees: [String] = []
   var showAs = "busy"
-  var reminderMinutes: [Int] = []
+  /// The reminder rows (§8): before a timed start, or a day and time of an all-day entry.
+  var reminders: [ReminderDraft] = []
   var maybeRule: String?
   /// The meeting record the entry is linked to (§6.1); kept by edits.
   var maybeMeeting: String?
 
   enum CodingKeys: String, CodingKey {
-    case kind, title, priority, isDone, assignees, showAs, reminderMinutes
+    case kind, title, priority, isDone, assignees, showAs, reminders
     case maybeLocation = "location"
     case maybeDescription = "description"
     case maybeColor = "color"
@@ -256,7 +257,7 @@ struct EntryDraft: Codable, Equatable, Sendable {
     isDone = try values.decodeIfPresent(Bool.self, forKey: .isDone) ?? false
     assignees = try values.decodeIfPresent([String].self, forKey: .assignees) ?? []
     showAs = try values.decodeIfPresent(String.self, forKey: .showAs) ?? "busy"
-    reminderMinutes = try values.decodeIfPresent([Int].self, forKey: .reminderMinutes) ?? []
+    reminders = try values.decodeIfPresent([ReminderDraft].self, forKey: .reminders) ?? []
     maybeRule = try values.decodeIfPresent(String.self, forKey: .maybeRule)
     maybeMeeting = try values.decodeIfPresent(String.self, forKey: .maybeMeeting)
   }
@@ -304,11 +305,162 @@ struct DraftTime: Codable, Equatable, Sendable {
   }
 }
 
-/// What the core found wrong with a draft, and at which field.
+/// What the core found wrong with a draft, and at which field; a reminder row's problem
+/// (`invalid_reminder`) names the row's `index` and its `issue`.
 struct DraftProblem: Decodable, Equatable, Sendable {
   let problem: String
   var field: String?
   var max: Int?
+  var index: Int?
+  var issue: ReminderIssue?
+
+  static let invalidReminder = "invalid_reminder"
+  static let tooManyReminders = "too_many_reminders"
+}
+
+/// What is wrong with one reminder row (`ReminderProblem`): `amount_out_of_range` (min, max),
+/// `invalid_time`, `duplicate`, `email_not_allowed`, `unknown`.
+struct ReminderIssue: Decodable, Equatable, Sendable {
+  let reason: String
+  var min: Int?
+  var max: Int?
+
+  static let amountOutOfRange = "amount_out_of_range"
+  static let invalidTime = "invalid_time"
+  static let duplicate = "duplicate"
+  static let emailNotAllowed = "email_not_allowed"
+  static let unknown = "unknown"
+}
+
+/// A reminder row (`ReminderDraft`, docs/calendar.md §8): "[App notification] [10] [minutes] before"
+/// for timed entries, "[E-mail] [1 day before] at [17:00]" for all-day entries and tasks due on a
+/// day. A channel or a `timing` of a newer version is kept as it came and shown as not editable.
+struct ReminderDraft: Codable, Hashable, Sendable {
+  static let app = "app"
+  static let email = "email"
+
+  var channel: String
+  var timing: ReminderWhen
+
+  enum CodingKeys: String, CodingKey {
+    case channel
+    case timing = "when"
+  }
+
+  init(channel: String = ReminderDraft.app, timing: ReminderWhen) {
+    self.channel = channel
+    self.timing = timing
+  }
+
+  init(from decoder: Decoder) throws {
+    let values = try decoder.container(keyedBy: CodingKeys.self)
+    channel = try values.decodeIfPresent(String.self, forKey: .channel) ?? Self.app
+    timing = try values.decode(ReminderWhen.self, forKey: .timing)
+  }
+
+  var isEmail: Bool { channel == Self.email }
+
+  /// A row this version can show and edit.
+  var isKnown: Bool { (channel == Self.app || channel == Self.email) && timing.isKnown }
+
+  static func before(_ amount: Int, _ unit: ReminderUnit, channel: String = ReminderDraft.app) -> ReminderDraft {
+    ReminderDraft(channel: channel, timing: ReminderWhen(kind: ReminderWhen.before, maybeAmount: amount, maybeUnit: unit.rawValue))
+  }
+
+  static func dayAt(daysBefore: Int, minuteOfDay: Int, channel: String = ReminderDraft.app) -> ReminderDraft {
+    ReminderDraft(
+      channel: channel,
+      timing: ReminderWhen(kind: ReminderWhen.dayAt, maybeDaysBefore: daysBefore, maybeMinuteOfDay: minuteOfDay))
+  }
+
+  /// An app reminder `minutes` before the start, in the largest unit that divides it (as the core's
+  /// `app_before_minutes`).
+  static func appBefore(minutes: Int) -> ReminderDraft {
+    let unit = [ReminderUnit.weeks, .days, .hours].first { minutes > 0 && minutes % $0.inMinutes == 0 } ?? .minutes
+    return before(minutes / unit.inMinutes, unit)
+  }
+
+  /// A new timed row: 10 minutes before.
+  static let newTimed = before(10, .minutes)
+  /// A new day row: the day before at 17:00.
+  static let newDay = dayAt(daysBefore: 1, minuteOfDay: 17 * 60)
+}
+
+/// `before` (amount, unit) or `day_at` (days before, minute of the day); another kind is a newer
+/// version's.
+struct ReminderWhen: Codable, Hashable, Sendable {
+  static let before = "before"
+  static let dayAt = "day_at"
+  /// The furthest a reminder may lie before its entry, days (the core's `MAX_REMINDER_DAYS`).
+  static let maxDays = 28
+
+  var kind: String
+  var maybeAmount: Int?
+  var maybeUnit: String?
+  var maybeDaysBefore: Int?
+  var maybeMinuteOfDay: Int?
+
+  enum CodingKeys: String, CodingKey {
+    case kind
+    case maybeAmount = "amount"
+    case maybeUnit = "unit"
+    case maybeDaysBefore = "daysBefore"
+    case maybeMinuteOfDay = "minuteOfDay"
+  }
+
+  var unit: ReminderUnit? { maybeUnit.flatMap(ReminderUnit.init(rawValue:)) }
+  var isBefore: Bool { kind == Self.before && maybeAmount != nil && unit != nil }
+  var isDayAt: Bool { kind == Self.dayAt && maybeDaysBefore != nil && maybeMinuteOfDay != nil }
+  var isKnown: Bool { isBefore || isDayAt }
+
+  /// Minutes before the start of a `before` row; nil for other kinds.
+  var maybeMinutesBefore: Int? {
+    guard isBefore, let amount = maybeAmount, let unit else { return nil }
+    return amount * unit.inMinutes
+  }
+}
+
+/// The unit menu of a timed row, in its order.
+enum ReminderUnit: String, CaseIterable, Sendable {
+  case minutes, hours, days, weeks
+
+  var inMinutes: Int {
+    switch self {
+    case .minutes: return 1
+    case .hours: return 60
+    case .days: return 24 * 60
+    case .weeks: return 7 * 24 * 60
+    }
+  }
+
+  /// The largest number the unit takes: four weeks in it.
+  var maxAmount: Int { ReminderWhen.maxDays * 24 * 60 / inMinutes }
+}
+
+/// What reminder rows may hold (`ReminderRules`): rows per entry, whether "E-mail" is offered, and
+/// why not (`policy_off`, `no_mail_server`, `no_address`, `not_asked`) when it isn't.
+struct ReminderRules: Decodable, Equatable, Sendable {
+  var maxPerEntry = 5
+  var allowsEmail = false
+  var maybeEmailUnavailable: String?
+
+  enum CodingKeys: String, CodingKey {
+    case maxPerEntry, allowsEmail
+    case maybeEmailUnavailable = "emailUnavailable"
+  }
+
+  init(maxPerEntry: Int = 5, allowsEmail: Bool = false, maybeEmailUnavailable: String? = nil) {
+    self.maxPerEntry = maxPerEntry
+    self.allowsEmail = allowsEmail
+    self.maybeEmailUnavailable = maybeEmailUnavailable
+  }
+
+  init(from decoder: Decoder) throws {
+    let values = try decoder.container(keyedBy: CodingKeys.self)
+    maxPerEntry = try values.decodeIfPresent(Int.self, forKey: .maxPerEntry) ?? 5
+    allowsEmail = try values.decodeIfPresent(Bool.self, forKey: .allowsEmail) ?? false
+    maybeEmailUnavailable = try values.decodeIfPresent(String.self, forKey: .maybeEmailUnavailable)
+  }
 }
 
 struct EntryDetails: Decodable, Equatable, Sendable {

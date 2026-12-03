@@ -278,30 +278,6 @@ func calendarName(_ maybeCalendar: CalendarInfo?) -> String {
   return calendar.name
 }
 
-/// Reminder choices of timed entries, minutes before the start.
-let timedReminderChoices = [0, 5, 10, 15, 30, 60, 120, 1440]
-
-/// Reminder choices of all-day entries and tasks without a time: the day before at 17:00 or 09:00,
-/// two days before at 17:00 (minutes before the day's start).
-let dayReminderChoices = [7 * 60, 15 * 60, 31 * 60]
-
-/// "At start", "10 min before", "1 hour before", "1 day before"; day reminders as the time of the
-/// day before ("The day before at 17:00").
-func reminderLabel(_ minutes: Int, isDayBased: Bool) -> String {
-  if isDayBased {
-    let daysBefore = minutes / (24 * 60) + 1
-    let minuteOfDay = (24 * 60 - minutes % (24 * 60)) % (24 * 60)
-    let time = timeOfDayText(minuteOfDay)
-    return daysBefore == 1
-      ? String(localized: "calendar_reminder_day_before \(time)")
-      : String(localized: "calendar_reminder_days_before_at \(daysBefore) \(time)")
-  }
-  if minutes == 0 { return String(localized: "calendar_reminder_at_start") }
-  if minutes % (24 * 60) == 0 { return String(localized: "calendar_reminder_days \(minutes / (24 * 60))") }
-  if minutes % 60 == 0 { return String(localized: "calendar_reminder_hours \(minutes / 60)") }
-  return String(localized: "calendar_reminder_minutes \(minutes)")
-}
-
 /// A minute of the day ("17:00" / "5:00 PM") in the user's format.
 func timeOfDayText(_ minuteOfDay: Int) -> String {
   var components = DateComponents()

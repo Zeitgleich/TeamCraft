@@ -23,6 +23,10 @@ struct EditorFields: View {
   var focused: FocusState<EditorField?>.Binding
   var meetingFocus: FocusState<MeetingField?>.Binding
   var accessibilityFocused: AccessibilityFocusState<EditorField?>.Binding
+  let reminderRules: ReminderRules
+  let reminderErrors: ReminderErrors
+  var reminderFocused: FocusState<Int?>.Binding
+  var reminderAccessibilityFocused: AccessibilityFocusState<Int?>.Binding
   let onMakeMeeting: (Bool) -> Void
   let onDelete: () -> Void
 
@@ -87,7 +91,10 @@ struct EditorFields: View {
         }
       }
       DetailsSection(form: $form, isMeeting: isMeeting)
-      MoreOptions(form: $form, meeting: $meeting, calendars: calendars, isMeeting: isMeeting)
+      MoreOptions(
+        form: $form, meeting: $meeting, calendars: calendars, isMeeting: isMeeting, reminderRules: reminderRules,
+        reminderErrors: reminderErrors, reminderFocused: reminderFocused,
+        reminderAccessibilityFocused: reminderAccessibilityFocused)
       if details != nil && details?.canEdit == true {
         Section {
           Button(role: .destructive, action: onDelete) {
@@ -503,12 +510,20 @@ private struct MoreOptions: View {
   @Binding var meeting: MeetingForm?
   let calendars: [CalendarInfo]
   let isMeeting: Bool
+  let reminderRules: ReminderRules
+  let reminderErrors: ReminderErrors
+  var reminderFocused: FocusState<Int?>.Binding
+  var reminderAccessibilityFocused: AccessibilityFocusState<Int?>.Binding
 
   @State private var isOpen = false
 
   var body: some View {
     Section {
-      DisclosureGroup("calendar_editor_more_options", isExpanded: $isOpen) {
+      // A reminder row's error keeps the options open, so the row can be seen (forms.md).
+      DisclosureGroup(
+        "calendar_editor_more_options",
+        isExpanded: Binding(get: { isOpen || !reminderErrors.isValid }, set: { isOpen = $0 })
+      ) {
         if isMeeting, let binding = Binding($meeting) {
           Toggle("meeting_form_lobby", isOn: binding.hasLobby)
         } else {
@@ -521,11 +536,25 @@ private struct MoreOptions: View {
               Text("calendar_show_as_away").tag("out_of_office")
             }
           }
-          ReminderChoices(form: $form)
+          Text("calendar_editor_reminders")
+          ReminderRowsView(
+            rows: $form.reminders, isDayBased: form.isDayBased, rules: reminderRules, errors: reminderErrors,
+            maybeSavedRows: form.maybeSavedReminders, focused: reminderFocused,
+            accessibilityFocused: reminderAccessibilityFocused)
+          if isEncrypted && form.reminders.contains(where: \.isEmail) {
+            Text("calendar_reminder_email_not_e2ee")
+              .font(.app(.footnote))
+              .foregroundStyle(Theme.textMuted)
+          }
           if form.isTask { taskOptions }
         }
       }
     }
+  }
+
+  /// The entry's calendar is end-to-end encrypted: e-mail reminders tell the server more (§8.2).
+  private var isEncrypted: Bool {
+    calendars.first { $0.id == form.maybeCalendarId }?.isEncrypted == true
   }
 
   @ViewBuilder
@@ -575,32 +604,6 @@ private struct ColorRow: View {
             .accessibilityLabel(Text("calendar_color_number \(index + 1)"))
             .accessibilityAddTraits(isSelected ? .isSelected : [])
           }
-        }
-      }
-    }
-  }
-}
-
-/// The reminders to pick, any number (§8): minutes before for timed entries, the day before at a
-/// time for all-day entries and tasks without a time.
-private struct ReminderChoices: View {
-  @Binding var form: EditorForm
-
-  var body: some View {
-    let isDayBased = form.hasDayReminders
-    let choices = Array(Set((isDayBased ? dayReminderChoices : timedReminderChoices) + form.reminderMinutes)).sorted()
-    VStack(alignment: .leading, spacing: 4) {
-      Text("calendar_editor_reminders")
-      ForEach(choices, id: \.self) { minutes in
-        Toggle(
-          isOn: Binding(
-            get: { form.reminderMinutes.contains(minutes) },
-            set: { isOn in
-              form.reminderMinutes.removeAll { $0 == minutes }
-              if isOn { form.reminderMinutes.append(minutes) }
-            })
-        ) {
-          Text(verbatim: reminderLabel(minutes, isDayBased: isDayBased))
         }
       }
     }

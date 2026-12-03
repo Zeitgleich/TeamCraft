@@ -37,7 +37,10 @@ struct EditorForm: Equatable {
   var description = ""
   var maybeColor: String?
   var showAs = "busy"
-  var reminderMinutes: [Int] = []
+  /// The reminder rows (§8), of the kind `isDayBased` says.
+  var reminders: [ReminderDraft] = []
+  /// The rows as the entry was opened; nil for a new entry.
+  var maybeSavedReminders: [ReminderDraft]?
   var isDone = false
   var priority = 0
   var assignees: [String] = []
@@ -48,8 +51,9 @@ struct EditorForm: Equatable {
   /// The length shown next to the times; nil for all-day entries.
   var lengthMinutes: Int? { isAllDay ? nil : Int(end.timeIntervalSince(start) / 60) }
 
-  /// Day-based reminders ("the day before at 17:00") for all-day entries and tasks without a time.
-  var hasDayReminders: Bool { isAllDay || (isTask && !hasDueTime) }
+  /// Whether the reminders are days and times ("the day before at 17:00"): an all-day event or a
+  /// task due on a day, as the core's `is_day_based`.
+  var isDayBased: Bool { isTask ? hasDue && !hasDueTime : isAllDay }
 
   /// The same form starting at `newStart`: the end moves along, keeping the length (§10.2).
   func starting(at newStart: Date) -> EditorForm {
@@ -108,7 +112,7 @@ struct EditorForm: Equatable {
     draft.isDone = isDone
     draft.assignees = assignees
     draft.showAs = showAs
-    draft.reminderMinutes = reminderMinutes.sorted()
+    draft.reminders = reminders
     draft.maybeRule = maybeRule
     return .success(draft)
   }
@@ -147,13 +151,14 @@ struct EditorForm: Equatable {
     let length = TimeInterval((maybeSettings?.defaultLengthMinutes ?? 30) * 60)
     let day = calendar.startOfDay(for: start)
     let dueAt = calendar.date(bySettingHour: 17, minute: 0, second: 0, of: day) ?? day
-    let reminder: [Int] =
-      maybeSettings == nil ? [10] : (maybeSettings?.maybeDefaultReminderMinutes.map { [$0] } ?? [])
+    // A task without a due date has nothing to remind of yet.
+    let reminders =
+      isTask && maybeAt == nil ? [] : defaultReminders(maybeSettings, isDayBased: isTask || isAllDay)
     return EditorForm(
       isTask: isTask, maybeCalendarId: maybeCalendarId, isAllDay: isAllDay,
       start: isAllDay ? day : start, end: isAllDay ? day : start.addingTimeInterval(length),
       zone: calendar.timeZone.identifier, hasDue: maybeAt != nil, due: dueAt,
-      reminderMinutes: isTask ? [] : reminder)
+      reminders: reminders)
   }
 
   /// The form of a stored entry's draft.
@@ -197,7 +202,8 @@ struct EditorForm: Equatable {
     form.description = draft.maybeDescription ?? ""
     form.maybeColor = draft.maybeColor
     form.showAs = draft.showAs
-    form.reminderMinutes = draft.reminderMinutes
+    form.reminders = draft.reminders
+    form.maybeSavedReminders = draft.reminders
     form.isDone = draft.isDone
     form.priority = draft.priority
     form.assignees = draft.assignees
@@ -219,7 +225,9 @@ func editorErrors(_ problems: [DraftProblem], repeatProblem maybeRepeatProblem: 
 > {
   var errors: [EditorField: EditorProblem?] = [:]
   for problem in problems {
-    let (field, key) = editorField(of: problem)
+    // A reminder row's problem shows at its row (`ReminderErrors`).
+    guard let found = editorField(of: problem) else { continue }
+    let (field, key) = found
     if errors[field] == nil { errors[field] = EditorProblem(key: key) }
   }
   if let repeatProblem = maybeRepeatProblem, errors[.repeatRule] == nil { errors[.repeatRule] = repeatProblem }
@@ -227,8 +235,9 @@ func editorErrors(_ problems: [DraftProblem], repeatProblem maybeRepeatProblem: 
 }
 
 /// The field a draft problem belongs to and its text.
-private func editorField(of problem: DraftProblem) -> (EditorField, String) {
+private func editorField(of problem: DraftProblem) -> (EditorField, String)? {
   switch problem.problem {
+  case DraftProblem.invalidReminder, DraftProblem.tooManyReminders: return nil
   case "empty_title": return (.title, "calendar_error_title")
   case "title_too_long": return (.title, "calendar_error_title_long")
   case "end_before_start": return (.end, "calendar_error_end_before_start")
@@ -255,4 +264,99 @@ func repeatProblemKey(_ problem: String) -> String {
   case "no_work_days": return "calendar_error_repeat_work_days"
   default: return "calendar_error_repeat"
   }
+}
+
+/// The rows of a new entry (§10.4): the settings' defaults; without settings 10 minutes before
+/// (timed) or none.
+func defaultReminders(_ maybeSettings: CalendarSettings?, isDayBased: Bool) -> [ReminderDraft] {
+  if isDayBased { return maybeSettings?.defaultAllDayReminders ?? [] }
+  return maybeSettings?.defaultTimedReminders ?? [ReminderDraft.newTimed]
+}
+
+/// Rows of one kind as the other (`toDayBased`), keeping the channel: "At the start" is "On the day
+/// at 09:00", N minutes or hours "The day before at 17:00", N days or weeks "N days before at
+/// 17:00"; back, "N days before at …" is "N days before", "On the day" "At the start". Rows of a
+/// newer version stay; rows that turn equal are kept once. Same rules as Android's.
+func convertedReminders(_ rows: [ReminderDraft], toDayBased: Bool) -> [ReminderDraft] {
+  var converted: [ReminderDraft] = []
+  for row in rows {
+    let timing = row.timing
+    let changed: ReminderDraft
+    if toDayBased, let minutes = timing.maybeMinutesBefore {
+      let days = min(max(minutes / (24 * 60), 1), ReminderWhen.maxDays)
+      changed =
+        minutes == 0
+        ? .dayAt(daysBefore: 0, minuteOfDay: 9 * 60, channel: row.channel)
+        : .dayAt(daysBefore: days, minuteOfDay: 17 * 60, channel: row.channel)
+    } else if !toDayBased, timing.isDayAt {
+      let days = min(timing.maybeDaysBefore ?? 0, ReminderWhen.maxDays)
+      var before = days == 0 ? ReminderDraft.before(0, .minutes) : ReminderDraft.appBefore(minutes: days * 24 * 60)
+      before.channel = row.channel
+      changed = before
+    } else {
+      changed = row
+    }
+    if !converted.contains(changed) { converted.append(changed) }
+  }
+  return converted
+}
+
+/// The reminder rows' problems (forms.md: each at its row): per row index, and the most rows
+/// allowed when there are more.
+struct ReminderErrors: Equatable {
+  var byIndex: [Int: ReminderIssue] = [:]
+  var maybeTooMany: Int?
+
+  var isValid: Bool { byIndex.isEmpty && maybeTooMany == nil }
+
+  /// The first row with a problem, top to bottom.
+  var maybeFirstIndex: Int? { byIndex.keys.min() }
+
+  /// The core's problems of the rows.
+  static func of(_ problems: [DraftProblem]) -> ReminderErrors {
+    var errors = ReminderErrors()
+    for problem in problems {
+      switch problem.problem {
+      case DraftProblem.invalidReminder:
+        guard let index = problem.index, errors.byIndex[index] == nil else { continue }
+        errors.byIndex[index] = problem.issue ?? ReminderIssue(reason: ReminderIssue.unknown)
+      case DraftProblem.tooManyReminders:
+        errors.maybeTooMany = errors.maybeTooMany ?? problem.max
+      default:
+        continue
+      }
+    }
+    return errors
+  }
+}
+
+/// The checks of reminder rows the settings page makes before it saves them, as the core's
+/// `check_reminders` (the editor asks the core): range, time, duplicates, e-mail and the number of
+/// rows. An e-mail row of `maybeSavedRows` stays allowed while e-mail is off.
+func checkReminderRows(_ rows: [ReminderDraft], rules: ReminderRules, savedRows maybeSavedRows: [ReminderDraft]?)
+  -> ReminderErrors
+{
+  var errors = ReminderErrors()
+  for (index, row) in rows.enumerated() {
+    let timing = row.timing
+    let maybeIssue: ReminderIssue?
+    if !row.isKnown {
+      maybeIssue = ReminderIssue(reason: ReminderIssue.unknown)
+    } else if row.isEmail && !rules.allowsEmail && maybeSavedRows?.contains(row) != true {
+      maybeIssue = ReminderIssue(reason: ReminderIssue.emailNotAllowed)
+    } else if let unit = timing.unit, timing.isBefore, !(0...unit.maxAmount).contains(timing.maybeAmount ?? 0) {
+      maybeIssue = ReminderIssue(reason: ReminderIssue.amountOutOfRange, min: 0, max: unit.maxAmount)
+    } else if timing.isDayAt, !(0..<(24 * 60)).contains(timing.maybeMinuteOfDay ?? 0) {
+      maybeIssue = ReminderIssue(reason: ReminderIssue.invalidTime)
+    } else if timing.isDayAt, !(0...ReminderWhen.maxDays).contains(timing.maybeDaysBefore ?? 0) {
+      maybeIssue = ReminderIssue(reason: ReminderIssue.amountOutOfRange, min: 0, max: ReminderWhen.maxDays)
+    } else if rows[..<index].contains(row) {
+      maybeIssue = ReminderIssue(reason: ReminderIssue.duplicate)
+    } else {
+      maybeIssue = nil
+    }
+    if let issue = maybeIssue { errors.byIndex[index] = issue }
+  }
+  if rows.count > rules.maxPerEntry { errors.maybeTooMany = rules.maxPerEntry }
+  return errors
 }
