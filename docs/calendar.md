@@ -398,6 +398,37 @@ answer path and server-blind reminders, and they lose server-side start notices.
 - Reminder texts are built on the device from the decrypted event; the server never sends a title
   for an encrypted calendar. Meetings keep their server push (reminder and start notice) as today; the
   device suppresses its own reminder for an event that has one.
+- **Per entry:** the editor's reminder field takes any number of reminders ("10 min before", "1 day
+  before at 09:00", custom), defaulting to the user's setting (§10.4); all-day events and tasks
+  remind at a time of day ("the day before at 17:00"). Reminders are part of the entry, so all of the
+  user's devices fire them; on a team calendar each member's own reminder choice is account data
+  (e2ee.md §6.4), not a change of the shared event.
+
+### 8.1 What a reminder shows and offers
+
+| Entry   | Text                                                                            | Actions                                                        |
+|---------|---------------------------------------------------------------------------------|----------------------------------------------------------------|
+| Meeting | Title, "in 10 min" / start–end, calendar, organizer, location if any            | **Join** (opens the call screen), Open chat, Snooze            |
+| Event   | Title, start–end or "all day", location, calendar                               | Open, Snooze, Dismiss                                          |
+| Task    | Title, "due today 17:00" / "overdue since …", calendar, assignee if not oneself | **Done** (marks it completed through the outbox), Open, Snooze |
+
+- **Tapping** the notification opens the entry in the calendar; "Join" goes straight to the call
+  screen, "Open chat" to the meeting's chat. Snooze offers 5 min, 15 min, "at start" (meetings) and
+  "tomorrow" (tasks).
+- **Per platform**, each with its native means, all through the existing notification code (one
+  implementation):
+  - Android: a "Calendar reminders" notification channel (own sound and importance, user-adjustable),
+    notification actions, full-screen intent never (a reminder is not a ring), grouped per day.
+  - iOS: a `UNNotificationCategory` per entry kind with the actions above, time-sensitive interruption
+    level for meetings when the user allows it, thread identifier per calendar.
+  - Desktop: OS notifications with action buttons where the OS has them (Windows toasts, macOS
+    actions, Linux servers that support actions); otherwise click opens the entry.
+  - Web: service-worker notifications with `actions` (Chrome, Edge; others show click-only).
+- **Dismissed once, gone everywhere:** dismissing, snoozing or completing on one device records it in
+  account data, and the other devices withdraw or move their notification (like read messages
+  withdraw message notifications).
+- **Text privacy:** the lock-screen text follows the user's existing notification preview setting
+  (full / name only / hidden). Texts and actions go through i18n; no emoji (design.md).
 - Changes to team calendars do not notify by default (noise); a member can turn on "Tell me about new
   and changed events" per calendar. Invitations and changes to meetings one is invited to notify as
   today.
