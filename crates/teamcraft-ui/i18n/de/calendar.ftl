@@ -356,7 +356,7 @@ calendar-find-time-working = Deine Arbeitszeit
 ## Colleagues' calendars (docs/calendar.md §6.3)
 
 calendar-colleagues = Kolleginnen und Kollegen
-calendar-colleagues-open = Kalender hinzufügen …
+calendar-colleagues-open = Kalender einer Person öffnen …
 calendar-colleagues-dialog = Kalender öffnen
 calendar-colleagues-chosen = Zu öffnende Kalender
 calendar-colleagues-already = Bereits geöffnet
@@ -388,3 +388,5 @@ calendar-peek-answer-none = Noch nicht beantwortet
 calendar-peek-answer-accepted = Du hast zugesagt
 calendar-peek-answer-tentative = Du hast mit Vielleicht geantwortet
 calendar-peek-answer-declined = Du hast abgesagt
+calendar-colleagues-empty = Öffne Kalender anderer, um zu sehen, wann sie Zeit haben.
+calendar-whole-team-empty = Kalender hier sind für alle, zum Beispiel Urlaub.

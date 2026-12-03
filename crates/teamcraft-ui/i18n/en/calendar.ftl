@@ -362,7 +362,7 @@ calendar-find-time-working = Your working hours
 ## Colleagues' calendars (docs/calendar.md §6.3)
 
 calendar-colleagues = Colleagues
-calendar-colleagues-open = Add a calendar…
+calendar-colleagues-open = Open someone's calendar…
 calendar-colleagues-dialog = Open a colleague's calendar
 calendar-colleagues-chosen = Calendars to open
 calendar-colleagues-already = Open already
@@ -394,3 +394,5 @@ calendar-peek-answer-none = Not answered yet
 calendar-peek-answer-accepted = You accepted
 calendar-peek-answer-tentative = You said maybe
 calendar-peek-answer-declined = You declined
+calendar-colleagues-empty = Open others' calendars to see when they're free.
+calendar-whole-team-empty = Calendars here are for everyone, such as holidays.

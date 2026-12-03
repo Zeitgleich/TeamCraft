@@ -1071,12 +1071,22 @@
 
 /* ---- Calendar list (sidebar) ---- */
 
-.cal-list-section + .cal-list-section {
-  margin-top: var(--space-3);
+/* Rows sit like the sidebar's own (`.sb-item`): the same inset, height, radius and hover. */
+.cal-list-row {
+  margin: 0 8px;
+  padding: 0 4px 0 8px;
+  border-radius: var(--radius-sm);
 }
 
-.cal-list-row {
-  padding: 2px var(--space-2);
+@media (hover: hover) and (pointer: fine) {
+  .cal-list-row:hover {
+    background: var(--sb-hover);
+  }
+}
+
+.cal-list-row.is-editing,
+.cal-list-row.is-new {
+  background: var(--sb-hover);
 }
 
 .cal-list-line {
@@ -1092,6 +1102,15 @@
   height: 16px;
   margin: 0;
   accent-color: var(--cal-color);
+}
+
+/* Where a new calendar's check box will be: its colour comes once it exists. */
+.cal-list-swatch {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border: 1.5px dashed var(--sb-muted);
+  border-radius: 4px;
 }
 
 .cal-list-name {
@@ -1122,19 +1141,59 @@
   height: 14px;
 }
 
+/* A row's menu and remove buttons show on hover and focus where there is a pointer; touch keeps
+   them. */
+@media (hover: hover) and (pointer: fine) {
+  .cal-list-row .cal-list-more {
+    opacity: 0;
+  }
+
+  .cal-list-row:hover .cal-list-more,
+  .cal-list-row:focus-within .cal-list-more,
+  .cal-list-more[aria-expanded="true"] {
+    opacity: 1;
+  }
+}
+
 .cal-list-more {
-  opacity: 0.7;
+  width: 24px;
+  height: 24px;
+}
+
+/* The name typed in place: a field as tall as the row's text. */
+.cal-name-field {
+  min-width: 0;
+  margin: 0;
+}
+
+.cal-name-input {
+  width: 100%;
+  height: 26px;
+  padding: 0 6px;
+  font-size: var(--text-sm);
+}
+
+.cal-name-field .field-error:empty {
+  display: none;
 }
 
 .cal-list-status {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  margin: 0 0 var(--space-1) calc(16px + var(--space-2));
+  margin: -4px 0 var(--space-1) calc(16px + var(--space-2));
 }
 
 .cal-list-status.is-error {
   color: var(--danger);
+}
+
+/* Quiet words where a section is empty or an action can't be used. */
+.cal-list-hint {
+  margin: 2px 16px 4px;
+  color: var(--sb-muted);
+  font-size: var(--text-xs);
+  line-height: 1.4;
 }
 
 .cal-confirm,
@@ -1142,10 +1201,8 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  margin: var(--space-1) 0 var(--space-2);
-  padding: var(--space-2);
-  border-radius: var(--radius-sm);
-  background: var(--sb-fill);
+  margin: 2px 0 var(--space-2);
+  padding: var(--space-2) var(--space-1) var(--space-1) calc(16px + var(--space-2));
   color: var(--sb-text);
 }
 
@@ -1155,7 +1212,13 @@
   gap: var(--space-2);
 }
 
-/* Sidebar rows keep the sidebar's own width and inset (`.sb-item`). */
+/* "Connect a calendar app": kept at the sidebar's foot, apart from the lists. */
+.cal-sidebar-foot {
+  flex: none;
+  padding: var(--space-2) 0;
+  border-top: 1px solid var(--sb-border, var(--border));
+}
+
 .cal-list-add .sb-name {
   overflow: hidden;
   text-overflow: ellipsis;

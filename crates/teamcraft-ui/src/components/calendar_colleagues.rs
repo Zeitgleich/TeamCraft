@@ -23,6 +23,7 @@ use teamcraft_proto::{BusyKind, UserId};
 
 use crate::channel_access::is_guest;
 use crate::clock::format_time;
+use crate::components::calendar_sidebar::SectionHead;
 use crate::components::calendar_view::CalendarCtx;
 use crate::components::icons::{Icon, IconName};
 use crate::components::people_picker::PeoplePicker;
@@ -50,16 +51,20 @@ pub fn ColleaguesSection(settings: Memo<CalendarSettings>) -> impl IntoView {
   view! {
     <Show when=move || !is_guest(state) fallback=|| ()>
       <section class="cal-list-section" aria-labelledby="cal-list-colleagues">
-        <h3 class="sb-section-head" id="cal-list-colleagues">{move || i18n.t("calendar-colleagues")}</h3>
+        <SectionHead
+          id="cal-list-colleagues"
+          maybe_add=Some(("calendar-colleagues-open", Callback::new(move |()| state.overlay.set(Overlay::CalendarColleagues))))
+        >
+          {move || i18n.t("calendar-colleagues")}
+        </SectionHead>
         <ul class="cal-list">
           <For each=move || people.get() key=|item| format!("{item:?}") let:item>
             <ColleagueRow index=item.0 user=item.1.user_id is_hidden=item.1.is_hidden maybe_color=item.1.maybe_color />
           </For>
         </ul>
-        <button type="button" class="sb-item cal-list-add" on:click=move |_| state.overlay.set(Overlay::CalendarColleagues)>
-          <Icon name=IconName::Users />
-          <span class="sb-name">{move || i18n.t("calendar-colleagues-open")}</span>
-        </button>
+        <Show when=move || people.with(Vec::is_empty)>
+          <p class="cal-list-hint">{move || i18n.t("calendar-colleagues-empty")}</p>
+        </Show>
       </section>
     </Show>
   }
@@ -98,7 +103,7 @@ fn ColleagueRow(index: usize, user: UserId, is_hidden: bool, maybe_color: Option
         </label>
         <button
           type="button"
-          class="icon-btn icon-btn-small"
+          class="icon-btn icon-btn-small cal-list-more"
           aria-label=remove_label.clone()
           title=remove_label
           on:click=move |_| change_colleague(state, user, ColleagueChange::Remove)

@@ -1,9 +1,10 @@
 //! The calendar list in the sidebar's place (docs/calendar.md §10.1): the personal calendars, then
-//! the team calendars of each space, each with its colour and a check box to show or hide it. The
-//! lock badge marks a calendar while it is end-to-end encrypted; a readable one says so (§5.1).
-//! Who may manage a calendar sees its menu (rename, archive, delete, the switch to readable with
-//! its confirmation); space admins see "New team calendar" for their spaces. Hidden calendars and
-//! own colours are the user's synced settings.
+//! the team calendars of each space, each with its colour and a check box to show or hide it.
+//! Calendars are end-to-end encrypted unless marked: one usable in other apps carries a badge
+//! (§5.1). Who may manage a calendar sees its menu (rename, archive, delete, stop using it in other
+//! apps); a section's + makes a calendar there, for those allowed to (space admins for their
+//! spaces). Names are typed in place, in the row. Hidden calendars and own colours are the user's
+//! synced settings.
 
 use leptos::html;
 use leptos::prelude::*;
@@ -90,6 +91,8 @@ pub fn CalendarSidebar() -> impl IntoView {
         .collect::<Vec<_>>()
     })
   });
+  let new_personal = RwSignal::new(false);
+  let new_whole_team = RwSignal::new(false);
   view! {
     <nav class="sidebar calendar-sidebar" aria-label=move || i18n.t("calendar-list")>
       <div class="sidebar-head">
@@ -97,25 +100,33 @@ pub fn CalendarSidebar() -> impl IntoView {
       </div>
       <div class="sidebar-scroll">
         <section class="cal-list-section" aria-labelledby="cal-list-personal">
-          <h3 class="sb-section-head" id="cal-list-personal">{move || i18n.t("calendar-list-personal")}</h3>
+          <SectionHead id="cal-list-personal" maybe_add=Some(("calendar-new-calendar", Callback::new(move |()| new_personal.set(true))))>
+            {move || i18n.t("calendar-list-personal")}
+          </SectionHead>
           <ul class="cal-list">
             <For each=move || personal.get() key=|calendar| format!("{calendar:?}") let:calendar>
               <CalendarRow calendar=calendar settings=settings />
             </For>
+            <NewCalendarRow target=NewCalendarIn::Personal is_open=new_personal />
           </ul>
-          <NewCalendar target=NewCalendarIn::Personal />
         </section>
         <Show when=move || !is_guest(state) && (!whole_team.with(Vec::is_empty) || can_make_whole_team())>
           <section class="cal-list-section" aria-labelledby="cal-list-whole-team">
-            <h3 class="sb-section-head" id="cal-list-whole-team">{move || i18n.t("calendar-list-whole-team")}</h3>
+            // Creating whole-team calendars is for workspace owners and admins: permission-gated.
+            <SectionHead
+              id="cal-list-whole-team"
+              maybe_add=can_make_whole_team().then(|| ("calendar-new-whole-team-calendar", Callback::new(move |()| new_whole_team.set(true))))
+            >
+              {move || i18n.t("calendar-list-whole-team")}
+            </SectionHead>
             <ul class="cal-list">
               <For each=move || whole_team.get() key=|calendar| format!("{calendar:?}") let:calendar>
                 <CalendarRow calendar=calendar settings=settings />
               </For>
+              <NewCalendarRow target=NewCalendarIn::Workspace is_open=new_whole_team />
             </ul>
-            // Creating whole-team calendars is for workspace owners and admins: permission-gated.
-            <Show when=can_make_whole_team>
-              <NewCalendar target=NewCalendarIn::Workspace />
+            <Show when=move || whole_team.with(Vec::is_empty) && !new_whole_team.get()>
+              <p class="cal-list-hint">{move || i18n.t("calendar-whole-team-empty")}</p>
             </Show>
           </section>
         </Show>
@@ -123,8 +134,8 @@ pub fn CalendarSidebar() -> impl IntoView {
           <TeamSection space=space calendars=calendars settings=settings />
         </For>
         <ColleaguesSection settings=settings />
-        <ConnectEntry />
       </div>
+      <ConnectEntry />
     </nav>
   }
 }
@@ -147,17 +158,53 @@ fn TeamSection(
         .collect::<Vec<_>>()
     })
   });
+  let is_new_open = RwSignal::new(false);
+  // Creating team calendars is for the space's admins (and server admins): permission-gated.
+  let maybe_add = space.can_manage_space.then(|| {
+    (
+      "calendar-new-team-calendar",
+      Callback::new(move |()| is_new_open.set(true)),
+    )
+  });
   view! {
     <section class="cal-list-section" aria-labelledby=labelled_by>
-      <h3 class="sb-section-head" id=heading_id translate="no">{space.name.clone()}</h3>
+      <SectionHead id=heading_id maybe_add=maybe_add>
+        <span translate="no">{space.name.clone()}</span>
+      </SectionHead>
       <ul class="cal-list">
         <For each=move || list.get() key=|calendar| format!("{calendar:?}") let:calendar>
           <CalendarRow calendar=calendar settings=settings />
         </For>
+        <NewCalendarRow target=NewCalendarIn::Space(space_id) is_open=is_new_open />
       </ul>
-      // Creating team calendars is for the space's admins (and server admins): permission-gated.
-      {space.can_manage_space.then(|| view! { <NewCalendar target=NewCalendarIn::Space(space_id) /> })}
     </section>
+  }
+}
+
+/// A section's heading, with its + for making something there when the user may.
+#[component]
+pub fn SectionHead(
+  #[prop(into)] id: String,
+  /// The + button's words (its tooltip and label) and what it does.
+  maybe_add: Option<(&'static str, Callback<()>)>,
+  children: Children,
+) -> impl IntoView {
+  let i18n = use_i18n();
+  view! {
+    <div class="sb-section-row cal-section-row">
+      <h3 class="sb-section-head" id=id>{children()}</h3>
+      {maybe_add.map(|(key, add)| view! {
+        <button
+          type="button"
+          class="icon-btn icon-btn-small sb-section-action"
+          aria-label=move || i18n.t(key)
+          title=move || i18n.t(key)
+          on:click=move |_| add.run(())
+        >
+          <Icon name=IconName::Plus />
+        </button>
+      })}
+    </div>
   }
 }
 
@@ -205,12 +252,18 @@ fn CalendarRow(calendar: CalendarView, settings: Memo<CalendarSettings>) -> impl
   });
   let calendar = StoredValue::new(calendar);
   view! {
-    <li class="cal-list-row" class:is-hidden=is_hidden class:is-archived=calendar.with_value(|calendar| calendar.is_archived)>
+    <li
+      class="cal-list-row"
+      class:is-hidden=is_hidden
+      class:is-archived=calendar.with_value(|calendar| calendar.is_archived)
+      class:is-editing=move || step.get() != RowStep::Idle
+    >
       <div class="cal-list-line">
         <input
           type="checkbox"
           class="cal-list-check"
           id=checkbox_id.clone()
+          aria-label=name.clone()
           style:--cal-color=move || color.get()
           prop:checked=!is_hidden
           on:change=move |ev| {
@@ -218,25 +271,26 @@ fn CalendarRow(calendar: CalendarView, settings: Memo<CalendarSettings>) -> impl
             change_look(state, settings, id, |look| look.is_hidden = !is_shown);
           }
         />
-        <label class="cal-list-name grow" for=checkbox_id title=name.clone()>
-          <span translate="no">{shown_name}</span>
-        </label>
-        {match protection {
-          ProtectionView::Encrypted => view! {
-            <span class="cal-badge" title=move || i18n.t("calendar-protection-encrypted")>
-              <Icon name=IconName::Lock />
-              <span class="visually-hidden">{move || i18n.t("calendar-protection-encrypted")}</span>
-            </span>
+        {move || if step.get() == RowStep::Rename {
+          view! { <RenameField calendar=calendar step=step /> }.into_any()
+        } else {
+          let checkbox_id = checkbox_id.clone();
+          let name = name.clone();
+          let shown_name = shown_name.clone();
+          view! {
+            <label class="cal-list-name grow" for=checkbox_id title=name>
+              <span translate="no">{shown_name}</span>
+            </label>
           }
-          .into_any(),
-          ProtectionView::ServerReadable | ProtectionView::ServerReadableUnconfirmed => view! {
-            <span class="cal-badge is-readable" title=move || i18n.t("calendar-protection-readable")>
-              <Icon name=IconName::Eye />
-              <span class="visually-hidden">{move || i18n.t("calendar-protection-readable")}</span>
-            </span>
-          }
-          .into_any(),
+          .into_any()
         }}
+        // End-to-end encrypted is the rule and goes unmarked; the exception carries a badge (§5.1).
+        {(protection != ProtectionView::Encrypted).then(|| view! {
+          <span class="cal-badge is-readable" title=move || i18n.t("calendar-protection-readable")>
+            <Icon name=IconName::External />
+            <span class="visually-hidden">{move || i18n.t("calendar-protection-readable")}</span>
+          </span>
+        })}
         <RowMenu calendar=calendar step=step settings=settings />
       </div>
       {status.map(|key| view! { <p class="cal-list-status muted-text small">{move || i18n.t(key)}</p> })}
@@ -262,8 +316,7 @@ fn CalendarRow(calendar: CalendarView, settings: Memo<CalendarSettings>) -> impl
         </div>
       })}
       {move || match step.get() {
-        RowStep::Idle => ().into_any(),
-        RowStep::Rename => view! { <RenameForm calendar=calendar step=step /> }.into_any(),
+        RowStep::Idle | RowStep::Rename => ().into_any(),
         RowStep::Color => view! { <ColorPicker id=id settings=settings step=step is_manager=can_manage /> }.into_any(),
         RowStep::ConfirmEncrypted => view! {
           <Confirm
@@ -499,52 +552,94 @@ fn RowMenu(
   }
 }
 
+/// Renaming in place: the name becomes a field in its row.
 #[component]
-fn RenameForm(calendar: StoredValue<CalendarView>, step: RwSignal<RowStep>) -> impl IntoView {
+fn RenameField(calendar: StoredValue<CalendarView>, step: RwSignal<RowStep>) -> impl IntoView {
+  let (id, name) = calendar.with_value(|calendar| (calendar.id, calendar.name.clone()));
+  let unchanged = name.clone();
+  // The same name again is nothing to save.
+  let save = Callback::new(move |name: String| {
+    (name != unchanged).then_some(CalendarCommand::ChangeCalendar {
+      calendar: id,
+      changes: CalendarChanges {
+        maybe_name: Some(name),
+        color: ColorChange::Keep,
+        maybe_is_archived: None,
+        maybe_edit_rule: None,
+      },
+    })
+  });
+  view! {
+    <NameField
+      field_id=format!("cal-rename-{id}")
+      initial=name
+      label_key="calendar-name"
+      save=save
+      on_done=Callback::new(move |()| step.set(RowStep::Idle))
+    />
+  }
+}
+
+/// A calendar name typed in place. Enter or leaving the field takes it; Escape, or leaving it
+/// empty, drops it. The command `save` makes runs with the pending state; `None` is nothing to do.
+#[component]
+fn NameField(
+  field_id: String,
+  initial: String,
+  label_key: &'static str,
+  save: Callback<String, Option<CalendarCommand>>,
+  on_done: Callback<()>,
+) -> impl IntoView {
   let state = use_app_state();
   let i18n = use_i18n();
-  let (id, name) = calendar.with_value(|calendar| (calendar.id, calendar.name.clone()));
-  let text = RwSignal::new(name);
+  let text = RwSignal::new(initial);
   let is_refused = RwSignal::new(false);
   let pending = PendingAction::new();
-  let field_id = format!("cal-rename-{id}");
   let error_id = format!("{field_id}-error");
-  let submit = move |ev: leptos::ev::SubmitEvent| {
-    ev.prevent_default();
+  let described = error_id.clone();
+  let input = NodeRef::<html::Input>::new();
+  Effect::new(move |_| {
+    if let Some(input) = input.get() {
+      let _ = input.focus();
+      input.select();
+    }
+  });
+  let commit = move || {
+    if pending.is_pending() {
+      return;
+    }
     let name = text.get_untracked().trim().to_owned();
-    if name.is_empty() || name.chars().count() > MAX_NAME_CHARS {
+    if name.is_empty() {
+      on_done.run(());
+      return;
+    }
+    if name.chars().count() > MAX_NAME_CHARS {
       is_refused.set(true);
       return;
     }
-    pending.run_and_then(
-      move || {
-        state.write(|backend| {
-          backend.calendar_command(CalendarCommand::ChangeCalendar {
-            calendar: id,
-            changes: CalendarChanges {
-              maybe_name: Some(name),
-              color: ColorChange::Keep,
-              maybe_is_archived: None,
-              maybe_edit_rule: None,
-            },
-          })
-        })
-      },
-      move || {
-        let _ = step.try_set(RowStep::Idle);
-      },
-    );
+    match save.run(name) {
+      Some(command) => pending.run_and_then(
+        move || state.write(|backend| backend.calendar_command(command)),
+        move || on_done.run(()),
+      ),
+      None => on_done.run(()),
+    }
   };
   view! {
-    <form class="cal-inline-form" on:submit=submit>
-      <label class="visually-hidden" for=field_id.clone()>{move || i18n.t("calendar-name")}</label>
+    <form class="cal-name-field grow" on:submit=move |ev| {
+      ev.prevent_default();
+      commit();
+    }>
+      <label class="visually-hidden" for=field_id.clone()>{move || i18n.t(label_key)}</label>
       <input
         id=field_id
-        class="input"
-        autofocus
+        node_ref=input
+        class="input cal-name-input"
         maxlength=MAX_NAME_CHARS.to_string()
+        placeholder=move || i18n.t("calendar-name")
+        prop:readOnly=move || pending.is_pending()
         aria-invalid=move || is_refused.get().then_some("true")
-        aria-describedby=move || is_refused.get().then(|| format!("cal-rename-{id}-error"))
+        aria-describedby=move || is_refused.get().then(|| described.clone())
         prop:value=move || text.get()
         on:input=move |ev| {
           text.set(event_target_value(&ev));
@@ -552,15 +647,13 @@ fn RenameForm(calendar: StoredValue<CalendarView>, step: RwSignal<RowStep>) -> i
         }
         on:keydown=move |ev| {
           if ev.key() == "Escape" {
-            step.set(RowStep::Idle);
+            ev.stop_propagation();
+            on_done.run(());
           }
         }
+        on:blur=move |_| commit()
       />
       <p class="field-error" id=error_id>{move || is_refused.get().then(|| i18n.t("calendar-error-name"))}</p>
-      <div class="cal-inline-actions">
-        <button type="button" class="btn btn-small" on:click=move |_| step.set(RowStep::Idle)>{move || i18n.t("cancel")}</button>
-        <button type="submit" class="btn btn-small btn-primary" prop:disabled=move || pending.is_pending()>{move || i18n.t("calendar-save")}</button>
-      </div>
     </form>
   }
 }
@@ -681,7 +774,7 @@ fn ConnectEntry() -> impl IntoView {
   });
   view! {
     <Show when=move || !is_guest(state) fallback=|| ()>
-      <section class="cal-list-section cal-connect-entry">
+      <div class="cal-sidebar-foot">
         <button
           type="button"
           class="sb-item cal-list-add"
@@ -693,9 +786,9 @@ fn ConnectEntry() -> impl IntoView {
           <span class="sb-name">{move || i18n.t("calendar-connect-entry")}</span>
         </button>
         <Show when=move || is_forbidden.get() fallback=|| ()>
-          <p class="cal-list-status muted-text small" id="cal-connect-forbidden">{move || i18n.t("calendar-connect-forbidden")}</p>
+          <p class="cal-list-hint" id="cal-connect-forbidden">{move || i18n.t("calendar-connect-forbidden")}</p>
         </Show>
-      </section>
+      </div>
     </Show>
   }
 }
@@ -710,36 +803,22 @@ enum NewCalendarIn {
   Workspace,
 }
 
-/// "New calendar" (personal), "New team calendar" (a space's admins) or "New whole-team calendar"
-/// (workspace owners and admins).
+/// A new calendar's row at the end of its section, its name typed in place: opened by the
+/// section's +, for those allowed to make one there.
 #[component]
-fn NewCalendar(target: NewCalendarIn) -> impl IntoView {
-  let state = use_app_state();
-  let i18n = use_i18n();
-  let is_open = RwSignal::new(false);
-  let text = RwSignal::new(String::new());
-  let is_refused = RwSignal::new(false);
-  let pending = PendingAction::new();
+fn NewCalendarRow(target: NewCalendarIn, is_open: RwSignal<bool>) -> impl IntoView {
   let field_id = match target {
     NewCalendarIn::Space(space) => format!("cal-new-{space}"),
     NewCalendarIn::Personal => "cal-new-personal".to_owned(),
     NewCalendarIn::Workspace => "cal-new-whole-team".to_owned(),
   };
-  let error_id = format!("{field_id}-error");
-  let described = error_id.clone();
   let label_key = match target {
     NewCalendarIn::Space(_) => "calendar-new-team-calendar",
     NewCalendarIn::Personal => "calendar-new-calendar",
     NewCalendarIn::Workspace => "calendar-new-whole-team-calendar",
   };
-  let submit = move |ev: leptos::ev::SubmitEvent| {
-    ev.prevent_default();
-    let name = text.get_untracked().trim().to_owned();
-    if name.is_empty() || name.chars().count() > MAX_NAME_CHARS {
-      is_refused.set(true);
-      return;
-    }
-    let command = match target {
+  let save = Callback::new(move |name: String| {
+    Some(match target {
       NewCalendarIn::Space(space) => CalendarCommand::CreateTeamCalendar {
         space,
         name,
@@ -755,51 +834,22 @@ fn NewCalendar(target: NewCalendarIn) -> impl IntoView {
         maybe_color: None,
         edit_rule: CalendarEditRule::Everyone,
       },
-    };
-    pending.run_and_then(
-      move || state.write(|backend| backend.calendar_command(command)),
-      move || {
-        let _ = text.try_set(String::new());
-        let _ = is_open.try_set(false);
-      },
-    );
-  };
-  let input_id = field_id.clone();
+    })
+  });
   view! {
-    <Show
-      when=move || is_open.get()
-      fallback=move || view! {
-        <button type="button" class="sb-item cal-list-add" on:click=move |_| is_open.set(true)>
-          <Icon name=IconName::Plus />
-          <span class="sb-name">{move || i18n.t(label_key)}</span>
-        </button>
-      }
-    >
-      <form class="cal-inline-form" on:submit=submit>
-        <label for=input_id.clone()>{move || i18n.t(label_key)}</label>
-        <input
-          id=input_id.clone()
-          class="input"
-          autofocus
-          maxlength=MAX_NAME_CHARS.to_string()
-          placeholder=move || i18n.t("calendar-name")
-          aria-invalid=move || is_refused.get().then_some("true")
-          aria-describedby={
-            let described = described.clone();
-            move || is_refused.get().then(|| described.clone())
-          }
-          prop:value=move || text.get()
-          on:input=move |ev| {
-            text.set(event_target_value(&ev));
-            is_refused.set(false);
-          }
-        />
-        <p class="field-error" id=error_id.clone()>{move || is_refused.get().then(|| i18n.t("calendar-error-name"))}</p>
-        <div class="cal-inline-actions">
-          <button type="button" class="btn btn-small" on:click=move |_| is_open.set(false)>{move || i18n.t("cancel")}</button>
-          <button type="submit" class="btn btn-small btn-primary" prop:disabled=move || pending.is_pending()>{move || i18n.t("calendar-create")}</button>
+    <Show when=move || is_open.get()>
+      <li class="cal-list-row is-new">
+        <div class="cal-list-line">
+          <span class="cal-list-swatch" aria-hidden="true"></span>
+          <NameField
+            field_id=field_id.clone()
+            initial=String::new()
+            label_key=label_key
+            save=save
+            on_done=Callback::new(move |()| is_open.set(false))
+          />
         </div>
-      </form>
+      </li>
     </Show>
   }
 }
