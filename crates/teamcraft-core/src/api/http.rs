@@ -826,6 +826,19 @@ impl<T: AccessTokenSource> ServerApi for HttpServerApi<T> {
       .await
   }
 
+  async fn create_workspace_calendar(
+    &self,
+    request: &teamcraft_proto::CreateTeamCalendarRequest,
+  ) -> Result<teamcraft_proto::CalendarResponse, ApiError> {
+    self
+      .send_json(Method::POST, "/workspace/calendars", request)
+      .await
+  }
+
+  async fn ensure_workspace_members_group(&self) -> Result<SpaceMembersGroupResponse, ApiError> {
+    self.send_json(Method::PUT, "/workspace/members-group", &()).await
+  }
+
   async fn ensure_space_members_group(&self, space: SpaceId) -> Result<SpaceMembersGroupResponse, ApiError> {
     self
       .send_json(Method::PUT, &format!("/spaces/{space}/members-group"), &())

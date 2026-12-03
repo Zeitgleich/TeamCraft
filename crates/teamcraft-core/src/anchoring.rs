@@ -8,6 +8,7 @@
 //! is refused.
 
 use serde::{Deserialize, Serialize};
+use teamcraft_crypto::calendar::CalendarScope;
 use teamcraft_crypto::channel_anchor::{
   AnchorError, AnchorExpectation, AnchorFloor, AnchorHash, AnchorKind, AnchorOrigin, ChannelAnchor,
   DEFAULT_MAX_ANCHOR_BYTES, ExpectedKind, FloorError, FloorState, NameAuthority, VerifiedAnchor, name_hash,
@@ -143,20 +144,22 @@ impl ParsedAnchor {
 /// group that carries an anchor, or a conversation the user's devices pinned, is checked. A server
 /// that relists a pinned channel as a DM, or a welcome that comes before the conversation's
 /// record, can't skip the check. With `maybe_meeting` the anchor must be the meeting chat's (D10,
-/// #1747), with `maybe_space_members` a space's members group's (e2ee.md §4.15), else a channel's.
+/// #1747), with `maybe_members` a members group's (a space's or the workspace's, e2ee.md §4.15),
+/// else a channel's.
 pub fn anchor_expectation(
   conversation_id: teamcraft_crypto::ids::ConversationId,
   is_pinned: bool,
   carries_anchor: bool,
   maybe_meeting: Option<MeetingExpectation>,
-  maybe_space_members: Option<teamcraft_crypto::ids::SpaceId>,
+  maybe_members: Option<CalendarScope>,
 ) -> Option<AnchorExpectation> {
-  let kind = match (maybe_meeting, maybe_space_members) {
+  let kind = match (maybe_meeting, maybe_members) {
     (Some(meeting), _) => ExpectedKind::MeetingChat {
       meeting_id: meeting.meeting_id,
       organizer: meeting.organizer,
     },
-    (None, Some(space_id)) => ExpectedKind::SpaceMembers { space_id },
+    (None, Some(CalendarScope::Space { space_id })) => ExpectedKind::SpaceMembers { space_id },
+    (None, Some(CalendarScope::Workspace)) => ExpectedKind::WorkspaceMembers,
     (None, None) => ExpectedKind::Channel,
   };
   (is_pinned || carries_anchor).then_some(AnchorExpectation {
@@ -183,12 +186,14 @@ pub fn meeting_named_by(bytes: &[u8]) -> Option<MeetingExpectation> {
   }
 }
 
-/// The space a space's members group's anchor names about itself, unverified; `None` for another
-/// kind or an anchor that doesn't parse. Inside a group state, like [`meeting_named_by`].
-pub fn space_members_named_by(bytes: &[u8]) -> Option<teamcraft_crypto::ids::SpaceId> {
+/// The scope a members group's anchor names about itself (a space, or the workspace), unverified;
+/// `None` for another kind or an anchor that doesn't parse. Inside a group state, like
+/// [`meeting_named_by`].
+pub fn members_scope_named_by(bytes: &[u8]) -> Option<CalendarScope> {
   let anchor = ChannelAnchor::from_bytes(bytes, DEFAULT_MAX_ANCHOR_BYTES).ok()?;
   match anchor.founding().kind {
-    AnchorKind::SpaceMembers { space_id } => Some(space_id),
+    AnchorKind::SpaceMembers { space_id } => Some(CalendarScope::Space { space_id }),
+    AnchorKind::WorkspaceMembers => Some(CalendarScope::Workspace),
     AnchorKind::Channel | AnchorKind::MeetingChat { .. } => None,
   }
 }

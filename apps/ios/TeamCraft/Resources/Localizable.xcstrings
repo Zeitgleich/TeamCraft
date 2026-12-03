@@ -29077,6 +29077,22 @@
         }
       }
     },
+    "calendar_list_whole_team": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Whole team"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ganzes Team"
+          }
+        }
+      }
+    },
     "calendar_list_space_unknown": {
       "localizations": {
         "en": {

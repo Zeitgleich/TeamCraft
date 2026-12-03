@@ -1,11 +1,13 @@
 //! A team calendar's anchor and a personal calendar's sealed name (e2ee.md §4.15).
 //!
-//! - **Anchor.** The device of the member who creates or renames a team calendar signs which
-//!   calendar it is, its space, its members group and the hash of its name, with a version that
-//!   grows with every rename. Readers check it against what the server lists, so the server can't
-//!   invent a team calendar, move one to another space or group, or rename one. Who may manage
-//!   team calendars (space admins) stays the server's word: space roles aren't signed facts; the
-//!   reader checks that the signer is a member the signed roster vouches for.
+//! - **Anchor.** The device of the member who creates or renames a team or whole-team calendar
+//!   signs which calendar it is, its scope (a space or the workspace), its members group, the hash
+//!   of its name and its edit rule (D6), with a version that grows with every change. Readers check
+//!   it against what the server lists, so the server can't invent a calendar, move one to another
+//!   space or group, rename one or change who edits its events. Who may manage team calendars
+//!   (space admins) stays the server's word: space roles aren't signed facts; the reader checks that
+//!   the signer is a member the signed roster vouches for. A whole-team calendar's signer must be a
+//!   workspace owner or admin, which the roster does carry.
 //! - **Details.** A personal calendar's name and colour are sealed under its own key ring, bound to
 //!   the calendar; only the owner's devices read them.
 
@@ -13,33 +15,36 @@ use rand_core::CryptoRngCore;
 use sha2::{Digest, Sha256};
 use tls_codec::{DeserializeBytes as _, Serialize as _, TlsDeserializeBytes, TlsSerialize, TlsSize};
 
-use super::{CalendarCryptoError, CalendarKeyRing, SealedObject, Writer};
+use super::{CalendarCryptoError, CalendarEditRule, CalendarKeyRing, CalendarScope, SealedObject, Writer};
 use crate::aead::{self, NONCE_LEN};
 use crate::content_key::ContentKeyId;
 use crate::domain;
 use crate::identity::{DeviceKeyPair, DeviceSigningPublicKey, Ed25519Signature, SignedDeviceCertificate};
-use crate::ids::{CalendarId, ConversationId, DeviceId, SpaceId, UserId};
+use crate::ids::{CalendarId, ConversationId, DeviceId, UserId};
 use crate::membership::{IdentityDirectory, MembershipError};
 use crate::padding;
 use crate::secret::SecretBytes;
 
-/// The anchor encoding this code writes and reads.
-const ANCHOR_FORMAT: u8 = 1;
+/// The anchor encoding this code writes and reads (2: scope and edit rule).
+const ANCHOR_FORMAT: u8 = 2;
 /// The sealed details encoding.
 const DETAILS_FORMAT: u8 = 1;
 /// Longest anchor the server keeps (`MAX_CALENDAR_ANCHOR_BYTES` in the wire types).
 const MAX_ANCHOR_BYTES: usize = 8 * 1024;
 
-/// What a team calendar's anchor says about it.
+/// What a team or whole-team calendar's anchor says about it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, TlsSerialize, TlsDeserializeBytes, TlsSize)]
 pub struct TeamCalendarProperties {
   pub calendar_id: CalendarId,
-  pub space_id: SpaceId,
-  /// The space's members group the calendar is sealed in.
+  /// The space of a team calendar, or the workspace.
+  pub scope: CalendarScope,
+  /// The members group the calendar is sealed in (the space's or the workspace's).
   pub conversation_id: ConversationId,
   /// [`team_calendar_name_hash`] of the name, kept byte for byte by the server.
   pub name_hash: [u8; 32],
-  /// 1 at the creation, one up per rename.
+  /// Who edits an event (D6).
+  pub edit_rule: CalendarEditRule,
+  /// 1 at the creation, one up per rename or edit-rule change.
   pub version: u64,
 }
 
@@ -106,12 +111,12 @@ impl TeamCalendarProperties {
   pub fn check(
     &self,
     calendar_id: CalendarId,
-    space_id: SpaceId,
+    scope: CalendarScope,
     maybe_conversation_id: Option<ConversationId>,
     name: &str,
   ) -> Result<(), CalendarCryptoError> {
     let is_same = self.calendar_id == calendar_id
-      && self.space_id == space_id
+      && self.scope == scope
       && maybe_conversation_id == Some(self.conversation_id)
       && self.name_hash == team_calendar_name_hash(name);
     if is_same {

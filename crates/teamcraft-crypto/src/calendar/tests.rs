@@ -902,47 +902,73 @@ mod protection {
     assert_eq!(empty.get(CALENDAR).protection, CalendarProtection::Encrypted);
     let change = TeamProtectionChange {
       conversation_id: conversation,
-      space_id: space,
+      scope: CalendarScope::Space { space_id: space },
       calendar_id: CALENDAR,
       protection: CalendarProtection::ServerReadable,
       counter: 1,
       signed_for_epoch: 4,
       policy_version: 1,
       roster_version: 1,
+      signed_at_ms: 1,
     };
-    empty.check_change(&change, conversation, space, 5).unwrap();
-    let changed = empty.with_change(&change);
+    empty
+      .check_change(&change, conversation, CalendarScope::Space { space_id: space }, 5)
+      .unwrap();
+    let changed = empty.with_change(&change, UserId::new(1));
     assert_eq!(
       TeamCalendarProtections::from_bytes(&changed.to_bytes().unwrap()).unwrap(),
       changed
     );
     assert_eq!(changed.get(CALENDAR).counter, 1);
     // Replayed, skipping a counter, no actual switch, another group or space, stale.
-    assert!(changed.check_change(&change, conversation, space, 5).is_err());
+    assert!(
+      changed
+        .check_change(&change, conversation, CalendarScope::Space { space_id: space }, 5)
+        .is_err()
+    );
     let skip = TeamProtectionChange {
       counter: 3,
       protection: CalendarProtection::Encrypted,
       ..change
     };
-    assert!(changed.check_change(&skip, conversation, space, 5).is_err());
+    assert!(
+      changed
+        .check_change(&skip, conversation, CalendarScope::Space { space_id: space }, 5)
+        .is_err()
+    );
     let back = TeamProtectionChange {
       counter: 2,
       protection: CalendarProtection::Encrypted,
       ..change
     };
-    changed.check_change(&back, conversation, space, 5).unwrap();
+    changed
+      .check_change(&back, conversation, CalendarScope::Space { space_id: space }, 5)
+      .unwrap();
     assert!(
       changed
-        .check_change(&back, ConversationId::new(71), space, 5)
+        .check_change(
+          &back,
+          ConversationId::new(71),
+          CalendarScope::Space { space_id: space },
+          5
+        )
         .is_err()
     );
     assert!(
       changed
-        .check_change(&back, conversation, SpaceId::new(4), 5)
+        .check_change(&back, conversation, CalendarScope::Workspace, 5)
         .is_err()
     );
-    assert!(changed.check_change(&back, conversation, space, 100).is_err());
-    assert!(changed.check_change(&back, conversation, space, 3).is_err());
+    assert!(
+      changed
+        .check_change(&back, conversation, CalendarScope::Space { space_id: space }, 100)
+        .is_err()
+    );
+    assert!(
+      changed
+        .check_change(&back, conversation, CalendarScope::Space { space_id: space }, 3)
+        .is_err()
+    );
   }
 
   #[test]
@@ -953,11 +979,15 @@ mod protection {
           calendar_id: CalendarId::new(2),
           protection: CalendarProtection::Encrypted,
           counter: 1,
+          maybe_readable_by: None,
+          readable_since_ms: 0,
         },
         TeamCalendarProtection {
           calendar_id: CalendarId::new(1),
           protection: CalendarProtection::Encrypted,
           counter: 1,
+          maybe_readable_by: None,
+          readable_since_ms: 0,
         },
       ],
     };
@@ -982,6 +1012,7 @@ mod anchors {
   use crate::membership::tests::{TestDirectory, TestUser};
 
   const SPACE: SpaceId = SpaceId::new(3);
+  const SCOPE: CalendarScope = CalendarScope::Space { space_id: SPACE };
   const GROUP: ConversationId = ConversationId::new(70);
 
   #[test]
@@ -993,15 +1024,15 @@ mod anchors {
     assert_eq!(verified.signer_user, member.user_id);
     verified
       .properties
-      .check(CALENDAR, SPACE, Some(GROUP), "Team")
+      .check(CALENDAR, SCOPE, Some(GROUP), "Team")
       .unwrap();
     // The server lists it elsewhere, under another name, group, or as another calendar.
     for (calendar, space, group, name) in [
-      (CalendarId::new(501), SPACE, Some(GROUP), "Team"),
-      (CALENDAR, SpaceId::new(4), Some(GROUP), "Team"),
-      (CALENDAR, SPACE, Some(ConversationId::new(71)), "Team"),
-      (CALENDAR, SPACE, None, "Team"),
-      (CALENDAR, SPACE, Some(GROUP), "Team "),
+      (CalendarId::new(501), SCOPE, Some(GROUP), "Team"),
+      (CALENDAR, CalendarScope::Workspace, Some(GROUP), "Team"),
+      (CALENDAR, SCOPE, Some(ConversationId::new(71)), "Team"),
+      (CALENDAR, SCOPE, None, "Team"),
+      (CALENDAR, SCOPE, Some(GROUP), "Team "),
     ] {
       assert!(matches!(
         verified.properties.check(calendar, space, group, name),
@@ -1025,6 +1056,47 @@ mod anchors {
     renamed.properties.name_hash = team_calendar_name_hash("Other");
     assert!(renamed.verify(&TestDirectory::with(&[&member])).is_err());
     assert!(SignedTeamCalendarAnchor::from_bytes(&[0; 9000]).is_err());
+  }
+
+  #[test]
+  fn a_whole_team_anchor_carries_its_scope_and_edit_rule_under_the_signature() {
+    let admin = TestUser::new(1);
+    let anchor = SignedTeamCalendarAnchor::sign(
+      TeamCalendarProperties {
+        calendar_id: CALENDAR,
+        scope: CalendarScope::Workspace,
+        conversation_id: GROUP,
+        name_hash: team_calendar_name_hash("Vacation"),
+        edit_rule: CalendarEditRule::CreatorAndAdmins,
+        version: 1,
+      },
+      1,
+      &admin.device,
+      admin.certificate.clone(),
+    )
+    .unwrap();
+    let verified = SignedTeamCalendarAnchor::from_bytes(&anchor.to_bytes().unwrap())
+      .unwrap()
+      .verify(&TestDirectory::with(&[&admin]))
+      .unwrap();
+    assert_eq!(verified.properties.edit_rule, CalendarEditRule::CreatorAndAdmins);
+    verified
+      .properties
+      .check(CALENDAR, CalendarScope::Workspace, Some(GROUP), "Vacation")
+      .unwrap();
+    // The server can't list it as a space's, nor relax who edits.
+    assert!(
+      verified
+        .properties
+        .check(CALENDAR, SCOPE, Some(GROUP), "Vacation")
+        .is_err()
+    );
+    let mut relaxed = anchor.clone();
+    relaxed.properties.edit_rule = CalendarEditRule::Everyone;
+    assert!(relaxed.verify(&TestDirectory::with(&[&admin])).is_err());
+    let mut moved = anchor;
+    moved.properties.scope = SCOPE;
+    assert!(moved.verify(&TestDirectory::with(&[&admin])).is_err());
   }
 
   #[test]
@@ -1098,7 +1170,8 @@ mod anchors {
     SignedTeamCalendarAnchor::sign(
       TeamCalendarProperties {
         calendar_id: CALENDAR,
-        space_id: SPACE,
+        scope: SCOPE,
+        edit_rule: CalendarEditRule::Everyone,
         conversation_id: GROUP,
         name_hash: team_calendar_name_hash(name),
         version,

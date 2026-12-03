@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO memberships (conversation_id, user_id, role)\n             SELECT $1, u.id, 'member' FROM users u\n             WHERE u.kind = 'member' AND u.deactivated_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2c9a58437939829ed7c0084155b0aea562543ae5f1486e9a297e0cabc380f38e"
+}

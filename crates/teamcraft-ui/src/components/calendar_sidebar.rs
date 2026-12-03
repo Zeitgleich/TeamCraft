@@ -12,7 +12,7 @@ use teamcraft_client_api::calendar::view::{
   CalendarChanges, CalendarCommand, CalendarScope, CalendarSyncState, CalendarView, ColorChange,
   ProtectionView,
 };
-use teamcraft_proto::CalendarId;
+use teamcraft_proto::{CalendarEditRule, CalendarId, Role};
 
 use crate::channel_access::is_guest;
 use crate::components::calendar_view::{calendar_color, calendar_label};
@@ -58,6 +58,19 @@ pub fn CalendarSidebar() -> impl IntoView {
         .collect::<Vec<_>>()
     })
   });
+  // "Whole team" (docs/calendar.md §4.2a): shown when there are whole-team calendars, or to the
+  // workspace owners and admins who make them; never to guests.
+  let whole_team = Memo::new(move |_| {
+    calendars.with(|calendars| {
+      calendars
+        .iter()
+        .filter(|calendar| calendar.scope == CalendarScope::Workspace)
+        .cloned()
+        .collect::<Vec<_>>()
+    })
+  });
+  let can_make_whole_team =
+    move || !is_guest(state) && state.read(|backend| backend.my_role()) >= Role::Admin;
   // A space shows when it has team calendars, or when the user may make one there.
   let team_spaces = Memo::new(move |_| {
     let guest = is_guest(state);
@@ -90,8 +103,22 @@ pub fn CalendarSidebar() -> impl IntoView {
               <CalendarRow calendar=calendar settings=settings />
             </For>
           </ul>
-          <NewCalendar maybe_space=None />
+          <NewCalendar target=NewCalendarIn::Personal />
         </section>
+        <Show when=move || !is_guest(state) && (!whole_team.with(Vec::is_empty) || can_make_whole_team())>
+          <section class="cal-list-section" aria-labelledby="cal-list-whole-team">
+            <h3 class="sb-section-head" id="cal-list-whole-team">{move || i18n.t("calendar-list-whole-team")}</h3>
+            <ul class="cal-list">
+              <For each=move || whole_team.get() key=|calendar| format!("{calendar:?}") let:calendar>
+                <CalendarRow calendar=calendar settings=settings />
+              </For>
+            </ul>
+            // Creating whole-team calendars is for workspace owners and admins: permission-gated.
+            <Show when=can_make_whole_team>
+              <NewCalendar target=NewCalendarIn::Workspace />
+            </Show>
+          </section>
+        </Show>
         <For each=move || team_spaces.get() key=|space| (space.id, space.name.clone(), space.can_manage_space) let:space>
           <TeamSection space=space calendars=calendars settings=settings />
         </For>
@@ -128,7 +155,7 @@ fn TeamSection(
         </For>
       </ul>
       // Creating team calendars is for the space's admins (and server admins): permission-gated.
-      {space.can_manage_space.then(|| view! { <NewCalendar maybe_space=Some(space_id) /> })}
+      {space.can_manage_space.then(|| view! { <NewCalendar target=NewCalendarIn::Space(space_id) /> })}
     </section>
   }
 }
@@ -295,15 +322,17 @@ fn RowMenu(
   let trigger = NodeRef::<html::Button>::new();
   let menu = NodeRef::<html::Div>::new();
   focus_first_item_when_open(is_open, menu);
-  let (can_manage, is_default, is_archived, protection, scope) = calendar.with_value(|calendar| {
-    (
-      calendar.can_manage,
-      calendar.is_default,
-      calendar.is_archived,
-      calendar.protection,
-      calendar.scope,
-    )
-  });
+  let (can_manage, is_default, is_archived, protection, scope, is_creator_only) =
+    calendar.with_value(|calendar| {
+      (
+        calendar.can_manage,
+        calendar.is_default,
+        calendar.is_archived,
+        calendar.protection,
+        calendar.scope,
+        calendar.edit_rule == CalendarEditRule::CreatorAndAdmins,
+      )
+    });
   let state = use_app_state();
   let id = calendar.with_value(|calendar| calendar.id);
   // Who made a team calendar readable may encrypt it again, besides its managers (§7.2).
@@ -354,6 +383,26 @@ fn RowMenu(
           maybe_name: None,
           color: ColorChange::Keep,
           maybe_is_archived: Some(is_archived),
+          maybe_edit_rule: None,
+        },
+      })
+    });
+  };
+  // docs/calendar.md §4.2b (D6): signed in a new anchor version, so the members follow it.
+  let set_creator_only = move |is_on: bool| {
+    is_open.set(false);
+    state.write(|backend| {
+      backend.calendar_command(CalendarCommand::ChangeCalendar {
+        calendar: id,
+        changes: CalendarChanges {
+          maybe_name: None,
+          color: ColorChange::Keep,
+          maybe_is_archived: None,
+          maybe_edit_rule: Some(if is_on {
+            CalendarEditRule::CreatorAndAdmins
+          } else {
+            CalendarEditRule::Everyone
+          }),
         },
       })
     });
@@ -433,6 +482,18 @@ fn RowMenu(
               _ => item(IconName::Lock, "calendar-make-encrypted", RowStep::ConfirmEncrypted).into_any(),
             }}
             {(scope != CalendarScope::Personal).then(|| view! {
+              <button
+                type="button"
+                class="menu-item"
+                role="menuitemcheckbox"
+                aria-checked=is_creator_only.to_string()
+                on:click=move |_| set_creator_only(!is_creator_only)
+              >
+                <span class="menu-check">{is_creator_only.then(|| view! { <Icon name=IconName::Check /> })}</span>
+                <span class="menu-label">{move || i18n.t("calendar-creator-only")}</span>
+              </button>
+            })}
+            {(scope != CalendarScope::Personal).then(|| view! {
               <button type="button" class="menu-item" role="menuitem" on:click=move |_| archive(!is_archived)>
                 <Icon name=IconName::Folder />
                 <span class="menu-label">{move || i18n.t(if is_archived { "calendar-restore" } else { "calendar-archive" })}</span>
@@ -473,6 +534,7 @@ fn RenameForm(calendar: StoredValue<CalendarView>, step: RwSignal<RowStep>) -> i
               maybe_name: Some(name),
               color: ColorChange::Keep,
               maybe_is_archived: None,
+              maybe_edit_rule: None,
             },
           })
         })
@@ -537,6 +599,7 @@ fn ColorPicker(
               None => ColorChange::Clear,
             },
             maybe_is_archived: None,
+            maybe_edit_rule: None,
           },
         })
       });
@@ -646,25 +709,37 @@ fn ConnectEntry() -> impl IntoView {
   }
 }
 
-/// "New calendar" (personal) or "New team calendar" (a space's admins).
+/// Where "New calendar" makes one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NewCalendarIn {
+  Personal,
+  /// A team calendar of the space (its admins).
+  Space(SpaceId),
+  /// A whole-team calendar (workspace owners and admins).
+  Workspace,
+}
+
+/// "New calendar" (personal), "New team calendar" (a space's admins) or "New whole-team calendar"
+/// (workspace owners and admins).
 #[component]
-fn NewCalendar(maybe_space: Option<SpaceId>) -> impl IntoView {
+fn NewCalendar(target: NewCalendarIn) -> impl IntoView {
   let state = use_app_state();
   let i18n = use_i18n();
   let is_open = RwSignal::new(false);
   let text = RwSignal::new(String::new());
   let is_refused = RwSignal::new(false);
   let pending = PendingAction::new();
-  let field_id = match maybe_space {
-    Some(space) => format!("cal-new-{space}"),
-    None => "cal-new-personal".to_owned(),
+  let field_id = match target {
+    NewCalendarIn::Space(space) => format!("cal-new-{space}"),
+    NewCalendarIn::Personal => "cal-new-personal".to_owned(),
+    NewCalendarIn::Workspace => "cal-new-whole-team".to_owned(),
   };
   let error_id = format!("{field_id}-error");
   let described = error_id.clone();
-  let label_key = if maybe_space.is_some() {
-    "calendar-new-team-calendar"
-  } else {
-    "calendar-new-calendar"
+  let label_key = match target {
+    NewCalendarIn::Space(_) => "calendar-new-team-calendar",
+    NewCalendarIn::Personal => "calendar-new-calendar",
+    NewCalendarIn::Workspace => "calendar-new-whole-team-calendar",
   };
   let submit = move |ev: leptos::ev::SubmitEvent| {
     ev.prevent_default();
@@ -673,15 +748,21 @@ fn NewCalendar(maybe_space: Option<SpaceId>) -> impl IntoView {
       is_refused.set(true);
       return;
     }
-    let command = match maybe_space {
-      Some(space) => CalendarCommand::CreateTeamCalendar {
+    let command = match target {
+      NewCalendarIn::Space(space) => CalendarCommand::CreateTeamCalendar {
         space,
         name,
         maybe_color: None,
+        edit_rule: CalendarEditRule::Everyone,
       },
-      None => CalendarCommand::CreatePersonalCalendar {
+      NewCalendarIn::Personal => CalendarCommand::CreatePersonalCalendar {
         name,
         maybe_color: None,
+      },
+      NewCalendarIn::Workspace => CalendarCommand::CreateWorkspaceCalendar {
+        name,
+        maybe_color: None,
+        edit_rule: CalendarEditRule::Everyone,
       },
     };
     pending.run_and_then(

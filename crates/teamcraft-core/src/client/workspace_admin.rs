@@ -305,20 +305,17 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         }
         continue;
       }
-      // Channels, and a space's members group (docs/calendar.md §5.2), are joined with a self-add.
-      let is_channel = response.maybe_space_id.is_some()
-        && matches!(
-          response.kind,
-          ConversationKind::Channel | ConversationKind::SpaceMembers
-        );
+      // Channels, a space's members group (docs/calendar.md §5.2) and the workspace's (§4.2a) are
+      // joined with a self-add.
+      let is_members_group = super::MembersScope::of(&response).is_some();
+      let is_channel =
+        is_members_group || (response.maybe_space_id.is_some() && response.kind == ConversationKind::Channel);
       if !is_channel || response.maybe_my_membership.is_none() || response.is_archived {
         continue;
       }
       // A space's members group nobody founded is founded here; one this device lost the
       // founding of is left for the self-add (e2ee.md §4.15).
-      if response.kind == ConversationKind::SpaceMembers
-        && self.settle_space_members_founding(&response).await?
-      {
+      if is_members_group && self.settle_space_members_founding(&response).await? {
         if self.self_add_state(response.id)? != SelfAddState::None {
           self.forget_self_add(response.id)?;
         }
@@ -371,7 +368,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   async fn post_self_add(&mut self, response: &ConversationResponse) -> Result<(), CoreError> {
     let conversation = response.id;
     self.post_self_add_change(conversation).await?;
-    if response.kind == ConversationKind::SpaceMembers {
+    if super::MembersScope::of(response).is_some() {
       // Never shown as a chat: no "joined" line, and it isn't in the channel browser.
       return Ok(());
     }

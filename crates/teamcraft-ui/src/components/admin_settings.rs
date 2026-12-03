@@ -527,6 +527,13 @@ const LIMITS: &[FieldDef] = &[
     "settings-error-team-calendars",
   ),
   ranged(
+    "max_workspace_calendars",
+    1,
+    (0, 1000),
+    ENTRIES,
+    "settings-error-workspace-calendars",
+  ),
+  ranged(
     "max_events_per_calendar",
     1,
     (100, 1_000_000),

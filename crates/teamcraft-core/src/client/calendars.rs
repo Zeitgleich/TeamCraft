@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use teamcraft_client_api::calendar::view::CalendarCommand;
 use teamcraft_client_api::calendar::view::{
   AuthorMark, CalendarChangeNotice, CalendarChanges, ColorChange, EntryChange, EntryRef,
-  ProtectionNoticeView, recurrence_key,
+  ProtectionNoticeView, ReadableByView, recurrence_key,
 };
 use teamcraft_crypto::calendar::{
   Authorship, CalendarCryptoError, CalendarKeyRing, CalendarProtection as CryptoProtection, DeviceListing,
@@ -34,19 +34,19 @@ use teamcraft_crypto::calendar::{
 use teamcraft_crypto::content_key::ContentKeyId;
 use teamcraft_crypto::identity::DeviceSigningPublicKey;
 use teamcraft_proto::{
-  Base64Bytes, CalendarChangesQuery, CalendarDetails, CalendarEntryKind, CalendarEventId, CalendarId,
-  CalendarKind, CalendarObjectResponse, CalendarPayload, CalendarProtection, CalendarResponse,
+  Base64Bytes, CalendarChangesQuery, CalendarDetails, CalendarEditRule, CalendarEntryKind, CalendarEventId,
+  CalendarId, CalendarKind, CalendarObjectResponse, CalendarPayload, CalendarProtection, CalendarResponse,
   CalendarSyncToken, CreatePersonalCalendarRequest, CreateTeamCalendarRequest, DeviceId, ErrorCode,
   IdempotencyKey, ListCalendarObjectsQuery, SetCalendarProtectionRequest, SpaceId, UpdateCalendarRequest,
   UserId,
 };
 
 use super::calendar_anchors::AnchorVerdict;
-use super::{Client, ProtectionCommit};
+use super::{Client, MembersScope, ProtectionCommit};
 use crate::account_data::CalendarProtectionFloor;
 use crate::api::ServerApi;
 use crate::calendar_store::{
-  self, PendingOp, PendingState, PendingWrite, SeenSwitch, StoredCalendar, StoredObject,
+  self, CalendarEditor, PendingOp, PendingState, PendingWrite, SeenSwitch, StoredCalendar, StoredObject,
 };
 use crate::convert;
 use crate::error::CoreError;
@@ -236,6 +236,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         maybe_name: Some(name.to_owned()),
         color: maybe_color.map_or(ColorChange::Keep, |color| ColorChange::Set { color }),
         maybe_is_archived: None,
+        maybe_edit_rule: None,
       };
       self.change_calendar(id, &changes).await?;
     }
@@ -253,8 +254,29 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     name: &str,
     maybe_color: Option<String>,
   ) -> Result<CalendarId, CoreError> {
+    self
+      .create_group_calendar(
+        MembersScope::Space(space),
+        name,
+        maybe_color,
+        CalendarEditRule::Everyone,
+      )
+      .await
+  }
+
+  /// Creates a team calendar (`MembersScope::Space`, §4.2) or a whole-team calendar
+  /// (`MembersScope::Workspace`, §4.2a: workspace owners and admins) with its edit rule (§4.2b).
+  /// The members group is made (and founded by this device) first if it is missing.
+  pub async fn create_group_calendar(
+    &mut self,
+    scope: MembersScope,
+    name: &str,
+    maybe_color: Option<String>,
+    edit_rule: CalendarEditRule,
+  ) -> Result<CalendarId, CoreError> {
     let request = CreateTeamCalendarRequest {
       protection: CalendarProtection::Encrypted,
+      edit_rule,
       name: name.trim().to_owned(),
       maybe_color,
       maybe_anchor: None,
@@ -262,8 +284,11 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     };
     // First: the device whose request makes the group founds it, and creating the calendar would
     // make it on the server without founding it.
-    self.ensure_space_members_group(space).await?;
-    let created = self.api.create_team_calendar(space, &request).await?;
+    self.ensure_members_group(scope).await?;
+    let created = match scope {
+      MembersScope::Space(space) => self.api.create_team_calendar(space, &request).await?,
+      MembersScope::Workspace => self.api.create_workspace_calendar(&request).await?,
+    };
     let anchored = match self.anchor_created_team_calendar(created.clone()).await {
       Ok(anchored) => anchored,
       Err(error) => {
@@ -295,7 +320,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         .maybe_name
         .clone()
         .map_or(name.clone(), |name| name.trim().to_owned());
-      let is_team = stored.server.kind == CalendarKind::Team;
+      let is_team = stored.server.kind.is_group();
       // A team calendar's name is plain and signed in a new anchor version; a personal one's is
       // sealed (e2ee.md §4.15).
       let maybe_details = match (is_detail_change, is_team) {
@@ -313,9 +338,14 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
           Some(self.seal_personal_details(calendar, &new_name, new_color, version)?)
         },
       };
-      let maybe_anchor = if is_team && new_name != name {
+      let new_rule = changes
+        .maybe_edit_rule
+        .clone()
+        .unwrap_or_else(|| stored.edit_rule.clone());
+      let is_rule_change = new_rule != stored.edit_rule;
+      let maybe_anchor = if is_team && (new_name != name || is_rule_change) {
         let version = stored.maybe_anchor_version.unwrap_or(1).saturating_add(1);
-        Some(self.sign_team_anchor(&stored.server, &new_name, version)?)
+        Some(self.sign_team_anchor(&stored.server, &new_name, &new_rule, version)?)
       } else {
         None
       };
@@ -323,6 +353,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         expected_version: stored.server.version,
         maybe_details,
         maybe_anchor,
+        maybe_edit_rule: (is_team && is_rule_change).then_some(new_rule),
         maybe_is_archived: changes.maybe_is_archived,
       };
       match self.api.update_calendar(calendar, &request).await {
@@ -365,7 +396,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     is_readable: bool,
   ) -> Result<ProtectionSwitchOutcome, CoreError> {
     let stored = self.known_calendar(calendar)?;
-    let is_team = stored.server.kind == CalendarKind::Team;
+    let is_team = stored.server.kind.is_group();
     let protection = if is_readable {
       CryptoProtection::ServerReadable
     } else {
@@ -412,7 +443,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     &mut self,
     calendar: &StoredCalendar,
   ) -> Result<PlaintextState, CoreError> {
-    let is_team = calendar.server.kind == CalendarKind::Team;
+    let is_team = calendar.server.kind.is_group();
     let (is_readable, counter) = self.verified_protection(calendar)?;
     if !is_readable {
       return Ok(PlaintextState::Sealed { counter });
@@ -429,8 +460,32 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   /// The protection this device holds for verified, and its counter: a team calendar's from its
   /// members group's context (the server's mirror otherwise, until the group is here: nothing is
   /// sealed or uploaded without the group anyway), a personal calendar's from its switch.
+  /// Who made a group calendar readable and when, as its group's context says; `None` while it is
+  /// encrypted or this device isn't in the group.
+  fn readable_by(&mut self, calendar: &StoredCalendar) -> Result<Option<ReadableByView>, CoreError> {
+    let Some(group) = calendar.server.maybe_conversation_id else {
+      return Ok(None);
+    };
+    if !self.has_group(group)? {
+      return Ok(None);
+    }
+    let held = self
+      .calendar_protections(group)?
+      .get(convert::calendar(calendar.server.id));
+    let Some(user) = held
+      .maybe_readable_by
+      .filter(|_| held.protection == CryptoProtection::ServerReadable)
+    else {
+      return Ok(None);
+    };
+    Ok(Some(ReadableByView {
+      user: convert::user_from_crypto(user)?,
+      at_ms: i64::try_from(held.readable_since_ms).unwrap_or(i64::MAX),
+    }))
+  }
+
   pub(crate) fn verified_protection(&mut self, calendar: &StoredCalendar) -> Result<(bool, u64), CoreError> {
-    if calendar.server.kind == CalendarKind::Team {
+    if calendar.server.kind.is_group() {
       if let Some(group) = calendar.server.maybe_conversation_id
         && self.has_group(group)?
       {
@@ -521,15 +576,15 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     mut server: CalendarResponse,
   ) -> Result<Option<StoredCalendar>, CoreError> {
     let maybe_known = calendar_store::calendar(&self.store, server.id)?;
-    let mut maybe_anchor_version = None;
-    if server.kind == CalendarKind::Team {
+    let mut maybe_anchor = None;
+    if server.kind.is_group() {
       let maybe_floor = maybe_known.as_ref().and_then(|known| known.maybe_anchor_version);
       match self.judge_team_anchor(&server, maybe_floor).await? {
-        AnchorVerdict::Verified { version } => maybe_anchor_version = Some(version),
+        AnchorVerdict::Verified { version, edit_rule } => maybe_anchor = Some((version, edit_rule)),
         AnchorVerdict::Refused(reason) => match self.finish_own_anchor(&server).await {
           Ok(Some(anchored)) => {
+            maybe_anchor = Some((1, anchored.edit_rule.clone()));
             server = anchored;
-            maybe_anchor_version = Some(1);
           },
           Ok(None) | Err(_) => {
             tracing::warn!(calendar_id = %server.id, %reason, "a team calendar whose anchor doesn't hold is left out");
@@ -542,8 +597,15 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       }
     }
     let mut stored = maybe_known.unwrap_or_else(|| StoredCalendar::new(server.clone()));
-    if maybe_anchor_version.is_some() {
-      stored.maybe_anchor_version = maybe_anchor_version;
+    if let Some((version, edit_rule)) = maybe_anchor {
+      stored.maybe_anchor_version = Some(version);
+      // The rule the verified anchor signs, not the server's mirror (docs/calendar.md §4.2b).
+      stored.edit_rule = edit_rule;
+      let me = self.account.user_id;
+      stored.maybe_editor = Some(CalendarEditor {
+        user: me,
+        is_admin: self.workspace()?.is_admin(me),
+      });
     }
     if let Some(opened) = self
       .open_personal_details(&server, stored.maybe_opened_details.as_ref())
@@ -551,7 +613,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     {
       stored.maybe_opened_details = Some(opened);
     }
-    stored.is_waiting_for_access = match (server.kind == CalendarKind::Team, server.maybe_conversation_id) {
+    stored.is_waiting_for_access = match (server.kind.is_group(), server.maybe_conversation_id) {
       (false, _) => false,
       (true, Some(group)) => !self.has_group(group)?,
       (true, None) => true,
@@ -561,9 +623,10 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     }
     stored.server = server;
     self.check_protection_record(&mut stored).await?;
-    if stored.server.kind == CalendarKind::Team {
+    if stored.server.kind.is_group() {
       // The group's context decides; the server's field only mirrors it (§5.1).
       let (is_readable, counter) = self.verified_protection(&stored)?;
+      stored.maybe_readable_by = self.readable_by(&stored)?;
       // A change of the group's context is applied by itself; the calendar shows a quiet line.
       if stored
         .maybe_group_protection
@@ -571,8 +634,11 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       {
         stored.maybe_protection_notice = Some(ProtectionNoticeView {
           is_readable,
-          maybe_changed_by: self.calendar_protection_changer(stored.server.id, counter)?,
-          at_ms: self.now_ms(),
+          maybe_changed_by: match stored.maybe_readable_by {
+            Some(by) => Some(by.user),
+            None => self.calendar_protection_changer(stored.server.id, counter)?,
+          },
+          at_ms: stored.maybe_readable_by.map_or(self.now_ms(), |by| by.at_ms),
         });
       }
       stored.maybe_group_protection = Some(SeenSwitch { counter, is_readable });
@@ -828,7 +894,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     maybe_existing: Option<&StoredObject>,
     stored: &StoredObject,
   ) -> Result<(), CoreError> {
-    if calendar.server.kind != CalendarKind::Team || object.writer_user_id == self.account.user_id {
+    if !calendar.server.kind.is_group() || object.writer_user_id == self.account.user_id {
       return Ok(());
     }
     let settings = calendar_store::settings(&self.account_data());
@@ -1027,6 +1093,9 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         maybe_existing.and_then(|existing| existing.maybe_recurrence_key.clone()),
       ),
     };
+    if let Err(reason) = self.check_edit_rule(calendar, object, maybe_existing, maybe_ical.as_deref()) {
+      return Ok(Judged::Refused(reason));
+    }
     Ok(Judged::Taken(Box::new(StoredObject {
       calendar_id: object.calendar_id,
       event_id: object.event_id,
@@ -1047,6 +1116,54 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     })))
   }
 
+  /// Under the edit rule "creator and admins" (docs/calendar.md §4.2b): a revision (or deletion)
+  /// counts only from the entry's creator or a workspace owner or admin of the verified roster, and
+  /// never one that names another creator than the one this device saw first. The creator is the
+  /// one the series names (an override belongs to its series); for an entry this device never saw,
+  /// the one the revision names, else its writer.
+  fn check_edit_rule(
+    &self,
+    calendar: &StoredCalendar,
+    object: &CalendarObjectResponse,
+    maybe_existing: Option<&StoredObject>,
+    maybe_text: Option<&str>,
+  ) -> Result<(), String> {
+    if calendar.edit_rule != CalendarEditRule::CreatorAndAdmins {
+      return Ok(());
+    }
+    let creator_of = |object: &StoredObject| {
+      object
+        .entries()
+        .first()
+        .and_then(|entry| entry.maybe_created_by())
+    };
+    let maybe_first = maybe_existing.and_then(creator_of).or_else(|| {
+      object.maybe_occurrence.as_ref()?;
+      let series_key = calendar_store::object_key(calendar.server.id, object.event_id, None);
+      calendar_store::object(&self.store, &series_key)
+        .ok()
+        .flatten()
+        .as_ref()
+        .and_then(creator_of)
+    });
+    let maybe_claimed = maybe_text
+      .map(calendar_store::parse_entries)
+      .and_then(|entries| entries.first().and_then(|entry| entry.maybe_created_by()));
+    if let (Some(first), Some(claimed)) = (maybe_first, maybe_claimed)
+      && first != claimed
+    {
+      return Err("a revision that names another creator".into());
+    }
+    let creator = maybe_first.or(maybe_claimed).unwrap_or(object.writer_user_id);
+    let is_admin = self
+      .workspace()
+      .is_ok_and(|workspace| workspace.is_admin(object.writer_user_id));
+    if object.writer_user_id != creator && !is_admin {
+      return Err("written by somebody who is neither the creator nor an admin".into());
+    }
+    Ok(())
+  }
+
   /// The writer's verdict (crypto review 2): a team writer by its membership in the members group
   /// and the key's epochs, a personal one by the owner's signed device list. `None`: the group
   /// isn't here yet.
@@ -1062,7 +1179,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     let maybe_seen_flag = maybe_existing
       .filter(|existing| existing.revision == object.revision)
       .map(|existing| existing.is_first_seen_after_removal);
-    if calendar.server.kind == CalendarKind::Team {
+    if calendar.server.kind.is_group() {
       let Some(group) = calendar.server.maybe_conversation_id else {
         return Ok(None);
       };
@@ -1176,7 +1293,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   /// The keys that open the calendar's objects: the personal ring, or the members group's.
   fn opening_keys(&self, calendar: &StoredCalendar) -> Option<OpeningKeys<'_>> {
     match calendar.server.kind {
-      CalendarKind::Team => calendar
+      CalendarKind::Team | CalendarKind::Workspace => calendar
         .server
         .maybe_conversation_id
         .and_then(|group| self.account.key_bag.ring(convert::conversation(group)))
@@ -1372,15 +1489,15 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     mut calendar: StoredCalendar,
     protection: CryptoProtection,
   ) -> Result<ProtectionSwitchOutcome, CoreError> {
-    let Some(space) = calendar.server.maybe_space_id else {
+    let Some(scope) = MembersScope::of_calendar(&calendar.server) else {
       return Ok(ProtectionSwitchOutcome::Refused);
     };
-    let group = self.ensure_space_members_group(space).await?;
+    let group = self.ensure_members_group(scope).await?;
     if !self.has_group(group)? {
       return Ok(ProtectionSwitchOutcome::NotYet);
     }
     let counter = match self
-      .commit_calendar_protection(group, space, calendar.server.id, protection)
+      .commit_calendar_protection(group, scope, calendar.server.id, protection)
       .await?
     {
       ProtectionCommit::Committed { counter } => counter,

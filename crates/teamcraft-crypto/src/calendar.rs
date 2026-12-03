@@ -48,7 +48,7 @@ use crate::aead::{self, NONCE_LEN};
 use crate::content_key::{ContentKey, ContentKeyId, ContentKeyRing};
 use crate::domain;
 use crate::identity::{DeviceKeyPair, DeviceSigningPublicKey, Ed25519Signature};
-use crate::ids::{CalendarEventId, CalendarId, DeviceId, UserId};
+use crate::ids::{CalendarEventId, CalendarId, DeviceId, SpaceId, UserId};
 use crate::padding::{self, PaddingError};
 use crate::secret::SecretBytes;
 
@@ -259,6 +259,30 @@ enum ObjectState {
 pub enum CalendarEntryKind {
   Event = 1,
   Task = 2,
+}
+
+/// Whose calendar a group-sealed calendar is (docs/calendar.md §4.2, §4.2a): a space's team
+/// calendar or one of the whole workspace. Named by the calendar's anchor and its protection
+/// changes, and by the members group's anchor kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, TlsSerialize, TlsDeserializeBytes, TlsSize)]
+#[repr(u8)]
+pub enum CalendarScope {
+  /// A space's team calendar, in the space's `space_members` group.
+  Space { space_id: SpaceId } = 1,
+  /// A whole-team calendar, in the instance's one `workspace_members` group.
+  Workspace = 2,
+}
+
+/// Who edits an event of a team or whole-team calendar (docs/calendar.md §4.2b, D6), carried by
+/// the calendar's signed anchor so the server can't change it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, TlsSerialize, TlsDeserializeBytes, TlsSize)]
+#[repr(u8)]
+pub enum CalendarEditRule {
+  /// Every member of the calendar.
+  #[default]
+  Everyone = 1,
+  /// The event's creator and the workspace's owners and admins.
+  CreatorAndAdmins = 2,
 }
 
 /// A calendar's protection (docs/calendar.md §5.1).

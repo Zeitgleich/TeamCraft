@@ -66,6 +66,7 @@
   <string name="calendar_list_open">Kalender</string>
   <string name="calendar_list_title">Kalender</string>
   <string name="calendar_list_personal">Meine Kalender</string>
+  <string name="calendar_list_whole_team">Ganzes Team</string>
   <string name="calendar_list_team">Teamkalender von %1$s</string>
   <string name="calendar_list_space_unknown">einem Space</string>
   <string name="calendar_list_refresh">Aktualisieren</string>

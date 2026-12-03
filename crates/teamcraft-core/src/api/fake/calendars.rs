@@ -119,6 +119,9 @@ impl Calendars {
     if let Some(anchor) = &request.maybe_anchor {
       calendar.response.maybe_anchor = Some(anchor.clone());
     }
+    if let Some(rule) = &request.maybe_edit_rule {
+      calendar.response.edit_rule = rule.clone();
+    }
     if let Some(is_archived) = request.maybe_is_archived {
       calendar.response.is_archived = is_archived;
     }
@@ -172,6 +175,24 @@ impl Calendars {
   pub(super) fn link_group(&mut self, space: SpaceId, conversation: ConversationId) {
     for calendar in self.calendars.values_mut() {
       if calendar.response.maybe_space_id == Some(space) && calendar.response.maybe_conversation_id.is_none()
+      {
+        calendar.response.maybe_conversation_id = Some(conversation);
+      }
+    }
+  }
+
+  pub(super) fn set_edit_rule(&mut self, id: CalendarId, rule: teamcraft_proto::CalendarEditRule) {
+    if let Some(calendar) = self.calendars.get_mut(&id) {
+      calendar.response.edit_rule = rule;
+      calendar.response.version += 1;
+    }
+  }
+
+  /// Links the whole-team calendars without a group to the workspace's members group.
+  pub(super) fn link_workspace_group(&mut self, conversation: ConversationId) {
+    for calendar in self.calendars.values_mut() {
+      if calendar.response.kind == CalendarKind::Workspace
+        && calendar.response.maybe_conversation_id.is_none()
       {
         calendar.response.maybe_conversation_id = Some(conversation);
       }
@@ -423,6 +444,7 @@ pub(super) fn new_calendar(
     object_count: 0,
     created_at: UnixMillis(now),
     can_manage: false,
+    edit_rule: teamcraft_proto::CalendarEditRule::Everyone,
   }
 }
 

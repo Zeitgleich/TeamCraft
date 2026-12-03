@@ -5917,7 +5917,9 @@ the same envelope in the deleted state with an empty body: a signed tombstone.
   only after the writer's removal is at most `StaleKey`, whatever position it claims. A writer this
   device never saw in the group (one who left before it joined), or a key whose epochs it doesn't
   know, makes the object `UnverifiableAuthor`: shown with "author no longer verifiable", never
-  dropped, as the signature still proves which device wrote it. Personal calendars
+  dropped, as the signature still proves which device wrote it. A key the reading device already
+  held when it joined (shared with the history) counts from epoch 0, since it may be older than the
+  join: otherwise a joiner refused everything written in the group's first epochs. Personal calendars
   (`judge_personal_writer`): a device on the owner's signed device list; an unlisted one is refused, a
   revoked one follows the same rules as a removed member's.
 
@@ -5929,11 +5931,17 @@ protection. A team calendar's protection is a group context extension of the mem
 protection and counter, required of every leaf of a members group. Only a commit with one group context
 extensions proposal changes it, carrying a signed change (`TCCP` and the change in the authenticated
 data; label `TeamCraft-v1 calendar protection change`) for the next counter, signed for an epoch at most
-32 before, naming the workspace policy version the signer judged by and the roster version that made
-the signer an admin. Members accept it only if the signer was a workspace owner or admin of the
-verified roster at that version (space admins are no signed facts, §4.6): judged on that roster, or on
-a newer one by the admin tenures the device recorded, so an admin demoted a moment ago counts for what
-they signed before on every member alike; a member holding an older roster reads it first. And, for `server_readable`, the policy allows it: judged by a member holding exactly that
+32 before, naming the workspace policy version the signer judged by, the roster version the signer
+held and the signer's clock (shown only). Members accept a switch to `server_readable` from any member
+of the group the roster vouches for as no guest at that version (calendar.md §5.1, product decision):
+on that roster, or on a newer one that still vouches for them; a newer one that doesn't can't tell, so
+the device asks to be added back instead of refusing (no fork). A switch back to `encrypted` takes a
+workspace owner or admin of the verified roster at that version (space admins are no signed facts,
+§4.6; judged on that roster, or on a newer one by the admin tenures the device recorded, so an admin
+demoted a moment ago counts for what they signed before on every member alike), or the member the
+context names as having made it readable. The context entry keeps that member and the signed time while
+readable, so every member shows who made it readable and when; a member holding an older roster reads
+it first. And, for `server_readable`, the policy allows it: judged by a member holding exactly that
 version; one holding an older one (or none) reads the policy first; one holding a newer one takes the
 signer's judgement, since what goes to the server follows the policy in force anyway. Switching back to
 `encrypted` needs no policy. A real refusal leaves the device in its epoch. The app reads the roster and
@@ -5942,6 +5950,22 @@ can't judge it gets `CalendarRosterNeeded` / `CalendarPolicyNeeded`, not a refus
 back like a strict channel's member that can't judge (§4.6.2), since the commit can't be processed
 twice. Plaintext goes to the server only while the context says `server_readable` **and** the policy in
 force allows it.
+
+**Whole-team calendars** (calendar.md §4.2a). Kind `workspace`, sealed and signed exactly like team
+calendars, in the instance's one members group: a conversation of kind `workspace_members` without a
+space, anchored as `AnchorKind::WorkspaceMembers`. Its members are the workspace's non-guest members;
+joiners self-add with full history and are committed only for users the signed roster vouches for,
+leavers and new guests are removed by owners' and admins' devices in the leaver run. A calendar's
+anchor names the scope (`Space(space)` or `Workspace`) instead of only a space; for `Workspace` the
+reader requires its signer to be an owner or admin of the verified roster (the roster carries
+workspace roles). Protection changes in that group follow the team rules
+(workspace owner or admin, policy).
+
+**Edit rule** (calendar.md §4.2b, D6). The anchor also carries the calendar's edit rule (`everyone` or
+`creator_and_admins`), so changing it is a signed re-anchoring. Every entry names its creator inside the
+sealed, signed payload; under `creator_and_admins` a reader refuses a revision whose writer is neither
+that creator nor an owner or admin of its verified roster, and one that changes the creator it first
+saw.
 
 **Who confirms a switch** (calendar.md §5.1). Only the device that makes it; the others apply it with
 a quiet line in the calendar (`CalendarView.protection_notice`: the new state and, for a team calendar,

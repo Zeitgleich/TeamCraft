@@ -1,4 +1,5 @@
-//! Calendars (docs/calendar.md): the caller's calendars, team calendars of a space, objects and sync.
+//! Calendars (docs/calendar.md): the caller's calendars, team calendars of a space, whole-team
+//! calendars, objects and sync.
 
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -14,6 +15,8 @@ pub(super) fn routes() -> OpenApiRouter<AppState> {
     ))
     .routes(routes!(handlers::create_team_calendar_handler))
     .routes(routes!(handlers::ensure_space_members_group_handler))
+    .routes(routes!(handlers::create_workspace_calendar_handler))
+    .routes(routes!(handlers::ensure_workspace_members_group_handler))
     .routes(routes!(
       handlers::update_calendar_handler,
       handlers::delete_calendar_handler

@@ -194,20 +194,27 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   /// Signs the anchor of a space's members group this device founds (e2ee.md §4.15): kind
   /// `space_members` naming the space, which its properties name too, and no name (it is never
   /// renamed or moved).
-  pub(crate) fn sign_space_members_founding(
+  pub(crate) fn sign_members_founding(
     &self,
     conversation: ConversationId,
-    space: SpaceId,
+    scope: super::MembersScope,
     device_list_version: u64,
   ) -> Result<ChannelAnchor, CoreError> {
+    let (kind, maybe_space_id) = match scope {
+      super::MembersScope::Space(space) => (
+        AnchorKind::SpaceMembers {
+          space_id: convert::space(space),
+        },
+        Some(convert::space(space)),
+      ),
+      super::MembersScope::Workspace => (AnchorKind::WorkspaceMembers, None),
+    };
     self.sign_anchor_founding(&Founding {
       conversation_id: convert::conversation(conversation),
-      kind: AnchorKind::SpaceMembers {
-        space_id: convert::space(space),
-      },
+      kind,
       device_list_version,
       signed_at_ms: u64::try_from(self.now_ms()).unwrap_or(0),
-      maybe_space_id: Some(convert::space(space)),
+      maybe_space_id,
       name: "",
     })
   }
@@ -249,7 +256,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       maybe_floor.is_some(),
       group.anchor_bytes().is_some(),
       maybe_meeting,
-      self.listed_space_members_space(conversation)?,
+      self.listed_members_scope(conversation)?,
     ) else {
       return Ok(Ok(()));
     };
@@ -399,7 +406,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       maybe_floor.is_some(),
       group.anchor_bytes().is_some(),
       group.anchor_bytes().and_then(anchoring::meeting_named_by),
-      group.anchor_bytes().and_then(anchoring::space_members_named_by),
+      group.anchor_bytes().and_then(anchoring::members_scope_named_by),
     ) else {
       return Ok(());
     };
@@ -432,7 +439,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       maybe_floor.is_some(),
       maybe_bytes.is_some(),
       maybe_bytes.as_deref().and_then(anchoring::meeting_named_by),
-      maybe_bytes.as_deref().and_then(anchoring::space_members_named_by),
+      maybe_bytes.as_deref().and_then(anchoring::members_scope_named_by),
     ) else {
       return Ok(HeldAnchor::Unanchored);
     };
@@ -633,20 +640,20 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     }
   }
 
-  /// The space whose members group the server lists this conversation as, if it does: what the
-  /// anchor of a group this device enters must name (e2ee.md §4.15).
-  fn listed_space_members_space(
+  /// The members group the server lists this conversation as (a space's or the workspace's), if
+  /// it does: what the anchor of a group this device enters must name (e2ee.md §4.15).
+  fn listed_members_scope(
     &self,
     conversation: ConversationId,
-  ) -> Result<Option<teamcraft_crypto::ids::SpaceId>, CoreError> {
+  ) -> Result<Option<teamcraft_crypto::calendar::CalendarScope>, CoreError> {
     let maybe_known: Option<ConversationResponse> =
       records::get_json(&self.store, Table::Conversations, &conversation.to_string())?;
-    Ok(maybe_known.and_then(|known| {
-      (known.kind == teamcraft_proto::ConversationKind::SpaceMembers)
-        .then_some(known.maybe_space_id)
-        .flatten()
-        .map(convert::space)
-    }))
+    Ok(
+      maybe_known
+        .as_ref()
+        .and_then(super::MembersScope::of)
+        .map(super::MembersScope::crypto),
+    )
   }
 
   fn listed_name(&self, conversation: ConversationId) -> Result<Option<String>, CoreError> {

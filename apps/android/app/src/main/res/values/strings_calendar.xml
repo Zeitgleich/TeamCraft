@@ -66,6 +66,7 @@
   <string name="calendar_list_open">Calendars</string>
   <string name="calendar_list_title">Calendars</string>
   <string name="calendar_list_personal">My calendars</string>
+  <string name="calendar_list_whole_team">Whole team</string>
   <string name="calendar_list_team">Team calendars of %1$s</string>
   <string name="calendar_list_space_unknown">a space</string>
   <string name="calendar_list_refresh">Refresh</string>

@@ -762,10 +762,17 @@ impl FakeServer {
     api
   }
 
-  /// The server shows `user` as a guest (kind `guest`) from now on, whatever they were.
+  /// The server shows `user` as a guest (kind `guest`) from now on, whatever they were. Like the
+  /// server's trigger, they leave the workspace's members group list (docs/calendar.md §4.2a).
   pub fn show_as_guest(&self, user: UserId) {
-    if let Some(entry) = self.lock().users.get_mut(&user) {
+    let mut state = self.lock();
+    if let Some(entry) = state.users.get_mut(&user) {
       entry.kind = UserKind::Guest;
+    }
+    for conversation in state.conversations.values_mut() {
+      if conversation.response.kind == ConversationKind::WorkspaceMembers {
+        conversation.members.remove(&user);
+      }
     }
   }
 
@@ -2516,6 +2523,15 @@ impl FakeServer {
       .map(|calendar| calendar.response.clone())
   }
 
+  /// Lists `calendar` with another edit rule than its anchor signs, as a hostile server could.
+  pub fn set_calendar_edit_rule(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    rule: teamcraft_proto::CalendarEditRule,
+  ) {
+    self.lock().calendars.set_edit_rule(calendar, rule);
+  }
+
   /// Lists `calendar` with the protection (and signed record) of `previous`, as a hostile server
   /// serving an older switch could.
   pub fn serve_calendar_protection(
@@ -3915,6 +3931,65 @@ impl ServerApi for FakeServerApi {
     })
   }
 
+  async fn ensure_workspace_members_group(&self) -> Result<SpaceMembersGroupResponse, ApiError> {
+    self.with(|state, me| {
+      if !state.workspace_calendar_members().contains(&me) {
+        return Err(ApiError::status(
+          403,
+          ErrorCode::Forbidden,
+          "not a member of the workspace",
+        ));
+      }
+      let (id, is_new) = state.workspace_members_group();
+      Ok(SpaceMembersGroupResponse {
+        conversation_id: id,
+        is_new,
+      })
+    })
+  }
+
+  async fn create_workspace_calendar(
+    &self,
+    request: &teamcraft_proto::CreateTeamCalendarRequest,
+  ) -> Result<teamcraft_proto::CalendarResponse, ApiError> {
+    self.with(|state, me| {
+      if !state.admins.contains(&me) || !state.workspace_calendar_members().contains(&me) {
+        return Err(ApiError::status(
+          403,
+          ErrorCode::Forbidden,
+          "not a workspace admin",
+        ));
+      }
+      let id = state.next_id();
+      let now = state.now_ms();
+      let mut response = calendars::new_calendar(
+        id,
+        teamcraft_proto::CalendarKind::Workspace,
+        request.protection.clone(),
+        teamcraft_proto::CalendarDetails::Plain {
+          name: request.name.clone(),
+          maybe_color: request.maybe_color.clone(),
+        },
+        None,
+        false,
+        now,
+      );
+      response.maybe_anchor = request.maybe_anchor.clone();
+      response.edit_rule = request.edit_rule.clone();
+      let maybe_key = request
+        .maybe_idempotency_key
+        .as_ref()
+        .map(|key| format!("{me}/{key}"));
+      let created = state.calendars.create(id, response, None, maybe_key);
+      let (group, _) = state.workspace_members_group();
+      state.calendars.link_workspace_group(group);
+      let members = state.workspace_calendar_members();
+      state.publish(members, &calendar_event(&created));
+      let rights = state.calendar_rights(created.id, me)?;
+      Ok(state.calendars.get(created.id)?.response_for(rights))
+    })
+  }
+
   async fn list_calendars(&self) -> Result<teamcraft_proto::ListCalendarsResponse, ApiError> {
     self.with(|state, me| {
       let ids: Vec<teamcraft_proto::CalendarId> = state.calendars.all().map(|c| c.response.id).collect();
@@ -3980,6 +4055,7 @@ impl ServerApi for FakeServerApi {
         now,
       );
       response.maybe_anchor = request.maybe_anchor.clone();
+      response.edit_rule = request.edit_rule.clone();
       let maybe_key = request
         .maybe_idempotency_key
         .as_ref()
@@ -8572,6 +8648,38 @@ impl State {
     )
   }
 
+  /// The active member accounts: who reads whole-team calendars (docs/calendar.md §4.2a).
+  fn workspace_calendar_members(&self) -> Vec<UserId> {
+    self
+      .users
+      .values()
+      .filter(|user| user.kind == UserKind::Member && !user.is_deactivated)
+      .map(|user| user.id)
+      .collect()
+  }
+
+  /// The workspace's members group, made now with every member account if missing (`true`).
+  fn workspace_members_group(&mut self) -> (ConversationId, bool) {
+    let existing = self
+      .conversations
+      .values()
+      .find(|conversation| conversation.response.kind == ConversationKind::WorkspaceMembers);
+    if let Some(conversation) = existing {
+      return (conversation.response.id, false);
+    }
+    let members = self.workspace_calendar_members();
+    let id = self.create_conversation(
+      ConversationKind::WorkspaceMembers,
+      None,
+      None,
+      HistoryPolicy::Full,
+      &members,
+    );
+    self.publish(members, &GatewayEvent::ConversationUpdate { conversation_id: id });
+    self.calendars.link_workspace_group(id);
+    (id, true)
+  }
+
   /// Space admins and server admins manage a space's team calendars (like the server's rights).
   fn manages_space(&mut self, space: SpaceId, user: UserId) -> Result<bool, ApiError> {
     if self.admins.contains(&user) {
@@ -8596,6 +8704,13 @@ impl State {
       return Ok(calendars::Rights {
         can_read: is_owner,
         can_manage: is_owner,
+      });
+    }
+    if stored.response.kind == teamcraft_proto::CalendarKind::Workspace {
+      let can_read = self.workspace_calendar_members().contains(&user);
+      return Ok(calendars::Rights {
+        can_read,
+        can_manage: can_read && self.admins.contains(&user),
       });
     }
     let Some(space) = stored.response.maybe_space_id else {
@@ -8631,9 +8746,10 @@ impl State {
     &mut self,
     calendar: &teamcraft_proto::CalendarResponse,
   ) -> Result<Vec<UserId>, ApiError> {
-    match calendar.maybe_space_id {
-      Some(space) => self.space_calendar_members(space),
-      None => Ok(self.calendars.get(calendar.id)?.maybe_owner.into_iter().collect()),
+    match (&calendar.kind, calendar.maybe_space_id) {
+      (teamcraft_proto::CalendarKind::Workspace, _) => Ok(self.workspace_calendar_members()),
+      (_, Some(space)) => self.space_calendar_members(space),
+      (_, None) => Ok(self.calendars.get(calendar.id)?.maybe_owner.into_iter().collect()),
     }
   }
 

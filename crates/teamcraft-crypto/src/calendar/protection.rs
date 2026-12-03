@@ -14,13 +14,13 @@
 
 use tls_codec::{DeserializeBytes as _, Serialize as _, TlsDeserializeBytes, TlsSerialize, TlsSize};
 
-use super::{CalendarCryptoError, CalendarProtection};
+use super::{CalendarCryptoError, CalendarProtection, CalendarScope};
 use crate::channel_anchor::ANCHORING_WINDOW_EPOCHS;
 use crate::domain;
 use crate::identity::{
   DeviceKeyPair, DeviceSigningPublicKey, Ed25519Signature, SignedDeviceCertificate, VerifiedDevice,
 };
-use crate::ids::{CalendarId, ConversationId, DeviceId, SpaceId, UserId};
+use crate::ids::{CalendarId, ConversationId, DeviceId, UserId};
 use crate::membership::{IdentityDirectory, MembershipError};
 
 /// The private-use group context extension type of team calendars' protections (RFC 9420 §17.3),
@@ -96,15 +96,21 @@ pub struct TeamCalendarProtection {
   pub protection: CalendarProtection,
   /// One up per change.
   pub counter: u64,
+  /// While readable: who made it so (any vouched member may, docs/calendar.md §5.1), who may also
+  /// switch it back besides the admins.
+  pub maybe_readable_by: Option<UserId>,
+  /// While readable: the signer's clock when they made it so; shown, never decided on.
+  pub readable_since_ms: u64,
 }
 
-/// A team calendar's protection change, signed by a space admin's device.
+/// A team calendar's protection change, signed by a member's device: to readable by any member the
+/// roster vouches for, back to encrypted by an admin or the member who made it readable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, TlsSerialize, TlsDeserializeBytes, TlsSize)]
 pub struct TeamProtectionChange {
-  /// The `space_members` group.
+  /// The members group (`space_members` or `workspace_members`).
   pub conversation_id: ConversationId,
-  /// The space its anchor names.
-  pub space_id: SpaceId,
+  /// The scope its anchor names.
+  pub scope: CalendarScope,
   pub calendar_id: CalendarId,
   pub protection: CalendarProtection,
   /// One above the context's counter for the calendar.
@@ -118,6 +124,8 @@ pub struct TeamProtectionChange {
   /// signer is judged as of this version (like an anchor's), so a member holding a newer roster
   /// doesn't refuse what the others accept.
   pub roster_version: u64,
+  /// The signer's clock: shown ("made readable by A at …"), never decided on.
+  pub signed_at_ms: u64,
 }
 
 /// A [`TeamProtectionChange`] with its signer's certificate and device signature: the
@@ -284,6 +292,8 @@ impl TeamCalendarProtections {
         calendar_id,
         protection: CalendarProtection::Encrypted,
         counter: 0,
+        maybe_readable_by: None,
+        readable_since_ms: 0,
       })
   }
 
@@ -292,16 +302,16 @@ impl TeamCalendarProtections {
   }
 
   /// Checks a change against this context in `epoch` of `conversation_id`, whose anchor names
-  /// `space_id`: the right group, the next counter, an actual switch, signed recently. Who signed
-  /// it and the instance policy are the group's checks.
+  /// `scope`: the right group, the next counter, an actual switch, signed recently. Who signed it
+  /// and the instance policy are the group's checks.
   pub fn check_change(
     &self,
     change: &TeamProtectionChange,
     conversation_id: ConversationId,
-    space_id: SpaceId,
+    scope: CalendarScope,
     epoch: u64,
   ) -> Result<(), CalendarCryptoError> {
-    if change.conversation_id != conversation_id || change.space_id != space_id {
+    if change.conversation_id != conversation_id || change.scope != scope {
       return Err(CalendarCryptoError::Malformed);
     }
     let current = self.get(change.calendar_id);
@@ -323,17 +333,20 @@ impl TeamCalendarProtections {
   }
 
   /// This context with the change applied, sorted.
-  pub fn with_change(&self, change: &TeamProtectionChange) -> Self {
+  pub fn with_change(&self, change: &TeamProtectionChange, signer: UserId) -> Self {
     let mut entries: Vec<TeamCalendarProtection> = self
       .entries
       .iter()
       .filter(|entry| entry.calendar_id != change.calendar_id)
       .copied()
       .collect();
+    let is_readable = change.protection == CalendarProtection::ServerReadable;
     entries.push(TeamCalendarProtection {
       calendar_id: change.calendar_id,
       protection: change.protection,
       counter: change.counter,
+      maybe_readable_by: is_readable.then_some(signer),
+      readable_since_ms: if is_readable { change.signed_at_ms } else { 0 },
     });
     entries.sort_by_key(|entry| entry.calendar_id);
     Self { entries }
