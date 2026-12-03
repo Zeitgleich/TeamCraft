@@ -1036,8 +1036,8 @@ pub fn next_reminders(
 /// The user's own reminders of a team entry, if they chose any.
 fn own_choice(data: &AccountData, calendar: CalendarId, event: CalendarEventId) -> Option<Vec<u32>> {
   match data.calendar_reminders.get(&reminder_choice_key(calendar, event)) {
-    Some(stamped) if !stamped.is_removed => match &stamped.value {
-      CalendarReminderNote::Choice { minutes } => Some(minutes.clone()),
+    Some(stamped) if !stamped.is_removed => match stamped.value.note() {
+      CalendarReminderNote::Choice { minutes } => Some(minutes),
       _ => None,
     },
     _ => None,
@@ -1054,7 +1054,7 @@ fn handled(
     .calendar_reminders
     .get(&reminder_handled_key(calendar, event, starts_ms))
     .filter(|stamped| !stamped.is_removed)
-    .map(|stamped| stamped.value.clone())
+    .map(|stamped| stamped.value.note())
 }
 
 fn choice_reminders(minutes: &[u32]) -> Vec<teamcraft_client_api::calendar::entry::Reminder> {

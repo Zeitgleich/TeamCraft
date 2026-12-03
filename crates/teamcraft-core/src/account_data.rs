@@ -135,7 +135,7 @@ pub struct AccountData {
   /// move theirs). Last change wins; an older app drops the field on upload, and the next newer
   /// device puts it back.
   #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-  pub calendar_reminders: BTreeMap<String, Stamped<CalendarReminderNote>>,
+  pub calendar_reminders: BTreeMap<String, Stamped<StoredReminderNote>>,
   /// The newest protection switch of each personal calendar the user's devices verified
   /// (docs/calendar.md §5.1), by calendar ID, merged by counter. It travels with the key bag, also
   /// device to device in a link, so a linked device knows the true latest state without asking.
@@ -148,6 +148,34 @@ pub struct AccountData {
 pub struct CalendarProtectionFloor {
   pub counter: u64,
   pub is_readable: bool,
+}
+
+/// A [`CalendarReminderNote`] as the account data keeps it: its JSON, decoded only by the calendar
+/// (`StoredReminderNote::note`). Every device reads and merges the account data, a meeting guest's
+/// page too; merging needs only the stamps, so the note's own decoding stays with the calendar's
+/// code (docs/performance.md, "Web bundle size").
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct StoredReminderNote(serde_json::Value);
+
+impl StoredReminderNote {
+  /// The note; one this version can't read is [`CalendarReminderNote::Unknown`].
+  pub fn note(&self) -> CalendarReminderNote {
+    serde_json::from_value(self.0.clone()).unwrap_or(CalendarReminderNote::Unknown)
+  }
+
+  /// Whether it is the user's own reminders of an entry (kept), not a handled reminder (which
+  /// goes once its tombstone time passed).
+  pub fn is_choice(&self) -> bool {
+    self.0.get("kind").and_then(serde_json::Value::as_str) == Some("choice")
+  }
+}
+
+impl From<CalendarReminderNote> for StoredReminderNote {
+  fn from(note: CalendarReminderNote) -> Self {
+    // Invariant: the note is a plain enum of numbers and lists; it always becomes JSON.
+    Self(serde_json::to_value(note).unwrap_or(serde_json::Value::Null))
+  }
 }
 
 /// What the user decided about calendar reminders on one of their devices.
@@ -426,8 +454,8 @@ impl AccountData {
       .retain(|_, entry| is_fresh(entry.is_removed, entry.updated_at_ms));
     // A handled reminder matters until its occurrence is long past; tombstones like the others.
     self.calendar_reminders.retain(|_, entry| {
-      let is_spent_note = !matches!(entry.value, CalendarReminderNote::Choice { .. })
-        && now_ms.saturating_sub(entry.updated_at_ms) >= TOMBSTONE_LIFETIME_MS;
+      let is_spent_note =
+        !entry.value.is_choice() && now_ms.saturating_sub(entry.updated_at_ms) >= TOMBSTONE_LIFETIME_MS;
       is_fresh(entry.is_removed, entry.updated_at_ms) && !is_spent_note
     });
     self
@@ -1053,6 +1081,23 @@ mod tests {
   use teamcraft_proto::{Id, Snowflake};
 
   use super::*;
+
+  /// The account data keeps a reminder note as its JSON (every device merges it, a guest's too);
+  /// the calendar decodes it, and a note of a newer version reads as unknown, not as an error.
+  #[test]
+  fn reminder_notes_keep_their_wire_form() {
+    let choice = StoredReminderNote::from(CalendarReminderNote::Choice { minutes: vec![10] });
+    assert!(choice.is_choice());
+    assert_eq!(
+      serde_json::to_value(&choice).unwrap(),
+      serde_json::json!({"kind": "choice", "minutes": [10]})
+    );
+    let snoozed: StoredReminderNote = serde_json::from_str(r#"{"kind":"snoozed","until_ms":5}"#).unwrap();
+    assert!(!snoozed.is_choice());
+    assert_eq!(snoozed.note(), CalendarReminderNote::Snoozed { until_ms: 5 });
+    let newer: StoredReminderNote = serde_json::from_str(r#"{"kind":"later_kind","x":1}"#).unwrap();
+    assert_eq!(newer.note(), CalendarReminderNote::Unknown);
+  }
 
   #[test]
   fn newer_changes_win_per_entry_in_both_directions() {

@@ -1053,3 +1053,26 @@ settings-picker-channels-choose-spaces = Zuerst die Spaces wählen: Nur öffentl
 settings-picker-space-unknown = Unbekannter Space
 settings-picker-channel-unknown = Unbekannter Kanal
 settings-picker-remove = { $name } entfernen
+
+## The calendar's settings and calendar apps (the calendar's own texts load with it: calendar.ftl)
+calendar-retry = Erneut versuchen
+settings-calendar = Kalender
+settings-calendar-hint = Auf deine Geräte synchronisiert, Ende-zu-Ende-verschlüsselt.
+settings-calendar-work-days = Arbeitstage
+settings-calendar-work-days-hint = Die Arbeitswoche und „Jeden Arbeitstag“ verwenden sie.
+settings-calendar-hours = Arbeitszeit
+settings-calendar-hours-hint = Wird in Tages- und Wochenansicht zuerst gezeigt; der Rest ist schattiert.
+settings-calendar-hours-start = Beginn der Arbeitszeit
+settings-calendar-hours-end = Ende der Arbeitszeit
+settings-calendar-first-day = Erster Tag der Woche
+settings-calendar-first-day-locale = Aus der Sprache
+settings-calendar-monday = Montag
+settings-calendar-sunday = Sonntag
+settings-calendar-saturday = Samstag
+settings-calendar-length = Dauer neuer Termine
+settings-calendar-reminder = Erinnerung für neue Termine
+settings-calendar-reminder-none = Keine Erinnerung
+settings-calendar-second-zone = Zweite Zeitzone
+settings-calendar-second-zone-hint = Eine zweite Stundenspalte in Tages- und Wochenansicht, z. B. America/New_York. Leer: keine.
+settings-calendar-zone-unknown = Diese Zeitzone ist unbekannt. Verwende einen Namen wie Europe/Berlin.
+calendar-connect-entry = Kalender-App verbinden …

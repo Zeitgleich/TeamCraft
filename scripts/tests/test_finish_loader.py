@@ -12,6 +12,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
 UI = ROOT / "crates" / "teamcraft-ui"
 SCRIPT = UI / "scripts" / "finish-loader.sh"
 LANGUAGES = sorted(path.name for path in (UI / "i18n").iterdir() if path.is_dir())
+# Areas' texts in files of their own (teamcraft-ui `TextPart`): source file -> name suffix.
+PARTS = {"admin.ftl": "admin", "calendar.ftl": "calendar"}
 
 
 class FinishLoaderTest(unittest.TestCase):
@@ -22,7 +24,8 @@ class FinishLoaderTest(unittest.TestCase):
             staging = staged(tmp)
             self.assertEqual(run(staging).returncode, 0)
             files = translation_files(staging)
-            self.assertEqual(sorted(files), sorted(LANGUAGES + [f"{language}-admin" for language in LANGUAGES]))
+            self.assertEqual(sorted(files), sorted(LANGUAGES + [f"{language}-{part}" for language in LANGUAGES
+                                                                for part in PARTS.values()]))
             for name, url in files.items():
                 match = re.fullmatch(rf"/i18n/{name}-([0-9a-f]{{16}})\.ftl", url)
                 self.assertIsNotNone(match, url)
@@ -30,24 +33,25 @@ class FinishLoaderTest(unittest.TestCase):
                 self.assertEqual(hashlib.sha256(data).hexdigest()[:16], match.group(1))
 
     def test_a_languages_files_have_every_message_and_no_comment(self):
-        """The console's texts are in the `-admin` file and only there (#1462)."""
+        """An area's texts are in its part's file and only there (the console's: #1462)."""
         with tempfile.TemporaryDirectory() as tmp:
             staging = staged(tmp)
             run(staging)
             files = translation_files(staging)
             for language in LANGUAGES:
                 texts = {name: (staging / files[name].lstrip("/")).read_text(encoding="utf-8")
-                         for name in (language, f"{language}-admin")}
+                         for name in (language, *(f"{language}-{part}" for part in PARTS.values()))}
                 for text in texts.values():
                     self.assertFalse([line for line in text.splitlines() if line.startswith("#")])
                 sources = sorted((UI / "i18n" / language).glob("*.ftl"))
                 expected = set()
                 for source in sources:
-                    if source.name != "admin.ftl":
+                    if source.name not in PARTS:
                         expected |= message_ids(source.read_text(encoding="utf-8"))
                 self.assertEqual(message_ids(texts[language]), expected, language)
-                console = message_ids((UI / "i18n" / language / "admin.ftl").read_text(encoding="utf-8"))
-                self.assertEqual(message_ids(texts[f"{language}-admin"]), console, language)
+                for file, part in PARTS.items():
+                    own = message_ids((UI / "i18n" / language / file).read_text(encoding="utf-8"))
+                    self.assertEqual(message_ids(texts[f"{language}-{part}"]), own, language)
 
     def test_the_loading_screens_texts_stay_and_a_second_run_fails(self):
         with tempfile.TemporaryDirectory() as tmp:

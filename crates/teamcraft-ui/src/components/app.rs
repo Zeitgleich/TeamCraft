@@ -373,7 +373,7 @@ pub fn Shell(backend: Rc<dyn Backend>, settings: Settings) -> impl IntoView {
             SidebarPlace::Space => view! { <Sidebar /> }.into_any(),
             SidebarPlace::Activity => lazy_area(Place::Sidebar, || areas::activity_list(())),
             SidebarPlace::Files => lazy_area(Place::Sidebar, || areas::files_sidebar(())),
-            SidebarPlace::Calendar => lazy_area(Place::Sidebar, || areas::calendar_sidebar(())),
+            SidebarPlace::Calendar => areas::calendar_area(Place::Sidebar, || areas::calendar_sidebar(())),
           }}
           // Drag the sidebar's edge to resize it (#842); the phone layout has its own panes.
           <Show when=move || !state.is_compact() fallback=|| ()>
@@ -386,7 +386,7 @@ pub fn Shell(backend: Rc<dyn Backend>, settings: Settings) -> impl IntoView {
             MainView::Admin(section) => areas::admin_console_area(section),
             MainView::Search => lazy_area(Place::Pane, || areas::search(())),
             MainView::Meetings => lazy_area(Place::Pane, || areas::meetings(())),
-            MainView::Calendar => lazy_area(Place::Pane, || areas::calendar(())),
+            MainView::Calendar => areas::calendar_area(Place::Pane, || areas::calendar(())),
             MainView::Saved => lazy_area(Place::Pane, || areas::saved(())),
             MainView::Scheduled => lazy_area(Place::Pane, || areas::scheduled(())),
             MainView::Drafts => lazy_area(Place::Pane, || areas::drafts(())),
@@ -553,7 +553,7 @@ pub fn Shell(backend: Rc<dyn Backend>, settings: Settings) -> impl IntoView {
         // The calendar area draws its editor itself: what it edits is the area's.
         Overlay::CalendarEditor => ().into_any(),
         Overlay::CalendarConnect(maybe_calendar) => {
-          lazy_area(Place::Overlay, move || areas::calendar_connect(maybe_calendar))
+          areas::calendar_area(Place::Overlay, move || areas::calendar_connect(maybe_calendar))
         },
         // The admin console renders its own dialog, in its part of the app.
         // The downloads list hangs under its button in the top bar.

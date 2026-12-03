@@ -568,7 +568,7 @@ pub enum ColorChange {
 
 /// What the calendar screens and shells ask the core to do (queued like the other UI commands;
 /// a failure comes back as a toast, docs/robustness.md "User-visible status").
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum CalendarCommand {
   /// Saves an entry: a new one under a fresh [`CalendarEventId::random`] the UI made (so a retried
@@ -668,6 +668,38 @@ pub enum CalendarCommand {
   },
   #[serde(other)]
   Unknown,
+}
+
+/// Only the command's name: the logs that print a queued command never carry an entry's title,
+/// notes or people (security.md), and a page that never runs the calendar doesn't link the
+/// formatting of its drafts.
+impl std::fmt::Debug for CalendarCommand {
+  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    formatter.write_str(match self {
+      Self::SaveEntry { .. } => "SaveEntry",
+      Self::DeleteEntry { .. } => "DeleteEntry",
+      Self::SetTaskDone { .. } => "SetTaskDone",
+      Self::RetryWrites { .. } => "RetryWrites",
+      Self::DiscardWrite { .. } => "DiscardWrite",
+      Self::CreatePersonalCalendar { .. } => "CreatePersonalCalendar",
+      Self::CreateTeamCalendar { .. } => "CreateTeamCalendar",
+      Self::ChangeCalendar { .. } => "ChangeCalendar",
+      Self::DeleteCalendar { .. } => "DeleteCalendar",
+      Self::SetProtection { .. } => "SetProtection",
+      Self::ConfirmReadable { .. } => "ConfirmReadable",
+      Self::SetSettings { .. } => "SetSettings",
+      Self::SetEntryReminders { .. } => "SetEntryReminders",
+      Self::HandleReminder { .. } => "HandleReminder",
+      Self::DismissConflict { .. } => "DismissConflict",
+      Self::DismissChangeNotice { .. } => "DismissChangeNotice",
+      Self::LoadOlder { .. } => "LoadOlder",
+      Self::Refresh => "Refresh",
+      Self::EnsureDefault => "EnsureDefault",
+      Self::AnswerMeeting { .. } => "AnswerMeeting",
+      Self::LookUpFreeBusy { .. } => "LookUpFreeBusy",
+      Self::Unknown => "Unknown",
+    })
+  }
 }
 
 /// The editor's view of an entry.

@@ -167,3 +167,6 @@ directory-resent = Erneut gesendet
 directory-revoke = Zurückziehen
 directory-revoke-confirm = Einladung für { $email } zurückziehen? Die Person tritt bei der Anmeldung dann nicht bei.
 directory-resend-later = Vor Kurzem gesendet. Du kannst sie später erneut senden.
+
+## Picking people for a calendar entry or a meeting
+calendar-everyone-in = Alle in { $space }

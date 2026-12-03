@@ -28,7 +28,7 @@ use teamcraft_client_api::os_notify::{
 use crate::auth::tauri;
 use crate::call_alerts::may_name_names;
 use crate::clock::{format_time, local_time_zone, now_ms, tomorrow_at};
-use crate::i18n::I18n;
+use crate::i18n::{I18n, TextPart};
 use crate::meetings::MeetingsHub;
 use crate::settings::{load_string, store_string};
 use crate::state::AppState;
@@ -169,6 +169,19 @@ pub fn handle_action(state: AppState, i18n: I18n, id: &str, action: Notification
   }
 }
 
+/// The calendar's texts (a file of their own on the web, `TextPart::Calendar`), before a
+/// notification is worded: without them it would show keys. Whether they are there; a failed
+/// fetch (offline before it was ever cached) leaves this notification out.
+async fn load_texts(i18n: I18n) -> bool {
+  match i18n.load_texts(TextPart::Calendar).await {
+    Ok(()) => true,
+    Err(error) => {
+      tracing::warn!(%error, "the calendar's texts did not load: a calendar notification is left out");
+      false
+    },
+  }
+}
+
 impl Planner {
   /// "Tell me about new and changed events" (docs/calendar.md §8): each notice once as a
   /// notification, then dismissed in the core (which keeps none on the user's other devices).
@@ -193,9 +206,14 @@ impl Planner {
         .read(|backend| backend.user(notice.changed_by))
         .map(|user| user.display_name)
         .unwrap_or_default();
-      let notification = change_notification(self.i18n, &key, &notice, &author, may_name);
-      leptos::task::spawn_local(async move { tauri::show_notification(&notification).await });
       let id = notice.id;
+      let i18n = self.i18n;
+      leptos::task::spawn_local(async move {
+        if load_texts(i18n).await {
+          let notification = change_notification(i18n, &key, &notice, &author, may_name);
+          tauri::show_notification(&notification).await;
+        }
+      });
       self
         .state
         .write(|backend| backend.calendar_command(CalendarCommand::DismissChangeNotice { id }));
@@ -240,8 +258,14 @@ impl Planner {
         continue;
       }
       already.push(reminder.id.clone());
-      let notification = notification(self.i18n, reminder, now, may_name);
-      leptos::task::spawn_local(async move { tauri::show_notification(&notification).await });
+      let i18n = self.i18n;
+      let reminder = reminder.clone();
+      leptos::task::spawn_local(async move {
+        if load_texts(i18n).await {
+          let notification = notification(i18n, &reminder, now, may_name);
+          tauri::show_notification(&notification).await;
+        }
+      });
     }
     // Only the IDs still planned are kept: the list stays as long as the plan.
     already.retain(|id| planned.iter().any(|reminder| &reminder.id == id));

@@ -2,9 +2,6 @@
 # Der Kalender: Ansichten, Editor, Kalenderliste, Aufgaben, Erinnerungen und Einstellungen.
 
 ## Place
-rail-calendar = Kalender
-rail-calendar-tip = Deine Termine, Besprechungen und Aufgaben und die Teamkalender deiner Bereiche
-calendar-title = Kalender
 calendar-default-name = Kalender
 calendar-team-label = { $name } ({ $space })
 calendar-loading = Wird geladen …
@@ -184,7 +181,6 @@ calendar-delete-series = Dieser Eintrag wiederholt sich. Nur diesen löschen ode
 calendar-discard-question = Änderungen verwerfen?
 calendar-keep-editing = Weiter bearbeiten
 calendar-discard = Verwerfen
-calendar-retry = Erneut versuchen
 calendar-write-failed = Diese Änderung konnte nicht gespeichert werden. Versuche es erneut oder verwirf sie.
 calendar-read-only = Du kannst diesen Eintrag sehen, aber nicht ändern.
 
@@ -264,29 +260,9 @@ calendar-reminder-dismiss = Schließen
 calendar-reminder-open-chat = Chat öffnen
 
 ## Settings
-settings-calendar = Kalender
-settings-calendar-hint = Auf deine Geräte synchronisiert, Ende-zu-Ende-verschlüsselt.
-settings-calendar-work-days = Arbeitstage
-settings-calendar-work-days-hint = Die Arbeitswoche und „Jeden Arbeitstag“ verwenden sie.
-settings-calendar-hours = Arbeitszeit
-settings-calendar-hours-hint = Wird in Tages- und Wochenansicht zuerst gezeigt; der Rest ist schattiert.
-settings-calendar-hours-start = Beginn der Arbeitszeit
-settings-calendar-hours-end = Ende der Arbeitszeit
-settings-calendar-first-day = Erster Tag der Woche
-settings-calendar-first-day-locale = Aus der Sprache
-settings-calendar-monday = Montag
-settings-calendar-sunday = Sonntag
-settings-calendar-saturday = Samstag
-settings-calendar-length = Dauer neuer Termine
-settings-calendar-reminder = Erinnerung für neue Termine
-settings-calendar-reminder-none = Keine Erinnerung
-settings-calendar-second-zone = Zweite Zeitzone
-settings-calendar-second-zone-hint = Eine zweite Stundenspalte in Tages- und Wochenansicht, z. B. America/New_York. Leer: keine.
-settings-calendar-zone-unknown = Diese Zeitzone ist unbekannt. Verwende einen Namen wie Europe/Berlin.
 
 ## Besprechungen im Kalender (docs/calendar.md §6)
 calendar-scope-following = Diesen und alle folgenden Termine
-calendar-everyone-in = Alle in { $space }
 calendar-field-externals = Per E-Mail einladen
 calendar-externals-placeholder = name@example.com, eine pro Zeile
 calendar-meeting-not-e2ee = Die Angaben zur Besprechung (Titel, Zeit, Eingeladene) sind nicht Ende-zu-Ende-verschlüsselt: Der Server verschickt die Einladungen und Erinnerungen. Chat und Anruf der Besprechung sind verschlüsselt.
@@ -302,7 +278,6 @@ calendar-answer-decline = Absagen
 calendar-keep-private = Privat halten
 calendar-keep-private-hint = Kolleginnen und Kollegen sehen nicht, wann du laut diesem Kalender belegt bist.
 calendar-use-in-app = In einer anderen App nutzen …
-calendar-connect-entry = Kalender-App verbinden …
 calendar-connect-title = Kalender-App verbinden
 calendar-connect-one-title = In einer anderen App nutzen
 calendar-connect-made-title = Dein neues App-Passwort

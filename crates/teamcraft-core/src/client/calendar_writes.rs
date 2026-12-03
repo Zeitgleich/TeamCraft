@@ -401,7 +401,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         data.calendar_reminders.insert(
           key,
           Stamped {
-            value: CalendarReminderNote::Choice { minutes },
+            value: CalendarReminderNote::Choice { minutes }.into(),
             updated_at_ms: now,
             is_removed: false,
           },
@@ -441,7 +441,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       data.calendar_reminders.insert(
         key,
         Stamped {
-          value: note,
+          value: note.into(),
           updated_at_ms: now,
           is_removed: false,
         },

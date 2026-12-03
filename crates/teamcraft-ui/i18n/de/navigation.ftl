@@ -294,3 +294,8 @@ health-alerts-badge = { $count ->
 }
 conversation-preview-label = Letzte Nachrichten in { $name }
 conversation-preview-empty = Noch nichts zu zeigen. Öffne die Unterhaltung, um sie zu lesen.
+
+## The calendar's place in the rail (its other texts load with it: calendar.ftl)
+rail-calendar = Kalender
+rail-calendar-tip = Deine Termine, Besprechungen und Aufgaben und die Teamkalender deiner Bereiche
+calendar-title = Kalender

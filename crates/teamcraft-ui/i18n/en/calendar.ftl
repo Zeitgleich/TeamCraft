@@ -2,9 +2,6 @@
 # The calendar: its views, editor, calendar list, tasks, reminders and settings (docs/calendar.md).
 
 ## Place
-rail-calendar = Calendar
-rail-calendar-tip = Your events, meetings and tasks, and the team calendars of your spaces
-calendar-title = Calendar
 calendar-default-name = Calendar
 calendar-team-label = { $name } ({ $space })
 calendar-loading = Loading…
@@ -187,7 +184,6 @@ calendar-delete-series = This entry repeats. Delete only this one, or all of the
 calendar-discard-question = Discard your changes?
 calendar-keep-editing = Keep editing
 calendar-discard = Discard
-calendar-retry = Try again
 calendar-write-failed = This change couldn't be saved. Try again, or discard it.
 calendar-read-only = You can see this entry but not change it.
 
@@ -270,29 +266,9 @@ calendar-reminder-dismiss = Dismiss
 calendar-reminder-open-chat = Open chat
 
 ## Settings
-settings-calendar = Calendar
-settings-calendar-hint = Synced to your devices, end-to-end encrypted.
-settings-calendar-work-days = Work days
-settings-calendar-work-days-hint = The work week view and “Every working day” use them.
-settings-calendar-hours = Working hours
-settings-calendar-hours-hint = Shown first in the day and week views; the rest is shaded.
-settings-calendar-hours-start = Working hours start
-settings-calendar-hours-end = Working hours end
-settings-calendar-first-day = First day of the week
-settings-calendar-first-day-locale = From the language
-settings-calendar-monday = Monday
-settings-calendar-sunday = Sunday
-settings-calendar-saturday = Saturday
-settings-calendar-length = Length of new events
-settings-calendar-reminder = Reminder for new events
-settings-calendar-reminder-none = No reminder
-settings-calendar-second-zone = Second time zone
-settings-calendar-second-zone-hint = A second column of hours in the day and week views, e.g. America/New_York. Empty: none.
-settings-calendar-zone-unknown = This time zone is unknown. Use a name like Europe/Berlin.
 
 ## Meetings in the calendar (docs/calendar.md §6)
 calendar-scope-following = This and following events
-calendar-everyone-in = Everyone in { $space }
 calendar-field-externals = Invite by email
 calendar-externals-placeholder = name@example.com, one per line
 calendar-meeting-not-e2ee = Meeting details (title, time, invitees) are not end-to-end encrypted: the server sends the invitations and reminders. The meeting's chat and call are encrypted.
@@ -308,7 +284,6 @@ calendar-answer-decline = Decline
 calendar-keep-private = Keep private
 calendar-keep-private-hint = Colleagues don't see when you're busy from this calendar.
 calendar-use-in-app = Use in another app…
-calendar-connect-entry = Connect a calendar app…
 calendar-connect-title = Connect a calendar app
 calendar-connect-one-title = Use in another app
 calendar-connect-made-title = Your new app password

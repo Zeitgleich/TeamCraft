@@ -3,10 +3,11 @@
 #   - the UI's texts (#1437): each language's files joined into one file of the build,
 #     `i18n/<language>-<hash>.ftl`, without comments, as build.rs embeds them for native builds. The
 #     web app embeds none: init.js fetches the language the app starts in next to the app, the app
-#     the others when the user switches (src/i18n.rs). The administration console's texts (`admin.ftl`)
-#     are not in it but in a file of their own, `i18n/<language>-admin-<hash>.ftl`, which the console
-#     fetches when it opens (#1462). Their names go into init.js as `globalThis.teamcraftTranslationFiles`
-#     (`<language>` and `<language>-admin` -> URL).
+#     the others when the user switches (src/i18n.rs). Two areas' texts are not in it but in files
+#     of their own, `i18n/<language>-<part>-<hash>.ftl`, which the area fetches when it opens
+#     (`TextPart`): the administration console's (`admin.ftl`, #1462) and the calendar's
+#     (`calendar.ftl`). Their names go into init.js as `globalThis.teamcraftTranslationFiles`
+#     (`<language>` and `<language>-<part>` -> URL).
 #   - the loading screen's texts (the `loader-*` messages), into init.js as
 #     `globalThis.teamcraftLoaderTexts`, where loader.js picks them by language. Not into loader.js
 #     itself: index.html pins that file by its integrity value.
@@ -33,17 +34,19 @@ def without_comments(source):
     lines = [line[:-1] if line.endswith("\r") else line for line in lines]
     return "".join(line + "\n" for line in lines if not line.startswith("#"))
 
-# The console's messages: a file of their own, only admins load it (#1462).
-ADMIN_FILE = "admin.ftl"
+# Areas' messages in files of their own (src/i18n.rs `TextPart`): the console's, which only admins
+# load (#1462), and the calendar's, which neither a guest's meeting nor a first visit loads.
+PART_FILES = {"admin.ftl": "admin", "calendar.ftl": "calendar"}
 texts = {}
 joined = {}
-admin = {}
+parts = {}
 # One directory per language, one file per area of the app (#614), each by name.
 for path in sorted(glob.glob(os.path.join(i18n, "*", "*.ftl"))):
     language = os.path.basename(os.path.dirname(path))
     source = open(path, encoding="utf-8").read()
-    parts = admin if os.path.basename(path) == ADMIN_FILE else joined
-    parts[language] = parts.get(language, "") + without_comments(source)
+    maybe_part = PART_FILES.get(os.path.basename(path))
+    target = joined if maybe_part is None else parts.setdefault(maybe_part, {})
+    target[language] = target.get(language, "") + without_comments(source)
     for line in source.splitlines():
         match = re.match(r"^(loader-[a-z-]+)\s*=\s*(.+?)\s*$", line)
         if match:
@@ -57,7 +60,11 @@ files = {}
 os.makedirs(os.path.join(dist, "i18n"), exist_ok=True)
 # `name` is the file's key in `files`, and with the content's hash the file's name: the server lets
 # browsers keep such files for good.
-for name, text in [*sorted(joined.items()), *((f"{language}-admin", text) for language, text in sorted(admin.items()))]:
+named = [
+    *sorted(joined.items()),
+    *((f"{language}-{part}", text) for part, by_language in sorted(parts.items()) for language, text in sorted(by_language.items())),
+]
+for name, text in named:
     data = text.encode("utf-8")
     file = f"{name}-{hashlib.sha256(data).hexdigest()[:16]}.ftl"
     with open(os.path.join(dist, "i18n", file), "wb") as out:

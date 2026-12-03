@@ -99,7 +99,7 @@ use crate::components::window_controls::WindowControls;
 use crate::components::workspace_dialogs::{
   BrowseChannelsDialog, ChannelSettingsDialog, NewChannelDialog, NewSpaceDialog, SpaceSettingsDialog,
 };
-use crate::i18n::use_i18n;
+use crate::i18n::{TextPart, use_i18n};
 use crate::lightbox::MediaKey;
 use crate::meetings::GuestLink;
 use crate::model::{CallTile, ConversationId, Message, MessageId, SpaceId, ThreadId, UserId};
@@ -759,14 +759,29 @@ where
 }
 
 /// The administration console. Its texts are a file of their own on the web, fetched here before
-/// its view is built (`I18n::load_admin_texts`, #1462): a text read before they arrive would show
-/// its key, and nothing would render it again when they came.
+/// its view is built (`I18n::load_texts`, #1462): a text read before they arrive would show its
+/// key, and nothing would render it again when they came.
 pub fn admin_console_area(section: AdminSection) -> AnyView {
   let i18n = use_i18n();
   area_view(
     Place::Pane,
-    Some(Rc::new(move || Box::pin(i18n.load_admin_texts()))),
+    Some(Rc::new(move || Box::pin(i18n.load_texts(TextPart::Admin)))),
     Rc::new(move || Box::pin(admin_console(section))),
+  )
+}
+
+/// [`lazy_area`] for a part of the calendar (`calendar`, `calendar_sidebar`, `calendar_connect`):
+/// its texts are a file of their own on the web, fetched with its chunk, as the console's.
+pub fn calendar_area<F, Fut>(place: Place, load: F) -> AnyView
+where
+  F: Fn() -> Fut + 'static,
+  Fut: Future<Output = Result<AnyView, SplitLoaderError>> + 'static,
+{
+  let i18n = use_i18n();
+  area_view(
+    place,
+    Some(Rc::new(move || Box::pin(i18n.load_texts(TextPart::Calendar)))),
+    Rc::new(move || Box::pin(load())),
   )
 }
 
