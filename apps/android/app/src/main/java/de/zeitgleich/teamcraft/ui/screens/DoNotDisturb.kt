@@ -281,7 +281,7 @@ private fun PersonPicker(viewModel: MainViewModel, excluded: Set<String>, onPick
     )
     PeoplePicker(
       search = { query -> viewModel.readChat { searchPeople(query, PEOPLE_SHOWN) } },
-      changes = viewModel.storeChanges.any,
+      changes = viewModel.storeChanges.paced,
       picked = emptyList(),
       onPick = onPick,
       excluded = excluded,

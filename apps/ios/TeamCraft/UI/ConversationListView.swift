@@ -216,7 +216,7 @@ struct ConversationListView: View {
       if let read = await model.conversationsIfRead() { conversations = read }
       // The chat list shows the core's rows: a signed-in start is done (#1521).
       Perf.chatListShown()
-      runningCalls = await model.runningCalls()
+      runningCalls = model.runningCallCounts
       hasLoaded = true
       maybeFirstSync = await model.firstSync()
       previews = await model.chatPreviews(conversations, myId: account.userId)

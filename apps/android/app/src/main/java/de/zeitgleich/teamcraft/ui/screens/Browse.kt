@@ -182,7 +182,7 @@ fun BrowseScreen(
         )
         PeoplePicker(
           search = { query -> viewModel.readChat { searchPeople(query, PEOPLE_SHOWN) } },
-          changes = viewModel.storeChanges.any,
+          changes = viewModel.storeChanges.paced,
           picked = picked,
           onPick = { user -> picked = toggled(picked, user.id) },
           isEnabled = !isOpening,

@@ -95,7 +95,7 @@ fun SharePickerScreen(
   }
   LaunchedEffect(attempt, maybeContent?.id) {
     // Read again on changes: the notes appear once the first catch-up made them.
-    viewModel.storeChanges.any.collect {
+    viewModel.storeChanges.paced.collect {
       val maybeTargets = viewModel.shareTargets()
       if (maybeTargets == null) {
         if (targets !is ShareTargets.Loaded) targets = ShareTargets.Failed

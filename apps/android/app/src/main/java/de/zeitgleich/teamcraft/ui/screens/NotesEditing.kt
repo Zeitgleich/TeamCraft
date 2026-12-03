@@ -423,7 +423,7 @@ internal fun NotesHistory(
   conversationId: String,
   maybePageId: String?,
   /** The channel's changes ([de.zeitgleich.teamcraft.core.StoreChanges.conversation]): the versions are read again on each. */
-  changes: Flow<Unit>,
+  changes: Flow<*>,
   maybeMeId: String?,
   canRestore: Boolean,
   onRestore: (CanvasVersionKey) -> Unit,

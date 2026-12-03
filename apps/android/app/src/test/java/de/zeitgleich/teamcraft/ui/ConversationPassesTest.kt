@@ -112,6 +112,49 @@ class ConversationPassesTest {
     assertEquals(listOf(2, 2), listOf(full, quick))
   }
 
+  /** Presence alone moved: the names are read, not everything; a full pass covers them. */
+  @Test
+  fun aPresenceMoveReadsOnlyTheNames() = runBlocking {
+    val revisions = listOf(1, 1, 1, 2, 2).iterator()
+    val presences = listOf(1, 2, 3, 4, 4).iterator()
+    var full = 0
+    var names = 0
+    var quick = 0
+    runConversationPasses(
+      changes = (1..5).asFlow(),
+      revisionOf = { revisions.next() },
+      names = NamesPass({ presences.next() }) {
+        names += 1
+        true
+      },
+      quickPass = { quick += 1 },
+      fullPass = {
+        full += 1
+        true
+      },
+    )
+    // Full at 1, names at presence 2 and 3, full at revision 2 (with presence 4), quick at the last.
+    assertEquals(listOf(2, 2, 3), listOf(full, names, quick))
+  }
+
+  @Test
+  fun aFailedNamesPassReadsTheNamesAgain() = runBlocking {
+    val presences = listOf(1, 2, 2, 2).iterator()
+    val outcomes = listOf(false, true).iterator()
+    var names = 0
+    runConversationPasses(
+      changes = (1..4).asFlow(),
+      revisionOf = { 1 },
+      names = NamesPass({ presences.next() }) {
+        names += 1
+        outcomes.next()
+      },
+      fullPass = { true },
+    )
+    // Read in full at presence 1; at 2 a names read fails, the next one keeps it, the last skips.
+    assertEquals(2, names)
+  }
+
   /** Asked while a pass runs, a reread isn't swallowed by that pass keeping its revision. */
   @Test
   fun aRereadAskedDuringAPassReadsAgainAfterIt() = runTest {

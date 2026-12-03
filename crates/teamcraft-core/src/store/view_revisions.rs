@@ -70,6 +70,9 @@ pub struct ViewRevision {
   /// Moves with every write any conversation's screen may read: people, spaces, the workspace,
   /// records not placed in one conversation.
   pub shared: u64,
+  /// Moves with people's presence and custom status, which a screen shows next to names: an
+  /// active workspace changes them all the time, and they move nothing else a screen reads.
+  pub presence: u64,
 }
 
 /// The numbers of every conversation, shared by the store's clones on all threads. Cheap to ask:
@@ -84,8 +87,10 @@ pub struct ViewRevisions {
 pub struct ViewMovesSince {
   /// The number to ask from next time.
   pub at: u64,
-  /// Every screen's number moved.
+  /// Every screen's number moved: also covers presence and every conversation.
   pub is_shared: bool,
+  /// People's presence or custom status moved ([`ViewRevision::presence`]).
+  pub is_presence: bool,
   /// The conversations whose own number moved.
   pub conversations: Vec<ConversationId>,
 }
@@ -95,6 +100,8 @@ pub struct ViewMovesSince {
 pub(crate) enum ViewScope {
   Conversation(ConversationId),
   Shared,
+  /// People's presence and custom status ([`ViewRevision::presence`]).
+  Presence,
   /// No screen reads the record.
   Unseen,
 }
@@ -103,6 +110,7 @@ pub(crate) enum ViewScope {
 struct Ledger {
   conversations: HashMap<ConversationId, u64>,
   shared: u64,
+  presence: u64,
 }
 
 impl Default for ViewRevisions {
@@ -111,6 +119,7 @@ impl Default for ViewRevisions {
       ledger: Arc::new(Mutex::new(Ledger {
         conversations: HashMap::new(),
         shared: next_number(),
+        presence: 0,
       })),
     }
   }
@@ -123,6 +132,7 @@ impl ViewRevisions {
     ViewRevision {
       conversation: ledger.conversations.get(&conversation).copied().unwrap_or(0),
       shared: ledger.shared,
+      presence: ledger.presence,
     }
   }
 
@@ -139,6 +149,7 @@ impl ViewRevisions {
       // Read under the lock: every number of this ledger handed out later is above it.
       at: LAST_NUMBER.load(Ordering::Relaxed),
       is_shared: ledger.shared > since,
+      is_presence: ledger.presence > since,
       conversations: ledger
         .conversations
         .iter()
@@ -175,6 +186,7 @@ impl Ledger {
         self.conversations.insert(conversation, next_number());
       },
       ViewScope::Shared => self.shared = next_number(),
+      ViewScope::Presence => self.presence = next_number(),
       ViewScope::Unseen => {},
     }
   }
@@ -217,10 +229,11 @@ pub(crate) fn view_scope(table: Table, key: &str) -> ViewScope {
     | Table::SearchSegments
     | Table::SegmentAnnouncements
     | Table::EntryTallies => ViewScope::Unseen,
+    // Presence states, last seen, the presence log and custom statuses: shown next to names only.
+    Table::Presence | Table::AnnouncedPresence => ViewScope::Presence,
     Table::Spaces
     | Table::Users
     | Table::PinnedIdentities
-    | Table::Presence
     | Table::Workspace
     | Table::PendingChanges
     | Table::SavedSearches
@@ -234,7 +247,6 @@ pub(crate) fn view_scope(table: Table, key: &str) -> ViewScope {
     | Table::DeviceLists
     | Table::DeviceKeys
     | Table::PendingActions
-    | Table::AnnouncedPresence
     | Table::Downloads => ViewScope::Shared,
   }
 }
@@ -317,16 +329,39 @@ mod tests {
       (second.is_shared, second.conversations.as_slice()),
       (false, [busy].as_slice())
     );
+    // Nothing moved: `at` may still have grown, as other ledgers of the process hand out numbers.
+    let unchanged = revisions.moved_since(second.at);
+    assert!(unchanged.at >= second.at);
     assert_eq!(
-      revisions.moved_since(second.at),
+      unchanged,
       ViewMovesSince {
-        at: second.at,
+        at: unchanged.at,
         ..ViewMovesSince::default()
       }
     );
     revisions.publish([ViewScope::Conversation(open), ViewScope::Shared]);
     let third = revisions.moved_since(second.at);
     assert!(third.is_shared && third.conversations == [open]);
+  }
+
+  /// An active workspace's presence updates move only the presence number (issue #2533).
+  #[test]
+  fn presence_moves_only_its_own_number() {
+    let revisions = ViewRevisions::default();
+    let open = id::<ConversationId>(8);
+    let before = revisions.of(open);
+    let seen = revisions.moved_since(0).at;
+    for (table, key) in [(Table::Presence, "5"), (Table::AnnouncedPresence, "5")] {
+      revisions.publish([view_scope(table, key)]);
+    }
+    let after = revisions.of(open);
+    assert_eq!(
+      (after.conversation, after.shared),
+      (before.conversation, before.shared)
+    );
+    assert_ne!(after.presence, before.presence);
+    let moved = revisions.moved_since(seen);
+    assert!(moved.is_presence && !moved.is_shared && moved.conversations.is_empty());
   }
 
   #[test]

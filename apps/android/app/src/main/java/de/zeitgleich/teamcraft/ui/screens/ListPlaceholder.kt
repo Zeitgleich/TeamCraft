@@ -134,19 +134,20 @@ fun <T, R> ReadState<T>.phase(isSyncing: Boolean = false, items: (T) -> List<R>)
   listPhase(read.map(items), isSyncing)
 
 /**
- * Reads from the store whenever it changes (and when [key] does), or on every value of [changes]
- * instead: one conversation's ([de.zeitgleich.teamcraft.core.StoreChanges.conversation], #2533), or
- * a read that costs a request only when that moves (the meetings, #2258). [changes] must stay the
- * same flow across recompositions. It is collected, not read as state: a change redraws the caller
- * only when the answer differs. A read that fails shows rows already read, or a failure with a
- * retry; it never reads as empty.
+ * Reads from the store whenever it changes, a few times a second at most during a burst
+ * ([de.zeitgleich.teamcraft.core.StoreChanges.paced]), and when [key] changes; or on every value of
+ * [changes] instead: one conversation's ([de.zeitgleich.teamcraft.core.StoreChanges.conversation],
+ * #2533), or a read that costs a request only when that moves (the meetings, #2258). [changes] must
+ * stay the same flow across recompositions. It is collected, not read as state: a change redraws
+ * the caller only when the answer differs. A read that fails shows rows already read, or a failure
+ * with a retry; it never reads as empty.
  */
 @Composable
 fun <T> rememberRead(
   viewModel: MainViewModel,
   key: Any? = Unit,
   enabled: Boolean = true,
-  changes: Flow<*> = viewModel.storeChanges.any,
+  changes: Flow<*> = viewModel.storeChanges.paced,
   load: suspend ChatClient.() -> T?,
 ): ReadState<T> {
   var read by remember(key) { mutableStateOf<Read<T>>(Read.Loading) }
@@ -173,13 +174,13 @@ fun rememberNewestSyncing(viewModel: MainViewModel): Boolean = rememberSyncStage
 @Composable
 fun rememberHistorySyncing(viewModel: MainViewModel): Boolean = rememberSyncStage(viewModel) { true }
 
-/** Asked on every change (the first sync's progress is no store record), collected, not read as state. */
+/** Asked after changes, paced (the first sync's progress is no store record), collected, not read as state. */
 @Composable
 private fun rememberSyncStage(viewModel: MainViewModel, matches: (FirstSyncStageItem) -> Boolean): Boolean {
   var isSyncing by remember { mutableStateOf(false) }
   val currentMatches by rememberUpdatedState(matches)
   LaunchedEffect(viewModel) {
-    viewModel.storeChanges.any.collect { isSyncing = viewModel.firstSync()?.stage?.let(currentMatches) == true }
+    viewModel.storeChanges.paced.collect { isSyncing = viewModel.firstSync()?.stage?.let(currentMatches) == true }
   }
   return isSyncing
 }

@@ -15,8 +15,6 @@ struct ChatPane: View {
   @State private var messages: [Message] = []
   /// Whether this conversation caught up with the server once open (#1521).
   @State private var maybeCatchUp: CatchUpMeasure?
-  /// People in the call running here; 0 without one (issue #1352).
-  @State private var runningCallCount = 0
   /// The picked picture being edited before it is sent (issue #1354).
   @State private var maybeEditingPicture: PickedFile?
   @State private var draft = ""
@@ -273,7 +271,13 @@ struct ChatPane: View {
     // have been missed meanwhile (#2206). The passes keep the view they started with, so the list's
     // catch-up mark, which the catch-up measure reads, starts them again (`observePerf`).
     .task(id: passKey) {
-      await model.storeChanges.runPasses(.conversation(conversation.id), quickPass: { await quickPass() }) {
+      await model.storeChanges.runPasses(
+        .conversation(conversation.id), quickPass: { await quickPass() },
+        presencePass: {
+          await readMentionMembers()
+          return true
+        }
+      ) {
         await fullPass()
       }
     }
@@ -2035,14 +2039,21 @@ struct ChatPane: View {
     if isChannel { maybeAnchorMarks = await model.channelAnchorMarks(conversation.id) }
     if threadId == nil { maybeLegalHold = await model.legalHold(on: conversation.id) }
     mentionableGroups = await model.mentionableGroups(conversation.id)
-    (mentionPeople, memberCount) = await model.mentionMembers(conversation.id)
-    await readAround()
+    await readMentionMembers()
     return isRead
   }
 
-  /// After a change that moved nothing of this conversation's (#2533): what lives outside the store,
-  /// and while they last, the server's answer for older history, the notified message and the key
-  /// catch-up, whose progress moves with other conversations' records.
+  /// The members the composer offers after `@`, with their presence and custom status: also after
+  /// a change that moved only those (#2533), which leaves the feed and its extras alone. The header
+  /// shows the list's row, which follows every change.
+  private func readMentionMembers() async {
+    (mentionPeople, memberCount) = await model.mentionMembers(conversation.id)
+  }
+
+  /// After a change that moved nothing of this conversation's (#2533), only while they last: the
+  /// server's answer for older history, the notified message and the key catch-up, whose progress
+  /// moves with other conversations' records. Otherwise it calls nothing (the calls running here
+  /// come from the app model's one read per change, `runningCallCount`).
   private func quickPass() async {
     if threadId == nil && serverHistory == .loading { await readOlderHistory() }
     if threadId == nil && maybeNotified != nil,
@@ -2052,12 +2063,6 @@ struct ChatPane: View {
       rebuildFeed()
     }
     if maybeKeyCatchUp != nil { maybeKeyCatchUp = await model.keyCatchUp() }
-    await readAround()
-  }
-
-  /// What the core keeps in memory, read with every change: the call running here.
-  private func readAround() async {
-    runningCallCount = await model.runningCalls()[conversation.id] ?? 0
   }
 
   /// The messages with their extras and names, and what shows with them; `false` when a read
@@ -2226,6 +2231,9 @@ struct ChatPane: View {
     extras = await model.extras(conversationId: conversation.id, messageIds: messages.map(\.id))
     dropGoneFromSelection()
   }
+
+  /// People in the call running here; 0 without one (issue #1352).
+  private var runningCallCount: Int { model.runningCallCounts[conversation.id] ?? 0 }
 
   private var passKey: PassKey {
     PassKey(conversationId: conversation.id, readAgain: readAgain, isCatchingUp: conversation.isCatchingUp)
