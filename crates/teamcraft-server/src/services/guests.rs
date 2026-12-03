@@ -562,6 +562,7 @@ async fn mail_notices(
         .replace("{url}", &url),
       method: Method::Request,
       ics: String::new(),
+      maybe_html: None,
       maybe_from_name: None,
       maybe_from_address: None,
     }

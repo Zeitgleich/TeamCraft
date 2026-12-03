@@ -627,7 +627,7 @@ pub(crate) fn verify_link(
 
 /// The meeting link's fragment as this device makes it (`v=<pinned fingerprint>`), waiting up to
 /// [`VERIFY_WAIT`] for the core; `None` if it can't (then no link is handed out).
-async fn verified_fragment(
+pub(crate) async fn verified_fragment(
   state: AppState,
   hub: MeetingsHub,
   conversation: ConversationId,
@@ -1428,6 +1428,15 @@ pub fn ScheduleMeetingDialog(
               <button type="button" class="btn" on:click=add_external>{move || i18n.t("schedule-add")}</button>
             </div>
             <FieldError errors=errors field=FormField::Externals />
+            <label class="checkbox">
+              <input
+                type="checkbox"
+                prop:checked=move || form.get().sends_invitations_myself
+                on:change=move |ev| form.update(|form| form.sends_invitations_myself = event_target_checked(&ev))
+              />
+              <span>{move || i18n.t("meetings-send-myself")}</span>
+            </label>
+            <p class="muted-text small">{move || i18n.t("meetings-send-myself-hint")}</p>
           </fieldset>
           <RepeatFields form=form errors=errors is_saved_series=is_saved_series />
           <label class="checkbox">

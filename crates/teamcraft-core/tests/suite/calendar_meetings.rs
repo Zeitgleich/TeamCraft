@@ -172,6 +172,7 @@ fn meeting(raw: i64, organizer: UserId, maybe_invitee: Option<UserId>) -> Meetin
         maybe_email: None,
         maybe_name: None,
         rsvp: RsvpStatus::NeedsAction,
+        is_sent_by_organizer: false,
       })
       .into_iter()
       .collect(),

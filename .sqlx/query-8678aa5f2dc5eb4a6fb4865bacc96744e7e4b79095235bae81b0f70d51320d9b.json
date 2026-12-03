@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO meeting_attendees (id, meeting_id, user_id, email, display_name, sent_by_organizer)\n       VALUES ($1, $2, $3, $4, $5, $6)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8",
+        "Text",
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8678aa5f2dc5eb4a6fb4865bacc96744e7e4b79095235bae81b0f70d51320d9b"
+}

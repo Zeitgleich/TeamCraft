@@ -235,6 +235,7 @@ pub(crate) mod tests {
       text: "t".into(),
       method: Method::Request,
       ics: String::new(),
+      maybe_html: None,
       maybe_from_name: None,
       maybe_from_address: None,
     }

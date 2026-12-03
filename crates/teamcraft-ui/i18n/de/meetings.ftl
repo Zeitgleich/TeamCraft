@@ -279,3 +279,23 @@ meetings-duration-hours = { $hours } Std.
 meetings-duration-both = { $hours } Std. { $minutes } Min.
 meetings-yesterday = Gestern
 meetings-when = Wann
+
+## Einladungen aus dem eigenen Mailprogramm (docs/meetings.md)
+meetings-send-myself = Ich verschicke die Einladungen aus meinem eigenen Mailprogramm
+meetings-send-myself-hint = TeamCraft schreibt per E-Mail Eingeladenen dann nichts. Schick ihnen die Einladung mit „Per E-Mail senden“ am Meeting, damit ihre Antworten in deinem Postfach ankommen.
+meetings-own-mail = Einladung aus deinem Mailprogramm
+meetings-own-mail-to = Senden an
+meetings-own-mail-all = Alle per E-Mail Eingeladenen
+meetings-send-by-email = Per E-Mail senden…
+meetings-send-cancellation = Absage per E-Mail senden…
+meetings-copy-invitation = Einladungstext kopieren
+meetings-download-ics = .ics herunterladen
+meetings-own-mail-hint = TeamCraft schreibt diesen Personen danach nichts mehr. Schick Änderungen und eine Absage auf demselben Weg. Alle nutzen den einen Link des Meetings und warten in der Lobby, bis du sie hereinlässt.
+meetings-invitation-copied = Einladung kopiert
+meetings-invitation-heading = { $brand }-Meeting
+meetings-invitation-join = Teilnehmen:
+meetings-invitation-help = Hilfe?
+meetings-invitation-options = Für Organisatoren: Meeting-Optionen
+meetings-mail-subject = Einladung: { $title }
+meetings-mail-subject-updated = Geänderte Einladung: { $title }
+meetings-mail-subject-cancelled = Abgesagt: { $title }

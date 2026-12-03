@@ -1361,8 +1361,9 @@ pub struct SmtpConfig {
   pub timeout_secs: u64,
 }
 
-/// Texts of the invitation e-mails. Placeholders: `{title}`, `{organizer}`, `{start}`, `{end}`
-/// (UTC), `{description}` and `{join_url}`. Admins translate them here.
+/// Opening texts of the invitation e-mails. Placeholders: `{title}`, `{organizer}`, `{start}`,
+/// `{end}` (UTC), `{description}` and `{join_url}`. Admins translate them here. The invitation
+/// builder adds the meeting's description and the meeting block after them.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct MailTexts {
@@ -2061,9 +2062,9 @@ impl Default for MailTexts {
   fn default() -> Self {
     Self {
       invitation_subject: "Invitation: {title}".into(),
-      invitation_body: "{organizer} invites you to \"{title}\".\n\nStart: {start}\nEnd: {end}\n\n{description}\nJoin: {join_url}\n".into(),
+      invitation_body: "{organizer} invites you to \"{title}\".\n\nStart: {start}\nEnd: {end}\n".into(),
       update_subject: "Updated: {title}".into(),
-      update_body: "{organizer} changed \"{title}\".\n\nStart: {start}\nEnd: {end}\n\n{description}\nJoin: {join_url}\n".into(),
+      update_body: "{organizer} changed \"{title}\".\n\nStart: {start}\nEnd: {end}\n".into(),
       cancellation_subject: "Cancelled: {title}".into(),
       cancellation_body: "{organizer} cancelled \"{title}\" ({start}).\n".into(),
     }

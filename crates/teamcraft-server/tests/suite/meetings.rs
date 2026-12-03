@@ -163,7 +163,7 @@ mod scheduling {
     let ics = unfolded(&calendar.event(&id).expect("event stored"));
     assert!(ics.contains(&format!("UID:{id}@chat.example.com")), "{ics}");
     assert!(ics.contains("DTSTART:20300101T090000Z") && ics.contains("DTEND:20300101T100000Z"));
-    assert!(ics.contains("SUMMARY:Sprint review"));
+    assert!(ics.contains("SUMMARY;LANGUAGE=en:Sprint review"));
     assert!(ics.contains(&format!("URL:{BASE_URL}/meeting/{token}")), "{ics}");
     assert!(ics.contains("mailto:gus@example.org") && ics.contains("mailto:bob@example.com"));
     assert!(
@@ -370,7 +370,9 @@ mod changes {
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     assert_eq!(reply.body["title"], "Sprint review (moved)");
     let ics = unfolded(&calendar.event(&id).unwrap());
-    assert!(ics.contains("SUMMARY:Sprint review (moved)") && ics.contains("DTSTART:20300101T110000Z"));
+    assert!(
+      ics.contains("SUMMARY;LANGUAGE=en:Sprint review (moved)") && ics.contains("DTSTART:20300101T110000Z")
+    );
     assert!(ics.contains("SEQUENCE:1"), "{ics}");
     assert!(ics.contains("carol@example.com") && !ics.contains("bob@example.com"));
     // bob left the chat and the meeting, carol joined.
@@ -448,7 +450,12 @@ mod changes {
         StatusCode::NOT_FOUND
       )
     );
-    assert!(calendar.event(&id).unwrap().contains("SUMMARY:Sprint review"));
+    assert!(
+      calendar
+        .event(&id)
+        .unwrap()
+        .contains("SUMMARY;LANGUAGE=en:Sprint review")
+    );
     app.stop().await;
   }
 
@@ -1238,6 +1245,162 @@ mod invitations {
     let alice = owner();
     app.post(&alice, "/meetings/instant", json!({})).await;
     assert!(mailer.sent().is_empty());
+    app.stop().await;
+  }
+
+  #[tokio::test]
+  async fn the_mail_has_an_html_body_and_a_zoned_calendar_object_from_the_shared_builder() {
+    let (app, _, mailer) = mail_app!();
+    let alice = owner();
+    let reply = schedule(
+      &app,
+      &alice,
+      json!([{"kind": "external", "email": "gus@example.org"}]),
+    )
+    .await;
+    let mail = mailer.sent().pop().unwrap();
+    let join = format!("{BASE_URL}/meeting/{}", link_token(&reply.body));
+    let html = mail.maybe_html.as_deref().expect("an html body");
+    assert!(html.contains(&format!("href=\"{join}")), "{html}");
+    assert!(html.contains("Demo and planning"));
+    assert!(mail.text.contains("Demo and planning\n\n\n____"), "{}", mail.text);
+    assert!(
+      mail.text.contains(&format!("meeting\nJoin: {join}")),
+      "{}",
+      mail.text
+    );
+    let ics = unfolded(&mail.ics);
+    assert!(
+      ics.contains("\r\nX-TEAMCRAFT-MEETING-URL:") && ics.contains("\r\nX-ALT-DESC;FMTTYPE=text/html:")
+    );
+    assert!(
+      ics.contains("ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:gus@example.org"),
+      "{ics}"
+    );
+    app.stop().await;
+  }
+
+  #[tokio::test]
+  async fn invitees_the_organizer_mails_get_nothing_from_the_server() {
+    let (app, _, mailer) = mail_app!();
+    let alice = owner();
+    let invitees = json!([
+      {"kind": "external", "email": "own@example.org", "sent_by_organizer": true},
+      {"kind": "external", "email": "server@example.org"},
+    ]);
+    let reply = schedule(&app, &alice, invitees.clone()).await;
+    let id = reply.id();
+    let mailed = |from: usize| -> Vec<String> {
+      mailer.sent()[from..]
+        .iter()
+        .map(|mail| mail.to_address.clone())
+        .collect()
+    };
+    assert_eq!(mailed(0), vec!["server@example.org".to_owned()]);
+    let own = reply.body["attendees"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .find(|attendee| attendee["email"] == "own@example.org")
+      .unwrap();
+    assert_eq!(own["sent_by_organizer"], json!(true));
+
+    // A resent list without the mark keeps it: the update goes to the other invitee only.
+    let before = mailer.sent().len();
+    let plain = json!([
+      {"kind": "external", "email": "own@example.org"},
+      {"kind": "external", "email": "server@example.org"},
+    ]);
+    let changed = app
+      .patch(
+        &alice,
+        &format!("/meetings/{id}"),
+        json!({"title": "Moved", "invitees": plain}),
+      )
+      .await;
+    assert_eq!(changed.status, StatusCode::OK, "{}", changed.body);
+    assert_eq!(mailed(before), vec!["server@example.org".to_owned()]);
+
+    let before = mailer.sent().len();
+    app.delete(&alice, &format!("/meetings/{id}")).await;
+    assert_eq!(mailed(before), vec!["server@example.org".to_owned()]);
+    app.stop().await;
+  }
+
+  #[tokio::test]
+  async fn the_organizer_marks_invitations_sent_and_reads_what_an_own_invitation_needs() {
+    let (app, _, mailer) = mail_app!();
+    let (alice, bob) = (owner(), member("bob"));
+    let bob_id = user_id(&app, &bob).await;
+    let id = schedule(
+      &app,
+      &alice,
+      json!([
+        {"kind": "user", "user_id": bob_id},
+        {"kind": "external", "email": "gus@example.org", "name": "Gus"},
+      ]),
+    )
+    .await
+    .id();
+    let path = format!("/meetings/{id}/invitations/sent");
+
+    let refused = app
+      .post(&bob, &path, json!({"emails": ["gus@example.org"]}))
+      .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    let unknown = app
+      .post(&alice, &path, json!({"emails": ["nobody@example.org"]}))
+      .await;
+    assert_eq!(unknown.status, StatusCode::BAD_REQUEST);
+    let member_address = app
+      .post(&alice, &path, json!({"emails": ["bob@example.com"]}))
+      .await;
+    assert_eq!(member_address.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+      app.post(&alice, &path, json!({"emails": []})).await.status,
+      StatusCode::BAD_REQUEST
+    );
+    let marked = app
+      .post(&alice, &path, json!({"emails": ["Gus@Example.org"]}))
+      .await;
+    assert_eq!(marked.status, StatusCode::OK, "{}", marked.body);
+    assert!(
+      marked.body["attendees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(
+          |attendee| attendee["email"] == "gus@example.org" && attendee["sent_by_organizer"] == json!(true)
+        )
+    );
+
+    let invitation = app.get(&alice, &format!("/meetings/{id}/invitation")).await;
+    assert_eq!(invitation.status, StatusCode::OK, "{}", invitation.body);
+    assert_eq!(invitation.body["uid"], json!(format!("{id}@chat.example.com")));
+    assert_eq!(invitation.body["sequence"], json!(0));
+    assert_eq!(invitation.body["organizer_email"], json!("alice@example.com"));
+    assert_eq!(invitation.body["time_zone"], json!("UTC"));
+    assert!(
+      invitation.body["brand_name"]
+        .as_str()
+        .is_some_and(|name| !name.is_empty())
+    );
+    assert_eq!(
+      app.get(&bob, &format!("/meetings/{id}/invitation")).await.status,
+      StatusCode::FORBIDDEN
+    );
+
+    let before = mailer.sent().len();
+    app
+      .patch(&alice, &format!("/meetings/{id}"), json!({"title": "Moved"}))
+      .await;
+    let updated: Vec<String> = mailer.sent()[before..]
+      .iter()
+      .map(|mail| mail.to_address.clone())
+      .collect();
+    assert_eq!(updated, vec!["bob@example.com".to_owned()]);
+    let invitation = app.get(&alice, &format!("/meetings/{id}/invitation")).await;
+    assert_eq!(invitation.body["sequence"], json!(1));
     app.stop().await;
   }
 }

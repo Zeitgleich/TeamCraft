@@ -213,6 +213,7 @@ mod tests {
           maybe_email: None,
           maybe_name: None,
           rsvp: RsvpStatus::Accepted,
+          is_sent_by_organizer: false,
         })
         .collect(),
       undelivered_invitations: Vec::new(),

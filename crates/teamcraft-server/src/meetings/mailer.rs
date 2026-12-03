@@ -1,11 +1,12 @@
-//! Invitation e-mail (iMIP, RFC 6047): a plain text part and the calendar object as
-//! `text/calendar; method=...` alternative plus an `.ics` attachment, so every mail client shows
-//! the invitation with accept/decline buttons.
+//! Invitation e-mail (iMIP, RFC 6047): `multipart/alternative` with the plain text, the HTML body
+//! (where the mail has one) and the calendar object as `text/calendar; method=...`, in that order,
+//! as the large calendar vendors send it, so every mail client shows the invitation with
+//! accept/decline buttons (docs/meetings.md, "Invitations from your own mail").
 
 use std::time::Duration;
 
-use lettre::message::header::ContentType;
-use lettre::message::{Attachment, Mailbox, MultiPart, SinglePart};
+use lettre::message::header::{ContentTransferEncoding, ContentType};
+use lettre::message::{Mailbox, MultiPart, SinglePart};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::transport::smtp::client::{Tls, TlsParameters};
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
@@ -25,6 +26,8 @@ pub struct OutgoingMail {
   pub method: Method,
   /// The VCALENDAR object (CRLF line endings); empty for a plain text message.
   pub ics: String,
+  /// The HTML body next to `text` (same content), for invitations.
+  pub maybe_html: Option<String>,
   /// Sender name and address of the recipient's brand; unset parts come from the mail server's
   /// configuration.
   pub maybe_from_name: Option<String>,
@@ -133,15 +136,26 @@ fn build_message(default_from: &Mailbox, mail: &OutgoingMail) -> Result<Message,
   };
   let calendar_type = ContentType::parse(&format!("text/calendar; charset=UTF-8; method={method}"))
     .map_err(|error| MailError::Build(error.to_string()))?;
-  let attachment_type = ContentType::parse("application/ics; charset=UTF-8")
-    .map_err(|error| MailError::Build(error.to_string()))?;
-  let body = MultiPart::mixed()
-    .multipart(
-      MultiPart::alternative()
-        .singlepart(SinglePart::plain(mail.text.clone()))
-        .singlepart(SinglePart::builder().header(calendar_type).body(mail.ics.clone())),
-    )
-    .singlepart(Attachment::new("invite.ics".to_owned()).body(mail.ics.clone(), attachment_type));
+  let mut body = MultiPart::alternative().singlepart(
+    SinglePart::builder()
+      .header(ContentType::TEXT_PLAIN)
+      .header(ContentTransferEncoding::QuotedPrintable)
+      .body(mail.text.clone()),
+  );
+  if let Some(html) = &mail.maybe_html {
+    body = body.singlepart(
+      SinglePart::builder()
+        .header(ContentType::TEXT_HTML)
+        .header(ContentTransferEncoding::QuotedPrintable)
+        .body(html.clone()),
+    );
+  }
+  let body = body.singlepart(
+    SinglePart::builder()
+      .header(calendar_type)
+      .header(ContentTransferEncoding::Base64)
+      .body(mail.ics.clone()),
+  );
   Message::builder()
     .from(from.clone())
     .to(mailbox(&mail.to_address, mail.maybe_to_name.as_deref())?)
@@ -174,7 +188,7 @@ mod tests {
   use super::*;
 
   #[test]
-  fn the_message_has_text_calendar_alternative_and_ics_attachment() {
+  fn the_message_is_text_html_and_calendar_alternatives_in_that_order() {
     let from = mailbox("meetings@example.com", Some("TeamCraft")).unwrap();
     let mail = OutgoingMail {
       to_address: "gus@example.org".into(),
@@ -183,6 +197,7 @@ mod tests {
       text: "Join soon".into(),
       method: Method::Request,
       ics: "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nEND:VCALENDAR\r\n".into(),
+      maybe_html: Some("<p>Join soon</p>".into()),
       maybe_from_name: None,
       maybe_from_address: None,
     };
@@ -194,12 +209,17 @@ mod tests {
     assert!(
       raw.contains("To: \"Gus Guest\" <gus@example.org>") || raw.contains("To: Gus Guest <gus@example.org>")
     );
-    assert!(raw.contains("multipart/mixed") && raw.contains("multipart/alternative"));
+    assert!(raw.contains("multipart/alternative") && !raw.contains("multipart/mixed"));
+    let plain = raw.find("text/plain").expect("plain part");
+    let html = raw.find("text/html").expect("html part");
+    let calendar = raw
+      .find("text/calendar; charset=utf-8; method=REQUEST")
+      .expect("calendar part");
+    assert!(plain < html && html < calendar, "{raw}");
     assert!(
-      raw.contains("text/calendar; charset=utf-8; method=REQUEST"),
+      raw[calendar..].contains("Content-Transfer-Encoding: base64"),
       "{raw}"
     );
-    assert!(raw.contains("filename=\"invite.ics\""));
   }
 
   #[test]
@@ -218,6 +238,7 @@ mod tests {
       text: "t".into(),
       method: Method::Request,
       ics: String::new(),
+      maybe_html: None,
       maybe_from_name: None,
       maybe_from_address: None,
     };

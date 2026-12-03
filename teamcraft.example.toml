@@ -658,13 +658,14 @@ served_hostnames = []
 # from_name = "TeamCraft"
 # timeout_secs = 20
 #
-# Texts of the invitation e-mails (translate them here). Placeholders: {title} {organizer} {start}
-# {end} (UTC) {description} {join_url}.
+# Opening texts of the invitation e-mails (translate them here). Placeholders: {title} {organizer}
+# {start} {end} (UTC) {description} {join_url}. The meeting's description and the meeting block (join
+# link, help page, meeting options) follow the opening text in every mail.
 # [meetings.mail_texts]
 # invitation_subject = "Invitation: {title}"
-# invitation_body = "{organizer} invites you to \"{title}\".\n\nStart: {start}\nEnd: {end}\n\n{description}\nJoin: {join_url}\n"
+# invitation_body = "{organizer} invites you to \"{title}\".\n\nStart: {start}\nEnd: {end}\n"
 # update_subject = "Updated: {title}"
-# update_body = "{organizer} changed \"{title}\".\n\nStart: {start}\nEnd: {end}\n\n{description}\nJoin: {join_url}\n"
+# update_body = "{organizer} changed \"{title}\".\n\nStart: {start}\nEnd: {end}\n"
 # cancellation_subject = "Cancelled: {title}"
 # cancellation_body = "{organizer} cancelled \"{title}\" ({start}).\n"
 

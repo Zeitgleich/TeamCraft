@@ -153,6 +153,7 @@ pub mod offline_banner;
 pub mod onboarding;
 pub mod org_badge;
 pub mod org_recovery_setup;
+pub mod own_invitation;
 pub mod page;
 pub mod pdf_pane;
 pub mod pending_button;
