@@ -447,9 +447,19 @@
   position: absolute;
   inset: 0;
   z-index: 0;
-  background:
-    repeating-linear-gradient(to bottom, transparent 0 calc(var(--cal-hour-h) - 1px), var(--border) calc(var(--cal-hour-h) - 1px) var(--cal-hour-h)),
-    repeating-linear-gradient(to bottom, transparent 0 calc(var(--cal-hour-h) / 2 - 1px), color-mix(in srgb, var(--border) 45%, transparent) calc(var(--cal-hour-h) / 2 - 1px) calc(var(--cal-hour-h) / 2));
+  /* One tile per hour, repeated: a solid line at its top and a faint one at its middle. Tiles keep
+     every line at the same device pixels; a long repeating gradient dropped some at fractional
+     scales. */
+  background-image:
+    linear-gradient(to bottom, var(--border) 0 1px, transparent 1px),
+    linear-gradient(
+      to bottom,
+      transparent 0 calc(var(--cal-hour-h) / 2),
+      color-mix(in srgb, var(--border) 50%, transparent) calc(var(--cal-hour-h) / 2) calc(var(--cal-hour-h) / 2 + 1px),
+      transparent calc(var(--cal-hour-h) / 2 + 1px)
+    );
+  background-size: 100% var(--cal-hour-h);
+  background-repeat: repeat-y;
   pointer-events: none;
 }
 
