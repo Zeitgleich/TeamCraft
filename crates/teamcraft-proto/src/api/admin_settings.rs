@@ -676,9 +676,6 @@ pub struct LimitSettings {
   /// Team calendars one space may have (docs/calendar.md §4.2).
   #[serde(default = "default_max_team_calendars_per_space")]
   pub max_team_calendars_per_space: u32,
-  /// Whole-team calendars of the workspace (docs/calendar.md §4.2a).
-  #[serde(default = "default_max_workspace_calendars")]
-  pub max_workspace_calendars: u32,
   /// Live objects (events, tasks, overrides) one calendar may hold (docs/calendar.md §11).
   #[serde(default = "default_max_events_per_calendar")]
   pub max_events_per_calendar: u32,
@@ -832,10 +829,6 @@ fn default_max_personal_calendars() -> u32 {
 
 fn default_max_team_calendars_per_space() -> u32 {
   crate::DEFAULT_MAX_TEAM_CALENDARS_PER_SPACE
-}
-
-fn default_max_workspace_calendars() -> u32 {
-  crate::DEFAULT_MAX_WORKSPACE_CALENDARS
 }
 
 fn default_max_events_per_calendar() -> u32 {
