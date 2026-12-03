@@ -113,3 +113,4 @@ mod upload_parts;
 mod voice_messages;
 mod workspace;
 mod workspace_admin;
+mod workspace_calendars;

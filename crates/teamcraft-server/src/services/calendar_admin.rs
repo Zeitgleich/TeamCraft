@@ -168,7 +168,7 @@ pub async fn cancel_left_behind_meeting(
 /// recorded in calendar.md §9.2).
 pub async fn is_held(state: &AppState, calendar: &StoredCalendar) -> Result<bool, ApiError> {
   match calendar.scope {
-    CalendarScope::Team(_) => match calendar.maybe_conversation_id {
+    CalendarScope::Team(_) | CalendarScope::Workspace => match calendar.maybe_conversation_id {
       Some(group) => Ok(held_conversations(state).await?.contains(&group)),
       None => Ok(false),
     },

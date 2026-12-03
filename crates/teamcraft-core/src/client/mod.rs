@@ -135,7 +135,7 @@ pub(crate) use enroll::{WRAPPED_KEYS_KEY, decode_wrapped_keys};
 pub use free_busy::BusyPublishOutcome;
 #[cfg(feature = "ui")]
 pub(crate) use free_busy::{free_busy_view, note_free_busy_asked};
-pub use space_members::{ProtectionCommit, pending_space_member_removals_in};
+pub use space_members::{MembersScope, ProtectionCommit, pending_space_member_removals_in};
 #[cfg(feature = "ui")]
 pub(crate) use stickers::sticker_message;
 /// Where the engine records its upload limit for the UI.

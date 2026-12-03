@@ -366,6 +366,15 @@ pub trait ServerApi {
     space: SpaceId,
     request: &teamcraft_proto::CreateTeamCalendarRequest,
   ) -> impl Future<Output = Result<teamcraft_proto::CalendarResponse, ApiError>>;
+  /// `POST /workspace/calendars`: a whole-team calendar (docs/calendar.md §4.2a).
+  fn create_workspace_calendar(
+    &self,
+    request: &teamcraft_proto::CreateTeamCalendarRequest,
+  ) -> impl Future<Output = Result<teamcraft_proto::CalendarResponse, ApiError>>;
+  /// `PUT /workspace/members-group`: the workspace's members group, made if missing (§4.2a).
+  fn ensure_workspace_members_group(
+    &self,
+  ) -> impl Future<Output = Result<SpaceMembersGroupResponse, ApiError>>;
   /// `PATCH /calendars/{id}`.
   fn update_calendar(
     &self,

@@ -6,7 +6,8 @@
 //! Who may do what is decided in one place, [`rights`]: a personal calendar is its owner's alone; a
 //! team calendar is read and written by the space's members who are not guests, and managed
 //! (renamed, archived, deleted) by those with `manage_space_properties` there (space admins and
-//! server admins by default). Guests never reach a team calendar.
+//! server admins by default); a whole-team calendar (§4.2a) is read and written by every member
+//! account and managed by the workspace's owners and admins. Guests never reach either.
 
 use serde_json::json;
 use teamcraft_db::{
@@ -15,19 +16,19 @@ use teamcraft_db::{
   StoredDetails, UpdateCalendarOutcome, User,
 };
 use teamcraft_proto::{
-  Base64Bytes, CalendarChangesQuery, CalendarChangesResponse, CalendarDetails, CalendarEntryKind,
-  CalendarEventId, CalendarId, CalendarKind, CalendarObjectResponse, CalendarObjectWriteResponse,
-  CalendarOccurrenceKey, CalendarPayload, CalendarProtection, CalendarResponse, CalendarSyncToken,
-  ConversationId, CreatePersonalCalendarRequest, CreateTeamCalendarRequest, DEFAULT_CALENDAR_PAGE_SIZE,
-  DeleteCalendarObjectRequest, DeviceId, GatewayEvent, ListCalendarObjectsQuery, ListCalendarObjectsResponse,
-  ListCalendarsResponse, MAX_CALENDAR_ANCHOR_BYTES, MAX_CALENDAR_PAGE_SIZE,
+  Base64Bytes, CalendarChangesQuery, CalendarChangesResponse, CalendarDetails, CalendarEditRule,
+  CalendarEntryKind, CalendarEventId, CalendarId, CalendarKind, CalendarObjectResponse,
+  CalendarObjectWriteResponse, CalendarOccurrenceKey, CalendarPayload, CalendarProtection, CalendarResponse,
+  CalendarSyncToken, ConversationId, CreatePersonalCalendarRequest, CreateTeamCalendarRequest,
+  DEFAULT_CALENDAR_PAGE_SIZE, DeleteCalendarObjectRequest, DeviceId, GatewayEvent, ListCalendarObjectsQuery,
+  ListCalendarObjectsResponse, ListCalendarsResponse, MAX_CALENDAR_ANCHOR_BYTES, MAX_CALENDAR_PAGE_SIZE,
   MAX_CALENDAR_PROTECTION_RECORD_BYTES, MAX_SEALED_CALENDAR_DETAILS_BYTES, Permission,
   PutCalendarObjectRequest, SealedCalendarPayload, SetCalendarProtectionRequest, SpaceId,
   SpaceMembersGroupResponse, SpaceRole, UpdateCalendarRequest, UserId, UserKind, is_brand_hex_color,
 };
 use time::OffsetDateTime;
 
-use super::access::{allows, is_guest, load_space, space_target};
+use super::access::{allows, is_guest, is_instance_admin, load_space, space_target};
 use super::audit::{self, Target as AuditTarget};
 use super::caldav;
 use super::convert::unix_millis;
@@ -91,6 +92,7 @@ pub async fn create_personal_calendar(
       protection: &request.protection,
       details,
       maybe_anchor: None,
+      edit_rule: &CalendarEditRule::Everyone,
       is_default: request.is_default,
       created_by: caller.user.id,
       maybe_idempotency_key: request.maybe_idempotency_key,
@@ -120,6 +122,39 @@ pub async fn ensure_space_members_group(
     ));
   }
   let created = ensure_group(state, space).await?;
+  Ok(SpaceMembersGroupResponse {
+    conversation_id: created.id,
+    is_new: created.is_new,
+  })
+}
+
+/// The workspace's members group (docs/calendar.md §4.2a), made now if missing, for a member
+/// account: a device that needs it for a whole-team calendar founds its encryption group.
+pub async fn ensure_workspace_members_group(
+  state: &AppState,
+  caller: &AuthenticatedUser,
+) -> Result<SpaceMembersGroupResponse, ApiError> {
+  if !is_workspace_member(caller) {
+    return Err(ApiError::Forbidden(
+      "only the workspace's members have its members group".into(),
+    ));
+  }
+  let created = state
+    .database
+    .ensure_workspace_members_group(state.next_id()?)
+    .await?;
+  if created.is_new {
+    let members = state.database.conversation_member_ids(created.id).await?;
+    state.hub.publish(
+      members,
+      &GatewayEvent::ConversationUpdate {
+        conversation_id: created.id,
+      },
+    );
+    for calendar in state.database.list_workspace_calendars().await? {
+      announce(state, &calendar).await?;
+    }
+  }
   Ok(SpaceMembersGroupResponse {
     conversation_id: created.id,
     is_new: created.is_new,
@@ -178,6 +213,7 @@ pub async fn create_team_calendar(
   validate_channel_name(&request.name, limits.max_name_length)?;
   check_color(request.maybe_color.as_deref())?;
   check_anchor(request.maybe_anchor.as_ref().map(|anchor| anchor.as_slice()))?;
+  check_edit_rule(&request.edit_rule)?;
   // Its encryption group: the space's one members group, linked at creation (docs/calendar.md §5.2).
   ensure_group(state, space).await?;
   let id: CalendarId = state.next_id()?;
@@ -192,6 +228,7 @@ pub async fn create_team_calendar(
         maybe_color: request.maybe_color.as_deref(),
       },
       maybe_anchor: request.maybe_anchor.as_ref().map(|anchor| anchor.as_slice()),
+      edit_rule: &request.edit_rule,
       is_default: false,
       created_by: caller.user.id,
       maybe_idempotency_key: request.maybe_idempotency_key,
@@ -218,6 +255,66 @@ pub async fn create_team_calendar(
   .await
 }
 
+/// Creates a whole-team calendar (docs/calendar.md §4.2a): the workspace's owners and admins.
+pub async fn create_workspace_calendar(
+  state: &AppState,
+  caller: &AuthenticatedUser,
+  request: CreateTeamCalendarRequest,
+) -> Result<CalendarResponse, ApiError> {
+  if !is_workspace_member(caller) || !is_instance_admin(caller) {
+    return Err(ApiError::Forbidden(
+      "only workspace owners and admins create whole-team calendars".into(),
+    ));
+  }
+  check_protection(&request.protection)?;
+  check_caldav_policy(state, &request.protection, &CalendarScope::Workspace)?;
+  let limits = state.settings.get().limits.clone();
+  // Kept byte for byte: the anchor signs it.
+  validate_channel_name(&request.name, limits.max_name_length)?;
+  check_color(request.maybe_color.as_deref())?;
+  check_anchor(request.maybe_anchor.as_ref().map(|anchor| anchor.as_slice()))?;
+  check_edit_rule(&request.edit_rule)?;
+  // Its encryption group: the workspace's one members group, linked at creation.
+  ensure_workspace_members_group(state, caller).await?;
+  let id: CalendarId = state.next_id()?;
+  let outcome = state
+    .database
+    .create_calendar(&NewCalendar {
+      id,
+      scope: CalendarScope::Workspace,
+      protection: &request.protection,
+      details: StoredDetails::Plain {
+        name: &request.name,
+        maybe_color: request.maybe_color.as_deref(),
+      },
+      maybe_anchor: request.maybe_anchor.as_ref().map(|anchor| anchor.as_slice()),
+      edit_rule: &request.edit_rule,
+      is_default: false,
+      created_by: caller.user.id,
+      maybe_idempotency_key: request.maybe_idempotency_key,
+      max_calendars: limits.max_workspace_calendars,
+    })
+    .await?;
+  if matches!(outcome, CreateCalendarOutcome::Created(_)) {
+    audit::record(
+      state,
+      Some(caller.user.id),
+      "workspace_calendar_created",
+      Some(AuditTarget::new("calendar", id)),
+      &json!({}),
+    )
+    .await?;
+  }
+  created(
+    state,
+    caller,
+    outcome,
+    "whole-team calendars",
+    limits.max_workspace_calendars,
+  )
+  .await
+}
+
 /// Renames, recolours, archives or restores a calendar.
 pub async fn update_calendar(
   state: &AppState,
@@ -228,7 +325,10 @@ pub async fn update_calendar(
   let calendar = managed_calendar(state, caller, id).await?;
   let maybe_details = match (&calendar.scope, &request.maybe_details) {
     (_, None) => None,
-    (CalendarScope::Team(_), Some(CalendarDetails::Plain { name, maybe_color })) => {
+    (
+      CalendarScope::Team(_) | CalendarScope::Workspace,
+      Some(CalendarDetails::Plain { name, maybe_color }),
+    ) => {
       // Kept byte for byte: the anchor signs it.
       validate_channel_name(name, state.settings.get().limits.max_name_length)?;
       check_color(maybe_color.as_deref())?;
@@ -237,7 +337,7 @@ pub async fn update_calendar(
         maybe_color: maybe_color.as_deref(),
       })
     },
-    (CalendarScope::Team(_), Some(_)) => {
+    (CalendarScope::Team(_) | CalendarScope::Workspace, Some(_)) => {
       return Err(ApiError::InvalidRequest(
         "a team calendar's name and colour are plain".into(),
       ));
@@ -252,9 +352,19 @@ pub async fn update_calendar(
     }
     check_anchor(Some(anchor.as_slice()))?;
   }
+  if let Some(rule) = &request.maybe_edit_rule {
+    // The rule is the anchor's: it changes only with a new one.
+    if request.maybe_anchor.is_none() {
+      return Err(ApiError::InvalidRequest(
+        "an edit rule changes only with a new anchor".into(),
+      ));
+    }
+    check_edit_rule(rule)?;
+  }
   let changes = CalendarChanges {
     maybe_details,
     maybe_anchor: request.maybe_anchor.as_ref().map(|anchor| anchor.as_slice()),
+    maybe_edit_rule: request.maybe_edit_rule.as_ref(),
     maybe_is_archived: request.maybe_is_archived,
   };
   match state
@@ -293,13 +403,18 @@ pub async fn delete_calendar(
     .delete_calendar(id)
     .await?
     .ok_or_else(ApiError::calendar_not_found)?;
-  if let CalendarScope::Team(space) = deleted.scope {
+  let maybe_details = match deleted.scope {
+    CalendarScope::Team(space) => Some(("team_calendar_deleted", json!({ "space_id": space.to_string() }))),
+    CalendarScope::Workspace => Some(("workspace_calendar_deleted", json!({}))),
+    CalendarScope::Personal(_) => None,
+  };
+  if let Some((action, details)) = maybe_details {
     audit::record(
       state,
       Some(caller.user.id),
-      "team_calendar_deleted",
+      action,
       Some(AuditTarget::new("calendar", id)),
-      &json!({ "space_id": space.to_string() }),
+      &details,
     )
     .await?;
   }
@@ -394,7 +509,7 @@ pub async fn set_calendar_protection(
         "signed_record must be 1 to {MAX_CALENDAR_PROTECTION_RECORD_BYTES} bytes"
       )));
     },
-    (CalendarScope::Team(_), Some(_)) => {
+    (CalendarScope::Team(_) | CalendarScope::Workspace, Some(_)) => {
       return Err(ApiError::InvalidRequest(
         "a team calendar's protection is signed in its group, not here".into(),
       ));
@@ -411,18 +526,27 @@ pub async fn set_calendar_protection(
   };
   match state.database.set_calendar_protection(id, &switch).await? {
     ProtectionOutcome::Switched => {
-      // docs/calendar.md §9.1: a team calendar's switch is the space admins' decision, audited.
-      if let CalendarScope::Team(space) = calendar.scope {
+      // docs/calendar.md §9.1: a team calendar's switch is the space admins' decision, a
+      // whole-team calendar's the workspace admins', audited.
+      let maybe_details = match calendar.scope {
+        CalendarScope::Team(space) => Some(json!({
+          "space_id": space.to_string(),
+          "protection": request.protection.as_str(),
+          "counter": request.counter,
+        })),
+        CalendarScope::Workspace => Some(json!({
+          "protection": request.protection.as_str(),
+          "counter": request.counter,
+        })),
+        CalendarScope::Personal(_) => None,
+      };
+      if let Some(details) = maybe_details {
         audit::record(
           state,
           Some(caller.user.id),
           "team_calendar_protection_changed",
           Some(AuditTarget::new("calendar", id)),
-          &json!({
-            "space_id": space.to_string(),
-            "protection": request.protection.as_str(),
-            "counter": request.counter,
-          }),
+          &details,
         )
         .await?;
       }
@@ -532,6 +656,8 @@ pub(crate) async fn user_may_use(
       state.database.space_role(space, user.id).await?,
       Some(SpaceRole::Member | SpaceRole::SpaceAdmin)
     ),
+    // Every member account (docs/calendar.md §4.2a): no guests, no bots.
+    CalendarScope::Workspace => user.kind == UserKind::Member,
   })
 }
 
@@ -569,7 +695,19 @@ async fn rights(
         can_manage,
       })
     },
+    CalendarScope::Workspace => {
+      let is_member = is_workspace_member(caller);
+      Ok(CalendarRights {
+        can_use: is_member,
+        can_manage: is_member && is_instance_admin(caller),
+      })
+    },
   }
+}
+
+/// A member account that isn't a guest by its role either: who reads whole-team calendars.
+fn is_workspace_member(caller: &AuthenticatedUser) -> bool {
+  caller.user.kind == UserKind::Member && !is_guest(caller)
 }
 
 /// A calendar the caller may read and write; one they don't know of is not found.
@@ -607,9 +745,9 @@ async fn managed_calendar(
     .ok_or_else(ApiError::calendar_not_found)?;
   match rights(state, caller, &calendar).await? {
     CalendarRights { can_manage: true, .. } => Ok(calendar),
-    CalendarRights { can_use: true, .. } => Err(ApiError::Forbidden(
-      "only space admins manage team calendars".into(),
-    )),
+    CalendarRights { can_use: true, .. } => {
+      Err(ApiError::Forbidden("only admins manage this calendar".into()))
+    },
     _ => Err(ApiError::calendar_not_found()),
   }
 }
@@ -726,6 +864,7 @@ async fn audience(state: &AppState, calendar: &StoredCalendar) -> Result<Vec<Use
       .filter(|member| member.user.kind != UserKind::Guest)
       .map(|member| member.user.id)
       .collect(),
+    CalendarScope::Workspace => state.database.active_member_ids().await?,
   })
 }
 
@@ -767,6 +906,13 @@ fn check_caldav_policy(
     ));
   }
   Ok(())
+}
+
+fn check_edit_rule(rule: &CalendarEditRule) -> Result<(), ApiError> {
+  match rule {
+    CalendarEditRule::Everyone | CalendarEditRule::CreatorAndAdmins => Ok(()),
+    CalendarEditRule::Unknown(other) => Err(ApiError::InvalidRequest(format!("unknown edit rule {other}"))),
+  }
 }
 
 fn check_entry_kind(kind: &CalendarEntryKind) -> Result<(), ApiError> {
@@ -911,6 +1057,7 @@ fn calendar_response(calendar: &StoredCalendar, rights: CalendarRights) -> Calen
   let (kind, maybe_space_id) = match calendar.scope {
     CalendarScope::Personal(_) => (CalendarKind::Personal, None),
     CalendarScope::Team(space) => (CalendarKind::Team, Some(space)),
+    CalendarScope::Workspace => (CalendarKind::Workspace, None),
   };
   CalendarResponse {
     id: calendar.id,
@@ -922,6 +1069,7 @@ fn calendar_response(calendar: &StoredCalendar, rights: CalendarRights) -> Calen
     maybe_conversation_id: calendar.maybe_conversation_id,
     details: calendar.details.clone(),
     maybe_anchor: calendar.maybe_anchor.clone().map(Base64Bytes::new),
+    edit_rule: calendar.edit_rule.clone(),
     is_default: calendar.is_default,
     is_archived: calendar.is_archived,
     version: calendar.version,

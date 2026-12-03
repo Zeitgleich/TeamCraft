@@ -64,6 +64,7 @@ impl AdminLive {
       expected_version,
       maybe_details: None,
       maybe_anchor: None,
+      maybe_edit_rule: None,
       maybe_is_archived: Some(is_archived),
     };
     if let Ok(body) = serde_json::to_string(&request) {

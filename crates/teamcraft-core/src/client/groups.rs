@@ -390,7 +390,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     self.set_up_meeting_chat_with(id, &admitted).await
   }
 
-  /// Whether `id` is a space's members group (as this device knows it, else as the server says:
+  /// Whether `id` is a members group, a space's or the workspace's (as this device knows it, else as
+  /// the server says:
   /// the server can only make this device leave a chat alone).
   async fn is_space_members_chat(&mut self, id: ConversationId) -> Result<bool, CoreError> {
     let maybe_kind = self
@@ -401,7 +402,10 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       Some(kind) => kind,
       None => self.api.conversation(id).await?.kind,
     };
-    Ok(kind == ConversationKind::SpaceMembers)
+    Ok(matches!(
+      kind,
+      ConversationKind::SpaceMembers | ConversationKind::WorkspaceMembers
+    ))
   }
 
   /// Notes the meeting the app named for a meeting chat, for its founding.
@@ -3645,9 +3649,11 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     // Signed channel roles, once the channel has any (e2ee.md §4.6.1); never the server's list.
     let role_state = self.channel_role_state(conversation)?;
     let maybe_signed_admins = role_state.is_signed().then(|| role_state.admins());
+    // A space's or the workspace's members group: the same rules (docs/calendar.md §4.2a).
     let is_space_members = maybe_response
       .as_ref()
-      .is_some_and(|response| response.kind == ConversationKind::SpaceMembers);
+      .and_then(super::MembersScope::of)
+      .is_some();
     let mut authority = WorkspaceAuthority::new(members, admins, workspace.policy.admin_self_join.clone())
       .with_roster(roster)
       .with_calendar_caldav(&workspace.policy.calendar_caldav, workspace.policy_version)

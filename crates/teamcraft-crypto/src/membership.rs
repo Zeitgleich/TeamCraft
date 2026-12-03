@@ -12,13 +12,13 @@ use std::fmt;
 use rand_core::CryptoRngCore;
 use tls_codec::{DeserializeBytes as _, Serialize as _, TlsDeserializeBytes, TlsSerialize, TlsSize};
 
-use crate::calendar::HeldCaldavPolicy;
+use crate::calendar::{CalendarScope, HeldCaldavPolicy};
 use crate::channel_anchor::{Judged, Standing};
 use crate::domain;
 use crate::identity::{
   DeviceKeyPair, Ed25519Signature, IdentityError, IdentityPublicKey, SignedDeviceCertificate, VerifiedDevice,
 };
-use crate::ids::{ConversationId, DeviceId, SpaceId, UserId};
+use crate::ids::{ConversationId, DeviceId, UserId};
 
 /// Version 2 binds the change to the group epoch it was signed in (security review A3).
 const MEMBERSHIP_CHANGE_VERSION: u8 = 2;
@@ -92,8 +92,8 @@ pub trait MembershipAuthority {
   /// also by a device holding a newer roster (from its record of admin tenures), so every member
   /// decides alike. `Unknown` while the device can't tell (it holds an older roster, or none that
   /// verifies): read it first; it grants nothing.
-  fn space_admin(&self, user_id: UserId, space_id: SpaceId, roster_version: u64) -> Standing {
-    let _ = (user_id, space_id, roster_version);
+  fn calendar_admin(&self, user_id: UserId, scope: CalendarScope, roster_version: u64) -> Standing {
+    let _ = (user_id, scope, roster_version);
     Standing::Unknown
   }
 

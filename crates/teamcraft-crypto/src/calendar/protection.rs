@@ -14,13 +14,13 @@
 
 use tls_codec::{DeserializeBytes as _, Serialize as _, TlsDeserializeBytes, TlsSerialize, TlsSize};
 
-use super::{CalendarCryptoError, CalendarProtection};
+use super::{CalendarCryptoError, CalendarProtection, CalendarScope};
 use crate::channel_anchor::ANCHORING_WINDOW_EPOCHS;
 use crate::domain;
 use crate::identity::{
   DeviceKeyPair, DeviceSigningPublicKey, Ed25519Signature, SignedDeviceCertificate, VerifiedDevice,
 };
-use crate::ids::{CalendarId, ConversationId, DeviceId, SpaceId, UserId};
+use crate::ids::{CalendarId, ConversationId, DeviceId, UserId};
 use crate::membership::{IdentityDirectory, MembershipError};
 
 /// The private-use group context extension type of team calendars' protections (RFC 9420 §17.3),
@@ -101,10 +101,10 @@ pub struct TeamCalendarProtection {
 /// A team calendar's protection change, signed by a space admin's device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, TlsSerialize, TlsDeserializeBytes, TlsSize)]
 pub struct TeamProtectionChange {
-  /// The `space_members` group.
+  /// The members group (`space_members` or `workspace_members`).
   pub conversation_id: ConversationId,
-  /// The space its anchor names.
-  pub space_id: SpaceId,
+  /// The scope its anchor names.
+  pub scope: CalendarScope,
   pub calendar_id: CalendarId,
   pub protection: CalendarProtection,
   /// One above the context's counter for the calendar.
@@ -292,16 +292,16 @@ impl TeamCalendarProtections {
   }
 
   /// Checks a change against this context in `epoch` of `conversation_id`, whose anchor names
-  /// `space_id`: the right group, the next counter, an actual switch, signed recently. Who signed
-  /// it and the instance policy are the group's checks.
+  /// `scope`: the right group, the next counter, an actual switch, signed recently. Who signed it
+  /// and the instance policy are the group's checks.
   pub fn check_change(
     &self,
     change: &TeamProtectionChange,
     conversation_id: ConversationId,
-    space_id: SpaceId,
+    scope: CalendarScope,
     epoch: u64,
   ) -> Result<(), CalendarCryptoError> {
-    if change.conversation_id != conversation_id || change.space_id != space_id {
+    if change.conversation_id != conversation_id || change.scope != scope {
       return Err(CalendarCryptoError::Malformed);
     }
     let current = self.get(change.calendar_id);

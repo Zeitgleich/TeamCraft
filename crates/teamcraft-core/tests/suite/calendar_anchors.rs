@@ -48,6 +48,7 @@ async fn a_team_calendar_the_server_renamed_is_left_out_and_a_signed_rename_show
         maybe_name: Some("Team A".into()),
         color: ColorChange::Keep,
         maybe_is_archived: None,
+        maybe_edit_rule: None,
       },
     )
     .await
@@ -69,6 +70,7 @@ async fn a_team_calendar_the_server_renamed_is_left_out_and_a_signed_rename_show
           maybe_color: None,
         }),
         maybe_anchor: None,
+        maybe_edit_rule: None,
         maybe_is_archived: None,
       },
     )
@@ -135,6 +137,7 @@ async fn a_rolled_back_rename_of_a_personal_calendar_is_refused() {
         maybe_name: Some("Dentist".into()),
         color: ColorChange::Keep,
         maybe_is_archived: None,
+        maybe_edit_rule: None,
       },
     )
     .await
@@ -151,6 +154,7 @@ async fn a_rolled_back_rename_of_a_personal_calendar_is_refused() {
         expected_version: current.version,
         maybe_details: Some(old_details),
         maybe_anchor: None,
+        maybe_edit_rule: None,
         maybe_is_archived: None,
       },
     )
@@ -195,6 +199,7 @@ async fn details_signed_by_an_unlisted_device_are_refused() {
         expected_version: current.version,
         maybe_details: Some(forged),
         maybe_anchor: None,
+        maybe_edit_rule: None,
         maybe_is_archived: None,
       },
     )

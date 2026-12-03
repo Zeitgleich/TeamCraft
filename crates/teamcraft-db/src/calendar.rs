@@ -1,5 +1,5 @@
 //! Calendars and their objects (docs/calendar.md §4, §11): personal calendars of one user, team
-//! calendars of a space, and events, tasks and occurrence overrides with revisions, tombstones and
+//! calendars of a space, whole-team calendars of the workspace (§4.2a), and events, tasks and occurrence overrides with revisions, tombstones and
 //! a change number per calendar that devices sync by.
 //!
 //! An object write locks its calendar's row: writes to one calendar take their change numbers one
@@ -7,9 +7,9 @@
 //! to a number never misses an earlier write.
 
 use teamcraft_proto::{
-  Base64Bytes, CalendarDetails, CalendarEntryKind, CalendarEventId, CalendarId, CalendarKind,
-  CalendarOccurrenceKey, CalendarPayload, CalendarProtection, ConversationId, DeviceId, ICalendarText,
-  IdempotencyKey, SealedCalendarPayload, SpaceId, UserId,
+  Base64Bytes, CalendarDetails, CalendarEditRule, CalendarEntryKind, CalendarEventId, CalendarId,
+  CalendarKind, CalendarOccurrenceKey, CalendarPayload, CalendarProtection, ConversationId, DeviceId,
+  ICalendarText, IdempotencyKey, SealedCalendarPayload, SpaceId, UserId,
 };
 use time::OffsetDateTime;
 
@@ -21,6 +21,8 @@ use crate::ids::{from_db, from_db_opt, to_db};
 
 /// Calendars whose old tombstones one pruning run handles; the next run takes the rest.
 const PRUNE_CALENDARS_PER_RUN: i64 = 100;
+/// The transaction lock that counts whole-team calendars, which have no row of their own to lock.
+const WORKSPACE_CALENDARS_LOCK: i64 = 0x5443_5743; // "TCWC"
 
 /// A calendar as stored.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,6 +36,8 @@ pub struct StoredCalendar {
   pub maybe_protection_record: Option<Vec<u8>>,
   pub details: CalendarDetails,
   pub maybe_anchor: Option<Vec<u8>>,
+  /// Who edits an event: a mirror of the anchor's (D6).
+  pub edit_rule: CalendarEditRule,
   pub is_default: bool,
   pub is_archived: bool,
   pub version: u64,
@@ -50,6 +54,8 @@ pub struct StoredCalendar {
 pub enum CalendarScope {
   Personal(UserId),
   Team(SpaceId),
+  /// A whole-team calendar (docs/calendar.md §4.2a).
+  Workspace,
 }
 
 /// One object as stored, or its tombstone.
@@ -80,10 +86,11 @@ pub struct NewCalendar<'a> {
   pub protection: &'a CalendarProtection,
   pub details: StoredDetails<'a>,
   pub maybe_anchor: Option<&'a [u8]>,
+  pub edit_rule: &'a CalendarEditRule,
   pub is_default: bool,
   pub created_by: UserId,
   pub maybe_idempotency_key: Option<IdempotencyKey>,
-  /// Calendars the user (personal) or the space (team) may have.
+  /// Calendars the user (personal), the space (team) or the workspace (whole-team) may have.
   pub max_calendars: u32,
 }
 
@@ -111,6 +118,7 @@ pub enum CreateCalendarOutcome {
 pub struct CalendarChanges<'a> {
   pub maybe_details: Option<StoredDetails<'a>>,
   pub maybe_anchor: Option<&'a [u8]>,
+  pub maybe_edit_rule: Option<&'a CalendarEditRule>,
   pub maybe_is_archived: Option<bool>,
 }
 
@@ -231,6 +239,7 @@ struct CalendarRow {
   details_epoch: Option<i64>,
   details_ciphertext: Option<Vec<u8>>,
   anchor: Option<Vec<u8>>,
+  edit_rule: String,
   is_default: bool,
   archived_at: Option<OffsetDateTime>,
   version: i64,
@@ -312,6 +321,14 @@ impl Database {
         .fetch_one(&mut *tx)
         .await?
       },
+      CalendarScope::Workspace => {
+        sqlx::query!("SELECT pg_advisory_xact_lock($1)", WORKSPACE_CALENDARS_LOCK)
+          .execute(&mut *tx)
+          .await?;
+        sqlx::query_scalar!(r#"SELECT count(*) AS "count!" FROM calendars WHERE kind = 'workspace'"#)
+          .fetch_one(&mut *tx)
+          .await?
+      },
     };
     if let Some(key) = &new.maybe_idempotency_key
       && let Some(existing) = claim_key(
@@ -345,20 +362,24 @@ impl Database {
     let (kind, maybe_owner, maybe_space) = match new.scope {
       CalendarScope::Personal(user) => (CalendarKind::Personal, Some(to_db(user)), None),
       CalendarScope::Team(space) => (CalendarKind::Team, None, Some(to_db(space))),
+      CalendarScope::Workspace => (CalendarKind::Workspace, None, None),
     };
     let details = detail_columns(&new.details)?;
     let row = sqlx::query_as!(
       CalendarRow,
       "INSERT INTO calendars
          (id, kind, owner_user_id, space_id, conversation_id, protection, name, color, details_key_id,
-          details_epoch, details_ciphertext, anchor, is_default, created_by)
+          details_epoch, details_ciphertext, anchor, is_default, created_by, edit_rule)
        VALUES ($1, $2, $3, $4,
-         -- A team calendar is sealed under the space's members group (docs/calendar.md §5.2).
+         -- A team calendar is sealed under the space's members group, a whole-team calendar under
+         -- the workspace's (docs/calendar.md §5.2, §4.2a).
          (SELECT c.id FROM conversations c
-          WHERE c.space_id = $4 AND c.kind = 'space_members' AND c.deleted_at IS NULL),
-         $5, $6, $7, $8, $9, $10, $11, $12, $13)
+          WHERE ((c.space_id = $4 AND c.kind = 'space_members')
+              OR ($2 = 'workspace' AND c.kind = 'workspace_members'))
+            AND c.deleted_at IS NULL),
+         $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
        RETURNING id, kind, owner_user_id, space_id, conversation_id, protection, protection_counter, protection_record, name, color, details_key_id,
-         details_epoch, details_ciphertext, anchor, is_default, archived_at, version, change_seq, pruned_seq,
+         details_epoch, details_ciphertext, anchor, edit_rule, is_default, archived_at, version, change_seq, pruned_seq,
          object_count, created_at",
       to_db(new.id),
       kind.as_str(),
@@ -373,6 +394,7 @@ impl Database {
       new.maybe_anchor,
       new.is_default,
       to_db(new.created_by),
+      new.edit_rule.as_str(),
     )
     .fetch_one(&mut *tx)
     .await?;
@@ -384,7 +406,7 @@ impl Database {
     let maybe_row = sqlx::query_as!(
       CalendarRow,
       "SELECT id, kind, owner_user_id, space_id, conversation_id, protection, protection_counter, protection_record, name, color, details_key_id,
-         details_epoch, details_ciphertext, anchor, is_default, archived_at, version, change_seq, pruned_seq,
+         details_epoch, details_ciphertext, anchor, edit_rule, is_default, archived_at, version, change_seq, pruned_seq,
          object_count, created_at
        FROM calendars WHERE id = $1",
       to_db(id),
@@ -394,14 +416,12 @@ impl Database {
     maybe_row.map(stored_calendar).transpose()
   }
 
-  /// The user's personal calendars and the team calendars of the spaces they belong to as more
-  /// than a guest, oldest first. Bounded by the limits per user and per space.
   /// The team calendars of a space.
   pub async fn list_team_calendars(&self, space: SpaceId) -> Result<Vec<StoredCalendar>, DbError> {
     let rows = sqlx::query_as!(
       CalendarRow,
       "SELECT id, kind, owner_user_id, space_id, conversation_id, protection, protection_counter, protection_record, name, color, details_key_id,
-         details_epoch, details_ciphertext, anchor, is_default, archived_at, version, change_seq, pruned_seq,
+         details_epoch, details_ciphertext, anchor, edit_rule, is_default, archived_at, version, change_seq, pruned_seq,
          object_count, created_at
        FROM calendars
        WHERE space_id = $1
@@ -413,15 +433,35 @@ impl Database {
     rows.into_iter().map(stored_calendar).collect()
   }
 
+  /// The whole-team calendars, oldest first. Bounded by `max_workspace_calendars`.
+  pub async fn list_workspace_calendars(&self) -> Result<Vec<StoredCalendar>, DbError> {
+    let rows = sqlx::query_as!(
+      CalendarRow,
+      "SELECT id, kind, owner_user_id, space_id, conversation_id, protection, protection_counter, protection_record, name, color, details_key_id,
+         details_epoch, details_ciphertext, anchor, edit_rule, is_default, archived_at, version, change_seq, pruned_seq,
+         object_count, created_at
+       FROM calendars
+       WHERE kind = 'workspace'
+       ORDER BY id",
+    )
+    .fetch_all(self.pool())
+    .await?;
+    rows.into_iter().map(stored_calendar).collect()
+  }
+
+  /// The user's personal calendars, the team calendars of the spaces they belong to as more than a
+  /// guest and, for a member account, the whole-team calendars, oldest first. Bounded by the limits
+  /// per user, per space and of the workspace.
   pub async fn list_calendars_for_user(&self, user: UserId) -> Result<Vec<StoredCalendar>, DbError> {
     let rows = sqlx::query_as!(
       CalendarRow,
       "SELECT id, kind, owner_user_id, space_id, conversation_id, protection, protection_counter, protection_record, name, color, details_key_id,
-         details_epoch, details_ciphertext, anchor, is_default, archived_at, version, change_seq, pruned_seq,
+         details_epoch, details_ciphertext, anchor, edit_rule, is_default, archived_at, version, change_seq, pruned_seq,
          object_count, created_at
        FROM calendars
        WHERE owner_user_id = $1
           OR space_id IN (SELECT space_id FROM space_members WHERE user_id = $1 AND role <> 'guest')
+          OR (kind = 'workspace' AND EXISTS (SELECT 1 FROM users WHERE id = $1 AND kind = 'member'))
        ORDER BY id",
       to_db(user),
     )
@@ -456,6 +496,7 @@ impl Database {
          details_epoch = CASE WHEN $3 THEN $7 ELSE details_epoch END,
          details_ciphertext = CASE WHEN $3 THEN $8 ELSE details_ciphertext END,
          anchor = COALESCE($9, anchor),
+         edit_rule = COALESCE($11, edit_rule),
          archived_at = CASE
            WHEN $10::boolean IS NULL THEN archived_at
            WHEN $10 THEN COALESCE(archived_at, now())
@@ -464,7 +505,7 @@ impl Database {
          updated_at = now()
        WHERE id = $1 AND version = $2
        RETURNING id, kind, owner_user_id, space_id, conversation_id, protection, protection_counter, protection_record, name, color, details_key_id,
-         details_epoch, details_ciphertext, anchor, is_default, archived_at, version, change_seq, pruned_seq,
+         details_epoch, details_ciphertext, anchor, edit_rule, is_default, archived_at, version, change_seq, pruned_seq,
          object_count, created_at",
       to_db(id),
       expected,
@@ -476,6 +517,7 @@ impl Database {
       details.maybe_ciphertext,
       changes.maybe_anchor,
       changes.maybe_is_archived,
+      changes.maybe_edit_rule.map(|rule| rule.as_str()),
     )
     .fetch_optional(self.pool())
     .await?;
@@ -542,7 +584,7 @@ impl Database {
       CalendarRow,
       "DELETE FROM calendars WHERE id = $1
        RETURNING id, kind, owner_user_id, space_id, conversation_id, protection, protection_counter, protection_record, name, color, details_key_id,
-         details_epoch, details_ciphertext, anchor, is_default, archived_at, version, change_seq, pruned_seq,
+         details_epoch, details_ciphertext, anchor, edit_rule, is_default, archived_at, version, change_seq, pruned_seq,
          object_count, created_at",
       to_db(id),
     )
@@ -964,6 +1006,7 @@ fn stored_calendar(row: CalendarRow) -> Result<StoredCalendar, DbError> {
   let scope = match (CalendarKind::from(row.kind), row.owner_user_id, row.space_id) {
     (CalendarKind::Personal, Some(user), None) => CalendarScope::Personal(from_db(user)?),
     (CalendarKind::Team, None, Some(space)) => CalendarScope::Team(from_db(space)?),
+    (CalendarKind::Workspace, None, None) => CalendarScope::Workspace,
     _ => return Err(DbError::InvalidStoredValue("calendar scope".into())),
   };
   let details = match (row.name, row.details_key_id, row.details_ciphertext) {
@@ -987,6 +1030,7 @@ fn stored_calendar(row: CalendarRow) -> Result<StoredCalendar, DbError> {
     maybe_protection_record: row.protection_record,
     details,
     maybe_anchor: row.anchor,
+    edit_rule: CalendarEditRule::from(row.edit_rule),
     is_default: row.is_default,
     is_archived: row.archived_at.is_some(),
     version: to_u64(row.version)?,

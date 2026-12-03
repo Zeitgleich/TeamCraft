@@ -359,6 +359,7 @@ fn apply(settings: &mut Settings, section: &RuntimeSettingsSection) {
       limits.max_motion_part_bytes = values.max_motion_part_bytes;
       limits.max_personal_calendars = values.max_personal_calendars;
       limits.max_team_calendars_per_space = values.max_team_calendars_per_space;
+      limits.max_workspace_calendars = values.max_workspace_calendars;
       limits.max_events_per_calendar = values.max_events_per_calendar;
       limits.max_calendar_payload_bytes = values.max_calendar_payload_bytes;
       limits.calendar_tombstone_retention_days = values.calendar_tombstone_retention_days;
@@ -499,6 +500,7 @@ fn view(settings: &Settings, sources: Vec<RuntimeSettingsState>) -> RuntimeSetti
       max_motion_part_bytes: limits.max_motion_part_bytes,
       max_personal_calendars: limits.max_personal_calendars,
       max_team_calendars_per_space: limits.max_team_calendars_per_space,
+      max_workspace_calendars: limits.max_workspace_calendars,
       max_events_per_calendar: limits.max_events_per_calendar,
       max_calendar_payload_bytes: limits.max_calendar_payload_bytes,
       calendar_tombstone_retention_days: limits.calendar_tombstone_retention_days,
@@ -1087,6 +1089,12 @@ fn check_calendar_limits(values: &LimitSettings) -> Result<(), ApiError> {
   check_range(
     "max_team_calendars_per_space",
     u64::from(values.max_team_calendars_per_space),
+    0,
+    1000,
+  )?;
+  check_range(
+    "max_workspace_calendars",
+    u64::from(values.max_workspace_calendars),
     0,
     1000,
   )?;

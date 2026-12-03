@@ -12,7 +12,8 @@ decisions are collected in §12; nothing below them is final until they are made
 |---------------------------------------------------------------------------------------------------------------------------------------------------------|----------|
 | Every user has a personal calendar, created automatically, used in the app like Outlook or Teams                                                        | §4.1     |
 | Space admins and owners create team calendars; every member of the space reads and edits them                                                           | §4.2     |
-| Guests never see a space's team calendars                                                                                                               | §4.2     |
+| Workspace admins and owners create whole-team calendars ("Vacation"); every member of the workspace reads and edits them                                | §4.2a    |
+| Guests never see a space's team calendars or the whole-team calendars                                                                                   | §4.2a    |
 | A universal calendar, not a meeting list: plain events (appointments, out of office, reminders to self), tasks with due dates and meetings side by side | §4.3, §6 |
 | Meetings are events: scheduled from the calendar, shown in it, answered in it                                                                           | §6       |
 | External tools (Thunderbird, Apple Calendar, DAVx5, Outlook with a CalDAV add-in) reach calendars                                                       | §7       |
@@ -105,9 +106,8 @@ users, so no compatibility period is needed for the old mirror.
   move it to another space.
 - **Members:** every member of the space who is not a guest, automatically, including later joiners.
   Read and write for all of them: create, edit, move and delete any event. Space admins also rename,
-  recolour, archive and delete the calendar. (Decision D6: should events be editable by everybody or
-  only by their creator plus admins? The requirement says everybody; recommended default as stated,
-  with a per-calendar setting "Only the creator and admins edit an event".)
+  recolour, archive and delete the calendar. Per calendar, its admins can choose **"Only the
+  creator and admins edit an event"** (D6, §4.2b); the default is that every member edits.
 - **Guests never:** a guest is not added to the calendar's group and the server refuses them every
   calendar request of the space. Both sides check: the server by role, member apps by the signed role
   (e2ee.md §3.1.3) before they add anybody to the group. A member who becomes a guest is removed like
@@ -120,6 +120,43 @@ users, so no compatibility period is needed for the old mirror.
   with full history (e2ee.md §4.3).
 - In the app, each member can hide a team calendar or turn its notifications off; that is account
   data (e2ee.md §6.4), not a membership change.
+
+### 4.2a Whole-team calendars
+
+- **Created** by workspace owners and admins, not in a space but for the whole workspace ("Vacation",
+  "Company holidays"), any number up to `max_workspace_calendars` (default 20, admin console). Name,
+  colour, description, like a team calendar.
+- **Members:** every member of the workspace who is not a guest (or a bot), automatically, including
+  later joiners. Read and write for all of them, with the same per-calendar option as team
+  calendars (§4.2b). Workspace owners and admins rename, recolour, archive and delete them and switch
+  their protection (§5.1, by the signed policy).
+- **Guests never**, as for team calendars: the server refuses guests every request about them, and
+  member apps add only people the signed roster vouches for as non-guests.
+- **Encryption group:** one group of the workspace's non-guest members, shared by all whole-team
+  calendars: the instance's one conversation of kind `workspace_members` (§5.2), never shown as a
+  chat. Its anchor (`AnchorKind::WorkspaceMembers`) can be founded by any member the roster vouches
+  for, like a space's members group. Joiners are added with full history by self-adds the members
+  commit for vouched users; leavers and people made guests are removed with signed removals by the
+  workspace owners' and admins' devices in the leaver run (§9.3).
+- **Anchor:** the creation and every rename are signed by the device of a workspace owner or admin.
+  Here the signed roster carries the role (e2ee.md §3.1), so readers refuse an anchor whose signer
+  isn't an owner or admin of the verified roster; the server can't make up a whole-team calendar or
+  have a plain member sign one.
+- **In the apps:** the calendar list shows a section "Whole team" above the spaces; the create entry
+  there is shown to workspace owners and admins only. The editor's calendar picker lists them.
+
+### 4.2b Who edits an event (D6)
+
+- A team or whole-team calendar's anchor carries its **edit rule**: `everyone` (default) or
+  `creator_and_admins`. Changing it is a re-anchoring like a rename, so the server can't flip it.
+- Every event carries its creator in the signed payload (`X-TEAMCRAFT-CREATED-BY`). Under
+  `creator_and_admins`, member apps accept a revision only from the creator or a workspace owner or
+  admin of the verified roster; others' revisions are refused like a forged one (the device keeps
+  the revision it had), and a revision that changes the creator is refused. The apps hide editing
+  of such events for everyone else. Space admins who aren't workspace admins count as "others",
+  since space roles aren't signed facts (as for protection, §5.1).
+- **Known limit:** a fresh device that never saw an event's earlier revisions trusts the creator the
+  latest revision names; the device that saw the event keeps the first creator it saw.
 
 ### 4.3 What goes into a calendar
 
@@ -233,6 +270,7 @@ The protection is state the server can't withhold or roll back (crypto review on
   conversation machinery buys anchoring, joiners, leavers, the compliance vault (§9.2) and history
   sharing for free; the calendar's events are not messages but objects encrypted with the group's
   current content key (the shared-notes approach, e2ee.md §4.11, without Yjs).
+  Whole-team calendars (§4.2a) do the same in the instance's one `workspace_members` group.
 - **Event payload:** XChaCha20-Poly1305 with a random 192-bit nonce per seal (many small objects per
   key, so no counter nonces and no 96-bit random nonces), payload padded to size buckets like
   messages. Associated data: calendar ID, event ID, for an occurrence override also the parent event
@@ -374,6 +412,7 @@ answer path and server-blind reminders, and they lose server-side start notices.
   exclude single calendars ("Private" stays invisible) and single events ("Show as free").
 - This is a deliberate leak of times; with it off, "in a meeting" comes only from meeting records and
   calls, and "Find a time" shows only meetings.
+
 **As built (C3, #2553).** Server, core and FFI; the "Find a time" grid in the editors comes with the
 meetings-as-events UI (C2).
 
@@ -673,6 +712,8 @@ Where the code settles or departs from §6.1, §6.2 and §6.4:
 
 - Space admins: list, create, rename, archive and delete team calendars of their space without
   reading them (admin.md §2): name, member count, event count, protection, last change.
+- Workspace owners and admins: create, rename, archive and delete whole-team calendars (§4.2a);
+  `max_workspace_calendars` with the other calendar limits.
 - Server admins: the instance policy (`calendar_caldav`, `calendar_free_busy`,
   `calendar_subscribe_links`, limits), the list of CalDAV tokens per user (name, last use; revoke),
   no contents. Settings live in the admin console, not the TOML file.
@@ -692,8 +733,9 @@ Where the code settles or departs from §6.1, §6.2 and §6.4:
 ### 9.3 Leavers and guests (provisioning.md)
 
 - On deactivation the server refuses the leaver's API and CalDAV tokens at once. Admin apps remove
-  the leaver from every team calendar group with signed removals and the key rotates, in the same run
-  as their channels (provisioning.md §3).
+  the leaver from every team calendar group and from the `workspace_members` group with signed removals
+  and the key rotates, in the same run as their channels (provisioning.md §3). Someone made a guest
+  leaves the `workspace_members` group the same way.
 - Events the leaver created in team calendars stay; they belong to the team. Meetings the leaver
   organized: future occurrences are listed to the space admins (and co-hosts) to take over or cancel;
   nothing is cancelled silently.
@@ -1033,7 +1075,7 @@ event, task). Where it differs from §10.2 and §8.1:
 | D3  | Instance default for CalDAV (`calendar_caldav`)                                     | `allowed`, so team calendars can be connected without an extra step by the owner; switch per calendar stays explicit |
 | D4  | Meetings with only internal invitees: server-readable as today, or E2EE invitations | As today for now; E2EE invitations as a later issue                                                                  |
 | D5  | Read-only subscribe links with a secret in the URL                                  | Off by default, admin may allow                                                                                      |
-| D6  | Who edits an event in a team calendar                                               | Every member (requirement), with a per-calendar option "creator and admins only"                                     |
+| D6  | Who edits an event in a team calendar                                               | Every member (requirement), with a per-calendar option "creator and admins only" (§4.2b, built)                      |
 | D7  | Free/busy published to the server (§6.3)                                            | On by default (it powers "in a meeting" and "Find a time"); users exclude calendars and events                       |
 | D8  | Remove the CalCraft mirror without a transition (§6.4)                              | Yes; alpha, few users                                                                                                |
 | D9  | Meeting in a team calendar: preselect "Everyone in the space" as invitees (§6.2)    | Yes, removable; no per-member invitation push for space-wide meetings                                                |

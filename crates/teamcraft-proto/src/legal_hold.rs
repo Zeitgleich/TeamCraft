@@ -73,7 +73,10 @@ impl PersonLegalHold {
       ConversationKind::Dm | ConversationKind::Group => true,
       ConversationKind::Channel => self.scope != PersonHoldScope::Direct,
       // A space's members group holds no messages; calendar holds are #2555's.
-      ConversationKind::Meeting | ConversationKind::SpaceMembers | ConversationKind::Unknown(_) => false,
+      ConversationKind::Meeting
+      | ConversationKind::SpaceMembers
+      | ConversationKind::WorkspaceMembers
+      | ConversationKind::Unknown(_) => false,
     };
     is_kind_covered && people.contains(&self.user_id)
   }

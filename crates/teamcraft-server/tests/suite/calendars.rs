@@ -71,6 +71,137 @@ mod roles {
     app.stop().await;
   }
 
+  /// docs/calendar.md §4.2a: workspace owners and admins create whole-team calendars, every member
+  /// (in a space or not) reads and writes them, only owners and admins manage them, guests never
+  /// reach them, and the limit holds.
+  #[tokio::test]
+  async fn whole_team_calendars_are_the_workspace_admins_and_every_members() {
+    let app = app!(|settings| settings.limits.max_workspace_calendars = 2);
+    let scene = scene(&app).await;
+    let path = "/workspace/calendars";
+    for user in [&scene.carol, &scene.gina, &scene.eve] {
+      assert_eq!(
+        app.post(user, path, team_body("X")).await.status,
+        StatusCode::FORBIDDEN,
+        "{}",
+        user.username
+      );
+    }
+    let mut ids = Vec::new();
+    for (user, name) in [(&scene.alice, "Vacation"), (&scene.bob, "Holidays")] {
+      let mut body = team_body(name);
+      body["edit_rule"] = json!("creator_and_admins");
+      let reply = app.post(user, path, body).await;
+      assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+      assert_eq!(reply.body["kind"], "workspace");
+      assert_eq!(reply.body["edit_rule"], "creator_and_admins");
+      assert!(reply.body.get("space_id").is_none());
+      assert!(
+        reply.body["conversation_id"].is_string(),
+        "linked to the members group"
+      );
+      ids.push(reply.id());
+    }
+    let full = app.post(&scene.alice, path, team_body("Third")).await;
+    assert_eq!(full.status, StatusCode::CONFLICT, "{}", full.body);
+    let calendar = ids[0].clone();
+
+    let listed = |reply: &Reply| {
+      reply.body["calendars"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|entry| entry["id"] == calendar.as_str())
+    };
+    for (user, expected) in [
+      (&scene.alice, true),
+      (&scene.carol, true),
+      (&scene.eve, true),
+      (&scene.bob, true),
+      (&scene.gina, false),
+    ] {
+      assert_eq!(
+        listed(&app.get(user, "/me/calendars").await),
+        expected,
+        "{}",
+        user.username
+      );
+    }
+    let objects = format!("/calendars/{calendar}/objects/{EVENT_A}");
+    let eve_device = register_device(&app, &scene.eve).await;
+    let written = app
+      .put(&scene.eve, &objects, sealed_put(&eve_device, 0, b"one"))
+      .await;
+    assert_eq!(written.status, StatusCode::OK, "{}", written.body);
+    let gina_device = register_device(&app, &scene.gina).await;
+    assert_eq!(
+      app
+        .put(&scene.gina, &objects, sealed_put(&gina_device, 1, b"x"))
+        .await
+        .status,
+      StatusCode::NOT_FOUND
+    );
+
+    let manage = format!("/calendars/{calendar}");
+    let rename = json!({"expected_version": 1, "details": {"form": "plain", "name": "Leave"}});
+    assert_eq!(
+      app.patch(&scene.carol, &manage, rename.clone()).await.status,
+      StatusCode::FORBIDDEN
+    );
+    // The edit rule changes only with a new anchor.
+    let rule_alone = json!({"expected_version": 1, "edit_rule": "everyone"});
+    assert_eq!(
+      app.patch(&scene.alice, &manage, rule_alone).await.status,
+      StatusCode::BAD_REQUEST
+    );
+    let renamed = app.patch(&scene.bob, &manage, rename).await;
+    assert_eq!(renamed.status, StatusCode::OK, "{}", renamed.body);
+    assert_eq!(
+      app.delete(&scene.eve, &manage).await.status,
+      StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+      app.delete(&scene.alice, &manage).await.status,
+      StatusCode::NO_CONTENT
+    );
+    app.stop().await;
+  }
+
+  /// The workspace's one members group: every member account, no guest; asked again, the same.
+  #[tokio::test]
+  async fn the_workspace_has_one_members_group_of_its_member_accounts() {
+    let app = app!();
+    let scene = scene(&app).await;
+    assert_eq!(
+      app
+        .put(&scene.gina, "/workspace/members-group", json!({}))
+        .await
+        .status,
+      StatusCode::FORBIDDEN
+    );
+    let made = app.put(&scene.carol, "/workspace/members-group", json!({})).await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+    assert_eq!(made.body["is_new"], true);
+    let again = app.put(&scene.eve, "/workspace/members-group", json!({})).await;
+    assert_eq!(again.body["conversation_id"], made.body["conversation_id"]);
+    assert!(again.body.get("is_new").is_none());
+    let group = made.body["conversation_id"].as_str().unwrap().to_owned();
+    let members: Vec<String> = teamcraft_db::testing::sqlx::query_scalar::<_, i64>(
+      teamcraft_db::testing::sqlx::AssertSqlSafe(format!(
+        "SELECT u.id FROM memberships m JOIN users u ON u.id = m.user_id
+         WHERE m.conversation_id = {group} AND u.kind = 'guest'"
+      )),
+    )
+    .fetch_all(app.sql_pool())
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|id| id.to_string())
+    .collect();
+    assert!(members.is_empty(), "no guest in the group");
+    app.stop().await;
+  }
+
   #[tokio::test]
   async fn only_non_guest_members_of_the_space_read_and_write_a_team_calendar() {
     let app = app!();

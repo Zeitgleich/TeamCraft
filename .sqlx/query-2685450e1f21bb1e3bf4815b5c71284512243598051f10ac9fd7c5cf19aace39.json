@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO calendars\n         (id, kind, owner_user_id, space_id, conversation_id, protection, name, color, details_key_id,\n          details_epoch, details_ciphertext, anchor, is_default, created_by)\n       VALUES ($1, $2, $3, $4,\n         -- A team calendar is sealed under the space's members group (docs/calendar.md §5.2).\n         (SELECT c.id FROM conversations c\n          WHERE c.space_id = $4 AND c.kind = 'space_members' AND c.deleted_at IS NULL),\n         $5, $6, $7, $8, $9, $10, $11, $12, $13)\n       RETURNING id, kind, owner_user_id, space_id, conversation_id, protection, protection_counter, protection_record, name, color, details_key_id,\n         details_epoch, details_ciphertext, anchor, is_default, archived_at, version, change_seq, pruned_seq,\n         object_count, created_at",
+  "query": "SELECT id, kind, owner_user_id, space_id, conversation_id, protection, protection_counter, protection_record, name, color, details_key_id,\n         details_epoch, details_ciphertext, anchor, edit_rule, is_default, archived_at, version, change_seq, pruned_seq,\n         object_count, created_at\n       FROM calendars WHERE id = $1",
   "describe": {
     "columns": [
       {
@@ -159,6 +159,17 @@
       },
       {
         "ordinal": 14,
+        "name": "edit_rule",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "calendars",
+            "name": "edit_rule"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
         "name": "is_default",
         "type_info": "Bool",
         "origin": {
@@ -169,7 +180,7 @@
         }
       },
       {
-        "ordinal": 15,
+        "ordinal": 16,
         "name": "archived_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -180,7 +191,7 @@
         }
       },
       {
-        "ordinal": 16,
+        "ordinal": 17,
         "name": "version",
         "type_info": "Int8",
         "origin": {
@@ -191,7 +202,7 @@
         }
       },
       {
-        "ordinal": 17,
+        "ordinal": 18,
         "name": "change_seq",
         "type_info": "Int8",
         "origin": {
@@ -202,7 +213,7 @@
         }
       },
       {
-        "ordinal": 18,
+        "ordinal": 19,
         "name": "pruned_seq",
         "type_info": "Int8",
         "origin": {
@@ -213,7 +224,7 @@
         }
       },
       {
-        "ordinal": 19,
+        "ordinal": 20,
         "name": "object_count",
         "type_info": "Int4",
         "origin": {
@@ -224,7 +235,7 @@
         }
       },
       {
-        "ordinal": 20,
+        "ordinal": 21,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -237,18 +248,6 @@
     ],
     "parameters": {
       "Left": [
-        "Int8",
-        "Text",
-        "Int8",
-        "Int8",
-        "Text",
-        "Text",
-        "Text",
-        "Bytea",
-        "Int8",
-        "Bytea",
-        "Bytea",
-        "Bool",
         "Int8"
       ]
     },
@@ -268,6 +267,7 @@
       true,
       true,
       false,
+      false,
       true,
       false,
       false,
@@ -276,5 +276,5 @@
       false
     ]
   },
-  "hash": "597ef943032921f821f5de4e22f5ee549a184f8c0bf04c847ed9941cb32df0c3"
+  "hash": "2685450e1f21bb1e3bf4815b5c71284512243598051f10ac9fd7c5cf19aace39"
 }

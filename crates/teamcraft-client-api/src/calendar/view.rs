@@ -42,6 +42,9 @@ pub struct CalendarView {
   /// Rename, recolour, archive, delete, protection: space admins for team calendars, the owner for
   /// personal ones. A hint; the server checks again.
   pub can_manage: bool,
+  /// Who edits an event of a team or whole-team calendar, as its verified anchor says (D6).
+  #[serde(default)]
+  pub edit_rule: teamcraft_proto::CalendarEditRule,
   /// Entries can be written (not archived).
   pub can_write: bool,
   pub sync: CalendarSyncState,
@@ -94,7 +97,11 @@ pub enum EntryChange {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CalendarScope {
   Personal,
-  Team { space_id: SpaceId },
+  Team {
+    space_id: SpaceId,
+  },
+  /// A whole-team calendar of the workspace (docs/calendar.md §4.2a).
+  Workspace,
 }
 
 /// What the server can read (docs/calendar.md §5.1): the lock badge and the confirmation.
@@ -552,6 +559,10 @@ pub struct CalendarChanges {
   pub color: ColorChange,
   #[serde(rename = "is_archived", default, skip_serializing_if = "Option::is_none")]
   pub maybe_is_archived: Option<bool>,
+  /// Who edits an event of a team or whole-team calendar (docs/calendar.md §4.2b, D6): signed in
+  /// a new anchor version.
+  #[serde(rename = "edit_rule", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_edit_rule: Option<teamcraft_proto::CalendarEditRule>,
 }
 
 /// What happens to a calendar's colour.
@@ -607,6 +618,17 @@ pub enum CalendarCommand {
     name: String,
     #[serde(rename = "color", default, skip_serializing_if = "Option::is_none")]
     maybe_color: Option<String>,
+    /// Who edits an event (docs/calendar.md §4.2b); every member by default.
+    #[serde(default)]
+    edit_rule: teamcraft_proto::CalendarEditRule,
+  },
+  /// A whole-team calendar (docs/calendar.md §4.2a): workspace owners and admins.
+  CreateWorkspaceCalendar {
+    name: String,
+    #[serde(rename = "color", default, skip_serializing_if = "Option::is_none")]
+    maybe_color: Option<String>,
+    #[serde(default)]
+    edit_rule: teamcraft_proto::CalendarEditRule,
   },
   ChangeCalendar {
     calendar: CalendarId,

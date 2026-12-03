@@ -22,7 +22,7 @@ use super::rejoin::{SignedRejoinRequest, VerifiedRejoinRequest};
 use super::strict_ready::{SignedStrictReady, StrictReady};
 use super::{CIPHERSUITE, GroupMember, MlsError, credential, leaf_capabilities, validate_key_package};
 use crate::calendar::{
-  CALENDAR_PROTECTION_AAD_MAGIC, CALENDAR_PROTECTIONS_EXTENSION_TYPE, CalendarProtection,
+  CALENDAR_PROTECTION_AAD_MAGIC, CALENDAR_PROTECTIONS_EXTENSION_TYPE, CalendarProtection, CalendarScope,
   SignedTeamProtectionChange, TeamCalendarProtections,
 };
 use crate::channel_anchor::{
@@ -237,7 +237,10 @@ impl ConversationGroup {
     // A space's members group also requires the team calendars' protections (openmls takes a
     // context extension only if the requirement lists it), so its every leaf can follow them.
     let mut required = vec![ExtensionType::Unknown(CHANNEL_ANCHOR_EXTENSION_TYPE)];
-    if matches!(anchor.founding().kind, AnchorKind::SpaceMembers { .. }) {
+    if matches!(
+      anchor.founding().kind,
+      AnchorKind::SpaceMembers { .. } | AnchorKind::WorkspaceMembers
+    ) {
       required.push(ExtensionType::Unknown(CALENDAR_PROTECTIONS_EXTENSION_TYPE));
     }
     let extensions = Extensions::from_vec(vec![
@@ -1373,15 +1376,16 @@ impl ConversationGroup {
     directory: &impl IdentityDirectory,
     authority: &impl MembershipAuthority,
   ) -> Result<TeamCalendarProtections, MlsError> {
-    let space_id = match self.current_anchor()?.founding().kind {
-      AnchorKind::SpaceMembers { space_id } => space_id,
+    let scope = match self.current_anchor()?.founding().kind {
+      AnchorKind::SpaceMembers { space_id } => CalendarScope::Space { space_id },
+      AnchorKind::WorkspaceMembers => CalendarScope::Workspace,
       AnchorKind::Channel | AnchorKind::MeetingChat { .. } => return Err(MlsError::NotSpaceMembers),
     };
     let change = signed.unverified();
     let current = self.calendar_protections()?;
-    current.check_change(change, self.conversation_id, space_id, self.epoch())?;
+    current.check_change(change, self.conversation_id, scope, self.epoch())?;
     let signer = signed.verify(directory)?.user_id();
-    match authority.space_admin(signer, space_id, change.roster_version) {
+    match authority.calendar_admin(signer, scope, change.roster_version) {
       Standing::Confirmed => {},
       Standing::Unknown => return Err(MlsError::CalendarRosterNeeded(signer)),
       Standing::Refused => return Err(MlsError::CalendarProtectionRefused(signer)),

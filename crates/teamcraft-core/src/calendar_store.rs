@@ -34,9 +34,9 @@ use teamcraft_client_api::calendar::view::{
   WriteFailure, WriteState, draft_of, recurrence_key, show_as_view,
 };
 use teamcraft_proto::{
-  Base64Bytes, CalendarDetails, CalendarEntryKind, CalendarEventId, CalendarId, CalendarKind,
-  CalendarOccurrenceKey, CalendarPayload, CalendarProtection, CalendarResponse, CalendarSyncToken, DeviceId,
-  UserId,
+  Base64Bytes, CalendarDetails, CalendarEditRule, CalendarEntryKind, CalendarEventId, CalendarId,
+  CalendarKind, CalendarOccurrenceKey, CalendarPayload, CalendarProtection, CalendarResponse,
+  CalendarSyncToken, DeviceId, UserId,
 };
 
 use crate::account_data::{AccountData, CalendarReminderNote};
@@ -104,6 +104,14 @@ pub struct StoredCalendar {
   /// A team calendar's highest verified anchor version this device saw: a lower one is refused.
   #[serde(rename = "anchor_version", default, skip_serializing_if = "Option::is_none")]
   pub maybe_anchor_version: Option<u64>,
+  /// Who edits an event, as the verified anchor says (team and whole-team calendars, D6).
+  #[serde(default)]
+  pub edit_rule: CalendarEditRule,
+  /// Under [`CalendarEditRule::CreatorAndAdmins`]: who this device's user is and whether the
+  /// verified roster makes them a workspace owner or admin, noted when the list is read, so the
+  /// screens offer editing only where the members would take it (docs/calendar.md §4.2b).
+  #[serde(rename = "editor", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_editor: Option<CalendarEditor>,
   /// A team calendar whose members group this device isn't in yet ("waiting for access").
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   pub is_waiting_for_access: bool,
@@ -118,6 +126,13 @@ pub struct StoredCalendar {
     skip_serializing_if = "Option::is_none"
   )]
   pub maybe_protection_notice: Option<ProtectionNoticeView>,
+}
+
+/// This device's user as an editor of a calendar with an edit rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CalendarEditor {
+  pub user: UserId,
+  pub is_admin: bool,
 }
 
 /// A personal calendar's name and colour, opened from its sealed details.
@@ -286,9 +301,23 @@ impl StoredCalendar {
       maybe_kept_from_ms: None,
       maybe_opened_details: None,
       maybe_anchor_version: None,
+      edit_rule: CalendarEditRule::Everyone,
+      maybe_editor: None,
       is_waiting_for_access: false,
       is_reading_news: false,
       maybe_protection_notice: None,
+    }
+  }
+
+  /// Whether this device's user may write a revision of an entry `maybe_creator` created: always
+  /// unless the calendar's edit rule says "creator and admins" (docs/calendar.md §4.2b).
+  pub fn may_edit(&self, maybe_creator: Option<UserId>) -> bool {
+    match (&self.edit_rule, self.maybe_editor) {
+      (CalendarEditRule::CreatorAndAdmins, Some(editor)) => {
+        editor.is_admin || maybe_creator.is_none_or(|creator| creator == editor.user)
+      },
+      // Not judged yet: the members judge on read anyway.
+      _ => true,
     }
   }
 
@@ -622,9 +651,10 @@ pub fn calendar_views(store: &impl LocalStore) -> Result<Vec<CalendarView>, Core
       );
       CalendarView {
         id,
-        scope: match calendar.server.maybe_space_id {
-          Some(space_id) => CalendarScope::Team { space_id },
-          None => CalendarScope::Personal,
+        scope: match (&calendar.server.kind, calendar.server.maybe_space_id) {
+          (CalendarKind::Workspace, _) => CalendarScope::Workspace,
+          (_, Some(space_id)) => CalendarScope::Team { space_id },
+          (_, None) => CalendarScope::Personal,
         },
         name: calendar.name(),
         maybe_color: look
@@ -635,6 +665,7 @@ pub fn calendar_views(store: &impl LocalStore) -> Result<Vec<CalendarView>, Core
         is_archived: calendar.server.is_archived,
         is_hidden: look.is_some_and(|look| look.is_hidden),
         can_manage: calendar.server.can_manage || calendar.server.kind == CalendarKind::Personal,
+        edit_rule: calendar.edit_rule.clone(),
         can_write: !calendar.server.is_archived,
         sync: if calendar.has_failed {
           CalendarSyncState::Failed
@@ -650,11 +681,12 @@ pub fn calendar_views(store: &impl LocalStore) -> Result<Vec<CalendarView>, Core
       }
     })
     .collect();
-  // The default calendar first, then personal ones, then team calendars, each by name.
+  // The default calendar first, then personal ones, then team and whole-team calendars, each by
+  // name.
   views.sort_by_key(|view| {
     (
       !view.is_default,
-      matches!(view.scope, CalendarScope::Team { .. }),
+      view.scope != CalendarScope::Personal,
       view.name.to_lowercase(),
       view.id,
     )
@@ -852,7 +884,14 @@ pub fn entry_details(
     write_state: shown.write_state.clone(),
     author: shown.author,
     maybe_writer: shown.maybe_writer,
-    can_edit: !calendar.server.is_archived,
+    can_edit: !calendar.server.is_archived
+      && calendar.may_edit(
+        event
+          .maybe_series
+          .as_ref()
+          .map_or(&shown.entry, |series| &series.entry)
+          .maybe_created_by(),
+      ),
   }))
 }
 
@@ -929,7 +968,7 @@ pub fn next_reminders(
   let settings = settings(&data);
   let mut held: Vec<(CalendarId, String, CalendarEntry, Vec<CalendarEntry>, bool)> = Vec::new();
   for calendar in shown_calendars(store, &settings, &[])? {
-    let is_team = calendar.server.kind == CalendarKind::Team;
+    let is_team = calendar.server.kind.is_group();
     for event in event_objects(store, calendar.server.id)? {
       let Some(series) = event.maybe_series else {
         continue;
@@ -1515,6 +1554,7 @@ mod tests {
       protection_counter: 0,
       maybe_protection_record: None,
       maybe_space_id: None,
+      edit_rule: teamcraft_proto::CalendarEditRule::Everyone,
       maybe_conversation_id: None,
       details: CalendarDetails::Plain {
         name: String::new(),

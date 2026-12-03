@@ -2,7 +2,9 @@
 //! calendar protection changes as group context extensions commits.
 
 use super::*;
-use crate::calendar::{CaldavPolicy, CalendarProtection, HeldCaldavPolicy, TeamProtectionChange};
+use crate::calendar::{
+  CaldavPolicy, CalendarProtection, CalendarScope, HeldCaldavPolicy, TeamProtectionChange,
+};
 use crate::channel_anchor::{
   AnchorExpectation, AnchorKind, ChannelAnchor, ExpectedKind, Founding, Judged, Standing,
 };
@@ -41,6 +43,87 @@ fn the_anchor_names_the_space_and_verifies_only_for_it() {
       world
         .carol_group
         .verified_anchor(&expected, &world.directory, &world.authority)
+        .is_err()
+    );
+  }
+}
+
+#[test]
+fn the_workspace_members_anchor_names_no_space() {
+  let world = SpaceWorld::with_scope(Some(CaldavPolicy::Allowed), CalendarScope::Workspace);
+  let expected = |kind| AnchorExpectation {
+    conversation_id: CONVERSATION,
+    kind,
+  };
+  assert!(
+    world
+      .carol_group
+      .verified_anchor(
+        &expected(ExpectedKind::WorkspaceMembers),
+        &world.directory,
+        &world.authority
+      )
+      .unwrap()
+      .is_some()
+  );
+  assert!(
+    world
+      .carol_group
+      .verified_anchor(
+        &expected(ExpectedKind::SpaceMembers { space_id: SPACE }),
+        &world.directory,
+        &world.authority
+      )
+      .is_err()
+  );
+  // A space's members group isn't the workspace's either.
+  let space = SpaceWorld::new(Some(CaldavPolicy::Allowed));
+  assert!(
+    space
+      .carol_group
+      .verified_anchor(
+        &expected(ExpectedKind::WorkspaceMembers),
+        &space.directory,
+        &space.authority
+      )
+      .is_err()
+  );
+}
+
+#[test]
+fn a_whole_team_switch_is_committed_only_for_the_workspace_scope() {
+  let mut world = SpaceWorld::with_scope(Some(CaldavPolicy::Allowed), CalendarScope::Workspace);
+  world.alice_commits(CalendarProtection::ServerReadable, 1);
+  assert_eq!(
+    world
+      .carol_group
+      .calendar_protections()
+      .unwrap()
+      .get(CALENDAR)
+      .protection,
+    CalendarProtection::ServerReadable
+  );
+  // A change naming a space doesn't go into the workspace's group, nor one by a plain member.
+  let wrong_scope = change(
+    CalendarProtection::Encrypted,
+    2,
+    world.alice_group.epoch(),
+    CalendarScope::Space { space_id: SPACE },
+  )
+  .sign(&world.alice.user.device, world.alice.user.certificate.clone())
+  .unwrap();
+  let by_member = world.carol_change(CalendarProtection::Encrypted, 2);
+  for signed in [wrong_scope, by_member] {
+    assert!(
+      world
+        .alice_group
+        .commit_calendar_protection(
+          &world.alice.provider,
+          &world.alice.user.device,
+          &signed,
+          &world.directory,
+          &world.authority,
+        )
         .is_err()
     );
   }
@@ -187,9 +270,14 @@ fn a_channel_group_takes_no_calendar_protection() {
     &anchor,
   )
   .unwrap();
-  let signed = change(CalendarProtection::ServerReadable, 1, group.epoch())
-    .sign(&alice.user.device, alice.user.certificate.clone())
-    .unwrap();
+  let signed = change(
+    CalendarProtection::ServerReadable,
+    1,
+    group.epoch(),
+    CalendarScope::Space { space_id: SPACE },
+  )
+  .sign(&alice.user.device, alice.user.certificate.clone())
+  .unwrap();
   assert!(matches!(
     group.commit_calendar_protection(
       &alice.provider,
@@ -332,6 +420,7 @@ fn a_change_is_judged_as_of_the_roster_version_it_names() {
 
 /// Alice (space admin) founded the space's members group and added Carol (a member).
 struct SpaceWorld {
+  scope: CalendarScope,
   alice: Client,
   carol: Client,
   directory: TestDirectory,
@@ -342,6 +431,11 @@ struct SpaceWorld {
 
 impl SpaceWorld {
   fn new(maybe_policy: Option<CaldavPolicy>) -> Self {
+    Self::with_scope(maybe_policy, CalendarScope::Space { space_id: SPACE })
+  }
+
+  /// A members group of `scope`: a space's, or the workspace's.
+  fn with_scope(maybe_policy: Option<CaldavPolicy>, scope: CalendarScope) -> Self {
     let alice = Client::new(ALICE);
     let carol = Client::new(CAROL);
     let directory = TestDirectory::with(&[&alice.user, &carol.user]);
@@ -353,7 +447,11 @@ impl SpaceWorld {
       roster_version: ROSTER_VERSION,
       maybe_demoted_at: None,
     };
-    let anchor = found(&alice, AnchorKind::SpaceMembers { space_id: SPACE });
+    let kind = match scope {
+      CalendarScope::Space { space_id } => AnchorKind::SpaceMembers { space_id },
+      CalendarScope::Workspace => AnchorKind::WorkspaceMembers,
+    };
+    let anchor = found(&alice, kind);
     let mut alice_group = ConversationGroup::create_anchored(
       &alice.provider,
       &alice.user.device,
@@ -384,6 +482,7 @@ impl SpaceWorld {
     )
     .unwrap();
     Self {
+      scope,
       alice,
       carol,
       directory,
@@ -410,13 +509,13 @@ impl SpaceWorld {
   }
 
   fn alice_change(&self, protection: CalendarProtection, counter: u64) -> SignedTeamProtectionChange {
-    change(protection, counter, self.alice_group.epoch())
+    change(protection, counter, self.alice_group.epoch(), self.scope)
       .sign(&self.alice.user.device, self.alice.user.certificate.clone())
       .unwrap()
   }
 
   fn carol_change(&self, protection: CalendarProtection, counter: u64) -> SignedTeamProtectionChange {
-    change(protection, counter, self.carol_group.epoch())
+    change(protection, counter, self.carol_group.epoch(), self.scope)
       .sign(&self.carol.user.device, self.carol.user.certificate.clone())
       .unwrap()
   }
@@ -505,14 +604,14 @@ impl MembershipAuthority for SpaceAuthority {
     Standing::Refused
   }
 
-  fn space_admin(&self, user_id: UserId, space_id: SpaceId, roster_version: u64) -> Standing {
+  fn calendar_admin(&self, user_id: UserId, _scope: CalendarScope, roster_version: u64) -> Standing {
     let was_admin_then = self.admins.contains(&user_id)
       && self
         .maybe_demoted_at
         .is_none_or(|demoted| roster_version < demoted);
     if self.is_unread || roster_version > self.roster_version {
       Standing::Unknown
-    } else if space_id == SPACE && was_admin_then {
+    } else if was_admin_then {
       Standing::Confirmed
     } else {
       Standing::Refused
@@ -527,10 +626,15 @@ impl MembershipAuthority for SpaceAuthority {
   }
 }
 
-fn change(protection: CalendarProtection, counter: u64, epoch: u64) -> TeamProtectionChange {
+fn change(
+  protection: CalendarProtection,
+  counter: u64,
+  epoch: u64,
+  scope: CalendarScope,
+) -> TeamProtectionChange {
   TeamProtectionChange {
     conversation_id: CONVERSATION,
-    space_id: SPACE,
+    scope,
     calendar_id: CALENDAR,
     protection,
     counter,
@@ -549,7 +653,10 @@ fn found(client: &Client, kind: AnchorKind) -> ChannelAnchor {
       kind,
       device_list_version: 1,
       signed_at_ms: 1_700_000_000_000,
-      maybe_space_id: Some(SPACE),
+      maybe_space_id: match kind {
+        AnchorKind::SpaceMembers { space_id } => Some(space_id),
+        _ => None,
+      },
       name: "",
     },
   )

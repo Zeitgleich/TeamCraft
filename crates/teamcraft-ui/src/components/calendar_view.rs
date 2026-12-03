@@ -994,6 +994,7 @@ pub fn calendar_label(state: AppState, i18n: I18n, calendar: &CalendarView) -> S
   };
   match calendar.scope {
     CalendarScope::Personal => name,
+    CalendarScope::Workspace => i18n.t_with("calendar-workspace-label", &[("name", &name)]),
     CalendarScope::Team { space_id } => {
       let maybe_space = state.read(|backend| backend.spaces().into_iter().find(|space| space.id == space_id));
       match maybe_space {

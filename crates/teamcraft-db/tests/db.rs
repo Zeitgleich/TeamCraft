@@ -1656,10 +1656,110 @@ mod calendars {
     ObjectWriteOutcome, StoredDetails,
   };
   use teamcraft_proto::{
-    Base64Bytes, CalendarEntryKind, CalendarEventId, CalendarProtection, DeviceId, SealedCalendarPayload,
+    Base64Bytes, CalendarDetails, CalendarEditRule, CalendarEntryKind, CalendarEventId, CalendarProtection,
+    DeviceId, SealedCalendarPayload,
   };
 
   use super::*;
+
+  /// docs/calendar.md §4.2a: the workspace's members group holds the member accounts, follows a
+  /// change to guest and back, links the whole-team calendars, and only members list them.
+  #[tokio::test]
+  async fn the_workspace_members_group_follows_the_member_accounts() {
+    let Some(test_db) = TestDatabase::create().await else {
+      return;
+    };
+    let db = &test_db.db;
+    let ids = SnowflakeGenerator::new(1).unwrap();
+    let alice = db
+      .upsert_oidc_user(&identity("a", "Alice"), ids.next_id().unwrap())
+      .await
+      .unwrap()
+      .id;
+    let bob = db
+      .upsert_oidc_user(&identity("b", "Bob"), ids.next_id().unwrap())
+      .await
+      .unwrap()
+      .id;
+    let new_calendar = |id, created_by| NewCalendar {
+      id,
+      scope: CalendarScope::Workspace,
+      protection: &CalendarProtection::Encrypted,
+      details: StoredDetails::Plain {
+        name: "Vacation",
+        maybe_color: None,
+      },
+      maybe_anchor: None,
+      edit_rule: &CalendarEditRule::CreatorAndAdmins,
+      is_default: false,
+      created_by,
+      maybe_idempotency_key: None,
+      max_calendars: 1,
+    };
+    let CreateCalendarOutcome::Created(calendar) = db
+      .create_calendar(&new_calendar(ids.next_id().unwrap(), alice))
+      .await
+      .unwrap()
+    else {
+      panic!("not created");
+    };
+    assert_eq!(calendar.scope, CalendarScope::Workspace);
+    assert_eq!(calendar.edit_rule, CalendarEditRule::CreatorAndAdmins);
+    assert_eq!(calendar.maybe_conversation_id, None);
+    assert!(matches!(
+      db.create_calendar(&new_calendar(ids.next_id().unwrap(), alice))
+        .await
+        .unwrap(),
+      CreateCalendarOutcome::LimitReached
+    ));
+
+    let group = db
+      .ensure_workspace_members_group(ids.next_id().unwrap())
+      .await
+      .unwrap();
+    assert!(group.is_new);
+    let again = db
+      .ensure_workspace_members_group(ids.next_id().unwrap())
+      .await
+      .unwrap();
+    assert_eq!((again.id, again.is_new), (group.id, false));
+    assert_eq!(db.workspace_members_group().await.unwrap(), Some(group.id));
+    let linked = db.get_calendar(calendar.id).await.unwrap().unwrap();
+    assert_eq!(linked.maybe_conversation_id, Some(group.id));
+    let mut members = db.conversation_member_ids(group.id).await.unwrap();
+    members.sort();
+    let mut both = vec![alice, bob];
+    both.sort();
+    assert_eq!(members, both);
+
+    // Bob is made a guest: out of the group and the list; a member again: back in.
+    db.set_user_oidc_role(bob, "guest", &UserKind::Guest)
+      .await
+      .unwrap();
+    assert_eq!(db.conversation_member_ids(group.id).await.unwrap(), vec![alice]);
+    assert!(db.list_calendars_for_user(bob).await.unwrap().is_empty());
+    assert_eq!(db.list_calendars_for_user(alice).await.unwrap().len(), 1);
+    db.set_user_oidc_role(bob, "member", &UserKind::Member)
+      .await
+      .unwrap();
+    assert_eq!(db.conversation_member_ids(group.id).await.unwrap().len(), 2);
+    // A later member account joins by itself.
+    let carol = db
+      .upsert_oidc_user(&identity("c", "Carol"), ids.next_id().unwrap())
+      .await
+      .unwrap()
+      .id;
+    assert!(
+      db.conversation_member_ids(group.id)
+        .await
+        .unwrap()
+        .contains(&carol)
+    );
+    assert!(matches!(
+      db.get_calendar(calendar.id).await.unwrap().unwrap().details,
+      CalendarDetails::Plain { .. }
+    ));
+  }
 
   /// docs/calendar.md §11: revisions come from the calendar's change number, a retried write
   /// changes nothing, and pruning tombstones raises the position below which tokens expire.
@@ -1688,6 +1788,7 @@ mod calendars {
         protection: &CalendarProtection::Encrypted,
         details: StoredDetails::Sealed(&sealed),
         maybe_anchor: None,
+        edit_rule: &CalendarEditRule::Everyone,
         is_default: true,
         created_by: user,
         maybe_idempotency_key: None,

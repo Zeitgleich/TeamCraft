@@ -1,5 +1,7 @@
 //! A space's members group (docs/calendar.md §5.2, e2ee.md §4.15): one anchored encryption group of
 //! the space's members who aren't guests, shared by all its team calendars. Never shown as a chat.
+//! The workspace's members group (§4.2a) is the same for the whole-team calendars: every member
+//! account, no space ([`MembersScope`]).
 //!
 //! - **Made** on the server by the first device that needs it ([`Client::ensure_space_members_group`]);
 //!   the device whose request made it founds the encryption group, anchored as the space's.
@@ -14,11 +16,13 @@
 
 use serde::{Deserialize, Serialize};
 use teamcraft_crypto::calendar::{
-  CalendarProtection, SignedTeamProtectionChange, SignerStanding, TeamCalendarProtections,
-  TeamProtectionChange,
+  CalendarProtection, CalendarScope as CalendarScopeCrypto, SignedTeamProtectionChange, SignerStanding,
+  TeamCalendarProtections, TeamProtectionChange,
 };
 use teamcraft_crypto::mls::{GroupMember, MembershipUpdate, MlsError};
-use teamcraft_proto::{CalendarId, ConversationId, ConversationKind, DeviceId, Id as _, SpaceId, UserId};
+use teamcraft_proto::{
+  CalendarId, ConversationId, ConversationKind, ConversationResponse, DeviceId, Id as _, SpaceId, UserId,
+};
 
 use super::Client;
 use super::member_device::GroupInfoOutcome;
@@ -30,6 +34,13 @@ use crate::store::{LocalStore, Table};
 
 /// Where this device notes the members' epochs of a space's members group, one record per group.
 const MEMBER_SPANS_PREFIX: &str = "space-members-spans/";
+
+/// Whose members group: a space's (team calendars) or the workspace's (whole-team calendars).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MembersScope {
+  Space(SpaceId),
+  Workspace,
+}
 
 /// What came of a team calendar protection commit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,12 +76,27 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   /// made it founds its encryption group, anchored as the space's (e2ee.md §4.15). Other devices
   /// join it with a self-add on their next sync. Refused for a guest.
   pub async fn ensure_space_members_group(&mut self, space: SpaceId) -> Result<ConversationId, CoreError> {
-    let answer = self.api.ensure_space_members_group(space).await?;
+    self.ensure_members_group(MembersScope::Space(space)).await
+  }
+
+  /// The workspace's members group (docs/calendar.md §4.2a), like
+  /// [`Self::ensure_space_members_group`]. Refused for a guest.
+  pub async fn ensure_workspace_members_group(&mut self) -> Result<ConversationId, CoreError> {
+    self.ensure_members_group(MembersScope::Workspace).await
+  }
+
+  /// The members group of `scope`, made on the server if missing, founded here if this request
+  /// made it.
+  pub async fn ensure_members_group(&mut self, scope: MembersScope) -> Result<ConversationId, CoreError> {
+    let answer = match scope {
+      MembersScope::Space(space) => self.api.ensure_space_members_group(space).await?,
+      MembersScope::Workspace => self.api.ensure_workspace_members_group().await?,
+    };
     let conversation = answer.conversation_id;
     let response = self.api.conversation(conversation).await?;
-    if response.kind != ConversationKind::SpaceMembers || response.maybe_space_id != Some(space) {
+    if MembersScope::of(&response) != Some(scope) {
       return Err(CoreError::InvalidRequest(
-        "the server named another conversation as the space's members group".into(),
+        "the server named another conversation as the members group".into(),
       ));
     }
     records::put_json(
@@ -80,7 +106,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       &response,
     )?;
     if answer.is_new && !self.has_group(conversation)? {
-      self.found_space_members_group(conversation, space).await?;
+      self.found_members_group(conversation, scope).await?;
     }
     Ok(conversation)
   }
@@ -96,7 +122,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     response: &teamcraft_proto::ConversationResponse,
   ) -> Result<bool, CoreError> {
     let conversation = response.id;
-    let Some(space) = response.maybe_space_id else {
+    let Some(scope) = MembersScope::of(response) else {
       return Ok(false);
     };
     if self.has_group(conversation)? {
@@ -120,8 +146,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     if is_founded || self.mls_server_epoch(conversation).await? > 0 {
       return Ok(false);
     }
-    tracing::info!(conversation_id = %conversation, "nobody founded the space's members group; founding it");
-    self.found_space_members_group(conversation, space).await
+    tracing::info!(conversation_id = %conversation, "nobody founded the members group; founding it");
+    self.found_members_group(conversation, scope).await
   }
 
   /// Founds the group, always anchored whatever the instance's minimum version (its context
@@ -129,13 +155,13 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   /// docs/calendar.md §5.1; no app from before calendars knows this kind), and publishes its group
   /// information at once: the first one the server keeps is the group. `false` if another device's
   /// came first (this one's is dropped).
-  async fn found_space_members_group(
+  async fn found_members_group(
     &mut self,
     conversation: ConversationId,
-    space: SpaceId,
+    scope: MembersScope,
   ) -> Result<bool, CoreError> {
     let list_version = self.own_device_list_version().await?;
-    let anchor = self.sign_space_members_founding(conversation, space, list_version)?;
+    let anchor = self.sign_members_founding(conversation, scope, list_version)?;
     self.found_group_anchored(conversation, Some(&anchor))?;
     if self.publish_group_info_if_missing(conversation).await? == GroupInfoOutcome::Superseded {
       self.drop_group(conversation)?;
@@ -164,13 +190,16 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
 
   /// The space's members group as this device knows it from its conversation list.
   pub fn space_members_group(&self, space: SpaceId) -> Result<Option<ConversationId>, CoreError> {
+    self.members_group(MembersScope::Space(space))
+  }
+
+  /// The members group of `scope` as this device knows it from its conversation list.
+  pub fn members_group(&self, scope: MembersScope) -> Result<Option<ConversationId>, CoreError> {
     Ok(
       self
         .cached_conversations()?
         .into_values()
-        .find(|conversation| {
-          conversation.kind == ConversationKind::SpaceMembers && conversation.maybe_space_id == Some(space)
-        })
+        .find(|conversation| MembersScope::of(conversation) == Some(scope))
         .map(|conversation| conversation.id),
     )
   }
@@ -192,7 +221,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   pub async fn commit_calendar_protection(
     &mut self,
     conversation: ConversationId,
-    space: SpaceId,
+    scope: MembersScope,
     calendar: CalendarId,
     protection: CalendarProtection,
   ) -> Result<ProtectionCommit, CoreError> {
@@ -208,7 +237,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         return Ok(ProtectionCommit::Unchanged);
       }
       let counter = current.counter.saturating_add(1);
-      let signed = self.sign_protection_change(conversation, space, calendar, protection, counter)?;
+      let signed = self.sign_protection_change(conversation, scope, calendar, protection, counter)?;
       let users = self
         .group_or_error(conversation)?
         .members()?
@@ -457,16 +486,17 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     )
   }
 
+  /// Whether the conversation is a members group (a space's or the workspace's).
   fn is_space_members_group(&self, conversation: ConversationId) -> Result<bool, CoreError> {
     let maybe_known: Option<teamcraft_proto::ConversationResponse> =
       records::get_json(&self.store, Table::Conversations, &conversation.to_string())?;
-    Ok(maybe_known.is_some_and(|known| known.kind == ConversationKind::SpaceMembers))
+    Ok(maybe_known.is_some_and(|known| MembersScope::of(&known).is_some()))
   }
 
   fn sign_protection_change(
     &mut self,
     conversation: ConversationId,
-    space: SpaceId,
+    scope: MembersScope,
     calendar: CalendarId,
     protection: CalendarProtection,
     counter: u64,
@@ -476,7 +506,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     Ok(
       TeamProtectionChange {
         conversation_id: convert::conversation(conversation),
-        space_id: convert::space(space),
+        scope: scope.crypto(),
         calendar_id: convert::calendar(calendar),
         protection,
         counter,
@@ -567,5 +597,35 @@ pub fn pending_space_member_removals_in(
   match maybe_group {
     Some(group) => super::group_health::leftover_users_in(store, group.id),
     None => Ok(Vec::new()),
+  }
+}
+
+impl MembersScope {
+  /// The scope of a members group as the server lists it; `None` for another conversation.
+  pub fn of(conversation: &ConversationResponse) -> Option<Self> {
+    match (&conversation.kind, conversation.maybe_space_id) {
+      (ConversationKind::SpaceMembers, Some(space)) => Some(Self::Space(space)),
+      (ConversationKind::WorkspaceMembers, None) => Some(Self::Workspace),
+      _ => None,
+    }
+  }
+
+  /// The members group a team or whole-team calendar is sealed in; `None` for a personal one.
+  pub fn of_calendar(calendar: &teamcraft_proto::CalendarResponse) -> Option<Self> {
+    match (&calendar.kind, calendar.maybe_space_id) {
+      (teamcraft_proto::CalendarKind::Team, Some(space)) => Some(Self::Space(space)),
+      (teamcraft_proto::CalendarKind::Workspace, None) => Some(Self::Workspace),
+      _ => None,
+    }
+  }
+
+  /// What the group's anchor and the calendars' anchors and protection changes name.
+  pub fn crypto(self) -> CalendarScopeCrypto {
+    match self {
+      Self::Space(space) => CalendarScopeCrypto::Space {
+        space_id: convert::space(space),
+      },
+      Self::Workspace => CalendarScopeCrypto::Workspace,
+    }
   }
 }

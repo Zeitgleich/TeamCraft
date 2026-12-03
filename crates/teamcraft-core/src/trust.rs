@@ -393,10 +393,10 @@ impl MembershipAuthority for WorkspaceAuthority {
   /// Judged as of `roster_version`, the one the change names: on that roster by the admins it
   /// lists, on a newer one by the tenures recorded (an admin demoted since still counts for what
   /// they signed before), never on an older one (`Unknown`: read the roster first).
-  fn space_admin(
+  fn calendar_admin(
     &self,
     user_id: crypto::UserId,
-    _space_id: crypto::SpaceId,
+    _scope: teamcraft_crypto::calendar::CalendarScope,
     roster_version: u64,
   ) -> Standing {
     let Some(roster) = self.maybe_roster.filter(|roster| roster.is_fresh) else {
@@ -534,17 +534,49 @@ mod tests {
       })
       .with_admin_tenures(&history);
     let (current, demoted) = (convert::user(current), convert::user(demoted));
-    assert_eq!(authority.space_admin(demoted, space, 4), Standing::Confirmed);
-    assert_eq!(authority.space_admin(demoted, space, 5), Standing::Refused);
-    assert_eq!(authority.space_admin(current, space, 5), Standing::Confirmed);
-    assert_eq!(authority.space_admin(current, space, 6), Standing::Unknown);
+    assert_eq!(
+      authority.calendar_admin(
+        demoted,
+        teamcraft_crypto::calendar::CalendarScope::Space { space_id: space },
+        4
+      ),
+      Standing::Confirmed
+    );
+    assert_eq!(
+      authority.calendar_admin(
+        demoted,
+        teamcraft_crypto::calendar::CalendarScope::Space { space_id: space },
+        5
+      ),
+      Standing::Refused
+    );
+    assert_eq!(
+      authority.calendar_admin(
+        current,
+        teamcraft_crypto::calendar::CalendarScope::Space { space_id: space },
+        5
+      ),
+      Standing::Confirmed
+    );
+    assert_eq!(
+      authority.calendar_admin(
+        current,
+        teamcraft_crypto::calendar::CalendarScope::Space { space_id: space },
+        6
+      ),
+      Standing::Unknown
+    );
     let partial = AdminHistory {
       is_complete: false,
       ..history
     };
     let authority = authority.with_admin_tenures(&partial);
     assert_eq!(
-      authority.space_admin(crypto::UserId::new(3), space, 4),
+      authority.calendar_admin(
+        crypto::UserId::new(3),
+        teamcraft_crypto::calendar::CalendarScope::Space { space_id: space },
+        4
+      ),
       Standing::Unknown
     );
   }

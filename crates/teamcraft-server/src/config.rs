@@ -405,6 +405,8 @@ pub struct LimitsConfig {
   pub max_personal_calendars: u32,
   /// Team calendars one space may have (docs/calendar.md §4.2).
   pub max_team_calendars_per_space: u32,
+  /// Whole-team calendars of the workspace (docs/calendar.md §4.2a).
+  pub max_workspace_calendars: u32,
   /// Live objects (events, tasks, overrides) one calendar may hold.
   pub max_events_per_calendar: u32,
   /// Largest calendar object: its ciphertext or iCalendar text.
@@ -1939,6 +1941,7 @@ impl Default for LimitsConfig {
       max_motion_part_bytes: teamcraft_proto::DEFAULT_MAX_MOTION_BYTES,
       max_personal_calendars: teamcraft_proto::DEFAULT_MAX_PERSONAL_CALENDARS,
       max_team_calendars_per_space: teamcraft_proto::DEFAULT_MAX_TEAM_CALENDARS_PER_SPACE,
+      max_workspace_calendars: teamcraft_proto::DEFAULT_MAX_WORKSPACE_CALENDARS,
       max_events_per_calendar: teamcraft_proto::DEFAULT_MAX_EVENTS_PER_CALENDAR,
       max_calendar_payload_bytes: teamcraft_proto::DEFAULT_MAX_CALENDAR_PAYLOAD_BYTES,
       calendar_tombstone_retention_days: teamcraft_proto::DEFAULT_CALENDAR_TOMBSTONE_RETENTION_DAYS,

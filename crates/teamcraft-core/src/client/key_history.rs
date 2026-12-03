@@ -618,7 +618,10 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
 
   /// The epochs a content key of the conversation's group was the current key in, as this device
   /// noted them (for judging team calendar writers, e2ee.md §4.15): from the first epoch it had
-  /// the key to the first epoch of a key it noted later. `None` for a key it can't place.
+  /// the key to the first epoch of a key it noted later. A key it already had when it joined (the
+  /// history shared with a joiner) may be older than the join: it counts from epoch 0, so a joiner
+  /// reads what was written before it came (docs/calendar.md §4.2, "History for joiners"). `None`
+  /// for a key it can't place.
   #[cfg(feature = "ui")]
   pub(crate) fn key_epoch_span(
     &self,
@@ -626,14 +629,19 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     key: ContentKeyId,
   ) -> Result<Option<teamcraft_crypto::calendar::KeyEpochs>, CoreError> {
     let history = self.key_history(conversation)?;
-    let Some(introduced) = history.key_epochs.get(&key_hex(key)).copied() else {
+    let Some(noted) = history.key_epochs.get(&key_hex(key)).copied() else {
       return Ok(None);
     };
+    let joined = self
+      .groups
+      .get(&conversation)
+      .map_or(0, |group| group.joined_epoch());
+    let introduced = if noted <= joined { 0 } else { noted };
     let maybe_replaced = history
       .key_epochs
       .values()
       .copied()
-      .filter(|epoch| *epoch > introduced)
+      .filter(|epoch| *epoch > noted)
       .min();
     Ok(Some(teamcraft_crypto::calendar::KeyEpochs {
       introduced_epoch: introduced,

@@ -5913,7 +5913,9 @@ the same envelope in the deleted state with an empty body: a signed tombstone.
   only after the writer's removal is at most `StaleKey`, whatever position it claims. A writer this
   device never saw in the group (one who left before it joined), or a key whose epochs it doesn't
   know, makes the object `UnverifiableAuthor`: shown with "author no longer verifiable", never
-  dropped, as the signature still proves which device wrote it. Personal calendars
+  dropped, as the signature still proves which device wrote it. A key the reading device already
+  held when it joined (shared with the history) counts from epoch 0, since it may be older than the
+  join: otherwise a joiner refused everything written in the group's first epochs. Personal calendars
   (`judge_personal_writer`): a device on the owner's signed device list; an unlisted one is refused, a
   revoked one follows the same rules as a removed member's.
 
@@ -5938,6 +5940,22 @@ can't judge it gets `CalendarRosterNeeded` / `CalendarPolicyNeeded`, not a refus
 back like a strict channel's member that can't judge (§4.6.2), since the commit can't be processed
 twice. Plaintext goes to the server only while the context says `server_readable` **and** the policy in
 force allows it.
+
+**Whole-team calendars** (calendar.md §4.2a). Kind `workspace`, sealed and signed exactly like team
+calendars, in the instance's one members group: a conversation of kind `workspace_members` without a
+space, anchored as `AnchorKind::WorkspaceMembers`. Its members are the workspace's non-guest members;
+joiners self-add with full history and are committed only for users the signed roster vouches for,
+leavers and new guests are removed by owners' and admins' devices in the leaver run. A calendar's
+anchor names the scope (`Space(space)` or `Workspace`) instead of only a space; for `Workspace` the
+reader requires its signer to be an owner or admin of the verified roster (the roster carries
+workspace roles). Protection changes in that group follow the team rules
+(workspace owner or admin, policy).
+
+**Edit rule** (calendar.md §4.2b, D6). The anchor also carries the calendar's edit rule (`everyone` or
+`creator_and_admins`), so changing it is a signed re-anchoring. Every entry names its creator inside the
+sealed, signed payload; under `creator_and_admins` a reader refuses a revision whose writer is neither
+that creator nor an owner or admin of its verified roster, and one that changes the creator it first
+saw.
 
 **Who confirms a switch** (calendar.md §5.1). Only the device that makes it; the others apply it with
 a quiet line in the calendar (`CalendarView.protection_notice`: the new state and, for a team calendar,

@@ -6,22 +6,26 @@
 //!   whose anchor verifies against what the server lists, signed by a member the roster vouches
 //!   for, and never at a lower version than they saw: the server can't invent, move or rename one.
 //!   A crash between the creation and the anchor is finished by the creator's device later
-//!   (the pending record).
+//!   (the pending record). A whole-team calendar's anchor names the workspace instead of a space
+//!   and must be signed by a workspace owner or admin (docs/calendar.md §4.2a); every anchor
+//!   carries the calendar's edit rule (§4.2b), so it changes only with a new version.
 //! - **Details.** A personal calendar is created with an empty plain name and then gets its name
 //!   and colour sealed under its own key ring.
 
 use rand_core::OsRng;
 use serde::{Deserialize, Serialize};
 use teamcraft_crypto::calendar::{
-  DeviceListing, SealedObject, SignedTeamCalendarAnchor, TeamCalendarProperties, calendar_details_writer,
-  check_details_version, open_calendar_details, seal_calendar_details, team_calendar_name_hash,
+  CalendarEditRule as CalendarEditRuleCrypto, DeviceListing, SealedObject, SignedTeamCalendarAnchor,
+  TeamCalendarProperties, calendar_details_writer, check_details_version, open_calendar_details,
+  seal_calendar_details, team_calendar_name_hash,
 };
 use teamcraft_crypto::content_key::ContentKeyId;
 use teamcraft_proto::{
-  Base64Bytes, CalendarDetails, CalendarId, CalendarResponse, SealedCalendarPayload, UpdateCalendarRequest,
+  Base64Bytes, CalendarDetails, CalendarEditRule, CalendarId, CalendarResponse, SealedCalendarPayload,
+  UpdateCalendarRequest,
 };
 
-use super::Client;
+use super::{Client, MembersScope};
 use crate::api::ServerApi;
 use crate::calendar_store::OpenedDetails;
 use crate::convert;
@@ -35,8 +39,11 @@ const PENDING_ANCHOR_PREFIX: &str = "team-calendar-anchor/";
 /// How a team calendar's anchor was judged.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AnchorVerdict {
-  /// Verified at this version.
-  Verified { version: u64 },
+  /// Verified at this version, with the edit rule it signs.
+  Verified {
+    version: u64,
+    edit_rule: CalendarEditRule,
+  },
   /// No anchor, or one that doesn't verify (yet): the calendar isn't shown.
   Refused(String),
 }
@@ -77,19 +84,24 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     &self,
     calendar: &CalendarResponse,
     name: &str,
+    edit_rule: &CalendarEditRule,
     version: u64,
   ) -> Result<Base64Bytes, CoreError> {
-    let (Some(space), Some(group)) = (calendar.maybe_space_id, calendar.maybe_conversation_id) else {
+    let (Some(scope), Some(group)) = (
+      MembersScope::of_calendar(calendar),
+      calendar.maybe_conversation_id,
+    ) else {
       return Err(CoreError::InvalidRequest(
-        "a team calendar without a space or members group can't be anchored".into(),
+        "a team calendar without a scope or members group can't be anchored".into(),
       ));
     };
     let anchor = SignedTeamCalendarAnchor::sign(
       TeamCalendarProperties {
         calendar_id: convert::calendar(calendar.id),
-        space_id: convert::space(space),
+        scope: scope.crypto(),
         conversation_id: convert::conversation(group),
         name_hash: team_calendar_name_hash(name),
+        edit_rule: edit_rule_crypto(edit_rule)?,
         version,
       },
       u64::try_from(self.now_ms()).unwrap_or(0),
@@ -117,8 +129,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       Ok(anchor) => anchor,
       Err(error) => return Ok(AnchorVerdict::Refused(error.to_string())),
     };
-    let Some(space) = calendar.maybe_space_id else {
-      return Ok(AnchorVerdict::Refused("a team calendar without a space".into()));
+    let Some(scope) = MembersScope::of_calendar(calendar) else {
+      return Ok(AnchorVerdict::Refused("a team calendar without a scope".into()));
     };
     let name = match &calendar.details {
       CalendarDetails::Plain { name, .. } => name.clone(),
@@ -139,15 +151,23 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     };
     if let Err(error) = verified.properties.check(
       convert::calendar(calendar.id),
-      convert::space(space),
+      scope.crypto(),
       calendar.maybe_conversation_id.map(convert::conversation),
       &name,
     ) {
       return Ok(AnchorVerdict::Refused(error.to_string()));
     }
-    if !self.workspace()?.vouches_for_member(signer) {
+    let workspace = self.workspace()?;
+    if !workspace.vouches_for_member(signer) {
       return Ok(AnchorVerdict::Refused(
         "signed by somebody the roster doesn't vouch for".into(),
+      ));
+    }
+    // A whole-team calendar is the workspace admins' (docs/calendar.md §4.2a): the signed roster
+    // carries that role, unlike a space admin's.
+    if scope == MembersScope::Workspace && !workspace.is_admin(signer) {
+      return Ok(AnchorVerdict::Refused(
+        "a whole-team calendar signed by somebody who isn't a workspace owner or admin".into(),
       ));
     }
     if maybe_floor.is_some_and(|floor| claimed.version < floor) {
@@ -157,6 +177,10 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     }
     Ok(AnchorVerdict::Verified {
       version: claimed.version,
+      edit_rule: match claimed.edit_rule {
+        CalendarEditRuleCrypto::Everyone => CalendarEditRule::Everyone,
+        CalendarEditRuleCrypto::CreatorAndAdmins => CalendarEditRule::CreatorAndAdmins,
+      },
     })
   }
 
@@ -185,7 +209,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     let request = UpdateCalendarRequest {
       expected_version: calendar.version,
       maybe_details: None,
-      maybe_anchor: Some(self.sign_team_anchor(&calendar, &name, 1)?),
+      maybe_anchor: Some(self.sign_team_anchor(&calendar, &name, &calendar.edit_rule, 1)?),
+      maybe_edit_rule: None,
       maybe_is_archived: None,
     };
     let anchored = self.api.update_calendar(calendar.id, &request).await?;
@@ -284,4 +309,13 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
 
 fn pending_key(calendar: CalendarId) -> String {
   format!("{PENDING_ANCHOR_PREFIX}{calendar}")
+}
+
+/// The anchor's form of an edit rule; one this version doesn't know isn't signed.
+pub(super) fn edit_rule_crypto(rule: &CalendarEditRule) -> Result<CalendarEditRuleCrypto, CoreError> {
+  match rule {
+    CalendarEditRule::Everyone => Ok(CalendarEditRuleCrypto::Everyone),
+    CalendarEditRule::CreatorAndAdmins => Ok(CalendarEditRuleCrypto::CreatorAndAdmins),
+    CalendarEditRule::Unknown(other) => Err(CoreError::InvalidRequest(format!("unknown edit rule {other}"))),
+  }
 }

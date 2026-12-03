@@ -273,6 +273,8 @@ max_motion_part_bytes = 16777216
 # calendar again). Admins can change all five in the admin console (Settings > Limits).
 max_personal_calendars = 10
 max_team_calendars_per_space = 20
+# Whole-team calendars of the workspace (0 to 1000, docs/calendar.md §4.2a).
+max_workspace_calendars = 20
 max_events_per_calendar = 50000
 max_calendar_payload_bytes = 65536
 calendar_tombstone_retention_days = 90
