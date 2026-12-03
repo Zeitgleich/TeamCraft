@@ -10,7 +10,7 @@
 
 use serde_json::json;
 use teamcraft_db::{
-  CalendarChanges, CalendarScope, CreateCalendarOutcome, NewCalendar, ObjectChange, ObjectPayload,
+  CalendarChanges, CalendarScope, CreateCalendarOutcome, Created, NewCalendar, ObjectChange, ObjectPayload,
   ObjectWrite, ObjectWriteOutcome, ProtectionOutcome, ProtectionSwitch, StoredCalendar, StoredCalendarObject,
   StoredDetails, UpdateCalendarOutcome,
 };
@@ -18,12 +18,12 @@ use teamcraft_proto::{
   Base64Bytes, CalendarChangesQuery, CalendarChangesResponse, CalendarDetails, CalendarEntryKind,
   CalendarEventId, CalendarId, CalendarKind, CalendarObjectResponse, CalendarObjectWriteResponse,
   CalendarOccurrenceKey, CalendarPayload, CalendarProtection, CalendarResponse, CalendarSyncToken,
-  CreatePersonalCalendarRequest, CreateTeamCalendarRequest, DEFAULT_CALENDAR_PAGE_SIZE,
+  ConversationId, CreatePersonalCalendarRequest, CreateTeamCalendarRequest, DEFAULT_CALENDAR_PAGE_SIZE,
   DeleteCalendarObjectRequest, DeviceId, GatewayEvent, ListCalendarObjectsQuery, ListCalendarObjectsResponse,
   ListCalendarsResponse, MAX_CALENDAR_ANCHOR_BYTES, MAX_CALENDAR_PAGE_SIZE,
   MAX_CALENDAR_PROTECTION_RECORD_BYTES, MAX_SEALED_CALENDAR_DETAILS_BYTES, Permission,
-  PutCalendarObjectRequest, SealedCalendarPayload, SetCalendarProtectionRequest, SpaceId, SpaceRole,
-  UpdateCalendarRequest, UserId, UserKind, is_brand_hex_color,
+  PutCalendarObjectRequest, SealedCalendarPayload, SetCalendarProtectionRequest, SpaceId,
+  SpaceMembersGroupResponse, SpaceRole, UpdateCalendarRequest, UserId, UserKind, is_brand_hex_color,
 };
 use time::OffsetDateTime;
 
@@ -93,6 +93,54 @@ pub async fn create_personal_calendar(
   created(state, caller, outcome, "calendars", max_calendars).await
 }
 
+/// The space's members group (docs/calendar.md §5.2), made now if missing, for a member of the
+/// space who isn't a guest: a device that needs it for a team calendar or a space-wide meeting
+/// founds its encryption group. Making it links the space's team calendars to it and tells their
+/// readers.
+pub async fn ensure_space_members_group(
+  state: &AppState,
+  caller: &AuthenticatedUser,
+  space: SpaceId,
+) -> Result<SpaceMembersGroupResponse, ApiError> {
+  load_space(state, caller, space).await?;
+  let is_member = matches!(
+    state.database.space_role(space, caller.user.id).await?,
+    Some(SpaceRole::Member | SpaceRole::SpaceAdmin)
+  );
+  if is_guest(caller) || !is_member {
+    return Err(ApiError::Forbidden(
+      "only the space's members have its members group".into(),
+    ));
+  }
+  let created = ensure_group(state, space).await?;
+  Ok(SpaceMembersGroupResponse {
+    conversation_id: created.id,
+    is_new: created.is_new,
+  })
+}
+
+/// Makes the space's members group if it is missing; a new one is announced to its members, and the
+/// team calendars it was linked to to their readers.
+async fn ensure_group(state: &AppState, space: SpaceId) -> Result<Created<ConversationId>, ApiError> {
+  let created = state
+    .database
+    .ensure_space_members_group(space, state.next_id()?)
+    .await?;
+  if created.is_new {
+    let members = state.database.conversation_member_ids(created.id).await?;
+    state.hub.publish(
+      members,
+      &GatewayEvent::ConversationUpdate {
+        conversation_id: created.id,
+      },
+    );
+    for calendar in state.database.list_team_calendars(space).await? {
+      announce(state, &calendar).await?;
+    }
+  }
+  Ok(created)
+}
+
 /// Creates a team calendar in a space: space admins and server admins (`manage_space_properties`).
 pub async fn create_team_calendar(
   state: &AppState,
@@ -122,6 +170,8 @@ pub async fn create_team_calendar(
   validate_channel_name(&request.name, limits.max_name_length)?;
   check_color(request.maybe_color.as_deref())?;
   check_anchor(request.maybe_anchor.as_ref().map(|anchor| anchor.as_slice()))?;
+  // Its encryption group: the space's one members group, linked at creation (docs/calendar.md §5.2).
+  ensure_group(state, space).await?;
   let id: CalendarId = state.next_id()?;
   let outcome = state
     .database

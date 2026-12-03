@@ -60,6 +60,7 @@ mod server_settings;
 mod share_link;
 mod snowflake;
 mod space;
+mod space_members_group;
 mod status;
 mod sticker_packs;
 mod storage_cleanup;

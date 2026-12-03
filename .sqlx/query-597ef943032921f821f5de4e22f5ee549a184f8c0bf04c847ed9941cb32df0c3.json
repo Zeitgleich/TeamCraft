@@ -1,0 +1,280 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO calendars\n         (id, kind, owner_user_id, space_id, conversation_id, protection, name, color, details_key_id,\n          details_epoch, details_ciphertext, anchor, is_default, created_by)\n       VALUES ($1, $2, $3, $4,\n         -- A team calendar is sealed under the space's members group (docs/calendar.md §5.2).\n         (SELECT c.id FROM conversations c\n          WHERE c.space_id = $4 AND c.kind = 'space_members' AND c.deleted_at IS NULL),\n         $5, $6, $7, $8, $9, $10, $11, $12, $13)\n       RETURNING id, kind, owner_user_id, space_id, conversation_id, protection, protection_counter, protection_record, name, color, details_key_id,\n         details_epoch, details_ciphertext, anchor, is_default, archived_at, version, change_seq, pruned_seq,\n         object_count, created_at",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "calendars",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "calendars",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "owner_user_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "calendars",
+            "name": "owner_user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "space_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "calendars",
+            "name": "space_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "conversation_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "calendars",
+            "name": "conversation_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "protection",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "calendars",
+            "name": "protection"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "protection_counter",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "calendars",
+            "name": "protection_counter"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "protection_record",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "calendars",
+            "name": "protection_record"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "calendars",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "color",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "calendars",
+            "name": "color"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "details_key_id",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "calendars",
+            "name": "details_key_id"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "details_epoch",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "calendars",
+            "name": "details_epoch"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "details_ciphertext",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "calendars",
+            "name": "details_ciphertext"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "anchor",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "calendars",
+            "name": "anchor"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "is_default",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "calendars",
+            "name": "is_default"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "archived_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "calendars",
+            "name": "archived_at"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "version",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "calendars",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "ordinal": 17,
+        "name": "change_seq",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "calendars",
+            "name": "change_seq"
+          }
+        }
+      },
+      {
+        "ordinal": 18,
+        "name": "pruned_seq",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "calendars",
+            "name": "pruned_seq"
+          }
+        }
+      },
+      {
+        "ordinal": 19,
+        "name": "object_count",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "calendars",
+            "name": "object_count"
+          }
+        }
+      },
+      {
+        "ordinal": 20,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "calendars",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Int8",
+        "Int8",
+        "Text",
+        "Text",
+        "Text",
+        "Bytea",
+        "Int8",
+        "Bytea",
+        "Bytea",
+        "Bool",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "597ef943032921f821f5de4e22f5ee549a184f8c0bf04c847ed9941cb32df0c3"
+}

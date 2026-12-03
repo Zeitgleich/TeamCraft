@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO calendars\n         (id, kind, owner_user_id, space_id, protection, name, color, details_key_id, details_epoch,\n          details_ciphertext, anchor, is_default, created_by)\n       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)\n       RETURNING id, kind, owner_user_id, space_id, conversation_id, protection, protection_counter, protection_record, name, color, details_key_id,\n         details_epoch, details_ciphertext, anchor, is_default, archived_at, version, change_seq, pruned_seq,\n         object_count, created_at",
+  "query": "SELECT id, kind, owner_user_id, space_id, conversation_id, protection, protection_counter, protection_record, name, color, details_key_id,\n         details_epoch, details_ciphertext, anchor, is_default, archived_at, version, change_seq, pruned_seq,\n         object_count, created_at\n       FROM calendars\n       WHERE space_id = $1\n       ORDER BY id",
   "describe": {
     "columns": [
       {
@@ -237,18 +237,6 @@
     ],
     "parameters": {
       "Left": [
-        "Int8",
-        "Text",
-        "Int8",
-        "Int8",
-        "Text",
-        "Text",
-        "Text",
-        "Bytea",
-        "Int8",
-        "Bytea",
-        "Bytea",
-        "Bool",
         "Int8"
       ]
     },
@@ -276,5 +264,5 @@
       false
     ]
   },
-  "hash": "68bce2f053b579bf7dd98d620c8999ea1df861fd34909f1112dab5cfc3a70bb1"
+  "hash": "b4005c7f85d79e43fcaa1de615c8a367adcd3fce7d78c45f357f610a1ef70a4b"
 }

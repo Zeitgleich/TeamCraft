@@ -602,6 +602,78 @@ mod sync {
   }
 }
 
+mod members_group {
+  use super::*;
+
+  /// docs/calendar.md §5.2: one members group per space, made on first need, holding the space's
+  /// members who aren't guests (also later ones), linked to its team calendars.
+  #[tokio::test]
+  async fn the_space_has_one_members_group_of_its_non_guest_members() {
+    let app = app!();
+    let scene = scene(&app).await;
+    let path = format!("/spaces/{}/members-group", scene.space);
+    for user in [&scene.gina, &scene.bob] {
+      let reply = app.put(user, &path, json!({})).await;
+      assert!(
+        matches!(reply.status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND),
+        "{}: {}",
+        user.username,
+        reply.status
+      );
+    }
+    let calendar = team_calendar(&app, &scene, "encrypted").await;
+    let made = app.put(&scene.carol, &path, json!({})).await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+    assert!(made.body.get("is_new").is_none(), "the team calendar made it");
+    let group = made.body["conversation_id"].as_str().unwrap().to_owned();
+    let listed = app.get(&scene.carol, "/me/calendars").await;
+    let entry = listed.body["calendars"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .find(|entry| entry["id"] == calendar.as_str())
+      .unwrap()
+      .clone();
+    assert_eq!(entry["conversation_id"], group.as_str());
+
+    let members = |reply: &Reply| -> Vec<String> {
+      reply.body["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|member| member["user"]["username"].as_str().unwrap().to_owned())
+        .collect()
+    };
+    let before = members(
+      &app
+        .get(&scene.alice, &format!("/conversations/{group}/members"))
+        .await,
+    );
+    assert!(before.contains(&"carol".to_owned()) && !before.contains(&"gina".to_owned()));
+
+    // A later member joins it; a member made a guest leaves it.
+    let eve_id = user_id(&app, &scene.eve).await;
+    add_space_member(&app, &scene.alice, &scene.space, &eve_id, "member").await;
+    let carol_id = user_id(&app, &scene.carol).await;
+    let demoted = app
+      .patch(
+        &scene.alice,
+        &format!("/spaces/{}/members/{carol_id}", scene.space),
+        json!({"role": "guest"}),
+      )
+      .await;
+    assert!(demoted.status.is_success(), "{}", demoted.body);
+    let after = members(
+      &app
+        .get(&scene.alice, &format!("/conversations/{group}/members"))
+        .await,
+    );
+    assert!(after.contains(&"eve".to_owned()), "{after:?}");
+    assert!(!after.contains(&"carol".to_owned()), "{after:?}");
+    app.stop().await;
+  }
+}
+
 async fn scene(app: &TestApp) -> Scene {
   let (alice, carol, gina, eve, bob) = (owner(), member("carol"), guest("gina"), member("eve"), admin());
   let space = create_space(app, &alice, "Team", "invite_only").await;

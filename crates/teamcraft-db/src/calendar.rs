@@ -340,9 +340,13 @@ impl Database {
     let row = sqlx::query_as!(
       CalendarRow,
       "INSERT INTO calendars
-         (id, kind, owner_user_id, space_id, protection, name, color, details_key_id, details_epoch,
-          details_ciphertext, anchor, is_default, created_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+         (id, kind, owner_user_id, space_id, conversation_id, protection, name, color, details_key_id,
+          details_epoch, details_ciphertext, anchor, is_default, created_by)
+       VALUES ($1, $2, $3, $4,
+         -- A team calendar is sealed under the space's members group (docs/calendar.md §5.2).
+         (SELECT c.id FROM conversations c
+          WHERE c.space_id = $4 AND c.kind = 'space_members' AND c.deleted_at IS NULL),
+         $5, $6, $7, $8, $9, $10, $11, $12, $13)
        RETURNING id, kind, owner_user_id, space_id, conversation_id, protection, protection_counter, protection_record, name, color, details_key_id,
          details_epoch, details_ciphertext, anchor, is_default, archived_at, version, change_seq, pruned_seq,
          object_count, created_at",
@@ -382,6 +386,23 @@ impl Database {
 
   /// The user's personal calendars and the team calendars of the spaces they belong to as more
   /// than a guest, oldest first. Bounded by the limits per user and per space.
+  /// The team calendars of a space.
+  pub async fn list_team_calendars(&self, space: SpaceId) -> Result<Vec<StoredCalendar>, DbError> {
+    let rows = sqlx::query_as!(
+      CalendarRow,
+      "SELECT id, kind, owner_user_id, space_id, conversation_id, protection, protection_counter, protection_record, name, color, details_key_id,
+         details_epoch, details_ciphertext, anchor, is_default, archived_at, version, change_seq, pruned_seq,
+         object_count, created_at
+       FROM calendars
+       WHERE space_id = $1
+       ORDER BY id",
+      to_db(space),
+    )
+    .fetch_all(self.pool())
+    .await?;
+    rows.into_iter().map(stored_calendar).collect()
+  }
+
   pub async fn list_calendars_for_user(&self, user: UserId) -> Result<Vec<StoredCalendar>, DbError> {
     let rows = sqlx::query_as!(
       CalendarRow,

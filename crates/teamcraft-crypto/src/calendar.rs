@@ -302,7 +302,9 @@ pub enum CalendarCryptoError {
 }
 
 /// Seals a live object (an event or task series, or an override) with the ring's current key and
-/// signs it with `signer`, which must be `writer`.
+/// signs it with `signer`, which must be `writer`. Every argument is a separate part of the
+/// associated data the caller decides; a struct around them would only rename them.
+#[allow(clippy::too_many_arguments)]
 pub fn seal_object(
   key: SealingKey<'_>,
   address: &ObjectAddress,

@@ -182,8 +182,8 @@ its whole output against an allow-list. **No user, conversation or device IDs, n
 no error texts.**
 
 - `route_class`, server: `admin`, `attachments`, `auth`, `calls`, `conversations`, `devices`, `e2ee`,
-  `gateway`, `health`, `internal`, `meetings`, `messages`, `other`, `public`, `spaces`, `sync`, `users`,
-  `web` (everything outside `/api/`). Bridge: `health`, `hooks`, `ingest`, `other`.
+  `gateway`, `health`, `internal`, `meetings` (meetings and calendars), `messages`, `other`, `public`,
+  `spaces`, `sync`, `users`, `web` (everything outside `/api/`). Bridge: `health`, `hooks`, `ingest`, `other`.
 - `status`: `1xx` (WebSocket upgrades), `2xx`, `3xx`, `4xx` without 429, `429`, `5xx`.
 - `provider`: `apns`, `fcm`, `unifiedpush`, `webpush`.
 - `transport`, SFU: `quic`, `fallback` (the WebSocket fallback). `family`: `ipv4`, `ipv6`; an

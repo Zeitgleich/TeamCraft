@@ -238,6 +238,18 @@ pub struct CreateTeamCalendarRequest {
   pub maybe_idempotency_key: Option<IdempotencyKey>,
 }
 
+/// `PUT /api/v1/spaces/{id}/members-group`: the space's one `space_members` group, made now if it
+/// doesn't exist yet (with every member of the space who isn't a guest), and linked to the space's
+/// team calendars (docs/calendar.md §5.2). A device that finds no encryption group in it founds one,
+/// anchored as the space's members group (e2ee.md §4.15).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SpaceMembersGroupResponse {
+  pub conversation_id: ConversationId,
+  /// Made by this request: nobody founded its encryption group yet.
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub is_new: bool,
+}
+
 /// `PATCH /api/v1/calendars/{id}`: only the fields that are present change.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct UpdateCalendarRequest {

@@ -676,6 +676,21 @@ pub const DEFAULT_LEAVER_GRACE_MINUTES: u32 = 60;
 pub const MAX_LEAVER_GRACE_MINUTES: u32 = 43_200;
 /// How many leavers one device removes on its own per 24 hours in a new workspace.
 pub const DEFAULT_LEAVER_MAX_PER_DAY: u32 = 10;
+wire_enum! {
+  /// The instance rule for CalDAV access to calendars (docs/calendar.md §5.1, D3). An app that
+  /// doesn't know the value treats it as `forbidden`. `allowed` when absent.
+  #[derive(Default)]
+  pub enum CalendarCaldavPolicy {
+    /// No calendar may be made server-readable.
+    Forbidden => "forbidden",
+    /// Personal and team calendars may be, each by its own signed decision.
+    #[default]
+    Allowed => "allowed",
+    /// Only team calendars may be.
+    TeamCalendarsOnly => "team_calendars_only",
+  }
+}
+
 /// The most a workspace may let one device remove on its own per 24 hours.
 pub const MAX_LEAVER_MAX_PER_DAY: u32 = 1_000;
 
@@ -881,6 +896,10 @@ pub struct WorkspacePolicy {
   /// Direct media in 1:1 calls (ARCHITECTURE.md §6.7, #127); between members when absent.
   #[serde(default)]
   pub direct_media: crate::DirectMediaPolicy,
+  /// Which calendars may be made readable by the server for CalDAV (docs/calendar.md §5.1, D3);
+  /// allowed when absent. Member apps check it before they accept a team calendar's switch.
+  #[serde(default)]
+  pub calendar_caldav: CalendarCaldavPolicy,
   /// How the admin roster follows the identity provider (e2ee.md §3.1.3). Absent means automatic.
   /// A policy that doesn't name it doesn't change it: an older owner's app re-signs without it, so
   /// clients keep the last one they verified. Boxed: every client future that holds a policy holds this.
@@ -1112,6 +1131,7 @@ impl Default for WorkspacePolicy {
       bug_reports: BugReportPolicy::default(),
       leavers: LeaverPolicy::default(),
       direct_media: crate::DirectMediaPolicy::default(),
+      calendar_caldav: CalendarCaldavPolicy::default(),
     }
   }
 }

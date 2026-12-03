@@ -13,6 +13,7 @@ pub(super) fn routes() -> OpenApiRouter<AppState> {
       handlers::create_personal_calendar_handler
     ))
     .routes(routes!(handlers::create_team_calendar_handler))
+    .routes(routes!(handlers::ensure_space_members_group_handler))
     .routes(routes!(
       handlers::update_calendar_handler,
       handlers::delete_calendar_handler
