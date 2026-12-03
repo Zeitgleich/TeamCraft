@@ -130,6 +130,8 @@ fun CalendarDrawer(
         }
       }
       HorizontalDivider(Modifier.padding(vertical = Spacing.s))
+      ColleaguesDrawerSection(viewModel, maybeSettings)
+      HorizontalDivider(Modifier.padding(vertical = Spacing.s))
       TextButton(onClick = { maybeConnecting = "" }, modifier = Modifier.padding(horizontal = Spacing.l)) {
         Text(stringResource(R.string.calendar_connect_entry))
       }

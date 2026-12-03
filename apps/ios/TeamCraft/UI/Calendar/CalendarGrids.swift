@@ -15,11 +15,20 @@ struct DayGrid: View {
   let workStartMinute: Int
   let workEndMinute: Int
   let actions: CalendarActions
+  /// Colleagues' calendars (§6.3): columns of their own in the day view, under the events otherwise.
+  var colleagues: ColleagueCalendars?
+  var names: [String: String] = [:]
+  var isDayView = false
+
+  /// The people with a column of their own (day view only).
+  private var people: [ShownColleague] { isDayView ? (colleagues?.shown ?? []) : [] }
 
   var body: some View {
     VStack(spacing: 0) {
-      DayHeadings(shownDays: shownDays, days: days, openDay: actions.openDay)
-      AllDayRow(shownDays: shownDays, maybeRange: maybeRange, calendars: calendars, actions: actions)
+      DayHeadings(shownDays: shownDays, days: days, openDay: actions.openDay, people: people, names: names)
+      AllDayRow(
+        shownDays: shownDays, maybeRange: maybeRange, calendars: calendars, actions: actions,
+        extraColumns: people.count)
       Divider()
       ScrollViewReader { proxy in
         ScrollView(.vertical) {
@@ -29,7 +38,14 @@ struct DayGrid: View {
               DayColumnView(
                 day: day, maybeColumn: maybeRange?.column(WireDates.dayText(day, zone: days.calendar.timeZone)),
                 maybeRange: maybeRange, calendars: calendars, days: days, workStartMinute: workStartMinute,
-                workEndMinute: workEndMinute, actions: actions)
+                workEndMinute: workEndMinute, actions: actions, overlay: isDayView ? nil : colleagues, names: names)
+            }
+            if let day = shownDays.first {
+              ForEach(people) { entry in
+                ColleagueDayColumn(
+                  person: entry.person, day: WireDates.dayText(day, zone: days.calendar.timeZone),
+                  name: names[entry.person.userId])
+              }
             }
           }
         }
@@ -53,6 +69,9 @@ private struct DayHeadings: View {
   let shownDays: [Date]
   let days: CalendarDays
   let openDay: (Date) -> Void
+  /// The colleagues with a column of their own (day view).
+  var people: [ShownColleague] = []
+  var names: [String: String] = [:]
 
   var body: some View {
     HStack(spacing: 0) {
@@ -78,6 +97,9 @@ private struct DayHeadings: View {
         .accessibilityLabel(Text(day.formatted(date: .complete, time: .omitted)))
         .accessibilityAddTraits(isToday ? .isSelected : [])
       }
+      ForEach(people) { entry in
+        ColleagueHead(person: entry.person, name: names[entry.person.userId])
+      }
     }
   }
 }
@@ -88,6 +110,8 @@ private struct AllDayRow: View {
   let maybeRange: CalendarRange?
   let calendars: [String: CalendarInfo]
   let actions: CalendarActions
+  /// Empty columns after the days: the colleagues' columns of the day view.
+  var extraColumns = 0
 
   var body: some View {
     let columns = shownDays.map { day in
@@ -106,6 +130,7 @@ private struct AllDayRow: View {
           .frame(maxWidth: .infinity, alignment: .top)
           .padding(.horizontal, 1)
         }
+        ForEach(0..<extraColumns, id: \.self) { _ in Color.clear.frame(maxWidth: .infinity, maxHeight: 1) }
       }
       .padding(.bottom, 4)
     }
@@ -145,11 +170,21 @@ private struct DayColumnView: View {
   let workStartMinute: Int
   let workEndMinute: Int
   let actions: CalendarActions
+  var overlay: ColleagueCalendars?
+  var names: [String: String] = [:]
 
   var body: some View {
     GeometryReader { geometry in
       ZStack(alignment: .topLeading) {
         HourSlots(day: day, days: days, workStartMinute: workStartMinute, workEndMinute: workEndMinute, actions: actions)
+        if let overlay {
+          // Colleagues' busy times under the user's events; they take no taps (§6.3).
+          ForEach(overlay.overlayBlocks(WireDates.dayText(day, zone: days.calendar.timeZone)), id: \.self) { block in
+            if let person = overlay.people[safe: block.person] {
+              BusyBlockView(block: block, person: person, name: names[person.userId], width: geometry.size.width, isStrong: false)
+            }
+          }
+        }
         ForEach(placements, id: \.occurrence) { placement in
           if let occurrence = maybeRange?.occurrence(placement.occurrence) {
             let width = geometry.size.width / CGFloat(max(placement.columns, 1))
@@ -277,6 +312,8 @@ struct MonthGrid: View {
   let days: CalendarDays
   let isWide: Bool
   let actions: CalendarActions
+  var colleagues: ColleagueCalendars?
+  var names: [String: String] = [:]
 
   var body: some View {
     let occurrences = (maybeRange?.occurrences ?? []).filter { !$0.isCancelled }
@@ -296,7 +333,7 @@ struct MonthGrid: View {
         MonthWeek(
           week: Array(shownDays.dropFirst(week * 7).prefix(7)), maybeRow: maybeRange?.weeks?[safe: week], month: month,
           maybeRange: maybeRange, occurrences: occurrences, calendars: calendars, days: days, isWide: isWide,
-          actions: actions)
+          actions: actions, colleagues: colleagues, names: names)
       }
     }
   }
@@ -313,6 +350,8 @@ private struct MonthWeek: View {
   let days: CalendarDays
   let isWide: Bool
   let actions: CalendarActions
+  var colleagues: ColleagueCalendars?
+  var names: [String: String] = [:]
 
   private static let chipHeight: CGFloat = 18
 
@@ -325,7 +364,7 @@ private struct MonthWeek: View {
             MonthDay(
               day: day, isInMonth: days.calendar.component(.month, from: day) == month,
               occurrences: occurrences.filter { $0.covers(day, days) }, calendars: calendars, days: days,
-              showsDots: !isWide, openDay: actions.openDay)
+              showsDots: !isWide, openDay: actions.openDay, colleagues: colleagues, names: names)
           }
         }
         if isWide, let row = maybeRow {
@@ -353,9 +392,12 @@ private struct MonthDay: View {
   let days: CalendarDays
   let showsDots: Bool
   let openDay: (Date) -> Void
+  var colleagues: ColleagueCalendars?
+  var names: [String: String] = [:]
 
   var body: some View {
     let isToday = days.calendar.isDateInToday(day)
+    let busy = colleagues?.overlayBlocks(WireDates.dayText(day, zone: days.calendar.timeZone)) ?? []
     Button { openDay(day) } label: {
       VStack(spacing: 3) {
         Text(day.formatted(.dateTime.day()))
@@ -363,6 +405,9 @@ private struct MonthDay: View {
           .foregroundStyle(isToday ? Theme.onAccent : (isInMonth ? Theme.text : Theme.textMuted.opacity(0.6)))
           .frame(width: 26, height: 26)
           .background { if isToday { Circle().fill(Theme.accent) } }
+        if let colleagues, !busy.isEmpty {
+          ColleagueMonthMarks(colleagues: colleagues, blocks: busy)
+        }
         if showsDots && !occurrences.isEmpty {
           HStack(spacing: 2) {
             ForEach(occurrences.prefix(3)) { occurrence in
@@ -383,7 +428,8 @@ private struct MonthDay: View {
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(
       Text(
-        "calendar_month_day \(day.formatted(date: .complete, time: .omitted)) \(occurrences.count)"))
+        "calendar_month_day \(day.formatted(date: .complete, time: .omitted)) \(occurrences.count)")
+        + Text(verbatim: busyText(busy)))
     .accessibilityAddTraits(.isButton)
   }
 }
@@ -433,4 +479,127 @@ private struct MoreCounts: View {
 
 extension Array {
   subscript(safe index: Int) -> Element? { indices.contains(index) ? self[index] : nil }
+}
+
+// MARK: - Colleagues' calendars (docs/calendar.md §6.3)
+
+/// The head of a person's column in the day view: their name next to a dot in their colour.
+private struct ColleagueHead: View {
+  let person: ColleagueCalendar
+  let name: String?
+
+  var body: some View {
+    HStack(spacing: 4) {
+      Circle().fill(calendarColor(person.color) ?? Theme.accent).frame(width: 8, height: 8)
+      Text(verbatim: name ?? String(localized: "calendar_notice_someone"))
+        .font(.app(.caption2))
+        .lineLimit(1)
+    }
+    .frame(maxWidth: .infinity)
+    .padding(.vertical, 4)
+  }
+}
+
+/// One person's own column of `day` (day view): their busy blocks, read out with the count.
+private struct ColleagueDayColumn: View {
+  let person: ColleagueCalendar
+  let day: String
+  let name: String?
+
+  var body: some View {
+    let blocks = person.blocks(day)
+    GeometryReader { geometry in
+      ZStack(alignment: .topLeading) {
+        ForEach(blocks, id: \.self) { block in
+          BusyBlockView(block: block, person: person, name: name, width: geometry.size.width, isStrong: true)
+        }
+      }
+    }
+    .frame(height: hourHeight * 24)
+    .frame(maxWidth: .infinity)
+    .overlay(alignment: .leading) { Rectangle().fill(Theme.border).frame(width: 0.5) }
+    .accessibilityElement(children: .contain)
+    .accessibilityLabel(Text("calendar_colleague_day \(name ?? String(localized: "calendar_notice_someone")) \(blocks.count)"))
+  }
+}
+
+/// A busy block placed like an event, in the person's colour: lighter and outlined when tentative,
+/// stronger when out of office. Takes no taps; read out as "Anna: busy, 10:00 to 11:00".
+private struct BusyBlockView: View {
+  let block: ColleagueBlock
+  let person: ColleagueCalendar
+  let name: String?
+  let width: CGFloat
+  let isStrong: Bool
+
+  var body: some View {
+    let color = calendarColor(person.color) ?? Theme.accent
+    let columnWidth = width / CGFloat(max(block.columns, 1))
+    let height = max(6, hourHeight * CGFloat(block.endMinute - block.startMinute) / 60)
+    RoundedRectangle(cornerRadius: 4)
+      .fill(color.opacity(opacity))
+      .overlay {
+        if block.kind == "tentative" { RoundedRectangle(cornerRadius: 4).strokeBorder(color.opacity(0.5), lineWidth: 1) }
+      }
+      .overlay(alignment: .leading) { Rectangle().fill(color).frame(width: 3) }
+      .clipShape(RoundedRectangle(cornerRadius: 4))
+      .frame(width: columnWidth * CGFloat(max(block.span, 1)) - 2, height: height - 2)
+      .offset(x: columnWidth * CGFloat(block.column) + 1, y: hourHeight * CGFloat(block.startMinute) / 60 + 1)
+      .allowsHitTesting(false)
+      .accessibilityElement()
+      .accessibilityLabel(Text(verbatim: colleagueBlockText(block, name: name)))
+  }
+
+  private var opacity: Double {
+    switch block.kind {
+    case "tentative": return isStrong ? 0.14 : 0.08
+    case "out_of_office": return isStrong ? 0.36 : 0.24
+    default: return isStrong ? 0.26 : 0.14
+    }
+  }
+}
+
+/// Small marks in the colours of the people busy that day (month view).
+private struct ColleagueMonthMarks: View {
+  let colleagues: ColleagueCalendars
+  let blocks: [ColleagueBlock]
+
+  var body: some View {
+    let people = blocks.map(\.person).reduce(into: [Int]()) { seen, person in
+      if !seen.contains(person) { seen.append(person) }
+    }
+    HStack(spacing: 2) {
+      ForEach(people.prefix(4), id: \.self) { index in
+        if let person = colleagues.people[safe: index] {
+          RoundedRectangle(cornerRadius: 1).fill(calendarColor(person.color) ?? Theme.accent).frame(width: 5, height: 5)
+        }
+      }
+    }
+    .accessibilityHidden(true)
+  }
+}
+
+/// "Anna: busy, 10:00 to 11:00".
+private func colleagueBlockText(_ block: ColleagueBlock, name: String?) -> String {
+  let kind: String
+  switch block.kind {
+  case "tentative": kind = String(localized: "calendar_colleague_tentative")
+  case "out_of_office": kind = String(localized: "calendar_colleague_away")
+  default: kind = String(localized: "calendar_colleague_busy")
+  }
+  let shownName = name ?? String(localized: "calendar_notice_someone")
+  return String(
+    localized:
+      "calendar_colleague_block \(shownName) \(kind) \(timeOfDayText(block.startMinute)) \(timeOfDayText(block.endMinute))")
+}
+
+extension MonthDay {
+  /// What a month cell adds for the people busy that day.
+  fileprivate func busyText(_ blocks: [ColleagueBlock]) -> String {
+    guard let colleagues, !blocks.isEmpty else { return "" }
+    let parts = blocks.map { block in
+      colleagueBlockText(block, name: colleagues.people[safe: block.person].flatMap { names[$0.userId] })
+    }
+    return ", " + parts.joined(separator: ", ")
+  }
 }

@@ -47,6 +47,7 @@ struct ProfileSheet: View {
 
   @State private var isOpening = false
   @State private var isMe = false
+  @State private var mayShowCalendar = false
 
   var body: some View {
     NavigationStack {
@@ -79,6 +80,15 @@ struct ProfileSheet: View {
           .disabled(isOpening)
           .padding(.top, 12)
         }
+        // A colleague's busy times next to the user's own calendar (docs/calendar.md §6.3); members only.
+        if canContact && mayShowCalendar {
+          Button {
+            Task { await showCalendar() }
+          } label: {
+            Label("profile_show_calendar", systemImage: "calendar").frame(maxWidth: .infinity)
+          }
+          .buttonStyle(.bordered)
+        }
         Spacer(minLength: 0)
       }
       .padding()
@@ -88,7 +98,19 @@ struct ProfileSheet: View {
       }
     }
     .presentationDetents([.medium])
-    .task { isMe = await model.browseSnapshot()?.me.id == person.id }
+    .task {
+      isMe = await model.browseSnapshot()?.me.id == person.id
+      mayShowCalendar = await model.mayOpenColleagues()
+    }
+  }
+
+  /// Opens the person's calendar next to the user's (synced) and shows the calendar.
+  private func showCalendar() async {
+    if let settings = await model.calendarSettings() {
+      await model.calendarCommand(.setSettings(settings.withColleague(person.id, "open")))
+    }
+    dismiss()
+    model.calendarToOpen = CalendarOpenRequest(maybeEntry: nil, occurrenceStartsAtMs: 0)
   }
 
   /// Not for yourself, bots or removed accounts.

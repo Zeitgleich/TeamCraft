@@ -139,7 +139,7 @@ pub fn snapped_start(minute: u32) -> u32 {
   snapped.min(DAY_MINUTES - SLOT_STEP_MINUTES)
 }
 
-fn day_bounds_ms(day: Date, zone: &TimeZone) -> (i64, i64) {
+pub(crate) fn day_bounds_ms(day: Date, zone: &TimeZone) -> (i64, i64) {
   let from_ms = day_start_ms(day, zone);
   let to_ms = day
     .tomorrow()
@@ -149,7 +149,7 @@ fn day_bounds_ms(day: Date, zone: &TimeZone) -> (i64, i64) {
 }
 
 /// A period as wall-clock minutes of the day, cut to the day; `None` when it isn't in the day.
-fn clipped_span(
+pub(crate) fn clipped_span(
   starts_ms: i64,
   ends_ms: i64,
   (day_from, day_to): (i64, i64),

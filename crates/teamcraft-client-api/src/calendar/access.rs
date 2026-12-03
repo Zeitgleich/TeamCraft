@@ -6,9 +6,9 @@
 
 use serde::{Deserialize, Serialize};
 use teamcraft_proto::{
-  CALDAV_PATH, CalendarAccessMode, CalendarAccessScope, CalendarCaldavPolicy, CalendarId,
-  CalendarSubscribeLinkPolicy, CreateCalendarAppPasswordRequest, CreateCalendarSubscribeLinkRequest,
-  MAX_CALENDAR_ACCESS_NAME_CHARS, UserId, WorkspacePolicy,
+  CALDAV_PATH, CalendarAccessMode, CalendarAccessScope, CalendarCaldavPolicy, CalendarFreeBusyPolicy,
+  CalendarId, CalendarSubscribeLinkPolicy, CreateCalendarAppPasswordRequest,
+  CreateCalendarSubscribeLinkRequest, MAX_CALENDAR_ACCESS_NAME_CHARS, UserId, WorkspacePolicy,
 };
 
 use super::settings::CalendarSettings;
@@ -22,6 +22,10 @@ const CALENDARS_DIR: &str = "calendars";
 pub struct CalendarAccessRules {
   pub caldav: CalendarCaldavPolicy,
   pub subscribe_links: CalendarSubscribeLinkPolicy,
+  /// Whether busy times are published (docs/calendar.md §6.3): colleagues' calendars say so
+  /// when they are off.
+  #[serde(default)]
+  pub free_busy: CalendarFreeBusyPolicy,
 }
 
 /// Where one calendar stands for calendar apps.
@@ -110,7 +114,13 @@ impl CalendarAccessRules {
     Self {
       caldav: policy.calendar_caldav.clone(),
       subscribe_links: policy.calendar_subscribe_links.clone(),
+      free_busy: policy.calendar_free_busy.clone(),
     }
+  }
+
+  /// Whether the policy publishes busy times; a rule this app doesn't know counts as off.
+  pub fn are_busy_times_published(&self) -> bool {
+    self.free_busy == CalendarFreeBusyPolicy::Published
   }
 
   /// Whether calendars of this kind may be read by calendar apps at all. A rule this app doesn't
@@ -622,6 +632,7 @@ mod tests {
     CalendarAccessRules {
       caldav,
       subscribe_links: CalendarSubscribeLinkPolicy::Forbidden,
+      free_busy: CalendarFreeBusyPolicy::Published,
     }
   }
 

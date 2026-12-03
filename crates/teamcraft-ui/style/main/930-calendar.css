@@ -1068,3 +1068,93 @@
 .space-item .icon {
   flex: none;
 }
+
+/* ---- Colleagues' calendars (docs/calendar.md §6.3) ---- */
+
+.cal-colleagues-notice {
+  margin: 0;
+  padding: var(--space-1) var(--space-4);
+}
+
+/* Busy blocks sit under the user's own events and never take a pointer: a drag over them makes an
+   event as over empty time. */
+.cal-busy-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.cal-busy {
+  position: absolute;
+  top: calc(var(--cal-start) / 60 * var(--cal-hour-h) + 1px);
+  height: max(6px, calc((var(--cal-end) - var(--cal-start)) / 60 * var(--cal-hour-h) - 2px));
+  left: calc(var(--cal-col) / var(--cal-cols) * 100% + 1px);
+  width: calc(var(--cal-span) / var(--cal-cols) * 100% - 2px);
+  border-radius: var(--radius-xs);
+  border-left: 3px solid var(--cal-color);
+  background: color-mix(in srgb, var(--cal-color) 14%, transparent);
+  pointer-events: none;
+}
+
+.cal-busy.is-tentative {
+  background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--cal-color) 16%, transparent) 0 5px, transparent 5px 10px);
+}
+
+.cal-busy.is-away {
+  border-left-style: dotted;
+  background: color-mix(in srgb, var(--cal-color) 28%, transparent);
+}
+
+/* The day view's own column per person: the blocks are the column's content, a little stronger. */
+.cal-colleague-col .cal-busy {
+  background: color-mix(in srgb, var(--cal-color) 24%, var(--surface));
+}
+
+.cal-colleague-col .cal-busy.is-tentative {
+  background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--cal-color) 24%, var(--surface)) 0 6px, var(--surface) 6px 12px);
+}
+
+.cal-colleague-head {
+  align-items: center;
+  min-width: 0;
+}
+
+.cal-colleague-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--cal-color);
+}
+
+.cal-colleague-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cal-month-cell {
+  position: relative;
+}
+
+.cal-month-busy {
+  position: absolute;
+  top: 8px;
+  right: var(--space-1);
+  display: flex;
+  gap: 2px;
+}
+
+.cal-month-busy-mark {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--cal-color);
+}
+
+@media (prefers-contrast: more) {
+  .cal-busy {
+    border: 1px solid var(--cal-color);
+    border-left-width: 3px;
+  }
+}

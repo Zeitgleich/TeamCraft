@@ -380,3 +380,30 @@ calendar-find-time-busy = Busy
 calendar-find-time-tentative = Tentative
 calendar-find-time-away = Out of office
 calendar-find-time-working = Your working hours
+
+## Colleagues' calendars (docs/calendar.md §6.3)
+
+calendar-colleagues = Colleagues
+calendar-colleagues-open = Open a colleague's calendar…
+calendar-colleagues-dialog = Open a colleague's calendar
+calendar-colleagues-chosen = Calendars to open
+calendar-colleagues-already = Open already
+calendar-colleagues-hint = You see when they're busy, never what they do. Calendars they keep private aren't included.
+calendar-colleagues-confirm = Open
+calendar-colleagues-limit = { $count ->
+    [one] You can open one calendar. Remove one first.
+   *[other] You can open up to { $count } calendars. Remove one first.
+}
+calendar-colleagues-off = Busy times are switched off on this server. Colleagues' calendars show only their meetings.
+calendar-colleagues-failed = Colleagues' busy times couldn't be loaded.
+calendar-colleagues-truncated = Later busy times of { $name } may be missing.
+calendar-colleague-remove = Remove { $name }'s calendar
+calendar-colleague-busy = busy
+calendar-colleague-tentative = tentative
+calendar-colleague-away = out of office
+calendar-colleague-block = { $name }: { $kind }, { $start } to { $end }
+calendar-colleague-day = { $count ->
+    [0] { $name }: free
+    [one] { $name }: busy once
+   *[other] { $name }: busy { $count } times
+}

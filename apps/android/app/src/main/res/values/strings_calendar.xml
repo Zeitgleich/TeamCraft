@@ -354,4 +354,25 @@
   <string name="calendar_encrypt_question">Encrypt this calendar end to end again?</string>
   <string name="calendar_encrypt_consequences">The readable copy on the server is deleted. Copies CalDAV apps already fetched stay with them.</string>
   <string name="calendar_encrypt_confirm">Encrypt</string>
+  <!-- Colleagues' calendars (docs/calendar.md §6.3) -->
+  <string name="calendar_colleagues">Colleagues</string>
+  <string name="calendar_colleagues_open">Open a colleague\'s calendar…</string>
+  <string name="calendar_colleagues_dialog">Open a colleague\'s calendar</string>
+  <string name="calendar_colleagues_hint">You see when they\'re busy, never what they do. Calendars they keep private aren\'t included.</string>
+  <string name="calendar_colleagues_confirm">Open</string>
+  <plurals name="calendar_colleagues_limit">
+    <item quantity="one">You can open one calendar. Remove one first.</item>
+    <item quantity="other">You can open up to %d calendars. Remove one first.</item>
+  </plurals>
+  <string name="calendar_colleagues_off">Busy times are switched off on this server. Colleagues\' calendars show only their meetings.</string>
+  <string name="calendar_colleagues_failed">Colleagues\' busy times couldn\'t be loaded.</string>
+  <string name="calendar_colleague_remove">Remove %1$s\'s calendar</string>
+  <string name="calendar_colleague_busy">busy</string>
+  <string name="calendar_colleague_tentative">tentative</string>
+  <string name="calendar_colleague_away">out of office</string>
+  <string name="calendar_colleague_block">%1$s: %2$s, %3$s to %4$s</string>
+  <plurals name="calendar_colleague_day">
+    <item quantity="one">%1$s: busy %2$d time</item>
+    <item quantity="other">%1$s: busy %2$d times</item>
+  </plurals>
 </resources>

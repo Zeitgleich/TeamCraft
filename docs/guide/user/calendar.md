@@ -56,6 +56,19 @@ encrypted like your messages unless you make one readable for calendar apps. Des
 - People who join a space get its calendars; people who leave lose them. "Waiting for access" means
   a member's device hasn't let yours in yet; it clears by itself.
 
+## Colleagues' calendars
+
+- **Open a colleague's calendar…** in the calendar list (on phones: the list behind the menu
+  button), or **Show calendar** on a person's profile, puts their calendar next to yours. You see
+  when they are busy, tentative or out of office, never what they do.
+- The day view gives each person a column of their own; three days, the work week and the week lay
+  their busy times under your events in the person's colour; the month marks the days they are busy.
+- The people you opened follow you to your other devices. Switch one off in the list to hide them
+  for a while, or remove them with the cross. Up to 20 people can be open at once.
+- A calendar someone keeps private doesn't show, so you may see fewer busy times than they have.
+  When busy times are off in your organization, you only see their meetings. Guests can't open
+  colleagues' calendars.
+
 ## Keep your busy times private
 
 Colleagues see when you are busy (not what) so they can find a time. **Keep private** in a

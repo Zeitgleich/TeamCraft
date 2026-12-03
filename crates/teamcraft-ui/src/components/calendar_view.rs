@@ -11,6 +11,7 @@ use jiff::civil::{Date, Weekday};
 use jiff::tz::TimeZone;
 use leptos::html;
 use leptos::prelude::*;
+use teamcraft_client_api::calendar::colleagues::{ColleagueCalendars, ColleaguesQuery};
 use teamcraft_client_api::calendar::screen::{
   CalendarViewKind, ShownDays, day_at, day_start_ms, zone_or_utc,
 };
@@ -24,6 +25,7 @@ use wasm_bindgen::JsCast;
 
 use crate::channel_access::is_guest;
 use crate::clock::{CalendarLabel, format_calendar, format_time, local_time_zone, now_ms};
+use crate::components::calendar_colleagues::ColleaguesNoticeLine;
 use crate::components::calendar_editor::CalendarEditor;
 use crate::components::calendar_grid::TimeGrid;
 use crate::components::calendar_invitation::InvitationDialog;
@@ -63,6 +65,8 @@ pub struct CalendarCtx {
   pub zone_name: StoredValue<Option<String>>,
   pub settings: Memo<CalendarSettings>,
   pub calendars: Memo<Vec<CalendarView>>,
+  /// Colleagues' calendars opened next to the user's, over the days shown (§6.3).
+  pub colleagues: Memo<ColleagueCalendars>,
 }
 
 /// What the editor opens with.
@@ -171,22 +175,48 @@ pub fn CalendarArea() -> impl IntoView {
   let zone_name = local_time_zone();
   let zone = zone_or_utc(zone_name.as_deref());
   let now = RwSignal::new(now_ms());
+  let kind = RwSignal::new(load_json::<CalendarViewKind>(VIEW_KEY).unwrap_or_else(|| {
+    if state.is_compact() {
+      CalendarViewKind::Agenda
+    } else {
+      CalendarViewKind::WorkWeek
+    }
+  }));
+  let anchor = RwSignal::new(day_at(now.get_untracked(), &zone));
+  let settings = Memo::new(move |_| state.read(|backend| backend.personal_calendar_settings()));
+  let shown = Memo::new(move |_| {
+    let first_day = settings.with(|settings| settings.first_day_of_week(i18n.locale().tag()));
+    let work_days = settings.with(CalendarSettings::work_days);
+    kind.get().shown_days(anchor.get(), first_day, &work_days)
+  });
+  let zone_name = StoredValue::new(zone_name);
+  // Colleagues' calendars (docs/calendar.md §6.3): read again when the range or the backend moves.
+  let colleagues = Memo::new(move |_| {
+    if !matches!(
+      kind.get(),
+      CalendarViewKind::Day | CalendarViewKind::WorkWeek | CalendarViewKind::Week | CalendarViewKind::Month
+    ) {
+      return ColleagueCalendars::default();
+    }
+    let (from_ms, to_ms) = shown.with(|shown| shown.range_ms(&zone_or_utc(zone_name.get_value().as_deref())));
+    let query = ColleaguesQuery {
+      from_ms,
+      to_ms,
+      maybe_zone: zone_name.get_value(),
+    };
+    state.read(|backend| backend.colleague_calendars(&query))
+  });
   let ctx = CalendarCtx {
-    kind: RwSignal::new(load_json::<CalendarViewKind>(VIEW_KEY).unwrap_or_else(|| {
-      if state.is_compact() {
-        CalendarViewKind::Agenda
-      } else {
-        CalendarViewKind::WorkWeek
-      }
-    })),
-    anchor: RwSignal::new(day_at(now.get_untracked(), &zone)),
+    kind,
+    anchor,
     editor: RwSignal::new(None),
     quick: RwSignal::new(None),
     is_tasks_open: RwSignal::new(false),
     now,
-    zone_name: StoredValue::new(zone_name),
-    settings: Memo::new(move |_| state.read(|backend| backend.personal_calendar_settings())),
+    zone_name,
+    settings,
     calendars: Memo::new(move |_| state.read(|backend| backend.calendars())),
+    colleagues,
   };
   provide_context(ctx);
   use_interval_while_visible(NOW_TICK_MS, move || now.set(now_ms()));
@@ -211,11 +241,6 @@ pub fn CalendarArea() -> impl IntoView {
     }
   });
 
-  let shown = Memo::new(move |_| {
-    let first_day = ctx.first_day(i18n);
-    let work_days = ctx.settings.with(CalendarSettings::work_days);
-    ctx.kind.get().shown_days(ctx.anchor.get(), first_day, &work_days)
-  });
   let range = Memo::new(move |_| {
     let kind = ctx.kind.get();
     let query = range_query(&shown.get(), kind, &ctx);
@@ -227,6 +252,7 @@ pub fn CalendarArea() -> impl IntoView {
     <section class="calendar-view page-view" aria-label=move || i18n.t("calendar-title") on:keydown=on_keydown>
       <CalendarHeader shown=shown />
       <ConflictNotices />
+      <ColleaguesNoticeLine colleagues=colleagues />
       <div class="cal-body" class:has-tasks=move || ctx.is_tasks_open.get()>
         <div class="cal-main">
           {move || match ctx.kind.get() {

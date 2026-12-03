@@ -73,6 +73,7 @@ import de.zeitgleich.teamcraft.R
 import de.zeitgleich.teamcraft.core.CalendarCommands
 import de.zeitgleich.teamcraft.core.CalendarInfo
 import de.zeitgleich.teamcraft.core.CalendarSettings
+import de.zeitgleich.teamcraft.core.ColleagueCalendars
 import de.zeitgleich.teamcraft.core.ConflictNotice
 import de.zeitgleich.teamcraft.core.Occurrence
 import de.zeitgleich.teamcraft.core.RangeLayouts
@@ -257,6 +258,7 @@ private fun CalendarBody(
   onAnchor: (LocalDate) -> Unit,
 ) {
   val contentPadding = PaddingValues(bottom = bottomRoom)
+  val names = rememberPeopleNames(viewModel)
   when (view) {
     CalendarViewKind.Agenda -> {
       var days by rememberSaveable { mutableLongStateOf(AGENDA_DAYS) }
@@ -283,12 +285,16 @@ private fun CalendarBody(
       val toMs = allDays.last().plusDays(1).startMs(zone)
       val layout = if (view == CalendarViewKind.Month) RangeLayouts.month(if (isWide) 3 else 0) else RangeLayouts.days
       val range = rememberRange(RangeKey(fromMs, toMs, mark)) { viewModel.readCalendar { range(fromMs, toMs, zone.id, layout) } }
+      // Colleagues' calendars (§6.3): read again with the range and the mark, which the server's answer moves.
+      var colleagues by remember(fromMs, toMs) { mutableStateOf<ColleagueCalendars?>(null) }
+      LaunchedEffect(fromMs, toMs, mark) { viewModel.readCalendar { colleagues(fromMs, toMs, zone.id) }?.let { colleagues = it } }
       Column(Modifier.fillMaxSize()) {
         LoadingOlder(range?.isLoadingOlder == true)
+        ColleaguesNotice(colleagues)
         if (view == CalendarViewKind.Month) {
-          MonthGrid(allDays, pageAnchor.monthValue, range, calendars, zone, isWide, actions, bottomRoom)
+          MonthGrid(allDays, pageAnchor.monthValue, range, calendars, zone, isWide, actions, bottomRoom, colleagues, names)
         } else {
-          DayGrid(days, range, calendars, zone, settings?.workStartMinute ?: 8 * 60, actions, bottomRoom)
+          DayGrid(days, range, calendars, zone, settings?.workStartMinute ?: 8 * 60, actions, bottomRoom, colleagues, names, isDayView = view == CalendarViewKind.Day)
         }
       }
     }

@@ -478,6 +478,51 @@ it failed; re-read when the calendar mark moves, no polling. Layout shared in
 - **Leavers:** deactivating an account deletes its busy records at once (a trigger on
   `users.deactivated_at`, like C1's tokens).
 
+#### Colleagues' calendars (D4)
+
+Outlook's "open another person's calendar", built on the same free/busy answer: a member sees when
+colleagues are busy, never what they do. Sharing a calendar with its details is a separate feature
+(issue #2565).
+
+- **Opening:** "Open a colleague's calendar…" in the calendar list (desktop/web sidebar, the
+  Android drawer, the iOS list) picks people through the one people search (members, not guests;
+  the user and the people already open are greyed out); "Show calendar" on a person's profile opens
+  that one and switches to the calendar. Guests see neither: the backend answers them
+  `not_for_guests`.
+- **The list** is part of the synced calendar settings (`CalendarSettings.colleagues`, account
+  data), so it follows the user's devices: per person `user_id`, `is_hidden` (the switch in the
+  list) and `color` (`#rrggbb`, the first of eight colours no opened person has, picked when
+  opened). At most `MAX_COLLEAGUES` (20) people; a person is removed with the cross in their row.
+  Changes are `teamcraft_client_api::calendar::colleagues` (`CalendarSettings::with_colleague`,
+  phones: `calendar_settings_with_colleague(settings_json, user_id, change_json)`), sent as
+  `SetSettings`.
+- **Views:** day view: one column per shown person next to the user's day, headed by their name;
+  three days, work week and week: their blocks under the user's events (pointer-transparent, so a
+  drag over them still makes an event), tinted in the person's colour; month: a small mark per busy
+  person in each day cell, the blocks read out in the cell's label. Agenda and Tasks show none.
+  Busy is a tint, tentative lighter (hatched on desktop/web), out of office stronger (dotted edge).
+- **Layout:** `colleagues::calendars` cuts each period to the viewer's days (a block over midnight
+  is in both) and places overlapping blocks with the core's `layout_day` (15 min at least), per
+  person (`people[].days`, day view) and for all shown people together (`overlay`, week and month).
+- **Reads:** `ChatBackend::colleague_calendars(&ColleaguesQuery { from_ms, to_ms, zone })` (a
+  default method over `personal_calendar_settings`, `free_busy` and the verified policy, so remote
+  and hybrid backends need no forwarding of their own; phones: `colleague_calendars_json`). One
+  free/busy question for the shown people over the shown range; never waits. The views read it
+  again when the range or the calendar mark moves; the answer arriving moves the mark. No polling.
+  The core keeps the last eight answers (`free_busy_lookups`), so the views and the editor's "Find
+  a time" don't push each other's answers out and ask in turn.
+- **Accessibility:** each block is labelled "Anna: busy, 10:00 to 11:00"; a day-view column "Anna:
+  busy 3 times"; a person whose answer was cut ("is_truncated") says that later times may be
+  missing.
+- **Policy and privacy:** with `calendar_free_busy` off the views say "Busy times are switched off
+  on this server" (`CalendarAccessRules.free_busy`) and show only the meetings the server still
+  answers. A person who keeps a calendar private simply shows fewer blocks. A failed answer says so
+  in a quiet line; "Looking up busy times…" while the server is asked.
+- **Robustness:** an answer is kept for a minute and shown while the next is asked; offline the
+  question fails and the views show no blocks with the quiet line; the
+  list syncs like every setting (last write wins between devices, as the other settings); a person
+  who left the organization shows no blocks (their records are deleted) and can be removed.
+
 ### 6.4 Migration from the CalCraft mirror
 
 - Existing meeting records stay; they appear in organizers' and invitees' calendars from the first

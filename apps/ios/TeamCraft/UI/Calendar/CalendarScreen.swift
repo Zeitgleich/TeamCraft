@@ -430,6 +430,8 @@ private struct GridPage: View {
   let actions: CalendarActions
 
   @State private var maybeRange: CalendarRange?
+  @State private var maybeColleagues: ColleagueCalendars?
+  @State private var names: [String: String] = [:]
 
   var body: some View {
     let days = store.days
@@ -439,15 +441,28 @@ private struct GridPage: View {
     let layout: RangeLayout = view == .month ? .month(maxLanes: isWide ? 3 : 0) : .days
     VStack(spacing: 0) {
       LoadingOlder(isLoading: maybeRange?.isLoadingOlder == true)
+      ColleaguesNotice(maybeColleagues: maybeColleagues)
       if view == .month {
         MonthGrid(
           shownDays: all, month: days.calendar.component(.month, from: anchor), maybeRange: maybeRange,
-          calendars: store.byId, days: days, isWide: isWide, actions: actions)
+          calendars: store.byId, days: days, isWide: isWide, actions: actions, colleagues: maybeColleagues,
+          names: names)
       } else {
         DayGrid(
           shownDays: shownColumns(all), maybeRange: maybeRange, calendars: store.byId, days: days,
           workStartMinute: store.maybeSettings?.workStartMinute ?? 8 * 60,
-          workEndMinute: store.maybeSettings?.workEndMinute ?? 18 * 60, actions: actions)
+          workEndMinute: store.maybeSettings?.workEndMinute ?? 18 * 60, actions: actions,
+          colleagues: maybeColleagues, names: names, isDayView: view == .day)
+      }
+    }
+    // Colleagues' calendars (§6.3): read again with the range and the mark, which the server's
+    // answer moves. No polling.
+    .task(id: RangeKey(fromMs: days.ms(from), toMs: days.ms(to), mark: store.mark, layout: "colleagues")) {
+      if names.isEmpty { names = await model.displayNames() }
+      if let read = await model.colleagueCalendars(
+        fromMs: days.ms(from), toMs: days.ms(to), zone: TimeZone.current.identifier)
+      {
+        maybeColleagues = read
       }
     }
     .task(id: RangeKey(fromMs: days.ms(from), toMs: days.ms(to), mark: store.mark, layout: view.rawValue)) {
