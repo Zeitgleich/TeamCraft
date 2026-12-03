@@ -554,6 +554,8 @@ pub enum CalendarCommand {
   },
   /// Pull to refresh: read the calendars again.
   Refresh,
+  /// The calendar screens found no default calendar: make it (once across devices, §4.1).
+  EnsureDefault,
   #[serde(other)]
   Unknown,
 }

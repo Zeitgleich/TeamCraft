@@ -15,6 +15,8 @@ mod backgrounds;
 mod backup_rotation;
 mod bug_reports;
 mod call_lines;
+#[cfg(feature = "ui")]
+mod calendars;
 mod calls;
 mod canvas;
 mod catch_up;

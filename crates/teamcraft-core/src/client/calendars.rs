@@ -19,6 +19,8 @@ use std::collections::BTreeSet;
 
 use rand_core::OsRng;
 use serde::{Deserialize, Serialize};
+#[cfg(doc)]
+use teamcraft_client_api::calendar::view::CalendarCommand;
 use teamcraft_client_api::calendar::view::{AuthorMark, CalendarChanges, ColorChange, recurrence_key};
 use teamcraft_crypto::calendar::{
   Authorship, CalendarCryptoError, CalendarKeyRing, CalendarProtection as CryptoProtection, DeviceListing,
@@ -91,6 +93,15 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   pub async fn sync_calendars(&mut self, is_full: bool) -> Result<bool, CoreError> {
     let state = self.calendar_list_state()?;
     let mut is_changed = false;
+    if is_full {
+      // Back on the network: writes that failed on the way go now, not after their pause.
+      for (_, mut write) in calendar_store::pending_writes(&self.store)? {
+        if write.state == PendingState::Waiting && write.next_attempt_ms > 0 {
+          write.next_attempt_ms = 0;
+          calendar_store::put_pending(&self.store, &write)?;
+        }
+      }
+    }
     if is_full || state.is_stale || !state.is_listed {
       is_changed |= self.refresh_calendar_list().await?;
     }
@@ -215,7 +226,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   }
 
   /// Creates a team calendar in a space (§4.2; space admins and server admins). The space's
-  /// members group is made (and founded by this device) if it is missing.
+  /// members group is made (and founded by this device) first if it is missing.
   ///
   /// Not yet signed: the anchor (creator, space and name signed, e2ee.md §4.6.5) needs a signed
   /// record type of the crypto crate that doesn't exist yet; the request carries none.
@@ -232,8 +243,10 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       maybe_anchor: None,
       maybe_idempotency_key: Some(IdempotencyKey::random()),
     };
-    let created = self.api.create_team_calendar(space, &request).await?;
+    // First: the device whose request makes the group founds it, and creating the calendar would
+    // make it on the server without founding it.
     self.ensure_space_members_group(space).await?;
+    let created = self.api.create_team_calendar(space, &request).await?;
     self.take_created_calendar(created, false).await
   }
 
@@ -396,7 +409,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
 
   /// The personal key ring of a calendar, made when this device just created the calendar, or when
   /// the account holds none after reading the key bag again and the calendar is empty (a creation
-  /// that crashed before its ring went up). Uploaded with the key bag before it seals anything.
+  /// that crashed before its ring went up). The key bag with it goes up before anything is sealed
+  /// with it: [`Self::ensure_calendar_ring`] is called with `is_new` false before every seal.
   pub(crate) async fn ensure_calendar_ring(
     &mut self,
     calendar: &StoredCalendar,
@@ -404,6 +418,10 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   ) -> Result<bool, CoreError> {
     let id = convert::calendar(calendar.server.id);
     if self.account.key_bag.calendar_ring(id).is_some() {
+      // A ring this device made goes up with the key bag before anything is sealed with it.
+      if self.sync.is_key_bag_dirty && !is_new {
+        self.upload_key_bag().await?;
+      }
       return Ok(true);
     }
     if !is_new {
@@ -420,8 +438,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       .account
       .key_bag
       .add_calendar_ring(CalendarKeyRing::generate(id, &mut OsRng))?;
+    // Uploaded by the next account sync, or at the latest before the first seal (above).
     self.persist_keys()?;
-    self.upload_key_bag().await?;
     Ok(true)
   }
 
@@ -477,7 +495,6 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       calendar_store::forget_calendar(&self.store, calendar)?;
       is_changed = true;
     }
-    is_changed |= self.ensure_default_calendar().await?;
     let state = ListState {
       is_stale: false,
       is_listed: true,
@@ -487,8 +504,13 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   }
 
   /// The user's default calendar (§4.1): made by the first device that finds none in the list,
-  /// exactly once across devices (the server answers a second default with the first one).
-  async fn ensure_default_calendar(&mut self) -> Result<bool, CoreError> {
+  /// exactly once across devices (the server answers a second default with the first one). Asked
+  /// for when the calendar screens first read the calendars ([`CalendarCommand::EnsureDefault`]),
+  /// not on every connection: an account that never opens the calendar costs nothing.
+  pub async fn ensure_default_calendar(&mut self) -> Result<bool, CoreError> {
+    if !self.calendar_list_state()?.is_listed {
+      self.refresh_calendar_list().await?;
+    }
     let has_default = calendar_store::calendars(&self.store)?
       .iter()
       .any(|calendar| calendar.server.kind == CalendarKind::Personal && calendar.server.is_default);

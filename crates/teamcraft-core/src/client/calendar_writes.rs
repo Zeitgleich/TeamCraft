@@ -380,6 +380,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       },
       CalendarCommand::LoadOlder { from_ms } => self.load_older_calendar_entries(from_ms).await.map(drop),
       CalendarCommand::Refresh => self.sync_calendars(true).await.map(drop),
+      CalendarCommand::EnsureDefault => self.ensure_default_calendar().await.map(drop),
       CalendarCommand::Unknown => Ok(()),
     }
   }
@@ -1107,11 +1108,7 @@ fn object_text(maybe_previous: Option<&str>, entry: CalendarEntry) -> String {
 
 /// Merges this device's text with theirs against the base. Returns the merged text and, when
 /// both changed a field differently, the notice: the title, the fields and their losing version.
-fn merge_texts(
-  maybe_base: Option<&str>,
-  ours: &str,
-  theirs: &str,
-) -> (String, Option<MergeNotice>) {
+fn merge_texts(maybe_base: Option<&str>, ours: &str, theirs: &str) -> (String, Option<MergeNotice>) {
   let ours_entries = calendar_store::parse_entries(ours);
   let theirs_entries = calendar_store::parse_entries(theirs);
   let base_entries = maybe_base.map(calendar_store::parse_entries).unwrap_or_default();

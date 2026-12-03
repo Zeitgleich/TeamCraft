@@ -235,7 +235,8 @@ pub enum CoreCommand {
   /// Opening, voting in, closing or reading an anonymous poll's ballot box (e2ee.md §4.12.1).
   Ballot(crate::client::BallotCommand),
   /// A calendar command (docs/calendar.md; `client::calendars`, `client::calendar_writes`).
-  Calendar(teamcraft_client_api::calendar::view::CalendarCommand),
+  /// Boxed: a command is held in every future that runs one, and this one is large.
+  Calendar(Box<teamcraft_client_api::calendar::view::CalendarCommand>),
   /// The server's pin flag (the encrypted pin message is already in the outbox).
   SetServerPin {
     conversation: ConversationId,
@@ -3427,7 +3428,14 @@ impl<S: LocalStore> ChatBackend for CoreChatBackend<S> {
   }
 
   fn calendars(&self) -> Vec<teamcraft_client_api::calendar::view::CalendarView> {
-    self.read(crate::calendar_store::calendar_views(&self.store))
+    let calendars = self.read(crate::calendar_store::calendar_views(&self.store));
+    if !calendars.iter().any(|calendar| calendar.is_default) {
+      // The first look at the calendars makes the default one (docs/calendar.md §4.1).
+      self.command(CoreCommand::Calendar(Box::new(
+        teamcraft_client_api::calendar::view::CalendarCommand::EnsureDefault,
+      )));
+    }
+    calendars
   }
 
   fn calendar_range(
@@ -3440,11 +3448,11 @@ impl<S: LocalStore> ChatBackend for CoreChatBackend<S> {
       self.clock.now_ms(),
     ));
     if range.is_loading_older {
-      self.command(CoreCommand::Calendar(
+      self.command(CoreCommand::Calendar(Box::new(
         teamcraft_client_api::calendar::view::CalendarCommand::LoadOlder {
           from_ms: query.from_ms,
         },
-      ));
+      )));
     }
     range
   }
@@ -3485,7 +3493,7 @@ impl<S: LocalStore> ChatBackend for CoreChatBackend<S> {
   }
 
   fn calendar_command(&self, command: teamcraft_client_api::calendar::view::CalendarCommand) {
-    self.command(CoreCommand::Calendar(command));
+    self.command(CoreCommand::Calendar(Box::new(command)));
   }
 
   fn scheduled_overview(&self) -> ScheduledOverview {
