@@ -5952,13 +5952,34 @@ drops their membership and tells the group; every workspace owner's or admin's d
 removes them by itself once two fresh member lists agree (the leftover check of §4.6), and lists them as
 "removal pending" until then.
 
+**Founding and re-founding.** The device whose request made the members group founds it and publishes
+its group information at once; the server keeps the first group information of epoch 0. A member
+device that finds the group on the server with no group information and no commit (its maker crashed
+before founding) founds it the same way on its next sync; a device whose own group lost (another's
+information came first) drops it and asks to be let into the first. So there is never a second group.
+
+**Team calendar anchor and personal names.** The device that creates a team calendar signs an anchor
+right after the server made it (it names the calendar's ID): the calendar, its space, its members group,
+the hash of its name and a version, raised with every rename (label `TeamCraft-v1 team calendar
+anchor`, name hash `TeamCraft-v1 team calendar name`). Members keep a team calendar only while its
+anchor verifies against what the server lists, is signed by a member the roster vouches for, and isn't
+below the version they saw: the server can't invent a team calendar, move it to another space or group,
+or rename it. A creation whose anchor didn't go up (a crash) is anchored by the creator's device later.
+A personal calendar is created with an empty plain name; its name and colour are then sealed under its
+own ring (label `TeamCraft-v1 calendar details`, padded like objects, bound to the calendar), so the
+server never reads them.
+
+**Own removals.** A device notes the epochs of the devices its own commits added or removed as it does
+for others' commits, so the remover refuses a removed member's late write too.
+
 **Residual risks.** A fresh device can't detect a hidden object or an old revision served first (as for
 messages). A space admin who isn't a workspace admin can't switch a team calendar's protection. After
 their removals or demotions the person keeps getting the group's new keys until a workspace owner's or
 admin's device in the group has seen two member lists without them: in a space with none online, until
 one comes. The server's word that somebody left can make those devices remove them (availability, not
-access): they come back by self-add once the server lists them again. A device that crashes between the server making the group and
-founding it leaves a group nobody founded; nothing founds it again yet.
+access): they come back by self-add once the server lists them again. A team calendar's anchor proves
+a vouched member created or renamed it in that space; that the member was a space admin stays the
+server's word.
 
 ## 5. Adding a device (Threema/WhatsApp style)
 

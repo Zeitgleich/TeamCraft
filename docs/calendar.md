@@ -275,7 +275,7 @@ and whom a task assignment notifies (§4.3). Not titles, times,
 places, descriptions, attendees or recurrence — except what the user chooses to publish as busy
 records (§6.3) or attaches to a meeting (§6.1). The name of a team calendar is in the signed anchor
 and readable by the server, like a channel's name (decision: encrypt it? The channel name isn't, for
-the admin console; same rule here).
+the admin console; same rule here). A personal calendar's name and colour are sealed (as built).
 
 An event linked to a meeting inherits the meeting record's server-readable title, time and
 invitees (§6.1); the app marks such events as not end-to-end encrypted, like the missing lock badge
@@ -444,7 +444,10 @@ answer path and server-blind reminders, and they lose server-side start notices.
 - **Text privacy:** the lock-screen text follows the user's existing notification preview setting
   (full / name only / hidden). Texts and actions go through i18n; no emoji (design.md).
 - Changes to team calendars do not notify by default (noise); a member can turn on "Tell me about new
-  and changed events" per calendar. Invitations and changes to meetings one is invited to notify as
+  and changed events" per calendar. *As built:* the switch is the member's synced calendar setting
+  (`CalendarLook::notifies_changes`); the device keeps a notice per entry for changes others made, read
+  after its last sync (not on a first or full listing), until dismissed; the shells show them through
+  the existing notification code. Invitations and changes to meetings one is invited to notify as
   today.
 - The server-held web wake-up reveals reminder times to the server (roughly event times); that is
   why it is opt-in and only for the web.
