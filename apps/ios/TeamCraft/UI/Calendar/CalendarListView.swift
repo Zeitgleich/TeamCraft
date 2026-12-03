@@ -35,6 +35,7 @@ struct CalendarListView: View {
           Text("calendar_list_team \(spaceName(spaceId))")
         }
       }
+      ColleaguesListSection(store: store)
       Section {
         Button("calendar_connect_entry", systemImage: "iphone.and.arrow.forward") { maybeConnecting = ConnectTarget(maybeCalendarId: nil) }
         Button("calendar_list_refresh", systemImage: "arrow.clockwise") {
