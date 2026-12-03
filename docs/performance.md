@@ -3838,17 +3838,38 @@ before and after, and `main` at the merge base 936a4691:
 | Desktop page at its start (uncompressed)     | 11,626,439 B | 12,788,546 B | 11,792,040 B |
 | `calendar_engine` (when first used)          | –            | –            | 0.13 MB      |
 
-Still above `main`, about 72 kB for a guest and 70 kB for a first visit: what the calendar added to
-types and checks every device runs, not its engine. Compared function by function (the names maps
-of both builds): team calendar protection in the MLS group context (`stage_context_commit`,
-judging a protection change in a commit), calendar key rings in the key bag, the calendar fields of
-the account data (reminder notes, protection floors) and of the workspace policy, the new gateway
-events, the space members group, the calendar variants of `ChatQuery`/`ChatAnswer` and the chat
-backend's calendar methods in the UI, the reminder planner and the calendar's texts (3.7 kB). Part
-of it is wasm-split's chunk merging (`wasm_split_cli_support` `merge.rs`): a small chunk shared by
-`calendar_engine` and a member's module (`workspace`, `settings`) is merged into a larger one the
-engine imports, because the cost model gives every split the same load chance and doesn't know the
-engine always loads. The budgets are not raised; the open items are #2543's.
+That left both web budgets above `main` (about 72 and 70 kB) and still failing. Compared function by
+function (the names maps of both builds), the rest was what the calendar added to types and
+checks every device runs, and wasm-split's chunk merging (`wasm_split_cli_support` `merge.rs`): its
+cost model gives every split the same load chance, so it merged small chunks that only
+`calendar_engine` and a member's dialogs (`workspace`, `settings`) share into chunks the engine
+imports. The second round, on the integrated calendar:
+
+- **Isolated splits** (crates/vendor/wasm_split_cli_support/VENDORED.md): `teamcraft-web-bundle`
+  names `calls`, `engine`, `guest` and `session`; a chunk merges only with one the same of them
+  need, and into the app only when all of them need it. A guest's meeting fetches more, smaller
+  files (61 instead of 47 wasm files, the signed-in pack 52 instead of 47 chunks).
+- **The calendar's texts** are a file of their own (`i18n/<language>-calendar-<hash>.ftl`,
+  `TextPart::Calendar`), fetched with the calendar's areas and before a reminder is worded; the
+  console's runtime settings' fields and errors (`settings-f-*`, `settings-error-*`, only the
+  console shows them) moved into the console's file.
+- **The account data** keeps reminder notes as their JSON (merging needs only the stamps), and a
+  `CalendarCommand` prints only its name.
+
+Release builds in the e2e web image, gzip -9, `main` at the merge base 936a4691 and the integrated
+calendar branch (cal/integrate with the first round) before and after:
+
+| Download                                     | `main`       | Before       | After        |
+|----------------------------------------------|--------------|--------------|--------------|
+| A guest in a meeting (lobby, meeting, calls) | 6,862,252 B  | 6,950,248 B  | 6,862,379 B  |
+| Signed-in first visit                        | 6,001,775 B  | 6,106,384 B  | 5,999,015 B  |
+| Desktop page at its start (uncompressed)     | 11,626,439 B | 11,856,639 B | 11,543,865 B |
+| The UI's texts, one language                 | 77,412 B     | 83,520 B     | 75,785 B     |
+
+Both visits are back at `main`'s size. In a guest's meeting the calendar still costs what every
+device's core checks: team calendar protection in MLS commits, calendar key rings in the key bag,
+the calendar fields of the account data and the workspace policy, the meetings' new fields and the
+new gateway events, about 55 kB of code before compression; merging less (above) pays for it.
 
 #### The service worker's proofs without the `url` crate (#1462, 2026-11-27)
 
