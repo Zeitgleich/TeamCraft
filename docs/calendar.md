@@ -229,7 +229,9 @@ The protection is state the server can't withhold or roll back (crypto review on
 
 That the calendar exists, its kind, its space (team) or user (personal), its member list (team),
 how many events it holds, their sizes rounded to the padding buckets, when they were written and by
-which device (which reveals working patterns), and whom a task assignment notifies (§4.3). Not titles, times,
+which device (which reveals working patterns), whether an object is an event or a task, how many
+occurrence overrides a series has (their keys are opaque, derived under the calendar key, so not
+their times), and whom a task assignment notifies (§4.3). Not titles, times,
 places, descriptions, attendees or recurrence — except what the user chooses to publish as busy
 records (§6.3) or attaches to a meeting (§6.1). The name of a team calendar is in the signed anchor
 and readable by the server, like a channel's name (decision: encrypt it? The channel name isn't, for
