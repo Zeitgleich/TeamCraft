@@ -400,6 +400,76 @@ answer path and server-blind reminders, and they lose server-side start notices.
 - Tokens of a user die with the user's deactivation (the server refuses them at once, §9.3) and when
   a calendar is switched back to `Encrypted` or the user loses access to it.
 
+### 7.3 As built (C1)
+
+| Path                                       | What                                                        |
+|--------------------------------------------|-------------------------------------------------------------|
+| `/.well-known/caldav`                      | `301` to `/dav/` (RFC 6764)                                 |
+| `/dav/`                                    | Context path: `current-user-principal`, `calendar-home-set` |
+| `/dav/principals/<user id>/`               | The principal and its `calendar-home-set`                   |
+| `/dav/calendars/<user id>/`                | Calendar home: the token's calendars that may be served     |
+| `/dav/calendars/<user id>/<calendar id>/`  | A calendar collection (`VEVENT`, `VTODO`)                   |
+| `/dav/calendars/<user id>/<calendar id>/n` | One `UID`: the series and its overrides                     |
+| `/dav/subscribe/<secret>`                  | Subscribe link: the whole calendar, `GET`/`HEAD` only       |
+
+- **Methods:** `OPTIONS` (`DAV: 1, 3, calendar-access`), `PROPFIND` (depth 0 and 1; no Depth or
+  `infinity` is answered as 1), `REPORT` `calendar-query` (component and one `time-range`; property,
+  parameter and text filters answer `supported-filter`), `calendar-multiget`, `sync-collection`
+  (level 1, `nresults`), `free-busy-query`; `GET`/`HEAD`, `PUT`, `DELETE` with `If-Match` and
+  `If-None-Match: *`. `PROPPATCH` refuses every property (names and colours are the app's);
+  `MKCALENDAR`, `MKCOL`, `COPY`, `MOVE`, ACLs and scheduling answer `405`. An event with attendees is
+  stored and sends nothing. `calendar-data` comes whole (no `expand` or partial retrieval).
+- **Resources:** one resource is one `UID`, stored as one object per series and override (§4),
+  overrides keyed by their `RECURRENCE-ID` (`plain_occurrence_key`). The ETag is the highest
+  revision among its objects, tombstones included. A `PUT` is parsed and checked with the calendar's
+  own parser and model (`teamcraft-client-api` `calendar`: `VCALENDAR` with `VEVENT` or `VTODO` of one
+  `UID` and kind, at most one series, no `METHOD`, a readable `RRULE`, at most 200 overrides, each
+  stored object within `max_calendar_payload_bytes`), split, and written in one transaction (series,
+  overrides, deletions of overrides it no longer has) as unsigned revisions by device `0`; the usual
+  `calendar_update` event follows. Apps' plain payloads (`PUT /calendars/…/objects/…`) go through the
+  same check. Objects still sealed after a switch to readable are left out until the apps re-upload.
+- **Names and UIDs:** an app's object is `<event id>.ics` with its event ID as `UID`. A tool's name
+  or `UID` that differs (`abc@example.com`) is kept in `calendar_object_names`; a UUID `UID` becomes
+  the event ID, any other gets a random one. The `UID` text stays as the tool wrote it. A `UID` lives
+  in one resource of the calendar (`no-uid-conflict`, `409`), and a resource keeps its `UID`.
+- **Zones:** answers carry a `VTIMEZONE` for every IANA zone a `TZID` names and the object doesn't
+  carry (apps write none): the zone's transitions from the year before the object's first start
+  until three years past the later of that and now, at most 64; a zone without transitions there
+  gets one observance. A tool's own `VTIMEZONE`s are kept as they came.
+- **Queries:** a time range is matched by expanding the series with the shared engine
+  (`occurrences_between`, dates and floating times in UTC), overrides on their own span too; a task
+  with neither start nor due matches every range. Free-busy lists events not shown as free and not
+  cancelled (`BUSY`, `BUSY-TENTATIVE`, `BUSY-UNAVAILABLE` for out of office), clipped to the range.
+- **Sync:** the token is `urn:x-teamcraft:calendar-sync:1.<change number>` (the app sync token in a
+  URI). One answer covers at most 500 changed objects; more answers `507` on the collection and a
+  token to go on from. A token from the future, below the pruned tombstones or not this server's
+  answers `403 valid-sync-token`. A deleted resource is reported `404` under the name the tool knew.
+- **App passwords and links** (`GET/POST /api/v1/me/calendar-access…`, `DELETE …/{access_id}`): name,
+  calendars (each with an optional display name, since a personal calendar's name is sealed), read or
+  read-write; the secret (`tcd_…` password, `tcs_…` link) is shown once and kept as SHA-256 (the
+  bots' token helper). HTTP Basic with the user ID or username; nothing else accepts them. At most 20
+  per user and 50 calendars each (constants; a console setting with #2555). Every calendar must be
+  `ServerReadable`, the user's to use, and allowed by `calendar_caldav`. Creating and revoking go to
+  the audit log (`calendar_access_created`, `calendar_access_revoked`). Last use is noted to five
+  minutes.
+- **Revocation:** database triggers take a calendar out of every token when it is switched back to
+  `Encrypted` or deleted, a space's team calendars when the user leaves it or becomes a guest, and
+  delete a token that reaches nothing and all tokens of a deactivated account. Every DAV request
+  checks again: calendar readable, user may use it (§4), policy allows it.
+- **Policy:** `calendar_caldav` is enforced on the server when a calendar is created readable or
+  switched to readable (`caldav_not_allowed`), when a token is made, and on every DAV request
+  (`forbidden`: `403` for everything; `team_calendars_only`: personal calendars don't exist).
+  Subscribe links follow `calendar_subscribe_links` (new in the signed policy, `forbidden` by
+  default, D5): off, links can't be made and existing ones answer `404`.
+- **Hostile input:** XML bodies through a parser after CalCraft's (`quick-xml`, no DTD, no entities
+  but the predefined five, at most 24 levels, 10 000 elements, 8 KiB text per element, 64 KiB
+  `PROPFIND`, 512 KiB `REPORT`, 1 MiB `PUT`). Requests are counted per client address like the API;
+  a `401` without credentials (the tools' first request) isn't a failed sign-in, a wrong password
+  and a guessed subscribe link are. Fuzz targets `caldav_xml` and `caldav_put`. Subscribe secrets
+  are left out of request logs.
+- **Not done:** interop with Thunderbird, DAVx5 and Apple Calendar was not tried (no client here);
+  the admin console's token list (#2555); `expand` in `calendar-data`.
+
 ## 8. Reminders and notifications
 
 | Platform | How a reminder fires                                                                                                                                   | Offline |
