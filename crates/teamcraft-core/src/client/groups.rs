@@ -2047,7 +2047,10 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     self.persist_keys()?;
     self.forget_key_history(conversation)?;
     match maybe_current {
-      Some(current) => self.note_key_epochs(conversation, &[current], 0),
+      Some(current) => {
+        self.note_key_epochs(conversation, &[current], 0)?;
+        self.note_current_at_join(conversation, current)
+      },
       None => Ok(()),
     }
   }
@@ -2916,6 +2919,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       if is_waiting {
         ring.set_current(current)?;
         super::member_device::end_current_key_wait(&self.store, conversation)?;
+        // The first current key after the join: the group's key at the join (e2ee.md §4.15).
+        self.note_current_at_join(conversation, current)?;
       }
       // The new device has it now; nobody else needs to send it.
       self.drop_current_key_shares(conversation)?;
@@ -3060,6 +3065,10 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     // A new device of the user won't join from group information older than this (e2ee.md §4.6).
     let epoch = self.group_or_error(conversation)?.epoch();
     self.note_key_epochs(conversation, &[key.id()], epoch)?;
+    if epoch == self.group_or_error(conversation)?.joined_epoch() {
+      // Joined by external commit: this is the group's key at the join (e2ee.md §4.15).
+      self.note_current_at_join(conversation, key.id())?;
+    }
     self.update_account_data(|data, _| data.note_group_epoch(conversation, epoch))?;
     Ok(key)
   }
@@ -3195,6 +3204,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
           // The members switched to this epoch's key with the commit that added this device back;
           // only members of the epoch can derive it (security review A5).
           ring.set_current(key_id)?;
+          self.note_current_at_join(conversation, key_id)?;
         }
         // The key, the joined group, the welcome cursor and the MLS cursor go to the store
         // together (issue #160): a crash never leaves a group whose welcome counts as unhandled.

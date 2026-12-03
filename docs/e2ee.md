@@ -5918,8 +5918,12 @@ the same envelope in the deleted state with an empty body: a signed tombstone.
   device never saw in the group (one who left before it joined), or a key whose epochs it doesn't
   know, makes the object `UnverifiableAuthor`: shown with "author no longer verifiable", never
   dropped, as the signature still proves which device wrote it. A key the reading device already
-  held when it joined (shared with the history) counts from epoch 0, since it may be older than the
-  join: otherwise a joiner refused everything written in the group's first epochs. Personal calendars
+  held when it joined (shared with the history) may be older than the join, so it counts from epoch
+  0, or a joiner refused everything written in the group's first epochs; but only the key that was
+  the group's current key at the join (the first current key the device took: the members' bundle,
+  its rejoin's or external commit's epoch key, the founding key; recorded with the key history)
+  counts on after the join, up to the next key. Every other key it had at the join was replaced
+  before and counts only for epochs before the join. Personal calendars
   (`judge_personal_writer`): a device on the owner's signed device list; an unlisted one is refused, a
   revoked one follows the same rules as a removed member's.
 
