@@ -168,15 +168,18 @@ async fn dropped_photos_go_out_as_an_album_without_a_freeze() {
     "the row shows the file names as text: {row}"
   );
 
-  // The app closes while the next drop goes up: after a restart the album still arrives, once.
+  // The app closes while the next album goes up: after a restart it still arrives, once. (Closed
+  // before the page handed the files to the core, in the seconds the copies take, the message is
+  // lost: docs/robustness-audit.md, "Send while files are handed over".)
   let mut drag = drag_onto(&helper, x, y, &photos);
   wait_for_thumbs(&mut app, PHOTOS).await;
   drop(drag.wait());
   click_send(&mut app).await;
   wait_until(
     &mut app,
-    "the second album's row",
-    "document.querySelectorAll('.message-list .media-grid').length >= 2",
+    "the second album going up",
+    "(() => { const pills = [...document.querySelectorAll('.message-list .upload-pill')]; \
+     const text = pills.at(-1)?.innerText ?? ''; return /^\\d/.test(text) && !text.startsWith('0 B'); })()",
   )
   .await;
   app.quit().await.unwrap();
