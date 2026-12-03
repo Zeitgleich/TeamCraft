@@ -194,7 +194,8 @@ data class EntryDraft(
   @SerialName("is_done") val isDone: Boolean = false,
   val assignees: List<String> = emptyList(),
   @SerialName("show_as") val showAs: String = "busy",
-  @SerialName("reminder_minutes") val reminderMinutes: List<Int> = emptyList(),
+  /** The reminder rows (§8): before a timed start, or a day and time of an all-day entry. */
+  val reminders: List<ReminderDraft> = emptyList(),
   @SerialName("rule") val maybeRule: String? = null,
   /** The meeting record the entry is linked to (§6.1); kept by edits. */
   @SerialName("meeting") val maybeMeeting: String? = null,
@@ -225,9 +226,122 @@ data class DraftTime(
   @SerialName("zone") val maybeZone: String? = null,
 )
 
-/** What the core found wrong with a draft, and at which field. */
+/**
+ * What the core found wrong with a draft, and at which field; a reminder row's problem
+ * (`invalid_reminder`) names the row's [maybeIndex] and its [maybeIssue].
+ */
 @Serializable
-data class DraftProblem(val problem: String, @SerialName("field") val maybeField: String? = null, val max: Int = 0)
+data class DraftProblem(
+  val problem: String,
+  @SerialName("field") val maybeField: String? = null,
+  val max: Int = 0,
+  @SerialName("index") val maybeIndex: Int? = null,
+  @SerialName("issue") val maybeIssue: ReminderIssue? = null,
+) {
+  companion object {
+    const val INVALID_REMINDER = "invalid_reminder"
+    const val TOO_MANY_REMINDERS = "too_many_reminders"
+  }
+}
+
+/** What is wrong with one reminder row (`ReminderProblem`): `amount_out_of_range` (min, max), `invalid_time`, `duplicate`, `email_not_allowed`, `unknown`. */
+@Serializable
+data class ReminderIssue(val reason: String, val min: Int = 0, val max: Int = 0) {
+  companion object {
+    const val AMOUNT_OUT_OF_RANGE = "amount_out_of_range"
+    const val INVALID_TIME = "invalid_time"
+    const val DUPLICATE = "duplicate"
+    const val EMAIL_NOT_ALLOWED = "email_not_allowed"
+  }
+}
+
+/**
+ * A reminder row (`ReminderDraft`, docs/calendar.md §8): "[App notification] [10] [minutes] before"
+ * for timed entries, "[E-mail] [1 day before] at [17:00]" for all-day entries and tasks due on a day.
+ * A channel or a [timing] of a newer version is kept as it came and shown as not editable.
+ */
+@Serializable
+data class ReminderDraft(val channel: String = CHANNEL_APP, @SerialName("when") val timing: ReminderWhen) {
+  val isEmail: Boolean get() = channel == CHANNEL_EMAIL
+
+  /** A row this version can show and edit. */
+  val isKnown: Boolean get() = (channel == CHANNEL_APP || channel == CHANNEL_EMAIL) && timing.isKnown
+
+  companion object {
+    const val CHANNEL_APP = "app"
+    const val CHANNEL_EMAIL = "email"
+
+    fun before(amount: Int, unit: String, channel: String = CHANNEL_APP) = ReminderDraft(channel, ReminderWhen(ReminderWhen.BEFORE, maybeAmount = amount, maybeUnit = unit))
+
+    fun dayAt(daysBefore: Int, minuteOfDay: Int, channel: String = CHANNEL_APP) =
+      ReminderDraft(channel, ReminderWhen(ReminderWhen.DAY_AT, maybeDaysBefore = daysBefore, maybeMinuteOfDay = minuteOfDay))
+
+    /** An app reminder [minutes] before the start, in the largest unit that divides it (as the core's `app_before_minutes`). */
+    fun appBeforeMinutes(minutes: Int): ReminderDraft {
+      val unit = listOf(ReminderWhen.WEEKS, ReminderWhen.DAYS, ReminderWhen.HOURS).firstOrNull { minutes > 0 && minutes % ReminderWhen.unitMinutes(it) == 0 } ?: ReminderWhen.MINUTES
+      return before(minutes / ReminderWhen.unitMinutes(unit), unit)
+    }
+
+    /** A new timed row: 10 minutes before. */
+    val NEW_TIMED: ReminderDraft = before(10, ReminderWhen.MINUTES)
+
+    /** A new day row: the day before at 17:00. */
+    val NEW_DAY: ReminderDraft = dayAt(1, 17 * 60)
+  }
+}
+
+/** `before` (amount, unit) or `day_at` (days before, minute of the day); another kind is a newer version's. */
+@Serializable
+data class ReminderWhen(
+  val kind: String,
+  @SerialName("amount") val maybeAmount: Int? = null,
+  @SerialName("unit") val maybeUnit: String? = null,
+  @SerialName("days_before") val maybeDaysBefore: Int? = null,
+  @SerialName("minute_of_day") val maybeMinuteOfDay: Int? = null,
+) {
+  val isBefore: Boolean get() = kind == BEFORE && maybeAmount != null && maybeUnit in UNITS
+  val isDayAt: Boolean get() = kind == DAY_AT && maybeDaysBefore != null && maybeMinuteOfDay != null
+  val isKnown: Boolean get() = isBefore || isDayAt
+
+  /** Minutes before the start of a `before` row; `null` for other kinds. */
+  val maybeMinutesBefore: Int? get() = if (isBefore) (maybeAmount ?: 0) * unitMinutes(maybeUnit ?: MINUTES) else null
+
+  companion object {
+    const val BEFORE = "before"
+    const val DAY_AT = "day_at"
+    const val MINUTES = "minutes"
+    const val HOURS = "hours"
+    const val DAYS = "days"
+    const val WEEKS = "weeks"
+
+    /** The unit menu, in its order. */
+    val UNITS = listOf(MINUTES, HOURS, DAYS, WEEKS)
+
+    /** The furthest a reminder may lie before its entry, days (the core's `MAX_REMINDER_DAYS`). */
+    const val MAX_DAYS = 28
+
+    fun unitMinutes(unit: String): Int = when (unit) {
+      HOURS -> 60
+      DAYS -> 24 * 60
+      WEEKS -> 7 * 24 * 60
+      else -> 1
+    }
+
+    /** The largest number a unit takes: four weeks in it. */
+    fun maxAmount(unit: String): Int = MAX_DAYS * 24 * 60 / unitMinutes(unit)
+  }
+}
+
+/**
+ * What reminder rows may hold (`ReminderRules`): rows per entry, whether "E-mail" is offered, and
+ * why not (`policy_off`, `no_mail_server`, `no_address`, `not_asked`) when it isn't.
+ */
+@Serializable
+data class ReminderRules(
+  @SerialName("max_per_entry") val maxPerEntry: Int = 5,
+  @SerialName("allows_email") val allowsEmail: Boolean = false,
+  @SerialName("email_unavailable") val maybeEmailUnavailable: String? = null,
+)
 
 @Serializable
 data class EntryDetails(

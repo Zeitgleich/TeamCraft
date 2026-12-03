@@ -33,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -53,6 +54,8 @@ import de.zeitgleich.teamcraft.core.CalendarInfo
 import de.zeitgleich.teamcraft.core.CalendarSettings
 import de.zeitgleich.teamcraft.core.EntryDetails
 import de.zeitgleich.teamcraft.core.EntryRef
+import de.zeitgleich.teamcraft.core.ReminderDraft
+import de.zeitgleich.teamcraft.core.ReminderRules
 import de.zeitgleich.teamcraft.ui.ActionAnswer
 import de.zeitgleich.teamcraft.ui.MainViewModel
 import de.zeitgleich.teamcraft.ui.forms.FieldErrors
@@ -100,6 +103,9 @@ fun CalendarEditorSheet(
   var maybeSettingsRead by remember { mutableStateOf(maybeSettings) }
   LaunchedEffect(Unit) { if (maybeSettingsRead == null) maybeSettingsRead = viewModel.readCalendar { settings() } }
   val settings = maybeSettingsRead
+  val mark = rememberCalendarMark(viewModel)
+  var reminderRules by remember { mutableStateOf(ReminderRules()) }
+  LaunchedEffect(mark) { viewModel.readCalendar { reminderRules() }?.let { reminderRules = it } }
   var maybeDetails by remember { mutableStateOf<EntryDetails?>(null) }
   var maybeForm by remember { mutableStateOf<EditorForm?>(null) }
   var maybeInitial by remember { mutableStateOf<EditorForm?>(null) }
@@ -152,6 +158,10 @@ fun CalendarEditorSheet(
   var isSaving by remember { mutableStateOf(false) }
   var wasRefused by remember { mutableStateOf(false) }
   var errors by remember { mutableStateOf(FieldErrors<EditorField>(emptyMap())) }
+  var reminderErrors by remember { mutableStateOf(ReminderErrors.NONE) }
+  var maybeRefusedReminders by remember { mutableStateOf<List<ReminderDraft>?>(null) }
+  // Counts refused saves whose first problem is a reminder row: the rows take the focus then.
+  var reminderFocusRequest by remember { mutableIntStateOf(0) }
   var maybeFailure by remember { mutableStateOf<Int?>(null) }
   var isAskingClose by remember { mutableStateOf(false) }
   var maybeAskingScope by remember { mutableStateOf<ScopeQuestion?>(null) }
@@ -173,24 +183,29 @@ fun CalendarEditorSheet(
     val (maybeDraft, maybeRepeatError) = current.toDraft(settings)
     isSaving = true
     scope.launch {
-      val problems = maybeDraft?.let { draft -> viewModel.readCalendar { check(draft, System.currentTimeMillis()) } }.orEmpty()
+      val problems = maybeDraft?.let { draft -> viewModel.readCalendar { check(draft, System.currentTimeMillis(), current.maybeSavedReminders) } }.orEmpty()
       val found = editorErrors(problems, maybeRepeatError)
-      if (!found.isValid || maybeDraft == null) {
+      val foundReminders = ReminderErrors.of(problems)
+      if (!found.isValid || !foundReminders.isValid || maybeDraft == null) {
         wasRefused = true
         errors = found
+        reminderErrors = foundReminders
+        maybeRefusedReminders = current.reminders
         isSaving = false
-        found.maybeFirst?.let { focus[it]?.requestFocus() }
+        // The reminder rows sit below every other field (in "More options").
+        val maybeFirst = found.maybeFirst
+        if (maybeFirst != null) focus[maybeFirst]?.requestFocus() else reminderFocusRequest++
         return@launch
       }
       val isTeam = calendars.firstOrNull { it.id == calendarId }?.isShared == true
-      val initialReminders = maybeInitial?.reminderMinutes.orEmpty()
+      val initialReminders = maybeInitial?.reminders.orEmpty()
       // On a team calendar the reminders are the user's own choice, not a change of the shared entry (§8).
-      val shared = if (isTeam && details != null) maybeDraft.copy(reminderMinutes = details.draft.reminderMinutes) else maybeDraft
+      val shared = if (isTeam && details != null) maybeDraft.copy(reminders = details.draft.reminders) else maybeDraft
       val draft = shared.copy(maybeMeeting = maybeMeetingId ?: details?.draft?.maybeMeeting)
       val entry = details?.entry?.takeIf { it.calendarId == calendarId } ?: EntryRef(calendarId, details?.entry?.eventId ?: UUID.randomUUID().toString())
       val isQueued = viewModel.calendarCommand(CalendarCommands.save(entry, if (isOccurrence) scopeName else CalendarCommands.SCOPE_SERIES, draft))
-      if (isQueued && isTeam && current.reminderMinutes.sorted() != initialReminders.sorted()) {
-        viewModel.calendarCommand(CalendarCommands.setEntryReminders(entry, current.reminderMinutes))
+      if (isQueued && isTeam && current.reminders != initialReminders) {
+        viewModel.calendarCommand(CalendarCommands.setEntryReminders(entry, current.reminders))
       }
       isSaving = false
       maybeSaved?.let(onMeetingSaved)
@@ -284,8 +299,10 @@ fun CalendarEditorSheet(
           Modifier.fillMaxSize().padding(padding).imePadding().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(bottom = Spacing.xl),
           verticalArrangement = Arrangement.spacedBy(Spacing.m),
         ) {
-          val change: (EditorForm) -> Unit = { maybeForm = it }
+          val change: (EditorForm) -> Unit = { changed -> maybeForm = changed.withRemindersOf(form) }
           val shownErrors = if (wasRefused) errors else FieldErrors<EditorField>(emptyMap())
+          // After a refused save, a row's error goes away once the row changed (forms.md).
+          val shownReminderErrors = if (wasRefused) reminderErrors.still(form.reminders, maybeRefusedReminders) else ReminderErrors.NONE
           details?.let { EntryStatus(it) }
           EditorRows(
             viewModel = viewModel,
@@ -303,6 +320,12 @@ fun CalendarEditorSheet(
               isMeeting = makeIt
               if (makeIt && maybeMeeting == null) maybeMeeting = newMeeting(form, zone)
             },
+            reminders = ReminderRowsState(
+              rules = reminderRules,
+              errors = shownReminderErrors,
+              focusRequest = reminderFocusRequest,
+              isEncrypted = calendars.firstOrNull { it.id == form.calendarId }?.protection == CalendarInfo.PROTECTION_ENCRYPTED,
+            ),
             meeting = maybeMeeting?.let { meeting ->
               MeetingRowsState(meeting, { maybeMeeting = it }, meetingProblems, meetingFocus, isSavedSeries)
             },

@@ -1,6 +1,7 @@
 package de.zeitgleich.teamcraft.ui.calendar
 
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
@@ -18,13 +19,14 @@ import androidx.compose.ui.res.stringResource
 import de.zeitgleich.teamcraft.R
 import de.zeitgleich.teamcraft.core.CalendarCommands
 import de.zeitgleich.teamcraft.core.CalendarSettings
+import de.zeitgleich.teamcraft.core.ReminderDraft
+import de.zeitgleich.teamcraft.core.ReminderRules
 import de.zeitgleich.teamcraft.ui.MainViewModel
 import de.zeitgleich.teamcraft.ui.screens.SettingsChoiceRow
 import de.zeitgleich.teamcraft.ui.screens.SettingsContentRow
 import de.zeitgleich.teamcraft.ui.screens.SettingsGroup
 import de.zeitgleich.teamcraft.ui.screens.SettingsLinkRow
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import java.time.DayOfWeek
 import java.time.LocalTime
@@ -35,20 +37,31 @@ import java.time.format.TextStyle
 /** Lengths of new events the setting offers, minutes. */
 private val LENGTHS = listOf(15, 30, 45, 60, 90, 120)
 
-/** Default reminders the setting offers, minutes before; `null`: none. */
-private val DEFAULT_REMINDERS = listOf<Int?>(null, 0, 5, 10, 15, 30, 60)
-
 /**
  * The personal calendar settings (docs/calendar.md §10.4), synced to the user's devices through
  * the key bag's account data: work days, working hours, first day of the week, default length and
- * reminder. Each change goes to the core at once (queued like the other calendar commands).
+ * reminders (rows for timed and for all-day entries). Each change goes to the core at once (queued like the other calendar commands).
  */
 @Composable
 fun CalendarSettingsPage(viewModel: MainViewModel) {
   val scope = rememberCoroutineScope()
   val mark = rememberCalendarMark(viewModel)
   var maybeSettings by remember { mutableStateOf<CalendarSettings?>(null) }
-  LaunchedEffect(mark) { viewModel.readCalendar { settings() }?.let { maybeSettings = it } }
+  // The rows as first read: e-mail rows saved before stay while e-mail is off.
+  var maybeSavedTimed by remember { mutableStateOf<List<ReminderDraft>?>(null) }
+  var maybeSavedAllDay by remember { mutableStateOf<List<ReminderDraft>?>(null) }
+  LaunchedEffect(mark) {
+    viewModel.readCalendar { settings() }?.let { read ->
+      maybeSettings = read
+      if (maybeSavedTimed == null) maybeSavedTimed = read.defaultTimedReminders
+      if (maybeSavedAllDay == null) maybeSavedAllDay = read.defaultAllDayReminders
+    }
+  }
+  var reminderRules by remember { mutableStateOf(ReminderRules()) }
+  LaunchedEffect(mark) { viewModel.readCalendar { reminderRules() }?.let { reminderRules = it } }
+  // Rows as typed; saved once they check out, so the stored settings never hold a wrong row.
+  var maybeTimedRows by remember { mutableStateOf<List<ReminderDraft>?>(null) }
+  var maybeAllDayRows by remember { mutableStateOf<List<ReminderDraft>?>(null) }
   val settings = maybeSettings ?: return
   val save: (CalendarSettings) -> Unit = { changed ->
     maybeSettings = changed
@@ -98,16 +111,45 @@ fun CalendarSettingsPage(viewModel: MainViewModel) {
         onSelect = { save(settings.with("default_length_minutes", JsonPrimitive(it))) },
       )
     }
+  }
+  SettingsGroup(R.string.calendar_settings_reminders) {
     row { shapes ->
-      val words = reminderWords()
-      SettingsChoiceRow(
-        shapes,
-        stringResource(R.string.calendar_settings_reminder),
-        DEFAULT_REMINDERS,
-        settings.maybeDefaultReminderMinutes,
-        label = { maybeMinutes -> maybeMinutes?.let { reminderLabel(it, isDayBased = false, words = words) } ?: stringResource(R.string.calendar_reminder_none) },
-        onSelect = { save(settings.with("default_reminder_minutes", it?.let(::JsonPrimitive) ?: JsonNull)) },
-      )
+      SettingsContentRow(shapes) {
+        Text(stringResource(R.string.calendar_settings_reminders_timed), style = MaterialTheme.typography.titleSmall)
+        val rows = maybeTimedRows ?: settings.defaultTimedReminders
+        ReminderRowsEditor(
+          rows = rows,
+          isDayBased = false,
+          rules = reminderRules,
+          errors = checkReminderRows(rows, reminderRules, maybeSavedTimed),
+          maybeSavedRows = maybeSavedTimed,
+          focusRequest = 0,
+          isEnabled = true,
+          onChange = { changed ->
+            maybeTimedRows = changed
+            if (checkReminderRows(changed, reminderRules, maybeSavedTimed).isValid) save(settings.withDefaultTimedReminders(changed))
+          },
+        )
+      }
+    }
+    row { shapes ->
+      SettingsContentRow(shapes) {
+        Text(stringResource(R.string.calendar_settings_reminders_all_day), style = MaterialTheme.typography.titleSmall)
+        val rows = maybeAllDayRows ?: settings.defaultAllDayReminders
+        ReminderRowsEditor(
+          rows = rows,
+          isDayBased = true,
+          rules = reminderRules,
+          errors = checkReminderRows(rows, reminderRules, maybeSavedAllDay),
+          maybeSavedRows = maybeSavedAllDay,
+          focusRequest = 0,
+          isEnabled = true,
+          onChange = { changed ->
+            maybeAllDayRows = changed
+            if (checkReminderRows(changed, reminderRules, maybeSavedAllDay).isValid) save(settings.withDefaultAllDayReminders(changed))
+          },
+        )
+      }
     }
   }
   AppPasswordsSection(viewModel, defaultName = stringResource(R.string.calendar_default_name))
