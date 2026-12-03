@@ -56,8 +56,10 @@ use crate::search::{ParsedQuery, SavedSearch, SearchHit, SearchResults};
 use crate::security::KeyChange;
 use crate::settings::{load_string, store_string};
 use teamcraft_client_api::custom_status::shown_status;
+use teamcraft_client_api::receipts::{ReadIndicator, is_delivered, is_read_by_all};
 use teamcraft_client_api::remote::CallAction;
 use teamcraft_client_api::scheduled::ScheduledOverview;
+use teamcraft_client_api::send_state::{SendFacts, SendState};
 use teamcraft_client_api::video_stats::VideoStatsJson;
 
 pub struct Hybrid<C> {
@@ -127,6 +129,45 @@ impl<C: ChatBackend> Hybrid<C> {
 
   /// The server knows who is online and what status they set; the chat only knows the roster. A
   /// status shows only while the workspace allows statuses and until it ended.
+  /// The ticks of the user's messages from the server's live receipts, which this UI follows as
+  /// they arrive (#568, #598), decided by the one function every app uses (#2536). Messages in
+  /// the outbox or refused keep the core's state.
+  fn with_live_receipts(
+    &self,
+    live: &LiveServer,
+    conversation: ConversationId,
+    extras: &mut [MessageExtras],
+  ) {
+    let is_on_server = |extras: &MessageExtras| {
+      extras
+        .maybe_send_state
+        .is_some_and(|state| !matches!(state, SendState::Queued | SendState::Failed))
+    };
+    if !extras.iter().any(is_on_server) {
+      return;
+    }
+    let me = self.chat.me().id;
+    // Double ticks for reads in DMs only; group DMs say who read it in "Seen by" (#635).
+    let maybe_ticks_members = self
+      .chat
+      .conversation(conversation)
+      .filter(|conv| ReadIndicator::of(conv.kind) == ReadIndicator::Ticks)
+      .map(|conv| conv.member_ids);
+    let maybe_delivered = live.delivered_to_others(conversation);
+    for extras in extras.iter_mut().filter(|extras| is_on_server(extras)) {
+      extras.is_delivered = is_delivered(maybe_delivered, extras.message);
+      extras.is_read = maybe_ticks_members
+        .as_ref()
+        .is_some_and(|members| is_read_by_all(&live.seen_by(conversation, extras.message), members, me));
+      extras.maybe_send_state = Some(SendState::of(SendFacts {
+        is_pending: false,
+        is_send_failed: false,
+        is_delivered: extras.is_delivered,
+        is_read: extras.is_read,
+      }));
+    }
+  }
+
   fn with_live_presence(&self, mut user: User, policy: &PresencePolicy, now: TimestampMs) -> User {
     if let Some((presence, maybe_status)) = self
       .maybe_live
@@ -556,7 +597,11 @@ impl<C: ChatBackend + 'static> ChatBackend for Hybrid<C> {
   }
 
   fn message_extras(&self, conversation: ConversationId, messages: &[MessageId]) -> Vec<MessageExtras> {
-    self.chat.message_extras(conversation, messages)
+    let mut extras = self.chat.message_extras(conversation, messages);
+    if let Some(live) = self.maybe_live.as_ref() {
+      self.with_live_receipts(live, conversation, &mut extras);
+    }
+    extras
   }
 
   fn edit_message(&self, conversation: ConversationId, message: MessageId, body: &str) {

@@ -8,6 +8,7 @@ use teamcraft_client_api::custom_emoji::jumbo_custom_count;
 use teamcraft_client_api::emoji::jumbo_emoji_count;
 use teamcraft_client_api::log::{LogEntry, log_entries};
 use teamcraft_client_api::model::{ConversationId, MessageSource};
+use teamcraft_client_api::send_state::{SendState, SendWait, SendWaitReason};
 use teamcraft_client_api::upload_pill::UploadPill;
 use teamcraft_proto::HistoryPolicy;
 
@@ -26,9 +27,9 @@ use crate::components::poll_card::PollCard;
 use crate::components::profile_views::UserHoverCard;
 use crate::components::reaction_chip::ReactionChip;
 use crate::components::rich_text::RichText;
-use crate::delivery::{Delivery, ReadIndicator, is_delivered, is_read_by_all};
+use crate::delivery::Delivery;
 use crate::feed_motion::{Entrance, RowMotion};
-use crate::i18n::use_i18n;
+use crate::i18n::{I18n, use_i18n};
 use crate::markdown;
 use crate::message_links::{as_permalink, own_hosts};
 use crate::model::{
@@ -910,121 +911,66 @@ fn user_message(message: Message, is_grouped: bool, in_thread: bool, motion: Row
       })
     })
   };
-  // Refused by the server for good (no permission, too large): only then is it an error.
-  let is_send_failed =
-    move || extras.with(|maybe_extras| maybe_extras.as_ref().is_some_and(|extras| extras.is_send_failed));
-  // Double ticks in DMs only; group DMs say who read it in "Seen by" (#635). Receipts are empty when
-  // either side turned them off, so it then stays at one tick.
+  // The ticks, as the core decided them for every app (#2536): the clock while in the outbox, one
+  // tick on the server, two grey ones once every other member has it on a device (#598), two blue
+  // ones once the DM partner read it (#568, #635), "not sent" once refused for good.
   let sent_time = time.clone();
-  let is_read = move || {
-    state.read(|backend| {
-      backend
-        .conversation(conversation)
-        .filter(|conv| ReadIndicator::of(conv.kind) == ReadIndicator::Ticks)
-        .is_some_and(|conv| {
-          is_read_by_all(
-            &backend.seen_by(conversation, message_id),
-            &conv.member_ids,
-            me.id,
-          )
-        })
-    })
-  };
-  // Two grey ticks once a device of every other member has it (DMs and group DMs, #598); empty when
-  // either side turned delivery off.
-  let is_delivered =
-    move || state.read(|backend| is_delivered(backend.delivered_to_others(conversation), message_id));
+  let send_state =
+    move || extras.with(|maybe_extras| SendState::shown_for(message_id, is_mine, maybe_extras.as_ref()));
+  // Why the outbox waits, once that is more than a blip (#2535).
+  let maybe_send_wait =
+    move || extras.with(|maybe_extras| maybe_extras.as_ref().and_then(|extras| extras.maybe_send_wait));
   let delivery_view = move || {
-    if is_send_failed() {
-      return Some(
-        view! {
-          <span class="msg-delivery msg-failed" role="alert">
-            <Icon name=IconName::Alert />
-            {move || i18n.t("message-send-failed")}
-            <button
-              class="link-btn"
-              on:click=move |_| state.write(|backend| backend.retry_send(conversation, message_id))
-            >
-              {move || i18n.t("message-send-retry")}
-            </button>
-            <button
-              class="link-btn"
-              on:click=move |_| state.write(|backend| backend.discard_unsent(conversation, message_id))
-            >
-              {move || i18n.t("message-send-discard")}
-            </button>
-          </span>
-        }
-        .into_any(),
-      );
-    }
-    match delivery.get() {
-      // Own messages on the server: one tick, two grey ones once every other member has it on a
-      // device (#598), two blue ones once the DM partner read it (#568, #635).
-      Delivery::Sent if is_mine => {
-        let is_read = is_read();
-        let is_delivered = !is_read && is_delivered();
-        let sent_time = sent_time.clone();
-        let key = if is_read {
-          "message-status-read"
-        } else if is_delivered {
-          "message-status-delivered"
-        } else {
-          "message-status-sent"
+    let state_now = send_state()?;
+    let view = match state_now {
+      // Refused by the server for good (no permission, too large): only then is it an error.
+      SendState::Failed => view! {
+        <span class="msg-delivery msg-failed" role="alert">
+          <Icon name=IconName::Alert />
+          {move || i18n.t("message-send-failed")}
+          <button
+            class="link-btn"
+            on:click=move |_| state.write(|backend| backend.retry_send(conversation, message_id))
+          >
+            {move || i18n.t("message-send-retry")}
+          </button>
+          <button
+            class="link-btn"
+            on:click=move |_| state.write(|backend| backend.discard_unsent(conversation, message_id))
+          >
+            {move || i18n.t("message-send-discard")}
+          </button>
+        </span>
+      }
+      .into_any(),
+      SendState::Queued => queued_view(i18n, delivery.get(), is_uploading(), maybe_send_wait()),
+      SendState::Sent | SendState::Delivered | SendState::Read | SendState::Unknown => {
+        let key = match state_now {
+          SendState::Read => "message-status-read",
+          SendState::Delivered => "message-status-delivered",
+          _ => "message-status-sent",
         };
-        let icon = if is_read || is_delivered {
+        let icon = if state_now.has_double_tick() {
           IconName::CheckDouble
         } else {
           IconName::Check
         };
-        Some(
-          view! {
-            <span
-              class="msg-delivery is-sent"
-              class:is-read=is_read
-              role="img"
-              aria-label=move || i18n.t(key)
-              title=move || format!("{}, {}", i18n.t(key), sent_time)
-            >
-              <Icon name=icon />
-            </span>
-          }
-          .into_any(),
-        )
-      },
-      Delivery::Sent => None,
-      // Unconfirmed: a small clock, retried in the background (offline, reconnect, reload).
-      Delivery::Sending => Some(
+        let sent_time = sent_time.clone();
         view! {
           <span
-            class="msg-delivery is-pending"
+            class="msg-delivery is-sent"
+            class:is-read=state_now == SendState::Read
             role="img"
-            aria-label=move || i18n.t("message-sending")
-            title=move || i18n.t("message-sending")
+            aria-label=move || i18n.t(key)
+            title=move || format!("{}, {}", i18n.t(key), sent_time)
           >
-            <Icon name=IconName::Clock />
+            <Icon name=icon />
           </span>
         }
-        .into_any(),
-      ),
-      Delivery::Delayed if is_uploading() => Some(
-        view! {
-          <span class="msg-delivery is-pending" role="img" aria-label=move || i18n.t("message-sending")>
-            <Icon name=IconName::Clock />
-          </span>
-        }
-        .into_any(),
-      ),
-      Delivery::Delayed => Some(
-        view! {
-          <span class="msg-delivery is-pending msg-delayed">
-            <Icon name=IconName::Clock />
-            {move || i18n.t("message-not-sent")}
-          </span>
-        }
-        .into_any(),
-      ),
-    }
+        .into_any()
+      },
+    };
+    Some(view)
   };
   let is_long_body = markdown::is_long(&body_text);
   let is_expanded = RwSignal::new(false);
@@ -1470,6 +1416,49 @@ fn imported_stand_in(display_name: String, is_bot: bool) -> User {
     is_deactivated: true,
     is_deleted: !is_bot,
     maybe_email: None,
+  }
+}
+
+/// An own message in the outbox: a small clock, retried in the background (offline, reconnect,
+/// reload). Once the core says why it waits (#2535) the message says so; without a reason, after
+/// a while, "not sent yet". A message waiting for its files keeps just the clock: the file says
+/// whether it goes up.
+fn queued_view(i18n: I18n, delivery: Delivery, is_uploading: bool, maybe_wait: Option<SendWait>) -> AnyView {
+  let maybe_key = match (maybe_wait, delivery) {
+    (Some(wait), _) => Some(send_wait_key(wait.reason)),
+    (None, Delivery::Delayed) if !is_uploading => Some("message-not-sent"),
+    _ => None,
+  };
+  match maybe_key {
+    Some(key) => view! {
+      <span class="msg-delivery is-pending msg-delayed" role="status">
+        <Icon name=IconName::Clock />
+        {move || i18n.t(key)}
+      </span>
+    }
+    .into_any(),
+    None => view! {
+      <span
+        class="msg-delivery is-pending"
+        role="img"
+        aria-label=move || i18n.t("message-sending")
+        title=move || i18n.t("message-sending")
+      >
+        <Icon name=IconName::Clock />
+      </span>
+    }
+    .into_any(),
+  }
+}
+
+/// What a message waiting for the server says, per reason (#2535).
+fn send_wait_key(reason: SendWaitReason) -> &'static str {
+  match reason {
+    SendWaitReason::RateLimited => "message-waiting-rate-limited",
+    SendWaitReason::ServerUnavailable => "message-waiting-server-unavailable",
+    SendWaitReason::Unreachable => "message-waiting-unreachable",
+    SendWaitReason::SignInRequired => "message-waiting-sign-in",
+    SendWaitReason::Unknown => "message-not-sent",
   }
 }
 

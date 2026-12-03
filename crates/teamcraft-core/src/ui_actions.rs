@@ -14,12 +14,14 @@ use teamcraft_client_api::model::{
 use teamcraft_client_api::polls::NewPoll;
 use teamcraft_client_api::receipts::{is_delivered, is_read_by_all, seen_by};
 use teamcraft_client_api::scheduled::{ScheduledMessage, ScheduledOverview, ScheduledStatus, status_of};
+use teamcraft_client_api::send_state::{SendFacts, SendState, SendWait};
 use teamcraft_proto::{
   Base64Bytes, CanvasPageId, ClientMessageId, ConversationResponse, LinkPreviewPolicy, SourceChange, SourceId,
 };
 
 use crate::client::previews::queue_preview;
 use crate::client::scheduled::{message_priority, read_list};
+use crate::client::send_wait;
 use crate::client::{
   ForwardScope, album_attachment, apply_control, forward_content, imported_author_name, reply_excerpt,
   reply_ref, stored_account_data,
@@ -982,6 +984,8 @@ impl<S: LocalStore> CoreChatBackend<S> {
   ) -> Vec<MessageExtras> {
     let data = self.read(stored_account_data(self.store_ref()));
     let ticks = Ticks::read(self, conversation);
+    // Why the outbox waits, read once and only if a row waits (#2535).
+    let maybe_send_wait = std::cell::OnceCell::new();
     let maybe_importer = self.importer();
     messages
       .iter()
@@ -1045,9 +1049,37 @@ impl<S: LocalStore> CoreChatBackend<S> {
             stored.client_message_id,
           ));
         }
+        self.fill_send_state(&mut extras, stored, &maybe_send_wait);
         Some(extras)
       })
       .collect()
+  }
+
+  /// The state the ticks of an own message show (#2536), from what `extras` says of it; a waiting
+  /// one also says why the outbox waits, once that is noted (#2535). Others' messages and the
+  /// lines the device writes itself have none.
+  fn fill_send_state(
+    &self,
+    extras: &mut MessageExtras,
+    stored: &StoredMessage,
+    maybe_send_wait: &std::cell::OnceCell<Option<SendWait>>,
+  ) {
+    if stored.sender_user_id != self.me_id()
+      || stored.is_local_line()
+      || matches!(stored.content, MessageContent::Event { .. })
+    {
+      return;
+    }
+    let state = SendState::of(SendFacts {
+      is_pending: is_pending(extras.message),
+      is_send_failed: extras.is_send_failed,
+      is_delivered: extras.is_delivered,
+      is_read: extras.is_read,
+    });
+    extras.maybe_send_state = Some(state);
+    if state == SendState::Queued {
+      extras.maybe_send_wait = *maybe_send_wait.get_or_init(|| self.read(send_wait::noted(self.store_ref())));
+    }
   }
 
   /// The newest `CallMoved` announced in `conversation` (issue #1321), named as

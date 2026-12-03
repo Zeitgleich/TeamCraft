@@ -72,6 +72,7 @@ pub use teamcraft_proto::role_rules;
 pub mod role_review;
 pub mod search;
 pub mod security;
+pub mod send_state;
 pub mod server_entry;
 pub mod settings_sync;
 pub mod sign_in_look;

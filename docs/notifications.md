@@ -1105,14 +1105,31 @@ tick only. Because both come from read receipts, they are reciprocal: someone wi
 neither sends nor sees them. Delivered ticks (issue #598) follow "Delivered" above; read wins over
 delivered, and a message stays at one tick while the delivered state is unknown or off.
 
-The rules live in teamcraft-client-api (`receipts`), so every platform decides alike. The mobile apps
-read the result from the core: `MessageExtras::is_read` marks an own message the other member of a
-DM read (issue #769), `is_delivered` one that reached every other member's device (two ticks in the
-muted colour); inside an own bubble, which already has the accent, the two ticks take the
+The rules live in teamcraft-client-api (`receipts`, `send_state`), so every platform decides alike.
+One function orders them (issue #2536): `SendState::of` turns the pending bit of the message's ID,
+the outbox's refusal, `is_delivered` and `is_read` into `queued`, `sent`, `delivered`, `read` or
+`failed`, and the core hands the answer to every app as `MessageExtras::send_state` (absent on
+others' messages; a newer state shows as `sent`). The apps only map it to their icon; a row shown
+before the core answered uses the pending bit (`SendState::shown`). Desktop and web derive it with
+the same function from the server's live receipts, which they follow as they arrive. Own messages
+written on the user's other devices are own messages here too. `MessageExtras::is_read` marks an own
+message the other member of a DM read (issue #769), `is_delivered` one that reached every other
+member's device (two ticks in the muted colour); inside an own bubble, which already has the accent, the two ticks take the
 bubble's full text colour where the single tick is muted. Receipts sent while a device was offline
 never arrive as events: desktop and web read the open DM's receipts after each connection, the apps
 ask the core for them (`refresh_read_receipts`) when a conversation opens and when the connection
 comes back. The group DM's "Seen by" line is not in the apps yet.
+
+While messages wait in the outbox longer than a blip, they say why (issue #2535), as the connection
+banner does for the gateway: "Waiting for the server (too many requests / unavailable / can't be
+reached), sends automatically", or "sign in again to send". A failed try that may succeed later
+(429, a server error, no network, an expired sign-in) is tried again at once (a lost answer is no
+outage), further ones pause the outbox: 2 s, doubling up to 60 s,
+never before the server's `Retry-After` (capped at 10 minutes); other sends and reconnects don't
+shorten that wait, a reconnect or network change ends the rest of the pause. The reason is noted
+after the third failed try in a row, or at once when the server asks for 5 s or more
+(`SendRetrySettings`), and handed to the apps as `MessageExtras::send_wait` on the waiting
+messages; the first message that goes through clears it.
 
 ## Urgent messages
 

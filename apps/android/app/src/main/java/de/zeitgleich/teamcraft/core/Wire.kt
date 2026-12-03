@@ -657,6 +657,19 @@ data class MessageExtras(
   @SerialName("is_read") val isRead: Boolean = false,
   /** An own message that reached a device of every other member: two grey ticks (issue #598). */
   @SerialName("is_delivered") val isDelivered: Boolean = false,
+  /** An own message's state as the core decided it (issue #2536); read through [SendState.shown]. */
+  @SerialName("send_state") val sendState: String? = null,
+  /** Why an own message still waits in the outbox, once that is more than a blip (issue #2535). */
+  @SerialName("send_wait") val sendWait: SendWait? = null,
+)
+
+/** Why the outbox waits (teamcraft-client-api `send_state::SendWait`). */
+@Serializable
+data class SendWait(
+  /** `rate_limited`, `server_unavailable`, `unreachable`, `sign_in_required`; newer cores may add more. */
+  val reason: String,
+  /** When the core tries again (Unix milliseconds); unknown while offline. */
+  @SerialName("retry_at_ms") val retryAtMs: Long? = null,
 )
 
 @Serializable
