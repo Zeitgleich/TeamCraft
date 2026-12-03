@@ -964,6 +964,27 @@ impl<T: AccessTokenSource> ServerApi for HttpServerApi<T> {
       .await
   }
 
+  async fn email_reminder_availability(
+    &self,
+  ) -> Result<teamcraft_proto::EmailReminderAvailabilityResponse, ApiError> {
+    self.get("/calendars/email-reminders/availability").await
+  }
+
+  async fn put_email_reminders(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    event: teamcraft_proto::CalendarEventId,
+    request: &teamcraft_proto::PutEmailRemindersRequest,
+  ) -> Result<teamcraft_proto::PutEmailRemindersResponse, ApiError> {
+    self
+      .send_json(
+        Method::PUT,
+        &format!("/calendars/{calendar}/events/{event}/email-reminders"),
+        request,
+      )
+      .await
+  }
+
   async fn free_busy(
     &self,
     query: &teamcraft_proto::FreeBusyQuery,

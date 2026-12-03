@@ -363,7 +363,7 @@ async fn save(
     is_done: false,
     assignees: Vec::new(),
     show_as,
-    reminder_minutes: Vec::new(),
+    reminders: Vec::new(),
     maybe_rule: None,
     maybe_meeting: None,
   };

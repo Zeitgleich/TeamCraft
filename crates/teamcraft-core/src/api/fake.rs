@@ -142,6 +142,19 @@ struct State {
   /// replacements each user sent.
   busy_records: BTreeMap<UserId, BTreeMap<teamcraft_proto::BusySourceKey, Vec<teamcraft_proto::BusyRecord>>>,
   busy_puts: BTreeMap<UserId, usize>,
+  /// E-mail reminders registered, per user and entry (docs/calendar.md §8.2).
+  email_reminders: BTreeMap<
+    (
+      UserId,
+      teamcraft_proto::CalendarId,
+      teamcraft_proto::CalendarEventId,
+    ),
+    Vec<teamcraft_proto::EmailReminderRegistration>,
+  >,
+  /// How many e-mail reminder replacements each user's devices sent.
+  email_reminder_puts: BTreeMap<UserId, usize>,
+  /// What `GET …/email-reminders/availability` answers; available when unset.
+  maybe_email_reminder_availability: Option<teamcraft_proto::EmailReminderAvailability>,
   /// `GET /client-compatibility`'s minimum; `None`: `1.0.0`.
   maybe_minimum_client_version: Option<String>,
   /// `GET /user-groups/rosters` as a real server answers it.
@@ -2565,6 +2578,36 @@ impl FakeServer {
       .insert(source, records);
   }
 
+  /// The e-mail reminders `user` registered for one entry.
+  pub fn email_reminders_of(
+    &self,
+    user: UserId,
+    calendar: teamcraft_proto::CalendarId,
+    event: teamcraft_proto::CalendarEventId,
+  ) -> Vec<teamcraft_proto::EmailReminderRegistration> {
+    self
+      .lock()
+      .email_reminders
+      .get(&(user, calendar, event))
+      .cloned()
+      .unwrap_or_default()
+  }
+
+  /// How many e-mail reminder replacements `user`'s devices sent.
+  pub fn email_reminder_puts(&self, user: UserId) -> usize {
+    self
+      .lock()
+      .email_reminder_puts
+      .get(&user)
+      .copied()
+      .unwrap_or_default()
+  }
+
+  /// Sets what the server says about e-mail reminders (policy off, no mail server, …).
+  pub fn set_email_reminder_availability(&self, availability: teamcraft_proto::EmailReminderAvailability) {
+    self.lock().maybe_email_reminder_availability = Some(availability);
+  }
+
   /// How many busy record replacements `user`'s devices sent.
   pub fn busy_puts(&self, user: UserId) -> usize {
     self.lock().busy_puts.get(&user).copied().unwrap_or_default()
@@ -4252,6 +4295,54 @@ impl ServerApi for FakeServerApi {
         sources.insert(source.clone(), request.records.clone());
       }
       Ok(())
+    })
+  }
+
+  async fn email_reminder_availability(
+    &self,
+  ) -> Result<teamcraft_proto::EmailReminderAvailabilityResponse, ApiError> {
+    self.with(|state, _| {
+      Ok(teamcraft_proto::EmailReminderAvailabilityResponse {
+        availability: state
+          .maybe_email_reminder_availability
+          .clone()
+          .unwrap_or(teamcraft_proto::EmailReminderAvailability::Available),
+      })
+    })
+  }
+
+  async fn put_email_reminders(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    event: teamcraft_proto::CalendarEventId,
+    request: &teamcraft_proto::PutEmailRemindersRequest,
+  ) -> Result<teamcraft_proto::PutEmailRemindersResponse, ApiError> {
+    self.with(|state, me| {
+      let is_available = state
+        .maybe_email_reminder_availability
+        .as_ref()
+        .is_none_or(|availability| *availability == teamcraft_proto::EmailReminderAvailability::Available);
+      if !is_available && !request.reminders.is_empty() {
+        return Err(ApiError::Status {
+          status: 403,
+          maybe_body: Some(teamcraft_proto::ErrorBody::new(
+            teamcraft_proto::ErrorCode::EmailRemindersOff,
+            "e-mail reminders are off",
+          )),
+          maybe_retry_after: None,
+        });
+      }
+      *state.email_reminder_puts.entry(me).or_default() += 1;
+      if request.reminders.is_empty() {
+        state.email_reminders.remove(&(me, calendar, event));
+      } else {
+        state
+          .email_reminders
+          .insert((me, calendar, event), request.reminders.clone());
+      }
+      Ok(teamcraft_proto::PutEmailRemindersResponse {
+        pending: u32::try_from(request.reminders.len()).unwrap_or(u32::MAX),
+      })
     })
   }
 

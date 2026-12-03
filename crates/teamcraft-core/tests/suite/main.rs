@@ -44,6 +44,7 @@ mod disk_downloads;
 mod dm_setup;
 mod dpop;
 mod draft_files;
+mod email_reminders;
 mod enrollment;
 mod files;
 mod files_search_budget;

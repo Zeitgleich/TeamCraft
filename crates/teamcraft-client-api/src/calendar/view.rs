@@ -7,9 +7,9 @@
 //! writes it back onto the entry, keeping everything the editor doesn't show (attendees, other
 //! tools' properties, alarms of other kinds) unchanged.
 
+use jiff::Timestamp;
 use jiff::civil::{Date, DateTime};
 use jiff::tz::TimeZone;
-use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use teamcraft_proto::{CalendarEventId, CalendarId, SpaceId, UserId};
 
@@ -451,6 +451,9 @@ pub struct RangeQuery {
   /// The viewer's zone (IANA); unknown or absent: UTC.
   #[serde(rename = "zone", default, skip_serializing_if = "Option::is_none")]
   pub maybe_zone: Option<String>,
+  /// The app's language (`en`, `de-DE`): what e-mail reminders are written in (§8.2).
+  #[serde(rename = "language", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_language: Option<String>,
   pub layout: RangeLayout,
   /// Only these calendars; empty: every calendar not hidden.
   #[serde(default, skip_serializing_if = "Vec::is_empty")]

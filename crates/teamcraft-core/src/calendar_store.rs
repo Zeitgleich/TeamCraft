@@ -19,11 +19,12 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
-use teamcraft_client_api::calendar::entry::{CalendarEntry, EntryDetails};
+use teamcraft_client_api::calendar::entry::{CalendarEntry, EntryDetails, Reminder};
 use teamcraft_client_api::calendar::expand::{ExpansionLimits, occurrences_between};
 use teamcraft_client_api::calendar::ical::ParseLimits;
 use teamcraft_client_api::calendar::layout::{DaySpan, MonthItem, layout_day, layout_month};
 use teamcraft_client_api::calendar::mapping::CalendarObject;
+use teamcraft_client_api::calendar::reminder_draft::{ReminderDraft, reminders_from_drafts};
 use teamcraft_client_api::calendar::reminders::{ReminderQuery, ReminderSource, plan_reminders};
 use teamcraft_client_api::calendar::settings::CalendarSettings;
 use teamcraft_client_api::calendar::time::{CalendarTime, named};
@@ -36,7 +37,8 @@ use teamcraft_client_api::calendar::view::{
 use teamcraft_proto::{
   Base64Bytes, CalendarDetails, CalendarEditRule, CalendarEntryKind, CalendarEventId, CalendarId,
   CalendarKind, CalendarOccurrenceKey, CalendarPayload, CalendarProtection, CalendarResponse,
-  CalendarSyncToken, DeviceId, UserId,
+  CalendarSyncToken, DeviceId, EmailReminderContent, EmailReminderRegistration,
+  MAX_EMAIL_REMINDER_OCCURRENCES, ReminderChannel, ReminderMailLanguage, UnixMillis, UserId,
 };
 
 use crate::account_data::{AccountData, CalendarReminderNote};
@@ -56,6 +58,8 @@ const NOTICES_KEY: &str = "calendar_notices";
 const CHANGE_NOTICES_KEY: &str = "calendar_change_notices";
 /// Where the zone the apps last showed the calendar in is kept (free/busy, §6.3).
 const VIEWER_ZONE_KEY: &str = "calendar_viewer_zone";
+/// Where the app's language for e-mail reminders is kept.
+const VIEWER_LANGUAGE_KEY: &str = "calendar_viewer_language";
 /// Most change notices kept: the oldest go first.
 const MAX_CHANGE_NOTICES: usize = 100;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -880,6 +884,14 @@ pub fn entry_details(
     },
     _ => draft_of(&shown.entry),
   };
+  // On a team calendar the editor shows the user's own reminders (§8), when they chose any.
+  let mut draft = draft;
+  if calendar.server.kind.is_group() {
+    let data = crate::client::stored_account_data(store)?;
+    if let Some(rows) = own_choice(&data, entry.calendar_id, entry.event_id) {
+      draft.reminders = rows;
+    }
+  }
   Ok(Some(EntryDetailsView {
     entry: entry.clone(),
     draft,
@@ -971,32 +983,7 @@ pub fn next_reminders(
     return Ok(Vec::new());
   };
   let data = crate::client::stored_account_data(store)?;
-  let settings = settings(&data);
-  let mut held: Vec<(CalendarId, String, CalendarEntry, Vec<CalendarEntry>, bool)> = Vec::new();
-  for calendar in shown_calendars(store, &settings, &[])? {
-    let is_team = calendar.server.kind.is_group();
-    for event in event_objects(store, calendar.server.id)? {
-      let Some(series) = event.maybe_series else {
-        continue;
-      };
-      let mut series_entry = series.entry;
-      let mut overrides: Vec<CalendarEntry> = event.overrides.into_iter().map(|shown| shown.entry).collect();
-      if is_team && let Some(minutes) = own_choice(&data, calendar.server.id, event.event) {
-        series_entry.reminders = choice_reminders(&minutes);
-        for entry in &mut overrides {
-          entry.reminders = choice_reminders(&minutes);
-        }
-      }
-      let has_server_push = series_entry.maybe_meeting.is_some();
-      held.push((
-        calendar.server.id,
-        calendar.name(),
-        series_entry,
-        overrides,
-        has_server_push,
-      ));
-    }
-  }
+  let held = held_reminder_entries(store, &data)?;
   let sources: Vec<ReminderSource<'_>> = held
     .iter()
     .map(
@@ -1078,11 +1065,167 @@ pub fn next_reminders(
   Ok(views)
 }
 
-/// The user's own reminders of a team entry, if they chose any.
-fn own_choice(data: &AccountData, calendar: CalendarId, event: CalendarEventId) -> Option<Vec<u32>> {
+/// An entry whose reminders are planned: calendar, calendar name, series, overrides, and whether
+/// a meeting's server push reminds of it.
+type HeldEntry = (CalendarId, String, CalendarEntry, Vec<CalendarEntry>, bool);
+
+/// The entries of the calendars not hidden, with this user's own reminders on team entries.
+fn held_reminder_entries(store: &impl LocalStore, data: &AccountData) -> Result<Vec<HeldEntry>, CoreError> {
+  let settings = settings(data);
+  let mut held = Vec::new();
+  for calendar in shown_calendars(store, &settings, &[])? {
+    let is_team = calendar.server.kind.is_group();
+    for event in event_objects(store, calendar.server.id)? {
+      let Some(series) = event.maybe_series else {
+        continue;
+      };
+      let mut series_entry = series.entry;
+      let mut overrides: Vec<CalendarEntry> = event.overrides.into_iter().map(|shown| shown.entry).collect();
+      if is_team && let Some(rows) = own_choice(data, calendar.server.id, event.event) {
+        series_entry.reminders = choice_reminders(&series_entry, &rows);
+        for entry in &mut overrides {
+          entry.reminders = choice_reminders(entry, &rows);
+        }
+      }
+      let has_server_push = series_entry.maybe_meeting.is_some();
+      held.push((
+        calendar.server.id,
+        calendar.name(),
+        series_entry,
+        overrides,
+        has_server_push,
+      ));
+    }
+  }
+  Ok(held)
+}
+
+/// The e-mail reminders to register with the server (docs/calendar.md §8.2), per entry: the next
+/// [`MAX_EMAIL_REMINDER_OCCURRENCES`] occurrences within `horizon` from `now_ms`, with what the
+/// mail says. Times are shown in the viewer's zone, the texts in `language`.
+pub fn email_registrations(
+  store: &impl LocalStore,
+  now_ms: i64,
+  horizon: SignedDuration,
+) -> Result<BTreeMap<(CalendarId, CalendarEventId), Vec<EmailReminderRegistration>>, CoreError> {
+  let Ok(now) = Timestamp::from_millisecond(now_ms) else {
+    return Ok(BTreeMap::new());
+  };
+  let zone_name = viewer_zone_name(store)?;
+  let viewer = viewer_zone(Some(&zone_name));
+  let language = viewer_language(store)?;
+  let data = crate::client::stored_account_data(store)?;
+  let held = held_reminder_entries(store, &data)?;
+  let join_urls = crate::client::meeting_join_urls(store)?;
+  // A meeting's server push is an app notification; its e-mail reminders still go.
+  let sources: Vec<ReminderSource<'_>> = held
+    .iter()
+    .map(|(calendar_id, _, series, overrides, _)| ReminderSource {
+      calendar_id: *calendar_id,
+      series,
+      overrides,
+      has_server_push: false,
+      are_reminders_on: true,
+    })
+    .collect();
+  let mut query = ReminderQuery::new(now);
+  query.channel = ReminderChannel::Email;
+  query.horizon = horizon;
+  query.max_reminders = usize::MAX;
+  let mut wanted: BTreeMap<(CalendarId, CalendarEventId), Vec<EmailReminderRegistration>> = BTreeMap::new();
+  let mut occurrences: BTreeMap<(CalendarId, CalendarEventId), BTreeSet<i64>> = BTreeMap::new();
+  for reminder in plan_reminders(&sources, &query, &viewer) {
+    let Some(event) = reminder.uid.event_id() else {
+      continue;
+    };
+    let starts_ms = reminder.occurrence_starts_at.as_millisecond();
+    let seen = occurrences.entry((reminder.calendar_id, event)).or_default();
+    if !seen.contains(&starts_ms) {
+      if seen.len() >= MAX_EMAIL_REMINDER_OCCURRENCES as usize {
+        continue;
+      }
+      seen.insert(starts_ms);
+    }
+    let Some((_, calendar_name, series, overrides, _)) = held
+      .iter()
+      .find(|(calendar, _, series, _, _)| *calendar == reminder.calendar_id && series.uid == reminder.uid)
+    else {
+      continue;
+    };
+    let entry = reminder
+      .maybe_recurrence_id
+      .as_ref()
+      .and_then(|recurrence| {
+        overrides
+          .iter()
+          .find(|candidate| candidate.maybe_recurrence_id.as_ref() == Some(recurrence))
+      })
+      .unwrap_or(series);
+    let ends_ms = starts_ms.saturating_add(entry_length(entry).as_millis().try_into().unwrap_or(0));
+    wanted
+      .entry((reminder.calendar_id, event))
+      .or_default()
+      .push(EmailReminderRegistration {
+        key: format!("{starts_ms}:{}", reminder.reminder_index),
+        fire_at: UnixMillis(reminder.fire_at.as_millisecond()),
+        content: EmailReminderContent {
+          title: entry.title.clone(),
+          starts_at: UnixMillis(starts_ms),
+          ends_at: UnixMillis(ends_ms.max(starts_ms)),
+          is_all_day: matches!(&entry.details, EntryDetails::Event(event) if event.timing.is_all_day()),
+          time_zone: zone_name.clone(),
+          maybe_location: entry.maybe_location.clone(),
+          calendar_name: calendar_name.clone(),
+          maybe_join_url: entry
+            .maybe_meeting
+            .and_then(|meeting| join_urls.get(&meeting).cloned()),
+          language: language.clone(),
+        },
+      });
+  }
+  Ok(wanted)
+}
+
+/// The app language the user last used the calendar in (`en`, `de`), for e-mail reminders.
+pub fn viewer_language(store: &impl LocalStore) -> Result<ReminderMailLanguage, CoreError> {
+  let maybe_language: Option<String> = records::get_json(store, Table::SyncState, VIEWER_LANGUAGE_KEY)?;
+  Ok(maybe_language.map_or_else(ReminderMailLanguage::default, ReminderMailLanguage::from))
+}
+
+/// Keeps the app's language (the first part of a tag like `de-DE`); written only when it changed.
+pub fn note_viewer_language(store: &impl LocalStore, language: &str) -> Result<(), CoreError> {
+  let primary = language
+    .split(['-', '_'])
+    .next()
+    .unwrap_or_default()
+    .to_ascii_lowercase();
+  let known = ReminderMailLanguage::from(primary);
+  if matches!(known, ReminderMailLanguage::Unknown(_)) || viewer_language(store)? == known {
+    return Ok(());
+  }
+  records::put_json(
+    store,
+    Table::SyncState,
+    VIEWER_LANGUAGE_KEY,
+    &known.as_str().to_owned(),
+  )
+}
+
+/// The user's own reminder rows of a team entry, if they chose any.
+pub(crate) fn own_choice(
+  data: &AccountData,
+  calendar: CalendarId,
+  event: CalendarEventId,
+) -> Option<Vec<ReminderDraft>> {
   match data.calendar_reminders.get(&reminder_choice_key(calendar, event)) {
     Some(stamped) if !stamped.is_removed => match stamped.value.note() {
-      CalendarReminderNote::Choice { minutes } => Some(minutes),
+      CalendarReminderNote::Choice { rows: Some(rows), .. } => Some(rows),
+      CalendarReminderNote::Choice { minutes, rows: None } => Some(
+        minutes
+          .into_iter()
+          .map(ReminderDraft::app_before_minutes)
+          .collect(),
+      ),
       _ => None,
     },
     _ => None,
@@ -1102,15 +1245,11 @@ fn handled(
     .map(|stamped| stamped.value.note())
 }
 
-fn choice_reminders(minutes: &[u32]) -> Vec<teamcraft_client_api::calendar::entry::Reminder> {
-  minutes
-    .iter()
-    .map(|minute| {
-      teamcraft_client_api::calendar::entry::Reminder::before_start(SignedDuration::from_mins(i64::from(
-        *minute,
-      )))
-    })
-    .collect()
+/// The entry's reminders with the user's own `rows` in place of the shared ones.
+pub(crate) fn choice_reminders(entry: &CalendarEntry, rows: &[ReminderDraft]) -> Vec<Reminder> {
+  let mut bare = entry.clone();
+  bare.reminders.clear();
+  reminders_from_drafts(&bare, rows)
 }
 
 /// The `CN` (or address) of the entry's organizer, kept as an extra property.
@@ -1490,6 +1629,7 @@ mod tests {
       from_ms: ms("2026-12-03T00:00:00Z"),
       to_ms: ms("2026-12-04T00:00:00Z"),
       maybe_zone: Some("UTC".into()),
+      maybe_language: None,
       layout: RangeLayout::Days,
       calendars: Vec::new(),
     };
@@ -1529,6 +1669,7 @@ mod tests {
       from_ms: ms("2026-12-01T00:00:00Z"),
       to_ms: ms("2026-12-08T00:00:00Z"),
       maybe_zone: None,
+      maybe_language: None,
       layout: RangeLayout::Agenda,
       calendars: Vec::new(),
     };

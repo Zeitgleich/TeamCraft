@@ -182,8 +182,14 @@ impl From<CalendarReminderNote> for StoredReminderNote {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CalendarReminderNote {
-  /// The user's own reminders of an entry, minutes before its start (empty: none).
-  Choice { minutes: Vec<u32> },
+  /// The user's own reminders of an entry (empty: none): the reminder rows of the editor; older
+  /// versions wrote only `minutes` before the start, read as app reminders when `rows` is absent.
+  Choice {
+    #[serde(default)]
+    minutes: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rows: Option<Vec<teamcraft_client_api::calendar::reminder_draft::ReminderDraft>>,
+  },
   /// The reminder of one occurrence was dismissed (or its task completed): withdrawn everywhere.
   Dismissed,
   /// The reminder of one occurrence fires again then (Unix milliseconds).
@@ -1086,7 +1092,10 @@ mod tests {
   /// the calendar decodes it, and a note of a newer version reads as unknown, not as an error.
   #[test]
   fn reminder_notes_keep_their_wire_form() {
-    let choice = StoredReminderNote::from(CalendarReminderNote::Choice { minutes: vec![10] });
+    let choice = StoredReminderNote::from(CalendarReminderNote::Choice {
+      minutes: vec![10],
+      rows: None,
+    });
     assert!(choice.is_choice());
     assert_eq!(
       serde_json::to_value(&choice).unwrap(),

@@ -109,6 +109,12 @@ pub struct Upkeep {
   /// The calendar mark and policy version the busy records were last published for.
   #[cfg(feature = "ui")]
   maybe_busy_published_for: Option<(u64, u64)>,
+  /// The gateway connection the e-mail reminder availability was asked on (docs/calendar.md §8.2).
+  #[cfg(feature = "ui")]
+  maybe_email_reminders_connection: Option<u64>,
+  /// What the e-mail reminders were last registered for (`Client::email_reminder_round_key`).
+  #[cfg(feature = "ui")]
+  maybe_email_reminders_for: Option<(u64, u64, String, i64)>,
   uploads: UploadMode,
 }
 
@@ -160,6 +166,10 @@ impl Upkeep {
       maybe_busy_connection: None,
       #[cfg(feature = "ui")]
       maybe_busy_published_for: None,
+      #[cfg(feature = "ui")]
+      maybe_email_reminders_connection: None,
+      #[cfg(feature = "ui")]
+      maybe_email_reminders_for: None,
       uploads: UploadMode::Inline,
     }
   }
@@ -417,6 +427,7 @@ impl Upkeep {
       }
     }
     self.publish_busy_records(client, maybe_connection).await;
+    self.register_email_reminders(client, maybe_connection).await;
     self.maybe_calendar_failed_ms = None;
     is_changed
   }
@@ -447,6 +458,40 @@ impl Upkeep {
         self.maybe_busy_published_for = client.busy_round_key().ok();
       },
       Err(error) => tracing::debug!(%error, "busy records wait for the server"),
+    }
+  }
+
+  /// Registers the e-mail reminders with the server (docs/calendar.md §8.2): the availability is
+  /// asked once per gateway connection; the sets are registered when the calendars, the policy,
+  /// the answer or the day changed since the last round. No request while nothing changed; a
+  /// failure tries again with the next round.
+  #[cfg(feature = "ui")]
+  async fn register_email_reminders<A: ServerApi, S: LocalStore>(
+    &mut self,
+    client: &mut Client<A, S>,
+    maybe_connection: Option<u64>,
+  ) {
+    if maybe_connection.is_none() {
+      return;
+    }
+    if maybe_connection != self.maybe_email_reminders_connection {
+      match Box::pin(client.refresh_email_reminder_availability()).await {
+        Ok(_) => self.maybe_email_reminders_connection = maybe_connection,
+        Err(error) => {
+          tracing::debug!(%error, "e-mail reminder availability waits for the server");
+          return;
+        },
+      }
+    }
+    let Ok(round) = client.email_reminder_round_key() else {
+      return;
+    };
+    if self.maybe_email_reminders_for.as_ref() == Some(&round) {
+      return;
+    }
+    match Box::pin(client.sync_email_reminders()).await {
+      Ok(_) => self.maybe_email_reminders_for = client.email_reminder_round_key().ok(),
+      Err(error) => tracing::debug!(%error, "e-mail reminders wait for the server"),
     }
   }
 

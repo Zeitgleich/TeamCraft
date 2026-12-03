@@ -1149,7 +1149,15 @@ pub fn calendar_access_rules(
   records::get_json::<WorkspaceState>(store, Table::Workspace, crate::client::WORKSPACE_KEY)
     .ok()
     .flatten()
-    .map(|state| teamcraft_client_api::calendar::access::CalendarAccessRules::of(&state.policy))
+    .map(|state| {
+      let mut rules = teamcraft_client_api::calendar::access::CalendarAccessRules::of(&state.policy);
+      let maybe_availability = crate::client::email_reminder_availability(store).ok().flatten();
+      rules.reminders = teamcraft_client_api::calendar::reminder_draft::ReminderRules::of(
+        &state.policy,
+        maybe_availability.as_ref(),
+      );
+      rules
+    })
 }
 
 /// Which statuses the verified policy allows, for the UI's status menu and the people it shows.

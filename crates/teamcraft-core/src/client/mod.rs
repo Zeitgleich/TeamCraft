@@ -37,6 +37,8 @@ pub mod devices;
 pub mod direct_uploads;
 pub mod disk_downloads;
 pub mod draft_files;
+#[cfg(feature = "ui")]
+mod email_reminders;
 mod enroll;
 pub mod files;
 mod first_sync;
@@ -125,11 +127,14 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 pub use abandoned::SIGN_OUT_REVOKE_PATIENCE;
 pub use account::stored_account_data;
 pub use bug_reports::BugReportError;
+pub(crate) use calendar_meetings::meeting_join_urls;
 #[cfg(feature = "ui")]
 pub use calendar_meetings::{meeting_entry_id, meeting_occurrences, own_answer};
 #[cfg(feature = "ui")]
 pub use calendars::ProtectionSwitchOutcome;
 pub use devices::OwnDeviceCheck;
+#[cfg(feature = "ui")]
+pub use email_reminders::{EMAIL_REMINDER_HORIZON, EmailReminderOutcome, email_reminder_availability};
 #[cfg(feature = "ui")]
 pub(crate) use enroll::{WRAPPED_KEYS_KEY, decode_wrapped_keys};
 #[cfg(feature = "ui")]
