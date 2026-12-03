@@ -5863,6 +5863,75 @@ older version of a pack (renamed or removed stickers again) or a deleted pack's 
 signed by an admin of the roster at the time; a server withholding an admin's demotion lets them
 save packs until the roster moves on.
 
+### 4.15 Calendars (issue #2546)
+
+**Status: crypto and groups implemented** (`teamcraft-crypto`'s `calendar` module, `mls` for the
+protection commits, `teamcraft-core`'s `client/space_members.rs`); storage, sync and the apps follow
+(#2547 and later). The design and its decisions are [docs/calendar.md](calendar.md) §5; this section is
+what the code does.
+
+**Keys.** A personal calendar has its own key ring (`CalendarKeyRing`) in the key bag (plaintext
+version 3 adds the calendars' rings next to the conversations'; versions 1 and 2 still open). A rotation
+adds a key and re-seals nothing; new objects and edits use the current key. All team calendars of a
+space are sealed with the current content key of the space's one **members group**: a conversation of
+kind `space_members` whose MLS group is anchored (§4.6.5) with kind `space_members { space_id }`, its
+properties naming the space and an empty name. Such a group never turns strict and is never renamed or
+moved.
+
+**Objects.** An event, task or occurrence override is padded to a size bucket (a length prefix and zeros
+inside the AEAD: powers of two from 256 bytes up to 16 KiB, then steps of 16 KiB) and sealed with
+XChaCha20-Poly1305 under a random 192-bit nonce. The associated data (label
+`TeamCraft-v1 calendar object`) binds the calendar, the event ID, the occurrence key of an override,
+the entry kind (event or task; none for a deletion), live or deleted, the revision the write was based
+on, the protection (`encrypted`) and the protection counter the writer saw, the content key ID and the
+group epoch (team calendars only), and the writing user and device. The writing device signs
+`len(aad) ‖ aad ‖ nonce ‖ ciphertext` (label `TeamCraft-v1 calendar object signature`). A deletion is
+the same envelope in the deleted state with an empty body: a signed tombstone.
+
+- *Which revision is bound.* The server numbers a write after it is sealed, so the envelope binds the
+  revision the write was based on (the request's `base_revision`). Along one object's history it only
+  grows; a device keeps the highest it accepted per object and refuses a lower one (`check_revision`),
+  also a live object served again after its tombstone. The server's revision must be above it.
+- *Occurrence keys.* An override is stored under its event with an opaque key: base64url of
+  HMAC-SHA256 under the series' own secret over the calendar, the event and the `RECURRENCE-ID`
+  (label `TeamCraft-v1 calendar occurrence key`). The secret is random per series and sealed inside
+  the series object, so it survives key rotations and every reader of the series has it. The override
+  carries its `RECURRENCE-ID` sealed; opening checks it derives to the key the server filed it under,
+  so an override can't be moved to another event or occurrence. A removed member who kept a series'
+  secret can only test whether a guessed occurrence of an event it could already read has an override.
+- *Writers.* A team writer's device must have been a member in the epoch it sealed in
+  (`judge_team_writer`, with the epochs the reading device noted from the commits it verified). A write
+  based on a revision at or after the first one sealed under a later key was made after its key was
+  replaced: refused from a device removed since, marked as suspicious (`StaleKey`) from anybody else.
+  Personal calendars: the owner's devices only, and the same rule for a revoked device.
+
+**Protection.** A personal calendar's switch is a record one of the owner's devices signs (label
+`TeamCraft-v1 calendar protection switch`): calendar, owner, protection, counter, signing time. Devices
+keep the highest counter they saw and refuse a lower one, and the same counter with the other
+protection. A team calendar's protection is a group context extension of the members group, type
+**`0xF7C2`** (after `0xF7C0` and `0xF7C1`): the sorted list of the space's calendars with their
+protection and counter, required of every leaf of a members group. Only a commit with one group context
+extensions proposal changes it, carrying a signed change (`TCCP` and the change in the authenticated
+data; label `TeamCraft-v1 calendar protection change`) for the next counter, signed for an epoch at most
+32 before. Members accept it only if the signer is a workspace owner or admin of the fresh verified
+roster (space admins are no signed facts, §4.6) and the verified policy's `calendar_caldav` allows
+the new protection; anything else is refused and the device stays in its epoch.
+
+**Membership.** The server makes the group on first need (`PUT /spaces/{id}/members-group`, also when
+a team calendar is created) with every member of the space who isn't a guest, and keeps its list so by
+a trigger on the space's members; the device whose request made it founds the encryption group. The
+others join with a self-add asking for the full history; members commit it only for users the signed
+roster vouches for (owners, admins, and people whose provider account the owners' apps noted, §3.1.4),
+so a guest never gets in, and a member whose account isn't noted yet waits for it. Removals: a
+workspace owner's or admin's device signs them for leavers (the leaver run lists the members groups
+too) and when it removes someone from the space or makes them a guest; a member leaves on their own.
+
+**Residual risks.** A fresh device can't detect a hidden object or an old revision served first (as for
+messages). A space admin who isn't a workspace admin can't switch a team calendar's protection, and
+their removals or demotions leave the person in the group until a workspace admin's device removes them
+(the console lists leftovers, §4.6). A device that crashes between the server making the group and
+founding it leaves a group nobody founded; nothing founds it again yet.
+
 ## 5. Adding a device (Threema/WhatsApp style)
 
 Two ways, the user picks whichever is convenient:

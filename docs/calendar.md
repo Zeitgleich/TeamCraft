@@ -175,7 +175,7 @@ the VPS. Reasons:
 |---------------|-----------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | Personal      | The user                                            | Only the user's devices; a confirmation says what the server can then read                                                                                                |
 | Team          | Space admins                                        | A line in the calendar ("Space admin A made this calendar readable by the server for CalDAV access"), a lock badge on the calendar while encrypted, its absence otherwise |
-| Instance rule | Server owners, in the signed policy (admin.md §2.3) | `calendar_caldav`: `forbidden` (default), `allowed`, or `team_calendars_only`                                                                                             |
+| Instance rule | Server owners, in the signed policy (admin.md §2.3) | `calendar_caldav`: `allowed` (default, D3), `forbidden`, or `team_calendars_only`                                                                                         |
 
 The protection is state the server can't withhold or roll back (crypto review on #2544, points 1, 2, 6):
 
@@ -183,7 +183,10 @@ The protection is state the server can't withhold or roll back (crypto review on
   like the anchor), changed only by a commit. Every member agrees on it per epoch; the server can't
   keep one device on an older value without forking the group. Apps accept the commit only when its
   signer is a space admin by the space's signed roster at that epoch *and* the signed instance policy
-  (`calendar_caldav`) allows it; otherwise the commit is refused, not just hidden. Plaintext is
+  (`calendar_caldav`) allows it; otherwise the commit is refused, not just hidden. *As built (A2):*
+  space admins aren't signed facts (e2ee.md §4.6), so the signer must be a workspace owner or admin
+  of the fresh verified roster; a space admin who isn't one asks one. Lifted once space roles are
+  signed. Plaintext is
   uploaded only while the current epoch says `ServerReadable`.
 - **Personal calendars:** there is no group, so the switch is a record signed by one of the user's
   devices with a monotonic counter. Each device keeps the highest counter it has seen and never
@@ -205,7 +208,8 @@ The protection is state the server can't withhold or roll back (crypto review on
   editing an old event re-seals it under the current key.
 - **Team calendars:** the calendar is a group like a channel (MLS group of the space's non-guest
   members, e2ee.md §4), with membership commits, signed removals and key rotation as for channels.
-  Concretely a conversation of a new kind `calendar` that the apps never show as a chat. Reusing the
+  Concretely the space's one conversation of kind `space_members` (§6.2), shared by all its team
+  calendars, that the apps never show as a chat. Reusing the
   conversation machinery buys anchoring, joiners, leavers, the compliance vault (§9.2) and history
   sharing for free; the calendar's events are not messages but objects encrypted with the group's
   current content key (the shared-notes approach, e2ee.md §4.11, without Yjs).
@@ -224,6 +228,28 @@ The protection is state the server can't withhold or roll back (crypto review on
   can't resurrect an event on a device that saw it. **Known limit**, as for messages: a fresh device
   can't detect an event the server hides or an old revision it serves first. A signed per-calendar
   manifest can close this later.
+
+**As built (A2, e2ee.md §4.15).** Where the code settles what the text above leaves open:
+
+- **Revision in the AD** is the revision the write was *based on* (the request's `base_revision`): the
+  server numbers a write after it is sealed. Along one object's history it only grows, so the highest
+  one seen per object is the rollback floor.
+- **Padding**: messages aren't padded, so calendar objects have their own buckets (powers of two from
+  256 bytes up to 16 KiB, then steps of 16 KiB), inside the AEAD.
+- **Occurrence keys** are an HMAC under a random per-series secret sealed inside the series (not under
+  the calendar key, which rotates): stable across rotations, opaque to the server. Opening an override
+  checks its sealed `RECURRENCE-ID` derives to the key it is filed under.
+- **The members group**: the server makes it on first need (`PUT /spaces/{id}/members-group`, and with
+  every new team calendar, which it links to it: `calendars.conversation_id`), keeps its member list to
+  the space's non-guest members by a database trigger, and the device whose request made it founds the
+  encryption group, always anchored (kind `space_members`). Others join by self-add with full history,
+  committed only for users the signed roster vouches for (owners, admins, noted provider accounts,
+  e2ee.md §3.1.4); a member whose account isn't noted yet waits for it.
+- **Removals** (§9.3): the leaver run lists the members groups with the channels; a workspace owner's
+  or admin's device signs the removal when it removes someone from the space or makes them a guest.
+  Removals by a space admin who isn't a workspace admin stay leftovers until one removes them.
+- **Writers** are judged on the epochs the reading device saw each device be a member in, and on
+  whether the write came after its key was replaced (refused from a removed device, marked otherwise).
 
 ### 5.3 What the server learns from an encrypted calendar
 
