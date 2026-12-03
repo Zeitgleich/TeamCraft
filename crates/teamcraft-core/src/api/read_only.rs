@@ -367,6 +367,19 @@ impl<A: ServerApi> ServerApi for ReadOnlyApi<A> {
     self.refused("create_personal_calendar")
   }
 
+  fn create_workspace_calendar(
+    &self,
+    _request: &teamcraft_proto::CreateTeamCalendarRequest,
+  ) -> impl Future<Output = Result<teamcraft_proto::CalendarResponse, ApiError>> {
+    self.refused("create_workspace_calendar")
+  }
+
+  fn ensure_workspace_members_group(
+    &self,
+  ) -> impl Future<Output = Result<SpaceMembersGroupResponse, ApiError>> {
+    self.refused("ensure_workspace_members_group")
+  }
+
   fn create_team_calendar(
     &self,
     _space: SpaceId,

@@ -106,10 +106,21 @@ fun CalendarDrawer(
         style = MaterialTheme.typography.titleLarge,
         modifier = Modifier.padding(horizontal = Spacing.xl, vertical = Spacing.s).semantics { heading() },
       )
-      val (personal, team) = calendars.filterNot { it.isArchived }.partition { !it.isTeam }
+      val shown = calendars.filterNot { it.isArchived }
+      val personal = shown.filter { !it.isShared }
+      val wholeTeam = shown.filter { it.isWorkspace }
+      val team = shown.filter { it.isTeam }
       GroupTitle(stringResource(R.string.calendar_list_personal))
       personal.forEach { calendar ->
         CalendarRow(calendar, calendarName(calendar, defaultName), maybeSettings, change, onColor = { maybeColoring = it }, onConfirm = { maybeConfirming = it }, actions = rowActions, userNames = userNames)
+      }
+      // Whole-team calendars (§4.2a) above the spaces.
+      if (wholeTeam.isNotEmpty()) {
+        HorizontalDivider(Modifier.padding(vertical = Spacing.s))
+        GroupTitle(stringResource(R.string.calendar_list_whole_team))
+        wholeTeam.forEach { calendar ->
+          CalendarRow(calendar, calendarName(calendar, defaultName), maybeSettings, change, onColor = { maybeColoring = it }, onConfirm = { maybeConfirming = it }, actions = rowActions, userNames = userNames)
+        }
       }
       team.groupBy { it.scope.maybeSpaceId.orEmpty() }.forEach { (spaceId, inSpace) ->
         HorizontalDivider(Modifier.padding(vertical = Spacing.s))
@@ -118,6 +129,8 @@ fun CalendarDrawer(
           CalendarRow(calendar, calendarName(calendar, defaultName), maybeSettings, change, onColor = { maybeColoring = it }, onConfirm = { maybeConfirming = it }, actions = rowActions, userNames = userNames)
         }
       }
+      HorizontalDivider(Modifier.padding(vertical = Spacing.s))
+      ColleaguesDrawerSection(viewModel, maybeSettings)
       HorizontalDivider(Modifier.padding(vertical = Spacing.s))
       TextButton(onClick = { maybeConnecting = "" }, modifier = Modifier.padding(horizontal = Spacing.l)) {
         Text(stringResource(R.string.calendar_connect_entry))
@@ -220,8 +233,8 @@ private fun CalendarRow(
         Text(stringResource(R.string.calendar_readable_restored), style = MaterialTheme.typography.bodySmall)
         TextButton(onClick = { onConfirm(calendar) }) { Text(stringResource(R.string.calendar_readable_review)) }
       }
-      // "Tell me about new and changed events" (§8): team calendars only, off by default.
-      if (calendar.isTeam && maybeSettings != null) {
+      // "Tell me about new and changed events" (§8): shared calendars only, off by default.
+      if (calendar.isShared && maybeSettings != null) {
         val isOn = maybeSettings.notifiesChanges(calendar.id)
         Row(
           Modifier.toggleable(value = isOn, role = Role.Switch) { actions.onNotify(calendar, it) }.padding(vertical = Spacing.xs),

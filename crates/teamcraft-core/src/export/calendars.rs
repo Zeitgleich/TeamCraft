@@ -25,7 +25,7 @@ pub fn calendar_path(calendar: CalendarId, name: &str) -> String {
 pub fn is_exported(calendar: &StoredCalendar) -> bool {
   match calendar.server.kind {
     CalendarKind::Personal => true,
-    CalendarKind::Team => !calendar.is_waiting_for_access,
+    CalendarKind::Team | CalendarKind::Workspace => !calendar.is_waiting_for_access,
     _ => false,
   }
 }

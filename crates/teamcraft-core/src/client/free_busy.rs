@@ -28,8 +28,11 @@ use crate::store::{LocalStore, Table};
 
 /// Where the sets this device last published are kept.
 const PUBLISHED_KEY: &str = "busy_published";
-/// Where the last "Find a time" answer is kept.
-const LOOKUP_KEY: &str = "free_busy_lookup";
+/// Where the latest free/busy answers are kept ("Find a time", colleagues' calendars).
+const LOOKUP_KEY: &str = "free_busy_lookups";
+/// The answers kept: enough for the editor's grid and the calendar views open at once, so they
+/// don't push each other out and ask again in turn.
+const MAX_KEPT_LOOKUPS: usize = 8;
 /// An answer is asked again after this long.
 const LOOKUP_FRESH_MS: i64 = 60_000;
 /// A question still out after this long is asked again (its answer was lost with the app).
@@ -41,7 +44,7 @@ struct Published {
   sources: BTreeMap<String, Vec<BusyRecord>>,
 }
 
-/// The last "Find a time" question and its answer.
+/// A free/busy question and its answer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct StoredLookup {
   lookup: FreeBusyLookup,
@@ -130,12 +133,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         }
       },
     };
-    let stored = StoredLookup {
-      lookup: lookup.clone(),
-      view,
-      at_ms: self.now_ms(),
-    };
-    records::put_json(&self.store, Table::SyncState, LOOKUP_KEY, &stored)?;
+    keep_lookup(&self.store, lookup, &view, self.now_ms())?;
     calendar_store::note_changed(&self.store)
   }
 
@@ -255,8 +253,8 @@ pub(crate) fn free_busy_view(
   lookup: &FreeBusyLookup,
   now_ms: i64,
 ) -> Result<(FreeBusyView, bool), CoreError> {
-  let maybe_stored: Option<StoredLookup> = records::get_json(store, Table::SyncState, LOOKUP_KEY)?;
-  let Some(stored) = maybe_stored.filter(|stored| stored.lookup == *lookup) else {
+  let kept: Vec<StoredLookup> = records::get_json(store, Table::SyncState, LOOKUP_KEY)?.unwrap_or_default();
+  let Some(stored) = kept.into_iter().find(|stored| stored.lookup == *lookup) else {
     let view = FreeBusyView {
       state: FreeBusyState::Loading,
       users: Vec::new(),
@@ -282,10 +280,28 @@ pub(crate) fn note_free_busy_asked(
   view: &FreeBusyView,
   now_ms: i64,
 ) -> Result<(), CoreError> {
-  let stored = StoredLookup {
-    lookup: lookup.clone(),
-    view: view.clone(),
-    at_ms: now_ms,
-  };
-  records::put_json(store, Table::SyncState, LOOKUP_KEY, &stored)
+  keep_lookup(store, lookup, view, now_ms)
+}
+
+/// Keeps `view` as the answer to `lookup`, the newest first, dropping the oldest beyond
+/// [`MAX_KEPT_LOOKUPS`].
+fn keep_lookup(
+  store: &impl LocalStore,
+  lookup: &FreeBusyLookup,
+  view: &FreeBusyView,
+  now_ms: i64,
+) -> Result<(), CoreError> {
+  let mut kept: Vec<StoredLookup> =
+    records::get_json(store, Table::SyncState, LOOKUP_KEY)?.unwrap_or_default();
+  kept.retain(|stored| stored.lookup != *lookup);
+  kept.insert(
+    0,
+    StoredLookup {
+      lookup: lookup.clone(),
+      view: view.clone(),
+      at_ms: now_ms,
+    },
+  );
+  kept.truncate(MAX_KEPT_LOOKUPS);
+  records::put_json(store, Table::SyncState, LOOKUP_KEY, &kept)
 }

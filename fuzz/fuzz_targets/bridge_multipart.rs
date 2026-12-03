@@ -32,8 +32,16 @@ fuzz_target!(|data: &[u8]| {
     assert_eq!(whole, pieces);
     let (files, _) = whole;
     assert!(files.len() <= LIMITS.max_files as usize);
-    assert!(files.iter().all(|(_, _, bytes)| bytes.len() as u64 <= LIMITS.max_file_bytes));
-    assert!(files.iter().all(|(name, _, _)| !name.is_empty() && !name.contains(['/', '\\'])));
+    assert!(
+      files
+        .iter()
+        .all(|(_, _, bytes)| bytes.len() as u64 <= LIMITS.max_file_bytes)
+    );
+    assert!(
+      files
+        .iter()
+        .all(|(name, _, _)| !name.is_empty() && !name.contains(['/', '\\']))
+    );
   }
 });
 
@@ -59,7 +67,11 @@ fn read(body: &[u8], sizes: &[usize]) -> Result<Outcome, FormError> {
       }
     }
     // A delimiter's length or an unfinished header block, plus a little: never a whole file.
-    assert!(reader.buffered_bytes() <= MAX_HEADER_BYTES + 4, "{} bytes", reader.buffered_bytes());
+    assert!(
+      reader.buffered_bytes() <= MAX_HEADER_BYTES + 4,
+      "{} bytes",
+      reader.buffered_bytes()
+    );
   }
   let fields = reader.finish()?;
   let message = fields

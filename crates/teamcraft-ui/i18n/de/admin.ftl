@@ -1817,3 +1817,5 @@ settings-f-feed_refresh_secs = Feed abrufen alle
 settings-f-feed_max_age_secs = Warnen, wenn die Kopie des Feeds älter ist als
 settings-error-holiday-refresh-hours = Gib 1 bis 168 Stunden ein.
 settings-error-holiday-max-age-days = Gib 1 bis 90 Tage ein, mindestens einen Abrufabstand.
+settings-f-max_workspace_calendars = Kalender fürs ganze Team
+settings-error-workspace-calendars = Gib 0 bis 1000 Kalender ein.

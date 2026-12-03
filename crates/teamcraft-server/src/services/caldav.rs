@@ -148,7 +148,9 @@ impl From<teamcraft_db::DbError> for DavError {
 pub fn policy_allows(policy: &CalendarCaldavPolicy, scope: &CalendarScope) -> bool {
   match policy {
     CalendarCaldavPolicy::Allowed => true,
-    CalendarCaldavPolicy::TeamCalendarsOnly => matches!(scope, CalendarScope::Team(_)),
+    CalendarCaldavPolicy::TeamCalendarsOnly => {
+      matches!(scope, CalendarScope::Team(_) | CalendarScope::Workspace)
+    },
     CalendarCaldavPolicy::Forbidden | CalendarCaldavPolicy::Unknown(_) => false,
   }
 }
@@ -858,6 +860,10 @@ mod tests {
       &personal
     ));
     assert!(policy_allows(&CalendarCaldavPolicy::TeamCalendarsOnly, &team));
+    assert!(policy_allows(
+      &CalendarCaldavPolicy::TeamCalendarsOnly,
+      &CalendarScope::Workspace
+    ));
     assert!(!policy_allows(&CalendarCaldavPolicy::Forbidden, &team));
     assert!(!policy_allows(
       &CalendarCaldavPolicy::Unknown("later".into()),

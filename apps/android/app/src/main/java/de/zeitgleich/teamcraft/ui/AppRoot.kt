@@ -351,6 +351,10 @@ private fun ReadyNavigation(
         mainTab = ChatTab.Calendar
         maybeCalendarOpen = calendarIntent.request
       }
+      CalendarIntent.Show -> {
+        navigation.showHomeFromOutside()
+        mainTab = ChatTab.Calendar
+      }
       is CalendarIntent.Join, is CalendarIntent.OpenChat -> {
         val meetingId = if (calendarIntent is CalendarIntent.Join) calendarIntent.meetingId else (calendarIntent as CalendarIntent.OpenChat).meetingId
         val maybeMeeting = viewModel.readChat { meetings() }?.firstOrNull { it.id == meetingId }

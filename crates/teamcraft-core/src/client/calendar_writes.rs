@@ -38,9 +38,8 @@ use teamcraft_crypto::calendar::{
 };
 use teamcraft_proto::synced_settings::{SettingWrite, SettingWriteKind};
 use teamcraft_proto::{
-  Base64Bytes, CalendarEntryKind, CalendarEventId, CalendarId, CalendarKind, CalendarOccurrenceKey,
-  CalendarPayload, DeleteCalendarObjectRequest, ErrorCode, ICalendarText, PutCalendarObjectRequest,
-  SealedCalendarPayload,
+  Base64Bytes, CalendarEntryKind, CalendarEventId, CalendarId, CalendarOccurrenceKey, CalendarPayload,
+  DeleteCalendarObjectRequest, ErrorCode, ICalendarText, PutCalendarObjectRequest, SealedCalendarPayload,
 };
 
 use super::Client;
@@ -154,6 +153,12 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     let stored = self.writable_calendar(entry.calendar_id)?;
     let now = self.now_timestamp();
     let (maybe_series, _) = calendar_store::event_entries(&self.store, entry.calendar_id, entry.event_id)?;
+    // Under "creator and admins" the members wouldn't take anybody else's deletion (§4.2b).
+    if !stored.may_edit(maybe_series.as_ref().and_then(|series| series.maybe_created_by())) {
+      return Err(CoreError::InvalidRequest(
+        "only the entry's creator and admins delete it in this calendar".into(),
+      ));
+    }
     let viewer = TimeZone::UTC;
     let maybe_truncated = match (scope, &entry.maybe_recurrence_key, &maybe_series) {
       (EditScope::ThisAndFollowing, Some(key), Some(series)) if series.is_recurring() => {
@@ -395,7 +400,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   /// user's own choice in the account data, not a change of the shared entry.
   pub fn set_entry_reminders(&mut self, entry: &EntryRef, minutes: Vec<u32>) -> Result<(), CoreError> {
     let calendar = self.writable_calendar(entry.calendar_id)?;
-    if calendar.server.kind == CalendarKind::Team {
+    if calendar.server.kind.is_group() {
       let key = calendar_store::reminder_choice_key(entry.calendar_id, entry.event_id);
       self.update_account_data(|data, now| {
         data.calendar_reminders.insert(
@@ -471,8 +476,17 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         space,
         name,
         maybe_color,
+        edit_rule,
       } => self
-        .create_team_calendar(space, &name, maybe_color)
+        .create_group_calendar(super::MembersScope::Space(space), &name, maybe_color, edit_rule)
+        .await
+        .map(drop),
+      CalendarCommand::CreateWorkspaceCalendar {
+        name,
+        maybe_color,
+        edit_rule,
+      } => self
+        .create_group_calendar(super::MembersScope::Workspace, &name, maybe_color, edit_rule)
         .await
         .map(drop),
       CalendarCommand::ChangeCalendar { calendar, changes } => self.change_calendar(calendar, &changes).await,
@@ -524,6 +538,28 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     now: Timestamp,
   ) -> Result<(), CoreError> {
     entry.set_stamp(now);
+    if calendar.server.kind.is_group() {
+      // The creator travels with the entry (docs/calendar.md §4.2b): the series' for an override,
+      // this user for a new entry.
+      let series_key = calendar_store::object_key(calendar.server.id, event, None);
+      let maybe_creator = entry.maybe_created_by().or_else(|| {
+        calendar_store::object(&self.store, &series_key)
+          .ok()
+          .flatten()
+          .and_then(|series| {
+            series
+              .entries()
+              .first()
+              .and_then(|entry| entry.maybe_created_by())
+          })
+      });
+      if !calendar.may_edit(maybe_creator) {
+        return Err(CoreError::InvalidRequest(
+          "only the entry's creator and admins edit it in this calendar".into(),
+        ));
+      }
+      entry.set_created_by(maybe_creator.unwrap_or(self.account.user_id));
+    }
     let maybe_recurrence = entry.maybe_recurrence_id.clone();
     let (maybe_occurrence, maybe_new_secret) = match &maybe_recurrence {
       Some(recurrence_id) => (
@@ -826,13 +862,13 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     counter: u64,
     synced: u64,
   ) -> Result<Option<Sealed>, CoreError> {
-    let maybe_group = if calendar.server.kind == CalendarKind::Team {
+    let maybe_group = if calendar.server.kind.is_group() {
       let group = match (
         calendar.server.maybe_conversation_id,
-        calendar.server.maybe_space_id,
+        super::MembersScope::of_calendar(&calendar.server),
       ) {
         (Some(group), _) => group,
-        (None, Some(space)) => self.ensure_space_members_group(space).await?,
+        (None, Some(scope)) => self.ensure_members_group(scope).await?,
         (None, None) => return Ok(None),
       };
       if !self.has_group(group)? {

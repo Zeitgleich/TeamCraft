@@ -29077,6 +29077,22 @@
         }
       }
     },
+    "calendar_list_whole_team": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Whole team"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ganzes Team"
+          }
+        }
+      }
+    },
     "calendar_list_space_unknown": {
       "localizations": {
         "en": {
@@ -33681,6 +33697,270 @@
           "stringUnit": {
             "state": "translated",
             "value": "In einer anderen App nutzen …"
+          }
+        }
+      }
+    },
+    "calendar_colleagues": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Colleagues"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kolleginnen und Kollegen"
+          }
+        }
+      }
+    },
+    "calendar_colleagues_open": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open a colleague’s calendar…"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kalender einer Kollegin oder eines Kollegen öffnen…"
+          }
+        }
+      }
+    },
+    "calendar_colleagues_dialog": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open a colleague’s calendar"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kalender öffnen"
+          }
+        }
+      }
+    },
+    "calendar_colleagues_hint": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You see when they’re busy, never what they do. Calendars they keep private aren’t included."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Du siehst, wann jemand belegt ist, nie, was die Person tut. Privat gehaltene Kalender sind nicht dabei."
+          }
+        }
+      }
+    },
+    "calendar_colleagues_confirm": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Öffnen"
+          }
+        }
+      }
+    },
+    "calendar_colleagues_limit %lld": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "You can open one calendar. Remove one first."
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "You can open up to %lld calendars. Remove one first."
+                }
+              }
+            }
+          }
+        },
+        "de": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Du kannst einen Kalender öffnen. Entferne zuerst einen."
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Du kannst bis zu %lld Kalender öffnen. Entferne zuerst einen."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "calendar_colleagues_off": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Busy times are switched off on this server. Colleagues’ calendars show only their meetings."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Belegte Zeiten sind auf diesem Server ausgeschaltet. Kalender von Kolleginnen und Kollegen zeigen nur ihre Besprechungen."
+          }
+        }
+      }
+    },
+    "calendar_colleagues_failed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Colleagues’ busy times couldn’t be loaded."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die belegten Zeiten der Kolleginnen und Kollegen konnten nicht geladen werden."
+          }
+        }
+      }
+    },
+    "calendar_colleague_remove %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove %@’s calendar"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kalender von %@ entfernen"
+          }
+        }
+      }
+    },
+    "calendar_colleague_busy": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "busy"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "belegt"
+          }
+        }
+      }
+    },
+    "calendar_colleague_tentative": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "tentative"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "mit Vorbehalt"
+          }
+        }
+      }
+    },
+    "calendar_colleague_away": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "out of office"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "abwesend"
+          }
+        }
+      }
+    },
+    "calendar_colleague_block %@ %@ %@ %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@: %2$@, %3$@ to %4$@"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@: %2$@, %3$@ bis %4$@"
+          }
+        }
+      }
+    },
+    "calendar_colleague_day %@ %lld": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@: busy %2$lld times"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@: %2$lld-mal belegt"
+          }
+        }
+      }
+    },
+    "profile_show_calendar": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show calendar"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kalender anzeigen"
           }
         }
       }

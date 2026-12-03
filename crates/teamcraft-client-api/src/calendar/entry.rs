@@ -10,6 +10,10 @@ use super::ical::{Component, Property};
 use super::rrule::RecurrenceRule;
 use super::time::CalendarTime;
 
+/// The property naming an entry's creator in a team or whole-team calendar (docs/calendar.md
+/// §4.2b), kept with the other properties this version reads as they came.
+pub const CREATED_BY_PROPERTY: &str = "X-TEAMCRAFT-CREATED-BY";
+
 /// One `VEVENT` or `VTODO`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CalendarEntry {
@@ -144,6 +148,26 @@ pub struct Recurrence {
 }
 
 impl CalendarEntry {
+  /// Who created the entry, as its payload names (docs/calendar.md §4.2b): what a calendar with
+  /// the edit rule "creator and admins" holds later writers to.
+  pub fn maybe_created_by(&self) -> Option<UserId> {
+    self
+      .extra_properties
+      .iter()
+      .find(|property| property.name == CREATED_BY_PROPERTY)
+      .and_then(|property| property.value.parse().ok())
+  }
+
+  /// Names `user` as the entry's creator, replacing any earlier name.
+  pub fn set_created_by(&mut self, user: UserId) {
+    self
+      .extra_properties
+      .retain(|property| property.name != CREATED_BY_PROPERTY);
+    self
+      .extra_properties
+      .push(Property::new(CREATED_BY_PROPERTY, user.to_string()));
+  }
+
   /// A new single event.
   pub fn event(uid: EntryUid, title: impl Into<String>, timing: EventTiming) -> Self {
     Self::with_details(

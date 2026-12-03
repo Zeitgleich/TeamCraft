@@ -13,6 +13,7 @@ use teamcraft_client_api::calendar::view::{
 use teamcraft_proto::{CalendarEventId, CalendarId};
 
 use crate::clock::{CalendarLabel, format_calendar, format_time};
+use crate::components::calendar_colleagues::ColleagueMonthMarks;
 use crate::components::calendar_view::{
   CalendarCtx, EditorOpen, MarkIcons, TaskCheck, calendar_label, marks, occurrence_at, occurrence_label,
   occurrence_title, set_view,
@@ -131,6 +132,7 @@ fn MonthWeek(days: Vec<Date>, row: usize, range: Memo<CalendarRange>) -> impl In
           >
             {move || format_calendar(at, CalendarLabel::Day, i18n.locale().tag())}
           </button>
+          <ColleagueMonthMarks colleagues=ctx.colleagues day=day />
           {move || (more.get() > 0).then(|| view! {
             <button type="button" class="cal-month-more" on:click=move |_| open_day()>
               {move || i18n.t_count("calendar-more", more.get())}

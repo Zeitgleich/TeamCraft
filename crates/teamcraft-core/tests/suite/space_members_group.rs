@@ -9,7 +9,7 @@ use crate::common;
 use common::{Peer, settle};
 use teamcraft_core::api::ServerApi as _;
 use teamcraft_core::api::fake::FakeServer;
-use teamcraft_core::client::ProtectionCommit;
+use teamcraft_core::client::{MembersScope, ProtectionCommit};
 use teamcraft_core::workspace::RosterRole;
 use teamcraft_crypto::calendar::CalendarProtection;
 use teamcraft_proto::{CalendarCaldavPolicy, CalendarId, Id, Snowflake, WorkspacePolicy};
@@ -47,7 +47,12 @@ async fn vouched_members_join_and_an_admin_switches_a_team_calendar() {
   assert_eq!(
     alice
       .client
-      .commit_calendar_protection(group, space, calendar, CalendarProtection::ServerReadable)
+      .commit_calendar_protection(
+        group,
+        MembersScope::Space(space),
+        calendar,
+        CalendarProtection::ServerReadable
+      )
       .await
       .unwrap(),
     ProtectionCommit::Committed { counter: 1 }
@@ -65,7 +70,12 @@ async fn vouched_members_join_and_an_admin_switches_a_team_calendar() {
   assert_eq!(
     bob
       .client
-      .commit_calendar_protection(group, space, calendar, CalendarProtection::ServerReadable)
+      .commit_calendar_protection(
+        group,
+        MembersScope::Space(space),
+        calendar,
+        CalendarProtection::ServerReadable
+      )
       .await
       .unwrap(),
     ProtectionCommit::Unchanged
@@ -90,7 +100,12 @@ async fn the_signed_policy_can_forbid_readable_calendars() {
   assert_eq!(
     alice
       .client
-      .commit_calendar_protection(group, space, calendar_id(), CalendarProtection::ServerReadable)
+      .commit_calendar_protection(
+        group,
+        MembersScope::Space(space),
+        calendar_id(),
+        CalendarProtection::ServerReadable,
+      )
       .await
       .unwrap(),
     ProtectionCommit::Refused

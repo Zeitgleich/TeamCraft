@@ -359,6 +359,7 @@
   <string name="chat_swipe_notifications">Benachrichtigungen</string>
   <string name="profile_message">Nachricht</string>
   <string name="profile_call">Anrufen</string>
+  <string name="profile_show_calendar">Kalender anzeigen</string>
   <string name="profile_open">Profil von %1$s öffnen</string>
   <string name="copied">Kopiert</string>
   <!-- Reaktionen: wer reagiert hat (Issue #2176) -->

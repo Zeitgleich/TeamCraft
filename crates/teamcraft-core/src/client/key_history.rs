@@ -48,6 +48,12 @@ struct KeyHistory {
   /// the entry; the entry goes with the leaf (a removal), and a leaf added any other way has none.
   #[serde(default)]
   full_history_since: BTreeMap<String, u64>,
+  /// The content key (hex) that was the group's current key when this device joined: the first
+  /// current key it took (the members' bundle, its rejoin's or external commit's epoch key, the
+  /// founding key). Of the keys it had at the join, only this one stays the group's key after it;
+  /// the others were replaced before (e2ee.md §4.15).
+  #[serde(rename = "current_at_join", default, skip_serializing_if = "Option::is_none")]
+  maybe_current_at_join: Option<String>,
 }
 
 /// The current key a bundle hands over ([`Client::hand_over_key`]).
@@ -101,6 +107,41 @@ pub(crate) struct ShareGuard {
 }
 
 impl KeyHistory {
+  /// [`Client::key_epoch_span`] on this record for a device that joined in `joined`. A key noted
+  /// after the join counts from that epoch to the first epoch of a key noted later. A key it
+  /// already had at the join may be older than the join (the history shared with a joiner), so it
+  /// counts from epoch 0, so a joiner reads what was written before it came (docs/calendar.md
+  /// §4.2): the key current at the join up to the next key, every other one only up to the join,
+  /// since it was replaced before.
+  #[cfg(feature = "ui")]
+  fn epoch_span(&self, key: ContentKeyId, joined: u64) -> Option<teamcraft_crypto::calendar::KeyEpochs> {
+    let hex = key_hex(key);
+    let noted = *self.key_epochs.get(&hex)?;
+    let next_after = |epoch: u64| {
+      self
+        .key_epochs
+        .values()
+        .copied()
+        .filter(|later| *later > epoch)
+        .min()
+    };
+    if noted > joined {
+      return Some(teamcraft_crypto::calendar::KeyEpochs {
+        introduced_epoch: noted,
+        maybe_replaced_epoch: next_after(noted),
+      });
+    }
+    let is_current_at_join = self.maybe_current_at_join.as_deref() == Some(hex.as_str());
+    Some(teamcraft_crypto::calendar::KeyEpochs {
+      introduced_epoch: 0,
+      maybe_replaced_epoch: if is_current_at_join {
+        next_after(joined)
+      } else {
+        Some(joined)
+      },
+    })
+  }
+
   /// Records `change`: added devices with the epoch of their leaf, and whether a signed change
   /// shared the full history with them; removed devices lose every entry (and their user is
   /// noted as gone when it was their last device); a device added back keeps its entries, but its
@@ -317,6 +358,20 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   }
 
   /// Starts the record afresh for a group this device just joined.
+  /// Notes `key` as the group's current key at this device's join, once per membership.
+  pub(crate) fn note_current_at_join(
+    &mut self,
+    conversation: ConversationId,
+    key: ContentKeyId,
+  ) -> Result<(), CoreError> {
+    let mut history = self.key_history(conversation)?;
+    if history.maybe_current_at_join.is_none() {
+      history.maybe_current_at_join = Some(key_hex(key));
+      self.put_key_history(conversation, &history)?;
+    }
+    Ok(())
+  }
+
   pub(crate) fn forget_key_history(&mut self, conversation: ConversationId) -> Result<(), CoreError> {
     self
       .store
@@ -617,28 +672,19 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   }
 
   /// The epochs a content key of the conversation's group was the current key in, as this device
-  /// noted them (for judging team calendar writers, e2ee.md §4.15): from the first epoch it had
-  /// the key to the first epoch of a key it noted later. `None` for a key it can't place.
+  /// noted them (for judging team calendar writers, e2ee.md §4.15). `None` for a key it can't
+  /// place.
   #[cfg(feature = "ui")]
   pub(crate) fn key_epoch_span(
     &self,
     conversation: ConversationId,
     key: ContentKeyId,
   ) -> Result<Option<teamcraft_crypto::calendar::KeyEpochs>, CoreError> {
-    let history = self.key_history(conversation)?;
-    let Some(introduced) = history.key_epochs.get(&key_hex(key)).copied() else {
-      return Ok(None);
-    };
-    let maybe_replaced = history
-      .key_epochs
-      .values()
-      .copied()
-      .filter(|epoch| *epoch > introduced)
-      .min();
-    Ok(Some(teamcraft_crypto::calendar::KeyEpochs {
-      introduced_epoch: introduced,
-      maybe_replaced_epoch: maybe_replaced,
-    }))
+    let joined = self
+      .groups
+      .get(&conversation)
+      .map_or(0, |group| group.joined_epoch());
+    Ok(self.key_history(conversation)?.epoch_span(key, joined))
   }
 
   fn key_history(&self, conversation: ConversationId) -> Result<KeyHistory, CoreError> {
@@ -1121,6 +1167,55 @@ mod tests {
     fn device(raw: i64) -> DeviceId {
       DeviceId::from_snowflake(Snowflake::new(raw).unwrap())
     }
+  }
+
+  /// A joiner (joined in epoch 5) holds the old key A, replaced before the join (epoch 2), and B,
+  /// the group's key at the join: an object under A is taken for an epoch before the join and
+  /// refused for one after it; under B both are taken, up to the next key C (epoch 8).
+  #[cfg(feature = "ui")]
+  #[test]
+  fn only_the_key_current_at_the_join_counts_after_it() {
+    use teamcraft_crypto::calendar::{
+      Authorship, CalendarCryptoError, KeyStanding, SealInfo, SignerStanding, TeamWriterFacts,
+      judge_team_writer,
+    };
+    let keys = generate(3);
+    let (old, at_join, next) = (&keys[0], &keys[1], &keys[2]);
+    let mut history = history_of(&keys, &[2, 2, 8], None);
+    history.maybe_current_at_join = Some(key_hex(at_join.id()));
+    let judge = |key: &ContentKey, epoch: u64| {
+      let info = SealInfo {
+        based_on_revision: 0,
+        synced_revision: 0,
+        protection_counter: 0,
+        content_key_id: key.id(),
+        maybe_epoch: Some(epoch),
+      };
+      judge_team_writer(
+        &info,
+        TeamWriterFacts {
+          maybe_signer: Some(SignerStanding {
+            joined_epoch: 0,
+            maybe_removed_epoch: None,
+          }),
+          key: KeyStanding {
+            maybe_superseded_at_revision: None,
+            maybe_epochs: history.epoch_span(key.id(), 5),
+          },
+          is_first_seen_after_removal: false,
+        },
+      )
+    };
+    assert_eq!(judge(old, 0).unwrap(), Authorship::Verified, "before the join");
+    assert!(matches!(
+      judge(old, 6),
+      Err(CalendarCryptoError::KeyNotOfEpoch { epoch: 6 })
+    ));
+    assert_eq!(judge(at_join, 1).unwrap(), Authorship::Verified);
+    assert_eq!(judge(at_join, 6).unwrap(), Authorship::Verified, "after the join");
+    assert!(judge(at_join, 8).is_err(), "replaced by the next key");
+    assert_eq!(judge(next, 9).unwrap(), Authorship::Verified);
+    assert!(judge(next, 7).is_err(), "not the key before it came");
   }
 
   #[test]

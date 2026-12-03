@@ -527,6 +527,13 @@ const LIMITS: &[FieldDef] = &[
     "settings-error-team-calendars",
   ),
   ranged(
+    "max_workspace_calendars",
+    1,
+    (0, 1000),
+    ENTRIES,
+    "settings-error-workspace-calendars",
+  ),
+  ranged(
     "max_events_per_calendar",
     1,
     (100, 1_000_000),
@@ -1411,6 +1418,7 @@ mod tests {
       ("default_spaces", "12, 13"),
       ("default_channels", "abc"),
       ("admin_join_request_days", "7"),
+      ("guest_reconnect_secs", "600"),
     ]);
     assert_eq!(
       check(&kind("server_rules"), &ids).err(),
@@ -1425,6 +1433,7 @@ mod tests {
       ("default_spaces", "12\n13"),
       ("default_channels", ""),
       ("admin_join_request_days", "7"),
+      ("guest_reconnect_secs", "600"),
     ]);
     let Ok(RuntimeSettingsSection::ServerRules(rules)) = check(&kind("server_rules"), &rules) else {
       panic!("valid");
@@ -1439,6 +1448,7 @@ mod tests {
       ("invites_require_verified_email", "true"),
       ("remove_deactivated_after_days", ""),
       ("admin_join_request_days", "7"),
+      ("guest_reconnect_secs", "600"),
     ]);
     let Ok(RuntimeSettingsSection::ServerRules(rules)) = check(&kind("server_rules"), &empty) else {
       panic!("valid");
@@ -1448,6 +1458,7 @@ mod tests {
       ("invites_require_verified_email", "true"),
       ("remove_deactivated_after_days", "90"),
       ("admin_join_request_days", "7"),
+      ("guest_reconnect_secs", "600"),
     ]);
     let Ok(RuntimeSettingsSection::ServerRules(rules)) = check(&kind("server_rules"), &set) else {
       panic!("valid");
@@ -1457,6 +1468,7 @@ mod tests {
       ("invites_require_verified_email", "true"),
       ("remove_deactivated_after_days", "-1"),
       ("admin_join_request_days", "7"),
+      ("guest_reconnect_secs", "600"),
     ]);
     assert_eq!(
       check(&kind("server_rules"), &wrong).err(),
@@ -1470,6 +1482,7 @@ mod tests {
     let set = typed(&[
       ("invites_require_verified_email", "true"),
       ("admin_join_request_days", "14"),
+      ("guest_reconnect_secs", "600"),
     ]);
     let Ok(RuntimeSettingsSection::ServerRules(rules)) = check(&kind("server_rules"), &set) else {
       panic!("valid");
@@ -1478,6 +1491,7 @@ mod tests {
     let empty = typed(&[
       ("invites_require_verified_email", "true"),
       ("admin_join_request_days", ""),
+      ("guest_reconnect_secs", "600"),
     ]);
     assert!(check(&kind("server_rules"), &empty).is_err());
   }

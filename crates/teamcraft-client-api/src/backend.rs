@@ -859,6 +859,22 @@ pub trait ChatBackend {
   ) -> crate::calendar::busy::FreeBusyView {
     crate::calendar::busy::FreeBusyView::unavailable()
   }
+  /// Colleagues' calendars (docs/calendar.md §6.3): the opened people of the synced settings with
+  /// their busy blocks over `query`'s range, laid out for the views. Built from the settings, the
+  /// verified policy and [`Self::free_busy`], so it never waits either; guests get nothing.
+  fn colleague_calendars(
+    &self,
+    query: &crate::calendar::colleagues::ColleaguesQuery,
+  ) -> crate::calendar::colleagues::ColleagueCalendars {
+    use crate::calendar::colleagues::{self, ColleagueCalendars, ColleaguesNotice};
+    if self.me().is_guest {
+      return ColleagueCalendars::refused(ColleaguesNotice::NotForGuests);
+    }
+    let settings = self.personal_calendar_settings();
+    let maybe_view = colleagues::lookup(&settings, query).map(|lookup| self.free_busy(&lookup));
+    let are_busy_times_off = !self.calendar_access_rules().are_busy_times_published();
+    colleagues::calendars(&settings, query, maybe_view.as_ref(), are_busy_times_off)
+  }
   /// People removed from the space (or made guests) whom its team calendars' group still holds
   /// until a workspace owner's or admin's device removes them: "removal pending" in the space's
   /// member list (e2ee.md §4.15).

@@ -66,6 +66,7 @@
   <string name="calendar_list_open">Kalender</string>
   <string name="calendar_list_title">Kalender</string>
   <string name="calendar_list_personal">Meine Kalender</string>
+  <string name="calendar_list_whole_team">Ganzes Team</string>
   <string name="calendar_list_team">Teamkalender von %1$s</string>
   <string name="calendar_list_space_unknown">einem Space</string>
   <string name="calendar_list_refresh">Aktualisieren</string>
@@ -353,4 +354,25 @@
   <string name="calendar_encrypt_question">Diesen Kalender wieder Ende-zu-Ende verschlüsseln?</string>
   <string name="calendar_encrypt_consequences">Die lesbare Kopie auf dem Server wird gelöscht. Kopien, die CalDAV-Apps schon abgerufen haben, bleiben bei ihnen.</string>
   <string name="calendar_encrypt_confirm">Verschlüsseln</string>
+  <!-- Colleagues' calendars (docs/calendar.md §6.3) -->
+  <string name="calendar_colleagues">Kolleginnen und Kollegen</string>
+  <string name="calendar_colleagues_open">Kalender einer Kollegin oder eines Kollegen öffnen…</string>
+  <string name="calendar_colleagues_dialog">Kalender öffnen</string>
+  <string name="calendar_colleagues_hint">Du siehst, wann jemand belegt ist, nie, was die Person tut. Privat gehaltene Kalender sind nicht dabei.</string>
+  <string name="calendar_colleagues_confirm">Öffnen</string>
+  <plurals name="calendar_colleagues_limit">
+    <item quantity="one">Du kannst einen Kalender öffnen. Entferne zuerst einen.</item>
+    <item quantity="other">Du kannst bis zu %d Kalender öffnen. Entferne zuerst einen.</item>
+  </plurals>
+  <string name="calendar_colleagues_off">Belegte Zeiten sind auf diesem Server ausgeschaltet. Kalender von Kolleginnen und Kollegen zeigen nur ihre Besprechungen.</string>
+  <string name="calendar_colleagues_failed">Die belegten Zeiten der Kolleginnen und Kollegen konnten nicht geladen werden.</string>
+  <string name="calendar_colleague_remove">Kalender von %1$s entfernen</string>
+  <string name="calendar_colleague_busy">belegt</string>
+  <string name="calendar_colleague_tentative">mit Vorbehalt</string>
+  <string name="calendar_colleague_away">abwesend</string>
+  <string name="calendar_colleague_block">%1$s: %2$s, %3$s bis %4$s</string>
+  <plurals name="calendar_colleague_day">
+    <item quantity="one">%1$s: %2$d-mal belegt</item>
+    <item quantity="other">%1$s: %2$d-mal belegt</item>
+  </plurals>
 </resources>

@@ -28,6 +28,14 @@ struct CalendarListView: View {
       } header: {
         Text("calendar_list_personal")
       }
+      // Whole-team calendars (§4.2a) above the spaces.
+      if !wholeTeam.isEmpty {
+        Section {
+          ForEach(wholeTeam) { calendar in row(calendar) }
+        } header: {
+          Text("calendar_list_whole_team")
+        }
+      }
       ForEach(teamSpaces, id: \.self) { spaceId in
         Section {
           ForEach(team.filter { $0.scope.spaceId == spaceId }) { calendar in row(calendar) }
@@ -35,6 +43,7 @@ struct CalendarListView: View {
           Text("calendar_list_team \(spaceName(spaceId))")
         }
       }
+      ColleaguesListSection(store: store)
       Section {
         Button("calendar_connect_entry", systemImage: "iphone.and.arrow.forward") { maybeConnecting = ConnectTarget(maybeCalendarId: nil) }
         Button("calendar_list_refresh", systemImage: "arrow.clockwise") {
@@ -91,7 +100,8 @@ struct CalendarListView: View {
   }
 
   private var shown: [CalendarInfo] { store.calendars.filter { !$0.isArchived } }
-  private var personal: [CalendarInfo] { shown.filter { !$0.isTeam } }
+  private var personal: [CalendarInfo] { shown.filter { !$0.isShared } }
+  private var wholeTeam: [CalendarInfo] { shown.filter(\.isWorkspace) }
   private var team: [CalendarInfo] { shown.filter(\.isTeam) }
 
   private var teamSpaces: [String] {
@@ -199,8 +209,8 @@ private struct CalendarListRow: View {
         Text("calendar_readable_restored").font(.app(.footnote))
         Button("calendar_readable_review", action: onConfirm).buttonStyle(.borderless).font(.app(.subheadline))
       }
-      // "Tell me about new and changed events" (§8): team calendars only, off by default.
-      if calendar.isTeam, let settings = maybeSettings {
+      // "Tell me about new and changed events" (§8): shared calendars only, off by default.
+      if calendar.isShared, let settings = maybeSettings {
         Toggle(
           "calendar_list_notify_changes",
           isOn: Binding(get: { settings.notifiesChanges(calendar.id) }, set: { onNotify($0) })

@@ -12,7 +12,8 @@ decisions are collected in §12; nothing below them is final until they are made
 |---------------------------------------------------------------------------------------------------------------------------------------------------------|----------|
 | Every user has a personal calendar, created automatically, used in the app like Outlook or Teams                                                        | §4.1     |
 | Space admins and owners create team calendars; every member of the space reads and edits them                                                           | §4.2     |
-| Guests never see a space's team calendars                                                                                                               | §4.2     |
+| Workspace admins and owners create whole-team calendars ("Vacation"); every member of the workspace reads and edits them                                | §4.2a    |
+| Guests never see a space's team calendars or the whole-team calendars                                                                                   | §4.2a    |
 | A universal calendar, not a meeting list: plain events (appointments, out of office, reminders to self), tasks with due dates and meetings side by side | §4.3, §6 |
 | Meetings are events: scheduled from the calendar, shown in it, answered in it                                                                           | §6       |
 | External tools (Thunderbird, Apple Calendar, DAVx5, Outlook with a CalDAV add-in) reach calendars                                                       | §7       |
@@ -105,9 +106,8 @@ users, so no compatibility period is needed for the old mirror.
   move it to another space.
 - **Members:** every member of the space who is not a guest, automatically, including later joiners.
   Read and write for all of them: create, edit, move and delete any event. Space admins also rename,
-  recolour, archive and delete the calendar. (Decision D6: should events be editable by everybody or
-  only by their creator plus admins? The requirement says everybody; recommended default as stated,
-  with a per-calendar setting "Only the creator and admins edit an event".)
+  recolour, archive and delete the calendar. Per calendar, its admins can choose **"Only the
+  creator and admins edit an event"** (D6, §4.2b); the default is that every member edits.
 - **Guests never:** a guest is not added to the calendar's group and the server refuses them every
   calendar request of the space. Both sides check: the server by role, member apps by the signed role
   (e2ee.md §3.1.3) before they add anybody to the group. A member who becomes a guest is removed like
@@ -120,6 +120,43 @@ users, so no compatibility period is needed for the old mirror.
   with full history (e2ee.md §4.3).
 - In the app, each member can hide a team calendar or turn its notifications off; that is account
   data (e2ee.md §6.4), not a membership change.
+
+### 4.2a Whole-team calendars
+
+- **Created** by workspace owners and admins, not in a space but for the whole workspace ("Vacation",
+  "Company holidays"), any number up to `max_workspace_calendars` (default 20, admin console). Name,
+  colour, description, like a team calendar.
+- **Members:** every member of the workspace who is not a guest (or a bot), automatically, including
+  later joiners. Read and write for all of them, with the same per-calendar option as team
+  calendars (§4.2b). Workspace owners and admins rename, recolour, archive and delete them and switch
+  their protection (§5.1, by the signed policy).
+- **Guests never**, as for team calendars: the server refuses guests every request about them, and
+  member apps add only people the signed roster vouches for as non-guests.
+- **Encryption group:** one group of the workspace's non-guest members, shared by all whole-team
+  calendars: the instance's one conversation of kind `workspace_members` (§5.2), never shown as a
+  chat. Its anchor (`AnchorKind::WorkspaceMembers`) can be founded by any member the roster vouches
+  for, like a space's members group. Joiners are added with full history by self-adds the members
+  commit for vouched users; leavers and people made guests are removed with signed removals by the
+  workspace owners' and admins' devices in the leaver run (§9.3).
+- **Anchor:** the creation and every rename are signed by the device of a workspace owner or admin.
+  Here the signed roster carries the role (e2ee.md §3.1), so readers refuse an anchor whose signer
+  isn't an owner or admin of the verified roster; the server can't make up a whole-team calendar or
+  have a plain member sign one.
+- **In the apps:** the calendar list shows a section "Whole team" above the spaces; the create entry
+  there is shown to workspace owners and admins only. The editor's calendar picker lists them.
+
+### 4.2b Who edits an event (D6)
+
+- A team or whole-team calendar's anchor carries its **edit rule**: `everyone` (default) or
+  `creator_and_admins`. Changing it is a re-anchoring like a rename, so the server can't flip it.
+- Every event carries its creator in the signed payload (`X-TEAMCRAFT-CREATED-BY`). Under
+  `creator_and_admins`, member apps accept a revision only from the creator or a workspace owner or
+  admin of the verified roster; others' revisions are refused like a forged one (the device keeps
+  the revision it had), and a revision that changes the creator is refused. The apps hide editing
+  of such events for everyone else. Space admins who aren't workspace admins count as "others",
+  since space roles aren't signed facts (as for protection, §5.1).
+- **Known limit:** a fresh device that never saw an event's earlier revisions trusts the creator the
+  latest revision names; the device that saw the event keeps the first creator it saw.
 
 ### 4.3 What goes into a calendar
 
@@ -175,22 +212,25 @@ the VPS. Reasons:
 
 ### 5.1 Who decides the protection
 
-| Calendar      | Who may switch to `ServerReadable` (CalDAV)         | How members learn it                                                                                                                                                      |
-|---------------|-----------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Personal      | The user                                            | Only the user's devices: a confirmation on the device that switches, a quiet line on the others ("Made readable … on another of your devices")                            |
-| Team          | Space admins                                        | A line in the calendar ("Space admin A made this calendar readable by the server for CalDAV access"), a lock badge on the calendar while encrypted, its absence otherwise |
-| Instance rule | Server owners, in the signed policy (admin.md §2.3) | `calendar_caldav`: `allowed` (default, D3), `forbidden`, or `team_calendars_only`                                                                                         |
+| Calendar         | Who may switch to `ServerReadable` (CalDAV)                        | Who may switch back                                             | How members learn it                                                                                                                                                      |
+|------------------|--------------------------------------------------------------------|-----------------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Personal         | The user                                                           | The user                                                        | Only the user's devices: a confirmation on the device that switches, a quiet line on the others ("Made readable … on another of your devices")                            |
+| Team, whole team | Any member the signed roster vouches for as no guest (§4.2, §4.2a) | Workspace owners and admins, or the member who made it readable | A line in the calendar ("A made this calendar readable by the server for CalDAV", with the time), a lock badge while encrypted, its absence otherwise; an audit log entry |
+| Instance rule    | Server owners, in the signed policy (admin.md §2.3)                | –                                                               | `calendar_caldav`: `allowed` (default, D3), `forbidden`, or `team_calendars_only`                                                                                         |
 
 The protection is state the server can't withhold or roll back (crypto review on #2544, points 1, 2, 6):
 
 - **Team calendars:** the protection is part of the MLS group context (a GroupContext extension,
   like the anchor), changed only by a commit. Every member agrees on it per epoch; the server can't
-  keep one device on an older value without forking the group. Apps accept the commit only when its
-  signer is a space admin by the space's signed roster at that epoch *and* the signed instance policy
-  (`calendar_caldav`) allows it; otherwise the commit is refused, not just hidden. *As built (A2):*
-  space admins aren't signed facts (e2ee.md §4.6), so the signer must be a workspace owner or admin
-  of the fresh verified roster; a space admin who isn't one asks one. Lifted once space roles are
-  signed. Plaintext is
+  keep one device on an older value without forking the group. *Product decision:* any member of
+  the group the signed roster vouches for as no guest, judged as of the roster version the change
+  names, may switch it to `ServerReadable`, as far as the signed instance policy (`calendar_caldav`)
+  allows; switching back to `Encrypted` takes a workspace owner or admin of that roster (space
+  admins aren't signed facts, e2ee.md §4.6) or the member who made it readable. Anything else is
+  refused, not just hidden. The context keeps who made it readable and their (signed, shown-only)
+  time, so every member sees it (`CalendarView.readable_by`, the quiet line), and the server's
+  mirror of the switch goes into the audit log under that member. The apps switch a calendar when
+  the user first includes it in a CalDAV link, after a one-time notice (D3's). Plaintext is
   uploaded only while the current epoch says `ServerReadable`.
 - **Personal calendars:** there is no group, so the switch is a record signed by one of the user's
   devices with a monotonic counter. Each device keeps the highest counter it has seen and never
@@ -233,6 +273,7 @@ The protection is state the server can't withhold or roll back (crypto review on
   conversation machinery buys anchoring, joiners, leavers, the compliance vault (§9.2) and history
   sharing for free; the calendar's events are not messages but objects encrypted with the group's
   current content key (the shared-notes approach, e2ee.md §4.11, without Yjs).
+  Whole-team calendars (§4.2a) do the same in the instance's one `workspace_members` group.
 - **Event payload:** XChaCha20-Poly1305 with a random 192-bit nonce per seal (many small objects per
   key, so no counter nonces and no 96-bit random nonces), payload padded to size buckets like
   messages. Associated data: calendar ID, event ID, for an occurrence override also the parent event
@@ -375,6 +416,7 @@ answer path and server-blind reminders, and they lose server-side start notices.
   exclude single calendars ("Private" stays invisible) and single events ("Show as free").
 - This is a deliberate leak of times; with it off, "in a meeting" comes only from meeting records and
   calls, and "Find a time" shows only meetings.
+
 **As built (C3, #2553).** Server, core and FFI. **"Find a time" (D3):** in the editor, with people
 invited to a timed event or meeting, a compact grid below the time row shows one row per person
 (the user first) for the chosen day: busy, tentative and out-of-office blocks, the user's working
@@ -435,6 +477,51 @@ it failed; re-read when the calendar mark moves, no polling. Layout shared in
   the apps publish nothing (they judge by the verified policy, not the server's word).
 - **Leavers:** deactivating an account deletes its busy records at once (a trigger on
   `users.deactivated_at`, like C1's tokens).
+
+#### Colleagues' calendars (D4)
+
+Outlook's "open another person's calendar", built on the same free/busy answer: a member sees when
+colleagues are busy, never what they do. Sharing a calendar with its details is a separate feature
+(issue #2565).
+
+- **Opening:** "Open a colleague's calendar…" in the calendar list (desktop/web sidebar, the
+  Android drawer, the iOS list) picks people through the one people search (members, not guests;
+  the user and the people already open are greyed out); "Show calendar" on a person's profile opens
+  that one and switches to the calendar. Guests see neither: the backend answers them
+  `not_for_guests`.
+- **The list** is part of the synced calendar settings (`CalendarSettings.colleagues`, account
+  data), so it follows the user's devices: per person `user_id`, `is_hidden` (the switch in the
+  list) and `color` (`#rrggbb`, the first of eight colours no opened person has, picked when
+  opened). At most `MAX_COLLEAGUES` (20) people; a person is removed with the cross in their row.
+  Changes are `teamcraft_client_api::calendar::colleagues` (`CalendarSettings::with_colleague`,
+  phones: `calendar_settings_with_colleague(settings_json, user_id, change_json)`), sent as
+  `SetSettings`.
+- **Views:** day view: one column per shown person next to the user's day, headed by their name;
+  three days, work week and week: their blocks under the user's events (pointer-transparent, so a
+  drag over them still makes an event), tinted in the person's colour; month: a small mark per busy
+  person in each day cell, the blocks read out in the cell's label. Agenda and Tasks show none.
+  Busy is a tint, tentative lighter (hatched on desktop/web), out of office stronger (dotted edge).
+- **Layout:** `colleagues::calendars` cuts each period to the viewer's days (a block over midnight
+  is in both) and places overlapping blocks with the core's `layout_day` (15 min at least), per
+  person (`people[].days`, day view) and for all shown people together (`overlay`, week and month).
+- **Reads:** `ChatBackend::colleague_calendars(&ColleaguesQuery { from_ms, to_ms, zone })` (a
+  default method over `personal_calendar_settings`, `free_busy` and the verified policy, so remote
+  and hybrid backends need no forwarding of their own; phones: `colleague_calendars_json`). One
+  free/busy question for the shown people over the shown range; never waits. The views read it
+  again when the range or the calendar mark moves; the answer arriving moves the mark. No polling.
+  The core keeps the last eight answers (`free_busy_lookups`), so the views and the editor's "Find
+  a time" don't push each other's answers out and ask in turn.
+- **Accessibility:** each block is labelled "Anna: busy, 10:00 to 11:00"; a day-view column "Anna:
+  busy 3 times"; a person whose answer was cut ("is_truncated") says that later times may be
+  missing.
+- **Policy and privacy:** with `calendar_free_busy` off the views say "Busy times are switched off
+  on this server" (`CalendarAccessRules.free_busy`) and show only the meetings the server still
+  answers. A person who keeps a calendar private simply shows fewer blocks. A failed answer says so
+  in a quiet line; "Looking up busy times…" while the server is asked.
+- **Robustness:** an answer is kept for a minute and shown while the next is asked; offline the
+  question fails and the views show no blocks with the quiet line; the
+  list syncs like every setting (last write wins between devices, as the other settings); a person
+  who left the organization shows no blocks (their records are deleted) and can be removed.
 
 ### 6.4 Migration from the CalCraft mirror
 
@@ -518,6 +605,14 @@ Where the code settles or departs from §6.1, §6.2 and §6.4:
   Meetings page still uses its own form). Android and iOS: the calendar picker for new meetings, the
   space as chips (Android) or a picker (iOS) next to the people search, the note, invitations with
   Accept / Maybe / Decline and Join, and "This and following".
+
+**Known limits of the joiner check** (crypto review on #2544):
+
+- "Vouched" means a non-guest member of the workspace by the signed roster, not of the space: the
+  roster doesn't sign space membership. A member of a space-wide meeting can therefore add a
+  workspace member from outside the space. That needs an insider; the server can't do it alone.
+- Without a signed roster (a workspace that never signed one), the space-wide rule falls back to the
+  ordinary meeting rule, where any member of the meeting chat can add anybody.
 
 ## 7. CalDAV access
 
@@ -713,6 +808,8 @@ device each time and gets a new app password, shown once; nothing old is shown a
 
 - Space admins: list, create, rename, archive and delete team calendars of their space without
   reading them (admin.md §2): name, member count, event count, protection, last change.
+- Workspace owners and admins: create, rename, archive and delete whole-team calendars (§4.2a);
+  `max_workspace_calendars` with the other calendar limits.
 - Server admins: the instance policy (`calendar_caldav`, `calendar_free_busy`,
   `calendar_subscribe_links`, limits), the list of CalDAV tokens per user (name, last use; revoke),
   no contents. Settings live in the admin console, not the TOML file.
@@ -732,8 +829,9 @@ device each time and gets a new app password, shown once; nothing old is shown a
 ### 9.3 Leavers and guests (provisioning.md)
 
 - On deactivation the server refuses the leaver's API and CalDAV tokens at once. Admin apps remove
-  the leaver from every team calendar group with signed removals and the key rotates, in the same run
-  as their channels (provisioning.md §3).
+  the leaver from every team calendar group and from the `workspace_members` group with signed removals
+  and the key rotates, in the same run as their channels (provisioning.md §3). Someone made a guest
+  leaves the `workspace_members` group the same way.
 - Events the leaver created in team calendars stay; they belong to the team. Meetings the leaver
   organized: future occurrences are listed to the space admins (and co-hosts) to take over or cancel;
   nothing is cancelled silently.
@@ -1078,7 +1176,7 @@ event, task). Where it differs from §10.2 and §8.1:
 | D3  | Instance default for CalDAV (`calendar_caldav`)                                     | `allowed`, so team calendars can be connected without an extra step by the owner; switch per calendar stays explicit |
 | D4  | Meetings with only internal invitees: server-readable as today, or E2EE invitations | As today for now; E2EE invitations as a later issue                                                                  |
 | D5  | Read-only subscribe links with a secret in the URL                                  | Off by default, admin may allow                                                                                      |
-| D6  | Who edits an event in a team calendar                                               | Every member (requirement), with a per-calendar option "creator and admins only"                                     |
+| D6  | Who edits an event in a team calendar                                               | Every member (requirement), with a per-calendar option "creator and admins only" (§4.2b, built)                      |
 | D7  | Free/busy published to the server (§6.3)                                            | On by default (it powers "in a meeting" and "Find a time"); users exclude calendars and events                       |
 | D8  | Remove the CalCraft mirror without a transition (§6.4)                              | Yes; alpha, few users                                                                                                |
 | D9  | Meeting in a team calendar: preselect "Everyone in the space" as invitees (§6.2)    | Yes, removable; no per-member invitation push for space-wide meetings                                                |

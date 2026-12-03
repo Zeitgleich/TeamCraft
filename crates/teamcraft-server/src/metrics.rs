@@ -510,7 +510,7 @@ pub fn route_class(path: &str) -> &'static str {
     "org-recovery" | "role-evidence" => "e2ee",
     "gateway" | "rendezvous" => "gateway",
     // Calendars hold the meetings' events (docs/calendar.md §6.1): one class for both.
-    "calendars" | "meetings" => "meetings",
+    "calendars" | "free-busy" | "meetings" => "meetings",
     "brand" | "client-compatibility" | "crash-reports" | "openapi.json" | "server-info" => "public",
     "guests" | "spaces" => "spaces",
     "sync" => "sync",

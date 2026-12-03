@@ -3,6 +3,8 @@
 //! (Settings > Account, `settings_account.rs`) shares with it.
 
 use leptos::prelude::*;
+use teamcraft_client_api::calendar::colleagues::ColleagueChange;
+use teamcraft_client_api::calendar::view::CalendarCommand;
 use teamcraft_proto::{UserId, WorkingHours};
 
 use crate::calls::{CallKind, CallRequest};
@@ -186,6 +188,7 @@ fn ProfileActions(person: User, is_me: bool) -> impl IntoView {
   let can_call = maybe_direct.is_some() && !person.is_bot;
   let is_copied = RwSignal::new(false);
   let maybe_email = person.maybe_email.clone();
+  let can_show_calendar = !state.me().is_guest && !person.is_guest && !person.is_bot;
   view! {
     <div class="profile-actions">
       <button
@@ -216,6 +219,24 @@ fn ProfileActions(person: User, is_me: bool) -> impl IntoView {
         >
           <Icon name=IconName::Phone />
           <span>{move || i18n.t("profile-call")}</span>
+        </button>
+      })}
+      // A colleague's busy times next to the user's own (docs/calendar.md §6.3); members only.
+      {can_show_calendar.then(|| view! {
+        <button
+          type="button"
+          class="btn"
+          on:click=move |_| {
+            let next = state
+              .read(|backend| backend.personal_calendar_settings())
+              .with_colleague(user, ColleagueChange::Open);
+            state.write(|backend| backend.calendar_command(CalendarCommand::SetSettings { settings: next }));
+            state.close_overlay();
+            state.open_calendar();
+          }
+        >
+          <Icon name=IconName::Calendar />
+          <span>{move || i18n.t("profile-show-calendar")}</span>
         </button>
       })}
       {maybe_email.map(|email| view! {

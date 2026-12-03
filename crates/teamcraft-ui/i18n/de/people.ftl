@@ -85,6 +85,7 @@ profile-open = Profil von { $name } anzeigen
 profile-call = Anrufen
 profile-email = E-Mail
 profile-copy-email = E-Mail kopieren
+profile-show-calendar = Kalender anzeigen
 profile-email-copied = Kopiert
 profile-shared = Gemeinsam
 profile-shared-spaces = Gemeinsame Spaces

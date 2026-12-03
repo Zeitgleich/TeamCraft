@@ -10,8 +10,8 @@ use jiff::civil::Date;
 use leptos::html;
 use leptos::prelude::*;
 use teamcraft_client_api::calendar::screen::{
-  DAY_MINUTES, ShownDays, all_day_draft, can_join, day_start_ms, drag_span, moved_timing, shifted,
-  slot_draft, snap_minute,
+  CalendarViewKind, DAY_MINUTES, ShownDays, all_day_draft, can_join, day_start_ms, drag_span, moved_timing,
+  shifted, slot_draft, snap_minute,
 };
 use teamcraft_client_api::calendar::view::{
   CalendarCommand, CalendarRange, EditScope, EntryKindView, EntryRef, OccurrenceView, TimedPlacement,
@@ -19,6 +19,7 @@ use teamcraft_client_api::calendar::view::{
 use wasm_bindgen::JsCast;
 
 use crate::clock::{CalendarLabel, format_calendar, format_time, time_in_zone};
+use crate::components::calendar_colleagues::{ColleagueDayColumn, ColleagueHead, ColleagueOverlay};
 use crate::components::calendar_view::{
   CalendarCtx, EditorOpen, MarkIcons, TaskCheck, marks, occurrence_at, occurrence_label, occurrence_title,
 };
@@ -69,6 +70,21 @@ pub fn TimeGrid(shown: Memo<ShownDays>, range: Memo<CalendarRange>) -> impl Into
   let drag = RwSignal::new(None::<Drag>);
   let pending_move = RwSignal::new(None::<PendingMove>);
   let days = Memo::new(move |_| shown.with(|shown| shown.days.clone()));
+  // The day view gives each shown colleague a column of their own (docs/calendar.md §6.3).
+  let people = Memo::new(move |_| {
+    if ctx.kind.get() != CalendarViewKind::Day {
+      return Vec::new();
+    }
+    ctx.colleagues.with(|colleagues| {
+      colleagues
+        .people
+        .iter()
+        .filter(|person| !person.is_hidden)
+        .cloned()
+        .collect::<Vec<_>>()
+    })
+  });
+  let column_count = move || days.with(Vec::len) + people.with(Vec::len);
   let work = Memo::new(move |_| {
     ctx.settings.with(|settings| {
       let (start, end) = settings.working_hours();
@@ -240,8 +256,8 @@ pub fn TimeGrid(shown: Memo<ShownDays>, range: Memo<CalendarRange>) -> impl Into
       class="cal-grid"
       role="grid"
       aria-label=move || i18n.t("calendar-grid-label")
-      aria-colcount=move || days.with(Vec::len).to_string()
-      style:--cal-days=move || days.with(Vec::len).to_string()
+      aria-colcount=move || column_count().to_string()
+      style:--cal-days=move || column_count().to_string()
       on:keydown=move |ev| grid_keydown(&ev, ctx, days)
     >
       <div class="cal-grid-head" role="row">
@@ -250,6 +266,9 @@ pub fn TimeGrid(shown: Memo<ShownDays>, range: Memo<CalendarRange>) -> impl Into
         </div>
         <For each=move || days.get() key=|day| *day let:day>
           <DayHead day=day />
+        </For>
+        <For each=move || people.get() key=|person| format!("{person:?}") let:person>
+          <ColleagueHead person=person />
         </For>
       </div>
       <div class="cal-allday-row" role="row">
@@ -262,6 +281,7 @@ pub fn TimeGrid(shown: Memo<ShownDays>, range: Memo<CalendarRange>) -> impl Into
             .map(|(index, day)| view! { <AllDayCell day=day index=index range=range /> })
             .collect_view()
         }}
+        {move || (0..people.with(Vec::len)).map(|_| view! { <div class="cal-allday-cell" role="gridcell"></div> }).collect_view()}
       </div>
       <div class="cal-scroll" node_ref=scroller>
         <div class="cal-timed" role="row">
@@ -282,6 +302,18 @@ pub fn TimeGrid(shown: Memo<ShownDays>, range: Memo<CalendarRange>) -> impl Into
                   view! { <DayColumnView day=day index=index range=range drag=drag pending_move=pending_move work=work minute_at=minute_at /> }
                 })
                 .collect_view()
+            }}
+            {move || {
+              let maybe_day = days.with(|days| days.first().copied());
+              let first = days.with(Vec::len);
+              maybe_day.map(|day| {
+                people
+                  .get()
+                  .into_iter()
+                  .enumerate()
+                  .map(|(at, person)| view! { <ColleagueDayColumn person=person day=day index=first + at /> })
+                  .collect_view()
+              })
             }}
           </div>
         </div>
@@ -492,6 +524,9 @@ fn DayColumnView(
       on:pointerdown=on_pointer_down
     >
       <div class="cal-work-hours" aria-hidden="true"></div>
+      // The week views lay colleagues' busy times under the user's events; the day view gives them
+      // columns of their own.
+      {move || (ctx.kind.get() != CalendarViewKind::Day).then(|| view! { <ColleagueOverlay colleagues=ctx.colleagues day=day /> })}
       <For
         each=move || placed.get()
         key=|item| format!("{item:?}")

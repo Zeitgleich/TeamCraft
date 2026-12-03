@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import de.zeitgleich.teamcraft.R
 import de.zeitgleich.teamcraft.core.CalendarInfo
 import de.zeitgleich.teamcraft.core.CalendarRange
+import de.zeitgleich.teamcraft.core.ColleagueCalendars
 import de.zeitgleich.teamcraft.core.EntryRef
 import de.zeitgleich.teamcraft.core.Occurrence
 import de.zeitgleich.teamcraft.core.WriteState
@@ -77,7 +78,7 @@ import java.time.format.TextStyle
 import java.util.Locale
 
 /** One hour of the time grid. */
-private val HOUR_HEIGHT = 56.dp
+internal val HOUR_HEIGHT = 56.dp
 private val TIME_GUTTER = 48.dp
 private val MONTH_CHIP_HEIGHT = 18.dp
 
@@ -362,8 +363,13 @@ fun DayGrid(
   workStartMinute: Int,
   actions: CalendarActions,
   bottomPadding: Dp,
+  colleagues: ColleagueCalendars? = null,
+  names: Map<String, String> = emptyMap(),
+  isDayView: Boolean = false,
 ) {
   val columns = remember(range, days) { days.map { day -> range?.days?.firstOrNull { it.day == day.toString() } } }
+  // The day view gives each shown colleague a column of their own; the other views lay their blocks under the events (§6.3).
+  val people = if (isDayView) colleagues?.shown?.map { it.value }.orEmpty() else emptyList()
   val occurrences = range?.occurrences.orEmpty()
   val locale = Locale.getDefault()
   val today = LocalDate.now(zone)
@@ -388,6 +394,7 @@ fun DayGrid(
           }
         }
       }
+      people.forEach { person -> ColleagueHead(person, names[person.userId], Modifier.weight(1f)) }
     }
     // All-day entries and dated tasks of each day.
     if (columns.any { it?.allDay?.isNotEmpty() == true }) {
@@ -399,6 +406,7 @@ fun DayGrid(
             }
           }
         }
+        people.forEach { _ -> Spacer(Modifier.weight(1f)) }
       }
     }
     HorizontalDivider()
@@ -435,7 +443,10 @@ fun DayGrid(
         }
       }
       days.forEachIndexed { index, day ->
-        DayColumnBox(day, columns[index], occurrences, calendars, zone, actions, isToday = day == today, nowMs = nowMs, modifier = Modifier.weight(1f))
+        DayColumnBox(day, columns[index], occurrences, calendars, zone, actions, isToday = day == today, nowMs = nowMs, modifier = Modifier.weight(1f), overlay = colleagues.takeUnless { isDayView }, names = names)
+      }
+      days.firstOrNull()?.let { day ->
+        people.forEach { person -> ColleagueDayColumn(person, day, names[person.userId], Modifier.weight(1f)) }
       }
     }
   }
@@ -452,6 +463,8 @@ private fun DayColumnBox(
   isToday: Boolean,
   nowMs: Long,
   modifier: Modifier,
+  overlay: ColleagueCalendars? = null,
+  names: Map<String, String> = emptyMap(),
 ) {
   val lineColor = MaterialTheme.colorScheme.outlineVariant
   val nowColor = MaterialTheme.colorScheme.error
@@ -478,6 +491,7 @@ private fun DayColumnBox(
       for (index in 0..24) drawLine(lineColor, androidx.compose.ui.geometry.Offset(0f, index * hour), androidx.compose.ui.geometry.Offset(size.width, index * hour))
       drawLine(lineColor, androidx.compose.ui.geometry.Offset(0f, 0f), androidx.compose.ui.geometry.Offset(0f, size.height))
     }
+    ColleagueOverlay(overlay, day, width, names)
     maybeColumn?.timed.orEmpty().forEach { placement ->
       val occurrence = occurrences.getOrNull(placement.occurrence) ?: return@forEach
       val columnWidth = width / placement.columns.coerceAtLeast(1)
@@ -555,6 +569,8 @@ fun MonthGrid(
   isWide: Boolean,
   actions: CalendarActions,
   bottomPadding: Dp,
+  colleagues: ColleagueCalendars? = null,
+  names: Map<String, String> = emptyMap(),
 ) {
   val locale = Locale.getDefault()
   val today = LocalDate.now(zone)
@@ -582,7 +598,8 @@ fun MonthGrid(
           week.forEach { day ->
             val dayOccurrences = perDay[day].orEmpty()
             val description = DateUtils.formatDateTime(LocalContext.current, day.startMs(zone), DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_WEEKDAY) +
-              ", " + pluralStringResource(R.plurals.calendar_entries_count, dayOccurrences.size, dayOccurrences.size)
+              ", " + pluralStringResource(R.plurals.calendar_entries_count, dayOccurrences.size, dayOccurrences.size) +
+              (colleagueMonthText(colleagues, day, names)?.let { ", $it" } ?: "")
             Column(
               Modifier
                 .weight(1f)
@@ -607,6 +624,7 @@ fun MonthGrid(
                   },
                 )
               }
+              ColleagueMonthMarks(colleagues, day)
               if (!isWide && dayOccurrences.isNotEmpty()) {
                 Spacer(Modifier.height(2.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {

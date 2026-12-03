@@ -14,6 +14,9 @@ sealed interface CalendarIntent {
   data class Join(val meetingId: String) : CalendarIntent
 
   data class OpenChat(val meetingId: String) : CalendarIntent
+
+  /** A person's profile opened their calendar next to the user's (§6.3): show the calendar tab. */
+  data object Show : CalendarIntent
 }
 
 /** The reminder tap waiting for the main screen, taken once. */

@@ -89,6 +89,11 @@ pub enum AnchorKind {
   /// name the space and an empty name, and it is never renamed or moved.
   #[tls_codec(discriminant = 3)]
   SpaceMembers { space_id: SpaceId },
+  /// The instance's one group of the workspace's non-guest members that its whole-team calendars
+  /// share (docs/calendar.md §4.2a). Like [`Self::SpaceMembers`], without a space: its properties
+  /// name no space and an empty name.
+  #[tls_codec(discriminant = 4)]
+  WorkspaceMembers,
 }
 
 /// How the anchor came to be. Only `Founded` is signed by this release; the other two are read so
@@ -205,6 +210,8 @@ pub enum ExpectedKind {
   SpaceMembers {
     space_id: SpaceId,
   },
+  /// The workspace's `workspace_members` group: the anchor must name no space.
+  WorkspaceMembers,
 }
 
 /// Which device list or roster a check reads (e2ee.md §4.6.5, "Judged as of the anchoring").
@@ -692,6 +699,13 @@ impl ChannelAnchor {
       },
       (ExpectedKind::SpaceMembers { space_id }, AnchorKind::SpaceMembers { space_id: anchored }) => {
         if space_id == anchored && self.founding_properties.maybe_space_id == Some(space_id) {
+          Ok(())
+        } else {
+          Err(AnchorError::WrongKind)
+        }
+      },
+      (ExpectedKind::WorkspaceMembers, AnchorKind::WorkspaceMembers) => {
+        if self.founding_properties.maybe_space_id.is_none() {
           Ok(())
         } else {
           Err(AnchorError::WrongKind)

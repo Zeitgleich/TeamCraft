@@ -6,7 +6,8 @@
 
 use libfuzzer_sys::fuzz_target;
 use teamcraft_proto::scim::{
-  Filter, GroupAttributes, PatchPath, PatchRequest, UserAttributes, apply_user_patch, group_changes, normalize_keys,
+  Filter, GroupAttributes, PatchPath, PatchRequest, UserAttributes, apply_user_patch, group_changes,
+  normalize_keys,
 };
 
 fuzz_target!(|data: &[u8]| {

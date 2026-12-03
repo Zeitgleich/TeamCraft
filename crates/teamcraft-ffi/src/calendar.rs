@@ -8,6 +8,7 @@
 
 use teamcraft_client_api::backend::ChatBackend as _;
 use teamcraft_client_api::calendar::busy::FreeBusyLookup;
+use teamcraft_client_api::calendar::colleagues::{ColleagueChange, ColleaguesQuery};
 use teamcraft_client_api::calendar::repeat::{
   RepeatCustom, RepeatPreset, RepeatProblem, custom_rule, preset_rule, repeat_view,
 };
@@ -15,6 +16,8 @@ use teamcraft_client_api::calendar::settings::CalendarSettings;
 use teamcraft_client_api::calendar::view::{
   CalendarCommand, EntryDraft, EntryKindView, EntryRef, RangeQuery, ReminderView, check_draft,
 };
+
+use teamcraft_proto::UserId;
 
 use crate::TeamCraft;
 use crate::bridge::{from_json, to_json};
@@ -96,6 +99,20 @@ impl TeamCraft {
       .read(move |reads| {
         let lookup: FreeBusyLookup = from_json(&lookup_json)?;
         to_json(&reads.backend()?.free_busy(&lookup))
+      })
+      .await
+  }
+
+  /// Colleagues' calendars (docs/calendar.md §6.3): a `ColleaguesQuery` JSON (`from_ms`, `to_ms`,
+  /// `zone`) answered with a `ColleagueCalendars` JSON, the opened people with their busy blocks
+  /// laid out per day (day view columns) and together (`overlay`, week and month). From what the
+  /// device has; `is_loading` means the server was asked and [`CalendarMarks::calendars`] moves
+  /// when the answer is in.
+  pub async fn colleague_calendars_json(&self, query_json: String) -> Result<String, TeamCraftError> {
+    self
+      .read(move |reads| {
+        let query: ColleaguesQuery = from_json(&query_json)?;
+        to_json(&reads.backend()?.colleague_calendars(&query))
       })
       .await
   }
@@ -231,6 +248,23 @@ pub fn calendar_week_start(settings_json: String, locale: String) -> Result<u8, 
   Ok(u8::try_from(day.to_monday_one_offset()).unwrap_or(1))
 }
 
+/// The synced settings (`CalendarSettings` JSON) with a colleague's calendar opened, removed,
+/// shown or hidden (`change_json`: `"open"`, `"remove"`, `"show"`, `"hide"`), for a
+/// `set_settings` command.
+#[uniffi::export]
+pub fn calendar_settings_with_colleague(
+  settings_json: String,
+  user_id: String,
+  change_json: String,
+) -> Result<String, TeamCraftError> {
+  let settings: CalendarSettings = from_json(&settings_json)?;
+  let user: UserId = user_id
+    .parse()
+    .map_err(|_| TeamCraftError::InvalidInput(format!("not a user id: {user_id}")))?;
+  let change: ColleagueChange = from_json(&change_json)?;
+  to_json(&settings.with_colleague(user, change))
+}
+
 /// A rule or why it can't be written (at the repeat field).
 #[derive(serde::Serialize)]
 struct RepeatRuleAnswer {
@@ -272,5 +306,23 @@ impl From<ReminderView> for CalendarReminder {
       maybe_organizer: view.maybe_organizer,
       assignee_ids: view.assignees.iter().map(ToString::to_string).collect(),
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn a_colleague_is_opened_and_removed_through_json() {
+    let opened = calendar_settings_with_colleague("{}".to_owned(), "7".to_owned(), r#""open""#.to_owned())
+      .expect("opened");
+    assert!(opened.contains(r#""user_id":"7""#), "{opened}");
+    let removed =
+      calendar_settings_with_colleague(opened, "7".to_owned(), r#""remove""#.to_owned()).expect("removed");
+    assert!(!removed.contains("colleagues"), "{removed}");
+    assert!(
+      calendar_settings_with_colleague("{}".to_owned(), "x".to_owned(), r#""open""#.to_owned()).is_err()
+    );
   }
 }

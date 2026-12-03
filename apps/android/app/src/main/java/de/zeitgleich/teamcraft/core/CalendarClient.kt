@@ -43,6 +43,16 @@ class CalendarClient(private val core: suspend () -> TeamCraft) {
     return WireJson.decodeFromString(CalendarRange.serializer(), core().calendarRangeJson(query.toString()))
   }
 
+  /** Colleagues' calendars over [fromMs]..[toMs] in [zone] (§6.3): never waits; `isLoading` until the server answered (the mark moves then). */
+  suspend fun colleagues(fromMs: Long, toMs: Long, zone: String): ColleagueCalendars {
+    val query = buildJsonObject {
+      put("from_ms", fromMs)
+      put("to_ms", toMs)
+      put("zone", zone)
+    }
+    return WireJson.decodeFromString(ColleagueCalendars.serializer(), core().colleagueCalendarsJson(query.toString()))
+  }
+
   /** Every task of the shown calendars, for the Tasks list. */
   suspend fun tasks(): List<Occurrence> = WireJson.decodeFromString(ListSerializer(Occurrence.serializer()), core().calendarTasksJson())
 

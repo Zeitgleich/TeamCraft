@@ -1817,3 +1817,5 @@ settings-f-feed_refresh_secs = Fetch the feed every
 settings-f-feed_max_age_secs = Alert when the feed's copy is older than
 settings-error-holiday-refresh-hours = Enter 1 to 168 hours.
 settings-error-holiday-max-age-days = Enter 1 to 90 days, at least one fetch interval.
+settings-f-max_workspace_calendars = Whole-team calendars
+settings-error-workspace-calendars = Enter 0 to 1000 calendars.

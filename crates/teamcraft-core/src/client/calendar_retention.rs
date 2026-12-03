@@ -108,7 +108,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   /// owner (this user) is held with every conversation.
   pub fn is_calendar_held(&self, calendar: &StoredCalendar) -> bool {
     match calendar.server.kind {
-      CalendarKind::Team => calendar
+      CalendarKind::Team | CalendarKind::Workspace => calendar
         .server
         .maybe_conversation_id
         .is_some_and(|group| crate::workspace::legal_hold_of_conversation(&self.store, group).is_some()),

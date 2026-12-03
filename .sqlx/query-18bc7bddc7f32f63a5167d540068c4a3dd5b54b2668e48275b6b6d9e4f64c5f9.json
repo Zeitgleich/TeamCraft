@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE calendars SET conversation_id = $1, version = version + 1, updated_at = now()\n         WHERE kind = 'workspace' AND conversation_id IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "18bc7bddc7f32f63a5167d540068c4a3dd5b54b2668e48275b6b6d9e4f64c5f9"
+}

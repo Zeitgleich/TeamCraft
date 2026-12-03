@@ -16,6 +16,8 @@ use crate::{Base64Bytes, CalendarId, ConversationId, DeviceId, IdempotencyKey, S
 pub const DEFAULT_MAX_PERSONAL_CALENDARS: u32 = 10;
 /// Default of `[limits] max_team_calendars_per_space` (docs/calendar.md §4.2).
 pub const DEFAULT_MAX_TEAM_CALENDARS_PER_SPACE: u32 = 20;
+/// Default of `[limits] max_workspace_calendars`: whole-team calendars (docs/calendar.md §4.2a).
+pub const DEFAULT_MAX_WORKSPACE_CALENDARS: u32 = 20;
 /// Default of `[limits] max_events_per_calendar`: live objects (events, tasks, overrides) of one
 /// calendar (docs/calendar.md §11).
 pub const DEFAULT_MAX_EVENTS_PER_CALENDAR: u32 = 50_000;
@@ -43,6 +45,28 @@ wire_enum! {
     Personal => "personal",
     /// A space's, read and written by the space's members who are not guests.
     Team => "team",
+    /// The whole workspace's, read and written by every member who is not a guest (§4.2a).
+    Workspace => "workspace",
+  }
+}
+
+wire_enum! {
+  /// Who edits an event of a team or whole-team calendar (docs/calendar.md §4.2b, D6). The
+  /// calendar's signed anchor decides; this mirrors it for the server and the lists.
+  #[derive(Default)]
+  pub enum CalendarEditRule {
+    /// Every member of the calendar.
+    #[default]
+    Everyone => "everyone",
+    /// The event's creator and the workspace's owners and admins.
+    CreatorAndAdmins => "creator_and_admins",
+  }
+}
+
+impl CalendarKind {
+  /// Sealed in a members group (a space's or the workspace's), not with a personal key.
+  pub fn is_group(&self) -> bool {
+    matches!(self, Self::Team | Self::Workspace)
   }
 }
 
@@ -111,6 +135,9 @@ pub struct CalendarResponse {
   /// The space of a team calendar.
   #[serde(rename = "space_id", default, skip_serializing_if = "Option::is_none")]
   pub maybe_space_id: Option<SpaceId>,
+  /// Who edits an event of a team or whole-team calendar: a mirror of the anchor's (D6).
+  #[serde(default)]
+  pub edit_rule: CalendarEditRule,
   /// The encryption group of a team calendar: the space's one `space_members` group, shared by
   /// all its team calendars (docs/calendar.md §5.2). Absent until a device founds it.
   #[serde(rename = "conversation_id", default, skip_serializing_if = "Option::is_none")]
@@ -228,6 +255,9 @@ pub struct CreatePersonalCalendarRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct CreateTeamCalendarRequest {
   pub protection: CalendarProtection,
+  /// Who edits an event (D6); the anchor signs it.
+  #[serde(default)]
+  pub edit_rule: CalendarEditRule,
   /// Kept byte for byte, like a channel's name: the anchor signs it (e2ee.md §4.6.5).
   pub name: String,
   #[serde(rename = "color", default, skip_serializing_if = "Option::is_none")]
@@ -238,10 +268,11 @@ pub struct CreateTeamCalendarRequest {
   pub maybe_idempotency_key: Option<IdempotencyKey>,
 }
 
-/// `PUT /api/v1/spaces/{id}/members-group`: the space's one `space_members` group, made now if it
-/// doesn't exist yet (with every member of the space who isn't a guest), and linked to the space's
-/// team calendars (docs/calendar.md §5.2). A device that finds no encryption group in it founds one,
-/// anchored as the space's members group (e2ee.md §4.15).
+/// `PUT /api/v1/spaces/{id}/members-group` (and `PUT /api/v1/workspace/members-group`): the space's
+/// one `space_members` group (the workspace's one `workspace_members` group), made now if it doesn't
+/// exist yet (with every member who isn't a guest), and linked to its team (whole-team) calendars
+/// (docs/calendar.md §5.2, §4.2a). A device that finds no encryption group in it founds one,
+/// anchored as that members group (e2ee.md §4.15).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct SpaceMembersGroupResponse {
   pub conversation_id: ConversationId,
@@ -257,9 +288,12 @@ pub struct UpdateCalendarRequest {
   pub expected_version: u64,
   #[serde(rename = "details", default, skip_serializing_if = "Option::is_none")]
   pub maybe_details: Option<CalendarDetails>,
-  /// A team calendar's new signed anchor, with a new name.
+  /// A team or whole-team calendar's new signed anchor, with a new name or edit rule.
   #[serde(rename = "anchor", default, skip_serializing_if = "Option::is_none")]
   pub maybe_anchor: Option<Base64Bytes>,
+  /// The edit rule the new anchor signs (a mirror, D6).
+  #[serde(rename = "edit_rule", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_edit_rule: Option<CalendarEditRule>,
   #[serde(rename = "is_archived", default, skip_serializing_if = "Option::is_none")]
   pub maybe_is_archived: Option<bool>,
 }
@@ -549,6 +583,19 @@ mod tests {
     #[test]
     fn enums_keep_their_names_and_take_unknown_ones() {
       assert_eq!(serde_json::to_string(&CalendarKind::Team).unwrap(), r#""team""#);
+      assert_eq!(
+        serde_json::to_string(&CalendarKind::Workspace).unwrap(),
+        r#""workspace""#
+      );
+      assert_eq!(
+        serde_json::to_string(&CalendarEditRule::CreatorAndAdmins).unwrap(),
+        r#""creator_and_admins""#
+      );
+      assert_eq!(CalendarEditRule::default(), CalendarEditRule::Everyone);
+      assert_eq!(
+        serde_json::from_str::<CalendarEditRule>(r#""owners""#).unwrap(),
+        CalendarEditRule::Unknown("owners".into())
+      );
       assert_eq!(
         serde_json::to_string(&CalendarProtection::ServerReadable).unwrap(),
         r#""server_readable""#

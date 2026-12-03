@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE calendars SET\n         name = CASE WHEN $3 THEN $4 ELSE name END,\n         color = CASE WHEN $3 THEN $5 ELSE color END,\n         details_key_id = CASE WHEN $3 THEN $6 ELSE details_key_id END,\n         details_epoch = CASE WHEN $3 THEN $7 ELSE details_epoch END,\n         details_ciphertext = CASE WHEN $3 THEN $8 ELSE details_ciphertext END,\n         anchor = COALESCE($9, anchor),\n         archived_at = CASE\n           WHEN $10::boolean IS NULL THEN archived_at\n           WHEN $10 THEN COALESCE(archived_at, now())\n           ELSE NULL END,\n         version = version + 1,\n         updated_at = now()\n       WHERE id = $1 AND version = $2\n       RETURNING id, kind, owner_user_id, space_id, conversation_id, protection, protection_counter, protection_record, name, color, details_key_id,\n         details_epoch, details_ciphertext, anchor, is_default, archived_at, version, change_seq, pruned_seq,\n         object_count, created_at",
+  "query": "DELETE FROM calendars WHERE id = $1\n       RETURNING id, kind, owner_user_id, space_id, conversation_id, protection, protection_counter, protection_record, name, color, details_key_id,\n         details_epoch, details_ciphertext, anchor, edit_rule, is_default, archived_at, version, change_seq, pruned_seq,\n         object_count, created_at",
   "describe": {
     "columns": [
       {
@@ -159,6 +159,17 @@
       },
       {
         "ordinal": 14,
+        "name": "edit_rule",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "calendars",
+            "name": "edit_rule"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
         "name": "is_default",
         "type_info": "Bool",
         "origin": {
@@ -169,7 +180,7 @@
         }
       },
       {
-        "ordinal": 15,
+        "ordinal": 16,
         "name": "archived_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -180,7 +191,7 @@
         }
       },
       {
-        "ordinal": 16,
+        "ordinal": 17,
         "name": "version",
         "type_info": "Int8",
         "origin": {
@@ -191,7 +202,7 @@
         }
       },
       {
-        "ordinal": 17,
+        "ordinal": 18,
         "name": "change_seq",
         "type_info": "Int8",
         "origin": {
@@ -202,7 +213,7 @@
         }
       },
       {
-        "ordinal": 18,
+        "ordinal": 19,
         "name": "pruned_seq",
         "type_info": "Int8",
         "origin": {
@@ -213,7 +224,7 @@
         }
       },
       {
-        "ordinal": 19,
+        "ordinal": 20,
         "name": "object_count",
         "type_info": "Int4",
         "origin": {
@@ -224,7 +235,7 @@
         }
       },
       {
-        "ordinal": 20,
+        "ordinal": 21,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -237,16 +248,7 @@
     ],
     "parameters": {
       "Left": [
-        "Int8",
-        "Int8",
-        "Bool",
-        "Text",
-        "Text",
-        "Bytea",
-        "Int8",
-        "Bytea",
-        "Bytea",
-        "Bool"
+        "Int8"
       ]
     },
     "nullable": [
@@ -265,6 +267,7 @@
       true,
       true,
       false,
+      false,
       true,
       false,
       false,
@@ -273,5 +276,5 @@
       false
     ]
   },
-  "hash": "f161662fc363524560425f5774f8d430a4aa32f870150b7d50d863fea16af3e1"
+  "hash": "38c346927b31f2f08f82092135ec16fee73287c52fefb2880a433dbbc67624a2"
 }
