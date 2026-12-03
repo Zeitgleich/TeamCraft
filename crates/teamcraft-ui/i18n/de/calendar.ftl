@@ -38,6 +38,8 @@ calendar-open = Öffnen
 ## Views
 calendar-grid-label = Tage und Uhrzeiten
 calendar-all-day = Ganztägig
+calendar-week-short = KW { $week }
+calendar-week-full = Kalenderwoche { $week }
 calendar-day-events = { $count ->
     [0] { $day }, keine Termine
     [one] { $day }, ein Termin
@@ -376,3 +378,12 @@ calendar-colleague-day = { $count ->
     [one] { $name }: einmal belegt
    *[other] { $name }: { $count }-mal belegt
 }
+
+## The details card beside an entry
+calendar-peek-recurring = Wiederholt sich
+calendar-peek-task-done = Erledigt
+calendar-peek-task-open = Noch nicht erledigt
+calendar-peek-answer-none = Noch nicht beantwortet
+calendar-peek-answer-accepted = Du hast zugesagt
+calendar-peek-answer-tentative = Du hast mit Vielleicht geantwortet
+calendar-peek-answer-declined = Du hast abgesagt

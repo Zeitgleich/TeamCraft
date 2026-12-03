@@ -7,7 +7,7 @@ use teamcraft_client_api::calendar::screen::can_join;
 use teamcraft_client_api::calendar::view::{CalendarCommand, MeetingAnswer, OccurrenceView};
 
 use crate::clock::{CalendarLabel, format_calendar, format_time};
-use crate::components::calendar_view::{CalendarCtx, join_meeting_by_id, occurrence_title};
+use crate::components::calendar_view::{CalendarCtx, occurrence_title};
 use crate::components::icons::{Icon, IconName};
 use crate::components::modal::Modal;
 use crate::feedback::PendingAction;
@@ -117,7 +117,7 @@ pub fn InvitationDialog(occurrence: OccurrenceView) -> impl IntoView {
         {move || can_join(starts, ends, ctx.now.get()).then(|| view! {
           <button type="button" class="btn btn-primary" on:click=move |_| {
             state.close_overlay();
-            join_meeting_by_id(state, i18n, meeting);
+            ctx.join_meeting(state, i18n, meeting);
           }>
             {move || i18n.t("meetings-join")}
           </button>

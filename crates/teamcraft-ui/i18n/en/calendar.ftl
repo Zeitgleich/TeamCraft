@@ -38,6 +38,8 @@ calendar-open = Open
 ## Views
 calendar-grid-label = Days and times
 calendar-all-day = All day
+calendar-week-short = Wk { $week }
+calendar-week-full = Week { $week }
 calendar-day-events = { $count ->
     [0] { $day }, no events
     [one] { $day }, one event
@@ -382,3 +384,12 @@ calendar-colleague-day = { $count ->
     [one] { $name }: busy once
    *[other] { $name }: busy { $count } times
 }
+
+## The details card beside an entry
+calendar-peek-recurring = Repeats
+calendar-peek-task-done = Done
+calendar-peek-task-open = Not done yet
+calendar-peek-answer-none = Not answered yet
+calendar-peek-answer-accepted = You accepted
+calendar-peek-answer-tentative = You said maybe
+calendar-peek-answer-declined = You declined

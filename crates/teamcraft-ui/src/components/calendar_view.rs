@@ -30,6 +30,7 @@ use crate::components::calendar_editor::CalendarEditor;
 use crate::components::calendar_grid::TimeGrid;
 use crate::components::calendar_invitation::InvitationDialog;
 use crate::components::calendar_month::{AgendaList, MonthGrid, QuickCreateCard, TasksPanel};
+use crate::components::calendar_peek::{PeekCard, PeekState};
 use crate::components::compact_back::CompactBack;
 use crate::components::icons::{Icon, IconName};
 use crate::components::link_menu::{focus_first_item_when_open, menu_keydown};
@@ -67,6 +68,10 @@ pub struct CalendarCtx {
   pub calendars: Memo<Vec<CalendarView>>,
   /// Colleagues' calendars opened next to the user's, over the days shown (§6.3).
   pub colleagues: Memo<ColleagueCalendars>,
+  /// The meetings the user sees, for joining one straight from an entry.
+  pub maybe_hub: Option<MeetingsHub>,
+  /// The details card shown while the pointer rests on an entry or it has the focus.
+  pub peek: PeekState,
 }
 
 /// What the editor opens with.
@@ -102,6 +107,7 @@ impl CalendarCtx {
 
   /// Opens the editor (the app's overlay, drawn by this area).
   pub fn open_editor(&self, state: AppState, open: EditorOpen) {
+    self.peek.hide();
     self.quick.set(None);
     self.editor.set(Some(open));
     state.overlay.set(Overlay::CalendarEditor);
@@ -156,6 +162,24 @@ impl CalendarCtx {
     match self.calendar(id) {
       Some(calendar) => settings.with(|settings| calendar_color(&calendar, settings)),
       None => generated_color(id),
+    }
+  }
+
+  /// Joins an entry's meeting: its call, or the Meetings page when this device doesn't know the
+  /// meeting yet.
+  pub fn join_meeting(&self, state: AppState, i18n: I18n, meeting: teamcraft_proto::MeetingId) {
+    self.peek.hide();
+    let maybe_conversation = self.maybe_hub.and_then(|hub| {
+      hub.meetings.with_untracked(|meetings| {
+        meetings
+          .iter()
+          .find(|candidate| candidate.id == meeting)
+          .map(|candidate| candidate.conversation_id)
+      })
+    });
+    match maybe_conversation {
+      Some(conversation) => crate::components::meetings_view::join_meeting(state, i18n, conversation),
+      None => state.open_meetings(),
     }
   }
 
@@ -217,6 +241,8 @@ pub fn CalendarArea() -> impl IntoView {
     settings,
     calendars: Memo::new(move |_| state.read(|backend| backend.calendars())),
     colleagues,
+    maybe_hub: use_context::<MeetingsHub>(),
+    peek: PeekState::new(),
   };
   provide_context(ctx);
   use_interval_while_visible(NOW_TICK_MS, move || now.set(now_ms()));
@@ -271,6 +297,7 @@ pub fn CalendarArea() -> impl IntoView {
         </Show>
       </div>
       {move || ctx.quick.get().map(|draft| view! { <QuickCreateCard draft=draft /> })}
+      <PeekCard />
       {move || {
         (state.overlay.get() == Overlay::CalendarEditor)
           .then(|| ctx.editor.get())
@@ -865,8 +892,28 @@ pub fn occurrence_label(
   ctx: CalendarCtx,
   occurrence: &OccurrenceView,
 ) -> String {
+  let when = occurrence_when(i18n, occurrence);
+  let mut parts = vec![
+    occurrence_title(i18n, occurrence),
+    when,
+    ctx.calendar_label(state, i18n, occurrence.entry.calendar_id),
+  ];
+  if occurrence.kind == EntryKindView::Task {
+    parts.push(i18n.t(if occurrence.is_done {
+      "calendar-task-done"
+    } else {
+      "calendar-task-open"
+    }));
+  }
+  parts.extend(marks(occurrence).into_iter().map(|mark| i18n.t(mark.label_key())));
+  parts.retain(|part| !part.is_empty());
+  parts.join(", ")
+}
+
+/// When an occurrence is: "Tuesday, 3 December, 10:00 to 11:00", or the day and "all day".
+pub fn occurrence_when(i18n: I18n, occurrence: &OccurrenceView) -> String {
   let locale = i18n.locale().tag();
-  let when = if occurrence.is_all_day {
+  if occurrence.is_all_day {
     i18n.t_with(
       "calendar-when-all-day",
       &[(
@@ -886,22 +933,22 @@ pub fn occurrence_label(
         ("end", &format_time(occurrence.ends_at_ms, locale)),
       ],
     )
-  };
-  let mut parts = vec![
-    occurrence_title(i18n, occurrence),
-    when,
-    ctx.calendar_label(state, i18n, occurrence.entry.calendar_id),
-  ];
-  if occurrence.kind == EntryKindView::Task {
-    parts.push(i18n.t(if occurrence.is_done {
-      "calendar-task-done"
-    } else {
-      "calendar-task-open"
-    }));
   }
-  parts.extend(marks(occurrence).into_iter().map(|mark| i18n.t(mark.label_key())));
-  parts.retain(|part| !part.is_empty());
-  parts.join(", ")
+}
+
+/// The ISO week number of a day ("Wk 49"), with the full words for screen readers. The middle day
+/// of a shown week stands for it, so a week that starts on Sunday still gets its ISO week.
+#[component]
+pub fn WeekNumber(day: Date) -> impl IntoView {
+  let i18n = use_i18n();
+  let week = day.iso_week_date().week().to_string();
+  let full = week.clone();
+  view! {
+    <span class="cal-week-number">
+      <span class="visually-hidden">{move || i18n.t_with("calendar-week-full", &[("week", &full)])}</span>
+      <span aria-hidden="true">{move || i18n.t_with("calendar-week-short", &[("week", &week)])}</span>
+    </span>
+  }
 }
 
 /// The title, or "(No title)" for one somebody left empty in another tool.
@@ -953,7 +1000,7 @@ impl EntryMark {
       Self::NeedsConfirmation => IconName::Eye,
       Self::Unsigned | Self::UnverifiableAuthor => IconName::Shield,
       Self::Cancelled => IconName::Close,
-      Self::NotEndToEnd => IconName::Info,
+      Self::NotEndToEnd => IconName::Video,
       Self::Unanswered => IconName::Help,
     }
   }
@@ -985,23 +1032,6 @@ pub fn marks(occurrence: &OccurrenceView) -> Vec<EntryMark> {
     marks.push(EntryMark::Unanswered);
   }
   marks
-}
-
-/// Joins the meeting `meeting` straight from the calendar (docs/calendar.md §6.1): its chat's call,
-/// found in the meeting list; the Meetings page while that isn't read yet.
-pub fn join_meeting_by_id(state: AppState, i18n: I18n, meeting: teamcraft_proto::MeetingId) {
-  let maybe_conversation = use_context::<MeetingsHub>().and_then(|hub| {
-    hub.meetings.with_untracked(|meetings| {
-      meetings
-        .iter()
-        .find(|candidate| candidate.id == meeting)
-        .map(|candidate| candidate.conversation_id)
-    })
-  });
-  match maybe_conversation {
-    Some(conversation) => crate::components::meetings_view::join_meeting(state, i18n, conversation),
-    None => state.open_meetings(),
-  }
 }
 
 /// The marks as small icons with their words as tooltip.

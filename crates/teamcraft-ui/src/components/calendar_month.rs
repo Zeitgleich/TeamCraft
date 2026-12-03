@@ -15,8 +15,8 @@ use teamcraft_proto::{CalendarEventId, CalendarId};
 use crate::clock::{CalendarLabel, format_calendar, format_time};
 use crate::components::calendar_colleagues::ColleagueMonthMarks;
 use crate::components::calendar_view::{
-  CalendarCtx, EditorOpen, MarkIcons, TaskCheck, calendar_label, marks, occurrence_at, occurrence_label,
-  occurrence_title, set_view,
+  CalendarCtx, EditorOpen, MarkIcons, TaskCheck, WeekNumber, calendar_label, marks, occurrence_at,
+  occurrence_label, occurrence_title, set_view,
 };
 use crate::components::icons::{Icon, IconName};
 use crate::feedback::PendingAction;
@@ -132,6 +132,7 @@ fn MonthWeek(days: Vec<Date>, row: usize, range: Memo<CalendarRange>) -> impl In
           >
             {move || format_calendar(at, CalendarLabel::Day, i18n.locale().tag())}
           </button>
+          {(column == 0).then(|| view! { <WeekNumber day=day /> })}
           <ColleagueMonthMarks colleagues=ctx.colleagues day=day />
           {move || (more.get() > 0).then(|| view! {
             <button type="button" class="cal-month-more" on:click=move |_| open_day()>
@@ -151,6 +152,7 @@ fn MonthWeek(days: Vec<Date>, row: usize, range: Memo<CalendarRange>) -> impl In
           let label = occurrence_label(state, i18n, ctx, &occurrence);
           let title = occurrence_title(i18n, &occurrence);
           let opened = occurrence.clone();
+          let peeked = StoredValue::new(occurrence.clone());
           let time = (!occurrence.is_all_day).then(|| format_time(occurrence.starts_at_ms, i18n.locale().tag()));
           let is_task = occurrence.kind == EntryKindView::Task;
           view! {
@@ -164,9 +166,19 @@ fn MonthWeek(days: Vec<Date>, row: usize, range: Memo<CalendarRange>) -> impl In
               style:--cal-col=(chip.first_column + 1).to_string()
               style:--cal-span=chip.span.max(1).to_string()
               style:--cal-lane=chip.lane.to_string()
+              on:pointerenter=move |ev| peeked.with_value(|occurrence| ctx.peek.pointer_enter(&ev, occurrence))
+              on:pointerleave=move |_| ctx.peek.leave()
+              on:pointerdown=move |_| ctx.peek.hide()
             >
               {is_task.then(|| view! { <TaskCheck occurrence=occurrence.clone() /> })}
-              <button type="button" class="cal-chip-open" aria-label=label on:click=move |_| ctx.open_occurrence(state, &opened)>
+              <button
+                type="button"
+                class="cal-chip-open"
+                aria-label=label
+                on:focus=move |ev| peeked.with_value(|occurrence| ctx.peek.focus(&ev, occurrence))
+                on:blur=move |_| ctx.peek.leave()
+                on:click=move |_| ctx.open_occurrence(state, &opened)
+              >
                 {time.map(|time| view! { <span class="cal-chip-time">{time}</span> })}
                 <span class="cal-chip-title">{title}</span>
                 <MarkIcons marks=marks(&occurrence) />
@@ -284,7 +296,7 @@ fn AgendaRow(occurrence: OccurrenceView) -> impl IntoView {
         <MarkIcons marks=marks(&occurrence) />
       </button>
       {move || maybe_meeting.filter(|_| can_join(starts, ends, ctx.now.get())).map(|meeting| view! {
-        <button type="button" class="btn btn-small btn-primary" on:click=move |_| crate::components::calendar_view::join_meeting_by_id(state, i18n, meeting)>
+        <button type="button" class="btn btn-small btn-primary" on:click=move |_| ctx.join_meeting(state, i18n, meeting)>
           {move || i18n.t("meetings-join")}
         </button>
       })}

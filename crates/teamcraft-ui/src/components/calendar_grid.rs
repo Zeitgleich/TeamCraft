@@ -21,7 +21,8 @@ use wasm_bindgen::JsCast;
 use crate::clock::{CalendarLabel, format_calendar, format_time, time_in_zone};
 use crate::components::calendar_colleagues::{ColleagueDayColumn, ColleagueHead, ColleagueOverlay};
 use crate::components::calendar_view::{
-  CalendarCtx, EditorOpen, MarkIcons, TaskCheck, marks, occurrence_at, occurrence_label, occurrence_title,
+  CalendarCtx, EditorOpen, MarkIcons, TaskCheck, WeekNumber, marks, occurrence_at, occurrence_label,
+  occurrence_title,
 };
 use crate::i18n::use_i18n;
 use crate::state::{AppState, use_app_state};
@@ -265,7 +266,8 @@ pub fn TimeGrid(shown: Memo<ShownDays>, range: Memo<CalendarRange>) -> impl Into
       on:keydown=move |ev| grid_keydown(&ev, ctx, days)
     >
       <div class="cal-grid-head" role="row">
-        <div class="cal-gutter" role="columnheader">
+        <div class="cal-gutter cal-grid-corner" role="columnheader">
+          {move || days.with(|days| days.get(days.len() / 2).copied()).map(|day| view! { <WeekNumber day=day /> })}
           {move || second_zone.get().map(|zone| view! { <span class="cal-zone-name">{zone}</span> })}
         </div>
         <For each=move || days.get() key=|day| *day let:day>
@@ -287,7 +289,7 @@ pub fn TimeGrid(shown: Memo<ShownDays>, range: Memo<CalendarRange>) -> impl Into
         }}
         {move || (0..people.with(Vec::len)).map(|_| view! { <div class="cal-allday-cell" role="gridcell"></div> }).collect_view()}
       </div>
-      <div class="cal-scroll" node_ref=scroller>
+      <div class="cal-scroll" node_ref=scroller on:scroll=move |_| ctx.peek.hide()>
         <div class="cal-timed" role="row">
           <HourLabels days=days second_zone=second_zone />
           <div
@@ -408,17 +410,28 @@ fn AllDayChip(occurrence: OccurrenceView, state: AppState) -> impl IntoView {
   let title = occurrence_title(i18n, &occurrence);
   let color = ctx.color_of(&occurrence);
   let opened = occurrence.clone();
+  let peeked = StoredValue::new(occurrence.clone());
   let is_task = occurrence.kind == EntryKindView::Task;
   let item_marks = marks(&occurrence);
   view! {
     <div
       class="cal-chip"
+      on:pointerenter=move |ev| peeked.with_value(|occurrence| ctx.peek.pointer_enter(&ev, occurrence))
+      on:pointerleave=move |_| ctx.peek.leave()
+      on:pointerdown=move |_| ctx.peek.hide()
       class:is-done=occurrence.is_done
       class:is-cancelled=occurrence.is_cancelled
       style:--cal-color=color
     >
       {is_task.then(|| view! { <TaskCheck occurrence=occurrence.clone() /> })}
-      <button type="button" class="cal-chip-open cal-event-focus" aria-label=label on:click=move |_| ctx.open_occurrence(state, &opened)>
+      <button
+        type="button"
+        class="cal-chip-open cal-event-focus"
+        aria-label=label
+        on:focus=move |ev| peeked.with_value(|occurrence| ctx.peek.focus(&ev, occurrence))
+        on:blur=move |_| ctx.peek.leave()
+        on:click=move |_| ctx.open_occurrence(state, &opened)
+      >
         <span class="cal-chip-title">{title}</span>
         <MarkIcons marks=item_marks />
       </button>
@@ -597,11 +610,13 @@ fn TimedEvent(
     format_time(occurrence.ends_at_ms, i18n.locale().tag())
   );
   let (starts, ends) = (occurrence.starts_at_ms, occurrence.ends_at_ms);
-  let is_joinable = move || occurrence.has_meeting && can_join(starts, ends, ctx.now.get());
+  let maybe_meeting = occurrence.maybe_meeting_id;
+  let is_joinable = move || maybe_meeting.is_some() && can_join(starts, ends, ctx.now.get());
   let item_marks = marks(&occurrence);
   let maybe_location = occurrence.maybe_location.clone();
   let is_hidden_by_drag = move || matches!(drag.get(), Some(Drag::Change { entry: ref dragged, has_moved: true, .. }) if entry.with_value(|entry| entry == dragged));
   let on_pointer_down = move |ev: web_sys::PointerEvent| {
+    ctx.peek.hide();
     if ev.button() != 0 {
       return;
     }
@@ -641,12 +656,16 @@ fn TimedEvent(
       style:--cal-span=placement.span.to_string()
       style:--cal-cols=placement.columns.max(1).to_string()
       on:pointerdown=on_pointer_down
+      on:pointerenter=move |ev| opened.with_value(|occurrence| ctx.peek.pointer_enter(&ev, occurrence))
+      on:pointerleave=move |_| ctx.peek.leave()
     >
       // The press opens the editor (a drag that didn't move); the button is the keyboard's way.
       <button
         type="button"
         class="cal-event-focus"
         aria-label=label
+        on:focus=move |ev| opened.with_value(|occurrence| ctx.peek.focus(&ev, occurrence))
+        on:blur=move |_| ctx.peek.leave()
         on:click=move |ev| {
           // A pointer's click comes after its press and release, which opened it already.
           if ev.detail() == 0 || !can_change {
@@ -664,7 +683,11 @@ fn TimedEvent(
           type="button"
           class="btn btn-small btn-primary cal-join"
           on:pointerdown=|ev| ev.stop_propagation()
-          on:click=move |_| state.open_meetings()
+          on:click=move |_| {
+            if let Some(meeting) = maybe_meeting {
+              ctx.join_meeting(state, i18n, meeting);
+            }
+          }
         >
           {move || i18n.t("meetings-join")}
         </button>
