@@ -111,7 +111,11 @@ users, so no compatibility period is needed for the old mirror.
 - **Guests never:** a guest is not added to the calendar's group and the server refuses them every
   calendar request of the space. Both sides check: the server by role, member apps by the signed role
   (e2ee.md §3.1.3) before they add anybody to the group. A member who becomes a guest is removed like
-  a leaver (§9.3).
+  a leaver (§9.3). **Known limit (as built):** "not a guest" is what the signed roster vouches for:
+  owners, admins, and members whose provider account the owners' apps noted (e2ee.md §3.1.4). A local
+  account that is neither (or a member whose account isn't noted yet) is a space member on the server
+  but never gets into the members group: the app shows the team calendar as "waiting for access" and
+  the space's admins see the person as waiting, until an owner puts them on the roster.
 - **History for joiners:** a new space member sees all events, past and future, like a public channel
   with full history (e2ee.md §4.3).
 - In the app, each member can hide a team calendar or turn its notifications off; that is account
@@ -247,17 +251,27 @@ The protection is state the server can't withhold or roll back (crypto review on
   e2ee.md §3.1.4); a member whose account isn't noted yet waits for it.
 - **Removals** (§9.3): the leaver run lists the members groups with the channels; a workspace owner's
   or admin's device signs the removal when it removes someone from the space or makes them a guest.
-  Removals by a space admin who isn't a workspace admin stay leftovers until one removes them.
-- **Writers** are judged on the epochs the reading device saw each device be a member in, and on
-  whether the write came after its key was replaced (refused from a removed device, marked otherwise).
+  A space admin's removal or demotion: the server drops the membership and tells the group; every
+  workspace owner's or admin's device in it removes the person once two fresh member lists agree, and
+  the space's member list shows "removal pending" until then (review 2, point 4). The window: until
+  such a device is online and has seen both lists.
+- **Writers** (review 2 of #2544): a write binds the writer's sync position too, so a new object has a
+  position; the key must be the group's key of the claimed epoch; an object first seen after its
+  device's removal is at most marked as suspicious; one by a device that left before the reading
+  device joined is shown as "author no longer verifiable", never dropped.
+- **Protection commits** name the policy version they were judged by; a member that can't verify the
+  roster or that policy reads it first and is never refused for it. Switching back to encrypted needs
+  no policy. Plaintext is uploaded only while the context says readable and the policy in force allows
+  it.
 
 ### 5.3 What the server learns from an encrypted calendar
 
 That the calendar exists, its kind, its space (team) or user (personal), its member list (team),
 how many events it holds, their sizes rounded to the padding buckets, when they were written and by
 which device (which reveals working patterns), whether an object is an event or a task, how many
-occurrence overrides a series has (their keys are opaque, derived under the calendar key, so not
-their times), and whom a task assignment notifies (§4.3). Not titles, times,
+occurrence overrides a series has (their keys are opaque, derived under a per-series secret, so not
+their times; a removed member who kept a series' secret can map its future override keys to dates),
+and whom a task assignment notifies (§4.3). Not titles, times,
 places, descriptions, attendees or recurrence — except what the user chooses to publish as busy
 records (§6.3) or attaches to a meeting (§6.1). The name of a team calendar is in the signed anchor
 and readable by the server, like a channel's name (decision: encrypt it? The channel name isn't, for
@@ -468,7 +482,9 @@ answer path and server-blind reminders, and they lose server-side start notices.
 - The leaver's personal calendars are deleted with the account (after the account deletion period),
   their busy records at once.
 - A member demoted to guest is removed from team calendars like a leaver; their personal calendar
-  stays theirs.
+  stays theirs. Removed or demoted by a space admin who isn't a workspace admin: workspace owners' and
+  admins' devices in the group remove them by themselves (§5.2 "As built"); until then the person still
+  gets the team calendars' new keys, and the space's member list says "removal pending".
 
 ## 10. Clients
 

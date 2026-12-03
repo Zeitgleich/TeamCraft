@@ -5899,11 +5899,23 @@ the same envelope in the deleted state with an empty body: a signed tombstone.
   carries its `RECURRENCE-ID` sealed; opening checks it derives to the key the server filed it under,
   so an override can't be moved to another event or occurrence. A removed member who kept a series'
   secret can only test whether a guessed occurrence of an event it could already read has an override.
-- *Writers.* A team writer's device must have been a member in the epoch it sealed in
-  (`judge_team_writer`, with the epochs the reading device noted from the commits it verified). A write
-  based on a revision at or after the first one sealed under a later key was made after its key was
-  replaced: refused from a device removed since, marked as suspicious (`StaleKey`) from anybody else.
-  Personal calendars: the owner's devices only, and the same rule for a revoked device.
+  The secret never rotates: a removed member who kept it can still map future override keys of series
+  it knew to their dates (which occurrences were changed), never read them.
+- *Sync position.* Besides the base revision the envelope binds how far the writer had synced the
+  calendar (its sync token's change number, never below the base). A write's position is the later of
+  the two; for a new object (base 0) it is the only sign of when it was written. The server's revision
+  must be above it.
+- *Writers* (`judge_team_writer`, review 2 of #2544). The key must have been the group's key in the
+  epoch the object claims (the epochs the reading device recorded for it), and the writer's device a
+  member then (the epochs it noted from the commits it verified): else the object is refused. A write
+  at or after the first position sealed under a later key was made after its key was replaced: refused
+  from a device removed since, marked `StaleKey` from anybody else. An object this device first sees
+  only after the writer's removal is at most `StaleKey`, whatever position it claims. A writer this
+  device never saw in the group (one who left before it joined), or a key whose epochs it doesn't
+  know, makes the object `UnverifiableAuthor`: shown with "author no longer verifiable", never
+  dropped, as the signature still proves which device wrote it. Personal calendars
+  (`judge_personal_writer`): a device on the owner's signed device list; an unlisted one is refused, a
+  revoked one follows the same rules as a removed member's.
 
 **Protection.** A personal calendar's switch is a record one of the owner's devices signs (label
 `TeamCraft-v1 calendar protection switch`): calendar, owner, protection, counter, signing time. Devices
@@ -5913,9 +5925,17 @@ protection. A team calendar's protection is a group context extension of the mem
 protection and counter, required of every leaf of a members group. Only a commit with one group context
 extensions proposal changes it, carrying a signed change (`TCCP` and the change in the authenticated
 data; label `TeamCraft-v1 calendar protection change`) for the next counter, signed for an epoch at most
-32 before. Members accept it only if the signer is a workspace owner or admin of the fresh verified
-roster (space admins are no signed facts, §4.6) and the verified policy's `calendar_caldav` allows
-the new protection; anything else is refused and the device stays in its epoch.
+32 before, naming the workspace policy version the signer judged by. Members accept it only if the
+signer is a workspace owner or admin of the fresh verified roster (space admins are no signed facts,
+§4.6) and, for `server_readable`, the policy allows it: judged by a member holding exactly that
+version; one holding an older one (or none) reads the policy first; one holding a newer one takes the
+signer's judgement, since what goes to the server follows the policy in force anyway. Switching back to
+`encrypted` needs no policy. A real refusal leaves the device in its epoch. The app reads the roster and
+the policy before it processes such a commit (`calendar_protection_change_of`): a member that still
+can't judge it gets `CalendarRosterNeeded` / `CalendarPolicyNeeded`, not a refusal, and asks to be added
+back like a strict channel's member that can't judge (§4.6.2), since the commit can't be processed
+twice. Plaintext goes to the server only while the context says `server_readable` **and** the policy in
+force allows it.
 
 **Membership.** The server makes the group on first need (`PUT /spaces/{id}/members-group`, also when
 a team calendar is created) with every member of the space who isn't a guest, and keeps its list so by
@@ -5925,11 +5945,17 @@ roster vouches for (owners, admins, and people whose provider account the owners
 so a guest never gets in, and a member whose account isn't noted yet waits for it. Removals: a
 workspace owner's or admin's device signs them for leavers (the leaver run lists the members groups
 too) and when it removes someone from the space or makes them a guest; a member leaves on their own.
+When somebody else (a space admin) takes a person out of the space or makes them a guest, the server
+drops their membership and tells the group; every workspace owner's or admin's device in the group
+removes them by itself once two fresh member lists agree (the leftover check of §4.6), and lists them as
+"removal pending" until then.
 
 **Residual risks.** A fresh device can't detect a hidden object or an old revision served first (as for
-messages). A space admin who isn't a workspace admin can't switch a team calendar's protection, and
-their removals or demotions leave the person in the group until a workspace admin's device removes them
-(the console lists leftovers, §4.6). A device that crashes between the server making the group and
+messages). A space admin who isn't a workspace admin can't switch a team calendar's protection. After
+their removals or demotions the person keeps getting the group's new keys until a workspace owner's or
+admin's device in the group has seen two member lists without them: in a space with none online, until
+one comes. The server's word that somebody left can make those devices remove them (availability, not
+access): they come back by self-add once the server lists them again. A device that crashes between the server making the group and
 founding it leaves a group nobody founded; nothing founds it again yet.
 
 ## 5. Adding a device (Threema/WhatsApp style)
