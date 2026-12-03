@@ -189,6 +189,7 @@ import de.zeitgleich.teamcraft.core.DraftFileItem
 import de.zeitgleich.teamcraft.core.ComposerSendState
 import de.zeitgleich.teamcraft.core.DraftFileState
 import de.zeitgleich.teamcraft.core.SendContent
+import de.zeitgleich.teamcraft.core.ShownSends
 import de.zeitgleich.teamcraft.core.DraftFiles
 import de.zeitgleich.teamcraft.core.PickedFile
 import de.zeitgleich.teamcraft.core.SendOptions
@@ -277,6 +278,8 @@ fun ConversationScreen(
   // What it showed last or was read ahead with: the messages are there in the first frame.
   val maybeSeed = remember(conversationId) { viewModel.feedSeed(conversationId) }
   var messages by remember(conversationId) { mutableStateOf(maybeSeed?.messages ?: emptyList()) }
+  // Messages sent from the composer that the core hasn't listed yet (#2530): shown at once.
+  val shownSends by viewModel.shownSends.all.collectAsState()
   var extras by remember(conversationId) { mutableStateOf(maybeSeed?.extras ?: emptyMap()) }
   var pinned by remember(conversationId) { mutableStateOf<List<Message>>(emptyList()) }
   // Admins asking to join this channel, when the user owns it (admin.md §2.4.1).
@@ -331,6 +334,7 @@ fun ConversationScreen(
     viewModel.changeCount.collect {
       // The messages, their reactions, files and receipts, and the names are read first and shown
       // together (issue #1425): one of them alone draws bubbles that change height, and the feed jumps.
+      val shownRead = viewModel.shownSends.read()
       val maybeTail = feed.reread()
       // A read that failed keeps what is shown (#2354): an empty feed would drop every row, the
       // notified one too, until a later read succeeds.
@@ -351,6 +355,8 @@ fun ConversationScreen(
       val maybeSnapshot = viewModel.readChat { snapshot() }
       if (maybeSnapshot != null) maybeStandIn = null
       messages = tail
+      // The core's rows replace the ones the composer showed ahead of it.
+      if (maybeTail != null) viewModel.shownSends.settle(conversationId, tail, shownRead)
       Perf.end(PerfMeasure.CHANNEL_SWITCH, conversationId)
       if (Perf.isRunning(PerfMeasure.MESSAGE_SEND, conversationId) && tail.none { it.isPending }) {
         Perf.end(PerfMeasure.MESSAGE_SEND, conversationId)
@@ -509,7 +515,7 @@ fun ConversationScreen(
       viewModel = viewModel,
       conversationId = conversationId,
       snapshot = naming,
-      messages = drawnMessages(messages, maybeNotified, naming),
+      messages = drawnMessages(ShownSends.merged(messages, shownSends[conversationId]), maybeNotified, naming),
       extras = extras,
       firstUnread = firstUnread,
       sentCount = sentCount,
@@ -1583,7 +1589,8 @@ internal fun Composer(
   val sendKey = viewModel.pickedKey(conversationId, maybeThread)
   val sendStates by viewModel.composerSend.all.collectAsState()
   val sendState = sendStates[sendKey] ?: ComposerSendState.Idle
-  val isSending = sendState is ComposerSendState.Sending
+  // A message the list shows already (#2530) doesn't make the composer wait.
+  val isSending = (sendState as? ComposerSendState.Sending)?.isShown == false
   // The draft's upload state of each picked file: a picture shows it's going up, or that it didn't.
   val draftStates = draftRead.maybeValue.orEmpty().associate { it.id to it.state }
   var priority by rememberSaveable(conversationId) { mutableStateOf("normal") }
@@ -1752,9 +1759,19 @@ internal fun Composer(
     val sentText = text
     val sending = files
     val fromDraft = sendableDraftFiles
-    // Null while this composer's send runs: a second tap doesn't send twice.
-    val attempt = viewModel.composerSend.start(sendKey, SendContent(body, sending.map { it.path }, fromDraft.map { it.id })) ?: return
     val isPlain = maybeThread == null && sending.isEmpty() && fromDraft.isEmpty()
+    // Plain text shows in the list in this frame, as on desktop (#2530): the row the core's
+    // outbox message replaces. Quotes, urgency and files come with the core's row only.
+    val maybeMe = snapshot?.me?.id?.takeIf { isPlain && maybeReply == null && priority == "normal" && !wantsAcknowledgement }
+    // Null while this composer's send runs: a second tap doesn't send twice.
+    val attempt = viewModel.composerSend.start(
+      sendKey,
+      SendContent(body, sending.map { it.path }, fromDraft.map { it.id }),
+      isShown = maybeMe != null,
+    ) ?: return
+    val maybeShown = maybeMe?.let { me ->
+      Message(id = ShownSends.pendingId(attempt.clientMessageId), conversation = conversationId, author = me, sentAt = System.currentTimeMillis(), body = body)
+    }
     val options = sendOptions(sending, fromDraft).copy(
       maybeClientMessageId = attempt.clientMessageId,
       linkPreview = LINK_PREVIEW_AS_SHOWN,
@@ -1762,22 +1779,47 @@ internal fun Composer(
     // The core compares the text sent with the one its preview is for: a link changed in the last
     // pause goes out without a preview, never with one nobody saw (#2073).
     viewModel.act(ChatActions.updateComposerLink(conversationId, maybeThread, body))
-    // The composer clears once the core has the message; until then it shows it's sending, and a
-    // failure comes back here with "Try again" (#1579).
-    viewModel.sendFromComposer(sendKey, attempt, ChatActions.send(conversationId, body, options)) {
+    maybeShown?.let {
+      viewModel.shownSends.show(it)
+      text = ""
+      resetOptions()
+    }
+    // Otherwise the composer clears once the core has the message; until then it shows it's
+    // sending. A failure comes back here with "Try again" (#1579), with the text of a shown one.
+    viewModel.sendFromComposer(
+      sendKey,
+      attempt,
+      ChatActions.send(conversationId, body, options),
+      onFailed = {
+        maybeShown?.let { shown ->
+          viewModel.shownSends.withdraw(conversationId, shown.id)
+          if (text.isEmpty()) {
+            text = sentText
+            viewModel.act(ChatActions.setDraft(conversationId, maybeThread, sentText))
+          }
+        }
+      },
+    ) {
       // Performance data: from the queued message until the server took it (the feed has no
       // pending message left, read below). Plain messages in the conversation only.
       if (isPlain) Perf.begin(PerfMeasure.MESSAGE_SEND, conversationId)
+      // The core has it: the next read of the list has its row, under either ID.
+      maybeShown?.let { viewModel.shownSends.confirm(conversationId, it.id) }
       viewModel.pickedSent(sending, fromDraft.map { it.id })
       val sentPaths = sending.map { it.path }.toSet()
       files = files.filterNot { it.path in sentPaths }
       // Typed on while it was sent: that is the next message, it stays.
-      if (text == sentText) {
+      if (maybeShown == null && text == sentText) {
         viewModel.act(ChatActions.setDraft(conversationId, maybeThread, ""))
         draftSave.stored("")
         text = ""
+        resetOptions()
+      } else if (maybeShown != null && text.isEmpty()) {
+        viewModel.act(ChatActions.setDraft(conversationId, maybeThread, ""))
+        draftSave.stored("")
+      } else if (maybeShown == null) {
+        resetOptions()
       }
-      resetOptions()
     }
   }
   var isSendLaterOpen by remember { mutableStateOf(false) }

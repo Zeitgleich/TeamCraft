@@ -66,6 +66,7 @@ import de.zeitgleich.teamcraft.calls.CallOptions
 import de.zeitgleich.teamcraft.core.ChatActions
 import de.zeitgleich.teamcraft.core.commandFailureText
 import de.zeitgleich.teamcraft.core.ComposerSend
+import de.zeitgleich.teamcraft.core.ShownSends
 import de.zeitgleich.teamcraft.core.ComposerSendState
 import de.zeitgleich.teamcraft.core.QueuedSinceForeground
 import de.zeitgleich.teamcraft.core.SendAttempt
@@ -295,6 +296,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
   /** Where each composer's send stands (#1579): pending, failed with a retry, or nothing. */
   val composerSend = ComposerSend(sendAttempts)
+
+  /** Messages the list shows before the core listed them (#2530). */
+  val shownSends = ShownSends()
 
   /** Staged files whose draft copy is being made, so a second call doesn't attach them twice. */
   private val draftAttaching = mutableSetOf<String>()
@@ -1145,7 +1149,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
    * conversation doesn't stop it. [onSent] runs once the core has the message; a failure stays on
    * the composer ([ComposerSend]) with its reason, for a retry with the same message ID.
    */
-  fun sendFromComposer(key: String, attempt: SendAttempt, action: String, onSent: () -> Unit) = viewModelScope.launch {
+  fun sendFromComposer(key: String, attempt: SendAttempt, action: String, onFailed: () -> Unit = {}, onSent: () -> Unit) = viewModelScope.launch {
     @StringRes val maybeFailure = try {
       tryAct(action)
     } catch (failure: CancellationException) {
@@ -1160,6 +1164,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
       onSent()
     } else {
       composerSend.failed(key, attempt, maybeFailure)
+      onFailed()
     }
   }
 

@@ -31,7 +31,7 @@ class ComposerSend(
    * Starts sending [content] from the composer [key]; `null` while one of its sends runs (a double
    * tap sends once). Same content as an attempt that didn't finish: that attempt's ID again.
    */
-  fun start(key: String, content: SendContent): SendAttempt? {
+  fun start(key: String, content: SendContent, isShown: Boolean = false): SendAttempt? {
     val current = state(key)
     if (current is ComposerSendState.Sending) return null
     val fingerprint = content.fingerprint()
@@ -39,7 +39,7 @@ class ComposerSend(
     val attempt = maybePrevious?.takeIf { it.fingerprint == fingerprint } ?: SendAttempt(newId(), fingerprint)
     // Kept before the core hears of it: a kill right after leaves the ID for the retry.
     store.save(key, attempt)
-    set(key, ComposerSendState.Sending(attempt))
+    set(key, ComposerSendState.Sending(attempt, isShown))
     return attempt
   }
 
@@ -73,7 +73,8 @@ class ComposerSend(
 sealed interface ComposerSendState {
   data object Idle : ComposerSendState
 
-  data class Sending(val attempt: SendAttempt) : ComposerSendState
+  /** [isShown]: the list shows the message already ([ShownSends]); the composer doesn't wait. */
+  data class Sending(val attempt: SendAttempt, val isShown: Boolean = false) : ComposerSendState
 
   /** [reason] is the failure's string resource, worded by the core's error. */
   data class Failed(val attempt: SendAttempt, val reason: Int) : ComposerSendState
