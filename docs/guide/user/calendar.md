@@ -77,31 +77,42 @@ organization may turn busy times off for everyone.
 
 ## Use your calendars in another app
 
-Thunderbird, Apple Calendar, DAVx5 (Android) and Outlook with a CalDAV add-in can show and change
-your calendars. They can't use your sign-in, so each app gets its own **app password**.
+Thunderbird, Apple Calendar, DAVx5 (Android) and Outlook (with a CalDAV add-in) can show and
+change the calendars you **share with other apps**. Each app gets its own **app password**, and one
+password shows all your shared calendars, including the ones you share later.
 
-1. Open **Connect a calendar app…** at the bottom of the calendar list, or **Use in another app…** in
-   one calendar's menu.
-2. Name the device or app ("Thunderbird on my laptop"), choose **Read and change** or **Read only**,
-   and **Make app password**.
-3. An encrypted calendar has to become readable by the server first. The first time, a notice says
-   so for each calendar (for a team calendar: for everyone in it, including the other members'
-   entries); **Make readable and continue** switches it. You won't be asked again for that calendar.
-4. Copy the **server address**, the **username** and the **password** into your app. The password
-   is shown only this once; if it gets lost, make a new one. On desktop and web, DAVx5 on your
-   phone can scan the QR code for the server and username.
+**Share a calendar:** choose **Use in another app…** in the calendar's menu.
+
+1. The first time, a notice says that the server reads the calendar from now on so other apps can
+   show it (for a team calendar: the whole calendar, including the other members' entries).
+   **Share** confirms it. You won't be asked again for that calendar.
+2. If you already connected an app, that's it: the calendar appears there the next time the app
+   updates. No new password is needed.
+3. If you haven't connected an app yet, you go straight on to **Connect a calendar app**.
+
+**Connect a calendar app:** choose **Connect a calendar app…** at the bottom of the calendar list.
+
+1. Name the device or app ("Thunderbird on my laptop") and choose **Read and change** or
+   **Read only**.
+2. **All shared calendars** is the usual choice. **Only these calendars** limits the app to the
+   ones you tick, for example only a vacation calendar; calendars you share later don't show up
+   there.
+3. **Make app password**, then copy the **server address**, the **username** and the **password**
+   into your app. The password is shown only this once; if it gets lost, make a new one. On desktop
+   and web, DAVx5 on your phone can scan the QR code for the server and username.
 
 Your app passwords are listed in **Settings → Devices** (desktop, web) or **Settings → Calendar**
-(phones) with the calendars they reach and when they were last used; **Revoke** one you no longer
-use. Making a calendar end-to-end encrypted again (**Encrypt again…**, for its admins and for whoever
-made it readable) stops all apps from reaching it.
+(phones), with "All shared calendars" or the ones you chose and when they were last used;
+**Revoke** one you no longer use. Making a calendar end-to-end encrypted again (**Encrypt again…**,
+for its admins and for whoever shared it) takes it out of every app; a password for all shared
+calendars stays and shows the others.
 
 If your organization allows it, **Use in another app…** can also make a **read-only subscribe link** for
 tools that only subscribe. Anyone who has the link can read that calendar, so revoke it if it gets
 out.
 
-Your organization may not allow calendar apps, or only for team calendars: the dialog then says so
-and leaves those calendars out.
+Your organization may not allow calendar apps, or only for team calendars: the dialogs then say so,
+and those calendars don't appear in your apps.
 
 ## Settings
 

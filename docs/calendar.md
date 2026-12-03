@@ -638,45 +638,63 @@ Where the code settles or departs from §6.1, §6.2 and §6.4:
 - CalDAV clients can't do OIDC with DPoP; they use **app passwords**: random tokens a user creates in
   the app ("Connect a calendar app"), shown once with the server URL and a username, revocable one by
   one, with a name and the time of last use. The server stores a hash only.
-- A token is scoped to the user and to a chosen list of the user's readable calendars, read-only or
-  read-write; it inherits nothing else (no chat API). Rate-limited, failed logins counted per client.
+- An app password is per app or device and reaches, by default, **every calendar the user can use
+  that is shared with other apps** (`ServerReadable`), including ones shared later: sharing another
+  calendar needs no new password, it shows up in the app on its next sync (product owner decision,
+  D5 step). Optionally it reaches only chosen calendars ("Only these calendars", e.g. an app that
+  should see the vacation calendar only). Read-only or read-write; it inherits nothing else (no chat
+  API). Rate-limited, failed logins counted per client.
 - A read-only "subscribe" URL (`webcal://`) with a secret in the path is offered too, for tools that
   only subscribe (Outlook on the web, Google Calendar). It is a secret in a URL by nature (security.md
   allows only fragments); hence off by default (`calendar_subscribe_links` policy), revocable and
   clearly marked as such. Decision D5.
-- Tokens of a user die with the user's deactivation (the server refuses them at once, §9.3) and when
-  a calendar is switched back to `Encrypted` or the user loses access to it.
+- Tokens of a user die with the user's deactivation (the server refuses them at once, §9.3). A
+  calendar switched back to `Encrypted` or one the user loses access to just disappears from every
+  token; a token for chosen calendars dies with the last of them, one for every shared calendar lives
+  on while nothing is shared.
 
-**"Connect a calendar app" (product owner decision, D3 UI).** Kept simple: the user names the
-device each time and gets a new app password, shown once; nothing old is shown again.
+**"Use in another app…" and "Connect a calendar app" (product owner decisions, D3 UI, D5).** Kept
+simple: sharing a calendar and connecting an app are two separate steps.
 
-- **Which calendars:** by default every calendar of the user that isn't archived (or the one the
-  dialog was opened for, "Use in another app…"). Readable ones are in. An encrypted calendar the
-  user may switch is **made readable for it automatically**, no separate step: the owner for a
-  personal calendar, **any non-guest member** for a team or whole-team calendar (the protection
-  commit by any vouched member, e2ee.md §4.15; switching back to encrypted stays with the space's
-  admins and the member who switched it). Calendars the signed policy keeps from CalDAV
-  (`calendar_caldav`) are listed as left out with the reason; with CalDAV forbidden altogether the
-  entries are disabled with the reason.
+- **"Use in another app…"** on a calendar shares it with other apps: an encrypted calendar the user
+  may switch is **made readable**, the owner for a personal calendar, **any non-guest member** for a
+  team or whole-team calendar (the protection commit by any vouched member, e2ee.md §4.15; switching
+  back to encrypted stays with the space's admins and the member who switched it). Calendars the
+  signed policy keeps from calendar apps (`calendar_caldav`) say so, and with calendar apps forbidden
+  altogether the entries are disabled with the reason. Once the calendar reads as shared (the
+  calendar mark moves; no polling), a user who has an app password for every shared calendar is told
+  "It will appear in your connected calendar apps" (no new password); anyone else goes on to
+  "Connect a calendar app".
 - **One-time notice per calendar** before the first switch: "Calendar apps need the server to read
   this calendar. It will be readable by the server from now on." For team and whole-team calendars
   also: "The server can then read and change this whole calendar, including the other members'
   entries." The §5.1 facts sit one step further ("More"). Confirmed notices are remembered per
-  user in the synced settings (`CalendarLook.has_seen_caldav_notice`), so later passwords for that
-  calendar switch it without asking (it is usually readable by then anyway).
-- **Order:** the notice, then the settings and one `SetProtection` per calendar, then the password
-  request once every calendar it names reads as readable (the calendar mark moves; no polling); the
-  server refuses a token for a calendar that isn't readable yet (`409`).
+  user in the synced settings (`CalendarLook.has_seen_caldav_notice`), so a later share of that
+  calendar switches it without asking.
+- **Names in calendar apps:** a personal calendar's name is sealed, so the device that switches it to
+  readable sends the plain name it shows (`dav_name` of the protection switch; the default calendar
+  its word in the user's language). The server keeps it on the calendar (`calendars.dav_name`, it
+  reads the calendar anyway once readable), takes a new one with a rename while it is readable
+  (`dav_name` of `PATCH /calendars/{id}`), and drops it with the switch back to encrypted. Sharing a
+  calendar that is shared already sends the stored switch once more with the name, so one shared
+  before names went along gets one. Team and whole-team calendars have plain names (the anchor).
+- **"Connect a calendar app"**: the user names the device and gets a new app password, shown once;
+  nothing old is shown again. **All shared calendars** by default; **Only these calendars** offers
+  the shared ones as checkboxes. The dialog switches nothing itself; it says how to add a calendar
+  ("Use in another app…").
 - **Members see it:** the calendar shows the quiet line "A made this calendar readable by the
   server" with the time; the member who switched it is offered "Encrypt again…" next to the admins.
-- **Shown once:** the server address (`/dav/` and each calendar's own address), the username and
-  the password, with copy buttons; on desktop and web a QR code (`caldavs://user@host/dav/`, no
-  password) for phones, and short hints for Thunderbird, Apple Calendar, DAVx5 and Outlook.
+- **Shown once:** the server address (`/dav/` and each calendar's own address it reaches now), the
+  username and the password, with copy buttons; on desktop and web a QR code
+  (`caldavs://user@host/dav/`, no password) for phones, and short hints for Thunderbird, Apple
+  Calendar, DAVx5 and Outlook.
 - **Where else:** Settings > Devices > App passwords (desktop, web), Settings > Calendar > App
-  passwords (Android, iOS): name, calendars, made, last used, Revoke after a confirm. Subscribe
-  links only when the signed policy allows them (default off), named and revoked the same way.
-- Shared logic: `teamcraft_client_api::calendar::access` (plan, notices, requests, addresses), for
-  the phones through `calendar_connect.rs` of `teamcraft-ffi`; the passwords are plain REST calls.
+  passwords (Android, iOS): name, "All shared calendars" or the chosen ones, made, last used, Revoke
+  after a confirm. Subscribe links (one calendar, from "Use in another app…") only when the signed
+  policy allows them (default off), named and revoked the same way.
+- Shared logic: `teamcraft_client_api::calendar::access` (plan, notices, shared names, whether a
+  connection exists, requests, addresses), for the phones through `calendar_connect.rs` of
+  `teamcraft-ffi`; the passwords are plain REST calls.
 
 ### 7.3 As built (C1)
 
@@ -685,7 +703,7 @@ device each time and gets a new app password, shown once; nothing old is shown a
 | `/.well-known/caldav`                      | `301` to `/dav/` (RFC 6764)                                 |
 | `/dav/`                                    | Context path: `current-user-principal`, `calendar-home-set` |
 | `/dav/principals/<user id>/`               | The principal and its `calendar-home-set`                   |
-| `/dav/calendars/<user id>/`                | Calendar home: the token's calendars that may be served     |
+| `/dav/calendars/<user id>/`                | Calendar home: the calendars the token reaches now          |
 | `/dav/calendars/<user id>/<calendar id>/`  | A calendar collection (`VEVENT`, `VTODO`)                   |
 | `/dav/calendars/<user id>/<calendar id>/n` | One `UID`: the series and its overrides                     |
 | `/dav/subscribe/<secret>`                  | Subscribe link: the whole calendar, `GET`/`HEAD` only       |
@@ -723,18 +741,28 @@ device each time and gets a new app password, shown once; nothing old is shown a
   token to go on from. A token from the future, below the pruned tombstones or not this server's
   answers `403 valid-sync-token`. A deleted resource is reported `404` under the name the tool knew.
 - **App passwords and links** (`GET/POST /api/v1/me/calendar-access…`, `DELETE …/{access_id}`): name,
-  calendars (each with an optional display name, since a personal calendar's name is sealed), read or
-  read-write; the secret (`tcd_…` password, `tcs_…` link) is shown once and kept as SHA-256 (the
+  `reach` (`{"kind": "all_shared"}`, the default, or `{"kind": "selected", "calendars": […]}`; a
+  subscribe link names its one `calendar_id`), read or read-write; the secret (`tcd_…` password, `tcs_…` link) is shown once and kept as SHA-256 (the
   bots' token helper). HTTP Basic with the user ID or username; nothing else accepts them. At most 20
-  per user and 50 calendars each (`[limits] max_calendar_access_per_user`, `max_calendars_per_access`;
-  Settings > Limits in the console). Every calendar must be
-  `ServerReadable`, the user's to use, and allowed by `calendar_caldav`. Creating and revoking go to
+  per user and 50 chosen calendars each (`[limits] max_calendar_access_per_user`,
+  `max_calendars_per_access`; Settings > Limits in the console). Every chosen calendar must be
+  `ServerReadable`, the user's to use, and allowed by `calendar_caldav`; a password for all shared
+  calendars is refused only while the policy forbids calendar apps (`caldav_not_allowed`). Creating and revoking go to
   the audit log (`calendar_access_created`, `calendar_access_revoked`). Last use is noted to five
   minutes.
-- **Revocation:** database triggers take a calendar out of every token when it is switched back to
-  `Encrypted` or deleted, a space's team calendars when the user leaves it or becomes a guest, and
-  delete a token that reaches nothing and all tokens of a deactivated account. Every DAV request
-  checks again: calendar readable, user may use it (§4), policy allows it.
+- **Reach (D5, migration 0135):** a token for all shared calendars (`calendar_access_tokens.reach =
+  'all_shared'`) is resolved on every request: the user's personal calendars, the team calendars of
+  spaces where they are a non-guest member (not for a guest account) and, for a member account, the
+  whole-team calendars, each `server_readable` and allowed by `calendar_caldav`
+  (`list_shared_calendars_for_user`). A calendar switched back to encrypted or no longer reachable
+  simply isn't listed or served any more. Existing app passwords were migrated to all shared
+  calendars (alpha, no compatibility kept); the display names they carried became the calendars'
+  `dav_name`. Subscribe links stay `selected`.
+- **Revocation:** database triggers take a calendar out of every token's chosen list when it is
+  switched back to `Encrypted` or deleted, a space's team calendars when the user leaves it or
+  becomes a guest, and delete a token for chosen calendars that reaches none any more; all tokens of
+  a deactivated account go. A token for all shared calendars is never deleted for reaching nothing.
+  Every DAV request checks again: calendar readable, user may use it (§4), policy allows it.
 - **Policy:** `calendar_caldav` is enforced on the server when a calendar is created readable or
   switched to readable (`caldav_not_allowed`), when a token is made, and on every DAV request
   (`forbidden`: `403` for everything; `team_calendars_only`: personal calendars don't exist).

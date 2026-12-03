@@ -6024,7 +6024,9 @@ below the version they saw: the server can't invent a team calendar, move it to 
 or rename it. A creation whose anchor didn't go up (a crash) is anchored by the creator's device later.
 A personal calendar is created with an empty plain name; its name and colour are then sealed under its
 own ring (label `TeamCraft-v1 calendar details`, padded like objects, bound to the calendar), so the
-server never reads them. The sealed details carry a version, raised with every change and bound with
+server never reads them. Only once the owner shares the calendar with other apps (switched to
+server-readable, calendar.md §7.2) does their device also send its name in plain (`dav_name`) for the
+calendar apps; it is dropped with the switch back to encrypted. The sealed details carry a version, raised with every change and bound with
 the writing device in the associated data, and that device's signature (`TeamCraft-v1 calendar details
 signature`): devices take them only from a device of the owner's signed device list (a removed device
 that kept the ring key can't rename the calendar) and never at a lower version than they showed (the
