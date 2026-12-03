@@ -1657,3 +1657,13 @@
 .cal-section-row .sb-section-action {
   margin: 0 8px 0 0;
 }
+
+.cal-peek-when {
+  display: flex;
+  flex-direction: column;
+  color: var(--text);
+}
+
+.cal-peek-time {
+  color: var(--text-muted);
+}

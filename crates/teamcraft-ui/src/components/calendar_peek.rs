@@ -14,6 +14,7 @@ use teamcraft_client_api::calendar::screen::can_join;
 use teamcraft_client_api::calendar::view::{EntryKindView, MeetingAnswer, OccurrenceView};
 use wasm_bindgen::JsCast;
 
+use crate::clock::{CalendarLabel, format_calendar, format_time};
 use crate::components::calendar_view::{CalendarCtx, marks, occurrence_title, occurrence_when};
 use crate::components::icons::{Icon, IconName};
 use crate::i18n::use_i18n;
@@ -184,7 +185,20 @@ fn PeekBody(shown: Peek) -> impl IntoView {
       .filter(|text| !text.is_empty())
   });
   let title = occurrence_title(i18n, &occurrence);
-  let when = occurrence_when(i18n, &occurrence);
+  // The day on the first line, the times below it; an entry over several days says both days.
+  let locale = i18n.locale().tag();
+  let (when_day, when_time) = if occurrence.is_all_day {
+    (occurrence_when(i18n, &occurrence), None)
+  } else {
+    (
+      format_calendar(occurrence.starts_at_ms, CalendarLabel::FullDay, locale),
+      Some(format!(
+        "{} – {}",
+        format_time(occurrence.starts_at_ms, locale),
+        format_time(occurrence.ends_at_ms, locale)
+      )),
+    )
+  };
   let calendar = ctx.calendar_label(state, i18n, occurrence.entry.calendar_id);
   let maybe_organizer = occurrence
     .maybe_invitation
@@ -225,7 +239,10 @@ fn PeekBody(shown: Peek) -> impl IntoView {
       <h3 class="cal-peek-title">{title}</h3>
       <p class="cal-peek-line">
         <Icon name=IconName::Clock />
-        <span>{when}</span>
+        <span class="cal-peek-when">
+          <span>{when_day}</span>
+          {when_time.map(|time| view! { <span class="cal-peek-time">{time}</span> })}
+        </span>
       </p>
       {occurrence.is_recurring.then(|| view! {
         <p class="cal-peek-line"><Icon name=IconName::Repeat /><span>{move || i18n.t("calendar-peek-recurring")}</span></p>
