@@ -9,6 +9,7 @@ pub mod attachment;
 pub mod attestation;
 pub mod backup;
 pub mod backup_handoff;
+pub mod calendar;
 pub mod call_binding;
 pub mod call_recording;
 pub mod call_signal;
@@ -52,3 +53,4 @@ pub mod workspace;
 
 mod aead;
 mod domain;
+mod padding;

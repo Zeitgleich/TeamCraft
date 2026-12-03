@@ -23,6 +23,14 @@ pub const DEFAULT_ROTATE_AFTER: Duration = Duration::from_secs(7 * 24 * 60 * 60)
 #[derive(Debug)]
 pub struct ContentKeyRing {
   conversation_id: ConversationId,
+  chain: KeyChain,
+}
+
+/// Keys oldest first with the one that seals new content: the part of a ring that doesn't depend
+/// on what the keys belong to. Shared by conversations and personal calendars
+/// ([`crate::calendar::CalendarKeyRing`]).
+#[derive(Debug, Default)]
+pub(crate) struct KeyChain {
   keys: Vec<ContentKey>,
   maybe_current: Option<ContentKeyId>,
 }
@@ -78,8 +86,7 @@ impl ContentKeyRing {
   pub fn new(conversation_id: ConversationId) -> Self {
     Self {
       conversation_id,
-      keys: Vec::new(),
-      maybe_current: None,
+      chain: KeyChain::default(),
     }
   }
 
@@ -89,6 +96,50 @@ impl ContentKeyRing {
 
   /// Generates a new key and makes it current. The caller distributes it via MLS.
   pub fn rotate(&mut self, rng: &mut impl CryptoRngCore) -> &ContentKey {
+    self.chain.rotate(rng)
+  }
+
+  /// Adds a key received from another member. Re-adding the same key is a no-op; a different key
+  /// under a known ID is rejected, so a malicious member can't replace history keys.
+  pub fn insert(&mut self, key: ContentKey) -> Result<(), ContentKeyError> {
+    self.chain.insert(key)
+  }
+
+  /// Marks a key already in the ring as the one to encrypt new messages with.
+  pub fn set_current(&mut self, id: ContentKeyId) -> Result<(), ContentKeyError> {
+    self.chain.set_current(id)
+  }
+
+  /// Stops encrypting with `id` if it is the current key; the key stays in the ring, so what was
+  /// encrypted with it can still be read. The next key that arrives becomes current.
+  pub fn unset_current(&mut self, id: ContentKeyId) {
+    self.chain.unset_current(id);
+  }
+
+  pub fn current(&self) -> Option<&ContentKey> {
+    self.chain.current()
+  }
+
+  pub fn get(&self, id: ContentKeyId) -> Option<&ContentKey> {
+    self.chain.get(id)
+  }
+
+  /// All keys, oldest first; for sharing history with a new member (e2ee.md §4.3).
+  pub fn keys(&self) -> &[ContentKey] {
+    self.chain.keys()
+  }
+
+  pub fn len(&self) -> usize {
+    self.chain.keys().len()
+  }
+
+  pub fn is_empty(&self) -> bool {
+    self.chain.keys().is_empty()
+  }
+}
+
+impl KeyChain {
+  pub(crate) fn rotate(&mut self, rng: &mut impl CryptoRngCore) -> &ContentKey {
     let key = ContentKey::generate(rng);
     self.maybe_current = Some(key.id);
     let index = self.keys.len();
@@ -96,9 +147,7 @@ impl ContentKeyRing {
     &self.keys[index]
   }
 
-  /// Adds a key received from another member. Re-adding the same key is a no-op; a different key
-  /// under a known ID is rejected, so a malicious member can't replace history keys.
-  pub fn insert(&mut self, key: ContentKey) -> Result<(), ContentKeyError> {
+  pub(crate) fn insert(&mut self, key: ContentKey) -> Result<(), ContentKeyError> {
     match self.get(key.id) {
       Some(existing) if existing.has_same_material(&key) => Ok(()),
       Some(_) => Err(ContentKeyError::ConflictingKey(key.id)),
@@ -109,8 +158,7 @@ impl ContentKeyRing {
     }
   }
 
-  /// Marks a key already in the ring as the one to encrypt new messages with.
-  pub fn set_current(&mut self, id: ContentKeyId) -> Result<(), ContentKeyError> {
+  pub(crate) fn set_current(&mut self, id: ContentKeyId) -> Result<(), ContentKeyError> {
     if self.get(id).is_none() {
       return Err(ContentKeyError::UnknownKey(id));
     }
@@ -118,33 +166,22 @@ impl ContentKeyRing {
     Ok(())
   }
 
-  /// Stops encrypting with `id` if it is the current key; the key stays in the ring, so what was
-  /// encrypted with it can still be read. The next key that arrives becomes current.
-  pub fn unset_current(&mut self, id: ContentKeyId) {
+  pub(crate) fn unset_current(&mut self, id: ContentKeyId) {
     if self.maybe_current == Some(id) {
       self.maybe_current = None;
     }
   }
 
-  pub fn current(&self) -> Option<&ContentKey> {
+  pub(crate) fn current(&self) -> Option<&ContentKey> {
     self.maybe_current.and_then(|id| self.get(id))
   }
 
-  pub fn get(&self, id: ContentKeyId) -> Option<&ContentKey> {
+  pub(crate) fn get(&self, id: ContentKeyId) -> Option<&ContentKey> {
     self.keys.iter().find(|key| key.id == id)
   }
 
-  /// All keys, oldest first; for sharing history with a new member (e2ee.md §4.3).
-  pub fn keys(&self) -> &[ContentKey] {
+  pub(crate) fn keys(&self) -> &[ContentKey] {
     &self.keys
-  }
-
-  pub fn len(&self) -> usize {
-    self.keys.len()
-  }
-
-  pub fn is_empty(&self) -> bool {
-    self.keys.is_empty()
   }
 }
 
