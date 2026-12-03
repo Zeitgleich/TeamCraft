@@ -377,6 +377,28 @@ conflict merge, reminder planning. The shells only draw and schedule what the co
 
 ### 10.2 Event editor
 
+**Layout (desktop/web):** the full editor fills the calendar area (no small modal), one column of
+rows of at most about 720 px, each row led by a line icon, in this order:
+
+| Row            | Content                                                                                                   |
+|----------------|-----------------------------------------------------------------------------------------------------------|
+| Header         | "New meeting" / "New event" (or the title when editing), **Save** (primary) and **Close** on the right    |
+| Time zone      | A quiet line above the form: "Time zone: Europe/Berlin (UTC+01:00)", a menu to change it for this event   |
+| Title          | Focused on open                                                                                           |
+| Calendar       | Picker of personal and team calendars, with their colour                                                  |
+| Invitees       | "Name, space or e-mail address" (§6.2); hidden for a plain event until "Invite people" is chosen          |
+| Time           | Start date, start time → end date, end time, the duration as text ("30 min"), the all-day switch          |
+| Repeat         | A menu: does not repeat, every weekday (Mon–Fri), daily, weekly, monthly, yearly, custom…                 |
+| Online meeting | Switch (on for "New meeting"), with lobby and co-hosts under "More options"                               |
+| Location       | Free text                                                                                                 |
+| Description    | Formatting toolbar (bold, italic, strike, lists, quote, link, code) over the text, Markdown like messages |
+
+The start time defaults to the next half hour, the length to the user's default (30 min); moving the
+start moves the end with it, keeping the length. Quick create from the grid (§10.1) opens this
+editor prefilled. On the phones the same rows are a full-screen sheet with Save in the toolbar and
+the native date and time pickers. "More options" holds colour, "Show as", reminders, lobby, co-hosts
+and the notetaker. Close with unsaved changes asks first.
+
 - Title, calendar, start/end or all-day, time zone (default: the user's profile zone; another zone
   per event, e.g. a flight), location, description (Markdown like messages), colour, "Show as"
   (busy, tentative, free), reminders, invitees and "Online meeting" (§6.1).
