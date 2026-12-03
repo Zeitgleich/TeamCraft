@@ -2634,6 +2634,33 @@ pub enum ChatAnswer {
 impl ChatQuery {
   /// Answers the query from a backend (the host side of the IPC).
   pub fn answer(self, backend: &(impl ChatBackend + SearchBackend)) -> ChatAnswer {
+    match self.answer_general(backend) {
+      Ok(answer) => answer,
+      Err(calendar) => calendar.answer_calendar(backend),
+    }
+  }
+
+  /// Whether this is a query of the calendars ([`Self::answer_calendar`]).
+  pub fn is_calendar(&self) -> bool {
+    matches!(
+      self,
+      Self::Calendars
+        | Self::CalendarRange { .. }
+        | Self::CalendarTasks
+        | Self::CalendarEntry { .. }
+        | Self::CalendarSettings
+        | Self::CalendarChangeNotices
+        | Self::CalendarReminders { .. }
+        | Self::FreeBusy { .. }
+        | Self::CalendarAccessRules
+    )
+  }
+
+  /// Answers a query of the calendars ([`Self::is_calendar`]); any other is
+  /// [`ChatAnswer::Unsupported`]. Apart from [`Self::answer_general`], so the web client can keep
+  /// the calendar code in a module of its own (teamcraft-ui `areas.rs`, `calendar_engine`): a
+  /// meeting guest's page and a member's first visit don't download it.
+  pub fn answer_calendar(self, backend: &(impl ChatBackend + SearchBackend)) -> ChatAnswer {
     match self {
       Self::Calendars => ChatAnswer::Calendars {
         calendars: backend.calendars(),
@@ -2659,9 +2686,6 @@ impl ChatQuery {
       Self::FreeBusy { lookup } => ChatAnswer::FreeBusy {
         view: backend.free_busy(&lookup),
       },
-      Self::SpacePendingRemovals { space } => ChatAnswer::SpacePendingRemovals {
-        users: backend.space_pending_removals(space),
-      },
       Self::CalendarAccessRules => ChatAnswer::CalendarAccessRules {
         rules: backend.calendar_access_rules(),
       },
@@ -2672,6 +2696,26 @@ impl ChatQuery {
         max,
       } => ChatAnswer::CalendarReminders {
         reminders: backend.next_calendar_reminders(now_ms, maybe_missed_since_ms, maybe_zone.as_deref(), max),
+      },
+      _ => ChatAnswer::Unsupported,
+    }
+  }
+
+  /// Answers every query but the calendars', which come back (`Err`) for
+  /// [`Self::answer_calendar`]. Its code references none of the calendar's.
+  pub fn answer_general(self, backend: &(impl ChatBackend + SearchBackend)) -> Result<ChatAnswer, Self> {
+    Ok(match self {
+      calendar @ (Self::Calendars
+      | Self::CalendarRange { .. }
+      | Self::CalendarTasks
+      | Self::CalendarEntry { .. }
+      | Self::CalendarSettings
+      | Self::CalendarChangeNotices
+      | Self::CalendarReminders { .. }
+      | Self::FreeBusy { .. }
+      | Self::CalendarAccessRules) => return Err(calendar),
+      Self::SpacePendingRemovals { space } => ChatAnswer::SpacePendingRemovals {
+        users: backend.space_pending_removals(space),
       },
       Self::MessageExtras {
         conversation,
@@ -3034,7 +3078,7 @@ impl ChatQuery {
         people: backend.search_people(&query),
       },
       Self::Unknown => ChatAnswer::Unsupported,
-    }
+    })
   }
 }
 

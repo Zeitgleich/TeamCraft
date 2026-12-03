@@ -24,6 +24,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       CommandPart::Settings => self.run_settings_command(command).await,
       CommandPart::Dialogs => self.run_dialogs_command(command).await,
       CommandPart::Member => self.run_member_command(command).await,
+      CommandPart::Calendar => self.run_calendar_part_command(command).await,
     }
   }
 
@@ -97,6 +98,14 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     let maybe_list = command.loading_list();
     let result = self.run_member(command).await;
     self.note_list(maybe_list, result)
+  }
+
+  /// Runs a command of [`CommandPart::Calendar`]; refuses the others.
+  pub async fn run_calendar_part_command(&mut self, command: CoreCommand) -> Result<(), CoreError> {
+    match command {
+      CoreCommand::Calendar(command) => Box::pin(self.run_calendar_command(*command)).await,
+      other => Err(runs_elsewhere(&other)),
+    }
   }
 
   /// How a command that answers a list ended goes to that list.
@@ -424,7 +433,6 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
 
   async fn run_member(&mut self, command: CoreCommand) -> Result<(), CoreError> {
     match command {
-      CoreCommand::Calendar(command) => Box::pin(self.run_calendar_command(*command)).await,
       CoreCommand::SetFavorite {
         conversation,
         is_favorite,

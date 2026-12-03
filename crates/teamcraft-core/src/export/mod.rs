@@ -151,8 +151,8 @@ pub struct ExportCheckpoint {
   pending_files: Vec<PendingFile>,
   missing_files: Vec<MissingFile>,
   counts: Counts,
-  /// The calendars that go in after the conversations (docs/calendar.md §9.2); none in a
-  /// checkpoint from before calendars.
+  /// The calendars that go in after the conversations (docs/calendar.md §9.2), listed once the
+  /// conversations are written; none in a checkpoint from before calendars.
   #[serde(default)]
   calendars: Vec<CalendarId>,
 }
@@ -254,11 +254,10 @@ impl ExportJob {
       pending_files: Vec::new(),
       missing_files: Vec::new(),
       counts: Counts::default(),
-      calendars: crate::calendar_store::calendars(client.store())?
-        .iter()
-        .filter(|calendar| calendars::is_exported(calendar))
-        .map(|calendar| calendar.server.id)
-        .collect(),
+      // Listed when the conversations are written (`Stage::CalendarHistory`): the calendar code
+      // stays out of what starts an export (in the web client the browser's core, which a guest's
+      // meeting loads too).
+      calendars: Vec::new(),
     }))
   }
 
@@ -388,8 +387,15 @@ impl ExportJob {
         after,
       } => self.write_messages_page(client, sink, conversation, part, after)?,
       Stage::CalendarHistory => {
+        self.state.calendars = crate::calendar_store::calendars(client.store())?
+          .iter()
+          .filter(|calendar| calendars::is_exported(calendar))
+          .map(|calendar| calendar.server.id)
+          .collect();
         // Asked before anything is written: a network failure retries this step.
-        client.load_older_calendar_entries(0).await?;
+        if !self.state.calendars.is_empty() {
+          client.load_older_calendar_entries(0).await?;
+        }
         let next = self.after_calendar(0);
         self.close(client, sink, next)?;
       },
@@ -480,8 +486,6 @@ impl ExportJob {
   fn after_conversation(&self, index: usize) -> Stage {
     if index < self.state.conversations.len() {
       Stage::History { conversation: index }
-    } else if self.state.calendars.is_empty() {
-      Stage::Index
     } else {
       Stage::CalendarHistory
     }

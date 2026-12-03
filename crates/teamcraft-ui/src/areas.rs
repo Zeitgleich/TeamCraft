@@ -528,6 +528,38 @@ pub(crate) fn member_rounds(
   Ok(Box::pin(turn.upkeep.run_member_rounds(turn.client)))
 }
 
+/// The upkeep's calendar round (`Upkeep::run_calendar_round`, docs/calendar.md §11), in the
+/// calendars' engine module: a member's page loads it after its start, a meeting guest's never.
+#[cfg(target_arch = "wasm32")]
+#[wasm_split(calendar_engine, wasm_split_path = ::leptos::wasm_split, fallible)]
+pub(crate) fn calendar_round(
+  turn: crate::web_core::MemberRoundsTurn<'_>,
+) -> Result<MemberRoundsRun<'_>, SplitLoaderError> {
+  Ok(Box::pin(turn.upkeep.run_calendar_round(turn.client)))
+}
+
+/// The engine's side of the calendars' commands (`CommandPart::Calendar`): writes, sync and
+/// protection, with the round above.
+#[cfg(target_arch = "wasm32")]
+#[wasm_split(calendar_engine, wasm_split_path = ::leptos::wasm_split, fallible)]
+pub(crate) fn calendar_command(
+  client: &mut crate::web_core::WebClient,
+  command: teamcraft_core::ui_backend::CoreCommand,
+) -> Result<EngineRun<'_>, SplitLoaderError> {
+  Ok(Box::pin(client.run_calendar_part_command(command)))
+}
+
+/// The calendars' reads (`ChatQuery::answer_calendar`: ranges expanded from the stored iCalendar,
+/// reminders, settings), with the rest of the calendars' engine.
+#[cfg(target_arch = "wasm32")]
+#[wasm_split(calendar_engine, wasm_split_path = ::leptos::wasm_split, fallible)]
+pub(crate) fn calendar_query(
+  backend: &teamcraft_core::ui_backend::CoreChatBackend<crate::web_core::Store>,
+  query: teamcraft_client_api::remote::ChatQuery,
+) -> Result<teamcraft_client_api::remote::ChatAnswer, SplitLoaderError> {
+  Ok(query.answer_calendar(backend))
+}
+
 /// The engine's side of the security settings' devices and last-seen choice
 /// (`CommandPart::Settings`, #1462), in their module.
 #[cfg(target_arch = "wasm32")]

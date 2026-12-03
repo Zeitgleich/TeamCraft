@@ -883,7 +883,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         calendar_id,
         sync_token,
         version,
-      } => self.note_calendar_update(calendar_id, &sync_token, version),
+      } => self.queue_calendar_update(calendar_id, &sync_token, version),
       #[cfg(not(feature = "ui"))]
       GatewayEvent::CalendarUpdate { .. } => Ok(()),
       // The UI (the admin console's) reads the health itself; the mark tells it to now.

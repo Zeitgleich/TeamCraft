@@ -996,7 +996,12 @@ event, task). Where it differs from §10.2 and §8.1:
 - **Place:** a Calendar entry in the rail (`RailEntry::Calendar`, `/calendar`), the calendar list in
   the sidebar's place and the views in the main column, both in the `calendar` chunk (`areas.rs`);
   the reminder planner (`calendar_reminders.rs`) is small and in the signed-in app, as it runs
-  without the area. Phones' web width has no bottom-navigation tab yet (the five tabs are full);
+  without the area. In a browser the core's calendar code (the upkeep's calendar round, the
+  calendar commands and reads: sync, iCalendar, recurrence expansion, the zone database) is a
+  module of its own, `calendar_engine` (`CommandPart::Calendar`, `ChatQuery::answer_calendar`,
+  `Upkeep::run_calendar_round`): a member's page loads it after its start, when the planner or the
+  upkeep first asks, and a meeting guest's page never does, so neither first visit downloads any
+  of it (docs/performance.md, "Web bundle size"). Phones' web width has no bottom-navigation tab yet (the five tabs are full);
   `/calendar` opens it.
 - **Views:** day, work week (the user's work days), week, month and agenda from `calendar_range`
   with the core's layout; date arithmetic in `teamcraft-client-api` `calendar::screen` (tested).

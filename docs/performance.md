@@ -3809,6 +3809,47 @@ without asking anybody for logs. On 2026-11-20 the module had reached 1.103 MB a
 pull request; the maintainer raised its budget by 1 MB to 2,100,000 B, and a guest's meeting, which
 includes it, by the same to 7,340,000 B (6,337,154 B then).
 
+#### The calendars' engine in a module of its own (#2543, 2026-12-03)
+
+The calendar (docs/calendar.md) put its core code into the browser's core (`engine`) and the
+chunks it shares with the signed-in app: the upkeep's calendar round (sync, opening and judging
+objects, retention), the calendar reads (`ChatQuery::answer` expanded recurrences with jiff and its
+zone database) and, through the data export's start, the stored calendars. A guest's meeting
+loads the engine, so it carried all of it: three budgets failed on the pull request.
+
+- **`calendar_engine`**, a split module (`areas.rs`) like the member parts: the calendar commands
+  (`CommandPart::Calendar`, `Client::run_calendar_part_command`), the calendar reads
+  (`ChatQuery::answer_calendar`; the engine answers the rest with `answer_general`, whose code names
+  none of them) and the upkeep's calendar round (`Upkeep::run_calendar_round`; `tick_shared` leaves
+  it out by type, as the member rounds). A member's page loads it after its start, when the
+  reminder planner or the upkeep first asks; a guest's page never does. Natively nothing changed.
+- **`calendar_update` events** are only noted by the gateway (`queue_calendar_update`, at most 256
+  calendars, past that the list is read again); the round judges them against the stored calendars.
+- **The data export** lists its calendars at its calendar stage, not when it starts in the engine.
+- A calendar query during a long sync waits for its end, as the reads before #247 did.
+
+Release `trunk build` in the e2e web image (`tests/e2e/web/build.sh`, Linux), gzip -9, the branch
+before and after, and `main` at the merge base 936a4691:
+
+| Download                                     | `main`       | Before       | After        |
+|----------------------------------------------|--------------|--------------|--------------|
+| A guest in a meeting (lobby, meeting, calls) | 6,862,252 B  | 7,276,758 B  | 6,934,367 B  |
+| Signed-in first visit                        | 6,001,775 B  | 6,449,906 B  | 6,071,958 B  |
+| Desktop page at its start (uncompressed)     | 11,626,439 B | 12,788,546 B | 11,792,040 B |
+| `calendar_engine` (when first used)          | –            | –            | 0.13 MB      |
+
+Still above `main`, about 72 kB for a guest and 70 kB for a first visit: what the calendar added to
+types and checks every device runs, not its engine. Compared function by function (the names maps
+of both builds): team calendar protection in the MLS group context (`stage_context_commit`,
+judging a protection change in a commit), calendar key rings in the key bag, the calendar fields of
+the account data (reminder notes, protection floors) and of the workspace policy, the new gateway
+events, the space members group, the calendar variants of `ChatQuery`/`ChatAnswer` and the chat
+backend's calendar methods in the UI, the reminder planner and the calendar's texts (3.7 kB). Part
+of it is wasm-split's chunk merging (`wasm_split_cli_support` `merge.rs`): a small chunk shared by
+`calendar_engine` and a member's module (`workspace`, `settings`) is merged into a larger one the
+engine imports, because the cost model gives every split the same load chance and doesn't know the
+engine always loads. The budgets are not raised; the open items are #2543's.
+
 #### The service worker's proofs without the `url` crate (#1462, 2026-11-27)
 
 What #1909 (below) left in the worker: `url` with `idna` and the ICU normalizer's data, about 95 kB

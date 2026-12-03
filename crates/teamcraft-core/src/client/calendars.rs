@@ -55,6 +55,11 @@ use crate::store::{LocalStore, Table};
 
 /// Where the calendar list's state is kept, in [`Table::SyncState`].
 const LIST_STATE_KEY: &str = "calendar_list";
+/// `calendar_update` events the gateway noted for the next calendar round ([`QueuedUpdates`]).
+const QUEUED_UPDATES_KEY: &str = "calendar_updates";
+/// At most this many calendars' events wait for the round; past it the whole list is read again,
+/// which covers them all, so a flood of events can't grow the record without bound.
+const MAX_QUEUED_UPDATES: usize = 256;
 
 /// What came of switching a calendar's protection (docs/calendar.md §5.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,6 +88,25 @@ struct ListState {
 }
 
 /// How an object from the server was judged.
+/// The `calendar_update` events the gateway took since the last calendar round, newest per
+/// calendar. The gateway only notes them: judging them needs the stored calendars, whose code is
+/// the calendar round's (in the web client a module of its own, which a guest's page never loads).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct QueuedUpdates {
+  #[serde(default)]
+  updates: Vec<QueuedUpdate>,
+  /// More calendars than [`MAX_QUEUED_UPDATES`] had events: the list is read again.
+  #[serde(default)]
+  has_overflowed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct QueuedUpdate {
+  calendar: CalendarId,
+  token: CalendarSyncToken,
+  version: u64,
+}
+
 enum Judged {
   Taken(Box<StoredObject>),
   /// Not judgeable yet (keys, writer's key, series secret): tried again later.
@@ -150,9 +174,58 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     )
   }
 
+  /// Notes a `calendar_update` event (docs/calendar.md §11) for the next calendar round
+  /// ([`Self::apply_queued_calendar_updates`]), which reads the calendars anyway: a burst of events
+  /// costs one read, and the gateway's code doesn't reference the stored calendars'.
+  pub(crate) fn queue_calendar_update(
+    &self,
+    calendar: CalendarId,
+    token: &CalendarSyncToken,
+    version: u64,
+  ) -> Result<(), CoreError> {
+    let mut queued: QueuedUpdates =
+      records::get_json(&self.store, Table::SyncState, QUEUED_UPDATES_KEY)?.unwrap_or_default();
+    let update = QueuedUpdate {
+      calendar,
+      token: token.clone(),
+      version,
+    };
+    let is_full = queued.updates.len() >= MAX_QUEUED_UPDATES;
+    match queued
+      .updates
+      .iter_mut()
+      .find(|queued| queued.calendar == calendar)
+    {
+      Some(existing) => *existing = update,
+      None if !is_full => queued.updates.push(update),
+      None => {
+        queued.updates.clear();
+        queued.has_overflowed = true;
+      },
+    }
+    records::put_json(&self.store, Table::SyncState, QUEUED_UPDATES_KEY, &queued)
+  }
+
+  /// Judges the events [`Self::queue_calendar_update`] noted, once, before the round decides what
+  /// to read.
+  pub(crate) fn apply_queued_calendar_updates(&mut self) -> Result<(), CoreError> {
+    let Some(queued): Option<QueuedUpdates> =
+      records::get_json(&self.store, Table::SyncState, QUEUED_UPDATES_KEY)?
+    else {
+      return Ok(());
+    };
+    if queued.has_overflowed {
+      self.note_calendar_list_stale()?;
+    }
+    for update in &queued.updates {
+      self.note_calendar_update(update.calendar, &update.token, update.version)?;
+    }
+    Ok(self.store.delete(Table::SyncState, QUEUED_UPDATES_KEY)?)
+  }
+
   /// A `calendar_update` event (docs/calendar.md §11): a new token marks the calendar stale, a new
   /// version (or an unknown calendar) the list.
-  pub(crate) fn note_calendar_update(
+  fn note_calendar_update(
     &mut self,
     calendar: CalendarId,
     token: &CalendarSyncToken,

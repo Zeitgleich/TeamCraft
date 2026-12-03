@@ -9,7 +9,10 @@
 //! channels' role logs, removing leavers) can be handed to the host: [`Upkeep::tick_shared`] leaves
 //! them out and [`Upkeep::run_member_rounds`] runs them. The web client does that, so their code
 //! loads with the signed-in app and a meeting guest's page never downloads it (docs/performance.md,
-//! "Web bundle size"). Every other shell calls [`Upkeep::tick`], which runs them in place.
+//! "Web bundle size"). The calendars' round is left to the host the same way
+//! ([`Upkeep::run_calendar_round`]): the web client runs it from the calendars' own module, which
+//! neither a guest's nor a member's first visit downloads. Every other shell calls [`Upkeep::tick`],
+//! which runs them in place.
 //!
 //! Nothing here asks the server on a timer while all is well (issue #252): account data is read
 //! once after each gateway connection (events in between may be lost) and whenever this device
@@ -196,6 +199,21 @@ impl Upkeep {
     sign_and_remove(client).await
   }
 
+  /// The calendars' round [`Self::tick_shared`] left out (docs/calendar.md §11), on the same
+  /// schedule as in [`Self::tick`]: the web client runs it from the calendars' own module
+  /// (`calendar_engine`), so neither a guest's nor a member's first visit downloads the calendar
+  /// code. Nothing on a meeting guest's device, which has no calendars. Returns whether the store
+  /// may have changed.
+  #[cfg(feature = "ui")]
+  pub async fn run_calendar_round<A: ServerApi, S: LocalStore>(&mut self, client: &mut Client<A, S>) -> bool {
+    if !runs_member_rounds(client) {
+      return false;
+    }
+    let now = client.now_ms();
+    let interval_ms = i64::try_from(self.interval.as_millis()).unwrap_or(i64::MAX);
+    Box::pin(self.tend_calendars(client, now, interval_ms)).await
+  }
+
   /// Whether the workspace's signing waits for [`Self::run_member_rounds`].
   pub fn is_workspace_signing_due(&self) -> bool {
     self.is_workspace_signing_due
@@ -281,7 +299,7 @@ impl Upkeep {
     {
       // On the heap: sealing catches groups up, too big a future for the frame of every tick's caller.
       is_changed |= Box::pin(self.tend_scheduled(client, now)).await;
-      is_changed |= Box::pin(self.tend_calendars(client, now, interval_ms)).await;
+      is_changed |= Box::pin(R::tend_calendars(self, client, now, interval_ms)).await;
     }
     let is_flushed = match self.uploads {
       UploadMode::Inline => flush(client).await,
@@ -347,6 +365,10 @@ impl Upkeep {
     }
     let maybe_connection = client.gateway_connections();
     let is_new_connection = maybe_connection.is_some() && maybe_connection != self.maybe_calendar_connection;
+    // What the gateway's `calendar_update` events noted since the last round.
+    if let Err(error) = client.apply_queued_calendar_updates() {
+      tracing::debug!(%error, "calendar events not judged yet");
+    }
     let is_stale = client.are_calendars_stale().unwrap_or(false);
     let mut is_changed = false;
     if is_new_connection || is_stale {
@@ -630,6 +652,16 @@ trait MemberRounds {
     client: &mut Client<A, S>,
     round: MemberRound,
   ) -> impl Future<Output = bool>;
+
+  /// Keeps the calendars ([`Upkeep::tend_calendars`]); whether the store may have changed. Left to
+  /// the host, it runs in [`Upkeep::run_calendar_round`].
+  #[cfg(feature = "ui")]
+  fn tend_calendars<A: ServerApi, S: LocalStore>(
+    upkeep: &mut Upkeep,
+    client: &mut Client<A, S>,
+    now: i64,
+    interval_ms: i64,
+  ) -> impl Future<Output = bool>;
 }
 
 /// The rounds run in the tick ([`Upkeep::tick`]).
@@ -665,6 +697,16 @@ impl MemberRounds for InPlace {
       MemberRound::RolesAndLeavers => sign_and_remove(client).await,
     }
   }
+
+  #[cfg(feature = "ui")]
+  async fn tend_calendars<A: ServerApi, S: LocalStore>(
+    upkeep: &mut Upkeep,
+    client: &mut Client<A, S>,
+    now: i64,
+    interval_ms: i64,
+  ) -> bool {
+    upkeep.tend_calendars(client, now, interval_ms).await
+  }
 }
 
 impl MemberRounds for LeftToHost {
@@ -673,6 +715,16 @@ impl MemberRounds for LeftToHost {
   fn run<A: ServerApi, S: LocalStore>(
     _client: &mut Client<A, S>,
     _round: MemberRound,
+  ) -> impl Future<Output = bool> {
+    std::future::ready(false)
+  }
+
+  #[cfg(feature = "ui")]
+  fn tend_calendars<A: ServerApi, S: LocalStore>(
+    _upkeep: &mut Upkeep,
+    _client: &mut Client<A, S>,
+    _now: i64,
+    _interval_ms: i64,
   ) -> impl Future<Output = bool> {
     std::future::ready(false)
   }

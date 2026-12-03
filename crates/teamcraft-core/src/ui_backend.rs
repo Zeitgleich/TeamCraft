@@ -648,6 +648,10 @@ pub enum CommandPart {
   /// hosts). It runs in the signed-in app's module (`session`), which a member's page has from the
   /// start and a meeting guest's never loads (#1462).
   Member,
+  /// The calendars (docs/calendar.md): their reads, writes and sync run in a module of their own
+  /// (`calendar_engine`), which a member's page loads after its start and a meeting guest's never
+  /// does, so neither first visit downloads them.
+  Calendar,
 }
 
 impl CoreCommand {
@@ -740,8 +744,8 @@ impl CoreCommand {
       | Self::ReopenMeetingRecords { .. }
       | Self::SyncMeetingAdmitters { .. }
       | Self::CheckMeetingAdmission { .. }
-      | Self::ChangeMeetingHosts { .. }
-      | Self::Calendar(_) => CommandPart::Member,
+      | Self::ChangeMeetingHosts { .. } => CommandPart::Member,
+      Self::Calendar(_) => CommandPart::Calendar,
       Self::FlushOutbox
       | Self::Typing { .. }
       | Self::AnnounceCanvas { .. }
@@ -6786,6 +6790,16 @@ mod tests {
       "{refused:?}"
     );
     client.run_member_command(member).await.unwrap();
+    // The calendars run in their own module of the web app (`calendar_engine`), not the session's.
+    let calendar = CoreCommand::Calendar(Box::new(
+      teamcraft_client_api::calendar::view::CalendarCommand::EnsureDefault,
+    ));
+    assert_eq!(calendar.part(), CommandPart::Calendar);
+    let refused = client.run_member_command(calendar).await;
+    assert!(
+      matches!(refused, Err(CoreError::InvalidRequest(_))),
+      "{refused:?}"
+    );
     assert_eq!(
       CoreCommand::DeleteOrgBackground {
         id: "7".parse().unwrap()
