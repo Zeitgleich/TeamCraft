@@ -43,20 +43,30 @@ fuzz_target!(|input: (Vec<u8>, [u8; 32], u64)| {
   let everyone = Everyone(key);
   if let Ok(anchor) = ChannelAnchor::from_bytes(&bytes, DEFAULT_MAX_ANCHOR_BYTES) {
     assert!(bytes.len() <= DEFAULT_MAX_ANCHOR_BYTES);
-    assert_eq!(anchor.to_bytes().ok().as_deref(), Some(bytes.as_slice()), "anchor re-encodes differently");
+    assert_eq!(
+      anchor.to_bytes().ok().as_deref(),
+      Some(bytes.as_slice()),
+      "anchor re-encodes differently"
+    );
     let expected = AnchorExpectation {
       conversation_id: anchor.founding().conversation_id,
       kind: ExpectedKind::Channel,
     };
     let tree: BTreeSet<UserId> = BTreeSet::new();
     assert!(
-      anchor.verify(&expected, epoch, &tree, &everyone, &everyone).is_err(),
+      anchor
+        .verify(&expected, epoch, &tree, &everyone, &everyone)
+        .is_err(),
       "random bytes verified as a signed founding"
     );
     let _ = anchor.founding_hash();
   }
   if let Ok(change) = SignedPropertiesChange::from_bytes(&bytes) {
-    assert_eq!(change.to_bytes().ok().as_deref(), Some(bytes.as_slice()), "change re-encodes differently");
+    assert_eq!(
+      change.to_bytes().ok().as_deref(),
+      Some(bytes.as_slice()),
+      "change re-encodes differently"
+    );
     let _ = change.claimed_signer();
   }
 });
