@@ -53,6 +53,7 @@ calendar-agenda-empty = Nothing planned in these days.
 calendar-no-title = (No title)
 calendar-when = { $day }, { $start } to { $end }
 calendar-when-all-day = { $day }, all day
+calendar-when-days = { $first } to { $last }, all day
 calendar-task-open = not done
 calendar-task-done = done
 calendar-task-check = Done: { $title }

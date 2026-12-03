@@ -917,7 +917,16 @@ pub fn occurrence_label(
 /// When an occurrence is: "Tuesday, 3 December, 10:00 to 11:00", or the day and "all day".
 pub fn occurrence_when(i18n: I18n, occurrence: &OccurrenceView) -> String {
   let locale = i18n.locale().tag();
-  if occurrence.is_all_day {
+  // An all-day entry ends at the start of the day after its last one.
+  let last_day_ms = occurrence
+    .ends_at_ms
+    .saturating_sub(1)
+    .max(occurrence.starts_at_ms);
+  let first = format_calendar(occurrence.starts_at_ms, CalendarLabel::FullDay, locale);
+  let last = format_calendar(last_day_ms, CalendarLabel::FullDay, locale);
+  if occurrence.is_all_day && first != last {
+    i18n.t_with("calendar-when-days", &[("first", &first), ("last", &last)])
+  } else if occurrence.is_all_day {
     i18n.t_with(
       "calendar-when-all-day",
       &[(
