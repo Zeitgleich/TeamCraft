@@ -12,12 +12,13 @@ use std::fmt;
 use rand_core::CryptoRngCore;
 use tls_codec::{DeserializeBytes as _, Serialize as _, TlsDeserializeBytes, TlsSerialize, TlsSize};
 
+use crate::calendar::CaldavPolicy;
 use crate::channel_anchor::{Judged, Standing};
 use crate::domain;
 use crate::identity::{
   DeviceKeyPair, Ed25519Signature, IdentityError, IdentityPublicKey, SignedDeviceCertificate, VerifiedDevice,
 };
-use crate::ids::{ConversationId, DeviceId, UserId};
+use crate::ids::{ConversationId, DeviceId, SpaceId, UserId};
 
 /// Version 2 binds the change to the group epoch it was signed in (security review A3).
 const MEMBERSHIP_CHANGE_VERSION: u8 = 2;
@@ -84,6 +85,20 @@ pub trait MembershipAuthority {
   fn workspace_signer(&self, user_id: UserId, roster_version: u64, judged: Judged) -> Standing {
     let _ = (user_id, roster_version, judged);
     Standing::Unknown
+  }
+
+  /// Whether the user is an admin of the space by its newest signed roster this device holds
+  /// (docs/calendar.md §5.1: who may switch a team calendar's protection). `Unknown` while it can't
+  /// be verified: it grants nothing.
+  fn space_admin(&self, user_id: UserId, space_id: SpaceId) -> Standing {
+    let _ = (user_id, space_id);
+    Standing::Unknown
+  }
+
+  /// The signed instance policy's `calendar_caldav` rule; `None` while no verified policy is held,
+  /// which allows nothing but switching back to encrypted.
+  fn calendar_caldav(&self) -> Option<CaldavPolicy> {
+    None
   }
 }
 

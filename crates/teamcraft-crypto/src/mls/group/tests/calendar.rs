@@ -1,0 +1,359 @@
+//! A space's `space_members` group (e2ee.md §4.15, docs/calendar.md §5): its anchor, and team
+//! calendar protection changes as group context extensions commits.
+
+use super::*;
+use crate::calendar::{CaldavPolicy, CalendarProtection, TeamProtectionChange};
+use crate::channel_anchor::{
+  AnchorExpectation, AnchorKind, ChannelAnchor, ExpectedKind, Founding, Judged, Standing,
+};
+use crate::ids::{CalendarId, SpaceId};
+
+const SPACE: SpaceId = SpaceId::new(5);
+const CALENDAR: CalendarId = CalendarId::new(77);
+
+#[test]
+fn the_anchor_names_the_space_and_verifies_only_for_it() {
+  let world = SpaceWorld::new(Some(CaldavPolicy::Allowed));
+  let expected = AnchorExpectation {
+    conversation_id: CONVERSATION,
+    kind: ExpectedKind::SpaceMembers { space_id: SPACE },
+  };
+  assert!(
+    world
+      .carol_group
+      .verified_anchor(&expected, &world.directory, &world.authority)
+      .unwrap()
+      .is_some()
+  );
+  for wrong in [
+    ExpectedKind::SpaceMembers {
+      space_id: SpaceId::new(6),
+    },
+    ExpectedKind::Channel,
+  ] {
+    let expected = AnchorExpectation {
+      conversation_id: CONVERSATION,
+      kind: wrong,
+    };
+    assert!(
+      world
+        .carol_group
+        .verified_anchor(&expected, &world.directory, &world.authority)
+        .is_err()
+    );
+  }
+}
+
+#[test]
+fn a_space_admins_switch_is_committed_and_every_member_holds_it() {
+  let mut world = SpaceWorld::new(Some(CaldavPolicy::Allowed));
+  assert_eq!(
+    world
+      .carol_group
+      .calendar_protections()
+      .unwrap()
+      .get(CALENDAR)
+      .protection,
+    CalendarProtection::Encrypted
+  );
+  let signed = world.alice_change(CalendarProtection::ServerReadable, 1);
+  let output = world
+    .alice_group
+    .commit_calendar_protection(
+      &world.alice.provider,
+      &world.alice.user.device,
+      &signed,
+      &world.directory,
+      &world.authority,
+    )
+    .unwrap();
+  world.alice_group.confirm_commit(&world.alice.provider).unwrap();
+  let GroupEvent::MembershipChanged(update) = world.carol_processes(&output.commit).unwrap() else {
+    panic!("expected a commit")
+  };
+  assert_eq!(update.maybe_calendar_protection_change, Some(Box::new(signed)));
+  for group in [&world.alice_group, &world.carol_group] {
+    let entry = group.calendar_protections().unwrap().get(CALENDAR);
+    assert_eq!(entry.protection, CalendarProtection::ServerReadable);
+    assert_eq!(entry.counter, 1);
+  }
+  // The anchor stays byte for byte.
+  assert_eq!(world.alice_group.anchor_bytes(), world.carol_group.anchor_bytes());
+
+  // And back, with the next counter.
+  let back = world.alice_change(CalendarProtection::Encrypted, 2);
+  let output = world
+    .alice_group
+    .commit_calendar_protection(
+      &world.alice.provider,
+      &world.alice.user.device,
+      &back,
+      &world.directory,
+      &world.authority,
+    )
+    .unwrap();
+  world.alice_group.confirm_commit(&world.alice.provider).unwrap();
+  world.carol_processes(&output.commit).unwrap();
+  assert_eq!(
+    world
+      .carol_group
+      .calendar_protections()
+      .unwrap()
+      .get(CALENDAR)
+      .protection,
+    CalendarProtection::Encrypted
+  );
+}
+
+#[test]
+fn a_members_switch_is_refused_not_hidden() {
+  let mut world = SpaceWorld::new(Some(CaldavPolicy::Allowed));
+  let signed = world.carol_change(CalendarProtection::ServerReadable, 1);
+  assert!(matches!(
+    world.carol_group.commit_calendar_protection(
+      &world.carol.provider,
+      &world.carol.user.device,
+      &signed,
+      &world.directory,
+      &world.authority,
+    ),
+    Err(MlsError::CalendarProtectionRefused(_))
+  ));
+  // A modified client commits it anyway: the members refuse the commit and stay in their epoch.
+  let commit = world.carol_raw_commit(&signed);
+  let epoch = world.alice_group.epoch();
+  assert!(matches!(
+    world.alice_processes(&commit),
+    Err(MlsError::CalendarProtectionRefused(_))
+  ));
+  assert_eq!(world.alice_group.epoch(), epoch);
+}
+
+#[test]
+fn the_instance_policy_must_allow_readable() {
+  for maybe_policy in [None, Some(CaldavPolicy::Forbidden)] {
+    let mut world = SpaceWorld::new(maybe_policy);
+    let signed = world.alice_change(CalendarProtection::ServerReadable, 1);
+    assert!(matches!(
+      world.alice_group.commit_calendar_protection(
+        &world.alice.provider,
+        &world.alice.user.device,
+        &signed,
+        &world.directory,
+        &world.authority,
+      ),
+      Err(MlsError::CalendarProtectionRefused(_))
+    ));
+  }
+}
+
+#[test]
+fn a_replayed_or_skipping_counter_is_refused() {
+  let mut world = SpaceWorld::new(Some(CaldavPolicy::Allowed));
+  let signed = world.alice_change(CalendarProtection::ServerReadable, 2);
+  assert!(matches!(
+    world.alice_group.commit_calendar_protection(
+      &world.alice.provider,
+      &world.alice.user.device,
+      &signed,
+      &world.directory,
+      &world.authority,
+    ),
+    Err(MlsError::CalendarProtection(_))
+  ));
+}
+
+#[test]
+fn a_channel_group_takes_no_calendar_protection() {
+  let alice = Client::new(ALICE);
+  let directory = TestDirectory::with(&[&alice.user]);
+  let authority = SpaceAuthority {
+    admins: vec![UserId::new(ALICE)],
+    maybe_policy: Some(CaldavPolicy::Allowed),
+  };
+  let anchor = found(&alice, AnchorKind::Channel);
+  let mut group = ConversationGroup::create_anchored(
+    &alice.provider,
+    &alice.user.device,
+    &alice.user.certificate,
+    CONVERSATION,
+    &anchor,
+  )
+  .unwrap();
+  let signed = change(CalendarProtection::ServerReadable, 1, group.epoch())
+    .sign(&alice.user.device, alice.user.certificate.clone())
+    .unwrap();
+  assert!(matches!(
+    group.commit_calendar_protection(
+      &alice.provider,
+      &alice.user.device,
+      &signed,
+      &directory,
+      &authority
+    ),
+    Err(MlsError::NotSpaceMembers)
+  ));
+}
+
+/// Alice (space admin) founded the space's members group and added Carol (a member).
+struct SpaceWorld {
+  alice: Client,
+  carol: Client,
+  directory: TestDirectory,
+  authority: SpaceAuthority,
+  alice_group: ConversationGroup,
+  carol_group: ConversationGroup,
+}
+
+impl SpaceWorld {
+  fn new(maybe_policy: Option<CaldavPolicy>) -> Self {
+    let alice = Client::new(ALICE);
+    let carol = Client::new(CAROL);
+    let directory = TestDirectory::with(&[&alice.user, &carol.user]);
+    let authority = SpaceAuthority {
+      admins: vec![UserId::new(ALICE)],
+      maybe_policy,
+    };
+    let anchor = found(&alice, AnchorKind::SpaceMembers { space_id: SPACE });
+    let mut alice_group = ConversationGroup::create_anchored(
+      &alice.provider,
+      &alice.user.device,
+      &alice.user.certificate,
+      CONVERSATION,
+      &anchor,
+    )
+    .unwrap();
+    let add_carol = MembershipChange::new(CONVERSATION, 0, add(CAROL, HistoryShare::Full), &mut OsRng)
+      .sign(&alice.user.device, alice.user.certificate.clone())
+      .unwrap();
+    let output = alice_group
+      .commit_membership_change(
+        &alice.provider,
+        &alice.user.device,
+        &add_carol,
+        &[carol.key_package()],
+        &directory,
+        &authority,
+      )
+      .unwrap();
+    alice_group.confirm_commit(&alice.provider).unwrap();
+    let carol_group = ConversationGroup::join(
+      &carol.provider,
+      &output.maybe_welcome.unwrap(),
+      CONVERSATION,
+      &directory,
+    )
+    .unwrap();
+    Self {
+      alice,
+      carol,
+      directory,
+      authority,
+      alice_group,
+      carol_group,
+    }
+  }
+
+  fn alice_change(&self, protection: CalendarProtection, counter: u64) -> SignedTeamProtectionChange {
+    change(protection, counter, self.alice_group.epoch())
+      .sign(&self.alice.user.device, self.alice.user.certificate.clone())
+      .unwrap()
+  }
+
+  fn carol_change(&self, protection: CalendarProtection, counter: u64) -> SignedTeamProtectionChange {
+    change(protection, counter, self.carol_group.epoch())
+      .sign(&self.carol.user.device, self.carol.user.certificate.clone())
+      .unwrap()
+  }
+
+  /// Carol commits the context change without TeamCraft's checks, as a modified client could.
+  fn carol_raw_commit(&mut self, signed: &SignedTeamProtectionChange) -> Vec<u8> {
+    let protections = self
+      .carol_group
+      .calendar_protections()
+      .unwrap()
+      .with_change(signed.unverified());
+    let extensions = with_calendar_protections(
+      self.carol_group.group.extensions(),
+      protections.to_bytes().unwrap(),
+    )
+    .unwrap();
+    let mut aad = CALENDAR_PROTECTION_AAD_MAGIC.to_vec();
+    aad.extend_from_slice(&signed.to_bytes().unwrap());
+    self.carol_group.group.set_aad(aad);
+    let output = self
+      .carol_group
+      .stage_context_commit(&self.carol.provider, &self.carol.user.device, extensions)
+      .unwrap();
+    self.carol_group.group.set_aad(Vec::new());
+    self.carol_group.discard_commit(&self.carol.provider).unwrap();
+    output.commit
+  }
+
+  fn alice_processes(&mut self, message: &[u8]) -> Result<GroupEvent, MlsError> {
+    self
+      .alice_group
+      .process_message(&self.alice.provider, message, &self.directory, &self.authority)
+  }
+
+  fn carol_processes(&mut self, message: &[u8]) -> Result<GroupEvent, MlsError> {
+    self
+      .carol_group
+      .process_message(&self.carol.provider, message, &self.directory, &self.authority)
+  }
+}
+
+/// Space admins and the instance policy as a verified roster and policy would say.
+struct SpaceAuthority {
+  admins: Vec<UserId>,
+  maybe_policy: Option<CaldavPolicy>,
+}
+
+impl MembershipAuthority for SpaceAuthority {
+  fn is_authorized(&self, actor: UserId, _: ConversationId, _: &MembershipAction) -> bool {
+    self.admins.contains(&actor)
+  }
+
+  fn workspace_signer(&self, _: UserId, _: u64, _: Judged) -> Standing {
+    Standing::Refused
+  }
+
+  fn space_admin(&self, user_id: UserId, space_id: SpaceId) -> Standing {
+    if space_id == SPACE && self.admins.contains(&user_id) {
+      Standing::Confirmed
+    } else {
+      Standing::Refused
+    }
+  }
+
+  fn calendar_caldav(&self) -> Option<CaldavPolicy> {
+    self.maybe_policy
+  }
+}
+
+fn change(protection: CalendarProtection, counter: u64, epoch: u64) -> TeamProtectionChange {
+  TeamProtectionChange {
+    conversation_id: CONVERSATION,
+    space_id: SPACE,
+    calendar_id: CALENDAR,
+    protection,
+    counter,
+    signed_for_epoch: epoch,
+  }
+}
+
+fn found(client: &Client, kind: AnchorKind) -> ChannelAnchor {
+  ChannelAnchor::found(
+    &client.user.device,
+    &client.user.certificate,
+    &Founding {
+      conversation_id: CONVERSATION,
+      kind,
+      device_list_version: 1,
+      signed_at_ms: 1_700_000_000_000,
+      maybe_space_id: Some(SPACE),
+      name: "",
+    },
+  )
+  .unwrap()
+}

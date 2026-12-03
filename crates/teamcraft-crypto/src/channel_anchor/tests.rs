@@ -74,7 +74,7 @@ mod encoding {
     ));
     // format (1) ‖ conversation (8) ‖ kind (1)
     let mut kind = bytes.clone();
-    kind[9] = 3;
+    kind[9] = 4;
     assert!(matches!(
       ChannelAnchor::from_bytes(&kind, DEFAULT_MAX_ANCHOR_BYTES),
       Err(AnchorError::MustUpdate)

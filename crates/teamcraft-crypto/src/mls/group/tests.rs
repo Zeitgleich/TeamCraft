@@ -10,6 +10,7 @@ use crate::message::{MessageContext, MessageError, decrypt_message, encrypt_mess
 use crate::mls::{DefaultMlsProvider, create_key_package};
 
 mod anchored;
+mod calendar;
 mod strict;
 
 const CONVERSATION: ConversationId = ConversationId::new(42);

@@ -33,6 +33,7 @@ pub use rejoin::{RejoinRequest, SignedRejoinRequest, VerifiedRejoinRequest};
 pub use stored_key_packages::{StoredKeyPackage, delete_key_package, key_package_ref, stored_key_packages};
 pub use strict_ready::{SignedStrictReady, StrictAsk, StrictReady};
 
+use crate::calendar::{CALENDAR_PROTECTIONS_EXTENSION_TYPE, CalendarCryptoError};
 use crate::channel_anchor::{
   AnchorError, CHANNEL_ANCHOR_EXTENSION_TYPE, PROPERTIES_CHANGE_AAD_MAGIC, PropertiesChangeError,
 };
@@ -158,6 +159,16 @@ pub enum MlsError {
   /// A properties change for a group without an anchor (adding one is #1728's review).
   #[error("the group has no anchor to change")]
   NotAnchored,
+  /// A team calendar's protection change doesn't hold (docs/calendar.md §5.1).
+  #[error("calendar protection: {0}")]
+  CalendarProtection(#[from] CalendarCryptoError),
+  /// A protection change whose signer isn't a space admin by the signed roster, or that the signed
+  /// instance policy doesn't allow: refused, not just hidden.
+  #[error("{0} may not change this calendar's protection")]
+  CalendarProtectionRefused(UserId),
+  /// A calendar protection change for a group that isn't a space's `space_members` group.
+  #[error("the group isn't a space's members group")]
+  NotSpaceMembers,
   /// A strict channel's roles, or a change of them, don't hold (e2ee.md §4.6.2).
   #[error("strict roles: {0}")]
   StrictRoles(#[from] StrictRolesError),
@@ -316,6 +327,7 @@ pub fn strict_commit_reads_roster(message: &[u8], roles: &StrictRoles) -> bool {
 pub(crate) fn leaf_capabilities(extra: &[ExtensionType]) -> Capabilities {
   let mut extensions = extra.to_vec();
   extensions.push(ExtensionType::Unknown(CHANNEL_ANCHOR_EXTENSION_TYPE));
+  extensions.push(ExtensionType::Unknown(CALENDAR_PROTECTIONS_EXTENSION_TYPE));
   if announces_strict_roles() {
     extensions.push(ExtensionType::Unknown(STRICT_ROLES_EXTENSION_TYPE));
   }

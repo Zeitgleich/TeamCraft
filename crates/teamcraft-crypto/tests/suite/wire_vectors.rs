@@ -98,10 +98,20 @@ const ORG_WRAPPED_BACKUP_KEY: &str = concat!(
   "8d6a789d19a8b38b155ce849847b8531f154b05616543a2d9c6c27d5171ed9529fe52ccc53338520ffa8244398",
 );
 
-const ENCRYPTED_KEY_BAG: &str = concat!(
+/// A key bag in plaintext version 2 (account data, no calendar keys), as devices uploaded them before
+/// calendars: they still open.
+const ENCRYPTED_KEY_BAG_V2: &str = concat!(
   "020000000000000007ed8f01dbe4140b1d89a9817b8a6f46b301dd50d0a6e8eb9c40473b25f6b093e1e314d0694a9de9",
   "d10bf188a5a5ce101035870b6ee876ae987b93621f35a461e39a27a2edb2b8f8de7bedc039fc488cf2bdb9a20a62c551",
   "6d11ba3e42123b5ee7a0",
+);
+
+/// The same key bag in plaintext version 3, which adds personal calendars' keys (docs/calendar.md
+/// §5.2), captured when calendars were added.
+const ENCRYPTED_KEY_BAG: &str = concat!(
+  "020000000000000007ed8f01dbe4140b1d89a9817b8a6f46b301dd50d0a6e8eb9c40483a25f6b093e1e314d0694a9d",
+  "e9d10bf188a5a5ce101035870b6ee876ae987b93621f35a461e39a27a2edb2b8f8de7bedc039fc488cf2bd66efdf26d1",
+  "db3f27aed4fa4cf8dfbe9b3f",
 );
 
 // Data an existing device or the server already holds, captured from `main` with the same
@@ -324,6 +334,15 @@ mod key_bag {
       .encrypt(&backup_key(), binding(), &mut TestRng::new(3))
       .unwrap();
     assert_eq!(hex(&encrypted.to_bytes().unwrap()), ENCRYPTED_KEY_BAG);
+  }
+
+  #[test]
+  fn captured_version_2_key_bag_still_decrypts() {
+    let encrypted = EncryptedKeyBag::from_bytes(&unhex(ENCRYPTED_KEY_BAG_V2)).unwrap();
+    let decrypted = encrypted.decrypt(USER, &backup_key(), b"wrapped keys").unwrap();
+    assert_eq!(decrypted.identity().public_key(), identity().public_key());
+    assert_eq!(decrypted.account_data(), b"account data");
+    assert_eq!(decrypted.calendar_rings().count(), 0);
   }
 
   #[test]

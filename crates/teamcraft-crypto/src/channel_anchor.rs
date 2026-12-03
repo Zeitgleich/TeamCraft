@@ -84,6 +84,11 @@ pub enum AnchorKind {
   /// A meeting's chat; its founder is the organizer (D10).
   #[tls_codec(discriminant = 2)]
   MeetingChat { meeting_id: MeetingId },
+  /// The one group of a space's non-guest members that its team calendars (and space-wide
+  /// meetings) share (e2ee.md §4.15, docs/calendar.md §5.2). Never shown as a chat; its properties
+  /// name the space and an empty name, and it is never renamed or moved.
+  #[tls_codec(discriminant = 3)]
+  SpaceMembers { space_id: SpaceId },
 }
 
 /// How the anchor came to be. Only `Founded` is signed by this release; the other two are read so
@@ -195,6 +200,10 @@ pub enum ExpectedKind {
   MeetingChat {
     meeting_id: MeetingId,
     organizer: UserId,
+  },
+  /// A space's `space_members` group: the anchor must name the space, in its kind and properties.
+  SpaceMembers {
+    space_id: SpaceId,
   },
 }
 
@@ -679,6 +688,13 @@ impl ChannelAnchor {
         match self.founding.origin {
           AnchorOrigin::Founded { founder_user_id, .. } if founder_user_id == organizer => Ok(()),
           _ => Err(AnchorError::NotTheOrganizer),
+        }
+      },
+      (ExpectedKind::SpaceMembers { space_id }, AnchorKind::SpaceMembers { space_id: anchored }) => {
+        if space_id == anchored && self.founding_properties.maybe_space_id == Some(space_id) {
+          Ok(())
+        } else {
+          Err(AnchorError::WrongKind)
         }
       },
       _ => Err(AnchorError::WrongKind),

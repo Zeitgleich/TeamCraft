@@ -21,6 +21,10 @@ use super::content_keys::{ApplicationPayload, ContentKeyBundle, SealedContentKey
 use super::rejoin::{SignedRejoinRequest, VerifiedRejoinRequest};
 use super::strict_ready::{SignedStrictReady, StrictReady};
 use super::{CIPHERSUITE, GroupMember, MlsError, credential, leaf_capabilities, validate_key_package};
+use crate::calendar::{
+  CALENDAR_PROTECTION_AAD_MAGIC, CALENDAR_PROTECTIONS_EXTENSION_TYPE, SignedTeamProtectionChange,
+  TeamCalendarProtections,
+};
 use crate::channel_anchor::{
   AnchorExpectation, AnchorKind, CHANNEL_ANCHOR_EXTENSION_TYPE, ChannelAnchor, DEFAULT_MAX_ANCHOR_BYTES,
   Judged, PROPERTIES_CHANGE_AAD_MAGIC, SignedPropertiesChange, Standing, StrictContext, VerifiedAnchor,
@@ -183,6 +187,10 @@ pub struct MembershipUpdate {
   /// the context now carries its roles, or none if it turned strict off. `None` for this device's
   /// own commits: read [`ConversationGroup::strict_roles`] after confirming.
   pub maybe_strict_roles_change: Option<Box<SignedStrictRolesChange>>,
+  /// A team calendar's protection change (docs/calendar.md §5.1) that another member's commit
+  /// made, checked: the context now carries it. `None` for this device's own commits: read
+  /// [`ConversationGroup::calendar_protections`] after confirming.
+  pub maybe_calendar_protection_change: Option<Box<SignedTeamProtectionChange>>,
 }
 
 /// The membership effect of a commit, with every added device verified.
@@ -226,16 +234,18 @@ impl ConversationGroup {
         actual: anchor.founding().conversation_id,
       });
     }
+    // A space's members group also requires the team calendars' protections (openmls takes a
+    // context extension only if the requirement lists it), so its every leaf can follow them.
+    let mut required = vec![ExtensionType::Unknown(CHANNEL_ANCHOR_EXTENSION_TYPE)];
+    if matches!(anchor.founding().kind, AnchorKind::SpaceMembers { .. }) {
+      required.push(ExtensionType::Unknown(CALENDAR_PROTECTIONS_EXTENSION_TYPE));
+    }
     let extensions = Extensions::from_vec(vec![
       Extension::Unknown(
         CHANNEL_ANCHOR_EXTENSION_TYPE,
         UnknownExtension(anchor.to_bytes()?),
       ),
-      Extension::RequiredCapabilities(RequiredCapabilitiesExtension::new(
-        &[ExtensionType::Unknown(CHANNEL_ANCHOR_EXTENSION_TYPE)],
-        &[],
-        &[],
-      )),
+      Extension::RequiredCapabilities(RequiredCapabilitiesExtension::new(&required, &[], &[])),
     ])
     .map_err(|error| MlsError::openmls("anchor extension", error))?;
     Self::create_with(provider, device, certificate, conversation_id, extensions)
@@ -763,6 +773,49 @@ impl ConversationGroup {
     Ok(output)
   }
 
+  /// The protections of the space's team calendars in the current context (docs/calendar.md
+  /// §5.1); empty (every calendar `Encrypted`) until a change names one.
+  pub fn calendar_protections(&self) -> Result<TeamCalendarProtections, MlsError> {
+    match self
+      .group
+      .extensions()
+      .unknown(CALENDAR_PROTECTIONS_EXTENSION_TYPE)
+    {
+      Some(extension) => Ok(TeamCalendarProtections::from_bytes(&extension.0)?),
+      None => Ok(TeamCalendarProtections::default()),
+    }
+  }
+
+  /// Commits a team calendar's protection change: one group context extensions proposal that
+  /// sets the calendar's entry and keeps every other extension byte for byte, with the signed
+  /// change in the authenticated data. Checked as the members will check it first. Pending until
+  /// [`Self::confirm_commit`].
+  pub fn commit_calendar_protection(
+    &mut self,
+    provider: &impl OpenMlsProvider,
+    device: &DeviceKeyPair,
+    signed: &SignedTeamProtectionChange,
+    directory: &impl IdentityDirectory,
+    authority: &impl MembershipAuthority,
+  ) -> Result<CommitOutput, MlsError> {
+    let changed = self.judge_calendar_protection_change(signed, directory, authority)?;
+    let extensions = with_calendar_protections(self.group.extensions(), changed.to_bytes()?)?;
+    let mut aad = CALENDAR_PROTECTION_AAD_MAGIC.to_vec();
+    aad.extend_from_slice(&signed.to_bytes()?);
+    self.group.set_aad(aad);
+    let result = self.stage_context_commit(provider, device, extensions);
+    self.group.set_aad(Vec::new());
+    let output = result?;
+    self.maybe_pending = Some(PendingCommit {
+      commit: output.commit.clone(),
+      maybe_change: None,
+      removed: Vec::new(),
+      maybe_rejoin: None,
+      maybe_properties_change: None,
+    });
+    Ok(output)
+  }
+
   /// Checks one key package fetched from the server the way the commit functions do (signature,
   /// lifetime, credential, signed device list, not revoked from this group), so the caller can leave
   /// out one device's bad package instead of failing the whole commit. Returns whose it is.
@@ -894,6 +947,7 @@ impl ConversationGroup {
       maybe_committer: None,
       maybe_properties_change: pending.maybe_properties_change.map(Box::new),
       maybe_strict_roles_change: None,
+      maybe_calendar_protection_change: None,
     })
   }
 
@@ -1131,6 +1185,11 @@ impl ConversationGroup {
       let update = self.authorize_properties_change(staged, sender_index, signed, directory, authority)?;
       return Ok((update, None));
     }
+    if let Some(signed) = authenticated_data.strip_prefix(CALENDAR_PROTECTION_AAD_MAGIC) {
+      let update =
+        self.authorize_calendar_protection_change(staged, sender_index, signed, directory, authority)?;
+      return Ok((update, None));
+    }
     // In a strict channel the server's word about guests decides nothing: who signed matters, not
     // who committed, and guests hold no signed role (e2ee.md §4.6.2).
     let is_strict = self.is_strict();
@@ -1155,6 +1214,7 @@ impl ConversationGroup {
         maybe_committer: None,
         maybe_properties_change: None,
         maybe_strict_roles_change: None,
+        maybe_calendar_protection_change: None,
       };
       return Ok((update, Some(verified.request().request_id())));
     }
@@ -1195,6 +1255,7 @@ impl ConversationGroup {
       maybe_committer: None,
       maybe_properties_change: None,
       maybe_strict_roles_change: None,
+      maybe_calendar_protection_change: None,
     };
     Ok((update, None))
   }
@@ -1261,6 +1322,72 @@ impl ConversationGroup {
       maybe_properties_change: Some(Box::new(signed)),
       ..MembershipUpdate::default()
     })
+  }
+
+  /// A team calendar's protection change (docs/calendar.md §5.1): one group context extensions
+  /// proposal and nothing else (its path leaf keeps its identity), a change
+  /// [`Self::judge_calendar_protection_change`] accepts, and the new context is the current one
+  /// with exactly that entry set.
+  fn authorize_calendar_protection_change(
+    &self,
+    staged: &StagedCommit,
+    sender_index: LeafNodeIndex,
+    signed: &[u8],
+    directory: &impl IdentityDirectory,
+    authority: &impl MembershipAuthority,
+  ) -> Result<MembershipUpdate, MlsError> {
+    let mut proposals = 0usize;
+    for queued in staged.queued_proposals() {
+      if !matches!(queued.proposal(), Proposal::GroupContextExtensions(_)) {
+        return Err(MlsError::UnsupportedProposal);
+      }
+      if !matches!(queued.sender(), Sender::Member(_)) {
+        return Err(MlsError::ExternalSender);
+      }
+      proposals += 1;
+    }
+    if proposals != 1 {
+      return Err(MlsError::ContextChangeMismatch);
+    }
+    if let Some(leaf) = staged.update_path_leaf_node() {
+      self.verify_same_identity(sender_index, leaf, directory)?;
+    }
+    let signed = SignedTeamProtectionChange::from_bytes(signed)?;
+    let changed = self.judge_calendar_protection_change(&signed, directory, authority)?;
+    let expected = with_calendar_protections(self.group.extensions(), changed.to_bytes()?)?;
+    if staged.group_context().extensions() != &expected {
+      return Err(MlsError::ContextChangeMismatch);
+    }
+    Ok(MembershipUpdate {
+      maybe_calendar_protection_change: Some(Box::new(signed)),
+      ..MembershipUpdate::default()
+    })
+  }
+
+  /// The protections after `signed`, if this group may take it: a space's members group (by its
+  /// anchor), the next counter of an actual switch signed recently, its signer verified and a
+  /// space admin by the signed roster, and the signed instance policy allowing the new protection.
+  fn judge_calendar_protection_change(
+    &self,
+    signed: &SignedTeamProtectionChange,
+    directory: &impl IdentityDirectory,
+    authority: &impl MembershipAuthority,
+  ) -> Result<TeamCalendarProtections, MlsError> {
+    let space_id = match self.current_anchor()?.founding().kind {
+      AnchorKind::SpaceMembers { space_id } => space_id,
+      AnchorKind::Channel | AnchorKind::MeetingChat { .. } => return Err(MlsError::NotSpaceMembers),
+    };
+    let change = signed.unverified();
+    let current = self.calendar_protections()?;
+    current.check_change(change, self.conversation_id, space_id, self.epoch())?;
+    let signer = signed.verify(directory)?.user_id();
+    let is_allowed = authority
+      .calendar_caldav()
+      .is_some_and(|policy| policy.allows(change.protection, true));
+    if authority.space_admin(signer, space_id) != Standing::Confirmed || !is_allowed {
+      return Err(MlsError::CalendarProtectionRefused(signer));
+    }
+    Ok(current.with_change(change))
   }
 
   /// The anchor of the current context, parsed; a group without one has nothing to change.
@@ -1469,11 +1596,11 @@ impl ConversationGroup {
     if maybe_current.is_none()
       && let Some(bytes) = self.anchor_bytes()
     {
-      // Only a meeting chat's anchor keeps strict out; DMs and the notes have no anchor and are
-      // the app's to keep out.
-      let is_meeting_chat = ChannelAnchor::from_bytes(bytes, DEFAULT_MAX_ANCHOR_BYTES)
-        .is_ok_and(|anchor| matches!(anchor.founding().kind, AnchorKind::MeetingChat { .. }));
-      if is_meeting_chat {
+      // A meeting chat's or a space members group's anchor keeps strict out; DMs and the notes
+      // have no anchor and are the app's to keep out.
+      let is_not_channel = ChannelAnchor::from_bytes(bytes, DEFAULT_MAX_ANCHOR_BYTES)
+        .is_ok_and(|anchor| !matches!(anchor.founding().kind, AnchorKind::Channel));
+      if is_not_channel {
         return Err(StrictRolesError::NotAChannel.into());
       }
     }
@@ -1599,6 +1726,7 @@ impl ConversationGroup {
       maybe_committer: None,
       maybe_properties_change: None,
       maybe_strict_roles_change: None,
+      maybe_calendar_protection_change: None,
     })
   }
 
@@ -2216,6 +2344,32 @@ fn with_anchor(
     return Err(MlsError::NotAnchored);
   }
   Extensions::from_vec(replaced).map_err(|error| MlsError::openmls("anchor extension", error))
+}
+
+/// `extensions` with the calendar protections set to `protections`: replaced in place, or appended
+/// when the group has none yet; every other extension byte for byte and in its place.
+fn with_calendar_protections(
+  extensions: &Extensions<GroupContext>,
+  protections: Vec<u8>,
+) -> Result<Extensions<GroupContext>, MlsError> {
+  let mut protections = Some(protections);
+  let mut replaced: Vec<Extension> = extensions
+    .iter()
+    .map(|extension| match extension {
+      Extension::Unknown(CALENDAR_PROTECTIONS_EXTENSION_TYPE, _) => Extension::Unknown(
+        CALENDAR_PROTECTIONS_EXTENSION_TYPE,
+        UnknownExtension(protections.take().unwrap_or_default()),
+      ),
+      other => other.clone(),
+    })
+    .collect();
+  if let Some(added) = protections {
+    replaced.push(Extension::Unknown(
+      CALENDAR_PROTECTIONS_EXTENSION_TYPE,
+      UnknownExtension(added),
+    ));
+  }
+  Extensions::from_vec(replaced).map_err(|error| MlsError::openmls("calendar protections extension", error))
 }
 
 /// Whether the tree in a group information holds a leaf with this signature key. Read as it comes,
