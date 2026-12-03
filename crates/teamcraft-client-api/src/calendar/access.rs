@@ -654,6 +654,8 @@ mod tests {
       failed_writes: 0,
       is_waiting_for_access: false,
       maybe_protection_notice: None,
+      edit_rule: teamcraft_proto::CalendarEditRule::Everyone,
+      maybe_readable_by: None,
     }
   }
 }

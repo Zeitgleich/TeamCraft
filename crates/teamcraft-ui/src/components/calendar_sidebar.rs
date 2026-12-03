@@ -340,9 +340,9 @@ fn RowMenu(
   let is_switcher = calendar.with_value(|calendar| {
     calendar.protection != ProtectionView::Encrypted
       && calendar
-        .maybe_protection_notice
+        .maybe_readable_by
         .as_ref()
-        .is_some_and(|notice| notice.is_readable && notice.maybe_changed_by == Some(me))
+        .is_some_and(|readable_by| readable_by.user == me)
   });
   // "Keep private" (docs/calendar.md §6.3): left out of the busy times colleagues see.
   let is_private = move || {
