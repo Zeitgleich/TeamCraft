@@ -364,7 +364,7 @@ conflict merge, reminder planning. The shells only draw and schedule what the co
   2026") as a date picker, the view switch (day, work week, week, month, agenda; remembered per
   device), and on the right "Join with a link or code", "Meet now" and the primary **New meeting**
   with "New event" next to it (§6.1).
-- **Grid:** working hours shown first (from the user's settings, default 08:00–18:00) and scrolled to
+- **Grid:** working hours shown first (from the user's settings, §10.4) and scrolled to
   the current time; a line marks now; today's column is highlighted. Dragging over empty time (or
   a double click, or Enter on a focused slot) opens a short form with title, time, calendar and
   "Make it a meeting"; "More" opens the full editor. Events are coloured by calendar; a meeting
@@ -383,18 +383,18 @@ the meeting form of today, its dialogs and settings panes, their spacing, type a
 the app's usual dialog is decided in the design issue. The table is the content and its order, not
 a visual spec:
 
-| Row            | Content                                                                                                   |
-|----------------|-----------------------------------------------------------------------------------------------------------|
-| Header         | "New meeting" / "New event" (or the title when editing), **Save** (primary) and **Close** on the right    |
-| Time zone      | A quiet line above the form: "Time zone: Europe/Berlin (UTC+01:00)", a menu to change it for this event   |
-| Title          | Focused on open                                                                                           |
-| Calendar       | Picker of personal and team calendars, with their colour                                                  |
-| Invitees       | "Name, space or e-mail address" (§6.2); hidden for a plain event until "Invite people" is chosen          |
-| Time           | Start date, start time → end date, end time, the duration as text ("30 min"), the all-day switch          |
-| Repeat         | A menu: does not repeat, every weekday (Mon–Fri), daily, weekly, monthly, yearly, custom…                 |
-| Online meeting | Switch (on for "New meeting"), with lobby and co-hosts under "More options"                               |
-| Location       | Free text                                                                                                 |
-| Description    | Formatting toolbar (bold, italic, strike, lists, quote, link, code) over the text, Markdown like messages |
+| Row            | Content                                                                                                           |
+|----------------|-------------------------------------------------------------------------------------------------------------------|
+| Header         | "New meeting" / "New event" (or the title when editing), **Save** (primary) and **Close** on the right            |
+| Time zone      | A quiet line above the form: "Time zone: Europe/Berlin (UTC+01:00)", a menu to change it for this event           |
+| Title          | Focused on open                                                                                                   |
+| Calendar       | Picker of personal and team calendars, with their colour                                                          |
+| Invitees       | "Name, space or e-mail address" (§6.2); hidden for a plain event until "Invite people" is chosen                  |
+| Time           | Start date, start time → end date, end time, the duration as text ("30 min"), the all-day switch                  |
+| Repeat         | A menu: does not repeat, every working day (the user's work days, §10.4), daily, weekly, monthly, yearly, custom… |
+| Online meeting | Switch (on for "New meeting"), with lobby and co-hosts under "More options"                                       |
+| Location       | Free text                                                                                                         |
+| Description    | Formatting toolbar (bold, italic, strike, lists, quote, link, code) over the text, Markdown like messages         |
 
 The start time defaults to the next half hour, the length to the user's default (30 min); moving the
 start moves the end with it, keeping the length. Quick create from the grid (§10.1) opens this
@@ -425,6 +425,28 @@ and the notetaker. Close with unsaved changes asks first.
 - The zone database ships with the app (`chrono-tz` or CalCraft's choice); iCalendar `VTIMEZONE`
   blocks from external tools are mapped to IANA names where they match and kept otherwise.
 - Views show the user's current device zone; an optional second zone column on desktop.
+
+### 10.4 Personal calendar settings
+
+Per user, synced to all the user's devices as settings in the key bag's account data (e2ee.md §6.4,
+settings rule), so the server doesn't learn them:
+
+| Setting                  | Default                                     | Used by                                                                    |
+|--------------------------|---------------------------------------------|----------------------------------------------------------------------------|
+| Work days                | Monday to Friday                            | Work week view, the "every working day" repeat preset, shading of off days |
+| Working hours            | 08:00–18:00                                 | First visible hours of the day and week views, shading outside them        |
+| First day of the week    | From the language and region (Monday in DE) | Week and month views, date pickers                                         |
+| Default length           | 30 min                                      | New events and meetings                                                    |
+| Default reminder         | 10 min before (meetings: as today, 5 min)   | New events                                                                 |
+| Calendars shown, colours | All shown, colour per calendar              | Calendar list (§10.1)                                                      |
+| Second time zone         | None                                        | Week and day views on desktop                                              |
+
+- The "every working day" preset is stored as an explicit rule (`BYDAY=MO,TU,WE,TH,FR` for the
+  default), so invitees and CalDAV tools see the same days whatever their own setting is; changing
+  the setting later doesn't move existing series.
+- Work days and hours are not published to the server by default. With free/busy on (§6.3), "Find a
+  time" may later grey out times outside other people's working hours; that would publish them as
+  part of the busy records and is a decision for the free/busy issue.
 
 ## 11. Robustness (robustness.md checklist)
 
