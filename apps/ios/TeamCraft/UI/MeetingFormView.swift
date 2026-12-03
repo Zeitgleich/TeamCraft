@@ -16,7 +16,7 @@ extension MeetingFormProblem {
     case .missingTitle: return .title
     case .startInThePast: return .start
     case .invalidDuration: return .length
-    case .invalidEmail, .externalsBesideSpace: return .externals
+    case .invalidEmail: return .externals
     case .invalidInterval: return .interval
     case .noWeekday, .startOffWeekdays: return .weekdays
     case .invalidCount: return .count

@@ -119,7 +119,7 @@ fun CalendarDrawer(
         HorizontalDivider(Modifier.padding(vertical = Spacing.s))
         GroupTitle(stringResource(R.string.calendar_list_whole_team))
         wholeTeam.forEach { calendar ->
-          CalendarRow(calendar, calendarName(calendar, defaultName), maybeSettings, change, onColor = { maybeColoring = it }, onConfirm = { maybeConfirming = it }, onNotify = notify, userNames = userNames)
+          CalendarRow(calendar, calendarName(calendar, defaultName), maybeSettings, change, onColor = { maybeColoring = it }, onConfirm = { maybeConfirming = it }, actions = rowActions, userNames = userNames)
         }
       }
       team.groupBy { it.scope.maybeSpaceId.orEmpty() }.forEach { (spaceId, inSpace) ->
