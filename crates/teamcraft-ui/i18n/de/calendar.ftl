@@ -7,7 +7,6 @@ rail-calendar-tip = Deine Termine, Besprechungen und Aufgaben und die Teamkalend
 calendar-title = Kalender
 calendar-default-name = Kalender
 calendar-team-label = { $name } ({ $space })
-calendar-workspace-label = { $name } (ganzes Team)
 calendar-loading = Wird geladen …
 calendar-loading-older = Ältere Einträge werden geladen …
 

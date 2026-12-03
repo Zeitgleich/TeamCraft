@@ -288,7 +288,7 @@ fn EditorBody(
         .and_then(|id| ctx.calendar(id))
         .and_then(|calendar| match calendar.scope {
           CalendarScope::Team { space_id } => Some(space_id),
-          CalendarScope::Personal | CalendarScope::Workspace => None,
+          CalendarScope::Personal => None,
         });
       if is_new && is_meeting_now {
         chosen_space.set(maybe_space);
@@ -426,7 +426,7 @@ fn EditorBody(
             .calendar(calendar_id)
             .and_then(|calendar| match calendar.scope {
               CalendarScope::Team { space_id } => Some(space_id),
-              CalendarScope::Personal | CalendarScope::Workspace => None,
+              CalendarScope::Personal => None,
             })
         });
         let me = state.me().id;
