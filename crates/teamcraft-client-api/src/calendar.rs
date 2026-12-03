@@ -14,6 +14,7 @@ pub mod layout;
 pub mod mapping;
 pub mod merge;
 pub mod reminders;
+pub mod repeat;
 pub mod rrule;
 pub mod screen;
 pub mod settings;

@@ -7,6 +7,10 @@
 //! `CalendarCommand` JSON. What the shells schedule with the OS, the reminders, comes typed.
 
 use teamcraft_client_api::backend::ChatBackend as _;
+use teamcraft_client_api::calendar::repeat::{
+  RepeatCustom, RepeatPreset, RepeatProblem, custom_rule, preset_rule, repeat_view,
+};
+use teamcraft_client_api::calendar::settings::CalendarSettings;
 use teamcraft_client_api::calendar::view::{
   CalendarCommand, EntryDraft, EntryKindView, EntryRef, RangeQuery, ReminderView, check_draft,
 };
@@ -113,6 +117,15 @@ impl TeamCraft {
       .await
   }
 
+  /// Others' changes to team calendars the user follows ("Tell me about new and changed events",
+  /// §8; `Vec<CalendarChangeNotice>` JSON, oldest first). Post each, then dismiss it
+  /// (`DismissChangeNotice`), so another read doesn't post it again.
+  pub async fn calendar_change_notices_json(&self) -> Result<String, TeamCraftError> {
+    self
+      .read(|reads| to_json(&reads.backend()?.calendar_change_notices()))
+      .await
+  }
+
   /// Checks the editor's fields (`EntryDraft` JSON) as the core will: the problems at their fields
   /// (`Vec<DraftProblem>` JSON, empty when it saves).
   pub async fn check_calendar_draft(
@@ -158,6 +171,70 @@ impl TeamCraft {
         )
       })
       .await
+  }
+}
+
+/// The editor's repeat menu for a rule (`None`: doesn't repeat) and the user's settings
+/// (`CalendarSettings` JSON): a `RepeatView` JSON (preset, and the custom form when it fits).
+#[uniffi::export]
+pub fn calendar_repeat_json(
+  maybe_rule: Option<String>,
+  settings_json: String,
+) -> Result<String, TeamCraftError> {
+  let settings: CalendarSettings = from_json(&settings_json)?;
+  to_json(&repeat_view(maybe_rule.as_deref(), &settings.work_days()))
+}
+
+/// The rule of a menu choice (`RepeatPreset` JSON, e.g. `"every_working_day"`) as a
+/// `RepeatRuleAnswer` JSON: `{"rule": …}` (absent: doesn't repeat) or `{"problem": …}`.
+#[uniffi::export]
+pub fn calendar_preset_rule(preset_json: String, settings_json: String) -> Result<String, TeamCraftError> {
+  let preset: RepeatPreset = from_json(&preset_json)?;
+  let settings: CalendarSettings = from_json(&settings_json)?;
+  to_json(&RepeatRuleAnswer::of(preset_rule(preset, &settings.work_days())))
+}
+
+/// The rule of the custom form (`RepeatCustom` JSON) for an entry that is all-day or timed in
+/// `maybe_zone` (IANA; `None`: floating), as a `RepeatRuleAnswer` JSON.
+#[uniffi::export]
+pub fn calendar_custom_rule(
+  custom_json: String,
+  is_all_day: bool,
+  maybe_zone: Option<String>,
+) -> Result<String, TeamCraftError> {
+  let custom: RepeatCustom = from_json(&custom_json)?;
+  to_json(&RepeatRuleAnswer::of(
+    custom_rule(&custom, is_all_day, maybe_zone.as_deref()).map(Some),
+  ))
+}
+
+/// The first day of the week for the settings (`CalendarSettings` JSON) and a locale (`de-DE`):
+/// 1 Monday … 7 Sunday (ISO), for the week and month views and the date pickers.
+#[uniffi::export]
+pub fn calendar_week_start(settings_json: String, locale: String) -> Result<u8, TeamCraftError> {
+  let settings: CalendarSettings = from_json(&settings_json)?;
+  let day = settings.first_day_of_week(&locale);
+  Ok(u8::try_from(day.to_monday_one_offset()).unwrap_or(1))
+}
+
+/// A rule or why it can't be written (at the repeat field).
+#[derive(serde::Serialize)]
+struct RepeatRuleAnswer {
+  #[serde(skip_serializing_if = "Option::is_none")]
+  rule: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  problem: Option<RepeatProblem>,
+}
+
+impl RepeatRuleAnswer {
+  fn of(result: Result<Option<String>, RepeatProblem>) -> Self {
+    match result {
+      Ok(rule) => Self { rule, problem: None },
+      Err(problem) => Self {
+        rule: None,
+        problem: Some(problem),
+      },
+    }
   }
 }
 
