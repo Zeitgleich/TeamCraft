@@ -377,8 +377,11 @@ conflict merge, reminder planning. The shells only draw and schedule what the co
 
 ### 10.2 Event editor
 
-**Layout (desktop/web):** the full editor fills the calendar area (no small modal), one column of
-rows of at most about 720 px, each row led by a line icon, in this order:
+**Layout:** the editor is built from TeamCraft's own components and fits the app's existing look:
+the meeting form of today, its dialogs and settings panes, their spacing, type and controls
+(design.md). It must not look like a foreign module. Whether it is a pane in the calendar area or
+the app's usual dialog is decided in the design issue. The table is the content and its order, not
+a visual spec:
 
 | Row            | Content                                                                                                   |
 |----------------|-----------------------------------------------------------------------------------------------------------|
