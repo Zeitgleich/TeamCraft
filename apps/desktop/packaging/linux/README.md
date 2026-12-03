@@ -169,6 +169,17 @@ TEAMCRAFT_WEBKIT_RENDERER=shared-memory ./TeamCraft_amd64.AppImage
 flatpak run --env=TEAMCRAFT_WEBKIT_RENDERER=shared-memory de.zeitgleich.teamcraft
 ```
 
+Outside calls the same system showed one wrong frame, a dark flash, each time an animation that fades
+a large area ended, with either renderer (#1047): the main column's cross-fade on every switch to
+another chat, and the side panel's fade-in. A slide that only moves doesn't. On Intel under Wayland
+the page therefore skips the main column's fade and lets the side panel slide without fading
+(`motion-simple`, `apps/desktop/src/webview_motion.rs`); everything else moves as before. To pick:
+
+```sh
+TEAMCRAFT_WEBKIT_MOTION=full teamcraft-desktop      # all animations, also on Intel under Wayland
+TEAMCRAFT_WEBKIT_MOTION=simple teamcraft-desktop    # the simpler motion on any system
+```
+
 With the compatible renderer, call video comes to the window as JPEG images: WebKitGTK 2.54 kills
 its web process when asked whether WebCodecs decodes a video while the DMABUF renderer is off
 (`WebCore::setGstElementGLContext`, #824), so the app doesn't ask. Pictures cost more CPU this way.

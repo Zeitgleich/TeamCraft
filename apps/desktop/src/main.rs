@@ -51,6 +51,8 @@ mod webview_downloads;
 #[cfg(target_os = "linux")]
 mod webview_memory;
 mod webview_menu;
+#[cfg(target_os = "linux")]
+mod webview_motion;
 mod webview_recovery;
 #[cfg(target_os = "linux")]
 mod webview_renderer;
@@ -588,6 +590,12 @@ fn create_main_window(app: &tauri::AppHandle, maybe_was_visible: Option<bool>) -
   let window = match webview_menu::is_devtools_requested() {
     true => window.initialization_script(webview_menu::NATIVE_MENU_SCRIPT),
     false => window,
+  };
+  // Linux: a simpler page motion where WebKitGTK shows a wrong frame at the end of an animation.
+  #[cfg(target_os = "linux")]
+  let window = match webview_motion::init_script() {
+    Some(script) => window.initialization_script(script),
+    None => window,
   };
   // WebKit reads its memory limits only when the web context is created, with the first window.
   #[cfg(target_os = "linux")]
