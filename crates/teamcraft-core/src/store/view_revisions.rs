@@ -329,10 +329,13 @@ mod tests {
       (second.is_shared, second.conversations.as_slice()),
       (false, [busy].as_slice())
     );
+    // Nothing moved: `at` may still have grown, as other ledgers of the process hand out numbers.
+    let unchanged = revisions.moved_since(second.at);
+    assert!(unchanged.at >= second.at);
     assert_eq!(
-      revisions.moved_since(second.at),
+      unchanged,
       ViewMovesSince {
-        at: second.at,
+        at: unchanged.at,
         ..ViewMovesSince::default()
       }
     );
