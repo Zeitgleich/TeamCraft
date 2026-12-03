@@ -1793,6 +1793,30 @@ pub trait AdminBackend {
     None
   }
   fn dismiss_scim_token(&self) {}
+  /// A space's team calendars with their counts, without contents (docs/calendar.md §9.1); `None`
+  /// while loading.
+  fn admin_team_calendars(&self, _space: SpaceId) -> Option<teamcraft_proto::TeamCalendarsResponse> {
+    None
+  }
+  /// Archives or restores a team calendar; `expected_version` is the listed one.
+  fn admin_set_team_calendar_archived(
+    &self,
+    _calendar: teamcraft_proto::CalendarId,
+    _expected_version: u64,
+    _is_archived: bool,
+  ) {
+  }
+  fn admin_delete_team_calendar(&self, _calendar: teamcraft_proto::CalendarId) {}
+  /// A person's CalDAV app passwords and subscribe links, without secrets.
+  fn admin_user_calendar_access(&self, _user: UserId) -> Option<teamcraft_proto::ListCalendarAccessResponse> {
+    None
+  }
+  fn admin_revoke_user_calendar_access(&self, _user: UserId, _access: teamcraft_proto::CalendarAccessId) {}
+  /// Meetings whose organizer left and that are still ahead (docs/calendar.md §9.3).
+  fn admin_left_behind_meetings(&self) -> Option<teamcraft_proto::LeaverMeetingsResponse> {
+    None
+  }
+  fn admin_cancel_left_behind_meeting(&self, _meeting: teamcraft_proto::MeetingId) {}
   /// How many health checks are alerting (the badges of the admin console); 0 for non-admins.
   fn health_alert_count(&self) -> usize {
     0

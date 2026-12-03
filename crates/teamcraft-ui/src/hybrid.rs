@@ -2194,6 +2194,47 @@ impl<C: ChatBackend> AdminBackend for Hybrid<C> {
     }
   }
 
+  fn admin_team_calendars(&self, space: SpaceId) -> Option<teamcraft_proto::TeamCalendarsResponse> {
+    self.maybe_admin.as_ref().and_then(|admin| admin.team_calendars(space))
+  }
+
+  fn admin_set_team_calendar_archived(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    expected_version: u64,
+    is_archived: bool,
+  ) {
+    if let Some(admin) = &self.maybe_admin {
+      admin.set_team_calendar_archived(calendar, expected_version, is_archived);
+    }
+  }
+
+  fn admin_delete_team_calendar(&self, calendar: teamcraft_proto::CalendarId) {
+    if let Some(admin) = &self.maybe_admin {
+      admin.delete_team_calendar(calendar);
+    }
+  }
+
+  fn admin_user_calendar_access(&self, user: UserId) -> Option<teamcraft_proto::ListCalendarAccessResponse> {
+    self.maybe_admin.as_ref().and_then(|admin| admin.user_calendar_access(user))
+  }
+
+  fn admin_revoke_user_calendar_access(&self, user: UserId, access: teamcraft_proto::CalendarAccessId) {
+    if let Some(admin) = &self.maybe_admin {
+      admin.revoke_user_calendar_access(user, access);
+    }
+  }
+
+  fn admin_left_behind_meetings(&self) -> Option<teamcraft_proto::LeaverMeetingsResponse> {
+    self.maybe_admin.as_ref().and_then(AdminLive::left_behind_meetings)
+  }
+
+  fn admin_cancel_left_behind_meeting(&self, meeting: teamcraft_proto::MeetingId) {
+    if let Some(admin) = &self.maybe_admin {
+      admin.cancel_left_behind_meeting(meeting);
+    }
+  }
+
   fn revealed_scim_token(
     &self,
   ) -> Option<(teamcraft_proto::ScimClientId, teamcraft_proto::WebhookSecretText)> {

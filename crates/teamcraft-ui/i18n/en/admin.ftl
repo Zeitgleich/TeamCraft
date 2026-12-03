@@ -32,6 +32,8 @@ admin-nav-announcement = Announcement
 admin-nav-announcement-keywords = banner maintenance news message to everybody
 admin-nav-retention = Retention
 admin-nav-retention-keywords = keep delete days messages legal hold storage
+admin-nav-calendars = Calendars
+admin-nav-calendars-keywords = calendar team caldav free busy subscribe link retention app password meetings leavers
 admin-nav-security = Security policy
 admin-nav-security-keywords = owners signatures signing recovery guests policy two-factor
 admin-nav-audit = Audit log
@@ -843,6 +845,12 @@ audit-calendar-settings-changed = Calendar settings changed
 audit-settings-changed = Instance settings changed
 audit-call-recording-started = Call recording started
 audit-call-recording-stopped = Call recording stopped
+audit-team-calendar-created = Team calendar created
+audit-team-calendar-deleted = Team calendar deleted
+audit-team-calendar-protection-changed = Team calendar protection changed
+audit-calendar-access-created = CalDAV access created
+audit-calendar-access-revoked = CalDAV access revoked
+audit-left-behind-meeting-cancelled = Meeting of a former member cancelled
 # Detail of an audit entry: devices in the call when the recording started.
 audit-detail-recording-started = { $count ->
     [one] 1 device in the call
@@ -1588,3 +1596,80 @@ admin-attention-join-requests = { $count ->
     [one] An admin asks to join one of your private channels.
    *[other] { $count } admins ask to join your private channels.
 }
+
+## Administration > Calendars (docs/calendar.md §9)
+admin-calendars-title = Calendars
+admin-calendars-subtitle = The calendar rules, team calendars, CalDAV access and meetings of people who left. Nobody here reads an entry.
+admin-calendars-policy = Calendar rules
+admin-calendars-caldav = CalDAV access
+admin-calendars-caldav-allowed = Personal and team calendars
+admin-calendars-caldav-team-calendars-only = Team calendars only
+admin-calendars-caldav-forbidden = Not allowed
+admin-calendars-caldav-consequence = A calendar reached over CalDAV is readable by the server. Each one is switched by its own signed decision.
+admin-calendars-free-busy = Busy times for scheduling
+admin-calendars-free-busy-published = Shown to colleagues
+admin-calendars-free-busy-off = Not shown
+admin-calendars-free-busy-consequence = Colleagues see when somebody is busy, never what they do.
+admin-calendars-links = Subscribe links
+admin-calendars-links-forbidden = Not allowed
+admin-calendars-links-allowed = Allowed
+admin-calendars-links-consequence = Anyone who has a subscribe link reads that calendar. Links stop working when they are revoked.
+admin-calendars-retention = Keep calendar entries
+admin-calendars-retention-hint = Entries that ended longer ago are deleted by the apps of each calendar's owner or space admins. Repeating entries and open tasks stay. A legal hold keeps everything.
+admin-calendars-retention-keep = Always
+admin-calendars-retention-after = Delete entries that ended more than
+admin-calendars-retention-months-label = Months
+admin-calendars-retention-unit = { $count ->
+    [one] month ago
+   *[other] months ago
+}
+admin-calendars-retention-range = Enter a whole number of months from 1 to { $max }.
+admin-calendars-team = Team calendars
+admin-calendars-team-hint = Every member of the space who isn't a guest reads and writes them. Space admins rename them in the calendar.
+admin-calendars-space = Space
+admin-calendars-no-spaces = There are no spaces yet.
+admin-calendars-loading = Loading…
+admin-calendars-team-empty = This space has no team calendars.
+admin-calendars-readable = Readable by the server (CalDAV)
+admin-calendars-encrypted = End-to-end encrypted
+admin-calendars-archived = Archived
+admin-calendars-members = { $count ->
+    [one] { $count } member
+   *[other] { $count } members
+}
+admin-calendars-entries = { $count ->
+    [one] { $count } entry
+   *[other] { $count } entries
+}
+admin-calendars-changed = changed { $when }
+admin-calendars-archive = Archive
+admin-calendars-restore = Restore
+admin-calendars-delete = Delete…
+admin-calendars-delete-question = { $count ->
+    [one] Delete the calendar and its entry for all members?
+   *[other] Delete the calendar and its { $count } entries for all members?
+}
+admin-calendars-delete-yes = Delete calendar
+admin-calendars-left-behind = Meetings of people who left
+admin-calendars-left-behind-hint = Their organizer's account is deactivated. Cancel a meeting here; the invitees are told. To keep it, plan it again yourself.
+admin-calendars-left-behind-empty = No meeting is waiting for somebody to take care of it.
+admin-calendars-organizer = Organized by { $name }
+admin-calendars-series-since = repeats since { $date }
+admin-calendars-cancel-meeting = Cancel meeting…
+admin-calendars-cancel-meeting-question = Cancel the meeting for everyone invited?
+admin-calendars-cancel-meeting-yes = Cancel meeting
+admin-calendars-access = CalDAV access of a person
+admin-calendars-access-hint = App passwords and subscribe links a person made for calendar apps. Revoking one stops it at once.
+admin-calendars-access-person = Find a person
+admin-calendars-access-empty = This person has no app passwords or subscribe links.
+admin-calendars-access-password = App password
+admin-calendars-access-link = Subscribe link
+admin-calendars-access-calendars = { $count ->
+    [one] { $count } calendar
+   *[other] { $count } calendars
+}
+admin-calendars-access-last-used = last used { $when }
+admin-calendars-access-never-used = never used
+admin-calendars-access-revoke = Revoke…
+admin-calendars-access-revoke-question = Revoke it? Calendar apps using it lose access at once.
+admin-calendars-access-revoke-yes = Revoke

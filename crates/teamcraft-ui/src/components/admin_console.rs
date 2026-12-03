@@ -17,6 +17,7 @@ use crate::components::admin_notetaker::NotetakerSection;
 use crate::components::admin_people::PeopleSection;
 use crate::components::admin_permissions::PermissionsSection;
 use crate::components::admin_retention::RetentionSection;
+use crate::components::admin_calendars::CalendarsSection;
 use crate::components::admin_save::refusal_text;
 use crate::components::admin_security::SecuritySection;
 use crate::components::admin_settings::SettingsSection;
@@ -90,6 +91,7 @@ pub fn AdminConsole(section: AdminSection) -> impl IntoView {
           AdminSection::Health => view! { <HealthSection /> }.into_any(),
           AdminSection::Instance => view! { <InstanceSection /> }.into_any(),
           AdminSection::Retention => view! { <RetentionSection /> }.into_any(),
+          AdminSection::Calendars => view! { <CalendarsSection /> }.into_any(),
           AdminSection::Updates => view! { <UpdatesPolicySection /> }.into_any(),
           AdminSection::Integrations => view! { <IntegrationsSection /> }.into_any(),
           AdminSection::Webhooks => view! { <WebhooksSection /> }.into_any(),
@@ -407,6 +409,7 @@ fn section_icon(section: AdminSection) -> IconName {
     AdminSection::Channels => IconName::Layers,
     AdminSection::Announcement => IconName::Bell,
     AdminSection::Retention => IconName::Clock,
+    AdminSection::Calendars => IconName::Calendar,
     AdminSection::Security => IconName::Key,
     AdminSection::Audit => IconName::List,
     AdminSection::Import => IconName::Download,

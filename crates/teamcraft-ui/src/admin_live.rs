@@ -44,6 +44,9 @@ use crate::model::{
 };
 use crate::server_backend::hue_from_seed;
 
+#[path = "admin_live_calendars.rs"]
+mod calendars;
+
 const REFRESH_DELAY: Duration = Duration::from_millis(500);
 const HEALTH_PATH: &str = "/api/v1/admin/health";
 const OIDC_SYNC_PATH: &str = "/api/v1/admin/oidc-sync";
@@ -175,6 +178,8 @@ pub struct AdminData {
   has_asked_scim_clients: bool,
   /// The token of the SCIM client just added or rotated, until the admin dismisses it.
   revealed_scim_token: Option<(teamcraft_proto::ScimClientId, teamcraft_proto::WebhookSecretText)>,
+  /// Calendar administration (docs/calendar.md §9.1), read when the page asks.
+  calendars: calendars::CalendarAdminCache,
   runtime: Option<RuntimeSettingsResponse>,
   last_test: Option<(SettingsTestKind, SettingsTestResponse)>,
   /// `data:` URLs of brand images by `{brand}/{slot}`; loaded when the editor shows them.
@@ -1866,6 +1871,18 @@ impl AdminLive {
         .fetch::<teamcraft_proto::ScimClientsResponse>(&path, &mut errors)
         .await
         .map(|clients| Box::new(move |data: &mut AdminData| data.scim_clients = Some(clients)) as Store),
+      Loaded::TeamCalendars(space) => self
+        .fetch::<teamcraft_proto::TeamCalendarsResponse>(&path, &mut errors)
+        .await
+        .map(|list| Box::new(move |data: &mut AdminData| data.calendars.store_team_calendars(space, list)) as Store),
+      Loaded::UserCalendarAccess(user) => self
+        .fetch::<teamcraft_proto::ListCalendarAccessResponse>(&path, &mut errors)
+        .await
+        .map(|list| Box::new(move |data: &mut AdminData| data.calendars.store_user_access(user, list)) as Store),
+      Loaded::LeftBehindMeetings => self
+        .fetch::<teamcraft_proto::LeaverMeetingsResponse>(&path, &mut errors)
+        .await
+        .map(|list| Box::new(move |data: &mut AdminData| data.calendars.store_left_behind(list)) as Store),
       Loaded::WebhookDeliveries(id) => self
         .fetch::<teamcraft_proto::WebhookDeliveriesResponse>(&path, &mut errors)
         .await
@@ -2432,6 +2449,8 @@ pub enum Stored {
   ScimClients {
     has_token: bool,
   },
+  /// A team calendar, a CalDAV token or a left-behind meeting changed: the lists are read again.
+  Calendars,
 }
 
 /// What on-demand data a load is for.
@@ -2445,6 +2464,9 @@ pub enum Loaded {
   WebhookDeliveries(teamcraft_proto::WebhookId),
   GroupMappings,
   ScimClients,
+  TeamCalendars(SpaceId),
+  UserCalendarAccess(UserId),
+  LeftBehindMeetings,
 }
 
 /// Stores a loaded value in the cache.
@@ -2497,6 +2519,7 @@ impl Stored {
           data.revealed_scim_token = Some((answer.client.id, answer.token));
         }
       },
+      Self::Calendars => data.calendars.clear(),
     }
     Ok(())
   }
@@ -2584,6 +2607,8 @@ impl Reads {
       | AdminSection::Integrations
       | AdminSection::Webhooks
       | AdminSection::Notetaker => Self::POLICY,
+      // The policy's calendar rules; spaces and people by name for the pickers.
+      AdminSection::Calendars => Self::POLICY | Self::SPACES | Self::USERS,
     }
   }
 }
@@ -3091,6 +3116,12 @@ pub fn action_from_wire(action: &str) -> AuditAction {
     "settings_updated" | "settings_reset" => AuditAction::SettingsChanged,
     "call_recording_started" => AuditAction::CallRecordingStarted,
     "call_recording_stopped" => AuditAction::CallRecordingStopped,
+    "team_calendar_created" => AuditAction::TeamCalendarCreated,
+    "team_calendar_deleted" => AuditAction::TeamCalendarDeleted,
+    "team_calendar_protection_changed" => AuditAction::TeamCalendarProtectionChanged,
+    "calendar_access_created" => AuditAction::CalendarAccessCreated,
+    "calendar_access_revoked" => AuditAction::CalendarAccessRevoked,
+    "left_behind_meeting_cancelled" => AuditAction::LeftBehindMeetingCancelled,
     _ => AuditAction::Other,
   }
 }

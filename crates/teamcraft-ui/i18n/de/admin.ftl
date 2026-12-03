@@ -32,6 +32,8 @@ admin-nav-announcement = Ankündigung
 admin-nav-announcement-keywords = banner wartung neuigkeiten nachricht an alle
 admin-nav-retention = Aufbewahrung
 admin-nav-retention-keywords = behalten löschen tage nachrichten legal hold speicher
+admin-nav-calendars = Kalender
+admin-nav-calendars-keywords = kalender team caldav frei belegt abonnieren link aufbewahrung app-passwort besprechungen ausgeschiedene
 admin-nav-security = Sicherheitsrichtlinie
 admin-nav-security-keywords = besitzer signaturen signieren wiederherstellung gäste richtlinie zwei-faktor
 admin-nav-audit = Audit-Protokoll
@@ -843,6 +845,12 @@ audit-calendar-settings-changed = Kalender-Einstellungen geändert
 audit-settings-changed = Instanzeinstellungen geändert
 audit-call-recording-started = Anrufaufzeichnung gestartet
 audit-call-recording-stopped = Anrufaufzeichnung beendet
+audit-team-calendar-created = Teamkalender erstellt
+audit-team-calendar-deleted = Teamkalender gelöscht
+audit-team-calendar-protection-changed = Schutz eines Teamkalenders geändert
+audit-calendar-access-created = CalDAV-Zugang erstellt
+audit-calendar-access-revoked = CalDAV-Zugang widerrufen
+audit-left-behind-meeting-cancelled = Besprechung eines ausgeschiedenen Mitglieds abgesagt
 # Detail of an audit entry: devices in the call when the recording started.
 audit-detail-recording-started = { $count ->
     [one] 1 Gerät im Anruf
@@ -1588,3 +1596,80 @@ admin-attention-join-requests = { $count ->
     [one] Ein Admin bittet, einem deiner privaten Kanäle beizutreten.
    *[other] { $count } Admins bitten, deinen privaten Kanälen beizutreten.
 }
+
+## Administration > Kalender (docs/calendar.md §9)
+admin-calendars-title = Kalender
+admin-calendars-subtitle = Die Kalenderregeln, Teamkalender, CalDAV-Zugänge und Besprechungen ausgeschiedener Personen. Hier liest niemand einen Eintrag.
+admin-calendars-policy = Kalenderregeln
+admin-calendars-caldav = CalDAV-Zugriff
+admin-calendars-caldav-allowed = Persönliche und Teamkalender
+admin-calendars-caldav-team-calendars-only = Nur Teamkalender
+admin-calendars-caldav-forbidden = Nicht erlaubt
+admin-calendars-caldav-consequence = Ein über CalDAV erreichbarer Kalender ist für den Server lesbar. Jeder wird durch eine eigene signierte Entscheidung umgestellt.
+admin-calendars-free-busy = Belegte Zeiten für die Terminplanung
+admin-calendars-free-busy-published = Für Kolleginnen und Kollegen sichtbar
+admin-calendars-free-busy-off = Nicht sichtbar
+admin-calendars-free-busy-consequence = Kolleginnen und Kollegen sehen, wann jemand belegt ist, nie was.
+admin-calendars-links = Abonnement-Links
+admin-calendars-links-forbidden = Nicht erlaubt
+admin-calendars-links-allowed = Erlaubt
+admin-calendars-links-consequence = Wer einen Abonnement-Link hat, liest diesen Kalender. Widerrufene Links funktionieren nicht mehr.
+admin-calendars-retention = Kalendereinträge aufbewahren
+admin-calendars-retention-hint = Länger beendete Einträge löschen die Apps der Kalenderinhaber oder Space-Admins. Wiederkehrende Einträge und offene Aufgaben bleiben. Eine Aufbewahrungspflicht (Legal Hold) behält alles.
+admin-calendars-retention-keep = Immer
+admin-calendars-retention-after = Einträge löschen, die beendet sind seit mehr als
+admin-calendars-retention-months-label = Monate
+admin-calendars-retention-unit = { $count ->
+    [one] Monat
+   *[other] Monaten
+}
+admin-calendars-retention-range = Gib eine ganze Zahl von Monaten zwischen 1 und { $max } ein.
+admin-calendars-team = Teamkalender
+admin-calendars-team-hint = Alle Mitglieder des Space, die keine Gäste sind, lesen und schreiben sie. Space-Admins benennen sie im Kalender um.
+admin-calendars-space = Space
+admin-calendars-no-spaces = Es gibt noch keine Spaces.
+admin-calendars-loading = Wird geladen…
+admin-calendars-team-empty = Dieser Space hat keine Teamkalender.
+admin-calendars-readable = Für den Server lesbar (CalDAV)
+admin-calendars-encrypted = Ende-zu-Ende-verschlüsselt
+admin-calendars-archived = Archiviert
+admin-calendars-members = { $count ->
+    [one] { $count } Mitglied
+   *[other] { $count } Mitglieder
+}
+admin-calendars-entries = { $count ->
+    [one] { $count } Eintrag
+   *[other] { $count } Einträge
+}
+admin-calendars-changed = geändert { $when }
+admin-calendars-archive = Archivieren
+admin-calendars-restore = Wiederherstellen
+admin-calendars-delete = Löschen…
+admin-calendars-delete-question = { $count ->
+    [one] Den Kalender und seinen Eintrag für alle Mitglieder löschen?
+   *[other] Den Kalender und seine { $count } Einträge für alle Mitglieder löschen?
+}
+admin-calendars-delete-yes = Kalender löschen
+admin-calendars-left-behind = Besprechungen ausgeschiedener Personen
+admin-calendars-left-behind-hint = Das Konto der organisierenden Person ist deaktiviert. Sage eine Besprechung hier ab; die Eingeladenen werden benachrichtigt. Soll sie stattfinden, plane sie selbst neu.
+admin-calendars-left-behind-empty = Keine Besprechung wartet darauf, dass sich jemand darum kümmert.
+admin-calendars-organizer = Organisiert von { $name }
+admin-calendars-series-since = wiederholt sich seit { $date }
+admin-calendars-cancel-meeting = Besprechung absagen…
+admin-calendars-cancel-meeting-question = Die Besprechung für alle Eingeladenen absagen?
+admin-calendars-cancel-meeting-yes = Besprechung absagen
+admin-calendars-access = CalDAV-Zugänge einer Person
+admin-calendars-access-hint = App-Passwörter und Abonnement-Links, die eine Person für Kalender-Apps erstellt hat. Ein Widerruf wirkt sofort.
+admin-calendars-access-person = Person suchen
+admin-calendars-access-empty = Diese Person hat keine App-Passwörter oder Abonnement-Links.
+admin-calendars-access-password = App-Passwort
+admin-calendars-access-link = Abonnement-Link
+admin-calendars-access-calendars = { $count ->
+    [one] { $count } Kalender
+   *[other] { $count } Kalender
+}
+admin-calendars-access-last-used = zuletzt verwendet { $when }
+admin-calendars-access-never-used = nie verwendet
+admin-calendars-access-revoke = Widerrufen…
+admin-calendars-access-revoke-question = Widerrufen? Kalender-Apps, die ihn nutzen, verlieren sofort den Zugriff.
+admin-calendars-access-revoke-yes = Widerrufen

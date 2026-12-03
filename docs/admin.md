@@ -1495,6 +1495,29 @@ whom: e2ee.md §8.4.
 - **Calls stay end-to-end encrypted** on either path, with the same DAVE keys; the policy is about
   addresses, not about content.
 
+### 3.17 Calendars (issue #2555)
+
+Administration > **Calendars** (docs/calendar.md §9.4). Metadata only: nobody reads an entry here.
+
+| Part                        | What                                                                                                                                    | Who                                             |
+|-----------------------------|-----------------------------------------------------------------------------------------------------------------------------------------|-------------------------------------------------|
+| Calendar rules              | Signed policy: CalDAV (`calendar_caldav`), busy times (`calendar_free_busy`), subscribe links, retention (`calendar_retention`, months) | Owners sign, admins see                         |
+| Team calendars              | Per space: name, members, entries, protection, last change; archive, restore, delete (`GET /spaces/{id}/team-calendars`)                | Server admins; the endpoint space admins        |
+| Meetings of people who left | Scheduled meetings ahead whose organizer is deactivated; cancel (`GET /meetings/left-behind`, `POST /meetings/{id}/cancel-left-behind`) | Server admins; space admins and co-hosts by API |
+| CalDAV access of a person   | App passwords and subscribe links: name, kind, calendars, last use; revoke (`/admin/users/{id}/calendar-access`)                        | Server admins                                   |
+
+- **Retention** is done by the apps that manage a calendar, with signed deletions, once a day: the
+  server can't see when an encrypted entry ended. A legal hold keeps a calendar (its space's members
+  group held, or its owner held with scope `all`): the apps skip it, the server refuses to delete it.
+- **Limits** (calendars per user and per space, entries per calendar, entry size, how long deletions
+  are reported) stay under Settings > Limits.
+- **Deleting an account** deletes its personal calendars unless a legal hold keeps the person.
+- **Audit entries:** `team_calendar_created`, `team_calendar_deleted`, `team_calendar_protection_changed`,
+  `calendar_access_created`, `calendar_access_revoked` (with `by_admin` when an admin revoked) and
+  `left_behind_meeting_cancelled`.
+- Space admins rename and recolour team calendars in the calendar area, where their app signs the
+  calendar's anchor (e2ee.md §4.15); the console doesn't offer it for that reason.
+
 ## 4. Audit log
 
 Every admin action, recovery, device change and role change is logged with actor, target and time.

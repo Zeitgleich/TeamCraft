@@ -10,6 +10,7 @@ pub mod admin_backgrounds;
 pub mod admin_brand_mail;
 pub mod admin_brands;
 pub mod admin_calendar;
+pub mod admin_calendars;
 pub mod admin_channels;
 pub mod admin_console;
 pub mod admin_emoji;

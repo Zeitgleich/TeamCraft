@@ -575,6 +575,78 @@ answer path and server-blind reminders, and they lose server-side start notices.
   admins' devices in the group remove them by themselves (§5.2 "As built"); until then the person still
   gets the team calendars' new keys, and the space's member list says "removal pending".
 
+### 9.4 As built (C4)
+
+**Console.** Administration > Calendars (`AdminSection::Calendars`, admin.md §3.17), server admins:
+
+- The calendar rules of the signed policy, signed by an owner like the rest of it:
+  `calendar_caldav` (A2a), `calendar_free_busy` (`published` default | `off`; an app that doesn't
+  know the value publishes nothing; enforced by the busy records of #2553), `calendar_subscribe_links`
+  (C1, `forbidden` default) and `calendar_retention` (below). The limits of §4.1, §4.2 and §11 stay
+  under Settings > Limits (A1).
+- A space's team calendars without contents: `GET /spaces/{space_id}/team-calendars` →
+  `TeamCalendarsResponse { calendars: [TeamCalendarSummary { id, space_id, name, color?,
+  protection, is_archived, member_count, object_count, version, created_at, last_change_at }] }`,
+  for whoever manages the space's properties (space admins, server admins; members 403, guests 403).
+  Archive, restore and delete from the console use the calendar routes of A1. Rename isn't offered
+  there: the name is in the anchor a member device signs (e2ee.md §4.15), so space admins rename in
+  the calendar area. Space admins have no console; they manage their team calendars in the calendar
+  area (B1). The listing with counts in the space settings is not built (the endpoint is ready).
+- A person's CalDAV app passwords and subscribe links (C1's storage): `GET
+  /admin/users/{user_id}/calendar-access` (name, kind, calendars, created, last use; never the
+  secret) and `DELETE /admin/users/{user_id}/calendar-access/{access_id}` (at once).
+
+**Audit.** `team_calendar_created`, `team_calendar_deleted` (A1), `team_calendar_protection_changed`
+(a team calendar's mirrored switch, with the protection and counter), `calendar_access_created`,
+`calendar_access_revoked` (C1; `by_admin` when an admin revoked) and `left_behind_meeting_cancelled`.
+
+**Export.** "Export my data" writes `calendars/<calendar-id>-<name>.ics` for every personal calendar
+and every team calendar the device can open (not those still waiting for access), from what the
+device opened, never from the server's ciphertext. Before the files it reads every calendar's whole
+history (the store keeps 13 months otherwise; `load_older_calendar_entries`), so afterwards the
+device keeps that history like after "show older". The default calendar's file is named by the UI's
+word for it. `manifest.json` counts `calendars` (data-export.md §1.1).
+
+**Retention.** The server can't see when an encrypted entry ended, so the honest option is pruning by
+the devices: the signed policy's `calendar_retention { months }` (absent: keep for good; 1 to 240)
+makes the devices that manage a calendar (the owner's for a personal calendar, a space admin's for a
+team calendar; not every member at once) delete entries whose every object ended more than that
+many calendar months ago, once a day, at most 100 entries per pass (`client/calendar_retention.rs`,
+run by the upkeep before the outbox). Each deletion is the ordinary signed tombstone, so the server
+can't fake one and members see who deleted. Server-readable calendars are pruned the same way: one
+implementation; a server job would be a second one for a minority of calendars. Kept: repeating
+series (also one whose rule ended: `ended_before` doesn't expand), open tasks, objects waiting for
+their keys. An object a device keeps only as a floor (ended more than 13 months before it was read)
+counts as expired for rules of up to 13 months and is kept otherwise (a gap for longer rules on
+devices that never held the entry whole). Nothing is pruned while no managing device is online.
+
+**Legal hold.** A team calendar is held while its space's members group is held (by name, or through
+a held member, as every conversation); a personal calendar while its owner is held with scope `all`.
+Devices skip held calendars when they prune; the server refuses to delete a held calendar
+(`legal_hold`); an account deletion keeps a held owner's personal calendars. Not built: the server
+keeps no earlier revision of an object a member edits or deletes under a hold (calendar objects are
+one row each), and the calendar deletion's hold check takes no lock against a hold placed at the
+same moment (#2143 does it for conversations). Both are follow-ups.
+
+**Compliance vault.** Not built: the vault itself isn't (data-export.md §4.4, #2134). When it is, it
+joins a space's members group like any member device when archive mode covers the space (e2ee.md
+§11: covered by `covers.spaces`, the members group is a conversation of the space), and personal
+calendars follow the direct-message rule (`covers.scope = all`): they have no group, so the vault
+would need the calendar key from the owner's key bag, which no design gives it yet. Missing: member
+apps adding the archive to members groups, and a way for personal calendars.
+
+**Leavers.** The leaver run removes the person from the members groups with the channels (A2a: the
+per-user conversation listing includes them; the server trigger drops the group membership with the
+space membership). Their CalDAV tokens die at deactivation (C1's trigger). Meetings they organized
+that are still ahead are listed at `GET /meetings/left-behind` (`LeaverMeetingsResponse`): all for
+server admins, those of their spaces for space admins, those they co-host for co-hosts; `POST
+/meetings/{meeting_id}/cancel-left-behind` cancels one like the organizer would (the invitees are
+told). Taking a meeting over isn't possible without the organizer: the host list is signed by the
+organizer's key (#1720); somebody plans it anew. The console lists them for server admins; the list
+for space admins and co-hosts outside the console is not built. Personal calendars are deleted with
+the account (`DELETE /admin/users/{id}`); busy records arrive with #2553, which deletes them at
+deactivation.
+
 ## 10. Clients
 
 All calendar logic is in `teamcraft-core` (and `teamcraft-client-api` for the shared model), behind
