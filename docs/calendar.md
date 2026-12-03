@@ -373,8 +373,15 @@ answer path and server-blind reminders, and they lose server-side start notices.
   exclude single calendars ("Private" stays invisible) and single events ("Show as free").
 - This is a deliberate leak of times; with it off, "in a meeting" comes only from meeting records and
   calls, and "Find a time" shows only meetings.
-**As built (C3, #2553).** Server, core and FFI; the "Find a time" grid in the editors comes with the
-meetings-as-events UI (C2).
+**As built (C3, #2553).** Server, core and FFI. **"Find a time" (D3):** in the editor, with people
+invited to a timed event or meeting, a compact grid below the time row shows one row per person
+(the user first) for the chosen day: busy, tentative and out-of-office blocks, the user's working
+hours shaded, the chosen time outlined. A click on a row (snapped to the half hour) or one of the
+free times sets the start; the length stays. "Looking up" until the answer is in, a quiet line if
+it failed; re-read when the calendar mark moves, no polling. Layout shared in
+`teamcraft_client_api::calendar::find_time` (phones: `find_time_lookup_json`,
+`find_time_grid_json`). "Keep private" per calendar in its menu sets
+`CalendarLook.is_free_busy_excluded`.
 
 - **Records** (`teamcraft_proto::BusyRecord`): `id` (opaque, unique in its source), `kind`
   (`busy` | `tentative` | `out_of_office` + unknown), `start` (wall clock `2026-12-07T09:00:00`),
@@ -534,6 +541,37 @@ Where the code settles or departs from §6.1, §6.2 and §6.4:
 - Tokens of a user die with the user's deactivation (the server refuses them at once, §9.3) and when
   a calendar is switched back to `Encrypted` or the user loses access to it.
 
+**"Connect a calendar app" (product owner decision, D3 UI).** Kept simple: the user names the
+device each time and gets a new app password, shown once; nothing old is shown again.
+
+- **Which calendars:** by default every calendar of the user that isn't archived (or the one the
+  dialog was opened for, "Use in another app…"). Readable ones are in. An encrypted calendar the
+  user may switch is **made readable for it automatically**, no separate step: the owner for a
+  personal calendar, **any non-guest member** for a team or whole-team calendar (the protection
+  commit by any vouched member, e2ee.md §4.15; switching back to encrypted stays with the space's
+  admins and the member who switched it). Calendars the signed policy keeps from CalDAV
+  (`calendar_caldav`) are listed as left out with the reason; with CalDAV forbidden altogether the
+  entries are disabled with the reason.
+- **One-time notice per calendar** before the first switch: "Calendar apps need the server to read
+  this calendar. It will be readable by the server from now on." For team and whole-team calendars
+  also: "The server can then read and change this whole calendar, including the other members'
+  entries." The §5.1 facts sit one step further ("More"). Confirmed notices are remembered per
+  user in the synced settings (`CalendarLook.has_seen_caldav_notice`), so later passwords for that
+  calendar switch it without asking (it is usually readable by then anyway).
+- **Order:** the notice, then the settings and one `SetProtection` per calendar, then the password
+  request once every calendar it names reads as readable (the calendar mark moves; no polling); the
+  server refuses a token for a calendar that isn't readable yet (`409`).
+- **Members see it:** the calendar shows the quiet line "A made this calendar readable by the
+  server" with the time; the member who switched it is offered "Encrypt again…" next to the admins.
+- **Shown once:** the server address (`/dav/` and each calendar's own address), the username and
+  the password, with copy buttons; on desktop and web a QR code (`caldavs://user@host/dav/`, no
+  password) for phones, and short hints for Thunderbird, Apple Calendar, DAVx5 and Outlook.
+- **Where else:** Settings > Devices > App passwords (desktop, web), Settings > Calendar > App
+  passwords (Android, iOS): name, calendars, made, last used, Revoke after a confirm. Subscribe
+  links only when the signed policy allows them (default off), named and revoked the same way.
+- Shared logic: `teamcraft_client_api::calendar::access` (plan, notices, requests, addresses), for
+  the phones through `calendar_connect.rs` of `teamcraft-ffi`; the passwords are plain REST calls.
+
 ### 7.3 As built (C1)
 
 | Path                                       | What                                                        |
@@ -603,7 +641,8 @@ Where the code settles or departs from §6.1, §6.2 and §6.4:
   and a guessed subscribe link are. Fuzz targets `caldav_xml` and `caldav_put`. Subscribe secrets
   are left out of request logs.
 - **Not done:** interop with Thunderbird, DAVx5 and Apple Calendar was not tried (no client here);
-  the admin console's token list (#2555); `expand` in `calendar-data`.
+  `expand` in `calendar-data`. The admin console's token list came with C4, the users' UI with D3
+  (above).
 
 ## 8. Reminders and notifications
 

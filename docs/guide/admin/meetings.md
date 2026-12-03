@@ -25,10 +25,10 @@ Uncomment and fill `[meetings]` in the server file ([example](../../../teamcraft
 
 ### The CalDAV mirror is gone
 
-Earlier versions wrote every meeting into one CalDAV collection (`[meetings.caldav]`, often a
-CalCraft account). That mirror is removed: meetings are events in the organizer's and the
-invitees' calendars in the apps, and calendar tools connect to TeamCraft's own CalDAV access for
-server-readable calendars ([docs/calendar.md](../../calendar.md) §7). A `[meetings.caldav]`
+Earlier versions wrote every meeting into one CalDAV collection (`[meetings.caldav]`, an account
+on a separate CalDAV server). That mirror is removed: meetings are events in the organizer's and
+the invitees' calendars in the apps, and calendar tools connect to TeamCraft's own CalDAV access
+for server-readable calendars ([Calendars](calendars.md)). A `[meetings.caldav]`
 section still loads but does nothing (the server logs a warning); delete it. To keep the old
 collection, export it with any CalDAV client (or the CalDAV server's own export) before you shut
 the server down, and import the `.ics` into a calendar tool of your choice.
