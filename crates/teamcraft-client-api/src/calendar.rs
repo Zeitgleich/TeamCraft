@@ -15,6 +15,7 @@ pub mod mapping;
 pub mod merge;
 pub mod reminders;
 pub mod rrule;
+pub mod screen;
 pub mod settings;
 pub mod time;
 pub mod view;
