@@ -6,60 +6,68 @@ import Observation
 /// Every screen read everything it shows again on every change of the store, whichever
 /// conversation changed: a busy channel elsewhere (a log channel taking 30 messages a second) made
 /// the open conversation run about fifteen reads of the core per change. The core numbers its
-/// writes per conversation and for what every screen may read (`conversationRevision`,
-/// `sharedRevision`: cheap getters over memory that never wait), and a screen reads again only once
-/// the number of its scope moved:
+/// writes per conversation and for what every screen may read. Once per change this looks at what
+/// moved since the last look (`TeamCraft.viewMovesSince`, a getter over memory that never waits)
+/// and notes it in a `ChangeLedger`; a scope's revision is then a lookup in memory, so the number of
+/// screens following changes costs no further call into the core. A screen reads again only once
+/// the revision of its scope moved:
 ///
 /// - `runPasses` and `follow`: a screen's reads, at once and after each change of its scope.
 /// - `sharedCount`: a key for `.task(id:)` of views that read only the shared scope (a custom
 ///   emoji, a sticker), so a row of a list runs no loop of its own.
 /// - `count`: every change (`AppModel.changeCount`), for what no number covers.
+/// - `revision(of:)`: for a read of the app model's own after a change (`GatedRead`).
 @MainActor
 @Observable
 final class StoreChanges {
   /// Counts every change: the `any` scope.
   private(set) var count = 0
-  /// Counts the changes after which the shared scope moved, or the core couldn't tell.
+  /// Counts the changes after which the shared scope moved.
   private(set) var sharedCount = 0
 
-  /// Reads the open core's numbers of a scope; `nil` when no core is open or it can't tell now.
-  @ObservationIgnored private let coreRevision: @MainActor (StoreScope) -> StoreRevision?
-  @ObservationIgnored private var sharedGate = RevisionGate<StoreRevision>()
-  @ObservationIgnored private var everything = 0
+  /// One look at the open core's ledger since a number (`TeamCraft.viewMovesSince`); `nil` when no
+  /// core is open or it can't tell now (its engine stopped or opens again).
+  @ObservationIgnored private let lookMoves: @MainActor (_ since: UInt64) -> ViewMoves?
+  @ObservationIgnored private var ledger = ChangeLedger()
   /// The running passes' wake-ups, by subscription.
   @ObservationIgnored private var wakeUps: [UUID: AsyncStream<Void>.Continuation] = [:]
 
-  init(coreRevision: @escaping @MainActor (StoreScope) -> StoreRevision?) {
-    self.coreRevision = coreRevision
+  init(lookMoves: @escaping @MainActor (_ since: UInt64) -> ViewMoves?) {
+    self.lookMoves = lookMoves
   }
 
-  /// The core reported a change (once per burst, `ChangeCoalescer`).
-  func changed() {
-    count += 1
-    let maybeShared = revision(of: .shared)
-    if sharedGate.isMoved(maybeShared) { sharedCount += 1 }
-    sharedGate.passed(at: maybeShared, isRead: true)
-    for wakeUp in wakeUps.values { wakeUp.yield(()) }
+  /// The core reported a change (once per burst, `ChangeCoalescer`): one look at what moved, the
+  /// only call into the core a change costs here. `false` when the core couldn't tell, which moves
+  /// everything.
+  @discardableResult
+  func changed() -> Bool {
+    note(isEverything: false)
   }
 
-  /// Every screen reads again, though the core numbered no write: a time they show passed (a poll's
-  /// closing, #205), or the other process committed to the store (the notification extension).
-  func everythingChanged() {
-    everything += 1
-    changed()
+  /// Every screen reads again, though the core may have numbered no write: a time they show passed
+  /// (a poll's closing, #205), the other process committed to the store (the notification
+  /// extension), the app came back to the foreground.
+  @discardableResult
+  func everythingChanged() -> Bool {
+    note(isEverything: true)
+  }
+
+  /// Where `scope` stands now, from the ledger; `nil` for `.any`, which moves with every change.
+  func revision(of scope: StoreScope) -> UInt64? {
+    ledger.revision(of: scope)
   }
 
   /// A screen's passes over `scope`, one after the other, until the calling task ends: `fullPass`
-  /// at once and after each change that moved the scope (or that the core can't tell), `quickPass`
-  /// after the other changes, for what lives outside the store. A change during a pass is read
-  /// after it, once however many came. The revision is taken before `fullPass` reads; one that
-  /// returns `false` (a read failed) keeps nothing, so the next change reads in full again.
+  /// at once and after each change that moved the scope, `quickPass` after the other changes, for
+  /// what lives outside the store. A change during a pass is read after it, once however many
+  /// came. The revision is taken before `fullPass` reads; one that returns `false` (a read failed)
+  /// keeps nothing, so the next change reads in full again.
   func runPasses(
     _ scope: StoreScope,
     quickPass: @MainActor () async -> Void = {},
     fullPass: @MainActor () async -> Bool
   ) async {
-    var gate = RevisionGate<StoreRevision>()
+    var gate = RevisionGate<UInt64>()
     for await _ in wakeUpStream() {
       let maybeRevision = revision(of: scope)
       guard gate.isMoved(maybeRevision) else {
@@ -82,10 +90,15 @@ final class StoreChanges {
 
   // MARK: Private
 
-  private func revision(of scope: StoreScope) -> StoreRevision? {
-    guard scope != .any, var revision = coreRevision(scope) else { return nil }
-    revision.everything = everything
-    return revision
+  private func note(isEverything: Bool) -> Bool {
+    count += 1
+    let sharedBefore = ledger.revision(of: .shared)
+    let maybeMoves = lookMoves(ledger.lastAt)
+    ledger.note(maybeMoves)
+    if isEverything { ledger.moveEverything() }
+    if ledger.revision(of: .shared) != sharedBefore { sharedCount += 1 }
+    for wakeUp in wakeUps.values { wakeUp.yield(()) }
+    return maybeMoves != nil
   }
 
   /// One wake-up at once and one after the changes from now on: a pass still running when changes
@@ -111,22 +124,80 @@ enum StoreScope: Hashable {
   case shared
   /// What one conversation's screen reads: its own messages and records, and the shared ones.
   case conversation(String)
+  /// What a reader of several conversations reads: theirs, and the shared records (the scheduled
+  /// messages' attention).
+  case conversations(Set<String>)
 }
 
-/// Where a scope stood, as the core numbers its writes (`TeamCraft.conversationRevision`). Equal
-/// values: nothing the scope's screen reads was written in between.
-struct StoreRevision: Equatable {
-  /// The conversation's own number; `nil` in the shared scope.
-  var maybeConversation: UInt64?
-  /// The number of what every screen may read.
-  var shared: UInt64
-  /// The app's count of changes no number of the core's covers (`StoreChanges.everythingChanged`).
-  var everything = 0
+/// What moved of the core's numbers since the last look (`TeamCraft.viewMovesSince`).
+struct ViewMoves: Equatable {
+  /// Where the core's ledger stood at this look: the next look asks from here.
+  var at: UInt64
+  /// What every screen may read moved; so does everything after the core opened again.
+  var isShared: Bool
+  /// The conversations whose own records or messages moved.
+  var conversationIds: [String]
+}
+
+/// The app's copy of the core's change ledger, kept from one look per change (`StoreChanges`): a
+/// revision per conversation that moved since the shared one last did, and the shared one. Each
+/// move takes a new number of its own, so a conversation's revision is its own number, or the
+/// shared one where that is newer. A shared move forgets the conversations' numbers (the shared one
+/// is newer than all of them), so the ledger holds only what moved since.
+struct ChangeLedger {
+  /// Where the core's ledger stood at the last look that told.
+  private(set) var lastAt: UInt64 = 0
+  private var lastMove: UInt64 = 0
+  private var shared: UInt64 = 0
+  private var conversations: [String: UInt64] = [:]
+
+  /// Notes one look; `nil` (the core couldn't tell) moves everything.
+  mutating func note(_ maybeMoves: ViewMoves?) {
+    guard let moves = maybeMoves else {
+      moveEverything()
+      return
+    }
+    lastAt = moves.at
+    if moves.isShared {
+      moveEverything()
+      return
+    }
+    for conversationId in moves.conversationIds {
+      conversations[conversationId] = nextMove()
+    }
+  }
+
+  /// Every scope moved.
+  mutating func moveEverything() {
+    shared = nextMove()
+    conversations.removeAll(keepingCapacity: true)
+  }
+
+  /// Where `scope` stands; `nil` for `.any`.
+  func revision(of scope: StoreScope) -> UInt64? {
+    switch scope {
+    case .any:
+      return nil
+    case .shared:
+      return shared
+    case .conversation(let conversationId):
+      return conversations[conversationId] ?? shared
+    case .conversations(let conversationIds):
+      return conversationIds.reduce(shared) { newest, conversationId in
+        max(newest, conversations[conversationId] ?? 0)
+      }
+    }
+  }
+
+  private mutating func nextMove() -> UInt64 {
+    lastMove += 1
+    return lastMove
+  }
 }
 
 /// The one gate of the scoped reads: whether a scope moved since the last read of all of it. A
-/// revision the core can't tell (`nil`: it is opening or stopped) counts as moved, and a read that
-/// failed keeps nothing, so the next change reads in full again.
+/// revision that isn't known (`nil`: the `any` scope) counts as moved, and a read that failed
+/// keeps nothing, so the next change reads in full again.
 struct RevisionGate<Revision: Equatable> {
   private var maybeRead: Revision?
 
@@ -140,5 +211,25 @@ struct RevisionGate<Revision: Equatable> {
   /// meanwhile moves the scope again. `isRead` false: a read failed, and nothing is kept.
   mutating func passed(at maybeRevision: Revision?, isRead: Bool) {
     maybeRead = isRead ? maybeRevision : nil
+  }
+}
+
+/// A read of the app model's own that follows a scope from the change handler instead of a task of
+/// its own (`AppModel.storeDidChange`): after a change it runs only once the scope moved since its
+/// last read that worked. Reads may overlap when changes come faster than they end.
+@MainActor
+final class GatedRead {
+  private var gate = RevisionGate<UInt64>()
+
+  /// Runs `read` in a task when `revision` (taken now, before it reads) moved; a read that returns
+  /// `false` keeps nothing, so the next change reads again. The task, or `nil` when nothing moved.
+  @discardableResult
+  func run(at revision: UInt64?, _ read: @escaping @MainActor () async -> Bool) -> Task<Void, Never>? {
+    guard gate.isMoved(revision) else { return nil }
+    gate.passed(at: revision, isRead: true)
+    return Task { [weak self] in
+      guard !(await read()) else { return }
+      self?.gate.passed(at: nil, isRead: false)
+    }
   }
 }
