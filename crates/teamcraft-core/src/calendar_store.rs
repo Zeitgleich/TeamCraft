@@ -28,10 +28,10 @@ use teamcraft_client_api::calendar::reminders::{ReminderQuery, ReminderSource, p
 use teamcraft_client_api::calendar::settings::CalendarSettings;
 use teamcraft_client_api::calendar::time::{CalendarTime, named};
 use teamcraft_client_api::calendar::view::{
-  AuthorMark, CalendarRange, CalendarScope, CalendarSyncState, CalendarView, ConflictNotice, DayColumn,
-  EntryDetailsView, EntryKindView, EntryRef, MonthChipView, OccurrenceView, ProtectionView, RangeLayout,
-  RangeQuery, ReminderView, TimedPlacement, WeekRowView, WriteFailure, WriteState, draft_of, recurrence_key,
-  show_as_view,
+  AuthorMark, CalendarChangeNotice, CalendarRange, CalendarScope, CalendarSyncState, CalendarView,
+  ConflictNotice, DayColumn, EntryDetailsView, EntryKindView, EntryRef, MonthChipView, OccurrenceView,
+  ProtectionView, RangeLayout, RangeQuery, ReminderView, TimedPlacement, WeekRowView, WriteFailure,
+  WriteState, draft_of, recurrence_key, show_as_view,
 };
 use teamcraft_proto::{
   Base64Bytes, CalendarDetails, CalendarEntryKind, CalendarEventId, CalendarId, CalendarKind,
@@ -52,6 +52,10 @@ pub const SETTINGS_KEY: &str = "calendar";
 const MAX_CONFLICT_NOTICES: usize = 50;
 /// Where the conflict notices wait, in [`Table::SyncState`].
 const NOTICES_KEY: &str = "calendar_notices";
+/// Where [`CalendarChangeNotice`]s wait, in [`Table::SyncState`].
+const CHANGE_NOTICES_KEY: &str = "calendar_change_notices";
+/// Most change notices kept: the oldest go first.
+const MAX_CHANGE_NOTICES: usize = 100;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const MINUTES_PER_DAY: u32 = 24 * 60;
 
@@ -98,6 +102,13 @@ pub struct StoredCalendar {
   /// A team calendar's highest verified anchor version this device saw: a lower one is refused.
   #[serde(rename = "anchor_version", default, skip_serializing_if = "Option::is_none")]
   pub maybe_anchor_version: Option<u64>,
+  /// A team calendar whose members group this device isn't in yet ("waiting for access").
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub is_waiting_for_access: bool,
+  /// While one sync reads changes after a token this device had (not a first or full listing):
+  /// others' changes then make change notices (§8). Never stored.
+  #[serde(skip)]
+  pub is_reading_news: bool,
 }
 
 /// A personal calendar's name and colour, opened from its sealed details.
@@ -219,6 +230,13 @@ pub enum PendingState {
   },
 }
 
+/// Change notices waiting for the screens.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct ChangeNotices {
+  next_id: u64,
+  notices: Vec<CalendarChangeNotice>,
+}
+
 /// A group of conflict notices waiting for the screens.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Notices {
@@ -256,6 +274,8 @@ impl StoredCalendar {
       maybe_kept_from_ms: None,
       maybe_opened_details: None,
       maybe_anchor_version: None,
+      is_waiting_for_access: false,
+      is_reading_news: false,
     }
   }
 
@@ -481,6 +501,34 @@ pub fn dismiss_conflict(store: &impl LocalStore, id: u64) -> Result<(), CoreErro
   records::put_json(store, Table::SyncState, NOTICES_KEY, &notices)
 }
 
+/// Keeps a notice of somebody else's change to a team calendar the user asked to hear about.
+pub fn note_change(store: &impl LocalStore, mut notice: CalendarChangeNotice) -> Result<(), CoreError> {
+  let mut notices: ChangeNotices =
+    records::get_json(store, Table::SyncState, CHANGE_NOTICES_KEY)?.unwrap_or_default();
+  notices.next_id += 1;
+  notice.id = notices.next_id;
+  // One notice per entry: the newest change replaces an older one not seen yet.
+  notices.notices.retain(|known| known.entry != notice.entry);
+  notices.notices.push(notice);
+  let excess = notices.notices.len().saturating_sub(MAX_CHANGE_NOTICES);
+  notices.notices.drain(..excess);
+  records::put_json(store, Table::SyncState, CHANGE_NOTICES_KEY, &notices)
+}
+
+/// The change notices not dismissed yet, oldest first.
+pub fn change_notices(store: &impl LocalStore) -> Result<Vec<CalendarChangeNotice>, CoreError> {
+  let notices: ChangeNotices =
+    records::get_json(store, Table::SyncState, CHANGE_NOTICES_KEY)?.unwrap_or_default();
+  Ok(notices.notices)
+}
+
+pub fn dismiss_change_notice(store: &impl LocalStore, id: u64) -> Result<(), CoreError> {
+  let mut notices: ChangeNotices =
+    records::get_json(store, Table::SyncState, CHANGE_NOTICES_KEY)?.unwrap_or_default();
+  notices.notices.retain(|notice| notice.id != id);
+  records::put_json(store, Table::SyncState, CHANGE_NOTICES_KEY, &notices)
+}
+
 /// The user's calendar settings (§10.4) from the account's synced settings; defaults when unset
 /// or unreadable.
 pub fn settings(data: &AccountData) -> CalendarSettings {
@@ -571,6 +619,7 @@ pub fn calendar_views(store: &impl LocalStore) -> Result<Vec<CalendarView>, Core
         },
         pending_writes: pending,
         failed_writes: failed,
+        is_waiting_for_access: calendar.is_waiting_for_access,
       }
     })
     .collect();

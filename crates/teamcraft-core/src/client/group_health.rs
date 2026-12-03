@@ -144,18 +144,6 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     Box::pin(self.remove_space_member_leftovers(conversation, &still)).await
   }
 
-  /// The users this device suspects or confirmed as left over in the group: in its encryption
-  /// group, but no longer on the server's member list.
-  pub(crate) fn leftover_users(&self, conversation: ConversationId) -> Result<Vec<UserId>, CoreError> {
-    let mut users = self.leftover_suspects(conversation)?.users;
-    for user in group_leftovers(&self.store, conversation)? {
-      if !users.contains(&user) {
-        users.push(user);
-      }
-    }
-    Ok(users)
-  }
-
   /// The server refused the group's queue (403/404). Quiet only when that is expected: this
   /// device's own leave is waiting for the members' commit, or the server says the user is no
   /// longer a member at all (the conversation goes, as on the server's removal event, which the
@@ -473,6 +461,23 @@ pub fn all_group_leftovers(store: &impl LocalStore) -> Result<Vec<(ConversationI
     leftovers.extend(users.into_iter().map(|user| (conversation, user)));
   }
   Ok(leftovers)
+}
+
+/// The users this device suspects or confirmed as left over in the group: in its encryption group,
+/// but no longer on the server's member list.
+pub(crate) fn leftover_users_in(
+  store: &impl LocalStore,
+  conversation: ConversationId,
+) -> Result<Vec<UserId>, CoreError> {
+  let suspects: LeftoverSuspects =
+    records::get_json(store, Table::AppliedChanges, &suspects_key(conversation))?.unwrap_or_default();
+  let mut users = suspects.users;
+  for user in group_leftovers(store, conversation)? {
+    if !users.contains(&user) {
+      users.push(user);
+    }
+  }
+  Ok(users)
 }
 
 pub(crate) fn leftovers_key(conversation: ConversationId) -> String {

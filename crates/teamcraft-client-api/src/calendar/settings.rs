@@ -71,6 +71,9 @@ pub struct CalendarLook {
   /// `#rrggbb`; `None`: the calendar's own colour.
   #[serde(rename = "color")]
   pub maybe_color: Option<String>,
+  /// "Tell me about new and changed events" (§8): changes others make to this team calendar
+  /// notify. Off by default.
+  pub notifies_changes: bool,
 }
 
 impl Default for CalendarSettings {
@@ -263,6 +266,7 @@ mod tests {
       CalendarLook {
         is_hidden: true,
         maybe_color: Some("#336699".to_owned()),
+        notifies_changes: true,
       },
     );
     settings.maybe_second_time_zone = Some("America/New_York".to_owned());

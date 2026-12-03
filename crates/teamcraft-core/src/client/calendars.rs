@@ -21,7 +21,9 @@ use rand_core::OsRng;
 use serde::{Deserialize, Serialize};
 #[cfg(doc)]
 use teamcraft_client_api::calendar::view::CalendarCommand;
-use teamcraft_client_api::calendar::view::{AuthorMark, CalendarChanges, ColorChange, recurrence_key};
+use teamcraft_client_api::calendar::view::{
+  AuthorMark, CalendarChangeNotice, CalendarChanges, ColorChange, EntryChange, EntryRef, recurrence_key,
+};
 use teamcraft_crypto::calendar::{
   Authorship, CalendarCryptoError, CalendarKeyRing, CalendarProtection as CryptoProtection, DeviceListing,
   KeyStanding, ObjectAddress, OccurrenceKey, OpeningKeys, ProtectionAdvance, ProtectionSwitch, SealInfo,
@@ -526,6 +528,11 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       stored.maybe_anchor_version = maybe_anchor_version;
     }
     stored.maybe_opened_details = self.open_personal_details(&server);
+    stored.is_waiting_for_access = match (server.kind == CalendarKind::Team, server.maybe_conversation_id) {
+      (false, _) => false,
+      (true, Some(group)) => !self.has_group(group)?,
+      (true, None) => true,
+    };
     if stored.maybe_token.as_ref() != Some(&server.sync_token) {
       stored.is_stale = true;
     }
@@ -620,6 +627,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     let Some(mut calendar) = calendar_store::calendar(&self.store, id)? else {
       return Ok(false);
     };
+    calendar.is_reading_news = calendar.maybe_token.is_some();
     let mut is_changed = match calendar.maybe_token.clone() {
       None => self.list_calendar_fully(&mut calendar).await?,
       Some(token) => match self.read_calendar_changes(&mut calendar, token).await {
@@ -674,6 +682,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   /// first page's token. Objects this device kept that the listing leaves out were deleted and
   /// their tombstones pruned.
   async fn list_calendar_fully(&mut self, calendar: &mut StoredCalendar) -> Result<bool, CoreError> {
+    // A first or full listing announces nothing: it isn't news.
+    calendar.is_reading_news = false;
     let id = calendar.server.id;
     let mut query = ListCalendarObjectsQuery::default();
     let mut maybe_first_token = None;
@@ -747,6 +757,9 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
           stored.is_pruned = true;
           stored.maybe_ical = None;
         }
+        if calendar.is_reading_news {
+          self.note_change_notice(calendar, &object, maybe_existing.as_ref(), &stored)?;
+        }
         calendar_store::put_object(&self.store, &stored)?;
         Ok(true)
       },
@@ -770,6 +783,61 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         Ok(false)
       },
     }
+  }
+
+  /// "Tell me about new and changed events" (§8): a change somebody else made to a team calendar
+  /// the user turned it on for becomes a notice for the screens and the shells.
+  fn note_change_notice(
+    &self,
+    calendar: &StoredCalendar,
+    object: &CalendarObjectResponse,
+    maybe_existing: Option<&StoredObject>,
+    stored: &StoredObject,
+  ) -> Result<(), CoreError> {
+    if calendar.server.kind != CalendarKind::Team || object.writer_user_id == self.account.user_id {
+      return Ok(());
+    }
+    let settings = calendar_store::settings(&self.account_data());
+    if !settings
+      .calendars
+      .get(&calendar.server.id)
+      .is_some_and(|look| look.notifies_changes)
+    {
+      return Ok(());
+    }
+    let was_live =
+      maybe_existing.is_some_and(|existing| !existing.is_deleted && existing.maybe_ical.is_some());
+    let change = match (object.is_deleted, was_live) {
+      (true, _) => EntryChange::Deleted,
+      (false, true) => EntryChange::Changed,
+      (false, false) => EntryChange::Created,
+    };
+    let title = stored
+      .entries()
+      .into_iter()
+      .chain(maybe_existing.map(StoredObject::entries).unwrap_or_default())
+      .map(|entry| entry.title)
+      .next()
+      .unwrap_or_default();
+    calendar_store::note_change(
+      &self.store,
+      CalendarChangeNotice {
+        id: 0,
+        entry: EntryRef {
+          calendar_id: calendar.server.id,
+          event_id: object.event_id,
+          maybe_recurrence_key: stored
+            .maybe_recurrence_key
+            .clone()
+            .or_else(|| maybe_existing.and_then(|existing| existing.maybe_recurrence_key.clone())),
+        },
+        title,
+        calendar_name: calendar.name(),
+        change,
+        changed_by: object.writer_user_id,
+        at_ms: self.now_ms(),
+      },
+    )
   }
 
   async fn judge_object(

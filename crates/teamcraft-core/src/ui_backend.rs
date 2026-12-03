@@ -3476,6 +3476,17 @@ impl<S: LocalStore> ChatBackend for CoreChatBackend<S> {
     self.read(crate::calendar_store::conflict_notices(&self.store))
   }
 
+  fn calendar_change_notices(&self) -> Vec<teamcraft_client_api::calendar::view::CalendarChangeNotice> {
+    self.read(crate::calendar_store::change_notices(&self.store))
+  }
+
+  fn space_pending_removals(&self, space: SpaceId) -> Vec<UserId> {
+    self.read(crate::client::pending_space_member_removals_in(
+      &self.store,
+      space,
+    ))
+  }
+
   fn next_calendar_reminders(
     &self,
     now_ms: TimestampMs,

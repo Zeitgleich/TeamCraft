@@ -48,6 +48,38 @@ pub struct CalendarView {
   /// Writes of this calendar waiting for the server, and those that failed.
   pub pending_writes: u32,
   pub failed_writes: u32,
+  /// A team calendar whose members group hasn't let this device in yet: its entries can't be read
+  /// or written until a member's device does ("waiting for access"). Also what a member sees whom
+  /// the signed roster doesn't vouch for yet (docs/calendar.md §4.2).
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub is_waiting_for_access: bool,
+}
+
+/// "Tell me about new and changed events" (docs/calendar.md §8): somebody else made, changed or
+/// deleted an entry of a team calendar the user turned it on for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CalendarChangeNotice {
+  pub id: u64,
+  pub entry: EntryRef,
+  /// The entry's title (empty for a deletion of an entry this device never read).
+  pub title: String,
+  pub calendar_name: String,
+  pub change: EntryChange,
+  pub changed_by: UserId,
+  /// When this device learned of it.
+  pub at_ms: i64,
+}
+
+/// What happened to an entry, for a [`CalendarChangeNotice`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntryChange {
+  Created,
+  Changed,
+  Deleted,
+  /// Written by a newer version.
+  #[serde(other)]
+  Unknown,
 }
 
 /// Whose calendar it is.
@@ -546,6 +578,10 @@ pub enum CalendarCommand {
     action: ReminderAction,
   },
   DismissConflict {
+    id: u64,
+  },
+  /// The user saw a [`CalendarChangeNotice`].
+  DismissChangeNotice {
     id: u64,
   },
   /// The user went to a range before what the device keeps (13 months back).

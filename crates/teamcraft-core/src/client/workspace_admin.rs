@@ -314,6 +314,16 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       if !is_channel || response.maybe_my_membership.is_none() || response.is_archived {
         continue;
       }
+      // A space's members group nobody founded is founded here; one this device lost the
+      // founding of is left for the self-add (e2ee.md §4.15).
+      if response.kind == ConversationKind::SpaceMembers
+        && self.settle_space_members_founding(&response).await?
+      {
+        if self.self_add_state(response.id)? != SelfAddState::None {
+          self.forget_self_add(response.id)?;
+        }
+        continue;
+      }
       let self_add = self.self_add_state(response.id)?;
       if is_group_stored {
         if self_add != SelfAddState::None {

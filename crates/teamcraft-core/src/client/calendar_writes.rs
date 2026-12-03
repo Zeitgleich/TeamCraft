@@ -378,6 +378,10 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         calendar_store::dismiss_conflict(&self.store, id)?;
         calendar_store::note_changed(&self.store)
       },
+      CalendarCommand::DismissChangeNotice { id } => {
+        calendar_store::dismiss_change_notice(&self.store, id)?;
+        calendar_store::note_changed(&self.store)
+      },
       CalendarCommand::LoadOlder { from_ms } => self.load_older_calendar_entries(from_ms).await.map(drop),
       CalendarCommand::Refresh => self.sync_calendars(true).await.map(drop),
       CalendarCommand::EnsureDefault => self.ensure_default_calendar().await.map(drop),

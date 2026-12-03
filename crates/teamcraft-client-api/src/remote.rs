@@ -2319,6 +2319,12 @@ pub enum ChatQuery {
   },
   /// [`ChatBackend::personal_calendar_settings`] and [`ChatBackend::calendar_conflicts`].
   CalendarSettings,
+  /// [`ChatBackend::calendar_change_notices`].
+  CalendarChangeNotices,
+  /// [`ChatBackend::space_pending_removals`].
+  SpacePendingRemovals {
+    space: SpaceId,
+  },
   /// [`ChatBackend::next_calendar_reminders`].
   CalendarReminders {
     now_ms: TimestampMs,
@@ -2604,6 +2610,12 @@ pub enum ChatAnswer {
   CalendarReminders {
     reminders: Vec<crate::calendar::view::ReminderView>,
   },
+  CalendarChangeNotices {
+    notices: Vec<crate::calendar::view::CalendarChangeNotice>,
+  },
+  SpacePendingRemovals {
+    users: Vec<UserId>,
+  },
   Unsupported,
 }
 
@@ -2628,6 +2640,12 @@ impl ChatQuery {
       Self::CalendarSettings => ChatAnswer::CalendarSettings {
         settings: backend.personal_calendar_settings(),
         conflicts: backend.calendar_conflicts(),
+      },
+      Self::CalendarChangeNotices => ChatAnswer::CalendarChangeNotices {
+        notices: backend.calendar_change_notices(),
+      },
+      Self::SpacePendingRemovals { space } => ChatAnswer::SpacePendingRemovals {
+        users: backend.space_pending_removals(space),
       },
       Self::CalendarReminders {
         now_ms,

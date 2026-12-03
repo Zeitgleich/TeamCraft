@@ -123,7 +123,7 @@ pub use calendars::ProtectionSwitchOutcome;
 pub use devices::OwnDeviceCheck;
 #[cfg(feature = "ui")]
 pub(crate) use enroll::{WRAPPED_KEYS_KEY, decode_wrapped_keys};
-pub use space_members::ProtectionCommit;
+pub use space_members::{ProtectionCommit, pending_space_member_removals_in};
 #[cfg(feature = "ui")]
 pub(crate) use stickers::sticker_message;
 /// Where the engine records its upload limit for the UI.

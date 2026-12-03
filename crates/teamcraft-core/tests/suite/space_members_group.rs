@@ -7,6 +7,7 @@
 use crate::common;
 
 use common::{Peer, settle};
+use teamcraft_core::api::ServerApi as _;
 use teamcraft_core::api::fake::FakeServer;
 use teamcraft_core::client::ProtectionCommit;
 use teamcraft_core::workspace::RosterRole;
@@ -117,12 +118,59 @@ async fn a_workspace_admins_device_removes_who_left_the_space_from_its_members_g
     vec![bob_id],
     "pending while one list said so"
   );
+  // What the space's member list shows ("removal pending").
+  let ui = teamcraft_core::ui_backend::CoreChatBackend::new(
+    alice.store.clone(),
+    alice.client.user_id(),
+    common::clock(),
+  );
+  assert_eq!(
+    teamcraft_client_api::backend::ChatBackend::space_pending_removals(&ui, space),
+    vec![bob_id]
+  );
   alice.client.full_sync().await.unwrap();
   settle(&mut [&mut alice, &mut bob, &mut carol]).await;
   assert!(
     !alice.client.group_users(group).unwrap().contains(&bob_id),
     "removed by the workspace owner's device"
   );
+}
+
+/// The device whose request made the members group crashed before founding it: the next member
+/// device that syncs founds it, and the others (that device included) are let into that one group.
+#[tokio::test]
+async fn a_members_group_nobody_founded_is_founded_by_the_next_member_once() {
+  let (_server, mut alice, mut bob, mut carol) = space_of_three().await;
+  let space = alice.space().await;
+  // The server made it; nobody founded it.
+  let group = alice
+    .api
+    .ensure_space_members_group(space)
+    .await
+    .unwrap()
+    .conversation_id;
+  assert!(!alice.client.has_group(group).unwrap());
+  bob.client.full_sync().await.unwrap();
+  assert!(bob.client.has_group(group).unwrap(), "founded by the next member");
+  alice.client.full_sync().await.unwrap();
+  settle(&mut [&mut alice, &mut bob, &mut carol]).await;
+  assert!(
+    !alice.client.has_group(group).unwrap()
+      || alice
+        .client
+        .group_users(group)
+        .unwrap()
+        .contains(&bob.client.user_id()),
+    "never a second group"
+  );
+  alice.client.full_sync().await.unwrap();
+  settle(&mut [&mut alice, &mut bob, &mut carol]).await;
+  assert!(alice.client.has_group(group).unwrap(), "let into Bob's group");
+  let mut users = alice.client.group_users(group).unwrap();
+  let mut bobs = bob.client.group_users(group).unwrap();
+  users.sort();
+  bobs.sort();
+  assert_eq!(users, bobs, "one group");
 }
 
 /// Alice owns the workspace, Bob is an admin on the signed roster, Carol is on nobody's list.

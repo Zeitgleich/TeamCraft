@@ -21,6 +21,7 @@ use teamcraft_crypto::mls::{GroupMember, MembershipUpdate, MlsError};
 use teamcraft_proto::{CalendarId, ConversationId, ConversationKind, DeviceId, SpaceId, UserId};
 
 use super::Client;
+use super::member_device::GroupInfoOutcome;
 use crate::api::ServerApi;
 use crate::convert;
 use crate::error::CoreError;
@@ -79,17 +80,86 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       &response,
     )?;
     if answer.is_new && !self.has_group(conversation)? {
-      // Always anchored, whatever the instance's minimum version: the group context carries the
-      // team calendars' protection, which only an anchored members group takes (docs/calendar.md
-      // §5.1), and no app from before calendars knows this kind of conversation anyway.
-      let list_version = self.own_device_list_version().await?;
-      let anchor = self.sign_space_members_founding(conversation, space, list_version)?;
-      self.found_group_anchored(conversation, Some(&anchor))?;
-      Box::pin(self.pin_own_founding(conversation)).await;
-      let epoch = self.group_or_error(conversation)?.epoch();
-      self.note_member_spans(conversation, &[self.own_member_ids()], &[], epoch)?;
+      self.found_space_members_group(conversation, space).await?;
     }
     Ok(conversation)
+  }
+
+  /// For a space's members group the server lists this user in, on every sync before a self-add
+  /// (`join_missing_groups`): founds it if nobody did (the device whose request made it crashed
+  /// before founding), and drops a group of this device's that lost the founding to another one.
+  /// The server keeps the first group information of epoch 0, so two founders never fork: the
+  /// second one's group is dropped and it asks to be let into the first one. `true` when this
+  /// device is in the group now (nothing more to do).
+  pub(crate) async fn settle_space_members_founding(
+    &mut self,
+    response: &teamcraft_proto::ConversationResponse,
+  ) -> Result<bool, CoreError> {
+    let conversation = response.id;
+    let Some(space) = response.maybe_space_id else {
+      return Ok(false);
+    };
+    if self.has_group(conversation)? {
+      if self.group_or_error(conversation)?.epoch() > 0 {
+        return Ok(true);
+      }
+      return match self.publish_group_info_if_missing(conversation).await? {
+        GroupInfoOutcome::Superseded => {
+          tracing::info!(conversation_id = %conversation, "another device founded the space's members group first; joining that one");
+          self.drop_group(conversation)?;
+          Ok(false)
+        },
+        GroupInfoOutcome::OnServer | GroupInfoOutcome::NotPublished => Ok(true),
+      };
+    }
+    let is_founded = match self.api.mls_group_info(conversation).await {
+      Ok(_) => true,
+      Err(error) if error.is_not_found() => false,
+      Err(error) => return Err(error.into()),
+    };
+    if is_founded || self.mls_server_epoch(conversation).await? > 0 {
+      return Ok(false);
+    }
+    tracing::info!(conversation_id = %conversation, "nobody founded the space's members group; founding it");
+    self.found_space_members_group(conversation, space).await
+  }
+
+  /// Founds the group, always anchored whatever the instance's minimum version (its context
+  /// carries the team calendars' protection, which only an anchored members group takes,
+  /// docs/calendar.md §5.1; no app from before calendars knows this kind), and publishes its group
+  /// information at once: the first one the server keeps is the group. `false` if another device's
+  /// came first (this one's is dropped).
+  async fn found_space_members_group(
+    &mut self,
+    conversation: ConversationId,
+    space: SpaceId,
+  ) -> Result<bool, CoreError> {
+    let list_version = self.own_device_list_version().await?;
+    let anchor = self.sign_space_members_founding(conversation, space, list_version)?;
+    self.found_group_anchored(conversation, Some(&anchor))?;
+    if self.publish_group_info_if_missing(conversation).await? == GroupInfoOutcome::Superseded {
+      self.drop_group(conversation)?;
+      return Ok(false);
+    }
+    Box::pin(self.pin_own_founding(conversation)).await;
+    let epoch = self.group_or_error(conversation)?.epoch();
+    self.note_member_spans(conversation, &[self.own_member_ids()], &[], epoch)?;
+    Ok(true)
+  }
+
+  /// The group's epoch on the server.
+  async fn mls_server_epoch(&mut self, conversation: ConversationId) -> Result<u64, CoreError> {
+    let query = teamcraft_proto::ListMlsMessagesQuery {
+      maybe_after: None,
+      maybe_limit: Some(1),
+    };
+    Ok(
+      self
+        .api
+        .list_mls_messages(conversation, &query)
+        .await?
+        .current_epoch,
+    )
   }
 
   /// The space's members group as this device knows it from its conversation list.
@@ -221,10 +291,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   /// this device sees it: they still get the team calendars' new keys until a workspace owner's or
   /// admin's device removes them. For the space's member list ("removal pending").
   pub fn pending_space_member_removals(&self, space: SpaceId) -> Result<Vec<UserId>, CoreError> {
-    match self.space_members_group(space)? {
-      Some(conversation) => self.leftover_users(conversation),
-      None => Ok(Vec::new()),
-    }
+    pending_space_member_removals_in(&self.store, space)
   }
 
   /// In which epochs `device` of `user` was a member of the group, as far as this device saw it
@@ -417,4 +484,20 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
 
 fn spans_key(conversation: ConversationId) -> String {
   format!("{MEMBER_SPANS_PREFIX}{conversation}")
+}
+
+/// [`Client::pending_space_member_removals`] from the store alone, for the UI adapter.
+pub fn pending_space_member_removals_in(
+  store: &impl LocalStore,
+  space: SpaceId,
+) -> Result<Vec<UserId>, CoreError> {
+  let maybe_group = records::list_json::<teamcraft_proto::ConversationResponse>(store, Table::Conversations)?
+    .into_iter()
+    .find(|conversation| {
+      conversation.kind == ConversationKind::SpaceMembers && conversation.maybe_space_id == Some(space)
+    });
+  match maybe_group {
+    Some(group) => super::group_health::leftover_users_in(store, group.id),
+    None => Ok(Vec::new()),
+  }
 }

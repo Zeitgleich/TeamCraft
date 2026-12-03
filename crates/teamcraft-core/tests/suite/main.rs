@@ -16,6 +16,7 @@ mod backup_rotation;
 mod bug_reports;
 #[cfg(feature = "ui")]
 mod calendar_anchors;
+mod calendar_notices;
 mod calendars;
 mod call_lines;
 mod calls;

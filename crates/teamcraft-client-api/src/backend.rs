@@ -846,6 +846,17 @@ pub trait ChatBackend {
   }
   /// Queues a calendar command for the core.
   fn calendar_command(&self, _command: crate::calendar::view::CalendarCommand) {}
+  /// Changes others made to team calendars the user asked to hear about (docs/calendar.md §8),
+  /// oldest first, until dismissed (`DismissChangeNotice`). Read again when the calendar mark moves.
+  fn calendar_change_notices(&self) -> Vec<crate::calendar::view::CalendarChangeNotice> {
+    Vec::new()
+  }
+  /// People removed from the space (or made guests) whom its team calendars' group still holds
+  /// until a workspace owner's or admin's device removes them: "removal pending" in the space's
+  /// member list (e2ee.md §4.15).
+  fn space_pending_removals(&self, _space: SpaceId) -> Vec<UserId> {
+    Vec::new()
+  }
 
   /// The messages waiting for their time, and the rule that applies (docs/scheduled-messages.md).
   /// A backend that can't keep them answers with scheduling off, so nothing offers it.
