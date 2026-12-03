@@ -143,7 +143,7 @@ pub fn show(notification: &OsNotification, maybe_picture: Option<&Path>) {
   // Notification Center groups a conversation's notifications.
   let thread = match notification.tag.target() {
     TagTarget::Conversation(id) | TagTarget::Call(id) | TagTarget::MissedCall(id) => id,
-    TagTarget::Meeting(id) => id,
+    TagTarget::Meeting(id) | TagTarget::Calendar(id) => id,
     TagTarget::JoinRequest { conversation, .. } | TagTarget::Notes { conversation, .. } => conversation,
     TagTarget::Reminder => String::new(),
   };
