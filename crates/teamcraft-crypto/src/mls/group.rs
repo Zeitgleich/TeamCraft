@@ -22,8 +22,8 @@ use super::rejoin::{SignedRejoinRequest, VerifiedRejoinRequest};
 use super::strict_ready::{SignedStrictReady, StrictReady};
 use super::{CIPHERSUITE, GroupMember, MlsError, credential, leaf_capabilities, validate_key_package};
 use crate::calendar::{
-  CALENDAR_PROTECTION_AAD_MAGIC, CALENDAR_PROTECTIONS_EXTENSION_TYPE, SignedTeamProtectionChange,
-  TeamCalendarProtections,
+  CALENDAR_PROTECTION_AAD_MAGIC, CALENDAR_PROTECTIONS_EXTENSION_TYPE, CalendarProtection,
+  SignedTeamProtectionChange, TeamCalendarProtections,
 };
 use crate::channel_anchor::{
   AnchorExpectation, AnchorKind, CHANNEL_ANCHOR_EXTENSION_TYPE, ChannelAnchor, DEFAULT_MAX_ANCHOR_BYTES,
@@ -1381,10 +1381,30 @@ impl ConversationGroup {
     let current = self.calendar_protections()?;
     current.check_change(change, self.conversation_id, space_id, self.epoch())?;
     let signer = signed.verify(directory)?.user_id();
-    let is_allowed = authority
-      .calendar_caldav()
-      .is_some_and(|policy| policy.allows(change.protection, true));
-    if authority.space_admin(signer, space_id) != Standing::Confirmed || !is_allowed {
+    match authority.space_admin(signer, space_id) {
+      Standing::Confirmed => {},
+      Standing::Unknown => return Err(MlsError::CalendarRosterNeeded(signer)),
+      Standing::Refused => return Err(MlsError::CalendarProtectionRefused(signer)),
+    }
+    // Back to encrypted is always allowed. Readable is judged by the policy version the signer
+    // named: a device holding an older one (or none) reads it first; one holding a newer one takes
+    // the signer's judgement, since what goes to the server follows the policy in force anyway.
+    let is_allowed = match (change.protection, authority.calendar_caldav()) {
+      (CalendarProtection::Encrypted, _) => true,
+      (_, None) => {
+        return Err(MlsError::CalendarPolicyNeeded {
+          needed: change.policy_version,
+        });
+      },
+      (_, Some(held)) if held.version < change.policy_version => {
+        return Err(MlsError::CalendarPolicyNeeded {
+          needed: change.policy_version,
+        });
+      },
+      (_, Some(held)) if held.version == change.policy_version => held.policy.allows(change.protection, true),
+      (_, Some(_)) => true,
+    };
+    if !is_allowed {
       return Err(MlsError::CalendarProtectionRefused(signer));
     }
     Ok(current.with_change(change))

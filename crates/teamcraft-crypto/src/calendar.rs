@@ -34,9 +34,9 @@ use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 pub use self::keys::{CalendarKeyRing, OccurrenceKey, SeriesSecret};
 pub use self::protection::{
-  CALENDAR_PROTECTION_AAD_MAGIC, CALENDAR_PROTECTIONS_EXTENSION_TYPE, CaldavPolicy, ProtectionAdvance,
-  ProtectionSwitch, SignedProtectionSwitch, SignedTeamProtectionChange, TeamCalendarProtection,
-  TeamCalendarProtections, TeamProtectionChange, accept_protection_switch,
+  CALENDAR_PROTECTION_AAD_MAGIC, CALENDAR_PROTECTIONS_EXTENSION_TYPE, CaldavPolicy, HeldCaldavPolicy,
+  ProtectionAdvance, ProtectionSwitch, SignedProtectionSwitch, SignedTeamProtectionChange,
+  TeamCalendarProtection, TeamCalendarProtections, TeamProtectionChange, accept_protection_switch,
 };
 use crate::aead::{self, NONCE_LEN};
 use crate::content_key::{ContentKey, ContentKeyId, ContentKeyRing};
@@ -105,6 +105,10 @@ pub struct WriteBasis {
   /// for a new object). The server assigns the new revision after sealing, so this one is bound:
   /// along an object's history it only grows.
   pub based_on_revision: u64,
+  /// How far the writer had synced the calendar: the `sync_token`'s change number of its last
+  /// sync, never below `based_on_revision`. For a new object the only sign of when it was
+  /// written (crypto review 2, point 1); see [`judge_team_writer`].
+  pub synced_revision: u64,
   /// The calendar's protection counter the writer saw (docs/calendar.md §5.1).
   pub protection_counter: u64,
 }
@@ -131,6 +135,7 @@ pub enum ObjectContent<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SealInfo {
   pub based_on_revision: u64,
+  pub synced_revision: u64,
   pub protection_counter: u64,
   pub content_key_id: ContentKeyId,
   pub maybe_epoch: Option<u64>,
@@ -149,13 +154,19 @@ pub struct OpenedObject {
   pub info: SealInfo,
 }
 
-/// How a team writer's object is to be shown ([`judge_team_writer`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// How a writer's object is to be shown ([`judge_team_writer`], [`judge_personal_writer`]). Only
+/// an `Err` of those drops an object; every variant here is shown, all but `Verified` marked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Authorship {
   /// Signed by a member's device under a key it held as a member.
   Verified,
-  /// Signed by a member, but sealed under a key that had been replaced by the time of the write
-  /// (docs/calendar.md §5.2): shown, marked as suspicious.
+  /// Signed by the device the object names, but this device can't tell whether it was a member
+  /// when it wrote (it left before this device joined, or the key's epochs aren't known here):
+  /// shown as "author no longer verifiable" (crypto review 2, point 5).
+  UnverifiableAuthor,
+  /// Signed by a member, but sealed under a key that had been replaced by the time of the write,
+  /// or first seen here only after its device was removed (docs/calendar.md §5.2): shown, marked
+  /// as suspicious.
   StaleKey,
 }
 
@@ -171,10 +182,48 @@ pub struct SignerStanding {
 /// What the reading device knows of the key an object was sealed under.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct KeyStanding {
-  /// The lowest `based_on_revision` of any object of this calendar the device saw sealed under a
-  /// later key (a later epoch for team calendars, a later key of the ring for personal ones):
-  /// a write based on that revision or later was made after the key was replaced.
+  /// The lowest write position ([`SealInfo::position`]) of any object of this calendar the device
+  /// saw sealed under a later key (a later epoch for team calendars, a later key of the ring for
+  /// personal ones): a write at that position or later was made after the key was replaced.
   pub maybe_superseded_at_revision: Option<u64>,
+  /// Team calendars: the epochs the key was the group's current key in, as this device recorded
+  /// them; `None` when it doesn't know (the object is then at most
+  /// [`Authorship::UnverifiableAuthor`]).
+  pub maybe_epochs: Option<KeyEpochs>,
+}
+
+/// The epochs a team key was current in: from the epoch it was distributed in up to the one whose
+/// key replaced it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyEpochs {
+  pub introduced_epoch: u64,
+  /// `None` while it is the current key.
+  pub maybe_replaced_epoch: Option<u64>,
+}
+
+/// What the reading device knows of a team object's writer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TeamWriterFacts {
+  /// The writer device's membership as this device saw it; `None` for a device it never saw in
+  /// the group (one that left before this device joined).
+  pub maybe_signer: Option<SignerStanding>,
+  pub key: KeyStanding,
+  /// This device saw the object (this revision of it) for the first time only after it had seen
+  /// the writer's device removed from the group.
+  pub is_first_seen_after_removal: bool,
+}
+
+/// Where a personal calendar's writing device stands on the owner's signed device list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceListing {
+  Listed,
+  /// Revoked; `is_first_seen_after_revocation`: this device saw the object only after it saw
+  /// the revocation.
+  Revoked {
+    is_first_seen_after_revocation: bool,
+  },
+  /// The signed list doesn't name it (or isn't known yet): its objects aren't the owner's.
+  Unlisted,
 }
 
 /// The encoding of [`SealedObject::envelope`].
@@ -183,6 +232,7 @@ struct SealedEnvelope {
   version: u8,
   state: ObjectState,
   based_on_revision: u64,
+  synced_revision: u64,
   protection_counter: u64,
   nonce: [u8; NONCE_LEN],
   ciphertext: Vec<u8>,
@@ -224,6 +274,7 @@ struct ObjectAad<'a> {
   maybe_entry_kind: Option<CalendarEntryKind>,
   state: ObjectState,
   based_on_revision: u64,
+  synced_revision: u64,
   /// Always `Encrypted`: only encrypted calendars hold sealed objects.
   protection: CalendarProtection,
   protection_counter: u64,
@@ -284,6 +335,12 @@ pub enum CalendarCryptoError {
   SignerNotMember { epoch: u64 },
   #[error("written with a key replaced before, by a device removed since")]
   SealedAfterRemoval,
+  #[error("the key wasn't the group's key in epoch {epoch}")]
+  KeyNotOfEpoch { epoch: u64 },
+  #[error("the writing device isn't on the owner's signed device list")]
+  DeviceNotListed,
+  #[error("the sync position is below the base revision")]
+  SyncedBeforeBase,
   #[error("the record belongs to calendar {actual}, expected {expected}")]
   WrongRecordCalendar {
     expected: CalendarId,
@@ -446,10 +503,11 @@ pub fn check_revision(
   server_revision: u64,
   info: &SealInfo,
 ) -> Result<(), CalendarCryptoError> {
-  if server_revision <= info.based_on_revision {
+  // The server numbers the write after everything its writer had seen.
+  if server_revision <= info.position() {
     return Err(CalendarCryptoError::RevisionNotAfterBase {
       server: server_revision,
-      based_on: info.based_on_revision,
+      based_on: info.position(),
     });
   }
   match maybe_floor {
@@ -461,32 +519,61 @@ pub fn check_revision(
   }
 }
 
-/// Judges a team calendar object's writer (docs/calendar.md §5.2, crypto review point 3): its device
-/// must have been a member in the epoch it sealed in, and a write made after its key was replaced
-/// (based on a revision at or after the first one sealed under a later key) is refused from a
-/// device removed since, and marked [`Authorship::StaleKey`] from anybody else.
-pub fn judge_team_writer(
-  info: &SealInfo,
-  signer: SignerStanding,
-  key: KeyStanding,
-) -> Result<Authorship, CalendarCryptoError> {
+/// Judges a team calendar object's writer (docs/calendar.md §5.2, crypto reviews 1 and 2):
+///
+/// - the key must have been the group's key in the epoch the object claims
+///   ([`KeyStanding::maybe_epochs`]), and the writer's device a member in it: else refused;
+/// - a write at or after the first position sealed under a later key is refused from a device
+///   removed since, and [`Authorship::StaleKey`] from anybody else;
+/// - an object first seen only after its device was removed is at most `StaleKey`, whatever
+///   position it claims (a removed device can claim any);
+/// - a writer this device never saw in the group, or a key whose epochs it doesn't know, makes it
+///   [`Authorship::UnverifiableAuthor`]: shown, never dropped (a joiner reads former members'
+///   events).
+pub fn judge_team_writer(info: &SealInfo, facts: TeamWriterFacts) -> Result<Authorship, CalendarCryptoError> {
   let epoch = info.maybe_epoch.ok_or(CalendarCryptoError::EpochMismatch)?;
-  let is_member_then =
-    signer.joined_epoch <= epoch && signer.maybe_removed_epoch.is_none_or(|removed| epoch < removed);
-  if !is_member_then {
-    return Err(CalendarCryptoError::SignerNotMember { epoch });
+  let mut verdict = Authorship::Verified;
+  match facts.key.maybe_epochs {
+    Some(epochs) => {
+      let is_key_of_epoch = epochs.introduced_epoch <= epoch
+        && epochs
+          .maybe_replaced_epoch
+          .is_none_or(|replaced| epoch < replaced);
+      if !is_key_of_epoch {
+        return Err(CalendarCryptoError::KeyNotOfEpoch { epoch });
+      }
+    },
+    None => verdict = verdict.max(Authorship::UnverifiableAuthor),
   }
-  stale_key_verdict(info, signer.maybe_removed_epoch.is_some(), key)
+  let is_removed = match facts.maybe_signer {
+    Some(signer) => {
+      let is_member_then =
+        signer.joined_epoch <= epoch && signer.maybe_removed_epoch.is_none_or(|removed| epoch < removed);
+      if !is_member_then {
+        return Err(CalendarCryptoError::SignerNotMember { epoch });
+      }
+      signer.maybe_removed_epoch.is_some()
+    },
+    None => {
+      verdict = verdict.max(Authorship::UnverifiableAuthor);
+      false
+    },
+  };
+  if is_removed && facts.is_first_seen_after_removal {
+    verdict = verdict.max(Authorship::StaleKey);
+  }
+  Ok(verdict.max(stale_key_verdict(info, is_removed, facts.key)?))
 }
 
-/// Judges a personal calendar object's writer: the owner's device (`writer` against `owner`), and,
-/// as for team calendars, a write under a replaced key is refused from a device removed since
-/// (`is_device_removed`: the owner's signed device list revokes it) and marked otherwise.
+/// Judges a personal calendar object's writer: a device of the owner on the owner's signed device
+/// list (an unlisted one is refused), and, as for team calendars, a write under a replaced key is
+/// refused from a revoked device and marked otherwise; an object first seen only after its
+/// device's revocation is at most [`Authorship::StaleKey`].
 pub fn judge_personal_writer(
   info: &SealInfo,
   owner: UserId,
   writer: Writer,
-  is_device_removed: bool,
+  listing: DeviceListing,
   key: KeyStanding,
 ) -> Result<Authorship, CalendarCryptoError> {
   if writer.user_id != owner {
@@ -495,7 +582,21 @@ pub fn judge_personal_writer(
   if info.maybe_epoch.is_some() {
     return Err(CalendarCryptoError::EpochMismatch);
   }
-  stale_key_verdict(info, is_device_removed, key)
+  let (is_removed, floor) = match listing {
+    DeviceListing::Listed => (false, Authorship::Verified),
+    DeviceListing::Revoked {
+      is_first_seen_after_revocation,
+    } => (
+      true,
+      if is_first_seen_after_revocation {
+        Authorship::StaleKey
+      } else {
+        Authorship::Verified
+      },
+    ),
+    DeviceListing::Unlisted => return Err(CalendarCryptoError::DeviceNotListed),
+  };
+  Ok(floor.max(stale_key_verdict(info, is_removed, key)?))
 }
 
 fn stale_key_verdict(
@@ -505,11 +606,19 @@ fn stale_key_verdict(
 ) -> Result<Authorship, CalendarCryptoError> {
   let is_after_replacement = key
     .maybe_superseded_at_revision
-    .is_some_and(|superseded| info.based_on_revision >= superseded);
+    .is_some_and(|superseded| info.position() >= superseded);
   match (is_after_replacement, is_removed) {
     (false, _) => Ok(Authorship::Verified),
     (true, true) => Err(CalendarCryptoError::SealedAfterRemoval),
     (true, false) => Ok(Authorship::StaleKey),
+  }
+}
+
+impl SealInfo {
+  /// When the write was made, as far as its signed data says: the later of its base revision and
+  /// the writer's sync position. A new object's base is 0, so its position is the sync position.
+  pub fn position(&self) -> u64 {
+    self.based_on_revision.max(self.synced_revision)
   }
 }
 
@@ -566,6 +675,9 @@ fn seal_state(
   if signer.user_id() != writer.user_id || signer.device_id() != writer.device_id {
     return Err(CalendarCryptoError::SignerMismatch);
   }
+  if basis.synced_revision < basis.based_on_revision {
+    return Err(CalendarCryptoError::SyncedBeforeBase);
+  }
   let (content_key, maybe_epoch) = sealing_key(key, address.calendar_id)?;
   let aad = object_aad(&AadParts {
     address,
@@ -588,6 +700,7 @@ fn seal_state(
     version: CALENDAR_OBJECT_VERSION,
     state,
     based_on_revision: basis.based_on_revision,
+    synced_revision: basis.synced_revision,
     protection_counter: basis.protection_counter,
     nonce,
     ciphertext,
@@ -614,6 +727,9 @@ fn open_state(
   if envelope.version != CALENDAR_OBJECT_VERSION {
     return Err(CalendarCryptoError::UnsupportedVersion(envelope.version));
   }
+  if envelope.synced_revision < envelope.based_on_revision {
+    return Err(CalendarCryptoError::SyncedBeforeBase);
+  }
   match (expected_state, envelope.state) {
     (ObjectState::Live, ObjectState::Deleted) => return Err(CalendarCryptoError::IsTombstone),
     (ObjectState::Deleted, ObjectState::Live) => return Err(CalendarCryptoError::NotTombstone),
@@ -626,6 +742,7 @@ fn open_state(
     state: envelope.state,
     basis: WriteBasis {
       based_on_revision: envelope.based_on_revision,
+      synced_revision: envelope.synced_revision,
       protection_counter: envelope.protection_counter,
     },
     content_key_id: sealed.content_key_id,
@@ -700,6 +817,7 @@ fn ensure_calendar(ring: &CalendarKeyRing, calendar_id: CalendarId) -> Result<()
 fn seal_info(envelope: &SealedEnvelope, sealed: &SealedObject) -> SealInfo {
   SealInfo {
     based_on_revision: envelope.based_on_revision,
+    synced_revision: envelope.synced_revision,
     protection_counter: envelope.protection_counter,
     content_key_id: sealed.content_key_id,
     maybe_epoch: sealed.maybe_epoch,
@@ -730,6 +848,7 @@ fn object_aad(parts: &AadParts<'_>) -> Result<Vec<u8>, CalendarCryptoError> {
     maybe_entry_kind: parts.maybe_entry_kind,
     state: parts.state,
     based_on_revision: parts.basis.based_on_revision,
+    synced_revision: parts.basis.synced_revision,
     protection: CalendarProtection::Encrypted,
     protection_counter: parts.basis.protection_counter,
     content_key_id: parts.content_key_id,

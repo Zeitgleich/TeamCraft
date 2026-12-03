@@ -581,12 +581,8 @@ mod writers {
   #[test]
   fn a_signer_must_be_a_member_at_the_sealing_epoch() {
     let info = info_based_on(10, Some(5));
-    let member = SignerStanding {
-      joined_epoch: 3,
-      maybe_removed_epoch: None,
-    };
     assert_eq!(
-      judge_team_writer(&info, member, KeyStanding::default()).unwrap(),
+      judge_team_writer(&info, facts(Some(member()))).unwrap(),
       Authorship::Verified
     );
     let joined_later = SignerStanding {
@@ -594,7 +590,7 @@ mod writers {
       maybe_removed_epoch: None,
     };
     assert!(matches!(
-      judge_team_writer(&info, joined_later, KeyStanding::default()),
+      judge_team_writer(&info, facts(Some(joined_later))),
       Err(CalendarCryptoError::SignerNotMember { epoch: 5 })
     ));
     let removed_before = SignerStanding {
@@ -602,73 +598,226 @@ mod writers {
       maybe_removed_epoch: Some(5),
     };
     assert!(matches!(
-      judge_team_writer(&info, removed_before, KeyStanding::default()),
+      judge_team_writer(&info, facts(Some(removed_before))),
       Err(CalendarCryptoError::SignerNotMember { epoch: 5 })
     ));
     assert!(matches!(
-      judge_team_writer(&info_based_on(1, None), member, KeyStanding::default()),
+      judge_team_writer(&info_based_on(1, None), facts(Some(member()))),
       Err(CalendarCryptoError::EpochMismatch)
     ));
+  }
+
+  /// Crypto review 2, point 1(c): the key must be the group's key of the epoch the object claims.
+  #[test]
+  fn a_key_from_another_epoch_is_refused_and_an_unknown_one_marked() {
+    let info = info_based_on(10, Some(5));
+    for epochs in [
+      KeyEpochs {
+        introduced_epoch: 6,
+        maybe_replaced_epoch: None,
+      },
+      KeyEpochs {
+        introduced_epoch: 1,
+        maybe_replaced_epoch: Some(5),
+      },
+    ] {
+      let mut wrong = facts(Some(member()));
+      wrong.key.maybe_epochs = Some(epochs);
+      assert!(matches!(
+        judge_team_writer(&info, wrong),
+        Err(CalendarCryptoError::KeyNotOfEpoch { epoch: 5 })
+      ));
+    }
+    let mut unknown = facts(Some(member()));
+    unknown.key.maybe_epochs = None;
+    assert_eq!(
+      judge_team_writer(&info, unknown).unwrap(),
+      Authorship::UnverifiableAuthor
+    );
   }
 
   #[test]
   fn a_removed_device_writing_with_an_old_key_is_refused() {
     // Removed in epoch 8; it still holds the key of epoch 5 and writes after a newer key sealed
     // revision 12.
-    let removed = SignerStanding {
-      joined_epoch: 1,
-      maybe_removed_epoch: Some(8),
-    };
-    let superseded = KeyStanding {
-      maybe_superseded_at_revision: Some(12),
-    };
+    let mut removed = facts(Some(removed_in_8()));
+    removed.key.maybe_superseded_at_revision = Some(12);
     assert!(matches!(
-      judge_team_writer(&info_based_on(15, Some(5)), removed, superseded),
+      judge_team_writer(&info_based_on(15, Some(5)), removed),
       Err(CalendarCryptoError::SealedAfterRemoval)
     ));
     // Its writes from before the replacement stay.
     assert_eq!(
-      judge_team_writer(&info_based_on(11, Some(5)), removed, superseded).unwrap(),
+      judge_team_writer(&info_based_on(11, Some(5)), removed).unwrap(),
       Authorship::Verified
     );
     // A member who is still in but used a superseded key is marked, not refused.
-    let member = SignerStanding {
-      joined_epoch: 1,
-      maybe_removed_epoch: None,
-    };
+    let mut stale = facts(Some(member()));
+    stale.key.maybe_superseded_at_revision = Some(12);
     assert_eq!(
-      judge_team_writer(&info_based_on(15, Some(5)), member, superseded).unwrap(),
+      judge_team_writer(&info_based_on(15, Some(5)), stale).unwrap(),
       Authorship::StaleKey
     );
   }
 
+  /// Crypto review 2, point 1: a new object (base 0) carries the writer's sync position, so a
+  /// removed device creating one after the replacement is caught; claiming an old position only
+  /// helps while this device saw the object before the removal.
   #[test]
-  fn a_personal_object_is_the_owners_and_a_revoked_device_is_refused_after_a_rotation() {
+  fn a_removed_device_creating_a_new_object_under_its_last_key_is_not_verified() {
+    let mut removed = facts(Some(removed_in_8()));
+    removed.key.maybe_superseded_at_revision = Some(12);
+    let honest_position = SealInfo {
+      synced_revision: 20,
+      ..info_based_on(0, Some(5))
+    };
+    assert!(matches!(
+      judge_team_writer(&honest_position, removed),
+      Err(CalendarCryptoError::SealedAfterRemoval)
+    ));
+    // It claims an old sync position, but this device sees the object only after the removal.
+    let claimed_old = SealInfo {
+      synced_revision: 3,
+      ..info_based_on(0, Some(5))
+    };
+    removed.is_first_seen_after_removal = true;
+    assert_eq!(
+      judge_team_writer(&claimed_old, removed).unwrap(),
+      Authorship::StaleKey
+    );
+  }
+
+  /// Crypto review 2, point 5: a joiner never saw a former member in the group; their events are
+  /// shown, marked, not dropped.
+  #[test]
+  fn a_writer_who_left_before_this_device_joined_is_unverifiable_not_refused() {
+    assert_eq!(
+      judge_team_writer(&info_based_on(4, Some(5)), facts(None)).unwrap(),
+      Authorship::UnverifiableAuthor
+    );
+  }
+
+  #[test]
+  fn a_personal_object_is_from_a_listed_device_of_the_owner() {
     let superseded = KeyStanding {
       maybe_superseded_at_revision: Some(3),
+      maybe_epochs: None,
+    };
+    let revoked = DeviceListing::Revoked {
+      is_first_seen_after_revocation: false,
     };
     assert_eq!(
-      judge_personal_writer(&info_based_on(1, None), OWNER, writer(), true, superseded).unwrap(),
+      judge_personal_writer(&info_based_on(1, None), OWNER, writer(), revoked, superseded).unwrap(),
       Authorship::Verified
     );
     assert!(matches!(
-      judge_personal_writer(&info_based_on(4, None), OWNER, writer(), true, superseded),
+      judge_personal_writer(&info_based_on(4, None), OWNER, writer(), revoked, superseded),
       Err(CalendarCryptoError::SealedAfterRemoval)
+    ));
+    assert_eq!(
+      judge_personal_writer(
+        &info_based_on(1, None),
+        OWNER,
+        writer(),
+        DeviceListing::Revoked {
+          is_first_seen_after_revocation: true
+        },
+        superseded
+      )
+      .unwrap(),
+      Authorship::StaleKey
+    );
+    assert!(matches!(
+      judge_personal_writer(
+        &info_based_on(1, None),
+        OWNER,
+        writer(),
+        DeviceListing::Unlisted,
+        superseded
+      ),
+      Err(CalendarCryptoError::DeviceNotListed)
     ));
     assert!(matches!(
       judge_personal_writer(
         &info_based_on(1, None),
         UserId::new(2),
         writer(),
-        false,
+        DeviceListing::Listed,
         superseded
       ),
       Err(CalendarCryptoError::WrongOwner)
     ));
     assert!(matches!(
-      judge_personal_writer(&info_based_on(1, Some(2)), OWNER, writer(), false, superseded),
+      judge_personal_writer(
+        &info_based_on(1, Some(2)),
+        OWNER,
+        writer(),
+        DeviceListing::Listed,
+        superseded
+      ),
       Err(CalendarCryptoError::EpochMismatch)
     ));
+  }
+
+  #[test]
+  fn a_sync_position_below_the_base_is_refused() {
+    let ring = CalendarKeyRing::generate(CALENDAR, &mut OsRng);
+    let secret = SeriesSecret::generate(&mut OsRng);
+    assert!(matches!(
+      seal_object(
+        SealingKey::Personal(&ring),
+        &series_address(),
+        CalendarEntryKind::Event,
+        writer(),
+        WriteBasis {
+          based_on_revision: 5,
+          synced_revision: 4,
+          protection_counter: 0
+        },
+        ObjectContent::Series {
+          series_secret: &secret,
+          body: BODY
+        },
+        &device(),
+        &mut OsRng,
+      ),
+      Err(CalendarCryptoError::SyncedBeforeBase)
+    ));
+    // The server numbers a write after the writer's sync position.
+    let info = SealInfo {
+      synced_revision: 9,
+      ..info_based_on(0, None)
+    };
+    assert!(check_revision(None, 9, &info).is_err());
+    assert!(check_revision(None, 10, &info).is_ok());
+  }
+
+  fn member() -> SignerStanding {
+    SignerStanding {
+      joined_epoch: 3,
+      maybe_removed_epoch: None,
+    }
+  }
+
+  fn removed_in_8() -> SignerStanding {
+    SignerStanding {
+      joined_epoch: 1,
+      maybe_removed_epoch: Some(8),
+    }
+  }
+
+  fn facts(maybe_signer: Option<SignerStanding>) -> TeamWriterFacts {
+    TeamWriterFacts {
+      maybe_signer,
+      key: KeyStanding {
+        maybe_superseded_at_revision: None,
+        maybe_epochs: Some(KeyEpochs {
+          introduced_epoch: 1,
+          maybe_replaced_epoch: None,
+        }),
+      },
+      is_first_seen_after_removal: false,
+    }
   }
 }
 
@@ -758,6 +907,7 @@ mod protection {
       protection: CalendarProtection::ServerReadable,
       counter: 1,
       signed_for_epoch: 4,
+      policy_version: 1,
     };
     empty.check_change(&change, conversation, space, 5).unwrap();
     let changed = empty.with_change(&change);
@@ -847,6 +997,7 @@ fn writer() -> Writer {
 fn basis(based_on_revision: u64) -> WriteBasis {
   WriteBasis {
     based_on_revision,
+    synced_revision: based_on_revision,
     protection_counter: 0,
   }
 }
@@ -934,6 +1085,7 @@ fn open_with_envelope(
 fn info_based_on(based_on_revision: u64, maybe_epoch: Option<u64>) -> SealInfo {
   SealInfo {
     based_on_revision,
+    synced_revision: based_on_revision,
     protection_counter: 0,
     content_key_id: ContentKeyId::from_bytes([0; 16]),
     maybe_epoch,

@@ -75,6 +75,13 @@ pub enum CaldavPolicy {
   TeamCalendarsOnly,
 }
 
+/// The verified `calendar_caldav` rule a device holds, with the policy version it is from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeldCaldavPolicy {
+  pub version: u64,
+  pub policy: CaldavPolicy,
+}
+
 /// The protections of a space's team calendars, as the `space_members` group's context holds them:
 /// sorted by calendar, one entry each. A calendar without an entry is `Encrypted` at counter 0.
 #[derive(Clone, Debug, Default, PartialEq, Eq, TlsSerialize, TlsDeserializeBytes, TlsSize)]
@@ -104,6 +111,9 @@ pub struct TeamProtectionChange {
   pub counter: u64,
   /// The epoch the signer saw; accepted up to [`ANCHORING_WINDOW_EPOCHS`] later.
   pub signed_for_epoch: u64,
+  /// The version of the signed workspace policy whose `calendar_caldav` the signer judged by
+  /// (crypto review 2, point 3): members holding an older one read the policy before judging.
+  pub policy_version: u64,
 }
 
 /// A [`TeamProtectionChange`] with its signer's certificate and device signature: the

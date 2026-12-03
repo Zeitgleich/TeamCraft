@@ -12,7 +12,7 @@ use std::fmt;
 use rand_core::CryptoRngCore;
 use tls_codec::{DeserializeBytes as _, Serialize as _, TlsDeserializeBytes, TlsSerialize, TlsSize};
 
-use crate::calendar::CaldavPolicy;
+use crate::calendar::HeldCaldavPolicy;
 use crate::channel_anchor::{Judged, Standing};
 use crate::domain;
 use crate::identity::{
@@ -95,9 +95,9 @@ pub trait MembershipAuthority {
     Standing::Unknown
   }
 
-  /// The signed instance policy's `calendar_caldav` rule; `None` while no verified policy is held,
-  /// which allows nothing but switching back to encrypted.
-  fn calendar_caldav(&self) -> Option<CaldavPolicy> {
+  /// The signed instance policy's `calendar_caldav` rule with the policy version it is from;
+  /// `None` while no verified policy is held, which allows nothing but switching back to encrypted.
+  fn calendar_caldav(&self) -> Option<HeldCaldavPolicy> {
     None
   }
 }

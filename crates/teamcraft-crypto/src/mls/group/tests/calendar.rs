@@ -2,7 +2,7 @@
 //! calendar protection changes as group context extensions commits.
 
 use super::*;
-use crate::calendar::{CaldavPolicy, CalendarProtection, TeamProtectionChange};
+use crate::calendar::{CaldavPolicy, CalendarProtection, HeldCaldavPolicy, TeamProtectionChange};
 use crate::channel_anchor::{
   AnchorExpectation, AnchorKind, ChannelAnchor, ExpectedKind, Founding, Judged, Standing,
 };
@@ -10,6 +10,7 @@ use crate::ids::{CalendarId, SpaceId};
 
 const SPACE: SpaceId = SpaceId::new(5);
 const CALENDAR: CalendarId = CalendarId::new(77);
+const POLICY_VERSION: u64 = 3;
 
 #[test]
 fn the_anchor_names_the_space_and_verifies_only_for_it() {
@@ -131,6 +132,7 @@ fn a_members_switch_is_refused_not_hidden() {
 
 #[test]
 fn the_instance_policy_must_allow_readable() {
+  // Without a verified policy readable waits for one; a policy that forbids it refuses.
   for maybe_policy in [None, Some(CaldavPolicy::Forbidden)] {
     let mut world = SpaceWorld::new(maybe_policy);
     let signed = world.alice_change(CalendarProtection::ServerReadable, 1);
@@ -142,7 +144,7 @@ fn the_instance_policy_must_allow_readable() {
         &world.directory,
         &world.authority,
       ),
-      Err(MlsError::CalendarProtectionRefused(_))
+      Err(MlsError::CalendarProtectionRefused(_) | MlsError::CalendarPolicyNeeded { .. })
     ));
   }
 }
@@ -170,6 +172,8 @@ fn a_channel_group_takes_no_calendar_protection() {
   let authority = SpaceAuthority {
     admins: vec![UserId::new(ALICE)],
     maybe_policy: Some(CaldavPolicy::Allowed),
+    policy_version: POLICY_VERSION,
+    is_unread: false,
   };
   let anchor = found(&alice, AnchorKind::Channel);
   let mut group = ConversationGroup::create_anchored(
@@ -195,6 +199,92 @@ fn a_channel_group_takes_no_calendar_protection() {
   ));
 }
 
+/// Crypto review 2, point 2: switching back needs no policy.
+#[test]
+fn switching_back_to_encrypted_needs_no_policy() {
+  let mut world = SpaceWorld::new(Some(CaldavPolicy::Allowed));
+  world.alice_commits(CalendarProtection::ServerReadable, 1);
+  world.authority.maybe_policy = None;
+  let back = world.alice_change(CalendarProtection::Encrypted, 2);
+  let output = world
+    .alice_group
+    .commit_calendar_protection(
+      &world.alice.provider,
+      &world.alice.user.device,
+      &back,
+      &world.directory,
+      &world.authority,
+    )
+    .unwrap();
+  world.alice_group.confirm_commit(&world.alice.provider).unwrap();
+  world.carol_processes(&output.commit).unwrap();
+  assert_eq!(
+    world
+      .carol_group
+      .calendar_protections()
+      .unwrap()
+      .get(CALENDAR)
+      .protection,
+    CalendarProtection::Encrypted
+  );
+}
+
+/// Crypto review 2, point 3: a member that can't judge yet is told to read the roster or the
+/// policy, distinct from a refusal, and stays in its epoch.
+#[test]
+fn an_unread_roster_or_an_older_policy_asks_for_a_read_not_a_refusal() {
+  let mut world = SpaceWorld::new(Some(CaldavPolicy::Allowed));
+  let signed = world.alice_change(CalendarProtection::ServerReadable, 1);
+  let output = world
+    .alice_group
+    .commit_calendar_protection(
+      &world.alice.provider,
+      &world.alice.user.device,
+      &signed,
+      &world.directory,
+      &world.authority,
+    )
+    .unwrap();
+  world.authority.is_unread = true;
+  let epoch = world.carol_group.epoch();
+  let error = world.carol_processes(&output.commit).unwrap_err();
+  assert!(matches!(error, MlsError::CalendarRosterNeeded(_)), "{error}");
+  assert!(error.is_calendar_retry());
+  assert_eq!(world.carol_group.epoch(), epoch);
+
+  world.authority.is_unread = false;
+  world.authority.policy_version = POLICY_VERSION - 1;
+  let mut other = SpaceWorld::new(Some(CaldavPolicy::Allowed));
+  let signed = other.alice_change(CalendarProtection::ServerReadable, 1);
+  let output = other
+    .alice_group
+    .commit_calendar_protection(
+      &other.alice.provider,
+      &other.alice.user.device,
+      &signed,
+      &other.directory,
+      &other.authority,
+    )
+    .unwrap();
+  other.authority.policy_version = POLICY_VERSION - 1;
+  let error = other.carol_processes(&output.commit).unwrap_err();
+  assert!(
+    matches!(
+      error,
+      MlsError::CalendarPolicyNeeded {
+        needed: POLICY_VERSION
+      }
+    ),
+    "{error}"
+  );
+  // The commit is found in the message before processing it.
+  assert_eq!(
+    crate::mls::calendar_protection_change_of(&output.commit)
+      .map(|change| change.unverified().policy_version),
+    Some(POLICY_VERSION)
+  );
+}
+
 /// Alice (space admin) founded the space's members group and added Carol (a member).
 struct SpaceWorld {
   alice: Client,
@@ -213,6 +303,8 @@ impl SpaceWorld {
     let authority = SpaceAuthority {
       admins: vec![UserId::new(ALICE)],
       maybe_policy,
+      policy_version: POLICY_VERSION,
+      is_unread: false,
     };
     let anchor = found(&alice, AnchorKind::SpaceMembers { space_id: SPACE });
     let mut alice_group = ConversationGroup::create_anchored(
@@ -252,6 +344,22 @@ impl SpaceWorld {
       alice_group,
       carol_group,
     }
+  }
+
+  fn alice_commits(&mut self, protection: CalendarProtection, counter: u64) {
+    let signed = self.alice_change(protection, counter);
+    let output = self
+      .alice_group
+      .commit_calendar_protection(
+        &self.alice.provider,
+        &self.alice.user.device,
+        &signed,
+        &self.directory,
+        &self.authority,
+      )
+      .unwrap();
+    self.alice_group.confirm_commit(&self.alice.provider).unwrap();
+    self.carol_processes(&output.commit).unwrap();
   }
 
   fn alice_change(&self, protection: CalendarProtection, counter: u64) -> SignedTeamProtectionChange {
@@ -303,10 +411,13 @@ impl SpaceWorld {
   }
 }
 
-/// Space admins and the instance policy as a verified roster and policy would say.
+/// Space admins and the instance policy as a verified roster and policy would say; `is_unread`:
+/// the roster can't be verified yet.
 struct SpaceAuthority {
   admins: Vec<UserId>,
   maybe_policy: Option<CaldavPolicy>,
+  policy_version: u64,
+  is_unread: bool,
 }
 
 impl MembershipAuthority for SpaceAuthority {
@@ -319,15 +430,20 @@ impl MembershipAuthority for SpaceAuthority {
   }
 
   fn space_admin(&self, user_id: UserId, space_id: SpaceId) -> Standing {
-    if space_id == SPACE && self.admins.contains(&user_id) {
+    if self.is_unread {
+      Standing::Unknown
+    } else if space_id == SPACE && self.admins.contains(&user_id) {
       Standing::Confirmed
     } else {
       Standing::Refused
     }
   }
 
-  fn calendar_caldav(&self) -> Option<CaldavPolicy> {
-    self.maybe_policy
+  fn calendar_caldav(&self) -> Option<HeldCaldavPolicy> {
+    self.maybe_policy.map(|policy| HeldCaldavPolicy {
+      version: self.policy_version,
+      policy,
+    })
   }
 }
 
@@ -339,6 +455,7 @@ fn change(protection: CalendarProtection, counter: u64, epoch: u64) -> TeamProte
     protection,
     counter,
     signed_for_epoch: epoch,
+    policy_version: POLICY_VERSION,
   }
 }
 
