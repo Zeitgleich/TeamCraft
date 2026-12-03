@@ -703,6 +703,22 @@ settings-device-this = Dieses Gerät
 settings-device-others = Andere Geräte
 settings-device-active-now = Gerade aktiv
 settings-device-no-others = Du bist nur auf diesem Gerät angemeldet.
+settings-app-passwords = App-Passwörter
+settings-app-passwords-hint = Passwörter und Links, die du für Kalender-Apps erstellt hast. Jedes erreicht nur die Kalender, die es nennt; widerrufe die, die du nicht mehr brauchst.
+settings-app-passwords-loading = App-Passwörter werden geladen …
+settings-app-passwords-failed = Die App-Passwörter ließen sich nicht laden.
+settings-app-passwords-empty = Du hast noch keine Kalender-App verbunden.
+settings-app-passwords-password = App-Passwort
+settings-app-passwords-link = Abo-Link
+settings-app-passwords-calendars = { $count ->
+    [one] Ein Kalender
+   *[other] { $count } Kalender
+}
+settings-app-passwords-created = Erstellt am { $when }
+settings-app-passwords-last-used = zuletzt genutzt { $when }
+settings-app-passwords-never-used = nie genutzt
+settings-app-passwords-revoke = Widerrufen
+settings-app-passwords-revoke-question = „{ $name }“ widerrufen? Die App, die es nutzt, erreicht deine Kalender dann nicht mehr.
 settings-device-sign-out-question = { $name } abmelden? Es kann deine Nachrichten dann nicht mehr lesen.
 settings-device-sign-out-others = Alle anderen Geräte abmelden
 settings-device-sign-out-others-confirm = { $count ->

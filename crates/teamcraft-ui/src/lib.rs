@@ -27,6 +27,7 @@ pub(crate) mod audit_export;
 pub mod auth;
 pub mod brand;
 pub mod bundle;
+pub mod calendar_access;
 pub mod calendar_reminders;
 pub mod call_alerts;
 pub mod call_mini;

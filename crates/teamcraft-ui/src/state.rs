@@ -331,6 +331,8 @@ pub enum Overlay {
   /// The calendar's event editor; what it edits is the calendar area's (`calendar_view.rs`), which
   /// draws it.
   CalendarEditor,
+  /// "Connect a calendar app" for every calendar, or for one ("Use in another app…").
+  CalendarConnect(Option<teamcraft_proto::CalendarId>),
 }
 
 /// The sections of the settings dialog (PLAN.md §4 and §5, issue #327).

@@ -227,6 +227,7 @@ error-too-large = That is too large for the server. Try something smaller.
 error-attachment-gone = This file is no longer available.
 error-server-trouble = The server has a problem right now. Try again in a few minutes.
 error-conflict = Someone changed this at the same time. Look at the current state and try again.
+error-caldav-not-allowed = Your organization doesn't allow calendar apps for this.
 error-not-found = This doesn't exist any more. It may have been deleted or moved.
 error-call-not-running = No call is running in this meeting any more.
 error-meeting-gone = This meeting no longer exists. It may have been cancelled or removed.

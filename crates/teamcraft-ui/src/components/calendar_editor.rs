@@ -35,6 +35,7 @@ use teamcraft_proto::{CalendarEventId, CalendarId, MeetingId, SpaceId, Weekday a
 
 use crate::channel_access::is_guest;
 use crate::clock::now_ms;
+use crate::components::calendar_find_time::FindTime;
 use crate::components::calendar_month::CalendarSelect;
 use crate::components::calendar_view::{CalendarCtx, EditorOpen, EntryMark, is_hex_color};
 use crate::components::icons::{Icon, IconName};
@@ -655,6 +656,21 @@ fn EditorBody(
           </Show>
           <Show when=move || !is_task() fallback=move || view! { <TaskFields form=form errors=errors assignees=assignees is_team=is_team /> }>
             <TimeRow form=form errors=errors />
+          </Show>
+          // "Find a time" (docs/calendar.md §6.3): with people invited, for a timed entry.
+          <Show when=move || !is_task() && !invitees.with(Vec::is_empty) && !get(|form| form.time.is_all_day) fallback=|| ()>
+            <FindTime
+              time=Signal::derive(move || form.with(|form| form.as_ref().map(|form| form.time.clone()).unwrap_or_default()))
+              maybe_zone=Signal::derive(move || form.with(|form| form.as_ref().and_then(|form| form.maybe_zone.clone())))
+              invitees=invitees
+              on_pick=Callback::new(move |at: String| {
+                form.update(|form| {
+                  if let Some(form) = form {
+                    form.time = form.time.with_start(&form.time.start_date.clone(), &at);
+                  }
+                })
+              })
+            />
           </Show>
           <RepeatRow form=form errors=errors />
           <Show when=move || can_meet && !is_task() fallback=|| ()>

@@ -298,3 +298,76 @@ calendar-invitation-answer = Deine Antwort
 calendar-answer-accept = Zusagen
 calendar-answer-maybe = Vielleicht
 calendar-answer-decline = Absagen
+
+## Kalender-Apps (docs/calendar.md §7.2) und private Belegtzeiten (§6.3)
+calendar-keep-private = Privat halten
+calendar-keep-private-hint = Kolleginnen und Kollegen sehen nicht, wann du laut diesem Kalender belegt bist.
+calendar-use-in-app = In einer anderen App nutzen …
+calendar-connect-entry = Kalender-App verbinden …
+calendar-connect-title = Kalender-App verbinden
+calendar-connect-one-title = In einer anderen App nutzen
+calendar-connect-made-title = Dein neues App-Passwort
+calendar-connect-intro = Kalender-Apps wie Thunderbird, Apple Kalender, DAVx5 oder Outlook mit einem CalDAV-Add-in können deine Kalender zeigen und ändern. Deine Anmeldung können sie nicht nutzen, darum bekommt jede App ein eigenes Passwort.
+calendar-connect-unavailable = Kalender-Apps lassen sich hier nicht verbinden.
+calendar-connect-forbidden = Deine Organisation erlaubt keine Kalender-Apps.
+calendar-connect-name = Gerätename
+calendar-connect-name-example = Thunderbird auf meinem Laptop
+calendar-connect-name-hint = Damit du deine App-Passwörter auseinanderhältst und das richtige widerrufst.
+calendar-connect-kind = Was erstellen
+calendar-connect-kind-password = Ein App-Passwort
+calendar-connect-kind-link = Einen Abo-Link nur zum Lesen
+calendar-connect-link-warning = Wer den Link hat, kann diesen Kalender lesen. Widerrufe ihn unter Einstellungen > Geräte, falls er in falsche Hände gerät.
+calendar-connect-access = Zugriff
+calendar-connect-read-write = Lesen und ändern
+calendar-connect-read-only = Nur lesen
+calendar-connect-calendars = Kalender
+calendar-connect-none-included = Keiner dieser Kalender lässt sich in Kalender-Apps nutzen.
+calendar-connect-encrypted = Nicht dabei, weil Ende-zu-Ende-verschlüsselt: Nur wem der Kalender gehört, kann ihn lesbar machen.
+calendar-connect-not-allowed = Nicht dabei, weil deine Organisation Kalender-Apps dafür nicht erlaubt.
+calendar-connect-make = App-Passwort erstellen
+calendar-connect-make-link = Abo-Link erstellen
+calendar-connect-error-name = Gib das Gerät oder die App an, für die das Passwort ist.
+calendar-connect-error-name-long = Höchstens 100 Zeichen.
+calendar-connect-error-calendars = Keiner dieser Kalender lässt sich in Kalender-Apps nutzen.
+calendar-connect-once = Kopiere das Passwort für „{ $name }“ jetzt: Es wird nur dieses eine Mal angezeigt. Geht es verloren, erstelle ein neues.
+calendar-connect-link-once = Kopiere den Link für „{ $name }“ jetzt: Er wird nur dieses eine Mal angezeigt.
+calendar-connect-server = Serveradresse
+calendar-connect-username = Benutzername
+calendar-connect-password = Passwort
+calendar-connect-link = Abo-Link
+calendar-connect-qr-hint = Auf dem Handy mit DAVx5 scannen: Server und Benutzername werden ausgefüllt. Dann das Passwort einfügen.
+calendar-connect-calendar-urls = Adressen einzelner Kalender
+calendar-connect-calendar-url = Kalenderadresse
+calendar-connect-hints = In deiner App
+calendar-connect-hint-thunderbird = Thunderbird: Neuer Kalender > Im Netzwerk, Benutzername und Serveradresse eingeben.
+calendar-connect-hint-apple = Apple Kalender: Einstellungen > Accounts > Account hinzufügen > Anderer CalDAV-Account, „Manuell“ wählen.
+calendar-connect-hint-davx5 = DAVx5: den Code scannen oder mit URL und Benutzername anmelden.
+calendar-connect-hint-outlook = Outlook: ein CalDAV-Add-in installieren, dann die Serveradresse eintragen.
+calendar-connect-switched = Jetzt Ende-zu-Ende-verschlüsselt; wird beim Fortfahren für Kalender-Apps vom Server lesbar:
+calendar-connect-notice-title = Für den Server lesbar
+calendar-connect-notice = Damit Kalender-Apps „{ $name }“ nutzen können, muss der Server ihn lesen können. Er ist ab jetzt für den Server lesbar.
+calendar-connect-notice-team = Der Server kann dann diesen ganzen Kalender lesen und ändern, auch die Einträge der anderen Mitglieder.
+calendar-connect-notice-more = Mehr
+calendar-connect-notice-confirm = Lesbar machen und fortfahren
+calendar-connect-back = Zurück
+calendar-connect-switching = Die Kalender werden lesbar gemacht …
+calendar-connect-making = Das App-Passwort wird erstellt …
+calendar-connect-done = Fertig
+
+## Zeit finden (docs/calendar.md §6.3)
+calendar-find-time = Zeit finden
+calendar-find-time-loading = Belegtzeiten werden abgefragt …
+calendar-find-time-failed = Die Belegtzeiten ließen sich nicht laden. Das Raster zeigt keine.
+calendar-find-time-you = Du
+calendar-find-time-row = { $count ->
+    [0] { $name }: den ganzen Tag frei
+    [one] { $name }: einmal belegt
+   *[other] { $name }: { $count }-mal belegt
+}
+calendar-find-time-truncated = Spätere Belegtzeiten fehlen vielleicht.
+calendar-find-time-free = Alle haben Zeit um:
+calendar-find-time-none-free = An diesem Tag lassen die geteilten Zeiten keine gemeinsame Lücke.
+calendar-find-time-busy = Belegt
+calendar-find-time-tentative = Vorläufig
+calendar-find-time-away = Abwesend
+calendar-find-time-working = Deine Arbeitszeit

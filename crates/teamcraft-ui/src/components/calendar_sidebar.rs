@@ -22,7 +22,7 @@ use crate::components::sheet::PopoverBackdrop;
 use crate::feedback::PendingAction;
 use crate::i18n::use_i18n;
 use crate::model::{Space, SpaceId};
-use crate::state::{AppState, use_app_state};
+use crate::state::{AppState, Overlay, use_app_state};
 
 /// Longest calendar name the form takes.
 const MAX_NAME_CHARS: usize = 200;
@@ -95,6 +95,7 @@ pub fn CalendarSidebar() -> impl IntoView {
         <For each=move || team_spaces.get() key=|space| (space.id, space.name.clone(), space.can_manage_space) let:space>
           <TeamSection space=space calendars=calendars settings=settings />
         </For>
+        <ConnectEntry />
       </div>
     </nav>
   }
@@ -170,7 +171,9 @@ fn CalendarRow(calendar: CalendarView, settings: Memo<CalendarSettings>) -> impl
           .unwrap_or_else(|| i18n.t("calendar-someone"))
       })
       .unwrap_or_default();
-    (key, changed_by)
+    // The quiet line says who and when (docs/calendar.md §7.2).
+    let when = crate::clock::format_relative(notice.at_ms, crate::clock::now_ms(), i18n.locale().tag());
+    (key, changed_by, when)
   });
   let calendar = StoredValue::new(calendar);
   view! {
@@ -217,8 +220,8 @@ fn CalendarRow(calendar: CalendarView, settings: Memo<CalendarSettings>) -> impl
           </button>
         </p>
       })}
-      {maybe_notice.map(|(key, changed_by)| view! {
-        <p class="cal-list-status muted-text small">{move || i18n.t_with(key, &[("name", changed_by.as_str())])}</p>
+      {maybe_notice.map(|(key, changed_by, when)| view! {
+        <p class="cal-list-status muted-text small">{move || format!("{} · {when}", i18n.t_with(key, &[("name", changed_by.as_str())]))}</p>
       })}
       // Only a device restored from a backup alone asks, once (docs/calendar.md §5.1, case 4).
       {(protection == ProtectionView::ServerReadableUnconfirmed).then(|| view! {
@@ -303,6 +306,24 @@ fn RowMenu(
   });
   let state = use_app_state();
   let id = calendar.with_value(|calendar| calendar.id);
+  // Who made a team calendar readable may encrypt it again, besides its managers (§7.2).
+  let me = state.me().id;
+  let is_switcher = calendar.with_value(|calendar| {
+    calendar.protection != ProtectionView::Encrypted
+      && calendar
+        .maybe_protection_notice
+        .as_ref()
+        .is_some_and(|notice| notice.is_readable && notice.maybe_changed_by == Some(me))
+  });
+  // "Keep private" (docs/calendar.md §6.3): left out of the busy times colleagues see.
+  let is_private = move || {
+    settings.with(|settings| {
+      settings
+        .calendars
+        .get(&id)
+        .is_some_and(|look| look.is_free_busy_excluded)
+    })
+  };
   // "Tell me about new and changed events" (docs/calendar.md §8): the user's own, per calendar.
   let notifies = move || {
     settings.with(|settings| {
@@ -361,6 +382,34 @@ fn RowMenu(
           on:keydown=move |ev| menu_keydown(ev, menu, is_open, trigger)
         >
           {item(IconName::Sun, "calendar-color", RowStep::Color)}
+          <button
+            type="button"
+            class="menu-item"
+            role="menuitemcheckbox"
+            aria-checked=move || is_private().to_string()
+            title=move || i18n.t("calendar-keep-private-hint")
+            on:click=move |_| {
+              is_open.set(false);
+              let is_on = !is_private();
+              change_look(state, settings, id, move |look| look.is_free_busy_excluded = is_on);
+            }
+          >
+            <span class="menu-check">{move || is_private().then(|| view! { <Icon name=IconName::Check /> })}</span>
+            <span class="menu-label">{move || i18n.t("calendar-keep-private")}</span>
+          </button>
+          // "Use in another app…" (docs/calendar.md §7.2): the connect dialog for this calendar.
+          <button
+            type="button"
+            class="menu-item"
+            role="menuitem"
+            on:click=move |_| {
+              is_open.set(false);
+              state.overlay.set(Overlay::CalendarConnect(Some(id)));
+            }
+          >
+            <Icon name=IconName::Link />
+            <span class="menu-label">{move || i18n.t("calendar-use-in-app")}</span>
+          </button>
           {(scope != CalendarScope::Personal).then(|| view! {
             <button
               type="button"
@@ -391,6 +440,7 @@ fn RowMenu(
             })}
             {(!is_default).then(|| item(IconName::Trash, "calendar-delete-calendar", RowStep::ConfirmDelete))}
           })}
+          {(!can_manage && is_switcher).then(|| item(IconName::Lock, "calendar-make-encrypted", RowStep::ConfirmEncrypted))}
         </div>
       </Show>
     </div>
@@ -561,6 +611,38 @@ fn Confirm(
         </button>
       </div>
     </div>
+  }
+}
+
+/// "Connect a calendar app…" (docs/calendar.md §7.2): every calendar in an app of the user's choice.
+/// Disabled with the reason while the policy allows no calendar apps; guests have no calendars.
+#[component]
+fn ConnectEntry() -> impl IntoView {
+  let state = use_app_state();
+  let i18n = use_i18n();
+  let is_forbidden = Memo::new(move |_| {
+    state
+      .read(|backend| backend.calendar_access_rules())
+      .is_caldav_forbidden()
+  });
+  view! {
+    <Show when=move || !is_guest(state) fallback=|| ()>
+      <section class="cal-list-section cal-connect-entry">
+        <button
+          type="button"
+          class="sb-item cal-list-add"
+          prop:disabled=move || is_forbidden.get()
+          aria-describedby=move || is_forbidden.get().then_some("cal-connect-forbidden")
+          on:click=move |_| state.overlay.set(Overlay::CalendarConnect(None))
+        >
+          <Icon name=IconName::Smartphone />
+          <span class="sb-name">{move || i18n.t("calendar-connect-entry")}</span>
+        </button>
+        <Show when=move || is_forbidden.get() fallback=|| ()>
+          <p class="cal-list-status muted-text small" id="cal-connect-forbidden">{move || i18n.t("calendar-connect-forbidden")}</p>
+        </Show>
+      </section>
+    </Show>
   }
 }
 

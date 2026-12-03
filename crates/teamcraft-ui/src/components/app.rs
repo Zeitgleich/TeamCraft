@@ -552,6 +552,9 @@ pub fn Shell(backend: Rc<dyn Backend>, settings: Settings) -> impl IntoView {
         Overlay::Accounts => lazy_area(Place::Overlay, || areas::accounts(())),
         // The calendar area draws its editor itself: what it edits is the area's.
         Overlay::CalendarEditor => ().into_any(),
+        Overlay::CalendarConnect(maybe_calendar) => {
+          lazy_area(Place::Overlay, move || areas::calendar_connect(maybe_calendar))
+        },
         // The admin console renders its own dialog, in its part of the app.
         // The downloads list hangs under its button in the top bar.
         Overlay::None | Overlay::StatusMenu | Overlay::Downloads | Overlay::DeleteUser(_) => ().into_any(),
