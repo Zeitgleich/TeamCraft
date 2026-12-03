@@ -19,7 +19,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.Saver
@@ -46,6 +45,7 @@ import kotlinx.serialization.json.Json
 import de.zeitgleich.teamcraft.R
 import de.zeitgleich.teamcraft.core.PickedFile
 import de.zeitgleich.teamcraft.ui.MainViewModel
+import de.zeitgleich.teamcraft.ui.MediaAccess
 import de.zeitgleich.teamcraft.ui.MediaPrefs
 import de.zeitgleich.teamcraft.ui.RecentMediaItem
 
@@ -96,7 +96,7 @@ fun MediaFlow(
 ) {
   val context = LocalContext.current
   val store = remember { MediaDraftStore(context) { viewModel.mediaCapturesRoot() } }
-  val maybeCaptures by produceState<File?>(null, key) { value = store.capturesDirectory(key) }
+  var maybeCaptures by remember { mutableStateOf<File?>(null) }
   var maybeDraft by remember { mutableStateOf<MediaDraft?>(null) }
   var isSending by remember { mutableStateOf(false) }
   var isConfirmingDiscard by remember { mutableStateOf(false) }
@@ -107,6 +107,9 @@ fun MediaFlow(
       store.clear(key)
       withContext(Dispatchers.IO) { fresh(context, launch, initialCaption) }
     }
+    // Only after the clear above: made beside it, the clear could delete the folder the camera
+    // is about to write into, and every photo was lost (#2527).
+    maybeCaptures = store.capturesDirectory(key)
   }
   val draft = maybeDraft
   LaunchedEffect(draft) {
@@ -116,6 +119,20 @@ fun MediaFlow(
   }
   fun update(new: MediaDraft) {
     maybeDraft = new
+  }
+  // Without the media library (Play) "the gallery" is the system's picker, opened directly (#2527).
+  val openSystemPicker = rememberSystemMediaPicker { uris ->
+    scope.launch {
+      val picked = withContext(Dispatchers.IO) { uris.map { newItem(context, it) } }
+      maybeDraft?.let { current ->
+        // Back from the review goes to where the picker was opened: the camera, or the review's origin.
+        val origin = if (current.stage == MediaStage.Camera) MediaStage.Camera else current.origin
+        maybeDraft = current.added(picked).copy(stage = MediaStage.Review, origin = origin)
+      }
+    }
+  }
+  fun openGallery(current: MediaDraft) {
+    if (MediaAccess.isOffered) update(current.copy(stage = MediaStage.Gallery)) else openSystemPicker()
   }
   fun close() {
     scope.launch {
@@ -129,6 +146,8 @@ fun MediaFlow(
     when {
       isSending -> Unit
       current.stage == MediaStage.Crop || current.stage == MediaStage.Draw -> update(current.copy(stage = MediaStage.Review))
+      // Play has no gallery screen to go back to: the picker's items are the whole flow.
+      current.stage == MediaStage.Review && current.origin == MediaStage.Gallery && !MediaAccess.isOffered -> isConfirmingDiscard = true
       current.stage == MediaStage.Review -> update(current.copy(stage = current.origin))
       current.stage == MediaStage.Gallery && current.maybeAlbum != null -> update(current.copy(maybeAlbum = null))
       current.items.isNotEmpty() -> isConfirmingDiscard = true
@@ -164,7 +183,7 @@ fun MediaFlow(
             capturesDirectory = captures,
             selectedCount = draft.items.size,
             onCaptured = { item -> update(draft.added(listOf(item)).copy(stage = MediaStage.Review, origin = MediaStage.Camera)) },
-            onGallery = { update(draft.copy(stage = MediaStage.Gallery)) },
+            onGallery = { openGallery(draft) },
             onReview = { update(draft.copy(stage = MediaStage.Review)) },
             onClose = ::back,
           )
@@ -194,7 +213,8 @@ fun MediaFlow(
             onCrop = { update(draft.copy(stage = MediaStage.Crop)) },
             onDraw = { update(draft.copy(stage = MediaStage.Draw)) },
             onSave = { draft.maybeCurrent?.let { item -> scope.launch { saveToDevice(context, viewModel, item, draft.quality) } } },
-            onAddMore = { update(draft.copy(stage = MediaStage.Gallery)) },
+            onAddMore = { openGallery(draft) },
+            onCamera = { update(draft.copy(stage = MediaStage.Camera)) },
             onBack = ::back,
             onSend = ::send,
           )

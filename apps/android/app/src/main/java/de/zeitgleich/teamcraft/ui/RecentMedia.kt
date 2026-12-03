@@ -98,6 +98,11 @@ suspend fun recentMedia(context: Context, limit: Int = RECENT_MEDIA_LIMIT): List
   }.getOrNull().orEmpty()
 }
 
+/** Items for what the system's picker returned: it says nothing about the type, the resolver does. */
+suspend fun pickedMedia(context: Context, uris: List<Uri>): List<RecentMediaItem> = withContext(Dispatchers.IO) {
+  uris.map { uri -> RecentMediaItem(uri, isVideo = context.contentResolver.getType(uri)?.startsWith("video/") == true, durationMs = 0L) }
+}
+
 /** A small square picture of an item for the strip; `null` when the device can't make one. */
 suspend fun recentMediaThumbnail(context: Context, item: RecentMediaItem, sidePx: Int): Bitmap? = withContext(Dispatchers.IO) {
   runCatching {

@@ -93,6 +93,7 @@ fun ReviewScreen(
   onDraw: () -> Unit,
   onSave: () -> Unit,
   onAddMore: () -> Unit,
+  onCamera: () -> Unit,
   onBack: () -> Unit,
   onSend: () -> Unit,
 ) {
@@ -159,6 +160,8 @@ fun ReviewScreen(
         onClick = { onDraft(draft.copy(quality = if (isHigh) MediaQuality.Standard else MediaQuality.High)) },
       )
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ToolButton(R.drawable.ic_download, R.string.media_save, onClick = onSave)
+      // Straight back to the camera for the next shot (#2527); the camera's count leads back here.
+      ToolButton(R.drawable.ic_photo_camera, R.string.media_take_more, onClick = onCamera)
       ToolButton(R.drawable.ic_add_photo_alternate, R.string.media_add_more, onClick = onAddMore)
     }
     if (maybeCurrent?.isVideo == true && maybeCurrent.video.isMuted) {

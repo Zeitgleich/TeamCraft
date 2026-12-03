@@ -9,10 +9,17 @@
   <string name="media_flash_off">Flash off</string>
   <string name="media_flash_auto">Flash automatic</string>
   <string name="media_flash_on">Flash on</string>
+  <string name="media_ratio">Aspect ratio</string>
+  <string name="media_ratio_standard">4:3</string>
+  <string name="media_ratio_wide">16:9</string>
+  <string name="media_ratio_full">Full screen</string>
+  <string name="media_ratio_full_short">Full</string>
+  <string name="media_capture_failed">Couldn\'t take the photo. Try again.</string>
   <string name="media_zoom">Zoom %1$s×</string>
   <string name="media_shutter_photo">Take photo</string>
   <string name="media_shutter_video">Record video</string>
   <string name="media_shutter_hold">Hold to record a video</string>
+  <string name="media_shutter_processing">Processing the photo</string>
   <string name="media_mode_photo">Photo</string>
   <string name="media_mode_video">Video</string>
   <string name="media_gallery">Gallery</string>
@@ -41,6 +48,7 @@
   <string name="media_saved">Saved to the device</string>
   <string name="media_save_failed">Couldn\'t save it to the device.</string>
   <string name="media_add_more">Add more</string>
+  <string name="media_take_more">Take another</string>
   <string name="media_remove_item">Remove from this message</string>
   <string name="media_caption">Add a message</string>
   <string name="media_send_failed">Couldn\'t prepare the photos and videos. Nothing was sent; try again.</string>

@@ -3,28 +3,42 @@ package de.zeitgleich.teamcraft.ui.media
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.ImageFormat
+import android.graphics.Rect
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.text.format.DateUtils
+import android.util.Log
 import android.view.HapticFeedbackConstants
+import android.view.Surface
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.AspectRatio
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.ZoomState
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.video.FileOutputOptions
 import androidx.camera.video.Recording
 import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.CameraController
 import androidx.camera.view.LifecycleCameraController
 import androidx.camera.view.PreviewView
+import androidx.camera.view.RotationProvider
 import androidx.camera.view.video.AudioConfig
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -38,8 +52,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -48,6 +65,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -56,6 +74,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -67,11 +86,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -83,6 +104,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -99,10 +121,16 @@ import kotlinx.coroutines.withTimeoutOrNull
 import de.zeitgleich.teamcraft.R
 import de.zeitgleich.teamcraft.security.SealedMedia
 import de.zeitgleich.teamcraft.ui.MediaAccess
+import de.zeitgleich.teamcraft.ui.MediaPrefs
+import de.zeitgleich.teamcraft.ui.rememberMotionReduced
+import de.zeitgleich.teamcraft.ui.screens.findActivity
 import de.zeitgleich.teamcraft.ui.recentMediaThumbnail
 
 /** Zoom steps offered as pills, where the lenses reach them. */
 private val ZOOM_STEPS = listOf(0.5f, 1f, 2f, 5f)
+
+/** Log tag of the camera; failures only, never what was photographed. */
+private const val TAG = "CameraScreen"
 
 /** While recording, the elapsed time updates this often. */
 private const val RECORDING_TICK_MS = 500L
@@ -172,7 +200,9 @@ private fun CameraContent(
   val controller = remember {
     LifecycleCameraController(context).apply {
       setEnabledUseCases(CameraController.IMAGE_CAPTURE or CameraController.VIDEO_CAPTURE)
-      imageCaptureMode = ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
+      // The device's full still pipeline (3A, noise reduction, the HAL's JPEG at full quality),
+      // not the fastest path: a photo to send is worth the extra moment (#2527).
+      imageCaptureMode = ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
     }
   }
   DisposableEffect(lifecycleOwner) {
@@ -180,8 +210,15 @@ private fun CameraContent(
     onDispose { controller.unbind() }
   }
   var mode by rememberSaveable { mutableStateOf(CameraMode.Photo) }
-  var flash by rememberSaveable { mutableStateOf(FlashChoice.Off) }
-  var isFront by rememberSaveable { mutableStateOf(false) }
+  val prefs = remember { MediaPrefs.prefs(context) }
+  var photoRatio by remember { mutableStateOf(prefs.photoRatio) }
+  var videoRatio by remember { mutableStateOf(prefs.videoRatio) }
+  // A video held from Photo mode is recorded in the photo's shape: the preview shows it so.
+  val ratio = if (mode == CameraMode.Video) videoRatio else photoRatio
+  val turn = rememberDeviceTurn()
+  // The camera opens as it was left (#2527): ratio per mode, flash, front or back camera.
+  var flash by remember { mutableStateOf(prefs.cameraFlash) }
+  var isFront by remember { mutableStateOf(prefs.isFrontCamera) }
   var maybeRecording by remember { mutableStateOf<Recording?>(null) }
   var recordingStartedAt by remember { mutableLongStateOf(0L) }
   var isBusy by remember { mutableStateOf(false) }
@@ -194,6 +231,16 @@ private fun CameraContent(
     onDispose { controller.zoomState.removeObserver(observer) }
   }
 
+  LaunchedEffect(mode) {
+    // Photos: preview and photo both stream the sensor's full 4:3 and 16:9 or full screen is the
+    // preview's viewport, cut out of the photo in [capturedImage]. Devices crop their 16:9 preview
+    // stream tighter than their 16:9 photos, so only the same stream shape shows exactly what is
+    // taken. Videos: the preview streams like the recording (16:9), which CameraX cuts to the
+    // viewport too, so a 4:3 video is what the 4:3 preview shows.
+    val streamRatio = if (mode == CameraMode.Video) AspectRatio.RATIO_16_9 else AspectRatio.RATIO_4_3
+    controller.previewResolutionSelector = resolutionSelector(streamRatio)
+    controller.imageCaptureResolutionSelector = resolutionSelector(AspectRatio.RATIO_4_3)
+  }
   LaunchedEffect(isFront) {
     controller.cameraSelector = if (isFront) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
   }
@@ -215,22 +262,33 @@ private fun CameraContent(
       object : ImageCapture.OnImageCapturedCallback() {
         override fun onCaptureSuccess(image: ImageProxy) {
           // Copied out before the image goes back to the camera; it never touches the disk plain.
-          val maybeCaptured = runCatching { image.use(::capturedImage) }.getOrNull()
+          val maybeCaptured = runCatching { image.use(::capturedImage) }
+            .onFailure { Log.w(TAG, "captured image unreadable", it) }
+            .getOrNull()
           scope.launch {
             val isSealed = maybeCaptured != null && withContext(Dispatchers.IO) {
-              runCatching { SealedMedia.sealTo(file, SealedCaptures.key(context), maybeCaptured.jpeg(isMirrored)) }.isSuccess
+              runCatching {
+                // The folder may have gone since the camera opened (the flow's state was cleared).
+                capturesDirectory.mkdirs()
+                SealedMedia.sealTo(file, SealedCaptures.key(context), maybeCaptured.jpeg(isMirrored))
+              }
+                .onFailure { Log.w(TAG, "photo not sealed", it) }
+                .isSuccess
             }
             isBusy = false
             if (isSealed) {
               currentOnCaptured(MediaDraftItem(id = UUID.randomUUID().toString(), uri = Uri.fromFile(file).toString(), isVideo = false, isCaptured = true))
             } else {
               file.delete()
+              captureFailed(context)
             }
           }
         }
 
         override fun onError(exception: ImageCaptureException) {
+          Log.w(TAG, "capture failed: ${exception.imageCaptureError}", exception)
           isBusy = false
+          captureFailed(context)
         }
       },
     )
@@ -241,6 +299,7 @@ private fun CameraContent(
   fun startRecording() {
     if (maybeRecording != null) return
     val file = File(capturesDirectory, "video-${System.currentTimeMillis()}.mp4")
+    capturesDirectory.mkdirs()
     val audio = AudioConfig.create(isGranted(context, Manifest.permission.RECORD_AUDIO))
     view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
     recordingStartedAt = System.currentTimeMillis()
@@ -269,25 +328,32 @@ private fun CameraContent(
   }
 
   Box(Modifier.fillMaxSize()) {
-    AndroidView(
-      factory = { viewContext ->
-        PreviewView(viewContext).apply {
-          scaleType = PreviewView.ScaleType.FILL_CENTER
-          this.controller = controller
-        }
-      },
-      modifier = Modifier.fillMaxSize(),
-    )
+    CameraPreview(controller, ratio)
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
       Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onClose, modifier = Modifier.background(SCRIM, CircleShape)) {
-          Icon(painterResource(R.drawable.ic_close), contentDescription = stringResource(R.string.media_close), tint = Color.White)
+          Icon(painterResource(R.drawable.ic_close), contentDescription = stringResource(R.string.media_close), tint = Color.White, modifier = Modifier.rotate(turn))
         }
         Spacer(Modifier.weight(1f))
-        if (maybeRecording != null) RecordingTime(recordingStartedAt)
+        if (maybeRecording != null) {
+          RecordingTime(recordingStartedAt)
+        } else {
+          RatioButton(ratio, turn) {
+            if (mode == CameraMode.Video) {
+              videoRatio = videoRatio.next(CameraRatio.VIDEO)
+              prefs.setVideoRatio(videoRatio)
+            } else {
+              photoRatio = photoRatio.next(CameraRatio.PHOTO)
+              prefs.setPhotoRatio(photoRatio)
+            }
+          }
+        }
         Spacer(Modifier.weight(1f))
-        IconButton(onClick = { flash = flash.next() }, modifier = Modifier.background(SCRIM, CircleShape)) {
-          Icon(painterResource(flash.icon), contentDescription = stringResource(flash.label), tint = Color.White)
+        IconButton(onClick = {
+          flash = flash.next()
+          prefs.setCameraFlash(flash)
+        }, modifier = Modifier.background(SCRIM, CircleShape)) {
+          Icon(painterResource(flash.icon), contentDescription = stringResource(flash.label), tint = Color.White, modifier = Modifier.rotate(turn))
         }
       }
       Spacer(Modifier.weight(1f))
@@ -296,6 +362,7 @@ private fun CameraContent(
           steps = ZOOM_STEPS.filter { it in state.minZoomRatio - 0.05f..state.maxZoomRatio + 0.05f },
           current = state.zoomRatio,
           onZoom = { controller.setZoomRatio(it) },
+          turn = turn,
           modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 16.dp),
         )
       }
@@ -304,10 +371,11 @@ private fun CameraContent(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
       ) {
-        NewestPicture(onGallery)
+        NewestPicture(onGallery, turn)
         Shutter(
           mode = mode,
           isRecording = maybeRecording != null,
+          isBusy = isBusy,
           onTap = {
             when {
               maybeRecording != null -> stopRecording()
@@ -319,11 +387,15 @@ private fun CameraContent(
           onHoldEnd = ::stopRecording,
         )
         IconButton(
-          onClick = { isFront = !isFront },
-          enabled = maybeRecording == null,
+          onClick = {
+            isFront = !isFront
+            prefs.setFrontCamera(isFront)
+          },
+          // Not while a photo is processed: switching would cancel it.
+          enabled = maybeRecording == null && !isBusy,
           modifier = Modifier.size(52.dp).background(SCRIM, CircleShape),
         ) {
-          Icon(painterResource(R.drawable.ic_cameraswitch), contentDescription = stringResource(R.string.media_camera_flip), tint = Color.White)
+          Icon(painterResource(R.drawable.ic_cameraswitch), contentDescription = stringResource(R.string.media_camera_flip), tint = Color.White, modifier = Modifier.rotate(turn))
         }
       }
       Box(Modifier.fillMaxWidth().padding(vertical = 16.dp, horizontal = 24.dp)) {
@@ -335,6 +407,115 @@ private fun CameraContent(
         }
       }
     }
+  }
+}
+
+private fun resolutionSelector(streamRatio: Int): ResolutionSelector = ResolutionSelector.Builder()
+  .setAspectRatioStrategy(AspectRatioStrategy(streamRatio, AspectRatioStrategy.FALLBACK_RULE_AUTO))
+  .build()
+
+/**
+ * How far the camera's symbols turn so they stand upright as the phone is held, in degrees
+ * clockwise, animated the short way round. The screen itself stays put while the camera is open
+ * (as in the system cameras, and with auto-rotate off): photos and videos still come out the way
+ * the phone was held, since CameraX sets their rotation from the same sensor.
+ */
+@Composable
+private fun rememberDeviceTurn(): Float {
+  val context = LocalContext.current
+  val view = LocalView.current
+  var target by remember { mutableFloatStateOf(0f) }
+  DisposableEffect(context) {
+    val maybeActivity = context.findActivity()
+    val previous = maybeActivity?.requestedOrientation
+    maybeActivity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LOCKED
+    val provider = RotationProvider(context)
+    val listener = RotationProvider.Listener { deviceRotation ->
+      val displayRotation = view.display?.rotation ?: Surface.ROTATION_0
+      val raw = (degreesOf(deviceRotation) - degreesOf(displayRotation)).toFloat()
+      // The nearest equivalent angle, so 270 to 0 turns a quarter, not three.
+      val delta = ((raw - target) % 360f + 540f) % 360f - 180f
+      target += delta
+    }
+    provider.addListener(ContextCompat.getMainExecutor(context), listener)
+    onDispose {
+      provider.removeListener(listener)
+      if (previous != null) maybeActivity?.requestedOrientation = previous
+    }
+  }
+  val isReduced = rememberMotionReduced()
+  val turn by animateFloatAsState(target, if (isReduced) snap() else tween(TURN_MS), label = "turn")
+  return turn
+}
+
+private fun degreesOf(surfaceRotation: Int): Int = when (surfaceRotation) {
+  Surface.ROTATION_90 -> 90
+  Surface.ROTATION_180 -> 180
+  Surface.ROTATION_270 -> 270
+  else -> 0
+}
+
+/** How long the symbols take to turn with the phone. */
+private const val TURN_MS = 250
+
+/**
+ * The camera's picture, shaped like the photo it takes ([CameraRatio]): 4:3 and 16:9 show the whole
+ * frame below the top bar, full screen fills the display. The preview's viewport is what CameraX
+ * crops the photo to, so what is seen is what is sent.
+ */
+@Composable
+private fun CameraPreview(controller: CameraController, ratio: CameraRatio) {
+  val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+  Box(Modifier.fillMaxSize()) {
+    val heightPerWidth = ratio.portraitHeightPerWidth
+    val modifier = when {
+      heightPerWidth == null -> Modifier.fillMaxSize()
+      isLandscape -> Modifier.align(Alignment.Center).aspectRatio(heightPerWidth, matchHeightConstraintsFirst = true)
+      else ->
+        Modifier
+          .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
+          .padding(top = PREVIEW_TOP_DP.dp)
+          .fillMaxWidth()
+          .aspectRatio(1f / heightPerWidth)
+    }
+    AndroidView(
+      factory = { viewContext ->
+        PreviewView(viewContext).apply {
+          scaleType = PreviewView.ScaleType.FILL_CENTER
+          this.controller = controller
+        }
+      },
+      modifier = modifier,
+    )
+  }
+}
+
+/** The ratio switch: a pill with the current ratio; a tap goes to the next one, remembered. */
+@Composable
+private fun RatioButton(ratio: CameraRatio, turn: Float, onClick: () -> Unit) {
+  val name = stringResource(R.string.media_ratio)
+  val state = stringResource(ratio.label)
+  Box(
+    Modifier
+      .size(width = 72.dp, height = 48.dp)
+      .clip(RoundedCornerShape(50))
+      .clickable(role = Role.Button, onClick = onClick)
+      .semantics {
+        contentDescription = name
+        stateDescription = state
+      },
+    contentAlignment = Alignment.Center,
+  ) {
+    Text(
+      stringResource(ratio.shortLabel),
+      color = Color.White,
+      style = MaterialTheme.typography.labelLarge,
+      modifier = Modifier
+        .rotate(turn)
+        .background(SCRIM, RoundedCornerShape(50))
+        .border(1.dp, Color.White.copy(alpha = 0.6f), RoundedCornerShape(50))
+        .padding(horizontal = 12.dp, vertical = 6.dp),
+    )
   }
 }
 
@@ -358,7 +539,7 @@ private fun SelectedButton(count: Int, onClick: () -> Unit, modifier: Modifier) 
 }
 
 /** Flash for photos: off, automatic, on; for video "on" is the light while recording. */
-private enum class FlashChoice(val captureMode: Int, val icon: Int, val label: Int) {
+enum class FlashChoice(val captureMode: Int, val icon: Int, val label: Int) {
   Off(ImageCapture.FLASH_MODE_OFF, R.drawable.ic_flash_off, R.string.media_flash_off),
   Auto(ImageCapture.FLASH_MODE_AUTO, R.drawable.ic_flash_auto, R.string.media_flash_auto),
   On(ImageCapture.FLASH_MODE_ON, R.drawable.ic_flash_on, R.string.media_flash_on);
@@ -384,7 +565,7 @@ private fun RecordingTime(startedAt: Long) {
 }
 
 @Composable
-private fun ZoomPills(steps: List<Float>, current: Float, onZoom: (Float) -> Unit, modifier: Modifier) {
+private fun ZoomPills(steps: List<Float>, current: Float, onZoom: (Float) -> Unit, turn: Float, modifier: Modifier) {
   if (steps.size < 2) return
   // The pill nearest the current zoom is lit, and shows the exact zoom while pinching.
   val active = steps.minBy { kotlin.math.abs(it - current) }
@@ -409,7 +590,7 @@ private fun ZoomPills(steps: List<Float>, current: Float, onZoom: (Float) -> Uni
             .background(if (isActive) Color.White.copy(alpha = 0.25f) else Color.Transparent),
           contentAlignment = Alignment.Center,
         ) {
-          Text(label, color = if (isActive) ACCENT_YELLOW else Color.White, style = androidx.compose.material3.MaterialTheme.typography.labelMedium)
+          Text(label, color = if (isActive) ACCENT_YELLOW else Color.White, style = androidx.compose.material3.MaterialTheme.typography.labelMedium, modifier = Modifier.rotate(turn))
         }
       }
     }
@@ -423,7 +604,7 @@ private fun zoomLabel(ratio: Float): String {
 
 /** The newest gallery picture; a tap opens the gallery. Without access: the gallery symbol. */
 @Composable
-private fun NewestPicture(onGallery: () -> Unit) {
+private fun NewestPicture(onGallery: () -> Unit, turn: Float) {
   val context = LocalContext.current
   val sidePx = with(LocalDensity.current) { 52.dp.roundToPx() }
   val maybeThumbnail by produceState<ImageBitmap?>(null) {
@@ -435,6 +616,7 @@ private fun NewestPicture(onGallery: () -> Unit) {
   Box(
     Modifier
       .size(52.dp)
+      .rotate(turn)
       .clip(RoundedCornerShape(12.dp))
       .background(SCRIM)
       .border(2.dp, Color.White, RoundedCornerShape(12.dp))
@@ -456,7 +638,10 @@ private fun NewestPicture(onGallery: () -> Unit) {
  * it records until released, and turns red with a square while recording.
  */
 @Composable
-private fun Shutter(mode: CameraMode, isRecording: Boolean, onTap: () -> Unit, onHoldStart: () -> Unit, onHoldEnd: () -> Unit) {
+private fun Shutter(mode: CameraMode, isRecording: Boolean, isBusy: Boolean, onTap: () -> Unit, onHoldStart: () -> Unit, onHoldEnd: () -> Unit) {
+  // The device's still pipeline can take a moment (night, HDR): the shutter shows it works and
+  // takes no tap or hold until the finished photo is in the review.
+  val busy by rememberUpdatedState(isBusy)
   val tap by rememberUpdatedState(onTap)
   val holdStart by rememberUpdatedState(onHoldStart)
   val holdEnd by rememberUpdatedState(onHoldEnd)
@@ -469,18 +654,22 @@ private fun Shutter(mode: CameraMode, isRecording: Boolean, onTap: () -> Unit, o
     },
   )
   val holdLabel = stringResource(R.string.media_shutter_hold)
+  val processing = stringResource(R.string.media_shutter_processing)
   Box(
     Modifier
       .size(80.dp)
-      .border(4.dp, Color.White, CircleShape)
+      // Dimmed while busy, so the white arc turning on it shows.
+      .border(4.dp, Color.White.copy(alpha = if (isBusy) 0.3f else 1f), CircleShape)
       .semantics {
         contentDescription = description
-        onClick { tap(); true }
-        onLongClick(label = holdLabel) { holdStart(); true }
+        if (isBusy) stateDescription = processing
+        onClick { if (!busy) tap(); true }
+        onLongClick(label = holdLabel) { if (!busy) holdStart(); true }
       }
       .pointerInput(Unit) {
         awaitEachGesture {
           awaitFirstDown()
+          if (busy) return@awaitEachGesture
           var isReleased = false
           withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
             waitForUpOrCancellation()
@@ -498,7 +687,8 @@ private fun Shutter(mode: CameraMode, isRecording: Boolean, onTap: () -> Unit, o
     contentAlignment = Alignment.Center,
   ) {
     val color = if (isRecording || mode == CameraMode.Video) RECORDING_RED else Color.White
-    Box(Modifier.size(inner).background(color, if (isRecording) RoundedCornerShape(8.dp) else CircleShape))
+    Box(Modifier.size(inner).background(color.copy(alpha = if (isBusy) 0.4f else 1f), if (isRecording) RoundedCornerShape(8.dp) else CircleShape))
+    if (isBusy) CircularProgressIndicator(Modifier.size(80.dp), color = Color.White, strokeWidth = 4.dp)
   }
 }
 
@@ -521,28 +711,66 @@ private fun ModeSwitch(mode: CameraMode, isEnabled: Boolean, onMode: (CameraMode
   }
 }
 
+/** A photo that couldn't be taken says so; the shutter is ready again. */
+private fun captureFailed(context: Context) {
+  Toast.makeText(context, R.string.media_capture_failed, Toast.LENGTH_SHORT).show()
+}
+
 private fun isGranted(context: Context, permission: String): Boolean =
   ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 
-/** A photo as it came from the camera: still to be turned and mirrored. */
-private class CapturedImage(private val maybeJpeg: ByteArray?, private val maybeBitmap: Bitmap?, private val rotationDegrees: Int) {
-  /** The JPEG to seal, told how to show it ([CapturedJpeg]). */
+/**
+ * A photo as it came from the camera: still to be cut to the preview ([maybeCrop], in the
+ * picture's own unturned pixels), turned and mirrored.
+ */
+private class CapturedImage(
+  private val maybeJpeg: ByteArray?,
+  private val maybeBitmap: Bitmap?,
+  private val rotationDegrees: Int,
+  private val maybeCrop: Rect?,
+) {
+  /** The JPEG to seal, told how to show it ([CapturedJpeg]). Off the main thread: it may decode. */
   fun jpeg(isMirrored: Boolean): ByteArray {
-    val plain = maybeJpeg ?: java.io.ByteArrayOutputStream().use { out ->
-      requireNotNull(maybeBitmap).compress(Bitmap.CompressFormat.JPEG, CAPTURE_JPEG_QUALITY, out)
-      out.toByteArray()
-    }
+    val plain = if (maybeJpeg != null && maybeCrop == null) maybeJpeg else encoded(cropped(decoded()))
     return CapturedJpeg.withOrientation(plain, rotationDegrees, isMirrored)
+  }
+
+  private fun decoded(): Bitmap = maybeBitmap
+    ?: maybeJpeg?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+    ?: throw java.io.IOException("captured JPEG not decodable")
+
+  private fun cropped(full: Bitmap): Bitmap {
+    val crop = maybeCrop ?: return full
+    val left = crop.left.coerceIn(0, full.width - 1)
+    val top = crop.top.coerceIn(0, full.height - 1)
+    return Bitmap.createBitmap(full, left, top, crop.width().coerceAtMost(full.width - left), crop.height().coerceAtMost(full.height - top))
+  }
+
+  private fun encoded(bitmap: Bitmap): ByteArray = java.io.ByteArrayOutputStream().use { out ->
+    bitmap.compress(Bitmap.CompressFormat.JPEG, CAPTURE_JPEG_QUALITY, out)
+    out.toByteArray()
   }
 }
 
 private const val CAPTURE_JPEG_QUALITY = 95
 
+/** A crop this close to the whole picture is rounding of the viewport, not a cut: the JPEG stays. */
+private const val CROP_TOLERANCE_PX = 4
+
+/** How far the 4:3 and 16:9 preview sits below the top of the screen: clear of the top bar. */
+private const val PREVIEW_TOP_DP = 64
+
 private fun capturedImage(image: ImageProxy): CapturedImage {
   val rotation = image.imageInfo.rotationDegrees
-  if (image.format != ImageFormat.JPEG) return CapturedImage(null, image.toBitmap(), rotation)
+  // CameraX gives in-memory photos the preview's viewport as a crop rect but leaves the cut to us.
+  val crop = image.cropRect
+  val maybeCrop = crop.takeIf {
+    it.width() > 0 && it.height() > 0 &&
+      (image.width - it.width() > CROP_TOLERANCE_PX || image.height - it.height() > CROP_TOLERANCE_PX)
+  }
+  if (image.format != ImageFormat.JPEG) return CapturedImage(null, image.toBitmap(), rotation, maybeCrop)
   val buffer = image.planes[0].buffer.duplicate().apply { rewind() }
-  return CapturedImage(ByteArray(buffer.remaining()).also(buffer::get), null, rotation)
+  return CapturedImage(ByteArray(buffer.remaining()).also(buffer::get), null, rotation, maybeCrop)
 }
 
 /**
