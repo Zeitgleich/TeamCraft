@@ -157,8 +157,9 @@ private fun SheetHint(text: Int) {
 }
 
 /**
- * The verified sticker packs the core holds, read again on each change (a pack or picture that
- * arrives later shows without reopening). Empty when there are none, or no account.
+ * The verified sticker packs the core holds, read again whenever what every screen shows changed (a
+ * pack or picture that arrives later shows without reopening; they are the workspace's records,
+ * #2533). Empty when there are none, or no account.
  */
 @Composable
 fun rememberStickerPacks(): State<List<StickerPackItem>> {
@@ -166,7 +167,7 @@ fun rememberStickerPacks(): State<List<StickerPackItem>> {
   return produceState(emptyList()) {
     try {
       val core = graph.core.core()
-      graph.core.changeCount.collect {
+      graph.core.storeChanges.shared.collect {
         value = try {
           core.stickerPacks()
         } catch (cancelled: CancellationException) {

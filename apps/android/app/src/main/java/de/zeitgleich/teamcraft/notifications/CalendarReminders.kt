@@ -66,7 +66,7 @@ class CalendarReminders(
   fun start() {
     scope.launch { runs.receiveAsFlow().collect { run() } }
     scope.launch {
-      core.changeCount.debounce(DEBOUNCE_MS).collect {
+      core.storeChanges.any.debounce(DEBOUNCE_MS).collect {
         val marks = try {
           calendar.marks()
         } catch (error: TeamCraftException) {

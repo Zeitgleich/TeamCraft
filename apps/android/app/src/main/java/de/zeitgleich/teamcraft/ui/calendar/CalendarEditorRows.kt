@@ -278,7 +278,6 @@ private fun CalendarPicker(
 /** The meeting's people: members through the one people search, the notetaker, co-hosts, e-mail invitees. */
 @Composable
 private fun MeetingPeopleRows(viewModel: MainViewModel, meeting: MeetingRowsState, isEnabled: Boolean) {
-  val changes by viewModel.changeCount.collectAsState()
   var names by remember { mutableStateOf(mapOf<String, String>()) }
   var maybeNotetaker by remember { mutableStateOf<String?>(null) }
   LaunchedEffect(Unit) {
@@ -291,7 +290,7 @@ private fun MeetingPeopleRows(viewModel: MainViewModel, meeting: MeetingRowsStat
   // #2552 adds "Everyone in Space A" (`Invitee::SpaceMembers`) to this search.
   PeoplePicker(
     search = { query -> viewModel.readChat { searchPeople(query, PEOPLE_SHOWN) } },
-    changes = changes,
+    changes = viewModel.storeChanges.paced,
     picked = form.inviteeUserIds,
     onPick = { user ->
       names = names + (user.id to user.displayName)
@@ -680,11 +679,10 @@ private fun MoreOptions(
       }
       if (calendars.firstOrNull { it.id == form.calendarId }?.isTeam == true) {
         OptionTitle(R.string.calendar_editor_assignees)
-        val changes by viewModel.changeCount.collectAsState()
         // The space's members only would need the space's roster here; the server refuses others (§4.3).
         PeoplePicker(
           search = { query -> viewModel.readChat { searchPeople(query, PEOPLE_SHOWN) } },
-          changes = changes,
+          changes = viewModel.storeChanges.paced,
           picked = form.assignees,
           onPick = { user -> change(form.copy(assignees = toggled(form.assignees, user.id))) },
           isEnabled = isEnabled,

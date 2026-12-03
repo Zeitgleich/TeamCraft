@@ -222,7 +222,7 @@ internal fun SpaceBadge(space: HomeSpace) {
  */
 @Composable
 fun BrowseSpacesScreen(viewModel: MainViewModel, onBack: () -> Unit) {
-  val changes by viewModel.changeCount.collectAsState()
+  val changes by viewModel.storeChanges.any.collectAsState()
   val context = LocalContext.current
   val snackbars = rememberFailureSnackbars(viewModel)
   var maybeSpaces by remember { mutableStateOf<List<JoinableSpace>?>(null) }

@@ -31,7 +31,6 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -63,13 +62,15 @@ import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZoneOffset
 
-/** The overview, read again whenever the store changes. */
+/**
+ * The overview, read again after changes, a few times a second at most: collected, not read as
+ * state, so the composer's sheet that shows it redraws only when it differs (#2533).
+ */
 @Composable
 internal fun rememberScheduledOverview(viewModel: MainViewModel): ScheduledOverview? {
-  val changes by viewModel.changeCount.collectAsState()
   var overview by remember { mutableStateOf<ScheduledOverview?>(null) }
-  LaunchedEffect(changes) {
-    overview = viewModel.readChat { query(ChatQueries.scheduledMessages()).overview }
+  LaunchedEffect(viewModel) {
+    viewModel.storeChanges.paced.collect { overview = viewModel.readChat { query(ChatQueries.scheduledMessages()).overview } }
   }
   return overview
 }

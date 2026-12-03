@@ -17,7 +17,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -32,7 +31,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.Flow
 import de.zeitgleich.teamcraft.R
 import de.zeitgleich.teamcraft.core.ChatClient
 import de.zeitgleich.teamcraft.ui.ListPhase
@@ -135,24 +134,27 @@ fun <T, R> ReadState<T>.phase(isSyncing: Boolean = false, items: (T) -> List<R>)
   listPhase(read.map(items), isSyncing)
 
 /**
- * Reads from the store whenever it changes (and when [key] does), or with [changes] only when that
- * moves (a read that costs a request: the meetings, #2258). A read that fails shows rows already
- * read, or a failure with a retry; it never reads as empty.
+ * Reads from the store whenever it changes, a few times a second at most during a burst
+ * ([de.zeitgleich.teamcraft.core.StoreChanges.paced]), and when [key] changes; or on every value of
+ * [changes] instead: one conversation's ([de.zeitgleich.teamcraft.core.StoreChanges.conversation],
+ * #2533), or a read that costs a request only when that moves (the meetings, #2258). [changes] must
+ * stay the same flow across recompositions. It is collected, not read as state: a change redraws
+ * the caller only when the answer differs. A read that fails shows rows already read, or a failure
+ * with a retry; it never reads as empty.
  */
 @Composable
 fun <T> rememberRead(
   viewModel: MainViewModel,
   key: Any? = Unit,
   enabled: Boolean = true,
-  changes: StateFlow<Long> = viewModel.changeCount,
+  changes: Flow<*> = viewModel.storeChanges.paced,
   load: suspend ChatClient.() -> T?,
 ): ReadState<T> {
-  val changes by changes.collectAsState()
   var read by remember(key) { mutableStateOf<Read<T>>(Read.Loading) }
   var attempt by remember(key) { mutableIntStateOf(0) }
   val currentLoad by rememberUpdatedState(load)
   LaunchedEffect(changes, key, attempt, enabled) {
-    if (enabled) read = read.after(viewModel.readChat { currentLoad() })
+    if (enabled) changes.collect { read = read.after(viewModel.readChat { currentLoad() }) }
   }
   return ReadState(
     read = read,
@@ -172,10 +174,13 @@ fun rememberNewestSyncing(viewModel: MainViewModel): Boolean = rememberSyncStage
 @Composable
 fun rememberHistorySyncing(viewModel: MainViewModel): Boolean = rememberSyncStage(viewModel) { true }
 
+/** Asked after changes, paced (the first sync's progress is no store record), collected, not read as state. */
 @Composable
 private fun rememberSyncStage(viewModel: MainViewModel, matches: (FirstSyncStageItem) -> Boolean): Boolean {
-  val changes by viewModel.changeCount.collectAsState()
   var isSyncing by remember { mutableStateOf(false) }
-  LaunchedEffect(changes) { isSyncing = viewModel.firstSync()?.stage?.let(matches) == true }
+  val currentMatches by rememberUpdatedState(matches)
+  LaunchedEffect(viewModel) {
+    viewModel.storeChanges.paced.collect { isSyncing = viewModel.firstSync()?.stage?.let(currentMatches) == true }
+  }
   return isSyncing
 }

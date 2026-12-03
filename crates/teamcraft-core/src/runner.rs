@@ -259,6 +259,7 @@ impl<A: ServerApi + 'static, S: LocalStore + 'static> SyncRunner<A, S> {
         self.report_activity().await;
         // Back online: what waited goes out now, not on the next tick.
         self.is_upload_due = true;
+        self.client.retry_sends_now();
         // And saves that failed on the outage continue.
         self.downloads.network_back();
         self.flush().await;
@@ -281,6 +282,7 @@ impl<A: ServerApi + 'static, S: LocalStore + 'static> SyncRunner<A, S> {
         Wake::NetworkChanged => {
           let now = self.client.now_ms();
           self.downloads.network_back();
+          self.client.retry_sends_now();
           self.connection.network_changed(now).await;
         },
         Wake::Uploaded(sent) => self.on_uploaded(sent).await,
@@ -618,6 +620,8 @@ impl<A: ServerApi + 'static, S: LocalStore + 'static> SyncRunner<A, S> {
     let moved = self.client.transfers().moved_bytes();
     if moved != self.maybe_reported_bytes {
       self.maybe_reported_bytes = moved;
+      // Shown with the files, outside the store: the screens' numbers move (issue #2533).
+      self.client.store().note_shown_change();
       self.changed();
     }
   }

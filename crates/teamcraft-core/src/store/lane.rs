@@ -692,6 +692,57 @@ mod tests {
       drop((engine, reader));
       lanes.finish();
     }
+
+    /// A busy channel's writes leave the open conversation's screen where it was, and the busy
+    /// channel's number moves only once its group committed, so a reader that sees it reads the
+    /// write (issue #2533).
+    #[test]
+    fn a_screens_number_moves_only_with_its_own_committed_writes() {
+      let lanes = Lanes::open();
+      let engine = TrackedStore::with_message_cache(LaneStore::writer(Arc::clone(&lanes.writer)), 1 << 20);
+      let reader = engine.sharing(LaneStore::reader(
+        Arc::clone(&lanes.writer),
+        Arc::clone(&lanes.reader),
+      ));
+      let views = reader.view_revisions();
+      let (busy, open) = (id(10), id(11));
+      let open_before = views.of(open);
+      for at in 1..=50 {
+        engine
+          .upsert_message(&message(busy, at, Some(i64::from(at)), None, i64::from(at)))
+          .unwrap();
+      }
+      assert_eq!(views.of(open), open_before, "fifty messages elsewhere");
+
+      let busy_before = views.of(busy);
+      let (in_group, opened) = mpsc::channel();
+      let (end_group, ended) = mpsc::channel::<()>();
+      let writer = {
+        let engine = engine.clone();
+        std::thread::spawn(move || {
+          engine.begin_writes().unwrap();
+          engine
+            .upsert_message(&message(busy, 51, Some(51), None, 51))
+            .unwrap();
+          in_group.send(()).unwrap();
+          ended.recv().unwrap();
+          engine.end_writes().unwrap();
+        })
+      };
+      opened.recv().unwrap();
+      assert_eq!(views.of(busy), busy_before, "the group is open");
+      end_group.send(()).unwrap();
+      writer.join().unwrap();
+      assert_ne!(views.of(busy), busy_before);
+      assert_eq!(reader.messages(busy, MessageFilter::All).unwrap().len(), 51);
+      assert_eq!(views.of(open), open_before);
+
+      // A person's record may show on every screen.
+      engine.put(Table::Users, "5", b"{}").unwrap();
+      assert_ne!(views.of(open), open_before);
+      drop((engine, reader));
+      lanes.finish();
+    }
   }
 
   /// A writing connection and a reading one on one database file.

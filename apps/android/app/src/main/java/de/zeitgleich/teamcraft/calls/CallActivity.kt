@@ -884,7 +884,6 @@ private fun AddPeopleDialog(moves: CallMoves, choice: AddPeopleChoice, onClose: 
   val requestKey = rememberSaveable { newRequestKey() }
   var picked by rememberSaveable { mutableStateOf(listOf<String>()) }
   val addState by moves.addState.collectAsStateWithLifecycle()
-  val changes by moves.changes.collectAsStateWithLifecycle()
   val isPending = addState == AddPeopleState.Pending
   val title = stringResource(R.string.call_meeting_title)
   val close = {
@@ -902,7 +901,7 @@ private fun AddPeopleDialog(moves: CallMoves, choice: AddPeopleChoice, onClose: 
         Text(stringResource(R.string.call_add_hint), style = MaterialTheme.typography.bodySmall)
         PeoplePicker(
           search = { query -> moves.searchPeople(query, PEOPLE_SHOWN) },
-          changes = changes,
+          changes = moves.changes,
           picked = picked,
           onPick = { user -> picked = toggled(picked, user.id) },
           excluded = choice.members,

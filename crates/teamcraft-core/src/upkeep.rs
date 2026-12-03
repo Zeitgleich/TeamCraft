@@ -681,7 +681,7 @@ pub async fn flush_sends<A: ServerApi, S: LocalStore>(client: &mut Client<A, S>)
           "outbox"
         );
       }
-      is_changed |= report.sent > 0;
+      is_changed |= report.sent > 0 || report.is_wait_changed;
     },
     Err(error) => tracing::debug!(%error, "outbox flush did not finish"),
   }

@@ -12,6 +12,7 @@ use teamcraft_proto::{AttachmentId, CategoryId, ClientMessageId, HistoryPolicy, 
 use crate::model::{
   ConversationId, ImportedAuthorView, Message, MessageId, SpaceId, ThreadId, TimestampMs, UserId,
 };
+use crate::send_state::{SendState, SendWait};
 
 /// How strongly a message asks for attention (Teams-style "important" / "urgent").
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -195,6 +196,15 @@ pub struct MessageExtras {
   /// ticks (#598), until it is read. Never set where delivery is off on either side.
   #[serde(default)]
   pub is_delivered: bool,
+  /// An own message's state, the one the ticks show (#2536): derived once by the core from the
+  /// fields above and the pending bit of its ID ([`SendState::of`]), so every app maps the same
+  /// answer to its icon. `None` on others' messages.
+  #[serde(rename = "send_state", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_send_state: Option<SendState>,
+  /// Why an own message still waits in the outbox, once it is more than a moment (#2535): the
+  /// message says so instead of a clock that says nothing.
+  #[serde(rename = "send_wait", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_send_wait: Option<SendWait>,
 }
 
 impl MessageExtras {
@@ -219,6 +229,8 @@ impl MessageExtras {
       is_send_failed: false,
       is_read: false,
       is_delivered: false,
+      maybe_send_state: None,
+      maybe_send_wait: None,
     }
   }
 }

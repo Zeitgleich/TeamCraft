@@ -9223,8 +9223,11 @@ Implemented (`teamcraft-core::search`, first version):
 - Updates: every write of a text or file message, or of one that turns `Deleted` or is removed,
   writes a record `conversation/message` into the `search_queue` table in the same group of writes
   as the message; a conversation whose messages all go writes `conversation`. The upkeep's tick
-  indexes a bounded batch of them (5,000 messages) with what the store holds *now*, and saves the
-  index's new files and drops the records it handled in one group of writes. A record is only
+  (at most once a minute, every tick while a backlog waits) indexes a bounded batch of them (5,000
+  messages) with what the store holds *now*, saves the index's new files in small groups of writes,
+  names them in the manifest, and then drops the records it handled in groups of 128. On the phones
+  the steps run on a thread of their own over a read connection of their own (#2534), so the sync
+  loop never waits for them. A record is only
   dropped if nobody wrote it again meanwhile (its value is a nonce), so an edit during a step is
   indexed by the next one. Handling a record is idempotent and order-independent: a crash at any
   point loses nothing.

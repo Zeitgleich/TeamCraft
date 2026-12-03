@@ -194,6 +194,8 @@ impl SnapshotCache {
           epoch,
           revision,
           presence,
+          // The host adds the screens' numbers it keeps (issue #2533).
+          views: 0,
         },
         maybe_full: Some(Box::new(parts.snapshot(live))),
         ..SnapshotChanges::default()
@@ -210,6 +212,7 @@ impl SnapshotCache {
       epoch,
       revision,
       presence,
+      views: since.views,
     };
     answer
   }

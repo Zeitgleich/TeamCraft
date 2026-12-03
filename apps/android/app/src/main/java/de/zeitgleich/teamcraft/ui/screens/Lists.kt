@@ -43,7 +43,7 @@ import de.zeitgleich.teamcraft.ui.conversationListName
 /** Followed threads, newest reply first, with unread replies. */
 @Composable
 fun ThreadsScreen(viewModel: MainViewModel, onOpenThread: (String, String) -> Unit, onBack: () -> Unit) {
-  val changes by viewModel.changeCount.collectAsState()
+  val changes by viewModel.storeChanges.any.collectAsState()
   var snapshot by remember { mutableStateOf<ChatSnapshot?>(null) }
   val threads = rememberRead(viewModel) { query(ChatQueries.followedThreads()).threads }
   // The inbox is built from what the first sync brings: empty is no answer before that is here.
@@ -83,7 +83,7 @@ fun ThreadsScreen(viewModel: MainViewModel, onOpenThread: (String, String) -> Un
 /** Saved items and recent mentions in two tabs. */
 @Composable
 fun SavedScreen(viewModel: MainViewModel, onOpen: (String) -> Unit, onBack: () -> Unit) {
-  val changes by viewModel.changeCount.collectAsState()
+  val changes by viewModel.storeChanges.any.collectAsState()
   var tab by rememberSaveable { mutableIntStateOf(0) }
   var snapshot by remember { mutableStateOf<ChatSnapshot?>(null) }
   val saved = rememberRead(viewModel) { query(ChatQueries.savedItems()).items }

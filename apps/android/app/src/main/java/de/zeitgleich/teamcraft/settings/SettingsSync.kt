@@ -53,7 +53,7 @@ class SettingsSync(
   @OptIn(FlowPreview::class)
   fun start() {
     scope.launch {
-      core.changeCount.debounce(MARK_DEBOUNCE_MS).collect { syncIfAccountMoved() }
+      core.storeChanges.any.debounce(MARK_DEBOUNCE_MS).collect { syncIfAccountMoved() }
     }
     scope.launch {
       LocalSettingChanges.changes.drop(1).debounce(WRITE_DEBOUNCE_MS).collect { sync() }
