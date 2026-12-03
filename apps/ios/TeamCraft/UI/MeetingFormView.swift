@@ -209,8 +209,12 @@ struct MeetingRows: View {
         .disabled(externalEmail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
       }
       fieldError(problems, .externals)
+      // docs/meetings.md, "Invitations from your own mail".
+      Toggle("meeting_send_myself", isOn: form.sendsInvitationsMyself)
     } header: {
       Text("meeting_form_external")
+    } footer: {
+      Text("meeting_send_myself_hint")
     }
   }
 

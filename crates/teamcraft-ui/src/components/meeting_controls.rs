@@ -598,6 +598,7 @@ mod tests {
       maybe_email: Some("a@example.com".into()),
       maybe_name: None,
       rsvp,
+      is_sent_by_organizer: false,
     }
   }
 

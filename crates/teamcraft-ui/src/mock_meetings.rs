@@ -267,6 +267,7 @@ impl DemoMeeting for MeetingResponse {
         maybe_email: None,
         maybe_name: None,
         rsvp: rsvp.clone(),
+        is_sent_by_organizer: false,
       }));
     self
   }
@@ -277,6 +278,7 @@ impl DemoMeeting for MeetingResponse {
       maybe_email: Some(email.to_owned()),
       maybe_name: None,
       rsvp: RsvpStatus::NeedsAction,
+      is_sent_by_organizer: false,
     });
     self
   }

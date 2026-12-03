@@ -80,6 +80,8 @@ targets:
       - sdk: CallKit.framework
       - sdk: Intents.framework
       - sdk: AuthenticationServices.framework
+      # "Send by e-mail" of meetings (OwnInvitationView).
+      - sdk: MessageUI.framework
       - sdk: PushKit.framework
       - sdk: UserNotifications.framework
       - sdk: VideoToolbox.framework

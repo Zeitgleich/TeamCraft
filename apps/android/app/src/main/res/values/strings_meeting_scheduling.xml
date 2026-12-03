@@ -92,4 +92,21 @@
   <string name="meeting_link_hint">For everybody, also guests without an account. Anyone who isn\'t in the meeting waits until a host lets them in. The link holds no key: guests get theirs when they are let in.</string>
   <string name="meeting_created_title">Your meeting is ready</string>
   <string name="meeting_created_hint">Send the link to the people you want to meet.</string>
+  <!-- Invitations from the organizer's own mail (docs/meetings.md) -->
+  <string name="meeting_send_myself">I send the invitations from my own mail program</string>
+  <string name="meeting_send_myself_hint">TeamCraft then sends people invited by email nothing. Send them the invitation with \"Send by email\" on the meeting, so their replies come to your mailbox.</string>
+  <string name="meeting_send_by_email">Send by email…</string>
+  <string name="meeting_send_cancellation">Send cancellation by email…</string>
+  <string name="meeting_own_mail_to">Send to</string>
+  <string name="meeting_own_mail_all">Everyone invited by email</string>
+  <string name="meeting_own_mail_hint">From then on TeamCraft mails these people nothing. Send changes and a cancellation the same way. Everybody uses the meeting\'s one link and waits in the lobby until you let them in.</string>
+  <string name="meeting_copy_invitation">Copy text</string>
+  <string name="meeting_share_ics">Share .ics</string>
+  <string name="meeting_invitation_heading">%1$s meeting</string>
+  <string name="meeting_invitation_join">Join:</string>
+  <string name="meeting_invitation_help">Need help?</string>
+  <string name="meeting_invitation_options">For organizers: Meeting options</string>
+  <string name="meeting_mail_subject">Invitation: %1$s</string>
+  <string name="meeting_mail_subject_updated">Updated invitation: %1$s</string>
+  <string name="meeting_mail_subject_cancelled">Cancelled: %1$s</string>
 </resources>

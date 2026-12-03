@@ -966,9 +966,24 @@ data class Meeting(
   @SerialName("is_occurrence_holiday") val isOccurrenceHoliday: Boolean = false,
   /** Whom the organizer made co-hosts (#1720): they invite guests and decide in the lobby too. */
   @SerialName("co_host_user_ids") val coHostUserIds: List<String> = emptyList(),
+  /** The invitees: members, and people invited by e-mail address. */
+  val attendees: List<MeetingPerson> = emptyList(),
 ) {
   val isRepeating: Boolean get() = maybeRecurrence != null
+
+  /** The addresses of the people invited by e-mail (no account), for "Send by e-mail". */
+  val emailInvitees: List<String> get() = attendees.filter { it.maybeUserId == null }.mapNotNull { it.maybeEmail }
 }
+
+/** One invitee of a meeting as the list has it. */
+@Serializable
+data class MeetingPerson(
+  @SerialName("user_id") val maybeUserId: String? = null,
+  @SerialName("email") val maybeEmail: String? = null,
+  @SerialName("name") val maybeName: String? = null,
+  /** The organizer mails this invitee from their own mail program; the server doesn't. */
+  @SerialName("sent_by_organizer") val isSentByOrganizer: Boolean = false,
+)
 
 @Serializable
 data class MeetingList(val meetings: List<Meeting> = emptyList())

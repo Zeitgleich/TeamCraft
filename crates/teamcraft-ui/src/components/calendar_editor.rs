@@ -103,6 +103,8 @@ struct EditorForm {
   maybe_invited_space: Option<SpaceId>,
   /// E-mail invitees, one per line ("name <address>" or the address).
   externals: String,
+  /// "I send the invitations from my own mail program" (docs/meetings.md).
+  sends_invitations_myself: bool,
   /// The meeting record a saved entry is linked to.
   maybe_meeting: Option<MeetingId>,
   /// The user's work days, for "every working day".
@@ -641,6 +643,18 @@ fn EditorBody(
                   }
                 ></textarea>
                 <FieldError errors=errors field=EXTERNALS_ID />
+                <label class="checkbox">
+                  <input
+                    type="checkbox"
+                    prop:checked=move || get(|form| form.sends_invitations_myself)
+                    on:change=move |ev| {
+                      let is_on = event_target_checked(&ev);
+                      edit(&|form| form.sends_invitations_myself = is_on);
+                    }
+                  />
+                  <span>{move || i18n.t("meetings-send-myself")}</span>
+                </label>
+                <p class="muted-text small">{move || i18n.t("meetings-send-myself-hint")}</p>
               </div>
             </div>
           </Show>
@@ -1612,6 +1626,7 @@ impl EditorForm {
       co_hosts: Vec::new(),
       maybe_invited_space: None,
       externals: String::new(),
+      sends_invitations_myself: false,
       maybe_meeting: draft.maybe_meeting,
       work_days: work_days.to_vec(),
     }
@@ -1748,6 +1763,7 @@ impl EditorForm {
     form.co_hosts = self.co_hosts.clone();
     form.maybe_invited_space = self.maybe_invited_space;
     form.externals = external_invitees(&self.externals);
+    form.sends_invitations_myself = self.sends_invitations_myself;
     let custom = match (self.preset, &self.maybe_custom) {
       (RepeatPreset::Never, _) => None,
       (RepeatPreset::Daily, _) => Some(RepeatCustom {

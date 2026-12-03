@@ -207,6 +207,7 @@ pub async fn create_local_guest(
     text: fill(&body),
     method: Method::Request,
     ics: String::new(),
+    maybe_html: None,
     maybe_from_name: None,
     maybe_from_address: None,
   }
@@ -291,6 +292,7 @@ pub async fn reissue_activation(
       .replace("{url}", &url),
     method: Method::Request,
     ics: String::new(),
+    maybe_html: None,
     maybe_from_name: None,
     maybe_from_address: None,
   }

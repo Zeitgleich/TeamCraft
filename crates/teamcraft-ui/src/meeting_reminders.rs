@@ -498,6 +498,7 @@ mod tests {
       maybe_email: None,
       maybe_name: None,
       rsvp,
+      is_sent_by_organizer: false,
     }
   }
 

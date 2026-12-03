@@ -45,6 +45,7 @@ mod motion;
 mod notetaker;
 #[cfg(any(target_os = "ios", test))]
 mod os_log;
+mod own_invitation;
 mod perf_jobs;
 mod picture_retries;
 mod polls;
@@ -123,6 +124,7 @@ pub use meetings::{
   meeting_form_problems, meeting_form_with_repeat, meeting_row_actions, new_meeting_form,
 };
 pub use notetaker::{MovedCallHint, NotetakerAddition};
+pub use own_invitation::{OwnInvitationTexts, OwnMeetingInvitation};
 pub use perf_jobs::{
   PerfJobKind, PerfJobSpan, PerfListener, perf_job_spans, set_perf_listener, set_slow_job_threshold_ms,
 };
@@ -1973,6 +1975,43 @@ impl TeamCraft {
   pub async fn renew_meeting_link(&self, meeting_id: String) -> Result<(), TeamCraftError> {
     self
       .call(move |engine| Box::pin(async move { engine.renew_meeting_link(&meeting_id).await }))
+      .await
+  }
+
+  /// "Send by e-mail" (docs/meetings.md, "Invitations from your own mail"): the invitation of the
+  /// meeting `meeting_id`, which the user organizes, to `recipients` (its e-mail invitees; all of
+  /// them when empty), for the app to hand to the mail program: the calendar object and the bodies
+  /// the server's mail has too, with the shared guest link as this device verified it. A cancelled
+  /// meeting gives its cancellation. Call [`Self::mark_meeting_invitations_sent`] before the
+  /// hand-off.
+  pub async fn own_meeting_invitation(
+    &self,
+    meeting_id: String,
+    recipients: Vec<String>,
+    texts: OwnInvitationTexts,
+  ) -> Result<OwnMeetingInvitation, TeamCraftError> {
+    self
+      .call(move |engine| {
+        Box::pin(async move {
+          engine
+            .own_meeting_invitation(&meeting_id, &recipients, texts)
+            .await
+        })
+      })
+      .await
+  }
+
+  /// The organizer mails these e-mail invitees of the meeting `meeting_id` from their own mail
+  /// program from now on: the server sends them no invitation, update or cancellation.
+  pub async fn mark_meeting_invitations_sent(
+    &self,
+    meeting_id: String,
+    emails: Vec<String>,
+  ) -> Result<(), TeamCraftError> {
+    self
+      .call(move |engine| {
+        Box::pin(async move { engine.mark_meeting_invitations_sent(&meeting_id, emails).await })
+      })
       .await
   }
 

@@ -80,6 +80,7 @@ pub fn adding_invitees(meeting: &MeetingResponse, me: UserId, users: &[UserId]) 
       (None, Some(email)) => Some(MeetingInvitee::External {
         email: email.clone(),
         maybe_name: attendee.maybe_name.clone().filter(|name| !name.is_empty()),
+        is_sent_by_organizer: attendee.is_sent_by_organizer,
       }),
       _ => None,
     }

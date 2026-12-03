@@ -79,6 +79,10 @@ Open **Meetings** in the sidebar.
   by e-mail, recurrence and whether guests wait in a **lobby**. Invitees get a calendar e-mail
   (when the admin configured mail) and members see the meeting in the list.
 - **RSVP:** invited members answer in the app, e-mail invitees answer by replying to the invitation.
+- **Send from your own mail:** tick "I send the invitations from my own mail program" when you
+  schedule, then use **Send by e-mail…** on the meeting: your mail program opens with the
+  invitation (the `.ics` file and the meeting's link), so replies land in your mailbox. TeamCraft
+  then mails those people nothing; send changes and a cancellation the same way.
   The organizer sees a summary: accepted, maybe, declined, waiting.
 - **Join** opens the meeting's own chat and the pre-join screen. The chat is encrypted like any other.
 - **Hosts** (organizer, chat admins) see the **lobby**: people waiting, with *Let in* and *Turn away*,

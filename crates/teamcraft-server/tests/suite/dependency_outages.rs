@@ -1303,6 +1303,7 @@ mod mail {
       text: "Text".into(),
       method: IcalMethod::Request,
       ics: String::new(),
+      maybe_html: None,
       maybe_from_name: None,
       maybe_from_address: None,
     }

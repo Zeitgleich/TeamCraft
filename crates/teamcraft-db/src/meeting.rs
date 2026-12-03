@@ -53,6 +53,8 @@ pub struct StoredAttendee {
   pub rsvp: String,
   /// The answer of a member of the invited space, not an invitee of their own.
   pub is_from_space: bool,
+  /// An e-mail invitee the organizer mails from their own mail program: the server never does.
+  pub is_sent_by_organizer: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -104,6 +106,9 @@ pub struct NewAttendee {
   /// Lower-cased.
   pub maybe_email: Option<String>,
   pub maybe_name: Option<String>,
+  /// The organizer mails this e-mail invitee from their own mail program. Never unset by a later
+  /// list that leaves it out.
+  pub is_sent_by_organizer: bool,
 }
 
 /// Fields to change; `None` keeps the stored value. An empty description clears it.
@@ -397,7 +402,8 @@ impl Database {
   /// aren't guests.
   pub async fn list_attendees(&self, meeting: MeetingId) -> Result<Vec<StoredAttendee>, DbError> {
     let rows = sqlx::query!(
-      r#"SELECT a.id, a.meeting_id, a.user_id, a.email, a.display_name, a.rsvp, a.is_from_space
+      r#"SELECT a.id, a.meeting_id, a.user_id, a.email, a.display_name, a.rsvp, a.is_from_space,
+                a.sent_by_organizer
          FROM meeting_attendees a JOIN meetings m ON m.id = a.meeting_id
          WHERE a.meeting_id = $1
            AND (NOT a.is_from_space
@@ -420,9 +426,47 @@ impl Database {
           maybe_name: row.display_name,
           rsvp: row.rsvp,
           is_from_space: row.is_from_space,
+          is_sent_by_organizer: row.sent_by_organizer,
         })
       })
       .collect()
+  }
+
+  /// Marks the meeting's e-mail invitees with these (lower-cased) addresses as mailed by the
+  /// organizer from their own mail program. Returns the addresses that name no e-mail invitee of the
+  /// meeting; nothing is marked then.
+  pub async fn mark_sent_by_organizer(
+    &self,
+    meeting: MeetingId,
+    emails: &[String],
+  ) -> Result<Vec<String>, DbError> {
+    let mut tx = self.pool().begin().await?;
+    let known = sqlx::query_scalar!(
+      r#"SELECT email AS "email!" FROM meeting_attendees
+         WHERE meeting_id = $1 AND user_id IS NULL AND email = ANY($2)"#,
+      to_db(meeting),
+      emails,
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    let unknown: Vec<String> = emails
+      .iter()
+      .filter(|email| !known.contains(email))
+      .cloned()
+      .collect();
+    if !unknown.is_empty() {
+      return Ok(unknown);
+    }
+    sqlx::query!(
+      r#"UPDATE meeting_attendees SET sent_by_organizer = true
+         WHERE meeting_id = $1 AND user_id IS NULL AND email = ANY($2)"#,
+      to_db(meeting),
+      emails,
+    )
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Vec::new())
   }
 
   /// Applies the changes and increases the iCalendar sequence. Returns the new meeting.
@@ -528,7 +572,15 @@ impl Database {
       }
     }
     for candidate in wanted {
-      if current.iter().any(|existing| same_person(existing, candidate)) {
+      if let Some(existing) = current.iter().find(|existing| same_person(existing, candidate)) {
+        if candidate.is_sent_by_organizer && !existing.is_sent_by_organizer {
+          sqlx::query!(
+            "UPDATE meeting_attendees SET sent_by_organizer = true WHERE id = $1",
+            to_db(existing.id),
+          )
+          .execute(&mut *tx)
+          .await?;
+        }
         continue;
       }
       insert_attendee(&mut tx, meeting.id, candidate).await?;
@@ -550,6 +602,7 @@ impl Database {
         maybe_name: candidate.maybe_name.clone(),
         rsvp: "needs_action".into(),
         is_from_space: false,
+        is_sent_by_organizer: candidate.is_sent_by_organizer,
       });
     }
     tx.commit().await?;
@@ -1754,13 +1807,14 @@ async fn insert_attendee(
   attendee: &NewAttendee,
 ) -> Result<(), DbError> {
   sqlx::query!(
-    r#"INSERT INTO meeting_attendees (id, meeting_id, user_id, email, display_name)
-       VALUES ($1, $2, $3, $4, $5)"#,
+    r#"INSERT INTO meeting_attendees (id, meeting_id, user_id, email, display_name, sent_by_organizer)
+       VALUES ($1, $2, $3, $4, $5, $6)"#,
     to_db(attendee.id),
     to_db(meeting),
     attendee.maybe_user.map(to_db),
     attendee.maybe_email,
     attendee.maybe_name,
+    attendee.is_sent_by_organizer && attendee.maybe_user.is_none(),
   )
   .execute(tx)
   .await?;

@@ -36,7 +36,8 @@ besides knocks at the lobby (#1726).
 ## Flows
 
 1. **Schedule** (`POST /meetings`): chat and invitees are stored and every invitee with an address
-   gets an iMIP e-mail (REQUEST). The mail's iCalendar object (`URL`, `LOCATION`, description) and
+   gets an iMIP e-mail (REQUEST), except those the organizer mails from their own mail program
+   ("Invitations from your own mail"). The mail's iCalendar object (`URL`, `LOCATION`, description) and
    "Copy link" carry the same meeting link. The apps show the meeting in the organizer's and the
    invitees' calendars (docs/calendar.md §6.1); the server writes no calendar of its own. With "Notetaker joins the calls" (the first entry of the people to
    invite, when the signed policy has the notetaker on and lets the organizer ask it in, e2ee.md
@@ -597,6 +598,75 @@ member (`user_writes_per_minute`). The link's guest limit bounds what one leaked
 Guest sessions are HS256 tokens signed with `guest_token_secret`; every API call and gateway
 connection accepts them like an access token and treats the holder as a guest. Guests can't schedule
 meetings and see nothing until they are admitted.
+
+## Invitations from your own mail
+
+A customer books a slot on a website and the organizer confirms from their own mailbox: the
+invitation should come from that mailbox too, so the customer's replies stay in the same thread.
+The organizer's app writes the invitation and hands it to the user's mail program; the server mails
+such an invitee nothing.
+
+**One invitation builder** (`teamcraft_client_api::calendar::invitation`) writes every invitation,
+the server's iMIP mail and the apps' alike:
+
+- `METHOD:REQUEST` or `CANCEL`, one VEVENT with the meeting's `UID` and `SEQUENCE`, `DTSTAMP`,
+  `DTSTART`/`DTEND` with `TZID` in the organizer's profile zone and a `VTIMEZONE` generated from the
+  bundled zone database (the one CalDAV uses), `SUMMARY`, `LOCATION` "<Brand> meeting", `URL` and
+  `X-TEAMCRAFT-MEETING-URL` with the join link, `ORGANIZER` with name and address, `ATTENDEE` with
+  `ROLE=REQ-PARTICIPANT`, the answer so far and `RSVP=TRUE`, a series' `RRULE` in the organizer's
+  wall clock with its left-out starts (`EXDATE`), a 15-minute `VALARM`, `CLASS`, `PRIORITY`,
+  `TRANSP`, `STATUS`, and Outlook's extras (`X-MICROSOFT-CDO-BUSYSTATUS:TENTATIVE` until answered,
+  `X-MICROSOFT-CDO-APPT-SEQUENCE`, `X-MICROSOFT-ISRESPONSEREQUESTED`, `X-MICROSOFT-DISALLOW-COUNTER`).
+  Lines are folded at 75 octets with CRLF.
+- The body, plain (also the event's `DESCRIPTION`) and HTML (`X-ALT-DESC`, the mail's HTML part):
+  the meeting's description, a separator line, "<Brand> meeting", "Join: <link>", "Need help?"
+  (the brand's documentation or support page, when it has one), "For organizers: Meeting options"
+  (`<origin>/meeting/<id>`, which opens the meeting in the app) and a closing separator. The HTML
+  uses inline styles only, the system font stack and the brand's accent for links; everything people
+  wrote is escaped, links are only `http(s)`, nothing is loaded from elsewhere, nothing tracks.
+- The wording is the caller's: the apps pass their strings in the organizer's language (English and
+  German), the server its English defaults; the server's configured `mail_texts` stay the opening
+  text of its mails, before the description.
+
+**The server's mail** is `multipart/alternative` with `text/plain` (quoted-printable), `text/html`
+and `text/calendar; method=…` (base64), in that order, as large calendar vendors send it.
+
+**The link** is the meeting's shared guest link (`join_url`, "Links" above): one link for everybody
+the mail reaches, also when it is forwarded. Every holder knocks and waits in the lobby until a host
+lets them in, and gets keys only then; the organizer can make the link anew at any time. The apps
+put in the fingerprint this device pinned, as "Copy link" does.
+
+**Marking** (`MeetingInvitee::External.sent_by_organizer`, column
+`meeting_attendees.sent_by_organizer`): an e-mail invitee the organizer mails gets nothing from the
+server, neither the invitation nor updates nor the cancellation. The mark comes in two ways: the
+schedule and edit forms' "I send the invitations from my own mail program" sets it on every e-mail
+invitee of the request, and `POST /meetings/{id}/invitations/sent` (`{"emails": [...]}`, organizer
+only, every address an e-mail invitee of the meeting, at most 100) sets it on the invitees an app
+is about to hand an invitation to. It is never unset: a later invitee list that leaves the flag out
+keeps it, so a resent list can't make the server mail somebody a second invitation.
+
+**What the app needs** comes from `GET /meetings/{id}/invitation` (organizer only, also of a
+cancelled meeting): `uid`, `sequence`, the organizer's address and name, the zone, the series' rule
+and left-out starts, the brand's name, help page and link colour. The invitees and times are the
+meeting's own (`GET /meetings/{id}`).
+
+**Hand-off**, per platform: "Send by e-mail…" (to everyone invited by e-mail in one mail, or one of
+them), "Copy invitation text" and the `.ics` file alone. "Send by e-mail" and "Copy" mark the
+recipients before the hand-off; a hand-off the user then abandons keeps the mark, and the menu
+offers it again. A cancelled meeting offers "Send cancellation by e-mail…" (`METHOD:CANCEL`, the
+higher `SEQUENCE`); after a change the same action sends the update ("Updated invitation: …",
+`METHOD:REQUEST` with the new `SEQUENCE`).
+
+| Platform | Hand-off                                                                                       |
+|----------|------------------------------------------------------------------------------------------------|
+| Android  | Share sheet (`ACTION_SEND`) with `invite.ics` as `text/calendar` (FileProvider), subject, text |
+| iOS      | Mail's composer with the attachment and HTML body where Mail is set up, else the share sheet   |
+| Web      | Web Share API with the file where `navigator.canShare({files})`, else `mailto:` and a download |
+| Desktop  | `mailto:` with subject and text, the `.ics` file saved next to it                              |
+
+Not built: macOS `NSSharingService` and Linux `xdg-email --attach` (the desktop uses `mailto:` and a
+saved file everywhere), a meeting short code (TeamCraft meetings have none), sending one moved or
+cancelled occurrence of a series from the apps (the server's own mail does).
 
 ## Guests in the browser
 

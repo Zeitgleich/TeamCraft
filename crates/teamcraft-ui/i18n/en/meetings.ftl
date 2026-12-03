@@ -278,3 +278,23 @@ meetings-duration-hours = { $hours } h
 meetings-duration-both = { $hours } h { $minutes } min
 meetings-yesterday = Yesterday
 meetings-when = When
+
+## Invitations from your own mail (docs/meetings.md)
+meetings-send-myself = I send the invitations from my own mail program
+meetings-send-myself-hint = TeamCraft then sends people invited by e-mail nothing. Send them the invitation with "Send by e-mail" on the meeting, so their replies come to your mailbox.
+meetings-own-mail = Invitation from your own mail
+meetings-own-mail-to = Send to
+meetings-own-mail-all = Everyone invited by e-mail
+meetings-send-by-email = Send by e-mail…
+meetings-send-cancellation = Send cancellation by e-mail…
+meetings-copy-invitation = Copy invitation text
+meetings-download-ics = Download .ics
+meetings-own-mail-hint = From then on TeamCraft mails these people nothing. Send changes and a cancellation the same way. Everybody uses the meeting's one link and waits in the lobby until you let them in.
+meetings-invitation-copied = Invitation copied
+meetings-invitation-heading = { $brand } meeting
+meetings-invitation-join = Join:
+meetings-invitation-help = Need help?
+meetings-invitation-options = For organizers: Meeting options
+meetings-mail-subject = Invitation: { $title }
+meetings-mail-subject-updated = Updated invitation: { $title }
+meetings-mail-subject-cancelled = Cancelled: { $title }

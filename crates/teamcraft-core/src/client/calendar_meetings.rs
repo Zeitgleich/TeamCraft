@@ -433,6 +433,7 @@ fn set_own_answer(meeting: &mut MeetingResponse, me: UserId, status: &RsvpStatus
       maybe_email: None,
       maybe_name: None,
       rsvp: status.clone(),
+      is_sent_by_organizer: false,
     }),
   }
 }

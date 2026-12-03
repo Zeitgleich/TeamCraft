@@ -318,11 +318,12 @@ of a readable calendar. Reminders of encrypted calendars are device-local only (
 
 ### 6.2 Invitations
 
-| Invitee            | Today                 | With the calendar                                                                                                                              |
-|--------------------|-----------------------|------------------------------------------------------------------------------------------------------------------------------------------------|
-| Member             | Meeting record, push  | Same record; shows in the personal calendar with Accept / Maybe / Decline; push and gateway event `meeting_update` as today                    |
-| External (e-mail)  | iMIP mail from server | Unchanged: `REQUEST`/`CANCEL` with `invite.ics` and join link; replies through the inbox endpoint. Built-in IMAP reply fetching is later (§13) |
-| Guest of the space | Meeting guest link    | Unchanged; guests can be invited to a meeting but never see a team calendar                                                                    |
+| Invitee            | Today                 | With the calendar                                                                                                                                  |
+|--------------------|-----------------------|----------------------------------------------------------------------------------------------------------------------------------------------------|
+| Member             | Meeting record, push  | Same record; shows in the personal calendar with Accept / Maybe / Decline; push and gateway event `meeting_update` as today                        |
+| External (e-mail)  | iMIP mail from server | Unchanged: `REQUEST`/`CANCEL` with `invite.ics` and join link; replies through the inbox endpoint. Built-in IMAP reply fetching is later (§13)     |
+| External, own mail | –                     | The organizer sends the same invitation from their own mail program; the server mails them nothing (meetings.md, "Invitations from your own mail") |
+| Guest of the space | Meeting guest link    | Unchanged; guests can be invited to a meeting but never see a team calendar                                                                        |
 
 #### Picking invitees
 

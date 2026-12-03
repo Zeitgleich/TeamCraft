@@ -311,6 +311,7 @@ async fn deliver_mail(state: &AppState, notice: &Notice, address: &str) -> Outco
     text,
     method: Method::Request,
     ics: String::new(),
+    maybe_html: None,
     maybe_from_name: None,
     maybe_from_address: None,
   }

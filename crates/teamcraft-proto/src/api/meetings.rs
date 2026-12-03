@@ -93,11 +93,20 @@ pub struct MeetingRecurrence {
 pub enum MeetingInvitee {
   /// A TeamCraft user (member or guest).
   User { user_id: UserId },
-  /// Somebody without an account: invited by e-mail with a personal join link.
+  /// Somebody without an account: invited by e-mail with the meeting's shared guest link.
   External {
     email: String,
     #[serde(rename = "name", default, skip_serializing_if = "Option::is_none")]
     maybe_name: Option<String>,
+    /// The organizer sends this invitee's invitation, its updates and its cancellation from their
+    /// own mail program (docs/meetings.md, "Invitations from your own mail"): the server never
+    /// mails them. Once set it stays set; leaving it out keeps it.
+    #[serde(
+      rename = "sent_by_organizer",
+      default,
+      skip_serializing_if = "std::ops::Not::not"
+    )]
+    is_sent_by_organizer: bool,
   },
   /// "Everyone in Space A": the space's members who aren't guests, as they are at each meeting
   /// (docs/calendar.md §6.2). At most one per meeting, set when it is scheduled; the organizer must
@@ -219,6 +228,13 @@ pub struct MeetingAttendeeResponse {
   #[serde(rename = "name", default, skip_serializing_if = "Option::is_none")]
   pub maybe_name: Option<String>,
   pub rsvp: RsvpStatus,
+  /// The organizer mails this invitee from their own mail program; the server doesn't.
+  #[serde(
+    rename = "sent_by_organizer",
+    default,
+    skip_serializing_if = "std::ops::Not::not"
+  )]
+  pub is_sent_by_organizer: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -277,6 +293,47 @@ pub struct MeetingResponse {
   /// Invitees whose invitation e-mail could not be sent (only set in replies to create and update).
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub undelivered_invitations: Vec<String>,
+}
+
+/// `GET /api/v1/meetings/{id}/invitation` (organizer only): what the organizer's app needs besides
+/// the meeting to write the invitation they send from their own mail program, the same one the
+/// server's mail carries (`teamcraft_client_api::calendar::invitation`). The join link is the app's
+/// own (`join_url` with the fingerprint the device pinned); the invitees are the meeting's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct MeetingInvitationResponse {
+  /// The iCalendar `UID`, the same in every mail about the meeting.
+  pub uid: String,
+  /// The iCalendar `SEQUENCE`; it grows with every change.
+  pub sequence: i64,
+  /// The organizer's address as the invitation names it (`ORGANIZER`).
+  pub organizer_email: String,
+  #[serde(rename = "organizer_name", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_organizer_name: Option<String>,
+  /// The organizer's IANA zone the times are written in (`UTC` without one).
+  pub time_zone: String,
+  /// The series' RRULE value in that zone's wall clock.
+  #[serde(rename = "recurrence_rule", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_recurrence_rule: Option<String>,
+  /// Starts the series leaves out (cancelled occurrences, skipped holidays).
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub excluded_starts: Vec<UnixMillis>,
+  /// The brand the meeting's mail goes out as: its name heads the meeting block.
+  pub brand_name: String,
+  /// The brand's help page, linked as "Need help?".
+  #[serde(rename = "help_url", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_help_url: Option<String>,
+  /// The brand's accent colour (`#rrggbb`) for the links of the HTML body.
+  #[serde(rename = "link_color", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_link_color: Option<String>,
+}
+
+/// `POST /api/v1/meetings/{id}/invitations/sent` (organizer only): the organizer sends the
+/// invitations of these e-mail invitees from their own mail program from now on, so the server
+/// mails them nothing (no second invitation, no update, no cancellation).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct MarkInvitationsSentRequest {
+  /// Addresses of the meeting's e-mail invitees (1 to 100).
+  pub emails: Vec<String>,
 }
 
 /// How the members of the invited space answered a space-wide meeting.
@@ -547,8 +604,18 @@ mod tests {
       external,
       MeetingInvitee::External {
         email: "guest@example.com".into(),
-        maybe_name: Some("Guest".into())
+        maybe_name: Some("Guest".into()),
+        is_sent_by_organizer: false,
       }
+    );
+    let own_mail = MeetingInvitee::External {
+      email: "guest@example.com".into(),
+      maybe_name: None,
+      is_sent_by_organizer: true,
+    };
+    assert_eq!(
+      serde_json::to_string(&own_mail).unwrap(),
+      r#"{"kind":"external","email":"guest@example.com","sent_by_organizer":true}"#
     );
     assert_eq!(
       serde_json::from_str::<MeetingInvitee>(r#"{"kind":"robot"}"#).unwrap(),

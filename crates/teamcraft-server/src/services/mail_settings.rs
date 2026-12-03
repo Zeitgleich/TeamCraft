@@ -170,6 +170,7 @@ pub async fn send_test_mail(
     ),
     method: Method::Request,
     ics: String::new(),
+    maybe_html: None,
     maybe_from_name: None,
     maybe_from_address: None,
   }

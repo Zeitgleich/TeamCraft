@@ -32196,6 +32196,278 @@
           }
         }
       }
+    },
+    "meeting_send_myself": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "I send the invitations from my own mail program"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ich verschicke die Einladungen aus meinem eigenen Mailprogramm"
+          }
+        }
+      }
+    },
+    "meeting_send_myself_hint": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TeamCraft then sends people invited by email nothing. Send them the invitation with “Send by email” on the meeting, so their replies come to your mailbox."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TeamCraft schreibt per E-Mail Eingeladenen dann nichts. Schick ihnen die Einladung mit „Per E-Mail senden“ am Meeting, damit ihre Antworten in deinem Postfach ankommen."
+          }
+        }
+      }
+    },
+    "meeting_send_by_email": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send by email…"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Per E-Mail senden…"
+          }
+        }
+      }
+    },
+    "meeting_send_cancellation": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send cancellation by email…"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Absage per E-Mail senden…"
+          }
+        }
+      }
+    },
+    "meeting_own_mail_to": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send to"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Senden an"
+          }
+        }
+      }
+    },
+    "meeting_own_mail_all": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Everyone invited by email"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alle per E-Mail Eingeladenen"
+          }
+        }
+      }
+    },
+    "meeting_own_mail_hint": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "From then on TeamCraft mails these people nothing. Send changes and a cancellation the same way. Everybody uses the meeting’s one link and waits in the lobby until you let them in."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TeamCraft schreibt diesen Personen danach nichts mehr. Schick Änderungen und eine Absage auf demselben Weg. Alle nutzen den einen Link des Meetings und warten in der Lobby, bis du sie hereinlässt."
+          }
+        }
+      }
+    },
+    "meeting_copy_invitation": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy text"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Text kopieren"
+          }
+        }
+      }
+    },
+    "meeting_invitation_copied": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invitation copied"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Einladung kopiert"
+          }
+        }
+      }
+    },
+    "meeting_share_ics": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Share .ics"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "„.ics“ teilen"
+          }
+        }
+      }
+    },
+    "meeting_invitation_heading %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ meeting"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@-Meeting"
+          }
+        }
+      }
+    },
+    "meeting_invitation_join": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Join:"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Teilnehmen:"
+          }
+        }
+      }
+    },
+    "meeting_invitation_help": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Need help?"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hilfe?"
+          }
+        }
+      }
+    },
+    "meeting_invitation_options": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "For organizers: Meeting options"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Für Organisatoren: Meeting-Optionen"
+          }
+        }
+      }
+    },
+    "meeting_mail_subject %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invitation: %@"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Einladung: %@"
+          }
+        }
+      }
+    },
+    "meeting_mail_subject_cancelled %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancelled: %@"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abgesagt: %@"
+          }
+        }
+      }
+    },
+    "meeting_mail_subject_updated %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Updated invitation: %@"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Geänderte Einladung: %@"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

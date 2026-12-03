@@ -259,6 +259,7 @@ fn invite_mail(
     text: with_personal_message(&fill(&body), maybe_message),
     method: Method::Request,
     ics: String::new(),
+    maybe_html: None,
     maybe_from_name: None,
     maybe_from_address: None,
   }
