@@ -493,6 +493,12 @@ deobfuscates and symbolicates crashes on its own. Candidates and releases get in
 `versionCode`s ([Build numbers](#build-numbers)); Play rejects a `versionCode` it has seen, so a
 re-run after a successful upload fails at the upload step and changes nothing.
 
+While a release waits for Play's review (e.g. a production release), Play refuses edits that would
+be sent for review automatically. The workflow then retries the upload with
+`changesNotSentForReview`: the bundle still reaches the internal track, and the pending review is
+left alone. If the Play Console lists the internal release under *Publishing overview → Changes not
+yet sent for review*, send it from there.
+
 | Setting (repository)                      | Default       | Meaning                                                                      |
 |-------------------------------------------|---------------|------------------------------------------------------------------------------|
 | Secret `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON` | –             | The service account's JSON key; without it the upload is skipped (notice)    |

@@ -129,7 +129,10 @@ jobs:
       # The bundle carries the R8 mapping and the native symbol table (build.gradle.kts), so Play
       # deobfuscates and symbolicates crashes without separate uploads.
       - name: Upload to the track
+        id: upload
         if: steps.settings.outputs.enabled == 'true'
+        # A failure is retried below without sending the edit for review.
+        continue-on-error: true
         uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
         with:
           serviceAccountJson: ${{ env.SERVICE_ACCOUNT_FILE }}
@@ -139,6 +142,23 @@ jobs:
           tracks: ${{ steps.settings.outputs.track }}
           status: ${{ steps.settings.outputs.status }}
           whatsNewDirectory: ${{ runner.temp }}/play/whatsnew
+      # While other changes wait for Play's review (a production release in review), Play refuses an
+      # edit that would be sent for review automatically ("Changes cannot be sent for review
+      # automatically"). The same upload with changesNotSentForReview commits the release to the
+      # track without touching the pending review (docs/release.md, "Google Play"). Any other
+      # failure fails here again.
+      - name: Upload to the track (while a review is pending)
+        if: steps.settings.outputs.enabled == 'true' && steps.upload.outcome == 'failure'
+        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
+        with:
+          serviceAccountJson: ${{ env.SERVICE_ACCOUNT_FILE }}
+          packageName: ${{ env.PACKAGE_NAME }}
+          releaseFiles: ${{ env.BUNDLE }}
+          releaseName: ${{ steps.settings.outputs.version }}
+          tracks: ${{ steps.settings.outputs.track }}
+          status: ${{ steps.settings.outputs.status }}
+          whatsNewDirectory: ${{ runner.temp }}/play/whatsnew
+          changesNotSentForReview: true
       - name: Remove the service account key
         if: always()
         run: rm -f "$RUNNER_TEMP/play-service-account.json"
