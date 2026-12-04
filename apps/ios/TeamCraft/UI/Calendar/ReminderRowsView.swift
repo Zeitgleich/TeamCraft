@@ -222,12 +222,14 @@ private struct ReminderRow: View {
     return emailNotSentKey(rules.maybeEmailUnavailable)
   }
 
+  /// The unit after the number: "minute" for one, "minutes" otherwise (en and de plural rules).
   private func unitKey(_ unit: ReminderUnit, amount: Int) -> LocalizedStringKey {
+    let isOne = amount == 1
     switch unit {
-    case .minutes: return "calendar_reminder_unit_minutes \(amount)"
-    case .hours: return "calendar_reminder_unit_hours \(amount)"
-    case .days: return "calendar_reminder_unit_days \(amount)"
-    case .weeks: return "calendar_reminder_unit_weeks \(amount)"
+    case .minutes: return isOne ? "calendar_reminder_unit_minutes_one" : "calendar_reminder_unit_minutes_other"
+    case .hours: return isOne ? "calendar_reminder_unit_hours_one" : "calendar_reminder_unit_hours_other"
+    case .days: return isOne ? "calendar_reminder_unit_days_one" : "calendar_reminder_unit_days_other"
+    case .weeks: return isOne ? "calendar_reminder_unit_weeks_one" : "calendar_reminder_unit_weeks_other"
     }
   }
 }

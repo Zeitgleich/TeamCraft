@@ -34117,162 +34117,130 @@
         }
       }
     },
-    "calendar_reminder_unit_minutes %lld": {
+    "calendar_reminder_unit_minutes_one": {
       "localizations": {
         "en": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "minute"
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "minutes"
-                }
-              }
-            }
+          "stringUnit": {
+            "state": "translated",
+            "value": "minute"
           }
         },
         "de": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "Minute"
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "Minuten"
-                }
-              }
-            }
+          "stringUnit": {
+            "state": "translated",
+            "value": "Minute"
           }
         }
       }
     },
-    "calendar_reminder_unit_hours %lld": {
+    "calendar_reminder_unit_minutes_other": {
       "localizations": {
         "en": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "hour"
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "hours"
-                }
-              }
-            }
+          "stringUnit": {
+            "state": "translated",
+            "value": "minutes"
           }
         },
         "de": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "Stunde"
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "Stunden"
-                }
-              }
-            }
+          "stringUnit": {
+            "state": "translated",
+            "value": "Minuten"
           }
         }
       }
     },
-    "calendar_reminder_unit_days %lld": {
+    "calendar_reminder_unit_hours_one": {
       "localizations": {
         "en": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "day"
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "days"
-                }
-              }
-            }
+          "stringUnit": {
+            "state": "translated",
+            "value": "hour"
           }
         },
         "de": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "Tag"
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "Tage"
-                }
-              }
-            }
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stunde"
           }
         }
       }
     },
-    "calendar_reminder_unit_weeks %lld": {
+    "calendar_reminder_unit_hours_other": {
       "localizations": {
         "en": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "week"
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "weeks"
-                }
-              }
-            }
+          "stringUnit": {
+            "state": "translated",
+            "value": "hours"
           }
         },
         "de": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "Woche"
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "Wochen"
-                }
-              }
-            }
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stunden"
+          }
+        }
+      }
+    },
+    "calendar_reminder_unit_days_one": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "day"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tag"
+          }
+        }
+      }
+    },
+    "calendar_reminder_unit_days_other": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "days"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tage"
+          }
+        }
+      }
+    },
+    "calendar_reminder_unit_weeks_one": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "week"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Woche"
+          }
+        }
+      }
+    },
+    "calendar_reminder_unit_weeks_other": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "weeks"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wochen"
           }
         }
       }
