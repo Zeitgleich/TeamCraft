@@ -31,6 +31,7 @@ use wasm_bindgen::closure::Closure;
 
 use crate::audio::{AudioFailure, AudioFormat, AudioPhase};
 use crate::lightbox::MediaKey;
+use crate::media_source;
 use crate::model::ConversationId;
 use crate::object_url::{FetchError, ObjectUrl, fetch_decrypted, url_for};
 use crate::state::{AppState, MainView};
@@ -38,9 +39,6 @@ use crate::video_controls::{PlayerCommand, seek_target, tenth_target, volume_tar
 
 /// The volume unmuting goes back to when the volume was turned all the way down.
 const UNMUTED_VOLUME: f64 = 0.5;
-
-/// A position this close to the end counts as finished: playing again starts over.
-const FINISHED_EPSILON_SECONDS: f64 = 0.1;
 
 /// The player. One handle: `AppState` is copied into a great many closures, so it stays small.
 #[derive(Clone, Copy)]
@@ -67,9 +65,6 @@ struct Parts {
   maybe_request: StoredValue<Option<AudioRequest>>,
   /// The shell's decoding was tried for the attachment held: it isn't tried twice.
   has_tried_decoding: StoredValue<bool>,
-  /// The element's source was let go while paused or finished (#2488); [`Parts::attach`] puts it
-  /// back. The element reports nothing meaningful until then.
-  is_detached: StoredValue<bool>,
   /// Made on the first press on play.
   element: StoredValue<Option<Element>, LocalStorage>,
   /// The decrypted file the element plays; dropping it revokes the URL.
@@ -106,7 +101,6 @@ impl Parts {
       generation: StoredValue::new(0),
       maybe_request: StoredValue::new(None),
       has_tried_decoding: StoredValue::new(false),
-      is_detached: StoredValue::new(false),
       shown: StoredValue::new(HashMap::new()),
       element: StoredValue::new_local(None),
       url: StoredValue::new_local(None),
@@ -159,11 +153,9 @@ impl Parts {
     if let Some(audio) = self.audio() {
       drop(audio.pause());
       // Without a source the element lets go of the blob; `load` resets it.
-      drop(audio.remove_attribute("src"));
-      audio.load();
+      media_source::clear(&audio);
     }
     self.url.try_set_value(None);
-    self.is_detached.try_set_value(false);
     self.track.try_set(None);
     self.phase.try_set(AudioPhase::Paused);
     self.position.try_set(0.0);
@@ -421,44 +413,28 @@ impl Parts {
   /// Lets go of the source of a paused or finished element, so the webview doesn't keep a player
   /// for it (#2488). The position and the duration stay in the signals; the URL stays held.
   fn detach(self, audio: &web_sys::HtmlMediaElement) {
-    if self.is_detached.try_get_value().unwrap_or(true)
-      || self.url.try_with_value(Option::is_none).unwrap_or(true)
-    {
+    if self.url.try_with_value(Option::is_none).unwrap_or(true) {
       return;
     }
-    self.is_detached.try_set_value(true);
-    drop(audio.remove_attribute("src"));
-    audio.load();
+    media_source::release(audio);
   }
 
   /// Puts the held file back on a detached element, at the position the player stood at (the start
   /// after a finished play).
   fn attach(self, audio: &web_sys::HtmlMediaElement) {
-    if !self.is_detached.try_get_value().unwrap_or(false) {
+    if !media_source::is_released(audio) {
       return;
     }
-    let Some(source) = self
-      .url
-      .try_with_value(|maybe_url| maybe_url.as_ref().map(|url| url.as_str().to_owned()))
-      .flatten()
-    else {
-      return;
-    };
-    self.is_detached.try_set_value(false);
-    audio.set_src(&source);
+    media_source::restore(audio);
     if let Some(request) = self.maybe_request.try_get_value().flatten() {
       apply_rate(audio, request.rate);
     }
-    let position = self.position.try_get_untracked().unwrap_or(0.0);
-    let duration = self.duration.try_get_untracked().unwrap_or(f64::NAN);
-    let is_finished = duration.is_finite() && position >= duration - FINISHED_EPSILON_SECONDS;
-    audio.set_current_time(if is_finished { 0.0 } else { position });
   }
 
   /// What the element reports, into the signals. It may report after its attachment was let go.
   fn on_event(self, event: &str, audio: &web_sys::HtmlMediaElement) {
     // A detached element reports its reset (no duration, position zero): not the player's state.
-    if self.is_detached.try_get_value().unwrap_or(true) {
+    if media_source::is_released(audio) {
       return;
     }
     let phase = self.phase.try_get_untracked().unwrap_or(AudioPhase::Paused);

@@ -27,6 +27,7 @@ use crate::components::live_photo::LiveMotion;
 use crate::components::message_actions::{copy_to_clipboard, reply_to_file};
 use crate::components::message_row::shown_author;
 use crate::components::sheet::PopoverBackdrop;
+use crate::components::video_player::run_player_command;
 use crate::copy_image::{self, CopiedPicture, CopyRoute};
 use crate::i18n::{I18n, use_i18n};
 use crate::lightbox::{
@@ -36,6 +37,7 @@ use crate::lightbox::{
 use crate::model::{ConversationId, thread_id_of};
 use crate::object_url::ObjectUrl;
 use crate::state::{AppState, Overlay, use_app_state};
+use crate::video_controls::PlayerCommand;
 
 /// How long a confirmation ("Link copied") stays in the toolbar.
 const NOTICE_DURATION: Duration = Duration::from_secs(4);
@@ -149,12 +151,8 @@ impl MediaActions {
         let Some(video) = self.video.get_untracked().filter(|video| video.is_connected()) else {
           return;
         };
-        if video.paused() {
-          // A refused play (no user gesture yet) leaves the video paused, with its own play button.
-          drop(video.play());
-        } else {
-          drop(video.pause());
-        }
+        // A refused play (no user gesture yet) leaves the video paused, with its own play button.
+        run_player_command(&video, PlayerCommand::TogglePlay);
       },
       Some(MediaKind::Image) | None => {},
     }

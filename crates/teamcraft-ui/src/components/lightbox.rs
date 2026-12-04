@@ -56,6 +56,7 @@ use crate::lightbox::{
   images_in_scope, lists, neighbor, player_command_for_video, position, wheel_zoom_factor,
 };
 use crate::media_cache::{self, Rendition};
+use crate::media_source;
 use crate::media_stream::{self, StreamUrl};
 use crate::model::{ConversationId, ConversationKind, thread_id_of};
 use crate::object_url::ObjectUrl;
@@ -997,8 +998,13 @@ fn Stage(
                   }
                 />
                 // The motion over the picture, laid out and turned with it.
-                {move || live.get().filter(|live| live.is_playing()).and_then(|live| live.src().map(|src| view! {
+                {move || live.get().filter(|live| live.is_playing()).and_then(|live| live.src().map(|src| {
+                  // The element goes with the clip: its source with it, at once (#2586).
+                  let clip = NodeRef::<html::Video>::new();
+                  media_source::clear_when_gone(clip);
+                  view! {
                   <video
+                    node_ref=clip
                     class="lightbox-image lightbox-live"
                     src=src
                     muted=true
@@ -1013,7 +1019,7 @@ fn Stage(
                     style:height=laid_height
                     on:error=move |_| live.mark_unplayable()
                   ></video>
-                }))}
+                }}))}
               }
               .into_any()
             },

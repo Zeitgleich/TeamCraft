@@ -15,6 +15,7 @@ use wasm_bindgen::JsCast;
 
 use crate::components::icons::{Icon, IconName};
 use crate::i18n::use_i18n;
+use crate::media_source;
 use crate::reactive::SetIfAlive;
 use crate::video_controls::{
   PlaybackState, PlayerCommand, STALL_TIMEOUT, STREAMED_STALL_TIMEOUT, StallCheck, buffered_until,
@@ -29,6 +30,9 @@ const CONTROLS_IDLE_TIMEOUT: Duration = Duration::from_millis(2500);
 /// `HTMLMediaElement.readyState` values.
 const HAVE_METADATA: u16 = 1;
 const HAVE_CURRENT_DATA: u16 = 2;
+/// How long a paused video keeps its source before it is let go (#2586). A seek or a frame step
+/// right after a pause then doesn't reload the file each time.
+const RELEASE_DELAY: Duration = Duration::from_millis(400);
 
 /// A `<video>` without the platform's controls and with the app's own over it. The player fills its
 /// box; the video is letterboxed inside it.
@@ -69,6 +73,10 @@ pub fn VideoPlayer(
   let maybe_pointer_at = RwSignal::new(None::<PointerTime>);
   let idle = IdleWatch::default();
   on_cleanup(move || idle.stop());
+  // A paused video lets go of its file, and a gone one of its element (#2586).
+  let release = ReleaseWatch::new(video);
+  on_cleanup(move || release.stop());
+  media_source::clear_when_gone(video);
   let can_fullscreen = document().fullscreen_enabled();
   let controls = Controls {
     video,
@@ -173,6 +181,9 @@ pub fn VideoPlayer(
         on:loadedmetadata=move |ev| {
           let element = event_target::<web_sys::HtmlVideoElement>(&ev);
           timeline.update(&element);
+          if media_source::is_released(&element) {
+            return;
+          }
           if playback_state(&element).lacks_picture() {
             tracing::info!("a video has no picture size: the webview can't decode it");
             stalls.report();
@@ -191,8 +202,15 @@ pub fn VideoPlayer(
           let from_seconds = event_target::<web_sys::HtmlVideoElement>(&ev).current_time();
           stalls.watch(StallCheck::Start { from_seconds });
         }
-        on:pause=move |_| is_paused.set_if_alive(true)
-        on:ended=move |_| is_paused.set_if_alive(true)
+        on:pause=move |_| {
+          is_paused.set_if_alive(true);
+          release.schedule();
+        }
+        on:ended=move |_| {
+          is_paused.set_if_alive(true);
+          release.schedule();
+        }
+        on:seeked=move |_| release.schedule()
         on:volumechange=move |ev| {
           let element = event_target::<web_sys::HtmlVideoElement>(&ev);
           volume.set_if_alive(element.volume());
@@ -317,6 +335,13 @@ struct IdleWatch {
   maybe_timer: StoredValue<Option<TimeoutHandle>>,
 }
 
+/// Lets go of a video's source once it has been paused a moment (#2586).
+#[derive(Clone, Copy)]
+struct ReleaseWatch {
+  video: NodeRef<html::Video>,
+  maybe_timer: StoredValue<Option<TimeoutHandle>>,
+}
+
 /// Timers that tell an unplayable video from one that plays (#804).
 #[derive(Clone, Copy)]
 struct StallWatch {
@@ -348,6 +373,10 @@ impl Default for Timeline {
 
 impl Timeline {
   fn update(self, video: &web_sys::HtmlVideoElement) {
+    // A video without its source (#2586) reports its reset: not where playback stands.
+    if media_source::is_released(video) {
+      return;
+    }
     let current = video.current_time();
     let ranges = video.buffered();
     let spans: Vec<(f64, f64)> = (0..ranges.length())
@@ -390,6 +419,46 @@ impl IdleWatch {
         self.maybe_timer.try_set_value(Some(handle));
       },
       Err(error) => tracing::debug!(?error, "no timer for hiding the video's controls"),
+    }
+  }
+
+  fn stop(self) {
+    if let Some(Some(handle)) = self.maybe_timer.try_get_value() {
+      handle.clear();
+    }
+    self.maybe_timer.try_set_value(None);
+  }
+}
+
+impl ReleaseWatch {
+  fn new(video: NodeRef<html::Video>) -> Self {
+    Self {
+      video,
+      maybe_timer: StoredValue::new(None),
+    }
+  }
+
+  /// The video paused, ended or sought: checks after [`RELEASE_DELAY`] whether it is still idle.
+  /// Only the Linux desktop app's webview shows an element with a source as a player of the desktop.
+  fn schedule(self) {
+    if !media_source::is_webkit_gtk() {
+      return;
+    }
+    self.stop();
+    let fire = move || {
+      let Some(Some(video)) = self.video.try_get_untracked() else {
+        return;
+      };
+      if video.paused() && !video.seeking() && !media_source::is_released(&video) {
+        media_source::leave_still_frame(&video);
+        media_source::release(&video);
+      }
+    };
+    match set_timeout_with_handle(fire, RELEASE_DELAY) {
+      Ok(handle) => {
+        self.maybe_timer.try_set_value(Some(handle));
+      },
+      Err(error) => tracing::debug!(?error, "no timer for letting go of the video's source"),
     }
   }
 
@@ -485,6 +554,7 @@ impl Controls {
 
   fn seek_to(self, seconds: f64) {
     if let Some(video) = self.video.get_untracked() {
+      media_source::restore(&video);
       video.set_current_time(seconds);
     }
   }
@@ -517,6 +587,10 @@ impl Controls {
 /// Runs a player key on the video; also for the lightbox, which sends them on while the focus is
 /// outside the player. Full screen needs the whole player, so it is [`Controls`]'s.
 pub fn run_player_command(video: &web_sys::HtmlVideoElement, command: PlayerCommand) {
+  // A video that let go of its source (#2586) gets it back before it plays or moves.
+  if command == PlayerCommand::TogglePlay || command.moves_position() {
+    media_source::restore(video);
+  }
   match command {
     PlayerCommand::TogglePlay => {
       if video.paused() {
