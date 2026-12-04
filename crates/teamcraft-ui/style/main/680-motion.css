@@ -521,3 +521,20 @@
   }
 }
 
+
+/* Linux desktop on an Intel GPU under Wayland (#1047): WebKitGTK shows one wrong frame, a dark
+   flash, where an animation that fades a large area ends. The main column doesn't fade in on a
+   switch, and the side panel slides without fading (the shell sets `motion-simple`, `webview_motion.rs`). */
+html.motion-simple .main > * {
+  animation: none;
+}
+
+html.motion-simple .side-panel:not(.embedded) {
+  animation-name: motion-panel-slide;
+}
+
+@keyframes motion-panel-slide {
+  from {
+    transform: translateX(16px);
+  }
+}
