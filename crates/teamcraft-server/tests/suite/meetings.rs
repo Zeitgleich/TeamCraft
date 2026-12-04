@@ -1116,18 +1116,19 @@ mod invitations {
     for mail in &sent {
       assert_eq!(mail.method, Method::Request);
       assert_eq!(mail.subject, "Invitation: Sprint review");
+      assert!(mail.text.contains("Organizer: alice"), "{}", mail.text);
+      // In the organizer's zone (UTC for alice, who has none).
       assert!(
-        mail.text.contains("alice invites you to \"Sprint review\""),
+        mail.text.contains("Tuesday, 1 January 2030, 09:00–10:00 (UTC)"),
         "{}",
         mail.text
       );
-      assert!(mail.text.contains("Start: 2030-01-01 09:00 UTC"), "{}", mail.text);
       assert!(
         mail.ics.contains("METHOD:REQUEST") && mail.ics.contains(&format!("UID:{id}@chat.example.com"))
       );
     }
     // Everyone gets the meeting's one link (#987): members sign in on it, externals knock.
-    let join = format!("Join: {BASE_URL}/meeting/{}", link_token(&reply.body));
+    let join = format!("Join meeting: {BASE_URL}/meeting/{}", link_token(&reply.body));
     for mail in [to_bob, to_gus] {
       assert!(mail.text.contains(&join), "{}", mail.text);
       assert!(!mail.text.contains("#invite="), "{}", mail.text);
@@ -1174,7 +1175,7 @@ mod invitations {
         find("keep@example.org").method,
         find("keep@example.org").subject.as_str()
       ),
-      (Method::Request, "Updated: Moved")
+      (Method::Request, "Updated invitation: Moved")
     );
     assert_eq!(
       (
@@ -1199,7 +1200,7 @@ mod invitations {
       mail
         .text
         .lines()
-        .find_map(|line| line.strip_prefix("Join: "))
+        .find_map(|line| line.strip_prefix("Join meeting: "))
         .map(str::to_owned)
     };
     let first_link = sent[..before]
@@ -1263,9 +1264,9 @@ mod invitations {
     let html = mail.maybe_html.as_deref().expect("an html body");
     assert!(html.contains(&format!("href=\"{join}")), "{html}");
     assert!(html.contains("Demo and planning"));
-    assert!(mail.text.contains("Demo and planning\n\n\n____"), "{}", mail.text);
+    assert!(mail.text.contains("Demo and planning\n\n____"), "{}", mail.text);
     assert!(
-      mail.text.contains(&format!("meeting\nJoin: {join}")),
+      mail.text.contains(&format!("meeting\nJoin meeting: {join}")),
       "{}",
       mail.text
     );
