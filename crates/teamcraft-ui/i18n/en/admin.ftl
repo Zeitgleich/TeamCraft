@@ -1643,8 +1643,8 @@ admin-calendars-delete-question = { $count ->
 }
 admin-calendars-delete-yes = Delete calendar
 admin-calendars-left-behind = Meetings of people who left
-admin-calendars-left-behind-hint = Their organizer's account is deactivated. Cancel a meeting here; the invitees are told. To keep it, plan it again yourself.
-admin-calendars-left-behind-empty = No meeting is waiting for somebody to take care of it.
+admin-calendars-left-behind-hint = Meetings of deactivated accounts. Invitees are notified when one is cancelled.
+admin-calendars-left-behind-empty = No open meetings.
 admin-calendars-organizer = Organized by { $name }
 admin-calendars-series-since = repeats since { $date }
 admin-calendars-cancel-meeting = Cancel meeting…

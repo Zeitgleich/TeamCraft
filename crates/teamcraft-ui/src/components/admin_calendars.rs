@@ -292,7 +292,8 @@ fn TeamCalendarsCard() -> impl IntoView {
     <section class="instance-card" aria-labelledby="team-calendars">
       <h3 id="team-calendars"><Icon name=IconName::Calendar /> {move || i18n.t("admin-calendars-team")}</h3>
       <p class="muted-text small">{move || i18n.t("admin-calendars-team-hint")}</p>
-      <div class="field inline">
+      // No spaces: only the line below that says so, not an empty select.
+      <div class="field inline" hidden=move || chosen.get().is_none()>
         <label for="team-calendars-space">{move || i18n.t("admin-calendars-space")}</label>
         <select
           id="team-calendars-space"

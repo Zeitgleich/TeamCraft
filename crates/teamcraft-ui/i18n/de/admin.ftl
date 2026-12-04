@@ -1643,8 +1643,8 @@ admin-calendars-delete-question = { $count ->
 }
 admin-calendars-delete-yes = Kalender löschen
 admin-calendars-left-behind = Besprechungen ausgeschiedener Personen
-admin-calendars-left-behind-hint = Das Konto der organisierenden Person ist deaktiviert. Sage eine Besprechung hier ab; die Eingeladenen werden benachrichtigt. Soll sie stattfinden, plane sie selbst neu.
-admin-calendars-left-behind-empty = Keine Besprechung wartet darauf, dass sich jemand darum kümmert.
+admin-calendars-left-behind-hint = Besprechungen von deaktivierten Konten. Beim Absagen werden die Eingeladenen benachrichtigt.
+admin-calendars-left-behind-empty = Keine offenen Besprechungen.
 admin-calendars-organizer = Organisiert von { $name }
 admin-calendars-series-since = wiederholt sich seit { $date }
 admin-calendars-cancel-meeting = Besprechung absagen…
