@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use teamcraft_client_api::backend::ChatBackend as _;
+use teamcraft_client_api::calendar::settings::CalendarLook;
 use teamcraft_client_api::calendar::view::{
   CalendarRange, DraftTiming, EditScope, EntryDraft, EntryKindView, EntryRef, MeetingAnswer, RangeLayout,
   RangeQuery, ShowAsView,
@@ -124,6 +125,57 @@ async fn a_meeting_saved_from_the_editor_shows_once_and_never_goes_missing() {
     Some(meeting.id),
     "edits keep the link"
   );
+}
+
+#[tokio::test]
+async fn an_invitation_follows_the_default_calendars_colour_and_visibility_at_once() {
+  let server = FakeServer::new();
+  let mut alice = Peer::enroll(&server, "Alice").await;
+  let calendar = default_calendar(&mut alice).await;
+  let me = alice.client.user_id();
+  server.set_listed_meetings(vec![meeting(7, id(900), Some(me))]);
+  alice.client.sync_calendar_meetings().await.unwrap();
+  assert_eq!(week(&alice).occurrences[0].maybe_color, None);
+
+  // The user's look of the calendar colours the meeting like the entries of the calendar.
+  let mut settings = backend(&alice).personal_calendar_settings();
+  settings.calendars.insert(
+    calendar,
+    CalendarLook {
+      maybe_color: Some("#aa3366".into()),
+      ..CalendarLook::default()
+    },
+  );
+  alice.client.set_calendar_settings(&settings).unwrap();
+  assert_eq!(
+    week(&alice).occurrences[0].maybe_color.as_deref(),
+    Some("#aa3366")
+  );
+
+  // Hiding the calendar hides them, unless the query names the calendar.
+  settings.calendars.insert(
+    calendar,
+    CalendarLook {
+      is_hidden: true,
+      ..CalendarLook::default()
+    },
+  );
+  let mark = backend(&alice).calendar_mark();
+  alice.client.set_calendar_settings(&settings).unwrap();
+  assert!(
+    backend(&alice).calendar_mark() > mark,
+    "hiding moves the mark too"
+  );
+  assert!(week(&alice).occurrences.is_empty());
+  let named = backend(&alice).calendar_range(&RangeQuery {
+    from_ms: ms("2027-01-18T00:00:00Z"),
+    to_ms: ms("2027-01-25T00:00:00Z"),
+    maybe_zone: Some("UTC".into()),
+    maybe_language: None,
+    layout: RangeLayout::Agenda,
+    calendars: vec![calendar],
+  });
+  assert_eq!(named.occurrences.len(), 1);
 }
 
 #[tokio::test]
