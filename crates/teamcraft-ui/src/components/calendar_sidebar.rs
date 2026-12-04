@@ -830,21 +830,21 @@ fn NewCalendarRow(target: NewCalendarIn, is_open: RwSignal<bool>) -> impl IntoVi
     NewCalendarIn::Personal => "calendar-new-calendar",
     NewCalendarIn::Workspace => "calendar-new-whole-team-calendar",
   };
+  let state = use_app_state();
   let save = Callback::new(move |name: String| {
+    // A colour of the palette none of the user's calendars has yet, so the new one stands apart.
+    let maybe_color = Some(free_color(&state.read(|backend| backend.calendars())).to_owned());
     Some(match target {
       NewCalendarIn::Space(space) => CalendarCommand::CreateTeamCalendar {
         space,
         name,
-        maybe_color: None,
+        maybe_color,
         edit_rule: CalendarEditRule::Everyone,
       },
-      NewCalendarIn::Personal => CalendarCommand::CreatePersonalCalendar {
-        name,
-        maybe_color: None,
-      },
+      NewCalendarIn::Personal => CalendarCommand::CreatePersonalCalendar { name, maybe_color },
       NewCalendarIn::Workspace => CalendarCommand::CreateWorkspaceCalendar {
         name,
-        maybe_color: None,
+        maybe_color,
         edit_rule: CalendarEditRule::Everyone,
       },
     })
@@ -865,6 +865,25 @@ fn NewCalendarRow(target: NewCalendarIn, is_open: RwSignal<bool>) -> impl IntoVi
       </li>
     </Show>
   }
+}
+
+/// The first colour of the palette no calendar uses, else the one used least.
+fn free_color(calendars: &[CalendarView]) -> &'static str {
+  let uses = |color: &str| {
+    calendars
+      .iter()
+      .filter(|calendar| {
+        calendar
+          .maybe_color
+          .as_deref()
+          .is_some_and(|used| used.eq_ignore_ascii_case(color))
+      })
+      .count()
+  };
+  COLORS
+    .into_iter()
+    .min_by_key(|color| uses(color))
+    .unwrap_or(COLORS[0])
 }
 
 /// Changes the user's own look of a calendar (hidden, colour) in the synced settings.
