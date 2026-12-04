@@ -6,7 +6,7 @@
 //! The day view draws one column per person ([`ColleagueCalendar::days`]); the week and month
 //! views lay every shown person's blocks over the user's own days ([`ColleagueCalendars::overlay`]).
 //! Overlapping blocks share the width with the core's day layout. One implementation for every
-//! platform: the backend's `colleague_calendars` composes it, the phones read it as JSON.
+//! platform: [`of_backend`] composes it, the phones read it as JSON.
 
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -18,6 +18,7 @@ use super::find_time::{MinuteSpan, clipped_span, day_bounds_ms};
 use super::layout::{DaySpan, layout_day};
 use super::screen::{day_at, format_day, zone_or_utc};
 use super::settings::CalendarSettings;
+use crate::backend::ChatBackend;
 
 /// At most this many people are open at once (a free/busy question names them all; the server
 /// answers for 50).
@@ -181,6 +182,22 @@ impl CalendarSettings {
   pub fn is_colleague_open(&self, user: UserId) -> bool {
     self.colleagues.iter().any(|look| look.user_id == user)
   }
+}
+
+/// Colleagues' calendars for `backend` (docs/calendar.md §6.3): the opened people of the synced
+/// settings with their busy blocks over `query`'s range, laid out for the views. Built from the
+/// settings, the verified policy and `ChatBackend::free_busy`, so it never waits either; guests get
+/// nothing. A function, not a method of the backend: as a trait method every backend's vtable
+/// would carry the layout and the time zone code into pages that never show a calendar (a guest's
+/// meeting).
+pub fn of_backend<B: ChatBackend + ?Sized>(backend: &B, query: &ColleaguesQuery) -> ColleagueCalendars {
+  if backend.me().is_guest {
+    return ColleagueCalendars::refused(ColleaguesNotice::NotForGuests);
+  }
+  let settings = backend.personal_calendar_settings();
+  let maybe_view = lookup(&settings, query).map(|lookup| backend.free_busy(&lookup));
+  let are_busy_times_off = !backend.calendar_access_rules().are_busy_times_published();
+  calendars(&settings, query, maybe_view.as_ref(), are_busy_times_off)
 }
 
 /// The free/busy question for the shown people over the query's range; `None` when nobody is

@@ -8,7 +8,9 @@
 
 use teamcraft_client_api::backend::ChatBackend as _;
 use teamcraft_client_api::calendar::busy::{FreeBusyLookup, FreeBusyState};
-use teamcraft_client_api::calendar::colleagues::{ColleagueChange, ColleaguesNotice, ColleaguesQuery};
+use teamcraft_client_api::calendar::colleagues::{
+  ColleagueChange, ColleaguesNotice, ColleaguesQuery, of_backend as colleague_calendars,
+};
 use teamcraft_client_api::calendar::view::{
   DraftTiming, EditScope, EntryDraft, EntryKindView, EntryRef, ShowAsView,
 };
@@ -268,11 +270,11 @@ mod colleagues {
       from_ms: FEB_1_MS,
       to_ms: FEB_1_MS + 86_400_000,
     };
-    assert!(backend.colleague_calendars(&query).is_loading);
+    assert!(colleague_calendars(&backend, &query).is_loading);
     assert_eq!(backend.free_busy(&day).state, FreeBusyState::Loading);
     common::run_commands(&mut alice, &backend).await;
 
-    let laid_out = backend.colleague_calendars(&query);
+    let laid_out = colleague_calendars(&backend, &query);
     assert!(!laid_out.is_loading);
     assert_eq!(laid_out.maybe_notice, None);
     assert_eq!(laid_out.people.len(), 1);
@@ -307,7 +309,7 @@ mod colleagues {
       maybe_zone: None,
     };
     assert_eq!(
-      backend.colleague_calendars(&query).maybe_notice,
+      colleague_calendars(&backend, &query).maybe_notice,
       Some(ColleaguesNotice::BusyTimesOff)
     );
   }

@@ -504,9 +504,10 @@ colleagues are busy, never what they do. Sharing a calendar with its details is 
 - **Layout:** `colleagues::calendars` cuts each period to the viewer's days (a block over midnight
   is in both) and places overlapping blocks with the core's `layout_day` (15 min at least), per
   person (`people[].days`, day view) and for all shown people together (`overlay`, week and month).
-- **Reads:** `ChatBackend::colleague_calendars(&ColleaguesQuery { from_ms, to_ms, zone })` (a
-  default method over `personal_calendar_settings`, `free_busy` and the verified policy, so remote
-  and hybrid backends need no forwarding of their own; phones: `colleague_calendars_json`). One
+- **Reads:** `colleagues::of_backend(backend, &ColleaguesQuery { from_ms, to_ms, zone })` (a
+  function over the backend's `personal_calendar_settings`, `free_busy` and the verified policy, so
+  remote and hybrid backends need no forwarding of their own, and not a trait method, so a page
+  without the calendar doesn't link its layout; phones: `colleague_calendars_json`). One
   free/busy question for the shown people over the shown range; never waits. The views read it
   again when the range or the calendar mark moves; the answer arriving moves the mark. No polling.
   The core keeps the last eight answers (`free_busy_lookups`), so the views and the editor's "Find

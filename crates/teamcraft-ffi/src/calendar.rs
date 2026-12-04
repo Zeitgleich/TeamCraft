@@ -8,7 +8,7 @@
 
 use teamcraft_client_api::backend::ChatBackend as _;
 use teamcraft_client_api::calendar::busy::FreeBusyLookup;
-use teamcraft_client_api::calendar::colleagues::{ColleagueChange, ColleaguesQuery};
+use teamcraft_client_api::calendar::colleagues::{self, ColleagueChange, ColleaguesQuery};
 use teamcraft_client_api::calendar::reminder_draft::ReminderDraft;
 use teamcraft_client_api::calendar::repeat::{
   RepeatCustom, RepeatPreset, RepeatProblem, custom_rule, preset_rule, repeat_view,
@@ -113,7 +113,7 @@ impl TeamCraft {
     self
       .read(move |reads| {
         let query: ColleaguesQuery = from_json(&query_json)?;
-        to_json(&reads.backend()?.colleague_calendars(&query))
+        to_json(&colleagues::of_backend(reads.backend()?, &query))
       })
       .await
   }

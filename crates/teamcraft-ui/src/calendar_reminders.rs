@@ -9,6 +9,12 @@
 //! shown reminder (handled here or on another device), its notification is withdrawn. Texts follow
 //! the user's notification preview setting: without names the notification says only that a
 //! reminder is due.
+//!
+//! Only [`start`] and [`handle_action`] are in the signed-in app: they watch the core's marks and
+//! hand each turn to the planner, which is in a module of its own (`calendar_reminders`,
+//! `areas.rs`) with the notifications' wording. It loads with the first turn after sign-in, so
+//! neither first visit downloads it (docs/performance.md, "Web bundle size"); a turn whose module
+//! didn't load (offline before it was cached) is left to the next mark's move.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -68,37 +74,84 @@ thread_local! {
   static PLANNER: RefCell<Option<Rc<Planner>>> = const { RefCell::new(None) };
 }
 
-/// Starts the planner once after sign-in.
+/// What the planner is asked to do (in its module, [`run_turn`]).
+pub enum Turn {
+  /// Show what is due, withdraw what was handled, sleep until the next reminder.
+  Plan,
+  /// Show the change notices of team calendars.
+  ShowChanges,
+  /// The user chose `action` on the notification `id`.
+  Action { id: String, action: NotificationAction },
+}
+
+/// Starts watching the core's marks once after sign-in; each move is a turn of the planner.
 pub fn start(state: AppState, i18n: I18n) {
-  let planner = Rc::new(Planner {
-    state,
-    i18n,
-    timer: RefCell::new(None),
-    shown: RefCell::new(BTreeMap::new()),
-    changes: RefCell::new(BTreeMap::new()),
-  });
-  PLANNER.with(|slot| *slot.borrow_mut() = Some(planner.clone()));
   // The core's marks move when entries, settings or handled reminders change; the memos keep the
   // planner from running on every other change of the backend.
   let reminders_mark = Memo::new(move |_| state.read(|backend| backend.calendar_reminders_mark()));
   let calendar_mark = Memo::new(move |_| state.read(|backend| backend.calendar_mark()));
-  {
-    let planner = planner.clone();
-    // Only the marks wake the planner: what it reads and writes itself must not, or each of its
-    // own writes would run it again.
-    Effect::new(move |_| {
-      let _ = reminders_mark.get();
-      untrack(|| planner.plan());
-    });
-  }
+  // Only the marks wake the planner: what it reads and writes itself must not, or each of its own
+  // writes would run it again.
+  Effect::new(move |_| {
+    let _ = reminders_mark.get();
+    untrack(|| turn(state, i18n, Turn::Plan));
+  });
   Effect::new(move |_| {
     let _ = calendar_mark.get();
-    untrack(|| planner.show_changes());
+    untrack(|| turn(state, i18n, Turn::ShowChanges));
   });
 }
 
 /// What the user chose on a calendar reminder's notification.
 pub fn handle_action(state: AppState, i18n: I18n, id: &str, action: NotificationAction) {
+  turn(
+    state,
+    i18n,
+    Turn::Action {
+      id: id.to_owned(),
+      action,
+    },
+  );
+}
+
+/// Hands `turn` to the planner's module, loading it the first time.
+fn turn(state: AppState, i18n: I18n, turn: Turn) {
+  leptos::task::spawn_local_scoped(async move {
+    if let Err(error) = crate::areas::calendar_reminders(state, i18n, turn).await {
+      tracing::debug!(%error, "the calendar reminders' module did not load: the turn waits for the next mark");
+    }
+  });
+}
+
+/// A turn of the planner, in its module: the planner is made with the first one after sign-in
+/// (again after a sign-out, when the one before belongs to a gone app state).
+pub(crate) fn run_turn(state: AppState, i18n: I18n, turn: Turn) {
+  let planner = PLANNER.with(|slot| {
+    let mut slot = slot.borrow_mut();
+    match slot.as_ref() {
+      Some(planner) if planner.state.is_alive() => planner.clone(),
+      _ => {
+        let planner = Rc::new(Planner {
+          state,
+          i18n,
+          timer: RefCell::new(None),
+          shown: RefCell::new(BTreeMap::new()),
+          changes: RefCell::new(BTreeMap::new()),
+        });
+        *slot = Some(planner.clone());
+        planner
+      },
+    }
+  });
+  match turn {
+    Turn::Plan => planner.plan(),
+    Turn::ShowChanges => planner.show_changes(),
+    Turn::Action { id, action } => act(state, i18n, &id, action),
+  }
+}
+
+/// What the user chose on a calendar reminder's notification, in the planner's module.
+fn act(state: AppState, i18n: I18n, id: &str, action: NotificationAction) {
   if id.starts_with(CHANGE_PREFIX) {
     let maybe_entry = PLANNER.with(|slot| {
       slot
