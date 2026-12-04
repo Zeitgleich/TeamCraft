@@ -51,11 +51,12 @@ async fn each_new_connection_reads_the_account_data_once() {
 
   assert_eq!(
     server.rest_call_count(user),
-    before + 2 + 4 * u64::from(cfg!(feature = "ui")),
+    before + 2 + 5 * u64::from(cfg!(feature = "ui")),
     "one key bag read and one call history read (docs/notifications.md, \"Calls in the timeline\") \
      for the new connection, and with a UI one read each of the scheduled messages, the calendar \
      list (docs/calendar.md §11; this user has no calendar to read further), the meetings shown in \
-     the calendar (§6.1) and the user's own busy records (§6.3)"
+     the calendar (§6.1), the user's own busy records (§6.3) and whether e-mail reminders are \
+     available (§8.2)"
   );
 }
 

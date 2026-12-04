@@ -7,9 +7,9 @@ use arbitrary::Arbitrary;
 use jiff::Timestamp;
 use libfuzzer_sys::fuzz_target;
 use teamcraft_client_api::calendar::invitation::{
-  InvitationAttendee, InvitationMethod, InvitationPerson, InvitationTexts, MeetingInvitation,
+  InvitationAttendee, InvitationMethod, InvitationPerson, MeetingInvitation,
 };
-use teamcraft_proto::RsvpStatus;
+use teamcraft_proto::{MailLanguage, RsvpStatus};
 use teamcraft_server::meetings::ical::parse_reply;
 
 #[derive(Debug, Arbitrary)]
@@ -47,6 +47,7 @@ fuzz_target!(|input: Input<'_>| {
     } else {
       InvitationMethod::Request
     },
+    is_update: false,
     uid: input.uid.to_owned(),
     sequence: 1,
     stamp: start,
@@ -59,6 +60,7 @@ fuzz_target!(|input: Input<'_>| {
     excluded_starts: input.excluded.iter().copied().map(at).collect(),
     maybe_recurrence_id: input.maybe_recurrence_id.map(at),
     join_url: input.join_url.to_owned(),
+    maybe_meeting_code: None,
     maybe_options_url: None,
     maybe_help_url: None,
     maybe_link_color: None,
@@ -68,7 +70,8 @@ fuzz_target!(|input: Input<'_>| {
       person: person(input.attendee_email, input.attendee_name),
       rsvp: RsvpStatus::NeedsAction,
     }],
-    texts: InvitationTexts::english(input.brand),
+    language: MailLanguage::En,
+    brand_name: input.brand.to_owned(),
   };
   let ics = invitation.to_ics();
   // Every physical line ends in CRLF, none is longer than 75 octets, and no bare CR or LF exists.
