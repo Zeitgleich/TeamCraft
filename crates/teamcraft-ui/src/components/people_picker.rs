@@ -331,7 +331,8 @@ pub fn PeoplePicker(
           }
         }
       </For>
-      <Show when=move || candidates.with(Vec::is_empty) && space_matches.with(Vec::is_empty) fallback=|| ()>
+      // "Nobody found" answers a search; before one is typed an empty list says nothing.
+      <Show when=move || !filter.with(|text| text.trim().is_empty()) && candidates.with(Vec::is_empty) && space_matches.with(Vec::is_empty) fallback=|| ()>
         <li class="empty-state">{move || i18n.t("invite-nobody-found")}</li>
       </Show>
     </ul>

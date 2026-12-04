@@ -280,8 +280,8 @@ meetings-yesterday = Yesterday
 meetings-when = When
 
 ## Invitations from your own mail (docs/meetings.md)
-meetings-send-myself = I send the invitations from my own mail program
-meetings-send-myself-hint = TeamCraft then sends people invited by e-mail nothing. Send them the invitation with "Send by e-mail" on the meeting, so their replies come to your mailbox.
+meetings-send-myself = Send invitations from my own e-mail
+meetings-send-myself-hint = TeamCraft then sends no invitations. Send them with “Send by e-mail” on the meeting; replies arrive in your inbox.
 meetings-own-mail = Invitation from your own mail
 meetings-own-mail-to = Send to
 meetings-own-mail-all = Everyone invited by e-mail
