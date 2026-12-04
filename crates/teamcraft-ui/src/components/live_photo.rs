@@ -6,6 +6,7 @@
 
 use std::rc::Rc;
 
+use leptos::html;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use teamcraft_client_api::actions::FileInfo;
@@ -14,6 +15,7 @@ use crate::components::icons::{Icon, IconName};
 use crate::i18n::use_i18n;
 use crate::lightbox::MediaKey;
 use crate::media_cache::{self, Rendition};
+use crate::media_source;
 use crate::model::ConversationId;
 use crate::object_url::ObjectUrl;
 
@@ -143,8 +145,12 @@ pub fn LiveVideo(motion: LiveMotion) -> impl IntoView {
   move || {
     motion.is_playing().then(|| {
       motion.src().map(|src| {
+        // The element goes with the clip: its source with it, at once (#2586).
+        let clip = NodeRef::<html::Video>::new();
+        media_source::clear_when_gone(clip);
         view! {
           <video
+            node_ref=clip
             class="media-live"
             src=src
             muted=true
