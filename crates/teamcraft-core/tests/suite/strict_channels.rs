@@ -1251,7 +1251,15 @@ mod coming_back {
     assert!(team.carol.client.strict_rejoin_prompt(channel).unwrap().is_some());
 
     carol_clock.advance(i64::try_from(quick().strict_rejoin_wait.as_millis()).unwrap());
-    assert!(team.carol.client.strict_rejoin_prompt(channel).unwrap().unwrap().is_due);
+    assert!(
+      team
+        .carol
+        .client
+        .strict_rejoin_prompt(channel)
+        .unwrap()
+        .unwrap()
+        .is_due
+    );
     team.carol.client.accept_strict_rejoin(channel).await.unwrap();
     run_until_quiet(&mut [&mut team.bob, &mut team.carol]).await;
 
