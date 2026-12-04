@@ -84,6 +84,7 @@ mod pending_add;
 pub mod people;
 pub mod previews;
 mod read_ahead;
+mod recovery_kit;
 mod removal;
 mod role_signing;
 #[cfg(feature = "ui")]

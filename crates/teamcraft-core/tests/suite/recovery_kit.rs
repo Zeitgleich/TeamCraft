@@ -19,7 +19,7 @@ use teamcraft_core::store::MemoryStore;
 use teamcraft_core::ui_snapshot::key_backup_state;
 use teamcraft_core::workspace::RosterRole;
 use teamcraft_core::{CoreError, EnrollmentOptions, EnrollmentSecret, PendingEnrollment};
-use teamcraft_crypto::backup::{BackupError, WrapMethod, decode_wrapped_key_list};
+use teamcraft_crypto::backup::{BackupError, WrapMethod, WrappedBackupKey, decode_wrapped_key_list};
 use teamcraft_crypto::recovery_key::RecoveryKey;
 use teamcraft_crypto::secret::{SecretBytes, SymmetricKey};
 use teamcraft_proto::{RecoveryPolicy, WorkspacePolicy};
@@ -136,6 +136,201 @@ async fn a_new_kit_replaces_the_old_one() {
   assert_eq!(wraps.len(), 1, "one kit at a time");
   assert!(enroll(&api, with_key(&old_kit)).await.is_err());
   enroll(&api, with_key(&new_kit)).await.unwrap();
+}
+
+mod staged_kit {
+  use super::*;
+
+  /// `MAX_UNCONFIRMED_KITS` in the core (client/recovery_kit.rs).
+  const MAX_UNCONFIRMED_KITS: usize = 5;
+
+  #[tokio::test]
+  async fn a_kit_staged_for_download_opens_the_backup_and_nothing_stops_working() {
+    let server = FakeServer::new();
+    let mut phone = Peer::enroll(&server, "Alice").await;
+    let api = phone.api.clone();
+    let kit = RecoveryKey::generate(&mut OsRng);
+
+    phone.client.stage_recovery_key(&kit).await.unwrap();
+
+    assert_eq!(
+      wrap_methods(&server, &api),
+      [WrapMethod::Passphrase, WrapMethod::RecoveryKey]
+    );
+    // The setup ends here (a reload after the download): both factors open the backup.
+    let with_kit = enroll(&api, with_key(&kit)).await.unwrap();
+    assert_eq!(
+      with_kit.identity_fingerprint(),
+      phone.client.identity_fingerprint()
+    );
+    enroll(&api, options(PASSPHRASE)).await.unwrap();
+  }
+
+  #[tokio::test]
+  async fn finishing_keeps_the_staged_kit_and_removes_the_passphrase_and_older_kits() {
+    let server = FakeServer::new();
+    let api = server.add_user("Alice");
+    let old_kit = RecoveryKey::generate(&mut OsRng);
+    let mut device = enroll(&api, with_key(&old_kit)).await.unwrap();
+    let new_kit = RecoveryKey::generate(&mut OsRng);
+    device.stage_recovery_key(&new_kit).await.unwrap();
+    let staged = wraps(&server, &api);
+    assert_eq!(staged.len(), 2, "the old kit stays until the new one is checked");
+
+    device.set_recovery_key(&new_kit).await.unwrap();
+
+    let finished = wraps(&server, &api);
+    assert_eq!(finished.len(), 1, "one kit at a time");
+    assert!(
+      staged.contains(&finished[0]),
+      "the wrap the downloaded kit opens is the one that stays"
+    );
+    assert!(enroll(&api, with_key(&old_kit)).await.is_err());
+    enroll(&api, with_key(&new_kit)).await.unwrap();
+    let state = key_backup_state(device.store()).unwrap().unwrap();
+    assert_eq!(state.recovery, [RecoveryMethod::RecoveryKey]);
+    assert!(state.maybe_recovery_key_set_at.is_some());
+  }
+
+  #[tokio::test]
+  async fn finishing_removes_a_legacy_passphrase() {
+    let server = FakeServer::new();
+    let mut phone = Peer::enroll(&server, "Alice").await;
+    let api = phone.api.clone();
+    let kit = RecoveryKey::generate(&mut OsRng);
+    phone.client.stage_recovery_key(&kit).await.unwrap();
+    phone.client.set_recovery_key(&kit).await.unwrap();
+
+    assert_eq!(wrap_methods(&server, &api), [WrapMethod::RecoveryKey]);
+    assert!(enroll(&api, options(PASSPHRASE)).await.is_err());
+    enroll(&api, with_key(&kit)).await.unwrap();
+  }
+
+  #[tokio::test]
+  async fn staging_the_same_key_again_keeps_one_wrap() {
+    let server = FakeServer::new();
+    let mut phone = Peer::enroll(&server, "Alice").await;
+    let api = phone.api.clone();
+    let kit = RecoveryKey::generate(&mut OsRng);
+    phone.client.stage_recovery_key(&kit).await.unwrap();
+    let first = wraps(&server, &api);
+    // "Show the key again" and a second download: the same key.
+    phone.client.stage_recovery_key(&kit).await.unwrap();
+    assert_eq!(wraps(&server, &api), first);
+  }
+
+  #[tokio::test]
+  async fn an_abandoned_kit_still_opens_after_another_setup_is_abandoned() {
+    let server = FakeServer::new();
+    let api = server.add_user("Alice");
+    let confirmed = RecoveryKey::generate(&mut OsRng);
+    let mut device = enroll(&api, with_key(&confirmed)).await.unwrap();
+    // Kit A downloaded, page reloaded; later key B shown, then Cancel.
+    let first = RecoveryKey::generate(&mut OsRng);
+    let second = RecoveryKey::generate(&mut OsRng);
+    device.stage_recovery_key(&first).await.unwrap();
+    device.stage_recovery_key(&second).await.unwrap();
+
+    assert_eq!(wraps(&server, &api).len(), 3);
+    enroll(&api, with_key(&confirmed)).await.unwrap();
+    enroll(&api, with_key(&first)).await.unwrap();
+    enroll(&api, with_key(&second)).await.unwrap();
+  }
+
+  #[tokio::test]
+  async fn the_oldest_unconfirmed_kit_goes_past_the_bound() {
+    let server = FakeServer::new();
+    let api = server.add_user("Alice");
+    let confirmed = RecoveryKey::generate(&mut OsRng);
+    let mut device = enroll(&api, with_key(&confirmed)).await.unwrap();
+    let abandoned: Vec<RecoveryKey> = (0..=MAX_UNCONFIRMED_KITS)
+      .map(|_| RecoveryKey::generate(&mut OsRng))
+      .collect();
+    for kit in &abandoned {
+      device.stage_recovery_key(kit).await.unwrap();
+    }
+
+    assert_eq!(
+      wraps(&server, &api).len(),
+      1 + MAX_UNCONFIRMED_KITS,
+      "the confirmed kit and the newest unconfirmed ones, no more"
+    );
+    assert!(enroll(&api, with_key(&abandoned[0])).await.is_err());
+    for kit in &abandoned[1..] {
+      enroll(&api, with_key(kit)).await.unwrap();
+    }
+    enroll(&api, with_key(&confirmed)).await.unwrap();
+
+    // Finishing one removes every other kit, unconfirmed or not.
+    device.set_recovery_key(&abandoned[3]).await.unwrap();
+    assert_eq!(wraps(&server, &api).len(), 1);
+    enroll(&api, with_key(&abandoned[3])).await.unwrap();
+    assert!(enroll(&api, with_key(&confirmed)).await.is_err());
+    assert!(enroll(&api, with_key(&abandoned[5])).await.is_err());
+  }
+
+  #[tokio::test]
+  async fn another_devices_unconfirmed_kit_counts_toward_the_bound() {
+    let server = FakeServer::new();
+    let api = server.add_user("Alice");
+    let confirmed = RecoveryKey::generate(&mut OsRng);
+    let mut phone = enroll(&api, with_key(&confirmed)).await.unwrap();
+    let mut laptop = enroll(&api, with_key(&confirmed)).await.unwrap();
+    let on_phone = RecoveryKey::generate(&mut OsRng);
+    phone.stage_recovery_key(&on_phone).await.unwrap();
+
+    // The laptop learns the phone's unconfirmed kit and stages more past the bound: it goes first.
+    laptop.sync_account_data().await.unwrap();
+    let on_laptop: Vec<RecoveryKey> = (0..MAX_UNCONFIRMED_KITS)
+      .map(|_| RecoveryKey::generate(&mut OsRng))
+      .collect();
+    for kit in &on_laptop {
+      laptop.stage_recovery_key(kit).await.unwrap();
+    }
+
+    assert_eq!(wraps(&server, &api).len(), 1 + MAX_UNCONFIRMED_KITS);
+    assert!(enroll(&api, with_key(&on_phone)).await.is_err());
+    enroll(&api, with_key(&confirmed)).await.unwrap();
+    enroll(&api, with_key(&on_laptop[0])).await.unwrap();
+  }
+
+  #[tokio::test]
+  async fn a_conflicting_upload_is_redone_on_the_other_devices_wraps() {
+    let server = FakeServer::new();
+    let mut phone = Peer::enroll(&server, "Alice").await;
+    let api = phone.api.clone();
+    let mut laptop = enroll(&api, options(PASSPHRASE)).await.unwrap();
+    // The phone finishes a kit; the laptop hasn't seen that bag yet.
+    let phone_kit = RecoveryKey::generate(&mut OsRng);
+    phone.client.set_recovery_key(&phone_kit).await.unwrap();
+
+    let laptop_kit = RecoveryKey::generate(&mut OsRng);
+    laptop.stage_recovery_key(&laptop_kit).await.unwrap();
+
+    // The phone's change stands (no passphrase came back), and both kits open the backup.
+    assert_eq!(
+      wrap_methods(&server, &api),
+      [WrapMethod::RecoveryKey, WrapMethod::RecoveryKey]
+    );
+    assert!(enroll(&api, options(PASSPHRASE)).await.is_err());
+    enroll(&api, with_key(&phone_kit)).await.unwrap();
+    enroll(&api, with_key(&laptop_kit)).await.unwrap();
+  }
+
+  fn wraps(server: &FakeServer, api: &FakeServerApi) -> Vec<WrappedBackupKey> {
+    decode_wrapped_key_list(
+      server
+        .key_bag_of(api.user_id())
+        .unwrap()
+        .wrapped_backup_keys
+        .as_slice(),
+    )
+    .unwrap()
+  }
+
+  fn wrap_methods(server: &FakeServer, api: &FakeServerApi) -> Vec<WrapMethod> {
+    wraps(server, api).iter().map(|wrap| wrap.method()).collect()
+  }
 }
 
 #[tokio::test]

@@ -493,36 +493,6 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     self.upload_key_bag_keeping(WrapsOnMerge::KeepOwn).await
   }
 
-  /// Wraps the backup key with the recovery key of a new recovery kit (e2ee.md §6.5.7) and uploads
-  /// the key bag with it. The new wrap replaces an earlier kit's and the legacy passphrase's, so
-  /// both stop opening the backup; the other factors (org, passkey) stay. The backup key itself
-  /// doesn't change, so the user's other devices carry on.
-  pub async fn set_recovery_key(&mut self, recovery_key: &RecoveryKey) -> Result<(), CoreError> {
-    let wrapped = RecoveryKeyWrapper::new(recovery_key).wrap_key(
-      convert::user(self.account.user_id),
-      &self.account.backup_key(),
-      &mut OsRng,
-    )?;
-    let mut keys: Vec<WrappedBackupKey> = self
-      .current_wrapped_keys()
-      .await?
-      .into_iter()
-      .filter(|existing| {
-        !matches!(
-          existing.method(),
-          WrapMethod::Passphrase | WrapMethod::RecoveryKey
-        )
-      })
-      .collect();
-    keys.push(wrapped);
-    self.store_wrapped_keys(&keys)?;
-    self.update_account_data(|data, now| {
-      data.maybe_recovery_key_set_at = Some(now);
-      true
-    })?;
-    self.upload_key_bag_keeping(WrapsOnMerge::KeepOwn).await
-  }
-
   /// The backup key, for the desktop app to keep in the OS keychain (e2ee.md §6.5.6).
   pub fn backup_secret(&self) -> SymmetricKey {
     self.account.backup_secret.duplicate()
@@ -649,16 +619,21 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       },
       Err(error) => return Err(error.into()),
     };
-    if self.sync.key_bag_sequence < request.sequence {
-      self.sync.key_bag_sequence = request.sequence;
+    self.note_key_bag_stored(request.sequence, stored.version)
+  }
+
+  /// Records that the server took the key bag with `sequence` as `version`.
+  pub(crate) fn note_key_bag_stored(&mut self, sequence: u64, version: u64) -> Result<(), CoreError> {
+    if self.sync.key_bag_sequence < sequence {
+      self.sync.key_bag_sequence = sequence;
     }
-    self.sync.key_bag_version = stored.version;
+    self.sync.key_bag_version = version;
     self.sync.is_key_bag_dirty = false;
     self.persist_sync()
   }
 
   /// The next upload: a sequence above every bag this device saw, bound to the wraps it sends.
-  async fn key_bag_request(&mut self) -> Result<KeyBagUpload, CoreError> {
+  pub(crate) async fn key_bag_request(&mut self) -> Result<KeyBagUpload, CoreError> {
     let wrapped_keys = self.wrapped_keys_blob().await?;
     let sequence = self.sync.key_bag_sequence + 1;
     let encrypted = self.account.key_bag.encrypt(
@@ -688,9 +663,9 @@ pub(crate) enum WrapsOnMerge {
   KeepOwn,
 }
 
-struct KeyBagUpload {
-  sequence: u64,
-  put: PutKeyBagRequest,
+pub(crate) struct KeyBagUpload {
+  pub(crate) sequence: u64,
+  pub(crate) put: PutKeyBagRequest,
 }
 
 pub(crate) const WRAPPED_KEYS_KEY: &str = "wrapped_backup_keys";

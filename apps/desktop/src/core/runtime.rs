@@ -2302,6 +2302,13 @@ impl Core {
           .await
           .map_err(describe_failure);
       },
+      ChatAction::StageRecoveryKey { recovery_key } => {
+        let recovery_key = parse_recovery_key(&recovery_key.0).map_err(describe_failure)?;
+        return client
+          .stage_recovery_key(&recovery_key)
+          .await
+          .map_err(describe_failure);
+      },
       ChatAction::SetRecoveryKey { recovery_key } => {
         let recovery_key = parse_recovery_key(recovery_key).map_err(describe_failure)?;
         return client
@@ -2404,6 +2411,7 @@ impl Core {
       | ChatAction::OpenGroupDm { .. }
       | ChatAction::AddMember { .. }
       | ChatAction::ChangePassphrase { .. }
+      | ChatAction::StageRecoveryKey { .. }
       | ChatAction::SetRecoveryKey { .. }
       | ChatAction::RotateBackupKey { .. }
       | ChatAction::AddPasskey { .. }

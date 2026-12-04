@@ -122,6 +122,17 @@ pub struct AccountData {
     skip_serializing_if = "Option::is_none"
   )]
   pub maybe_recovery_key_set_at: Option<i64>,
+  /// The recovery-key wraps a kit setup added to the wrap list before the user confirmed the kit
+  /// (e2ee.md §6.5.4), by `kit_wrap_id` (client/recovery_kit.rs), oldest first. A new setup adds
+  /// its wrap (dropping the oldest past `MAX_UNCONFIRMED_KITS`), a finished one empties the list;
+  /// the newer change wins when merging. An older app drops the field on upload: the wraps it named
+  /// then stay until the next finished kit.
+  #[serde(
+    rename = "unconfirmed_kit_wraps",
+    default,
+    skip_serializing_if = "Option::is_none"
+  )]
+  pub maybe_unconfirmed_kit_wraps: Option<Stamped<Vec<String>>>,
   /// User settings that follow the account (issue #945), with their own merge rule: logical
   /// versions, no clock, and keys of newer clients are kept. An older app drops the field on
   /// upload, and the next newer device puts it back. An unreadable entry never fails the decoding
@@ -433,6 +444,14 @@ impl AccountData {
     self.maybe_recovery_key_set_at = self
       .maybe_recovery_key_set_at
       .max(other.maybe_recovery_key_set_at);
+    if let Some(theirs) = &other.maybe_unconfirmed_kit_wraps
+      && self
+        .maybe_unconfirmed_kit_wraps
+        .as_ref()
+        .is_none_or(|mine| theirs.updated_at_ms > mine.updated_at_ms)
+    {
+      self.maybe_unconfirmed_kit_wraps = Some(theirs.clone());
+    }
     self.settings.merge(&other.settings);
     self.forget_tombstones(now_ms);
   }
@@ -1484,6 +1503,44 @@ mod tests {
     let without: serde_json::Value =
       serde_json::from_slice(&AccountData::default().to_bytes().unwrap()).unwrap();
     assert!(without.get("recovery_key_set_at").is_none());
+  }
+
+  #[test]
+  fn the_newer_list_of_unconfirmed_kits_wins() {
+    let staged = AccountData {
+      maybe_unconfirmed_kit_wraps: Some(Stamped {
+        value: vec!["c2FsdA==".to_owned()],
+        updated_at_ms: 5_000,
+        is_removed: false,
+      }),
+      ..AccountData::default()
+    };
+    let finished = AccountData {
+      maybe_unconfirmed_kit_wraps: Some(Stamped {
+        value: Vec::new(),
+        updated_at_ms: 9_000,
+        is_removed: false,
+      }),
+      ..AccountData::default()
+    };
+    // An older bag that still lists the kit doesn't bring it back after it was confirmed.
+    let mut merged = finished.clone();
+    merged.merge(&staged, 10_000);
+    assert_eq!(
+      merged.maybe_unconfirmed_kit_wraps,
+      finished.maybe_unconfirmed_kit_wraps
+    );
+    let mut adopted = AccountData::default();
+    adopted.merge(&staged, 10_000);
+    assert_eq!(
+      adopted.maybe_unconfirmed_kit_wraps,
+      staged.maybe_unconfirmed_kit_wraps
+    );
+    let json: serde_json::Value = serde_json::from_slice(&staged.to_bytes().unwrap()).unwrap();
+    assert_eq!(json["unconfirmed_kit_wraps"]["value"][0], "c2FsdA==");
+    let without: serde_json::Value =
+      serde_json::from_slice(&AccountData::default().to_bytes().unwrap()).unwrap();
+    assert!(without.get("unconfirmed_kit_wraps").is_none());
   }
 
   #[test]

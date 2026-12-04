@@ -381,6 +381,15 @@ pub async fn change_passphrase(passphrase: &str) -> Result<(), String> {
   .await
 }
 
+/// Adds the key of a kit being made to the key backup before the kit is shown (e2ee.md §6.5.4), so
+/// the kit opens the backup even if the setup never finishes; nothing else stops working yet.
+pub async fn stage_recovery_key(recovery_key: &str) -> Result<(), String> {
+  core_action(ChatAction::StageRecoveryKey {
+    recovery_key: SecretText(recovery_key.to_owned()),
+  })
+  .await
+}
+
 /// Wraps the key backup with the recovery key of a new kit the user saved (e2ee.md §6.5.7); the old
 /// kit and a legacy passphrase stop working.
 pub async fn set_recovery_key(recovery_key: &str) -> Result<(), String> {

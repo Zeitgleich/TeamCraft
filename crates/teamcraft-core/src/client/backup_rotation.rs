@@ -28,6 +28,7 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use super::Client;
 use super::enroll::{WrapsOnMerge, decode_wrapped_keys, encode_wrapped_keys};
+use crate::account_data::Stamped;
 use crate::api::ServerApi;
 use crate::convert;
 use crate::error::CoreError;
@@ -59,6 +60,12 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     let wraps = self.rotation_wraps(&new_secret, recovery_key).await?;
     self.update_account_data(|data, now| {
       data.maybe_recovery_key_set_at = Some(now);
+      // The new list holds only the kit the user just checked (e2ee.md §6.5.4).
+      data.maybe_unconfirmed_kit_wraps = Some(Stamped {
+        value: Vec::new(),
+        updated_at_ms: now,
+        is_removed: false,
+      });
       true
     })?;
     let pending = PendingRotation {

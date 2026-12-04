@@ -3,6 +3,12 @@
 //! [`KitCheckStep`]) are the guided first sign-in's (onboarding.rs) and, joined by
 //! [`RecoveryKitSetup`], Settings > Security & privacy's. [`KitFilePicker`] also reads a saved kit
 //! back when recovering.
+//!
+//! In Settings the account already has a backup, so the new key protects it before it is shown:
+//! [`RecoveryKitSetup`] first adds the key's wrap to the server's list (`stage_recovery_key`), and
+//! a kit the user saved opens the backup even if the page reloads before the check (iOS restarts
+//! a web app put on the home screen when the user switches apps to save the file). At first
+//! sign-in there is no backup yet; a restart there makes a new key and says so (onboarding.rs).
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -12,6 +18,7 @@ use wasm_bindgen::JsCast;
 
 use crate::clock::{format_date, now_ms};
 use crate::components::icons::{Icon, IconName};
+use crate::feedback::{ActionFailure, PendingAction};
 use crate::form_errors::focus_first_invalid;
 use crate::i18n::{I18n, use_i18n};
 use crate::reactive::SetIfAlive;
@@ -41,6 +48,8 @@ pub struct SecondaryAction {
 /// Where the user is in making the kit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
+  /// The key's wrap goes to the server before the key is shown (Settings only).
+  Prepare,
   Save,
   Check,
 }
@@ -55,8 +64,9 @@ enum FileCheck {
   NoKey,
 }
 
-/// Settings: shows a new recovery key with its kit to download, then asks for one group of it (or
-/// the saved file) before `on_confirmed` gets the key as text for the core.
+/// Settings: adds a new recovery key to the account's backup (e2ee.md §6.5.4), shows it with its kit
+/// to download, then asks for one group of it (or the saved file) before `on_confirmed` gets the
+/// key as text for the core, which then removes the older factors.
 #[component]
 pub fn RecoveryKitSetup(
   /// The account's name, printed in the kit.
@@ -72,7 +82,21 @@ pub fn RecoveryKitSetup(
 ) -> impl IntoView {
   let i18n = use_i18n();
   let key = new_kit_key();
-  let step = RwSignal::new(Step::Save);
+  let step = RwSignal::new(Step::Prepare);
+  let preparing = PendingAction::new();
+  let prepare = move || {
+    let Some(text) = key.try_with_value(|key| key.to_display().to_string()) else {
+      return;
+    };
+    preparing.spawn(async move {
+      crate::remote_backend::stage_recovery_key(&text)
+        .await
+        .map_err(|error| ActionFailure::from_wire(&error))?;
+      step.set_if_alive(Step::Save);
+      Ok(())
+    });
+  };
+  prepare();
   let account = StoredValue::new(account);
   let cancel = maybe_on_cancel.map(|on_click| SecondaryAction {
     label: Signal::derive(move || i18n.t("cancel")),
@@ -86,6 +110,10 @@ pub fn RecoveryKitSetup(
   view! {
     <div class="kit-setup">
       {move || match step.get() {
+        Step::Prepare => view! {
+          <KitPrepareStep preparing=preparing on_retry=Callback::new(move |()| prepare()) maybe_secondary=cancel />
+        }
+        .into_any(),
         Step::Save => view! {
           <p>{move || i18n.t("kit-setup-intro")}</p>
           <KitSaveStep
@@ -108,6 +136,46 @@ pub fn RecoveryKitSetup(
         }
         .into_any(),
       }}
+    </div>
+  }
+}
+
+/// While the new key's wrap goes to the server: progress, or what failed with **Try again**. The
+/// key isn't shown before the server took it, so the user can't keep a key that protects nothing.
+#[component]
+fn KitPrepareStep(
+  preparing: PendingAction,
+  on_retry: Callback<()>,
+  maybe_secondary: Option<SecondaryAction>,
+) -> impl IntoView {
+  let i18n = use_i18n();
+  view! {
+    <Show
+      when=move || preparing.maybe_failure().is_some()
+      fallback=move || view! {
+        <p class="kit-status muted-text small" role="status">
+          <span class="spinner" aria-hidden="true"></span>
+          <span>{move || i18n.t("security-kit-preparing")}</span>
+        </p>
+      }
+    >
+      <p class="field-error" role="alert">{move || i18n.t("security-kit-prepare-failed")}</p>
+    </Show>
+    <div class="step-actions">
+      <Show when=move || preparing.maybe_failure().is_some() fallback=|| ()>
+        <button
+          type="button"
+          class="btn btn-primary"
+          data-autofocus
+          aria-busy=move || preparing.is_pending().then_some("true")
+          on:click=move |_| on_retry.run(())
+        >
+          {move || i18n.t("security-kit-retry")}
+        </button>
+      </Show>
+      {maybe_secondary.map(|secondary| view! {
+        <button type="button" class="btn" on:click=move |_| secondary.on_click.run(())>{move || secondary.label.get()}</button>
+      })}
     </div>
   }
 }
