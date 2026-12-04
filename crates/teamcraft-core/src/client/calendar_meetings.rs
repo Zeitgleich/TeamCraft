@@ -183,7 +183,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       set_own_answer(listed, me, &status);
     }
     records::put_json(&self.store, Table::SyncState, MEETINGS_KEY, &held)?;
-    let Some(calendar) = default_calendar(&self.store)? else {
+    let Some(calendar) = default_calendar(&self.store)?.map(|default| default.id) else {
       calendar_store::note_changed(&self.store)?;
       return Ok(());
     };
@@ -255,12 +255,27 @@ pub fn meeting_occurrences(
   query: &RangeQuery,
   me: UserId,
 ) -> Result<Vec<OccurrenceView>, CoreError> {
-  let Some(calendar) = default_calendar(store)? else {
+  let Some(default) = default_calendar(store)? else {
     return Ok(Vec::new());
   };
-  if !query.calendars.is_empty() && !query.calendars.contains(&calendar) {
+  let calendar = default.id;
+  let settings = calendar_store::settings(&super::stored_account_data(store)?);
+  // The same rule as the range view (`calendar_store::shown_calendars`): a named set decides, else
+  // the default calendar being hidden hides its meetings too.
+  let is_shown = if query.calendars.is_empty() {
+    !settings.is_calendar_hidden(calendar)
+  } else {
+    query.calendars.contains(&calendar)
+  };
+  if !is_shown {
     return Ok(Vec::new());
   }
+  // The colour as the range view resolves it: the user's look first, then the calendar's own.
+  let maybe_color = settings
+    .calendars
+    .get(&calendar)
+    .and_then(|look| look.maybe_color.clone())
+    .or(default.maybe_color);
   let held: HeldMeetings = records::get_json(store, Table::SyncState, MEETINGS_KEY)?.unwrap_or_default();
   let linked: BTreeSet<MeetingId> = calendar_store::linked_meetings(store)?;
   Ok(
@@ -269,7 +284,7 @@ pub fn meeting_occurrences(
       .iter()
       .filter(|meeting| !linked.contains(&meeting.id))
       .filter(|meeting| meeting.ends_at.0 > query.from_ms && meeting.starts_at.0 < query.to_ms)
-      .map(|meeting| invitation_occurrence(meeting, calendar, me))
+      .map(|meeting| invitation_occurrence(meeting, calendar, maybe_color.clone(), me))
       .collect(),
   )
 }
@@ -356,7 +371,12 @@ pub fn own_answer(meeting: &MeetingResponse, me: UserId) -> MeetingAnswer {
   }
 }
 
-fn invitation_occurrence(meeting: &MeetingResponse, calendar: CalendarId, me: UserId) -> OccurrenceView {
+fn invitation_occurrence(
+  meeting: &MeetingResponse,
+  calendar: CalendarId,
+  maybe_color: Option<String>,
+  me: UserId,
+) -> OccurrenceView {
   let answer = own_answer(meeting, me);
   OccurrenceView {
     entry: EntryRef {
@@ -367,7 +387,7 @@ fn invitation_occurrence(meeting: &MeetingResponse, calendar: CalendarId, me: Us
     kind: EntryKindView::Event,
     title: meeting.title.clone(),
     maybe_location: None,
-    maybe_color: None,
+    maybe_color,
     starts_at_ms: meeting.starts_at.0,
     ends_at_ms: meeting.ends_at.0,
     is_all_day: false,
@@ -454,11 +474,20 @@ fn set_own_answer(meeting: &mut MeetingResponse, me: UserId, status: &RsvpStatus
   }
 }
 
-fn default_calendar(store: &impl LocalStore) -> Result<Option<CalendarId>, CoreError> {
+/// The default calendar's ID and its own colour.
+struct DefaultCalendar {
+  id: CalendarId,
+  maybe_color: Option<String>,
+}
+
+fn default_calendar(store: &impl LocalStore) -> Result<Option<DefaultCalendar>, CoreError> {
   Ok(
     calendar_store::calendars(store)?
       .into_iter()
       .find(|calendar| calendar.server.kind == CalendarKind::Personal && calendar.server.is_default)
-      .map(|calendar| calendar.server.id),
+      .map(|calendar| DefaultCalendar {
+        id: calendar.server.id,
+        maybe_color: calendar.color(),
+      }),
   )
 }

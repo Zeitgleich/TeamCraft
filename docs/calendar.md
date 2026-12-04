@@ -551,7 +551,9 @@ Where the code settles or departs from §6.1, §6.2 and §6.4:
   keeps the user's meetings from `GET /meetings` (`client/calendar_meetings.rs`, read on every
   gateway connection and after `meeting_update`) and shows every listed meeting no entry is linked to
   in the default calendar (`OccurrenceView::maybe_invitation`), so a meeting without its entry (a
-  crash, an old meeting, an organizer's meeting from before the calendar) still shows. Occurrences
+  crash, an old meeting, an organizer's meeting from before the calendar) still shows. It takes the
+  default calendar's colour as the range view resolves it (the user's look, then the calendar's own;
+  none leaves the UI's own) and hides with the calendar. Occurrences
   carry `maybe_meeting_id`; Join joins directly. Editing a linked entry's series (title, description,
   time) changes the meeting record when the user organizes it (desktop and web); a meeting changed
   elsewhere reaches invitees through the list at once, an organizer's linked entry keeps its own
