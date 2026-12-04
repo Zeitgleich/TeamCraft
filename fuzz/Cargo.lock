@@ -5600,7 +5600,7 @@ dependencies = [
 
 [[package]]
 name = "teamcraft-bridge"
-version = "1.0.48"
+version = "1.0.49"
 dependencies = [
  "anyhow",
  "axum",
@@ -5624,7 +5624,7 @@ dependencies = [
 
 [[package]]
 name = "teamcraft-client-api"
-version = "1.0.48"
+version = "1.0.49"
 dependencies = [
  "base64 0.23.1",
  "fluent-bundle",
@@ -5649,7 +5649,7 @@ dependencies = [
 
 [[package]]
 name = "teamcraft-core"
-version = "1.0.48"
+version = "1.0.49"
 dependencies = [
  "base64 0.23.1",
  "crc32fast",
@@ -5689,7 +5689,7 @@ dependencies = [
 
 [[package]]
 name = "teamcraft-crypto"
-version = "1.0.48"
+version = "1.0.49"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -5726,7 +5726,7 @@ dependencies = [
 
 [[package]]
 name = "teamcraft-db"
-version = "1.0.48"
+version = "1.0.49"
 dependencies = [
  "sqlx",
  "teamcraft-proto",
@@ -5757,7 +5757,7 @@ dependencies = [
 
 [[package]]
 name = "teamcraft-import"
-version = "1.0.48"
+version = "1.0.49"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -5783,7 +5783,7 @@ dependencies = [
 
 [[package]]
 name = "teamcraft-media"
-version = "1.0.48"
+version = "1.0.49"
 dependencies = [
  "getrandom 0.2.17",
  "opus",
@@ -5797,7 +5797,7 @@ dependencies = [
 
 [[package]]
 name = "teamcraft-net"
-version = "1.0.48"
+version = "1.0.49"
 dependencies = [
  "futures-util",
  "socket2",
@@ -5807,7 +5807,7 @@ dependencies = [
 
 [[package]]
 name = "teamcraft-ops"
-version = "1.0.48"
+version = "1.0.49"
 dependencies = [
  "axum",
  "fluent-bundle",
@@ -5821,7 +5821,7 @@ dependencies = [
 
 [[package]]
 name = "teamcraft-proto"
-version = "1.0.48"
+version = "1.0.49"
 dependencies = [
  "base64 0.23.1",
  "rand_core 0.6.4",
@@ -5836,7 +5836,7 @@ dependencies = [
 
 [[package]]
 name = "teamcraft-server"
-version = "1.0.48"
+version = "1.0.49"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
