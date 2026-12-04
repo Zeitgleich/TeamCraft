@@ -718,7 +718,7 @@ async fn recover_key_bag(
     EnrollmentSecret::RecoveryKey(recovery_key) => {
       let stored = api.key_bag().await?;
       let wraps = decode_wrapped_keys(stored.wrapped_backup_keys.as_slice())?;
-      let backup_key = unwrap_any(crypto_user, &RecoveryKeyWrapper::new(recovery_key), &wraps)?;
+      let backup_key = unwrap_recovery_key(crypto_user, recovery_key, &wraps)?;
       return open_stored(api, crypto_user, backup_key).await;
     },
     EnrollmentSecret::Passkey {
@@ -771,7 +771,7 @@ async fn recover_key_bag(
   let backup_key = match (by_passphrase, maybe_typed_key) {
     (Ok(backup_key), _) => backup_key,
     (Err(error), None) => return Err(error),
-    (Err(_), Some(recovery_key)) => unwrap_any(crypto_user, &RecoveryKeyWrapper::new(&recovery_key), &wraps)?,
+    (Err(_), Some(recovery_key)) => unwrap_recovery_key(crypto_user, &recovery_key, &wraps)?,
   };
   open_stored(api, crypto_user, backup_key).await
 }
@@ -794,6 +794,22 @@ fn unwrap_any(
     }
   }
   Err(last_error.map_or(CoreError::NotEnrolled, CoreError::from))
+}
+
+/// The backup key from the account's recovery-kit wrap that opens with `recovery_key`.
+/// `RecoveryKeyNotCurrent` when the list has no such wrap or none opens with it (a kit that was
+/// never saved, or was replaced), which the user can act on, unlike a wrong passphrase.
+fn unwrap_recovery_key(
+  user: teamcraft_crypto::ids::UserId,
+  recovery_key: &RecoveryKey,
+  wraps: &[WrappedBackupKey],
+) -> Result<BackupKey, CoreError> {
+  match unwrap_any(user, &RecoveryKeyWrapper::new(recovery_key), wraps) {
+    Err(CoreError::NotEnrolled | CoreError::Backup(BackupError::UnwrapFailed)) => {
+      Err(CoreError::RecoveryKeyNotCurrent)
+    },
+    other => other,
+  }
 }
 
 /// The backup key from the passkey wrap that names `wrapper`'s credential; `NotEnrolled` when no

@@ -25,6 +25,9 @@ pub enum TeamCraftError {
   /// authentication failed. Only that; other backup failures have their own variants.
   #[error("the recovery data doesn't open the key backup: {0}")]
   WrongPassphrase(String),
+  /// A recovery key that opens no recovery kit of the account (none saved, or another key's).
+  #[error("the recovery key doesn't match the account's current recovery kit")]
+  RecoveryKeyNotCurrent,
   /// The device couldn't allocate the memory the backup's key derivation asks for.
   #[error("not enough memory to unlock the key backup: {0}")]
   BackupOutOfMemory(String),
@@ -132,6 +135,7 @@ impl From<CoreError> for TeamCraftError {
       },
       CoreError::Api(api) if api.is_transient() => Self::Network(api.to_string()),
       CoreError::NotEnrolled => Self::NotEnrolled,
+      CoreError::RecoveryKeyNotCurrent => Self::RecoveryKeyNotCurrent,
       CoreError::Backup(backup) => backup.into(),
       CoreError::KeyBag(key_bag) => key_bag.into(),
       CoreError::Store(store) => store.into(),
@@ -215,6 +219,10 @@ mod tests {
     assert!(matches!(
       TeamCraftError::from(CoreError::NotEnrolled),
       TeamCraftError::NotEnrolled
+    ));
+    assert!(matches!(
+      TeamCraftError::from(CoreError::RecoveryKeyNotCurrent),
+      TeamCraftError::RecoveryKeyNotCurrent
     ));
     assert!(matches!(
       TeamCraftError::from(CoreError::Store(StoreError::WrongKey)),

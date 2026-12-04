@@ -2261,6 +2261,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
       is TeamCraftException.Network -> R.string.error_network
       is TeamCraftException.SignedOut -> R.string.error_signed_out
       is TeamCraftException.WrongPassphrase -> R.string.error_wrong_passphrase
+      is TeamCraftException.RecoveryKeyNotCurrent -> R.string.error_recovery_key_not_current
       is TeamCraftException.BackupOutOfMemory -> R.string.error_backup_out_of_memory
       is TeamCraftException.BackupTooNew -> R.string.error_backup_too_new
       is TeamCraftException.BackupDamaged -> R.string.error_backup_damaged

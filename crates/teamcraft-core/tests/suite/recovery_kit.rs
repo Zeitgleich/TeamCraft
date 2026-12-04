@@ -59,11 +59,11 @@ async fn another_key_or_a_passphrase_does_not_open_a_kit_protected_backup() {
 
   let wrong_key = enroll(&api, with_key(&RecoveryKey::generate(&mut OsRng))).await;
   assert!(
-    matches!(wrong_key, Err(CoreError::Backup(BackupError::UnwrapFailed))),
+    matches!(wrong_key, Err(CoreError::RecoveryKeyNotCurrent)),
     "{:?}",
     wrong_key.err()
   );
-  // No passphrase wrap exists to try.
+  // No passphrase wrap exists to try, and a passphrase isn't a recovery key.
   let passphrase = enroll(&api, options(PASSPHRASE)).await;
   assert!(
     matches!(passphrase, Err(CoreError::NotEnrolled)),
@@ -239,4 +239,33 @@ fn kept_key(backup_secret: SymmetricKey) -> EnrollmentOptions {
     secret: EnrollmentSecret::KeptBackupKey(backup_secret),
     ..options(PASSPHRASE)
   }
+}
+
+#[tokio::test]
+async fn a_key_without_a_kit_wrap_is_not_the_current_kit() {
+  let server = FakeServer::new();
+  let api = server.add_user("Alice");
+  enroll(&api, options(PASSPHRASE)).await.unwrap();
+  let kit = RecoveryKey::generate(&mut OsRng);
+
+  // The kit was never saved: only a passphrase wrap exists, with the key as a key or as text.
+  let as_key = enroll(&api, with_key(&kit)).await;
+  assert!(
+    matches!(as_key, Err(CoreError::RecoveryKeyNotCurrent)),
+    "{:?}",
+    as_key.err()
+  );
+  let as_text = enroll(&api, options(&kit.to_display())).await;
+  assert!(
+    matches!(as_text, Err(CoreError::RecoveryKeyNotCurrent)),
+    "{:?}",
+    as_text.err()
+  );
+  // Text that is no key is still a wrong passphrase.
+  let wrong = enroll(&api, options("not the passphrase at all")).await;
+  assert!(
+    matches!(wrong, Err(CoreError::Backup(BackupError::UnwrapFailed))),
+    "{:?}",
+    wrong.err()
+  );
 }

@@ -65,7 +65,8 @@ fun passphraseError(passphrase: String): Int? = when {
 }
 
 /** Whether a failure of the passphrase step is about the typed passphrase, so it goes to that field. */
-fun isPassphraseRefusal(@StringRes error: Int): Boolean = error == R.string.error_wrong_passphrase
+fun isPassphraseRefusal(@StringRes error: Int): Boolean =
+  error == R.string.error_wrong_passphrase || error == R.string.error_recovery_key_not_current
 
 /** The code a new device shows, as typed on this one: [LINK_CODE_LENGTH] digits. */
 @StringRes

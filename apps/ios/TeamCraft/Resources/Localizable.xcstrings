@@ -6489,6 +6489,22 @@
         }
       }
     },
+    "error_recovery_key_not_current": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This recovery key doesn't match the account's current recovery kit. Try another device or your passphrase."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dieser Wiederherstellungsschlüssel passt nicht zum aktuellen Recovery-Kit des Kontos. Nutze ein anderes Gerät oder deine Passphrase."
+          }
+        }
+      }
+    },
     "error_wrong_passphrase": {
       "localizations": {
         "en": {
