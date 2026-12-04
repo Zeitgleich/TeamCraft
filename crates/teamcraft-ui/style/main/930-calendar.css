@@ -314,7 +314,7 @@
 
 @media (hover: hover) and (pointer: fine) {
   .cal-day-head:not(.is-today) .cal-day-number:hover {
-    background: var(--surface-hover, var(--surface-2));
+    background: var(--surface-2);
   }
 }
 
