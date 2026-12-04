@@ -960,8 +960,8 @@ The server sends them, so they arrive while every device of the user is off.
 and every team calendar the device can open (not those still waiting for access), from what the
 device opened, never from the server's ciphertext. Before the files it reads every calendar's whole
 history (the store keeps 13 months otherwise; `load_older_calendar_entries`), so afterwards the
-device keeps that history like after "show older". The default calendar's file is named by the UI's
-word for it. `manifest.json` counts `calendars` (data-export.md §1.1).
+device keeps that history like after "show older". The default calendar's file is named after the
+account's display name (the UI's word for it while none is known). `manifest.json` counts `calendars` (data-export.md §1.1).
 
 **Retention.** The server can't see when an encrypted entry ended, so the honest option is pruning by
 the devices: the signed policy's `calendar_retention { months }` (absent: keep for good; 1 to 240)
@@ -1242,8 +1242,10 @@ event, task). Where it differs from §10.2 and §8.1:
   before every upload; no hook on members group commits is needed for that.
 - **Default calendar:** made when the calendar screens first find none (`EnsureDefault`), not on
   every device's first start: an account that never opens the calendar costs nothing. Its name is
-  empty on the server; every device shows its own word for it. Its key ring goes up with the next
-  key bag upload, at the latest before the first object is sealed.
+  empty on the server; the core view (`CalendarView::name`, reminders, export) shows the account's
+  display name for it, and each UI its own word only while none is known. Renaming stores a name,
+  which then wins. Its key ring goes up with the next key bag upload,
+  at the latest before the first object is sealed.
 - **Writes:** the request body sent for a base revision is kept and sent again on a retry (sealing
   is randomised, so a new seal would look like a different write). A stale base merges against the
   entry the change started from; fields both sides changed keep this device's value and leave a

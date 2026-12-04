@@ -381,13 +381,24 @@ impl StoredCalendar {
     self.maybe_kept_from_ms.map_or(default, |from| from.min(default))
   }
 
-  /// The calendar's name: a team calendar's plain one; a personal calendar's, if plain (the
-  /// default calendar's is empty: the UI shows its own word for it).
+  /// The calendar's stored name: a team calendar's plain one; a personal calendar's, if opened
+  /// (the default calendar's is empty: [`Self::shown_name`] fills in the account's).
   pub fn name(&self) -> String {
     match (&self.server.details, &self.maybe_opened_details) {
       (CalendarDetails::Plain { name, .. }, _) => name.clone(),
       (CalendarDetails::Sealed(_), Some(opened)) => opened.name.clone(),
       _ => String::new(),
+    }
+  }
+
+  /// The name the UIs show: the calendar's own, else (the default calendar's is empty on the
+  /// server) the account's display name, empty while none is known (the UI shows its word then).
+  pub fn shown_name(&self, account_name: &str) -> String {
+    let name = self.name();
+    if name.trim().is_empty() && self.server.kind == CalendarKind::Personal && self.server.is_default {
+      account_name.trim().to_owned()
+    } else {
+      name
     }
   }
 
@@ -638,8 +649,18 @@ pub fn viewer_zone(maybe_name: Option<&str>) -> TimeZone {
   maybe_name.and_then(named).unwrap_or(TimeZone::UTC)
 }
 
+/// The account's display name, empty while the user's own record isn't known yet.
+pub fn account_name(store: &impl LocalStore, me: UserId) -> String {
+  records::get_json::<teamcraft_proto::UserSummary>(store, Table::Users, &me.to_string())
+    .ok()
+    .flatten()
+    .map(|summary| summary.display_name)
+    .unwrap_or_default()
+}
+
 /// The calendars for the list of the calendar area.
-pub fn calendar_views(store: &impl LocalStore) -> Result<Vec<CalendarView>, CoreError> {
+pub fn calendar_views(store: &impl LocalStore, me: UserId) -> Result<Vec<CalendarView>, CoreError> {
+  let account_name = account_name(store, me);
   let data = crate::client::stored_account_data(store)?;
   let settings = settings(&data);
   let writes = pending_writes(store)?;
@@ -665,7 +686,7 @@ pub fn calendar_views(store: &impl LocalStore) -> Result<Vec<CalendarView>, Core
           (_, Some(space_id)) => CalendarScope::Team { space_id },
           (_, None) => CalendarScope::Personal,
         },
-        name: calendar.name(),
+        name: calendar.shown_name(&account_name),
         maybe_color: look
           .and_then(|look| look.maybe_color.clone())
           .or_else(|| calendar.color()),
@@ -973,6 +994,7 @@ pub fn note_viewer_zone(store: &impl LocalStore, zone: &str) -> Result<(), CoreE
 /// dismissed on any of the user's devices and with snoozed ones moved.
 pub fn next_reminders(
   store: &impl LocalStore,
+  me: UserId,
   now_ms: i64,
   maybe_missed_since_ms: Option<i64>,
   maybe_zone: Option<&str>,
@@ -983,7 +1005,7 @@ pub fn next_reminders(
     return Ok(Vec::new());
   };
   let data = crate::client::stored_account_data(store)?;
-  let held = held_reminder_entries(store, &data)?;
+  let held = held_reminder_entries(store, &data, &account_name(store, me))?;
   let sources: Vec<ReminderSource<'_>> = held
     .iter()
     .map(
@@ -1070,7 +1092,11 @@ pub fn next_reminders(
 type HeldEntry = (CalendarId, String, CalendarEntry, Vec<CalendarEntry>, bool);
 
 /// The entries of the calendars not hidden, with this user's own reminders on team entries.
-fn held_reminder_entries(store: &impl LocalStore, data: &AccountData) -> Result<Vec<HeldEntry>, CoreError> {
+fn held_reminder_entries(
+  store: &impl LocalStore,
+  data: &AccountData,
+  account_name: &str,
+) -> Result<Vec<HeldEntry>, CoreError> {
   let settings = settings(data);
   let mut held = Vec::new();
   for calendar in shown_calendars(store, &settings, &[])? {
@@ -1090,7 +1116,7 @@ fn held_reminder_entries(store: &impl LocalStore, data: &AccountData) -> Result<
       let has_server_push = series_entry.maybe_meeting.is_some();
       held.push((
         calendar.server.id,
-        calendar.name(),
+        calendar.shown_name(account_name),
         series_entry,
         overrides,
         has_server_push,
@@ -1115,7 +1141,8 @@ pub fn email_registrations(
   let viewer = viewer_zone(Some(&zone_name));
   let language = viewer_language(store)?;
   let data = crate::client::stored_account_data(store)?;
-  let held = held_reminder_entries(store, &data)?;
+  // The registrations carry no calendar name.
+  let held = held_reminder_entries(store, &data, "")?;
   let join_urls = crate::client::meeting_join_urls(store)?;
   // A meeting's server push is an app notification; its e-mail reminders still go.
   let sources: Vec<ReminderSource<'_>> = held

@@ -513,7 +513,8 @@ impl ExportJob {
       return self.close(client, sink, Stage::Index);
     };
     if let Some(calendar) = crate::calendar_store::calendar(client.store(), id)? {
-      let name = calendars::calendar_name(&calendar, &self.state.labels.default_calendar_name);
+      let account_name = crate::calendar_store::account_name(client.store(), client.user_id());
+      let name = calendars::calendar_name(&calendar, &account_name, &self.state.labels.default_calendar_name);
       let objects = crate::calendar_store::objects(client.store(), id)?;
       let text = calendars::calendar_file(&name, &objects);
       self
