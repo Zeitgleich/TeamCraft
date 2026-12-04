@@ -180,12 +180,12 @@ async fn every_calendar_goes_in_as_one_icalendar_file() {
 
   let archive = export(&mut alice, DataExportOptions::default()).await;
 
-  let path = format!("teamcraft-export/calendars/{calendar}-Calendar.ics");
+  let path = format!("teamcraft-export/calendars/{calendar}-Alice.ics");
   let text = archive.text(&path);
   assert!(text.starts_with("BEGIN:VCALENDAR\r\n"));
   assert!(
-    text.contains("X-WR-CALNAME:Calendar\r\n"),
-    "the default calendar is named by the label"
+    text.contains("X-WR-CALNAME:Alice\r\n"),
+    "the default calendar is named after the account"
   );
   assert!(text.contains("SUMMARY:Dentist\r\n"));
   assert_eq!(text.matches("BEGIN:VEVENT").count(), 1);

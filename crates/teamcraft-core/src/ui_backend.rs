@@ -3437,7 +3437,7 @@ impl<S: LocalStore> ChatBackend for CoreChatBackend<S> {
   }
 
   fn calendars(&self) -> Vec<teamcraft_client_api::calendar::view::CalendarView> {
-    let calendars = self.read(crate::calendar_store::calendar_views(&self.store));
+    let calendars = self.read(crate::calendar_store::calendar_views(&self.store, self.me));
     if !calendars.iter().any(|calendar| calendar.is_default) && !self.has_asked_default_calendar.replace(true)
     {
       // The first look at the calendars makes the default one (docs/calendar.md §4.1); asked once
@@ -3530,6 +3530,7 @@ impl<S: LocalStore> ChatBackend for CoreChatBackend<S> {
     }
     self.read(crate::calendar_store::next_reminders(
       &self.store,
+      self.me,
       now_ms,
       maybe_missed_since_ms,
       maybe_zone,

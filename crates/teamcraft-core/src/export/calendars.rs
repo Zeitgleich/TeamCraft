@@ -30,9 +30,10 @@ pub fn is_exported(calendar: &StoredCalendar) -> bool {
   }
 }
 
-/// The calendar's name in the file; the default calendar's (empty on the server) is the UI's word.
-pub fn calendar_name(calendar: &StoredCalendar, default_name: &str) -> String {
-  let name = calendar.name();
+/// The calendar's name in the file; the default calendar's (empty on the server) is the account's
+/// display name, else the UI's word.
+pub fn calendar_name(calendar: &StoredCalendar, account_name: &str, default_name: &str) -> String {
+  let name = calendar.shown_name(account_name);
   if name.is_empty() {
     default_name.to_owned()
   } else {

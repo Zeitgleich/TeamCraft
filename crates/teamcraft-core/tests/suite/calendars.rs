@@ -24,6 +24,32 @@ use crate::common::{self, Peer, TestClient, settle};
 const DAY: &str = "2027-01-20";
 
 #[tokio::test]
+async fn the_default_calendar_is_named_after_the_account() {
+  let server = FakeServer::new();
+  let mut alice = Peer::enroll(&server, "Alice").await;
+  alice.client.ensure_default_calendar().await.unwrap();
+  let me = alice.client.user_id();
+  let key = me.to_string();
+  let stored: Option<teamcraft_proto::UserSummary> =
+    teamcraft_core::records::get_json(alice.store.as_ref(), teamcraft_core::store::Table::Users, &key)
+      .unwrap();
+
+  let mut summary = stored.expect("the enrolled user's record");
+  summary.display_name = "Alice Example".into();
+  teamcraft_core::records::put_json(
+    alice.store.as_ref(),
+    teamcraft_core::store::Table::Users,
+    &key,
+    &summary,
+  )
+  .unwrap();
+  let calendars = backend(&alice).calendars();
+  assert_eq!(calendars.len(), 1);
+  assert!(calendars[0].is_default);
+  assert_eq!(calendars[0].name, "Alice Example");
+}
+
+#[tokio::test]
 async fn the_default_calendar_is_made_once_across_devices() {
   let server = FakeServer::new();
   let mut alice = Peer::enroll(&server, "Alice").await;
