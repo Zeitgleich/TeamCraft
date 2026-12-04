@@ -22,6 +22,8 @@ const ROLE_CHANGE_NOT_CONFIRMED_PREFIX: &str = "role_change_not_confirmed";
 const CHANNEL_ROLES_DISPUTED_PREFIX: &str = "channel_roles_disputed";
 /// Wire prefix of [`FailureKind::MustUpdate`].
 const MUST_UPDATE_PREFIX: &str = "must_update";
+/// Wire prefix of [`FailureKind::RecoveryKeyNotCurrent`].
+const RECOVERY_KEY_NOT_CURRENT_PREFIX: &str = "recovery_key_not_current";
 /// Prefix of a system notification that could not be shown on this device: `notification_<failure>`.
 const NOTIFICATION_PREFIX: &str = "notification_";
 /// Prefix of a device link that failed ([`LinkFailure`]): `link_<failure>`.
@@ -66,6 +68,8 @@ pub enum FailureKind {
   /// The person being added runs an app from before the channel anchor, which can't be in this
   /// channel (e2ee.md §4.6.5): they have to update first. The detail's first line names them.
   MustUpdate,
+  /// A recovery key was typed that opens no recovery kit of the account (e2ee.md §6.5.5).
+  RecoveryKeyNotCurrent,
   /// Anything else (local store, encryption, a stopped core).
   Other,
 }
@@ -412,6 +416,7 @@ impl ActionFailure {
       ROLE_CHANGE_NOT_CONFIRMED_PREFIX => Some(FailureKind::RoleChangeNotConfirmed),
       CHANNEL_ROLES_DISPUTED_PREFIX => Some(FailureKind::ChannelRolesDisputed),
       MUST_UPDATE_PREFIX => Some(FailureKind::MustUpdate),
+      RECOVERY_KEY_NOT_CURRENT_PREFIX => Some(FailureKind::RecoveryKeyNotCurrent),
       _ => None,
     };
     if let Some(kind) = maybe_kind {
@@ -457,6 +462,7 @@ impl ActionFailure {
       FailureKind::RoleChangeNotConfirmed => format!("{ROLE_CHANGE_NOT_CONFIRMED_PREFIX}: {}", self.detail),
       FailureKind::ChannelRolesDisputed => format!("{CHANNEL_ROLES_DISPUTED_PREFIX}: {}", self.detail),
       FailureKind::MustUpdate => format!("{MUST_UPDATE_PREFIX}: {}", self.detail),
+      FailureKind::RecoveryKeyNotCurrent => format!("{RECOVERY_KEY_NOT_CURRENT_PREFIX}: {}", self.detail),
       FailureKind::Other => self.detail.clone(),
     }
   }
@@ -504,6 +510,12 @@ mod tests {
       let failure = ActionFailure::new(FailureKind::BugReport(blocker), "problem report: nobody");
       assert_eq!(ActionFailure::from_wire(&failure.to_wire()), failure);
     }
+  }
+
+  #[test]
+  fn a_recovery_key_that_is_not_current_round_trips() {
+    let failure = ActionFailure::new(FailureKind::RecoveryKeyNotCurrent, "recovery key");
+    assert_eq!(ActionFailure::from_wire(&failure.to_wire()), failure);
   }
 
   #[test]

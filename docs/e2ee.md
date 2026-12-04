@@ -6705,7 +6705,10 @@ The core tries the recovery-key wraps of the server's list with the key, then op
 as for every recovery (identity check, sequence binding, §6). For apps that only have a
 passphrase field (the phone apps until they get the kit), the core treats a "passphrase" that
 opens no passphrase wrap but reads as a recovery key as that key, so typing the key works there
-too. Scanning the kit's QR code is a phone feature and comes with the phone apps (follow-up);
+too. A key that opens none of the account's recovery-kit wraps (the kit was never saved, or the
+wrap is another key's) is refused as "recovery key doesn't match the current kit" instead of a wrong
+passphrase, at the field in every app, so the user knows to try another device or the passphrase.
+Scanning the kit's QR code is a phone feature and comes with the phone apps (follow-up);
 desktop and web have no camera scanner and take the file or the typed key.
 
 #### 6.5.6 The OS keychain (desktop)

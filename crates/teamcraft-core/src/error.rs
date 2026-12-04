@@ -71,6 +71,10 @@ pub enum CoreError {
   BugReport(#[from] crate::client::BugReportError),
   #[error("this device is not enrolled yet")]
   NotEnrolled,
+  /// A recovery key that opens no recovery-kit wrap of the account: the account has none, or only
+  /// those of other keys (an old or never saved kit; e2ee.md §6.5.5).
+  #[error("this recovery key doesn't match the account's current recovery kit")]
+  RecoveryKeyNotCurrent,
   #[error("the account already has an identity key; recover it instead of enrolling anew")]
   AlreadyEnrolled,
   #[error("the server's identity key for this account doesn't match the recovered key bag")]
@@ -375,6 +379,7 @@ impl CoreError {
         FailureKind::Server(teamcraft_proto::ErrorCode::RecoveryPassphraseNotAllowed)
       },
       Self::RoleChangeNotConfirmed => FailureKind::RoleChangeNotConfirmed,
+      Self::RecoveryKeyNotCurrent => FailureKind::RecoveryKeyNotCurrent,
       Self::BugReport(error) => match error.blocker() {
         Some(blocker) => FailureKind::BugReport(blocker),
         None => FailureKind::Other,

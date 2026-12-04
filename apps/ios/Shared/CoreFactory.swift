@@ -145,6 +145,8 @@ struct CoreFactory {
 /// on the UniFFI version, so this reads the description (`Network(message: ...)`) instead.
 enum CoreFailure: Equatable {
   case network, signedOut, notEnrolled, wrongPassphrase, storage, recoveryPending
+  /// A recovery key that opens no recovery kit of the account (none saved, or another key's).
+  case recoveryKeyNotCurrent
   /// The organization hasn't set up recovery for this person: the IT department can only reset.
   case orgRecoveryUnavailable
   /// The key backup needs more memory than the device has, is from a newer version, or is damaged.
@@ -178,6 +180,8 @@ enum CoreFailure: Equatable {
       self = .signedOut
     } else if name.hasPrefix("notenrolled") {
       self = .notEnrolled
+    } else if name.hasPrefix("recoverykeynotcurrent") {
+      self = .recoveryKeyNotCurrent
     } else if name.hasPrefix("wrongpassphrase") {
       self = .wrongPassphrase
     } else if name.hasPrefix("backupoutofmemory") {

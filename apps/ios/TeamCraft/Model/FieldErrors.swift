@@ -39,7 +39,7 @@ enum NewPassphraseField: CaseIterable, Hashable {
 }
 
 enum PassphraseProblem: FieldProblem {
-  case missing, tooShort, repeatMissing, mismatch, wrong
+  case missing, tooShort, repeatMissing, mismatch, wrong, notCurrentKit
 
   var message: LocalizedStringKey {
     switch self {
@@ -48,6 +48,7 @@ enum PassphraseProblem: FieldProblem {
     case .repeatMissing: return "passphrase_repeat_missing"
     case .mismatch: return "passphrases_differ"
     case .wrong: return "error_wrong_passphrase"
+    case .notCurrentKit: return "error_recovery_key_not_current"
     }
   }
 }

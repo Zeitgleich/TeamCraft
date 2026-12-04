@@ -147,6 +147,7 @@ pub fn failure_message_key(failure: &ActionFailure) -> &'static str {
     },
     FailureKind::ChannelRolesDisputed => "error-channel-roles-disputed",
     FailureKind::MustUpdate => "error-must-update",
+    FailureKind::RecoveryKeyNotCurrent => "error-recovery-key-not-current",
     FailureKind::Link(failure) => match failure {
       LinkFailure::CodeInvalid => "error-link-code-invalid",
       LinkFailure::OtherVersion => "error-link-other-version",

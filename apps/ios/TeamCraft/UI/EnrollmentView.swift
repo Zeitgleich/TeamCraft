@@ -267,7 +267,7 @@ private struct RestoreFlowView: View {
 
   private var step: Step {
     // A refused key brings the user back to its field.
-    failure == .wrongPassphrase ? .kit : (Step(rawValue: storedStep) ?? .choose)
+    isKeyRefused ? .kit : (Step(rawValue: storedStep) ?? .choose)
   }
 
   var body: some View {
@@ -294,7 +294,7 @@ private struct RestoreFlowView: View {
       }
       .disabled(model.isBusy)
       // A refused key belongs to the kit step, "recovery not set up" to the IT step.
-      if let failure, failure != .wrongPassphrase, failure != .orgRecoveryUnavailable, !model.isBusy {
+      if let failure, !isKeyRefused, failure != .orgRecoveryUnavailable, !model.isBusy {
         Text(failure.message).foregroundStyle(Theme.danger)
       }
     } actions: {
@@ -315,7 +315,7 @@ private struct RestoreFlowView: View {
         ) { submit(proxy) }
         .onChange(of: secret) { isFailureEdited = true }
         Text("kit_secret_hint").font(.app(.footnote)).foregroundStyle(Theme.textMuted)
-        if let failure, failure != .wrongPassphrase, !model.isBusy {
+        if let failure, !isKeyRefused, !model.isBusy {
           Text(failure.message).foregroundStyle(Theme.danger)
         }
       } actions: {
@@ -327,7 +327,7 @@ private struct RestoreFlowView: View {
       }
       // The core refused the key: the field takes the focus, so it can be retyped.
       .onChange(of: model.isBusy) { _, isBusy in
-        if !isBusy, failure == .wrongPassphrase { focus(proxy) }
+        if !isBusy, isKeyRefused { focus(proxy) }
       }
       .fileImporter(isPresented: $isImporting, allowedContentTypes: [.html, .plainText]) { result in
         if let key = readKitText(result).flatMap({ recoveryKeyInFile(text: $0) }) {
@@ -349,7 +349,7 @@ private struct RestoreFlowView: View {
       Button("onboarding_it_show_code") { Task { await model.startRecovery() } }
         .buttonStyle(.bordered)
         .disabled(model.isBusy)
-      if let failure, failure != .wrongPassphrase, !model.isBusy {
+      if let failure, !isKeyRefused, !model.isBusy {
         Text(failure.message).foregroundStyle(Theme.danger)
       }
     } actions: {
@@ -361,9 +361,12 @@ private struct RestoreFlowView: View {
   /// Nothing given once tried, else the core's refusal until edited.
   private var shownError: LocalizedStringKey? {
     if hasTried, secret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "kit_secret_missing" }
-    guard failure == .wrongPassphrase, !isFailureEdited, !model.isBusy else { return nil }
-    return PassphraseProblem.wrong.message
+    guard isKeyRefused, !isFailureEdited, !model.isBusy else { return nil }
+    return (failure == .recoveryKeyNotCurrent ? PassphraseProblem.notCurrentKit : .wrong).message
   }
+
+  /// The core refused the typed key or passphrase: the answer belongs at the field.
+  private var isKeyRefused: Bool { failure == .wrongPassphrase || failure == .recoveryKeyNotCurrent }
 
   private func submit(_ proxy: ScrollViewProxy) {
     guard !model.isBusy else { return }

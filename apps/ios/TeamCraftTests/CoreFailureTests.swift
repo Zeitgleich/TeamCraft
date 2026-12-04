@@ -10,6 +10,9 @@ final class CoreFailureTests: XCTestCase {
     struct BackupTooNew: Error {}
     struct BackupDamaged: Error {}
     XCTAssertEqual(CoreFailure(WrongPassphrase()), .wrongPassphrase)
+    struct RecoveryKeyNotCurrent: Error {}
+    XCTAssertEqual(CoreFailure(RecoveryKeyNotCurrent()), .recoveryKeyNotCurrent)
+    XCTAssertEqual(AppFailure(.recoveryKeyNotCurrent).message, "error_recovery_key_not_current")
     XCTAssertEqual(CoreFailure(BackupOutOfMemory()), .backupOutOfMemory)
     XCTAssertEqual(CoreFailure(BackupTooNew()), .backupTooNew)
     XCTAssertEqual(CoreFailure(BackupDamaged()), .backupDamaged)

@@ -8,7 +8,7 @@ import UserNotifications
 /// Why something failed, as the screens show it (translated per case). An `Error`, so calls can
 /// answer `Result<_, AppFailure>` (the directory's invitations).
 enum AppFailure: Error, Equatable {
-  case network, signedOut, wrongPassphrase, storage, signInFailed, recoveryPending, orgRecoveryUnavailable, callMoveRefused, callDeviceLimit, callEncryptionPending, generic
+  case network, signedOut, wrongPassphrase, recoveryKeyNotCurrent, storage, signInFailed, recoveryPending, orgRecoveryUnavailable, callMoveRefused, callDeviceLimit, callEncryptionPending, generic
   case tooLarge
   /// A deletion refused because the conversation is under legal hold.
   case legalHold
@@ -29,6 +29,7 @@ enum AppFailure: Error, Equatable {
     case .network: self = .network
     case .signedOut: self = .signedOut
     case .wrongPassphrase: self = .wrongPassphrase
+    case .recoveryKeyNotCurrent: self = .recoveryKeyNotCurrent
     case .backupOutOfMemory: self = .backupOutOfMemory
     case .backupTooNew: self = .backupTooNew
     case .backupDamaged: self = .backupDamaged
@@ -80,6 +81,7 @@ enum AppFailure: Error, Equatable {
     case .signedOut: return "error_signed_out"
     case .deviceKeyLost: return "error_device_key_lost"
     case .wrongPassphrase: return "error_wrong_passphrase"
+    case .recoveryKeyNotCurrent: return "error_recovery_key_not_current"
     case .backupOutOfMemory: return "error_backup_out_of_memory"
     case .backupTooNew: return "error_backup_too_new"
     case .backupDamaged: return "error_backup_damaged"
