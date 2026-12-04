@@ -6,6 +6,8 @@
 //! spaces). Names are typed in place, in the row. Hidden calendars and own colours are the user's
 //! synced settings.
 
+use std::collections::HashMap;
+
 use leptos::html;
 use leptos::prelude::*;
 use teamcraft_client_api::calendar::settings::{CalendarLook, CalendarSettings};
@@ -44,10 +46,66 @@ enum RowStep {
   ConfirmDelete,
 }
 
+/// A row's open menu and the step it asks or edits in place. The sidebar keeps them per calendar:
+/// a row is built again whenever its calendar's view changes (its list key is the whole view, e.g.
+/// the sync state after a colour change), and a menu or form open in it must not close with that.
+#[derive(Clone, Copy)]
+struct RowUi {
+  is_menu_open: RwSignal<bool>,
+  step: RwSignal<RowStep>,
+}
+
+/// The [`RowUi`] of every calendar row, owned by the sidebar so it outlives the rows.
+#[derive(Clone, Copy)]
+struct RowUiStore {
+  maybe_owner: StoredValue<Option<Owner>>,
+  rows: StoredValue<HashMap<CalendarId, RowUi>>,
+}
+
+impl RowUiStore {
+  fn new() -> Self {
+    Self {
+      maybe_owner: StoredValue::new(Owner::current()),
+      rows: StoredValue::new(HashMap::new()),
+    }
+  }
+
+  /// The row's state, made on first use in the sidebar's scope.
+  fn row(self, id: CalendarId) -> RowUi {
+    if let Some(ui) = self.rows.with_value(|rows| rows.get(&id).copied()) {
+      return ui;
+    }
+    let make = || RowUi {
+      is_menu_open: RwSignal::new(false),
+      step: RwSignal::new(RowStep::Idle),
+    };
+    let ui = self.maybe_owner.with_value(|maybe_owner| match maybe_owner {
+      Some(owner) => owner.with(make),
+      None => make(),
+    });
+    self.rows.update_value(|rows| {
+      rows.insert(id, ui);
+    });
+    ui
+  }
+}
+
+/// The row state the sidebar keeps for the calendar, or a fresh one outside a sidebar.
+fn row_ui(id: CalendarId) -> RowUi {
+  match use_context::<RowUiStore>() {
+    Some(store) => store.row(id),
+    None => RowUi {
+      is_menu_open: RwSignal::new(false),
+      step: RwSignal::new(RowStep::Idle),
+    },
+  }
+}
+
 #[component]
 pub fn CalendarSidebar() -> impl IntoView {
   let state = use_app_state();
   let i18n = use_i18n();
+  provide_context(RowUiStore::new());
   let calendars = Memo::new(move |_| state.read(|backend| backend.calendars()));
   let settings = Memo::new(move |_| state.read(|backend| backend.personal_calendar_settings()));
   let spaces = Memo::new(move |_| state.read(|backend| backend.spaces()));
@@ -225,7 +283,7 @@ fn CalendarRow(calendar: CalendarView, settings: Memo<CalendarSettings>) -> impl
     let calendar = calendar.clone();
     move |_| settings.with(|settings| calendar_color(&calendar, settings))
   });
-  let step = RwSignal::new(RowStep::Idle);
+  let RowUi { is_menu_open, step } = row_ui(id);
   let is_hidden = calendar.is_hidden;
   let checkbox_id = format!("cal-show-{id}");
   let protection = calendar.protection;
@@ -293,7 +351,7 @@ fn CalendarRow(calendar: CalendarView, settings: Memo<CalendarSettings>) -> impl
             <span class="visually-hidden">{move || i18n.t("calendar-protection-readable")}</span>
           </span>
         })}
-        <RowMenu calendar=calendar step=step settings=settings />
+        <RowMenu calendar=calendar step=step is_open=is_menu_open settings=settings />
       </div>
       {status.map(|key| view! { <p class="cal-list-status muted-text small">{move || i18n.t(key)}</p> })}
       {(failed_writes > 0).then(|| view! {
@@ -362,10 +420,11 @@ fn calendar_status(calendar: &CalendarView) -> Option<&'static str> {
 fn RowMenu(
   calendar: StoredValue<CalendarView>,
   step: RwSignal<RowStep>,
+  /// Kept by the sidebar, so a rebuilt row keeps its menu open.
+  is_open: RwSignal<bool>,
   settings: Memo<CalendarSettings>,
 ) -> impl IntoView {
   let i18n = use_i18n();
-  let is_open = RwSignal::new(false);
   let trigger = NodeRef::<html::Button>::new();
   let menu = NodeRef::<html::Div>::new();
   focus_first_item_when_open(is_open, menu);
