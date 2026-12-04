@@ -271,3 +271,15 @@
 .id-picker-matches .person-check svg {
   color: var(--accent);
 }
+
+/* A number with its unit kept together ("at most [5]", "[24] months"), not spread over the row. */
+.admin-number {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Under its radio, in line with the radio's text. */
+.admin-number-under-radio {
+  margin: 4px 0 0 28px;
+}

@@ -180,6 +180,8 @@ fn CalendarPolicyCard() -> impl IntoView {
       />
       <div class="field inline">
         <label for=MAX_REMINDERS_FIELD_ID>{move || i18n.t("admin-calendars-max-reminders")}</label>
+        <span class="admin-number">
+        <span class="field-unit muted-text">{move || i18n.t("admin-calendars-max-reminders-unit")}</span>
         <input
           id=MAX_REMINDERS_FIELD_ID
           class="input input-number"
@@ -203,7 +205,7 @@ fn CalendarPolicyCard() -> impl IntoView {
             }
           }
         />
-        <span>{move || i18n.t("admin-calendars-max-reminders-unit")}</span>
+        </span>
       </div>
       <p class="field-error" id=error_id(MAX_REMINDERS_FIELD_ID)>
         {move || max_reminders_error.get().then(|| i18n.t_with("admin-calendars-max-reminders-range", &[("max", &MAX_REMINDERS_PER_ENTRY_LIMIT.to_string())]))}
@@ -234,7 +236,7 @@ fn CalendarPolicyCard() -> impl IntoView {
           />
           <span>{move || i18n.t("admin-calendars-retention-after")}</span>
         </label>
-        <div class="field inline">
+        <div class="admin-number admin-number-under-radio">
           <input
             id=RETENTION_FIELD_ID
             class="input input-number"
@@ -255,7 +257,7 @@ fn CalendarPolicyCard() -> impl IntoView {
               }
             }
           />
-          <span>{move || i18n.t_count("admin-calendars-retention-unit", parse_months(&months_text.get()).unwrap_or(0) as usize)}</span>
+          <span class="field-unit">{move || i18n.t_count("admin-calendars-retention-unit", parse_months(&months_text.get()).unwrap_or(0) as usize)}</span>
         </div>
         <p class="field-error" id=error_id(RETENTION_FIELD_ID)>
           {move || months_error.get().then(|| i18n.t_with("admin-calendars-retention-range", &[("max", &MAX_CALENDAR_RETENTION_MONTHS.to_string())]))}
