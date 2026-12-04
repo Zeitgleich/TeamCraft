@@ -424,7 +424,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
                   _ => None,
                 })
                 .collect(),
-              rows: Some(rows),
+              rows: serde_json::to_value(&rows).ok(),
             }
             .into(),
             updated_at_ms: now,

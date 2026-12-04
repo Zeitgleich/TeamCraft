@@ -1219,7 +1219,7 @@ pub(crate) fn own_choice(
 ) -> Option<Vec<ReminderDraft>> {
   match data.calendar_reminders.get(&reminder_choice_key(calendar, event)) {
     Some(stamped) if !stamped.is_removed => match stamped.value.note() {
-      CalendarReminderNote::Choice { rows: Some(rows), .. } => Some(rows),
+      CalendarReminderNote::Choice { rows: Some(rows), .. } => serde_json::from_value(rows).ok(),
       CalendarReminderNote::Choice { minutes, rows: None } => Some(
         minutes
           .into_iter()

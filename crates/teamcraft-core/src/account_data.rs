@@ -187,8 +187,9 @@ pub enum CalendarReminderNote {
   Choice {
     #[serde(default)]
     minutes: Vec<u32>,
+    /// `ReminderDraft`s of the calendar, as JSON (decoded by the calendar's code only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    rows: Option<Vec<teamcraft_client_api::calendar::reminder_draft::ReminderDraft>>,
+    rows: Option<serde_json::Value>,
   },
   /// The reminder of one occurrence was dismissed (or its task completed): withdrawn everywhere.
   Dismissed,

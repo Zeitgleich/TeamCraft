@@ -127,6 +127,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 pub use abandoned::SIGN_OUT_REVOKE_PATIENCE;
 pub use account::stored_account_data;
 pub use bug_reports::BugReportError;
+#[cfg(feature = "ui")]
 pub(crate) use calendar_meetings::meeting_join_urls;
 #[cfg(feature = "ui")]
 pub use calendar_meetings::{meeting_entry_id, meeting_occurrences, own_answer};
