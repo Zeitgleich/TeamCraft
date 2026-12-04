@@ -9,7 +9,10 @@
 //! channels' role logs, removing leavers) can be handed to the host: [`Upkeep::tick_shared`] leaves
 //! them out and [`Upkeep::run_member_rounds`] runs them. The web client does that, so their code
 //! loads with the signed-in app and a meeting guest's page never downloads it (docs/performance.md,
-//! "Web bundle size"). Every other shell calls [`Upkeep::tick`], which runs them in place.
+//! "Web bundle size"). The calendars' round is left to the host the same way
+//! ([`Upkeep::run_calendar_round`]): the web client runs it from the calendars' own module, which
+//! neither a guest's nor a member's first visit downloads. Every other shell calls [`Upkeep::tick`],
+//! which runs them in place.
 //!
 //! Nothing here asks the server on a timer while all is well (issue #252): account data is read
 //! once after each gateway connection (events in between may be lost) and whenever this device
@@ -89,6 +92,29 @@ pub struct Upkeep {
   /// When the local search index is brought up to date next ([`SEARCH_INDEX_PACE_MS`]).
   #[cfg(not(target_arch = "wasm32"))]
   next_search_index_ms: i64,
+  /// The gateway connection the calendars were read for (docs/calendar.md §11).
+  #[cfg(feature = "ui")]
+  maybe_calendar_connection: Option<u64>,
+  /// When reading the calendars last failed: not again before the interval.
+  #[cfg(feature = "ui")]
+  maybe_calendar_failed_ms: Option<i64>,
+  /// The gateway connection and meetings mark the calendar's meetings were read for
+  /// (docs/calendar.md §6.1): again on a new connection and after a `meeting_update`.
+  #[cfg(feature = "ui")]
+  maybe_calendar_meetings_read: Option<(Option<u64>, u64)>,
+  /// The gateway connection the published busy records were checked against the server for
+  /// (docs/calendar.md §6.3).
+  #[cfg(feature = "ui")]
+  maybe_busy_connection: Option<u64>,
+  /// The calendar mark and policy version the busy records were last published for.
+  #[cfg(feature = "ui")]
+  maybe_busy_published_for: Option<(u64, u64)>,
+  /// The gateway connection the e-mail reminder availability was asked on (docs/calendar.md §8.2).
+  #[cfg(feature = "ui")]
+  maybe_email_reminders_connection: Option<u64>,
+  /// What the e-mail reminders were last registered for (`Client::email_reminder_round_key`).
+  #[cfg(feature = "ui")]
+  maybe_email_reminders_for: Option<(u64, u64, String, i64)>,
   uploads: UploadMode,
 }
 
@@ -130,6 +156,20 @@ impl Upkeep {
       maybe_call_lines_failed_ms: None,
       #[cfg(not(target_arch = "wasm32"))]
       next_search_index_ms: i64::MIN,
+      #[cfg(feature = "ui")]
+      maybe_calendar_connection: None,
+      #[cfg(feature = "ui")]
+      maybe_calendar_failed_ms: None,
+      #[cfg(feature = "ui")]
+      maybe_calendar_meetings_read: None,
+      #[cfg(feature = "ui")]
+      maybe_busy_connection: None,
+      #[cfg(feature = "ui")]
+      maybe_busy_published_for: None,
+      #[cfg(feature = "ui")]
+      maybe_email_reminders_connection: None,
+      #[cfg(feature = "ui")]
+      maybe_email_reminders_for: None,
       uploads: UploadMode::Inline,
     }
   }
@@ -167,6 +207,21 @@ impl Upkeep {
       sign_workspace(client).await;
     }
     sign_and_remove(client).await
+  }
+
+  /// The calendars' round [`Self::tick_shared`] left out (docs/calendar.md §11), on the same
+  /// schedule as in [`Self::tick`]: the web client runs it from the calendars' own module
+  /// (`calendar_engine`), so neither a guest's nor a member's first visit downloads the calendar
+  /// code. Nothing on a meeting guest's device, which has no calendars. Returns whether the store
+  /// may have changed.
+  #[cfg(feature = "ui")]
+  pub async fn run_calendar_round<A: ServerApi, S: LocalStore>(&mut self, client: &mut Client<A, S>) -> bool {
+    if !runs_member_rounds(client) {
+      return false;
+    }
+    let now = client.now_ms();
+    let interval_ms = i64::try_from(self.interval.as_millis()).unwrap_or(i64::MAX);
+    Box::pin(self.tend_calendars(client, now, interval_ms)).await
   }
 
   /// Whether the workspace's signing waits for [`Self::run_member_rounds`].
@@ -254,6 +309,7 @@ impl Upkeep {
     {
       // On the heap: sealing catches groups up, too big a future for the frame of every tick's caller.
       is_changed |= Box::pin(self.tend_scheduled(client, now)).await;
+      is_changed |= Box::pin(R::tend_calendars(self, client, now, interval_ms)).await;
     }
     let is_flushed = match self.uploads {
       UploadMode::Inline => flush(client).await,
@@ -298,6 +354,144 @@ impl Upkeep {
         tracing::debug!(%error, "the call history was not read yet");
         false
       },
+    }
+  }
+
+  /// Keeps the calendars (docs/calendar.md §11): all of them read once per gateway connection,
+  /// in between only what a `calendar_update` event (or a membership change) marked stale, and the
+  /// calendar outbox sent while something in it is due. No request while nothing is stale or due.
+  #[cfg(feature = "ui")]
+  async fn tend_calendars<A: ServerApi, S: LocalStore>(
+    &mut self,
+    client: &mut Client<A, S>,
+    now: i64,
+    interval_ms: i64,
+  ) -> bool {
+    let has_failed_lately = self
+      .maybe_calendar_failed_ms
+      .is_some_and(|failed| now.abs_diff(failed) < interval_ms.unsigned_abs());
+    if has_failed_lately {
+      return false;
+    }
+    let maybe_connection = client.gateway_connections();
+    let is_new_connection = maybe_connection.is_some() && maybe_connection != self.maybe_calendar_connection;
+    // What the gateway's `calendar_update` events noted since the last round.
+    if let Err(error) = client.apply_queued_calendar_updates() {
+      tracing::debug!(%error, "calendar events not judged yet");
+    }
+    let is_stale = client.are_calendars_stale().unwrap_or(false);
+    let mut is_changed = false;
+    if is_new_connection || is_stale {
+      match client.sync_calendars(is_new_connection).await {
+        Ok(changed) => {
+          if is_new_connection {
+            self.maybe_calendar_connection = maybe_connection;
+          }
+          is_changed |= changed;
+        },
+        Err(error) => {
+          self.maybe_calendar_failed_ms = Some(now);
+          tracing::debug!(%error, "the calendars were not read yet");
+          return false;
+        },
+      }
+    }
+    // docs/calendar.md §6.1: the meetings without an entry, read again when they changed.
+    let meetings_mark = client.meetings_mark().unwrap_or(0);
+    let read_for = Some((maybe_connection, meetings_mark));
+    if maybe_connection.is_some() && self.maybe_calendar_meetings_read != read_for {
+      match client.sync_calendar_meetings().await {
+        Ok(changed) => {
+          self.maybe_calendar_meetings_read = read_for;
+          is_changed |= changed;
+          // docs/calendar.md §6.5: the space's joiners into the space-wide meetings' groups.
+          if let Err(error) = client.add_space_meeting_joiners().await {
+            tracing::debug!(%error, "space joiners wait for the next read of the meetings");
+          }
+        },
+        Err(error) => {
+          self.maybe_calendar_failed_ms = Some(now);
+          tracing::debug!(%error, "the calendar's meetings were not read yet");
+          return is_changed;
+        },
+      }
+    }
+    // docs/calendar.md §9.2: once a day, the entries the signed retention lets go join the outbox.
+    if let Err(error) = client.prune_expired_calendar_entries() {
+      tracing::debug!(%error, "calendar retention waits");
+    }
+    if client.has_due_calendar_writes().unwrap_or(false) {
+      match client.flush_calendar_outbox().await {
+        Ok(taken) => is_changed |= taken > 0,
+        Err(error) => tracing::debug!(%error, "calendar changes wait for the server"),
+      }
+    }
+    self.publish_busy_records(client, maybe_connection).await;
+    self.register_email_reminders(client, maybe_connection).await;
+    self.maybe_calendar_failed_ms = None;
+    is_changed
+  }
+
+  /// Publishes the busy records (docs/calendar.md §6.3) when the calendars or the policy changed
+  /// since the last round, and checks them against the server once per gateway connection. No
+  /// request while nothing changed; a failure tries again with the next round.
+  #[cfg(feature = "ui")]
+  async fn publish_busy_records<A: ServerApi, S: LocalStore>(
+    &mut self,
+    client: &mut Client<A, S>,
+    maybe_connection: Option<u64>,
+  ) {
+    if maybe_connection.is_none() {
+      return;
+    }
+    let is_full = maybe_connection != self.maybe_busy_connection;
+    let Ok(round) = client.busy_round_key() else {
+      return;
+    };
+    if !is_full && self.maybe_busy_published_for == Some(round) {
+      return;
+    }
+    match client.publish_busy_records(is_full).await {
+      Ok(_) => {
+        self.maybe_busy_connection = maybe_connection;
+        // Publishing may have given calendars their keys, which moves the mark once more.
+        self.maybe_busy_published_for = client.busy_round_key().ok();
+      },
+      Err(error) => tracing::debug!(%error, "busy records wait for the server"),
+    }
+  }
+
+  /// Registers the e-mail reminders with the server (docs/calendar.md §8.2): the availability is
+  /// asked once per gateway connection; the sets are registered when the calendars, the policy,
+  /// the answer or the day changed since the last round. No request while nothing changed; a
+  /// failure tries again with the next round.
+  #[cfg(feature = "ui")]
+  async fn register_email_reminders<A: ServerApi, S: LocalStore>(
+    &mut self,
+    client: &mut Client<A, S>,
+    maybe_connection: Option<u64>,
+  ) {
+    if maybe_connection.is_none() {
+      return;
+    }
+    if maybe_connection != self.maybe_email_reminders_connection {
+      match Box::pin(client.refresh_email_reminder_availability()).await {
+        Ok(_) => self.maybe_email_reminders_connection = maybe_connection,
+        Err(error) => {
+          tracing::debug!(%error, "e-mail reminder availability waits for the server");
+          return;
+        },
+      }
+    }
+    let Ok(round) = client.email_reminder_round_key() else {
+      return;
+    };
+    if self.maybe_email_reminders_for.as_ref() == Some(&round) {
+      return;
+    }
+    match Box::pin(client.sync_email_reminders()).await {
+      Ok(_) => self.maybe_email_reminders_for = client.email_reminder_round_key().ok(),
+      Err(error) => tracing::debug!(%error, "e-mail reminders wait for the server"),
     }
   }
 
@@ -503,6 +697,16 @@ trait MemberRounds {
     client: &mut Client<A, S>,
     round: MemberRound,
   ) -> impl Future<Output = bool>;
+
+  /// Keeps the calendars ([`Upkeep::tend_calendars`]); whether the store may have changed. Left to
+  /// the host, it runs in [`Upkeep::run_calendar_round`].
+  #[cfg(feature = "ui")]
+  fn tend_calendars<A: ServerApi, S: LocalStore>(
+    upkeep: &mut Upkeep,
+    client: &mut Client<A, S>,
+    now: i64,
+    interval_ms: i64,
+  ) -> impl Future<Output = bool>;
 }
 
 /// The rounds run in the tick ([`Upkeep::tick`]).
@@ -538,6 +742,16 @@ impl MemberRounds for InPlace {
       MemberRound::RolesAndLeavers => sign_and_remove(client).await,
     }
   }
+
+  #[cfg(feature = "ui")]
+  async fn tend_calendars<A: ServerApi, S: LocalStore>(
+    upkeep: &mut Upkeep,
+    client: &mut Client<A, S>,
+    now: i64,
+    interval_ms: i64,
+  ) -> bool {
+    upkeep.tend_calendars(client, now, interval_ms).await
+  }
 }
 
 impl MemberRounds for LeftToHost {
@@ -546,6 +760,16 @@ impl MemberRounds for LeftToHost {
   fn run<A: ServerApi, S: LocalStore>(
     _client: &mut Client<A, S>,
     _round: MemberRound,
+  ) -> impl Future<Output = bool> {
+    std::future::ready(false)
+  }
+
+  #[cfg(feature = "ui")]
+  fn tend_calendars<A: ServerApi, S: LocalStore>(
+    _upkeep: &mut Upkeep,
+    _client: &mut Client<A, S>,
+    _now: i64,
+    _interval_ms: i64,
   ) -> impl Future<Output = bool> {
     std::future::ready(false)
   }

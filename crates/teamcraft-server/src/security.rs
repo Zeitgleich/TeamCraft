@@ -21,6 +21,7 @@ use teamcraft_proto::{DeviceId, ScimClientId, UserId};
 
 use crate::auth::{DPOP_HEADER, note_nonce_header};
 use crate::config::RateLimitConfig;
+use crate::dav::DavChallenge;
 use crate::error::{ApiError, DpopProofRefusal};
 use crate::state::AppState;
 
@@ -28,6 +29,8 @@ use crate::state::AppState;
 const SWEEP_THRESHOLD: usize = 50_000;
 /// Routes whose path carries a meeting link's token.
 const MEETING_LINK_PREFIX: &str = "/api/v1/meetings/link/";
+/// Calendar subscribe links (docs/calendar.md §7.2): the path carries the secret.
+const CALENDAR_SUBSCRIBE_PREFIX: &str = teamcraft_proto::CALENDAR_SUBSCRIBE_PATH;
 const API_CSP: &str = "default-src 'none'; frame-ancestors 'none'";
 /// How long an address the import account authenticated from passes the per-address limit
 /// (admin.md §3.8); each of its requests renews it.
@@ -340,6 +343,9 @@ pub async fn guard(State(state): State<AppState>, request: Request, next: Next) 
   let path = request.uri().path().to_owned();
   let is_api = path.starts_with("/api/")
     || path.starts_with(teamcraft_proto::scim::SCIM_BASE_PATH)
+    || path == "/dav"
+    || path.starts_with(crate::dav::DAV_ROOT)
+    || path == "/.well-known/caldav"
     || path == "/healthz"
     || path == "/readyz";
   if !is_api {
@@ -373,9 +379,12 @@ pub async fn guard(State(state): State<AppState>, request: Request, next: Next) 
     Err(error) => error.into_response(),
   };
   // Unknown meeting link tokens answer 404; guessing them counts like a failed sign-in.
-  let is_guessed_link = response.status() == StatusCode::NOT_FOUND && path.starts_with(MEETING_LINK_PREFIX);
+  let is_guessed_link = response.status() == StatusCode::NOT_FOUND
+    && (path.starts_with(MEETING_LINK_PREFIX) || path.starts_with(CALENDAR_SUBSCRIBE_PREFIX));
+  // A CalDAV tool's first request carries no credentials and gets a challenge: not a failure.
   let is_failed_authentication = response.status() == StatusCode::UNAUTHORIZED
-    && response.extensions().get::<DpopProofRefusal>().is_none();
+    && response.extensions().get::<DpopProofRefusal>().is_none()
+    && response.extensions().get::<DavChallenge>().is_none();
   if is_failed_authentication || is_guessed_link {
     limits.record_auth_failure(&ip, Instant::now());
   }
@@ -391,6 +400,7 @@ fn is_unauthenticated_endpoint(path: &str) -> bool {
   path == "/api/v1/meetings/join"
     || path == "/api/v1/auth/backchannel-logout"
     || path.starts_with("/api/v1/shares/")
+    || path.starts_with(CALENDAR_SUBSCRIBE_PREFIX)
     || path == "/api/v1/push/web/subscription-change"
     || path == "/api/v1/auth/local/activate"
     || path == "/api/v1/auth/local/login"

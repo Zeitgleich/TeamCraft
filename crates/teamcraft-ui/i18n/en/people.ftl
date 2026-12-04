@@ -85,6 +85,7 @@ profile-open = Show the profile of { $name }
 profile-call = Call
 profile-email = E-mail
 profile-copy-email = Copy e-mail
+profile-show-calendar = Show calendar
 profile-email-copied = Copied
 profile-shared = In common
 profile-shared-spaces = Shared spaces
@@ -167,3 +168,6 @@ directory-resent = Sent again
 directory-revoke = Revoke
 directory-revoke-confirm = Revoke the invitation for { $email }? They won't join when they sign in.
 directory-resend-later = Sent a short while ago. You can send it again later.
+
+## Picking people for a calendar entry or a meeting
+calendar-everyone-in = Everyone in { $space }

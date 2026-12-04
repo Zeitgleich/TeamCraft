@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE calendars SET pruned_seq = GREATEST(pruned_seq, $2) WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "429b13fd9f7710ecf6c42309e444d1094d90a8ccda4cce4b0d0a8a0539b58e76"
+}

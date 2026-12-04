@@ -18,7 +18,7 @@ use common::*;
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use teamcraft_server::config::{MailTexts, MeetingsConfig};
-use teamcraft_server::testing::{FakeCalendar, FakeMailer, TestApp, TestUser};
+use teamcraft_server::testing::{FakeMailer, TestApp, TestUser};
 
 /// Operations that need no bearer token, and why.
 const PUBLIC: &[(&str, &str)] = &[
@@ -89,7 +89,7 @@ async fn start() -> Option<TestApp> {
   let config = MeetingsConfig {
     public_base_url: "https://chat.example.com".into(),
     organizer_fallback_address: "meetings@example.com".into(),
-    caldav: None,
+    maybe_legacy_caldav: None,
     max_invitees: 10,
     guest_token_secret: "0123456789abcdef0123456789abcdef".to_owned().into(),
     guest_grace_secs: 7200,
@@ -99,12 +99,7 @@ async fn start() -> Option<TestApp> {
     smtp: None,
     mail_texts: MailTexts::default(),
   };
-  TestApp::start_with_meetings(
-    &config,
-    Arc::new(FakeCalendar::default()),
-    Arc::new(FakeMailer::default()),
-  )
-  .await
+  TestApp::start_with_meetings(&config, Arc::new(FakeMailer::default())).await
 }
 
 async fn scene(app: &TestApp) -> Scene {

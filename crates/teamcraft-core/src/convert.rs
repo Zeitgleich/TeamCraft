@@ -2,7 +2,9 @@
 //! (crypto README: those switch to proto IDs later; the u64 encoding stays the same).
 
 use teamcraft_crypto::ids as crypto;
-use teamcraft_proto::{ClientMessageId, ConversationId, DeviceId, Id, MeetingId, Snowflake, SpaceId, UserId};
+use teamcraft_proto::{
+  CalendarId, ClientMessageId, ConversationId, DeviceId, Id, MeetingId, Snowflake, SpaceId, UserId,
+};
 
 use crate::error::CoreError;
 
@@ -24,6 +26,10 @@ pub(crate) fn space(id: SpaceId) -> crypto::SpaceId {
 
 pub(crate) fn meeting(id: MeetingId) -> crypto::MeetingId {
   crypto::MeetingId::new(raw(id))
+}
+
+pub(crate) fn calendar(id: CalendarId) -> crypto::CalendarId {
+  crypto::CalendarId::new(raw(id))
 }
 
 pub(crate) fn client_message(id: ClientMessageId) -> crypto::ClientMessageId {

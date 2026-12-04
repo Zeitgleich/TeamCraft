@@ -71,7 +71,9 @@ pub fn answer_during_sync(
       len,
     } => SyncReadAnswer::Messages(MessageWindow::read(backend, conversation, start, len)),
     SyncRead::Thread { conversation, thread } => SyncReadAnswer::Thread(backend.thread(conversation, thread)),
-    SyncRead::Query(query) => SyncReadAnswer::Query(query.answer(backend)),
+    // The calendars' queries are answered in their own module (teamcraft-ui `areas.rs`), after
+    // the sync: this code, which every page loads, references none of theirs.
+    SyncRead::Query(query) => SyncReadAnswer::Query(query.answer_general(backend).ok()?),
   })
 }
 
@@ -122,6 +124,17 @@ mod tests {
       answer_during_sync(query, &backend, StoredWorkspace::Known, None),
       Some(SyncReadAnswer::Query(ChatAnswer::Draft { .. }))
     ));
+  }
+
+  /// The calendars' queries are answered in their own module of the web app, after the sync.
+  #[test]
+  fn calendar_queries_wait_for_the_sync() {
+    let backend = MockBackend::new(NOW);
+    let query = SyncRead::Query(ChatQuery::CalendarTasks);
+    assert_eq!(
+      answer_during_sync(query, &backend, StoredWorkspace::Known, None),
+      None
+    );
   }
 
   #[test]

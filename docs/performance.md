@@ -3809,6 +3809,102 @@ without asking anybody for logs. On 2026-11-20 the module had reached 1.103 MB a
 pull request; the maintainer raised its budget by 1 MB to 2,100,000 B, and a guest's meeting, which
 includes it, by the same to 7,340,000 B (6,337,154 B then).
 
+#### The calendars' engine in a module of its own (#2543, 2026-12-03)
+
+The calendar (docs/calendar.md) put its core code into the browser's core (`engine`) and the
+chunks it shares with the signed-in app: the upkeep's calendar round (sync, opening and judging
+objects, retention), the calendar reads (`ChatQuery::answer` expanded recurrences with jiff and its
+zone database) and, through the data export's start, the stored calendars. A guest's meeting
+loads the engine, so it carried all of it: three budgets failed on the pull request.
+
+- **`calendar_engine`**, a split module (`areas.rs`) like the member parts: the calendar commands
+  (`CommandPart::Calendar`, `Client::run_calendar_part_command`), the calendar reads
+  (`ChatQuery::answer_calendar`; the engine answers the rest with `answer_general`, whose code names
+  none of them) and the upkeep's calendar round (`Upkeep::run_calendar_round`; `tick_shared` leaves
+  it out by type, as the member rounds). A member's page loads it after its start, when the
+  reminder planner or the upkeep first asks; a guest's page never does. Natively nothing changed.
+- **`calendar_update` events** are only noted by the gateway (`queue_calendar_update`, at most 256
+  calendars, past that the list is read again); the round judges them against the stored calendars.
+- **The data export** lists its calendars at its calendar stage, not when it starts in the engine.
+- A calendar query during a long sync waits for its end, as the reads before #247 did.
+
+Release `trunk build` in the e2e web image (`tests/e2e/web/build.sh`, Linux), gzip -9, the branch
+before and after, and `main` at the merge base 936a4691:
+
+| Download                                     | `main`       | Before       | After        |
+|----------------------------------------------|--------------|--------------|--------------|
+| A guest in a meeting (lobby, meeting, calls) | 6,862,252 B  | 7,276,758 B  | 6,934,367 B  |
+| Signed-in first visit                        | 6,001,775 B  | 6,449,906 B  | 6,071,958 B  |
+| Desktop page at its start (uncompressed)     | 11,626,439 B | 12,788,546 B | 11,792,040 B |
+| `calendar_engine` (when first used)          | –            | –            | 0.13 MB      |
+
+That left both web budgets above `main` (about 72 and 70 kB) and still failing. Compared function by
+function (the names maps of both builds), the rest was what the calendar added to types and
+checks every device runs, and wasm-split's chunk merging (`wasm_split_cli_support` `merge.rs`): its
+cost model gives every split the same load chance, so it merged small chunks that only
+`calendar_engine` and a member's dialogs (`workspace`, `settings`) share into chunks the engine
+imports. The second round, on the integrated calendar:
+
+- **Isolated splits** (crates/vendor/wasm_split_cli_support/VENDORED.md): `teamcraft-web-bundle`
+  names `calls`, `engine`, `guest` and `session`; a chunk merges only with one the same of them
+  need, and into the app only when all of them need it. A guest's meeting fetches more, smaller
+  files (61 instead of 47 wasm files, the signed-in pack 52 instead of 47 chunks).
+- **The calendar's texts** are a file of their own (`i18n/<language>-calendar-<hash>.ftl`,
+  `TextPart::Calendar`), fetched with the calendar's areas and before a reminder is worded; the
+  console's runtime settings' fields and errors (`settings-f-*`, `settings-error-*`, only the
+  console shows them) moved into the console's file.
+- **The account data** keeps reminder notes as their JSON (merging needs only the stamps), and a
+  `CalendarCommand` prints only its name.
+
+Release builds in the e2e web image, gzip -9, `main` at the merge base 936a4691 and the integrated
+calendar branch (cal/integrate with the first round) before and after:
+
+| Download                                     | `main`       | Before       | After        |
+|----------------------------------------------|--------------|--------------|--------------|
+| A guest in a meeting (lobby, meeting, calls) | 6,862,252 B  | 6,950,248 B  | 6,862,379 B  |
+| Signed-in first visit                        | 6,001,775 B  | 6,106,384 B  | 5,999,015 B  |
+| Desktop page at its start (uncompressed)     | 11,626,439 B | 11,856,639 B | 11,543,865 B |
+| The UI's texts, one language                 | 77,412 B     | 83,520 B     | 75,785 B     |
+
+Both visits are back at `main`'s size. In a guest's meeting the calendar still costs what every
+device's core checks: team calendar protection in MLS commits, calendar key rings in the key bag,
+the calendar fields of the account data and the workspace policy, the meetings' new fields and the
+new gateway events, about 55 kB of code before compression; merging less (above) pays for it.
+
+#### The calendar's last code out of first visits (#2543, 2026-12-04)
+
+The calendar's later work (editor, colleagues' calendars, flexible reminders) took both visits over
+their budgets again. Compared function by function against `main` (the names maps of both builds),
+most of it was three things every page linked:
+
+- **`ChatBackend::colleague_calendars`** was a default trait method: every backend's vtable carried
+  the colleagues' layout (`layout_day`) and with it jiff's time zone handling (its database, the
+  `strtime` formatter, its errors' `Debug`), about 60 kB of code before compression, in a guest's
+  meeting too. It is a function now, `colleagues::of_backend`, which only the calendar's view and
+  the phones' `colleague_calendars_json` call.
+- **`CalendarNav`** was made at the app's start and worked out today's date (jiff's time zone
+  database). The app provides an empty `CalendarNavSlot`; the calendar fills it when it first
+  opens, with the app's owner, so the view and the day still outlive the calendar's views.
+- **The reminder planner** (`calendar_reminders.rs`) is a split module of its own,
+  `calendar_reminders` (about 10 kB gzip). The signed-in app keeps the two marks' memos and hands
+  each turn (plan, change notices, a notification's action) to the module, which loads with the
+  first turn after sign-in: reminders fire while the calendar was never opened. A turn whose module
+  didn't load (offline before it was cached) waits for the next move of a mark.
+
+Release builds in the e2e web image, gzip -9, `main` 49f8aa17 and the calendar branch before and
+after:
+
+| Download                                     | `main`       | Before       | After        |
+|----------------------------------------------|--------------|--------------|--------------|
+| A guest in a meeting (lobby, meeting, calls) | 6,862,252 B  | 7,012,100 B  | 6,872,324 B  |
+| Signed-in first visit                        | 6,001,775 B  | 6,148,528 B  | 5,998,610 B  |
+| Desktop page at its start (uncompressed)     | 11,626,439 B | 11,987,452 B | 11,543,589 B |
+
+What the calendar still adds to a guest's meeting (about 10 kB) is no calendar feature but what
+every core reads and checks: the calendar fields of the wire types, the account data and the
+workspace policy, team calendar protection in MLS commits, calendar key rings in the key bag, and
+the derived `Clone`/`PartialEq` of the calendar's answers in the backends' vtables.
+
 #### The service worker's proofs without the `url` crate (#1462, 2026-11-27)
 
 What #1909 (below) left in the worker: `url` with `idna` and the ICU normalizer's data, about 95 kB

@@ -3,12 +3,13 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+use teamcraft_crypto::calendar::{CaldavPolicy, HeldCaldavPolicy};
 use teamcraft_crypto::channel_anchor::{Judged, Standing};
 use teamcraft_crypto::device_list::VerifiedDeviceList;
 use teamcraft_crypto::identity::{IdentityPublicKey, VerifiedDevice};
 use teamcraft_crypto::ids as crypto;
 use teamcraft_crypto::membership::{IdentityDirectory, MembershipAction, MembershipAuthority};
-use teamcraft_proto::{AdminSelfJoin, UserId};
+use teamcraft_proto::{AdminSelfJoin, CalendarCaldavPolicy, UserId};
 
 use crate::convert;
 use crate::records::PinnedIdentity;
@@ -59,6 +60,26 @@ pub(crate) struct WorkspaceAuthority {
   /// The version of the verified roster `admins` comes from, and whether it is fresh: what a
   /// workspace signer of a channel anchor is judged on (e2ee.md §4.6.5, check 4, D4).
   maybe_roster: Option<RosterStanding>,
+  /// In a space's members group (docs/calendar.md §5.2): the users the signed roster vouches for.
+  /// Only they get in, by themselves or added by a member; nobody else manages anybody.
+  maybe_vouched_in_space: Option<HashSet<crypto::UserId>>,
+  /// In a space-wide meeting's chat (docs/calendar.md §6.5): who may be added by anybody, and who
+  /// adds the others.
+  maybe_space_meeting: Option<SpaceMeetingAdds>,
+  /// The verified policy's `calendar_caldav`; `None` without one (docs/calendar.md §5.1).
+  maybe_calendar_caldav: Option<HeldCaldavPolicy>,
+  /// The admins' tenures this device recorded, to judge a signer as of an older roster version.
+  admin_tenures: Vec<TenureSpan>,
+  /// Whether the tenures go back to the start of the roster log.
+  is_tenure_history_complete: bool,
+}
+
+/// One admin tenure: from the roster version that began it to the one that ended it.
+#[derive(Clone, Copy, Debug)]
+struct TenureSpan {
+  user: crypto::UserId,
+  maybe_from_version: Option<u64>,
+  maybe_until_version: Option<u64>,
 }
 
 /// The verified roster behind [`WorkspaceAuthority`]'s admins.
@@ -167,7 +188,68 @@ impl WorkspaceAuthority {
       maybe_signed_channel_admins: None,
       is_before_v1_0_9: false,
       maybe_roster: None,
+      maybe_vouched_in_space: None,
+      maybe_space_meeting: None,
+      maybe_calendar_caldav: None,
+      admin_tenures: Vec::new(),
+      is_tenure_history_complete: false,
     }
+  }
+
+  /// The admin tenures the device recorded, so a team calendar's protection change is judged as of
+  /// the roster version it names (docs/calendar.md §5.1), also on a newer roster.
+  pub(crate) fn with_admin_tenures(mut self, history: &crate::workspace::AdminHistory) -> Self {
+    self.admin_tenures = history
+      .tenures
+      .iter()
+      .map(|tenure| TenureSpan {
+        user: convert::user(tenure.user_id),
+        maybe_from_version: tenure.maybe_from_version,
+        maybe_until_version: tenure.maybe_until.as_ref().map(|until| until.version),
+      })
+      .collect();
+    self.is_tenure_history_complete = history.is_complete;
+    self
+  }
+
+  /// A space's members group (docs/calendar.md §5.2): its members are the space's members who
+  /// aren't guests, and only the signed roster says who isn't one (e2ee.md §4.3). A user it
+  /// vouches for may add themselves or be added; anybody else is neither added nor manages.
+  pub(crate) fn for_space_members(mut self, vouched: impl IntoIterator<Item = UserId>) -> Self {
+    self.maybe_vouched_in_space = Some(vouched.into_iter().map(convert::user).collect());
+    self
+  }
+
+  /// For a space-wide meeting's chat (docs/calendar.md §6.5): joiners of the space are added by
+  /// the organizer's or a host's device, so an add is taken only of somebody `vouched` (the signed
+  /// roster's members), or by one of `letting_in` (the verified hosts and the organizer's signed
+  /// admitters, who let guests in from the lobby). An empty roster vouches for nobody and changes
+  /// nothing, as in [`Self::for_meeting_chat`].
+  pub(crate) fn for_space_meeting(
+    mut self,
+    vouched: impl IntoIterator<Item = UserId>,
+    letting_in: impl IntoIterator<Item = UserId>,
+  ) -> Self {
+    let vouched: HashSet<crypto::UserId> = vouched.into_iter().map(convert::user).collect();
+    if !vouched.is_empty() {
+      self.maybe_space_meeting = Some(SpaceMeetingAdds {
+        vouched,
+        letting_in: letting_in.into_iter().map(convert::user).collect(),
+      });
+    }
+    self
+  }
+
+  /// The verified policy's rule for making calendars readable by the server, which team calendar
+  /// protection commits are held to. A value this version doesn't know allows nothing.
+  /// `version`: the verified policy's version, which protection changes name (crypto review 2,
+  /// point 3); 0 while no policy is verified, which holds none.
+  pub(crate) fn with_calendar_caldav(mut self, policy: &CalendarCaldavPolicy, version: u64) -> Self {
+    self.maybe_calendar_caldav = (version > 0).then(|| HeldCaldavPolicy {
+      version,
+      policy: caldav_policy(policy),
+    });
+    self
   }
 
   /// The verified roster the admins come from. Without one, nobody is a workspace signer of an
@@ -235,6 +317,16 @@ impl MembershipAuthority for WorkspaceAuthority {
     _conversation_id: crypto::ConversationId,
     action: &MembershipAction,
   ) -> bool {
+    if let Some(vouched) = &self.maybe_vouched_in_space {
+      return space_members_may(vouched, &self.admins, actor, action);
+    }
+    if let Some(adds) = &self.maybe_space_meeting
+      && let MembershipAction::AddUser { user_id, .. } = *action
+      && !adds.vouched.contains(&user_id)
+      && !adds.letting_in.contains(&actor)
+    {
+      return false;
+    }
     let is_unvouched = self
       .maybe_vouched_in_meeting
       .as_ref()
@@ -293,6 +385,112 @@ impl MembershipAuthority for WorkspaceAuthority {
       (false, Judged::AsNamed) => Standing::Unknown,
     }
   }
+
+  /// Space admins aren't signed facts (e2ee.md §4.6, "Moderators, members, space admins …"): only
+  /// a workspace owner or admin of the fresh verified roster counts as one for a team calendar's
+  /// protection (docs/calendar.md §5.1), so the server can't make anybody one.
+  ///
+  /// Judged as of `roster_version`, the one the change names: on that roster by the admins it
+  /// lists, on a newer one by the tenures recorded (an admin demoted since still counts for what
+  /// they signed before), never on an older one (`Unknown`: read the roster first).
+  /// Any member the signed roster vouches for may make a group calendar readable (docs/calendar.md
+  /// §5.1): judged on the roster the change names or a newer one. On a newer one a member it still
+  /// vouches for counts; one it doesn't may have been vouched for at the named version, which this
+  /// device can't tell (`Unknown`: it asks to be added back rather than fork).
+  fn calendar_member(
+    &self,
+    user_id: crypto::UserId,
+    _scope: teamcraft_crypto::calendar::CalendarScope,
+    roster_version: u64,
+  ) -> Standing {
+    let (Some(roster), Some(vouched)) = (
+      self.maybe_roster.filter(|roster| roster.is_fresh),
+      &self.maybe_vouched_in_space,
+    ) else {
+      return Standing::Unknown;
+    };
+    if roster_version > roster.version {
+      return Standing::Unknown;
+    }
+    match (vouched.contains(&user_id), roster_version == roster.version) {
+      (true, _) => Standing::Confirmed,
+      (false, true) => Standing::Refused,
+      (false, false) => Standing::Unknown,
+    }
+  }
+
+  fn calendar_admin(
+    &self,
+    user_id: crypto::UserId,
+    _scope: teamcraft_crypto::calendar::CalendarScope,
+    roster_version: u64,
+  ) -> Standing {
+    let Some(roster) = self.maybe_roster.filter(|roster| roster.is_fresh) else {
+      return Standing::Unknown;
+    };
+    if roster_version > roster.version {
+      return Standing::Unknown;
+    }
+    if roster_version == roster.version {
+      return if self.admins.contains(&user_id) {
+        Standing::Confirmed
+      } else {
+        Standing::Refused
+      };
+    }
+    let was_admin_then = self.admin_tenures.iter().any(|tenure| {
+      tenure.user == user_id
+        && tenure
+          .maybe_from_version
+          .is_none_or(|from| from <= roster_version)
+        && tenure
+          .maybe_until_version
+          .is_none_or(|until| roster_version < until)
+    });
+    match (was_admin_then, self.is_tenure_history_complete) {
+      (true, _) => Standing::Confirmed,
+      (false, true) => Standing::Refused,
+      (false, false) => Standing::Unknown,
+    }
+  }
+
+  fn calendar_caldav(&self) -> Option<HeldCaldavPolicy> {
+    self.maybe_calendar_caldav
+  }
+}
+
+/// The signed policy's `calendar_caldav` as the crypto layer judges it; a value this version
+/// doesn't know allows nothing.
+pub(crate) fn caldav_policy(policy: &CalendarCaldavPolicy) -> CaldavPolicy {
+  match policy {
+    CalendarCaldavPolicy::Allowed => CaldavPolicy::Allowed,
+    CalendarCaldavPolicy::TeamCalendarsOnly => CaldavPolicy::TeamCalendarsOnly,
+    CalendarCaldavPolicy::Forbidden | CalendarCaldavPolicy::Unknown(_) => CaldavPolicy::Forbidden,
+  }
+}
+
+/// The add rule of a space-wide meeting's chat ([`WorkspaceAuthority::for_space_meeting`]).
+struct SpaceMeetingAdds {
+  vouched: HashSet<crypto::UserId>,
+  letting_in: HashSet<crypto::UserId>,
+}
+
+/// A change in a space's members group: anybody vouched for joins or is added (never a guest), a
+/// member leaves on their own, and workspace owners and admins remove leavers and guests
+/// (docs/calendar.md §9.3). Nobody else removes anybody: the server's word that someone left the
+/// space is a hint.
+fn space_members_may(
+  vouched: &HashSet<crypto::UserId>,
+  admins: &HashSet<crypto::UserId>,
+  actor: crypto::UserId,
+  action: &MembershipAction,
+) -> bool {
+  match *action {
+    MembershipAction::AddUser { user_id, .. } => vouched.contains(&actor) && vouched.contains(&user_id),
+    MembershipAction::RemoveUser { user_id } | MembershipAction::RemoveDevice { user_id, .. } => {
+      user_id == actor || admins.contains(&actor)
+    },
+  }
 }
 
 impl WorkspaceAuthority {
@@ -329,6 +527,85 @@ mod tests {
   use teamcraft_proto::{Id, Snowflake};
 
   use super::*;
+
+  /// docs/calendar.md §5.1 (follow-up of crypto review 2): a team calendar's protection change is
+  /// judged as of the roster version it names, so an admin demoted since counts for what they
+  /// signed before on a device holding the newer roster, and a newer version than held is unknown.
+  #[test]
+  fn a_space_admin_is_judged_as_of_the_roster_version_named() {
+    use crate::workspace::{AdminHistory, AdminTenure, TenureEnd};
+    let current = UserId::from_snowflake(Snowflake::new(1).unwrap());
+    let demoted = UserId::from_snowflake(Snowflake::new(2).unwrap());
+    let space = crypto::SpaceId::new(9);
+    let tenure = |user: UserId, from: u64, maybe_until: Option<u64>| AdminTenure {
+      user_id: user,
+      identity_key: teamcraft_proto::Base64Bytes::new(vec![0; 32]),
+      is_owner: false,
+      maybe_from_ms: None,
+      maybe_from_version: Some(from),
+      maybe_until: maybe_until.map(|version| TenureEnd {
+        version,
+        maybe_at_ms: None,
+      }),
+    };
+    let history = AdminHistory {
+      is_complete: true,
+      tenures: vec![tenure(current, 1, None), tenure(demoted, 1, Some(5))],
+      ..AdminHistory::default()
+    };
+    let authority = WorkspaceAuthority::new(Vec::new(), [current], AdminSelfJoin::Visible)
+      .with_roster(RosterStanding {
+        version: 5,
+        is_fresh: true,
+      })
+      .with_admin_tenures(&history);
+    let (current, demoted) = (convert::user(current), convert::user(demoted));
+    assert_eq!(
+      authority.calendar_admin(
+        demoted,
+        teamcraft_crypto::calendar::CalendarScope::Space { space_id: space },
+        4
+      ),
+      Standing::Confirmed
+    );
+    assert_eq!(
+      authority.calendar_admin(
+        demoted,
+        teamcraft_crypto::calendar::CalendarScope::Space { space_id: space },
+        5
+      ),
+      Standing::Refused
+    );
+    assert_eq!(
+      authority.calendar_admin(
+        current,
+        teamcraft_crypto::calendar::CalendarScope::Space { space_id: space },
+        5
+      ),
+      Standing::Confirmed
+    );
+    assert_eq!(
+      authority.calendar_admin(
+        current,
+        teamcraft_crypto::calendar::CalendarScope::Space { space_id: space },
+        6
+      ),
+      Standing::Unknown
+    );
+    let partial = AdminHistory {
+      is_complete: false,
+      ..history
+    };
+    let authority = authority.with_admin_tenures(&partial);
+    assert_eq!(
+      authority.calendar_admin(
+        crypto::UserId::new(3),
+        teamcraft_crypto::calendar::CalendarScope::Space { space_id: space },
+        4
+      ),
+      Standing::Unknown
+    );
+  }
 
   /// e2ee.md §4.6.5, check 4 and D4: a workspace signer of an anchor is an admin of a fresh roster
   /// at least as new as the one named; nothing is known without a roster.
@@ -610,6 +887,45 @@ mod tests {
     assert!(!authority.is_authorized(user(gus), conversation, &add(crypto::UserId::new(77))));
     assert!(authority.is_authorized(user(gus), conversation, &remove(user(gus))));
     assert!(authority.is_authorized(user(organizer), conversation, &remove(user(carol))));
+  }
+
+  /// docs/calendar.md §6.5: in a space-wide meeting's chat a member adds only somebody the signed
+  /// roster vouches for (a joiner of the space); a host or admitter also lets a guest in from the
+  /// lobby. Without a roster the ordinary meeting rule stays.
+  #[test]
+  fn space_meeting_adds_only_vouched_joiners_unless_a_host_lets_in() {
+    let (organizer, carol, joiner, stranger, host) = (admin(1), admin(2), admin(3), admin(4), admin(5));
+    let conversation = crypto::ConversationId::new(9);
+    let user = convert::user;
+    let authority = WorkspaceAuthority::new(
+      [organizer, carol, host].map(user),
+      Vec::<UserId>::new(),
+      AdminSelfJoin::Visible,
+    )
+    .for_space_meeting([organizer, carol, joiner, host], [organizer, host])
+    .for_meeting_chat([organizer, carol, joiner, host]);
+
+    assert!(authority.is_authorized(user(carol), conversation, &add(user(joiner))));
+    assert!(authority.is_authorized(user(organizer), conversation, &add(user(joiner))));
+    assert!(!authority.is_authorized(user(carol), conversation, &add(user(stranger))));
+    assert!(authority.is_authorized(user(host), conversation, &add(user(stranger))));
+    assert!(authority.is_authorized(user(organizer), conversation, &add(user(stranger))));
+    assert!(
+      authority.is_authorized(
+        user(carol),
+        conversation,
+        &MembershipAction::RemoveUser { user_id: user(carol) }
+      ),
+      "removals keep the meeting rule"
+    );
+
+    let without_roster = WorkspaceAuthority::new(
+      [organizer, carol].map(user),
+      Vec::<UserId>::new(),
+      AdminSelfJoin::Visible,
+    )
+    .for_space_meeting(Vec::<UserId>::new(), [organizer]);
+    assert!(without_roster.is_authorized(user(carol), conversation, &add(user(stranger))));
   }
 
   /// A roster admin with the ID `id`.

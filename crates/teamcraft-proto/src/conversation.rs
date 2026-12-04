@@ -8,6 +8,12 @@ wire_enum! {
     Channel => "channel",
     /// The chat of a meeting; created with the meeting, outside spaces.
     Meeting => "meeting",
+    /// A space's one encryption group of its members who aren't guests, shared by its team
+    /// calendars (docs/calendar.md §5.2, e2ee.md §4.15). Never shown as a chat.
+    SpaceMembers => "space_members",
+    /// The workspace's one encryption group of its members who aren't guests, shared by its
+    /// whole-team calendars (docs/calendar.md §4.2a). Never shown as a chat; in no space.
+    WorkspaceMembers => "workspace_members",
   }
 }
 
@@ -43,6 +49,14 @@ mod tests {
     assert_eq!(
       serde_json::to_string(&ConversationKind::Channel).unwrap(),
       "\"channel\""
+    );
+    assert_eq!(
+      serde_json::to_string(&ConversationKind::SpaceMembers).unwrap(),
+      "\"space_members\""
+    );
+    assert_eq!(
+      serde_json::to_string(&ConversationKind::WorkspaceMembers).unwrap(),
+      "\"workspace_members\""
     );
   }
 

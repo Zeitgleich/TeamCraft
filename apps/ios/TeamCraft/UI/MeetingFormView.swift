@@ -60,15 +60,12 @@ func endOfDayMs(_ date: Date, calendar: Calendar = .current) -> Int64 {
   return Int64(next.timeIntervalSince1970 * 1000) - 1000
 }
 
-/// Schedules a meeting (`maybeMeeting` nil) or changes the user's own, with what desktop's dialog
-/// has: title, description, start, length, invited people and e-mail addresses, co-hosts, the
-/// notetaker, the repeat rule and the lobby. The checks are the core's (`meetingFormProblems`).
-/// Errors show at their field once a save was refused and the first one is scrolled to and focused
-/// (forms.md); a failure the server answered stays above the fields with the form as it is.
+/// Schedules a meeting (`maybeMeeting` nil) or changes the user's own. The one editor of events,
+/// tasks and meetings (docs/calendar.md §10.2) opens in its meeting form: title, description,
+/// start and end, invited people and e-mail addresses, co-hosts, the notetaker, the repeat rule
+/// and the lobby, saved as the meeting record of docs/meetings.md. The checks are the core's
+/// (`meetingFormProblems`).
 struct MeetingFormView: View {
-  @Environment(AppModel.self) private var model
-  @Environment(\.dismiss) private var dismiss
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   let account: Account
   let maybeMeeting: Meeting?
   /// A new meeting is listed in this space (its meetings tab).
@@ -77,110 +74,36 @@ struct MeetingFormView: View {
   /// A new meeting was scheduled: the caller hands out its link once this sheet is gone.
   var onCreated: (SavedMeeting) -> Void = { _ in }
 
-  @State private var maybeForm: MeetingForm?
-  @State private var maybeSavedStartMs: Int64?
-  @State private var isSavedSeries = false
-  @State private var maybeNotetaker: String?
+  var body: some View {
+    CalendarEditorView(
+      account: account, target: maybeMeeting.map(EditorTarget.editMeeting) ?? .newMeeting(spaceId: maybeSpaceId),
+      store: nil, onMeetingSaved: onSaved, onMeetingCreated: onCreated)
+  }
+}
+
+/// The meeting form's own rows inside the editor: the people (notetaker, members through the one
+/// people picker, co-hosts, e-mail invitees) and the repeat rule with holidays. Errors sit at
+/// their fields once a save was refused (forms.md).
+struct MeetingRows: View {
+  let account: Account
+  @Binding var form: MeetingForm
+  let problems: [MeetingFormProblem]
+  let isSaving: Bool
+  let maybeNotetaker: String?
   /// Names of the people invited, for the co-hosts.
-  @State private var names: [String: String] = [:]
+  let names: [String: String]
+  var focused: FocusState<MeetingField?>.Binding
+
   @State private var externalEmail = ""
   @State private var externalName = ""
-  @State private var isSaving = false
-  @State private var wasRefused = false
-  @State private var maybeFailure: AppFailure?
-  @FocusState private var focused: MeetingField?
 
   var body: some View {
-    NavigationStack {
-      Group {
-        if let form = Binding($maybeForm) {
-          ScrollViewReader { proxy in
-            fields(form, proxy: proxy)
-          }
-        } else {
-          ProgressView("loading")
-        }
-      }
-      .navigationTitle(maybeMeeting == nil ? "meeting_form_title_new" : "meeting_form_title_edit")
-      .navigationBarTitleDisplayMode(.inline)
-      .toolbar {
-        ToolbarItem(placement: .cancellationAction) {
-          Button("cancel") { dismiss() }.disabled(isSaving)
-        }
-      }
+    let binding = $form
+    peopleSection(binding)
+    if !form.inviteeUserIds.isEmpty {
+      coHostsSection(binding)
     }
-    .interactiveDismissDisabled(isSaving)
-    .task { await load() }
-  }
-
-  @ViewBuilder
-  private func fields(_ form: Binding<MeetingForm>, proxy: ScrollViewProxy) -> some View {
-    let problems =
-      wasRefused ? meetingFormProblems(form: form.wrappedValue, nowMs: nowMs, maybeSavedStartMs: maybeSavedStartMs) : []
-    Form {
-      if let maybeFailure {
-        Section {
-          Label { Text(maybeFailure.message) } icon: { Image(systemName: "exclamationmark.triangle.fill") }
-            .foregroundStyle(Theme.danger)
-        }
-      }
-      if isSavedSeries {
-        Section { Text("meeting_form_series_hint").foregroundStyle(Theme.textMuted) }
-      }
-      Section {
-        TextField("meeting_form_name", text: form.title)
-          .focused($focused, equals: .title)
-          .accessibilityHint(errorHint(problems, .title))
-          .id(MeetingField.title)
-        fieldError(problems, .title)
-        TextField("meeting_form_description", text: form.description, axis: .vertical)
-          .lineLimit(2...6)
-      }
-      Section {
-        DatePicker(
-          "meeting_form_start",
-          selection: Binding(get: { form.wrappedValue.startDate }, set: { form.wrappedValue = form.wrappedValue.starting(at: $0) }),
-          displayedComponents: [.date, .hourAndMinute]
-        )
-        .accessibilityHint(errorHint(problems, .start))
-        .id(MeetingField.start)
-        fieldError(problems, .start)
-        Picker("meeting_form_duration", selection: form.durationMinutes) {
-          ForEach(Array(Set(meetingLengths + [form.wrappedValue.durationMinutes])).sorted(), id: \.self) { minutes in
-            Text("meeting_form_minutes \(Int(minutes))").tag(minutes)
-          }
-        }
-        .accessibilityHint(errorHint(problems, .length))
-        .id(MeetingField.length)
-        fieldError(problems, .length)
-      }
-      peopleSection(form)
-      if !form.wrappedValue.inviteeUserIds.isEmpty {
-        coHostsSection(form)
-      }
-      externalsSection(form, problems: problems)
-      repeatSection(form, problems: problems)
-      Section {
-        Toggle("meeting_form_lobby", isOn: form.hasLobby)
-      }
-      Section {
-        Button {
-          save(proxy: proxy)
-        } label: {
-          HStack {
-            Spacer()
-            if isSaving {
-              ProgressView()
-            } else {
-              Text(maybeMeeting == nil ? "meeting_form_submit" : "meeting_form_save").bold()
-            }
-            Spacer()
-          }
-        }
-        .disabled(isSaving)
-      }
-    }
-    .disabled(isSaving)
+    externalsSection(binding, problems: problems)
   }
 
   @ViewBuilder
@@ -269,7 +192,7 @@ struct MeetingFormView: View {
         .textContentType(.emailAddress)
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
-        .focused($focused, equals: .externals)
+        .focused(focused, equals: .externals)
         .accessibilityHint(errorHint(problems, .externals))
         .id(MeetingField.externals)
       HStack {
@@ -286,12 +209,38 @@ struct MeetingFormView: View {
         .disabled(externalEmail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
       }
       fieldError(problems, .externals)
+      // docs/meetings.md, "Invitations from your own mail".
+      Toggle("meeting_send_myself", isOn: form.sendsInvitationsMyself)
     } header: {
       Text("meeting_form_external")
+    } footer: {
+      Text("meeting_send_myself_hint")
     }
   }
 
-  /// How the meeting repeats: every N days, weeks or months, on which days, and until when.
+  @ViewBuilder
+  private func fieldError(_ problems: [MeetingFormProblem], _ field: MeetingField) -> some View {
+    if let problem = problems.first(where: { $0.field == field }) {
+      Text(problem.text).font(.app(.footnote)).foregroundStyle(Theme.danger)
+    }
+  }
+
+  /// VoiceOver reads a field's error with the field.
+  private func errorHint(_ problems: [MeetingFormProblem], _ field: MeetingField) -> Text {
+    problems.first(where: { $0.field == field }).map { Text($0.text) } ?? Text(verbatim: "")
+  }
+}
+
+/// How a meeting repeats: every N days, weeks or months, on which days, holidays, and until when.
+struct MeetingRepeatSection: View {
+  @Binding var form: MeetingForm
+  let problems: [MeetingFormProblem]
+  let isSavedSeries: Bool
+
+  var body: some View {
+    repeatSection($form, problems: problems)
+  }
+
   @ViewBuilder
   private func repeatSection(_ form: Binding<MeetingForm>, problems: [MeetingFormProblem]) -> some View {
     let repeatForm = form.wrappedValue.repeatRule
@@ -387,68 +336,8 @@ struct MeetingFormView: View {
     }
   }
 
-  /// VoiceOver reads a field's error with the field.
   private func errorHint(_ problems: [MeetingFormProblem], _ field: MeetingField) -> Text {
     problems.first(where: { $0.field == field }).map { Text($0.text) } ?? Text(verbatim: "")
-  }
-
-  private var nowMs: Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
-
-  private func load() async {
-    guard maybeForm == nil else { return }
-    maybeNotetaker = await model.meetingNotetaker()
-    if let people = await model.searchPeople("") {
-      names = Dictionary(people.map { ($0.id, $0.displayName) }, uniquingKeysWith: { first, _ in first })
-    }
-    guard let meeting = maybeMeeting else {
-      let form = newMeetingForm(nowMs: nowMs, utcOffsetMinutes: Int32(TimeZone.current.secondsFromGMT() / 60))
-      maybeForm = form.starting(at: form.startDate)
-      return
-    }
-    do {
-      let edit = try await model.meetingEditForm(meetingId: meeting.id)
-      maybeSavedStartMs = edit.form.startsAtMs
-      isSavedSeries = edit.isRepeating
-      // The core doesn't know the time zone: the offset is set here, for the saved start.
-      maybeForm = edit.form.starting(at: edit.form.startDate)
-    } catch {
-      maybeFailure = AppFailure(CoreFailure(error))
-    }
-  }
-
-  private func save(proxy: ScrollViewProxy) {
-    guard let form = maybeForm, !isSaving else { return }
-    let problems = meetingFormProblems(form: form, nowMs: nowMs, maybeSavedStartMs: maybeSavedStartMs)
-    if let first = problems.map(\.field).min() {
-      wasRefused = true
-      scrollToMiddle(first, in: proxy, reduceMotion: reduceMotion)
-      if first == .title || first == .externals { focused = first }
-      return
-    }
-    isSaving = true
-    maybeFailure = nil
-    Task {
-      defer { isSaving = false }
-      do {
-        let outcome: MeetingSave
-        if let meeting = maybeMeeting {
-          outcome = try await model.saveMeetingEdit(meetingId: meeting.id, form: form)
-        } else {
-          outcome = try await model.scheduleMeeting(form, spaceId: maybeSpaceId)
-        }
-        switch outcome {
-        case .saved(let saved):
-          await onSaved()
-          dismiss()
-          if maybeMeeting == nil { onCreated(saved) }
-        case .refused:
-          wasRefused = true
-        }
-      } catch {
-        // The form stays as it is, with its request key: a retry schedules the meeting once.
-        maybeFailure = AppFailure(CoreFailure(error))
-      }
-    }
   }
 }
 

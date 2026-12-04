@@ -12,12 +12,15 @@ mod announcements;
 mod attachments;
 mod auth;
 mod brand;
+mod calendars;
 mod calls;
 mod conversations;
 mod custom_emoji;
 mod devices;
 mod directory;
 mod e2ee;
+mod email_reminders;
+mod free_busy;
 mod health;
 mod import;
 mod meetings;
@@ -52,6 +55,7 @@ use crate::web;
 
 pub fn router(state: AppState) -> Router {
   Router::from(routes())
+    .merge(crate::dav::routes())
     .fallback_service(web::router(&state.settings.get().web))
     .layer(DefaultBodyLimit::max(
       state.settings.get().security.max_request_body_bytes,
@@ -111,7 +115,7 @@ async fn trace_request(request: axum::extract::Request, next: middleware::Next) 
 /// The request path as logs show it: meeting link tokens (`/meeting/<token>`, the knock route)
 /// are left out, and so is the query (#987 review).
 pub(crate) fn logged_path(path: &str) -> String {
-  for prefix in ["/meeting/", "/api/v1/meetings/link/"] {
+  for prefix in ["/meeting/", "/api/v1/meetings/link/", "/dav/subscribe/"] {
     if let Some(rest) = path.strip_prefix(prefix) {
       let tail = rest.split_once('/').map_or("", |(_, tail)| tail);
       return if tail.is_empty() {
@@ -136,12 +140,15 @@ pub(crate) fn routes() -> OpenApiRouter<AppState> {
     .merge(attachments::routes())
     .merge(auth::routes())
     .merge(brand::routes())
+    .merge(calendars::routes())
     .merge(calls::routes())
     .merge(conversations::routes())
     .merge(custom_emoji::routes())
     .merge(sticker_packs::routes())
     .merge(devices::routes())
     .merge(directory::routes())
+    .merge(free_busy::routes())
+    .merge(email_reminders::routes())
     .merge(e2ee::routes())
     .merge(health::routes())
     .merge(import::routes())
@@ -176,6 +183,10 @@ mod tests {
     assert_eq!(
       logged_path("/api/v1/meetings/7/lobby"),
       "/api/v1/meetings/7/lobby"
+    );
+    assert_eq!(
+      logged_path("/dav/subscribe/tcs_secret"),
+      "/dav/subscribe/[redacted]"
     );
   }
 }

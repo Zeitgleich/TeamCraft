@@ -221,6 +221,7 @@ fn labels(i18n: I18n) -> DataExportLabels {
       "data-export-index-made-on",
       &[("date", &format_date(now_ms(), locale))],
     ),
+    default_calendar_name: i18n.t("data-export-default-calendar"),
   }
 }
 
@@ -250,6 +251,7 @@ fn status_line(status: &DataExportStatus) -> &'static str {
       Some(DataExportPhase::History) => "data-export-phase-history",
       Some(DataExportPhase::Messages) => "data-export-phase-messages",
       Some(DataExportPhase::Files) => "data-export-phase-files",
+      Some(DataExportPhase::Calendars) => "data-export-phase-calendars",
       Some(DataExportPhase::Finishing) => "data-export-phase-finishing",
     },
     DataExportStatus::Waiting { .. } => "data-export-waiting",
@@ -289,6 +291,7 @@ mod tests {
       status_line(&running(DataExportPhase::History)),
       status_line(&running(DataExportPhase::Messages)),
       status_line(&running(DataExportPhase::Files)),
+      status_line(&running(DataExportPhase::Calendars)),
       status_line(&running(DataExportPhase::Finishing)),
       status_line(&DataExportStatus::Waiting {
         progress,

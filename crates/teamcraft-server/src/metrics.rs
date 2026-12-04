@@ -65,8 +65,8 @@ pub struct MetricsConfig {
 pub enum BackgroundJob {
   DatabaseCheck,
   EmailDigest,
+  EmailReminders,
   GuestExpiry,
-  HolidayResync,
   KeyPackagePruning,
   OidcSync,
   PartitionMaintenance,
@@ -153,8 +153,8 @@ impl BackgroundJob {
   const ALL: [Self; 11] = [
     Self::DatabaseCheck,
     Self::EmailDigest,
+    Self::EmailReminders,
     Self::GuestExpiry,
-    Self::HolidayResync,
     Self::KeyPackagePruning,
     Self::OidcSync,
     Self::PartitionMaintenance,
@@ -168,8 +168,8 @@ impl BackgroundJob {
     match self {
       Self::DatabaseCheck => "database_check",
       Self::EmailDigest => "email_digest",
+      Self::EmailReminders => "email_reminders",
       Self::GuestExpiry => "guest_expiry",
-      Self::HolidayResync => "holiday_resync",
       Self::KeyPackagePruning => "key_package_pruning",
       Self::OidcSync => "oidc_sync",
       Self::PartitionMaintenance => "partition_maintenance",
@@ -512,7 +512,8 @@ pub fn route_class(path: &str) -> &'static str {
     "device-links" | "devices" | "push" => "devices",
     "org-recovery" | "role-evidence" => "e2ee",
     "gateway" | "rendezvous" => "gateway",
-    "meetings" => "meetings",
+    // Calendars hold the meetings' events (docs/calendar.md §6.1): one class for both.
+    "calendars" | "free-busy" | "meetings" => "meetings",
     "brand" | "client-compatibility" | "crash-reports" | "openapi.json" | "server-info" => "public",
     "guests" | "spaces" => "spaces",
     "sync" => "sync",
@@ -921,7 +922,6 @@ mod tests {
             "database",
             "disk_space",
             "holiday_feed",
-            "holiday_resync",
             "identity_provider",
             "media_server",
             "media_udp_ipv4",
@@ -950,8 +950,8 @@ mod tests {
           BTreeSet::from([
             "database_check",
             "email_digest",
+            "email_reminders",
             "guest_expiry",
-            "holiday_resync",
             "key_package_pruning",
             "meeting_notices",
             "oidc_sync",

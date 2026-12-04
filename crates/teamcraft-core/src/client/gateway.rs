@@ -755,9 +755,16 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         }
         Ok(())
       },
-      GatewayEvent::SpaceUpdate { .. }
-      | GatewayEvent::SpaceMemberAdd { .. }
-      | GatewayEvent::SpaceMemberRemove { .. } => self.refresh_spaces().await,
+      GatewayEvent::SpaceUpdate { .. } => self.refresh_spaces().await,
+      GatewayEvent::SpaceMemberAdd { .. } | GatewayEvent::SpaceMemberRemove { .. } => {
+        // Team calendars come and go with the space (docs/calendar.md §4.2), and a joiner goes into
+        // the groups of the space-wide meetings this device hosts with the next read of the
+        // meetings (§6.5).
+        #[cfg(feature = "ui")]
+        self.note_calendar_list_stale()?;
+        read_state::update_marks(&self.store, |marks| marks.meetings += 1)?;
+        self.refresh_spaces().await
+      },
       GatewayEvent::WorkspaceUpdate { kind, .. } => {
         // After a handover the new owner has the policy to sign under the new roster, and the previous
         // owner could otherwise still sign one naming an older roster (A7).
@@ -870,6 +877,15 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       },
       #[cfg(not(feature = "ui"))]
       GatewayEvent::ScheduledMessagesUpdate => Ok(()),
+      // Read by the upkeep (docs/calendar.md §11), so a burst of events costs one read.
+      #[cfg(feature = "ui")]
+      GatewayEvent::CalendarUpdate {
+        calendar_id,
+        sync_token,
+        version,
+      } => self.queue_calendar_update(calendar_id, &sync_token, version),
+      #[cfg(not(feature = "ui"))]
+      GatewayEvent::CalendarUpdate { .. } => Ok(()),
       // The UI (the admin console's) reads the health itself; the mark tells it to now.
       GatewayEvent::HealthAlertUpdate => {
         read_state::update_marks(&self.store, |marks| marks.health_alerts += 1)

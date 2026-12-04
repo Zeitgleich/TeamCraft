@@ -2703,11 +2703,15 @@ never by the server's member list:
     announced as a guest). That is the price of links that work from an e-mail the server sends
     anyway; the codes and the lobby are the controls (the lobby is on by default in the schedule
     dialog).
-  - *Removal.* A guest's session ends when the guest leaves (`POST /meetings/{id}/leave`), is
-    turned away, or the meeting's access ends: the server then deactivates the guest and reports
-    the removal (`membership_remove`, `device_remove`). The sweep that ends sessions of guests whose
-    meeting is over or cancelled runs on the server at least every ten minutes and acts at `ends_at`
-    plus `guest_grace_secs`, so no guest stays a member on the server. Clients still sign removals
+  - *Removal.* A guest's session ends when the guest leaves (`POST /meetings/{id}/leave`, also by
+    hanging up), is turned away, the meeting's call ends, the guest stays away (neither in the
+    call nor connected) longer than `guest_reconnect_secs`, or the meeting's access ends: the
+    server then deactivates the guest and reports the removal (`membership_remove`,
+    `device_remove`); docs/meetings.md, "Guests in the browser", step 5. The sweep that ends
+    sessions of absent guests and of guests whose meeting is over or cancelled runs on the server
+    at least every minute and acts at `ends_at` plus `guest_grace_secs` at the latest, so no guest
+    stays a member on the server. Only the server's timing changed: members' devices commit the
+    removal on the same report as before. Clients still sign removals
     themselves (§3): a report is only a hint. Every online device of a group member that sees
     `membership_remove` for a user it knows as a guest of that meeting (admitted by a host's
     device, which is recorded in the group's signed adds as the guest's add) commits the signed
@@ -5871,6 +5875,195 @@ the picture shows the fallback text.
 older version of a pack (renamed or removed stickers again) or a deleted pack's last one, all of it
 signed by an admin of the roster at the time; a server withholding an admin's demotion lets them
 save packs until the roster moves on.
+
+### 4.15 Calendars (issue #2546)
+
+**Status: crypto and groups implemented** (`teamcraft-crypto`'s `calendar` module, `mls` for the
+protection commits, `teamcraft-core`'s `client/space_members.rs`); storage, sync and the apps follow
+(#2547 and later). The design and its decisions are [docs/calendar.md](calendar.md) §5; this section is
+what the code does.
+
+**Keys.** A personal calendar has its own key ring (`CalendarKeyRing`) in the key bag (plaintext
+version 3 adds the calendars' rings next to the conversations'; versions 1 and 2 still open). A rotation
+adds a key and re-seals nothing; new objects and edits use the current key. All team calendars of a
+space are sealed with the current content key of the space's one **members group**: a conversation of
+kind `space_members` whose MLS group is anchored (§4.6.5) with kind `space_members { space_id }`, its
+properties naming the space and an empty name. Such a group never turns strict and is never renamed or
+moved.
+
+**Objects.** An event, task or occurrence override is padded to a size bucket (a length prefix and zeros
+inside the AEAD: powers of two from 256 bytes up to 16 KiB, then steps of 16 KiB) and sealed with
+XChaCha20-Poly1305 under a random 192-bit nonce. The associated data (label
+`TeamCraft-v1 calendar object`) binds the calendar, the event ID, the occurrence key of an override,
+the entry kind (event or task; none for a deletion), live or deleted, the revision the write was based
+on, the protection (`encrypted`) and the protection counter the writer saw, the content key ID and the
+group epoch (team calendars only), and the writing user and device. The writing device signs
+`len(aad) ‖ aad ‖ nonce ‖ ciphertext` (label `TeamCraft-v1 calendar object signature`). A deletion is
+the same envelope in the deleted state with an empty body: a signed tombstone.
+
+- *Which revision is bound.* The server numbers a write after it is sealed, so the envelope binds the
+  revision the write was based on (the request's `base_revision`). Along one object's history it only
+  grows; a device keeps the highest it accepted per object and refuses a lower one (`check_revision`),
+  also a live object served again after its tombstone. The server's revision must be above it.
+- *Occurrence keys.* An override is stored under its event with an opaque key: base64url of
+  HMAC-SHA256 under the series' own secret over the calendar, the event and the `RECURRENCE-ID`
+  (label `TeamCraft-v1 calendar occurrence key`). The secret is random per series and sealed inside
+  the series object, so it survives key rotations and every reader of the series has it. The override
+  carries its `RECURRENCE-ID` sealed; opening checks it derives to the key the server filed it under,
+  so an override can't be moved to another event or occurrence. A removed member who kept a series'
+  secret can only test whether a guessed occurrence of an event it could already read has an override.
+  The secret never rotates: a removed member who kept it can still map future override keys of series
+  it knew to their dates (which occurrences were changed), never read them.
+- *Sync position.* Besides the base revision the envelope binds how far the writer had synced the
+  calendar (its sync token's change number, never below the base). A write's position is the later of
+  the two; for a new object (base 0) it is the only sign of when it was written. The server's revision
+  must be above it.
+- *Writers* (`judge_team_writer`, review 2 of #2544). The key must have been the group's key in the
+  epoch the object claims (the epochs the reading device recorded for it), and the writer's device a
+  member then (the epochs it noted from the commits it verified): else the object is refused. A write
+  at or after the first position sealed under a later key was made after its key was replaced: refused
+  from a device removed since, marked `StaleKey` from anybody else. An object this device first sees
+  only after the writer's removal is at most `StaleKey`, whatever position it claims. A writer this
+  device never saw in the group (one who left before it joined), or a key whose epochs it doesn't
+  know, makes the object `UnverifiableAuthor`: shown with "author no longer verifiable", never
+  dropped, as the signature still proves which device wrote it. A key the reading device already
+  held when it joined (shared with the history) may be older than the join, so it counts from epoch
+  0, or a joiner refused everything written in the group's first epochs; but only the key that was
+  the group's current key at the join (the first current key the device took: the members' bundle,
+  its rejoin's or external commit's epoch key, the founding key; recorded with the key history)
+  counts on after the join, up to the next key. Every other key it had at the join was replaced
+  before and counts only for epochs before the join. Personal calendars
+  (`judge_personal_writer`): a device on the owner's signed device list; an unlisted one is refused, a
+  revoked one follows the same rules as a removed member's.
+
+**Protection.** A personal calendar's switch is a record one of the owner's devices signs (label
+`TeamCraft-v1 calendar protection switch`): calendar, owner, protection, counter, signing time. Devices
+keep the highest counter they saw and refuse a lower one, and the same counter with the other
+protection. A team calendar's protection is a group context extension of the members group, type
+**`0xF7C2`** (after `0xF7C0` and `0xF7C1`): the sorted list of the space's calendars with their
+protection and counter, required of every leaf of a members group. Only a commit with one group context
+extensions proposal changes it, carrying a signed change (`TCCP` and the change in the authenticated
+data; label `TeamCraft-v1 calendar protection change`) for the next counter, signed for an epoch at most
+32 before, naming the workspace policy version the signer judged by, the roster version the signer
+held and the signer's clock (shown only). Members accept a switch to `server_readable` from any member
+of the group the roster vouches for as no guest at that version (calendar.md §5.1, product decision):
+on that roster, or on a newer one that still vouches for them; a newer one that doesn't can't tell, so
+the device asks to be added back instead of refusing (no fork). A switch back to `encrypted` takes a
+workspace owner or admin of the verified roster at that version (space admins are no signed facts,
+§4.6; judged on that roster, or on a newer one by the admin tenures the device recorded, so an admin
+demoted a moment ago counts for what they signed before on every member alike), or the member the
+context names as having made it readable. The context entry keeps that member and the signed time while
+readable, so every member shows who made it readable and when; a member holding an older roster reads
+it first. And, for `server_readable`, the policy allows it: judged by a member holding exactly that
+version; one holding an older one (or none) reads the policy first; one holding a newer one takes the
+signer's judgement, since what goes to the server follows the policy in force anyway. Switching back to
+`encrypted` needs no policy. A real refusal leaves the device in its epoch. The app reads the roster and
+the policy before it processes such a commit (`calendar_protection_change_of`): a member that still
+can't judge it gets `CalendarRosterNeeded` / `CalendarPolicyNeeded`, not a refusal, and asks to be added
+back like a strict channel's member that can't judge (§4.6.2), since the commit can't be processed
+twice. Plaintext goes to the server only while the context says `server_readable` **and** the policy in
+force allows it.
+
+**Whole-team calendars** (calendar.md §4.2a). Kind `workspace`, sealed and signed exactly like team
+calendars, in the instance's one members group: a conversation of kind `workspace_members` without a
+space, anchored as `AnchorKind::WorkspaceMembers`. Its members are the workspace's non-guest members;
+joiners self-add with full history and are committed only for users the signed roster vouches for,
+leavers and new guests are removed by owners' and admins' devices in the leaver run. A calendar's
+anchor names the scope (`Space(space)` or `Workspace`) instead of only a space; for `Workspace` the
+reader requires its signer to be an owner or admin of the verified roster (the roster carries
+workspace roles). Protection changes in that group follow the team rules
+(workspace owner or admin, policy).
+
+**Edit rule** (calendar.md §4.2b, D6). The anchor also carries the calendar's edit rule (`everyone` or
+`creator_and_admins`), so changing it is a signed re-anchoring. Every entry names its creator inside the
+sealed, signed payload; under `creator_and_admins` a reader refuses a revision whose writer is neither
+that creator nor an owner or admin of its verified roster, and one that changes the creator it first
+saw.
+
+**Who confirms a switch** (calendar.md §5.1). Only the device that makes it; the others apply it with
+a quiet line in the calendar (`CalendarView.protection_notice`: the new state and, for a team calendar,
+the signer of the commit). A team calendar follows its epoch. A device applies a personal switch by
+itself when the record carries the next counter and verifies against one of the owner's listed
+devices; a lower counter stays refused. The highest counter and its state also go into the account
+data (`calendar_protections`, merged by the higher counter), so they travel in the key bag of the
+device-linking transfer: a linked device starts from the true latest state, device to device, and
+refuses an older record the server serves. A device restored from a backup without another device
+(`restored_without_link`, recorded at enrollment) only has a key bag the server handed out, possibly an
+older one: the first time it sees a personal calendar readable it asks once
+(`server_readable_unconfirmed`) and uploads no plaintext until the user keeps it readable.
+
+**Membership.** The server makes the group on first need (`PUT /spaces/{id}/members-group`, also when
+a team calendar is created) with every member of the space who isn't a guest, and keeps its list so by
+a trigger on the space's members; the device whose request made it founds the encryption group. The
+others join with a self-add asking for the full history; members commit it only for users the signed
+roster vouches for (owners, admins, and people whose provider account the owners' apps noted, §3.1.4),
+so a guest never gets in, and a member whose account isn't noted yet waits for it. Removals: a
+workspace owner's or admin's device signs them for leavers (the leaver run lists the members groups
+too) and when it removes someone from the space or makes them a guest; a member leaves on their own.
+When somebody else (a space admin) takes a person out of the space or makes them a guest, the server
+drops their membership and tells the group; every workspace owner's or admin's device in the group
+removes them by itself once two fresh member lists agree (the leftover check of §4.6), and lists them as
+"removal pending" until then.
+
+**Space-wide meetings** (docs/calendar.md §6.5). A meeting that invites everyone in a space is an
+ordinary meeting with its own chat (founded by the organizer's device like any meeting chat), never
+the members group. The server refuses it from an organizer who isn't a member of the space or is its
+guest. Member devices show it only while the signed roster vouches for the organizer and (where the
+device is in the members group) the organizer is a member of that group. The organizer's or a host's
+device adds the space's joiners to the chat's group only when the signed roster vouches for them (and,
+where it holds the members group, they are in it), never on the server's list alone; every member
+device takes an add commit in such a chat only of somebody the roster vouches for, unless a verified
+host or a signed admitter lets a guest in from the lobby. Somebody removed from the space or made its
+guest is taken off the chat's list on the server, and every workspace owner's or admin's device in
+the group removes them once two fresh member lists agree, as in the members group. So an outsider
+can't pull a space into a group they control, and no guest gets in as one of the space.
+
+**Founding and re-founding.** The device whose request made the members group founds it and publishes
+its group information at once; the server keeps the first group information of epoch 0. A member
+device that finds the group on the server with no group information and no commit (its maker crashed
+before founding) founds it the same way on its next sync; a device whose own group lost (another's
+information came first) drops it and asks to be let into the first. So there is never a second group.
+
+**Team calendar anchor and personal names.** The device that creates a team calendar signs an anchor
+right after the server made it (it names the calendar's ID): the calendar, its space, its members group,
+the hash of its name and a version, raised with every rename (label `TeamCraft-v1 team calendar
+anchor`, name hash `TeamCraft-v1 team calendar name`). Members keep a team calendar only while its
+anchor verifies against what the server lists, is signed by a member the roster vouches for, and isn't
+below the version they saw: the server can't invent a team calendar, move it to another space or group,
+or rename it. A creation whose anchor didn't go up (a crash) is anchored by the creator's device later.
+A personal calendar is created with an empty plain name; its name and colour are then sealed under its
+own ring (label `TeamCraft-v1 calendar details`, padded like objects, bound to the calendar), so the
+server never reads them. Only once the owner shares the calendar with other apps (switched to
+server-readable, calendar.md §7.2) does their device also send its name in plain (`dav_name`) for the
+calendar apps; it is dropped with the switch back to encrypted. The sealed details carry a version, raised with every change and bound with
+the writing device in the associated data, and that device's signature (`TeamCraft-v1 calendar details
+signature`): devices take them only from a device of the owner's signed device list (a removed device
+that kept the ring key can't rename the calendar) and never at a lower version than they showed (the
+server can't roll a rename back).
+
+**Own removals.** A device notes the epochs of the devices its own commits added or removed as it does
+for others' commits, so the remover refuses a removed member's late write too.
+
+**Residual risks.** A fresh device can't detect a hidden object or an old revision served first (as for
+messages). A space admin who isn't a workspace admin can't switch a team calendar's protection. After
+their removals or demotions the person keeps getting the group's new keys until a workspace owner's or
+admin's device in the group has seen two member lists without them: in a space with none online, until
+one comes. The server's word that somebody left can make those devices remove them (availability, not
+access): they come back by self-add once the server lists them again. A team calendar's anchor proves
+a vouched member created or renamed it in that space; that the member was a space admin stays the
+server's word.
+
+**E-mail reminders (docs/calendar.md §8.2).** An e-mail reminder is sent by the server, because the
+user's devices may all be off. For an entry of an end-to-end encrypted calendar the user's device
+therefore registers, per reminder and occurrence, the send time and a minimal plain text: the
+entry's title, start and end (or the days), place, the calendar's name as the user sees it, the
+join link of a meeting, the user's time zone and app language. The server learns exactly that, for
+the entries the user chose an e-mail reminder for and for the next occurrences only (30 days ahead,
+at most 10 per entry), plus which calendar and event ID it belongs to; the recipient is always the
+account's own address. Nothing else of the entry (description, invitees, other reminders) leaves the
+device. App reminders stay device-local. The editor says so in one quiet line when "E-mail" is chosen
+on an encrypted calendar. The signed policy `calendar_email_reminders` turns the feature off for a
+workspace; the server then drops every waiting registration and refuses new ones.
 
 ## 5. Adding a device (Threema/WhatsApp style)
 

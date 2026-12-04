@@ -184,13 +184,15 @@ pub enum RailEntry {
   Activity,
   /// Files (#1510): every file the user can see; the sidebar holds its filters and scopes.
   Files,
+  /// The calendar (docs/calendar.md §10.1): the sidebar lists the calendars.
+  Calendar,
 }
 
 impl RailEntry {
   /// A place of its own beside Chats and the spaces (Activity, Files): going there remembers where
   /// the user came from, and going back restores it.
   pub fn is_destination(self) -> bool {
-    matches!(self, Self::Activity | Self::Files)
+    matches!(self, Self::Activity | Self::Files | Self::Calendar)
   }
 }
 
@@ -224,6 +226,8 @@ pub enum MainView {
   Calls,
   /// Scheduled and instant meetings (signed-in builds).
   Meetings,
+  /// The calendar's views (docs/calendar.md §10.1).
+  Calendar,
   /// People and user groups.
   Directory,
   /// First steps for an empty workspace or space: create a space or channel, invite colleagues.
@@ -324,6 +328,13 @@ pub enum Overlay {
   ReportProblem,
   /// The accounts on this computer: switch, add, remove (desktop, #214).
   Accounts,
+  /// The calendar's event editor; what it edits is the calendar area's (`calendar_view.rs`), which
+  /// draws it.
+  CalendarEditor,
+  /// "Connect a calendar app" for every calendar, or for one ("Use in another app…").
+  CalendarConnect(Option<teamcraft_proto::CalendarId>),
+  /// "Open a colleague's calendar" (docs/calendar.md §6.3).
+  CalendarColleagues,
 }
 
 /// The sections of the settings dialog (PLAN.md §4 and §5, issue #327).
@@ -381,6 +392,12 @@ pub struct AppState {
   before_destination: StoredValue<Option<Place>>,
   /// The filter of the Files view (#1510): its sidebar and, on phones, its header set it.
   pub files_kind: RwSignal<FileKind>,
+  /// A calendar entry to open in the calendar's editor (a reminder's "Open"): the calendar area
+  /// takes it once it shows.
+  pub calendar_focus: RwSignal<Option<teamcraft_client_api::calendar::view::EntryRef>>,
+  /// "Schedule a meeting" from elsewhere (the Meetings page): the calendar opens its editor for a
+  /// new meeting, the one way meetings are made (docs/calendar.md §6.1).
+  pub calendar_new_meeting: RwSignal<bool>,
   /// Whose files the Files view lists: everything, or one space's (#1510).
   pub files_scope: RwSignal<FileScope>,
   /// The video playing inside its message row; one at a time (#483).
@@ -515,7 +532,14 @@ fn compact_depth_for(view: MainView, panel: SidePanel) -> CompactDepth {
     CompactPane::Panel => CompactDepth::Panel,
     CompactPane::List => CompactDepth::TopLevel,
     // Files is a tab of the bottom navigation (#1510), its list the page itself.
-    CompactPane::Main if matches!(view, MainView::GettingStarted | MainView::Files) => CompactDepth::TopLevel,
+    CompactPane::Main
+      if matches!(
+        view,
+        MainView::GettingStarted | MainView::Files | MainView::Calendar
+      ) =>
+    {
+      CompactDepth::TopLevel
+    },
     CompactPane::Main => CompactDepth::Page,
   }
 }
@@ -547,6 +571,8 @@ impl AppState {
       activity_filter: RwSignal::new(ActivityFilter::default()),
       before_destination: StoredValue::new(None),
       files_kind: RwSignal::new(FileKind::All),
+      calendar_focus: RwSignal::new(None),
+      calendar_new_meeting: RwSignal::new(false),
       files_scope: RwSignal::new(FileScope::Everything),
       active_inline_video: RwSignal::new(None),
       audio: AudioPlayer::new(),
@@ -832,6 +858,8 @@ impl AppState {
       | MainView::Files
       | MainView::Calls
       | MainView::Directory => true,
+      // The calendar's sidebar is its own; the space's channel comes back.
+      MainView::Calendar => false,
       // Activity's main column is its own; the space's channel comes back.
       MainView::Activity => false,
       MainView::Admin(_) | MainView::GettingStarted | MainView::Home | MainView::Space => false,
@@ -908,7 +936,7 @@ impl AppState {
         self.open_conversation(id)
       },
       // A conversation that is gone meanwhile: the place opens as it would anyway.
-      MainView::Conversation(_) | MainView::Activity | MainView::Files => return false,
+      MainView::Conversation(_) | MainView::Activity | MainView::Files | MainView::Calendar => return false,
       view => {
         self.view.set(view);
         self.panel.set(SidePanel::Closed);
@@ -1159,6 +1187,7 @@ impl AppState {
       MainView::Admin(_)
       | MainView::Search
       | MainView::Meetings
+      | MainView::Calendar
       | MainView::Saved
       | MainView::Scheduled
       | MainView::Drafts
@@ -1995,6 +2024,24 @@ impl AppState {
     self.overlay.set(Overlay::None);
   }
 
+  /// The calendar as a place (docs/calendar.md §10.1): its calendar list takes the sidebar's
+  /// place, its views the main column. The place the user came from stays for going back.
+  /// Opens the calendar with its editor for a new meeting (docs/calendar.md §6.1).
+  pub fn schedule_meeting(&self) {
+    self.open_calendar();
+    self.calendar_new_meeting.set(true);
+  }
+
+  pub fn open_calendar(&self) {
+    self.remember_place_before_destination();
+    self.rail.set(RailEntry::Calendar);
+    self.view.set(MainView::Calendar);
+    self.panel.set(SidePanel::Closed);
+    if self.overlay.get_untracked() != Overlay::CalendarEditor {
+      self.overlay.set(Overlay::None);
+    }
+  }
+
   /// Activity as a place (#752): its list takes the sidebar's place, like Chats or a space; the
   /// main column waits for an entry. The place the user came from stays as it was for going back.
   pub fn open_activity(&self) {
@@ -2258,6 +2305,7 @@ impl AppState {
       MainView::Activity => Route::Activity,
       MainView::Calls => Route::Calls,
       MainView::Meetings => Route::Meetings,
+      MainView::Calendar => Route::Calendar,
       MainView::Directory => Route::People,
       MainView::Home => Route::Home,
       MainView::Space => Route::Space(self.space.get()),
@@ -2482,6 +2530,7 @@ impl AppState {
       Route::Scheduled => self.open_scheduled(),
       Route::Drafts => self.open_drafts(),
       Route::Files => self.open_files(),
+      Route::Calendar => self.open_calendar(),
       Route::Search => self.open_search(None),
       Route::Settings(page) => self.show_settings(page),
       Route::Admin(section) => {
@@ -2865,6 +2914,7 @@ mod tests {
         Route::Scheduled,
         Route::Drafts,
         Route::Files,
+        Route::Calendar,
         Route::Search,
         Route::Settings(SettingsPage::Section(SettingsTab::Security)),
         Route::Admin(AdminSection::Users),

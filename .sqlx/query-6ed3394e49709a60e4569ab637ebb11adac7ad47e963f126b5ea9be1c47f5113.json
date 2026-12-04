@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(DISTINCT source) AS \"sources!\", count(*) AS \"records!\"\n         FROM busy_records WHERE user_id = $1 AND source <> $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "sources!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "records!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "6ed3394e49709a60e4569ab637ebb11adac7ad47e963f126b5ea9be1c47f5113"
+}

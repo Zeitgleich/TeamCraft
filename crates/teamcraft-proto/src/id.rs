@@ -200,6 +200,14 @@ define_id!(
   ScheduledMessageId
 );
 define_id!(
+  /// A personal or team calendar (docs/calendar.md §4).
+  CalendarId
+);
+define_id!(
+  /// An app password or subscribe link of a user for CalDAV access (docs/calendar.md §7.2).
+  CalendarAccessId
+);
+define_id!(
   /// A pending invitation.
   InviteId
 );

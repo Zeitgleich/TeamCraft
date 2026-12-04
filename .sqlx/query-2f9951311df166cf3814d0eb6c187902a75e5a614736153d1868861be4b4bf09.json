@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO calendar_email_reminders AS r\n           (user_id, calendar_id, event_id, reminder_key, fire_at, ends_at, content, next_attempt_at,\n            created_at, updated_at)\n         SELECT $1, $2, $3, n.key, n.fire_at, n.ends_at, n.content::jsonb, n.fire_at, $8, $8\n         FROM UNNEST($4::text[], $5::timestamptz[], $6::timestamptz[], $7::text[])\n           AS n (key, fire_at, ends_at, content)\n         ON CONFLICT (user_id, calendar_id, event_id, reminder_key) DO UPDATE SET\n           state = CASE WHEN (r.fire_at = EXCLUDED.fire_at AND r.ends_at = EXCLUDED.ends_at\n                              AND r.content = EXCLUDED.content)\n                          OR (r.state = 'sent' AND EXCLUDED.fire_at <= $8)\n                     THEN r.state ELSE 'pending' END,\n           attempts = CASE WHEN (r.fire_at = EXCLUDED.fire_at AND r.ends_at = EXCLUDED.ends_at\n                                 AND r.content = EXCLUDED.content)\n                             OR (r.state = 'sent' AND EXCLUDED.fire_at <= $8)\n                        THEN r.attempts ELSE 0 END,\n           next_attempt_at = CASE WHEN (r.fire_at = EXCLUDED.fire_at AND r.ends_at = EXCLUDED.ends_at\n                                        AND r.content = EXCLUDED.content)\n                                    OR (r.state = 'sent' AND EXCLUDED.fire_at <= $8)\n                               THEN r.next_attempt_at ELSE EXCLUDED.fire_at END,\n           sent_at = CASE WHEN (r.fire_at = EXCLUDED.fire_at AND r.ends_at = EXCLUDED.ends_at\n                                AND r.content = EXCLUDED.content)\n                            OR (r.state = 'sent' AND EXCLUDED.fire_at <= $8)\n                       THEN r.sent_at END,\n           updated_at = CASE WHEN r.fire_at = EXCLUDED.fire_at AND r.ends_at = EXCLUDED.ends_at\n                                  AND r.content = EXCLUDED.content\n                          THEN r.updated_at ELSE $8 END,\n           fire_at = EXCLUDED.fire_at,\n           ends_at = EXCLUDED.ends_at,\n           content = EXCLUDED.content",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Bytea",
+        "TextArray",
+        "TimestamptzArray",
+        "TimestamptzArray",
+        "TextArray",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2f9951311df166cf3814d0eb6c187902a75e5a614736153d1868861be4b4bf09"
+}

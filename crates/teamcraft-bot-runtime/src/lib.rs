@@ -18,8 +18,9 @@ pub mod gateway;
 pub mod health;
 #[cfg(feature = "test-support")]
 pub mod test_call;
-pub mod texts;
 pub mod tickets;
+
+pub use teamcraft_ops::texts;
 
 /// Now as Unix milliseconds; 0 before 1970, the maximum past `i64`.
 pub fn unix_ms() -> i64 {

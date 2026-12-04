@@ -41,3 +41,37 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       .map_err(|error| MlsError::from(error).into())
   }
 }
+
+#[cfg(feature = "ui")]
+impl<A: ServerApi, S: LocalStore> Client<A, S> {
+  /// A personal calendar's details sealed under this account's ring of it but signed by `signer`,
+  /// any device: what a removed device that kept the ring key (or a modified client) could upload.
+  pub fn seal_calendar_details_as(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    details_json: &[u8],
+    version: u64,
+    signer: &teamcraft_crypto::identity::DeviceKeyPair,
+  ) -> Result<teamcraft_proto::CalendarDetails, CoreError> {
+    let ring = self
+      .account
+      .key_bag
+      .calendar_ring(crate::convert::calendar(calendar))
+      .ok_or(CoreError::InvalidRequest("no ring for the calendar".into()))?;
+    let sealed = teamcraft_crypto::calendar::seal_calendar_details(
+      ring,
+      details_json,
+      version,
+      signer,
+      &mut rand_core::OsRng,
+    )
+    .map_err(MlsError::from)?;
+    Ok(teamcraft_proto::CalendarDetails::Sealed(
+      teamcraft_proto::SealedCalendarPayload {
+        content_key_id: teamcraft_proto::Base64Bytes::new(sealed.content_key_id.as_bytes().to_vec()),
+        maybe_mls_epoch: None,
+        ciphertext: teamcraft_proto::Base64Bytes::new(sealed.envelope),
+      },
+    ))
+  }
+}

@@ -22,7 +22,7 @@ use teamcraft_server::runtime::brand_mail::{BrandServerView, BrandTransport};
 use teamcraft_server::runtime::mail_status::MailStatus;
 use teamcraft_server::services::{brand_mail, email_digest, guests};
 use teamcraft_server::state::Settings;
-use teamcraft_server::testing::{FakeCalendar, FakeMailer, TestApp, TestUser};
+use teamcraft_server::testing::{FakeMailer, TestApp, TestUser};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 
@@ -528,7 +528,7 @@ mod every_kind_of_mail {
     MeetingsConfig {
       public_base_url: "https://chat.example.com".into(),
       organizer_fallback_address: "meetings@example.com".into(),
-      caldav: None,
+      maybe_legacy_caldav: None,
       max_invitees: 10,
       guest_token_secret: SECRET.to_owned().into(),
       guest_grace_secs: 7200,
@@ -615,7 +615,6 @@ mod every_kind_of_mail {
     let instance = Arc::new(FakeMailer::default());
     let app = app!(TestApp::start_with_meetings_and_settings(
       &meetings(),
-      Arc::new(FakeCalendar::default()),
       instance.clone(),
       serve_brands,
     ));

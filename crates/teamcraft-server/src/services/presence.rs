@@ -9,7 +9,6 @@ use teamcraft_proto::{
   SetPresenceResponse, UpdatePrivacyRequest, UserId, UserPresence,
 };
 use time::OffsetDateTime;
-use tracing::warn;
 
 use super::access::is_guest;
 use super::convert::{offset_date_time, unix_millis};
@@ -86,7 +85,8 @@ async fn status_of(
   Ok(maybe_derived)
 }
 
-/// "In a call" beats "in a meeting"; a meeting known to TeamCraft beats a busy period of the calendar.
+/// "In a call" beats "in a meeting": a meeting record, else a busy time the user's apps published
+/// from their calendars (docs/calendar.md §6.3); the later end of both is shown.
 async fn derived_status(
   state: &AppState,
   user: UserId,
@@ -100,7 +100,10 @@ async fn derived_status(
     return Ok(Some(derived(PresenceActivity::InCall, None)));
   }
   let maybe_meeting_end = state.database.users_in_meeting(&[user], now).await?.remove(&user);
-  let maybe_end = maybe_meeting_end.or_else(|| state.hub.busy_until(user, now));
+  let maybe_busy_end = super::free_busy::users_busy_at(state, &[user], now)
+    .await?
+    .remove(&user);
+  let maybe_end = maybe_meeting_end.max(maybe_busy_end);
   Ok(maybe_end.map(|end| derived(PresenceActivity::InMeeting, Some(end))))
 }
 
@@ -123,50 +126,13 @@ pub async fn demote_idle_devices(state: &AppState, cutoff: tokio::time::Instant)
   Ok(users.len())
 }
 
-/// Re-evaluates the derived statuses of everybody online; with `polls_calendar` the calendar
-/// server is asked first who is busy. Returns how many users were looked at.
-pub async fn refresh_derived_statuses(
-  state: &AppState,
-  now: OffsetDateTime,
-  polls_calendar: bool,
-) -> Result<usize, ApiError> {
+/// Re-evaluates the derived statuses of everybody online. Returns how many users were looked at.
+pub async fn refresh_derived_statuses(state: &AppState) -> Result<usize, ApiError> {
   let users = state.hub.online_users();
-  if polls_calendar {
-    poll_calendar(state, &users, now).await;
-  }
   for user in &users {
     refresh_presence(state, *user).await?;
   }
   Ok(users.len())
-}
-
-/// Asks the calendar server when the given users are busy. A failure only means the old answers stay.
-async fn poll_calendar(state: &AppState, users: &[UserId], now: OffsetDateTime) {
-  let Some(calendar) = state
-    .maybe_meetings
-    .as_ref()
-    .and_then(|meetings| meetings.calendar())
-  else {
-    return;
-  };
-  let lookahead = time::Duration::seconds(
-    i64::try_from(state.settings.get().presence.calendar_lookahead_secs).unwrap_or(i64::MAX / 4),
-  );
-  let emails = match state.database.get_user_emails(users).await {
-    Ok(emails) => emails,
-    Err(error) => {
-      warn!(%error, "reading the e-mail addresses for the calendar poll failed");
-      return;
-    },
-  };
-  for (user, email) in emails {
-    match calendar.busy_periods(&email, now, now + lookahead).await {
-      Ok(periods) => state
-        .hub
-        .set_busy_periods(user, periods.into_iter().map(|p| (p.start, p.end)).collect()),
-      Err(error) => warn!(%error, user_id = %user, "asking the calendar for busy periods failed"),
-    }
-  }
 }
 
 /// The user did something on `device` themselves (sent a message): the device counts as in use

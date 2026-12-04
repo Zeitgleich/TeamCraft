@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT user_id AS \"user_id!\" FROM meeting_attendees WHERE meeting_id = $1 AND user_id IS NOT NULL\n         UNION\n         SELECT user_id FROM space_members WHERE space_id = $2 AND role <> 'guest'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user_id!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "a65b887f45e0a1b0576a0533c8846d8a5c3c06da836729387da44896d52af43a"
+}

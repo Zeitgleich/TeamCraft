@@ -195,6 +195,9 @@ admin_join_request_days = 7
 # A 1:1 direct message call ends for both as soon as one side leaves (hangs up, closes the app, or
 # is dropped after the reconnect grace period). false: it runs until the last person leaves.
 one_to_one_call_ends_for_both = true
+# A meeting guest who is neither in the meeting's call nor connected for this long (a lost
+# connection, a reload, a sleeping laptop) is treated as having left; 30 to 86400 seconds.
+guest_reconnect_secs = 600
 # Direct messages deleted with a deleted account are remembered this many days for the other
 # participants, so a device offline that long still drops them with their local history.
 deleted_conversations_kept_days = 180
@@ -266,6 +269,35 @@ max_poll_open_days = 365
 # them in the admin console (Settings > Limits).
 allows_motion_parts = true
 max_motion_part_bytes = 16777216
+# Calendars (docs/calendar.md): personal calendars per user (the default one included, 1 to 100),
+# team calendars per space (0 to 1000), live events, tasks and overrides per calendar (100 to
+# 1000000), the largest object in bytes (1 KiB to 1 MiB), and how many days deleted objects are
+# still reported to syncing devices (1 to 3650; a device that synced last before that lists the
+# calendar again). Admins can change all five in the admin console (Settings > Limits).
+max_personal_calendars = 10
+max_team_calendars_per_space = 20
+# Whole-team calendars of the workspace (0 to 1000, docs/calendar.md §4.2a).
+max_workspace_calendars = 20
+max_events_per_calendar = 50000
+max_calendar_payload_bytes = 65536
+calendar_tombstone_retention_days = 90
+# Free/busy (docs/calendar.md §6.3): sources (calendars) one user's apps publish busy times for,
+# busy records per user over all sources, left-out plus extra occurrences of one record, people one
+# "Find a time" question covers, and the longest range it covers in days (1 to 1000, 100 to
+# 1000000, 10 to 10000, 1 to 500, 1 to 366). Admins can change them in the admin console
+# (Settings > Limits).
+max_busy_sources_per_user = 50
+max_busy_records_per_user = 5000
+max_busy_record_dates = 500
+max_free_busy_users = 50
+max_free_busy_range_days = 62
+# CalDAV (docs/calendar.md §7.2): app passwords and subscribe links one user may hold together (1 to
+# 200), and calendars one app password reaches (1 to 500). Also in Settings > Limits.
+max_calendar_access_per_user = 20
+max_calendars_per_access = 50
+# E-mail reminders of calendar entries (docs/calendar.md §8.2) one user may wait for over all entries
+# (10 to 100000). The signed workspace policy switches them on and off. Also in Settings > Limits.
+max_email_reminders_per_user = 1000
 # How long a request for organization recovery waits for admin approvals.
 org_recovery_request_ttl_secs = 86400
 # Largest sealed share or sealed backup key the server stores for a recovery.
@@ -611,7 +643,8 @@ served_hostnames = []
 # Required. Signs the personal join links and guest sessions; at least 32 random bytes. Prefer
 # TEAMCRAFT_MEETINGS__GUEST_TOKEN_SECRET (e.g. `openssl rand -base64 48`).
 # guest_token_secret = "..."
-# Guests may use their link until this long after the meeting's end.
+# Guests may use their link until this long after the meeting's end at the latest. Guests let into
+# a call leave with it (`[policy] guest_reconnect_secs`), so this matters for guests nobody let in yet.
 # guest_grace_secs = 7200
 # Most guests one shared guest link of a meeting lets into the lobby; every one of them still waits
 # for a host.
@@ -620,18 +653,6 @@ served_hostnames = []
 # POST /api/internal/v1/meetings/replies with `Authorization: Bearer <token>`. The handler vouches for
 # the sender (DKIM/SPF). Without it that endpoint answers 503. Prefer TEAMCRAFT_MEETINGS__INBOX_TOKEN.
 # inbox_token = "..."
-#
-# Events are written to this CalDAV calendar (CalCraft in the reference setup). All meetings go to
-# this one collection, written by one account. Without this section nothing is stored in a calendar.
-# [meetings.caldav]
-# calendar_url = "https://cal.example.com/dav/calendars/teamcraft/meetings/"
-# username = "teamcraft"
-# Prefer TEAMCRAFT_MEETINGS__CALDAV__PASSWORD; an app password works.
-# password = "..."
-# request_timeout_secs = 10
-# Where one user's calendar lives ({email} is their address). With it the server asks for the busy
-# periods of people who are online and shows them as "in a meeting" (CalDAV free-busy report).
-# free_busy_url_template = "https://cal.example.com/dav/calendars/{email}/personal/"
 #
 # Invitations go out as iMIP e-mail (text/calendar + invite.ics). Without this section no mail is sent.
 # [meetings.smtp]
@@ -646,15 +667,18 @@ served_hostnames = []
 # from_name = "TeamCraft"
 # timeout_secs = 20
 #
-# Texts of the invitation e-mails (translate them here). Placeholders: {title} {organizer} {start}
-# {end} (UTC) {description} {join_url}.
+# Subjects and opening texts of the invitation e-mails. Left at their defaults, the mails use the
+# built-in texts in the organizer's language (English, German); a text written here is used for every
+# language. Placeholders: {title} {organizer} {start} {end} (organizer's zone) {description}
+# {join_url}. An empty body leaves the opening text out. Title, time, organizer, description and the
+# meeting block (join button, help page, meeting options) follow in every mail.
 # [meetings.mail_texts]
 # invitation_subject = "Invitation: {title}"
-# invitation_body = "{organizer} invites you to \"{title}\".\n\nStart: {start}\nEnd: {end}\n\n{description}\nJoin: {join_url}\n"
-# update_subject = "Updated: {title}"
-# update_body = "{organizer} changed \"{title}\".\n\nStart: {start}\nEnd: {end}\n\n{description}\nJoin: {join_url}\n"
+# invitation_body = ""
+# update_subject = "Updated invitation: {title}"
+# update_body = "This meeting has been changed."
 # cancellation_subject = "Cancelled: {title}"
-# cancellation_body = "{organizer} cancelled \"{title}\" ({start}).\n"
+# cancellation_body = "This meeting has been cancelled."
 
 # Push notifications: encrypted wake-ups (the payload is sealed with the device's push key, e2ee.md §7).
 # Each provider is on when its credentials are set: Web Push (VAPID key), APNs (.p8 key), FCM (service
@@ -812,10 +836,6 @@ is_enabled = true
 [presence]
 # How often derived statuses and the away timeout are re-evaluated for online users.
 auto_status_interval_secs = 30
-# How often the calendar server is asked who is busy (needs meetings.caldav.free_busy_url_template).
-calendar_poll_interval_secs = 300
-# Busy periods starting within this time are fetched, so the status switches on at their start.
-calendar_lookahead_secs = 900
 
 # Share links for external download (e2ee.md §4.5.1): anyone with <base>/f/<id>#<file-key> downloads one
 # file's ciphertext; the key stays in the fragment. Who may create links is the create_share_link

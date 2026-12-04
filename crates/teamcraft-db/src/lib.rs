@@ -10,6 +10,10 @@ mod attachment;
 mod audit;
 mod background;
 mod bot;
+mod busy_record;
+mod calendar;
+mod calendar_access;
+mod calendar_admin;
 mod call_history;
 mod call_recording;
 mod channel_deletion;
@@ -21,6 +25,7 @@ mod device;
 mod device_list;
 mod directory;
 mod email_digest;
+mod email_reminder;
 mod error;
 mod group_mapping;
 mod health_alert;
@@ -59,6 +64,7 @@ mod server_settings;
 mod share_link;
 mod snowflake;
 mod space;
+mod space_members_group;
 mod status;
 mod sticker_packs;
 mod storage_cleanup;
@@ -88,6 +94,16 @@ pub use attachment::{Attachment, NewAttachment, RemovedAttachment};
 pub use audit::{AuditEntry, AuditQuery, NewAuditEntry};
 pub use background::UserBackground;
 pub use bot::{BOT_ISSUER, StoredBot};
+pub use busy_record::{BusyMeeting, BusyRecordLimits, NewBusyRecord, ReplaceBusyOutcome, StoredBusyRecord};
+pub use calendar::{
+  BatchWriteOutcome, CalendarChanges, CalendarScope, CreateCalendarOutcome, NewCalendar, ObjectChange,
+  ObjectChanges, ObjectPage, ObjectPayload, ObjectWrite, ObjectWriteOutcome, ProtectionOutcome,
+  ProtectionSwitch, StoredCalendar, StoredCalendarObject, StoredDetails, UpdateCalendarOutcome,
+};
+pub use calendar_access::{
+  CalendarObjectName, CreateCalendarAccessOutcome, NewCalendarAccess, StoredCalendarAccess,
+};
+pub use calendar_admin::{LeftBehindMeeting, LeftBehindScope, TeamCalendarRow};
 pub use call_history::{MissedCall, StoredCall};
 pub use call_recording::{CallRecordingStart, EndedCallRecording, RecordingAudit, RunningCallRecording};
 pub use channel_deletion::{
@@ -109,6 +125,7 @@ pub use directory::{
   DirectoryInvitationFilter, DirectoryPeopleFilter, DirectoryPerson,
 };
 pub use email_digest::{DueDigest, StoredEmailDigest};
+pub use email_reminder::{ClaimedEmailReminder, NewEmailReminder, ReplaceEmailRemindersOutcome};
 pub use error::DbError;
 pub use group_mapping::{GroupMapping, NewGroupMapping};
 pub use health_alert::{
@@ -130,8 +147,9 @@ pub use leavers::{LeaverClaim, StoredLeaver};
 pub use legal_hold::{HeldPerson, HoldEvidence, PendingDeletionsApplied, Withdrawal};
 pub use local_account::{LOCAL_ISSUER, LocalAccount, SessionLimits, SessionState};
 pub use meeting::{
-  AttendeeDiff, AttendeeKey, Handover, HostListOutcome, LobbyRow, MeetingChanges, NewAttendee, NewHostList,
-  NewMeeting, SharedInviteClaim, StoredAttendee, StoredMeeting, StoredMeetingInvite,
+  AttendeeDiff, AttendeeKey, Handover, HostListOutcome, LobbyRow, MeetingChanges, MovedOccurrence,
+  NewAttendee, NewHostList, NewMeeting, SharedInviteClaim, SpaceAnswers, StoredAttendee, StoredMeeting,
+  StoredMeetingInvite,
 };
 pub use meeting_notice::{MeetingNoticeDismissal, MeetingNoticeKind, MeetingNoticeRecipient};
 pub use message::{HistoryQuery, NewMessage, StoreOutcome, StoredMessage};

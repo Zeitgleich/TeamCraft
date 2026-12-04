@@ -14,7 +14,7 @@ use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use teamcraft_crypto::meeting_link::is_meeting_link_token;
 use teamcraft_server::config::{MailTexts, MeetingsConfig};
-use teamcraft_server::testing::{FakeCalendar, FakeMailer, TestApp, TestUser};
+use teamcraft_server::testing::{FakeMailer, TestApp, TestUser};
 
 const BASE_URL: &str = "https://chat.example.com";
 const STARTS_AT: i64 = 1_893_488_400_000;
@@ -30,7 +30,7 @@ async fn start() -> Option<Rig> {
   let config = MeetingsConfig {
     public_base_url: BASE_URL.into(),
     organizer_fallback_address: "meetings@example.com".into(),
-    caldav: None,
+    maybe_legacy_caldav: None,
     max_invitees: 20,
     guest_token_secret: "0123456789abcdef0123456789abcdef".to_owned().into(),
     guest_grace_secs: 7200,
@@ -41,7 +41,7 @@ async fn start() -> Option<Rig> {
     mail_texts: MailTexts::default(),
   };
   let mailer = Arc::new(FakeMailer::default());
-  let app = TestApp::start_with_meetings(&config, Arc::new(FakeCalendar::default()), mailer.clone()).await?;
+  let app = TestApp::start_with_meetings(&config, mailer.clone()).await?;
   Some(Rig { app, mailer })
 }
 

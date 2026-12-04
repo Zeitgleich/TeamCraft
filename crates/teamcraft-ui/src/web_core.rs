@@ -166,7 +166,7 @@ const OPFS_OPEN_RETRY: Duration = Duration::from_millis(300);
 
 type Api = HttpServerApi<WebTokens>;
 /// Notes what each write changes, so the UI's snapshot is rebuilt per conversation (issue #246).
-type Store = TrackedStore<Rc<BrowserStore>>;
+pub(crate) type Store = TrackedStore<Rc<BrowserStore>>;
 /// The page's client, for the split modules that run parts of it (`areas.rs`, #1413).
 pub(crate) type WebClient = Client<Api, Store>;
 type Listener = Rc<RefCell<dyn FnMut()>>;
@@ -1455,6 +1455,7 @@ async fn run_command(client: &mut WebClient, command: CoreCommand) -> Result<(),
     CommandPart::Settings => crate::areas::settings_command(client, command).await,
     CommandPart::Dialogs => crate::areas::dialogs_command(client, command).await,
     CommandPart::Member => crate::areas::member_command(client, command).await,
+    CommandPart::Calendar => crate::areas::calendar_command(client, command).await,
   };
   match running {
     Ok(running) => running.await,
@@ -3223,11 +3224,13 @@ impl Core {
         drop(reply.send(result));
       },
       Request::Query(query, reply) => {
-        let result = self
-          .backend
-          .as_ref()
-          .map(|backend| query.answer(backend))
-          .ok_or_else(not_set_up);
+        let result = match self.backend.as_ref() {
+          Some(backend) => match query.answer_general(backend) {
+            Ok(answer) => Ok(answer),
+            Err(calendar) => answer_calendar(backend, calendar).await,
+          },
+          None => Err(not_set_up()),
+        };
         drop(reply.send(result));
         // A read can ask for data it doesn't have yet (messages found only in shared index
         // segments, last seen, the call history): tell the UI to read again when it arrived.
@@ -4349,7 +4352,8 @@ impl Core {
       if !is_member {
         return is_changed;
       }
-      is_changed | run_member_rounds(upkeep, client).await
+      let is_changed = is_changed | run_member_rounds(upkeep, client).await;
+      is_changed | run_calendar_round(upkeep, client).await
     };
     if self.connection.keep_alive(now, work).await {
       notify_changed();
@@ -4880,6 +4884,28 @@ async fn run_member_rounds(upkeep: &mut Upkeep, client: &mut WebClient) -> bool 
       false
     },
   }
+}
+
+/// The upkeep's calendar round (docs/calendar.md §11), after the member rounds of a member's page:
+/// its code is in the calendars' module (`calendar_engine`), which loads here, after the page's
+/// start, and not with either first visit. While it can't load (offline before it was cached, a
+/// deploy in between) the calendars wait and the round runs on a later tick.
+async fn run_calendar_round(upkeep: &mut Upkeep, client: &mut WebClient) -> bool {
+  match crate::areas::calendar_round(MemberRoundsTurn { upkeep, client }).await {
+    Ok(running) => running.await,
+    Err(error) => {
+      tracing::debug!(%error, "the calendars' module did not load: the calendar round waits");
+      false
+    },
+  }
+}
+
+/// A query of the calendars ([`ChatQuery::answer_calendar`]), answered in the calendars' module
+/// (`calendar_engine`): only a member's calendar screens and reminders ask.
+async fn answer_calendar(backend: &CoreChatBackend<Store>, query: ChatQuery) -> Result<ChatAnswer, String> {
+  crate::areas::calendar_query(backend, query)
+    .await
+    .map_err(|error| describe_failure(part_not_loaded(&error)))
 }
 
 /// The engine operations of [`EnginePart::Workspace`] (in the `workspace` chunk).

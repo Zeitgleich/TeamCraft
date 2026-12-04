@@ -51,6 +51,17 @@
   gap: 4px;
 }
 
+/* Invitations from the organizer's own mail (docs/meetings.md). */
+.meeting-own-invitation {
+  margin-top: 10px;
+  display: grid;
+  gap: 6px;
+}
+
+.meeting-own-invitation .meeting-actions {
+  flex-wrap: wrap;
+}
+
 .meeting-created {
   display: grid;
   gap: 8px;

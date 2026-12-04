@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 
 use teamcraft_proto::{
-  ALL_PERMISSIONS, AdminBrandsResponse, AdminCalendarSettingsResponse, AdminHealthResponse,
-  AdminInstanceResponse, AdminMailSettingsResponse, AdminOidcSyncPreviewResponse, AdminOidcSyncResponse,
+  ALL_PERMISSIONS, AdminBrandsResponse, AdminHealthResponse, AdminInstanceResponse,
+  AdminMailSettingsResponse, AdminOidcSyncPreviewResponse, AdminOidcSyncResponse,
   AdminSelfJoin as AdminSelfJoinWire, AnnouncementResponse, BrandAssetSlot, ChannelModeration,
   CreateBrandRequest, DeactivationCause, GuestPolicy, HealthAlertResponse, HealthCheckId,
   HealthCheckResponse, HealthCheckStatus, HeldDeactivationResponse, HistoryPolicy, OidcSyncBrakeSettings,
@@ -14,7 +14,7 @@ use teamcraft_proto::{
   PushProviderStatus, RetentionPolicy, RetentionSetting, Role, RuntimeSettingsKey, RuntimeSettingsResponse,
   RuntimeSettingsSection, SchemeChange, SchemeOverride, SchemeRole, SchemeRoleResponse, SendTestMailRequest,
   SessionPolicy, SetAnnouncementRequest, SettingsTestResponse, SfuStatus, StorageStatus, TestPushOutcome,
-  UnixMillis, UpdateBrandRequest, UpdateCalendarSettingsRequest, UpdateMailSettingsRequest, WorkspacePolicy,
+  UnixMillis, UpdateBrandRequest, UpdateMailSettingsRequest, WorkspacePolicy,
 };
 
 use super::{MockBackend, dm_first, id_from_raw};
@@ -598,49 +598,6 @@ impl AdminBackend for MockBackend {
     ops.record(self.now, AuditAction::MailSettingsChanged, "mail", "test sent");
   }
 
-  fn calendar_settings(&self) -> Option<AdminCalendarSettingsResponse> {
-    Some(self.ops.borrow().settings.calendar.clone())
-  }
-
-  fn save_calendar_settings(&self, request: UpdateCalendarSettingsRequest) {
-    let mut ops = self.ops.borrow_mut();
-    ops.settings.save_calendar(request);
-    ops.record(
-      self.now,
-      AuditAction::CalendarSettingsChanged,
-      "calendar",
-      "updated",
-    );
-  }
-
-  fn reset_calendar_settings(&self) {
-    let mut ops = self.ops.borrow_mut();
-    ops.settings.reset_calendar(self.now);
-    ops.record(
-      self.now,
-      AuditAction::CalendarSettingsChanged,
-      "calendar",
-      "reset",
-    );
-  }
-
-  fn test_calendar(&self) {
-    let mut ops = self.ops.borrow_mut();
-    ops.settings.last_test = Some((
-      SettingsTestKind::Calendar,
-      SettingsTestResponse {
-        is_ok: true,
-        maybe_error: None,
-      },
-    ));
-    ops.record(
-      self.now,
-      AuditAction::CalendarSettingsChanged,
-      "calendar",
-      "tested",
-    );
-  }
-
   fn last_settings_test(&self) -> Option<(SettingsTestKind, SettingsTestResponse)> {
     self.ops.borrow().settings.last_test.clone()
   }
@@ -718,11 +675,6 @@ impl AdminBackend for MockBackend {
         check(HealthCheckId::SecretExpiry, HealthCheckStatus::Ok, Some(140)),
         check(HealthCheckId::DiskSpace, HealthCheckStatus::Ok, Some(41)),
         check(HealthCheckId::HolidayFeed, HealthCheckStatus::NotConfigured, None),
-        check(
-          HealthCheckId::HolidayResync,
-          HealthCheckStatus::Ok,
-          Some(3 * 24 * hours),
-        ),
       ],
       alerts: vec![HealthAlertResponse {
         check: HealthCheckId::Backup,

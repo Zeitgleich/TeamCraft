@@ -10,13 +10,12 @@ use std::collections::HashSet;
 
 use teamcraft_proto::synced_settings::{SettingWrite, SyncedSettings};
 use teamcraft_proto::{
-  AdminBrandsResponse, AdminCalendarSettingsResponse, AdminHealthResponse, AdminInstanceResponse,
-  AdminMailSettingsResponse, AdminOidcSyncPreviewResponse, AdminOidcSyncResponse, AnnouncementResponse,
-  AttachmentId, BackgroundId, BrandAssetSlot, CategoryId, ChannelModeration, CreateBrandRequest,
-  HistoryPolicy, OrgBackgroundId, PermissionSchemeResponse, Role, RuntimeSettingsKey,
-  RuntimeSettingsResponse, RuntimeSettingsSection, ScheduledMessageId, SchemeChange, SendTestMailRequest,
-  SetAnnouncementRequest, SettingsTestResponse, UpdateBrandMailServerRequest, UpdateBrandRequest,
-  UpdateCalendarSettingsRequest, UpdateMailSettingsRequest, WorkspacePolicy,
+  AdminBrandsResponse, AdminHealthResponse, AdminInstanceResponse, AdminMailSettingsResponse,
+  AdminOidcSyncPreviewResponse, AdminOidcSyncResponse, AnnouncementResponse, AttachmentId, BackgroundId,
+  BrandAssetSlot, CategoryId, ChannelModeration, CreateBrandRequest, HistoryPolicy, OrgBackgroundId,
+  PermissionSchemeResponse, Role, RuntimeSettingsKey, RuntimeSettingsResponse, RuntimeSettingsSection,
+  ScheduledMessageId, SchemeChange, SendTestMailRequest, SetAnnouncementRequest, SettingsTestResponse,
+  UpdateBrandMailServerRequest, UpdateBrandRequest, UpdateMailSettingsRequest, WorkspacePolicy,
 };
 
 use crate::actions::{
@@ -794,6 +793,85 @@ pub trait ChatBackend {
       self.remove_draft_file(conversation, maybe_thread, &file.id);
     }
   }
+  /// Moves whenever the calendars or their entries on this device changed (docs/calendar.md §11):
+  /// the calendar screens read again. 0 in backends without calendars.
+  fn calendar_mark(&self) -> u64 {
+    0
+  }
+  /// Moves whenever the reminders to schedule may have changed (§8): the shells read
+  /// [`Self::next_calendar_reminders`] and reschedule.
+  fn calendar_reminders_mark(&self) -> u64 {
+    0
+  }
+  /// The calendars, the default one first.
+  fn calendars(&self) -> Vec<crate::calendar::view::CalendarView> {
+    Vec::new()
+  }
+  /// A range of the calendars, expanded and laid out (local store only, no request).
+  fn calendar_range(
+    &self,
+    _query: &crate::calendar::view::RangeQuery,
+  ) -> crate::calendar::view::CalendarRange {
+    crate::calendar::view::CalendarRange::default()
+  }
+  /// Every task of the calendars shown, for the Tasks panel.
+  fn calendar_tasks(&self) -> Vec<crate::calendar::view::OccurrenceView> {
+    Vec::new()
+  }
+  /// The editor's view of an entry or occurrence.
+  fn calendar_entry(
+    &self,
+    _entry: &crate::calendar::view::EntryRef,
+  ) -> Option<crate::calendar::view::EntryDetailsView> {
+    None
+  }
+  /// The user's calendar settings (synced, §10.4).
+  fn personal_calendar_settings(&self) -> crate::calendar::settings::CalendarSettings {
+    crate::calendar::settings::CalendarSettings::default()
+  }
+  /// Merge notices not dismissed yet ("Changed by someone else while you edited").
+  fn calendar_conflicts(&self) -> Vec<crate::calendar::view::ConflictNotice> {
+    Vec::new()
+  }
+  /// The next reminders, soonest first, at most `max` (§8.1): what the shells hand to the OS.
+  fn next_calendar_reminders(
+    &self,
+    _now_ms: TimestampMs,
+    _maybe_missed_since_ms: Option<TimestampMs>,
+    _maybe_zone: Option<&str>,
+    _max: u32,
+  ) -> Vec<crate::calendar::view::ReminderView> {
+    Vec::new()
+  }
+  /// Queues a calendar command for the core.
+  fn calendar_command(&self, _command: crate::calendar::view::CalendarCommand) {}
+  /// Changes others made to team calendars the user asked to hear about (docs/calendar.md §8),
+  /// oldest first, until dismissed (`DismissChangeNotice`). Read again when the calendar mark moves.
+  fn calendar_change_notices(&self) -> Vec<crate::calendar::view::CalendarChangeNotice> {
+    Vec::new()
+  }
+  /// "Find a time" (docs/calendar.md §6.3): the answer to `lookup` as far as it is in, asked of the
+  /// server when it isn't or is older than a minute (`Loading` until then; the calendar mark moves
+  /// when it arrives). Never waits on the network.
+  fn free_busy(
+    &self,
+    _lookup: &crate::calendar::busy::FreeBusyLookup,
+  ) -> crate::calendar::busy::FreeBusyView {
+    crate::calendar::busy::FreeBusyView::unavailable()
+  }
+  /// People removed from the space (or made guests) whom its team calendars' group still holds
+  /// until a workspace owner's or admin's device removes them: "removal pending" in the space's
+  /// member list (e2ee.md §4.15).
+  fn space_pending_removals(&self, _space: SpaceId) -> Vec<UserId> {
+    Vec::new()
+  }
+  /// The verified policy's rules for calendar apps (docs/calendar.md §7.2): which calendars an app
+  /// password may reach and whether subscribe links are offered. The defaults before a policy was
+  /// verified; the server checks either way.
+  fn calendar_access_rules(&self) -> crate::calendar::access::CalendarAccessRules {
+    crate::calendar::access::CalendarAccessRules::default()
+  }
+
   /// The messages waiting for their time, and the rule that applies (docs/scheduled-messages.md).
   /// A backend that can't keep them answers with scheduling off, so nothing offers it.
   fn scheduled_overview(&self) -> ScheduledOverview {
@@ -1729,6 +1807,30 @@ pub trait AdminBackend {
     None
   }
   fn dismiss_scim_token(&self) {}
+  /// A space's team calendars with their counts, without contents (docs/calendar.md §9.1); `None`
+  /// while loading.
+  fn admin_team_calendars(&self, _space: SpaceId) -> Option<teamcraft_proto::TeamCalendarsResponse> {
+    None
+  }
+  /// Archives or restores a team calendar; `expected_version` is the listed one.
+  fn admin_set_team_calendar_archived(
+    &self,
+    _calendar: teamcraft_proto::CalendarId,
+    _expected_version: u64,
+    _is_archived: bool,
+  ) {
+  }
+  fn admin_delete_team_calendar(&self, _calendar: teamcraft_proto::CalendarId) {}
+  /// A person's CalDAV app passwords and subscribe links, without secrets.
+  fn admin_user_calendar_access(&self, _user: UserId) -> Option<teamcraft_proto::ListCalendarAccessResponse> {
+    None
+  }
+  fn admin_revoke_user_calendar_access(&self, _user: UserId, _access: teamcraft_proto::CalendarAccessId) {}
+  /// Meetings whose organizer left and that are still ahead (docs/calendar.md §9.3).
+  fn admin_left_behind_meetings(&self) -> Option<teamcraft_proto::LeaverMeetingsResponse> {
+    None
+  }
+  fn admin_cancel_left_behind_meeting(&self, _meeting: teamcraft_proto::MeetingId) {}
   /// How many health checks are alerting (the badges of the admin console); 0 for non-admins.
   fn health_alert_count(&self) -> usize {
     0
@@ -1805,12 +1907,6 @@ pub trait AdminBackend {
   /// Back to the values of the configuration file.
   fn reset_mail_settings(&self) {}
   fn send_test_mail(&self, _request: SendTestMailRequest) {}
-  fn calendar_settings(&self) -> Option<AdminCalendarSettingsResponse> {
-    None
-  }
-  fn save_calendar_settings(&self, _request: UpdateCalendarSettingsRequest) {}
-  fn reset_calendar_settings(&self) {}
-  fn test_calendar(&self) {}
   /// The outgoing webhooks; loaded once the console shows their page, `None` until then.
   fn admin_webhooks(&self) -> Option<teamcraft_proto::AdminWebhooksResponse> {
     None

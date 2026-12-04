@@ -58,6 +58,7 @@ pub fn SpaceRail() -> impl IntoView {
         <ChatsButton />
         <ActivityButton />
         <FilesButton />
+        <CalendarButton />
         <RailCreateMenu />
       </div>
       // The list layout has the spaces under its list (#1151): no space to switch to here.
@@ -132,7 +133,7 @@ fn ChatsButton() -> impl IntoView {
   let is_current = Signal::derive(move || match state.rail.get() {
     RailEntry::Chats => true,
     RailEntry::Space => state.is_list_layout(),
-    RailEntry::Activity | RailEntry::Files => false,
+    RailEntry::Activity | RailEntry::Files | RailEntry::Calendar => false,
   });
   let label = Signal::derive(move || match count.get() {
     0 => i18n.t("chats-title"),
@@ -190,6 +191,24 @@ fn FilesButton() -> impl IntoView {
       is_current=Signal::derive(move || state.rail.get() == RailEntry::Files)
       count=Signal::derive(|| 0)
       on_open=Callback::new(move |()| state.open_files())
+    />
+  }
+}
+
+/// The calendar (docs/calendar.md §10.1): events, meetings and tasks; no count.
+#[component]
+fn CalendarButton() -> impl IntoView {
+  let state = use_app_state();
+  let i18n = use_i18n();
+  view! {
+    <RailDestination
+      icon=IconName::Calendar
+      label_key="rail-calendar"
+      accessible_label=Signal::derive(move || i18n.t("calendar-title"))
+      maybe_tip_key="rail-calendar-tip"
+      is_current=Signal::derive(move || state.rail.get() == RailEntry::Calendar)
+      count=Signal::derive(|| 0)
+      on_open=Callback::new(move |()| state.open_calendar())
     />
   }
 }

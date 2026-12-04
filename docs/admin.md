@@ -1495,6 +1495,29 @@ whom: e2ee.md §8.4.
 - **Calls stay end-to-end encrypted** on either path, with the same DAVE keys; the policy is about
   addresses, not about content.
 
+### 3.17 Calendars (issue #2555)
+
+Administration > **Calendars** (docs/calendar.md §9.4). Metadata only: nobody reads an entry here.
+
+| Part                        | What                                                                                                                                                                                                                                                       | Who                                             |
+|-----------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-------------------------------------------------|
+| Calendar rules              | Signed policy: CalDAV (`calendar_caldav`), busy times (`calendar_free_busy`), subscribe links, retention (`calendar_retention`, months), e-mail reminders (`calendar_email_reminders`, needs mail sending), reminders per entry (`calendar_max_reminders`) | Owners sign, admins see                         |
+| Team calendars              | Per space: name, members, entries, protection, last change; archive, restore, delete (`GET /spaces/{id}/team-calendars`)                                                                                                                                   | Server admins; the endpoint space admins        |
+| Meetings of people who left | Scheduled meetings ahead whose organizer is deactivated; cancel (`GET /meetings/left-behind`, `POST /meetings/{id}/cancel-left-behind`)                                                                                                                    | Server admins; space admins and co-hosts by API |
+| CalDAV access of a person   | App passwords and subscribe links: name, kind, calendars, last use; revoke (`/admin/users/{id}/calendar-access`)                                                                                                                                           | Server admins                                   |
+
+- **Retention** is done by the apps that manage a calendar, with signed deletions, once a day: the
+  server can't see when an encrypted entry ended. A legal hold keeps a calendar (its space's members
+  group held, or its owner held with scope `all`): the apps skip it, the server refuses to delete it.
+- **Limits** (calendars per user and per space, entries per calendar, entry size, how long deletions
+  are reported) stay under Settings > Limits.
+- **Deleting an account** deletes its personal calendars unless a legal hold keeps the person.
+- **Audit entries:** `team_calendar_created`, `team_calendar_deleted`, `team_calendar_protection_changed`,
+  `calendar_access_created`, `calendar_access_revoked` (with `by_admin` when an admin revoked) and
+  `left_behind_meeting_cancelled`.
+- Space admins rename and recolour team calendars in the calendar area, where their app signs the
+  calendar's anchor (e2ee.md §4.15); the console doesn't offer it for that reason.
+
 ## 4. Audit log
 
 Every admin action, recovery, device change and role change is logged with actor, target and time.
@@ -1577,7 +1600,6 @@ never a password. All endpoints need `manage_workspace` (instance admins and own
 |-------------------|----------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------|
 | Brands            | Administration → Brands                      | `[[brands]]` (seed, read-only until taken over), `[branding]`                                                                          |
 | Mail server       | Administration → Mail                        | `[mail.smtp]` (seed; `[meetings.smtp]` if that is missing)                                                                             |
-| Calendar (CalDAV) | Administration → Calendar                    | `[meetings.caldav]` (seed); `[meetings]` itself is bootstrap                                                                           |
 | Instance settings | Administration → Settings                    | `[policy]`, `[notifications]`, `[shares]`, `[limits]`, `[integration]`, `[local_accounts]`, `[mail]` texts, `[meetings]` texts (seeds) |
 | Signed policy     | Security, Retention, Updates, Backgrounds, … | none: owner-signed, see §2.3                                                                                                           |
 
@@ -1626,9 +1648,6 @@ server, which would send with the wrong SPF and DKIM. Jobs that mail many people
 server side by side. On every server, the instance's own too (#743), one mail is limited to three
 network timeouts, and a server that could not be reached is left alone for a minute (those mails
 fail at once and take their usual failure path, a test mail still asks the server). A changed server is in force at once, without a restart.
-
-The CalDAV calendar of meetings has URL, account, password and the
-optional free/busy URL template, and a connection test; it needs `[meetings]`.
 
 **Passwords are write-only.** They are never sent back (the console sees "has password"). Before they
 reach the database they are encrypted with the server's **settings key** (XChaCha20-Poly1305 under a

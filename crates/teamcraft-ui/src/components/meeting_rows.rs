@@ -9,6 +9,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use leptos::html;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use teamcraft_client_api::calendar::invitation::e_mail_invitees;
 use teamcraft_client_api::meeting_rows::MeetingActions;
 use teamcraft_proto::{MeetingId, MeetingKind, MeetingResponse, RsvpStatus};
 
@@ -19,6 +20,7 @@ use crate::components::icons::{Icon, IconName};
 use crate::components::link_menu::{focus_first_item_when_open, menu_keydown};
 use crate::components::meeting_controls::{HostControls, RsvpList, reopen_restored};
 use crate::components::meetings_view::{GuestLinks, Lobby, MeetingLinkButton, join_meeting};
+use crate::components::own_invitation::OwnInvitationActions;
 use crate::components::pending_button::PendingButton;
 use crate::components::sheet::PopoverBackdrop;
 use crate::components::sliding_indicator::SlidingIndicator;
@@ -191,7 +193,7 @@ pub(crate) fn MeetingsBody(
                   body_key=current.empty_body_key(scope.get().is_some())
                   maybe_action=can_schedule.then(|| EmptyAction {
                     label_key: "meetings-schedule",
-                    on_click: Callback::new(move |()| state.overlay.set(Overlay::ScheduleMeeting)),
+                    on_click: Callback::new(move |()| state.schedule_meeting()),
                   })
                 />
               }
@@ -775,6 +777,13 @@ fn MeetingDetail(
   let responses = meeting.attendees.len();
   let attendees = meeting.attendees.clone();
   let join_url = meeting.join_url.clone();
+  // docs/meetings.md, "Invitations from your own mail": the organizer's, also the cancellation.
+  let is_cancelled = meeting.status == teamcraft_proto::MeetingStatus::Cancelled;
+  let maybe_own_mail = (meeting.organizer_user_id == me
+    && meeting.kind == MeetingKind::Scheduled
+    && (!is_over_now || is_cancelled)
+    && !e_mail_invitees(&meeting).is_empty())
+  .then(|| meeting.clone());
 
   view! {
     <div class="meeting-detail" id=detail_id>
@@ -806,6 +815,7 @@ fn MeetingDetail(
           })}
         </div>
       })}
+      {maybe_own_mail.map(|meeting| view! { <OwnInvitationActions meeting=meeting /> })}
       <Show when=move || shows_guest_links.get() && is_hosting && !is_over_now fallback=|| ()>
         <GuestLinks meeting=id conversation=conversation can_renew_link=can_renew_link />
       </Show>

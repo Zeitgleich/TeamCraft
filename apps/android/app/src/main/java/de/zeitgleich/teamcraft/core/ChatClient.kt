@@ -11,6 +11,8 @@ import uniffi.teamcraft_ffi.AddPeopleOutcome
 import uniffi.teamcraft_ffi.ChannelAnchorMarksItem
 import uniffi.teamcraft_ffi.GroupMentionReachItem
 import uniffi.teamcraft_ffi.MentionableGroupItem
+import uniffi.teamcraft_ffi.OwnInvitationTexts
+import uniffi.teamcraft_ffi.OwnMeetingInvitation
 import uniffi.teamcraft_ffi.PollLimitsItem
 import uniffi.teamcraft_ffi.CanvasBlockItem
 import uniffi.teamcraft_ffi.CanvasEdit
@@ -427,6 +429,18 @@ class ChatClient(
 
   /** The meeting's link with the organizer's key fingerprint as this device pinned it; fails without. */
   suspend fun meetingLink(meetingId: String): String = core().meetingLink(meetingId)
+
+  /**
+   * "Send by e-mail" (docs/meetings.md, "Invitations from your own mail"): the invitation of a
+   * meeting the user organizes to [recipients] (all e-mail invitees when empty), written by the core
+   * with the verified link; a cancelled meeting gives its cancellation.
+   */
+  suspend fun ownMeetingInvitation(meetingId: String, recipients: List<String>, texts: OwnInvitationTexts): OwnMeetingInvitation =
+    core().ownMeetingInvitation(meetingId, recipients, texts)
+
+  /** The server mails these e-mail invitees nothing more: the organizer mails them. */
+  suspend fun markMeetingInvitationsSent(meetingId: String, emails: List<String>) =
+    core().markMeetingInvitationsSent(meetingId, emails)
 
   /** Takes a cancellation back: the meeting's, or with [maybeOccurrenceStartsAt] that occurrence's. */
   suspend fun restoreMeeting(meetingId: String, maybeOccurrenceStartsAt: Long?) =

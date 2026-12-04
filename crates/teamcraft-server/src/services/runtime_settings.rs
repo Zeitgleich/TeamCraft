@@ -54,6 +54,9 @@ const MAX_APP_ID_CHARS: usize = 255;
 const SHA256_BYTES: usize = 32;
 /// Longest repeat or grace interval an admin can set: a day.
 const MAX_INTERVAL_SECS: u64 = 86_400;
+/// Shortest time a disconnected meeting guest may take to come back: below this a reload on a
+/// slow link would end their part in the meeting.
+const MIN_GUEST_RECONNECT_SECS: u64 = 30;
 /// Longest period before deactivated users are removed from all chats automatically (ten years).
 const MAX_REMOVAL_DAYS: u64 = 3_650;
 /// Longest time an admin's request to join a private channel may stay open (a quarter).
@@ -135,7 +138,6 @@ pub async fn put_settings(
   }
   if key == RuntimeSettingsKey::Holidays {
     state.holiday_feed.settings_changed();
-    state.holiday_resync.holidays_changed();
   }
   audit::record(
     state,
@@ -302,6 +304,7 @@ fn apply(settings: &mut Settings, section: &RuntimeSettingsSection) {
       settings.policy.maybe_remove_deactivated_after_days = rules.maybe_remove_deactivated_after_days;
       settings.policy.admin_join_request_days = rules.admin_join_request_days;
       settings.policy.one_to_one_call_ends_for_both = rules.one_to_one_call_ends_for_both;
+      settings.policy.guest_reconnect_secs = rules.guest_reconnect_secs;
     },
     RuntimeSettingsSection::Notifications(values) => {
       let notifications = &mut settings.notifications;
@@ -358,6 +361,20 @@ fn apply(settings: &mut Settings, section: &RuntimeSettingsSection) {
       limits.max_poll_open_days = values.max_poll_open_days;
       limits.allows_motion_parts = values.allows_motion_parts;
       limits.max_motion_part_bytes = values.max_motion_part_bytes;
+      limits.max_personal_calendars = values.max_personal_calendars;
+      limits.max_team_calendars_per_space = values.max_team_calendars_per_space;
+      limits.max_workspace_calendars = values.max_workspace_calendars;
+      limits.max_events_per_calendar = values.max_events_per_calendar;
+      limits.max_calendar_payload_bytes = values.max_calendar_payload_bytes;
+      limits.calendar_tombstone_retention_days = values.calendar_tombstone_retention_days;
+      limits.max_busy_sources_per_user = values.max_busy_sources_per_user;
+      limits.max_busy_records_per_user = values.max_busy_records_per_user;
+      limits.max_busy_record_dates = values.max_busy_record_dates;
+      limits.max_free_busy_users = values.max_free_busy_users;
+      limits.max_free_busy_range_days = values.max_free_busy_range_days;
+      limits.max_calendar_access_per_user = values.max_calendar_access_per_user;
+      limits.max_calendars_per_access = values.max_calendars_per_access;
+      limits.max_email_reminders_per_user = values.max_email_reminders_per_user;
     },
     RuntimeSettingsSection::Integration(values) => {
       settings.integration.default_retention_days = values.default_retention_days;
@@ -434,6 +451,7 @@ fn view(settings: &Settings, sources: Vec<RuntimeSettingsState>) -> RuntimeSetti
       maybe_remove_deactivated_after_days: settings.policy.maybe_remove_deactivated_after_days,
       admin_join_request_days: settings.policy.admin_join_request_days,
       one_to_one_call_ends_for_both: settings.policy.one_to_one_call_ends_for_both,
+      guest_reconnect_secs: settings.policy.guest_reconnect_secs,
     },
     notifications: NotificationRuntimeSettings {
       read_receipts_default: notifications.read_receipts_default,
@@ -486,6 +504,20 @@ fn view(settings: &Settings, sources: Vec<RuntimeSettingsState>) -> RuntimeSetti
       max_poll_open_days: limits.max_poll_open_days,
       allows_motion_parts: limits.allows_motion_parts,
       max_motion_part_bytes: limits.max_motion_part_bytes,
+      max_personal_calendars: limits.max_personal_calendars,
+      max_team_calendars_per_space: limits.max_team_calendars_per_space,
+      max_workspace_calendars: limits.max_workspace_calendars,
+      max_events_per_calendar: limits.max_events_per_calendar,
+      max_calendar_payload_bytes: limits.max_calendar_payload_bytes,
+      calendar_tombstone_retention_days: limits.calendar_tombstone_retention_days,
+      max_busy_sources_per_user: limits.max_busy_sources_per_user,
+      max_busy_records_per_user: limits.max_busy_records_per_user,
+      max_busy_record_dates: limits.max_busy_record_dates,
+      max_free_busy_users: limits.max_free_busy_users,
+      max_free_busy_range_days: limits.max_free_busy_range_days,
+      max_calendar_access_per_user: limits.max_calendar_access_per_user,
+      max_calendars_per_access: limits.max_calendars_per_access,
+      max_email_reminders_per_user: limits.max_email_reminders_per_user,
     },
     integration: IntegrationSettings {
       default_retention_days: settings.integration.default_retention_days,
@@ -598,6 +630,12 @@ fn validate(section: &RuntimeSettingsSection) -> Result<(), ApiError> {
     },
     RuntimeSettingsSection::ServerRules(rules) => {
       check_count("default_spaces", rules.default_spaces.len())?;
+      check_range(
+        "guest_reconnect_secs",
+        u64::from(rules.guest_reconnect_secs),
+        MIN_GUEST_RECONNECT_SECS,
+        MAX_INTERVAL_SECS,
+      )?;
       check_count("default_channels", rules.default_channels.len())?;
       check_range(
         "admin_join_request_days",
@@ -798,7 +836,8 @@ fn validate(section: &RuntimeSettingsSection) -> Result<(), ApiError> {
         values.max_motion_part_bytes,
         teamcraft_proto::MIN_MOTION_BYTES_LIMIT,
         teamcraft_proto::MAX_MOTION_BYTES_LIMIT,
-      )
+      )?;
+      check_calendar_limits(values)
     },
     RuntimeSettingsSection::Integration(values) => {
       check_range(
@@ -851,12 +890,15 @@ fn validate(section: &RuntimeSettingsSection) -> Result<(), ApiError> {
       ] {
         check_subject(subject)?;
       }
+      // An empty opening text leaves it out of the mail.
       for body in [
         &values.invitation_body,
         &values.update_body,
         &values.cancellation_body,
       ] {
-        check_body(body)?;
+        if !body.is_empty() {
+          check_body(body)?;
+        }
       }
       Ok(())
     },
@@ -1049,6 +1091,97 @@ fn check_sign_in_page(values: &SignInPageSettings) -> Result<(), ApiError> {
     }
   }
   Ok(())
+}
+
+/// The calendar limits (docs/calendar.md §6.3, §7.2, §11): wide ranges, but none that turns
+/// calendars off for a user or lets one object or one calendar grow without bound.
+fn check_calendar_limits(values: &LimitSettings) -> Result<(), ApiError> {
+  check_range(
+    "max_personal_calendars",
+    u64::from(values.max_personal_calendars),
+    1,
+    100,
+  )?;
+  check_range(
+    "max_team_calendars_per_space",
+    u64::from(values.max_team_calendars_per_space),
+    0,
+    1000,
+  )?;
+  check_range(
+    "max_workspace_calendars",
+    u64::from(values.max_workspace_calendars),
+    0,
+    1000,
+  )?;
+  check_range(
+    "max_events_per_calendar",
+    u64::from(values.max_events_per_calendar),
+    100,
+    1_000_000,
+  )?;
+  check_range(
+    "max_calendar_payload_bytes",
+    values.max_calendar_payload_bytes,
+    1024,
+    1024 * 1024,
+  )?;
+  check_range(
+    "calendar_tombstone_retention_days",
+    u64::from(values.calendar_tombstone_retention_days),
+    1,
+    3650,
+  )?;
+  // Free/busy (§6.3) and CalDAV tokens (§7.2): none of them can turn the feature off.
+  check_range(
+    "max_busy_sources_per_user",
+    u64::from(values.max_busy_sources_per_user),
+    1,
+    1_000,
+  )?;
+  check_range(
+    "max_busy_records_per_user",
+    u64::from(values.max_busy_records_per_user),
+    100,
+    1_000_000,
+  )?;
+  check_range(
+    "max_busy_record_dates",
+    u64::from(values.max_busy_record_dates),
+    10,
+    10_000,
+  )?;
+  check_range(
+    "max_free_busy_users",
+    u64::from(values.max_free_busy_users),
+    1,
+    500,
+  )?;
+  check_range(
+    "max_free_busy_range_days",
+    u64::from(values.max_free_busy_range_days),
+    1,
+    366,
+  )?;
+  check_range(
+    "max_calendar_access_per_user",
+    u64::from(values.max_calendar_access_per_user),
+    1,
+    200,
+  )?;
+  check_range(
+    "max_calendars_per_access",
+    u64::from(values.max_calendars_per_access),
+    1,
+    500,
+  )?;
+  // E-mail reminders (§8.2): the policy turns them off, not this limit.
+  check_range(
+    "max_email_reminders_per_user",
+    u64::from(values.max_email_reminders_per_user),
+    10,
+    100_000,
+  )
 }
 
 fn check_range(name: &str, value: u64, min: u64, max: u64) -> Result<(), ApiError> {

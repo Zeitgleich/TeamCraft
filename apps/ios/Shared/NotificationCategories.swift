@@ -26,6 +26,19 @@ enum NotificationCategories {
   /// Somebody this device let into a meeting without a click (#2258): "Remove" takes them out.
   static let linkArrivalCategory = "link_arrival"
   static let removeLinkArrivalAction = "remove_link_arrival"
+  /// A calendar reminder the app scheduled itself (docs/calendar.md §8.1), one category per kind:
+  /// a meeting's Join, Open chat and Snooze; an event's Snooze and Dismiss; a task's Done and Snooze.
+  /// A tap opens the entry. Clearing it reports a dismissal, which the user's other devices follow.
+  static let calendarMeetingCategory = "calendar_meeting"
+  static let calendarEventCategory = "calendar_event"
+  static let calendarTaskCategory = "calendar_task"
+  static let calendarJoinAction = "calendar_join"
+  static let calendarOpenChatAction = "calendar_open_chat"
+  static let calendarDoneAction = "calendar_done"
+  static let calendarSnooze5Action = "calendar_snooze_5"
+  static let calendarSnooze15Action = "calendar_snooze_15"
+  static let calendarTomorrowAction = "calendar_snooze_tomorrow"
+  static let calendarDismissAction = "calendar_dismiss"
   /// Key of the conversation ID in a notification's `userInfo`.
   static let conversationKey = "conversation_id"
 
@@ -83,8 +96,41 @@ enum NotificationCategories {
       options: [.destructive, .authenticationRequired])
     let linkArrival = UNNotificationCategory(
       identifier: linkArrivalCategory, actions: [removeLinkArrival], intentIdentifiers: [], options: [])
-    center.setNotificationCategories([
-      message, call, meeting, joinRequest, joinRequestDeclineOnly, lobbyLeft, linkArrival,
-    ])
+    center.setNotificationCategories(
+      Set([message, call, meeting, joinRequest, joinRequestDeclineOnly, lobbyLeft, linkArrival] + calendarCategories()))
+  }
+
+  /// The calendar reminders' categories (§8.1). Join opens the app like a meeting notice's; Done
+  /// changes the user's calendar, so the phone is unlocked first; Snooze and Dismiss run in the
+  /// background.
+  private static func calendarCategories() -> [UNNotificationCategory] {
+    let join = UNNotificationAction(
+      identifier: calendarJoinAction, title: String(localized: "calendar_reminder_join"),
+      options: [.foreground, .authenticationRequired])
+    let openChat = UNNotificationAction(
+      identifier: calendarOpenChatAction, title: String(localized: "calendar_reminder_open_chat"),
+      options: [.foreground, .authenticationRequired])
+    let done = UNNotificationAction(
+      identifier: calendarDoneAction, title: String(localized: "calendar_reminder_done"),
+      options: [.authenticationRequired])
+    let snooze5 = UNNotificationAction(
+      identifier: calendarSnooze5Action, title: String(localized: "calendar_reminder_snooze_5"), options: [])
+    let snooze15 = UNNotificationAction(
+      identifier: calendarSnooze15Action, title: String(localized: "calendar_reminder_snooze_15"), options: [])
+    let tomorrow = UNNotificationAction(
+      identifier: calendarTomorrowAction, title: String(localized: "calendar_reminder_snooze_tomorrow"), options: [])
+    let dismiss = UNNotificationAction(
+      identifier: calendarDismissAction, title: String(localized: "calendar_reminder_dismiss"), options: [])
+    return [
+      UNNotificationCategory(
+        identifier: calendarMeetingCategory, actions: [join, openChat, snooze5], intentIdentifiers: [],
+        options: [.customDismissAction]),
+      UNNotificationCategory(
+        identifier: calendarEventCategory, actions: [snooze15, dismiss], intentIdentifiers: [],
+        options: [.customDismissAction]),
+      UNNotificationCategory(
+        identifier: calendarTaskCategory, actions: [done, snooze15, tomorrow], intentIdentifiers: [],
+        options: [.customDismissAction]),
+    ]
   }
 }

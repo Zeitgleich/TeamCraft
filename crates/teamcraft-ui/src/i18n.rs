@@ -9,10 +9,12 @@
 //! message's key in place of its text. Another language is fetched when the user switches to it;
 //! until it is there, the UI stays in the one it shows ([`I18n::set_locale`]).
 //!
-//! The administration console's texts (`admin.ftl`) are a file of their own on the web, which the
-//! console fetches before it renders ([`I18n::load_admin_texts`], #1462): only admins need them.
-//! Once it has, a language counts as there only with them. What the rest of the app shows is not
-//! in that file (the test `only_the_console_names_the_keys_of_admin_ftl`).
+//! Two areas' texts are files of their own on the web ([`TextPart`]), fetched before the area
+//! renders ([`I18n::load_texts`]): the administration console's (`admin.ftl`, #1462), which only
+//! admins need, and the calendar's (`calendar.ftl`), which neither a guest's meeting nor a member's
+//! first visit needs. Once a part was fetched, a language counts as there only with it. What the
+//! rest of the app shows is not in those files (the tests `only_the_console_names_the_keys_of_admin_ftl`
+//! and `only_the_calendar_names_the_keys_of_calendar_ftl`).
 
 use std::cell::RefCell;
 
@@ -56,6 +58,36 @@ impl Locale {
   pub fn from_tag(tag: &str) -> Option<Self> {
     let primary = tag.split(['-', '_']).next().unwrap_or(tag).to_ascii_lowercase();
     Self::ALL.into_iter().find(|locale| locale.tag() == primary)
+  }
+}
+
+/// An area's texts in a file of their own on the web (`scripts/finish-loader.sh`:
+/// `i18n/<language>-<part>-<hash>.ftl`), fetched when the area first opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextPart {
+  /// The administration console (`admin.ftl`, #1462).
+  Admin,
+  /// The calendar (`calendar.ftl`): its area, editor, dialogs and reminders.
+  Calendar,
+}
+
+impl TextPart {
+  /// The part's source file in `i18n/<language>/`, and its name in the build's list of files.
+  // Used by the web's part loading and by the tests; a native build reads the parts with the rest.
+  #[cfg_attr(not(test), allow(dead_code))]
+  fn file(self) -> &'static str {
+    match self {
+      Self::Admin => "admin.ftl",
+      Self::Calendar => "calendar.ftl",
+    }
+  }
+
+  #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+  fn suffix(self) -> &'static str {
+    match self {
+      Self::Admin => "admin",
+      Self::Calendar => "calendar",
+    }
   }
 }
 
@@ -126,25 +158,26 @@ impl I18n {
     }
   }
 
-  /// Before the console renders (web): the console's texts in the language the UI shows. An error
-  /// means they aren't there, and the console's area offers to try again. From here on a switch
-  /// to another language waits for that language's file too, so the console never shows a key.
+  /// Before an area of [`TextPart`] renders (web): its texts in the language the UI shows. An
+  /// error means they aren't there, and the area offers to try again. From here on a switch to
+  /// another language waits for that language's file of the part too, so the area never shows a
+  /// key.
   #[cfg(target_arch = "wasm32")]
-  pub async fn load_admin_texts(self) -> Result<(), String> {
-    BUNDLES.with_borrow_mut(|bundles| bundles.needs_admin = true);
+  pub async fn load_texts(self, part: TextPart) -> Result<(), String> {
+    BUNDLES.with_borrow_mut(|bundles| bundles.need(part));
     // Looked at again after the wait: the language shown may have changed meanwhile.
     while let Some(shown) = self.locale.try_get_untracked() {
-      if BUNDLES.with_borrow(|bundles| bundles.has_admin(shown)) {
+      if BUNDLES.with_borrow(|bundles| bundles.has_part(shown, part)) {
         break;
       }
-      web::load_admin(shown).await?;
+      web::load_part(shown, part).await?;
     }
     Ok(())
   }
 
   /// Natively every text is embedded.
   #[cfg(not(target_arch = "wasm32"))]
-  pub async fn load_admin_texts(self) -> Result<(), String> {
+  pub async fn load_texts(self, _part: TextPart) -> Result<(), String> {
     Ok(())
   }
 
@@ -239,9 +272,11 @@ async fn load_missing(locale: Locale) -> Result<(), String> {
   if !is_loaded(locale) {
     web::load(locale).await?;
   }
-  // Asked after the wait: the console may have opened meanwhile.
-  if !is_ready(locale) {
-    web::load_admin(locale).await?;
+  // Asked after the wait: an area of a part may have opened meanwhile.
+  for part in BUNDLES.with_borrow(|bundles| bundles.needed.clone()) {
+    if !BUNDLES.with_borrow(|bundles| bundles.has_part(locale, part)) {
+      web::load_part(locale, part).await?;
+    }
   }
   Ok(())
 }
@@ -278,10 +313,10 @@ thread_local! {
 struct Bundles {
   en: Option<MessageBundle<FluentResource>>,
   de: Option<MessageBundle<FluentResource>>,
-  /// The console was opened (web): a language is ready only with the console's texts.
-  needs_admin: bool,
-  /// The languages whose bundle got the console's texts ([`Bundles::add_admin`]).
-  with_admin: Vec<Locale>,
+  /// The parts whose areas were opened (web): a language is ready only with their texts.
+  needed: Vec<TextPart>,
+  /// The parts each language's bundle got ([`Bundles::add_part`]).
+  added: Vec<(Locale, TextPart)>,
 }
 
 impl Bundles {
@@ -301,17 +336,24 @@ impl Bundles {
   }
 
   fn is_ready(&self, locale: Locale) -> bool {
-    self.get(locale).is_some() && (!self.needs_admin || self.has_admin(locale))
+    self.get(locale).is_some() && self.needed.iter().all(|part| self.has_part(locale, *part))
   }
 
-  fn has_admin(&self, locale: Locale) -> bool {
-    self.with_admin.contains(&locale)
+  #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+  fn need(&mut self, part: TextPart) {
+    if !self.needed.contains(&part) {
+      self.needed.push(part);
+    }
   }
 
-  /// Adds the console's texts to the bundle of `locale`, once (two fetches may have crossed).
+  fn has_part(&self, locale: Locale, part: TextPart) -> bool {
+    self.added.contains(&(locale, part))
+  }
+
+  /// Adds a part's texts to the bundle of `locale`, once (two fetches may have crossed).
   #[cfg(any(target_arch = "wasm32", test))]
-  fn add_admin(&mut self, locale: Locale, source: &str) {
-    if self.has_admin(locale) {
+  fn add_part(&mut self, locale: Locale, part: TextPart, source: &str) {
+    if self.has_part(locale, part) {
       return;
     }
     let Some(bundle) = self.slot(locale).as_mut() else {
@@ -320,18 +362,20 @@ impl Bundles {
     let resource = FluentResource::try_new(source.to_owned()).unwrap_or_else(|(resource, errors)| {
       tracing::error!(
         locale = locale.tag(),
+        file = part.file(),
         error_count = errors.len(),
-        "invalid Fluent resource of the console"
+        "invalid Fluent resource of a part"
       );
       resource
     });
     if bundle.add_resource(resource).is_err() {
       tracing::error!(
         locale = locale.tag(),
-        "duplicate message ids in the console's Fluent resource"
+        file = part.file(),
+        "duplicate message ids in a part's Fluent resource"
       );
     }
-    self.with_admin.push(locale);
+    self.added.push((locale, part));
   }
 
   fn get(&self, locale: Locale) -> Option<&MessageBundle<FluentResource>> {
@@ -415,7 +459,7 @@ mod web {
   use wasm_bindgen::{JsCast, JsValue};
   use wasm_bindgen_futures::JsFuture;
 
-  use super::{BUNDLES, Locale, install, is_app_page};
+  use super::{BUNDLES, Locale, TextPart, install, is_app_page};
 
   /// `init.js`'s fetch of the start language: a promise of `{ tag, text }`.
   const START: &str = "teamcraftTranslations";
@@ -447,10 +491,10 @@ mod web {
     Ok(())
   }
 
-  /// The console's texts in `locale`, whose own texts must be there.
-  pub(super) async fn load_admin(locale: Locale) -> Result<(), String> {
-    let text = fetch(&format!("{}-admin", locale.tag())).await?;
-    BUNDLES.with_borrow_mut(|bundles| bundles.add_admin(locale, &text));
+  /// A part's texts in `locale`, whose own texts must be there.
+  pub(super) async fn load_part(locale: Locale, part: TextPart) -> Result<(), String> {
+    let text = fetch(&format!("{}-{}", locale.tag(), part.suffix())).await?;
+    BUNDLES.with_borrow_mut(|bundles| bundles.add_part(locale, part, &text));
     Ok(())
   }
 
@@ -505,9 +549,6 @@ pub(crate) fn joined_source(locale: Locale) -> String {
 #[cfg(test)]
 mod tests {
   use super::*;
-
-  /// The console's texts (`scripts/finish-loader.sh` makes them a file of their own on the web).
-  const ADMIN_FILE: &str = "admin.ftl";
 
   #[test]
   fn a_page_is_no_file_of_texts() {
@@ -648,25 +689,30 @@ mod tests {
     }
   }
 
-  /// The web app gets `admin.ftl` as a file of its own (#1462): without it every other file's
-  /// messages are there, with it the console's join them, also when two fetches crossed.
+  /// The web app gets each part's file of its own (#1462): without them every other file's
+  /// messages are there, with them the part's join them, also when two fetches crossed.
   #[test]
-  fn the_consoles_texts_join_a_language_already_there() {
+  fn a_parts_texts_join_a_language_already_there() {
     for locale in Locale::ALL {
       let rest: Vec<_> = sources(locale.tag())
         .iter()
-        .filter(|(file, _)| *file != ADMIN_FILE)
+        .filter(|(file, _)| *file != TextPart::Admin.file() && *file != TextPart::Calendar.file())
         .copied()
         .collect();
       let mut bundles = Bundles::default();
       *bundles.slot(locale) = Some(build_bundle(locale, rest));
-      assert!(bundles.translate(locale, "admin-title", None).is_none());
       assert!(bundles.translate(locale, "settings-language", None).is_some());
-      for _ in 0..2 {
-        bundles.add_admin(locale, admin_source(locale));
+      for (part, key) in [
+        (TextPart::Admin, "admin-title"),
+        (TextPart::Calendar, "calendar-today"),
+      ] {
+        assert!(bundles.translate(locale, key, None).is_none());
+        for _ in 0..2 {
+          bundles.add_part(locale, part, part_source(locale, part));
+        }
+        assert!(bundles.translate(locale, key, None).is_some());
+        assert!(bundles.has_part(locale, part));
       }
-      assert!(bundles.translate(locale, "admin-title", None).is_some());
-      assert!(bundles.has_admin(locale));
     }
   }
 
@@ -675,14 +721,14 @@ mod tests {
   fn with_the_console_open_a_switch_waits_for_its_texts() {
     let i18n = I18n::new(Locale::En);
     BUNDLES.with_borrow_mut(|bundles| {
-      bundles.needs_admin = true;
-      bundles.with_admin = vec![Locale::En];
+      bundles.needed = vec![TextPart::Admin];
+      bundles.added = vec![(Locale::En, TextPart::Admin)];
     });
     i18n.set_locale(Locale::De);
     assert_eq!(i18n.locale(), Locale::En, "German has no console texts yet");
     i18n.arrived(Locale::De);
     assert_eq!(i18n.locale(), Locale::En, "its other texts alone are not enough");
-    BUNDLES.with_borrow_mut(|bundles| bundles.with_admin.push(Locale::De));
+    BUNDLES.with_borrow_mut(|bundles| bundles.added.push((Locale::De, TextPart::Admin)));
     i18n.arrived(Locale::De);
     assert_eq!(i18n.locale(), Locale::De);
   }
@@ -959,7 +1005,7 @@ mod tests {
   /// text. Such a message belongs into the file of that place.
   #[test]
   fn only_the_console_names_the_keys_of_admin_ftl() {
-    let admin = message_ids(admin_source(Locale::En));
+    let admin = message_ids(part_source(Locale::En, TextPart::Admin));
     assert!(admin.len() > 500, "the scan found the console's messages");
     let mut sources = Vec::new();
     collect_sources(
@@ -993,6 +1039,56 @@ mod tests {
       named.is_empty(),
       "keys of admin.ftl outside the console: {named:#?}"
     );
+  }
+
+  /// On the web `calendar.ftl` loads with the calendar's areas and before a reminder shows, so a
+  /// place outside them that names one of its keys would show the key instead of a text.
+  #[test]
+  fn only_the_calendar_names_the_keys_of_calendar_ftl() {
+    let calendar = message_ids(part_source(Locale::En, TextPart::Calendar));
+    assert!(calendar.len() > 200, "the scan found the calendar's messages");
+    let mut sources = Vec::new();
+    collect_sources(
+      &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+      &mut sources,
+    );
+    let mut named = Vec::new();
+    for (path, source) in &sources {
+      if is_calendar_file(path) {
+        continue;
+      }
+      let code = source.split("#[cfg(test)]").next().unwrap_or_default();
+      for id in &calendar {
+        let literal = format!("\"{id}\"");
+        if code
+          .match_indices(&literal)
+          .any(|(at, _)| !code[..at].ends_with("class="))
+        {
+          named.push(format!("{} names {id}", path.display()));
+        }
+      }
+      for (at, _) in code.match_indices("-{") {
+        let start = code[..=at].rsplit('"').next().unwrap_or_default();
+        if is_key_like(start) && calendar.iter().any(|id| id.starts_with(start)) {
+          named.push(format!("{} builds {start}…", path.display()));
+        }
+      }
+    }
+    assert!(
+      named.is_empty(),
+      "keys of calendar.ftl outside the calendar: {named:#?}"
+    );
+  }
+
+  /// The calendar's areas (`components/calendar_*.rs`, which `areas.rs` loads after their texts)
+  /// and the reminder planner (which loads them before it shows one).
+  fn is_calendar_file(path: &std::path::Path) -> bool {
+    let name = path
+      .file_name()
+      .and_then(|name| name.to_str())
+      .unwrap_or_default();
+    name == "calendar_reminders.rs"
+      || (name.starts_with("calendar_") && path.parent().is_some_and(|parent| parent.ends_with("components")))
   }
 
   /// That scan counts the console's files as the console: their components stay inside it.
@@ -1029,10 +1125,10 @@ mod tests {
       || (name.starts_with("admin_") && path.parent().is_some_and(|parent| parent.ends_with("components")))
   }
 
-  fn admin_source(locale: Locale) -> &'static str {
+  fn part_source(locale: Locale, part: TextPart) -> &'static str {
     sources(locale.tag())
       .iter()
-      .find(|(file, _)| *file == ADMIN_FILE)
+      .find(|(file, _)| *file == part.file())
       .map(|(_, source)| *source)
       .unwrap_or_default()
   }

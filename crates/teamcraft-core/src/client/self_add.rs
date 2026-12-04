@@ -78,13 +78,19 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       },
     )?;
     // Nobody chose to show the past to somebody joining on their own: history from the join on
-    // (e2ee.md §4.7). Members' clients refuse a self-add that says otherwise.
+    // (e2ee.md §4.7). Members' clients refuse a self-add that says otherwise, but in a space's
+    // members group, whose joiners read all of its team calendars (docs/calendar.md §4.2).
+    let history = if self.joins_with_full_history(conversation)? {
+      HistoryShare::Full
+    } else {
+      HistoryShare::FromJoin
+    };
     self
       .post_admin_change(
         conversation,
         MembershipAction::AddUser {
           user_id: convert::user(self.account.user_id),
-          history: HistoryShare::FromJoin,
+          history,
         },
       )
       .await

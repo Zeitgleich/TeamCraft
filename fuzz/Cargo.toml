@@ -10,6 +10,8 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+# The CalDAV PUT target passes a clock (same version as the workspace).
+jiff = { version = "1", default-features = false, features = ["std", "tzdb-bundle-always"] }
 arbitrary = { version = "1", features = ["derive"] }
 serde = "1"
 time = "0.3"
@@ -162,6 +164,20 @@ bench = false
 [[bin]]
 name = "import_exports"
 path = "fuzz_targets/import_exports.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "caldav_xml"
+path = "fuzz_targets/caldav_xml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "caldav_put"
+path = "fuzz_targets/caldav_put.rs"
 test = false
 doc = false
 bench = false

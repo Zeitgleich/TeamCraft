@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT sm.user_id FROM space_members sm\n         JOIN users u ON u.id = sm.user_id AND u.deactivated_at IS NULL\n         JOIN user_notification_settings s ON s.user_id = sm.user_id AND s.space_meeting_notifies\n         WHERE sm.space_id = $1 AND sm.role <> 'guest' AND sm.user_id <> $2\n           AND NOT EXISTS (SELECT 1 FROM meeting_attendees a\n                           WHERE a.meeting_id = $3 AND a.user_id = sm.user_id AND NOT a.is_from_space)\n         ORDER BY sm.user_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "space_members",
+            "name": "user_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "513638c233082d4ea61df63da4921c5e823df693816a1caae641d1cf6b98abd6"
+}

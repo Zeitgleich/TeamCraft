@@ -49,8 +49,8 @@ use teamcraft_server::services::presence::{self, refresh_presence};
 use teamcraft_server::services::scheduled_messages;
 use teamcraft_server::services::session::{self, PolicyHolder};
 use teamcraft_server::services::{
-  admin, admin_join_requests, attachments, backgrounds, brand_mail, brands, calendar_settings, conversations,
-  email_digest, guests, inactivity, key_packages, mail_settings, meeting_guests, meeting_notices, oidc,
+  admin, admin_join_requests, attachments, backgrounds, brand_mail, brands, conversations, email_digest,
+  email_reminders, guests, inactivity, key_packages, mail_settings, meeting_guests, meeting_notices, oidc,
   retention, runtime_settings, storage_cleanup, urgent,
 };
 use teamcraft_server::state::{
@@ -63,6 +63,9 @@ use tracing::{info, warn};
 const SESSION_SWEEP_INTERVAL: Duration = Duration::from_secs(30);
 /// How often the server looks for meeting reminders that are due.
 const MEETING_NOTICE_PERIOD: Duration = Duration::from_secs(20);
+/// How often the server looks for calendar e-mail reminders that are due: a mail is at most this
+/// late, and a pass with nothing due is one indexed query.
+const EMAIL_REMINDER_PERIOD: Duration = Duration::from_secs(30);
 const BACKGROUND_SWEEP_INTERVAL: Duration = Duration::from_secs(600);
 /// `[storage].max_attachment_bytes` when there is no storage (attachments are off then anyway).
 const DEFAULT_MAX_ATTACHMENT_BYTES: u64 = 100 * 1024 * 1024;
@@ -301,10 +304,6 @@ async fn run() -> anyhow::Result<()> {
           .as_ref()
           .and_then(|meetings| meetings.smtp.clone())
       }),
-      maybe_calendar_seed: config
-        .meetings
-        .as_ref()
-        .and_then(|meetings| meetings.caldav.clone()),
     })),
     rate_limits: Arc::new(RateLimits::new(&config.security.rate_limits)),
     directory_filters: Arc::default(),
@@ -320,7 +319,6 @@ async fn run() -> anyhow::Result<()> {
       time::OffsetDateTime::now_utc(),
     )),
     holiday_feed: Arc::default(),
-    holiday_resync: Arc::default(),
     provider_pictures: Arc::new(
       teamcraft_server::services::provider_avatars::ProviderPictures::new(
         config.limits.max_concurrent_avatar_imports,
@@ -365,6 +363,7 @@ async fn run() -> anyhow::Result<()> {
   spawn_meeting_notices(state.clone());
   spawn_scheduled_messages(state.clone());
   spawn_email_digests(state.clone());
+  spawn_email_reminders(state.clone());
   spawn_account_housekeeping(state.clone());
   spawn_inactivity_housekeeping(state.clone());
   spawn_background_sweeper(state.clone());
@@ -374,10 +373,8 @@ async fn run() -> anyhow::Result<()> {
   health::spawn(state.clone());
   teamcraft_server::holidays::feed::load(&state).await;
   teamcraft_server::holidays::feed::spawn(state.clone());
-  if state.maybe_meetings.is_some() {
-    teamcraft_server::holidays::resync::spawn(state.clone());
-  }
   spawn_call_roster_sweeper(state.clone());
+  spawn_guest_sweeper(state.clone());
   // Before anybody asks for a join token: calls that ran on through this restart are taken over,
   // not opened a second time next to themselves (at most the SFU control timeout).
   calls::adopt_running_calls(&state).await;
@@ -564,10 +561,33 @@ fn spawn_background_sweeper(state: AppState) {
       if let Err(error) = storage_cleanup::sweep(&state).await {
         warn!(%error, "deleting queued objects failed");
       }
+    }
+  });
+}
+
+/// Ends the sessions of meeting guests whose meeting's access is over, and of admitted guests who
+/// stayed away longer than `guest_reconnect_secs` (docs/meetings.md, "Guests in the browser"). Runs
+/// a tenth of that window apart (between 5 s and a minute), read anew each round so a change in the
+/// admin console applies. Only with meetings configured.
+fn spawn_guest_sweeper(state: AppState) {
+  if state.maybe_meetings.is_none() {
+    return;
+  }
+  tokio::spawn(async move {
+    loop {
+      tokio::time::sleep(meeting_guests::absence_sweep_interval(&state)).await;
       match meeting_guests::sweep_expired_guests(&state).await {
         Ok(0) => {},
         Ok(ended) => info!(ended, "ended sessions of guests whose meeting is over"),
         Err(error) => warn!(%error, "ending expired guest sessions failed"),
+      }
+      match meeting_guests::sweep_absent_guests(&state).await {
+        Ok(0) => {},
+        Ok(ended) => info!(
+          ended,
+          "ended sessions of guests who stayed away from their meeting"
+        ),
+        Err(error) => warn!(%error, "ending the sessions of absent guests failed"),
       }
     }
   });
@@ -637,20 +657,14 @@ fn spawn_session_sweeper(state: AppState) {
   });
 }
 
-/// Keeps derived presence current: "in a meeting" / "in a call" for online users (asking the
-/// calendar server now and then) and the away timeout.
+/// Keeps derived presence current: "in a meeting" / "in a call" for online users and the away
+/// timeout.
 fn spawn_derived_presence(state: AppState) {
   tokio::spawn(async move {
     let settings = state.settings.get().presence.clone();
     let mut interval = tokio::time::interval(Duration::from_secs(settings.auto_status_interval_secs.max(1)));
-    let poll_every = Duration::from_secs(settings.calendar_poll_interval_secs.max(1));
-    let mut maybe_last_poll: Option<tokio::time::Instant> = None;
     loop {
       interval.tick().await;
-      let is_poll_due = maybe_last_poll.is_none_or(|at| at.elapsed() >= poll_every);
-      if is_poll_due {
-        maybe_last_poll = Some(tokio::time::Instant::now());
-      }
       if let Some(minutes) = state.policy.get().presence.effective_away_timeout_minutes() {
         let cutoff = tokio::time::Instant::now().checked_sub(Duration::from_secs(u64::from(minutes) * 60));
         if let Some(cutoff) = cutoff
@@ -659,9 +673,7 @@ fn spawn_derived_presence(state: AppState) {
           warn!(%error, "applying the away timeout failed");
         }
       }
-      if let Err(error) =
-        presence::refresh_derived_statuses(&state, time::OffsetDateTime::now_utc(), is_poll_due).await
-      {
+      if let Err(error) = presence::refresh_derived_statuses(&state).await {
         warn!(%error, "refreshing derived statuses failed");
       }
     }
@@ -714,15 +726,19 @@ fn build_local_auth(config: &Config) -> anyhow::Result<Option<LocalAuth>> {
 }
 
 /// The meeting feature, if `[meetings]` is configured. Its mail goes through the server's mail
-/// server; the calendar is put in place with the other runtime settings.
+/// server.
 fn build_meetings(config: &Config, mailer: &Arc<Slot<dyn Mailer>>) -> anyhow::Result<Option<MeetingService>> {
   let Some(meetings) = &config.meetings else {
     return Ok(None);
   };
+  if meetings.maybe_legacy_caldav.is_some() {
+    warn!(
+      "[meetings.caldav] is no longer used: meetings are events in the apps' calendars (docs/calendar.md)"
+    );
+  }
   MeetingService::new(
     meetings,
     MeetingBackends {
-      calendar: Arc::default(),
       mailer: Arc::clone(mailer),
     },
   )
@@ -730,8 +746,8 @@ fn build_meetings(config: &Config, mailer: &Arc<Slot<dyn Mailer>>) -> anyhow::Re
   .context("configuring meetings")
 }
 
-/// Puts the admin console's settings on top of the configuration: instance settings, mail server,
-/// calendar and brands.
+/// Puts the admin console's settings on top of the configuration: instance settings, mail server
+/// and brands.
 async fn load_runtime_settings(state: &AppState) -> anyhow::Result<()> {
   runtime_settings::load(state)
     .await
@@ -739,9 +755,6 @@ async fn load_runtime_settings(state: &AppState) -> anyhow::Result<()> {
   mail_settings::load(state)
     .await
     .context("loading the mail server settings")?;
-  calendar_settings::load(state)
-    .await
-    .context("loading the calendar settings")?;
   brands::load(state).await.context("loading the brands")?;
   // After the brands: a brand's transport sends as that brand.
   brand_mail::load(state)
@@ -837,6 +850,11 @@ fn spawn_account_housekeeping(state: AppState) {
       if let Err(error) = teamcraft_server::services::role_evidence::prune(&state).await {
         warn!(%error, "deleting old role evidence failed");
       }
+      match teamcraft_server::services::calendars::prune_tombstones(&state, now).await {
+        Ok(0) => {},
+        Ok(pruned) => info!(pruned, "pruned old calendar tombstones"),
+        Err(error) => warn!(%error, "pruning calendar tombstones failed"),
+      }
       match state.database.delete_expired_create_keys().await {
         Ok(0) => {},
         Ok(deleted) => info!(deleted, "deleted expired idempotency keys"),
@@ -927,6 +945,23 @@ fn spawn_email_digests(state: AppState) {
   });
 }
 
+/// Mails the calendar e-mail reminders that are due (docs/calendar.md §8.2), on every instance:
+/// they take different reminders, so each goes out once. Runs always: the signed policy switches
+/// them on and off, and a pass with them off forgets what waits.
+fn spawn_email_reminders(state: AppState) {
+  tokio::spawn(async move {
+    let mut interval = tokio::time::interval(EMAIL_REMINDER_PERIOD);
+    loop {
+      interval.tick().await;
+      let now = time::OffsetDateTime::now_utc();
+      match email_reminders::run_due(&state, now).await {
+        Ok(_) => state.metrics.job_succeeded(BackgroundJob::EmailReminders, now),
+        Err(error) => warn!(%error, "calendar e-mail reminders failed"),
+      }
+    }
+  });
+}
+
 /// When the jobs the health checks watch are expected to run, from the configuration.
 fn job_schedules(config: &Config, has_oidc_sync: bool) -> JobSchedules {
   let every = |interval_secs: u64, initial_delay_secs: u64| JobSchedule {
@@ -949,12 +984,6 @@ fn job_schedules(config: &Config, has_oidc_sync: bool) -> JobSchedules {
       )
     }),
     maybe_partition_maintenance: Some(every(PARTITION_MAINTENANCE_INTERVAL.as_secs(), 0)),
-    maybe_holiday_resync: config.meetings.is_some().then(|| {
-      every(
-        teamcraft_server::holidays::resync::INTERVAL.as_secs(),
-        teamcraft_server::holidays::resync::FIRST_RUN.as_secs(),
-      )
-    }),
   }
 }
 

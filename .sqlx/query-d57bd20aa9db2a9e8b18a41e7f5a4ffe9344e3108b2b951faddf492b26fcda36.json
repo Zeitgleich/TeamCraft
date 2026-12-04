@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO meeting_attendees (id, meeting_id, user_id, rsvp, is_from_space)\n         SELECT $3, m.id, $2, $4, true FROM meetings m\n         JOIN space_members sm ON sm.space_id = m.invited_space_id AND sm.user_id = $2 AND sm.role <> 'guest'\n         WHERE m.id = $1 AND m.organizer_user_id <> $2\n         ON CONFLICT (meeting_id, user_id) WHERE user_id IS NOT NULL DO UPDATE SET rsvp = EXCLUDED.rsvp",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d57bd20aa9db2a9e8b18a41e7f5a4ffe9344e3108b2b951faddf492b26fcda36"
+}

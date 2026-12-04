@@ -25,8 +25,8 @@ use teamcraft_proto::{
   PostMlsCommitRequest, PostMlsCommitResponse, PostMlsMessageRequest, PutKeyBagRequest,
   RegisterDeviceRequest, ScheduleMessageRequest, ScheduledMessageId, ScheduledMessageResponse,
   SearchUsersResponse, SendMessageRequest, SendScheduledMessageResponse, SpaceId, SpaceMemberResponse,
-  UpdateScheduledMessageRequest, UpdateSpaceMemberRequest, UploadIdentityKeyRequest,
-  UploadKeyPackagesRequest, UserId, UserSummary,
+  SpaceMembersGroupResponse, UpdateScheduledMessageRequest, UpdateSpaceMemberRequest,
+  UploadIdentityKeyRequest, UploadKeyPackagesRequest, UserId, UserSummary,
 };
 use teamcraft_proto::{AdminJoinRequestResponse, ListAdminJoinRequestsResponse};
 use teamcraft_proto::{
@@ -826,6 +826,177 @@ impl<T: AccessTokenSource> ServerApi for HttpServerApi<T> {
       .await
   }
 
+  async fn create_workspace_calendar(
+    &self,
+    request: &teamcraft_proto::CreateTeamCalendarRequest,
+  ) -> Result<teamcraft_proto::CalendarResponse, ApiError> {
+    self
+      .send_json(Method::POST, "/workspace/calendars", request)
+      .await
+  }
+
+  async fn ensure_workspace_members_group(&self) -> Result<SpaceMembersGroupResponse, ApiError> {
+    self.send_json(Method::PUT, "/workspace/members-group", &()).await
+  }
+
+  async fn ensure_space_members_group(&self, space: SpaceId) -> Result<SpaceMembersGroupResponse, ApiError> {
+    self
+      .send_json(Method::PUT, &format!("/spaces/{space}/members-group"), &())
+      .await
+  }
+
+  async fn list_calendars(&self) -> Result<teamcraft_proto::ListCalendarsResponse, ApiError> {
+    self.get("/me/calendars").await
+  }
+
+  async fn create_personal_calendar(
+    &self,
+    request: &teamcraft_proto::CreatePersonalCalendarRequest,
+  ) -> Result<teamcraft_proto::CalendarResponse, ApiError> {
+    self.send_json(Method::POST, "/me/calendars", request).await
+  }
+
+  async fn create_team_calendar(
+    &self,
+    space: SpaceId,
+    request: &teamcraft_proto::CreateTeamCalendarRequest,
+  ) -> Result<teamcraft_proto::CalendarResponse, ApiError> {
+    self
+      .send_json(Method::POST, &format!("/spaces/{space}/calendars"), request)
+      .await
+  }
+
+  async fn update_calendar(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    request: &teamcraft_proto::UpdateCalendarRequest,
+  ) -> Result<teamcraft_proto::CalendarResponse, ApiError> {
+    self
+      .send_json(Method::PATCH, &format!("/calendars/{calendar}"), request)
+      .await
+  }
+
+  async fn delete_calendar(&self, calendar: teamcraft_proto::CalendarId) -> Result<(), ApiError> {
+    self
+      .send_without_response::<()>(Method::DELETE, &format!("/calendars/{calendar}"), None)
+      .await
+  }
+
+  async fn set_calendar_protection(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    request: &teamcraft_proto::SetCalendarProtectionRequest,
+  ) -> Result<teamcraft_proto::CalendarResponse, ApiError> {
+    self
+      .send_json(Method::PUT, &format!("/calendars/{calendar}/protection"), request)
+      .await
+  }
+
+  async fn put_calendar_object(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    event: teamcraft_proto::CalendarEventId,
+    request: &teamcraft_proto::PutCalendarObjectRequest,
+  ) -> Result<teamcraft_proto::CalendarObjectWriteResponse, ApiError> {
+    self
+      .send_json(
+        Method::PUT,
+        &format!("/calendars/{calendar}/objects/{event}"),
+        request,
+      )
+      .await
+  }
+
+  async fn delete_calendar_object(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    event: teamcraft_proto::CalendarEventId,
+    request: &teamcraft_proto::DeleteCalendarObjectRequest,
+  ) -> Result<teamcraft_proto::CalendarObjectWriteResponse, ApiError> {
+    self
+      .send_json(
+        Method::DELETE,
+        &format!("/calendars/{calendar}/objects/{event}"),
+        request,
+      )
+      .await
+  }
+
+  async fn list_calendar_objects(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    query: &teamcraft_proto::ListCalendarObjectsQuery,
+  ) -> Result<teamcraft_proto::ListCalendarObjectsResponse, ApiError> {
+    let parameters = query_string(&[
+      ("after", query.maybe_after.map(|after| after.to_string())),
+      ("limit", query.maybe_limit.map(|limit| limit.to_string())),
+    ]);
+    self
+      .get(&format!("/calendars/{calendar}/objects{parameters}"))
+      .await
+  }
+
+  async fn calendar_changes(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    query: &teamcraft_proto::CalendarChangesQuery,
+  ) -> Result<teamcraft_proto::CalendarChangesResponse, ApiError> {
+    let parameters = encoded_query(&[
+      ("since", Some(query.since.as_str().to_owned())),
+      ("limit", query.maybe_limit.map(|limit| limit.to_string())),
+    ]);
+    self
+      .get(&format!("/calendars/{calendar}/changes{parameters}"))
+      .await
+  }
+
+  async fn list_busy_records(&self) -> Result<teamcraft_proto::ListBusyRecordsResponse, ApiError> {
+    self.get("/me/busy-records").await
+  }
+
+  async fn put_busy_records(
+    &self,
+    source: &teamcraft_proto::BusySourceKey,
+    request: &teamcraft_proto::PutBusyRecordsRequest,
+  ) -> Result<(), ApiError> {
+    self
+      .send_without_response(Method::PUT, &format!("/me/busy-records/{source}"), Some(request))
+      .await
+  }
+
+  async fn email_reminder_availability(
+    &self,
+  ) -> Result<teamcraft_proto::EmailReminderAvailabilityResponse, ApiError> {
+    self.get("/calendars/email-reminders/availability").await
+  }
+
+  async fn put_email_reminders(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    event: teamcraft_proto::CalendarEventId,
+    request: &teamcraft_proto::PutEmailRemindersRequest,
+  ) -> Result<teamcraft_proto::PutEmailRemindersResponse, ApiError> {
+    self
+      .send_json(
+        Method::PUT,
+        &format!("/calendars/{calendar}/events/{event}/email-reminders"),
+        request,
+      )
+      .await
+  }
+
+  async fn free_busy(
+    &self,
+    query: &teamcraft_proto::FreeBusyQuery,
+  ) -> Result<teamcraft_proto::FreeBusyResponse, ApiError> {
+    let parameters = encoded_query(&[
+      ("users", Some(query.users.clone())),
+      ("from", Some(query.from.to_string())),
+      ("to", Some(query.to.to_string())),
+    ]);
+    self.get(&format!("/free-busy{parameters}")).await
+  }
+
   async fn create_dm(&self, request: &CreateDmRequest) -> Result<ConversationResponse, ApiError> {
     self.send_json(Method::POST, "/dms", request).await
   }
@@ -1140,6 +1311,37 @@ impl<T: AccessTokenSource> ServerApi for HttpServerApi<T> {
   async fn cancel_meeting(&self, meeting: MeetingId) -> Result<(), ApiError> {
     self
       .send_without_response::<()>(Method::DELETE, &format!("/meetings/{meeting}"), None)
+      .await
+  }
+
+  async fn list_meetings(
+    &self,
+    query: &teamcraft_proto::ListMeetingsQuery,
+  ) -> Result<teamcraft_proto::ListMeetingsResponse, ApiError> {
+    let mut parameters = Vec::new();
+    if let Some(from) = query.maybe_from {
+      parameters.push(format!("from={}", from.0));
+    }
+    if let Some(to) = query.maybe_to {
+      parameters.push(format!("to={}", to.0));
+    }
+    if let Some(limit) = query.maybe_limit {
+      parameters.push(format!("limit={limit}"));
+    }
+    self.get(&format!("/meetings?{}", parameters.join("&"))).await
+  }
+
+  async fn set_meeting_rsvp(
+    &self,
+    meeting: MeetingId,
+    status: teamcraft_proto::RsvpStatus,
+  ) -> Result<(), ApiError> {
+    self
+      .send_without_response(
+        Method::PUT,
+        &format!("/meetings/{meeting}/rsvp"),
+        Some(&teamcraft_proto::SetRsvpRequest { status }),
+      )
       .await
   }
 

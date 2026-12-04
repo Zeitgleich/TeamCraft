@@ -242,6 +242,15 @@ pub struct NotificationSettings {
     skip_serializing_if = "Option::is_none"
   )]
   pub maybe_notifies_meeting_start: Option<bool>,
+  /// Whether a meeting that invites a whole space the user is in ("Everyone in Space A") is mailed
+  /// to them as an invitation (docs/calendar.md §6.2). It shows in their calendar either way.
+  /// Reads: the user's choice; absent: they never chose (no). Writes: absent keeps the stored choice.
+  #[serde(
+    rename = "space_meeting_notifies",
+    default,
+    skip_serializing_if = "Option::is_none"
+  )]
+  pub maybe_space_meeting_notifies: Option<bool>,
   /// Tell others in DMs and group DMs which messages reached one of the user's devices (delivered
   /// ticks, issue #598). Reciprocal like `send_read_receipts`. Reads: whether it is in effect (the
   /// user's choice or the instance default); servers from before the setting send nothing. Writes:
@@ -560,6 +569,7 @@ mod tests {
       maybe_default_level: None,
       maybe_meeting_reminder_minutes: None,
       maybe_notifies_meeting_start: None,
+      maybe_space_meeting_notifies: None,
       maybe_send_delivery_receipts: None,
     };
     assert_eq!(

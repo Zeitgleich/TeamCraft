@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT DISTINCT calendar_id FROM calendar_objects WHERE deleted_at < $1 LIMIT $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "calendar_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "calendar_objects",
+            "name": "calendar_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "81da1babbc99861f52a77d65081bc9c4d44b3b5faa935214694557e09e7deaed"
+}

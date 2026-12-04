@@ -1139,6 +1139,27 @@ pub fn call_recording_policy(store: &impl LocalStore) -> Option<teamcraft_proto:
     .map(|state| state.policy.call_recording)
 }
 
+/// The rules for calendar apps of the verified policy (docs/calendar.md §7.2). `None` before a
+/// workspace was verified or when the state can't be read: the apps offer the defaults and the
+/// server refuses what its policy doesn't allow.
+#[cfg(feature = "ui")]
+pub fn calendar_access_rules(
+  store: &impl LocalStore,
+) -> Option<teamcraft_client_api::calendar::access::CalendarAccessRules> {
+  records::get_json::<WorkspaceState>(store, Table::Workspace, crate::client::WORKSPACE_KEY)
+    .ok()
+    .flatten()
+    .map(|state| {
+      let mut rules = teamcraft_client_api::calendar::access::CalendarAccessRules::of(&state.policy);
+      let maybe_availability = crate::client::email_reminder_availability(store).ok().flatten();
+      rules.reminders = teamcraft_client_api::calendar::reminder_draft::ReminderRules::of(
+        &state.policy,
+        maybe_availability.as_ref(),
+      );
+      rules
+    })
+}
+
 /// Which statuses the verified policy allows, for the UI's status menu and the people it shows.
 /// `None` before a workspace was verified or when the state can't be read; the server enforces
 /// the policy either way, so this only decides what the UI offers.

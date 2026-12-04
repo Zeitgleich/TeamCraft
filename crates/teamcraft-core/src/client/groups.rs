@@ -377,11 +377,35 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     maybe_meeting: Option<MeetingId>,
     list: &InviteeList,
   ) -> Result<bool, CoreError> {
+    // A members group is never a meeting's chat, also not a space-wide meeting's (docs/calendar.md
+    // §6.5): the server can't make this device found or manage one as a meeting's. Unknown while
+    // offline: the setup is noted below and the chat's kind checked again before anything is made.
+    if self.is_space_members_chat(id).await.unwrap_or(false) {
+      return Ok(true);
+    }
     if let Some(meeting) = maybe_meeting {
       self.note_meeting_of_chat(id, meeting)?;
     }
     let admitted = self.meeting_invitees_to_add(id, list).await?;
     self.set_up_meeting_chat_with(id, &admitted).await
+  }
+
+  /// Whether `id` is a members group, a space's or the workspace's (as this device knows it, else as
+  /// the server says:
+  /// the server can only make this device leave a chat alone).
+  async fn is_space_members_chat(&mut self, id: ConversationId) -> Result<bool, CoreError> {
+    let maybe_kind = self
+      .cached_conversations()?
+      .get(&id)
+      .map(|known| known.kind.clone());
+    let kind = match maybe_kind {
+      Some(kind) => kind,
+      None => self.api.conversation(id).await?.kind,
+    };
+    Ok(matches!(
+      kind,
+      ConversationKind::SpaceMembers | ConversationKind::WorkspaceMembers
+    ))
   }
 
   /// Notes the meeting the app named for a meeting chat, for its founding.
@@ -420,7 +444,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   }
 
   /// [`Self::set_up_meeting_chat`] once the invitees are decided.
-  async fn set_up_meeting_chat_with(
+  pub(super) async fn set_up_meeting_chat_with(
     &mut self,
     id: ConversationId,
     invitees: &[UserId],
@@ -522,6 +546,10 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     list: &InviteeList,
     removed: &[UserId],
   ) -> Result<bool, CoreError> {
+    // As in `set_up_meeting_chat_from`.
+    if self.is_space_members_chat(id).await.unwrap_or(false) {
+      return Ok(true);
+    }
     if let Some(meeting) = maybe_meeting {
       self.note_meeting_of_chat(id, meeting)?;
     }
@@ -529,18 +557,65 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     let invitees = admitted.as_slice();
     let is_complete = Box::pin(self.set_up_meeting_chat_with(id, invitees)).await?;
     let me = self.user_id();
+    let removed = self.removals_beside_space(id, removed)?;
     // Noted before anything can fail: the removal is finished later (`repair_dm_setups`), also
     // when this commit is lost or the app is closed. Somebody invited again isn't removed.
     let mut pending = self.pending_meeting_removals(id)?;
     pending.retain(|user| !invitees.contains(user));
     for user in removed {
-      if *user != me && !invitees.contains(user) && !pending.contains(user) {
-        pending.push(*user);
+      if user != me && !invitees.contains(&user) && !pending.contains(&user) {
+        pending.push(user);
       }
     }
     self.save_meeting_removals(id, &pending)?;
     self.apply_meeting_removals(id).await?;
     Ok(is_complete)
+  }
+
+  /// The users taken off a meeting's names who leave its group: in a space-wide meeting's chat not
+  /// those the space still invites (docs/calendar.md §6.5).
+  fn removals_beside_space(
+    &mut self,
+    id: ConversationId,
+    removed: &[UserId],
+  ) -> Result<Vec<UserId>, CoreError> {
+    #[cfg(feature = "ui")]
+    if let Some(space) = super::calendar_meetings::space_of_meeting_chat(&self.store, id)? {
+      let mut leaving = Vec::new();
+      for user in removed {
+        if !self.space_member_in_chat(space, *user)? {
+          leaving.push(*user);
+        }
+      }
+      return Ok(leaving);
+    }
+    // Without the calendar no meetings are held, so no chat is known as a space-wide meeting's.
+    #[cfg(not(feature = "ui"))]
+    let _ = id;
+    Ok(removed.to_vec())
+  }
+
+  /// Whether the meetings this device holds name `id` as a space-wide meeting's chat.
+  fn is_space_meeting_chat(&self, id: ConversationId) -> Result<bool, CoreError> {
+    #[cfg(feature = "ui")]
+    return Ok(super::calendar_meetings::space_of_meeting_chat(&self.store, id)?.is_some());
+    #[cfg(not(feature = "ui"))]
+    {
+      let _ = id;
+      Ok(false)
+    }
+  }
+
+  /// Whether the meetings this device holds name `id` as the chat of a space-wide meeting still to
+  /// come (docs/calendar.md §6.5).
+  pub(super) fn is_upcoming_space_meeting_chat(&self, id: ConversationId) -> Result<bool, CoreError> {
+    #[cfg(feature = "ui")]
+    return super::calendar_meetings::is_upcoming_space_meeting_chat(&self.store, id, self.now_ms());
+    #[cfg(not(feature = "ui"))]
+    {
+      let _ = id;
+      Ok(false)
+    }
   }
 
   /// Removes the users the organizer took off a meeting's invitee list from the encryption group,
@@ -1749,7 +1824,11 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       && group.strict_roles()?.is_some_and(|roles| {
         teamcraft_crypto::mls::strict_commit_reads_roster(message.payload.as_slice(), &roles)
       });
-    if reads_roster {
+    // A team calendar's protection change is judged on the roster and the policy version it
+    // names (crypto review 2, point 3): read them first, as for strict channels.
+    let is_protection_commit = message.kind == MlsMessageKind::Commit
+      && teamcraft_crypto::mls::calendar_protection_change_of(message.payload.as_slice()).is_some();
+    if reads_roster || is_protection_commit {
       // A change a workspace signer may have made in a strict channel: judged on the newest
       // roster, read first (e2ee.md §4.6.2, "Workspace signers"). First, not on a retry:
       // processing spends the epoch's handshake secret, so the commit can't be judged twice. A
@@ -1764,16 +1843,15 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       .ok_or(CoreError::NoGroup(conversation))?;
     let before = group.members()?;
     let result = group.process_message(&self.provider, message.payload.as_slice(), &directory, &authority);
-    if is_strict_commit
-      && let Err(error) = &result
-      && error.is_strict_retry()
+    if let Err(error) = &result
+      && ((is_strict_commit && error.is_strict_retry()) || error.is_calendar_retry())
     {
       // No roster judges the signer, the newest read included (withheld or stale): this device
       // can't follow, and is brought back like one that fell out (§4.6.2, "Epoch conflicts and
       // convergence"). The commit was decrypted, so it can't be judged again on this group: the
       // cursor goes past it and the device asks to be added back now, as nothing later in the
       // queue may show it behind.
-      tracing::warn!(conversation_id = %conversation, mls_message_id = %message.id, %error, "no roster to judge a strict channel's commit by; asking to be added back");
+      tracing::warn!(conversation_id = %conversation, mls_message_id = %message.id, %error, "no roster or policy to judge the commit by; asking to be added back");
       self.persist_group_at(conversation, message)?;
       let query = ListMlsMessagesQuery {
         maybe_after: None,
@@ -1851,6 +1929,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
           self.note_anchor_inside(conversation, &directory)?;
         }
         self.note_member_changes(conversation, &before, &update)?;
+        self.note_space_member_changes(conversation, &update)?;
+        self.note_calendar_protection_changes(&update)?;
         // Never silent (admin.md §2.4): told from the commit just verified, not from a message.
         let after = self.group_or_error(conversation)?.members()?;
         self.note_admin_joins(
@@ -1917,7 +1997,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
 
   /// Founds the MLS group of a channel this device created, with a first content key, and with
   /// its signed anchor in the group context if there is one (e2ee.md §4.6.5).
-  fn found_group_anchored(
+  pub(super) fn found_group_anchored(
     &mut self,
     conversation: ConversationId,
     maybe_anchor: Option<&ChannelAnchor>,
@@ -1967,7 +2047,10 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     self.persist_keys()?;
     self.forget_key_history(conversation)?;
     match maybe_current {
-      Some(current) => self.note_key_epochs(conversation, &[current], 0),
+      Some(current) => {
+        self.note_key_epochs(conversation, &[current], 0)?;
+        self.note_current_at_join(conversation, current)
+      },
       None => Ok(()),
     }
   }
@@ -2023,6 +2106,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       (&source, action)
       && signed.signer_user() == user_id
       && history != HistoryShare::FromJoin
+      && !self.joins_with_full_history(conversation)?
     {
       // Somebody added themselves and signed the past for themselves: only a member who chooses
       // to share it adds somebody with full history (e2ee.md §4.7).
@@ -2304,6 +2388,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     // (issue #160).
     self.atomically(|client| {
       client.note_member_changes(conversation, &before, &update)?;
+      // This device's own additions and removals count for the calendar writers it judges too.
+      client.note_space_member_diff(conversation, &before, &after)?;
       if update.maybe_change.is_none() && update.maybe_rejoined.is_none() {
         // This device's own addition of further devices of members: they wait for a current key
         // like any (#178); this device takes its turn with the others.
@@ -2833,6 +2919,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       if is_waiting {
         ring.set_current(current)?;
         super::member_device::end_current_key_wait(&self.store, conversation)?;
+        // The first current key after the join: the group's key at the join (e2ee.md §4.15).
+        self.note_current_at_join(conversation, current)?;
       }
       // The new device has it now; nobody else needs to send it.
       self.drop_current_key_shares(conversation)?;
@@ -2977,6 +3065,10 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     // A new device of the user won't join from group information older than this (e2ee.md §4.6).
     let epoch = self.group_or_error(conversation)?.epoch();
     self.note_key_epochs(conversation, &[key.id()], epoch)?;
+    if epoch == self.group_or_error(conversation)?.joined_epoch() {
+      // Joined by external commit: this is the group's key at the join (e2ee.md §4.15).
+      self.note_current_at_join(conversation, key.id())?;
+    }
     self.update_account_data(|data, _| data.note_group_epoch(conversation, epoch))?;
     Ok(key)
   }
@@ -3112,6 +3204,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
           // The members switched to this epoch's key with the commit that added this device back;
           // only members of the epoch can derive it (security review A5).
           ring.set_current(key_id)?;
+          self.note_current_at_join(conversation, key_id)?;
         }
         // The key, the joined group, the welcome cursor and the MLS cursor go to the store
         // together (issue #160): a crash never leaves a group whose welcome counts as unhandled.
@@ -3540,7 +3633,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     let maybe_organizer = maybe_response
       .as_ref()
       .and_then(|response| response.maybe_organizer_user_id);
-    let is_public_channel = maybe_response.is_some_and(|response| {
+    let is_public_channel = maybe_response.as_ref().is_some_and(|response| {
       response.kind == ConversationKind::Channel
         && response.visibility == teamcraft_proto::ConversationVisibility::Public
         && !response.is_archived
@@ -3566,8 +3659,15 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     // Signed channel roles, once the channel has any (e2ee.md §4.6.1); never the server's list.
     let role_state = self.channel_role_state(conversation)?;
     let maybe_signed_admins = role_state.is_signed().then(|| role_state.admins());
+    // A space's or the workspace's members group: the same rules (docs/calendar.md §4.2a).
+    let is_space_members = maybe_response
+      .as_ref()
+      .and_then(super::MembersScope::of)
+      .is_some();
     let mut authority = WorkspaceAuthority::new(members, admins, workspace.policy.admin_self_join.clone())
       .with_roster(roster)
+      .with_calendar_caldav(&workspace.policy.calendar_caldav, workspace.policy_version)
+      .with_admin_tenures(&workspace.admin_history)
       .with_guests(guests)
       .with_signed_channel_admins(maybe_signed_admins)
       .for_public_channel(is_public_channel)
@@ -3601,11 +3701,50 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       None if is_meeting_by_server => Some(maybe_organizer.into_iter().collect()),
       None => None,
     };
+    if is_space_members {
+      // Only those the signed roster vouches for are no guests (docs/calendar.md §4.2).
+      let vouched: Vec<UserId> = workspace
+        .roster
+        .members
+        .iter()
+        .map(|member| member.user_id)
+        .chain(workspace.roster.provider_marks.keys().copied())
+        .filter(|user| workspace.vouches_for_member(*user))
+        .collect();
+      authority = authority.for_space_members(vouched);
+    }
     if let Some(vouched) = maybe_vouched {
       // The admitters the organizer signed let guests in besides (#1103).
+      let admitters = self.meeting_admitters_at(conversation, at_ms)?;
+      // A space-wide meeting's chat (docs/calendar.md §6.5): anybody the signed roster doesn't
+      // vouch for comes in only by an admitter or a verified host, never as a joiner of the space.
+      if is_meeting_by_server && self.is_space_meeting_chat(conversation)? {
+        let roster_members = workspace
+          .roster
+          .members
+          .iter()
+          .map(|member| member.user_id)
+          .chain(workspace.roster.provider_marks.keys().copied())
+          .filter(|user| workspace.vouches_for_member(*user));
+        let letting_in = admitters
+          .iter()
+          .copied()
+          .chain(super::meeting_hosts::meeting_host_users(
+            &self.store,
+            conversation,
+            &workspace,
+            self.meeting_time(at_ms),
+          )?)
+          .chain(super::meeting_hosts::own_organizer(
+            &self.store,
+            self.account.user_id,
+            conversation,
+          )?);
+        authority = authority.for_space_meeting(roster_members, letting_in);
+      }
       authority = authority
         .for_meeting_chat(vouched)
-        .with_meeting_admitters(self.meeting_admitters_at(conversation, at_ms)?);
+        .with_meeting_admitters(admitters);
     }
     Ok(authority)
   }

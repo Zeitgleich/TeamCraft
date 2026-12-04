@@ -190,6 +190,7 @@ struct MeetingRow: View {
 
   @State private var isEditing = false
   @State private var isInvitingGuests = false
+  @State private var isMailingOwn = false
   @State private var isLobbyOpen = false
   @State private var isAskingToCancel = false
   @State private var isBusy = false
@@ -226,12 +227,17 @@ struct MeetingRow: View {
           }
         }
         if actions.canCopyLink || actions.canChange || actions.canRestore || actions.canHide
-          || actions.canInviteGuests
+          || actions.canInviteGuests || canMailOwn
         {
           Spacer()
           Menu {
             if actions.canCopyLink {
               Button("meeting_copy_link", systemImage: "link") { run { try await copyLink() } }
+            }
+            if canMailOwn {
+              Button(isCancelled ? "meeting_send_cancellation" : "meeting_send_by_email", systemImage: "envelope") {
+                isMailingOwn = true
+              }
             }
             if actions.canInviteGuests {
               Button("meeting_invite_guests", systemImage: "person.badge.plus") { isInvitingGuests = true }
@@ -264,6 +270,9 @@ struct MeetingRow: View {
       }
     }
     .padding(.vertical, 4)
+    .sheet(isPresented: $isMailingOwn) {
+      OwnInvitationView(meeting: meeting, onSent: onChanged)
+    }
     .sheet(isPresented: $isInvitingGuests) {
       MeetingGuestsView(meeting: meeting, canRenewLink: actions.canRenewLink, onRenewed: onChanged)
     }
@@ -324,6 +333,10 @@ struct MeetingRow: View {
   private var isOrganizer: Bool { meeting.organizerUserId == account.userId }
   private var isCoHost: Bool { meeting.coHostUserIds?.contains(account.userId) == true }
   private var isCancelled: Bool { meeting.status == "cancelled" }
+  /// docs/meetings.md, "Invitations from your own mail": the organizer's, also the cancellation.
+  private var canMailOwn: Bool {
+    isOrganizer && !meeting.emailInvitees.isEmpty && (rowActions.canChange || isCancelled)
+  }
 
   private var rowActions: MeetingRowActions {
     meetingRowActions(

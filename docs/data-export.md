@@ -83,6 +83,7 @@ teamcraft-export/
   account/personal-data.json                    the server's answer of GET /me/personal-data
   account/account-data.json                     settings, saved messages, drafts, saved searches
   account/security-log.ndjson                   what happened to the account, newest first
+  calendars/<calendar-id>-<name>.ics             one iCalendar file per calendar (docs/calendar.md §9.4)
   conversations/<conversation-id>/messages-0001.ndjson
   conversations/<conversation-id>/messages-0002.ndjson   (5,000 messages per part)
   files/<conversation-id>/<attachment-id>/<file name>     the user's own files
@@ -92,19 +93,19 @@ IDs are the server's (decimal strings); times are Unix milliseconds (UTC).
 
 **`manifest.json`**
 
-| Field            | Meaning                                                                               |
-|------------------|---------------------------------------------------------------------------------------|
-| `format`         | `teamcraft-data-export`                                                               |
-| `version`        | `1`; a field that changes meaning raises it, new fields don't                         |
-| `created_at_ms`  | when the export started (the device's clock)                                          |
-| `user_id`        | whose export it is                                                                    |
-| `scope`          | `own` (the user's messages) or `all` (every message the device could read)            |
-| `includes_files` | whether the user's files were chosen                                                  |
-| `max_file_bytes` | the largest file that goes in (64 MiB)                                                |
-| `counts`         | `conversations`, `messages`, `unreadable_messages`, `files`, `files_missing`          |
-| `files`          | `{path, size, sha256}` of every other entry of the archive                            |
-| `missing_files`  | `{conversation_id, attachment_id, file_name, reason}`: `too_large`, `gone`, `damaged` |
-| `not_included`   | what the archive can't hold, as `code: explanation`                                   |
+| Field            | Meaning                                                                                   |
+|------------------|-------------------------------------------------------------------------------------------|
+| `format`         | `teamcraft-data-export`                                                                   |
+| `version`        | `1`; a field that changes meaning raises it, new fields don't                             |
+| `created_at_ms`  | when the export started (the device's clock)                                              |
+| `user_id`        | whose export it is                                                                        |
+| `scope`          | `own` (the user's messages) or `all` (every message the device could read)                |
+| `includes_files` | whether the user's files were chosen                                                      |
+| `max_file_bytes` | the largest file that goes in (64 MiB)                                                    |
+| `counts`         | `conversations`, `messages`, `unreadable_messages`, `files`, `files_missing`, `calendars` |
+| `files`          | `{path, size, sha256}` of every other entry of the archive                                |
+| `missing_files`  | `{conversation_id, attachment_id, file_name, reason}`: `too_large`, `gone`, `damaged`     |
+| `not_included`   | what the archive can't hold, as `code: explanation`                                       |
 
 **`conversations.json`**: `[{id, kind, name, parts, messages, files, is_history_limited}]`; `kind`
 is the server's (`channel`, `dm`, `group_dm`, …), `name` the channel's or the other participants'.
@@ -136,6 +137,13 @@ follow the message they answer. Absent fields are empty.
 With the scope `own`, a part holds only the user's messages (no events), with every reaction to them.
 A file's `path` is absent for other people's files, files not chosen and files above the limit; a path
 that is listed in `missing_files` didn't make it into the archive.
+
+**`calendars/<calendar-id>-<name>.ics`**: every personal calendar of the user and every team
+calendar this device can open, as one `VCALENDAR` (RFC 5545) with its events and tasks, changed
+occurrences and the time zones they name; `X-WR-CALNAME` is the calendar's name (the default
+calendar's is the app's word for it). Written from what the device opened, after it read the whole
+history of each calendar; deleted entries and entries the device couldn't open are left out.
+Calendars come after the conversations (phase `calendars` on the card).
 
 **`account-data.json`**: `{settings, saved_messages, drafts, saved_searches,
 recovery_passphrase_set_at_ms, recovery_kit_made_at_ms}`. `settings` are the synced settings as the

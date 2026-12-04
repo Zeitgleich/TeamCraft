@@ -338,47 +338,6 @@ pub enum SecretUpdate {
 #[serde(transparent)]
 pub struct WriteOnlySecret(String);
 
-// --- Calendar ---------------------------------------------------------------------------------
-
-/// `GET /api/v1/admin/settings/calendar`: the CalDAV calendar meetings are written to.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-pub struct AdminCalendarSettingsResponse {
-  /// Meetings are configured (`[meetings]`); without them there is nothing to store.
-  pub is_available: bool,
-  pub source: SettingSource,
-  #[serde(rename = "caldav", default, skip_serializing_if = "Option::is_none")]
-  pub maybe_caldav: Option<CalDavSettings>,
-  pub can_store_secrets: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-pub struct CalDavSettings {
-  pub calendar_url: String,
-  pub username: String,
-  pub has_password: bool,
-  /// Where one user's calendar lives (`{email}` is their address), for "in a meeting" statuses.
-  #[serde(
-    rename = "free_busy_url_template",
-    default,
-    skip_serializing_if = "Option::is_none"
-  )]
-  pub maybe_free_busy_url_template: Option<String>,
-}
-
-/// `PUT /api/v1/admin/settings/calendar`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-pub struct UpdateCalendarSettingsRequest {
-  pub calendar_url: String,
-  pub username: String,
-  pub password: SecretUpdate,
-  #[serde(
-    rename = "free_busy_url_template",
-    default,
-    skip_serializing_if = "Option::is_none"
-  )]
-  pub maybe_free_busy_url_template: Option<String>,
-}
-
 // --- Instance settings ------------------------------------------------------------------------
 
 /// `GET /api/v1/admin/settings`: the instance settings in force, and where each group comes from.
@@ -578,6 +537,11 @@ pub struct ServerRulesSettings {
   /// running until the last person leaves. Absent from older servers: on, the default.
   #[serde(default = "default_one_to_one_call_ends_for_both")]
   pub one_to_one_call_ends_for_both: bool,
+  /// A meeting guest who is neither in the meeting's call nor connected for this long is treated
+  /// as having left (docs/meetings.md, "Guests in the browser"): a lost connection, a reload or a
+  /// sleeping laptop may come back within it. Absent from older servers: the default.
+  #[serde(default = "default_guest_reconnect_secs")]
+  pub guest_reconnect_secs: u32,
 }
 
 /// How long an admin's request to join a private channel waits for an owner by default: a week
@@ -590,6 +554,14 @@ fn default_admin_join_request_days() -> u32 {
 
 fn default_one_to_one_call_ends_for_both() -> bool {
   true
+}
+
+/// How long a disconnected meeting guest may take to come back by default: ten minutes cover a
+/// reload, a train tunnel or a short sleep, and a guest gone longer has left.
+pub const DEFAULT_GUEST_RECONNECT_SECS: u32 = 600;
+
+fn default_guest_reconnect_secs() -> u32 {
+  DEFAULT_GUEST_RECONNECT_SECS
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -710,6 +682,50 @@ pub struct LimitSettings {
   /// [`MAX_MOTION_BYTES_LIMIT`](crate::MAX_MOTION_BYTES_LIMIT).
   #[serde(default = "default_max_motion_part_bytes")]
   pub max_motion_part_bytes: u64,
+  /// Personal calendars one user may have, the default one included (docs/calendar.md §4.1).
+  /// Absent from older clients' requests: the default.
+  #[serde(default = "default_max_personal_calendars")]
+  pub max_personal_calendars: u32,
+  /// Team calendars one space may have (docs/calendar.md §4.2).
+  #[serde(default = "default_max_team_calendars_per_space")]
+  pub max_team_calendars_per_space: u32,
+  /// Whole-team calendars of the workspace (docs/calendar.md §4.2a).
+  #[serde(default = "default_max_workspace_calendars")]
+  pub max_workspace_calendars: u32,
+  /// Live objects (events, tasks, overrides) one calendar may hold (docs/calendar.md §11).
+  #[serde(default = "default_max_events_per_calendar")]
+  pub max_events_per_calendar: u32,
+  /// Largest object of a calendar: its ciphertext or iCalendar text.
+  #[serde(default = "default_max_calendar_payload_bytes")]
+  pub max_calendar_payload_bytes: u64,
+  /// How long deleted calendar objects are still reported to syncing devices; a device that
+  /// synced last before that lists its calendars fully.
+  #[serde(default = "default_calendar_tombstone_retention_days")]
+  pub calendar_tombstone_retention_days: u32,
+  /// Calendars one user's apps publish busy times for (docs/calendar.md §6.3).
+  #[serde(default = "default_max_busy_sources_per_user")]
+  pub max_busy_sources_per_user: u32,
+  /// Busy records one user holds over all calendars.
+  #[serde(default = "default_max_busy_records_per_user")]
+  pub max_busy_records_per_user: u32,
+  /// Left-out plus extra occurrences of one busy record.
+  #[serde(default = "default_max_busy_record_dates")]
+  pub max_busy_record_dates: u32,
+  /// People one "Find a time" question (`GET /free-busy`) covers.
+  #[serde(default = "default_max_free_busy_users")]
+  pub max_free_busy_users: u32,
+  /// Days one "Find a time" question covers at most.
+  #[serde(default = "default_max_free_busy_range_days")]
+  pub max_free_busy_range_days: u32,
+  /// CalDAV app passwords and subscribe links one user may hold together (docs/calendar.md §7.2).
+  #[serde(default = "default_max_calendar_access_per_user")]
+  pub max_calendar_access_per_user: u32,
+  /// Calendars one CalDAV app password reaches.
+  #[serde(default = "default_max_calendars_per_access")]
+  pub max_calendars_per_access: u32,
+  /// E-mail reminders one user may wait for over all calendar entries (docs/calendar.md §8.2).
+  #[serde(default = "default_max_email_reminders_per_user")]
+  pub max_email_reminders_per_user: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -824,6 +840,62 @@ fn default_max_sticker_bytes() -> u64 {
 
 fn default_max_sticker_side_px() -> u32 {
   crate::DEFAULT_MAX_STICKER_SIDE_PX
+}
+
+fn default_max_personal_calendars() -> u32 {
+  crate::DEFAULT_MAX_PERSONAL_CALENDARS
+}
+
+fn default_max_team_calendars_per_space() -> u32 {
+  crate::DEFAULT_MAX_TEAM_CALENDARS_PER_SPACE
+}
+
+fn default_max_workspace_calendars() -> u32 {
+  crate::DEFAULT_MAX_WORKSPACE_CALENDARS
+}
+
+fn default_max_events_per_calendar() -> u32 {
+  crate::DEFAULT_MAX_EVENTS_PER_CALENDAR
+}
+
+fn default_max_calendar_payload_bytes() -> u64 {
+  crate::DEFAULT_MAX_CALENDAR_PAYLOAD_BYTES
+}
+
+fn default_calendar_tombstone_retention_days() -> u32 {
+  crate::DEFAULT_CALENDAR_TOMBSTONE_RETENTION_DAYS
+}
+
+fn default_max_busy_sources_per_user() -> u32 {
+  crate::DEFAULT_MAX_BUSY_SOURCES_PER_USER
+}
+
+fn default_max_busy_records_per_user() -> u32 {
+  crate::DEFAULT_MAX_BUSY_RECORDS_PER_USER
+}
+
+fn default_max_busy_record_dates() -> u32 {
+  crate::DEFAULT_MAX_BUSY_RECORD_DATES
+}
+
+fn default_max_free_busy_users() -> u32 {
+  crate::DEFAULT_MAX_FREE_BUSY_USERS
+}
+
+fn default_max_free_busy_range_days() -> u32 {
+  crate::DEFAULT_MAX_FREE_BUSY_RANGE_DAYS
+}
+
+fn default_max_calendar_access_per_user() -> u32 {
+  crate::DEFAULT_MAX_CALENDAR_ACCESS_PER_USER
+}
+
+fn default_max_calendars_per_access() -> u32 {
+  crate::DEFAULT_MAX_CALENDARS_PER_ACCESS
+}
+
+fn default_max_email_reminders_per_user() -> u32 {
+  crate::DEFAULT_MAX_EMAIL_REMINDERS_PER_USER
 }
 
 /// Texts of the server's own mail. Placeholders: invitation `{inviter}` `{space}` `{role}` `{url}`,

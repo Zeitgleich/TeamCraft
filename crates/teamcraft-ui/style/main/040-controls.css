@@ -61,6 +61,13 @@
   }
 }
 
+/* Button words sit on the button's optical middle: the font's line box keeps room above the capitals
+   for accents, which left them visibly low next to their icon. Browsers without `text-box` keep
+   the line box as before. */
+.btn > span {
+  text-box: trim-both cap alphabetic;
+}
+
 .btn-primary {
   background: var(--accent);
   border-color: var(--accent);

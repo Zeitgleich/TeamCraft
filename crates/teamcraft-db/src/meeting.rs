@@ -23,6 +23,9 @@ pub struct StoredMeeting {
   pub conversation: ConversationId,
   /// The space the meeting was scheduled in, if any (#954).
   pub maybe_space: Option<SpaceId>,
+  /// "Everyone in Space A": the space whose members who aren't guests are invited, as they are at
+  /// each meeting; its members group is then the meeting's chat (docs/calendar.md §6.2).
+  pub maybe_invited_space: Option<SpaceId>,
   pub title: String,
   pub maybe_description: Option<String>,
   pub starts_at: OffsetDateTime,
@@ -48,6 +51,10 @@ pub struct StoredAttendee {
   pub maybe_email: Option<String>,
   pub maybe_name: Option<String>,
   pub rsvp: String,
+  /// The answer of a member of the invited space, not an invitee of their own.
+  pub is_from_space: bool,
+  /// An e-mail invitee the organizer mails from their own mail program: the server never does.
+  pub is_sent_by_organizer: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -57,6 +64,10 @@ pub struct NewMeeting<'a> {
   pub organizer: UserId,
   pub conversation: NewConversation<'a>,
   pub maybe_space: Option<SpaceId>,
+  /// A space-wide meeting: the space whose members who aren't guests are invited ("Everyone in
+  /// Space A"). They are listed in the meeting's chat, which follows the space while the meeting is
+  /// upcoming (migration 0123).
+  pub maybe_invited_space: Option<SpaceId>,
   pub title: &'a str,
   pub maybe_description: Option<&'a str>,
   pub starts_at: OffsetDateTime,
@@ -69,6 +80,25 @@ pub struct NewMeeting<'a> {
   pub maybe_idempotency_key: Option<IdempotencyKey>,
 }
 
+/// How the members of an invited space answered.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SpaceAnswers {
+  /// Members who aren't guests now.
+  pub members: i64,
+  pub accepted: i64,
+  pub tentative: i64,
+  pub declined: i64,
+}
+
+/// One occurrence of a series moved to another time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MovedOccurrence {
+  /// Its start in the series.
+  pub original_start: OffsetDateTime,
+  pub starts_at: OffsetDateTime,
+  pub ends_at: OffsetDateTime,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewAttendee {
   pub id: MeetingAttendeeId,
@@ -76,6 +106,9 @@ pub struct NewAttendee {
   /// Lower-cased.
   pub maybe_email: Option<String>,
   pub maybe_name: Option<String>,
+  /// The organizer mails this e-mail invitee from their own mail program. Never unset by a later
+  /// list that leaves it out.
+  pub is_sent_by_organizer: bool,
 }
 
 /// Fields to change; `None` keeps the stored value. An empty description clears it.
@@ -177,7 +210,8 @@ pub enum AttendeeKey<'a> {
 
 impl Database {
   /// Creates the meeting, its chat conversation (the organizer is admin there) and the invitees;
-  /// invited users become members of the chat.
+  /// invited users become members of the chat, and so do the invited space's members who aren't
+  /// guests.
   pub async fn create_meeting(&self, new: &NewMeeting<'_>) -> Result<Created<MeetingId>, DbError> {
     let mut tx = self.pool().begin().await?;
     if let Some(key) = &new.maybe_idempotency_key {
@@ -200,8 +234,9 @@ impl Database {
     insert_membership(&mut tx, new.conversation.id, new.organizer, ChannelRole::Admin).await?;
     sqlx::query!(
       r#"INSERT INTO meetings (id, uid, organizer_user_id, conversation_id, title, description, starts_at,
-                               ends_at, recurrence_rule, kind, has_lobby, space_id, skips_holidays)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)"#,
+                               ends_at, recurrence_rule, kind, has_lobby, space_id, skips_holidays,
+                               invited_space_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)"#,
       to_db(new.id),
       new.uid,
       to_db(new.organizer),
@@ -215,6 +250,7 @@ impl Database {
       new.has_lobby,
       new.maybe_space.map(to_db),
       new.skips_holidays,
+      new.maybe_invited_space.map(to_db),
     )
     .execute(&mut *tx)
     .await?;
@@ -223,6 +259,18 @@ impl Database {
       if let Some(user) = attendee.maybe_user.filter(|user| *user != new.organizer) {
         insert_membership(&mut tx, new.conversation.id, user, ChannelRole::Member).await?;
       }
+    }
+    if let Some(space) = new.maybe_invited_space {
+      sqlx::query!(
+        r#"INSERT INTO memberships (conversation_id, user_id, role)
+           SELECT $1, sm.user_id, 'member' FROM space_members sm
+           WHERE sm.space_id = $2 AND sm.role <> 'guest'
+           ON CONFLICT DO NOTHING"#,
+        to_db(new.conversation.id),
+        to_db(space),
+      )
+      .execute(&mut *tx)
+      .await?;
     }
     tx.commit().await?;
     Ok(Created {
@@ -234,7 +282,8 @@ impl Database {
   pub async fn get_meeting(&self, id: MeetingId) -> Result<Option<StoredMeeting>, DbError> {
     let row = sqlx::query!(
       r#"SELECT id, uid, organizer_user_id, conversation_id, title, description, starts_at, ends_at,
-                recurrence_rule, kind, status, has_lobby, sequence, cancelled_at, space_id, skips_holidays
+                recurrence_rule, kind, status, has_lobby, sequence, cancelled_at, space_id, skips_holidays,
+                invited_space_id
          FROM meetings WHERE id = $1"#,
       to_db(id),
     )
@@ -248,6 +297,7 @@ impl Database {
           organizer: from_db(row.organizer_user_id)?,
           conversation: from_db(row.conversation_id)?,
           maybe_space: from_db_opt(row.space_id)?,
+          maybe_invited_space: from_db_opt(row.invited_space_id)?,
           title: row.title,
           maybe_description: row.description,
           starts_at: row.starts_at,
@@ -274,7 +324,8 @@ impl Database {
     }
   }
 
-  /// Meetings the user organizes or is invited to that end after `from` and start before `to`,
+  /// Meetings the user organizes or is invited to (by name, or as a member of an invited space who
+  /// isn't a guest) that end after `from` and start before `to`,
   /// soonest first. Cancelled meetings are included (clients show them struck through) until the
   /// organizer takes them off the lists. A repeating series is included whatever `from` is, as its
   /// stored first occurrence; the caller expands it.
@@ -290,7 +341,10 @@ impl Database {
          WHERE (m.ends_at > $2 OR m.recurrence_rule IS NOT NULL) AND ($3::timestamptz IS NULL OR m.starts_at < $3)
            AND m.hidden_at IS NULL
            AND (m.organizer_user_id = $1
-                OR EXISTS (SELECT 1 FROM meeting_attendees a WHERE a.meeting_id = m.id AND a.user_id = $1))
+                OR EXISTS (SELECT 1 FROM meeting_attendees a
+                           WHERE a.meeting_id = m.id AND a.user_id = $1 AND NOT a.is_from_space)
+                OR EXISTS (SELECT 1 FROM space_members sm
+                           WHERE sm.space_id = m.invited_space_id AND sm.user_id = $1 AND sm.role <> 'guest'))
          ORDER BY m.starts_at, m.id LIMIT $4"#,
       to_db(user),
       from,
@@ -323,7 +377,12 @@ impl Database {
            SELECT m.organizer_user_id AS user_id
            UNION
            SELECT a.user_id FROM meeting_attendees a
-            WHERE a.meeting_id = m.id AND a.user_id IS NOT NULL AND a.rsvp <> 'declined'
+            WHERE a.meeting_id = m.id AND a.user_id IS NOT NULL AND a.rsvp <> 'declined' AND NOT a.is_from_space
+           UNION
+           SELECT sm.user_id FROM space_members sm
+            WHERE sm.space_id = m.invited_space_id AND sm.role <> 'guest'
+              AND NOT EXISTS (SELECT 1 FROM meeting_attendees d
+                              WHERE d.meeting_id = m.id AND d.user_id = sm.user_id AND d.rsvp = 'declined')
          ) u ON true
          WHERE m.status = 'scheduled' AND m.starts_at <= $2 AND m.ends_at > $2
            AND u.user_id = ANY($1)
@@ -339,10 +398,19 @@ impl Database {
       .collect()
   }
 
+  /// The invitees, and the answers of the invited space's members while they are members who
+  /// aren't guests.
   pub async fn list_attendees(&self, meeting: MeetingId) -> Result<Vec<StoredAttendee>, DbError> {
     let rows = sqlx::query!(
-      r#"SELECT id, meeting_id, user_id, email, display_name, rsvp FROM meeting_attendees
-         WHERE meeting_id = $1 ORDER BY id"#,
+      r#"SELECT a.id, a.meeting_id, a.user_id, a.email, a.display_name, a.rsvp, a.is_from_space,
+                a.sent_by_organizer
+         FROM meeting_attendees a JOIN meetings m ON m.id = a.meeting_id
+         WHERE a.meeting_id = $1
+           AND (NOT a.is_from_space
+                OR EXISTS (SELECT 1 FROM space_members sm
+                           WHERE sm.space_id = m.invited_space_id AND sm.user_id = a.user_id
+                             AND sm.role <> 'guest'))
+         ORDER BY a.id"#,
       to_db(meeting),
     )
     .fetch_all(self.pool())
@@ -357,9 +425,48 @@ impl Database {
           maybe_email: row.email,
           maybe_name: row.display_name,
           rsvp: row.rsvp,
+          is_from_space: row.is_from_space,
+          is_sent_by_organizer: row.sent_by_organizer,
         })
       })
       .collect()
+  }
+
+  /// Marks the meeting's e-mail invitees with these (lower-cased) addresses as mailed by the
+  /// organizer from their own mail program. Returns the addresses that name no e-mail invitee of the
+  /// meeting; nothing is marked then.
+  pub async fn mark_sent_by_organizer(
+    &self,
+    meeting: MeetingId,
+    emails: &[String],
+  ) -> Result<Vec<String>, DbError> {
+    let mut tx = self.pool().begin().await?;
+    let known = sqlx::query_scalar!(
+      r#"SELECT email AS "email!" FROM meeting_attendees
+         WHERE meeting_id = $1 AND user_id IS NULL AND email = ANY($2)"#,
+      to_db(meeting),
+      emails,
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    let unknown: Vec<String> = emails
+      .iter()
+      .filter(|email| !known.contains(email))
+      .cloned()
+      .collect();
+    if !unknown.is_empty() {
+      return Ok(unknown);
+    }
+    sqlx::query!(
+      r#"UPDATE meeting_attendees SET sent_by_organizer = true
+         WHERE meeting_id = $1 AND user_id IS NULL AND email = ANY($2)"#,
+      to_db(meeting),
+      emails,
+    )
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Vec::new())
   }
 
   /// Applies the changes and increases the iCalendar sequence. Returns the new meeting.
@@ -394,14 +501,20 @@ impl Database {
   }
 
   /// Replaces the invitee list. People who stay keep their answer; invited users join the chat and
-  /// removed users leave it (the organizer always stays).
+  /// removed users leave it (the organizer always stays, and so does a member of the invited space
+  /// who isn't a guest); the space members' answers stay.
   pub async fn replace_attendees(
     &self,
     meeting: &StoredMeeting,
     wanted: &[NewAttendee],
   ) -> Result<AttendeeDiff, DbError> {
     let mut tx = self.pool().begin().await?;
-    let current = self.list_attendees(meeting.id).await?;
+    let current: Vec<StoredAttendee> = self
+      .list_attendees(meeting.id)
+      .await?
+      .into_iter()
+      .filter(|attendee| !attendee.is_from_space)
+      .collect();
     let mut diff = AttendeeDiff::default();
 
     for existing in &current {
@@ -412,9 +525,13 @@ impl Database {
           .await?;
         if let Some(user) = existing.maybe_user.filter(|user| *user != meeting.organizer) {
           sqlx::query!(
-            "DELETE FROM memberships WHERE conversation_id = $1 AND user_id = $2",
+            r#"DELETE FROM memberships
+               WHERE conversation_id = $1 AND user_id = $2
+                 AND NOT EXISTS (SELECT 1 FROM space_members sm
+                                 WHERE sm.space_id = $3 AND sm.user_id = $2 AND sm.role <> 'guest')"#,
             to_db(meeting.conversation),
             to_db(user),
+            meeting.maybe_invited_space.map(to_db),
           )
           .execute(&mut *tx)
           .await?;
@@ -455,7 +572,15 @@ impl Database {
       }
     }
     for candidate in wanted {
-      if current.iter().any(|existing| same_person(existing, candidate)) {
+      if let Some(existing) = current.iter().find(|existing| same_person(existing, candidate)) {
+        if candidate.is_sent_by_organizer && !existing.is_sent_by_organizer {
+          sqlx::query!(
+            "UPDATE meeting_attendees SET sent_by_organizer = true WHERE id = $1",
+            to_db(existing.id),
+          )
+          .execute(&mut *tx)
+          .await?;
+        }
         continue;
       }
       insert_attendee(&mut tx, meeting.id, candidate).await?;
@@ -476,6 +601,8 @@ impl Database {
         maybe_email: candidate.maybe_email.clone(),
         maybe_name: candidate.maybe_name.clone(),
         rsvp: "needs_action".into(),
+        is_from_space: false,
+        is_sent_by_organizer: candidate.is_sent_by_organizer,
       });
     }
     tx.commit().await?;
@@ -681,64 +808,14 @@ impl Database {
     Ok(found)
   }
 
-  /// Up to `limit` scheduled series that skip public holidays, by ID after `maybe_after`; with
-  /// `maybe_organizers` only theirs. The holiday job walks them in pages (#1441).
-  pub async fn series_skipping_holidays(
-    &self,
-    maybe_after: Option<MeetingId>,
-    maybe_organizers: Option<&[UserId]>,
-    limit: i64,
-  ) -> Result<Vec<MeetingId>, DbError> {
-    let maybe_raw = maybe_organizers.map(to_db_all);
-    let ids = sqlx::query_scalar!(
-      r#"SELECT id FROM meetings
-         WHERE skips_holidays AND recurrence_rule IS NOT NULL
-           AND status = 'scheduled' AND kind = 'scheduled'
-           AND id > $1 AND ($2::bigint[] IS NULL OR organizer_user_id = ANY($2))
-         ORDER BY id LIMIT $3"#,
-      maybe_after.map_or(0, to_db),
-      maybe_raw.as_deref(),
-      limit,
-    )
-    .fetch_all(self.pool())
-    .await?;
-    ids.into_iter().map(from_db).collect()
-  }
-
-  /// The holiday starts the meeting's calendar event was last written with, sorted; `None` when
-  /// that isn't known.
-  pub async fn calendar_holidays(&self, meeting: MeetingId) -> Result<Option<Vec<OffsetDateTime>>, DbError> {
-    let maybe_row = sqlx::query_scalar!(
-      "SELECT calendar_holidays FROM meetings WHERE id = $1",
-      to_db(meeting)
-    )
-    .fetch_optional(self.pool())
-    .await?;
-    Ok(maybe_row.flatten())
-  }
-
-  /// Records the holiday starts (sorted) the meeting's calendar event was just written with.
-  pub async fn set_calendar_holidays(
-    &self,
-    meeting: MeetingId,
-    starts: &[OffsetDateTime],
-  ) -> Result<(), DbError> {
-    sqlx::query!(
-      "UPDATE meetings SET calendar_holidays = $2 WHERE id = $1",
-      to_db(meeting),
-      starts,
-    )
-    .execute(self.pool())
-    .await?;
-    Ok(())
-  }
-
-  /// Records an invitee's answer; `false` if nobody matches.
+  /// Records an answer: of an invitee, or of a member of the invited space who isn't a guest
+  /// (`new_answer_id` names the row such an answer gets).
   pub async fn set_rsvp(
     &self,
     meeting: MeetingId,
     key: &AttendeeKey<'_>,
     rsvp: &str,
+    new_answer_id: MeetingAttendeeId,
   ) -> Result<bool, DbError> {
     let (maybe_user, maybe_email) = match key {
       AttendeeKey::User(user) => (Some(to_db(*user)), None),
@@ -754,7 +831,137 @@ impl Database {
     )
     .execute(self.pool())
     .await?;
+    if result.rows_affected() > 0 {
+      return Ok(true);
+    }
+    // A member of the invited space who isn't a guest answers for themselves: a row of their own.
+    let AttendeeKey::User(user) = key else {
+      return Ok(false);
+    };
+    let inserted = sqlx::query!(
+      r#"INSERT INTO meeting_attendees (id, meeting_id, user_id, rsvp, is_from_space)
+         SELECT $3, m.id, $2, $4, true FROM meetings m
+         JOIN space_members sm ON sm.space_id = m.invited_space_id AND sm.user_id = $2 AND sm.role <> 'guest'
+         WHERE m.id = $1 AND m.organizer_user_id <> $2
+         ON CONFLICT (meeting_id, user_id) WHERE user_id IS NOT NULL DO UPDATE SET rsvp = EXCLUDED.rsvp"#,
+      to_db(meeting),
+      to_db(*user),
+      to_db(new_answer_id),
+      rsvp,
+    )
+    .execute(self.pool())
+    .await?;
+    Ok(inserted.rows_affected() > 0)
+  }
+
+  /// How the members of the invited space answered a space-wide meeting; `None` for another one.
+  pub async fn space_answers(&self, meeting: &StoredMeeting) -> Result<Option<SpaceAnswers>, DbError> {
+    let Some(space) = meeting.maybe_invited_space else {
+      return Ok(None);
+    };
+    let row = sqlx::query!(
+      r#"SELECT count(*) AS "members!",
+                count(*) FILTER (WHERE a.rsvp = 'accepted') AS "accepted!",
+                count(*) FILTER (WHERE a.rsvp = 'tentative') AS "tentative!",
+                count(*) FILTER (WHERE a.rsvp = 'declined') AS "declined!"
+         FROM space_members sm
+         LEFT JOIN meeting_attendees a ON a.meeting_id = $2 AND a.user_id = sm.user_id
+         WHERE sm.space_id = $1 AND sm.role <> 'guest'"#,
+      to_db(space),
+      to_db(meeting.id),
+    )
+    .fetch_one(self.pool())
+    .await?;
+    Ok(Some(SpaceAnswers {
+      members: row.members,
+      accepted: row.accepted,
+      tentative: row.tentative,
+      declined: row.declined,
+    }))
+  }
+
+  /// The members of the invited space who aren't guests and want space-wide meetings mailed to
+  /// them (`space_meeting_notifies`), besides the organizer and the people invited by name.
+  pub async fn space_meeting_mail_recipients(&self, meeting: &StoredMeeting) -> Result<Vec<UserId>, DbError> {
+    let Some(space) = meeting.maybe_invited_space else {
+      return Ok(Vec::new());
+    };
+    let ids = sqlx::query_scalar!(
+      r#"SELECT sm.user_id FROM space_members sm
+         JOIN users u ON u.id = sm.user_id AND u.deactivated_at IS NULL
+         JOIN user_notification_settings s ON s.user_id = sm.user_id AND s.space_meeting_notifies
+         WHERE sm.space_id = $1 AND sm.role <> 'guest' AND sm.user_id <> $2
+           AND NOT EXISTS (SELECT 1 FROM meeting_attendees a
+                           WHERE a.meeting_id = $3 AND a.user_id = sm.user_id AND NOT a.is_from_space)
+         ORDER BY sm.user_id"#,
+      to_db(space),
+      to_db(meeting.organizer),
+      to_db(meeting.id),
+    )
+    .fetch_all(self.pool())
+    .await?;
+    ids.into_iter().map(from_db).collect()
+  }
+
+  /// Moves one occurrence of a series (by its start in the series); `false` if the meeting is gone.
+  pub async fn move_occurrence(&self, meeting: MeetingId, moved: &MovedOccurrence) -> Result<bool, DbError> {
+    let mut tx = self.pool().begin().await?;
+    let result = sqlx::query!(
+      r#"INSERT INTO meeting_moved_occurrences (meeting_id, original_start, starts_at, ends_at)
+         SELECT id, $2, $3, $4 FROM meetings WHERE id = $1
+         ON CONFLICT (meeting_id, original_start) DO UPDATE SET starts_at = $3, ends_at = $4"#,
+      to_db(meeting),
+      moved.original_start,
+      moved.starts_at,
+      moved.ends_at,
+    )
+    .execute(&mut *tx)
+    .await?;
+    bump_sequence(&mut tx, meeting).await?;
+    tx.commit().await?;
     Ok(result.rows_affected() > 0)
+  }
+
+  /// Puts a moved occurrence back at its time in the series; `false` if it wasn't moved.
+  pub async fn unmove_occurrence(
+    &self,
+    meeting: MeetingId,
+    original_start: OffsetDateTime,
+  ) -> Result<bool, DbError> {
+    let result = sqlx::query!(
+      "DELETE FROM meeting_moved_occurrences WHERE meeting_id = $1 AND original_start = $2",
+      to_db(meeting),
+      original_start,
+    )
+    .execute(self.pool())
+    .await?;
+    Ok(result.rows_affected() > 0)
+  }
+
+  /// The moved occurrences of these series, by meeting, in the order of their start in the series.
+  pub async fn moved_occurrences(
+    &self,
+    meetings: &[MeetingId],
+  ) -> Result<HashMap<MeetingId, Vec<MovedOccurrence>>, DbError> {
+    let rows = sqlx::query!(
+      r#"SELECT meeting_id, original_start, starts_at, ends_at FROM meeting_moved_occurrences
+         WHERE meeting_id = ANY($1) ORDER BY meeting_id, original_start"#,
+      &to_db_all(meetings),
+    )
+    .fetch_all(self.pool())
+    .await?;
+    let mut moved: HashMap<MeetingId, Vec<MovedOccurrence>> = HashMap::new();
+    for row in rows {
+      moved
+        .entry(from_db(row.meeting_id)?)
+        .or_default()
+        .push(MovedOccurrence {
+          original_start: row.original_start,
+          starts_at: row.starts_at,
+          ends_at: row.ends_at,
+        });
+    }
+    Ok(moved)
   }
 
   /// Removes a meeting with its chat and invitees (rollback of a failed creation).
@@ -1051,6 +1258,52 @@ impl Database {
     rows
       .into_iter()
       .map(|row| Ok((from_db(row.meeting_id)?, from_db(row.user_id)?)))
+      .collect()
+  }
+
+  /// Active guests a host let into the meeting whose chat is `conversation`. Empty for a
+  /// conversation that is no meeting chat.
+  pub async fn admitted_guests_of_chat(&self, conversation: ConversationId) -> Result<Vec<UserId>, DbError> {
+    let ids = sqlx::query_scalar!(
+      r#"SELECT DISTINCT l.user_id
+         FROM meetings m
+         JOIN meeting_lobby l ON l.meeting_id = m.id
+         JOIN users u ON u.id = l.user_id
+         WHERE m.conversation_id = $1 AND l.state = 'admitted'
+           AND u.kind = 'guest' AND u.deactivated_at IS NULL
+         ORDER BY l.user_id"#,
+      to_db(conversation),
+    )
+    .fetch_all(self.pool())
+    .await?;
+    ids.into_iter().map(from_db).collect()
+  }
+
+  /// Active guests a host let into a scheduled meeting, with the meeting's chat: a page of at
+  /// most `limit` by guest, after `maybe_after`.
+  pub async fn list_admitted_guests(
+    &self,
+    maybe_after: Option<UserId>,
+    limit: i64,
+  ) -> Result<Vec<(ConversationId, UserId)>, DbError> {
+    let rows = sqlx::query!(
+      r#"SELECT DISTINCT l.user_id, m.conversation_id
+         FROM meeting_lobby l
+         JOIN meetings m ON m.id = l.meeting_id
+         JOIN users u ON u.id = l.user_id
+         WHERE l.state = 'admitted' AND m.status = 'scheduled'
+           AND u.kind = 'guest' AND u.deactivated_at IS NULL
+           AND l.user_id > $1
+         ORDER BY l.user_id
+         LIMIT $2"#,
+      maybe_after.map_or(i64::MIN, to_db),
+      limit,
+    )
+    .fetch_all(self.pool())
+    .await?;
+    rows
+      .into_iter()
+      .map(|row| Ok((from_db(row.conversation_id)?, from_db(row.user_id)?)))
       .collect()
   }
 
@@ -1510,10 +1763,14 @@ impl Database {
   }
 
   /// IDs of users the meeting concerns: organizer and invited users.
+  /// The organizer, the users invited by name and the invited space's members who aren't guests.
   pub async fn meeting_user_ids(&self, meeting: &StoredMeeting) -> Result<Vec<UserId>, DbError> {
     let ids = sqlx::query_scalar!(
-      "SELECT user_id AS \"user_id!\" FROM meeting_attendees WHERE meeting_id = $1 AND user_id IS NOT NULL",
+      r#"SELECT user_id AS "user_id!" FROM meeting_attendees WHERE meeting_id = $1 AND user_id IS NOT NULL
+         UNION
+         SELECT user_id FROM space_members WHERE space_id = $2 AND role <> 'guest'"#,
       to_db(meeting.id),
+      meeting.maybe_invited_space.map(to_db),
     )
     .fetch_all(self.pool())
     .await?;
@@ -1550,13 +1807,14 @@ async fn insert_attendee(
   attendee: &NewAttendee,
 ) -> Result<(), DbError> {
   sqlx::query!(
-    r#"INSERT INTO meeting_attendees (id, meeting_id, user_id, email, display_name)
-       VALUES ($1, $2, $3, $4, $5)"#,
+    r#"INSERT INTO meeting_attendees (id, meeting_id, user_id, email, display_name, sent_by_organizer)
+       VALUES ($1, $2, $3, $4, $5, $6)"#,
     to_db(attendee.id),
     to_db(meeting),
     attendee.maybe_user.map(to_db),
     attendee.maybe_email,
     attendee.maybe_name,
+    attendee.is_sent_by_organizer && attendee.maybe_user.is_none(),
   )
   .execute(tx)
   .await?;

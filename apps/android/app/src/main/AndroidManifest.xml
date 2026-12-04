@@ -6,6 +6,9 @@
   <uses-permission android:name="android.permission.INTERNET" />
   <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+  <!-- Calendar reminders (docs/calendar.md §8): rescheduled after boot; on time where the user allows exact alarms. -->
+  <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+  <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
   <!-- Android 16: the ongoing call's notification as a Live Update (status bar chip with its time). -->
   <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
   <!-- Calls: Telecom integration (Core-Telecom), the microphone and the ongoing-call service. -->
@@ -92,6 +95,19 @@
     <receiver
       android:name=".notifications.NotificationActionReceiver"
       android:exported="false" />
+
+    <!-- Calendar reminders: the alarm, boot, updates, clock and zone changes, Done, Snooze, Dismiss. -->
+    <receiver
+      android:name=".notifications.CalendarReminderReceiver"
+      android:exported="false">
+      <intent-filter>
+        <action android:name="android.intent.action.BOOT_COMPLETED" />
+        <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+        <action android:name="android.intent.action.TIME_SET" />
+        <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+        <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+      </intent-filter>
+    </receiver>
 
     <!-- The home screen widget: unread conversations and a new-message button (#2076). -->
     <receiver

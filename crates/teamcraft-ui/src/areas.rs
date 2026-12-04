@@ -32,6 +32,10 @@ use crate::components::activity_view::{ActivityHome, ActivitySidebar};
 use crate::components::add_to_call::AddToCallDialog;
 use crate::components::admin_console::AdminConsole;
 use crate::components::bookmarks::BookmarksDialog;
+use crate::components::calendar_colleagues::OpenColleaguesDialog;
+use crate::components::calendar_connect::CalendarConnectDialog;
+use crate::components::calendar_sidebar::CalendarSidebar;
+use crate::components::calendar_view::CalendarArea;
 use crate::components::call_prejoin::PreJoinScreen;
 use crate::components::call_recording::CallRecordingTakeCard;
 use crate::components::call_screen::CallScreen;
@@ -96,7 +100,7 @@ use crate::components::window_controls::WindowControls;
 use crate::components::workspace_dialogs::{
   BrowseChannelsDialog, ChannelSettingsDialog, NewChannelDialog, NewSpaceDialog, SpaceSettingsDialog,
 };
-use crate::i18n::use_i18n;
+use crate::i18n::{I18n, TextPart, use_i18n};
 use crate::lightbox::MediaKey;
 use crate::meetings::GuestLink;
 use crate::model::{CallTile, ConversationId, Message, MessageId, SpaceId, ThreadId, UserId};
@@ -222,6 +226,14 @@ areas! {
   /// A finished call recording waiting to be posted or deleted (e2ee.md §8.3); it outlives the call.
   call_recording_take(_unit: ()) => calls: view! { <CallRecordingTakeCard /> };
   meetings(_unit: ()) => meetings: view! { <MeetingsView /> };
+  /// The calendar (docs/calendar.md §10): its views and editor, and its calendar list in the
+  /// sidebar's place. Neither a guest's page nor a first visit loads it.
+  calendar(_unit: ()) => calendar: view! { <CalendarArea /> };
+  calendar_sidebar(_unit: ()) => calendar: view! { <CalendarSidebar /> };
+  /// "Connect a calendar app" (docs/calendar.md §7.2), for every calendar or one.
+  calendar_connect(maybe_calendar: Option<teamcraft_proto::CalendarId>) => calendar: view! { <CalendarConnectDialog maybe_calendar=maybe_calendar /> };
+  /// "Open a colleague's calendar" (docs/calendar.md §6.3).
+  calendar_colleagues(_unit: ()) => calendar: view! { <OpenColleaguesDialog /> };
   schedule_meeting(_unit: ()) => meetings: view! { <ScheduleMeetingDialog /> };
   edit_meeting(meeting: MeetingId) => meetings: view! { <ScheduleMeetingDialog maybe_edit=meeting /> };
   cancel_meeting(meeting: MeetingId, occurrence: i64) => meetings: view! { <CancelMeetingDialog meeting=meeting occurrence=occurrence /> };
@@ -382,6 +394,20 @@ pub fn share_report(
   Ok(())
 }
 
+/// A turn of the calendar reminders' planner (`calendar_reminders.rs`, docs/calendar.md §8.1): the
+/// planner and the notifications' wording, in a module of their own that a member's page loads
+/// with the first turn after its start, a meeting guest's never. Not with the calendar's views:
+/// reminders fire while the calendar was never opened.
+#[wasm_split(calendar_reminders, wasm_split_path = ::leptos::wasm_split, fallible)]
+pub fn calendar_reminders(
+  state: AppState,
+  i18n: I18n,
+  turn: crate::calendar_reminders::Turn,
+) -> Result<(), SplitLoaderError> {
+  crate::calendar_reminders::run_turn(state, i18n, turn);
+  Ok(())
+}
+
 /// The app's own message sounds (#800), synthesized by teamcraft-media in the page: a first visit
 /// doesn't need them, so they load with the first sound (the page keeps each one once made).
 #[cfg(target_arch = "wasm32")]
@@ -517,6 +543,38 @@ pub(crate) fn member_rounds(
   turn: crate::web_core::MemberRoundsTurn<'_>,
 ) -> Result<MemberRoundsRun<'_>, SplitLoaderError> {
   Ok(Box::pin(turn.upkeep.run_member_rounds(turn.client)))
+}
+
+/// The upkeep's calendar round (`Upkeep::run_calendar_round`, docs/calendar.md §11), in the
+/// calendars' engine module: a member's page loads it after its start, a meeting guest's never.
+#[cfg(target_arch = "wasm32")]
+#[wasm_split(calendar_engine, wasm_split_path = ::leptos::wasm_split, fallible)]
+pub(crate) fn calendar_round(
+  turn: crate::web_core::MemberRoundsTurn<'_>,
+) -> Result<MemberRoundsRun<'_>, SplitLoaderError> {
+  Ok(Box::pin(turn.upkeep.run_calendar_round(turn.client)))
+}
+
+/// The engine's side of the calendars' commands (`CommandPart::Calendar`): writes, sync and
+/// protection, with the round above.
+#[cfg(target_arch = "wasm32")]
+#[wasm_split(calendar_engine, wasm_split_path = ::leptos::wasm_split, fallible)]
+pub(crate) fn calendar_command(
+  client: &mut crate::web_core::WebClient,
+  command: teamcraft_core::ui_backend::CoreCommand,
+) -> Result<EngineRun<'_>, SplitLoaderError> {
+  Ok(Box::pin(client.run_calendar_part_command(command)))
+}
+
+/// The calendars' reads (`ChatQuery::answer_calendar`: ranges expanded from the stored iCalendar,
+/// reminders, settings), with the rest of the calendars' engine.
+#[cfg(target_arch = "wasm32")]
+#[wasm_split(calendar_engine, wasm_split_path = ::leptos::wasm_split, fallible)]
+pub(crate) fn calendar_query(
+  backend: &teamcraft_core::ui_backend::CoreChatBackend<crate::web_core::Store>,
+  query: teamcraft_client_api::remote::ChatQuery,
+) -> Result<teamcraft_client_api::remote::ChatAnswer, SplitLoaderError> {
+  Ok(query.answer_calendar(backend))
 }
 
 /// The engine's side of the security settings' devices and last-seen choice
@@ -718,14 +776,29 @@ where
 }
 
 /// The administration console. Its texts are a file of their own on the web, fetched here before
-/// its view is built (`I18n::load_admin_texts`, #1462): a text read before they arrive would show
-/// its key, and nothing would render it again when they came.
+/// its view is built (`I18n::load_texts`, #1462): a text read before they arrive would show its
+/// key, and nothing would render it again when they came.
 pub fn admin_console_area(section: AdminSection) -> AnyView {
   let i18n = use_i18n();
   area_view(
     Place::Pane,
-    Some(Rc::new(move || Box::pin(i18n.load_admin_texts()))),
+    Some(Rc::new(move || Box::pin(i18n.load_texts(TextPart::Admin)))),
     Rc::new(move || Box::pin(admin_console(section))),
+  )
+}
+
+/// [`lazy_area`] for a part of the calendar (`calendar`, `calendar_sidebar`, `calendar_connect`):
+/// its texts are a file of their own on the web, fetched with its chunk, as the console's.
+pub fn calendar_area<F, Fut>(place: Place, load: F) -> AnyView
+where
+  F: Fn() -> Fut + 'static,
+  Fut: Future<Output = Result<AnyView, SplitLoaderError>> + 'static,
+{
+  let i18n = use_i18n();
+  area_view(
+    place,
+    Some(Rc::new(move || Box::pin(i18n.load_texts(TextPart::Calendar)))),
+    Rc::new(move || Box::pin(load())),
   )
 }
 

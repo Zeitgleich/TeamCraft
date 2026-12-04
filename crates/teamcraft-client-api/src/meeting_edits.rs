@@ -10,7 +10,7 @@
 use serde::{Deserialize, Serialize};
 use teamcraft_proto::{
   CreateMeetingRequest, IdempotencyKey, MeetingId, MeetingInvitee, MeetingRecurrence, MeetingResponse,
-  MeetingStatus, RecurrenceFrequency, UnixMillis, UpdateMeetingRequest, Weekday,
+  MeetingStatus, RecurrenceFrequency, SpaceId, UnixMillis, UpdateMeetingRequest, Weekday,
 };
 
 use crate::meeting_invitees::attending_users;
@@ -64,6 +64,13 @@ pub struct MeetingDraft {
   pub members: Vec<UserId>,
   /// People invited by e-mail address (no account).
   pub externals: Vec<ExternalInvitee>,
+  /// The organizer sends the e-mail invitees' invitations from their own mail program
+  /// (docs/meetings.md, "Invitations from your own mail"): the server mails them nothing. Unticking
+  /// it affects invitees added later only; who was mailed by the organizer stays so.
+  pub sends_invitations_myself: bool,
+  /// "Everyone in Space A" (docs/calendar.md §6.2): the space's members who aren't guests, at each
+  /// meeting. Set when the meeting is scheduled; an edit keeps it.
+  pub maybe_invited_space: Option<SpaceId>,
   pub repeat: RepeatRule,
   pub has_lobby: bool,
   /// The notetaker's account when "Notetaker joins the calls" is ticked (e2ee.md §8.2): invited
@@ -164,6 +171,8 @@ impl MeetingDraft {
       duration_minutes: 30,
       members: Vec::new(),
       externals: Vec::new(),
+      sends_invitations_myself: false,
+      maybe_invited_space: None,
       repeat: RepeatRule::default(),
       has_lobby: true,
       maybe_notetaker: None,
@@ -201,6 +210,11 @@ impl MeetingDraft {
       duration_minutes: u32::try_from(minutes).unwrap_or(0),
       members,
       externals,
+      sends_invitations_myself: meeting
+        .attendees
+        .iter()
+        .any(|attendee| attendee.is_sent_by_organizer),
+      maybe_invited_space: meeting.maybe_invited_space,
       repeat: meeting
         .maybe_recurrence
         .as_ref()
@@ -393,6 +407,9 @@ impl MeetingDraft {
       .into_iter()
       .map(|user_id| MeetingInvitee::User { user_id })
       .collect();
+    if let Some(space_id) = self.maybe_invited_space {
+      invitees.push(MeetingInvitee::SpaceMembers { space_id });
+    }
     for external in &self.externals {
       let email = external.email.trim();
       if !is_plausible_email(email) {
@@ -402,6 +419,7 @@ impl MeetingDraft {
       invitees.push(MeetingInvitee::External {
         email: email.to_owned(),
         maybe_name: Some(external.name.trim().to_owned()).filter(|name| !name.is_empty()),
+        is_sent_by_organizer: self.sends_invitations_myself,
       });
     }
     invitees
@@ -548,7 +566,7 @@ pub fn invited_users(request: &CreateMeetingRequest) -> Vec<UserId> {
     .iter()
     .filter_map(|invitee| match invitee {
       MeetingInvitee::User { user_id } => Some(*user_id),
-      MeetingInvitee::External { .. } => None,
+      _ => None,
     })
     .collect()
 }
@@ -566,7 +584,7 @@ pub fn invitee_change(
     .iter()
     .filter_map(|invitee| match invitee {
       MeetingInvitee::User { user_id } => Some(*user_id),
-      MeetingInvitee::External { .. } => None,
+      _ => None,
     })
     .collect();
   let removed = attending_users(before)
@@ -720,6 +738,7 @@ mod tests {
       maybe_email: maybe_email.map(str::to_owned),
       maybe_name: None,
       rsvp: RsvpStatus::NeedsAction,
+      is_sent_by_organizer: false,
     }
   }
 
@@ -742,6 +761,9 @@ mod tests {
       is_occurrence_holiday: false,
       can_host_lobby: false,
       co_host_user_ids: Vec::new(),
+      maybe_invited_space: None,
+      maybe_space_answers: None,
+      maybe_occurrence_of: None,
       attendees: Vec::new(),
       undelivered_invitations: Vec::new(),
     }
@@ -795,6 +817,35 @@ mod tests {
   }
 
   #[test]
+  fn invitations_from_own_mail_mark_every_e_mail_invitee_and_come_back_on_edit() {
+    let organizer = id(1);
+    let mut before = meeting(organizer);
+    let mut own = attendee(None, Some("guest@example.com"));
+    own.is_sent_by_organizer = true;
+    before.attendees = vec![attendee(Some(organizer), None), own];
+    let mut draft = MeetingDraft::from_meeting(&before, organizer, 0);
+    assert!(draft.sends_invitations_myself);
+    draft.externals.push(ExternalInvitee {
+      email: "other@example.org".into(),
+      name: String::new(),
+    });
+    let request = draft.to_update_request(NOW, &before).expect("valid");
+    let flags: Vec<bool> = request
+      .maybe_invitees
+      .unwrap_or_default()
+      .iter()
+      .filter_map(|invitee| match invitee {
+        MeetingInvitee::External {
+          is_sent_by_organizer, ..
+        } => Some(*is_sent_by_organizer),
+        _ => None,
+      })
+      .collect();
+    assert_eq!(flags, vec![true, true]);
+    assert!(!MeetingDraft::new(NOW, 0).sends_invitations_myself);
+  }
+
+  #[test]
   fn an_edit_sends_the_whole_invitee_list_and_the_time_only_when_it_moved() {
     let organizer = id(1);
     let mut before = meeting(organizer);
@@ -817,7 +868,8 @@ mod tests {
         MeetingInvitee::User { user_id: id(3) },
         MeetingInvitee::External {
           email: "guest@example.com".into(),
-          maybe_name: None
+          maybe_name: None,
+          is_sent_by_organizer: false,
         },
       ])
     );

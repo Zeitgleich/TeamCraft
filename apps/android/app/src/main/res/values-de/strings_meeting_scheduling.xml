@@ -92,4 +92,21 @@
   <string name="meeting_link_hint">Für alle, auch für Gäste ohne Konto. Wer nicht im Meeting ist, wartet, bis ein Gastgeber ihn einlässt. Der Link enthält keinen Schlüssel: Gäste bekommen ihren beim Einlassen.</string>
   <string name="meeting_created_title">Dein Meeting ist bereit</string>
   <string name="meeting_created_hint">Schicke den Link an alle, mit denen du dich treffen willst.</string>
+  <!-- Einladungen aus dem eigenen Mailprogramm (docs/meetings.md) -->
+  <string name="meeting_send_myself">Ich verschicke die Einladungen aus meinem eigenen Mailprogramm</string>
+  <string name="meeting_send_myself_hint">TeamCraft schreibt per E-Mail Eingeladenen dann nichts. Schick ihnen die Einladung mit „Per E-Mail senden“ am Meeting, damit ihre Antworten in deinem Postfach ankommen.</string>
+  <string name="meeting_send_by_email">Per E-Mail senden…</string>
+  <string name="meeting_send_cancellation">Absage per E-Mail senden…</string>
+  <string name="meeting_own_mail_to">Senden an</string>
+  <string name="meeting_own_mail_all">Alle per E-Mail Eingeladenen</string>
+  <string name="meeting_own_mail_hint">TeamCraft schreibt diesen Personen danach nichts mehr. Schick Änderungen und eine Absage auf demselben Weg. Alle nutzen den einen Link des Meetings und warten in der Lobby, bis du sie hereinlässt.</string>
+  <string name="meeting_copy_invitation">Text kopieren</string>
+  <string name="meeting_share_ics">.ics teilen</string>
+  <string name="meeting_invitation_heading">%1$s-Meeting</string>
+  <string name="meeting_invitation_join">Teilnehmen:</string>
+  <string name="meeting_invitation_help">Hilfe?</string>
+  <string name="meeting_invitation_options">Für Organisatoren: Meeting-Optionen</string>
+  <string name="meeting_mail_subject">Einladung: %1$s</string>
+  <string name="meeting_mail_subject_updated">Geänderte Einladung: %1$s</string>
+  <string name="meeting_mail_subject_cancelled">Abgesagt: %1$s</string>
 </resources>

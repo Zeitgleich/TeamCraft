@@ -191,10 +191,13 @@ fun MeetingRow(viewModel: MainViewModel, meeting: Meeting, maybeLobby: MeetingLo
     endsAtMs = meeting.endsAt,
     nowMs = System.currentTimeMillis(),
   )
-  val hasMenu = actions.canCopyLink || actions.canChange || actions.canRestore || actions.canHide
+  // docs/meetings.md, "Invitations from your own mail": the organizer's, also the cancellation.
+  val canMailOwn = isOrganizer && meeting.emailInvitees.isNotEmpty() && (actions.canChange || isCancelled)
+  val hasMenu = actions.canCopyLink || actions.canChange || actions.canRestore || actions.canHide || canMailOwn
   var isMenuOpen by remember { mutableStateOf(false) }
   var isEditing by remember { mutableStateOf(false) }
   var isInvitingGuests by remember { mutableStateOf(false) }
+  var isMailingOwn by remember { mutableStateOf(false) }
   var isCancelling by remember { mutableStateOf(false) }
   var isBusy by remember { mutableStateOf(false) }
   val act: (suspend ChatClient.() -> Unit) -> Unit = { action ->
@@ -250,6 +253,15 @@ fun MeetingRow(viewModel: MainViewModel, meeting: Meeting, maybeLobby: MeetingLo
               scope.launch { copyMeetingLink(viewModel, context, meeting.id) }
             })
           }
+          if (canMailOwn) {
+            DropdownMenuItem(
+              text = { Text(stringResource(if (isCancelled) R.string.meeting_send_cancellation else R.string.meeting_send_by_email)) },
+              onClick = {
+                isMenuOpen = false
+                isMailingOwn = true
+              },
+            )
+          }
           if (actions.canInviteGuests) {
             DropdownMenuItem(text = { Text(stringResource(R.string.meeting_invite_guests)) }, onClick = {
               isMenuOpen = false
@@ -289,6 +301,12 @@ fun MeetingRow(viewModel: MainViewModel, meeting: Meeting, maybeLobby: MeetingLo
       }
     }
     maybeLobby?.let { lobby -> RowLobby(viewModel, lobby, onChanged) }
+  }
+  if (isMailingOwn) {
+    OwnInvitationDialog(viewModel, meeting, onDismiss = {
+      isMailingOwn = false
+      onChanged()
+    })
   }
   if (isInvitingGuests) {
     MeetingGuestsSheet(viewModel, meeting, canRenewLink = actions.canRenewLink, onRenewed = onChanged, onDismiss = { isInvitingGuests = false })

@@ -23,8 +23,7 @@ pub async fn get_holiday_region(
   respond(state, caller).await
 }
 
-/// Sets the caller's region (absent or empty: the instance's). A change writes the calendar
-/// events of the caller's series that skip holidays again, in the background.
+/// Sets the caller's region (absent or empty: the instance's); listings follow at once.
 pub async fn put_holiday_region(
   state: &AppState,
   caller: &AuthenticatedUser,
@@ -43,13 +42,10 @@ pub async fn put_holiday_region(
       "region must be a region of the holiday table, like DE-BY or CH-ZH".into(),
     ));
   }
-  let is_changed = state
+  state
     .database
     .set_holiday_region(caller.user.id, maybe_region.as_deref())
     .await?;
-  if is_changed {
-    state.holiday_resync.region_changed(caller.user.id);
-  }
   respond(state, caller).await
 }
 

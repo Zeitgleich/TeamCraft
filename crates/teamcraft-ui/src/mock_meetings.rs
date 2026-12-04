@@ -243,6 +243,9 @@ fn meeting(id: u64, title: &str, starts_at: TimestampMs, minutes: i64, organizer
     is_occurrence_holiday: false,
     can_host_lobby: organizer == me(),
     co_host_user_ids: Vec::new(),
+    maybe_invited_space: None,
+    maybe_space_answers: None,
+    maybe_occurrence_of: None,
     attendees: Vec::new(),
     undelivered_invitations: Vec::new(),
   }
@@ -264,6 +267,7 @@ impl DemoMeeting for MeetingResponse {
         maybe_email: None,
         maybe_name: None,
         rsvp: rsvp.clone(),
+        is_sent_by_organizer: false,
       }));
     self
   }
@@ -274,6 +278,7 @@ impl DemoMeeting for MeetingResponse {
       maybe_email: Some(email.to_owned()),
       maybe_name: None,
       rsvp: RsvpStatus::NeedsAction,
+      is_sent_by_organizer: false,
     });
     self
   }

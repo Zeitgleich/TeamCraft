@@ -1,0 +1,219 @@
+/* ---- Calendar apps and "Find a time" (docs/calendar.md §6.3, §7.2) ----
+   The connect dialog offers every shared calendar or chosen ones, then shows the password once with its
+   addresses and a QR code. "Find a time" lays one day out per person below the editor's time row:
+   busy blocks placed by percentages of the shown hours (set per element), the working hours shaded,
+   the chosen time outlined. */
+
+.cal-connect {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.cal-connect-note,
+.cal-connect-once {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin: 0;
+}
+
+.cal-connect-once {
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--mention-bg);
+  color: var(--mention-text);
+}
+
+.cal-connect-choice {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.cal-connect-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.cal-connect-list > li,
+.cal-connect-line {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.cal-connect-indent {
+  margin-block: 0;
+  padding-inline-start: var(--space-4);
+}
+
+.cal-connect-value {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.cal-connect-value-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.cal-connect-value-line code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--code-bg);
+  font-family: var(--font-mono);
+  user-select: all;
+}
+
+.cal-connect-value-line code.is-secret {
+  letter-spacing: 0.02em;
+}
+
+.cal-connect-qr {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.cal-connect-urls > summary {
+  cursor: pointer;
+}
+
+.cal-connect-url {
+  margin-top: var(--space-2);
+}
+
+.cal-connect-hints ul {
+  margin: var(--space-1) 0 0;
+  padding-inline-start: var(--space-4);
+}
+
+/* Find a time: a name column, then the day as a track. */
+.cal-find-time {
+  padding-inline-start: calc(20px + var(--space-3));
+}
+
+.cal-ft {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin-top: var(--space-2);
+}
+
+.cal-ft-row,
+.cal-ft-hours {
+  display: grid;
+  grid-template-columns: minmax(4rem, 8rem) 1fr;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.cal-ft-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cal-ft-track {
+  position: relative;
+  height: 1.25rem;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.cal-ft-hours .cal-ft-track {
+  height: 1rem;
+  background: none;
+  overflow: visible;
+  cursor: default;
+}
+
+.cal-ft-hour {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.cal-ft-working,
+.cal-ft-busy,
+.cal-ft-chosen {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+}
+
+.cal-ft-working {
+  background: var(--accent-soft);
+}
+
+.cal-ft-busy,
+.cal-ft-key.is-busy {
+  background: var(--accent);
+}
+
+.cal-ft-busy.is-tentative,
+.cal-ft-key.is-tentative {
+  background: repeating-linear-gradient(135deg, var(--accent) 0 3px, transparent 3px 6px);
+}
+
+.cal-ft-busy.is-away,
+.cal-ft-key.is-away {
+  background: var(--text-muted);
+}
+
+.cal-ft-key.is-working {
+  background: var(--accent-soft);
+}
+
+.cal-ft-chosen {
+  border: 2px solid var(--focus);
+  border-radius: var(--radius-sm);
+  pointer-events: none;
+}
+
+.cal-ft-free {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  margin-top: var(--space-1);
+}
+
+.cal-ft-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  margin: 0;
+}
+
+.cal-ft-key {
+  display: inline-block;
+  width: 0.75rem;
+  height: 0.75rem;
+  border-radius: 3px;
+}
+
+@media (prefers-contrast: more) {
+  .cal-ft-track {
+    outline: 1px solid var(--border-strong);
+  }
+}

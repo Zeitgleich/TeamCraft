@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE calendar_email_reminders SET state = 'sent', sent_at = $6, updated_at = $6\n       WHERE user_id = $1 AND calendar_id = $2 AND event_id = $3 AND reminder_key = $4\n         AND state = 'pending' AND next_attempt_at = $5",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Bytea",
+        "Text",
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1158ef7c3f93839e8c55ed8758f50854074742c28ae7c12910a05e059efceda1"
+}

@@ -5,13 +5,12 @@
 //! organizer's own region (#1441), and an iCalendar feed ([`feed`], #1426), instead of the region
 //! or on top of it. A source answers at once from what it holds: the feed refreshes in the
 //! background and answers with its last good copy, or nothing, while it is down, so a source that
-//! is away never stops listing meetings or ringing their invitees. When the holidays change, the
-//! calendar events of the series that skip them are written again ([`resync`]).
+//! is away never stops listing meetings or ringing their invitees. Listings follow a change at once;
+//! the apps' calendars read the listed meetings (docs/calendar.md §6.1).
 
 pub mod bundled;
 pub mod feed;
 pub mod ics;
-pub mod resync;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;

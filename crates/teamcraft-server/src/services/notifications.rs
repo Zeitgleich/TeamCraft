@@ -91,6 +91,9 @@ pub async fn put_settings(
     maybe_notifies_meeting_start: request
       .maybe_notifies_meeting_start
       .or(previous.maybe_notifies_meeting_start),
+    maybe_space_meeting_notifies: request
+      .maybe_space_meeting_notifies
+      .or(previous.maybe_space_meeting_notifies),
   };
   state
     .database
@@ -451,6 +454,7 @@ fn settings_response(
       .maybe_meeting_reminder_minutes
       .and_then(|minutes| u16::try_from(minutes).ok()),
     maybe_notifies_meeting_start: stored.maybe_notifies_meeting_start,
+    maybe_space_meeting_notifies: stored.maybe_space_meeting_notifies,
     maybe_send_delivery_receipts: Some(
       stored
         .maybe_send_delivery_receipts

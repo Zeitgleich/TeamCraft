@@ -320,6 +320,10 @@ pub struct PolicyConfig {
   /// or is dropped after the reconnect grace period (issue #997). Off, it keeps running until the
   /// last person leaves.
   pub one_to_one_call_ends_for_both: bool,
+  /// A meeting guest who is neither in the meeting's call nor connected for this long is treated
+  /// as having left: their session ends like after "Leave" (docs/meetings.md, "Guests in the
+  /// browser").
+  pub guest_reconnect_secs: u32,
   /// Days a direct message deleted with a deleted account is remembered for the remaining
   /// participants, so their devices that were offline that long still drop it with its local
   /// history on the next sync (admin.md §3.2.1). After that it only leaves the list.
@@ -401,6 +405,34 @@ pub struct LimitsConfig {
   pub allows_motion_parts: bool,
   /// Largest motion part of a Live Photo or Motion Photo (plain size).
   pub max_motion_part_bytes: u64,
+  /// Personal calendars one user may have, the default one included (docs/calendar.md §4.1).
+  pub max_personal_calendars: u32,
+  /// Team calendars one space may have (docs/calendar.md §4.2).
+  pub max_team_calendars_per_space: u32,
+  /// Whole-team calendars of the workspace (docs/calendar.md §4.2a).
+  pub max_workspace_calendars: u32,
+  /// Live objects (events, tasks, overrides) one calendar may hold.
+  pub max_events_per_calendar: u32,
+  /// Largest calendar object: its ciphertext or iCalendar text.
+  pub max_calendar_payload_bytes: u64,
+  /// Days deleted calendar objects are still reported to syncing devices.
+  pub calendar_tombstone_retention_days: u32,
+  /// Free/busy sources (calendars) one user publishes (docs/calendar.md §6.3).
+  pub max_busy_sources_per_user: u32,
+  /// Busy records one user holds over all sources.
+  pub max_busy_records_per_user: u32,
+  /// Left-out plus extra occurrences of one busy record.
+  pub max_busy_record_dates: u32,
+  /// People one `GET /free-busy` asks about.
+  pub max_free_busy_users: u32,
+  /// Days one `GET /free-busy` covers at most.
+  pub max_free_busy_range_days: u32,
+  /// CalDAV app passwords and subscribe links one user may hold together (docs/calendar.md §7.2).
+  pub max_calendar_access_per_user: u32,
+  /// Calendars one CalDAV app password reaches.
+  pub max_calendars_per_access: u32,
+  /// E-mail reminders one user may wait for over all calendar entries (docs/calendar.md §8.2).
+  pub max_email_reminders_per_user: u32,
   /// How long a request for organization recovery waits for approvals.
   pub org_recovery_request_ttl_secs: u64,
   /// Largest sealed share or sealed backup key.
@@ -1269,16 +1301,19 @@ pub struct MeetingsConfig {
   pub public_base_url: String,
   /// Address used as organizer of iCalendar events when the organizer has no e-mail address.
   pub organizer_fallback_address: String,
-  /// The calendar server events are written to; without it meetings are not stored in a calendar.
-  #[serde(default)]
-  pub caldav: Option<CalDavConfig>,
+  /// No longer used: meetings are not written to a CalDAV server any more, they are events in the
+  /// apps' calendars (docs/calendar.md §6.4). Accepted so existing configuration files still load.
+  #[serde(rename = "caldav", default)]
+  pub maybe_legacy_caldav: Option<serde::de::IgnoredAny>,
   /// Most invitees of one meeting.
   #[serde(default = "default_max_meeting_invitees")]
   pub max_invitees: usize,
   /// Key that signs the personal join links and guest sessions (at least 32 bytes of randomness).
   /// Prefer `TEAMCRAFT_MEETINGS__GUEST_TOKEN_SECRET`.
   pub guest_token_secret: SecretString,
-  /// Guests may use their link until this long after the meeting's end.
+  /// Guests may use their link and session until this long after the meeting's end at the latest.
+  /// Guests let into a call leave with it (`policy.guest_reconnect_secs`, docs/meetings.md), so
+  /// this matters for guests nobody let into a call yet.
   #[serde(default = "default_guest_grace_secs")]
   pub guest_grace_secs: u64,
   /// Most guests one shared guest link of a meeting lets into the lobby (docs/meetings.md).
@@ -1336,8 +1371,12 @@ pub struct SmtpConfig {
   pub timeout_secs: u64,
 }
 
-/// Texts of the invitation e-mails. Placeholders: `{title}`, `{organizer}`, `{start}`, `{end}`
-/// (UTC), `{description}` and `{join_url}`. Admins translate them here.
+/// Subjects and opening texts of the invitation e-mails. While a field holds its default, the mails
+/// use the built-in text in the organizer's language (English or German); a text an admin wrote is
+/// used as it is, for every language. Placeholders: `{title}`, `{organizer}`, `{start}`, `{end}`
+/// (in the organizer's zone and language), `{description}` and `{join_url}`. An empty body leaves
+/// the opening text out. The invitation builder adds the title, time, organizer, description and
+/// the meeting block after it.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct MailTexts {
@@ -1347,27 +1386,6 @@ pub struct MailTexts {
   pub update_body: String,
   pub cancellation_subject: String,
   pub cancellation_body: String,
-}
-
-/// A calendar collection on a CalDAV server and the account that writes to it. Events of all
-/// meetings go into this one calendar (per-organizer calendars need per-user credentials, which the
-/// server does not hold).
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CalDavConfig {
-  /// URL of the calendar collection, e.g. `https://cal.example.com/dav/calendars/teamcraft/meetings/`.
-  pub calendar_url: String,
-  pub username: String,
-  /// Password or app password of the account. Prefer `TEAMCRAFT_MEETINGS__CALDAV__PASSWORD`.
-  pub password: SecretString,
-  #[serde(default = "default_caldav_timeout_secs")]
-  pub request_timeout_secs: u64,
-  /// Where one user's calendar lives, with `{email}` for their e-mail address, e.g.
-  /// `https://cal.example.com/dav/calendars/{email}/personal/`. When set, the server asks it
-  /// for the busy periods of people who are online (a CalDAV free-busy report) and shows them as
-  /// "in a meeting". The account above needs read access to those calendars.
-  #[serde(rename = "free_busy_url_template", default)]
-  pub maybe_free_busy_url_template: Option<String>,
 }
 
 /// Notification defaults and the persistent-notification scheduler for urgent direct messages
@@ -1571,19 +1589,21 @@ impl Default for SharesConfig {
 pub struct PresenceConfig {
   /// How often derived statuses and the away timeout are re-evaluated for online users.
   pub auto_status_interval_secs: u64,
-  /// How often the calendar server is asked when online users are busy (needs
-  /// `meetings.caldav.free_busy_url_template`).
-  pub calendar_poll_interval_secs: u64,
-  /// Busy periods starting within this time are fetched, so the status can switch on at their start.
-  pub calendar_lookahead_secs: u64,
+  /// No longer used (the CalDAV free/busy poll is gone, docs/calendar.md §6.3); accepted so
+  /// existing configuration files still load.
+  #[serde(rename = "calendar_poll_interval_secs")]
+  pub maybe_legacy_calendar_poll_interval_secs: Option<serde::de::IgnoredAny>,
+  /// No longer used, like `calendar_poll_interval_secs`.
+  #[serde(rename = "calendar_lookahead_secs")]
+  pub maybe_legacy_calendar_lookahead_secs: Option<serde::de::IgnoredAny>,
 }
 
 impl Default for PresenceConfig {
   fn default() -> Self {
     Self {
       auto_status_interval_secs: 30,
-      calendar_poll_interval_secs: 300,
-      calendar_lookahead_secs: 900,
+      maybe_legacy_calendar_poll_interval_secs: None,
+      maybe_legacy_calendar_lookahead_secs: None,
     }
   }
 }
@@ -1809,6 +1829,7 @@ impl Default for PolicyConfig {
       maybe_remove_deactivated_after_days: None,
       admin_join_request_days: teamcraft_proto::DEFAULT_ADMIN_JOIN_REQUEST_DAYS,
       one_to_one_call_ends_for_both: true,
+      guest_reconnect_secs: teamcraft_proto::DEFAULT_GUEST_RECONNECT_SECS,
       deleted_conversations_kept_days: 180,
       strict_channels: false,
     }
@@ -1931,6 +1952,20 @@ impl Default for LimitsConfig {
       max_poll_open_days: teamcraft_proto::DEFAULT_MAX_POLL_OPEN_DAYS,
       allows_motion_parts: true,
       max_motion_part_bytes: teamcraft_proto::DEFAULT_MAX_MOTION_BYTES,
+      max_personal_calendars: teamcraft_proto::DEFAULT_MAX_PERSONAL_CALENDARS,
+      max_team_calendars_per_space: teamcraft_proto::DEFAULT_MAX_TEAM_CALENDARS_PER_SPACE,
+      max_workspace_calendars: teamcraft_proto::DEFAULT_MAX_WORKSPACE_CALENDARS,
+      max_events_per_calendar: teamcraft_proto::DEFAULT_MAX_EVENTS_PER_CALENDAR,
+      max_calendar_payload_bytes: teamcraft_proto::DEFAULT_MAX_CALENDAR_PAYLOAD_BYTES,
+      calendar_tombstone_retention_days: teamcraft_proto::DEFAULT_CALENDAR_TOMBSTONE_RETENTION_DAYS,
+      max_busy_sources_per_user: teamcraft_proto::DEFAULT_MAX_BUSY_SOURCES_PER_USER,
+      max_busy_records_per_user: teamcraft_proto::DEFAULT_MAX_BUSY_RECORDS_PER_USER,
+      max_busy_record_dates: teamcraft_proto::DEFAULT_MAX_BUSY_RECORD_DATES,
+      max_free_busy_users: teamcraft_proto::DEFAULT_MAX_FREE_BUSY_USERS,
+      max_free_busy_range_days: teamcraft_proto::DEFAULT_MAX_FREE_BUSY_RANGE_DAYS,
+      max_calendar_access_per_user: teamcraft_proto::DEFAULT_MAX_CALENDAR_ACCESS_PER_USER,
+      max_calendars_per_access: teamcraft_proto::DEFAULT_MAX_CALENDARS_PER_ACCESS,
+      max_email_reminders_per_user: teamcraft_proto::DEFAULT_MAX_EMAIL_REMINDERS_PER_USER,
       org_recovery_request_ttl_secs: 86_400,
       max_recovery_blob_bytes: 8192,
       max_profile_text_chars: 100,
@@ -2040,16 +2075,70 @@ impl Default for UnifiedPushConfig {
 }
 
 impl Default for MailTexts {
+  /// The English built-in texts. While a field holds its default, the mails use the built-in text
+  /// in the organizer's language instead ([`MailTexts::own`]).
   fn default() -> Self {
     Self {
       invitation_subject: "Invitation: {title}".into(),
-      invitation_body: "{organizer} invites you to \"{title}\".\n\nStart: {start}\nEnd: {end}\n\n{description}\nJoin: {join_url}\n".into(),
-      update_subject: "Updated: {title}".into(),
-      update_body: "{organizer} changed \"{title}\".\n\nStart: {start}\nEnd: {end}\n\n{description}\nJoin: {join_url}\n".into(),
+      invitation_body: String::new(),
+      update_subject: "Updated invitation: {title}".into(),
+      update_body: "This meeting has been changed.".into(),
       cancellation_subject: "Cancelled: {title}".into(),
-      cancellation_body: "{organizer} cancelled \"{title}\" ({start}).\n".into(),
+      cancellation_body: "This meeting has been cancelled.".into(),
     }
   }
+}
+
+impl MailTexts {
+  /// The fields an admin wrote themselves: `None` for a field that still holds its default or the
+  /// default of an earlier version (those come in the organizer's language instead).
+  pub fn own(&self) -> OwnMailTexts<'_> {
+    let defaults = Self::default();
+    OwnMailTexts {
+      invitation_subject: own_text(&self.invitation_subject, &defaults.invitation_subject, &[]),
+      invitation_body: own_text(
+        &self.invitation_body,
+        &defaults.invitation_body,
+        &[LEGACY_INVITATION_BODY],
+      ),
+      update_subject: own_text(
+        &self.update_subject,
+        &defaults.update_subject,
+        &[LEGACY_UPDATE_SUBJECT],
+      ),
+      update_body: own_text(&self.update_body, &defaults.update_body, &[LEGACY_UPDATE_BODY]),
+      cancellation_subject: own_text(&self.cancellation_subject, &defaults.cancellation_subject, &[]),
+      cancellation_body: own_text(
+        &self.cancellation_body,
+        &defaults.cancellation_body,
+        &[LEGACY_CANCELLATION_BODY],
+      ),
+    }
+  }
+}
+
+/// The default texts of versions before the mails came in the organizer's language: an instance
+/// whose settings hold them never changed them.
+const LEGACY_INVITATION_BODY: &str =
+  "{organizer} invites you to \"{title}\".\n\nStart: {start}\nEnd: {end}\n";
+const LEGACY_UPDATE_SUBJECT: &str = "Updated: {title}";
+const LEGACY_UPDATE_BODY: &str = "{organizer} changed \"{title}\".\n\nStart: {start}\nEnd: {end}\n";
+const LEGACY_CANCELLATION_BODY: &str = "{organizer} cancelled \"{title}\" ({start}).\n";
+
+/// [`MailTexts`] as an admin wrote them; `None` uses the built-in text in the organizer's language.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OwnMailTexts<'a> {
+  pub invitation_subject: Option<&'a str>,
+  pub invitation_body: Option<&'a str>,
+  pub update_subject: Option<&'a str>,
+  pub update_body: Option<&'a str>,
+  pub cancellation_subject: Option<&'a str>,
+  pub cancellation_body: Option<&'a str>,
+}
+
+fn own_text<'a>(value: &'a str, default: &str, legacy: &[&str]) -> Option<&'a str> {
+  let is_default = value.trim() == default.trim() || legacy.contains(&value);
+  (!is_default).then_some(value)
 }
 
 impl Default for NotificationsConfig {
@@ -2161,10 +2250,6 @@ fn default_smtp_timeout_secs() -> u64 {
 
 fn default_max_meeting_invitees() -> usize {
   200
-}
-
-fn default_caldav_timeout_secs() -> u64 {
-  10
 }
 
 fn default_ring_timeout_secs() -> u64 {

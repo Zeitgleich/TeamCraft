@@ -36,6 +36,12 @@ class SharedFilesTest {
   }
 
   @Test
+  fun aMeetingInvitationIsShareable() {
+    assertTrue(shareable(file(cacheDir, "invitations/invite.ics")))
+    assertFalse(shareable(File(cacheDir, "invitations")))
+  }
+
+  @Test
   fun theOldDownloadsFolderOutsideAServerIsNotAShareRoot() {
     // What shared_files.xml named before #1761; the core never wrote there.
     assertFalse(shareable(file(filesDir, "store/downloads/old.pdf")))

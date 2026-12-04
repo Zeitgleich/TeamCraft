@@ -33,6 +33,10 @@ pub use rejoin::{RejoinRequest, SignedRejoinRequest, VerifiedRejoinRequest};
 pub use stored_key_packages::{StoredKeyPackage, delete_key_package, key_package_ref, stored_key_packages};
 pub use strict_ready::{SignedStrictReady, StrictAsk, StrictReady};
 
+use crate::calendar::{
+  CALENDAR_PROTECTION_AAD_MAGIC, CALENDAR_PROTECTIONS_EXTENSION_TYPE, CalendarCryptoError,
+  SignedTeamProtectionChange,
+};
 use crate::channel_anchor::{
   AnchorError, CHANNEL_ANCHOR_EXTENSION_TYPE, PROPERTIES_CHANGE_AAD_MAGIC, PropertiesChangeError,
 };
@@ -158,6 +162,24 @@ pub enum MlsError {
   /// A properties change for a group without an anchor (adding one is #1728's review).
   #[error("the group has no anchor to change")]
   NotAnchored,
+  /// A team calendar's protection change doesn't hold (docs/calendar.md §5.1).
+  #[error("calendar protection: {0}")]
+  CalendarProtection(#[from] CalendarCryptoError),
+  /// A protection change whose signer isn't a space admin by the signed roster, or that the signed
+  /// instance policy doesn't allow: refused, not just hidden.
+  #[error("{0} may not change this calendar's protection")]
+  CalendarProtectionRefused(UserId),
+  /// Judging a team calendar's protection change needs the roster this device can't verify yet:
+  /// read it and process again; not a refusal (crypto review 2, point 3).
+  #[error("{0} switched a calendar's protection; the roster has to be read first")]
+  CalendarRosterNeeded(UserId),
+  /// The change was judged against workspace policy version `needed`, newer than the one held (or
+  /// none is held): read the policy and process again; not a refusal.
+  #[error("a calendar's protection change needs policy version {needed}")]
+  CalendarPolicyNeeded { needed: u64 },
+  /// A calendar protection change for a group that isn't a space's `space_members` group.
+  #[error("the group isn't a space's members group")]
+  NotSpaceMembers,
   /// A strict channel's roles, or a change of them, don't hold (e2ee.md §4.6.2).
   #[error("strict roles: {0}")]
   StrictRoles(#[from] StrictRolesError),
@@ -267,6 +289,20 @@ pub fn users_named_in_change(message: &[u8]) -> Vec<UserId> {
   vec![target, signed.signer_user()]
 }
 
+/// The team calendar protection change a commit carries, unverified, read from its authenticated
+/// data (sent unencrypted): the app reads the roster and the policy version it names **before** it
+/// processes the commit, which can be judged only once. `None` for any other message.
+pub fn calendar_protection_change_of(message: &[u8]) -> Option<SignedTeamProtectionChange> {
+  let protocol = MlsMessageIn::tls_deserialize_exact(message)
+    .map(MlsMessageIn::try_into_protocol_message)
+    .ok()?;
+  let Ok(ProtocolMessage::PrivateMessage(private)) = protocol else {
+    return None;
+  };
+  let signed = private.aad().strip_prefix(CALENDAR_PROTECTION_AAD_MAGIC)?;
+  SignedTeamProtectionChange::from_bytes(signed).ok()
+}
+
 /// Whether a commit in a strict channel with `roles` may be judged on the workspace roster (e2ee.md
 /// §4.6.2, "Workspace signers"), so the app reads the roster **before** it processes the commit:
 /// processing decrypts it, which spends the epoch's handshake secret, and the same group can't
@@ -316,6 +352,7 @@ pub fn strict_commit_reads_roster(message: &[u8], roles: &StrictRoles) -> bool {
 pub(crate) fn leaf_capabilities(extra: &[ExtensionType]) -> Capabilities {
   let mut extensions = extra.to_vec();
   extensions.push(ExtensionType::Unknown(CHANNEL_ANCHOR_EXTENSION_TYPE));
+  extensions.push(ExtensionType::Unknown(CALENDAR_PROTECTIONS_EXTENSION_TYPE));
   if announces_strict_roles() {
     extensions.push(ExtensionType::Unknown(STRICT_ROLES_EXTENSION_TYPE));
   }
@@ -434,6 +471,16 @@ impl MlsError {
       Self::StrictRosterNeeded(_)
         | Self::StrictRoles(StrictRolesError::RosterUnknown(_))
         | Self::PropertiesChange(PropertiesChangeError::RosterNeeded(_))
+    )
+  }
+
+  /// Whether a team calendar's protection commit was held back for a roster or policy this device
+  /// has to read first, rather than refused. Read them **before** processing such a commit
+  /// ([`calendar_protection_change_of`]): processing spends the epoch's handshake secret.
+  pub fn is_calendar_retry(&self) -> bool {
+    matches!(
+      self,
+      Self::CalendarRosterNeeded(_) | Self::CalendarPolicyNeeded { .. }
     )
   }
 

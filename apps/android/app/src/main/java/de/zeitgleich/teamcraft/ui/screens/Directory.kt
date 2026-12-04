@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import de.zeitgleich.teamcraft.R
 import de.zeitgleich.teamcraft.core.ChatActions
 import de.zeitgleich.teamcraft.core.ChatClient
+import de.zeitgleich.teamcraft.core.ChatQueries
 import de.zeitgleich.teamcraft.core.ChatSnapshot
 import de.zeitgleich.teamcraft.core.LoadFailure
 import de.zeitgleich.teamcraft.core.Space
@@ -221,6 +222,14 @@ private fun PeopleList(
     if (kind == DirectoryPeopleKind.EVERYBODY) return@LaunchedEffect
     (viewModel.fetchPage { directoryFilters(kind, spaceId) } as? PageAnswer.Loaded)?.let { choices = it.value }
   }
+  // Members a space admin removed whose removal from the space's encryption group waits for an
+  // owner's or admin's device (docs/calendar.md §5.2, "Removals"): "Removal pending" at their row.
+  val changes by viewModel.storeChanges.any.collectAsState()
+  var pendingRemovals by remember(spaceId) { mutableStateOf<Set<String>>(emptySet()) }
+  LaunchedEffect(spaceId, changes) {
+    if (spaceId.isEmpty()) return@LaunchedEffect
+    viewModel.readChat { query(ChatQueries.spacePendingRemovals(spaceId)).users }?.let { pendingRemovals = it.toSet() }
+  }
   val pager = rememberPager(kind, spaceId, query, organization, department, title, idOf = DirectoryPersonItem::userId) { after ->
     viewModel.fetchPage {
       val page = directoryPeople(DirectoryPeopleRequest(query, kind, organization, department, title, spaceId, after))
@@ -252,7 +261,7 @@ private fun PeopleList(
     }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = contentPadding) {
       items(pager.rows, key = { it.userId }) { person ->
-        PersonRow(person, onMessage = { message(person) }.takeIf { person.userId != me })
+        PersonRow(person, onMessage = { message(person) }.takeIf { person.userId != me }, isRemovalPending = person.userId in pendingRemovals)
         HorizontalDivider()
       }
       pagerFooter(pager) {
@@ -302,7 +311,7 @@ private fun FilterMenu(@StringRes label: Int, values: List<String>, chosen: Stri
 }
 
 @Composable
-private fun PersonRow(person: DirectoryPersonItem, onMessage: (() -> Unit)?) {
+private fun PersonRow(person: DirectoryPersonItem, onMessage: (() -> Unit)?, isRemovalPending: Boolean = false) {
   val messageLabel = stringResource(R.string.directory_message, person.displayName)
   // Presence in words (#2282): the dot is only a picture, the avatar's initial is not read.
   val presenceText = stringResource(presenceLabel(presenceOf(corePresence(person.presence))))
@@ -346,6 +355,14 @@ private fun PersonRow(person: DirectoryPersonItem, onMessage: (() -> Unit)?) {
           stringResource(R.string.directory_not_signed_in),
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 1,
+        )
+      }
+      if (isRemovalPending) {
+        Text(
+          stringResource(R.string.space_member_removal_pending),
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.error,
           maxLines = 1,
         )
       }

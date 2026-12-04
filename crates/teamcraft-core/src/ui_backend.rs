@@ -234,6 +234,9 @@ pub enum CoreCommand {
   },
   /// Opening, voting in, closing or reading an anonymous poll's ballot box (e2ee.md §4.12.1).
   Ballot(crate::client::BallotCommand),
+  /// A calendar command (docs/calendar.md; `client::calendars`, `client::calendar_writes`).
+  /// Boxed: a command is held in every future that runs one, and this one is large.
+  Calendar(Box<teamcraft_client_api::calendar::view::CalendarCommand>),
   /// The server's pin flag (the encrypted pin message is already in the outbox).
   SetServerPin {
     conversation: ConversationId,
@@ -645,6 +648,10 @@ pub enum CommandPart {
   /// hosts). It runs in the signed-in app's module (`session`), which a member's page has from the
   /// start and a meeting guest's never loads (#1462).
   Member,
+  /// The calendars (docs/calendar.md): their reads, writes and sync run in a module of their own
+  /// (`calendar_engine`), which a member's page loads after its start and a meeting guest's never
+  /// does, so neither first visit downloads them.
+  Calendar,
 }
 
 impl CoreCommand {
@@ -738,6 +745,7 @@ impl CoreCommand {
       | Self::SyncMeetingAdmitters { .. }
       | Self::CheckMeetingAdmission { .. }
       | Self::ChangeMeetingHosts { .. } => CommandPart::Member,
+      Self::Calendar(_) => CommandPart::Calendar,
       Self::FlushOutbox
       | Self::Typing { .. }
       | Self::AnnounceCanvas { .. }
@@ -938,6 +946,10 @@ pub struct CoreChatBackend<S> {
   /// The unread rows of conversations whose counts follow the store's journal of writes
   /// ([`EntryNeed::Unread`]): a change costs a read of what it changed (issue #1466).
   live_unread: RefCell<HashMap<ConversationId, LiveUnread>>,
+  /// Whether this backend already asked for the default calendar (§4.1): once per backend, since
+  /// the calendar screens read the calendars on every render and a refused request must not
+  /// repeat at render speed.
+  has_asked_default_calendar: std::cell::Cell<bool>,
   /// When the tallies of followed counts were last handed to the store.
   followed_kept_at: std::cell::Cell<Option<TimestampMs>>,
   /// The feed rows of the conversations read last, kept while their messages don't change.
@@ -1047,6 +1059,7 @@ impl<S: LocalStore> CoreChatBackend<S> {
       maybe_tally_keeper: None,
       entry_need: EntryNeed::Everything,
       live_unread: RefCell::default(),
+      has_asked_default_calendar: std::cell::Cell::new(false),
       followed_kept_at: std::cell::Cell::new(None),
       feeds: RefCell::default(),
       layouts: RefCell::default(),
@@ -1360,7 +1373,11 @@ impl<S: LocalStore> CoreChatBackend<S> {
   }
 
   pub(crate) fn conversations_raw(&self) -> Vec<ConversationResponse> {
-    self.read(records::list_json(&self.store, Table::Conversations))
+    let mut conversations: Vec<ConversationResponse> =
+      self.read(records::list_json(&self.store, Table::Conversations));
+    // A space's members group is no chat (docs/calendar.md §5.2): nothing in the UI lists it.
+    conversations.retain(|conversation| conversation.kind != ConversationKindProto::SpaceMembers);
+    conversations
   }
 
   /// One conversation as stored: one record, where [`Self::conversations_raw`] decodes all of them
@@ -3407,6 +3424,150 @@ impl<S: LocalStore> ChatBackend for CoreChatBackend<S> {
 
   fn remove_draft_file(&self, conversation: ConversationId, _maybe_thread: Option<ThreadId>, id: &str) {
     self.ui_remove_draft_file(conversation, id);
+  }
+
+  fn calendar_mark(&self) -> u64 {
+    self.read(crate::read_state::marks(&self.store)).calendars
+  }
+
+  fn calendar_reminders_mark(&self) -> u64 {
+    self
+      .read(crate::read_state::marks(&self.store))
+      .calendar_reminders
+  }
+
+  fn calendars(&self) -> Vec<teamcraft_client_api::calendar::view::CalendarView> {
+    let calendars = self.read(crate::calendar_store::calendar_views(&self.store));
+    if !calendars.iter().any(|calendar| calendar.is_default) && !self.has_asked_default_calendar.replace(true)
+    {
+      // The first look at the calendars makes the default one (docs/calendar.md §4.1); asked once
+      // per backend (a failure shows, and the next start asks again).
+      self.command(CoreCommand::Calendar(Box::new(
+        teamcraft_client_api::calendar::view::CalendarCommand::EnsureDefault,
+      )));
+    }
+    calendars
+  }
+
+  fn calendar_range(
+    &self,
+    query: &teamcraft_client_api::calendar::view::RangeQuery,
+  ) -> teamcraft_client_api::calendar::view::CalendarRange {
+    if let Some(zone) = &query.maybe_zone {
+      self.read(crate::calendar_store::note_viewer_zone(&self.store, zone));
+    }
+    if let Some(language) = &query.maybe_language {
+      self.read(crate::calendar_store::note_viewer_language(&self.store, language));
+    }
+    let mut range = self.read(crate::calendar_store::range(
+      &self.store,
+      query,
+      self.clock.now_ms(),
+    ));
+    // The meetings without an entry of the user's (invitations, docs/calendar.md §6.1).
+    let meetings = self.read(crate::client::meeting_occurrences(
+      &self.store,
+      query,
+      self.me().id,
+    ));
+    if !meetings.is_empty() {
+      range.occurrences.extend(meetings);
+      crate::calendar_store::lay_out(&mut range, query);
+    }
+    if range.is_loading_older {
+      self.command(CoreCommand::Calendar(Box::new(
+        teamcraft_client_api::calendar::view::CalendarCommand::LoadOlder {
+          from_ms: query.from_ms,
+        },
+      )));
+    }
+    range
+  }
+
+  fn calendar_tasks(&self) -> Vec<teamcraft_client_api::calendar::view::OccurrenceView> {
+    self.read(crate::calendar_store::tasks(&self.store))
+  }
+
+  fn calendar_entry(
+    &self,
+    entry: &teamcraft_client_api::calendar::view::EntryRef,
+  ) -> Option<teamcraft_client_api::calendar::view::EntryDetailsView> {
+    self.read(crate::calendar_store::entry_details(&self.store, entry))
+  }
+
+  fn personal_calendar_settings(&self) -> teamcraft_client_api::calendar::settings::CalendarSettings {
+    crate::calendar_store::settings(&self.read(crate::client::stored_account_data(&self.store)))
+  }
+
+  fn calendar_conflicts(&self) -> Vec<teamcraft_client_api::calendar::view::ConflictNotice> {
+    self.read(crate::calendar_store::conflict_notices(&self.store))
+  }
+
+  fn calendar_change_notices(&self) -> Vec<teamcraft_client_api::calendar::view::CalendarChangeNotice> {
+    self.read(crate::calendar_store::change_notices(&self.store))
+  }
+
+  fn space_pending_removals(&self, space: SpaceId) -> Vec<UserId> {
+    self.read(crate::client::pending_space_member_removals_in(
+      &self.store,
+      space,
+    ))
+  }
+
+  fn calendar_access_rules(&self) -> teamcraft_client_api::calendar::access::CalendarAccessRules {
+    crate::workspace::calendar_access_rules(&self.store).unwrap_or_default()
+  }
+
+  fn next_calendar_reminders(
+    &self,
+    now_ms: TimestampMs,
+    maybe_missed_since_ms: Option<TimestampMs>,
+    maybe_zone: Option<&str>,
+    max: u32,
+  ) -> Vec<teamcraft_client_api::calendar::view::ReminderView> {
+    if let Some(zone) = maybe_zone {
+      self.read(crate::calendar_store::note_viewer_zone(&self.store, zone));
+    }
+    self.read(crate::calendar_store::next_reminders(
+      &self.store,
+      now_ms,
+      maybe_missed_since_ms,
+      maybe_zone,
+      usize::try_from(max).unwrap_or(usize::MAX),
+    ))
+  }
+
+  fn free_busy(
+    &self,
+    lookup: &teamcraft_client_api::calendar::busy::FreeBusyLookup,
+  ) -> teamcraft_client_api::calendar::busy::FreeBusyView {
+    let now_ms = self.clock.now_ms();
+    let (view, is_due) = match crate::client::free_busy_view(&self.store, lookup, now_ms) {
+      Ok(found) => found,
+      Err(error) => {
+        tracing::warn!(%error, "the free/busy answer couldn't be read");
+        return teamcraft_client_api::calendar::busy::FreeBusyView::unavailable();
+      },
+    };
+    if is_due {
+      // Noted first, so the next read while the question is out doesn't ask again.
+      self.read(crate::client::note_free_busy_asked(
+        &self.store,
+        lookup,
+        &view,
+        now_ms,
+      ));
+      self.command(CoreCommand::Calendar(Box::new(
+        teamcraft_client_api::calendar::view::CalendarCommand::LookUpFreeBusy {
+          lookup: lookup.clone(),
+        },
+      )));
+    }
+    view
+  }
+
+  fn calendar_command(&self, command: teamcraft_client_api::calendar::view::CalendarCommand) {
+    self.command(CoreCommand::Calendar(Box::new(command)));
   }
 
   fn scheduled_overview(&self) -> ScheduledOverview {
@@ -6639,6 +6800,16 @@ mod tests {
       "{refused:?}"
     );
     client.run_member_command(member).await.unwrap();
+    // The calendars run in their own module of the web app (`calendar_engine`), not the session's.
+    let calendar = CoreCommand::Calendar(Box::new(
+      teamcraft_client_api::calendar::view::CalendarCommand::EnsureDefault,
+    ));
+    assert_eq!(calendar.part(), CommandPart::Calendar);
+    let refused = client.run_member_command(calendar).await;
+    assert!(
+      matches!(refused, Err(CoreError::InvalidRequest(_))),
+      "{refused:?}"
+    );
     assert_eq!(
       CoreCommand::DeleteOrgBackground {
         id: "7".parse().unwrap()

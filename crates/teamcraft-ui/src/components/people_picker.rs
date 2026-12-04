@@ -1,6 +1,7 @@
 //! Picking several people from the directory (#283): chips for the picked ones, a search field and
 //! the matches with avatars. Shared by the invitation, add-to-channel and new-message dialogs, so no
-//! dialog picks people from a plain `<select>`.
+//! dialog picks people from a plain `<select>`. The calendar's editor also offers "Everyone in
+//! Space A" for each of the user's spaces in the same field (docs/calendar.md §6.2).
 
 use std::collections::HashSet;
 
@@ -10,7 +11,7 @@ use wasm_bindgen::JsCast;
 use crate::components::avatar::{Avatar, AvatarSize};
 use crate::components::icons::{Icon, IconName};
 use crate::i18n::use_i18n;
-use crate::model::{User, UserId};
+use crate::model::{SpaceId, User, UserId};
 use crate::reactive::use_debounced;
 use crate::state::use_app_state;
 
@@ -40,6 +41,12 @@ pub fn PeoplePicker(
   /// Called on Enter in the empty search field (the dialog's main action).
   #[prop(optional)]
   on_submit: Option<Callback<()>>,
+  /// The spaces offered as "Everyone in …" (ID and name); empty: none.
+  #[prop(optional, into)]
+  spaces: Signal<Vec<(SpaceId, String)>>,
+  /// The space picked as "Everyone in …" (one at most); `None`: the picker offers no spaces.
+  #[prop(optional)]
+  maybe_chosen_space: Option<RwSignal<Option<SpaceId>>>,
 ) -> impl IntoView {
   let state = use_app_state();
   let i18n = use_i18n();
@@ -59,6 +66,30 @@ pub fn PeoplePicker(
       &filter.get(),
     )
   });
+  // Spaces whose name matches the search, offered first; the one picked is a token instead.
+  let space_matches = Memo::new(move |_| {
+    let Some(chosen_space) = maybe_chosen_space else {
+      return Vec::new();
+    };
+    let needle = filter.get().trim().to_lowercase();
+    let picked = chosen_space.get();
+    spaces.with(|list| {
+      list
+        .iter()
+        .filter(|(id, name)| Some(*id) != picked && name.to_lowercase().contains(&needle))
+        .cloned()
+        .collect::<Vec<_>>()
+    })
+  });
+  let space_name = move |id: SpaceId| {
+    spaces.with(|list| {
+      list
+        .iter()
+        .find(|(space, _)| *space == id)
+        .map(|(_, name)| name.clone())
+        .unwrap_or_default()
+    })
+  };
   // The row the arrow keys are on; `None` until they are used (then Enter acts on the first match).
   let maybe_active = RwSignal::new(None::<UserId>);
   let highlighted = Memo::new(move |_| {
@@ -162,6 +193,33 @@ pub fn PeoplePicker(
   view! {
     // One field: the picked people as pills in front of the search input, wrapping as it grows.
     <ul class="token-field" aria-label=move || i18n.t(chosen_label_key) on:click=move |_| focus_input()>
+      {move || {
+        maybe_chosen_space.and_then(|chosen_space| chosen_space.get()).map(|id| {
+          let label = i18n.t_with("calendar-everyone-in", &[("space", &space_name(id))]);
+          let remove_label = i18n.t_with("dm-new-remove", &[("name", &label)]);
+          view! {
+            <li class="token token-space">
+              <Icon name=IconName::Users />
+              <span class="token-name">{label}</span>
+              <button
+                type="button"
+                class="token-remove"
+                aria-label=remove_label.clone()
+                title=remove_label
+                on:click=move |ev| {
+                  ev.stop_propagation();
+                  if let Some(chosen_space) = maybe_chosen_space {
+                    chosen_space.set(None);
+                  }
+                  focus_input();
+                }
+              >
+                <Icon name=IconName::Close />
+              </button>
+            </li>
+          }
+        })
+      }}
       <For each=move || chosen.get() key=|user| user.id let:user>
         {
           let id = user.id;
@@ -214,6 +272,29 @@ pub fn PeoplePicker(
     </ul>
     // A multi-select list: the search field drives it (↑/↓ move, Enter toggles); a click toggles too.
     <ul id="people-picker-list" class="forward-list people-picker" role="listbox" aria-multiselectable="true" aria-label=move || i18n.t("dm-new-people")>
+      <For each=move || space_matches.get() key=|(id, _)| *id let:space>
+        {
+          let (id, name) = space;
+          view! {
+            <li
+              role="option"
+              aria-selected="false"
+              class="person-item space-item"
+              on:mousedown=|ev| ev.prevent_default()
+              on:click=move |_| {
+                if let Some(chosen_space) = maybe_chosen_space {
+                  chosen_space.set(Some(id));
+                  filter.set(String::new());
+                }
+                focus_input();
+              }
+            >
+              <Icon name=IconName::Users />
+              <span class="person-name">{move || i18n.t_with("calendar-everyone-in", &[("space", &name)])}</span>
+            </li>
+          }
+        }
+      </For>
       <For each=move || candidates.get() key=|(user, kind)| (user.id, *kind) let:candidate>
         {
           let (user, kind) = candidate;
@@ -250,7 +331,8 @@ pub fn PeoplePicker(
           }
         }
       </For>
-      <Show when=move || candidates.with(Vec::is_empty) fallback=|| ()>
+      // "Nobody found" answers a search; before one is typed an empty list says nothing.
+      <Show when=move || !filter.with(|text| text.trim().is_empty()) && candidates.with(Vec::is_empty) && space_matches.with(Vec::is_empty) fallback=|| ()>
         <li class="empty-state">{move || i18n.t("invite-nobody-found")}</li>
       </Show>
     </ul>

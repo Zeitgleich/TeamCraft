@@ -1,17 +1,17 @@
-//! Demo data for the runtime settings of the console (brands, mail, calendar, instance settings), so
+//! Demo data for the runtime settings of the console (brands, mail, instance settings), so
 //! the mock build works like the real one. Child module of `mock`.
 
 use std::collections::BTreeMap;
 
 use teamcraft_proto::{
-  AdminBrand, AdminBrandsResponse, AdminCalendarSettingsResponse, AdminMailSettingsResponse, BrandAssetSlot,
-  BrandColors, BrandLinks, BrandMailServer, BrandMailSettings, BrandSettings, BrandSource, CalDavSettings,
-  CreateBrandRequest, EmailDigestSettings, IntegrationSettings, LimitSettings, LocalAccountSettings,
-  MailDeliveryStatus, MailTextSettings, MeetingMailSettings, NotificationRuntimeSettings, RuntimeSettingsKey,
-  RuntimeSettingsResponse, RuntimeSettingsSection, RuntimeSettingsState, SecretUpdate, ServedHostname,
-  ServerRulesSettings, SettingSource, SettingsTestResponse, ShareSettings, SignInMethod, SignInPageSettings,
-  SmtpSecurityMode, SmtpSettings, TokenBindingSettings, UnixMillis, UpdateBrandMailServerRequest,
-  UpdateBrandRequest, UpdateCalendarSettingsRequest, UpdateMailSettingsRequest,
+  AdminBrand, AdminBrandsResponse, AdminMailSettingsResponse, BrandAssetSlot, BrandColors, BrandLinks,
+  BrandMailServer, BrandMailSettings, BrandSettings, BrandSource, CreateBrandRequest, EmailDigestSettings,
+  IntegrationSettings, LimitSettings, LocalAccountSettings, MailDeliveryStatus, MailTextSettings,
+  MeetingMailSettings, NotificationRuntimeSettings, RuntimeSettingsKey, RuntimeSettingsResponse,
+  RuntimeSettingsSection, RuntimeSettingsState, SecretUpdate, ServedHostname, ServerRulesSettings,
+  SettingSource, SettingsTestResponse, ShareSettings, SignInMethod, SignInPageSettings, SmtpSecurityMode,
+  SmtpSettings, TokenBindingSettings, UnixMillis, UpdateBrandMailServerRequest, UpdateBrandRequest,
+  UpdateMailSettingsRequest,
 };
 
 use crate::admin::SettingsTestKind;
@@ -22,7 +22,6 @@ const MIB: u64 = 1024 * 1024;
 pub(super) struct SettingsMock {
   pub(super) brands: AdminBrandsResponse,
   pub(super) mail: AdminMailSettingsResponse,
-  pub(super) calendar: AdminCalendarSettingsResponse,
   pub(super) runtime: RuntimeSettingsResponse,
   pub(super) last_test: Option<(SettingsTestKind, SettingsTestResponse)>,
   pub(super) notetaker: teamcraft_proto::AdminNotetakerResponse,
@@ -77,17 +76,6 @@ impl SettingsMock {
           maybe_last_success_at: Some(UnixMillis(now - 3_600_000)),
           ..MailDeliveryStatus::default()
         },
-      },
-      calendar: AdminCalendarSettingsResponse {
-        is_available: true,
-        source: SettingSource::Config,
-        maybe_caldav: Some(CalDavSettings {
-          calendar_url: "https://calendar.example.com/dav/meetings/".to_owned(),
-          username: "teamcraft".to_owned(),
-          has_password: true,
-          maybe_free_busy_url_template: None,
-        }),
-        can_store_secrets: true,
       },
       runtime: default_runtime(),
       last_test: None,
@@ -265,26 +253,6 @@ impl SettingsMock {
     self.mail = fresh.mail;
   }
 
-  pub(super) fn save_calendar(&mut self, request: UpdateCalendarSettingsRequest) {
-    let had_password = self
-      .calendar
-      .maybe_caldav
-      .as_ref()
-      .is_some_and(|caldav| caldav.has_password);
-    self.calendar.source = SettingSource::Database;
-    self.calendar.maybe_caldav = Some(CalDavSettings {
-      calendar_url: request.calendar_url,
-      username: request.username,
-      has_password: has_password_after(&request.password, had_password),
-      maybe_free_busy_url_template: request.maybe_free_busy_url_template,
-    });
-  }
-
-  pub(super) fn reset_calendar(&mut self, now: i64) {
-    let fresh = Self::new(now);
-    self.calendar = fresh.calendar;
-  }
-
   pub(super) fn save_runtime(&mut self, section: RuntimeSettingsSection) {
     let key = section.key();
     match section {
@@ -425,6 +393,7 @@ fn default_runtime() -> RuntimeSettingsResponse {
       maybe_remove_deactivated_after_days: None,
       admin_join_request_days: teamcraft_proto::DEFAULT_ADMIN_JOIN_REQUEST_DAYS,
       one_to_one_call_ends_for_both: true,
+      guest_reconnect_secs: teamcraft_proto::DEFAULT_GUEST_RECONNECT_SECS,
     },
     notifications: NotificationRuntimeSettings {
       read_receipts_default: true,
@@ -477,6 +446,20 @@ fn default_runtime() -> RuntimeSettingsResponse {
       max_poll_open_days: teamcraft_proto::DEFAULT_MAX_POLL_OPEN_DAYS,
       allows_motion_parts: true,
       max_motion_part_bytes: teamcraft_proto::DEFAULT_MAX_MOTION_BYTES,
+      max_personal_calendars: teamcraft_proto::DEFAULT_MAX_PERSONAL_CALENDARS,
+      max_team_calendars_per_space: teamcraft_proto::DEFAULT_MAX_TEAM_CALENDARS_PER_SPACE,
+      max_workspace_calendars: teamcraft_proto::DEFAULT_MAX_WORKSPACE_CALENDARS,
+      max_events_per_calendar: teamcraft_proto::DEFAULT_MAX_EVENTS_PER_CALENDAR,
+      max_calendar_payload_bytes: teamcraft_proto::DEFAULT_MAX_CALENDAR_PAYLOAD_BYTES,
+      calendar_tombstone_retention_days: teamcraft_proto::DEFAULT_CALENDAR_TOMBSTONE_RETENTION_DAYS,
+      max_busy_sources_per_user: teamcraft_proto::DEFAULT_MAX_BUSY_SOURCES_PER_USER,
+      max_busy_records_per_user: teamcraft_proto::DEFAULT_MAX_BUSY_RECORDS_PER_USER,
+      max_email_reminders_per_user: teamcraft_proto::DEFAULT_MAX_EMAIL_REMINDERS_PER_USER,
+      max_busy_record_dates: teamcraft_proto::DEFAULT_MAX_BUSY_RECORD_DATES,
+      max_free_busy_users: teamcraft_proto::DEFAULT_MAX_FREE_BUSY_USERS,
+      max_free_busy_range_days: teamcraft_proto::DEFAULT_MAX_FREE_BUSY_RANGE_DAYS,
+      max_calendar_access_per_user: teamcraft_proto::DEFAULT_MAX_CALENDAR_ACCESS_PER_USER,
+      max_calendars_per_access: teamcraft_proto::DEFAULT_MAX_CALENDARS_PER_ACCESS,
     },
     integration: IntegrationSettings {
       default_retention_days: 30,

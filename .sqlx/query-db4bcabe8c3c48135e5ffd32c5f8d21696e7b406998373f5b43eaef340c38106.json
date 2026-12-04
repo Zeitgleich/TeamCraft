@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT u.user_id AS \"user_id!\", max(m.ends_at) AS \"ends_at!\"\n         FROM meetings m\n         JOIN LATERAL (\n           SELECT m.organizer_user_id AS user_id\n           UNION\n           SELECT a.user_id FROM meeting_attendees a\n            WHERE a.meeting_id = m.id AND a.user_id IS NOT NULL AND a.rsvp <> 'declined' AND NOT a.is_from_space\n           UNION\n           SELECT sm.user_id FROM space_members sm\n            WHERE sm.space_id = m.invited_space_id AND sm.role <> 'guest'\n              AND NOT EXISTS (SELECT 1 FROM meeting_attendees d\n                              WHERE d.meeting_id = m.id AND d.user_id = sm.user_id AND d.rsvp = 'declined')\n         ) u ON true\n         WHERE m.status = 'scheduled' AND m.starts_at <= $2 AND m.ends_at > $2\n           AND u.user_id = ANY($1)\n         GROUP BY u.user_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user_id!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "ends_at!",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8Array",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "db4bcabe8c3c48135e5ffd32c5f8d21696e7b406998373f5b43eaef340c38106"
+}

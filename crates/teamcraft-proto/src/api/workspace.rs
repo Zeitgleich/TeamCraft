@@ -676,6 +676,65 @@ pub const DEFAULT_LEAVER_GRACE_MINUTES: u32 = 60;
 pub const MAX_LEAVER_GRACE_MINUTES: u32 = 43_200;
 /// How many leavers one device removes on its own per 24 hours in a new workspace.
 pub const DEFAULT_LEAVER_MAX_PER_DAY: u32 = 10;
+wire_enum! {
+  /// The instance rule for CalDAV access to calendars (docs/calendar.md §5.1, D3). An app that
+  /// doesn't know the value treats it as `forbidden`. `allowed` when absent.
+  #[derive(Default)]
+  pub enum CalendarCaldavPolicy {
+    /// No calendar may be made server-readable.
+    Forbidden => "forbidden",
+    /// Personal and team calendars may be, each by its own signed decision.
+    #[default]
+    Allowed => "allowed",
+    /// Only team calendars may be.
+    TeamCalendarsOnly => "team_calendars_only",
+  }
+}
+
+wire_enum! {
+  /// Whether members' busy times (start, end, no title) are published to colleagues for
+  /// scheduling (docs/calendar.md §6.3, D7). An app that doesn't know the value publishes nothing.
+  /// `published` when absent.
+  #[derive(Default)]
+  pub enum CalendarFreeBusyPolicy {
+    #[default]
+    Published => "published",
+    Off => "off",
+  }
+}
+
+wire_enum! {
+  /// Whether the server may send e-mail reminders of calendar entries (docs/calendar.md §8.2). With
+  /// it off the apps don't offer e-mail reminders and the server refuses and drops registrations.
+  /// An app that doesn't know the value offers none. `allowed` when absent.
+  #[derive(Default)]
+  pub enum CalendarEmailReminderPolicy {
+    #[default]
+    Allowed => "allowed",
+    Off => "off",
+  }
+}
+
+/// How long calendar entries are kept after they ended (docs/calendar.md §9.2): the devices of a
+/// calendar's owner or managers delete older ones with signed tombstones. Kept for good when
+/// absent; the message retention never touches calendars.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CalendarRetentionPolicy {
+  /// Entries that ended more than this many months ago go; `None` keeps everything. 1 to
+  /// [`crate::MAX_CALENDAR_RETENTION_MONTHS`].
+  #[serde(rename = "months", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_months: Option<u32>,
+}
+
+impl CalendarRetentionPolicy {
+  /// Whether the months are in their allowed range.
+  pub fn is_valid(&self) -> bool {
+    self
+      .maybe_months
+      .is_none_or(|months| (1..=crate::MAX_CALENDAR_RETENTION_MONTHS).contains(&months))
+  }
+}
+
 /// The most a workspace may let one device remove on its own per 24 hours.
 pub const MAX_LEAVER_MAX_PER_DAY: u32 = 1_000;
 
@@ -881,6 +940,32 @@ pub struct WorkspacePolicy {
   /// Direct media in 1:1 calls (ARCHITECTURE.md §6.7, #127); between members when absent.
   #[serde(default)]
   pub direct_media: crate::DirectMediaPolicy,
+  /// Which calendars may be made readable by the server for CalDAV (docs/calendar.md §5.1, D3);
+  /// allowed when absent. Member apps check it before they accept a team calendar's switch.
+  #[serde(default)]
+  pub calendar_caldav: CalendarCaldavPolicy,
+  /// Read-only subscribe links with a secret in the URL (docs/calendar.md §7.2, D5); forbidden
+  /// when absent.
+  #[serde(default)]
+  pub calendar_subscribe_links: crate::CalendarSubscribeLinkPolicy,
+  /// Busy times for scheduling (docs/calendar.md §6.3, D7); published when absent.
+  #[serde(default)]
+  pub calendar_free_busy: CalendarFreeBusyPolicy,
+  /// E-mail reminders sent by the server (docs/calendar.md §8.2); allowed when absent.
+  #[serde(default)]
+  pub calendar_email_reminders: CalendarEmailReminderPolicy,
+  /// Reminders one calendar entry may have (1 to [`crate::MAX_REMINDERS_PER_ENTRY_LIMIT`]);
+  /// [`crate::DEFAULT_MAX_REMINDERS_PER_ENTRY`] when absent.
+  #[serde(
+    rename = "calendar_max_reminders",
+    default,
+    skip_serializing_if = "Option::is_none"
+  )]
+  pub maybe_calendar_max_reminders: Option<u32>,
+  /// How long calendar entries are kept after they ended (docs/calendar.md §9.2); for good when
+  /// absent.
+  #[serde(default)]
+  pub calendar_retention: CalendarRetentionPolicy,
   /// How the admin roster follows the identity provider (e2ee.md §3.1.3). Absent means automatic.
   /// A policy that doesn't name it doesn't change it: an older owner's app re-signs without it, so
   /// clients keep the last one they verified. Boxed: every client future that holds a policy holds this.
@@ -1062,6 +1147,24 @@ pub struct PolicyDocument {
   pub policy: WorkspacePolicy,
 }
 
+impl WorkspacePolicy {
+  /// Reminders one calendar entry may have (docs/calendar.md §8): the signed number, clamped to
+  /// its range, or the default.
+  pub fn calendar_max_reminders(&self) -> u32 {
+    self
+      .maybe_calendar_max_reminders
+      .unwrap_or(crate::DEFAULT_MAX_REMINDERS_PER_ENTRY)
+      .clamp(1, crate::MAX_REMINDERS_PER_ENTRY_LIMIT)
+  }
+
+  /// Whether `calendar_max_reminders` is absent or in its range.
+  pub fn is_calendar_max_reminders_valid(&self) -> bool {
+    self
+      .maybe_calendar_max_reminders
+      .is_none_or(|max| (1..=crate::MAX_REMINDERS_PER_ENTRY_LIMIT).contains(&max))
+  }
+}
+
 impl Default for WorkspacePolicy {
   fn default() -> Self {
     Self {
@@ -1112,6 +1215,12 @@ impl Default for WorkspacePolicy {
       bug_reports: BugReportPolicy::default(),
       leavers: LeaverPolicy::default(),
       direct_media: crate::DirectMediaPolicy::default(),
+      calendar_caldav: CalendarCaldavPolicy::default(),
+      calendar_subscribe_links: crate::CalendarSubscribeLinkPolicy::default(),
+      calendar_free_busy: CalendarFreeBusyPolicy::default(),
+      calendar_email_reminders: CalendarEmailReminderPolicy::default(),
+      maybe_calendar_max_reminders: None,
+      calendar_retention: CalendarRetentionPolicy::default(),
     }
   }
 }

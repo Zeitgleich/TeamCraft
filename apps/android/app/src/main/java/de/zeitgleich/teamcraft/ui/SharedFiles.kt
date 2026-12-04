@@ -36,6 +36,9 @@ object SharedFiles {
   /** The pictures message notifications show, in the app cache. */
   const val NOTIFICATION_PICTURES_DIR = "notification_pictures"
 
+  /** Meeting invitations (`invite.ics`) handed to the mail program, in the app cache. */
+  const val INVITATIONS_DIR = "invitations"
+
   /** The parent of every server's data dir, below `filesDir`. */
   const val STORE_DIR = "store"
 
@@ -53,11 +56,12 @@ object SharedFiles {
     Root("files-path", "store", "$STORE_DIR/"),
     Root("cache-path", "diagnostics", "$DIAGNOSTICS_DIR/"),
     Root("cache-path", "notification_pictures", "$NOTIFICATION_PICTURES_DIR/"),
+    Root("cache-path", "invitations", "$INVITATIONS_DIR/"),
   )
 
   /**
-   * Whether [file] may go to another app: a download of any server, the diagnostics export, or a
-   * notification's picture.
+   * Whether [file] may go to another app: a download of any server, the diagnostics export, a
+   * meeting invitation, or a notification's picture.
    */
   fun isShareable(filesDir: File, cacheDir: File, file: File): Boolean {
     val canonical = try {
@@ -69,6 +73,8 @@ object SharedFiles {
     if (canonical != diagnostics && canonical.startsWith(diagnostics)) return true
     val pictures = File(cacheDir, NOTIFICATION_PICTURES_DIR).canonicalFile
     if (canonical != pictures && canonical.startsWith(pictures)) return true
+    val invitations = File(cacheDir, INVITATIONS_DIR).canonicalFile
+    if (canonical != invitations && canonical.startsWith(invitations)) return true
     // store/<server>/downloads/<something>
     val store = File(filesDir, STORE_DIR).canonicalFile
     if (!canonical.startsWith(store)) return false

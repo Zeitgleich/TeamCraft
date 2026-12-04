@@ -231,6 +231,8 @@ pub(crate) fn view_scope(table: Table, key: &str) -> ViewScope {
     | Table::EntryTallies => ViewScope::Unseen,
     // Presence states, last seen, the presence log and custom statuses: shown next to names only.
     Table::Presence | Table::AnnouncedPresence => ViewScope::Presence,
+    // The calendar screens re-read on a shared move; no conversation's screen reads them.
+    Table::Calendars | Table::CalendarObjects | Table::CalendarOutbox => ViewScope::Shared,
     Table::Spaces
     | Table::Users
     | Table::PinnedIdentities

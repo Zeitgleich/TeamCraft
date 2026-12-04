@@ -349,6 +349,138 @@ impl<A: ServerApi> ServerApi for ReadOnlyApi<A> {
     self.refused("create_channel")
   }
 
+  fn ensure_space_members_group(
+    &self,
+    _space: SpaceId,
+  ) -> impl Future<Output = Result<SpaceMembersGroupResponse, ApiError>> {
+    self.refused("ensure_space_members_group")
+  }
+
+  fn list_calendars(&self) -> impl Future<Output = Result<teamcraft_proto::ListCalendarsResponse, ApiError>> {
+    self.inner.list_calendars()
+  }
+
+  fn create_personal_calendar(
+    &self,
+    _request: &teamcraft_proto::CreatePersonalCalendarRequest,
+  ) -> impl Future<Output = Result<teamcraft_proto::CalendarResponse, ApiError>> {
+    self.refused("create_personal_calendar")
+  }
+
+  fn create_workspace_calendar(
+    &self,
+    _request: &teamcraft_proto::CreateTeamCalendarRequest,
+  ) -> impl Future<Output = Result<teamcraft_proto::CalendarResponse, ApiError>> {
+    self.refused("create_workspace_calendar")
+  }
+
+  fn ensure_workspace_members_group(
+    &self,
+  ) -> impl Future<Output = Result<SpaceMembersGroupResponse, ApiError>> {
+    self.refused("ensure_workspace_members_group")
+  }
+
+  fn create_team_calendar(
+    &self,
+    _space: SpaceId,
+    _request: &teamcraft_proto::CreateTeamCalendarRequest,
+  ) -> impl Future<Output = Result<teamcraft_proto::CalendarResponse, ApiError>> {
+    self.refused("create_team_calendar")
+  }
+
+  fn update_calendar(
+    &self,
+    _calendar: teamcraft_proto::CalendarId,
+    _request: &teamcraft_proto::UpdateCalendarRequest,
+  ) -> impl Future<Output = Result<teamcraft_proto::CalendarResponse, ApiError>> {
+    self.refused("update_calendar")
+  }
+
+  fn delete_calendar(
+    &self,
+    _calendar: teamcraft_proto::CalendarId,
+  ) -> impl Future<Output = Result<(), ApiError>> {
+    self.refused("delete_calendar")
+  }
+
+  fn set_calendar_protection(
+    &self,
+    _calendar: teamcraft_proto::CalendarId,
+    _request: &teamcraft_proto::SetCalendarProtectionRequest,
+  ) -> impl Future<Output = Result<teamcraft_proto::CalendarResponse, ApiError>> {
+    self.refused("set_calendar_protection")
+  }
+
+  fn put_calendar_object(
+    &self,
+    _calendar: teamcraft_proto::CalendarId,
+    _event: teamcraft_proto::CalendarEventId,
+    _request: &teamcraft_proto::PutCalendarObjectRequest,
+  ) -> impl Future<Output = Result<teamcraft_proto::CalendarObjectWriteResponse, ApiError>> {
+    self.refused("put_calendar_object")
+  }
+
+  fn delete_calendar_object(
+    &self,
+    _calendar: teamcraft_proto::CalendarId,
+    _event: teamcraft_proto::CalendarEventId,
+    _request: &teamcraft_proto::DeleteCalendarObjectRequest,
+  ) -> impl Future<Output = Result<teamcraft_proto::CalendarObjectWriteResponse, ApiError>> {
+    self.refused("delete_calendar_object")
+  }
+
+  fn list_calendar_objects(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    query: &teamcraft_proto::ListCalendarObjectsQuery,
+  ) -> impl Future<Output = Result<teamcraft_proto::ListCalendarObjectsResponse, ApiError>> {
+    self.inner.list_calendar_objects(calendar, query)
+  }
+
+  fn calendar_changes(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    query: &teamcraft_proto::CalendarChangesQuery,
+  ) -> impl Future<Output = Result<teamcraft_proto::CalendarChangesResponse, ApiError>> {
+    self.inner.calendar_changes(calendar, query)
+  }
+
+  fn list_busy_records(
+    &self,
+  ) -> impl Future<Output = Result<teamcraft_proto::ListBusyRecordsResponse, ApiError>> {
+    self.inner.list_busy_records()
+  }
+
+  fn put_busy_records(
+    &self,
+    _source: &teamcraft_proto::BusySourceKey,
+    _request: &teamcraft_proto::PutBusyRecordsRequest,
+  ) -> impl Future<Output = Result<(), ApiError>> {
+    self.refused("put_busy_records")
+  }
+
+  fn email_reminder_availability(
+    &self,
+  ) -> impl Future<Output = Result<teamcraft_proto::EmailReminderAvailabilityResponse, ApiError>> {
+    self.inner.email_reminder_availability()
+  }
+
+  fn put_email_reminders(
+    &self,
+    _calendar: teamcraft_proto::CalendarId,
+    _event: teamcraft_proto::CalendarEventId,
+    _request: &teamcraft_proto::PutEmailRemindersRequest,
+  ) -> impl Future<Output = Result<teamcraft_proto::PutEmailRemindersResponse, ApiError>> {
+    self.refused("put_email_reminders")
+  }
+
+  fn free_busy(
+    &self,
+    query: &teamcraft_proto::FreeBusyQuery,
+  ) -> impl Future<Output = Result<teamcraft_proto::FreeBusyResponse, ApiError>> {
+    self.inner.free_busy(query)
+  }
+
   fn create_dm(
     &self,
     _request: &CreateDmRequest,
@@ -696,6 +828,21 @@ impl<A: ServerApi> ServerApi for ReadOnlyApi<A> {
 
   fn cancel_meeting(&self, _meeting: MeetingId) -> impl Future<Output = Result<(), ApiError>> {
     self.refused("cancel_meeting")
+  }
+
+  fn list_meetings(
+    &self,
+    query: &teamcraft_proto::ListMeetingsQuery,
+  ) -> impl Future<Output = Result<teamcraft_proto::ListMeetingsResponse, ApiError>> {
+    self.inner.list_meetings(query)
+  }
+
+  fn set_meeting_rsvp(
+    &self,
+    _meeting: MeetingId,
+    _status: teamcraft_proto::RsvpStatus,
+  ) -> impl Future<Output = Result<(), ApiError>> {
+    self.refused("set_meeting_rsvp")
   }
 
   fn put_meeting_admitters(

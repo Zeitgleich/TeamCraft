@@ -355,12 +355,24 @@ pub enum AuditAction {
   CallRecordingStarted,
   /// A call recording ended: stopped, or its device left; the detail adds how long it ran.
   CallRecordingStopped,
+  /// A space admin made a team calendar (docs/calendar.md §9.1).
+  TeamCalendarCreated,
+  /// A team calendar was deleted with its entries.
+  TeamCalendarDeleted,
+  /// A team calendar was made readable by the server, or encrypted again.
+  TeamCalendarProtectionChanged,
+  /// Somebody made a CalDAV app password or subscribe link.
+  CalendarAccessCreated,
+  /// A CalDAV app password or subscribe link was revoked, by its owner or an admin.
+  CalendarAccessRevoked,
+  /// A meeting whose organizer left was cancelled by somebody else (docs/calendar.md §9.3).
+  LeftBehindMeetingCancelled,
   /// Anything the console has no wording for yet; the detail carries the raw action name.
   Other,
 }
 
 impl AuditAction {
-  pub const ALL: [AuditAction; 44] = [
+  pub const ALL: [AuditAction; 50] = [
     Self::PolicyChanged,
     Self::RetentionChanged,
     Self::DeviceRemoved,
@@ -404,6 +416,12 @@ impl AuditAction {
     Self::SettingsChanged,
     Self::CallRecordingStarted,
     Self::CallRecordingStopped,
+    Self::TeamCalendarCreated,
+    Self::TeamCalendarDeleted,
+    Self::TeamCalendarProtectionChanged,
+    Self::CalendarAccessCreated,
+    Self::CalendarAccessRevoked,
+    Self::LeftBehindMeetingCancelled,
     Self::Other,
   ];
 
@@ -452,6 +470,12 @@ impl AuditAction {
       Self::SettingsChanged => "settings-changed",
       Self::CallRecordingStarted => "call-recording-started",
       Self::CallRecordingStopped => "call-recording-stopped",
+      Self::TeamCalendarCreated => "team-calendar-created",
+      Self::TeamCalendarDeleted => "team-calendar-deleted",
+      Self::TeamCalendarProtectionChanged => "team-calendar-protection-changed",
+      Self::CalendarAccessCreated => "calendar-access-created",
+      Self::CalendarAccessRevoked => "calendar-access-revoked",
+      Self::LeftBehindMeetingCancelled => "left-behind-meeting-cancelled",
       Self::Other => "other",
     }
   }
@@ -461,7 +485,6 @@ impl AuditAction {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SettingsTestKind {
   Mail,
-  Calendar,
   /// The own mail server of the brand with this id.
   BrandMail(String),
   /// The test event sent to one webhook.
@@ -982,8 +1005,9 @@ pub enum AdminSection {
   Brands,
   /// The outgoing mail server.
   Mail,
-  /// The calendar server meetings are written to.
-  Calendar,
+  /// Team calendars, the calendar rules of the signed policy, CalDAV tokens and the meetings of
+  /// people who left (docs/calendar.md §9).
+  Calendars,
   /// Limits, rules and texts that used to need the configuration file.
   Settings,
   Retention,
@@ -1015,6 +1039,7 @@ impl AdminSection {
     Self::Channels,
     Self::Announcement,
     Self::Retention,
+    Self::Calendars,
     Self::Security,
     Self::Audit,
     Self::Import,
@@ -1025,7 +1050,6 @@ impl AdminSection {
     Self::Instance,
     Self::Settings,
     Self::Mail,
-    Self::Calendar,
     Self::Updates,
     Self::Integrations,
     Self::Webhooks,
@@ -1037,10 +1061,10 @@ impl AdminSection {
     match self {
       Self::Health => AdminGroup::Overview,
       Self::Users | Self::People | Self::Permissions => AdminGroup::People,
-      Self::Channels | Self::Announcement | Self::Retention => AdminGroup::Conversations,
+      Self::Channels | Self::Announcement | Self::Retention | Self::Calendars => AdminGroup::Conversations,
       Self::Security | Self::Audit | Self::Import => AdminGroup::Security,
       Self::Brands | Self::Backgrounds | Self::Emoji | Self::Stickers => AdminGroup::Appearance,
-      Self::Instance | Self::Settings | Self::Mail | Self::Calendar | Self::Updates => AdminGroup::Server,
+      Self::Instance | Self::Settings | Self::Mail | Self::Updates => AdminGroup::Server,
       Self::Integrations | Self::Webhooks | Self::Notetaker => AdminGroup::Integrations,
     }
   }
@@ -1058,7 +1082,7 @@ impl AdminSection {
       Self::Stickers => "stickers",
       Self::Brands => "brands",
       Self::Mail => "mail",
-      Self::Calendar => "calendar",
+      Self::Calendars => "calendars",
       Self::Settings => "settings",
       Self::Retention => "retention",
       Self::Updates => "updates",

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM calendars WHERE owner_user_id = $1\n       AND NOT EXISTS (SELECT 1 FROM legal_hold_people WHERE user_id = $1 AND NOT direct_only)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9867a8304b0e53b98de5d8c8368624855a8883afec1bafcc1d51eb45fa2160c3"
+}

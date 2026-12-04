@@ -1,0 +1,209 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, calendar_id, event_id, occurrence, entry_kind, revision, based_on, payload_form,\n         content_key_id, mls_epoch, ciphertext, ical, writer_user_id, writer_device_id, updated_at, deleted_at\n       FROM calendar_objects WHERE calendar_id = $1 AND event_id = ANY($2)\n       ORDER BY revision",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "calendar_objects",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "calendar_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "calendar_objects",
+            "name": "calendar_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "event_id",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "calendar_objects",
+            "name": "event_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "occurrence",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "calendar_objects",
+            "name": "occurrence"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "entry_kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "calendar_objects",
+            "name": "entry_kind"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "revision",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "calendar_objects",
+            "name": "revision"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "based_on",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "calendar_objects",
+            "name": "based_on"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "payload_form",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "calendar_objects",
+            "name": "payload_form"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "content_key_id",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "calendar_objects",
+            "name": "content_key_id"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "mls_epoch",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "calendar_objects",
+            "name": "mls_epoch"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "ciphertext",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "calendar_objects",
+            "name": "ciphertext"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "ical",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "calendar_objects",
+            "name": "ical"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "writer_user_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "calendar_objects",
+            "name": "writer_user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "writer_device_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "calendar_objects",
+            "name": "writer_device_id"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "updated_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "calendar_objects",
+            "name": "updated_at"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "deleted_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "calendar_objects",
+            "name": "deleted_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "ByteaArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "621e67d13ee445e7ebb6db8fcc5a8052de22e16acc0d09361c5a19a232ca1da3"
+}

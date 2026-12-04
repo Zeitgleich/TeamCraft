@@ -106,6 +106,9 @@ pub struct Counts {
   pub unreadable_messages: u64,
   pub files: u32,
   pub files_missing: u32,
+  /// Calendars written as iCalendar files (docs/calendar.md §9.2).
+  #[serde(default)]
+  pub calendars: u32,
 }
 
 #[derive(Serialize)]

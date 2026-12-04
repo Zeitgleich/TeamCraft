@@ -184,6 +184,14 @@ pub enum Table {
   /// The ballot boxes of anonymous polls as this device read them last, decrypted and counted,
   /// keyed `conversation/poll` (`crate::polls`, e2ee.md §4.12.1). Derived: read again from the server.
   BallotBoxes,
+  /// Calendars as this device knows them, keyed by calendar (`crate::calendar_store`,
+  /// docs/calendar.md §11): the server's record, the sync token and what this device checked.
+  Calendars,
+  /// Calendar objects opened by this device, keyed `calendar/event/occurrence` (`-` for a series):
+  /// the iCalendar text, the revision floor and the writer's mark.
+  CalendarObjects,
+  /// Calendar writes waiting for the server, keyed like [`Self::CalendarObjects`].
+  CalendarOutbox,
 }
 
 /// A decrypted (or own, not yet sent) message, or a line this device derived itself: from a
@@ -2105,7 +2113,7 @@ pub fn pick_attached(
 
 impl Table {
   /// Every table; a new variant goes here too (stores that load by name skip unknown tables).
-  pub const ALL: [Self; 40] = [
+  pub const ALL: [Self; 43] = [
     Self::Account,
     Self::Spaces,
     Self::Conversations,
@@ -2146,6 +2154,9 @@ impl Table {
     Self::SearchIndex,
     Self::SearchQueue,
     Self::BallotBoxes,
+    Self::Calendars,
+    Self::CalendarObjects,
+    Self::CalendarOutbox,
   ];
 
   /// The table with this [`Self::name`], if this version knows it.
@@ -2196,6 +2207,9 @@ impl Table {
       Self::SearchIndex => "search_index",
       Self::SearchQueue => "search_queue",
       Self::BallotBoxes => "ballot_boxes",
+      Self::Calendars => "calendars",
+      Self::CalendarObjects => "calendar_objects",
+      Self::CalendarOutbox => "calendar_outbox",
     }
   }
 }

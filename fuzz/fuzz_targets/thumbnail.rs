@@ -27,6 +27,10 @@ fuzz_target!(|data: &[u8]| {
   let media_type = MEDIA_TYPES[usize::from(selector) % MEDIA_TYPES.len()];
   let _ = image_dimensions(picture, media_type);
   if let Some(thumbnail) = thumbnail_within(picture, media_type, MAX_PIXELS) {
-    assert!(thumbnail.len() <= MAX_THUMBNAIL_BYTES, "{} bytes", thumbnail.len());
+    assert!(
+      thumbnail.len() <= MAX_THUMBNAIL_BYTES,
+      "{} bytes",
+      thumbnail.len()
+    );
   }
 });

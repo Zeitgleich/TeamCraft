@@ -12,6 +12,7 @@ use std::fmt;
 use rand_core::CryptoRngCore;
 use tls_codec::{DeserializeBytes as _, Serialize as _, TlsDeserializeBytes, TlsSerialize, TlsSize};
 
+use crate::calendar::{CalendarScope, HeldCaldavPolicy};
 use crate::channel_anchor::{Judged, Standing};
 use crate::domain;
 use crate::identity::{
@@ -84,6 +85,30 @@ pub trait MembershipAuthority {
   fn workspace_signer(&self, user_id: UserId, roster_version: u64, judged: Judged) -> Standing {
     let _ = (user_id, roster_version, judged);
     Standing::Unknown
+  }
+
+  /// Whether the user was an admin of the space in the signed roster at `roster_version`, the one
+  /// a team calendar's protection change names (docs/calendar.md §5.1). Judged as of that version,
+  /// also by a device holding a newer roster (from its record of admin tenures), so every member
+  /// decides alike. `Unknown` while the device can't tell (it holds an older roster, or none that
+  /// verifies): read it first; it grants nothing.
+  fn calendar_admin(&self, user_id: UserId, scope: CalendarScope, roster_version: u64) -> Standing {
+    let _ = (user_id, scope, roster_version);
+    Standing::Unknown
+  }
+
+  /// Whether the user was a member of `scope` the signed roster vouches for as no guest, as of
+  /// `roster_version` (docs/calendar.md §5.1: any such member may make a group calendar readable).
+  /// `Unknown` while the device can't tell: read the roster first; it grants nothing.
+  fn calendar_member(&self, user_id: UserId, scope: CalendarScope, roster_version: u64) -> Standing {
+    let _ = (user_id, scope, roster_version);
+    Standing::Unknown
+  }
+
+  /// The signed instance policy's `calendar_caldav` rule with the policy version it is from;
+  /// `None` while no verified policy is held, which allows nothing but switching back to encrypted.
+  fn calendar_caldav(&self) -> Option<HeldCaldavPolicy> {
+    None
   }
 }
 

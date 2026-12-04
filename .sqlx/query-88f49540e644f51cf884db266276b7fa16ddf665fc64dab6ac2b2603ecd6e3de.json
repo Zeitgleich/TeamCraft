@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT calendar_id FROM calendar_access_scopes WHERE token_id = $1 ORDER BY calendar_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "calendar_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "calendar_access_scopes",
+            "name": "calendar_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "88f49540e644f51cf884db266276b7fa16ddf665fc64dab6ac2b2603ecd6e3de"
+}

@@ -1,29 +1,26 @@
-//! Meetings: the calendar side (CalDAV), iCalendar rendering and the settings the service needs.
-//! The business logic is in `services::meetings`.
+//! Meetings: iCalendar rendering for the invitation mails and the settings the service needs.
+//! The business logic is in `services::meetings`; the calendars meetings show up in are the
+//! apps' (docs/calendar.md §6.1).
 
-pub mod caldav;
 pub mod guest;
 pub mod guest_scope;
 pub mod ical;
 pub mod mailer;
 
-use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use secrecy::ExposeSecret;
 use subtle::ConstantTimeEq;
-use teamcraft_proto::MeetingId;
+use teamcraft_proto::{MeetingId, UserId};
+use time::OffsetDateTime;
 use url::Url;
 
 use crate::config::MeetingsConfig;
 use crate::runtime::Slot;
-use caldav::CalendarStore;
 use guest::{GuestTokenError, GuestTokens};
 use mailer::Mailer;
-
-/// Locks the writes of calendar events are spread over; a meeting always takes the same one.
-const CALENDAR_WRITE_LOCKS: usize = 64;
 
 /// Configuration and backends of the meeting feature.
 pub struct MeetingService {
@@ -31,23 +28,22 @@ pub struct MeetingService {
   /// Host part of the public base URL; names the iCalendar UIDs.
   host: String,
   organizer_fallback_address: String,
-  calendar: Arc<Slot<dyn CalendarStore>>,
   mailer: Arc<Slot<dyn Mailer>>,
   tokens: GuestTokens,
   guest_grace: Duration,
   max_shared_link_guests: u32,
+  /// Since when each admitted guest has been neither in the meeting's call nor connected, as the
+  /// guest sweep saw it (docs/meetings.md, "Guests in the browser"). Kept in memory on purpose:
+  /// after a restart every guest's time starts anew, so a restart never ends a guest.
+  guest_absence: Mutex<HashMap<UserId, OffsetDateTime>>,
   /// Token of the inbox handler that forwards RSVP e-mail; `None` disables that endpoint.
   maybe_inbox_token: Option<Vec<u8>>,
-  /// One write of a meeting's calendar event at a time (#1441): a write the holiday job reads the
-  /// meeting for can't overtake a change of the meeting and put an older event back.
-  calendar_writes: [tokio::sync::Mutex<()>; CALENDAR_WRITE_LOCKS],
 }
 
-/// The external systems a meeting service talks to; each may be empty, and admins can replace
-/// them while the server runs (admin.md §6).
+/// The external systems a meeting service talks to; may be empty, and admins can replace it while
+/// the server runs (admin.md §6).
 #[derive(Default)]
 pub struct MeetingBackends {
-  pub calendar: Arc<Slot<dyn CalendarStore>>,
   pub mailer: Arc<Slot<dyn Mailer>>,
 }
 
@@ -62,12 +58,8 @@ pub enum MeetingsSetupError {
 
 impl MeetingBackends {
   /// Backends that start out as given.
-  pub fn fixed(
-    maybe_calendar: Option<Arc<dyn CalendarStore>>,
-    maybe_mailer: Option<Arc<dyn Mailer>>,
-  ) -> Self {
+  pub fn fixed(maybe_mailer: Option<Arc<dyn Mailer>>) -> Self {
     Self {
-      calendar: Arc::new(Slot::new(maybe_calendar)),
       mailer: Arc::new(Slot::new(maybe_mailer)),
     }
   }
@@ -90,16 +82,15 @@ impl MeetingService {
       base_url: config.public_base_url.trim_end_matches('/').to_owned(),
       host,
       organizer_fallback_address: config.organizer_fallback_address.clone(),
-      calendar: backends.calendar,
       mailer: backends.mailer,
       tokens: GuestTokens::new(&config.guest_token_secret)?,
       guest_grace: Duration::from_secs(config.guest_grace_secs),
       max_shared_link_guests: config.max_shared_link_guests,
+      guest_absence: Mutex::new(HashMap::new()),
       maybe_inbox_token: config
         .maybe_inbox_token
         .as_ref()
         .map(|token| token.expose_secret().as_bytes().to_vec()),
-      calendar_writes: std::array::from_fn(|_| tokio::sync::Mutex::new(())),
     })
   }
 
@@ -118,26 +109,6 @@ impl MeetingService {
     &self.organizer_fallback_address
   }
 
-  /// The calendar meetings are written to now, if any.
-  pub fn calendar(&self) -> Option<Arc<dyn CalendarStore>> {
-    self.calendar.get()
-  }
-
-  /// Waits until nobody else writes or removes the calendar event of `meeting`; the event is
-  /// the caller's until the guard drops. Hold it only around building and writing the event.
-  pub async fn lock_calendar_event(&self, meeting: MeetingId) -> tokio::sync::MutexGuard<'_, ()> {
-    let mut hasher = DefaultHasher::new();
-    meeting.hash(&mut hasher);
-    let stripes = u64::try_from(CALENDAR_WRITE_LOCKS).unwrap_or(1);
-    let index = usize::try_from(hasher.finish() % stripes).unwrap_or_default();
-    self.calendar_writes[index].lock().await
-  }
-
-  /// Where admins put a new calendar.
-  pub fn calendar_slot(&self) -> &Arc<Slot<dyn CalendarStore>> {
-    &self.calendar
-  }
-
   pub fn mailer(&self) -> Option<Arc<dyn Mailer>> {
     self.mailer.get()
   }
@@ -149,6 +120,12 @@ impl MeetingService {
   /// How long after the end of a meeting guests may still use their link and session.
   pub fn guest_grace(&self) -> Duration {
     self.guest_grace
+  }
+
+  /// Since when each admitted guest has been away, as the guest sweep keeps it.
+  pub fn guest_absence(&self) -> MutexGuard<'_, HashMap<UserId, OffsetDateTime>> {
+    // The map holds plain timestamps: a panic while it was locked leaves nothing half-done.
+    self.guest_absence.lock().unwrap_or_else(PoisonError::into_inner)
   }
 
   /// Most guests one shared guest link lets into the lobby.

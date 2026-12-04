@@ -120,8 +120,8 @@ final class ChatModelTests: XCTestCase {
 
   /// #1786: Chats first, then Channels, Meetings and Activity; the list layout has no Channels tab.
   func testTheBarStartsWithChatsAndTheListLayoutHasNoChannelsTab() {
-    XCTAssertEqual(ChatTab.barItems(isList: false), [.chats, .channels, .meetings, .activity])
-    XCTAssertEqual(ChatTab.barItems(isList: true), [.chats, .meetings, .activity])
+    XCTAssertEqual(ChatTab.barItems(isList: false), [.chats, .channels, .meetings, .calendar, .activity])
+    XCTAssertEqual(ChatTab.barItems(isList: true), [.chats, .meetings, .calendar, .activity])
     XCTAssertEqual(ChatTab.channels.shown(isList: true), .chats)
     XCTAssertEqual(ChatTab.meetings.shown(isList: true), .meetings)
     XCTAssertEqual(ChatTab.channels.shown(isList: false), .channels)
@@ -156,6 +156,7 @@ final class ChatModelTests: XCTestCase {
     XCTAssertEqual(mark(.chats), [3, 0])
     XCTAssertEqual(mark(.channels), [2, 1])
     XCTAssertEqual(mark(.meetings), [0, 0])
+    XCTAssertEqual(mark(.calendar), [0, 0])
     XCTAssertEqual(mark(.activity), [3, 0])
     XCTAssertEqual(mark(.chats, isList: true), [3, 1])
   }

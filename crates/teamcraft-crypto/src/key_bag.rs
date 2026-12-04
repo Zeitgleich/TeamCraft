@@ -4,6 +4,9 @@
 //! with the backup key ([`crate::backup`]) and stored on the server. Messages are already on the
 //! server as ciphertext, so the key bag is all that's needed to restore a device.
 //!
+//! Version 3 adds the keys of the user's personal calendars ([`CalendarKeyRing`], docs/calendar.md
+//! §5.2), so every device and a restored account open them.
+//!
 //! Version 2 adds the user's *account data* (saved items, drafts, saved searches; e2ee.md §6.4): opaque
 //! bytes to this crate, encrypted together with the keys, so every device of the user sees the same.
 //! Version 1 bags still decode (with empty account data).
@@ -24,14 +27,17 @@ use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::aead::{self, NONCE_LEN};
 use crate::backup::BackupKey;
+use crate::calendar::CalendarKeyRing;
 use crate::content_key::{ContentKey, ContentKeyError, ContentKeyId, ContentKeyRing, ContentKeyWire};
 use crate::domain;
 use crate::identity::IdentityKeyPair;
-use crate::ids::{ConversationId, UserId};
+use crate::ids::{CalendarId, ConversationId, UserId};
 use crate::secret::{SYMMETRIC_KEY_LEN, SymmetricKey};
 
 /// Version of the plaintext key bag encoding.
-pub const KEY_BAG_VERSION: u8 = 2;
+pub const KEY_BAG_VERSION: u8 = 3;
+/// The encoding with account data, without calendar keys.
+const KEY_BAG_VERSION_2: u8 = 2;
 /// The first encoding, without account data.
 const KEY_BAG_VERSION_1: u8 = 1;
 /// Encrypted form with a sequence number and the wrapped-keys hash in the associated data.
@@ -45,6 +51,7 @@ pub struct KeyBag {
   user_id: UserId,
   identity: IdentityKeyPair,
   conversations: BTreeMap<ConversationId, ContentKeyRing>,
+  calendars: BTreeMap<CalendarId, CalendarKeyRing>,
   account_data: Zeroizing<Vec<u8>>,
 }
 
@@ -74,9 +81,22 @@ struct EncryptedKeyBagV1 {
   ciphertext: Vec<u8>,
 }
 
-/// Plaintext encoding of the key bag (version 2). Zeroized on drop.
+/// Plaintext encoding of the key bag (version 3). Zeroized on drop.
 #[derive(Zeroize, ZeroizeOnDrop, TlsSerialize, TlsDeserializeBytes, TlsSize)]
 struct KeyBagWire {
+  #[zeroize(skip)]
+  version: u8,
+  #[zeroize(skip)]
+  user_id: UserId,
+  identity_secret: [u8; SYMMETRIC_KEY_LEN],
+  conversations: Vec<ConversationKeysWire>,
+  account_data: Vec<u8>,
+  calendars: Vec<CalendarKeysWire>,
+}
+
+/// Version 2 of the plaintext encoding, read for bags uploaded before calendars existed.
+#[derive(Zeroize, ZeroizeOnDrop, TlsDeserializeBytes, TlsSize)]
+struct KeyBagWireV2 {
   #[zeroize(skip)]
   version: u8,
   #[zeroize(skip)]
@@ -106,6 +126,16 @@ struct ConversationKeysWire {
   keys: Vec<ContentKeyWire>,
 }
 
+/// One personal calendar's keys.
+#[derive(Zeroize, ZeroizeOnDrop, TlsSerialize, TlsDeserializeBytes, TlsSize)]
+struct CalendarKeysWire {
+  #[zeroize(skip)]
+  calendar_id: CalendarId,
+  #[zeroize(skip)]
+  maybe_current: Option<ContentKeyId>,
+  keys: Vec<ContentKeyWire>,
+}
+
 /// Associated data of the encrypted key bag (version 2).
 #[derive(TlsSerialize, TlsSize)]
 struct KeyBagAad {
@@ -130,6 +160,8 @@ pub enum KeyBagError {
   WrongUser { expected: UserId, actual: UserId },
   #[error("key bag lists conversation {0} twice")]
   DuplicateConversation(ConversationId),
+  #[error("key bag lists calendar {0} twice")]
+  DuplicateCalendar(CalendarId),
   #[error("key bag contains inconsistent content keys: {0}")]
   InvalidContentKeys(#[from] ContentKeyError),
   #[error("encryption failed")]
@@ -146,6 +178,7 @@ impl KeyBag {
       user_id,
       identity,
       conversations: BTreeMap::new(),
+      calendars: BTreeMap::new(),
       account_data: Zeroizing::new(Vec::new()),
     }
   }
@@ -172,6 +205,35 @@ impl KeyBag {
 
   pub fn conversations(&self) -> impl Iterator<Item = &ContentKeyRing> {
     self.conversations.values()
+  }
+
+  /// A personal calendar's keys.
+  pub fn calendar_ring(&self, calendar_id: CalendarId) -> Option<&CalendarKeyRing> {
+    self.calendars.get(&calendar_id)
+  }
+
+  /// A personal calendar's keys, to rotate or add to.
+  pub fn calendar_ring_mut(&mut self, calendar_id: CalendarId) -> Option<&mut CalendarKeyRing> {
+    self.calendars.get_mut(&calendar_id)
+  }
+
+  /// Keeps a new personal calendar's keys ([`CalendarKeyRing::generate`]). A calendar that has
+  /// keys already keeps them: they may have sealed objects.
+  pub fn add_calendar_ring(&mut self, ring: CalendarKeyRing) -> Result<(), KeyBagError> {
+    if self.calendars.contains_key(&ring.calendar_id()) {
+      return Err(KeyBagError::DuplicateCalendar(ring.calendar_id()));
+    }
+    self.calendars.insert(ring.calendar_id(), ring);
+    Ok(())
+  }
+
+  /// Drops a deleted calendar's keys.
+  pub fn remove_calendar_ring(&mut self, calendar_id: CalendarId) -> Option<CalendarKeyRing> {
+    self.calendars.remove(&calendar_id)
+  }
+
+  pub fn calendar_rings(&self) -> impl Iterator<Item = &CalendarKeyRing> {
+    self.calendars.values()
   }
 
   /// The user's account data (opaque here; teamcraft-core defines and merges it).
@@ -212,20 +274,38 @@ impl KeyBag {
         keys: ring.keys().iter().map(ContentKey::to_wire).collect(),
       })
       .collect();
+    let calendars = self
+      .calendars
+      .values()
+      .map(|ring| CalendarKeysWire {
+        calendar_id: ring.calendar_id(),
+        maybe_current: ring.current().map(ContentKey::id),
+        keys: ring.keys().iter().map(ContentKey::to_wire).collect(),
+      })
+      .collect();
     KeyBagWire {
       version: KEY_BAG_VERSION,
       user_id: self.user_id,
       identity_secret: *self.identity.to_secret().expose_secret(),
       conversations,
       account_data: self.account_data.to_vec(),
+      calendars,
     }
   }
 
-  /// Decodes either version of the plaintext.
+  /// Decodes any version of the plaintext.
   fn decode(plaintext: &[u8], user_id: UserId) -> Result<Self, KeyBagError> {
     match plaintext.first() {
       Some(&KEY_BAG_VERSION) => {
         let wire = KeyBagWire::tls_deserialize_exact_bytes(plaintext)?;
+        check_owner(wire.user_id, user_id)?;
+        let mut key_bag = Self::from_parts(wire.user_id, &wire.identity_secret, &wire.conversations)?;
+        key_bag.account_data = Zeroizing::new(wire.account_data.clone());
+        key_bag.add_calendars(&wire.calendars)?;
+        Ok(key_bag)
+      },
+      Some(&KEY_BAG_VERSION_2) => {
+        let wire = KeyBagWireV2::tls_deserialize_exact_bytes(plaintext)?;
         check_owner(wire.user_id, user_id)?;
         let mut key_bag = Self::from_parts(wire.user_id, &wire.identity_secret, &wire.conversations)?;
         key_bag.account_data = Zeroizing::new(wire.account_data.clone());
@@ -261,6 +341,20 @@ impl KeyBag {
       }
     }
     Ok(key_bag)
+  }
+
+  fn add_calendars(&mut self, calendars: &[CalendarKeysWire]) -> Result<(), KeyBagError> {
+    for calendar in calendars {
+      let mut ring = CalendarKeyRing::empty(calendar.calendar_id);
+      for key in &calendar.keys {
+        ring.insert(ContentKey::from_wire(key))?;
+      }
+      if let Some(current) = calendar.maybe_current {
+        ring.set_current(current)?;
+      }
+      self.add_calendar_ring(ring)?;
+    }
+    Ok(())
   }
 }
 
@@ -316,6 +410,22 @@ impl fmt::Debug for KeyBagWire {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     f.debug_struct("KeyBagWire")
       .field("user_id", &self.user_id)
+      .finish_non_exhaustive()
+  }
+}
+
+impl fmt::Debug for KeyBagWireV2 {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("KeyBagWireV2")
+      .field("user_id", &self.user_id)
+      .finish_non_exhaustive()
+  }
+}
+
+impl fmt::Debug for CalendarKeysWire {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("CalendarKeysWire")
+      .field("calendar_id", &self.calendar_id)
       .finish_non_exhaustive()
   }
 }
@@ -378,6 +488,7 @@ mod tests {
   const ALICE: UserId = UserId::new(1);
   const GENERAL: ConversationId = ConversationId::new(100);
   const RANDOM: ConversationId = ConversationId::new(101);
+  const CALENDAR: CalendarId = CalendarId::new(300);
   const WRAPS: &[u8] = b"passphrase wrap and passkey wrap";
   const BINDING: KeyBagBinding<'static> = KeyBagBinding {
     sequence: 7,
@@ -423,9 +534,10 @@ mod tests {
   #[test]
   fn version_1_bags_still_open_without_account_data() {
     let key_bag = sample_key_bag();
-    // Version 1 is the version 2 layout without the trailing account data (empty: one length byte).
+    // Version 1 is the version 3 layout without the trailing account data and calendars (empty:
+    // one length byte each).
     let mut plaintext = key_bag.to_wire().tls_serialize_detached().unwrap();
-    plaintext.truncate(plaintext.len() - 1);
+    plaintext.truncate(plaintext.len() - 2);
     plaintext[0] = KEY_BAG_VERSION_1;
     let restored = KeyBag::decode(&plaintext, ALICE).unwrap();
     assert!(restored.account_data().is_empty());
@@ -435,6 +547,43 @@ mod tests {
       KeyBag::decode(&plaintext, UserId::new(2)),
       Err(KeyBagError::WrongUser { .. })
     ));
+  }
+
+  #[test]
+  fn calendar_keys_round_trip() {
+    let mut key_bag = sample_key_bag();
+    let mut ring = CalendarKeyRing::generate(CALENDAR, &mut OsRng);
+    let first = ring.current().unwrap().id();
+    let second = ring.rotate(&mut OsRng).id();
+    key_bag.add_calendar_ring(ring).unwrap();
+    assert!(matches!(
+      key_bag.add_calendar_ring(CalendarKeyRing::generate(CALENDAR, &mut OsRng)),
+      Err(KeyBagError::DuplicateCalendar(CALENDAR))
+    ));
+    let backup_key = BackupKey::generate(&mut OsRng);
+    let restored = key_bag
+      .encrypt(&backup_key, BINDING, &mut OsRng)
+      .unwrap()
+      .decrypt(ALICE, &backup_key, WRAPS)
+      .unwrap();
+    let restored_ring = restored.calendar_ring(CALENDAR).unwrap();
+    assert_eq!(restored_ring.current().map(ContentKey::id), Some(second));
+    assert!(bool::from(restored_ring.get(first).unwrap().key().ct_eq(
+      key_bag.calendar_ring(CALENDAR).unwrap().get(first).unwrap().key()
+    )));
+    assert_eq!(restored.conversations().count(), 2);
+  }
+
+  #[test]
+  fn version_2_bags_still_open_without_calendars() {
+    let mut key_bag = sample_key_bag();
+    key_bag.set_account_data(b"{}".to_vec());
+    let mut plaintext = key_bag.to_wire().tls_serialize_detached().unwrap();
+    plaintext.truncate(plaintext.len() - 1);
+    plaintext[0] = KEY_BAG_VERSION_2;
+    let restored = KeyBag::decode(&plaintext, ALICE).unwrap();
+    assert_eq!(restored.account_data(), b"{}");
+    assert_eq!(restored.calendar_rings().count(), 0);
   }
 
   #[test]

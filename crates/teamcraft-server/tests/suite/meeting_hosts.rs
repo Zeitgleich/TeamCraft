@@ -23,7 +23,7 @@ use teamcraft_server::auth::BoxFuture;
 use teamcraft_server::config::{MailTexts, MeetingsConfig};
 use teamcraft_server::push::crypto::open_wakeup;
 use teamcraft_server::push::{PushDispatcher, PushError, PushMessage, PushSender, PushTarget};
-use teamcraft_server::testing::{FakeCalendar, FakeMailer, TestApp, TestUser};
+use teamcraft_server::testing::{FakeMailer, TestApp, TestUser};
 
 const BASE_URL: &str = "https://chat.example.com";
 const STARTS_AT: i64 = 1_893_488_400_000;
@@ -32,26 +32,20 @@ const PUSH_KEY_BYTES: [u8; 32] = [9; 32];
 
 struct Rig {
   app: TestApp,
-  calendar: Arc<FakeCalendar>,
   mailer: Arc<FakeMailer>,
 }
 
 async fn start() -> Option<Rig> {
-  let calendar = Arc::new(FakeCalendar::default());
   let mailer = Arc::new(FakeMailer::default());
-  let app = TestApp::start_with_meetings(&config(), calendar.clone(), mailer.clone()).await?;
-  Some(Rig {
-    app,
-    calendar,
-    mailer,
-  })
+  let app = TestApp::start_with_meetings(&config(), mailer.clone()).await?;
+  Some(Rig { app, mailer })
 }
 
 fn config() -> MeetingsConfig {
   MeetingsConfig {
     public_base_url: BASE_URL.into(),
     organizer_fallback_address: "meetings@example.com".into(),
-    caldav: None,
+    maybe_legacy_caldav: None,
     max_invitees: 20,
     guest_token_secret: "0123456789abcdef0123456789abcdef".to_owned().into(),
     guest_grace_secs: 7200,
@@ -350,7 +344,7 @@ async fn a_handover_makes_the_new_organizer_and_keeps_the_former_as_co_host() {
       .any(|attendee| attendee["user_id"] == bob.id.as_str()),
     "the organizer is no invitee"
   );
-  // The calendar names the new organizer with a higher sequence; the invitees hear of it.
+  // The update mail names the new organizer with a higher sequence; the invitees hear of it.
   assert!(rig.calendar_sequence() > sequence_before);
   assert!(rig.calendar_event().contains("bob@example.com"));
   assert!(rig.mailer.sent().len() > mails_before);
@@ -406,7 +400,6 @@ async fn new_hosts_hear_of_it_by_push_and_the_organizer_does_not() {
   let recorder = Recorder::default();
   let Some(app) = TestApp::start_with_meetings_and_push(
     &config(),
-    Arc::new(FakeCalendar::default()),
     Arc::new(FakeMailer::default()),
     PushDispatcher::new(8).with_sender(&PushProvider::Fcm, Arc::new(recorder.clone())),
   )
@@ -416,7 +409,6 @@ async fn new_hosts_hear_of_it_by_push_and_the_organizer_does_not() {
   };
   let rig = Rig {
     app,
-    calendar: Arc::new(FakeCalendar::default()),
     mailer: Arc::new(FakeMailer::default()),
   };
   let meeting = rig.meeting().await;
@@ -579,9 +571,14 @@ impl Rig {
     (status, response.json().await.unwrap_or(Value::Null))
   }
 
+  /// The iCalendar object of the newest invitation mail.
   fn calendar_event(&self) -> String {
-    let name = self.calendar.names().into_iter().next().unwrap();
-    self.calendar.event(&name).unwrap()
+    self
+      .mailer
+      .sent()
+      .last()
+      .map(|mail| mail.ics.clone())
+      .unwrap_or_default()
   }
 
   fn calendar_sequence(&self) -> u32 {

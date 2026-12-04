@@ -50,8 +50,6 @@ wire_enum! {
     DiskSpace => "disk_space",
     /// The copy of the holiday feed is recent enough (`holidays.feed_max_age_secs`).
     HolidayFeed => "holiday_feed",
-    /// The job that writes calendar events again when the holidays change ran lately (#1441).
-    HolidayResync => "holiday_resync",
     /// The secrets the server holds whose expiry it can read (the FCM service account key, the
     /// identity provider's client secret) are valid for long enough.
     SecretExpiry => "secret_expiry",

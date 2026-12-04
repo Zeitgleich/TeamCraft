@@ -21,6 +21,8 @@ enum AppFailure: Error, Equatable {
   /// The identity provider refused the sign-in (issue #1063); `code` is its cleaned `error`.
   case providerDenied, providerAlreadySignedIn
   case providerMisconfigured(code: String), providerRefused(code: String)
+  /// The calendar editor's entry is gone; no calendar takes new entries (docs/calendar.md §10.2).
+  case calendarEntryGone, noCalendarToWrite
 
   init(_ failure: CoreFailure) {
     switch failure {
@@ -108,6 +110,8 @@ enum AppFailure: Error, Equatable {
     case .providerAlreadySignedIn: return "sign_in_provider_already_signed_in"
     case .providerMisconfigured(let code): return "sign_in_provider_misconfigured \(code)"
     case .providerRefused(let code): return "sign_in_provider_refused \(code)"
+    case .calendarEntryGone: return "calendar_entry_gone"
+    case .noCalendarToWrite: return "calendar_editor_no_calendar"
     }
   }
 
@@ -257,6 +261,11 @@ final class AppModel {
   var isAskingAboutMeetingLink = false
   /// A meetings link was followed: the chats screen selects its Meetings tab (#1786) and clears this.
   var isMeetingsTabAsked = false
+  /// A calendar reminder or change notice asked to open an entry (or the calendar): the chat list
+  /// switches to the Calendar tab, which takes it (docs/calendar.md §8.1).
+  var calendarToOpen: CalendarOpenRequest?
+  /// Schedules the calendar's reminders and posts its change notices (docs/calendar.md §8).
+  @ObservationIgnored let calendarReminders = CalendarReminders()
   var isPermalinkFromLinkMissing = false
   var browserLink: BrowserLink?
   /// The conversation on screen; its notifications are not shown as banners.
@@ -1257,6 +1266,8 @@ final class AppModel {
   func sceneWillEnterBackground() {
     let time = beginBackgroundJob("Send pending messages")
     let generation = foregroundGeneration
+    // The next refill of the calendar's reminders while the app is away (docs/calendar.md §8).
+    if case .ready = phase { CalendarRefillTask.schedule() }
     Task {
       await flushPendingWork()
       // Back in the foreground meanwhile: it keeps syncing.
@@ -1510,6 +1521,7 @@ final class AppModel {
     readRunningCalls()
     if maybeCore != nil { settingsSyncer().storeDidChange() }
     homeWidget.storeDidChange(self)
+    calendarReminders.storeDidChange(self)
     shareTargetsUpdater.storeDidChange(self)
     followTyping()
     calls.storeDidChange()

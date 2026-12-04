@@ -91,6 +91,7 @@ pub fn start(state: AppState, i18n: I18n) {
   if let Some(hub) = use_context::<MeetingsHub>() {
     watch_meetings(state, i18n, hub);
   }
+  crate::calendar_reminders::start(state, i18n);
   listen_for_actions(state, i18n);
 }
 
@@ -1103,6 +1104,7 @@ pub fn handle_action(state: AppState, i18n: I18n, event: NotificationActionEvent
       }
     },
     TagTarget::Meeting(id) => on_meeting_action(state, i18n, &id, event.action),
+    TagTarget::Calendar(id) => crate::calendar_reminders::handle_action(state, i18n, &id, event.action),
     TagTarget::JoinRequest { conversation, user } => {
       on_join_request_action(state, &conversation, &user, event.action);
     },
@@ -1272,7 +1274,7 @@ fn button(action: NotificationAction, label: String) -> NotificationButton {
 
 /// Whether this page shows notifications: always in the desktop app; in a browser only the tab
 /// that owns the account's store, so several tabs notify once.
-fn is_notifying_tab() -> bool {
+pub(crate) fn is_notifying_tab() -> bool {
   #[cfg(target_arch = "wasm32")]
   {
     tauri::is_available() || crate::web_core::is_notifying_tab()

@@ -2,28 +2,34 @@
 //! once, with the first occurrence's start; the list expands it so every occurrence can remind,
 //! appear in the calendar view and be joined.
 //!
-//! Occurrences repeat on the organizer's wall clock: "every Monday at 09:00" stays at 09:00 local
-//! time across a daylight-saving change, so the UTC instant moves by an hour. The first occurrence is
-//! always the stored start (RFC 5545: DTSTART is the first instance), also when it falls on a day the
-//! rule doesn't name; `count` includes it.
+//! The expansion is the calendar's (`teamcraft_client_api::calendar`, docs/calendar.md §10.3), so a
+//! meeting and its calendar event agree on every occurrence: the meeting's rule becomes an RFC 5545
+//! rule ([`RecurrenceRule::from_meeting`]) and repeats on the organizer's wall clock: "every Monday
+//! at 09:00" stays at 09:00 local time across a daylight-saving change, so the UTC instant moves by
+//! an hour. The first occurrence is always the stored start (RFC 5545: DTSTART is the first
+//! instance), also when it falls on a day the rule doesn't name; `count` includes it.
 //!
 //! A series that skips public holidays (#1053) leaves out the occurrences whose start falls on a
 //! holiday, on the same wall clock. Like `EXDATE` they still count towards `count`.
 
 use std::collections::HashSet;
-use std::iter;
 
+use jiff::Timestamp;
 use jiff::civil::{Date, DateTime};
-use jiff::tz::{AmbiguousOffset, AmbiguousTimestamp, TimeZone};
-use jiff::{Span, Timestamp};
-use teamcraft_proto::{MeetingRecurrence, RecurrenceFrequency, Weekday};
+use jiff::tz::TimeZone;
+use teamcraft_client_api::calendar::expand::{ExpansionLimits, RuleStarts};
+use teamcraft_client_api::calendar::rrule::RecurrenceRule;
+use teamcraft_client_api::calendar::time::{CalendarTime, TimeZoneRef, WallTime};
+use teamcraft_proto::{MeetingRecurrence, Weekday};
 
 use crate::holidays::HolidaySource;
 
 /// Occurrences looked at per series at most, whatever the range: an open-ended daily series asked
 /// for ten years stops here instead of looping on.
 const MAX_STEPS: u32 = 20_000;
-const DAYS_PER_WEEK: u32 = 7;
+/// Work budget of one series' expansion: enough for [`MAX_STEPS`] occurrences of any meeting rule
+/// (a weekly rule looks at seven days per week), and an end for rules that never match again.
+const MAX_WORK: u64 = 400_000;
 
 /// One occurrence: start and end in Unix milliseconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,14 +48,16 @@ pub fn occurrences_in(
   from_ms: i64,
   to_ms: i64,
 ) -> Vec<Occurrence> {
-  series_starts(first_start_ms, recurrence, zone)
-    .take_while(|starts_at_ms| *starts_at_ms < to_ms)
-    .map(|starts_at_ms| Occurrence {
-      starts_at_ms,
-      ends_at_ms: starts_at_ms.saturating_add(duration_ms),
-    })
-    .filter(|occurrence| occurrence.ends_at_ms > from_ms)
-    .collect()
+  with_series_starts(first_start_ms, recurrence, zone, |starts| {
+    starts
+      .take_while(|starts_at_ms| *starts_at_ms < to_ms)
+      .map(|starts_at_ms| Occurrence {
+        starts_at_ms,
+        ends_at_ms: starts_at_ms.saturating_add(duration_ms),
+      })
+      .filter(|occurrence| occurrence.ends_at_ms > from_ms)
+      .collect()
+  })
 }
 
 /// Whether the series has an occurrence that starts exactly at `at_ms`.
@@ -59,9 +67,11 @@ pub fn is_occurrence_start(
   zone: &TimeZone,
   at_ms: i64,
 ) -> bool {
-  series_starts(first_start_ms, recurrence, zone)
-    .take_while(|starts_at_ms| *starts_at_ms <= at_ms)
-    .any(|starts_at_ms| starts_at_ms == at_ms)
+  with_series_starts(first_start_ms, recurrence, zone, |starts| {
+    starts
+      .take_while(|starts_at_ms| *starts_at_ms <= at_ms)
+      .any(|starts_at_ms| starts_at_ms == at_ms)
+  })
 }
 
 /// The starts among `occurrences` that fall on one of `holidays` on the wall clock of `zone`. One
@@ -106,95 +116,30 @@ pub fn weekday_index(weekday: &Weekday) -> Option<u32> {
   }
 }
 
-/// Every start of the series in order, as UTC instants, with the rule's count and end applied.
-fn series_starts<'a>(
+/// Hands every start of the series in order, as Unix milliseconds, with the rule's count and end
+/// applied, to `consume` (lazily: a near range stops early). A rule of a frequency this version
+/// doesn't know has only the first occurrence.
+fn with_series_starts<T>(
   first_start_ms: i64,
-  recurrence: &'a MeetingRecurrence,
-  zone: &'a TimeZone,
-) -> impl Iterator<Item = i64> + 'a {
-  let maybe_first = local_time(first_start_ms, zone);
-  let count = recurrence.maybe_count.unwrap_or(u32::MAX);
+  recurrence: &MeetingRecurrence,
+  zone: &TimeZone,
+  consume: impl FnOnce(&mut dyn Iterator<Item = i64>) -> T,
+) -> T {
+  let Some(first) = local_time(first_start_ms, zone) else {
+    return consume(&mut std::iter::empty());
+  };
+  let maybe_rule = RecurrenceRule::from_meeting(recurrence, first);
+  // `count` and `until` both apply, as they always did (validation allows only one of them).
   let until_ms = recurrence.maybe_until.map_or(i64::MAX, |until| until.0);
-  let later = maybe_first
-    .into_iter()
-    .flat_map(move |first| local_starts(first, recurrence).filter(move |start| *start > first))
-    .filter_map(move |local| resolve(local, zone));
-  maybe_first
-    .map(|_| first_start_ms)
-    .into_iter()
-    .chain(later)
-    .take(usize::try_from(count.min(MAX_STEPS)).unwrap_or(usize::MAX))
-    .take_while(move |starts_at_ms| *starts_at_ms <= until_ms)
-}
-
-/// The wall-clock starts the rule produces from `first` on (it may produce `first` itself), at most
-/// [`MAX_STEPS`] candidates.
-fn local_starts<'a>(
-  first: DateTime,
-  recurrence: &'a MeetingRecurrence,
-) -> Box<dyn Iterator<Item = DateTime> + 'a> {
-  let interval = recurrence.interval.max(1);
-  let days = weekday_set(&recurrence.weekdays);
-  match recurrence.frequency {
-    RecurrenceFrequency::Daily => Box::new(
-      (0..MAX_STEPS)
-        .map_while(move |step| {
-          let span = Span::new().try_days(i64::from(interval) * i64::from(step)).ok()?;
-          first.checked_add(span).ok()
-        })
-        .filter(move |start| days.is_none_or(|days| days[weekday_of(start.date())])),
-    ),
-    RecurrenceFrequency::Weekly => {
-      let days = days.unwrap_or_else(|| {
-        let mut only = [false; 7];
-        only[weekday_of(first.date())] = true;
-        only
-      });
-      let Some(week_start) = days_after(first.date(), -i64::from(first.weekday().to_monday_zero_offset()))
-      else {
-        return Box::new(iter::empty());
-      };
-      Box::new(
-        (0..MAX_STEPS / DAYS_PER_WEEK)
-          .map_while(move |week| {
-            let span = Span::new()
-              .try_weeks(i64::from(interval) * i64::from(week))
-              .ok()?;
-            week_start.checked_add(span).ok()
-          })
-          .flat_map(move |monday| {
-            (0..DAYS_PER_WEEK)
-              .filter(move |day| days[*day as usize])
-              .filter_map(move |day| days_after(monday, i64::from(day)))
-          })
-          .map(move |date| date.to_datetime(first.time())),
-      )
-    },
-    // Each from the first, so a series on the 31st takes the last day of shorter months and
-    // returns to the 31st after them.
-    RecurrenceFrequency::Monthly => Box::new((0..MAX_STEPS).map_while(move |step| {
-      let span = Span::new().try_months(interval.checked_mul(step)?).ok()?;
-      first.checked_add(span).ok()
-    })),
-    RecurrenceFrequency::Unknown(_) => Box::new(iter::empty()),
-  }
-}
-
-/// The chosen days, Monday first; `None` when the rule names none (or only unknown ones).
-fn weekday_set(weekdays: &[Weekday]) -> Option<[bool; 7]> {
-  let mut days = [false; 7];
-  for index in weekdays.iter().filter_map(weekday_index) {
-    days[index as usize] = true;
-  }
-  days.contains(&true).then_some(days)
-}
-
-fn weekday_of(date: Date) -> usize {
-  date.weekday().to_monday_zero_offset().unsigned_abs() as usize
-}
-
-fn days_after(date: Date, days: i64) -> Option<Date> {
-  date.checked_add(Span::new().try_days(days).ok()?).ok()
+  let limits = ExpansionLimits {
+    max_instances: MAX_STEPS as usize,
+    max_steps: MAX_WORK,
+  };
+  let first = CalendarTime::Time(WallTime::new(first, TimeZoneRef::Floating));
+  let mut starts = RuleStarts::new(maybe_rule.as_ref(), &first, zone, &limits)
+    .map(|instance| instance.at.as_millisecond())
+    .take_while(|starts_at_ms| *starts_at_ms <= until_ms);
+  consume(&mut starts)
 }
 
 /// The wall clock of `zone` at a UTC instant in Unix milliseconds.
@@ -202,28 +147,10 @@ fn local_time(unix_ms: i64, zone: &TimeZone) -> Option<DateTime> {
   Some(zone.to_datetime(Timestamp::from_millisecond(unix_ms).ok()?))
 }
 
-/// A wall-clock time as a UTC instant. A time the zone skips (the spring change) moves an hour on;
-/// one it has twice (the autumn change) takes the earlier.
-fn resolve(local: DateTime, zone: &TimeZone) -> Option<i64> {
-  let resolved = match earliest(zone.to_ambiguous_timestamp(local)) {
-    Some(time) => time,
-    None => earliest(zone.to_ambiguous_timestamp(local.checked_add(Span::new().hours(1)).ok()?))?,
-  };
-  Some(resolved.as_millisecond())
-}
-
-/// The earlier instant of a wall-clock time the zone has twice; `None` for one it skips.
-fn earliest(ambiguous: AmbiguousTimestamp) -> Option<Timestamp> {
-  match ambiguous.offset() {
-    AmbiguousOffset::Unambiguous { .. } | AmbiguousOffset::Fold { .. } => ambiguous.earlier().ok(),
-    AmbiguousOffset::Gap { .. } => None,
-  }
-}
-
 #[cfg(test)]
 mod tests {
   use jiff::civil::date;
-  use teamcraft_proto::UnixMillis;
+  use teamcraft_proto::{RecurrenceFrequency, UnixMillis};
 
   use super::*;
 

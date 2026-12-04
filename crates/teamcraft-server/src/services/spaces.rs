@@ -639,11 +639,32 @@ pub async fn update_space_member(
     super::guests::note_terms_change(state, caller, id, user_id, expiry).await?;
   }
   notify_space(state, id, &GatewayEvent::SpaceUpdate { space_id: id }).await?;
+  if request.role == SpaceRole::Guest && current != SpaceRole::Guest {
+    announce_members_group_left(state, id, user_id).await?;
+  }
   // A space admin manages every channel of the space: the member's `my_permissions` there changed.
   if current != request.role {
     announce_conversation_rights(state, id, Some(user_id)).await;
   }
   member_response(state, id, &user, request.role).await
+}
+
+/// A member made a guest left the space's members group (the database's trigger took them out,
+/// docs/calendar.md §9.3): its members' devices hear it, so a workspace owner's or admin's device
+/// signs the removal from the encryption group.
+async fn announce_members_group_left(state: &AppState, id: SpaceId, user_id: UserId) -> Result<(), ApiError> {
+  let Some(group) = state.database.space_members_group(id).await? else {
+    return Ok(());
+  };
+  let members = state.database.conversation_member_ids(group).await?;
+  state.hub.publish(
+    members.into_iter().chain([user_id]),
+    &GatewayEvent::MembershipRemove {
+      conversation_id: group,
+      user_id,
+    },
+  );
+  Ok(())
 }
 
 /// Removes a member (or leaves, if `user_id` is the caller). Also removes them from the space's channels.

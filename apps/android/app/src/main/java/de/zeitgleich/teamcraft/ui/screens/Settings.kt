@@ -103,6 +103,7 @@ import uniffi.teamcraft_ffi.statusPresets
 import de.zeitgleich.teamcraft.security.AppLockPrefs
 import de.zeitgleich.teamcraft.ui.theme.AppearancePrefs
 import de.zeitgleich.teamcraft.ui.theme.Spacing
+import de.zeitgleich.teamcraft.ui.calendar.CalendarSettingsPage
 import androidx.compose.material3.ListItemShapes
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.safeDrawingPadding
@@ -113,6 +114,7 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 private enum class SettingsPage(val title: Int, val summary: Int) {
   Notifications(R.string.push_title, R.string.settings_notifications_summary),
   Chats(R.string.settings_chats_title, R.string.settings_chats_summary),
+  Calendar(R.string.calendar_settings_title, R.string.calendar_settings_summary),
   Security(R.string.settings_security_title, R.string.settings_security_summary),
   Devices(R.string.settings_devices_title, R.string.settings_devices_summary),
 }
@@ -166,6 +168,7 @@ fun SettingsScreen(
           null -> SettingsHub(viewModel, account, onOpen = { maybePage = it }, onReportProblem = onReportProblem)
           SettingsPage.Notifications -> NotificationsPage(viewModel, onDnd, onDiagnostics)
           SettingsPage.Chats -> ChatsPage(viewModel)
+          SettingsPage.Calendar -> CalendarSettingsPage(viewModel)
           SettingsPage.Security -> SecurityPage(viewModel, account)
           SettingsPage.Devices -> SettingsGroup(R.string.approve_title) {
             row { shapes -> SettingsContentRow(shapes) { ApproveDevice(viewModel) } }

@@ -93,12 +93,28 @@ pub struct MeetingRecurrence {
 pub enum MeetingInvitee {
   /// A TeamCraft user (member or guest).
   User { user_id: UserId },
-  /// Somebody without an account: invited by e-mail with a personal join link.
+  /// Somebody without an account: invited by e-mail with the meeting's shared guest link.
   External {
     email: String,
     #[serde(rename = "name", default, skip_serializing_if = "Option::is_none")]
     maybe_name: Option<String>,
+    /// The organizer sends this invitee's invitation, its updates and its cancellation from their
+    /// own mail program (docs/meetings.md, "Invitations from your own mail"): the server never
+    /// mails them. Once set it stays set; leaving it out keeps it.
+    #[serde(
+      rename = "sent_by_organizer",
+      default,
+      skip_serializing_if = "std::ops::Not::not"
+    )]
+    is_sent_by_organizer: bool,
   },
+  /// "Everyone in Space A": the space's members who aren't guests, as they are at each meeting
+  /// (docs/calendar.md §6.2). At most one per meeting, set when it is scheduled; the organizer must
+  /// be a member of the space who isn't a guest. The meeting's chat is the space's members group.
+  SpaceMembers { space_id: SpaceId },
+  /// An invitee kind of a newer version; refused by the server.
+  #[serde(other)]
+  Unknown,
 }
 
 /// `POST /api/v1/meetings`: schedules a meeting.
@@ -212,6 +228,13 @@ pub struct MeetingAttendeeResponse {
   #[serde(rename = "name", default, skip_serializing_if = "Option::is_none")]
   pub maybe_name: Option<String>,
   pub rsvp: RsvpStatus,
+  /// The organizer mails this invitee from their own mail program; the server doesn't.
+  #[serde(
+    rename = "sent_by_organizer",
+    default,
+    skip_serializing_if = "std::ops::Not::not"
+  )]
+  pub is_sent_by_organizer: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -249,6 +272,18 @@ pub struct MeetingResponse {
   /// ask for the lobby of the meetings a chat admin hosts too (#1305); absent from older servers.
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   pub can_host_lobby: bool,
+  /// The space whose members are invited ("Everyone in Space A", `MeetingInvitee::SpaceMembers`).
+  #[serde(rename = "invited_space_id", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_invited_space: Option<SpaceId>,
+  /// The answers of the space's members to a space-wide meeting, for the organizer's counts; the
+  /// people who answered are in `attendees` as well.
+  #[serde(rename = "space_answers", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_space_answers: Option<SpaceAnswerCounts>,
+  /// This occurrence of the series was moved: its start in the series, which names it for
+  /// cancelling, restoring and moving it again (`starts_at` is where it is now). Listed occurrences
+  /// only.
+  #[serde(rename = "occurrence_of", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_occurrence_of: Option<UnixMillis>,
   /// The co-hosts as the server holds them (#1720): users who host the meeting with the
   /// organizer, from the organizer's last signed host list. For the badge and the menus; whose
   /// devices may let guests in is the signed list's word (`PUT .../meeting-hosts`), not this.
@@ -258,6 +293,66 @@ pub struct MeetingResponse {
   /// Invitees whose invitation e-mail could not be sent (only set in replies to create and update).
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub undelivered_invitations: Vec<String>,
+}
+
+/// `GET /api/v1/meetings/{id}/invitation` (organizer only): what the organizer's app needs besides
+/// the meeting to write the invitation they send from their own mail program, the same one the
+/// server's mail carries (`teamcraft_client_api::calendar::invitation`). The join link is the app's
+/// own (`join_url` with the fingerprint the device pinned); the invitees are the meeting's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct MeetingInvitationResponse {
+  /// The iCalendar `UID`, the same in every mail about the meeting.
+  pub uid: String,
+  /// The iCalendar `SEQUENCE`; it grows with every change.
+  pub sequence: i64,
+  /// The organizer's address as the invitation names it (`ORGANIZER`).
+  pub organizer_email: String,
+  #[serde(rename = "organizer_name", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_organizer_name: Option<String>,
+  /// The organizer's IANA zone the times are written in (`UTC` without one).
+  pub time_zone: String,
+  /// The series' RRULE value in that zone's wall clock.
+  #[serde(rename = "recurrence_rule", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_recurrence_rule: Option<String>,
+  /// Starts the series leaves out (cancelled occurrences, skipped holidays).
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub excluded_starts: Vec<UnixMillis>,
+  /// The brand the meeting's mail goes out as: its name heads the meeting block.
+  pub brand_name: String,
+  /// The brand's help page, linked as "Need help?".
+  #[serde(rename = "help_url", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_help_url: Option<String>,
+  /// The brand's accent colour (`#rrggbb`) for the links of the HTML body.
+  #[serde(rename = "link_color", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_link_color: Option<String>,
+}
+
+/// `POST /api/v1/meetings/{id}/invitations/sent` (organizer only): the organizer sends the
+/// invitations of these e-mail invitees from their own mail program from now on, so the server
+/// mails them nothing (no second invitation, no update, no cancellation).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct MarkInvitationsSentRequest {
+  /// Addresses of the meeting's e-mail invitees (1 to 100).
+  pub emails: Vec<String>,
+}
+
+/// How the members of the invited space answered a space-wide meeting.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SpaceAnswerCounts {
+  /// The space's members who aren't guests now (the organizer included).
+  pub members: u32,
+  pub accepted: u32,
+  pub tentative: u32,
+  pub declined: u32,
+}
+
+/// `PUT /api/v1/meetings/{id}/occurrences/{occurrence}` (organizer only): moves one occurrence of a
+/// series, named by its start in the series, to another time (an occurrence override). The
+/// invitees get an update for that occurrence; `POST .../restore` with the occurrence puts it back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct MoveOccurrenceRequest {
+  pub starts_at: UnixMillis,
+  pub ends_at: UnixMillis,
 }
 
 /// Query of `GET /api/v1/meetings`: the caller's meetings in a time range, soonest first.
@@ -509,10 +604,34 @@ mod tests {
       external,
       MeetingInvitee::External {
         email: "guest@example.com".into(),
-        maybe_name: Some("Guest".into())
+        maybe_name: Some("Guest".into()),
+        is_sent_by_organizer: false,
       }
     );
-    assert!(serde_json::from_str::<MeetingInvitee>(r#"{"kind":"robot"}"#).is_err());
+    let own_mail = MeetingInvitee::External {
+      email: "guest@example.com".into(),
+      maybe_name: None,
+      is_sent_by_organizer: true,
+    };
+    assert_eq!(
+      serde_json::to_string(&own_mail).unwrap(),
+      r#"{"kind":"external","email":"guest@example.com","sent_by_organizer":true}"#
+    );
+    assert_eq!(
+      serde_json::from_str::<MeetingInvitee>(r#"{"kind":"robot"}"#).unwrap(),
+      MeetingInvitee::Unknown
+    );
+    let space: MeetingInvitee = serde_json::from_str(r#"{"kind":"space_members","space_id":"7"}"#).unwrap();
+    assert_eq!(
+      space,
+      MeetingInvitee::SpaceMembers {
+        space_id: <SpaceId as crate::Id>::from_snowflake(crate::Snowflake::new(7).unwrap())
+      }
+    );
+    assert_eq!(
+      serde_json::to_string(&space).unwrap(),
+      r#"{"kind":"space_members","space_id":"7"}"#
+    );
   }
 
   #[test]

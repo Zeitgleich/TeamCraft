@@ -5,7 +5,7 @@ use crate::components::admin_announcement::AnnouncementSection;
 use crate::components::admin_audit::AuditSection;
 use crate::components::admin_backgrounds::BackgroundsSection;
 use crate::components::admin_brands::BrandsSection;
-use crate::components::admin_calendar::CalendarSection;
+use crate::components::admin_calendars::CalendarsSection;
 use crate::components::admin_channels::ChannelsSection;
 use crate::components::admin_emoji::EmojiSection;
 use crate::components::admin_health::HealthSection;
@@ -85,11 +85,11 @@ pub fn AdminConsole(section: AdminSection) -> impl IntoView {
           AdminSection::Stickers => view! { <StickersSection /> }.into_any(),
           AdminSection::Brands => view! { <BrandsSection /> }.into_any(),
           AdminSection::Mail => view! { <MailSection /> }.into_any(),
-          AdminSection::Calendar => view! { <CalendarSection /> }.into_any(),
           AdminSection::Settings => view! { <SettingsSection /> }.into_any(),
           AdminSection::Health => view! { <HealthSection /> }.into_any(),
           AdminSection::Instance => view! { <InstanceSection /> }.into_any(),
           AdminSection::Retention => view! { <RetentionSection /> }.into_any(),
+          AdminSection::Calendars => view! { <CalendarsSection /> }.into_any(),
           AdminSection::Updates => view! { <UpdatesPolicySection /> }.into_any(),
           AdminSection::Integrations => view! { <IntegrationsSection /> }.into_any(),
           AdminSection::Webhooks => view! { <WebhooksSection /> }.into_any(),
@@ -407,6 +407,7 @@ fn section_icon(section: AdminSection) -> IconName {
     AdminSection::Channels => IconName::Layers,
     AdminSection::Announcement => IconName::Bell,
     AdminSection::Retention => IconName::Clock,
+    AdminSection::Calendars => IconName::Calendar,
     AdminSection::Security => IconName::Key,
     AdminSection::Audit => IconName::List,
     AdminSection::Import => IconName::Download,
@@ -417,7 +418,6 @@ fn section_icon(section: AdminSection) -> IconName {
     AdminSection::Instance => IconName::Monitor,
     AdminSection::Settings => IconName::Sliders,
     AdminSection::Mail => IconName::Send,
-    AdminSection::Calendar => IconName::Calendar,
     AdminSection::Updates => IconName::Download,
     AdminSection::Integrations => IconName::Terminal,
     AdminSection::Webhooks => IconName::Link,

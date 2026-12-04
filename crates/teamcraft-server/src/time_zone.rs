@@ -1,29 +1,11 @@
 //! IANA time zones by name, from the database compiled into the server (`jiff-tzdb`), so the answer
-//! doesn't depend on the host's `/usr/share/zoneinfo` (a slim container has none).
+//! doesn't depend on the host's `/usr/share/zoneinfo` (a slim container has none). The lookup is the
+//! calendar's (`teamcraft_client_api::calendar::time::named`), shared with the clients.
 //!
 //! Names are stored as the user gave them (profile time zone, quiet hours), so only the database's
 //! own spelling is a name: the lookup itself ignores case, the check here doesn't.
 
-use std::sync::LazyLock;
-
-use jiff::tz::{TimeZone, TimeZoneDatabase};
-
-/// The bundled database, opened once.
-static DATABASE: LazyLock<TimeZoneDatabase> = LazyLock::new(TimeZoneDatabase::bundled);
-
-/// The database's placeholder for "no zone set yet" (offset 0, abbreviation `-00`): not a place.
-const PLACEHOLDER_ZONE: &str = "Factory";
-
-/// The zone named exactly `name` (`Europe/Berlin`, `UTC`, links such as `US/Eastern`).
-pub fn named(name: &str) -> Option<TimeZone> {
-  if name == PLACEHOLDER_ZONE {
-    return None;
-  }
-  DATABASE
-    .get(name)
-    .ok()
-    .filter(|zone| zone.iana_name() == Some(name))
-}
+pub use teamcraft_client_api::calendar::time::named;
 
 /// Whether `name` is a zone of the database, spelled as the database spells it.
 pub fn is_known(name: &str) -> bool {

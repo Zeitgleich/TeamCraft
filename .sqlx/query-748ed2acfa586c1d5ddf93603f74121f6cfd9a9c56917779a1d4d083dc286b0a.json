@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE calendars SET conversation_id = $1, version = version + 1, updated_at = now()\n         WHERE space_id = $2 AND kind = 'team' AND conversation_id IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "748ed2acfa586c1d5ddf93603f74121f6cfd9a9c56917779a1d4d083dc286b0a"
+}

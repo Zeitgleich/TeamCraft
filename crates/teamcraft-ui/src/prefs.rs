@@ -261,6 +261,9 @@ pub struct NotificationPrefs {
   pub maybe_meeting_reminder_minutes: Option<u16>,
   /// Remind when a meeting starts.
   pub notifies_meeting_start: bool,
+  /// Mail me an invitation to meetings that invite a whole space I'm in (docs/calendar.md §6.2);
+  /// they show in the calendar either way.
+  pub notifies_space_meetings: bool,
   /// What plays on this device when a message notifies (notifications.md, "Message sounds"): the
   /// system's sound (the default), none, one of the app's own sounds or a file picked here. One
   /// for every kind of message for now; a field per kind can follow, each of this type.
@@ -304,6 +307,7 @@ impl Default for NotificationPrefs {
       shows_call_window: true,
       maybe_meeting_reminder_minutes: Some(DEFAULT_MEETING_REMINDER_MINUTES),
       notifies_meeting_start: true,
+      notifies_space_meetings: false,
       message_sound: MessageSound::System,
       own_sound_limits: OwnSoundLimits::default(),
     }

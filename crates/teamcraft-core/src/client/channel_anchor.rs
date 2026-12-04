@@ -126,20 +126,26 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     if !anchoring::founds_anchored(self.highest_minimum_client_version()?) {
       return Ok(None);
     }
+    self.own_device_list_version().await.map(Some)
+  }
+
+  /// The version of this device's own signed device list that names it, fetched again if the
+  /// stored one doesn't: what a founding names. [`CoreError::OwnDeviceListMissing`] without one.
+  pub(crate) async fn own_device_list_version(&mut self) -> Result<u64, CoreError> {
     let me = self.user_id();
     let identity = self.account.identity_public_key();
     let device = self.account.certificate.verify(&identity)?;
     if let Some(list) = self.stored_device_list(me, &identity)?
       && list.is_active(&device)
     {
-      return Ok(Some(list.sequence()));
+      return Ok(list.sequence());
     }
     // Fetched again, twice: a list published a moment ago may not be read back at once.
     for _ in 0..2 {
       if let Some(list) = self.fetch_device_list(me, &identity).await?
         && list.is_active(&device)
       {
-        return Ok(Some(list.sequence()));
+        return Ok(list.sequence());
       }
     }
     Err(CoreError::OwnDeviceListMissing)
@@ -185,6 +191,34 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     })
   }
 
+  /// Signs the anchor of a space's members group this device founds (e2ee.md §4.15): kind
+  /// `space_members` naming the space, which its properties name too, and no name (it is never
+  /// renamed or moved).
+  pub(crate) fn sign_members_founding(
+    &self,
+    conversation: ConversationId,
+    scope: super::MembersScope,
+    device_list_version: u64,
+  ) -> Result<ChannelAnchor, CoreError> {
+    let (kind, maybe_space_id) = match scope {
+      super::MembersScope::Space(space) => (
+        AnchorKind::SpaceMembers {
+          space_id: convert::space(space),
+        },
+        Some(convert::space(space)),
+      ),
+      super::MembersScope::Workspace => (AnchorKind::WorkspaceMembers, None),
+    };
+    self.sign_anchor_founding(&Founding {
+      conversation_id: convert::conversation(conversation),
+      kind,
+      device_list_version,
+      signed_at_ms: u64::try_from(self.now_ms()).unwrap_or(0),
+      maybe_space_id,
+      name: "",
+    })
+  }
+
   fn sign_anchor_founding(&self, founding: &Founding<'_>) -> Result<ChannelAnchor, CoreError> {
     ChannelAnchor::found(&self.account.device, &self.account.certificate, founding)
       .map_err(|error| CoreError::Mls(MlsError::from(error)))
@@ -222,6 +256,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       maybe_floor.is_some(),
       group.anchor_bytes().is_some(),
       maybe_meeting,
+      self.listed_members_scope(conversation)?,
     ) else {
       return Ok(Ok(()));
     };
@@ -371,6 +406,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       maybe_floor.is_some(),
       group.anchor_bytes().is_some(),
       group.anchor_bytes().and_then(anchoring::meeting_named_by),
+      group.anchor_bytes().and_then(anchoring::members_scope_named_by),
     ) else {
       return Ok(());
     };
@@ -403,6 +439,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       maybe_floor.is_some(),
       maybe_bytes.is_some(),
       maybe_bytes.as_deref().and_then(anchoring::meeting_named_by),
+      maybe_bytes.as_deref().and_then(anchoring::members_scope_named_by),
     ) else {
       return Ok(HeldAnchor::Unanchored);
     };
@@ -601,6 +638,22 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       },
       None => Ok(self.store.delete(Table::AppliedChanges, &key)?),
     }
+  }
+
+  /// The members group the server lists this conversation as (a space's or the workspace's), if
+  /// it does: what the anchor of a group this device enters must name (e2ee.md §4.15).
+  fn listed_members_scope(
+    &self,
+    conversation: ConversationId,
+  ) -> Result<Option<teamcraft_crypto::calendar::CalendarScope>, CoreError> {
+    let maybe_known: Option<ConversationResponse> =
+      records::get_json(&self.store, Table::Conversations, &conversation.to_string())?;
+    Ok(
+      maybe_known
+        .as_ref()
+        .and_then(super::MembersScope::of)
+        .map(super::MembersScope::crypto),
+    )
   }
 
   fn listed_name(&self, conversation: ConversationId) -> Result<Option<String>, CoreError> {

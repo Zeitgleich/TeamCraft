@@ -44,6 +44,7 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,6 +71,9 @@ import de.zeitgleich.teamcraft.R
 import de.zeitgleich.teamcraft.core.Meeting
 import de.zeitgleich.teamcraft.ui.ActionAnswer
 import de.zeitgleich.teamcraft.ui.MainViewModel
+import de.zeitgleich.teamcraft.ui.calendar.CalendarEditorSheet
+import de.zeitgleich.teamcraft.ui.calendar.EditorTarget
+import de.zeitgleich.teamcraft.ui.calendar.NewKind
 import de.zeitgleich.teamcraft.ui.forms.fieldError
 import de.zeitgleich.teamcraft.ui.forms.supportingText
 import de.zeitgleich.teamcraft.ui.theme.Spacing
@@ -91,9 +95,6 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.TextStyle
-
-/** The lengths the form offers, as on desktop; a saved meeting's own length is offered too. */
-private val MEETING_LENGTHS = listOf(15u, 30u, 45u, 60u, 90u, 120u)
 
 /** The repeat choices, in the order desktop offers them. */
 private val REPEATS = listOf(
@@ -146,13 +147,11 @@ internal fun endOfDayMs(date: LocalDate, zone: ZoneId = ZoneId.systemDefault()):
   date.atTime(23, 59, 59).atZone(zone).toInstant().toEpochMilli()
 
 /**
- * Schedules a meeting ([maybeMeeting] `null`; listed in the space [maybeSpaceId]) or changes the user's own, with what desktop's dialog
- * has: title, description, start, length, invited people and e-mail addresses, co-hosts, the
- * notetaker, the repeat rule and the lobby. The checks are the core's (`meetingFormProblems`).
- * Errors show at their field once a save was refused, the first invalid field takes the focus
- * (forms.md); a failure the server answered stays above the button with the form as it is.
+ * Schedules a meeting ([maybeMeeting] `null`; listed in the space [maybeSpaceId]) or changes the
+ * user's own: the calendar's one editor ([CalendarEditorSheet], docs/calendar.md §10.2) in its
+ * meeting form. The rows below (people, co-hosts, e-mail invitees, notetaker, repeat, lobby) are
+ * that editor's meeting rows.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun MeetingFormSheet(
   viewModel: MainViewModel,
@@ -161,197 +160,16 @@ internal fun MeetingFormSheet(
   onDismiss: () -> Unit,
   maybeSpaceId: String? = null,
 ) {
-  val scope = rememberCoroutineScope()
-  var maybeForm by remember {
-    mutableStateOf<MeetingForm?>(
-      if (maybeMeeting == null) {
-        val now = System.currentTimeMillis()
-        newMeetingForm(now, utcOffsetMinutesAt(now)).let { it.startingAt(it.startsAtMs) }
-      } else {
-        null
-      },
-    )
-  }
-  var maybeSavedStart by remember { mutableStateOf<Long?>(null) }
-  var isSavedSeries by remember { mutableStateOf(false) }
-  var maybeNotetaker by remember { mutableStateOf<String?>(null) }
-  // Names of the people invited, for the co-hosts: from the directory and from each pick.
-  var names by remember { mutableStateOf(mapOf<String, String>()) }
-  var isSaving by remember { mutableStateOf(false) }
-  var wasRefused by remember { mutableStateOf(false) }
-  var maybeFailure by remember { mutableStateOf<Int?>(null) }
-  val focus = remember { MeetingField.entries.associateWith { FocusRequester() } }
-  LaunchedEffect(Unit) {
-    maybeNotetaker = viewModel.readChat { meetingNotetaker() }
-    viewModel.readChat { snapshot() }?.let { snapshot -> names = snapshot.users.associate { it.id to it.displayName } + names }
-  }
-  LaunchedEffect(maybeMeeting?.id) {
-    val meeting = maybeMeeting ?: return@LaunchedEffect
-    when (val answer = viewModel.tryMeetingAction { meetingEditForm(meeting.id) }) {
-      is ActionAnswer.Answered -> {
-        // The core doesn't know the time zone: the offset is set here, for the saved start.
-        maybeForm = answer.value.form.startingAt(answer.value.form.startsAtMs)
-        maybeSavedStart = answer.value.form.startsAtMs
-        isSavedSeries = answer.value.isRepeating
-      }
-      is ActionAnswer.Failed -> {
-        viewModel.showFailure(answer.text)
-        onDismiss()
-      }
-    }
-  }
-  ModalBottomSheet(
-    onDismissRequest = { if (!isSaving) onDismiss() },
-    sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-  ) {
-    val form = maybeForm
-    if (form == null) {
-      CircularProgressIndicator(Modifier.padding(Spacing.xxl).align(Alignment.CenterHorizontally))
-      return@ModalBottomSheet
-    }
-    val change: (MeetingForm) -> Unit = { maybeForm = it }
-    val problems = if (wasRefused) meetingFormProblems(form, System.currentTimeMillis(), maybeSavedStart) else emptyList()
-    fun errorOf(field: MeetingField): Int? = problems.firstOrNull { it.field == field }?.text
-    val save: () -> Unit = save@{
-      if (isSaving) return@save
-      val found = meetingFormProblems(form, System.currentTimeMillis(), maybeSavedStart)
-      if (found.isNotEmpty()) {
-        wasRefused = true
-        focus[found.minOf { it.field }]?.requestFocus()
-        return@save
-      }
-      isSaving = true
-      maybeFailure = null
-      scope.launch {
-        val answer = viewModel.tryMeetingAction {
-          if (maybeMeeting == null) scheduleMeeting(form, maybeSpaceId) else saveMeetingEdit(maybeMeeting.id, form)
-        }
-        when (answer) {
-          is ActionAnswer.Answered -> when (val outcome = answer.value) {
-            is MeetingSave.Saved -> onSaved(outcome.meeting)
-            is MeetingSave.Refused -> wasRefused = true
-          }
-          is ActionAnswer.Failed -> maybeFailure = answer.text
-        }
-        isSaving = false
-      }
-    }
-    Column(
-      Modifier.fillMaxWidth().imePadding().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(bottom = Spacing.l),
-      verticalArrangement = Arrangement.spacedBy(Spacing.m),
-    ) {
-      Text(
-        stringResource(if (maybeMeeting == null) R.string.meeting_form_title_new else R.string.meeting_form_title_edit),
-        style = MaterialTheme.typography.titleLarge,
-        modifier = Modifier.padding(horizontal = Spacing.l).semantics { heading() },
-      )
-      if (isSavedSeries) {
-        Text(
-          stringResource(R.string.meeting_form_series_hint),
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-          modifier = Modifier.padding(horizontal = Spacing.l),
-        )
-      }
-      OutlinedTextField(
-        value = form.title,
-        onValueChange = { change(form.copy(title = it)) },
-        label = { Text(stringResource(R.string.meeting_form_name)) },
-        isError = errorOf(MeetingField.TITLE) != null,
-        supportingText = supportingText(errorOf(MeetingField.TITLE)),
-        singleLine = true,
-        enabled = !isSaving,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.l).focusRequester(focus.getValue(MeetingField.TITLE)),
-      )
-      OutlinedTextField(
-        value = form.description,
-        onValueChange = { change(form.copy(description = it)) },
-        label = { Text(stringResource(R.string.meeting_form_description)) },
-        minLines = 2,
-        enabled = !isSaving,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.l),
-      )
-      Column(Modifier.padding(horizontal = Spacing.l)) {
-        DueAtField(
-          dueAtMs = form.startsAtMs,
-          focus = focus.getValue(MeetingField.START),
-          maybeError = errorOf(MeetingField.START),
-          onChange = { change(form.startingAt(it)) },
-          label = R.string.meeting_form_start,
-        )
-      }
-      LengthField(form, errorOf(MeetingField.LENGTH), focus.getValue(MeetingField.LENGTH), isSaving, change)
-      Text(
-        stringResource(R.string.meeting_form_invite),
-        style = MaterialTheme.typography.titleSmall,
-        modifier = Modifier.padding(horizontal = Spacing.l),
-      )
-      maybeNotetaker?.let { bot -> NotetakerRow(form, bot, isSaving, change) }
-      PeoplePicker(
-        search = { query -> viewModel.readChat { searchPeople(query, PEOPLE_SHOWN) } },
-        changes = viewModel.storeChanges.paced,
-        picked = form.inviteeUserIds,
-        onPick = { user ->
-          names = names + (user.id to user.displayName)
-          val invitees = toggled(form.inviteeUserIds, user.id)
-          change(form.copy(inviteeUserIds = invitees, coHostUserIds = form.coHostUserIds.filter { it in invitees }))
-        },
-        excluded = setOfNotNull(viewModel.maybeMyUserId, maybeNotetaker),
-        isEnabled = !isSaving,
-        modifier = Modifier.heightIn(max = 320.dp),
-      )
-      if (form.inviteeUserIds.isNotEmpty()) CoHostsSection(form, names, isSaving, change)
-      ExternalInviteesSection(form, problems, focus.getValue(MeetingField.EXTERNALS), isSaving, change)
-      HorizontalDivider()
-      RepeatSection(form, isSavedSeries, ::errorOf, focus, isSaving, change)
-      HorizontalDivider()
-      Row(
-        Modifier
-          .fillMaxWidth()
-          .toggleable(value = form.hasLobby, enabled = !isSaving, role = Role.Switch, onValueChange = { change(form.copy(hasLobby = it)) })
-          .padding(horizontal = Spacing.l),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Spacing.m),
-      ) {
-        Text(stringResource(R.string.meeting_form_lobby), modifier = Modifier.weight(1f))
-        Switch(checked = form.hasLobby, onCheckedChange = null, enabled = !isSaving)
-      }
-      // Why saving stopped, next to the button (forms.md).
-      maybeFailure?.let { failure ->
-        Text(
-          stringResource(failure),
-          color = MaterialTheme.colorScheme.error,
-          style = MaterialTheme.typography.bodyMedium,
-          modifier = Modifier.padding(horizontal = Spacing.l).semantics { liveRegion = LiveRegionMode.Polite },
-        )
-      }
-      Button(onClick = save, enabled = !isSaving, modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.l)) {
-        if (isSaving) {
-          CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-        } else {
-          Text(stringResource(if (maybeMeeting == null) R.string.meeting_form_submit else R.string.meeting_form_save))
-        }
-      }
-    }
-  }
-}
-
-@Composable
-private fun LengthField(form: MeetingForm, maybeError: Int?, focus: FocusRequester, isSaving: Boolean, change: (MeetingForm) -> Unit) {
-  Column(Modifier.padding(horizontal = Spacing.l).fieldError(maybeError).focusRequester(focus).focusable()) {
-    Text(stringResource(R.string.meeting_form_duration), style = MaterialTheme.typography.labelMedium)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
-      (MEETING_LENGTHS + form.durationMinutes).distinct().sorted().forEach { minutes ->
-        FilterChip(
-          selected = form.durationMinutes == minutes,
-          onClick = { change(form.copy(durationMinutes = minutes)) },
-          label = { Text(stringResource(R.string.meeting_form_minutes, minutes.toInt())) },
-          enabled = !isSaving,
-        )
-      }
-    }
-    FieldErrorText(maybeError)
-  }
+  var maybeSaved by remember { mutableStateOf<SavedMeeting?>(null) }
+  CalendarEditorSheet(
+    viewModel = viewModel,
+    target = maybeMeeting?.let { EditorTarget.EditMeeting(it) } ?: EditorTarget.New(NewKind.Meeting, null, false, maybeSpaceId),
+    calendars = emptyList(),
+    spaceNames = emptyMap(),
+    maybeSettings = null,
+    onDone = { maybeSaved?.let(onSaved) ?: onDismiss() },
+    onMeetingSaved = { maybeSaved = it },
+  )
 }
 
 /** "Notetaker joins the calls" (e2ee.md §8.2): invited like a member, asked into every call. */
@@ -475,6 +293,34 @@ internal fun ExternalInviteesSection(
         modifier = Modifier.weight(1f),
       )
       OutlinedButton(onClick = add, enabled = !isSaving && email.isNotBlank()) { Text(stringResource(R.string.meeting_form_add)) }
+    }
+    SendMyselfRow(form, isSaving, change)
+  }
+}
+
+/**
+ * "I send the invitations from my own mail program" (docs/meetings.md, "Invitations from your own
+ * mail"): the server mails the e-mail invitees nothing; "Send by email" on the meeting does.
+ */
+@Composable
+private fun SendMyselfRow(form: MeetingForm, isSaving: Boolean, change: (MeetingForm) -> Unit) {
+  Row(
+    Modifier
+      .fillMaxWidth()
+      .toggleable(value = form.sendsInvitationsMyself, role = Role.Checkbox, enabled = !isSaving) {
+        change(form.copy(sendsInvitationsMyself = it))
+      }
+      .padding(vertical = Spacing.s),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Checkbox(checked = form.sendsInvitationsMyself, onCheckedChange = null, enabled = !isSaving)
+    Column(Modifier.weight(1f).padding(start = Spacing.m)) {
+      Text(stringResource(R.string.meeting_send_myself))
+      Text(
+        stringResource(R.string.meeting_send_myself_hint),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
     }
   }
 }

@@ -32,6 +32,7 @@ import java.time.Duration
 import java.time.Instant
 import kotlinx.coroutines.launch
 import de.zeitgleich.teamcraft.R
+import de.zeitgleich.teamcraft.ui.calendar.CalendarToOpen
 import de.zeitgleich.teamcraft.TeamCraftApplication
 import de.zeitgleich.teamcraft.calls.CallReturnBar
 import de.zeitgleich.teamcraft.notifications.LaunchToken
@@ -136,6 +137,7 @@ class MainActivity : FragmentActivity() {
     }
     if (savedInstanceState == null) LaunchShortcut.of(intent)?.let { LaunchShortcut.pending.value = it }
     if (savedInstanceState == null) notesToOpen(intent)?.let { NotesToOpen.pending.value = it }
+    if (savedInstanceState == null) CalendarToOpen.of(this, intent)?.let { CalendarToOpen.pending.value = it }
     TeamCraftApplication.graph(this).scope.launch { AppShortcuts.publish(applicationContext) }
     setContent {
       // The server's brand colors the whole app (branding.md §5), not only the sign-in screen.
@@ -289,6 +291,7 @@ class MainActivity : FragmentActivity() {
     setIntent(intent)
     conversationToOpen(intent)?.let { openConversation.value = it }
     notesToOpen(intent)?.let { NotesToOpen.pending.value = it }
+    CalendarToOpen.of(this, intent)?.let { CalendarToOpen.pending.value = it }
     sharedContent(intent, packageName)?.let(viewModel::receiveShare)
     appLinkOf(intent)?.let { appLink.value = it }
     LaunchShortcut.of(intent)?.let { LaunchShortcut.pending.value = it }

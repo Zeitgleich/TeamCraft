@@ -84,6 +84,13 @@ impl FormErrors {
     }
   }
 
+  /// Shows `found` where a form saves as the user edits (no submit button, e.g. a settings row):
+  /// the change was refused, but the focus stays where the user types.
+  pub fn show(&self, found: FieldErrors) {
+    self.errors.set(found);
+    self.was_refused.set(true);
+  }
+
   /// Removes every error (the form was sent, or reset).
   pub fn clear(&self) {
     self.errors.set(FieldErrors::default());

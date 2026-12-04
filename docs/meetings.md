@@ -1,14 +1,15 @@
 # Meetings
 
 Server side of PLAN.md §9 and ARCHITECTURE.md §6.4: scheduled and instant meetings with their own
-chat, CalDAV events, iMIP invitations, RSVP handling, and guests without an account who wait in a
+chat, events in the apps' calendars (docs/calendar.md §6), iMIP invitations, RSVP handling, and guests without an account who wait in a
 lobby. Media (the call itself) is the existing call stack; a meeting's chat conversation is the
 conversation the call belongs to.
 
 ## What is visible to the server
 
-Title, time, description and the invitee list are **not** end-to-end encrypted: they live in the
-calendar and in the invitation e-mails anyway. The meeting **chat and media are encrypted** like any
+Title, time, description and the invitee list are **not** end-to-end encrypted: they are in the
+invitation e-mails anyway, and the apps mark meeting events "not end-to-end encrypted" in their
+calendars (docs/calendar.md §5.3). The meeting **chat and media are encrypted** like any
 other conversation (e2ee.md). Guests get an ephemeral device and show up as "Guest (unverified)".
 The server creates the chat without an encryption group; the organizer's app sets it up with the
 users the organizer invited, and a host's "admit" lets an admitted person in (e2ee.md §4.6,
@@ -22,7 +23,7 @@ besides knocks at the lobby (#1726).
 
 | Thing              | Notes                                                                                            |
 |--------------------|--------------------------------------------------------------------------------------------------|
-| Meeting            | `scheduled` (planned, in the calendar, mailed) or `instant` ("Meet now", shared by link)         |
+| Meeting            | `scheduled` (planned, in the calendars, mailed) or `instant` ("Meet now", shared by link)         |
 | Meeting chat       | A conversation of kind `meeting` (no space). Organizer = admin, invited users = members          |
 | Space of a meeting | The space it was scheduled or started in, if the organizer is a member of it (`space_id`, #954)  |
 | Invitee            | A TeamCraft user or an external person identified by e-mail; carries the answer (`rsvp`)         |
@@ -34,10 +35,11 @@ besides knocks at the lobby (#1726).
 
 ## Flows
 
-1. **Schedule** (`POST /meetings`): chat and invitees are stored, the iCalendar event with the join
-   link is written to the configured CalDAV calendar (the meeting is rolled back if the calendar
-   rejects it) and every invitee with an address gets an iMIP e-mail (REQUEST). The mail, the
-   calendar event (`URL`, `LOCATION`, description) and "Copy link" carry the same meeting link. With "Notetaker joins the calls" (the first entry of the people to
+1. **Schedule** (`POST /meetings`): chat and invitees are stored and every invitee with an address
+   gets an iMIP e-mail (REQUEST), except those the organizer mails from their own mail program
+   ("Invitations from your own mail"). The mail's iCalendar object (`URL`, `LOCATION`, description) and
+   "Copy link" carry the same meeting link. The apps show the meeting in the organizer's and the
+   invitees' calendars (docs/calendar.md §6.1); the server writes no calendar of its own. With "Notetaker joins the calls" (the first entry of the people to
    invite, when the signed policy has the notetaker on and lets the organizer ask it in, e2ee.md
    §8.2) the notetaker's bot account is invited like a member, so it is in the chat's group before
    any call, and the organizer's device puts a standing `join` request into the chat after setting
@@ -58,7 +60,7 @@ besides knocks at the lobby (#1726).
    #1726), and the organizer's device signs the new list into the admitters statement.
 3. **Answer**: invitees answer in the app (`PUT /meetings/{id}/rsvp`) or by e-mail. The e-mail path
    is `POST /api/internal/v1/meetings/replies` with the iMIP REPLY as `text/calendar`, called by the
-   inbox handler that receives the mail (or by CalCraft) with the `inbox_token`. That caller vouches
+   inbox handler that receives the mail with the `inbox_token`. That caller vouches
    for the sender by passing the authenticated envelope sender in `X-Envelope-Sender`; the server does
    not authenticate mail itself, but accepts a reply only for exactly that address. A reply answers
    for one attendee (RFC 5546) and is short; anything else is refused.
@@ -272,9 +274,10 @@ the call by the host controls.
 
 **Ending for everyone** (`POST /meetings/{id}/controls` with `end`, #1931) ends the meeting, not
 only its call, and works whether or not a call runs and whether or not the host is in it: a
-meeting that doesn't repeat is marked `ended`, its guests' sessions end at once (the guest sweep
-runs right away instead of waiting for its next round), the invited users get `meeting_update`,
-and a running call is stopped on the SFU (a call the SFU no longer knows is fine). Muting, locking
+meeting that doesn't repeat is marked `ended`, the invited users get `meeting_update`, a running
+call is stopped on the SFU (a call the SFU no longer knows is fine), and then every guest a host
+let in leaves at once, also of a series' occurrence (after the stop, so their pages say the
+meeting ended; "Guests in the browser", step 5). Muting, locking
 and removing act on the call and answer `call_not_found` without one; the apps only offer them
 while a call runs. Every refusal reaches the user worded by its `error_code`.
 
@@ -305,9 +308,9 @@ co-hosts on the server; the organizer's next list leaves them out.
 
 **Handover.** "Hand over host role" signs a list naming the new organizer (a person in the meeting
 chat) and keeps the former organizer as a co-host. The server makes them the meeting's organizer
-(and the chat's admin, the former one a member and an invitee who accepted), raises the calendar
-`SEQUENCE`, writes the event again with the new `ORGANIZER` and sends the invitees the update
-(a calendar or mailer that is down doesn't undo the handover; the next change writes the event).
+(and the chat's admin, the former one a member and an invitee who accepted), raises the iCalendar
+`SEQUENCE` and sends the invitees the update with the new `ORGANIZER` (a mailer that is down
+doesn't undo the handover).
 From then on the new organizer changes, cancels and names hosts. A series is handed over as a
 whole: hosts belong to the meeting, not to one occurrence. Links made before keep working until
 they expire or are made anew: they carry the former organizer's fingerprint, and guests follow the
@@ -457,7 +460,7 @@ series optionally only on chosen days of the week (`BYDAY`, the organizer's days
 Friday"), and ends never, after a number of meetings (`COUNT`) or on a date (`UNTIL`, the end of
 that day in the organizer's time zone; not both). The first meeting is the stored start, also on a
 day the rule doesn't name (RFC 5545); the app asks for its day to be one of the chosen ones. The
-calendar gets the rule next to a UTC `DTSTART`, so its `BYDAY` days move with the start when the
+mailed iCalendar object has the rule next to a UTC `DTSTART`, so its `BYDAY` days move with the start when the
 organizer's day and the UTC day differ (a meeting at 00:30 in Berlin).
 
 Cancelling a meeting of a series asks what to cancel (`DELETE /meetings/{id}?scope=…&occurrence=…`,
@@ -465,13 +468,20 @@ Cancelling a meeting of a series asks what to cancel (`DELETE /meetings/{id}?sco
 
 | Scope        | What happens                                                                                                                                     |
 |--------------|--------------------------------------------------------------------------------------------------------------------------------------------------|
-| `occurrence` | That meeting is listed as cancelled (`is_occurrence_cancelled`), the calendar event gets an `EXDATE`, invitees a CANCEL with its `RECURRENCE-ID` |
+| `occurrence` | That meeting is listed as cancelled (`is_occurrence_cancelled`), later mails have it as `EXDATE`, invitees get a CANCEL with its `RECURRENCE-ID` |
 | `following`  | The series ends before it (`UNTIL`, `COUNT` dropped), invitees get the changed series; from the first meeting on it is the whole series          |
 | `series`     | The default, and the only scope of a meeting that doesn't repeat: the whole meeting is cancelled as before                                       |
 
+**Moving one meeting** of a series (an occurrence override, docs/calendar.md §6.5):
+`PUT /meetings/{id}/occurrences/{start}` with the new `starts_at` and `ends_at`, `start` the
+occurrence's start in the series. The list shows it at its new time with `occurrence_of` (its
+start in the series, which names it for cancelling, restoring and moving it again); reminders and
+the start notice come at the new time; invitees get a REQUEST with its `RECURRENCE-ID`. Restoring
+the occurrence puts it back at its time in the series.
+
 `POST /meetings/{id}/restore` takes a cancellation back: with `occurrence` that one meeting (the
 `EXDATE` goes, invitees get the series again), without it the cancelled meeting (scheduled again,
-calendar event and update mails, chat no longer archived) while it is not over. A cancelled series
+update mails, chat no longer archived) while it is not over. A cancelled series
 is listed once, marked, at the meeting that was next when it was cancelled, then it is gone; the
 organizer can restore it there or take it off everybody's lists at once (`POST
 /meetings/{id}/hide`). At most 1000 meetings of a series are cancelled one by one; beyond that the
@@ -528,46 +538,27 @@ opened, so it shows the skipped occurrences without more.
 Without a region (the organizer's or the instance's) or a feed copy nothing is skipped.
 
 A skipped meeting is listed like a cancelled one (`is_occurrence_cancelled`), marked
-`is_occurrence_holiday` ("Holiday"); the calendar event and the invitations have it as `EXDATE`
+`is_occurrence_holiday` ("Holiday"); the invitations have it as `EXDATE`
 (for the series' past and the next two years), and it doesn't ring. Restoring it keeps that
 meeting (`meeting_kept_holidays`, at most 1000 per series); cancelling it is refused with 409, it
 is off already. Like `EXDATE`, skipped meetings count towards `COUNT`.
 
-**Calendar events stay current** (#1441, `holidays/resync.rs`). Every write of a series' event
-records the holiday starts it left out (`meetings.calendar_holidays`). A background task walks
-the scheduled series that skip holidays and writes the event of each again whose holidays are
-not the recorded ones any more: a new feed copy with other dates, other holiday settings, an
-organizer's new region, or the two years ahead moving on. It runs 30 s after the console's
-holiday settings change, after a fetched feed copy differs from the one before, and after an
-organizer picks another region (their series only), so changes that come together are one run;
-otherwise once a week (10 % at random on top), and ten minutes after the start, which also catches
-what was asked for before a restart (the requests are only in memory, the records are not). It
-reads 50 series at a time with a second's pause between pages; a series whose event is current
-costs a few queries and no write, so a second run writes nothing. Each write takes the meeting's
-calendar lock and reads the meeting under it, the same lock every other write and the removal of
-the event take, so the task never puts back an older event over a change made meanwhile. Nothing
-else changes: the same `SEQUENCE`, and no mail, since the invitees' calendars follow the CalDAV
-event and an update mail per holiday change would be noise. A series whose event can't be
-written keeps its old record and is tried again by the next run, an hour later instead of a week;
-five failures in a row end a run (the calendar or the database is down). The weekly run's last
-success is the health check `holiday_resync` (late after three missed runs); without a calendar a
-run has nothing to do.
+The apps' calendars read the listed meetings, so they follow a holiday change with the next list;
+there is no calendar on the server to rewrite (the CalDAV mirror and its holiday job are gone,
+docs/calendar.md §6.4).
 
 | Condition                                | What happens                                                                                                                                           |
 |------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------|
-| No region set, or the region changes     | Lists and ringing follow at once; calendar events with the holiday task, 30 s later                                                                    |
-| An organizer picks another region        | Their lists and ringing follow at once; their series' calendar events 30 s later                                                                       |
+| No region set, or the region changes     | Lists and ringing follow at once                                                                                                                       |
+| An organizer picks another region        | Their lists and ringing follow at once                                                                                                                 |
 | The feed is down, slow or not a calendar | The last good copy stays in use (also over a restart); the console and `holiday_feed` say so                                                           |
-| The feed changes                         | Lists and ringing follow with the next fetch; calendar events with the task right after it                                                             |
-| The calendar is down for the task        | The events keep their old holidays; the task tries again after an hour; `holiday_resync` after three weeks                                             |
-| Restart while a run is asked for         | The run of the start, ten minutes later, compares every series and catches up                                                                          |
+| The feed changes                         | Lists and ringing follow with the next fetch                                                                                                           |
 | A holiday is also cancelled              | Listed as cancelled; restoring takes the cancellation back and keeps the meeting on the holiday                                                        |
 | Old clients                              | They see a skipped meeting as cancelled and can restore it; changing the rule there turns skipping off; the region isn't part of the profile they save |
 
 | Condition                        | What happens                                                                                                          |
 |----------------------------------|-----------------------------------------------------------------------------------------------------------------------|
 | Two devices cancel the same date | The second gets 409 (cancelled already); the list converges on the next `meeting_update`                              |
-| Calendar down while cancelling   | The cancellation stands (logged); the event follows on the next change of the meeting                                 |
 | The series' start moves          | Cancelled dates are kept by their old start and no longer match; the moved series has all its meetings                |
 | Server restart while ringing     | Rings live in memory: the ring is lost, the meeting's call goes on and shows in the list                              |
 | Old clients                      | They see a cancelled occurrence as a cancelled meeting, ignore `weekdays` and `until`, and cancel only whole meetings |
@@ -589,8 +580,8 @@ server resolves it to the meeting, and it is all the server needs. The **fragmen
 fingerprint of the organizer's identity key: no secret, it lets a guest's page check that the
 device admitting it is the organizer's. Browsers never send the fragment to a server.
 `MeetingResponse.join_url` is the full link with the fingerprint of the key the server holds; the
-app copies it with the fingerprint the copying device has pinned. The invitation e-mails and the
-calendar event carry `join_url`. The organizer makes the link anew with "New link" (old links stop
+app copies it with the fingerprint the copying device has pinned. The invitation e-mails carry
+`join_url`. The organizer makes the link anew with "New link" (old links stop
 working, updated invitations go out).
 
 The web client shows the meetings screen for `/meeting/<token>` or `/meeting/<id>` when signed in
@@ -608,6 +599,85 @@ Guest sessions are HS256 tokens signed with `guest_token_secret`; every API call
 connection accepts them like an access token and treats the holder as a guest. Guests can't schedule
 meetings and see nothing until they are admitted.
 
+## Invitations from your own mail
+
+A customer books a slot on a website and the organizer confirms from their own mailbox: the
+invitation should come from that mailbox too, so the customer's replies stay in the same thread.
+The organizer's app writes the invitation and hands it to the user's mail program; the server mails
+such an invitee nothing.
+
+**One invitation builder** (`teamcraft_client_api::calendar::invitation`) writes every invitation,
+the server's iMIP mail and the apps' alike:
+
+- `METHOD:REQUEST` or `CANCEL`, one VEVENT with the meeting's `UID` and `SEQUENCE`, `DTSTAMP`,
+  `DTSTART`/`DTEND` with `TZID` in the organizer's profile zone and a `VTIMEZONE` generated from the
+  bundled zone database (the one CalDAV uses), `SUMMARY`, `LOCATION` "<Brand> meeting", `URL` and
+  `X-TEAMCRAFT-MEETING-URL` with the join link, `ORGANIZER` with name and address, `ATTENDEE` with
+  `ROLE=REQ-PARTICIPANT`, the answer so far and `RSVP=TRUE`, a series' `RRULE` in the organizer's
+  wall clock with its left-out starts (`EXDATE`), a 15-minute `VALARM`, `CLASS`, `PRIORITY`,
+  `TRANSP`, `STATUS`, and Outlook's extras (`X-MICROSOFT-CDO-BUSYSTATUS:TENTATIVE` until answered,
+  `X-MICROSOFT-CDO-APPT-SEQUENCE`, `X-MICROSOFT-ISRESPONSEREQUESTED`, `X-MICROSOFT-DISALLOW-COUNTER`).
+  Lines are folded at 75 octets with CRLF.
+- The mail body, plain and HTML: a status line for an update or a cancellation, the title, when
+  ("Friday, 4 December 2026, 03:00–03:30 (Europe/Berlin)" in the organizer's zone), the organizer,
+  the description, then the meeting block between two separators: "<Brand> meeting", a
+  button-style "Join meeting" link (the plain text has the link), the meeting code where a meeting
+  has one (TeamCraft meetings have none), "Help" (the brand's documentation or support page, when
+  it has one) and "Meeting options" (`<origin>/meeting/<id>`, which opens the meeting in the app).
+  The event's `DESCRIPTION` and `X-ALT-DESC` carry the description and the meeting block. The HTML
+  (`calendar::mail_html`) is a light card that sets text and background colours on every block, so
+  it reads the same in light and dark mail programs; inline styles and tables only, the system font
+  stack, the brand's accent for the button and links (black or white button text, whichever
+  reads); everything people wrote is escaped, links are only `http(s)`, nothing is loaded from
+  elsewhere, nothing tracks.
+- The wording comes from the shared mail texts (`teamcraft-client-api/i18n/mail/*.ftl`, English and
+  German, `calendar::mail_texts`) in the organizer's language: the apps pass their language, the
+  server writes English until it learns the organizer's language. An admin's own `mail_texts`
+  (fields changed from their defaults) win: their subject, and their body as the opening text.
+
+**The server's mail** is `multipart/mixed`: a `multipart/alternative` of `text/plain`
+(quoted-printable), `text/html` and `text/calendar; method=…` (base64), in that order, as large
+calendar vendors send it, then the same calendar object as the attachment `invite.ics`
+(`Content-Disposition: attachment`, `text/calendar; method=…`) for mail programs that show only
+attachments. `UID`, `SEQUENCE` and `METHOD` are the same in both.
+
+**The link** is the meeting's shared guest link (`join_url`, "Links" above): one link for everybody
+the mail reaches, also when it is forwarded. Every holder knocks and waits in the lobby until a host
+lets them in, and gets keys only then; the organizer can make the link anew at any time. The apps
+put in the fingerprint this device pinned, as "Copy link" does.
+
+**Marking** (`MeetingInvitee::External.sent_by_organizer`, column
+`meeting_attendees.sent_by_organizer`): an e-mail invitee the organizer mails gets nothing from the
+server, neither the invitation nor updates nor the cancellation. The mark comes in two ways: the
+schedule and edit forms' "I send the invitations from my own mail program" sets it on every e-mail
+invitee of the request, and `POST /meetings/{id}/invitations/sent` (`{"emails": [...]}`, organizer
+only, every address an e-mail invitee of the meeting, at most 100) sets it on the invitees an app
+is about to hand an invitation to. It is never unset: a later invitee list that leaves the flag out
+keeps it, so a resent list can't make the server mail somebody a second invitation.
+
+**What the app needs** comes from `GET /meetings/{id}/invitation` (organizer only, also of a
+cancelled meeting): `uid`, `sequence`, the organizer's address and name, the zone, the series' rule
+and left-out starts, the brand's name, help page and link colour. The invitees and times are the
+meeting's own (`GET /meetings/{id}`).
+
+**Hand-off**, per platform: "Send by e-mail…" (to everyone invited by e-mail in one mail, or one of
+them), "Copy invitation text" and the `.ics` file alone. "Send by e-mail" and "Copy" mark the
+recipients before the hand-off; a hand-off the user then abandons keeps the mark, and the menu
+offers it again. A cancelled meeting offers "Send cancellation by e-mail…" (`METHOD:CANCEL`, the
+higher `SEQUENCE`); after a change the same action sends the update ("Updated invitation: …",
+`METHOD:REQUEST` with the new `SEQUENCE`).
+
+| Platform | Hand-off                                                                                       |
+|----------|------------------------------------------------------------------------------------------------|
+| Android  | Share sheet (`ACTION_SEND`) with `invite.ics` as `text/calendar` (FileProvider), subject, text |
+| iOS      | Mail's composer with the attachment and HTML body where Mail is set up, else the share sheet   |
+| Web      | Web Share API with the file where `navigator.canShare({files})`, else `mailto:` and a download |
+| Desktop  | `mailto:` with subject and text, the `.ics` file saved next to it                              |
+
+Not built: macOS `NSSharingService` and Linux `xdg-email --attach` (the desktop uses `mailto:` and a
+saved file everywhere), a meeting short code (TeamCraft meetings have none), sending one moved or
+cancelled occurrence of a series from the apps (the server's own mail does).
+
 ## Guests in the browser
 
 A guest's page keeps going after "You are in" (#446; design in e2ee.md §4.6, "Meeting guests"):
@@ -619,7 +689,7 @@ A guest's page keeps going after "You are in" (#446; design in e2ee.md §4.6, "M
    chat (history from the join on) and the call, nothing else of the app (no sidebar, spaces or
    settings). Everybody sees the guest as "Guest (unverified)".
 3. **Token scope and expiry.** The session token is valid until the meeting's end plus
-   `guest_grace_secs` and is accepted only on a short list of routes (conversation and messages of
+   `guest_grace_secs` at the latest and is accepted only on a short list of routes (conversation and messages of
    the guest's chats, the MLS and key routes of their own device, device registration, the lobby state
    of the meeting, `leave`, calls). Anything else answers 403. Guests only ever see conversations
    they are members of, which for a guest is the one meeting chat.
@@ -629,15 +699,44 @@ A guest's page keeps going after "You are in" (#446; design in e2ee.md §4.6, "M
    epoch, so nothing said before the admission is readable. The page checks that the device that
    added it is a host's by the signed host lists that follow from the fingerprint `v` of the link
    (the organizer, also after a handover, or a co-host; #1720), or an admitter's the current
-   organizer signed for the meeting. Guest sessions are also ended by the server when the
-   meeting's access ends (end plus `guest_grace_secs`) or it is cancelled, by a sweep at least
-   every ten minutes. A guest sees the other attendees' names, never their e-mail addresses. A
+   organizer signed for the meeting. A guest sees the other attendees' names, never their e-mail addresses. A
    guest can't replace their identity key.
-5. **Leaving.** `POST /meetings/{id}/leave` (guests only) ends the guest's session: their place in
-   the lobby is closed, the account is deactivated (devices flagged removed, gateway connections
-   closed, removed from the chat and the call) and the hosts' devices commit the removal from the
-   encryption group. The page wipes its store. A guest who is turned away, or whose access ends, is
-   treated the same.
+5. **Leaving: a guest leaves with the call.** `POST /meetings/{id}/leave` (guests only) ends the
+   guest's session: their place in the lobby is closed, the account is deactivated (devices
+   flagged removed, gateway connections closed, removed from the chat and the call) and the hosts'
+   devices commit the removal from the encryption group. The page wipes its store. Everything
+   below ends a guest the same way, and is idempotent (a guest ended twice is ended once):
+   - **Hanging up** is leaving: the guest page's hang-up and "Leave the meeting" both call `leave`
+     and show "You left …".
+   - **A lost connection may come back while the call runs.** Network loss, a reload, a sleeping
+     laptop: the session stays valid and the guest rejoins the call without the lobby (they were
+     let in), through the page's reconnect and reload paths below. A guest who is neither in the
+     meeting's call nor connected to the gateway for `guest_reconnect_secs` (server rules in the
+     admin console, default 600 s, 30 s to a day) has left. The server notes since when each
+     admitted guest is away by a sweep that runs a tenth of that window apart (5 s to 60 s). It
+     keeps that in memory on purpose: after a restart every guest's time starts anew, so a restart
+     never ends the guests of a running call (it takes the call over from the SFU's roster), and
+     a call's end the restarted server never heard of ends its guests one window later.
+   - **The call's end ends every guest at once.** When the SFU reports the meeting's call ended
+     (the last one left), or the last member left it and only guests remain, every guest a host let
+     in is ended at once, also those only in the chat; guests still waiting in the lobby keep
+     their place. A call with only guests left is stopped on the SFU first, so their pages hear
+     "The meeting has ended" rather than that they were removed; a page that only had the chat
+     open sees its token refused and shows the same. Guests alone in a call no member was in yet
+     wait for them: only a member's leaving ends a call for its guests. An SFU that falls silent
+     (`roster_timeout_secs`) proves nothing about the call and ends nobody; its guests come back
+     with its roster or are ended after the window.
+   - **"End for everyone"** (below) ends every admitted guest, also of a series' occurrence.
+   - **The meeting's access ends**: guests' sessions also end when the meeting is cancelled or
+     over plus `guest_grace_secs` (default 2 h), by the same sweep. With the rules above that grace
+     only matters for guests nobody let into a call yet: a guest who came before the start and
+     waits in the lobby, or one let in before anybody of the meeting joined its call.
+   - Turned away by a host, or removed with their personal invitee link.
+
+   **Coming back later.** The shared meeting link still leads into the lobby for a later call or
+   the next occurrence of a series; a host lets them in again, as a new guest with a new identity
+   added at the current epoch, so nothing of the earlier chat is readable to them. Personal
+   one-time links are spent.
 6. **Limits.** Joining counts against the per-address limits (above); a guest's writes count
    against `user_writes_per_minute`; devices and key packages against `limits.max_devices_per_user`
    and the key package limits like any user's. The shared link's guest limit bounds how many guests
@@ -707,6 +806,26 @@ last signed it) lets nobody's device in, and the guest waits for another; the si
 what a guest downloads is not measured yet (the guest entry path is the initial chunk; the
 chat and call chunks load after admission).
 
+## Everyone in a space
+
+"Everyone in Space A" (`{"kind": "space_members", "space_id": …}`) invites a space's members who
+aren't guests, as they are at each meeting: listing, `meeting_update`, reminders and start notices
+go to the space's members now (joiners get the later meetings, leavers and people made guests drop
+out), never to those who declined. At most one space per meeting, set when it is scheduled. The
+organizer must be a member of the space who isn't a guest (403 otherwise); a guest of the space is
+never invited through it. People by name (also outside the space) and e-mail addresses may be
+invited next to it. Like every meeting it has its own chat and call, with lobby, guest links and
+hosts as usual, and its chat's history is like any meeting chat's. The chat lists the organizer, the
+people named and the space's members who aren't guests; while the meeting is upcoming that list
+follows the space: joiners are added, people who leave the space or become its guests are taken off
+(unless they organize it or are named). Joiners get into the chat's encryption group from the
+organizer's or a host's device, and only when the signed roster vouches for them; while the
+organizer and the hosts are offline, joiners wait. Leavers are taken out of the group by a workspace
+owner's or admin's device once two fresh member lists agree (docs/calendar.md §6.5).
+Members' answers are kept per member and counted for the
+organizer (`space_answers`). Invitation mail goes only to members who turned
+`space_meeting_notifies` on in their notification settings (default off).
+
 ## Gateway events
 
 | Event                 | To                                                               | When                                                   |
@@ -720,28 +839,21 @@ chat and call chunks load after admission).
 ## Configuration
 
 `[meetings]` in the server configuration (`teamcraft.example.toml` documents every key). Without it
-the endpoints answer 503. `guest_token_secret` is required (at least 32 bytes). CalDAV, SMTP and the
-inbox token are optional; without SMTP no e-mail is sent, without CalDAV nothing is stored in a
-calendar. E-mail subjects and texts are templates in the configuration, so admins translate them
-there.
-
-All meetings go into one CalDAV collection written by one account: per-organizer calendars would
-need per-user credentials, which the server does not hold. Users see their meetings in TeamCraft and
-in the invitation e-mails.
+the endpoints answer 503. `guest_token_secret` is required (at least 32 bytes). SMTP and the inbox
+token are optional; without SMTP no e-mail is sent. `[meetings.caldav]` is no longer used (the
+server logs a warning). E-mail subjects and texts are templates in the configuration, so admins
+translate them there.
 
 ## Development
 
-`docker compose -f docker-compose.dev.yml up -d mailpit calcraft` starts Mailpit (SMTP on
-`127.0.0.1:1025`, mails at <http://127.0.0.1:8025>) and CalCraft built from a pinned commit (CalDAV
-on `127.0.0.1:5232`). `dev/init-calcraft.sh` creates the account the server writes with. Tests use a
-fake calendar and mailer; one test sends through the real SMTP sender to Mailpit when it runs.
+`docker compose -f docker-compose.dev.yml up -d mailpit` starts Mailpit (SMTP on `127.0.0.1:1025`,
+mails at <http://127.0.0.1:8025>). Tests use a fake mailer; one test sends through the real SMTP
+sender to Mailpit when it runs.
 
 ## Not done yet
 
-- "In a meeting" presence from the calendar (PLAN.md §9), moving a single meeting of a series (only
-  cancelling one), holidays per organizer, host controls (mute all, remove, lock, end for everyone) and
+- "In a meeting" presence from the apps' calendars (free/busy, docs/calendar.md §6.3) and
   meetings created in other CalDAV clients.
-- Per-organizer calendars (see above).
 - Hosts (#1720, #1859): the apps' schedule dialog has no co-host field; the apps show the lobby
   only in the meeting's call, not on the meeting list; the apps' lobby and the reminder after
   leaving from CallKit are untested on an iPhone.

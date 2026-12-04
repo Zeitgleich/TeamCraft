@@ -1,0 +1,45 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) AS \"members!\",\n                count(*) FILTER (WHERE a.rsvp = 'accepted') AS \"accepted!\",\n                count(*) FILTER (WHERE a.rsvp = 'tentative') AS \"tentative!\",\n                count(*) FILTER (WHERE a.rsvp = 'declined') AS \"declined!\"\n         FROM space_members sm\n         LEFT JOIN meeting_attendees a ON a.meeting_id = $2 AND a.user_id = sm.user_id\n         WHERE sm.space_id = $1 AND sm.role <> 'guest'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "members!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "accepted!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "tentative!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "declined!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "709113e68c1abd53a2560a6965aecbdeb48f196104d5ca545774e64559fccb50"
+}

@@ -166,6 +166,9 @@ mod tests {
       is_occurrence_holiday: false,
       can_host_lobby: true,
       co_host_user_ids: vec![id(2)],
+      maybe_invited_space: None,
+      maybe_space_answers: None,
+      maybe_occurrence_of: None,
       attendees: Vec::new(),
       undelivered_invitations: Vec::new(),
     };

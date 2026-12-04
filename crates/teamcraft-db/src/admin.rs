@@ -246,7 +246,11 @@ impl Database {
                   (SELECT sp.retention_max_age_days FROM spaces sp WHERE sp.id = c.space_id) AS space_age_days,
                   (SELECT sp.retention_max_messages FROM spaces sp WHERE sp.id = c.space_id) AS space_messages
            FROM conversations c
-           WHERE c.kind = 'channel' AND c.deleted_at IS NULL
+           -- One person's list ("remove from all chats", the leaver run) also names the space members
+           -- groups and the workspace's members group they are in (docs/calendar.md §9.3); the
+           -- console's channel list doesn't.
+           WHERE (c.kind = 'channel' OR ($10::bigint IS NOT NULL AND c.kind IN ('space_members', 'workspace_members')))
+             AND c.deleted_at IS NULL
              AND ($1::bigint IS NULL OR c.space_id = $1)
              AND ($2::text IS NULL OR c.visibility = $2)
              AND ($3::bigint IS NULL OR c.id > $3)

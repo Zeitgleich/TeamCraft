@@ -24,6 +24,8 @@ use crate::trust::PinnedDirectory;
 
 /// Where enrollment notes whether the key bag came over the link ([`Client::has_key_bag_from_link`]).
 pub(crate) const KEY_BAG_FROM_LINK_KEY: &str = "key_bag_from_link";
+/// Whether this device was enrolled from a backup on the server alone, with no other device.
+pub(crate) const RESTORED_WITHOUT_LINK_KEY: &str = "restored_without_link";
 
 /// One day: retention limits are set in days.
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -841,6 +843,12 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         .get(&conversation)
         .is_some_and(|response| matches!(response.kind, ConversationKind::Dm | ConversationKind::Group)),
     )
+  }
+
+  /// Whether this device was restored from a backup alone (no link, not the account's first).
+  #[cfg(feature = "ui")]
+  pub(super) fn is_restored_without_link(&self) -> Result<bool, CoreError> {
+    Ok(records::get_json::<bool>(&self.store, Table::Account, RESTORED_WITHOUT_LINK_KEY)?.unwrap_or(false))
   }
 
   /// Whether this device's key bag came over the link from another device of the user (not from

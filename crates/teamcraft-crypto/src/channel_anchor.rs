@@ -84,6 +84,16 @@ pub enum AnchorKind {
   /// A meeting's chat; its founder is the organizer (D10).
   #[tls_codec(discriminant = 2)]
   MeetingChat { meeting_id: MeetingId },
+  /// The one group of a space's non-guest members that its team calendars (and space-wide
+  /// meetings) share (e2ee.md §4.15, docs/calendar.md §5.2). Never shown as a chat; its properties
+  /// name the space and an empty name, and it is never renamed or moved.
+  #[tls_codec(discriminant = 3)]
+  SpaceMembers { space_id: SpaceId },
+  /// The instance's one group of the workspace's non-guest members that its whole-team calendars
+  /// share (docs/calendar.md §4.2a). Like [`Self::SpaceMembers`], without a space: its properties
+  /// name no space and an empty name.
+  #[tls_codec(discriminant = 4)]
+  WorkspaceMembers,
 }
 
 /// How the anchor came to be. Only `Founded` is signed by this release; the other two are read so
@@ -196,6 +206,12 @@ pub enum ExpectedKind {
     meeting_id: MeetingId,
     organizer: UserId,
   },
+  /// A space's `space_members` group: the anchor must name the space, in its kind and properties.
+  SpaceMembers {
+    space_id: SpaceId,
+  },
+  /// The workspace's `workspace_members` group: the anchor must name no space.
+  WorkspaceMembers,
 }
 
 /// Which device list or roster a check reads (e2ee.md §4.6.5, "Judged as of the anchoring").
@@ -679,6 +695,20 @@ impl ChannelAnchor {
         match self.founding.origin {
           AnchorOrigin::Founded { founder_user_id, .. } if founder_user_id == organizer => Ok(()),
           _ => Err(AnchorError::NotTheOrganizer),
+        }
+      },
+      (ExpectedKind::SpaceMembers { space_id }, AnchorKind::SpaceMembers { space_id: anchored }) => {
+        if space_id == anchored && self.founding_properties.maybe_space_id == Some(space_id) {
+          Ok(())
+        } else {
+          Err(AnchorError::WrongKind)
+        }
+      },
+      (ExpectedKind::WorkspaceMembers, AnchorKind::WorkspaceMembers) => {
+        if self.founding_properties.maybe_space_id.is_none() {
+          Ok(())
+        } else {
+          Err(AnchorError::WrongKind)
         }
       },
       _ => Err(AnchorError::WrongKind),

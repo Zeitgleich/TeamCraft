@@ -1,8 +1,8 @@
 //! Meetings: scheduling, changing and cancelling them, the meeting chat, invitees and their
 //! answers (PLAN.md §9, ARCHITECTURE.md §6.4).
 //!
-//! The title, time and invitee list are server-visible by design: they live in the calendar and in
-//! the invitation e-mails anyway. The meeting chat and the media are end-to-end encrypted.
+//! The title, time and invitee list are server-visible by design: they are in the invitation
+//! e-mails anyway, and the apps show them in the calendars (docs/calendar.md §6.1). The meeting chat and the media are end-to-end encrypted.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -10,20 +10,23 @@ use std::sync::Arc;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use rand_core::OsRng;
+use teamcraft_client_api::calendar::invitation::{InvitationAttendee, InvitationPerson, MeetingInvitation};
+use teamcraft_client_api::calendar::rrule::RecurrenceRule;
 use teamcraft_crypto::identity::IdentityPublicKey;
 use teamcraft_crypto::meeting_link::MeetingLinkToken;
 use teamcraft_db::{
-  AttendeeDiff, AttendeeKey, MeetingChanges, NewAttendee, NewConversation, NewMeeting, StoredAttendee,
-  StoredMeeting,
+  AttendeeDiff, AttendeeKey, MeetingChanges, MovedOccurrence, NewAttendee, NewConversation, NewMeeting,
+  StoredAttendee, StoredMeeting,
 };
 use teamcraft_proto::{
   CancelMeetingQuery, CancelScope, ConversationKind, ConversationVisibility, CreateInstantMeetingRequest,
-  CreateMeetingRequest, GatewayEvent, HistoryPolicy, ListMeetingsQuery, ListMeetingsResponse,
-  MeetingAttendeeResponse, MeetingId, MeetingInvitee, MeetingKind, MeetingRecurrence, MeetingReplyResponse,
-  MeetingResponse, MeetingStatus, RecurrenceFrequency, RestoreMeetingRequest, RsvpStatus, SetRsvpRequest,
-  SpaceId, UnixMillis, UpdateMeetingRequest, UserId, Weekday,
+  CreateMeetingRequest, GatewayEvent, HistoryPolicy, ListMeetingsQuery, ListMeetingsResponse, MailLanguage,
+  MarkInvitationsSentRequest, MeetingAttendeeResponse, MeetingId, MeetingInvitationResponse, MeetingInvitee,
+  MeetingKind, MeetingRecurrence, MeetingReplyResponse, MeetingResponse, MeetingStatus,
+  MoveOccurrenceRequest, RecurrenceFrequency, RestoreMeetingRequest, RsvpStatus, SetRsvpRequest,
+  SpaceAnswerCounts, SpaceId, SpaceRole, UnixMillis, UpdateMeetingRequest, UserId,
 };
-use time::{Duration, OffsetDateTime, PrimitiveDateTime};
+use time::{Duration, OffsetDateTime};
 use tracing::warn;
 
 use super::access::is_guest;
@@ -38,8 +41,7 @@ use crate::config::MailTexts;
 use crate::error::ApiError;
 use crate::holidays::{self, HolidaySource};
 use crate::meetings::MeetingService;
-use crate::meetings::caldav::CalendarStore;
-use crate::meetings::ical::{self, EventAttendee, EventData, EventPerson, EventStatus, Method};
+use crate::meetings::ical::{self, Method};
 use crate::meetings::mailer::OutgoingMail;
 use crate::state::AppState;
 use crate::time_zone;
@@ -47,26 +49,26 @@ use crate::time_zone;
 const MAX_TITLE_CHARS: usize = 200;
 const MAX_DESCRIPTION_CHARS: usize = 5_000;
 const MAX_EMAIL_CHARS: usize = 254;
+/// The reminder an invitation asks the invitee's calendar for (`VALARM`), in minutes.
+const INVITATION_REMINDER_MINUTES: i64 = 15;
+/// Most addresses one "sent from my own mail" report names.
+const MAX_SENT_INVITATIONS: usize = 100;
 const MAX_RECURRENCE_INTERVAL: u32 = 100;
 const MAX_RECURRENCE_COUNT: u32 = 1_000;
 /// Occurrences of one series that can be cancelled one by one; the series' rule ends it beyond that.
 const MAX_CANCELLED_OCCURRENCES: usize = 1_000;
-/// Weekdays in RRULE `BYDAY` notation, Monday first.
-const BYDAY_CODES: [&str; 7] = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
 const DEFAULT_LIST_LIMIT: i64 = 100;
 const MAX_LIST_LIMIT: i64 = 500;
 /// How far ahead a list without an end shows the occurrences of repeating meetings.
 const SERIES_LIST_HORIZON: Duration = Duration::days(90);
-/// How far ahead the calendar event of a series that skips public holidays has them as `EXDATE`;
-/// every change of the meeting writes the event anew, and so does the holiday job when the holidays
-/// change or the horizon moves on (docs/meetings.md, "Holidays").
+/// How far ahead the iCalendar object of the invitation mails of a series that skips public
+/// holidays has them as `EXDATE` (docs/meetings.md, "Holidays").
 const CALENDAR_HOLIDAY_HORIZON: Duration = Duration::days(2 * 365);
 /// "Meet now" meetings stay open this long.
 const INSTANT_MEETING_DURATION: Duration = Duration::hours(8);
 const DEFAULT_INSTANT_TITLE: &str = "Instant meeting";
 
-/// Schedules a meeting: creates the meeting chat, stores the event in the calendar and tells the
-/// invited users.
+/// Schedules a meeting: creates the meeting chat and tells the invited users.
 pub async fn create_meeting(
   state: &AppState,
   caller: &AuthenticatedUser,
@@ -82,8 +84,9 @@ pub async fn create_meeting(
     .as_ref()
     .map(|recurrence| recurrence_rule(recurrence, starts_at))
     .transpose()?;
-  let attendees = resolve_invitees(state, caller.user.id, &request.invitees).await?;
+  let invitees = resolve_invitees(state, caller.user.id, &request.invitees).await?;
   let maybe_space = own_space(state, caller, request.maybe_space).await?;
+  let attendees = invitees.attendees;
 
   let id: MeetingId = state.next_id()?;
   let uid = service.uid(id);
@@ -105,6 +108,7 @@ pub async fn create_meeting(
       is_integration: false,
     },
     maybe_space,
+    maybe_invited_space: invitees.maybe_space,
     title: &title,
     maybe_description: maybe_description.as_deref(),
     starts_at,
@@ -128,14 +132,8 @@ pub async fn create_meeting(
   }
 
   let meeting = load_meeting(state, id).await?;
-  if let Err(error) = sync_calendar(state, service, &meeting).await {
-    // The calendar is the system of record for invitations; without the event the meeting would
-    // be invisible there, so the creation is undone.
-    state.database.delete_meeting(&meeting).await?;
-    return Err(error);
-  }
   announce(state, &meeting).await?;
-  let attendees = state.database.list_attendees(id).await?;
+  let attendees = mail_recipients(state, &meeting).await?;
   let undelivered =
     send_invitations(state, service, &meeting, MailKind::Invitation, &attendees, None).await?;
   respond(state, service, &meeting, undelivered).await
@@ -159,7 +157,9 @@ pub async fn create_instant_meeting(
     .iter()
     .map(|user_id| MeetingInvitee::User { user_id: *user_id })
     .collect();
-  let attendees = resolve_invitees(state, caller.user.id, &invitees).await?;
+  let attendees = resolve_invitees(state, caller.user.id, &invitees)
+    .await?
+    .attendees;
   let maybe_space = own_space(state, caller, request.maybe_space).await?;
   let now = OffsetDateTime::now_utc();
   let id: MeetingId = state.next_id()?;
@@ -184,6 +184,7 @@ pub async fn create_instant_meeting(
         is_integration: false,
       },
       maybe_space,
+      maybe_invited_space: None,
       title: &title,
       maybe_description: None,
       starts_at: now,
@@ -265,6 +266,7 @@ pub async fn list_meetings(
     .collect();
   let cancelled = state.database.cancelled_occurrences(&series).await?;
   let kept = state.database.kept_holidays(&series).await?;
+  let moved = state.database.moved_occurrences(&series).await?;
   // One query for the holiday regions of all organizers of listed series, one source each (#1441).
   let organizers: Vec<UserId> = stored
     .iter()
@@ -344,8 +346,27 @@ pub async fn list_meetings(
       maybe_holidays.as_deref(),
       kept.get(&meeting.id).map_or(&[][..], Vec::as_slice),
     );
+    let moves: HashMap<i64, &MovedOccurrence> = moved
+      .get(&meeting.id)
+      .map(|list| {
+        list
+          .iter()
+          .map(|entry| (unix_millis(entry.original_start).0, entry))
+          .collect()
+      })
+      .unwrap_or_default();
     for occurrence in occurrences {
-      let mut listed = at_occurrence(&response, occurrence.starts_at_ms, occurrence.ends_at_ms);
+      let mut listed = match moves.get(&occurrence.starts_at_ms) {
+        Some(entry) => MeetingResponse {
+          maybe_occurrence_of: Some(UnixMillis(occurrence.starts_at_ms)),
+          ..at_occurrence(
+            &response,
+            unix_millis(entry.starts_at).0,
+            unix_millis(entry.ends_at).0,
+          )
+        },
+        None => at_occurrence(&response, occurrence.starts_at_ms, occurrence.ends_at_ms),
+      };
       let is_cancelled = skipped.contains(&occurrence.starts_at_ms);
       if is_cancelled || on_holidays.contains(&occurrence.starts_at_ms) {
         listed.status = MeetingStatus::Cancelled;
@@ -365,8 +386,7 @@ pub async fn list_meetings(
   })
 }
 
-/// Changes a meeting (organizer only): the calendar event is replaced and the invited users hear
-/// about it.
+/// Changes a meeting (organizer only): the invited users hear about it.
 pub async fn update_meeting(
   state: &AppState,
   caller: &AuthenticatedUser,
@@ -401,7 +421,17 @@ pub async fn update_meeting(
     None => None,
   };
   let wanted = match &request.maybe_invitees {
-    Some(invitees) => Some(resolve_invitees(state, caller.user.id, invitees).await?),
+    Some(invitees) => {
+      let resolved = resolve_invitees(state, caller.user.id, invitees).await?;
+      // Who the space invites is decided when the meeting is scheduled: its chat's member list
+      // follows that space from then on (docs/calendar.md §6.5).
+      if resolved.maybe_space != before.maybe_invited_space {
+        return Err(ApiError::InvalidRequest(
+          "the invited space is set when the meeting is scheduled".into(),
+        ));
+      }
+      Some(resolved.attendees)
+    },
     None => None,
   };
 
@@ -432,7 +462,6 @@ pub async fn update_meeting(
     None => AttendeeDiff::default(),
   };
   super::meeting_guests::end_removed_guests(state, caller.user.id, &updated, &diff.revoked_guests).await?;
-  sync_calendar(state, service, &updated).await?;
 
   let mut audience = users_before;
   audience.extend(state.database.meeting_user_ids(&updated).await?);
@@ -451,7 +480,7 @@ pub async fn update_meeting(
     None,
   )
   .await?;
-  let current = state.database.list_attendees(id).await?;
+  let current = mail_recipients(state, &updated).await?;
   let (added, kept): (Vec<_>, Vec<_>) = current
     .into_iter()
     .partition(|attendee| diff.added.iter().any(|new| new.id == attendee.id));
@@ -498,8 +527,7 @@ pub async fn cancel_meeting(
   }
 }
 
-/// Cancels the whole meeting: the event leaves the calendar and the chat is archived but stays
-/// readable.
+/// Cancels the whole meeting: the chat is archived but stays readable.
 async fn cancel_series(
   state: &AppState,
   service: &MeetingService,
@@ -510,15 +538,8 @@ async fn cancel_series(
     return Err(ApiError::Conflict("the meeting is not scheduled".into()));
   }
   let cancelled = load_meeting(state, id).await?;
-  if let Some(calendar) = service.calendar() {
-    let _write = service.lock_calendar_event(id).await;
-    // A calendar that is down must not keep a meeting alive that the organizer cancelled.
-    if let Err(error) = calendar.delete_event(&meeting.id.to_string()).await {
-      warn!(%error, meeting_id = %id, "removing the calendar event failed");
-    }
-  }
   announce(state, &cancelled).await?;
-  let attendees = state.database.list_attendees(id).await?;
+  let attendees = mail_recipients(state, &cancelled).await?;
   let undelivered = send_invitations(
     state,
     service,
@@ -531,8 +552,19 @@ async fn cancel_series(
   respond(state, service, &cancelled, undelivered).await
 }
 
-/// Cancels one occurrence of a series: it leaves the calendar (`EXDATE`) and the invitees get a
-/// cancellation of that occurrence only.
+/// Cancels the whole meeting of an organizer who left (docs/calendar.md §9.3), like the organizer's
+/// own cancellation; `calendar_admin` checked who asks.
+pub(super) async fn cancel_for_leaver(state: &AppState, id: MeetingId) -> Result<MeetingResponse, ApiError> {
+  let service = service_of(state)?;
+  let meeting = load_meeting(state, id).await?;
+  if meeting.status != MeetingStatus::Scheduled.as_str() {
+    return Err(ApiError::Conflict("the meeting is not scheduled".into()));
+  }
+  cancel_series(state, service, meeting).await
+}
+
+/// Cancels one occurrence of a series: the invitees get a cancellation of that occurrence only
+/// (the series' `EXDATE` in later mails).
 async fn cancel_occurrence(
   state: &AppState,
   service: &MeetingService,
@@ -555,19 +587,15 @@ async fn cancel_occurrence(
     return Err(ApiError::Conflict("the occurrence is cancelled already".into()));
   }
   let updated = load_meeting(state, meeting.id).await?;
-  // As for a whole meeting: a calendar that is down must not keep an occurrence alive.
-  if let Err(error) = sync_calendar(state, service, &updated).await {
-    warn!(%error, meeting_id = %meeting.id, "excluding an occurrence from the calendar event failed");
-  }
   announce(state, &updated).await?;
-  let attendees = state.database.list_attendees(meeting.id).await?;
+  let attendees = mail_recipients(state, &updated).await?;
   let undelivered = send_invitations(
     state,
     service,
     &updated,
     MailKind::Cancellation,
     &attendees,
-    Some(starts_at),
+    Some(OccurrenceMail::in_series(&updated, starts_at)),
   )
   .await?;
   let response = respond(state, service, &updated, undelivered).await?;
@@ -607,9 +635,8 @@ async fn end_series_before(
   else {
     return Err(ApiError::meeting_not_found());
   };
-  sync_calendar(state, service, &updated).await?;
   announce(state, &updated).await?;
-  let attendees = state.database.list_attendees(meeting.id).await?;
+  let attendees = mail_recipients(state, &updated).await?;
   let undelivered = send_invitations(state, service, &updated, MailKind::Update, &attendees, None).await?;
   respond(state, service, &updated, undelivered).await
 }
@@ -630,6 +657,8 @@ pub async fn restore_meeting(
         return Err(ApiError::Conflict("the meeting is not scheduled".into()));
       }
       let starts_at = time_from_millis(at)?;
+      // A moved occurrence goes back to its time in the series.
+      let was_moved = state.database.unmove_occurrence(id, starts_at).await?;
       let was_cancelled = state.database.restore_occurrence(id, starts_at).await?;
       // On a public holiday the series skips, restoring keeps the meeting on that day.
       let was_holiday = is_skipped_holiday(state, &meeting, at).await?;
@@ -642,8 +671,10 @@ pub async fn restore_meeting(
         }
         state.database.keep_holiday(id, starts_at).await?;
       }
-      if !was_cancelled && !was_holiday {
-        return Err(ApiError::Conflict("the occurrence is not cancelled".into()));
+      if !was_cancelled && !was_holiday && !was_moved {
+        return Err(ApiError::Conflict(
+          "the occurrence is not cancelled or moved".into(),
+        ));
       }
     },
     None => {
@@ -657,9 +688,8 @@ pub async fn restore_meeting(
     },
   }
   let restored = load_meeting(state, id).await?;
-  sync_calendar(state, service, &restored).await?;
   announce(state, &restored).await?;
-  let attendees = state.database.list_attendees(id).await?;
+  let attendees = mail_recipients(state, &restored).await?;
   let undelivered = send_invitations(state, service, &restored, MailKind::Update, &attendees, None).await?;
   let response = respond(state, service, &restored, undelivered).await?;
   Ok(match request.maybe_occurrence {
@@ -670,6 +700,63 @@ pub async fn restore_meeting(
     ),
     None => response,
   })
+}
+
+/// Moves one occurrence of a series to another time (organizer only): an occurrence override of
+/// the meeting record (docs/calendar.md §6.1). The invitees get an update of that occurrence.
+pub async fn move_occurrence(
+  state: &AppState,
+  caller: &AuthenticatedUser,
+  id: MeetingId,
+  occurrence: UnixMillis,
+  request: MoveOccurrenceRequest,
+) -> Result<MeetingResponse, ApiError> {
+  let service = service_of(state)?;
+  let meeting = organizer_meeting(state, caller, id).await?;
+  let Some(recurrence) = series_rule(&meeting) else {
+    return Err(ApiError::InvalidRequest(
+      "only an occurrence of a series moves alone".into(),
+    ));
+  };
+  let zone = &organizer_zone(state, meeting.organizer).await?;
+  if !is_occurrence_start(unix_millis(meeting.starts_at).0, &recurrence, zone, occurrence.0) {
+    return Err(ApiError::InvalidRequest(
+      "not an occurrence of the meeting".into(),
+    ));
+  }
+  let (starts_at, ends_at) = validated_times(request.starts_at, request.ends_at)?;
+  let moved = state.database.moved_occurrences(&[id]).await?;
+  let original_start = time_from_millis(occurrence)?;
+  let is_moved_already = moved
+    .get(&id)
+    .is_some_and(|list| list.iter().any(|entry| entry.original_start == original_start));
+  if !is_moved_already && moved.get(&id).map_or(0, Vec::len) >= MAX_CANCELLED_OCCURRENCES {
+    return Err(ApiError::InvalidRequest(format!(
+      "at most {MAX_CANCELLED_OCCURRENCES} occurrences can be moved one by one"
+    )));
+  }
+  let entry = MovedOccurrence {
+    original_start,
+    starts_at,
+    ends_at,
+  };
+  if !state.database.move_occurrence(id, &entry).await? {
+    return Err(ApiError::meeting_not_found());
+  }
+  let updated = load_meeting(state, id).await?;
+  announce(state, &updated).await?;
+  let attendees = mail_recipients(state, &updated).await?;
+  let mail = OccurrenceMail {
+    recurrence_id: original_start,
+    starts_at,
+    ends_at,
+  };
+  let undelivered =
+    send_invitations(state, service, &updated, MailKind::Update, &attendees, Some(mail)).await?;
+  let response = respond(state, service, &updated, undelivered).await?;
+  let mut listed = at_occurrence(&response, unix_millis(starts_at).0, unix_millis(ends_at).0);
+  listed.maybe_occurrence_of = Some(occurrence);
+  Ok(listed)
 }
 
 /// Makes the meeting's link anew (hosts: the organizer, chat admins and co-hosts, #1720), in one
@@ -686,18 +773,79 @@ pub async fn renew_link(
   let meeting = super::meeting_guests::host_meeting(state, caller, id).await?;
   let token = MeetingLinkToken::generate(&mut OsRng);
   state.database.renew_meeting_link(id, token.as_str()).await?;
-  // The new link must reach the calendar, but a calendar that is down doesn't undo the new link.
-  if let Err(error) = sync_calendar(state, service, &meeting).await {
-    warn!(%error, meeting_id = %id, "updating the calendar event with the new link failed");
-  }
   announce(state, &meeting).await?;
-  let attendees = state.database.list_attendees(id).await?;
+  let attendees = mail_recipients(state, &meeting).await?;
   let undelivered = if meeting.kind == MeetingKind::Scheduled.as_str() {
     send_invitations(state, service, &meeting, MailKind::Update, &attendees, None).await?
   } else {
     Vec::new()
   };
   respond(state, service, &meeting, undelivered).await
+}
+
+/// What the organizer's app needs besides the meeting to write the invitation they send from their
+/// own mail program (organizer only, also of a cancelled meeting: its cancellation is sent the
+/// same way). docs/meetings.md, "Invitations from your own mail".
+pub async fn invitation(
+  state: &AppState,
+  caller: &AuthenticatedUser,
+  id: MeetingId,
+) -> Result<MeetingInvitationResponse, ApiError> {
+  let service = service_of(state)?;
+  let meeting = owned_meeting(state, caller, id).await?;
+  let brand = organizer_brand(state, &meeting).await?;
+  // The app writes its own, verified link; the parts don't need the server's.
+  let parts = invitation_parts(state, service, &brand, &meeting, String::new()).await?;
+  Ok(MeetingInvitationResponse {
+    uid: meeting.uid.clone(),
+    sequence: i64::from(meeting.sequence),
+    organizer_email: parts.organizer.email,
+    maybe_organizer_name: parts.organizer.maybe_name,
+    time_zone: parts.zone_name,
+    maybe_recurrence_rule: parts.maybe_rule,
+    excluded_starts: parts
+      .excluded_starts
+      .iter()
+      .map(|start| UnixMillis(start.as_millisecond()))
+      .collect(),
+    brand_name: parts.brand_name,
+    maybe_help_url: parts.maybe_help_url,
+    maybe_link_color: parts.maybe_link_color,
+  })
+}
+
+/// The organizer sends these e-mail invitees' invitations from their own mail program from now on
+/// (organizer only): the server mails them nothing more. Every address must name an e-mail
+/// invitee of the meeting.
+pub async fn mark_invitations_sent(
+  state: &AppState,
+  caller: &AuthenticatedUser,
+  id: MeetingId,
+  request: MarkInvitationsSentRequest,
+) -> Result<MeetingResponse, ApiError> {
+  let service = service_of(state)?;
+  let meeting = owned_meeting(state, caller, id).await?;
+  if request.emails.is_empty() || request.emails.len() > MAX_SENT_INVITATIONS {
+    return Err(ApiError::InvalidRequest(format!(
+      "name 1 to {MAX_SENT_INVITATIONS} addresses"
+    )));
+  }
+  let mut emails: Vec<String> = request
+    .emails
+    .iter()
+    .map(|email| validated_email(email))
+    .collect::<Result<_, _>>()?;
+  emails.sort_unstable();
+  emails.dedup();
+  let unknown = state.database.mark_sent_by_organizer(id, &emails).await?;
+  if !unknown.is_empty() {
+    return Err(ApiError::InvalidRequest(format!(
+      "{} invitees are not invited by e-mail address",
+      unknown.len()
+    )));
+  }
+  announce(state, &meeting).await?;
+  respond(state, service, &meeting, Vec::new()).await
 }
 
 /// Takes a cancelled meeting off everybody's lists (organizer only); its chat stays.
@@ -744,13 +892,37 @@ pub(super) async fn occurrence_starts(
     .collect();
   let occurrences = occurrences_in(first, last - first, &recurrence, zone, from_ms, to_ms);
   let on_holidays = series_holiday_skips(state, meeting, &occurrences, zone).await?;
-  Ok(
-    occurrences
-      .iter()
-      .map(|occurrence| occurrence.starts_at_ms)
-      .filter(|start| *start >= from_ms && !cancelled.contains(start) && !on_holidays.contains(start))
-      .collect(),
-  )
+  // A moved occurrence is due at its new time, wherever its start in the series was.
+  let moved: HashMap<i64, i64> = state
+    .database
+    .moved_occurrences(&[meeting.id])
+    .await?
+    .remove(&meeting.id)
+    .unwrap_or_default()
+    .iter()
+    .map(|entry| {
+      (
+        unix_millis(entry.original_start).0,
+        unix_millis(entry.starts_at).0,
+      )
+    })
+    .collect();
+  let mut starts: Vec<i64> = occurrences
+    .iter()
+    .map(|occurrence| occurrence.starts_at_ms)
+    .filter(|start| !cancelled.contains(start) && !on_holidays.contains(start))
+    .map(|start| moved.get(&start).copied().unwrap_or(start))
+    .chain(
+      moved
+        .iter()
+        .filter(|(original, _)| !(from_ms..to_ms).contains(*original) && !cancelled.contains(*original))
+        .map(|(_, start)| *start),
+    )
+    .filter(|start| (from_ms..to_ms).contains(start))
+    .collect();
+  starts.sort_unstable();
+  starts.dedup();
+  Ok(starts)
 }
 
 /// The starts among `occurrences` the series leaves out as public holidays: none unless it skips
@@ -849,19 +1021,24 @@ pub async fn set_rsvp(
   id: MeetingId,
   request: SetRsvpRequest,
 ) -> Result<(), ApiError> {
-  let service = service_of(state)?;
+  service_of(state)?;
   if matches!(request.status, RsvpStatus::Unknown(_)) {
     return Err(ApiError::InvalidRequest("unknown RSVP status".into()));
   }
   let meeting = visible_meeting(state, caller, id).await?;
   if !state
     .database
-    .set_rsvp(id, &AttendeeKey::User(caller.user.id), request.status.as_str())
+    .set_rsvp(
+      id,
+      &AttendeeKey::User(caller.user.id),
+      request.status.as_str(),
+      state.next_id()?,
+    )
     .await?
   {
     return Err(ApiError::Forbidden("only invitees can answer".into()));
   }
-  after_rsvp(state, service, &meeting).await
+  after_rsvp(state, &meeting).await
 }
 
 /// Checks the bearer token of the inbox handler that forwards RSVP e-mail.
@@ -921,174 +1098,91 @@ pub async fn apply_email_rsvp(
   email: &str,
   status: &RsvpStatus,
 ) -> Result<bool, ApiError> {
-  let service = service_of(state)?;
+  service_of(state)?;
   let Some(meeting) = state.database.get_meeting_by_uid(uid).await? else {
     return Ok(false);
   };
   let email = email.to_lowercase();
   if !state
     .database
-    .set_rsvp(meeting.id, &AttendeeKey::Email(&email), status.as_str())
+    .set_rsvp(
+      meeting.id,
+      &AttendeeKey::Email(&email),
+      status.as_str(),
+      state.next_id()?,
+    )
     .await?
   {
     return Ok(false);
   }
-  after_rsvp(state, service, &meeting).await?;
+  after_rsvp(state, &meeting).await?;
   Ok(true)
 }
 
-async fn after_rsvp(
-  state: &AppState,
-  service: &MeetingService,
-  meeting: &StoredMeeting,
-) -> Result<(), ApiError> {
+async fn after_rsvp(state: &AppState, meeting: &StoredMeeting) -> Result<(), ApiError> {
   let current = load_meeting(state, meeting.id).await?;
-  // The calendar shows the answers; a failure there must not lose the answer itself.
-  if let Err(error) = sync_calendar(state, service, &current).await {
-    warn!(%error, meeting_id = %meeting.id, "updating the calendar event after an answer failed");
-  }
   announce(state, &current).await
 }
 
-/// Writes the meeting's event to the calendar, if one is configured.
-pub(super) async fn sync_calendar(
-  state: &AppState,
-  service: &MeetingService,
-  meeting: &StoredMeeting,
-) -> Result<(), ApiError> {
-  let Some(calendar) = service.calendar() else {
-    return Ok(());
-  };
-  if meeting.kind != MeetingKind::Scheduled.as_str() {
-    return Ok(());
-  }
-  let _write = service.lock_calendar_event(meeting.id).await;
-  write_event(state, service, calendar.as_ref(), meeting).await
-}
-
-/// What [`resync_holidays`] did with one series.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HolidayResync {
-  /// The event has the current holidays already, or there is nothing to write (no calendar, or
-  /// the meeting is no scheduled series that skips holidays any more).
-  Current,
-  /// The event was written again with the current holidays.
-  Rewritten,
-}
-
-/// Writes the calendar event of a series that skips public holidays again when the holidays it
-/// leaves out are no longer the ones it was last written with (#1441): a new copy of the feed,
-/// other settings, the organizer's own region, or time moving the horizon on. Nothing else of
-/// the meeting changes: no new sequence, no mail (the calendar's update is enough), and an event
-/// that is current isn't written. The meeting is read under the event's lock, so a change of it
-/// that commits meanwhile is written after this, never overwritten by it.
-pub async fn resync_holidays(state: &AppState, id: MeetingId) -> Result<HolidayResync, ApiError> {
-  let Some(service) = state.maybe_meetings.as_deref() else {
-    return Ok(HolidayResync::Current);
-  };
-  let Some(calendar) = service.calendar() else {
-    return Ok(HolidayResync::Current);
-  };
-  let _write = service.lock_calendar_event(id).await;
-  let Some(meeting) = state.database.get_meeting(id).await? else {
-    return Ok(HolidayResync::Current);
-  };
-  let is_skipping_series = meeting.kind == MeetingKind::Scheduled.as_str()
-    && meeting.status == MeetingStatus::Scheduled.as_str()
-    && meeting.skips_holidays
-    && series_rule(&meeting).is_some();
-  if !is_skipping_series {
-    return Ok(HolidayResync::Current);
-  }
-  let zone = &organizer_zone(state, meeting.organizer).await?;
-  let current = calendar_holidays(state, &meeting, zone).await?;
-  let maybe_written = state.database.calendar_holidays(id).await?;
-  if maybe_written.as_deref() == Some(current.as_slice()) {
-    return Ok(HolidayResync::Current);
-  }
-  write_event(state, service, calendar.as_ref(), &meeting).await?;
-  Ok(HolidayResync::Rewritten)
-}
-
-/// Builds the meeting's event and puts it into `calendar`; the caller holds the event's lock.
-async fn write_event(
-  state: &AppState,
-  service: &MeetingService,
-  calendar: &dyn CalendarStore,
-  meeting: &StoredMeeting,
-) -> Result<(), ApiError> {
-  let brand = organizer_brand(state, meeting).await?;
-  let join_url = meeting_link(state, service, &brand, meeting).await?;
-  let event = event_for(state, service, &brand, meeting, join_url).await?;
-  let ics = ical::render_event(&event.data(), None);
-  calendar
-    .put_event(&meeting.id.to_string(), &ics)
-    .await
-    .map_err(|error| ApiError::Unavailable(format!("the calendar rejected the meeting: {error}")))?;
-  if meeting.skips_holidays && meeting.maybe_recurrence_rule.is_some() {
-    // What the holiday job compares with; failing to keep it costs one more write later.
-    if let Err(error) = state
-      .database
-      .set_calendar_holidays(meeting.id, &event.holidays)
-      .await
-    {
-      warn!(%error, meeting_id = %meeting.id, "recording the holidays of the calendar event failed");
-    }
-  }
-  Ok(())
-}
-
-/// Owned parts of an iCalendar event, so it can be built from database rows.
-struct OwnedEvent {
-  uid: String,
+/// What every invitation of a meeting carries, read from the database once per mail run: the
+/// builder (`teamcraft_client_api::calendar::invitation`) turns it into the calendar object and the
+/// mail bodies, the same one the organizer's app writes for their own mail.
+struct InvitationParts {
   meeting: StoredMeeting,
-  /// The RRULE as calendars read it ([`calendar_rule`]).
+  organizer: InvitationPerson,
+  /// The organizer's IANA zone the times are written in.
+  zone_name: String,
+  /// The RRULE in the organizer's wall clock.
   maybe_rule: Option<String>,
-  excluded_starts: Vec<OffsetDateTime>,
-  /// The starts among `excluded_starts` left out as public holidays, sorted.
-  holidays: Vec<OffsetDateTime>,
+  excluded_starts: Vec<Timestamp>,
   join_url: String,
-  organizer: EventPerson,
-  attendees: Vec<EventAttendee>,
+  options_url: String,
+  maybe_help_url: Option<String>,
+  maybe_link_color: Option<String>,
+  brand_name: String,
+  attendees: Vec<InvitationAttendee>,
 }
 
-impl OwnedEvent {
-  fn data(&self) -> EventData<'_> {
-    let status = if self.meeting.status == MeetingStatus::Cancelled.as_str() {
-      EventStatus::Cancelled
-    } else {
-      EventStatus::Confirmed
-    };
-    self.data_with_status(status)
-  }
-
-  fn data_with_status(&self, status: EventStatus) -> EventData<'_> {
-    EventData {
-      uid: &self.uid,
-      sequence: self.meeting.sequence,
-      stamp: OffsetDateTime::now_utc(),
-      summary: &self.meeting.title,
-      maybe_description: self.meeting.maybe_description.as_deref(),
-      starts_at: self.meeting.starts_at,
-      ends_at: self.meeting.ends_at,
-      maybe_recurrence_rule: self.maybe_rule.as_deref(),
+impl InvitationParts {
+  /// The whole meeting as a mail of `kind` says it, in the organizer's language.
+  fn invitation(&self, kind: MailKind) -> Result<MeetingInvitation, ApiError> {
+    Ok(MeetingInvitation {
+      method: kind.method().into(),
+      is_update: kind == MailKind::Update,
+      uid: self.meeting.uid.clone(),
+      sequence: i64::from(self.meeting.sequence),
+      stamp: Timestamp::now(),
+      title: self.meeting.title.clone(),
+      maybe_description: self.meeting.maybe_description.clone(),
+      starts_at: timestamp_of(self.meeting.starts_at)?,
+      ends_at: timestamp_of(self.meeting.ends_at)?,
+      zone: self.zone_name.clone(),
+      maybe_recurrence_rule: self.maybe_rule.clone(),
       excluded_starts: self.excluded_starts.clone(),
       maybe_recurrence_id: None,
-      status,
-      join_url: &self.join_url,
+      join_url: self.join_url.clone(),
+      // TeamCraft meetings have no code to type (docs/meetings.md).
+      maybe_meeting_code: None,
+      maybe_options_url: Some(self.options_url.clone()),
+      maybe_help_url: self.maybe_help_url.clone(),
+      maybe_link_color: self.maybe_link_color.clone(),
+      maybe_reminder: Some(jiff::SignedDuration::from_mins(INVITATION_REMINDER_MINUTES)),
       organizer: self.organizer.clone(),
       attendees: self.attendees.clone(),
-    }
+      // The organizer's language isn't known to the server yet: English.
+      language: MailLanguage::default(),
+      brand_name: self.brand_name.clone(),
+    })
   }
 }
 
-async fn event_for(
+async fn invitation_parts(
   state: &AppState,
   service: &MeetingService,
   brand: &Brand,
   meeting: &StoredMeeting,
   join_url: String,
-) -> Result<OwnedEvent, ApiError> {
+) -> Result<InvitationParts, ApiError> {
   let attendees = state.database.list_attendees(meeting.id).await?;
   let user_ids: Vec<UserId> = attendees
     .iter()
@@ -1097,7 +1191,7 @@ async fn event_for(
     .collect();
   let emails = state.database.get_user_emails(&user_ids).await?;
   let names = presented_names(state, &user_ids).await?;
-  let organizer = EventPerson {
+  let organizer = InvitationPerson {
     email: emails
       .get(&meeting.organizer)
       .cloned()
@@ -1118,8 +1212,8 @@ async fn event_for(
         .maybe_email
         .clone()
         .or_else(|| attendee.maybe_user.and_then(|user| emails.get(&user).cloned()))?;
-      Some(EventAttendee {
-        person: EventPerson {
+      Some(InvitationAttendee {
+        person: InvitationPerson {
           email,
           maybe_name: displayed_name(attendee, &names),
         },
@@ -1127,40 +1221,73 @@ async fn event_for(
       })
     })
     .collect();
-  let (maybe_rule, excluded_starts, holidays) = match &meeting.maybe_recurrence_rule {
-    Some(rule) => {
-      let zone = &organizer_zone(state, meeting.organizer).await?;
-      let mut excluded = state
-        .database
-        .cancelled_occurrences(&[meeting.id])
-        .await?
-        .remove(&meeting.id)
-        .unwrap_or_default();
-      let holidays = calendar_holidays(state, meeting, zone).await?;
-      excluded.extend(holidays.iter().copied());
-      excluded.sort_unstable();
-      excluded.dedup();
-      (
-        Some(calendar_rule(rule, meeting.starts_at, zone)),
-        excluded,
-        holidays,
-      )
-    },
-    None => (None, Vec::new(), Vec::new()),
-  };
-  Ok(OwnedEvent {
-    uid: meeting.uid.clone(),
+  let zone = organizer_zone(state, meeting.organizer).await?;
+  let (maybe_rule, excluded_starts) = series_parts(state, meeting, &zone).await?;
+  Ok(InvitationParts {
     meeting: meeting.clone(),
+    organizer,
+    zone_name: zone.iana_name().unwrap_or("UTC").to_owned(),
     maybe_rule,
     excluded_starts,
-    holidays,
     join_url,
-    organizer,
+    options_url: options_url(service, brand, meeting.id),
+    maybe_help_url: brand
+      .response
+      .links
+      .maybe_documentation
+      .clone()
+      .or_else(|| brand.response.links.maybe_support.clone())
+      .filter(|url| url.starts_with("https://")),
+    maybe_link_color: brand.response.colors.light.get("accent").cloned(),
+    brand_name: brand.display_name.clone(),
     attendees,
   })
 }
 
-/// The starts the calendar event leaves out as public holidays: from the first occurrence up to
+/// The RRULE of a series in the organizer's wall clock and the starts it leaves out (cancelled
+/// occurrences, skipped holidays); nothing for a single meeting.
+async fn series_parts(
+  state: &AppState,
+  meeting: &StoredMeeting,
+  zone: &TimeZone,
+) -> Result<(Option<String>, Vec<Timestamp>), ApiError> {
+  let Some(rule) = &meeting.maybe_recurrence_rule else {
+    return Ok((None, Vec::new()));
+  };
+  let mut excluded = state
+    .database
+    .cancelled_occurrences(&[meeting.id])
+    .await?
+    .remove(&meeting.id)
+    .unwrap_or_default();
+  let holidays = calendar_holidays(state, meeting, zone).await?;
+  excluded.extend(holidays.iter().copied());
+  excluded.sort_unstable();
+  excluded.dedup();
+  let excluded = excluded
+    .into_iter()
+    .map(timestamp_of)
+    .collect::<Result<Vec<_>, _>>()?;
+  Ok((Some(zoned_rule(rule, meeting.starts_at, zone)), excluded))
+}
+
+/// Where the organizer opens the meeting in the app ("Meeting options" of an invitation): the
+/// meeting's own address, which opens it for its members and lets nobody else in.
+fn options_url(service: &MeetingService, brand: &Brand, meeting: MeetingId) -> String {
+  let origin = brand.origin();
+  if origin.is_empty() {
+    service.join_url(&meeting.to_string())
+  } else {
+    format!("{origin}/meeting/{meeting}")
+  }
+}
+
+fn timestamp_of(time: OffsetDateTime) -> Result<Timestamp, ApiError> {
+  Timestamp::from_millisecond(unix_millis(time).0)
+    .map_err(|_| ApiError::InvalidRequest("time out of range".into()))
+}
+
+/// The starts the mailed iCalendar object leaves out as public holidays: from the first occurrence up to
 /// [`CALENDAR_HOLIDAY_HORIZON`] from now (or from the first occurrence, when that is later).
 async fn calendar_holidays(
   state: &AppState,
@@ -1184,12 +1311,40 @@ async fn calendar_holidays(
     .collect()
 }
 
+/// One occurrence a mail is about: its start in the series (`RECURRENCE-ID`) and its time now.
+#[derive(Debug, Clone, Copy)]
+struct OccurrenceMail {
+  recurrence_id: OffsetDateTime,
+  starts_at: OffsetDateTime,
+  ends_at: OffsetDateTime,
+}
+
+impl OccurrenceMail {
+  /// The occurrence at its time in the series.
+  fn in_series(meeting: &StoredMeeting, recurrence_id: OffsetDateTime) -> Self {
+    Self {
+      recurrence_id,
+      starts_at: recurrence_id,
+      ends_at: recurrence_id + (meeting.ends_at - meeting.starts_at),
+    }
+  }
+}
+
 /// Which e-mail template and iMIP method an invitation uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MailKind {
   Invitation,
   Update,
   Cancellation,
+}
+
+impl MailKind {
+  fn method(self) -> Method {
+    match self {
+      Self::Invitation | Self::Update => Method::Request,
+      Self::Cancellation => Method::Cancel,
+    }
+  }
 }
 
 /// The update of a changed meeting to `recipients` (a handover, #1720); the addresses it could not
@@ -1206,15 +1361,24 @@ pub(super) async fn send_update_mails(
 /// Sends the iMIP e-mail of `kind` to the attendees that have an address and returns the addresses
 /// it could not be sent to. Everybody gets the meeting link, the same one "Copy link" gives
 /// (docs/meetings.md, "Links").
-/// With `maybe_occurrence` the mail is about the occurrence of the series starting then.
+/// With `maybe_occurrence` the mail is about one occurrence of the series.
 async fn send_invitations(
   state: &AppState,
   service: &MeetingService,
   meeting: &StoredMeeting,
   kind: MailKind,
   recipients: &[StoredAttendee],
-  maybe_occurrence: Option<OffsetDateTime>,
+  maybe_occurrence: Option<OccurrenceMail>,
 ) -> Result<Vec<String>, ApiError> {
+  // The organizer mails these invitees from their own mail program (docs/meetings.md,
+  // "Invitations from your own mail"): no second invitation, update or cancellation from here.
+  let recipients: Vec<&StoredAttendee> = recipients
+    .iter()
+    .filter(|attendee| !attendee.is_sent_by_organizer)
+    .collect();
+  if recipients.is_empty() {
+    return Ok(Vec::new());
+  }
   let brand = organizer_brand(state, meeting).await?;
   let Some(mailer) = state
     .brand_mail
@@ -1239,11 +1403,13 @@ async fn send_invitations(
   .await?;
   let organizer_name = names.get(&meeting.organizer).cloned().unwrap_or_default();
   let join_url = meeting_link(state, service, &brand, meeting).await?;
+  let parts = invitation_parts(state, service, &brand, meeting, join_url.clone()).await?;
   let mut undelivered = Vec::new();
   // The instance's mail identity is not for bulk mail: an organizer has an hourly budget. What
   // exceeds it counts as undelivered (the invitees still see the meeting in the app).
   let mailable: Vec<&StoredAttendee> = recipients
     .iter()
+    .copied()
     .filter(|attendee| {
       attendee.maybe_email.is_some() || attendee.maybe_user.is_some_and(|user| emails.contains_key(&user))
     })
@@ -1273,32 +1439,24 @@ async fn send_invitations(
     else {
       continue;
     };
-    let texts = &state.settings.get().meeting_mail.texts;
-    let shown = match maybe_occurrence {
-      Some(starts_at) => StoredMeeting {
-        starts_at,
-        ends_at: starts_at + (meeting.ends_at - meeting.starts_at),
-        ..meeting.clone()
-      },
-      None => meeting.clone(),
-    };
-    let (subject, text, method, status) = compose(texts, &shown, kind, &organizer_name, &join_url);
-    let event = event_for(state, service, &brand, meeting, join_url.clone()).await?;
-    let mut data = event.data_with_status(status);
-    if let Some(recurrence_id) = maybe_occurrence {
-      data.starts_at = shown.starts_at;
-      data.ends_at = shown.ends_at;
-      data.maybe_recurrence_rule = None;
-      data.excluded_starts.clear();
-      data.maybe_recurrence_id = Some(recurrence_id);
+    let mut invitation = parts.invitation(kind)?;
+    if let Some(occurrence) = maybe_occurrence {
+      invitation.starts_at = timestamp_of(occurrence.starts_at)?;
+      invitation.ends_at = timestamp_of(occurrence.ends_at)?;
+      invitation.maybe_recurrence_rule = None;
+      invitation.excluded_starts.clear();
+      invitation.maybe_recurrence_id = Some(timestamp_of(occurrence.recurrence_id)?);
     }
+    let texts = &state.settings.get().meeting_mail.texts;
+    let (subject, maybe_intro) = compose(texts, &invitation, kind, &organizer_name);
     let mail = OutgoingMail {
       to_address: address.clone(),
       maybe_to_name: displayed_name(attendee, &names),
       subject,
-      text,
-      method,
-      ics: ical::render_event(&data, Some(method)),
+      text: invitation.plain_body(maybe_intro.as_deref()),
+      method: kind.method(),
+      ics: invitation.to_ics(),
+      maybe_html: Some(invitation.html_body(maybe_intro.as_deref())),
       maybe_from_name: None,
       maybe_from_address: None,
     }
@@ -1434,50 +1592,37 @@ pub(super) async fn organizer_fingerprint(
   ))
 }
 
-/// Subject, text, iMIP method and event status of a mail from the configured templates.
+/// Subject and opening text of a mail: an admin's own template filled in, else the builder's
+/// built-in text in the organizer's language (`None` for the opening text).
 fn compose(
   texts: &MailTexts,
-  meeting: &StoredMeeting,
+  invitation: &MeetingInvitation,
   kind: MailKind,
   organizer_name: &str,
-  join_url: &str,
-) -> (String, String, Method, EventStatus) {
-  let (subject, body, method, status) = match kind {
-    MailKind::Invitation => (
-      &texts.invitation_subject,
-      &texts.invitation_body,
-      Method::Request,
-      EventStatus::Confirmed,
-    ),
-    MailKind::Update => (
-      &texts.update_subject,
-      &texts.update_body,
-      Method::Request,
-      EventStatus::Confirmed,
-    ),
-    MailKind::Cancellation => (
-      &texts.cancellation_subject,
-      &texts.cancellation_body,
-      Method::Cancel,
-      EventStatus::Cancelled,
-    ),
+) -> (String, Option<String>) {
+  let own = texts.own();
+  let (maybe_subject, maybe_body) = match kind {
+    MailKind::Invitation => (own.invitation_subject, own.invitation_body),
+    MailKind::Update => (own.update_subject, own.update_body),
+    MailKind::Cancellation => (own.cancellation_subject, own.cancellation_body),
   };
-  let start = format_human(meeting.starts_at);
-  let end = format_human(meeting.ends_at);
-  let description = meeting
+  let start = invitation.instant(invitation.starts_at);
+  let end = invitation.instant(invitation.ends_at);
+  let description = invitation
     .maybe_description
     .as_deref()
     .map(|text| format!("{text}\n"))
     .unwrap_or_default();
   let values = [
-    ("title", meeting.title.as_str()),
+    ("title", invitation.title.as_str()),
     ("organizer", organizer_name),
     ("start", start.as_str()),
     ("end", end.as_str()),
     ("description", description.as_str()),
-    ("join_url", join_url),
+    ("join_url", invitation.join_url.as_str()),
   ];
-  (fill(subject, &values), fill(body, &values), method, status)
+  let subject = maybe_subject.map_or_else(|| invitation.subject(), |template| fill(template, &values));
+  (subject, maybe_body.map(|template| fill(template, &values)))
 }
 
 /// Replaces `{name}` placeholders in a single pass, so substituted values are never expanded again.
@@ -1508,37 +1653,58 @@ fn fill(template: &str, values: &[(&str, &str)]) -> String {
   out
 }
 
-/// `2030-01-01 09:00 UTC`.
-fn format_human(time: OffsetDateTime) -> String {
-  let utc = time.to_offset(time::UtcOffset::UTC);
-  format!(
-    "{:04}-{:02}-{:02} {:02}:{:02} UTC",
-    utc.year(),
-    u8::from(utc.month()),
-    utc.day(),
-    utc.hour(),
-    utc.minute()
-  )
-}
-
 /// Turns the invitee list of a request into attendee rows: users are looked up, external people are
 /// identified by their lower-cased e-mail address; duplicates and the organizer are dropped.
+/// A request's invitees as stored: people by name, and the invited space.
+struct ResolvedInvitees {
+  attendees: Vec<NewAttendee>,
+  maybe_space: Option<SpaceId>,
+}
+
+/// Checks and resolves the invitees. "Everyone in Space A" (at most one space) needs an organizer
+/// who is a member of the space and not a guest (docs/calendar.md §6.2); next to it anybody may be
+/// named or invited by address, as in any meeting: it has a chat of its own.
 async fn resolve_invitees(
   state: &AppState,
   organizer: UserId,
   invitees: &[MeetingInvitee],
-) -> Result<Vec<NewAttendee>, ApiError> {
+) -> Result<ResolvedInvitees, ApiError> {
   let max_invitees = state.settings.get().meeting_mail.max_invitees;
   if invitees.len() > max_invitees {
     return Err(ApiError::InvalidRequest(format!(
       "at most {max_invitees} invitees"
     )));
   }
+  let spaces: Vec<SpaceId> = invitees
+    .iter()
+    .filter_map(|invitee| match invitee {
+      MeetingInvitee::SpaceMembers { space_id } => Some(*space_id),
+      _ => None,
+    })
+    .collect::<HashSet<_>>()
+    .into_iter()
+    .collect();
+  let maybe_space = match spaces.as_slice() {
+    [] => None,
+    [space] => Some(*space),
+    _ => {
+      return Err(ApiError::InvalidRequest(
+        "a meeting invites at most one space".into(),
+      ));
+    },
+  };
+  if let Some(space) = maybe_space
+    && !is_space_member(state, space, organizer).await?
+  {
+    return Err(ApiError::Forbidden(
+      "only a member of the space who isn't a guest invites everyone in it".into(),
+    ));
+  }
   let user_ids: Vec<UserId> = invitees
     .iter()
     .filter_map(|invitee| match invitee {
       MeetingInvitee::User { user_id } => Some(*user_id),
-      MeetingInvitee::External { .. } => None,
+      _ => None,
     })
     .collect();
   let users: HashMap<UserId, _> = state
@@ -1565,10 +1731,15 @@ async fn resolve_invitees(
             maybe_user: Some(*user_id),
             maybe_email: None,
             maybe_name: Some(user.display_name.clone()),
+            is_sent_by_organizer: false,
           });
         }
       },
-      MeetingInvitee::External { email, maybe_name } => {
+      MeetingInvitee::External {
+        email,
+        maybe_name,
+        is_sent_by_organizer,
+      } => {
         let email = validated_email(email)?;
         // External invitees get a guest session: the guest rules apply to them as well.
         super::invites::check_guest_domain(state, &email)?;
@@ -1582,12 +1753,53 @@ async fn resolve_invitees(
             maybe_user: None,
             maybe_email: Some(email),
             maybe_name,
+            is_sent_by_organizer: *is_sent_by_organizer,
           });
         }
       },
+      MeetingInvitee::SpaceMembers { .. } => {},
+      MeetingInvitee::Unknown => {
+        return Err(ApiError::InvalidRequest("unknown invitee kind".into()));
+      },
     }
   }
-  Ok(attendees)
+  Ok(ResolvedInvitees {
+    attendees,
+    maybe_space,
+  })
+}
+
+/// Whether the user is a member of the space who isn't a guest.
+async fn is_space_member(state: &AppState, space: SpaceId, user: UserId) -> Result<bool, ApiError> {
+  Ok(matches!(
+    state.database.space_role(space, user).await?,
+    Some(SpaceRole::Member | SpaceRole::SpaceAdmin)
+  ))
+}
+
+/// Whom a mail about the meeting goes to: the invitees by name, and the invited space's members
+/// who asked for space-wide meetings by mail (`space_meeting_notifies`, default off).
+async fn mail_recipients(state: &AppState, meeting: &StoredMeeting) -> Result<Vec<StoredAttendee>, ApiError> {
+  let mut recipients: Vec<StoredAttendee> = state
+    .database
+    .list_attendees(meeting.id)
+    .await?
+    .into_iter()
+    .filter(|attendee| !attendee.is_from_space)
+    .collect();
+  for user in state.database.space_meeting_mail_recipients(meeting).await? {
+    recipients.push(StoredAttendee {
+      id: state.next_id()?,
+      meeting: meeting.id,
+      maybe_user: Some(user),
+      maybe_email: None,
+      maybe_name: None,
+      rsvp: RsvpStatus::NeedsAction.as_str().to_owned(),
+      is_from_space: true,
+      is_sent_by_organizer: false,
+    });
+  }
+  Ok(recipients)
 }
 
 /// A conservative address check: one `@`, a dotted domain, no whitespace, quotes, angle brackets or
@@ -1614,7 +1826,7 @@ fn validated_email(raw: &str) -> Result<String, ApiError> {
 }
 
 /// The stored RRULE of a valid recurrence of a series starting at `starts_at`. `BYDAY` names the
-/// organizer's days ([`calendar_rule`] turns them into the calendar's).
+/// organizer's days ([`zoned_rule`] writes them next to the zoned start).
 fn recurrence_rule(recurrence: &MeetingRecurrence, starts_at: OffsetDateTime) -> Result<String, ApiError> {
   if matches!(recurrence.frequency, RecurrenceFrequency::Unknown(_)) {
     return Err(ApiError::InvalidRequest("unknown recurrence frequency".into()));
@@ -1651,93 +1863,37 @@ fn recurrence_rule(recurrence: &MeetingRecurrence, starts_at: OffsetDateTime) ->
       ));
     }
   }
-  Ok(render_rule(recurrence))
+  stored_rule(recurrence, starts_at)
 }
 
-/// RRULE text of a recurrence that was validated.
-fn render_rule(recurrence: &MeetingRecurrence) -> String {
-  let freq = match recurrence.frequency {
-    RecurrenceFrequency::Daily => "DAILY",
-    RecurrenceFrequency::Weekly => "WEEKLY",
-    RecurrenceFrequency::Monthly | RecurrenceFrequency::Unknown(_) => "MONTHLY",
-  };
-  let mut rule = format!("FREQ={freq};INTERVAL={}", recurrence.interval);
-  let mut days: Vec<u32> = recurrence.weekdays.iter().filter_map(weekday_index).collect();
-  days.sort_unstable();
-  days.dedup();
-  if !days.is_empty() {
-    let codes: Vec<&str> = days.iter().map(|day| BYDAY_CODES[*day as usize]).collect();
-    rule.push_str(&format!(";BYDAY={}", codes.join(",")));
-  }
-  if let Some(count) = recurrence.maybe_count {
-    rule.push_str(&format!(";COUNT={count}"));
-  }
-  if let Some(until) = recurrence.maybe_until.and_then(offset_date_time) {
-    rule.push_str(&format!(";UNTIL={}", format_rule_time(until)));
-  }
-  rule
+/// The RRULE text kept with the meeting, written by the calendar's recurrence engine
+/// (`teamcraft_client_api::calendar::rrule`, one implementation for the apps and the server).
+fn stored_rule(recurrence: &MeetingRecurrence, starts_at: OffsetDateTime) -> Result<String, ApiError> {
+  let first = utc_datetime(starts_at)?;
+  RecurrenceRule::from_meeting(recurrence, first)
+    .map(|rule| rule.to_ical())
+    .ok_or_else(|| ApiError::InvalidRequest("unknown recurrence frequency".into()))
 }
 
-/// The stored rule as a calendar reads it next to a UTC `DTSTART`: its `BYDAY` days are the
-/// organizer's, so when the first occurrence falls on another day in UTC (a meeting at 00:30 in
-/// Berlin is the evening before in UTC) the days move with it.
-fn calendar_rule(rule: &str, first_start: OffsetDateTime, zone: &TimeZone) -> String {
-  let Some(mut recurrence) = parse_recurrence_rule(rule) else {
+/// The stored rule as a calendar reads it next to a `DTSTART` in the organizer's zone: its
+/// `BYDAY` days are the organizer's already, a monthly day is the organizer's day of the first
+/// meeting, and the time stays on the organizer's wall clock across a daylight-saving change.
+fn zoned_rule(rule: &str, first_start: OffsetDateTime, zone: &TimeZone) -> String {
+  let Some(recurrence) = parse_recurrence_rule(rule) else {
     return rule.to_owned();
   };
-  let start_ms = unix_millis(first_start).0;
-  let Ok(start) = Timestamp::from_millisecond(start_ms) else {
+  let Ok(start) = Timestamp::from_millisecond(unix_millis(first_start).0) else {
     return rule.to_owned();
   };
-  let (local, utc) = (
-    zone.to_datetime(start).date(),
-    TimeZone::UTC.to_datetime(start).date(),
-  );
-  let Ok(shift) = local.until(utc).map(|span| i64::from(span.get_days())) else {
-    return rule.to_owned();
-  };
-  if shift == 0 || recurrence.weekdays.is_empty() {
-    return rule.to_owned();
-  }
-  recurrence.weekdays = recurrence
-    .weekdays
-    .iter()
-    .filter_map(weekday_index)
-    .map(|day| weekday_at(i64::from(day) + shift))
-    .collect();
-  render_rule(&recurrence)
+  RecurrenceRule::from_meeting(&recurrence, zone.to_datetime(start))
+    .map_or_else(|| rule.to_owned(), |written| written.to_ical())
 }
 
-fn weekday_at(index: i64) -> Weekday {
-  match index.rem_euclid(7) {
-    0 => Weekday::Monday,
-    1 => Weekday::Tuesday,
-    2 => Weekday::Wednesday,
-    3 => Weekday::Thursday,
-    4 => Weekday::Friday,
-    5 => Weekday::Saturday,
-    _ => Weekday::Sunday,
-  }
-}
-
-/// `UNTIL` value: UTC, whole seconds (`20301231T225959Z`).
-fn format_rule_time(time: OffsetDateTime) -> String {
-  let utc = time.to_offset(time::UtcOffset::UTC);
-  format!(
-    "{:04}{:02}{:02}T{:02}{:02}{:02}Z",
-    utc.year(),
-    u8::from(utc.month()),
-    utc.day(),
-    utc.hour(),
-    utc.minute(),
-    utc.second()
-  )
-}
-
-fn parse_rule_time(value: &str) -> Option<UnixMillis> {
-  let format = time::macros::format_description!("[year][month][day]T[hour][minute][second]Z");
-  let time = PrimitiveDateTime::parse(value, &format).ok()?.assume_utc();
-  Some(unix_millis(time))
+/// The wall clock of `time` in UTC.
+fn utc_datetime(time: OffsetDateTime) -> Result<jiff::civil::DateTime, ApiError> {
+  Timestamp::from_millisecond(unix_millis(time).0)
+    .map(|instant| TimeZone::UTC.to_datetime(instant))
+    .map_err(|_| ApiError::InvalidRequest("time out of range".into()))
 }
 
 fn validated_description(maybe_text: Option<&str>) -> Result<Option<String>, ApiError> {
@@ -1937,6 +2093,18 @@ async fn respond_with_link(
     is_occurrence_holiday: false,
     can_host_lobby: false,
     co_host_user_ids,
+    maybe_invited_space: meeting.maybe_invited_space,
+    maybe_space_answers: state
+      .database
+      .space_answers(meeting)
+      .await?
+      .map(|answers| SpaceAnswerCounts {
+        members: count(answers.members),
+        accepted: count(answers.accepted),
+        tentative: count(answers.tentative),
+        declined: count(answers.declined),
+      }),
+    maybe_occurrence_of: None,
     attendees: attendees
       .iter()
       .map(|attendee| attendee_response(attendee, &names))
@@ -1945,12 +2113,17 @@ async fn respond_with_link(
   })
 }
 
+fn count(value: i64) -> u32 {
+  u32::try_from(value.max(0)).unwrap_or(u32::MAX)
+}
+
 fn attendee_response(attendee: &StoredAttendee, names: &HashMap<UserId, String>) -> MeetingAttendeeResponse {
   MeetingAttendeeResponse {
     maybe_user_id: attendee.maybe_user,
     maybe_email: attendee.maybe_email.clone(),
     maybe_name: displayed_name(attendee, names),
     rsvp: RsvpStatus::from(attendee.rsvp.clone()),
+    is_sent_by_organizer: attendee.is_sent_by_organizer,
   }
 }
 
@@ -1964,44 +2137,9 @@ fn displayed_name(attendee: &StoredAttendee, names: &HashMap<UserId, String>) ->
 }
 
 /// Reads back the rule `recurrence_rule` wrote.
+/// The meeting form of a stored rule; `None` for a rule a meeting can't hold.
 fn parse_recurrence_rule(rule: &str) -> Option<MeetingRecurrence> {
-  let mut frequency = None;
-  let mut interval = 1;
-  let mut weekdays = Vec::new();
-  let mut maybe_count = None;
-  let mut maybe_until = None;
-  for part in rule.split(';') {
-    let (key, value) = part.split_once('=')?;
-    match key {
-      "FREQ" => {
-        frequency = Some(match value {
-          "DAILY" => RecurrenceFrequency::Daily,
-          "WEEKLY" => RecurrenceFrequency::Weekly,
-          "MONTHLY" => RecurrenceFrequency::Monthly,
-          _ => return None,
-        })
-      },
-      "INTERVAL" => interval = value.parse().ok()?,
-      "COUNT" => maybe_count = Some(value.parse().ok()?),
-      "UNTIL" => maybe_until = Some(parse_rule_time(value)?),
-      "BYDAY" => {
-        for code in value.split(',') {
-          let index = BYDAY_CODES.iter().position(|known| *known == code)?;
-          weekdays.push(weekday_at(i64::try_from(index).ok()?));
-        }
-      },
-      _ => {},
-    }
-  }
-  Some(MeetingRecurrence {
-    frequency: frequency?,
-    interval,
-    weekdays,
-    maybe_count,
-    maybe_until,
-    // Not part of the rule: the meeting's own column.
-    skips_holidays: false,
-  })
+  RecurrenceRule::parse(rule).ok()?.to_meeting()
 }
 
 #[cfg(test)]
@@ -2041,6 +2179,8 @@ mod tests {
   }
 
   mod recurrence {
+    use teamcraft_proto::Weekday;
+
     use super::*;
 
     #[test]
@@ -2073,10 +2213,7 @@ mod tests {
         ..series(RecurrenceFrequency::Daily, 1)
       };
       let rule = recurrence_rule(&work_days, start()).unwrap();
-      assert_eq!(
-        rule,
-        "FREQ=DAILY;INTERVAL=1;BYDAY=MO,TU,WE,TH,FR;UNTIL=20301231T235959Z"
-      );
+      assert_eq!(rule, "FREQ=DAILY;UNTIL=20301231T235959Z;BYDAY=MO,TU,WE,TH,FR");
       let parsed = parse_recurrence_rule(&rule).unwrap();
       assert_eq!(parsed.weekdays.first(), Some(&Weekday::Monday));
       assert_eq!(parsed.weekdays.len(), 5);
@@ -2130,16 +2267,17 @@ mod tests {
     }
 
     #[test]
-    fn calendars_get_the_utc_days_of_an_early_morning_series() {
+    fn calendars_get_the_organizers_days_next_to_a_zoned_start() {
       let zone = time_zone::named("Europe/Berlin").unwrap();
-      // Monday 2030-01-07 00:30 in Berlin is Sunday 23:30 UTC.
+      // Monday 2030-01-07 00:30 in Berlin is Sunday 23:30 UTC; the invitation starts in Berlin.
       let first = OffsetDateTime::from_unix_timestamp(1_893_972_600).unwrap();
       let rule = "FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,FR";
+      assert_eq!(zoned_rule(rule, first, &zone), "FREQ=WEEKLY;BYDAY=MO,FR");
+      // A monthly series is on the organizer's day of its first meeting (Monday the 7th).
       assert_eq!(
-        calendar_rule(rule, first, &zone),
-        "FREQ=WEEKLY;INTERVAL=1;BYDAY=TH,SU"
+        zoned_rule("FREQ=MONTHLY;INTERVAL=1", first, &zone),
+        "FREQ=MONTHLY;BYMONTHDAY=7"
       );
-      assert_eq!(calendar_rule(rule, first, &TimeZone::UTC), rule);
     }
 
     fn series(frequency: RecurrenceFrequency, interval: u32) -> MeetingRecurrence {
@@ -2171,9 +2309,96 @@ mod tests {
     }
 
     #[test]
-    fn times_are_shown_in_utc() {
-      let time = OffsetDateTime::from_unix_timestamp(1_893_488_400).unwrap();
-      assert_eq!(format_human(time), "2030-01-01 09:00 UTC");
+    fn unchanged_templates_give_the_organizers_language_and_own_ones_win() {
+      let mut invitation = mail_invitation();
+      invitation.language = MailLanguage::De;
+      let defaults = MailTexts::default();
+      assert_eq!(
+        compose(&defaults, &invitation, MailKind::Invitation, "Olive"),
+        ("Einladung: Review".to_owned(), None)
+      );
+      invitation.is_update = true;
+      let (subject, intro) = compose(&defaults, &invitation, MailKind::Update, "Olive");
+      assert_eq!(subject, "Aktualisierte Einladung: Review");
+      assert_eq!(intro, None, "the builder writes the status line");
+      let own = MailTexts {
+        update_subject: "Neu: {title}".into(),
+        update_body: "{organizer}: {start} bis {end}".into(),
+        ..MailTexts::default()
+      };
+      assert_eq!(
+        compose(&own, &invitation, MailKind::Update, "Olive"),
+        (
+          "Neu: Review".to_owned(),
+          Some(
+            "Olive: Freitag, 4. Dezember 2026, 03:00 (Europe/Berlin) bis Freitag, 4. Dezember 2026, \
+             03:30 (Europe/Berlin)"
+              .to_owned()
+          )
+        )
+      );
+    }
+
+    #[test]
+    fn the_defaults_of_earlier_versions_count_as_unchanged() {
+      let legacy = MailTexts {
+        invitation_body: "{organizer} invites you to \"{title}\".\n\nStart: {start}\nEnd: {end}\n".into(),
+        update_subject: "Updated: {title}".into(),
+        ..MailTexts::default()
+      };
+      let invitation = mail_invitation();
+      assert_eq!(
+        compose(&legacy, &invitation, MailKind::Invitation, "Olive"),
+        ("Invitation: Review".to_owned(), None)
+      );
+      let updated = MeetingInvitation {
+        is_update: true,
+        ..invitation.clone()
+      };
+      assert_eq!(
+        compose(&legacy, &updated, MailKind::Update, "Olive").0,
+        "Updated invitation: Review"
+      );
+      let empty = MailTexts {
+        cancellation_body: String::new(),
+        ..MailTexts::default()
+      };
+      assert_eq!(
+        compose(&empty, &invitation, MailKind::Cancellation, "Olive").1,
+        Some(String::new()),
+        "an emptied text leaves the opening out"
+      );
+    }
+
+    fn mail_invitation() -> MeetingInvitation {
+      MeetingInvitation {
+        method: teamcraft_client_api::calendar::invitation::InvitationMethod::Request,
+        is_update: false,
+        uid: "1@example.com".into(),
+        sequence: 0,
+        stamp: "2026-12-01T00:00:00Z".parse().unwrap(),
+        title: "Review".into(),
+        maybe_description: None,
+        starts_at: "2026-12-04T02:00:00Z".parse().unwrap(),
+        ends_at: "2026-12-04T02:30:00Z".parse().unwrap(),
+        zone: "Europe/Berlin".into(),
+        maybe_recurrence_rule: None,
+        excluded_starts: Vec::new(),
+        maybe_recurrence_id: None,
+        join_url: "https://chat.example.com/meeting/t".into(),
+        maybe_meeting_code: None,
+        maybe_options_url: None,
+        maybe_help_url: None,
+        maybe_link_color: None,
+        maybe_reminder: None,
+        organizer: InvitationPerson {
+          email: "olive@example.com".into(),
+          maybe_name: Some("Olive".into()),
+        },
+        attendees: Vec::new(),
+        language: MailLanguage::En,
+        brand_name: "TeamCraft".into(),
+      }
     }
   }
 

@@ -254,9 +254,6 @@ async fn after_handover(state: &AppState, before: &StoredMeeting) {
   if meeting.kind != MeetingKind::Scheduled.as_str() {
     return;
   }
-  if let Err(error) = meetings::sync_calendar(state, service, &meeting).await {
-    warn!(%error, meeting_id = %meeting.id, "writing the handed-over meeting's calendar event failed");
-  }
   match state.database.list_attendees(meeting.id).await {
     Ok(attendees) => {
       if let Err(error) = meetings::send_update_mails(state, service, &meeting, &attendees).await {

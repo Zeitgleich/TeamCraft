@@ -2079,7 +2079,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d045de693cb712d0b22c6a64be5b953f67b3ce00ab5ad3dd5d8b441886ab8e1a"
 dependencies = [
  "quote",
- "syn 2.0.119",
+ "syn 3.0.9",
 ]
 
 [[package]]
@@ -8832,13 +8832,13 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "rusty-s3"
-version = "0.11.0"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1af5b74b316ee483ae486bd3cb206c8caa5dbb3cf0eab7269a868ae43aeece03"
+checksum = "7c091b4ca9c4d51c1a959fa746cc74f5a612a2242070a4ae7b14e22b04c71f8c"
 dependencies = [
  "aws-lc-rs",
  "instant-xml",
- "jiff 0.2.38",
+ "jiff 1.0.1",
  "percent-encoding",
  "url",
  "zeroize",
@@ -11018,19 +11018,18 @@ name = "teamcraft-bot-runtime"
 version = "1.0.48"
 dependencies = [
  "base64 0.23.1",
- "fluent-bundle",
  "rand_core 0.6.4",
  "secrecy",
  "serde",
  "teamcraft-core",
  "teamcraft-crypto",
  "teamcraft-media",
+ "teamcraft-ops",
  "teamcraft-proto",
  "teamcraft-sfu",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
- "unic-langid",
  "wtransport",
 ]
 
@@ -11068,6 +11067,8 @@ version = "1.0.48"
 dependencies = [
  "base64 0.23.1",
  "emojis",
+ "fluent-bundle",
+ "jiff 1.0.1",
  "js-sys",
  "oauth2",
  "psl",
@@ -11081,6 +11082,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "tracing-subscriber",
+ "unic-langid",
  "url",
  "yrs",
  "zeroize",
@@ -11097,6 +11099,7 @@ dependencies = [
  "http",
  "hyper-util",
  "image",
+ "jiff 1.0.1",
  "js-sys",
  "keyring",
  "openmls_memory_storage",
@@ -11466,12 +11469,14 @@ name = "teamcraft-ops"
 version = "1.0.48"
 dependencies = [
  "axum",
+ "fluent-bundle",
  "prometheus",
  "reqwest",
  "socket2",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "unic-langid",
 ]
 
 [[package]]
@@ -11523,6 +11528,7 @@ dependencies = [
  "jsonwebtoken",
  "lettre",
  "p256",
+ "quick-xml 0.42.0",
  "rand_core 0.6.4",
  "reqwest",
  "rustix 1.1.6",
@@ -11596,6 +11602,7 @@ dependencies = [
  "futures-channel",
  "futures-util",
  "getrandom 0.2.17",
+ "jiff 1.0.1",
  "js-sys",
  "leptos",
  "oauth2",
@@ -13266,8 +13273,6 @@ dependencies = [
 [[package]]
 name = "wasm_split_cli_support"
 version = "0.2.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0d301082e27eb836f18aae1d1c643f5aded266d2ba746ab51e4b396cadade9ff"
 dependencies = [
  "eyre",
  "fixedbitset",

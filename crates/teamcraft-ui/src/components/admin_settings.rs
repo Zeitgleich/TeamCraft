@@ -215,6 +215,7 @@ const SERVER_RULES: &[FieldDef] = &[
   optional_amount("remove_deactivated_after_days", 1, 3_650, DAYS),
   amount("admin_join_request_days", 1, 90, DAYS),
   flag("one_to_one_call_ends_for_both"),
+  amount("guest_reconnect_secs", 30, 86_400, SECONDS),
 ];
 const TOKEN_BINDING: &[FieldDef] = &[
   FieldDef {
@@ -510,6 +511,104 @@ const LIMITS: &[FieldDef] = &[
     ),
     MEGABYTES,
     "settings-error-motion-bytes",
+  ),
+  ranged(
+    "max_personal_calendars",
+    1,
+    (1, 100),
+    ENTRIES,
+    "settings-error-personal-calendars",
+  ),
+  ranged(
+    "max_team_calendars_per_space",
+    1,
+    (0, 1000),
+    ENTRIES,
+    "settings-error-team-calendars",
+  ),
+  ranged(
+    "max_workspace_calendars",
+    1,
+    (0, 1000),
+    ENTRIES,
+    "settings-error-workspace-calendars",
+  ),
+  ranged(
+    "max_events_per_calendar",
+    1,
+    (100, 1_000_000),
+    ENTRIES,
+    "settings-error-calendar-events",
+  ),
+  ranged(
+    "max_calendar_payload_bytes",
+    KIB,
+    (KIB, MIB),
+    KILOBYTES,
+    "settings-error-calendar-payload",
+  ),
+  ranged(
+    "calendar_tombstone_retention_days",
+    1,
+    (1, 3650),
+    DAYS,
+    "settings-error-calendar-tombstones",
+  ),
+  ranged(
+    "max_busy_sources_per_user",
+    1,
+    (1, 1_000),
+    ENTRIES,
+    "settings-error-busy-sources",
+  ),
+  ranged(
+    "max_busy_records_per_user",
+    1,
+    (100, 1_000_000),
+    ENTRIES,
+    "settings-error-busy-records",
+  ),
+  ranged(
+    "max_email_reminders_per_user",
+    1,
+    (10, 100_000),
+    ENTRIES,
+    "settings-error-email-reminders",
+  ),
+  ranged(
+    "max_busy_record_dates",
+    1,
+    (10, 10_000),
+    ENTRIES,
+    "settings-error-busy-dates",
+  ),
+  ranged(
+    "max_free_busy_users",
+    1,
+    (1, 500),
+    ENTRIES,
+    "settings-error-free-busy-users",
+  ),
+  ranged(
+    "max_free_busy_range_days",
+    1,
+    (1, 366),
+    DAYS,
+    "settings-error-free-busy-days",
+  ),
+  ranged(
+    "max_calendar_access_per_user",
+    1,
+    (1, 200),
+    ENTRIES,
+    "settings-error-calendar-access",
+  ),
+  ranged(
+    "max_calendars_per_access",
+    1,
+    (1, 500),
+    ENTRIES,
+    "settings-error-calendars-per-access",
   ),
 ];
 const INTEGRATION: &[FieldDef] = &[
@@ -1326,6 +1425,7 @@ mod tests {
       ("default_spaces", "12, 13"),
       ("default_channels", "abc"),
       ("admin_join_request_days", "7"),
+      ("guest_reconnect_secs", "600"),
     ]);
     assert_eq!(
       check(&kind("server_rules"), &ids).err(),
@@ -1340,6 +1440,7 @@ mod tests {
       ("default_spaces", "12\n13"),
       ("default_channels", ""),
       ("admin_join_request_days", "7"),
+      ("guest_reconnect_secs", "600"),
     ]);
     let Ok(RuntimeSettingsSection::ServerRules(rules)) = check(&kind("server_rules"), &rules) else {
       panic!("valid");
@@ -1354,6 +1455,7 @@ mod tests {
       ("invites_require_verified_email", "true"),
       ("remove_deactivated_after_days", ""),
       ("admin_join_request_days", "7"),
+      ("guest_reconnect_secs", "600"),
     ]);
     let Ok(RuntimeSettingsSection::ServerRules(rules)) = check(&kind("server_rules"), &empty) else {
       panic!("valid");
@@ -1363,6 +1465,7 @@ mod tests {
       ("invites_require_verified_email", "true"),
       ("remove_deactivated_after_days", "90"),
       ("admin_join_request_days", "7"),
+      ("guest_reconnect_secs", "600"),
     ]);
     let Ok(RuntimeSettingsSection::ServerRules(rules)) = check(&kind("server_rules"), &set) else {
       panic!("valid");
@@ -1372,6 +1475,7 @@ mod tests {
       ("invites_require_verified_email", "true"),
       ("remove_deactivated_after_days", "-1"),
       ("admin_join_request_days", "7"),
+      ("guest_reconnect_secs", "600"),
     ]);
     assert_eq!(
       check(&kind("server_rules"), &wrong).err(),
@@ -1385,6 +1489,7 @@ mod tests {
     let set = typed(&[
       ("invites_require_verified_email", "true"),
       ("admin_join_request_days", "14"),
+      ("guest_reconnect_secs", "600"),
     ]);
     let Ok(RuntimeSettingsSection::ServerRules(rules)) = check(&kind("server_rules"), &set) else {
       panic!("valid");
@@ -1393,6 +1498,7 @@ mod tests {
     let empty = typed(&[
       ("invites_require_verified_email", "true"),
       ("admin_join_request_days", ""),
+      ("guest_reconnect_secs", "600"),
     ]);
     assert!(check(&kind("server_rules"), &empty).is_err());
   }

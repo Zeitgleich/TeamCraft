@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE meeting_attendees SET sent_by_organizer = true WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "46b317f782af773c51f6fc46675aa96ee0ddffcd6ad3954875952be500e356ab"
+}

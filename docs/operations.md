@@ -182,8 +182,8 @@ its whole output against an allow-list. **No user, conversation or device IDs, n
 no error texts.**
 
 - `route_class`, server: `admin`, `attachments`, `auth`, `calls`, `conversations`, `devices`, `e2ee`,
-  `gateway`, `health`, `internal`, `meetings`, `messages`, `other`, `public`, `spaces`, `sync`, `users`,
-  `web` (everything outside `/api/`). Bridge: `health`, `hooks`, `ingest`, `other`.
+  `gateway`, `health`, `internal`, `meetings` (meetings and calendars), `messages`, `other`, `public`,
+  `spaces`, `sync`, `users`, `web` (everything outside `/api/`). Bridge: `health`, `hooks`, `ingest`, `other`.
 - `status`: `1xx` (WebSocket upgrades), `2xx`, `3xx`, `4xx` without 429, `429`, `5xx`.
 - `provider`: `apns`, `fcm`, `unifiedpush`, `webpush`.
 - `transport`, SFU: `quic`, `fallback` (the WebSocket fallback). `family`: `ipv4`, `ipv6`; an
@@ -195,7 +195,7 @@ no error texts.**
   probes, "Health and alerts").
 - `check`: the checks of "Health and alerts" below. `state` of a check: `ok`, `failing`, `alert`,
   `no_data`, `not_configured`; the values come from the last evaluation (every 30 seconds).
-- `job`: `database_check`, `email_digest`, `guest_expiry`, `holiday_resync`, `key_package_pruning`,
+- `job`: `database_check`, `email_digest`, `email_reminders`, `guest_expiry`, `key_package_pruning`,
   `meeting_notices`, `oidc_sync`, `partition_maintenance`, `retention`, `scheduled_messages`,
   `urgent_scheduler`.
 
@@ -258,7 +258,6 @@ nothing from any conversation, no addresses, no error texts.
 | `secret_expiry`         | a secret whose expiry the server can read expires within the limit (14 days)                                                                             | with FCM sent directly, or the sync   |
 | `disk_space`            | the fullest of `[health] disk_paths` and the deployment's report is fuller than the limit (85 %)                                                         | `disk_paths` (default `/`), see below |
 | `holiday_feed`          | the holiday feed's copy is older than `holidays.feed_max_age_secs` (7 days), or no fetch worked yet                                                      | with `holidays.feed_url` (console)    |
-| `holiday_resync`        | the job that writes calendar events again when holidays change missed three weekly runs (docs/meetings.md, "Holidays")                                   | with `[meetings]`                     |
 
 **When a failure becomes an alert.** A background task evaluates the checks every
 `[health] check_interval_secs` (30). It reads what the server keeps anyway (breakers, push results,
@@ -1537,8 +1536,8 @@ The `[push.apns]` block is only rendered when `apns_key` is a secret.
 | FCM service account key               | `[push.fcm] service_account`               | create a new key in Firebase, switch, then delete the old one; no gap             |
 | OIDC server client secret             | `[oidc.sync] client_secret`                | rotate in the identity provider, then restart the server                          |
 | Database password, S3 keys            | `[database]`, `[storage]`                  | change at the provider, then in the configuration, then restart                   |
-| SMTP and CalDAV passwords             | Administration → Mail / Calendar / Brands  | change at the provider, then enter the new one in the console; no restart         |
-| Settings key                          | `[secrets] key` or `key_path`              | a new key makes the stored SMTP and CalDAV passwords unreadable: enter them again |
+| SMTP passwords                        | Administration → Mail / Brands             | change at the provider, then enter the new one in the console; no restart         |
+| Settings key                          | `[secrets] key` or `key_path`              | a new key makes the stored SMTP passwords unreadable: enter them again              |
 
 Prefer environment variables or files for secrets (`TEAMCRAFT_...`), not the TOML file; never commit
 them.

@@ -75,8 +75,9 @@ impl Database {
     Ok(meetings)
   }
 
-  /// Everybody the meeting's notices are for: its organizer and the invited users who haven't
-  /// declined. External invitees have no account to notify; deactivated accounts get nothing.
+  /// Everybody the meeting's notices are for: its organizer, the invited users and the invited
+  /// space's members who aren't guests (as they are now: at each occurrence), unless they declined.
+  /// External invitees have no account to notify; deactivated accounts get nothing.
   pub async fn meeting_notice_recipients(
     &self,
     meeting: MeetingId,
@@ -86,7 +87,13 @@ impl Database {
          FROM (SELECT organizer_user_id AS user_id FROM meetings WHERE id = $1
                UNION
                SELECT user_id FROM meeting_attendees
-               WHERE meeting_id = $1 AND user_id IS NOT NULL AND rsvp <> 'declined') invited
+               WHERE meeting_id = $1 AND user_id IS NOT NULL AND rsvp <> 'declined' AND NOT is_from_space
+               UNION
+               SELECT sm.user_id FROM meetings m
+               JOIN space_members sm ON sm.space_id = m.invited_space_id AND sm.role <> 'guest'
+               WHERE m.id = $1
+                 AND NOT EXISTS (SELECT 1 FROM meeting_attendees d
+                                 WHERE d.meeting_id = $1 AND d.user_id = sm.user_id AND d.rsvp = 'declined')) invited
          JOIN users u ON u.id = invited.user_id AND u.deactivated_at IS NULL
          LEFT JOIN user_notification_settings s ON s.user_id = u.id"#,
       to_db(meeting),

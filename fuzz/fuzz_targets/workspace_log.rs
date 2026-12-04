@@ -34,9 +34,20 @@ fuzz_target!(|input: (Vec<Entry>, [u8; 32])| {
   let (entries, key) = input;
   let directory = EveryoneHasKey(key);
   for entry in &entries {
-    let log = if entry.is_roster { WorkspaceLog::Roster } else { WorkspaceLog::Policy };
+    let log = if entry.is_roster {
+      WorkspaceLog::Roster
+    } else {
+      WorkspaceLog::Policy
+    };
     assert!(
-      verify_log_entry(&entry.signature, log, u64::from(entry.version), &entry.payload, &directory).is_err(),
+      verify_log_entry(
+        &entry.signature,
+        log,
+        u64::from(entry.version),
+        &entry.payload,
+        &directory
+      )
+      .is_err(),
       "random bytes verified as a signed log entry"
     );
   }
@@ -44,7 +55,11 @@ fuzz_target!(|input: (Vec<Entry>, [u8; 32])| {
   let response = entries
     .into_iter()
     .map(|entry| WorkspaceLogEntryResponse {
-      kind: if entry.is_roster { WorkspaceLogKind::Roster } else { WorkspaceLogKind::Policy },
+      kind: if entry.is_roster {
+        WorkspaceLogKind::Roster
+      } else {
+        WorkspaceLogKind::Policy
+      },
       version: u64::from(entry.version),
       payload: Base64Bytes::new(entry.payload),
       signature: Base64Bytes::new(entry.signature),

@@ -80,7 +80,7 @@ pub fn LinkMenu() -> impl IntoView {
 pub fn focus_first_item(menu: NodeRef<html::Div>) {
   if let Some(element) = menu.get()
     && let Some(first) = element
-      .query_selector("[role='menuitem']")
+      .query_selector("[role='menuitem'], [role='menuitemradio'], [role='menuitemcheckbox']")
       .ok()
       .flatten()
       .and_then(|item| item.dyn_into::<web_sys::HtmlElement>().ok())
@@ -119,7 +119,9 @@ pub fn move_focus(menu: NodeRef<html::Div>, is_forward: bool) {
   let Some(element) = menu.get_untracked() else {
     return;
   };
-  let Ok(items) = element.query_selector_all("[role='menuitem']") else {
+  let Ok(items) =
+    element.query_selector_all("[role='menuitem'], [role='menuitemradio'], [role='menuitemcheckbox']")
+  else {
     return;
   };
   let count = items.length() as i32;

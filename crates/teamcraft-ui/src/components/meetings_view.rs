@@ -72,42 +72,7 @@ pub fn MeetingsView() -> impl IntoView {
   use_interval_while_visible(REFRESH_MS, reload);
 
   let is_starting = RwSignal::new(false);
-  let start_now = move |_| {
-    if is_starting.get_untracked() {
-      return;
-    }
-    is_starting.set(true);
-    spawn_local(async move {
-      let client = hub.client();
-      let key = Some(IdempotencyKey::random());
-      if let Some(meeting) = hub
-        .run(
-          me,
-          now_ms(),
-          client.start_instant(None, Vec::new(), scope.get_untracked(), key),
-        )
-        .await
-      {
-        // The server makes the chat without encryption; an instant meeting invites nobody.
-        // Gone only with the app; then the chat stays without encryption (nobody else founds it).
-        state.try_write(|backend| {
-          backend.set_up_meeting_chat(
-            meeting.conversation_id,
-            meeting.id,
-            ChatInvitees::chosen(Vec::new()),
-          )
-        });
-        // The times the server gave the meeting just started, bounded, are its schedule from here
-        // (#1919).
-        let server_times = MeetingTimes::of(&meeting);
-        state.try_write(|backend| {
-          backend.note_meeting_schedule(meeting.id, ScheduleNote::Started { server_times })
-        });
-        show_created(state, hub, meeting);
-      }
-      is_starting.set_if_alive(false);
-    });
-  };
+  let start_now = move |_| start_meeting_now(state, hub, scope.get_untracked(), is_starting);
 
   // A meeting link (`/meeting/{token}`, or `/meeting/{id}` from before #987) the app was opened
   // with, or that was followed later.
@@ -162,7 +127,7 @@ pub fn MeetingsView() -> impl IntoView {
             <Icon name=IconName::Video />
             <span>{move || i18n.t("meetings-start-now")}</span>
           </button>
-          <button class="btn btn-primary" on:click=move |_| state.overlay.set(Overlay::ScheduleMeeting)>
+          <button class="btn btn-primary" on:click=move |_| state.schedule_meeting()>
             <Icon name=IconName::Plus />
             <span>{move || i18n.t("meetings-schedule")}</span>
           </button>
@@ -177,6 +142,52 @@ pub fn MeetingsView() -> impl IntoView {
       <MeetingsBody meetings=meetings scope=scope can_create=can_create />
     </section>
   }
+}
+
+/// "Meet now": a meeting right away, with nobody invited yet, listed in `maybe_space`; its link
+/// shows once it runs. `is_starting` holds while it starts (the button is disabled). The Meetings
+/// page's and the calendar's button (docs/calendar.md §10.1).
+pub fn start_meeting_now(
+  state: AppState,
+  hub: MeetingsHub,
+  maybe_space: Option<SpaceId>,
+  is_starting: RwSignal<bool>,
+) {
+  if is_starting.get_untracked() {
+    return;
+  }
+  let me = state.me().id;
+  is_starting.set(true);
+  spawn_local(async move {
+    let client = hub.client();
+    let key = Some(IdempotencyKey::random());
+    if let Some(meeting) = hub
+      .run(
+        me,
+        now_ms(),
+        client.start_instant(None, Vec::new(), maybe_space, key),
+      )
+      .await
+    {
+      // The server makes the chat without encryption; an instant meeting invites nobody.
+      // Gone only with the app; then the chat stays without encryption (nobody else founds it).
+      state.try_write(|backend| {
+        backend.set_up_meeting_chat(
+          meeting.conversation_id,
+          meeting.id,
+          ChatInvitees::chosen(Vec::new()),
+        )
+      });
+      // The times the server gave the meeting just started, bounded, are its schedule from here
+      // (#1919).
+      let server_times = MeetingTimes::of(&meeting);
+      state.try_write(|backend| {
+        backend.note_meeting_schedule(meeting.id, ScheduleNote::Started { server_times })
+      });
+      show_created(state, hub, meeting);
+    }
+    is_starting.set_if_alive(false);
+  });
 }
 
 /// The meetings a page shows: those of the space it is scoped to, or all of them outside spaces.
@@ -409,13 +420,12 @@ pub(crate) fn GuestLinks(
           <span>{move || i18n.t("meetings-guest-link")}</span>
         </PendingButton>
         {can_renew_link.then(|| view! {
-          <PendingButton pending=renewing class="btn btn-quiet" on_click=renew>
+          <PendingButton pending=renewing class="btn btn-quiet" on_click=renew attr:title=move || i18n.t("meetings-new-link-hint")>
             <Icon name=IconName::Rotate />
             <span>{move || i18n.t("meetings-new-link")}</span>
           </PendingButton>
         })}
       </div>
-      {can_renew_link.then(|| view! { <p class="muted-text small">{move || i18n.t("meetings-new-link-hint")}</p> })}
       {move || organizer_code().map(|code| view! {
         <p class="muted-text small">
           {move || i18n.t("meetings-organizer-code")}
@@ -616,7 +626,7 @@ pub(crate) fn verify_link(
 
 /// The meeting link's fragment as this device makes it (`v=<pinned fingerprint>`), waiting up to
 /// [`VERIFY_WAIT`] for the core; `None` if it can't (then no link is handed out).
-async fn verified_fragment(
+pub(crate) async fn verified_fragment(
   state: AppState,
   hub: MeetingsHub,
   conversation: ConversationId,
@@ -685,7 +695,7 @@ async fn copy_fetched(state: AppState, i18n: I18n, link: String) {
 }
 
 /// Opens the dialog with the link of a meeting that was just scheduled or started.
-fn show_created(state: AppState, hub: MeetingsHub, meeting: MeetingResponse) {
+pub fn show_created(state: AppState, hub: MeetingsHub, meeting: MeetingResponse) {
   hub.maybe_created.set_if_alive(Some(meeting));
   if state.is_alive() {
     state.overlay.set_if_alive(Overlay::MeetingCreated);
@@ -1175,38 +1185,7 @@ pub fn ScheduleMeetingDialog(
         let has_notetaker = form.get_untracked().maybe_notetaker.is_some();
         let co_hosts = form.get_untracked().co_hosts;
         spawn_local(async move {
-          let client = hub.client();
-          if let Some(meeting) = hub.run(me, now_ms(), client.create(&request)).await {
-            // The server makes the chat without encryption: the users invited here go into its
-            // group (from this request, never from the server's member list).
-            let invitees = ChatInvitees::chosen(crate::meetings::invited_users(&request));
-            // Gone only with the app; then the chat stays without encryption (nobody else founds it).
-            state.try_write(|backend| {
-              backend.set_up_meeting_chat(meeting.conversation_id, meeting.id, invitees)
-            });
-            // The lobby setting as the organizer chose it here, never as the server reports it,
-            // decides whether this device lets guests of the link in by itself (#987 review).
-            let has_lobby = request.has_lobby;
-            state.try_write(|backend| backend.note_meeting_lobby(meeting.id, has_lobby));
-            // The schedule as chosen here, never as the server reports it later, bounds the
-            // admitters' validity (#1919).
-            let schedule = MeetingSchedule::scheduled(&request);
-            state.try_write(|backend| {
-              backend.note_meeting_schedule(meeting.id, ScheduleNote::Scheduled { schedule })
-            });
-            // Who besides this device may let guests in, signed while the organizer is here (#1103).
-            let times = MeetingTimes::of(&meeting);
-            state.try_write(|backend| {
-              backend.sync_meeting_admitters(meeting.id, meeting.conversation_id, times)
-            });
-            // Queued behind the chat's setup, so it goes into the group the notetaker is in.
-            if has_notetaker {
-              state.try_write(|backend| backend.request_notetaker(meeting.conversation_id, every_call()));
-            }
-            // The co-hosts ticked here, signed by this device (#1720).
-            if let Some(change) = co_hosts_from_dialog(&meeting, &co_hosts) {
-              state.try_write(|backend| backend.change_meeting_hosts(change));
-            }
+          if let Some(meeting) = create_meeting(state, hub, me, request, has_notetaker, co_hosts).await {
             show_created(state, hub, meeting);
           }
           is_saving.set_if_alive(false);
@@ -1448,6 +1427,15 @@ pub fn ScheduleMeetingDialog(
               <button type="button" class="btn" on:click=add_external>{move || i18n.t("schedule-add")}</button>
             </div>
             <FieldError errors=errors field=FormField::Externals />
+            <label class="checkbox">
+              <input
+                type="checkbox"
+                prop:checked=move || form.get().sends_invitations_myself
+                on:change=move |ev| form.update(|form| form.sends_invitations_myself = event_target_checked(&ev))
+              />
+              <span>{move || i18n.t("meetings-send-myself")}</span>
+            </label>
+            <p class="muted-text small">{move || i18n.t("meetings-send-myself-hint")}</p>
           </fieldset>
           <RepeatFields form=form errors=errors is_saved_series=is_saved_series />
           <label class="checkbox">
@@ -1470,6 +1458,48 @@ pub fn ScheduleMeetingDialog(
       </form>
     </Modal>
   }
+}
+
+/// Schedules a meeting and sets up what the organizer's device owns of it: the chat's encryption
+/// group with the invitees of `request`, the lobby and schedule notes, the admitters, the notetaker
+/// and the co-hosts. The one path of the schedule dialog and the calendar's editor (docs/calendar.md
+/// §6.1). `None` when the server refused (shown as the hub's error).
+pub async fn create_meeting(
+  state: AppState,
+  hub: MeetingsHub,
+  me: UserId,
+  request: teamcraft_proto::CreateMeetingRequest,
+  has_notetaker: bool,
+  co_hosts: Vec<UserId>,
+) -> Option<MeetingResponse> {
+  let client = hub.client();
+  let meeting = hub.run(me, now_ms(), client.create(&request)).await?;
+  // The server makes the chat without encryption: the users invited here go into its
+  // group (from this request, never from the server's member list). A space-wide meeting's space
+  // members follow once it is founded, by the roster's word (docs/calendar.md §6.5).
+  let invitees = ChatInvitees::chosen(crate::meetings::invited_users(&request));
+  // Gone only with the app; then the chat stays without encryption (nobody else founds it).
+  state.try_write(|backend| backend.set_up_meeting_chat(meeting.conversation_id, meeting.id, invitees));
+  // The lobby setting as the organizer chose it here, never as the server reports it,
+  // decides whether this device lets guests of the link in by itself (#987 review).
+  let has_lobby = request.has_lobby;
+  state.try_write(|backend| backend.note_meeting_lobby(meeting.id, has_lobby));
+  // The schedule as chosen here, never as the server reports it later, bounds the
+  // admitters' validity (#1919).
+  let schedule = MeetingSchedule::scheduled(&request);
+  state.try_write(|backend| backend.note_meeting_schedule(meeting.id, ScheduleNote::Scheduled { schedule }));
+  // Who besides this device may let guests in, signed while the organizer is here (#1103).
+  let times = MeetingTimes::of(&meeting);
+  state.try_write(|backend| backend.sync_meeting_admitters(meeting.id, meeting.conversation_id, times));
+  // Queued behind the chat's setup, so it goes into the group the notetaker is in.
+  if has_notetaker {
+    state.try_write(|backend| backend.request_notetaker(meeting.conversation_id, every_call()));
+  }
+  // The co-hosts ticked here, signed by this device (#1720).
+  if let Some(change) = co_hosts_from_dialog(&meeting, &co_hosts) {
+    state.try_write(|backend| backend.change_meeting_hosts(change));
+  }
+  Some(meeting)
 }
 
 /// How the meeting repeats: every N days, weeks or months, on which days, and until when.
@@ -1782,6 +1812,9 @@ mod tests {
       is_occurrence_holiday: false,
       can_host_lobby: false,
       co_host_user_ids: Vec::new(),
+      maybe_invited_space: None,
+      maybe_space_answers: None,
+      maybe_occurrence_of: None,
       attendees: Vec::new(),
       undelivered_invitations: Vec::new(),
     }

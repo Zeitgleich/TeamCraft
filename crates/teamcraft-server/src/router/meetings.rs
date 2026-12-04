@@ -27,6 +27,9 @@ pub(super) fn routes() -> OpenApiRouter<AppState> {
       handlers::cancel_meeting_handler
     ))
     .routes(routes!(handlers::restore_meeting_handler))
+    .routes(routes!(handlers::move_meeting_occurrence_handler))
+    .routes(routes!(handlers::get_meeting_invitation_handler))
+    .routes(routes!(handlers::mark_meeting_invitations_sent_handler))
     .routes(routes!(handlers::hide_meeting_handler))
     .routes(routes!(handlers::control_meeting_handler))
     .routes(routes!(handlers::create_guest_link_handler))

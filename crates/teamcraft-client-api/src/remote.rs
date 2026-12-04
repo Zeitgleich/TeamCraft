@@ -826,6 +826,10 @@ impl Drop for SecretText {
 // An action lives for one user gesture; boxing the policy would only add noise at every call site.
 #[allow(clippy::large_enum_variant)]
 pub enum ChatAction {
+  /// A calendar command ([`ChatBackend::calendar_command`]).
+  Calendar {
+    command: crate::calendar::view::CalendarCommand,
+  },
   PostMessage {
     conversation: ConversationId,
     #[serde(default)]
@@ -1604,6 +1608,7 @@ impl ChatAction {
   /// some of them itself (enrollment state, admin flows); returns them back.
   pub fn apply_to(self, backend: &(impl ChatBackend + SearchBackend)) -> Option<Self> {
     match self {
+      Self::Calendar { command } => backend.calendar_command(command),
       Self::PostMessage {
         conversation,
         maybe_thread,
@@ -2300,6 +2305,41 @@ pub enum ChatQuery {
   SearchPeople {
     query: String,
   },
+  /// [`ChatBackend::calendars`] and the marks.
+  Calendars,
+  /// [`ChatBackend::calendar_range`].
+  CalendarRange {
+    query: crate::calendar::view::RangeQuery,
+  },
+  /// [`ChatBackend::calendar_tasks`].
+  CalendarTasks,
+  /// [`ChatBackend::calendar_entry`].
+  CalendarEntry {
+    entry: crate::calendar::view::EntryRef,
+  },
+  /// [`ChatBackend::personal_calendar_settings`] and [`ChatBackend::calendar_conflicts`].
+  CalendarSettings,
+  /// [`ChatBackend::calendar_change_notices`].
+  CalendarChangeNotices,
+  /// [`ChatBackend::free_busy`].
+  FreeBusy {
+    lookup: crate::calendar::busy::FreeBusyLookup,
+  },
+  /// [`ChatBackend::space_pending_removals`].
+  SpacePendingRemovals {
+    space: SpaceId,
+  },
+  /// [`ChatBackend::calendar_access_rules`].
+  CalendarAccessRules,
+  /// [`ChatBackend::next_calendar_reminders`].
+  CalendarReminders {
+    now_ms: TimestampMs,
+    #[serde(rename = "missed_since_ms", default, skip_serializing_if = "Option::is_none")]
+    maybe_missed_since_ms: Option<TimestampMs>,
+    #[serde(rename = "zone", default, skip_serializing_if = "Option::is_none")]
+    maybe_zone: Option<String>,
+    max: u32,
+  },
   #[serde(other)]
   Unknown,
 }
@@ -2554,13 +2594,129 @@ pub enum ChatAnswer {
   GroupLeftovers {
     leftovers: Vec<(ConversationId, UserId)>,
   },
+  Calendars {
+    calendars: Vec<crate::calendar::view::CalendarView>,
+    mark: u64,
+    reminders_mark: u64,
+  },
+  CalendarRange {
+    range: crate::calendar::view::CalendarRange,
+  },
+  CalendarTasks {
+    tasks: Vec<crate::calendar::view::OccurrenceView>,
+  },
+  CalendarEntry {
+    #[serde(rename = "details", default, skip_serializing_if = "Option::is_none")]
+    maybe_details: Option<Box<crate::calendar::view::EntryDetailsView>>,
+  },
+  CalendarSettings {
+    settings: crate::calendar::settings::CalendarSettings,
+    conflicts: Vec<crate::calendar::view::ConflictNotice>,
+  },
+  CalendarReminders {
+    reminders: Vec<crate::calendar::view::ReminderView>,
+  },
+  CalendarChangeNotices {
+    notices: Vec<crate::calendar::view::CalendarChangeNotice>,
+  },
+  FreeBusy {
+    view: crate::calendar::busy::FreeBusyView,
+  },
+  SpacePendingRemovals {
+    users: Vec<UserId>,
+  },
+  CalendarAccessRules {
+    rules: crate::calendar::access::CalendarAccessRules,
+  },
   Unsupported,
 }
 
 impl ChatQuery {
   /// Answers the query from a backend (the host side of the IPC).
   pub fn answer(self, backend: &(impl ChatBackend + SearchBackend)) -> ChatAnswer {
+    match self.answer_general(backend) {
+      Ok(answer) => answer,
+      Err(calendar) => calendar.answer_calendar(backend),
+    }
+  }
+
+  /// Whether this is a query of the calendars ([`Self::answer_calendar`]).
+  pub fn is_calendar(&self) -> bool {
+    matches!(
+      self,
+      Self::Calendars
+        | Self::CalendarRange { .. }
+        | Self::CalendarTasks
+        | Self::CalendarEntry { .. }
+        | Self::CalendarSettings
+        | Self::CalendarChangeNotices
+        | Self::CalendarReminders { .. }
+        | Self::FreeBusy { .. }
+        | Self::CalendarAccessRules
+    )
+  }
+
+  /// Answers a query of the calendars ([`Self::is_calendar`]); any other is
+  /// [`ChatAnswer::Unsupported`]. Apart from [`Self::answer_general`], so the web client can keep
+  /// the calendar code in a module of its own (teamcraft-ui `areas.rs`, `calendar_engine`): a
+  /// meeting guest's page and a member's first visit don't download it.
+  pub fn answer_calendar(self, backend: &(impl ChatBackend + SearchBackend)) -> ChatAnswer {
     match self {
+      Self::Calendars => ChatAnswer::Calendars {
+        calendars: backend.calendars(),
+        mark: backend.calendar_mark(),
+        reminders_mark: backend.calendar_reminders_mark(),
+      },
+      Self::CalendarRange { query } => ChatAnswer::CalendarRange {
+        range: backend.calendar_range(&query),
+      },
+      Self::CalendarTasks => ChatAnswer::CalendarTasks {
+        tasks: backend.calendar_tasks(),
+      },
+      Self::CalendarEntry { entry } => ChatAnswer::CalendarEntry {
+        maybe_details: backend.calendar_entry(&entry).map(Box::new),
+      },
+      Self::CalendarSettings => ChatAnswer::CalendarSettings {
+        settings: backend.personal_calendar_settings(),
+        conflicts: backend.calendar_conflicts(),
+      },
+      Self::CalendarChangeNotices => ChatAnswer::CalendarChangeNotices {
+        notices: backend.calendar_change_notices(),
+      },
+      Self::FreeBusy { lookup } => ChatAnswer::FreeBusy {
+        view: backend.free_busy(&lookup),
+      },
+      Self::CalendarAccessRules => ChatAnswer::CalendarAccessRules {
+        rules: backend.calendar_access_rules(),
+      },
+      Self::CalendarReminders {
+        now_ms,
+        maybe_missed_since_ms,
+        maybe_zone,
+        max,
+      } => ChatAnswer::CalendarReminders {
+        reminders: backend.next_calendar_reminders(now_ms, maybe_missed_since_ms, maybe_zone.as_deref(), max),
+      },
+      _ => ChatAnswer::Unsupported,
+    }
+  }
+
+  /// Answers every query but the calendars', which come back (`Err`) for
+  /// [`Self::answer_calendar`]. Its code references none of the calendar's.
+  pub fn answer_general(self, backend: &(impl ChatBackend + SearchBackend)) -> Result<ChatAnswer, Self> {
+    Ok(match self {
+      calendar @ (Self::Calendars
+      | Self::CalendarRange { .. }
+      | Self::CalendarTasks
+      | Self::CalendarEntry { .. }
+      | Self::CalendarSettings
+      | Self::CalendarChangeNotices
+      | Self::CalendarReminders { .. }
+      | Self::FreeBusy { .. }
+      | Self::CalendarAccessRules) => return Err(calendar),
+      Self::SpacePendingRemovals { space } => ChatAnswer::SpacePendingRemovals {
+        users: backend.space_pending_removals(space),
+      },
       Self::MessageExtras {
         conversation,
         messages,
@@ -2922,7 +3078,7 @@ impl ChatQuery {
         people: backend.search_people(&query),
       },
       Self::Unknown => ChatAnswer::Unsupported,
-    }
+    })
   }
 }
 

@@ -13,8 +13,8 @@ one file with its chunks that `init.js` fetches next to it (#334, #1465; a guest
 (`engine`, #2384: the files of it that aren't in the pack) and the service worker
 (`teamcraft-web-sw*_bg.wasm`, installed on the first visit too). Both count the UI's texts in one
 language (`i18n/<language>-<hash>.ftl`, #1437): the app carries none and fetches the language it starts in
-next to it; the larger language counts. The administration console's texts
-(`i18n/<language>-admin-<hash>.ftl`, #1462) load with the console and count in neither. The server sends them compressed, the browser compiles while it
+next to it; the larger language counts. The administration console's and the calendar's texts
+(`i18n/<language>-admin-<hash>.ftl`, #1462, and `-calendar-`) load with their areas and count in neither. The server sends them compressed, the browser compiles while it
 streams, and the service worker caches them afterwards, so the transfer size is what a user waits
 for. It is measured as gzip -9, which every server and browser supports; brotli (smaller) is
 printed too when the `brotli` module is installed. CI runs this after the release `trunk build`
@@ -125,9 +125,11 @@ PARTS = {
     "service_worker": "teamcraft-web-sw*_bg.wasm",
 }
 # The UI's texts, one file per language (teamcraft-ui scripts/finish-loader.sh): a first visit
-# fetches one of them, and never the administration console's (`<language>-admin-<hash>.ftl`).
+# fetches one of them, and never an area's own (`<language>-admin-<hash>.ftl`, `-calendar-`).
 TRANSLATIONS = "i18n/*.ftl"
-ADMIN_TRANSLATIONS = re.compile(r"-admin-[0-9a-f]+\.ftl$")
+# Areas' texts that load with the area (teamcraft-ui `TextPart`): the console's (#1462) and the
+# calendar's.
+ADMIN_TRANSLATIONS = re.compile(r"-(admin|calendar)-[0-9a-f]+\.ftl$")
 # The signed-in app's chunks: the one file `init.js` fetches next to the app (teamcraft-web-bundle).
 SESSION_PACK = re.compile(r"const sessionPack = '/([^'/]+)'")
 SESSION_MODULE = "session"

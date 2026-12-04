@@ -19,6 +19,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Notifications
@@ -87,7 +88,7 @@ fun floatingTabBarClearance(): Dp =
 
 /**
  * The main screen's navigation as Google's current apps show it with Material 3 Expressive (issue
- * #454): a floating toolbar with Home, DMs and Activity, the selected tab widened to icon and label
+ * #454): a floating toolbar with Home, DMs, Activity and Calendar, the selected tab widened to icon and label
  * in a tonal pill (as wide as its own label), the others icon-only with their badges. The main action
  * is the screen's own floating action button above it.
  */
@@ -130,6 +131,7 @@ fun FloatingTabBar(
           ChatTab.Direct -> tabBadge(direct)
           // A request waits for a decision like a mention waits for an answer.
           ChatTab.Activity -> TabBadge(mentions = tabBadge(conversations).mentions + joinRequestCount, unread = 0)
+          ChatTab.Calendar -> TabBadge(mentions = 0, unread = 0)
         }
         // Channels and Activity count only mentions; DMs count every unread message.
         val countsUnread = tab == ChatTab.Direct || (isList && tab == ChatTab.Home)
@@ -234,6 +236,7 @@ private fun tabLabel(tab: ChatTab): Int = when (tab) {
   ChatTab.Home -> R.string.nav_home
   ChatTab.Direct -> R.string.nav_direct
   ChatTab.Activity -> R.string.nav_activity
+  ChatTab.Calendar -> R.string.nav_calendar
 }
 
 private fun tabIcon(tab: ChatTab) = when (tab) {
@@ -241,4 +244,5 @@ private fun tabIcon(tab: ChatTab) = when (tab) {
   // The marker of DMs elsewhere in the app (their empty state).
   ChatTab.Direct -> Icons.Filled.Email
   ChatTab.Activity -> Icons.Filled.Notifications
+  ChatTab.Calendar -> Icons.Filled.DateRange
 }

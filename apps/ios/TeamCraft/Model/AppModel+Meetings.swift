@@ -46,6 +46,20 @@ extension AppModel {
     try await core().renewMeetingLink(meetingId: meetingId)
   }
 
+  /// "Send by e-mail" (docs/meetings.md, "Invitations from your own mail"): the invitation of a
+  /// meeting the user organizes to `recipients` (all e-mail invitees when empty), written by the
+  /// core with the verified link; a cancelled meeting gives its cancellation.
+  func ownMeetingInvitation(
+    meetingId: String, recipients: [String], texts: OwnInvitationTexts
+  ) async throws -> OwnMeetingInvitation {
+    try await core().ownMeetingInvitation(meetingId: meetingId, recipients: recipients, texts: texts)
+  }
+
+  /// The server mails these e-mail invitees nothing more: the organizer mails them.
+  func markMeetingInvitationsSent(meetingId: String, emails: [String]) async throws {
+    try await core().markMeetingInvitationsSent(meetingId: meetingId, emails: emails)
+  }
+
   /// The organizer's code guests see on their page; nil while this device can't pin the key.
   func meetingOrganizerCode(meetingId: String) async -> String? {
     try? await core().meetingOrganizerCode(meetingId: meetingId)
@@ -89,6 +103,16 @@ extension AppModel {
 
   func cancelMeeting(_ meeting: Meeting, scope: MeetingCancelScope) async throws {
     try await core().cancelMeeting(meetingId: meeting.id, scope: scope, occurrenceStartsAtMs: meeting.startsAt)
+  }
+
+  /// Joins the meeting `id` from the calendar (§6.1): found in the meeting list; when it isn't on
+  /// this device yet, the Meetings tab says what it has.
+  func joinMeeting(id: String, userId: String) async {
+    guard let meeting = await meetingsWithLobbies()?.meetings.first(where: { $0.id == id }) else {
+      meetingsLog.info("a calendar meeting to join is not in the meeting list yet")
+      return
+    }
+    joinMeeting(meeting, userId: userId)
   }
 
   /// Joins a meeting's call. On its organizer's device the core first sets up a meeting chat that

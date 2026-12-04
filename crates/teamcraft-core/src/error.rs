@@ -43,6 +43,9 @@ pub enum CoreError {
   KeyBag(#[from] KeyBagError),
   #[error("content keys: {0}")]
   ContentKey(#[from] ContentKeyError),
+  /// A calendar object, tombstone or protection record (docs/calendar.md §5).
+  #[error("calendar: {0}")]
+  CalendarCrypto(#[from] teamcraft_crypto::calendar::CalendarCryptoError),
   #[error("attachment: {0}")]
   Attachment(#[from] teamcraft_crypto::attachment::AttachmentError),
   #[error("workspace log: {0}")]

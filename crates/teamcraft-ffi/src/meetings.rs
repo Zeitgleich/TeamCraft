@@ -67,6 +67,14 @@ pub struct MeetingForm {
   pub invitee_user_ids: Vec<String>,
   /// People invited by e-mail address.
   pub external_invitees: Vec<MeetingExternalInvitee>,
+  /// "I send the invitations from my own mail program" (docs/meetings.md, "Invitations from your
+  /// own mail"): the server mails the e-mail invitees nothing; the app offers "Send by e-mail".
+  #[uniffi(default = false)]
+  pub sends_invitations_myself: bool,
+  /// "Everyone in Space A" (docs/calendar.md §6.2): the space's ID. Set when the meeting is
+  /// scheduled (choosing a team calendar preselects its space); an edit keeps it.
+  #[uniffi(default = None)]
+  pub maybe_invited_space_id: Option<String>,
   pub repeat_rule: MeetingRepeatForm,
   pub has_lobby: bool,
   /// "Notetaker joins the calls" ticked: the notetaker of [`crate::TeamCraft::meeting_notetaker`].
@@ -872,6 +880,8 @@ fn form_of(draft: &MeetingDraft) -> MeetingForm {
         name: external.name.clone(),
       })
       .collect(),
+    sends_invitations_myself: draft.sends_invitations_myself,
+    maybe_invited_space_id: draft.maybe_invited_space.map(|space| space.to_string()),
     repeat_rule: MeetingRepeatForm {
       frequency: match rule.repeat {
         Repeat::Never => MeetingRepeat::Never,
@@ -919,6 +929,8 @@ fn draft_of(form: &MeetingForm) -> Result<MeetingDraft, TeamCraftError> {
         name: external.name.clone(),
       })
       .collect(),
+    sends_invitations_myself: form.sends_invitations_myself,
+    maybe_invited_space: form.maybe_invited_space_id.as_deref().map(parse_id).transpose()?,
     repeat: RepeatRule {
       repeat: repeat_of(repeat.frequency),
       interval: repeat.interval,

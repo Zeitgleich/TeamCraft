@@ -22,9 +22,9 @@ use teamcraft_proto::{
   CancelScope, CreateGuestLinkRequest, CreateInstantMeetingRequest, CreateMeetingRequest, ErrorBody,
   ErrorCode, GuestLinkResponse, HolidayRegionResponse, IdempotencyKey, JoinMeetingRequest,
   JoinMeetingResponse, KnockByLinkResponse, ListLobbyResponse, ListMeetingsResponse, LobbyEntry, LobbyState,
-  LobbyStateResponse, MeetingControlAction, MeetingControlRequest, MeetingId, MeetingResponse,
-  RestoreMeetingRequest, RsvpStatus, SetHolidayRegionRequest, SetRsvpRequest, UnixMillis,
-  UpdateMeetingRequest,
+  LobbyStateResponse, MarkInvitationsSentRequest, MeetingControlAction, MeetingControlRequest, MeetingId,
+  MeetingInvitationResponse, MeetingResponse, RestoreMeetingRequest, RsvpStatus, SetHolidayRegionRequest,
+  SetRsvpRequest, UnixMillis, UpdateMeetingRequest,
 };
 
 use zeroize::Zeroizing;
@@ -266,6 +266,34 @@ impl MeetingsClient {
         ApiMethod::Post,
         &format!("/api/v1/meetings/{meeting}/link"),
         Some("{}".to_owned()),
+      )
+      .await
+  }
+
+  /// What an invitation from the organizer's own mail needs besides the meeting (organizer only).
+  pub async fn invitation(&self, meeting: MeetingId) -> Result<MeetingInvitationResponse, MeetingError> {
+    self
+      .call(
+        ApiMethod::Get,
+        &format!("/api/v1/meetings/{meeting}/invitation"),
+        None,
+      )
+      .await
+  }
+
+  /// The organizer mails these e-mail invitees from their own mail program: the server mails them
+  /// nothing more.
+  pub async fn mark_invitations_sent(
+    &self,
+    meeting: MeetingId,
+    emails: Vec<String>,
+  ) -> Result<MeetingResponse, MeetingError> {
+    let body = to_json(&MarkInvitationsSentRequest { emails })?;
+    self
+      .call(
+        ApiMethod::Post,
+        &format!("/api/v1/meetings/{meeting}/invitations/sent"),
+        Some(body),
       )
       .await
   }
@@ -660,6 +688,11 @@ pub struct ScheduleForm {
   pub duration_minutes: u32,
   pub members: Vec<UserId>,
   pub externals: Vec<ExternalInvitee>,
+  /// "I send the invitations from my own mail program" (docs/meetings.md, "Invitations from your
+  /// own mail").
+  pub sends_invitations_myself: bool,
+  /// "Everyone in Space A" (docs/calendar.md §6.2).
+  pub maybe_invited_space: Option<teamcraft_proto::SpaceId>,
   pub repeat: Repeat,
   /// Every n-th day, week or month; 0 when the field holds no number.
   pub interval: u32,
@@ -693,6 +726,8 @@ impl ScheduleForm {
       duration_minutes: 30,
       members: Vec::new(),
       externals: Vec::new(),
+      sends_invitations_myself: false,
+      maybe_invited_space: None,
       repeat: rule.repeat,
       interval: rule.interval,
       weekdays: rule.weekdays,
@@ -766,6 +801,8 @@ impl ScheduleForm {
       duration_minutes: self.duration_minutes,
       members: self.members.clone(),
       externals: self.externals.clone(),
+      sends_invitations_myself: self.sends_invitations_myself,
+      maybe_invited_space: self.maybe_invited_space,
       repeat: RepeatRule {
         repeat: self.repeat,
         interval: self.interval,
@@ -793,6 +830,8 @@ impl ScheduleForm {
       duration_minutes: draft.duration_minutes,
       members: draft.members,
       externals: draft.externals,
+      sends_invitations_myself: draft.sends_invitations_myself,
+      maybe_invited_space: draft.maybe_invited_space,
       repeat: draft.repeat.repeat,
       interval: draft.repeat.interval,
       weekdays: draft.repeat.weekdays,
@@ -1083,7 +1122,8 @@ mod tests {
       request.invitees[1],
       MeetingInvitee::External {
         email: "guest@example.com".into(),
-        maybe_name: Some("Guest".into())
+        maybe_name: Some("Guest".into()),
+        is_sent_by_organizer: false,
       }
     );
     let recurrence = request.maybe_recurrence.expect("recurrence");
@@ -1383,6 +1423,9 @@ mod tests {
       is_occurrence_holiday: false,
       can_host_lobby: false,
       co_host_user_ids: Vec::new(),
+      maybe_invited_space: None,
+      maybe_space_answers: None,
+      maybe_occurrence_of: None,
       attendees: Vec::new(),
       undelivered_invitations: Vec::new(),
     };
@@ -1471,6 +1514,9 @@ mod tests {
       is_occurrence_holiday: false,
       can_host_lobby: false,
       co_host_user_ids: Vec::new(),
+      maybe_invited_space: None,
+      maybe_space_answers: None,
+      maybe_occurrence_of: None,
       attendees: Vec::new(),
       undelivered_invitations: Vec::new(),
     }
@@ -1485,6 +1531,7 @@ mod tests {
       maybe_email,
       maybe_name: None,
       rsvp: RsvpStatus::NeedsAction,
+      is_sent_by_organizer: false,
     }
   }
 
@@ -1521,6 +1568,7 @@ mod tests {
           MeetingInvitee::External {
             email: "guest@example.com".into(),
             maybe_name: Some("Guest".into()),
+            is_sent_by_organizer: false,
           },
         ])
       );

@@ -34,6 +34,23 @@ pub struct TestDatabase {
 impl TestDatabase {
   /// `None` (the test is skipped) when `DATABASE_URL` is not set, unless `DATABASE_REQUIRED` is set.
   pub async fn create() -> Option<Self> {
+    let test_db = Self::create_unmigrated().await?;
+    test_db.db.migrate().await.unwrap();
+    Some(test_db)
+  }
+
+  /// Like [`Self::create`], migrated only up to `version` (inclusive): for a test of a migration
+  /// against rows of the schema before it. [`Database::migrate`] then applies the rest.
+  pub async fn create_migrated_to(version: i64) -> Option<Self> {
+    let test_db = Self::create_unmigrated().await?;
+    sqlx::migrate!("./migrations")
+      .run_to(version, &test_db.pool)
+      .await
+      .unwrap();
+    Some(test_db)
+  }
+
+  async fn create_unmigrated() -> Option<Self> {
     let Ok(admin_url) = std::env::var("DATABASE_URL") else {
       assert!(
         std::env::var_os(DATABASE_REQUIRED).is_none(),
@@ -64,7 +81,6 @@ impl TestDatabase {
       .await
       .unwrap();
     let pool = db.pool().clone();
-    db.migrate().await.unwrap();
     Some(Self {
       db,
       pool,

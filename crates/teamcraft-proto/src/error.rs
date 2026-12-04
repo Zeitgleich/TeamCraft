@@ -99,6 +99,32 @@ wire_enum! {
     BallotBoxNotFound => "ballot_box_not_found",
     /// The poll is closed: it takes no ballot any more.
     PollClosed => "poll_closed",
+    /// No such calendar, or the caller may not read it (docs/calendar.md §4).
+    CalendarNotFound => "calendar_not_found",
+    /// The sync token is older than the deletions the server still keeps, or unknown: list the
+    /// calendar fully (`GET /calendars/{id}/objects`) and sync on from that listing's token.
+    CalendarSyncTokenExpired => "calendar_sync_token_expired",
+    /// As many calendars, or objects in one calendar, as the workspace allows.
+    CalendarLimit => "calendar_limit",
+    /// The calendar is archived: its objects can't be written until it is restored.
+    CalendarArchived => "calendar_archived",
+    /// The user's default personal calendar can't be deleted.
+    CalendarIsDefault => "calendar_is_default",
+    /// No such app password or subscribe link of the caller (docs/calendar.md §7.2).
+    CalendarAccessNotFound => "calendar_access_not_found",
+    /// The signed workspace policy doesn't allow this calendar to be readable by the server
+    /// (`calendar_caldav`), or doesn't allow subscribe links (`calendar_subscribe_links`).
+    CaldavNotAllowed => "caldav_not_allowed",
+    /// The signed workspace policy turned e-mail reminders off (`calendar_email_reminders`);
+    /// cancelling (an empty set) still works (docs/calendar.md §8.2).
+    EmailRemindersOff => "email_reminders_off",
+    /// The server can't send this user mail (no mail server for their brand); try again later.
+    EmailRemindersUnavailable => "email_reminders_unavailable",
+    /// The account has no e-mail address to remind by.
+    EmailRemindersNoAddress => "email_reminders_no_address",
+    /// The user waits for as many e-mail reminders as the server allows
+    /// (`[limits] max_email_reminders_per_user`).
+    EmailReminderLimit => "email_reminder_limit",
     Conflict => "conflict",
     EpochConflict => "epoch_conflict",
     VersionConflict => "version_conflict",
@@ -385,6 +411,17 @@ mod tests {
       ErrorCode::ScheduledTimeInvalid,
       ErrorCode::BallotBoxNotFound,
       ErrorCode::PollClosed,
+      ErrorCode::CalendarNotFound,
+      ErrorCode::CalendarSyncTokenExpired,
+      ErrorCode::CalendarLimit,
+      ErrorCode::CalendarArchived,
+      ErrorCode::CalendarIsDefault,
+      ErrorCode::CalendarAccessNotFound,
+      ErrorCode::CaldavNotAllowed,
+      ErrorCode::EmailRemindersOff,
+      ErrorCode::EmailRemindersUnavailable,
+      ErrorCode::EmailRemindersNoAddress,
+      ErrorCode::EmailReminderLimit,
       ErrorCode::Conflict,
       ErrorCode::EpochConflict,
       ErrorCode::VersionConflict,

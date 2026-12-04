@@ -1649,3 +1649,301 @@ mod call_recordings {
     id
   }
 }
+
+mod calendars {
+  use teamcraft_db::{
+    CalendarScope, CreateCalendarOutcome, NewCalendar, ObjectChange, ObjectPayload, ObjectWrite,
+    ObjectWriteOutcome, StoredDetails,
+  };
+  use teamcraft_proto::{
+    Base64Bytes, CalendarDetails, CalendarEditRule, CalendarEntryKind, CalendarEventId, CalendarProtection,
+    DeviceId, SealedCalendarPayload,
+  };
+
+  use super::*;
+
+  /// docs/calendar.md §4.2a: the workspace's members group holds the member accounts, follows a
+  /// change to guest and back, links the whole-team calendars, and only members list them.
+  #[tokio::test]
+  async fn the_workspace_members_group_follows_the_member_accounts() {
+    let Some(test_db) = TestDatabase::create().await else {
+      return;
+    };
+    let db = &test_db.db;
+    let ids = SnowflakeGenerator::new(1).unwrap();
+    let alice = db
+      .upsert_oidc_user(&identity("a", "Alice"), ids.next_id().unwrap())
+      .await
+      .unwrap()
+      .id;
+    let bob = db
+      .upsert_oidc_user(&identity("b", "Bob"), ids.next_id().unwrap())
+      .await
+      .unwrap()
+      .id;
+    let new_calendar = |id, created_by| NewCalendar {
+      id,
+      scope: CalendarScope::Workspace,
+      protection: &CalendarProtection::Encrypted,
+      details: StoredDetails::Plain {
+        name: "Vacation",
+        maybe_color: None,
+      },
+      maybe_anchor: None,
+      edit_rule: &CalendarEditRule::CreatorAndAdmins,
+      is_default: false,
+      created_by,
+      maybe_idempotency_key: None,
+      max_calendars: 1,
+    };
+    let CreateCalendarOutcome::Created(calendar) = db
+      .create_calendar(&new_calendar(ids.next_id().unwrap(), alice))
+      .await
+      .unwrap()
+    else {
+      panic!("not created");
+    };
+    assert_eq!(calendar.scope, CalendarScope::Workspace);
+    assert_eq!(calendar.edit_rule, CalendarEditRule::CreatorAndAdmins);
+    assert_eq!(calendar.maybe_conversation_id, None);
+    assert!(matches!(
+      db.create_calendar(&new_calendar(ids.next_id().unwrap(), alice))
+        .await
+        .unwrap(),
+      CreateCalendarOutcome::LimitReached
+    ));
+
+    let group = db
+      .ensure_workspace_members_group(ids.next_id().unwrap())
+      .await
+      .unwrap();
+    assert!(group.is_new);
+    let again = db
+      .ensure_workspace_members_group(ids.next_id().unwrap())
+      .await
+      .unwrap();
+    assert_eq!((again.id, again.is_new), (group.id, false));
+    assert_eq!(db.workspace_members_group().await.unwrap(), Some(group.id));
+    let linked = db.get_calendar(calendar.id).await.unwrap().unwrap();
+    assert_eq!(linked.maybe_conversation_id, Some(group.id));
+    let mut members = db.conversation_member_ids(group.id).await.unwrap();
+    members.sort();
+    let mut both = vec![alice, bob];
+    both.sort();
+    assert_eq!(members, both);
+
+    // Bob is made a guest: out of the group and the list; a member again: back in.
+    db.set_user_oidc_role(bob, "guest", &UserKind::Guest)
+      .await
+      .unwrap();
+    assert_eq!(db.conversation_member_ids(group.id).await.unwrap(), vec![alice]);
+    assert!(db.list_calendars_for_user(bob).await.unwrap().is_empty());
+    assert_eq!(db.list_calendars_for_user(alice).await.unwrap().len(), 1);
+    db.set_user_oidc_role(bob, "member", &UserKind::Member)
+      .await
+      .unwrap();
+    assert_eq!(db.conversation_member_ids(group.id).await.unwrap().len(), 2);
+    // A later member account joins by itself.
+    let carol = db
+      .upsert_oidc_user(&identity("c", "Carol"), ids.next_id().unwrap())
+      .await
+      .unwrap()
+      .id;
+    assert!(
+      db.conversation_member_ids(group.id)
+        .await
+        .unwrap()
+        .contains(&carol)
+    );
+    assert!(matches!(
+      db.get_calendar(calendar.id).await.unwrap().unwrap().details,
+      CalendarDetails::Plain { .. }
+    ));
+  }
+
+  /// docs/calendar.md §11: revisions come from the calendar's change number, a retried write
+  /// changes nothing, and pruning tombstones raises the position below which tokens expire.
+  #[tokio::test]
+  async fn revisions_grow_and_pruned_tombstones_expire_old_positions() {
+    let Some(test_db) = TestDatabase::create().await else {
+      return;
+    };
+    let db = &test_db.db;
+    let ids = SnowflakeGenerator::new(1).unwrap();
+    let user = db
+      .upsert_oidc_user(&identity("c", "Cal"), ids.next_id().unwrap())
+      .await
+      .unwrap()
+      .id;
+    let device: DeviceId = ids.next_id().unwrap();
+    let sealed = SealedCalendarPayload {
+      content_key_id: Base64Bytes::new(vec![1]),
+      maybe_mls_epoch: None,
+      ciphertext: Base64Bytes::new(vec![2]),
+    };
+    let CreateCalendarOutcome::Created(calendar) = db
+      .create_calendar(&NewCalendar {
+        id: ids.next_id().unwrap(),
+        scope: CalendarScope::Personal(user),
+        protection: &CalendarProtection::Encrypted,
+        details: StoredDetails::Sealed(&sealed),
+        maybe_anchor: None,
+        edit_rule: &CalendarEditRule::Everyone,
+        is_default: true,
+        created_by: user,
+        maybe_idempotency_key: None,
+        max_calendars: 10,
+      })
+      .await
+      .unwrap()
+    else {
+      panic!("not created");
+    };
+    let event = CalendarEventId::random();
+    let write = |base_revision, change| ObjectWrite {
+      calendar_id: calendar.id,
+      event_id: event,
+      maybe_occurrence: None,
+      base_revision,
+      change,
+      writer_user_id: user,
+      writer_device_id: device,
+      max_objects: 10,
+    };
+    let put = ObjectChange::Put {
+      entry_kind: &CalendarEntryKind::Event,
+      payload: ObjectPayload::Sealed(&sealed),
+    };
+    let ObjectWriteOutcome::Written(first) = db.write_calendar_object(&write(0, put)).await.unwrap() else {
+      panic!("not written");
+    };
+    assert_eq!(first.revision, 1);
+    assert!(matches!(
+      db.write_calendar_object(&write(0, put)).await.unwrap(),
+      ObjectWriteOutcome::Unchanged(_)
+    ));
+    let delete = ObjectChange::Delete {
+      maybe_tombstone: None,
+    };
+    let ObjectWriteOutcome::Written(tombstone) = db.write_calendar_object(&write(1, delete)).await.unwrap()
+    else {
+      panic!("not deleted");
+    };
+    assert!(tombstone.is_deleted);
+    assert_eq!(tombstone.revision, 2);
+    assert_eq!(
+      db.write_calendar_object(&write(1, put)).await.unwrap(),
+      ObjectWriteOutcome::Conflict { current_revision: 2 }
+    );
+
+    let changes = db.calendar_changes(calendar.id, 0, 10).await.unwrap().unwrap();
+    assert_eq!(
+      (changes.objects.len(), changes.change_seq, changes.pruned_seq),
+      (1, 2, 0)
+    );
+    let later = time::OffsetDateTime::now_utc() + time::Duration::days(1);
+    assert_eq!(db.prune_calendar_tombstones(later).await.unwrap(), 1);
+    let changes = db.calendar_changes(calendar.id, 0, 10).await.unwrap().unwrap();
+    assert_eq!((changes.objects.len(), changes.pruned_seq), (0, 2));
+    // Created again after pruning: the revision still grows.
+    let ObjectWriteOutcome::Written(again) = db.write_calendar_object(&write(0, put)).await.unwrap() else {
+      panic!("not written again");
+    };
+    assert_eq!(again.revision, 3);
+  }
+}
+
+mod calendar_access {
+  use teamcraft_proto::CalendarAccessReach;
+
+  use super::*;
+
+  /// Migration 0135: an app password made for a list of calendars reaches every shared calendar
+  /// now and lives on without its list; a subscribe link keeps its calendar; the name an app passed
+  /// for a personal calendar becomes the calendar's own name for calendar apps.
+  #[tokio::test]
+  async fn old_app_passwords_reach_every_shared_calendar() {
+    let Some(test_db) = TestDatabase::create_migrated_to(130).await else {
+      return;
+    };
+    let db = &test_db.db;
+    let ids = SnowflakeGenerator::new(1).unwrap();
+    let alice = db
+      .upsert_oidc_user(&identity("a", "Alice"), ids.next_id().unwrap())
+      .await
+      .unwrap()
+      .id;
+    let calendar: i64 = 501;
+    sqlx::query(
+      "INSERT INTO calendars (id, kind, owner_user_id, protection, details_key_id, details_ciphertext, created_by)
+       VALUES ($1, 'personal', $2, 'server_readable', '\\x01', '\\x02', $2)",
+    )
+    .bind(calendar)
+    .bind(alice.snowflake().get())
+    .execute(&test_db.pool)
+    .await
+    .unwrap();
+    for (token, kind, access) in [
+      (601_i64, "app_password", "read_write"),
+      (602, "subscribe_link", "read"),
+    ] {
+      sqlx::query(
+        "INSERT INTO calendar_access_tokens (id, user_id, kind, name, access, token_hash)
+         VALUES ($1, $2, $3, 'Laptop', $4, $5)",
+      )
+      .bind(token)
+      .bind(alice.snowflake().get())
+      .bind(kind)
+      .bind(access)
+      .bind(vec![u8::try_from(token % 200).unwrap(); 32])
+      .execute(&test_db.pool)
+      .await
+      .unwrap();
+      sqlx::query(
+        "INSERT INTO calendar_access_scopes (token_id, calendar_id, display_name) VALUES ($1, $2, 'Holidays')",
+      )
+      .bind(token)
+      .bind(calendar)
+      .execute(&test_db.pool)
+      .await
+      .unwrap();
+    }
+
+    db.migrate().await.unwrap();
+
+    let tokens = db.list_calendar_access(alice).await.unwrap();
+    let reaches: Vec<(String, CalendarAccessReach)> = tokens
+      .iter()
+      .map(|token| (token.kind.as_str().to_owned(), token.reach.clone()))
+      .collect();
+    let calendar_id = calendar.to_string().parse().unwrap();
+    assert_eq!(
+      reaches,
+      vec![
+        (
+          "subscribe_link".to_owned(),
+          CalendarAccessReach::Selected {
+            calendars: vec![calendar_id]
+          }
+        ),
+        ("app_password".to_owned(), CalendarAccessReach::AllShared),
+      ]
+    );
+    let stored = db.get_calendar(calendar_id).await.unwrap().unwrap();
+    assert_eq!(stored.maybe_dav_name.as_deref(), Some("Holidays"));
+    let shared = db.list_shared_calendars_for_user(alice).await.unwrap();
+    assert_eq!(shared.len(), 1);
+
+    // Deleting the calendar takes the link with it; the app password stays, reaching nothing.
+    db.delete_calendar(calendar_id).await.unwrap();
+    let left: Vec<CalendarAccessReach> = db
+      .list_calendar_access(alice)
+      .await
+      .unwrap()
+      .into_iter()
+      .map(|token| token.reach)
+      .collect();
+    assert_eq!(left, vec![CalendarAccessReach::AllShared]);
+    test_db.drop_database().await;
+  }
+}

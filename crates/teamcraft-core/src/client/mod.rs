@@ -14,6 +14,16 @@ mod backgrounds;
 mod backup_rotation;
 mod ballots;
 pub mod bug_reports;
+#[cfg(feature = "ui")]
+mod calendar_anchors;
+#[cfg(feature = "ui")]
+mod calendar_meetings;
+#[cfg(feature = "ui")]
+mod calendar_retention;
+#[cfg(feature = "ui")]
+mod calendar_writes;
+#[cfg(feature = "ui")]
+mod calendars;
 mod call_lines;
 mod calls;
 pub mod canvas_presence;
@@ -27,9 +37,13 @@ pub mod devices;
 pub mod direct_uploads;
 pub mod disk_downloads;
 pub mod draft_files;
+#[cfg(feature = "ui")]
+mod email_reminders;
 mod enroll;
 pub mod files;
 mod first_sync;
+#[cfg(feature = "ui")]
+mod free_busy;
 mod gateway;
 #[cfg(feature = "ui")]
 pub use ballots::BallotCommand;
@@ -82,6 +96,7 @@ mod server_changes;
 pub(crate) mod server_deletions;
 mod sources;
 mod space_deletion;
+mod space_members;
 mod stickers;
 #[cfg(any(not(target_arch = "wasm32"), feature = "strict-channels"))]
 mod strict_channels;
@@ -112,9 +127,22 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 pub use abandoned::SIGN_OUT_REVOKE_PATIENCE;
 pub use account::stored_account_data;
 pub use bug_reports::BugReportError;
+#[cfg(feature = "ui")]
+pub(crate) use calendar_meetings::meeting_join_urls;
+#[cfg(feature = "ui")]
+pub use calendar_meetings::{meeting_entry_id, meeting_occurrences, own_answer};
+#[cfg(feature = "ui")]
+pub use calendars::ProtectionSwitchOutcome;
 pub use devices::OwnDeviceCheck;
 #[cfg(feature = "ui")]
+pub use email_reminders::{EMAIL_REMINDER_HORIZON, EmailReminderOutcome, email_reminder_availability};
+#[cfg(feature = "ui")]
 pub(crate) use enroll::{WRAPPED_KEYS_KEY, decode_wrapped_keys};
+#[cfg(feature = "ui")]
+pub use free_busy::BusyPublishOutcome;
+#[cfg(feature = "ui")]
+pub(crate) use free_busy::{free_busy_view, note_free_busy_asked};
+pub use space_members::{MembersScope, ProtectionCommit, pending_space_member_removals_in};
 #[cfg(feature = "ui")]
 pub(crate) use stickers::sticker_message;
 /// Where the engine records its upload limit for the UI.

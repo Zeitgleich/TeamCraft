@@ -1,4 +1,4 @@
-//! Runtime settings in the admin console: general, mail and calendar.
+//! Runtime settings in the admin console: general and mail.
 
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -12,12 +12,6 @@ pub(super) fn routes() -> OpenApiRouter<AppState> {
       handlers::admin_get_settings_handler,
       handlers::admin_put_settings_handler
     ))
-    .routes(routes!(
-      handlers::admin_get_calendar_settings_handler,
-      handlers::admin_put_calendar_settings_handler,
-      handlers::admin_reset_calendar_settings_handler
-    ))
-    .routes(routes!(handlers::admin_test_calendar_handler))
     .routes(routes!(
       handlers::admin_get_mail_settings_handler,
       handlers::admin_put_mail_settings_handler,

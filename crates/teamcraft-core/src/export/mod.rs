@@ -23,6 +23,7 @@
 //! the browser's download) and nowhere else, and nothing of its content is logged. No key of the
 //! user's devices, conversations or files is ever written.
 
+mod calendars;
 mod format;
 mod index;
 mod zip;
@@ -35,8 +36,8 @@ use teamcraft_client_api::data_export::{
   DataExportStatus,
 };
 use teamcraft_proto::{
-  AuditEntryId, ConversationId, ConversationKind, ConversationResponse, Id, ListAuditQuery, ThreadId, UserId,
-  UserSummary,
+  AuditEntryId, CalendarId, ConversationId, ConversationKind, ConversationResponse, Id, ListAuditQuery,
+  ThreadId, UserId, UserSummary,
 };
 
 pub use format::{FORMAT, FORMAT_VERSION, ROOT};
@@ -150,6 +151,10 @@ pub struct ExportCheckpoint {
   pending_files: Vec<PendingFile>,
   missing_files: Vec<MissingFile>,
   counts: Counts,
+  /// The calendars that go in after the conversations (docs/calendar.md §9.2), listed once the
+  /// conversations are written; none in a checkpoint from before calendars.
+  #[serde(default)]
+  calendars: Vec<CalendarId>,
 }
 
 /// Where the export goes on.
@@ -162,6 +167,12 @@ enum Stage {
   /// Fetching the conversation's older history into the store.
   History {
     conversation: usize,
+  },
+  /// Reading every calendar's whole history into the store (the store keeps 13 months otherwise).
+  CalendarHistory,
+  /// Writing calendar `calendar` as one iCalendar file.
+  Calendar {
+    calendar: usize,
   },
   /// Writing part `part` of the conversation, from after `after` on.
   Messages {
@@ -215,10 +226,12 @@ impl ExportJob {
     labels: DataExportLabels,
     target: String,
   ) -> Result<Self, ExportError> {
-    let mut conversations: Vec<ConversationResponse> =
-      records::list_json::<ConversationResponse>(client.store(), Table::Conversations)?
+    let mut conversations: Vec<ConversationResponse> = records::list_json::<ConversationResponse>(client.store(), Table::Conversations)?
         .into_iter()
         .filter(|conversation| conversation.maybe_my_membership.is_some())
+        // A space's members group is no chat (docs/calendar.md §5.2): it holds no messages, and
+        // the calendars it encrypts aren't part of this export yet.
+        .filter(|conversation| conversation.kind != teamcraft_proto::ConversationKind::SpaceMembers)
         .collect();
     conversations.sort_by_key(|conversation| conversation.id);
     let created_at_ms = client.now_ms();
@@ -241,6 +254,10 @@ impl ExportJob {
       pending_files: Vec::new(),
       missing_files: Vec::new(),
       counts: Counts::default(),
+      // Listed when the conversations are written (`Stage::CalendarHistory`): the calendar code
+      // stays out of what starts an export (in the web client the browser's core, which a guest's
+      // meeting loads too).
+      calendars: Vec::new(),
     }))
   }
 
@@ -369,6 +386,20 @@ impl ExportJob {
         part,
         after,
       } => self.write_messages_page(client, sink, conversation, part, after)?,
+      Stage::CalendarHistory => {
+        self.state.calendars = crate::calendar_store::calendars(client.store())?
+          .iter()
+          .filter(|calendar| calendars::is_exported(calendar))
+          .map(|calendar| calendar.server.id)
+          .collect();
+        // Asked before anything is written: a network failure retries this step.
+        if !self.state.calendars.is_empty() {
+          client.load_older_calendar_entries(0).await?;
+        }
+        let next = self.after_calendar(0);
+        self.close(client, sink, next)?;
+      },
+      Stage::Calendar { calendar } => self.write_calendar(client, sink, calendar)?,
       Stage::Index => {
         let summaries = serde_json::to_vec_pretty(&self.state.summaries)?;
         self.zip.add(sink, &format::conversations_path(), &summaries)?;
@@ -451,13 +482,46 @@ impl ExportJob {
     Ok(())
   }
 
-  /// The first stage of conversation `index`, or the index once all are written.
+  /// The first stage of conversation `index`, or the calendars once all are written.
   fn after_conversation(&self, index: usize) -> Stage {
     if index < self.state.conversations.len() {
       Stage::History { conversation: index }
     } else {
+      Stage::CalendarHistory
+    }
+  }
+
+  /// Calendar `index`, or the index once all are written.
+  fn after_calendar(&self, index: usize) -> Stage {
+    if index < self.state.calendars.len() {
+      Stage::Calendar { calendar: index }
+    } else {
       Stage::Index
     }
+  }
+
+  /// One calendar as one iCalendar file, from what this device opened. One deleted meanwhile is
+  /// left out.
+  fn write_calendar<A: ServerApi, S: LocalStore>(
+    &mut self,
+    client: &Client<A, S>,
+    sink: &mut dyn ExportSink,
+    index: usize,
+  ) -> Result<(), ExportError> {
+    let next = self.after_calendar(index + 1);
+    let Some(&id) = self.state.calendars.get(index) else {
+      return self.close(client, sink, Stage::Index);
+    };
+    if let Some(calendar) = crate::calendar_store::calendar(client.store(), id)? {
+      let name = calendars::calendar_name(&calendar, &self.state.labels.default_calendar_name);
+      let objects = crate::calendar_store::objects(client.store(), id)?;
+      let text = calendars::calendar_file(&name, &objects);
+      self
+        .zip
+        .add(sink, &calendars::calendar_path(id, &name), text.as_bytes())?;
+      self.state.counts.calendars += 1;
+    }
+    self.close(client, sink, next)
   }
 
   async fn read_history<A: ServerApi, S: LocalStore>(
@@ -769,6 +833,7 @@ impl ExportCheckpoint {
       Stage::PersonalData | Stage::AccountData | Stage::SecurityLog => DataExportPhase::Account,
       Stage::History { .. } => DataExportPhase::History,
       Stage::Messages { .. } => DataExportPhase::Messages,
+      Stage::CalendarHistory | Stage::Calendar { .. } => DataExportPhase::Calendars,
       Stage::Index | Stage::Manifest | Stage::Done => DataExportPhase::Finishing,
     };
     DataExportProgress {

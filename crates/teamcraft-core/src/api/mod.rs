@@ -53,7 +53,8 @@ use teamcraft_proto::{
   PostMlsCommitRequest, PostMlsCommitResponse, PostMlsMessageRequest, PutDeviceListRequest, PutKeyBagRequest,
   RegisterDeviceRequest, ScheduleMessageRequest, ScheduledMessageId, ScheduledMessageResponse,
   SearchUsersResponse, SendMessageRequest, SendScheduledMessageResponse, SpaceId, SpaceMemberResponse,
-  UpdateScheduledMessageRequest, UploadIdentityKeyRequest, UploadKeyPackagesRequest, UserId, UserSummary,
+  SpaceMembersGroupResponse, UpdateScheduledMessageRequest, UploadIdentityKeyRequest,
+  UploadKeyPackagesRequest, UserId, UserSummary,
 };
 use teamcraft_proto::{
   AppendWorkspaceLogRequest, ListWorkspaceLogQuery, ListWorkspaceLogResponse, WorkspaceLogEntryResponse,
@@ -345,6 +346,106 @@ pub trait ServerApi {
     &self,
     request: &CreateDmRequest,
   ) -> impl Future<Output = Result<ConversationResponse, ApiError>>;
+  /// `PUT /spaces/{id}/members-group`: the space's members group, made if missing (docs/calendar.md
+  /// §5.2).
+  fn ensure_space_members_group(
+    &self,
+    space: SpaceId,
+  ) -> impl Future<Output = Result<SpaceMembersGroupResponse, ApiError>>;
+  /// `GET /me/calendars`: the user's personal calendars and their spaces' team calendars
+  /// (docs/calendar.md §4).
+  fn list_calendars(&self) -> impl Future<Output = Result<teamcraft_proto::ListCalendarsResponse, ApiError>>;
+  /// `POST /me/calendars`.
+  fn create_personal_calendar(
+    &self,
+    request: &teamcraft_proto::CreatePersonalCalendarRequest,
+  ) -> impl Future<Output = Result<teamcraft_proto::CalendarResponse, ApiError>>;
+  /// `POST /spaces/{id}/calendars`.
+  fn create_team_calendar(
+    &self,
+    space: SpaceId,
+    request: &teamcraft_proto::CreateTeamCalendarRequest,
+  ) -> impl Future<Output = Result<teamcraft_proto::CalendarResponse, ApiError>>;
+  /// `POST /workspace/calendars`: a whole-team calendar (docs/calendar.md §4.2a).
+  fn create_workspace_calendar(
+    &self,
+    request: &teamcraft_proto::CreateTeamCalendarRequest,
+  ) -> impl Future<Output = Result<teamcraft_proto::CalendarResponse, ApiError>>;
+  /// `PUT /workspace/members-group`: the workspace's members group, made if missing (§4.2a).
+  fn ensure_workspace_members_group(
+    &self,
+  ) -> impl Future<Output = Result<SpaceMembersGroupResponse, ApiError>>;
+  /// `PATCH /calendars/{id}`.
+  fn update_calendar(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    request: &teamcraft_proto::UpdateCalendarRequest,
+  ) -> impl Future<Output = Result<teamcraft_proto::CalendarResponse, ApiError>>;
+  /// `DELETE /calendars/{id}`.
+  fn delete_calendar(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+  ) -> impl Future<Output = Result<(), ApiError>>;
+  /// `PUT /calendars/{id}/protection`.
+  fn set_calendar_protection(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    request: &teamcraft_proto::SetCalendarProtectionRequest,
+  ) -> impl Future<Output = Result<teamcraft_proto::CalendarResponse, ApiError>>;
+  /// `PUT /calendars/{id}/objects/{event_id}`.
+  fn put_calendar_object(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    event: teamcraft_proto::CalendarEventId,
+    request: &teamcraft_proto::PutCalendarObjectRequest,
+  ) -> impl Future<Output = Result<teamcraft_proto::CalendarObjectWriteResponse, ApiError>>;
+  /// `DELETE /calendars/{id}/objects/{event_id}` (with a JSON body).
+  fn delete_calendar_object(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    event: teamcraft_proto::CalendarEventId,
+    request: &teamcraft_proto::DeleteCalendarObjectRequest,
+  ) -> impl Future<Output = Result<teamcraft_proto::CalendarObjectWriteResponse, ApiError>>;
+  /// `GET /calendars/{id}/objects`: one page of the live objects.
+  fn list_calendar_objects(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    query: &teamcraft_proto::ListCalendarObjectsQuery,
+  ) -> impl Future<Output = Result<teamcraft_proto::ListCalendarObjectsResponse, ApiError>>;
+  /// `GET /calendars/{id}/changes?since=`: changes after a sync token; `410` when it expired.
+  fn calendar_changes(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    query: &teamcraft_proto::CalendarChangesQuery,
+  ) -> impl Future<Output = Result<teamcraft_proto::CalendarChangesResponse, ApiError>>;
+  /// `GET /me/busy-records`: what the user's devices published for free/busy.
+  fn list_busy_records(
+    &self,
+  ) -> impl Future<Output = Result<teamcraft_proto::ListBusyRecordsResponse, ApiError>>;
+  /// `PUT /me/busy-records/{source}`: replaces one source's busy records; empty removes it.
+  fn put_busy_records(
+    &self,
+    source: &teamcraft_proto::BusySourceKey,
+    request: &teamcraft_proto::PutBusyRecordsRequest,
+  ) -> impl Future<Output = Result<(), ApiError>>;
+  /// `GET /calendars/email-reminders/availability`: whether e-mail reminders reach this user
+  /// (docs/calendar.md §8.2).
+  fn email_reminder_availability(
+    &self,
+  ) -> impl Future<Output = Result<teamcraft_proto::EmailReminderAvailabilityResponse, ApiError>>;
+  /// `PUT /calendars/{id}/events/{event}/email-reminders`: replaces the user's e-mail reminders of
+  /// one entry; empty cancels them.
+  fn put_email_reminders(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    event: teamcraft_proto::CalendarEventId,
+    request: &teamcraft_proto::PutEmailRemindersRequest,
+  ) -> impl Future<Output = Result<teamcraft_proto::PutEmailRemindersResponse, ApiError>>;
+  /// `GET /free-busy`: when the named users are busy in a range.
+  fn free_busy(
+    &self,
+    query: &teamcraft_proto::FreeBusyQuery,
+  ) -> impl Future<Output = Result<teamcraft_proto::FreeBusyResponse, ApiError>>;
   fn create_group_dm(
     &self,
     request: &CreateGroupDmRequest,
@@ -589,6 +690,20 @@ pub trait ServerApi {
 
   /// Cancels a meeting the user organizes (`DELETE /meetings/{id}`).
   fn cancel_meeting(&self, meeting: MeetingId) -> impl Future<Output = Result<(), ApiError>>;
+
+  /// The user's meetings in a time range, series expanded (`GET /meetings`): the calendar shows
+  /// the ones it has no entry of (docs/calendar.md §6.1).
+  fn list_meetings(
+    &self,
+    query: &teamcraft_proto::ListMeetingsQuery,
+  ) -> impl Future<Output = Result<teamcraft_proto::ListMeetingsResponse, ApiError>>;
+
+  /// The user's answer to a meeting (`PUT /meetings/{id}/rsvp`).
+  fn set_meeting_rsvp(
+    &self,
+    meeting: MeetingId,
+    status: teamcraft_proto::RsvpStatus,
+  ) -> impl Future<Output = Result<(), ApiError>>;
 
   /// Publishes the organizer-signed admitters of the meeting whose chat this is
   /// (`PUT /conversations/{id}/meeting-admitters`, the organizer only); `409` when the server

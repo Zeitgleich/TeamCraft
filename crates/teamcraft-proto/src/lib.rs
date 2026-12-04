@@ -87,12 +87,12 @@ pub use gateway::{
   ATTENTION_AWAY_DELAY_SECS, GATEWAY_PATH, GatewayClientMessage, GatewayEvent, GatewayServerMessage,
 };
 pub use id::{
-  AnnouncementId, AttachmentId, AuditEntryId, BackgroundId, CallId, CategoryId, ConversationId,
-  CustomEmojiId, DeviceId, GroupMappingId, HealthNoticeId, Id, IdError, InviteId, MeetingAttendeeId,
-  MeetingId, MeetingInviteId, MessageId, MlsMessageId, OrgBackgroundId, PushRetryId, RecoveryRequestId,
-  SNOWFLAKE_EPOCH_MS, SNOWFLAKE_SEQUENCE_BITS, SNOWFLAKE_WORKER_BITS, ScheduledMessageId, ScimClientId,
-  ScimGroupId, Snowflake, SpaceId, StickerPackId, StickerPictureId, SystemEventId, ThreadId, UserGroupId,
-  UserId, WebhookEventId, WebhookId,
+  AnnouncementId, AttachmentId, AuditEntryId, BackgroundId, CalendarAccessId, CalendarId, CallId, CategoryId,
+  ConversationId, CustomEmojiId, DeviceId, GroupMappingId, HealthNoticeId, Id, IdError, InviteId,
+  MeetingAttendeeId, MeetingId, MeetingInviteId, MessageId, MlsMessageId, OrgBackgroundId, PushRetryId,
+  RecoveryRequestId, SNOWFLAKE_EPOCH_MS, SNOWFLAKE_SEQUENCE_BITS, SNOWFLAKE_WORKER_BITS, ScheduledMessageId,
+  ScimClientId, ScimGroupId, Snowflake, SpaceId, StickerPackId, StickerPictureId, SystemEventId, ThreadId,
+  UserGroupId, UserId, WebhookEventId, WebhookId,
 };
 pub use import::{
   IMPORT_WORKER, ImportDmRequest, ImportMemberStateRequest, ImportMessagesRequest, ImportMessagesResponse,

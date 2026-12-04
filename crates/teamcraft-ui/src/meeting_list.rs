@@ -476,6 +476,9 @@ mod tests {
       is_occurrence_holiday: false,
       can_host_lobby: false,
       co_host_user_ids: Vec::new(),
+      maybe_invited_space: None,
+      maybe_space_answers: None,
+      maybe_occurrence_of: None,
       attendees: Vec::new(),
       undelivered_invitations: Vec::new(),
     }
@@ -487,6 +490,7 @@ mod tests {
       maybe_email: None,
       maybe_name: None,
       rsvp,
+      is_sent_by_organizer: false,
     });
     meeting
   }

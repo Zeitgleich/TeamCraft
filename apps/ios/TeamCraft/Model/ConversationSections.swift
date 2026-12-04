@@ -124,7 +124,7 @@ enum FavoritesSort: String, CaseIterable {
 /// Channels (the selected space's channels, Home before), Meetings and Activity (what waits for the
 /// user). iOS only for now; Android keeps Home, DMs and Activity (#1488).
 enum ChatTab: Hashable, CaseIterable {
-  case chats, channels, meetings, activity
+  case chats, channels, meetings, calendar, activity
 
   /// The bar's items: the list layout has every conversation on Chats and no Channels tab.
   static func barItems(isList: Bool) -> [ChatTab] {
@@ -143,7 +143,7 @@ enum ChatTab: Hashable, CaseIterable {
     let tab = shown(isList: isList)
     switch tab {
     case .chats where !isList && !item.isDirect: return .channels
-    case .meetings: return isList || item.isDirect ? .chats : .channels
+    case .meetings, .calendar: return isList || item.isDirect ? .chats : .channels
     default: return tab
     }
   }
@@ -159,7 +159,7 @@ enum ChatTab: Hashable, CaseIterable {
     case .chats where isList: return (max(direct.mentions + channels.mentions, direct.unread), channels.unread > 0)
     case .chats: return (max(direct.mentions, direct.unread), false)
     case .channels: return (channels.mentions, channels.unread > 0)
-    case .meetings: return (0, false)
+    case .meetings, .calendar: return (0, false)
     case .activity: return (direct.mentions + channels.mentions + joinRequests, false)
     }
   }

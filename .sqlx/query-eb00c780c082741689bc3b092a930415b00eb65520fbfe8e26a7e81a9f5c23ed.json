@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE calendars SET dav_name = COALESCE($2, dav_name) WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "eb00c780c082741689bc3b092a930415b00eb65520fbfe8e26a7e81a9f5c23ed"
+}

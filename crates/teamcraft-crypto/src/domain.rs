@@ -108,6 +108,26 @@ pub(crate) const CALL_SIGNAL_KEY: &str = "TeamCraft-v1 call signal key";
 pub(crate) const CALL_SIGNAL: &str = "TeamCraft-v1 call signal seal";
 /// Associated data of an anonymous poll's ballot (e2ee.md §4.12.1).
 pub(crate) const POLL_BALLOT: &str = "TeamCraft-v1 poll ballot";
+/// Associated data of a sealed calendar object or tombstone (e2ee.md §4.15).
+pub(crate) const CALENDAR_OBJECT_AAD: &str = "TeamCraft-v1 calendar object";
+/// The writing device's signature on a sealed calendar object or tombstone.
+pub(crate) const CALENDAR_OBJECT_SIGNATURE: &str = "TeamCraft-v1 calendar object signature";
+/// HMAC input label of an occurrence override's opaque key (e2ee.md §4.15).
+pub(crate) const CALENDAR_OCCURRENCE_KEY: &str = "TeamCraft-v1 calendar occurrence key";
+/// A device's signature on a personal calendar's protection switch (docs/calendar.md §5.1).
+pub(crate) const CALENDAR_PROTECTION_SWITCH: &str = "TeamCraft-v1 calendar protection switch";
+/// A space admin's signature on a team calendar's protection change (docs/calendar.md §5.1).
+pub(crate) const CALENDAR_PROTECTION_CHANGE: &str = "TeamCraft-v1 calendar protection change";
+/// A member's signature on a team calendar's anchor: its space, group and name (e2ee.md §4.15).
+pub(crate) const TEAM_CALENDAR_ANCHOR: &str = "TeamCraft-v1 team calendar anchor";
+/// Hash input label of a team calendar's name in its anchor.
+pub(crate) const TEAM_CALENDAR_NAME: &str = "TeamCraft-v1 team calendar name";
+/// Associated data of a personal calendar's sealed name and colour.
+pub(crate) const CALENDAR_DETAILS_AAD: &str = "TeamCraft-v1 calendar details";
+/// The owner's device signature on a personal calendar's sealed details.
+pub(crate) const CALENDAR_DETAILS_SIGNATURE: &str = "TeamCraft-v1 calendar details signature";
+/// Hash input label of the event ID a series split starts (docs/calendar.md §10.2).
+pub(crate) const CALENDAR_SPLIT_EVENT: &str = "TeamCraft-v1 calendar split event";
 
 /// Returns `len(label) || label || body`.
 pub(crate) fn labeled(label: &str, body: &[u8]) -> Vec<u8> {
@@ -124,7 +144,7 @@ pub(crate) fn labeled(label: &str, body: &[u8]) -> Vec<u8> {
 mod tests {
   use super::*;
 
-  const ALL_LABELS: [&str; 62] = [
+  const ALL_LABELS: [&str; 72] = [
     DEVICE_CERTIFICATE,
     IDENTITY_FINGERPRINT,
     MESSAGE_AAD,
@@ -187,6 +207,16 @@ mod tests {
     CALL_SIGNAL_KEY,
     CALL_SIGNAL,
     POLL_BALLOT,
+    CALENDAR_OBJECT_AAD,
+    CALENDAR_OBJECT_SIGNATURE,
+    CALENDAR_OCCURRENCE_KEY,
+    CALENDAR_PROTECTION_SWITCH,
+    CALENDAR_PROTECTION_CHANGE,
+    TEAM_CALENDAR_ANCHOR,
+    TEAM_CALENDAR_NAME,
+    CALENDAR_DETAILS_AAD,
+    CALENDAR_DETAILS_SIGNATURE,
+    CALENDAR_SPLIT_EVENT,
   ];
 
   #[test]

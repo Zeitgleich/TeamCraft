@@ -17,12 +17,11 @@ use teamcraft_client_api::calls::{
 use teamcraft_proto::OrgBackgroundId;
 
 use teamcraft_proto::{
-  AdminBrandsResponse, AdminCalendarSettingsResponse, AdminHealthResponse, AdminInstanceResponse,
-  AdminMailSettingsResponse, AdminOidcSyncPreviewResponse, AdminOidcSyncResponse, AnnouncementResponse,
-  AttachmentId, BrandAssetSlot, ChannelModeration, CreateBrandRequest, PermissionSchemeResponse, Role,
-  RuntimeSettingsKey, RuntimeSettingsResponse, RuntimeSettingsSection, SchemeChange, SendTestMailRequest,
-  SetAnnouncementRequest, SettingsTestResponse, UpdateBrandRequest, UpdateCalendarSettingsRequest,
-  UpdateMailSettingsRequest, WorkspacePolicy,
+  AdminBrandsResponse, AdminHealthResponse, AdminInstanceResponse, AdminMailSettingsResponse,
+  AdminOidcSyncPreviewResponse, AdminOidcSyncResponse, AnnouncementResponse, AttachmentId, BrandAssetSlot,
+  ChannelModeration, CreateBrandRequest, PermissionSchemeResponse, Role, RuntimeSettingsKey,
+  RuntimeSettingsResponse, RuntimeSettingsSection, SchemeChange, SendTestMailRequest, SetAnnouncementRequest,
+  SettingsTestResponse, UpdateBrandRequest, UpdateMailSettingsRequest, WorkspacePolicy,
 };
 
 use teamcraft_client_api::actions::{
@@ -1002,6 +1001,79 @@ impl<C: ChatBackend + 'static> ChatBackend for Hybrid<C> {
 
   fn discard_draft(&self, conversation: ConversationId, maybe_thread: Option<ThreadId>) {
     self.chat.discard_draft(conversation, maybe_thread);
+  }
+
+  fn calendar_mark(&self) -> u64 {
+    self.chat.calendar_mark()
+  }
+
+  fn calendar_reminders_mark(&self) -> u64 {
+    self.chat.calendar_reminders_mark()
+  }
+
+  fn calendars(&self) -> Vec<teamcraft_client_api::calendar::view::CalendarView> {
+    self.chat.calendars()
+  }
+
+  fn calendar_range(
+    &self,
+    query: &teamcraft_client_api::calendar::view::RangeQuery,
+  ) -> teamcraft_client_api::calendar::view::CalendarRange {
+    self.chat.calendar_range(query)
+  }
+
+  fn calendar_tasks(&self) -> Vec<teamcraft_client_api::calendar::view::OccurrenceView> {
+    self.chat.calendar_tasks()
+  }
+
+  fn calendar_entry(
+    &self,
+    entry: &teamcraft_client_api::calendar::view::EntryRef,
+  ) -> Option<teamcraft_client_api::calendar::view::EntryDetailsView> {
+    self.chat.calendar_entry(entry)
+  }
+
+  fn personal_calendar_settings(&self) -> teamcraft_client_api::calendar::settings::CalendarSettings {
+    self.chat.personal_calendar_settings()
+  }
+
+  fn calendar_change_notices(&self) -> Vec<teamcraft_client_api::calendar::view::CalendarChangeNotice> {
+    self.chat.calendar_change_notices()
+  }
+
+  fn free_busy(
+    &self,
+    lookup: &teamcraft_client_api::calendar::busy::FreeBusyLookup,
+  ) -> teamcraft_client_api::calendar::busy::FreeBusyView {
+    self.chat.free_busy(lookup)
+  }
+
+  fn space_pending_removals(&self, space: SpaceId) -> Vec<UserId> {
+    self.chat.space_pending_removals(space)
+  }
+
+  fn calendar_access_rules(&self) -> teamcraft_client_api::calendar::access::CalendarAccessRules {
+    self.chat.calendar_access_rules()
+  }
+
+  fn calendar_conflicts(&self) -> Vec<teamcraft_client_api::calendar::view::ConflictNotice> {
+    self.chat.calendar_conflicts()
+  }
+
+  fn next_calendar_reminders(
+    &self,
+    now_ms: TimestampMs,
+    maybe_missed_since_ms: Option<TimestampMs>,
+    maybe_zone: Option<&str>,
+    max: u32,
+  ) -> Vec<teamcraft_client_api::calendar::view::ReminderView> {
+    self
+      .chat
+      .next_calendar_reminders(now_ms, maybe_missed_since_ms, maybe_zone, max)
+  }
+
+  fn calendar_command(&self, command: teamcraft_client_api::calendar::view::CalendarCommand) {
+    self.chat.calendar_command(command);
   }
 
   fn scheduled_overview(&self) -> ScheduledOverview {
@@ -2177,6 +2249,56 @@ impl<C: ChatBackend> AdminBackend for Hybrid<C> {
     }
   }
 
+  fn admin_team_calendars(&self, space: SpaceId) -> Option<teamcraft_proto::TeamCalendarsResponse> {
+    self
+      .maybe_admin
+      .as_ref()
+      .and_then(|admin| admin.team_calendars(space))
+  }
+
+  fn admin_set_team_calendar_archived(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    expected_version: u64,
+    is_archived: bool,
+  ) {
+    if let Some(admin) = &self.maybe_admin {
+      admin.set_team_calendar_archived(calendar, expected_version, is_archived);
+    }
+  }
+
+  fn admin_delete_team_calendar(&self, calendar: teamcraft_proto::CalendarId) {
+    if let Some(admin) = &self.maybe_admin {
+      admin.delete_team_calendar(calendar);
+    }
+  }
+
+  fn admin_user_calendar_access(&self, user: UserId) -> Option<teamcraft_proto::ListCalendarAccessResponse> {
+    self
+      .maybe_admin
+      .as_ref()
+      .and_then(|admin| admin.user_calendar_access(user))
+  }
+
+  fn admin_revoke_user_calendar_access(&self, user: UserId, access: teamcraft_proto::CalendarAccessId) {
+    if let Some(admin) = &self.maybe_admin {
+      admin.revoke_user_calendar_access(user, access);
+    }
+  }
+
+  fn admin_left_behind_meetings(&self) -> Option<teamcraft_proto::LeaverMeetingsResponse> {
+    self
+      .maybe_admin
+      .as_ref()
+      .and_then(AdminLive::left_behind_meetings)
+  }
+
+  fn admin_cancel_left_behind_meeting(&self, meeting: teamcraft_proto::MeetingId) {
+    if let Some(admin) = &self.maybe_admin {
+      admin.cancel_left_behind_meeting(meeting);
+    }
+  }
+
   fn revealed_scim_token(
     &self,
   ) -> Option<(teamcraft_proto::ScimClientId, teamcraft_proto::WebhookSecretText)> {
@@ -2577,31 +2699,6 @@ impl<C: ChatBackend> AdminBackend for Hybrid<C> {
   fn send_test_mail(&self, request: SendTestMailRequest) {
     if let Some(admin) = &self.maybe_admin {
       admin.send_test_mail(request);
-    }
-  }
-
-  fn calendar_settings(&self) -> Option<AdminCalendarSettingsResponse> {
-    self
-      .maybe_admin
-      .as_ref()
-      .and_then(|admin| admin.calendar_settings())
-  }
-
-  fn save_calendar_settings(&self, request: UpdateCalendarSettingsRequest) {
-    if let Some(admin) = &self.maybe_admin {
-      admin.save_calendar_settings(request);
-    }
-  }
-
-  fn reset_calendar_settings(&self) {
-    if let Some(admin) = &self.maybe_admin {
-      admin.reset_calendar_settings();
-    }
-  }
-
-  fn test_calendar(&self) {
-    if let Some(admin) = &self.maybe_admin {
-      admin.test_calendar();
     }
   }
 

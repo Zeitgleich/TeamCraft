@@ -62,6 +62,9 @@ struct SettingsView: View {
           NavigationLink { NotificationsSettingsPage(account: account) } label: {
             SettingsEntry(title: "notifications_title", summary: "settings_notifications_summary", icon: "bell")
           }
+          NavigationLink { CalendarSettingsView() } label: {
+            SettingsEntry(title: "calendar_settings_title", summary: "calendar_settings_summary", icon: "calendar")
+          }
           NavigationLink { ChatsSettingsPage() } label: {
             SettingsEntry(title: "settings_chats_title", summary: "settings_chats_summary", icon: "bubble.left.and.bubble.right")
           }

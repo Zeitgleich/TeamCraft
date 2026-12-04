@@ -1201,6 +1201,10 @@ fn classify(table: Table, key: &str) -> Change {
     | Table::DeviceLists
     | Table::DeviceKeys
     | Table::RemovedSenders
+    // The calendar screens follow their own mark (`LiveMarks::calendars`), moved with each change.
+    | Table::Calendars
+    | Table::CalendarObjects
+    | Table::CalendarOutbox
     // Queued actions are applied to the shown state when queued; the queue itself is not shown.
     | Table::PendingActions => Change::Nothing,
   }

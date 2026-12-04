@@ -24,6 +24,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       CommandPart::Settings => self.run_settings_command(command).await,
       CommandPart::Dialogs => self.run_dialogs_command(command).await,
       CommandPart::Member => self.run_member_command(command).await,
+      CommandPart::Calendar => self.run_calendar_part_command(command).await,
     }
   }
 
@@ -97,6 +98,14 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     let maybe_list = command.loading_list();
     let result = self.run_member(command).await;
     self.note_list(maybe_list, result)
+  }
+
+  /// Runs a command of [`CommandPart::Calendar`]; refuses the others.
+  pub async fn run_calendar_part_command(&mut self, command: CoreCommand) -> Result<(), CoreError> {
+    match command {
+      CoreCommand::Calendar(command) => Box::pin(self.run_calendar_command(*command)).await,
+      other => Err(runs_elsewhere(&other)),
+    }
   }
 
   /// How a command that answers a list ended goes to that list.
@@ -490,7 +499,14 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         self
           .set_up_meeting_chat_from(conversation, Some(meeting), &invitees)
           .await?;
-        self.clear_meeting_setup_owed(conversation)
+        self.clear_meeting_setup_owed(conversation)?;
+        // docs/calendar.md §6.5: a space-wide meeting's space members go into the group as soon as
+        // it is founded, not only with the next read of the meetings.
+        if let Err(error) = self.sync_calendar_meetings().await {
+          tracing::debug!(conversation_id = %conversation, %error, "the space's members wait for the next read of the meetings");
+          return Ok(());
+        }
+        self.add_space_meeting_joiners().await
       },
       CoreCommand::UpdateMeetingChatMembers {
         conversation,

@@ -11,7 +11,7 @@ use teamcraft_server::meetings::mailer::{Mailer, OutgoingMail, SmtpMailer};
 const API: &str = "http://127.0.0.1:8025/api/v1";
 
 #[tokio::test]
-async fn an_invitation_reaches_the_mail_catcher_with_the_calendar_part_and_attachment() {
+async fn an_invitation_reaches_the_mail_catcher_with_text_html_calendar_and_attachment() {
   let client = reqwest::Client::new();
   if client.get(format!("{API}/info")).send().await.is_err() {
     teamcraft_server::testing::skip_or_fail(&format!("no Mailpit at {API}"));
@@ -39,6 +39,7 @@ async fn an_invitation_reaches_the_mail_catcher_with_the_calendar_part_and_attac
       text: "Join: https://chat.example.com/meeting/1".into(),
       method: Method::Request,
       ics: ics.into(),
+      maybe_html: Some("<p>Join</p>".into()),
       maybe_from_name: None,
       maybe_from_address: None,
     })
@@ -66,7 +67,14 @@ async fn an_invitation_reaches_the_mail_catcher_with_the_calendar_part_and_attac
     raw.contains("text/calendar; charset=utf-8; method=REQUEST"),
     "{raw}"
   );
-  assert!(raw.contains("filename=\"invite.ics\""));
+  assert!(
+    raw.contains("multipart/mixed") && raw.contains("multipart/alternative") && raw.contains("text/html"),
+    "{raw}"
+  );
+  assert!(
+    raw.contains("Content-Disposition: attachment; filename=\"invite.ics\""),
+    "{raw}"
+  );
   assert!(
     raw.contains("From: TeamCraft <meetings@example.com>")
       || raw.contains("From: \"TeamCraft\" <meetings@example.com>")

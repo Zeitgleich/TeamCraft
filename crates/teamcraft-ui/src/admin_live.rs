@@ -11,24 +11,23 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use futures_util::future::{join, join3, join5};
+use futures_util::future::{join, join3, join4, join5};
 use futures_util::stream::{self, StreamExt};
 use leptos::prelude::set_timeout;
 use leptos::task::spawn_local;
 use teamcraft_proto::{
-  AdminBrandsResponse, AdminCalendarSettingsResponse, AdminConversationSummary, AdminDeviceResponse,
-  AdminHealthResponse, AdminInstanceResponse, AdminMailSettingsResponse, AdminOidcSyncPreviewResponse,
-  AdminOidcSyncResponse, AdminSpaceSummary, AdminUserSummary, AnnouncementResponse,
-  AssignChannelOwnerRequest, AuditEntryResponse, BrandAssetSlot, ChannelModeration, ConversationVisibility,
-  CreateBrandRequest, ErrorBody, ErrorCode, ExtendGuestRequest, GetAnnouncementResponse, HistoryPolicy,
-  ListAdminConversationsResponse, ListAdminDevicesResponse, ListAdminGuestsQuery, ListAdminGuestsResponse,
-  ListAdminSpacesResponse, ListAdminUsersResponse, ListAuditResponse, ListConversationMembersResponse,
-  MAX_ADMIN_IDS, PermissionSchemeResponse, RetentionSetting, RetentionStatusResponse, Role,
-  RuntimeSettingsKey, RuntimeSettingsResponse, RuntimeSettingsSection, SchemeChange, SendTestMailRequest,
-  SetAnnouncementRequest, SetChannelModerationRequest, SetRetentionRequest, SettingsTestResponse, SpaceId,
-  UnixMillis, UpdateBrandRequest, UpdateCalendarSettingsRequest, UpdateConversationRequest,
-  UpdateMailSettingsRequest, UpdatePermissionSchemeRequest, UpdateSpaceRequest, UserKind, WorkspacePolicy,
-  WorkspacePolicyResponse,
+  AdminBrandsResponse, AdminConversationSummary, AdminDeviceResponse, AdminHealthResponse,
+  AdminInstanceResponse, AdminMailSettingsResponse, AdminOidcSyncPreviewResponse, AdminOidcSyncResponse,
+  AdminSpaceSummary, AdminUserSummary, AnnouncementResponse, AssignChannelOwnerRequest, AuditEntryResponse,
+  BrandAssetSlot, ChannelModeration, ConversationVisibility, CreateBrandRequest, ErrorBody, ErrorCode,
+  ExtendGuestRequest, GetAnnouncementResponse, HistoryPolicy, ListAdminConversationsResponse,
+  ListAdminDevicesResponse, ListAdminGuestsQuery, ListAdminGuestsResponse, ListAdminSpacesResponse,
+  ListAdminUsersResponse, ListAuditResponse, ListConversationMembersResponse, MAX_ADMIN_IDS,
+  PermissionSchemeResponse, RetentionSetting, RetentionStatusResponse, Role, RuntimeSettingsKey,
+  RuntimeSettingsResponse, RuntimeSettingsSection, SchemeChange, SendTestMailRequest, SetAnnouncementRequest,
+  SetChannelModerationRequest, SetRetentionRequest, SettingsTestResponse, SpaceId, UnixMillis,
+  UpdateBrandRequest, UpdateConversationRequest, UpdateMailSettingsRequest, UpdatePermissionSchemeRequest,
+  UpdateSpaceRequest, UserKind, WorkspacePolicy, WorkspacePolicyResponse,
 };
 
 use crate::admin::{
@@ -43,6 +42,9 @@ use crate::model::{
   ConversationId, ConversationKind, CustomStatus, PresenceStatus, User, UserId, id_from_raw, raw_id,
 };
 use crate::server_backend::hue_from_seed;
+
+#[path = "admin_live_calendars.rs"]
+mod calendars;
 
 const REFRESH_DELAY: Duration = Duration::from_millis(500);
 const HEALTH_PATH: &str = "/api/v1/admin/health";
@@ -157,7 +159,6 @@ pub struct AdminData {
   /// Loaded when the console shows the notetaker page.
   notetaker: Option<teamcraft_proto::AdminNotetakerResponse>,
   has_asked_notetaker: bool,
-  calendar: Option<AdminCalendarSettingsResponse>,
   /// Loaded when the console shows the webhooks page; dropped after every change, so it is read
   /// again.
   webhooks: Option<teamcraft_proto::AdminWebhooksResponse>,
@@ -175,6 +176,8 @@ pub struct AdminData {
   has_asked_scim_clients: bool,
   /// The token of the SCIM client just added or rotated, until the admin dismisses it.
   revealed_scim_token: Option<(teamcraft_proto::ScimClientId, teamcraft_proto::WebhookSecretText)>,
+  /// Calendar administration (docs/calendar.md §9.1), read when the page asks.
+  calendars: calendars::CalendarAdminCache,
   runtime: Option<RuntimeSettingsResponse>,
   last_test: Option<(SettingsTestKind, SettingsTestResponse)>,
   /// `data:` URLs of brand images by `{brand}/{slot}`; loaded when the editor shows them.
@@ -797,38 +800,6 @@ impl AdminLive {
     }
   }
 
-  pub fn calendar_settings(&self) -> Option<AdminCalendarSettingsResponse> {
-    self.data.borrow().calendar.clone()
-  }
-
-  pub fn save_calendar_settings(&self, request: UpdateCalendarSettingsRequest) {
-    if let Ok(body) = serde_json::to_string(&request) {
-      self.send_stored(
-        ApiMethod::Put,
-        "/api/v1/admin/settings/calendar".to_owned(),
-        Some(body),
-        Stored::Calendar,
-      );
-    }
-  }
-
-  pub fn reset_calendar_settings(&self) {
-    self.send_stored(
-      ApiMethod::Delete,
-      "/api/v1/admin/settings/calendar".to_owned(),
-      None,
-      Stored::Calendar,
-    );
-  }
-
-  pub fn test_calendar(&self) {
-    self.run_settings_test(
-      SettingsTestKind::Calendar,
-      "/api/v1/admin/settings/calendar/test".to_owned(),
-      "{}".to_owned(),
-    );
-  }
-
   pub fn last_settings_test(&self) -> Option<(SettingsTestKind, SettingsTestResponse)> {
     self.data.borrow().last_test.clone()
   }
@@ -1291,7 +1262,7 @@ impl AdminLive {
     }
     let mut errors: Vec<String> = Vec::new();
     let (
-      ((spaces, conversations, users, policy, announcement), (instance, brands, mail, calendar, runtime)),
+      ((spaces, conversations, users, policy, announcement), (instance, brands, mail, runtime)),
       (health, oidc_sync, provider_event_hook),
     ) = join(
       join(
@@ -1302,14 +1273,10 @@ impl AdminLive {
           self.fetch_if::<WorkspacePolicyResponse>(reads.has(Reads::POLICY), "/api/v1/workspace/policy"),
           self.fetch_if::<GetAnnouncementResponse>(reads.has(Reads::ANNOUNCEMENT), "/api/v1/announcement"),
         ),
-        join5(
+        join4(
           self.fetch_if::<AdminInstanceResponse>(reads.has(Reads::INSTANCE), "/api/v1/admin/instance"),
           self.fetch_if::<AdminBrandsResponse>(reads.has(Reads::BRANDS), "/api/v1/admin/brands"),
           self.fetch_if::<AdminMailSettingsResponse>(reads.has(Reads::MAIL), "/api/v1/admin/settings/mail"),
-          self.fetch_if::<AdminCalendarSettingsResponse>(
-            reads.has(Reads::CALENDAR),
-            "/api/v1/admin/settings/calendar",
-          ),
           self.fetch_if::<RuntimeSettingsResponse>(reads.has(Reads::RUNTIME), "/api/v1/admin/settings"),
         ),
       ),
@@ -1334,7 +1301,6 @@ impl AdminLive {
     let provider_event_hook = settle(provider_event_hook, &mut errors).flatten();
     let brands = settle(brands, &mut errors).flatten();
     let mail = settle(mail, &mut errors).flatten();
-    let calendar = settle(calendar, &mut errors).flatten();
     let runtime = settle(runtime, &mut errors).flatten();
 
     // What the lists are combined with: read now, or as the last refresh left it.
@@ -1499,9 +1465,6 @@ impl AdminLive {
       }
       if mail.is_some() {
         data.mail = mail;
-      }
-      if calendar.is_some() {
-        data.calendar = calendar;
       }
       if runtime.is_some() {
         data.runtime = runtime;
@@ -1866,6 +1829,22 @@ impl AdminLive {
         .fetch::<teamcraft_proto::ScimClientsResponse>(&path, &mut errors)
         .await
         .map(|clients| Box::new(move |data: &mut AdminData| data.scim_clients = Some(clients)) as Store),
+      Loaded::TeamCalendars(space) => self
+        .fetch::<teamcraft_proto::TeamCalendarsResponse>(&path, &mut errors)
+        .await
+        .map(|list| {
+          Box::new(move |data: &mut AdminData| data.calendars.store_team_calendars(space, list)) as Store
+        }),
+      Loaded::UserCalendarAccess(user) => self
+        .fetch::<teamcraft_proto::ListCalendarAccessResponse>(&path, &mut errors)
+        .await
+        .map(|list| {
+          Box::new(move |data: &mut AdminData| data.calendars.store_user_access(user, list)) as Store
+        }),
+      Loaded::LeftBehindMeetings => self
+        .fetch::<teamcraft_proto::LeaverMeetingsResponse>(&path, &mut errors)
+        .await
+        .map(|list| Box::new(move |data: &mut AdminData| data.calendars.store_left_behind(list)) as Store),
       Loaded::WebhookDeliveries(id) => self
         .fetch::<teamcraft_proto::WebhookDeliveriesResponse>(&path, &mut errors)
         .await
@@ -2413,7 +2392,6 @@ pub enum Stored {
     maybe_forgotten: Option<String>,
   },
   Mail,
-  Calendar,
   Runtime,
   Notetaker,
   OidcSync,
@@ -2432,6 +2410,8 @@ pub enum Stored {
   ScimClients {
     has_token: bool,
   },
+  /// A team calendar, a CalDAV token or a left-behind meeting changed: the lists are read again.
+  Calendars,
 }
 
 /// What on-demand data a load is for.
@@ -2445,6 +2425,9 @@ pub enum Loaded {
   WebhookDeliveries(teamcraft_proto::WebhookId),
   GroupMappings,
   ScimClients,
+  TeamCalendars(SpaceId),
+  UserCalendarAccess(UserId),
+  LeftBehindMeetings,
 }
 
 /// Stores a loaded value in the cache.
@@ -2461,7 +2444,6 @@ impl Stored {
         }
       },
       Self::Mail => data.mail = Some(serde_json::from_str(body)?),
-      Self::Calendar => data.calendar = Some(serde_json::from_str(body)?),
       Self::Runtime => data.runtime = Some(serde_json::from_str(body)?),
       Self::Notetaker => data.notetaker = Some(serde_json::from_str(body)?),
       Self::OidcSync => data.oidc_sync = Some(serde_json::from_str(body)?),
@@ -2497,6 +2479,7 @@ impl Stored {
           data.revealed_scim_token = Some((answer.client.id, answer.token));
         }
       },
+      Self::Calendars => data.calendars.clear(),
     }
     Ok(())
   }
@@ -2530,7 +2513,7 @@ impl Reads {
   const INSTANCE: Reads = Reads(1 << 5);
   const BRANDS: Reads = Reads(1 << 6);
   const MAIL: Reads = Reads(1 << 7);
-  const CALENDAR: Reads = Reads(1 << 8);
+  // 1 << 8 was the CalDAV mirror's settings (removed with docs/calendar.md §6.4).
   const RUNTIME: Reads = Reads(1 << 9);
   const AUDIT: Reads = Reads(1 << 10);
   /// The active owners and admins by role: a request or two, whatever the number of accounts.
@@ -2568,7 +2551,6 @@ impl Reads {
       AdminSection::Announcement => Self::ANNOUNCEMENT,
       AdminSection::Brands => Self::BRANDS,
       AdminSection::Mail => Self::MAIL,
-      AdminSection::Calendar => Self::CALENDAR,
       // The spaces and public channels by name, for the pickers of the default memberships.
       AdminSection::Settings => Self::RUNTIME | Self::SPACES | Self::CONVERSATIONS,
       AdminSection::Instance => Self::INSTANCE,
@@ -2584,6 +2566,9 @@ impl Reads {
       | AdminSection::Integrations
       | AdminSection::Webhooks
       | AdminSection::Notetaker => Self::POLICY,
+      // The policy's calendar rules; spaces and people by name for the pickers.
+      // The mail settings and brands: e-mail reminders need mail sending (docs/calendar.md §8.2).
+      AdminSection::Calendars => Self::POLICY | Self::SPACES | Self::USERS | Self::MAIL | Self::BRANDS,
     }
   }
 }
@@ -3091,6 +3076,12 @@ pub fn action_from_wire(action: &str) -> AuditAction {
     "settings_updated" | "settings_reset" => AuditAction::SettingsChanged,
     "call_recording_started" => AuditAction::CallRecordingStarted,
     "call_recording_stopped" => AuditAction::CallRecordingStopped,
+    "team_calendar_created" => AuditAction::TeamCalendarCreated,
+    "team_calendar_deleted" => AuditAction::TeamCalendarDeleted,
+    "team_calendar_protection_changed" => AuditAction::TeamCalendarProtectionChanged,
+    "calendar_access_created" => AuditAction::CalendarAccessCreated,
+    "calendar_access_revoked" => AuditAction::CalendarAccessRevoked,
+    "left_behind_meeting_cancelled" => AuditAction::LeftBehindMeetingCancelled,
     _ => AuditAction::Other,
   }
 }

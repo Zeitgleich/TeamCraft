@@ -20,6 +20,8 @@ const MISSED_CALL_TAG_PREFIX: &str = "missed-call:";
 const MEETING_TAG_PREFIX: &str = "meeting:";
 /// Tag prefix of a note to self (`/remind`); its due time follows.
 const REMINDER_TAG_PREFIX: &str = "reminder:";
+/// Tag prefix of a calendar reminder (docs/calendar.md §8.1); the core's reminder ID follows.
+const CALENDAR_TAG_PREFIX: &str = "calendar:";
 /// Tag prefix of an admin's request to join a private channel; `{conversation}:{user}` follows.
 const JOIN_REQUEST_TAG_PREFIX: &str = "admin-join:";
 /// An edit of a channel's notes that mentions the user (issue #2361): `notes:{conversation}` for
@@ -122,6 +124,8 @@ pub enum OsNotificationKind {
   MeetingReminder,
   /// `/remind` and other notes to self.
   Reminder,
+  /// A calendar entry's reminder (docs/calendar.md §8.1); never rings.
+  CalendarReminder,
   /// An admin asks to join a private channel the user owns (admin.md §2.4).
   JoinRequest,
   #[serde(other)]
@@ -152,6 +156,14 @@ pub enum NotificationAction {
   Reply,
   /// Let in the admin who asked to join (an owner's decision; the answer to it is `Decline`).
   Approve,
+  /// A calendar reminder's meeting chat.
+  OpenChat,
+  /// Marks a calendar reminder's task done.
+  Complete,
+  /// Shows a calendar reminder again a little later.
+  Snooze,
+  /// Takes a calendar reminder away on every device.
+  Dismiss,
   #[serde(other)]
   Unknown,
 }
@@ -210,6 +222,8 @@ pub enum TagTarget {
   Call(String),
   MissedCall(String),
   Meeting(String),
+  /// A calendar reminder: its ID in the core's reminder list.
+  Calendar(String),
   Reminder,
   /// An admin's request to join: the conversation and the admin, as text.
   JoinRequest {
@@ -239,6 +253,11 @@ impl NotificationTag {
 
   pub fn meeting(meeting: impl ToString) -> Self {
     Self(format!("{MEETING_TAG_PREFIX}{}", meeting.to_string()))
+  }
+
+  /// The tag of a calendar reminder, by the core's reminder ID.
+  pub fn calendar(reminder: &str) -> Self {
+    Self(format!("{CALENDAR_TAG_PREFIX}{reminder}"))
   }
 
   pub fn reminder(due_at: impl ToString) -> Self {
@@ -283,6 +302,8 @@ impl NotificationTag {
       TagTarget::MissedCall(id.to_owned())
     } else if let Some(id) = tag.strip_prefix(MEETING_TAG_PREFIX) {
       TagTarget::Meeting(id.to_owned())
+    } else if let Some(id) = tag.strip_prefix(CALENDAR_TAG_PREFIX) {
+      TagTarget::Calendar(id.to_owned())
     } else if tag.starts_with(REMINDER_TAG_PREFIX) {
       TagTarget::Reminder
     } else if let Some(rest) = tag.strip_prefix(NOTES_TAG_PREFIX) {
@@ -321,6 +342,10 @@ impl NotificationAction {
       Self::MarkRead => "mark-read",
       Self::Reply => "inline-reply",
       Self::Approve => "approve",
+      Self::OpenChat => "open-chat",
+      Self::Complete => "complete",
+      Self::Snooze => "snooze",
+      Self::Dismiss => "dismiss",
       Self::Unknown => "unknown",
     }
   }
@@ -337,6 +362,10 @@ impl NotificationAction {
       Self::MarkRead,
       Self::Reply,
       Self::Approve,
+      Self::OpenChat,
+      Self::Complete,
+      Self::Snooze,
+      Self::Dismiss,
     ]
     .into_iter()
     .find(|action| action.key() == key)
@@ -347,7 +376,12 @@ impl NotificationAction {
   pub fn brings_window_up(self) -> bool {
     matches!(
       self,
-      Self::Open | Self::AcceptAudio | Self::AcceptVideo | Self::CallBack | Self::JoinMeeting
+      Self::Open
+        | Self::AcceptAudio
+        | Self::AcceptVideo
+        | Self::CallBack
+        | Self::JoinMeeting
+        | Self::OpenChat
     )
   }
 }
@@ -405,6 +439,10 @@ mod tests {
       TagTarget::Meeting("7".into())
     );
     assert_eq!(NotificationTag::reminder(99).target(), TagTarget::Reminder);
+    assert_eq!(
+      NotificationTag::calendar("1:2:3").target(),
+      TagTarget::Calendar("1:2:3".into())
+    );
     assert_eq!(
       NotificationTag::join_request(42, 7).target(),
       TagTarget::JoinRequest {
@@ -465,13 +503,14 @@ mod tests {
       NotificationAction::MarkRead,
       NotificationAction::Reply,
       NotificationAction::Approve,
+      NotificationAction::OpenChat,
+      NotificationAction::Complete,
+      NotificationAction::Snooze,
+      NotificationAction::Dismiss,
     ] {
       assert_eq!(NotificationAction::from_key(action.key()), action);
     }
-    assert_eq!(
-      NotificationAction::from_key("snooze"),
-      NotificationAction::Unknown
-    );
+    assert_eq!(NotificationAction::from_key("later"), NotificationAction::Unknown);
   }
 
   #[test]
@@ -523,7 +562,7 @@ mod tests {
       serde_json::json!({ "tag": "5", "action": "reply", "text": "on my way" })
     );
     let unknown: NotificationActionEvent =
-      serde_json::from_value(serde_json::json!({ "tag": "5", "action": "snooze" })).unwrap();
+      serde_json::from_value(serde_json::json!({ "tag": "5", "action": "later" })).unwrap();
     assert_eq!(unknown.action, NotificationAction::Unknown);
   }
 
