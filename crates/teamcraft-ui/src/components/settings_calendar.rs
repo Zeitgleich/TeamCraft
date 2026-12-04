@@ -16,7 +16,7 @@ use crate::components::calendar_editor::{length_text, weekday_short_key};
 use crate::components::calendar_reminder_rows::{ReminderRows, reminder_errors};
 use crate::components::settings_rows::{SelectRow, SettingRow, SettingsCard};
 use crate::form_errors::{FormErrors, error_id};
-use crate::i18n::use_i18n;
+use crate::i18n::{TextPart, use_i18n};
 use crate::state::use_app_state;
 
 /// The lengths new events can default to, in minutes.
@@ -59,7 +59,17 @@ pub fn CalendarSettingsCard() -> impl IntoView {
     (hours < 24 && minutes < 60).then_some(hours * 60 + minutes)
   };
 
+  // Its rows name texts of `calendar.ftl`, which the web loads on demand: the card waits for them,
+  // so it never shows a key.
+  let has_texts = RwSignal::new(false);
+  leptos::task::spawn_local(async move {
+    // A failed load leaves the card out; opening the settings again tries again.
+    if i18n.load_texts(TextPart::Calendar).await.is_ok() {
+      let _ = has_texts.try_set(true);
+    }
+  });
   view! {
+    <Show when=move || has_texts.get() fallback=|| ()>
     <SettingsCard heading="settings-calendar" hint="settings-calendar-hint">
       <SettingRow label="settings-calendar-work-days" hint="settings-calendar-work-days-hint" is_stacked=true>
         <div class="set-chips" role="group" aria-label=move || i18n.t("settings-calendar-work-days")>
@@ -195,6 +205,7 @@ pub fn CalendarSettingsCard() -> impl IntoView {
         <p class="field-error" id=error_id(ZONE_FIELD_ID)>{move || is_zone_refused.get().then(|| i18n.t("settings-calendar-zone-unknown"))}</p>
       </SettingRow>
     </SettingsCard>
+    </Show>
   }
 }
 
