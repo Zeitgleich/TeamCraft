@@ -56,7 +56,7 @@ impl CalendarNavSlot {
   /// An empty slot owned by the current (the app's) owner.
   pub fn new() -> Self {
     Self {
-      owner: Owner::current().unwrap_or_else(Owner::new),
+      owner: Owner::current().unwrap_or_default(),
       maybe_nav: StoredValue::new(None),
     }
   }
