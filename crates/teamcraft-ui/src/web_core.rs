@@ -3769,6 +3769,7 @@ impl Core {
       | ChatAction::OpenGroupDm { .. }
       | ChatAction::AddMember { .. }
       | ChatAction::ChangePassphrase { .. }
+      | ChatAction::StageRecoveryKey { .. }
       | ChatAction::SetRecoveryKey { .. }
       | ChatAction::RotateBackupKey { .. }
       | ChatAction::AddPasskey { .. }
@@ -4836,6 +4837,7 @@ impl EnginePart {
     match action {
       ChatAction::CreateChannel { .. } | ChatAction::AddMember { .. } => Some(Self::Workspace),
       ChatAction::ChangePassphrase { .. }
+      | ChatAction::StageRecoveryKey { .. }
       | ChatAction::SetRecoveryKey { .. }
       | ChatAction::RotateBackupKey { .. }
       | ChatAction::AddPasskey { .. }
@@ -4925,6 +4927,10 @@ pub(crate) async fn settings_action(client: &mut WebClient, action: ChatAction) 
       client
         .upload_key_bag_with(&passphrase, Argon2Settings::default())
         .await
+    },
+    ChatAction::StageRecoveryKey { recovery_key } => {
+      let recovery_key = parse_recovery_key(&recovery_key.0)?;
+      client.stage_recovery_key(&recovery_key).await
     },
     ChatAction::SetRecoveryKey { recovery_key } => {
       let recovery_key = parse_recovery_key(&recovery_key)?;

@@ -951,6 +951,12 @@ pub enum ChatAction {
   ChangePassphrase {
     passphrase: String,
   },
+  /// Adds a wrap of the key backup under the recovery key of a kit being made, before the kit is
+  /// shown or saved: from then on the kit opens the backup, even if the setup never finishes. The
+  /// other factors stay; an earlier unfinished setup's kit is replaced (e2ee.md §6.5.4).
+  StageRecoveryKey {
+    recovery_key: SecretText,
+  },
   /// Wraps the key backup with the recovery key of a new recovery kit the user saved; the previous
   /// kit and a legacy passphrase stop working for recovery (e2ee.md §6.5.7).
   SetRecoveryKey {
@@ -3851,6 +3857,14 @@ mod tests {
       .expect("serialize"),
       r#"{"action":"set_recovery_key","recovery_key":"K"}"#
     );
+    let stage = ChatAction::StageRecoveryKey {
+      recovery_key: SecretText("SSSS-TTTT".into()),
+    };
+    assert_eq!(
+      serde_json::to_string(&stage).expect("serialize"),
+      r#"{"action":"stage_recovery_key","recovery_key":"SSSS-TTTT"}"#
+    );
+    assert!(!format!("{stage:?}").contains("SSSS"));
     let rotate = ChatAction::RotateBackupKey {
       recovery_key: SecretText("QQQQ-ZZZZ".into()),
     };

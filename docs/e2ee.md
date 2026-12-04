@@ -6679,7 +6679,9 @@ The file name carries the server's host name, never the key (`teamcraft-recovery
 The screen leads through this as four steps with a step indicator (issue #1701): what the kit is
 for → save it → check it → how to keep it, the device's name, finish. A restart mid-way keeps no
 secret: the page makes a new key and says that a kit saved before no longer works (only a marker
-that a key was shown is kept, per account, in `localStorage`). An account with keys first chooses
+that a key was shown is kept, per account, in `localStorage`). At first sign-in there is no backup
+the key could protect before the enrollment, so this notice is the remedy here; the phone apps show
+the same one. An account that already has a backup adds the key first (§6.5.7). An account with keys first chooses
 the way (this computer's keychain, another device, the kit); the chosen way survives a restart.
 
 No client offers inventing a passphrase at first sign-in any more; the bridge's bot keeps its
@@ -6748,11 +6750,37 @@ bag is still needed to read anything.
 
 - A passphrase wrap keeps working for recovery, Argon2id unchanged, for as long as it exists.
 - Settings > Security & privacy offers **Replace passphrase with a recovery kit**: the same kit
-  steps as at first sign-in, then one key bag upload with the new wrap list: the new recovery-key
-  wrap in, the passphrase wrap and any earlier recovery-key wrap out, the other factors (org,
-  passkey) kept. The backup key and the key bag's contents don't change, so the user's other
-  devices carry on without noticing (they adopt the new list with the next bag, §6).
-- **Make a new recovery kit** (kit lost or seen by others) does the same with a fresh key.
+  steps as at first sign-in, in two key bag uploads, so that a kit file the user got always opens
+  the backup (production incident of 2026-12-04: iOS restarted the web app on the home screen
+  while the user saved the file, the key lived only in the page, and the saved kit protected
+  nothing):
+  1. **Before the key is shown** (`Client::stage_recovery_key`): the new recovery-key wrap of the
+     current backup key joins the wrap list; nothing leaves it. The key and its Download button
+     appear only once the server took the list; a failure says so and offers to try again. From
+     here on, the kit opens the backup whatever happens to the setup.
+  2. **After the check** (`Client::set_recovery_key`): the checked kit's wrap stays (it is added
+     again if step 1's upload is missing), the passphrase wrap and every other recovery-key wrap
+     leave the list, the other factors (org, passkey) stay.
+
+  An **abandoned setup** (a reload, an app restart, Cancel) leaves the old factors and the new kit,
+  all of which open the backup. So that abandoned setups don't pile up wraps, step 1 notes the new
+  wrap as unconfirmed in the account data (`unconfirmed_kit_wraps`: the wraps' public parameters,
+  base64, whose random salt names each wrap; last change wins when merging, §6.4), and the next
+  step 1 on any device removes the wraps listed there. A kit from an abandoned setup thus works
+  until the next setup starts, and the list holds at most the confirmed kit plus the latest
+  unconfirmed one (two setups started at once on two devices can leave one more, which the next
+  finished kit removes; an older app that drops the field does the same). Step 2 and a backup key
+  rotation (§6.6) empty the list.
+
+  Both steps are compare-and-swap uploads of the key bag: when another device of the user uploaded
+  in between, the client merges that bag, takes its wrap list and makes its change again on it (up
+  to three times), so neither device's change is lost; on any other failure it puts its own copy
+  back, so a change the server never took isn't uploaded later.
+
+  The backup key and the key bag's contents don't change, so the user's other devices carry on
+  without noticing (they adopt the new list with the next bag, §6).
+- **Make a new recovery kit** (kit lost or seen by others) does the same with a fresh key; the old
+  kit stops working only at step 2.
 - Changing the passphrase stays possible where the policy allows it (§6.5.8), for users who still
   have one; users with a kit aren't offered a passphrase.
 - **Older apps** decode the wrap list strictly and don't know method 5 (nor 2's parameters from
@@ -6804,6 +6832,11 @@ bots' passphrase comes from the bridge's configuration; both are exempt):
 - **Phishing.** The app asks for the key only on the setup screen of a device that has no keys,
   and the kit says so. It is never typed into a page of the server's choosing other than the web
   client itself, whose integrity is §9.3's.
+- **An unconfirmed kit is a full factor.** Its wrap opens the backup from the moment the key is
+  shown (§6.5.7), before the user checked it. It weakens nothing: the key is fresh, made and kept
+  in the client like a confirmed kit's, and the server learns only one more wrap of 2¹²⁸ strength.
+  The account data's list of unconfirmed wraps names them by public parameters the server already
+  stores.
 - **Keychain** trade-offs: §6.5.6.
 - **Passkeys** (WebAuthn PRF) wrap the backup key as a further factor since issue #1965 (§6.2.1).
 
@@ -6812,7 +6845,8 @@ bots' passphrase comes from the bridge's configuration; both are exempt):
 After a recovery kit, a legacy passphrase or a passkey was exposed (seen by others, copied, synced
 to an account that leaked), replacing the factor alone isn't enough (§6.5.9). Settings > Security & privacy > **Replace backup key** draws a new backup key, encrypts the
 key bag with it and uploads it with a new wrap list. The user saves and checks a new kit first, as
-in §6.5.4 (`Client::rotate_backup_key_with_kit`).
+in §6.5.4 (`Client::rotate_backup_key_with_kit`). As in §6.5.7, the new kit's wrap of the current
+backup key is added before the key is shown, so an abandoned rotation leaves a kit that works.
 
 **The new wrap list:**
 
