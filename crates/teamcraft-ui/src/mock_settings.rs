@@ -454,6 +454,7 @@ fn default_runtime() -> RuntimeSettingsResponse {
       calendar_tombstone_retention_days: teamcraft_proto::DEFAULT_CALENDAR_TOMBSTONE_RETENTION_DAYS,
       max_busy_sources_per_user: teamcraft_proto::DEFAULT_MAX_BUSY_SOURCES_PER_USER,
       max_busy_records_per_user: teamcraft_proto::DEFAULT_MAX_BUSY_RECORDS_PER_USER,
+      max_email_reminders_per_user: teamcraft_proto::DEFAULT_MAX_EMAIL_REMINDERS_PER_USER,
       max_busy_record_dates: teamcraft_proto::DEFAULT_MAX_BUSY_RECORD_DATES,
       max_free_busy_users: teamcraft_proto::DEFAULT_MAX_FREE_BUSY_USERS,
       max_free_busy_range_days: teamcraft_proto::DEFAULT_MAX_FREE_BUSY_RANGE_DAYS,

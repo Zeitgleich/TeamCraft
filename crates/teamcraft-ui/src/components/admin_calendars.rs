@@ -4,9 +4,10 @@
 
 use leptos::prelude::*;
 use teamcraft_proto::{
-  CalendarAccessKind, CalendarAccessResponse, CalendarCaldavPolicy, CalendarFreeBusyPolicy,
-  CalendarProtection, CalendarRetentionPolicy, CalendarSubscribeLinkPolicy, LeaverMeeting,
-  MAX_CALENDAR_RETENTION_MONTHS, TeamCalendarSummary,
+  CalendarAccessKind, CalendarAccessResponse, CalendarCaldavPolicy, CalendarEmailReminderPolicy,
+  CalendarFreeBusyPolicy, CalendarProtection, CalendarRetentionPolicy, CalendarSubscribeLinkPolicy,
+  DEFAULT_MAX_REMINDERS_PER_ENTRY, LeaverMeeting, MAX_CALENDAR_RETENTION_MONTHS,
+  MAX_REMINDERS_PER_ENTRY_LIMIT, TeamCalendarSummary,
 };
 
 use crate::clock::{format_date, format_relative, now_ms};
@@ -19,6 +20,7 @@ use crate::model::{SpaceId, UserId};
 use crate::state::use_app_state;
 
 const RETENTION_FIELD_ID: &str = "calendar-retention-months";
+const MAX_REMINDERS_FIELD_ID: &str = "calendar-max-reminders";
 /// The months a new retention starts with when the admin turns it on.
 const DEFAULT_RETENTION_MONTHS: u32 = 24;
 /// People offered for a typed name at once.
@@ -44,6 +46,7 @@ pub fn CalendarsSection() -> impl IntoView {
 #[component]
 fn CalendarPolicyCard() -> impl IntoView {
   let i18n = use_i18n();
+  let state = use_app_state();
   let policy = use_policy_draft();
   let locked = Signal::derive(move || policy.is_locked());
   let caldav = Signal::derive(move || {
@@ -74,6 +77,38 @@ fn CalendarPolicyCard() -> impl IntoView {
         maybe_months: parse_months(&months_text.get()),
       }
       .is_valid()
+  });
+  let email_reminders = Signal::derive(move || {
+    policy
+      .draft
+      .with(|draft| draft.calendar_email_reminders.as_str().to_owned())
+  });
+  // docs/calendar.md §8.2: without mail sending the server can't send e-mail reminders at all.
+  // Unknown while the mail settings load: the switch stays usable, the server refuses anyway.
+  let has_no_mail = Memo::new(move |_| {
+    let maybe_mail = state.read(|backend| backend.mail_settings());
+    maybe_mail.is_some_and(|mail| {
+      mail.maybe_smtp.is_none()
+        && !state
+          .read(|backend| backend.admin_brands())
+          .is_some_and(|brands| {
+            brands
+              .brands
+              .iter()
+              .any(|brand| brand.maybe_mail_server.is_some())
+          })
+    })
+  });
+  let max_reminders_text = RwSignal::new(
+    policy
+      .draft
+      .with_untracked(|draft| draft.calendar_max_reminders())
+      .to_string(),
+  );
+  let max_reminders_error = Signal::derive(move || {
+    max_reminders_text
+      .with(|text| text.trim().parse::<u32>().ok())
+      .is_none_or(|max| !(1..=MAX_REMINDERS_PER_ENTRY_LIMIT).contains(&max))
   });
   let options = |values: &[&'static str], prefix: &'static str| {
     let values = values.to_vec();
@@ -126,6 +161,53 @@ fn CalendarPolicyCard() -> impl IntoView {
         disabled=locked
         consequence=Signal::derive(move || i18n.t("admin-calendars-links-consequence"))
       />
+      <SelectRow
+        id="calendar-email-reminders"
+        label=Signal::derive(move || i18n.t("admin-calendars-email-reminders"))
+        options=options(&["allowed", "off"], "admin-calendars-email-reminders")
+        selected=email_reminders
+        on_select=Callback::new(move |value: String| {
+          policy.edit(|draft| draft.calendar_email_reminders = CalendarEmailReminderPolicy::from(value));
+        })
+        disabled=Signal::derive(move || locked.get() || has_no_mail.get())
+        consequence=Signal::derive(move || {
+          if has_no_mail.get() {
+            i18n.t("admin-calendars-email-reminders-no-mail")
+          } else {
+            i18n.t("admin-calendars-email-reminders-consequence")
+          }
+        })
+      />
+      <div class="field inline">
+        <label for=MAX_REMINDERS_FIELD_ID>{move || i18n.t("admin-calendars-max-reminders")}</label>
+        <input
+          id=MAX_REMINDERS_FIELD_ID
+          class="input input-number"
+          type="number"
+          inputmode="numeric"
+          min="1"
+          max=MAX_REMINDERS_PER_ENTRY_LIMIT.to_string()
+          aria-invalid=move || max_reminders_error.get().then_some("true")
+          aria-describedby=error_id(MAX_REMINDERS_FIELD_ID)
+          prop:value=move || max_reminders_text.get()
+          prop:disabled=move || locked.get()
+          on:input=move |ev| {
+            let text = event_target_value(&ev);
+            max_reminders_text.set(text.clone());
+            if let Ok(max) = text.trim().parse::<u32>()
+              && (1..=MAX_REMINDERS_PER_ENTRY_LIMIT).contains(&max)
+            {
+              // The default is left unsigned, so a later default change reaches this workspace.
+              let maybe_max = (max != DEFAULT_MAX_REMINDERS_PER_ENTRY).then_some(max);
+              policy.edit(|draft| draft.maybe_calendar_max_reminders = maybe_max);
+            }
+          }
+        />
+        <span>{move || i18n.t("admin-calendars-max-reminders-unit")}</span>
+      </div>
+      <p class="field-error" id=error_id(MAX_REMINDERS_FIELD_ID)>
+        {move || max_reminders_error.get().then(|| i18n.t_with("admin-calendars-max-reminders-range", &[("max", &MAX_REMINDERS_PER_ENTRY_LIMIT.to_string())]))}
+      </p>
       <fieldset class="radio-group" aria-describedby="calendar-retention-hint">
         <legend>{move || i18n.t("admin-calendars-retention")}</legend>
         <p id="calendar-retention-hint" class="muted-text small">{move || i18n.t("admin-calendars-retention-hint")}</p>

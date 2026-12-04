@@ -71,7 +71,7 @@ const ENTRIES: &[(SettingsTab, &str)] = &[
   (SettingsTab::Preferences, "settings-calendar-hours"),
   (SettingsTab::Preferences, "settings-calendar-first-day"),
   (SettingsTab::Preferences, "settings-calendar-length"),
-  (SettingsTab::Preferences, "settings-calendar-reminder"),
+  (SettingsTab::Preferences, "settings-calendar-reminders"),
   (SettingsTab::Preferences, "settings-calendar-second-zone"),
   (SettingsTab::Preferences, "settings-media-cache"),
   (SettingsTab::Preferences, "settings-media-cache-age"),

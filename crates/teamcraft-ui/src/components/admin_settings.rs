@@ -569,6 +569,13 @@ const LIMITS: &[FieldDef] = &[
     "settings-error-busy-records",
   ),
   ranged(
+    "max_email_reminders_per_user",
+    1,
+    (10, 100_000),
+    ENTRIES,
+    "settings-error-email-reminders",
+  ),
+  ranged(
     "max_busy_record_dates",
     1,
     (10, 10_000),
