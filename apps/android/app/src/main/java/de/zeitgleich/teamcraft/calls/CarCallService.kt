@@ -27,6 +27,10 @@ import uniffi.teamcraft_ffi.ConversationKind
  * Android Auto calling (category CALLING): the car lists direct and group conversations and
  * starts their calls. The call itself is a Telecom call ([CallController]), so the car's own
  * in-call screen, steering-wheel buttons and audio routing handle it.
+ *
+ * Not declared in the manifest for now: Google Play accepts the calling category only on Internal
+ * and Closed Testing tracks and rejects production releases with it (apps/android/README.md,
+ * "Android Auto"). It stays here for when Google opens the category.
  */
 class CarCallService : CarAppService() {
   override fun createHostValidator(): HostValidator {

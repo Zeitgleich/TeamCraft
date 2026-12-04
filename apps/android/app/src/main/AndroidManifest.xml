@@ -163,19 +163,10 @@
       android:exported="false"
       android:foregroundServiceType="phoneCall|microphone|camera|mediaProjection" />
 
-    <!-- Android Auto calling: lists conversations to call (Car App Library, category CALLING). -->
-    <service
-      android:name=".calls.CarCallService"
-      android:exported="true">
-      <intent-filter>
-        <action android:name="androidx.car.app.CarAppService" />
-        <category android:name="androidx.car.app.category.CALLING" />
-      </intent-filter>
-    </service>
-
-    <meta-data
-      android:name="androidx.car.app.minCarApiLevel"
-      android:value="1" />
+    <!-- Android Auto calling (calls/CarCallService.kt, category CALLING) is not declared: Google
+         Play rejects it outside Internal and Closed Testing (apps/android/README.md, "Android
+         Auto"). To turn it on again, add the CarAppService with the CALLING category, the
+         androidx.car.app.minCarApiLevel meta-data and <uses name="template"/>. -->
 
     <!-- Android Auto reads and answers messaging notifications. -->
     <meta-data
