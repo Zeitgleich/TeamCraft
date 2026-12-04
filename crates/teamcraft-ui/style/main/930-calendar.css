@@ -974,17 +974,38 @@
   background: var(--cal-color);
 }
 
+/* The title as the dialog's headline, as in the quick form: large, no box, an underline. */
 .cal-title-input {
-  font-size: var(--text-lg);
-  font-weight: var(--weight-semibold);
+  height: auto;
+  padding: 4px 0 6px;
+  border: 0;
+  border-bottom: 1.5px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+  font-size: 1.25rem;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  box-shadow: none;
 }
 
+.cal-title-input:focus,
+.cal-title-input:focus-visible {
+  border-bottom-color: var(--accent);
+  outline: none;
+  box-shadow: none;
+}
+
+.cal-title-input[aria-invalid="true"] {
+  border-bottom-color: var(--danger);
+}
+
+/* Under the times, in their column: the clock icon of the time row stands for both. */
 .cal-zone-line {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
-  margin-bottom: var(--space-3);
+  margin: calc(var(--space-2) * -1) 0 var(--space-1) calc(18px + var(--space-3));
   color: var(--text-muted);
   font-size: var(--text-sm);
 }
@@ -1668,4 +1689,10 @@
 
 .cal-peek-time {
   color: var(--text-muted);
+}
+
+/* Keeps a row without an icon (the title) in the fields' column. */
+.cal-row-spacer {
+  flex: none;
+  width: 18px;
 }

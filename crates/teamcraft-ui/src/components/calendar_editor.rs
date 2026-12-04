@@ -578,10 +578,9 @@ fn EditorBody(
       </header>
       <div class="modal-body cal-editor-body" id=BODY_ID>
         <EntryNotices details=details />
-        <ZoneLine form=form errors=errors />
         <fieldset class="cal-editor-fields" prop:disabled=move || !can_edit.get()>
           <div class="cal-row">
-            <Icon name=IconName::Compose />
+            <span class="cal-row-spacer" aria-hidden="true"></span>
             <div class="field grow">
               <label class="visually-hidden" for=TITLE_ID>{move || i18n.t("calendar-field-title")}</label>
               <input
@@ -604,7 +603,7 @@ fn EditorBody(
           <div class="cal-row">
             <span class="cal-swatch" style:--cal-color=move || chosen_calendar.get().map(|id| ctx.calendar_color(id)).unwrap_or_default() aria-hidden="true"></span>
             <div class="field grow">
-              <label for=CALENDAR_ID>{move || i18n.t("calendar-field-calendar")}</label>
+              <label class="visually-hidden" for=CALENDAR_ID>{move || i18n.t("calendar-field-calendar")}</label>
               <CalendarSelect calendars=writable chosen=chosen_calendar id=CALENDAR_ID is_disabled=!is_new />
               <FieldError errors=errors field=CALENDAR_ID />
             </div>
@@ -665,6 +664,7 @@ fn EditorBody(
           </Show>
           <Show when=move || !is_task() fallback=move || view! { <TaskFields form=form errors=errors assignees=assignees is_team=is_team /> }>
             <TimeRow form=form errors=errors />
+            <ZoneLine form=form errors=errors />
           </Show>
           // "Find a time" (docs/calendar.md §6.3): with people invited, for a timed entry.
           <Show when=move || !is_task() && !invitees.with(Vec::is_empty) && !get(|form| form.time.is_all_day) fallback=|| ()>
@@ -840,7 +840,7 @@ fn EntryNotices(
   }
 }
 
-/// "Time zone: Europe/Berlin", with a menu to give this entry another zone (a flight).
+/// "Time zone: Europe/Berlin" below the times, with a menu to give this entry another zone (a flight).
 #[component]
 fn ZoneLine(form: RwSignal<Option<EditorForm>>, errors: FormErrors) -> impl IntoView {
   let i18n = use_i18n();
@@ -870,7 +870,6 @@ fn ZoneLine(form: RwSignal<Option<EditorForm>>, errors: FormErrors) -> impl Into
   view! {
     <Show when=is_timed fallback=|| ()>
       <div class="cal-zone-line">
-        <Icon name=IconName::Clock />
         <label for=ZONE_ID>{move || i18n.t("calendar-zone")}</label>
         <select
           id=ZONE_ID
