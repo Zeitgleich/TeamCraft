@@ -10,9 +10,7 @@ use std::sync::Arc;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use rand_core::OsRng;
-use teamcraft_client_api::calendar::invitation::{
-  InvitationAttendee, InvitationPerson, InvitationTexts, MeetingInvitation,
-};
+use teamcraft_client_api::calendar::invitation::{InvitationAttendee, InvitationPerson, MeetingInvitation};
 use teamcraft_client_api::calendar::rrule::RecurrenceRule;
 use teamcraft_crypto::identity::IdentityPublicKey;
 use teamcraft_crypto::meeting_link::MeetingLinkToken;
@@ -22,7 +20,7 @@ use teamcraft_db::{
 };
 use teamcraft_proto::{
   CancelMeetingQuery, CancelScope, ConversationKind, ConversationVisibility, CreateInstantMeetingRequest,
-  CreateMeetingRequest, GatewayEvent, HistoryPolicy, ListMeetingsQuery, ListMeetingsResponse,
+  CreateMeetingRequest, GatewayEvent, HistoryPolicy, ListMeetingsQuery, ListMeetingsResponse, MailLanguage,
   MarkInvitationsSentRequest, MeetingAttendeeResponse, MeetingId, MeetingInvitationResponse, MeetingInvitee,
   MeetingKind, MeetingRecurrence, MeetingReplyResponse, MeetingResponse, MeetingStatus,
   MoveOccurrenceRequest, RecurrenceFrequency, RestoreMeetingRequest, RsvpStatus, SetRsvpRequest,
@@ -1146,10 +1144,11 @@ struct InvitationParts {
 }
 
 impl InvitationParts {
-  /// The whole meeting as `method` says it, with `maybe_intro` before the bodies.
-  fn invitation(&self, method: Method) -> Result<MeetingInvitation, ApiError> {
+  /// The whole meeting as a mail of `kind` says it, in the organizer's language.
+  fn invitation(&self, kind: MailKind) -> Result<MeetingInvitation, ApiError> {
     Ok(MeetingInvitation {
-      method: method.into(),
+      method: kind.method().into(),
+      is_update: kind == MailKind::Update,
       uid: self.meeting.uid.clone(),
       sequence: i64::from(self.meeting.sequence),
       stamp: Timestamp::now(),
@@ -1162,13 +1161,17 @@ impl InvitationParts {
       excluded_starts: self.excluded_starts.clone(),
       maybe_recurrence_id: None,
       join_url: self.join_url.clone(),
+      // TeamCraft meetings have no code to type (docs/meetings.md).
+      maybe_meeting_code: None,
       maybe_options_url: Some(self.options_url.clone()),
       maybe_help_url: self.maybe_help_url.clone(),
       maybe_link_color: self.maybe_link_color.clone(),
       maybe_reminder: Some(jiff::SignedDuration::from_mins(INVITATION_REMINDER_MINUTES)),
       organizer: self.organizer.clone(),
       attendees: self.attendees.clone(),
-      texts: InvitationTexts::english(&self.brand_name),
+      // The organizer's language isn't known to the server yet: English.
+      language: MailLanguage::default(),
+      brand_name: self.brand_name.clone(),
     })
   }
 }
@@ -1335,6 +1338,15 @@ enum MailKind {
   Cancellation,
 }
 
+impl MailKind {
+  fn method(self) -> Method {
+    match self {
+      Self::Invitation | Self::Update => Method::Request,
+      Self::Cancellation => Method::Cancel,
+    }
+  }
+}
+
 /// The update of a changed meeting to `recipients` (a handover, #1720); the addresses it could not
 /// be sent to.
 pub(super) async fn send_update_mails(
@@ -1427,32 +1439,24 @@ async fn send_invitations(
     else {
       continue;
     };
-    let texts = &state.settings.get().meeting_mail.texts;
-    let shown = match maybe_occurrence {
-      Some(occurrence) => StoredMeeting {
-        starts_at: occurrence.starts_at,
-        ends_at: occurrence.ends_at,
-        ..meeting.clone()
-      },
-      None => meeting.clone(),
-    };
-    let (subject, intro, method) = compose(texts, &shown, kind, &organizer_name, &join_url);
-    let mut invitation = parts.invitation(method)?;
+    let mut invitation = parts.invitation(kind)?;
     if let Some(occurrence) = maybe_occurrence {
-      invitation.starts_at = timestamp_of(shown.starts_at)?;
-      invitation.ends_at = timestamp_of(shown.ends_at)?;
+      invitation.starts_at = timestamp_of(occurrence.starts_at)?;
+      invitation.ends_at = timestamp_of(occurrence.ends_at)?;
       invitation.maybe_recurrence_rule = None;
       invitation.excluded_starts.clear();
       invitation.maybe_recurrence_id = Some(timestamp_of(occurrence.recurrence_id)?);
     }
+    let texts = &state.settings.get().meeting_mail.texts;
+    let (subject, maybe_intro) = compose(texts, &invitation, kind, &organizer_name);
     let mail = OutgoingMail {
       to_address: address.clone(),
       maybe_to_name: displayed_name(attendee, &names),
       subject,
-      text: invitation.plain_body(Some(&intro)),
-      method,
+      text: invitation.plain_body(maybe_intro.as_deref()),
+      method: kind.method(),
       ics: invitation.to_ics(),
-      maybe_html: Some(invitation.html_body(Some(&intro))),
+      maybe_html: Some(invitation.html_body(maybe_intro.as_deref())),
       maybe_from_name: None,
       maybe_from_address: None,
     }
@@ -1588,41 +1592,37 @@ pub(super) async fn organizer_fingerprint(
   ))
 }
 
-/// Subject, opening text and iMIP method of a mail from the configured templates. The invitation
-/// builder adds the meeting's description and the meeting block (join link, help, options) after
-/// the opening text.
+/// Subject and opening text of a mail: an admin's own template filled in, else the builder's
+/// built-in text in the organizer's language (`None` for the opening text).
 fn compose(
   texts: &MailTexts,
-  meeting: &StoredMeeting,
+  invitation: &MeetingInvitation,
   kind: MailKind,
   organizer_name: &str,
-  join_url: &str,
-) -> (String, String, Method) {
-  let (subject, body, method) = match kind {
-    MailKind::Invitation => (&texts.invitation_subject, &texts.invitation_body, Method::Request),
-    MailKind::Update => (&texts.update_subject, &texts.update_body, Method::Request),
-    MailKind::Cancellation => (
-      &texts.cancellation_subject,
-      &texts.cancellation_body,
-      Method::Cancel,
-    ),
+) -> (String, Option<String>) {
+  let own = texts.own();
+  let (maybe_subject, maybe_body) = match kind {
+    MailKind::Invitation => (own.invitation_subject, own.invitation_body),
+    MailKind::Update => (own.update_subject, own.update_body),
+    MailKind::Cancellation => (own.cancellation_subject, own.cancellation_body),
   };
-  let start = format_human(meeting.starts_at);
-  let end = format_human(meeting.ends_at);
-  let description = meeting
+  let start = invitation.instant(invitation.starts_at);
+  let end = invitation.instant(invitation.ends_at);
+  let description = invitation
     .maybe_description
     .as_deref()
     .map(|text| format!("{text}\n"))
     .unwrap_or_default();
   let values = [
-    ("title", meeting.title.as_str()),
+    ("title", invitation.title.as_str()),
     ("organizer", organizer_name),
     ("start", start.as_str()),
     ("end", end.as_str()),
     ("description", description.as_str()),
-    ("join_url", join_url),
+    ("join_url", invitation.join_url.as_str()),
   ];
-  (fill(subject, &values), fill(body, &values), method)
+  let subject = maybe_subject.map_or_else(|| invitation.subject(), |template| fill(template, &values));
+  (subject, maybe_body.map(|template| fill(template, &values)))
 }
 
 /// Replaces `{name}` placeholders in a single pass, so substituted values are never expanded again.
@@ -1651,19 +1651,6 @@ fn fill(template: &str, values: &[(&str, &str)]) -> String {
   }
   out.push_str(rest);
   out
-}
-
-/// `2030-01-01 09:00 UTC`.
-fn format_human(time: OffsetDateTime) -> String {
-  let utc = time.to_offset(time::UtcOffset::UTC);
-  format!(
-    "{:04}-{:02}-{:02} {:02}:{:02} UTC",
-    utc.year(),
-    u8::from(utc.month()),
-    utc.day(),
-    utc.hour(),
-    utc.minute()
-  )
 }
 
 /// Turns the invitee list of a request into attendee rows: users are looked up, external people are
@@ -2322,9 +2309,96 @@ mod tests {
     }
 
     #[test]
-    fn times_are_shown_in_utc() {
-      let time = OffsetDateTime::from_unix_timestamp(1_893_488_400).unwrap();
-      assert_eq!(format_human(time), "2030-01-01 09:00 UTC");
+    fn unchanged_templates_give_the_organizers_language_and_own_ones_win() {
+      let mut invitation = mail_invitation();
+      invitation.language = MailLanguage::De;
+      let defaults = MailTexts::default();
+      assert_eq!(
+        compose(&defaults, &invitation, MailKind::Invitation, "Olive"),
+        ("Einladung: Review".to_owned(), None)
+      );
+      invitation.is_update = true;
+      let (subject, intro) = compose(&defaults, &invitation, MailKind::Update, "Olive");
+      assert_eq!(subject, "Aktualisierte Einladung: Review");
+      assert_eq!(intro, None, "the builder writes the status line");
+      let own = MailTexts {
+        update_subject: "Neu: {title}".into(),
+        update_body: "{organizer}: {start} bis {end}".into(),
+        ..MailTexts::default()
+      };
+      assert_eq!(
+        compose(&own, &invitation, MailKind::Update, "Olive"),
+        (
+          "Neu: Review".to_owned(),
+          Some(
+            "Olive: Freitag, 4. Dezember 2026, 03:00 (Europe/Berlin) bis Freitag, 4. Dezember 2026, \
+             03:30 (Europe/Berlin)"
+              .to_owned()
+          )
+        )
+      );
+    }
+
+    #[test]
+    fn the_defaults_of_earlier_versions_count_as_unchanged() {
+      let legacy = MailTexts {
+        invitation_body: "{organizer} invites you to \"{title}\".\n\nStart: {start}\nEnd: {end}\n".into(),
+        update_subject: "Updated: {title}".into(),
+        ..MailTexts::default()
+      };
+      let invitation = mail_invitation();
+      assert_eq!(
+        compose(&legacy, &invitation, MailKind::Invitation, "Olive"),
+        ("Invitation: Review".to_owned(), None)
+      );
+      let updated = MeetingInvitation {
+        is_update: true,
+        ..invitation.clone()
+      };
+      assert_eq!(
+        compose(&legacy, &updated, MailKind::Update, "Olive").0,
+        "Updated invitation: Review"
+      );
+      let empty = MailTexts {
+        cancellation_body: String::new(),
+        ..MailTexts::default()
+      };
+      assert_eq!(
+        compose(&empty, &invitation, MailKind::Cancellation, "Olive").1,
+        Some(String::new()),
+        "an emptied text leaves the opening out"
+      );
+    }
+
+    fn mail_invitation() -> MeetingInvitation {
+      MeetingInvitation {
+        method: teamcraft_client_api::calendar::invitation::InvitationMethod::Request,
+        is_update: false,
+        uid: "1@example.com".into(),
+        sequence: 0,
+        stamp: "2026-12-01T00:00:00Z".parse().unwrap(),
+        title: "Review".into(),
+        maybe_description: None,
+        starts_at: "2026-12-04T02:00:00Z".parse().unwrap(),
+        ends_at: "2026-12-04T02:30:00Z".parse().unwrap(),
+        zone: "Europe/Berlin".into(),
+        maybe_recurrence_rule: None,
+        excluded_starts: Vec::new(),
+        maybe_recurrence_id: None,
+        join_url: "https://chat.example.com/meeting/t".into(),
+        maybe_meeting_code: None,
+        maybe_options_url: None,
+        maybe_help_url: None,
+        maybe_link_color: None,
+        maybe_reminder: None,
+        organizer: InvitationPerson {
+          email: "olive@example.com".into(),
+          maybe_name: Some("Olive".into()),
+        },
+        attendees: Vec::new(),
+        language: MailLanguage::En,
+        brand_name: "TeamCraft".into(),
+      }
     }
   }
 

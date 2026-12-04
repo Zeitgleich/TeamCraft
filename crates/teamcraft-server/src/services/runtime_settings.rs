@@ -890,12 +890,15 @@ fn validate(section: &RuntimeSettingsSection) -> Result<(), ApiError> {
       ] {
         check_subject(subject)?;
       }
+      // An empty opening text leaves it out of the mail.
       for body in [
         &values.invitation_body,
         &values.update_body,
         &values.cancellation_body,
       ] {
-        check_body(body)?;
+        if !body.is_empty() {
+          check_body(body)?;
+        }
       }
       Ok(())
     },

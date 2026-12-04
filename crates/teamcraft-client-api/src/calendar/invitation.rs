@@ -1,21 +1,26 @@
 //! Meeting invitations (docs/meetings.md, "Invitations from your own mail"): the iCalendar object
-//! (iMIP, RFC 6047 / RFC 5546) and the plain and HTML mail body of one meeting. One implementation
-//! for the server's invitation mail and for the invitation an organizer sends from their own mail
-//! program through the apps, so both look the same and calendars match them by `UID` and
-//! `SEQUENCE`.
+//! (iMIP, RFC 6047 / RFC 5546), the subject and the plain and HTML mail body of one meeting. One
+//! implementation for the server's invitation mail and for the invitation an organizer sends from
+//! their own mail program through the apps, so both look the same and calendars match them by
+//! `UID` and `SEQUENCE`.
 //!
-//! The wording comes from the caller ([`InvitationTexts`]): the apps take it from their i18n
-//! files in the organizer's language, the server from its English defaults. Times are written in
-//! the organizer's zone with a generated `VTIMEZONE`, so a series keeps its wall-clock time across a
-//! daylight-saving change in every calendar.
+//! The wording is the organizer's language ([`MailTexts`]), the same files for the server and the
+//! apps. Times are written in the organizer's zone: in the mail as "Friday, 4 December 2026,
+//! 03:00–03:30 (Europe/Berlin)", in the calendar object with a generated `VTIMEZONE`, so a series
+//! keeps its wall-clock time across a daylight-saving change in every calendar.
 
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
-use teamcraft_proto::{MeetingInvitationResponse, MeetingResponse, MeetingStatus, RsvpStatus};
+use teamcraft_proto::{MailLanguage, MeetingInvitationResponse, MeetingResponse, MeetingStatus, RsvpStatus};
 use thiserror::Error;
 
 use super::ical::{Component, Property, escape_text};
-use super::mail_html::{DOCUMENT_END, SEPARATOR, document_start, escape_html, link, link_color, paragraph};
+use super::mail_html::{
+  DOCUMENT_END, MeetingBlock, SEPARATOR, document_start, heading, labelled_line, line, meeting_block, status,
+  text_block,
+};
+use super::mail_texts::MailTexts;
+use super::mail_when::MailSpan;
 use super::time::{format_date_time, named};
 use super::vtimezone::vtimezone;
 
@@ -51,25 +56,13 @@ pub struct InvitationAttendee {
   pub rsvp: RsvpStatus,
 }
 
-/// The wording of an invitation in one language; the caller fills in the brand.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InvitationTexts {
-  /// BCP 47 tag of the language (`LANGUAGE` of the text properties), e.g. `en`.
-  pub language: String,
-  /// "TeamCraft meeting": the heading of the meeting block and the event's `LOCATION`.
-  pub meeting_heading: String,
-  /// "Join:" before the join link.
-  pub join_label: String,
-  /// "Need help?" (links the help page, when there is one).
-  pub help_label: String,
-  /// "For organizers: Meeting options" (opens the meeting in the app).
-  pub options_label: String,
-}
-
 /// Everything an invitation says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MeetingInvitation {
   pub method: InvitationMethod,
+  /// A request about a meeting the invitee heard of before: "Updated invitation", "This meeting
+  /// has been changed."
+  pub is_update: bool,
   /// The meeting's `UID`, the same in every mail about it.
   pub uid: String,
   /// Grows with every change; a calendar keeps the highest it saw.
@@ -91,17 +84,22 @@ pub struct MeetingInvitation {
   pub maybe_recurrence_id: Option<Timestamp>,
   /// The meeting's shared guest link: one link for everybody, the lobby decides who comes in.
   pub join_url: String,
+  /// A code guests type to join, where the meeting has one (TeamCraft meetings have none yet).
+  pub maybe_meeting_code: Option<String>,
   /// Where the organizer opens the meeting in the app ("Meeting options").
   pub maybe_options_url: Option<String>,
   /// The instance's help page for guests.
   pub maybe_help_url: Option<String>,
-  /// `#rrggbb` of the links in the HTML body (the brand's accent); a default without one.
+  /// `#rrggbb` of the join button and the links (the brand's accent); a default without one.
   pub maybe_link_color: Option<String>,
   /// A reminder this long before the start (`VALARM`).
   pub maybe_reminder: Option<SignedDuration>,
   pub organizer: InvitationPerson,
   pub attendees: Vec<InvitationAttendee>,
-  pub texts: InvitationTexts,
+  /// The organizer's language: the wording of the mail and the calendar object.
+  pub language: MailLanguage,
+  /// The brand's name ("<Brand> meeting").
+  pub brand_name: String,
 }
 
 /// Why the organizer's app can't write an invitation for their own mail.
@@ -114,31 +112,18 @@ pub enum OwnInvitationError {
   TimeOutOfRange,
 }
 
-impl InvitationTexts {
-  /// The server's wording: English, with the brand's name.
-  pub fn english(brand_name: &str) -> Self {
-    Self {
-      language: "en".to_owned(),
-      meeting_heading: format!("{brand_name} meeting"),
-      join_label: "Join:".to_owned(),
-      help_label: "Need help?".to_owned(),
-      options_label: "For organizers: Meeting options".to_owned(),
-    }
-  }
-}
-
 impl MeetingInvitation {
   /// The invitation the organizer sends from their own mail program (docs/meetings.md,
   /// "Invitations from your own mail") to `recipients`, addresses of the meeting's e-mail invitees
   /// (all of them when empty): a cancellation of a cancelled meeting, else a request with the
   /// meeting's current `SEQUENCE`, so a calendar takes it as the newest word. `join_url` is the
-  /// meeting's shared guest link as this device verified it.
+  /// meeting's shared guest link as this device verified it; `language` the app's.
   pub fn for_own_mail(
     meeting: &MeetingResponse,
     parts: &MeetingInvitationResponse,
     join_url: &str,
     recipients: &[String],
-    texts: InvitationTexts,
+    language: MailLanguage,
     now_ms: i64,
   ) -> Result<Self, OwnInvitationError> {
     let attendees: Vec<InvitationAttendee> = meeting
@@ -172,6 +157,7 @@ impl MeetingInvitation {
     };
     Ok(Self {
       method,
+      is_update: method == InvitationMethod::Request && parts.sequence > 0,
       uid: parts.uid.clone(),
       sequence: parts.sequence,
       stamp: instant(now_ms)?,
@@ -188,6 +174,7 @@ impl MeetingInvitation {
         .collect::<Result<_, _>>()?,
       maybe_recurrence_id: None,
       join_url: join_url.to_owned(),
+      maybe_meeting_code: None,
       maybe_options_url: options_url(join_url, &meeting.id.to_string()),
       maybe_help_url: parts.maybe_help_url.clone(),
       maybe_link_color: parts.maybe_link_color.clone(),
@@ -197,7 +184,8 @@ impl MeetingInvitation {
         maybe_name: parts.maybe_organizer_name.clone(),
       },
       attendees,
-      texts,
+      language,
+      brand_name: parts.brand_name.clone(),
     })
   }
 
@@ -208,6 +196,72 @@ impl MeetingInvitation {
       .iter()
       .map(|attendee| attendee.person.email.clone())
       .collect()
+  }
+
+  /// "Invitation: <title>", "Updated invitation: <title>" or "Cancelled: <title>".
+  pub fn subject(&self) -> String {
+    let key = match (self.method, self.is_update) {
+      (InvitationMethod::Cancel, _) => "invitation-subject-cancelled",
+      (InvitationMethod::Request, true) => "invitation-subject-updated",
+      (InvitationMethod::Request, false) => "invitation-subject",
+    };
+    self.texts().format(key, &[("title", self.title.trim())])
+  }
+
+  /// When the meeting is, as the mail says it: "Friday, 4 December 2026, 03:00–03:30
+  /// (Europe/Berlin)" in the organizer's zone.
+  pub fn when(&self) -> String {
+    self.when_with(&self.texts())
+  }
+
+  /// One instant in the organizer's zone, "Friday, 4 December 2026, 03:00 (Europe/Berlin)" (the
+  /// `{start}` and `{end}` of the server's configured mail texts).
+  pub fn instant(&self, at: Timestamp) -> String {
+    let zone = self.time_zone().map_or(TimeZone::UTC, |(_, zone)| zone);
+    super::mail_when::instant_in_zone(&self.texts(), at, &zone)
+  }
+
+  /// The plain mail body: the status line (or the server's configured `intro`), the title, when,
+  /// the organizer, the description, then the meeting block between two separator lines.
+  /// `maybe_intro` `None` is the built-in status line of an update or a cancellation.
+  pub fn plain_body(&self, maybe_intro: Option<&str>) -> String {
+    let texts = self.texts();
+    let mut out = String::new();
+    if let Some(intro) = self.intro(&texts, maybe_intro) {
+      out.push_str(&intro);
+      out.push_str("\n\n");
+    }
+    out.push_str(self.title.trim());
+    out.push('\n');
+    out.push_str(&self.when_with(&texts));
+    out.push('\n');
+    out.push_str(&format!(
+      "{}: {}\n",
+      texts.get("invitation-organizer"),
+      self.organizer_shown()
+    ));
+    out.push('\n');
+    out.push_str(&self.plain_calendar_text(&texts));
+    out
+  }
+
+  /// The HTML mail body with the same content as [`Self::plain_body`] (see `mail_html` for the
+  /// look). Every text from people is escaped.
+  pub fn html_body(&self, maybe_intro: Option<&str>) -> String {
+    let texts = self.texts();
+    let mut out = document_start(texts.tag());
+    if let Some(intro) = self.intro(&texts, maybe_intro) {
+      out.push_str(&status(&intro));
+    }
+    out.push_str(&heading(self.title.trim()));
+    out.push_str(&line(&self.when_with(&texts)));
+    out.push_str(&labelled_line(
+      &texts.get("invitation-organizer"),
+      &self.organizer_shown(),
+    ));
+    out.push_str(&self.html_calendar_part(&texts));
+    out.push_str(DOCUMENT_END);
+    out
   }
 
   /// The VCALENDAR object with one VEVENT and the zone it names, CRLF line endings, folded lines.
@@ -229,84 +283,107 @@ impl MeetingInvitation {
     calendar.to_ical()
   }
 
-  /// The plain mail body, which is also the event's `DESCRIPTION`: the meeting's description,
-  /// then the meeting block between two separator lines. `maybe_intro` (the server's configured
-  /// mail text) goes before it.
-  pub fn plain_body(&self, maybe_intro: Option<&str>) -> String {
+  fn texts(&self) -> MailTexts {
+    MailTexts::new(&self.language)
+  }
+
+  fn when_with(&self, texts: &MailTexts) -> String {
+    let zone = self.time_zone().map_or(TimeZone::UTC, |(_, zone)| zone);
+    MailSpan::timed(self.starts_at, self.ends_at, &zone).when(texts)
+  }
+
+  /// The configured intro, else the built-in status line; nothing when that is empty.
+  fn intro(&self, texts: &MailTexts, maybe_intro: Option<&str>) -> Option<String> {
+    let intro = match maybe_intro {
+      Some(intro) => intro.trim().to_owned(),
+      None => match (self.method, self.is_update) {
+        (InvitationMethod::Cancel, _) => texts.get("invitation-status-cancelled"),
+        (InvitationMethod::Request, true) => texts.get("invitation-status-updated"),
+        (InvitationMethod::Request, false) => String::new(),
+      },
+    };
+    (!intro.is_empty()).then_some(intro)
+  }
+
+  /// The organizer's name, else their address.
+  fn organizer_shown(&self) -> String {
+    self
+      .organizer
+      .maybe_name
+      .as_deref()
+      .map(str::trim)
+      .filter(|name| !name.is_empty())
+      .unwrap_or(&self.organizer.email)
+      .to_owned()
+  }
+
+  /// The description and the meeting block as plain text: the end of the mail and the event's
+  /// `DESCRIPTION`.
+  fn plain_calendar_text(&self, texts: &MailTexts) -> String {
     let mut out = String::new();
-    if let Some(intro) = maybe_intro.map(str::trim_end).filter(|text| !text.is_empty()) {
-      out.push_str(intro);
-      out.push_str("\n\n");
-    }
     if let Some(description) = self.description() {
       out.push_str(description);
-      out.push_str("\n\n\n");
+      out.push_str("\n\n");
     }
     out.push_str(SEPARATOR);
     out.push('\n');
-    out.push_str(&self.texts.meeting_heading);
+    out.push_str(&self.location(texts));
     out.push('\n');
-    out.push_str(&format!("{} {}\n", self.texts.join_label, self.join_url));
+    out.push_str(&format!("{}: {}\n", texts.get("invitation-join"), self.join_url));
+    if let Some(code) = &self.maybe_meeting_code {
+      out.push_str(&format!("{}: {code}\n", texts.get("invitation-meeting-code")));
+    }
     if self.maybe_help_url.is_some() || self.maybe_options_url.is_some() {
       out.push('\n');
     }
     if let Some(url) = &self.maybe_help_url {
-      out.push_str(&format!("{} {url}\n", self.texts.help_label));
+      out.push_str(&format!("{}: {url}\n", texts.get("invitation-help")));
     }
     if let Some(url) = &self.maybe_options_url {
-      out.push_str(&format!("{} {url}\n", self.texts.options_label));
+      out.push_str(&format!("{}: {url}\n", texts.get("invitation-options")));
     }
     out.push_str(SEPARATOR);
     out.push('\n');
     out
   }
 
-  /// The HTML mail body with the same content as [`Self::plain_body`]: simple inline styles that
-  /// Outlook, Gmail and Apple Mail show alike, in light and dark; no images, nothing loaded from
-  /// elsewhere, no tracking. Every text from people is escaped.
-  pub fn html_body(&self, maybe_intro: Option<&str>) -> String {
-    let link_color = link_color(self.maybe_link_color.as_deref());
-    let mut out = document_start(&self.texts.language);
-    if let Some(intro) = maybe_intro.map(str::trim_end).filter(|text| !text.is_empty()) {
-      out.push_str(&format!("<p>{}</p>\n", paragraph(intro)));
-    }
+  /// The description and the meeting block as HTML: the end of the mail and the event's
+  /// `X-ALT-DESC`.
+  fn html_calendar_part(&self, texts: &MailTexts) -> String {
+    let mut out = String::new();
     if let Some(description) = self.description() {
-      out.push_str(&format!("<p>{}</p>\n", paragraph(description)));
+      out.push_str(&text_block(description));
     }
-    out.push_str("<br><br>\n<div style=\"width:100%\">\n");
-    out.push_str(&format!("<div style=\"color:#8a8a8a\">{SEPARATOR}</div>\n"));
-    out.push_str(&format!(
-      "<div style=\"margin-top:20px;margin-bottom:16px\"><b style=\"font-size:20px\">{}</b></div>\n",
-      escape_html(&self.texts.meeting_heading)
-    ));
-    out.push_str(&format!(
-      "<div style=\"margin-bottom:16px\"><b style=\"font-size:16px\">{}</b> {}</div>\n",
-      escape_html(&self.texts.join_label),
-      link(
-        &self.join_url,
-        &self.join_url,
-        link_color,
-        "font-size:16px;font-weight:600"
-      )
-    ));
-    let mut footer = Vec::new();
+    let (heading, join_label) = (self.location(texts), texts.get("invitation-join"));
+    let (help_label, options_label, code_label) = (
+      texts.get("invitation-help"),
+      texts.get("invitation-options"),
+      texts.get("invitation-meeting-code"),
+    );
+    let mut block = MeetingBlock {
+      heading: &heading,
+      join_url: &self.join_url,
+      join_label: &join_label,
+      maybe_color: self.maybe_link_color.as_deref(),
+      details: Vec::new(),
+      links: Vec::new(),
+    };
+    if let Some(code) = &self.maybe_meeting_code {
+      block.details.push((&code_label, code));
+    }
     if let Some(url) = &self.maybe_help_url {
-      footer.push(link(url, &self.texts.help_label, link_color, ""));
+      block.links.push((&help_label, url));
     }
     if let Some(url) = &self.maybe_options_url {
-      footer.push(link(url, &self.texts.options_label, link_color, ""));
+      block.links.push((&options_label, url));
     }
-    if !footer.is_empty() {
-      out.push_str("<hr style=\"border:0;border-top:1px solid #d0d0d0;margin:16px 0\">\n");
-      out.push_str(&format!(
-        "<div style=\"color:#6b6b6b;font-size:13px\">{}</div>\n",
-        footer.join(" | ")
-      ));
-    }
-    out.push_str(&format!(
-      "<div style=\"color:#8a8a8a;margin-top:16px\">{SEPARATOR}</div>\n</div>\n{DOCUMENT_END}"
-    ));
+    out.push_str(&meeting_block(&block));
     out
+  }
+
+  /// "<Brand> meeting": the heading of the meeting block and the event's `LOCATION`.
+  fn location(&self, texts: &MailTexts) -> String {
+    texts.format("invitation-location", &[("brand", &self.brand_name)])
   }
 
   fn method_name(&self) -> &'static str {
@@ -335,8 +412,12 @@ impl MeetingInvitation {
 
   fn vevent(&self, maybe_zone: Option<&(String, TimeZone)>) -> Component {
     let is_cancel = self.method == InvitationMethod::Cancel;
-    let language = self.texts.language.as_str();
-    let plain = self.plain_body(None);
+    let texts = self.texts();
+    let language = texts.tag();
+    let plain = self.plain_calendar_text(&texts);
+    let mut html = document_start(language);
+    html.push_str(&self.html_calendar_part(&texts));
+    html.push_str(DOCUMENT_END);
     let mut vevent = Component::new("VEVENT");
     let properties = &mut vevent.properties;
     properties.push(person("ORGANIZER", &self.organizer));
@@ -374,8 +455,7 @@ impl MeetingInvitation {
     ));
     properties.push(Property::new("SEQUENCE", self.sequence.to_string()));
     properties.push(
-      Property::new("LOCATION", escape_text(&self.texts.meeting_heading))
-        .with_parameter("LANGUAGE", language),
+      Property::new("LOCATION", escape_text(&self.location(&texts))).with_parameter("LANGUAGE", language),
     );
     properties.push(Property::new("URL", plain_value(&self.join_url)));
     properties.push(Property::new(
@@ -400,9 +480,7 @@ impl MeetingInvitation {
       "X-MICROSOFT-ISRESPONSEREQUESTED",
       if is_cancel { "FALSE" } else { "TRUE" },
     ));
-    properties.push(
-      Property::new("X-ALT-DESC", escape_text(&self.html_body(None))).with_parameter("FMTTYPE", "text/html"),
-    );
+    properties.push(Property::new("X-ALT-DESC", escape_text(&html)).with_parameter("FMTTYPE", "text/html"));
     properties.push(Property::new(
       "X-TEAMCRAFT-MEETING-URL",
       plain_value(&self.join_url),
@@ -576,7 +654,7 @@ mod tests {
       assert!(ics.contains("\r\nURL:https://chat.example.com/meeting/abc#v=12\r\n"));
       assert!(ics.contains("\r\nX-TEAMCRAFT-MEETING-URL:https://chat.example.com/meeting/abc#v=12\r\n"));
       assert!(ics.contains("\r\nLOCATION;LANGUAGE=en:TeamCraft meeting\r\n"));
-      assert!(ics.contains("Join: https://chat.example.com/meeting/abc#v=12\\n"));
+      assert!(ics.contains("Join meeting: https://chat.example.com/meeting/abc#v=12\\n"));
       assert!(ics.contains("\r\nX-ALT-DESC;FMTTYPE=text/html:<!DOCTYPE html>"));
     }
 
@@ -655,82 +733,142 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_plain_body_has_description_block_and_links() {
+    fn the_plain_body_has_title_when_organizer_description_and_block() {
       let body = invitation().plain_body(None);
       assert_eq!(
         body,
         format!(
-          "Agenda\nitem\n\n\n{SEPARATOR}\nTeamCraft meeting\nJoin: https://chat.example.com/meeting/abc#v=12\n\n\
-           Need help? https://help.example.com/guests\n\
-           For organizers: Meeting options https://chat.example.com/meeting/42\n{SEPARATOR}\n"
+          "Sprint review\nThursday, 5 November 2026, 10:30–11:30 (Europe/Berlin)\nOrganizer: Olive Organizer\n\n\
+           Agenda\nitem\n\n{SEPARATOR}\nTeamCraft meeting\nJoin meeting: https://chat.example.com/meeting/abc#v=12\n\n\
+           Help: https://help.example.com/guests\n\
+           Meeting options: https://chat.example.com/meeting/42\n{SEPARATOR}\n"
         )
       );
     }
 
     #[test]
-    fn an_intro_comes_first_and_missing_parts_are_left_out() {
+    fn german_names_everything_in_german() {
+      let mut data = invitation();
+      data.language = MailLanguage::De;
+      data.method = InvitationMethod::Cancel;
+      let body = data.plain_body(None);
+      assert!(body.starts_with(
+        "Diese Besprechung wurde abgesagt.\n\nSprint review\nDonnerstag, 5. November 2026, 10:30–11:30 (Europe/Berlin)\nOrganisator: Olive Organizer\n"
+      ), "{body}");
+      assert!(body.contains("TeamCraft-Besprechung\nJetzt teilnehmen: https://"));
+      assert!(body.contains("Besprechungsoptionen: https://chat.example.com/meeting/42"));
+      assert_eq!(data.subject(), "Abgesagt: Sprint review");
+      let html = data.html_body(None);
+      assert!(html.contains("<html lang=\"de\">") && html.contains(">Jetzt teilnehmen</a>"));
+      let ics = unfold(&data.to_ics());
+      assert!(ics.contains("LOCATION;LANGUAGE=de:TeamCraft-Besprechung"));
+    }
+
+    #[test]
+    fn subjects_and_status_lines_follow_the_kind() {
+      let mut data = invitation();
+      assert_eq!(data.subject(), "Invitation: Sprint review");
+      assert!(data.plain_body(None).starts_with("Sprint review\n"));
+      data.is_update = true;
+      assert_eq!(data.subject(), "Updated invitation: Sprint review");
+      assert!(
+        data
+          .plain_body(None)
+          .starts_with("This meeting has been changed.\n\nSprint review\n")
+      );
+      data.method = InvitationMethod::Cancel;
+      assert_eq!(data.subject(), "Cancelled: Sprint review");
+      assert!(
+        data
+          .html_body(None)
+          .contains(">This meeting has been cancelled.</p>")
+      );
+    }
+
+    #[test]
+    fn a_configured_intro_replaces_the_status_line_and_missing_parts_are_left_out() {
       let mut data = invitation();
       data.maybe_description = Some("   ".into());
       data.maybe_help_url = None;
       data.maybe_options_url = None;
-      let body = data.plain_body(Some("Olive invites you.\n"));
+      data.organizer.maybe_name = None;
+      data.is_update = true;
+      let body = data.plain_body(Some("Olive changed it.\n"));
       assert_eq!(
         body,
         format!(
-          "Olive invites you.\n\n{SEPARATOR}\nTeamCraft meeting\nJoin: https://chat.example.com/meeting/abc#v=12\n{SEPARATOR}\n"
+          "Olive changed it.\n\nSprint review\nThursday, 5 November 2026, 10:30–11:30 (Europe/Berlin)\n\
+           Organizer: olive@example.com\n\n{SEPARATOR}\nTeamCraft meeting\n\
+           Join meeting: https://chat.example.com/meeting/abc#v=12\n{SEPARATOR}\n"
         )
+      );
+      assert!(data.plain_body(Some("")).starts_with("Sprint review\n"));
+    }
+
+    #[test]
+    fn a_meeting_code_shows_where_there_is_one() {
+      let mut data = invitation();
+      data.maybe_meeting_code = Some("123 456".into());
+      assert!(data.plain_body(None).contains("Meeting code: 123 456\n"));
+      assert!(data.html_body(None).contains("Meeting code:</span> 123 456"));
+    }
+
+    #[test]
+    fn an_instant_and_a_meeting_over_midnight_carry_the_zone() {
+      let mut data = invitation();
+      data.ends_at = at("2026-11-05T23:30:00Z");
+      assert_eq!(
+        data.when(),
+        "Thursday, 5 November 2026, 10:30 – Friday, 6 November 2026, 00:30 (Europe/Berlin)"
+      );
+      assert_eq!(
+        data.instant(data.starts_at),
+        "Thursday, 5 November 2026, 10:30 (Europe/Berlin)"
+      );
+      data.zone = "Mars/Olympus".into();
+      assert_eq!(
+        data.instant(data.starts_at),
+        "Thursday, 5 November 2026, 09:30 (UTC)"
       );
     }
 
     #[test]
     fn the_html_body_escapes_what_people_wrote() {
       let mut data = invitation();
+      data.title = "<b>Plan</b>".into();
       data.maybe_description = Some("<script>alert(1)</script> & \"x\"\nnext".into());
-      data.texts.meeting_heading = "<b>Brand</b> meeting".into();
+      data.brand_name = "<i>Brand</i>".into();
+      data.organizer.maybe_name = Some("<img src=x>".into());
       let html = data.html_body(Some("Hi <you>"));
-      assert!(!html.contains("<script>"));
+      assert!(!html.contains("<script>") && !html.contains("<img") && !html.contains("<i>"));
       assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt; &amp; &quot;x&quot;<br>\nnext"));
-      assert!(html.contains("&lt;b&gt;Brand&lt;/b&gt; meeting"));
-      assert!(html.contains("<p>Hi &lt;you&gt;</p>"));
+      assert!(html.contains("&lt;b&gt;Plan&lt;/b&gt;"));
+      assert!(html.contains("&lt;i&gt;Brand&lt;/i&gt; meeting"));
+      assert!(html.contains("Hi &lt;you&gt;"));
     }
 
     #[test]
-    fn the_html_body_links_only_web_addresses_and_loads_nothing() {
+    fn the_html_body_has_a_join_button_and_loads_nothing() {
       let mut data = invitation();
       data.maybe_help_url = Some("javascript:alert(1)".into());
       data.join_url = "https://chat.example.com/meeting/a\"b".into();
       let html = data.html_body(None);
       assert!(!html.contains("href=\"javascript:"));
       assert!(html.contains("href=\"https://chat.example.com/meeting/a&quot;b\""));
+      assert!(html.contains(">Join meeting</a>") && html.contains("background-color:#005dfc"));
+      // The long link itself is not shown.
+      assert!(!html.contains(">https://chat.example.com/meeting/a"));
       assert!(!html.contains("<img") && !html.contains("<link") && !html.contains("src="));
-      assert!(html.contains("color:#005dfc"));
     }
 
     #[test]
-    fn the_brand_colour_colours_the_links_when_it_is_one() {
+    fn the_brand_colour_colours_the_button_when_it_is_one() {
       let mut data = invitation();
       data.maybe_link_color = Some("#0b7f78".into());
-      assert!(data.html_body(None).contains("color:#0b7f78"));
+      assert!(data.html_body(None).contains("background-color:#0b7f78"));
       data.maybe_link_color = Some("red;background:url(x)".into());
       let html = data.html_body(None);
-      assert!(html.contains("color:#005dfc") && !html.contains("url(x)"));
-    }
-
-    #[test]
-    fn the_wording_is_the_callers() {
-      let mut data = invitation();
-      data.texts = InvitationTexts {
-        language: "de".into(),
-        meeting_heading: "TeamCraft-Besprechung".into(),
-        join_label: "Teilnehmen:".into(),
-        help_label: "Hilfe?".into(),
-        options_label: "Für Organisatoren: Besprechungsoptionen".into(),
-      };
-      let body = data.plain_body(None);
-      assert!(body.contains("TeamCraft-Besprechung\nTeilnehmen: https://"));
-      let ics = unfold(&data.to_ics());
-      assert!(ics.contains("LOCATION;LANGUAGE=de:TeamCraft-Besprechung"));
-      assert!(data.html_body(None).contains("<html lang=\"de\">"));
+      assert!(html.contains("background-color:#005dfc") && !html.contains("url(x)"));
     }
   }
 
@@ -748,7 +886,7 @@ mod tests {
         &parts(),
         "https://chat.example.com/meeting/tok#v=ab",
         &["GUS@example.org".to_owned()],
-        InvitationTexts::english("Brand A"),
+        MailLanguage::En,
         at("2026-11-01T08:00:00Z").as_millisecond(),
       )
       .unwrap();
@@ -775,7 +913,7 @@ mod tests {
         &parts(),
         "https://chat.example.com/meeting/tok",
         &[],
-        InvitationTexts::english("TeamCraft"),
+        MailLanguage::En,
         at("2026-11-01T08:00:00Z").as_millisecond(),
       )
       .unwrap();
@@ -786,7 +924,7 @@ mod tests {
         &parts(),
         "https://chat.example.com/meeting/tok",
         &["stranger@example.org".to_owned()],
-        InvitationTexts::english("TeamCraft"),
+        MailLanguage::En,
         at("2026-11-01T08:00:00Z").as_millisecond(),
       );
       assert_eq!(refused, Err(OwnInvitationError::NoRecipients));
@@ -884,7 +1022,7 @@ END:VTIMEZONE\r
 BEGIN:VEVENT\r
 ORGANIZER;CN=Olive Organizer:mailto:olive@example.com\r
 ATTENDEE;CN=\"Guest, Gus\";ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:gus@example.org\r
-DESCRIPTION;LANGUAGE=en:________________________________________________________________________________\\nTeamCraft meeting\\nJoin: https://chat.example.com/meeting/abc#v=12\\n________________________________________________________________________________\\n\r
+DESCRIPTION;LANGUAGE=en:________________________________________________________________________________\\nTeamCraft meeting\\nJoin meeting: https://chat.example.com/meeting/abc#v=12\\n________________________________________________________________________________\\n\r
 UID:42@chat.example.com\r
 SUMMARY;LANGUAGE=en:Sprint review\r
 DTSTART;TZID=Asia/Tokyo:20261105T183000\r
@@ -919,6 +1057,7 @@ END:VCALENDAR\r
   fn invitation() -> MeetingInvitation {
     MeetingInvitation {
       method: InvitationMethod::Request,
+      is_update: false,
       uid: "42@chat.example.com".into(),
       sequence: 2,
       stamp: at("2026-11-01T08:00:00Z"),
@@ -931,6 +1070,7 @@ END:VCALENDAR\r
       excluded_starts: Vec::new(),
       maybe_recurrence_id: None,
       join_url: "https://chat.example.com/meeting/abc#v=12".into(),
+      maybe_meeting_code: None,
       maybe_options_url: Some("https://chat.example.com/meeting/42".into()),
       maybe_help_url: Some("https://help.example.com/guests".into()),
       maybe_link_color: None,
@@ -946,7 +1086,8 @@ END:VCALENDAR\r
         },
         rsvp: RsvpStatus::NeedsAction,
       }],
-      texts: InvitationTexts::english("TeamCraft"),
+      language: MailLanguage::En,
+      brand_name: "TeamCraft".into(),
     }
   }
 

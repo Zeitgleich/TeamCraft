@@ -11,7 +11,7 @@ use teamcraft_server::meetings::mailer::{Mailer, OutgoingMail, SmtpMailer};
 const API: &str = "http://127.0.0.1:8025/api/v1";
 
 #[tokio::test]
-async fn an_invitation_reaches_the_mail_catcher_with_text_html_and_calendar_parts() {
+async fn an_invitation_reaches_the_mail_catcher_with_text_html_calendar_and_attachment() {
   let client = reqwest::Client::new();
   if client.get(format!("{API}/info")).send().await.is_err() {
     teamcraft_server::testing::skip_or_fail(&format!("no Mailpit at {API}"));
@@ -68,7 +68,11 @@ async fn an_invitation_reaches_the_mail_catcher_with_text_html_and_calendar_part
     "{raw}"
   );
   assert!(
-    raw.contains("multipart/alternative") && raw.contains("text/html"),
+    raw.contains("multipart/mixed") && raw.contains("multipart/alternative") && raw.contains("text/html"),
+    "{raw}"
+  );
+  assert!(
+    raw.contains("Content-Disposition: attachment; filename=\"invite.ics\""),
     "{raw}"
   );
   assert!(

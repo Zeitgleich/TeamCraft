@@ -10,7 +10,7 @@
 //! organizer's to mail from then on, and the app offers "Send by e-mail" again.
 
 use teamcraft_client_api::calendar::invitation::{
-  INVITATION_FILE_NAME, INVITATION_MEDIA_TYPE, InvitationMethod, InvitationTexts, MeetingInvitation,
+  INVITATION_FILE_NAME, INVITATION_MEDIA_TYPE, InvitationMethod, MeetingInvitation,
 };
 use teamcraft_core::clock::{Clock as _, SystemClock};
 use teamcraft_proto::{MarkInvitationsSentRequest, MeetingId, MeetingInvitationResponse};
@@ -74,19 +74,15 @@ impl Engine {
         .api_request("GET", &format!("/meetings/{id}/invitation"), None)
         .await?,
     )?;
-    let texts = InvitationTexts {
-      language: texts.language,
-      meeting_heading: texts.meeting_heading.replace("{brand}", &parts.brand_name),
-      join_label: texts.join_label,
-      help_label: texts.help_label,
-      options_label: texts.options_label,
-    };
+    // The wording comes from the shared mail texts in the app's language; the app's own labels
+    // are no longer used.
+    let language = teamcraft_proto::MailLanguage::from_tag(&texts.language);
     let invitation = MeetingInvitation::for_own_mail(
       &meeting,
       &parts,
       &join_url,
       recipients,
-      texts,
+      language,
       SystemClock.now_ms(),
     )
     .map_err(|error| TeamCraftError::InvalidInput(error.to_string()))?;

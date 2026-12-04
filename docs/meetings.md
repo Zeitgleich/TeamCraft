@@ -618,18 +618,28 @@ the server's iMIP mail and the apps' alike:
   `TRANSP`, `STATUS`, and Outlook's extras (`X-MICROSOFT-CDO-BUSYSTATUS:TENTATIVE` until answered,
   `X-MICROSOFT-CDO-APPT-SEQUENCE`, `X-MICROSOFT-ISRESPONSEREQUESTED`, `X-MICROSOFT-DISALLOW-COUNTER`).
   Lines are folded at 75 octets with CRLF.
-- The body, plain (also the event's `DESCRIPTION`) and HTML (`X-ALT-DESC`, the mail's HTML part):
-  the meeting's description, a separator line, "<Brand> meeting", "Join: <link>", "Need help?"
-  (the brand's documentation or support page, when it has one), "For organizers: Meeting options"
-  (`<origin>/meeting/<id>`, which opens the meeting in the app) and a closing separator. The HTML
-  uses inline styles only, the system font stack and the brand's accent for links; everything people
-  wrote is escaped, links are only `http(s)`, nothing is loaded from elsewhere, nothing tracks.
-- The wording is the caller's: the apps pass their strings in the organizer's language (English and
-  German), the server its English defaults; the server's configured `mail_texts` stay the opening
-  text of its mails, before the description.
+- The mail body, plain and HTML: a status line for an update or a cancellation, the title, when
+  ("Friday, 4 December 2026, 03:00–03:30 (Europe/Berlin)" in the organizer's zone), the organizer,
+  the description, then the meeting block between two separators: "<Brand> meeting", a
+  button-style "Join meeting" link (the plain text has the link), the meeting code where a meeting
+  has one (TeamCraft meetings have none), "Help" (the brand's documentation or support page, when
+  it has one) and "Meeting options" (`<origin>/meeting/<id>`, which opens the meeting in the app).
+  The event's `DESCRIPTION` and `X-ALT-DESC` carry the description and the meeting block. The HTML
+  (`calendar::mail_html`) is a light card that sets text and background colours on every block, so
+  it reads the same in light and dark mail programs; inline styles and tables only, the system font
+  stack, the brand's accent for the button and links (black or white button text, whichever
+  reads); everything people wrote is escaped, links are only `http(s)`, nothing is loaded from
+  elsewhere, nothing tracks.
+- The wording comes from the shared mail texts (`teamcraft-client-api/i18n/mail/*.ftl`, English and
+  German, `calendar::mail_texts`) in the organizer's language: the apps pass their language, the
+  server writes English until it learns the organizer's language. An admin's own `mail_texts`
+  (fields changed from their defaults) win: their subject, and their body as the opening text.
 
-**The server's mail** is `multipart/alternative` with `text/plain` (quoted-printable), `text/html`
-and `text/calendar; method=…` (base64), in that order, as large calendar vendors send it.
+**The server's mail** is `multipart/mixed`: a `multipart/alternative` of `text/plain`
+(quoted-printable), `text/html` and `text/calendar; method=…` (base64), in that order, as large
+calendar vendors send it, then the same calendar object as the attachment `invite.ics`
+(`Content-Disposition: attachment`, `text/calendar; method=…`) for mail programs that show only
+attachments. `UID`, `SEQUENCE` and `METHOD` are the same in both.
 
 **The link** is the meeting's shared guest link (`join_url`, "Links" above): one link for everybody
 the mail reaches, also when it is forwarded. Every holder knocks and waits in the lobby until a host
