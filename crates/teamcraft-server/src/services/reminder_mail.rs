@@ -1,15 +1,19 @@
 //! The text of an e-mail reminder (docs/calendar.md §8.2): subject, plain body and HTML body in the
 //! user's language, from what the device registered. Dates and times are shown in the registration's
-//! time zone with one fixed pattern per language; the words come from `i18n/*.ftl`.
+//! time zone with the mail texts' pattern (`teamcraft_client_api::calendar::mail_when`, which
+//! meeting invitations use too); the HTML has the invitations' look (`mail_html`). The reminder's
+//! own words come from `i18n/*.ftl`.
 
 use jiff::Timestamp;
-use jiff::civil::{Date, DateTime, Weekday};
 use jiff::tz::TimeZone;
 use teamcraft_client_api::calendar::mail_html::{
-  DOCUMENT_END, document_start, escape_html, link, link_color,
+  DOCUMENT_END, MeetingBlock, document_start, footer, heading, labelled_line, line, link, link_color,
+  meeting_block,
 };
+use teamcraft_client_api::calendar::mail_texts::MailTexts;
+use teamcraft_client_api::calendar::mail_when::{MailSpan, date, time};
 use teamcraft_ops::texts::{TextArg, TextSources, Texts};
-use teamcraft_proto::{EmailReminderContent, ReminderMailLanguage};
+use teamcraft_proto::{EmailReminderContent, MailLanguage};
 
 use crate::time_zone::named;
 
@@ -32,72 +36,70 @@ pub struct ReminderMail {
 pub struct MailBrand<'a> {
   pub name: &'a str,
   pub maybe_link_color: Option<&'a str>,
+  /// Where the calendar opens in the brand's app ("Open in <Brand>"), if the brand has a host.
+  pub maybe_calendar_url: Option<&'a str>,
 }
 
-/// The lines of the mail's entry block, label and value.
+/// The lines of the mail's entry block below the time, label and value.
 struct Line {
   label: String,
   value: String,
-  is_link: bool,
 }
 
 /// Writes the mail for `content`.
 pub fn compose(content: &EmailReminderContent, brand: MailBrand<'_>) -> ReminderMail {
-  let language = language_code(&content.language);
-  let texts = Texts::for_language(language, &SOURCES);
+  let texts = Texts::for_language(language_code(&content.language), &SOURCES);
+  let mail_texts = MailTexts::new(&content.language);
   let zone = named(&content.time_zone).unwrap_or(TimeZone::UTC);
   let title = if content.title.trim().is_empty() {
     texts.get("reminder-untitled")
   } else {
-    content.title.clone()
+    content.title.trim().to_owned()
   };
-  let span = Span::of(content, &zone);
-  let subject = subject(&texts, &title, &span);
-  let lines = lines(&texts, content, &span);
-  let footer = texts.format("reminder-footer", &[("brand", TextArg::Text(brand.name))]);
+  let span = span(content, &zone);
+  let when = span.when(&mail_texts);
+  let subject = subject(&texts, &mail_texts, &title, &span);
+  let lines = lines(&texts, content);
+  let footer_text = texts.get("reminder-footer");
+  let open_label = texts.format("reminder-open", &[("brand", TextArg::Text(brand.name))]);
+  let body = Body {
+    title: &title,
+    when: &when,
+    lines: &lines,
+    maybe_join_url: content.maybe_join_url.as_deref(),
+    footer: &footer_text,
+    open_label: &open_label,
+  };
   ReminderMail {
     subject,
-    text: plain_body(&title, &lines, &footer),
-    html: html_body(language, &title, &lines, &footer, brand),
+    text: plain_body(&texts, &body, brand),
+    html: html_body(&mail_texts, &body, brand),
   }
 }
 
-fn language_code(language: &ReminderMailLanguage) -> &'static str {
+/// What both bodies say.
+struct Body<'a> {
+  title: &'a str,
+  when: &'a str,
+  lines: &'a [Line],
+  maybe_join_url: Option<&'a str>,
+  footer: &'a str,
+  open_label: &'a str,
+}
+
+fn language_code(language: &MailLanguage) -> &'static str {
   match language {
-    ReminderMailLanguage::De => "de",
+    MailLanguage::De => "de",
     _ => "en",
   }
 }
 
-/// When the entry is, in the zone it is shown in.
-enum Span {
-  /// Whole days, the last one included.
-  AllDay { first: Date, last: Date },
-  Timed {
-    start: DateTime,
-    end: DateTime,
-    zone_name: String,
-  },
-}
-
-impl Span {
-  fn of(content: &EmailReminderContent, zone: &TimeZone) -> Self {
-    let start = zone.to_datetime(instant(content.starts_at.0));
-    let end = zone.to_datetime(instant(content.ends_at.0.max(content.starts_at.0)));
-    if content.is_all_day {
-      // The end is the start of the day after the last one.
-      let last_millis = (content.ends_at.0 - 1).max(content.starts_at.0);
-      let last = zone.to_datetime(instant(last_millis)).date();
-      return Self::AllDay {
-        first: start.date(),
-        last,
-      };
-    }
-    Self::Timed {
-      start,
-      end,
-      zone_name: zone.iana_name().unwrap_or("UTC").to_owned(),
-    }
+fn span(content: &EmailReminderContent, zone: &TimeZone) -> MailSpan {
+  let (start, end) = (instant(content.starts_at.0), instant(content.ends_at.0));
+  if content.is_all_day {
+    MailSpan::all_day(start, end, zone)
+  } else {
+    MailSpan::timed(start, end, zone)
   }
 }
 
@@ -105,194 +107,92 @@ fn instant(millis: i64) -> Timestamp {
   Timestamp::from_millisecond(millis).unwrap_or(Timestamp::UNIX_EPOCH)
 }
 
-fn subject(texts: &Texts, title: &str, span: &Span) -> String {
+fn subject(texts: &Texts, mail_texts: &MailTexts, title: &str, span: &MailSpan) -> String {
   match span {
-    Span::AllDay { first, .. } => texts.format(
+    MailSpan::AllDay { first, .. } => texts.format(
       "reminder-subject-all-day",
       &[
         ("title", TextArg::Text(title)),
-        ("date", TextArg::Text(&date(texts, *first))),
+        ("date", TextArg::Text(&date(mail_texts, *first))),
       ],
     ),
-    Span::Timed { start, .. } => texts.format(
+    MailSpan::Timed { start, .. } => texts.format(
       "reminder-subject-timed",
       &[
         ("title", TextArg::Text(title)),
         ("time", TextArg::Text(&time(start))),
-        ("date", TextArg::Text(&date(texts, start.date()))),
+        ("date", TextArg::Text(&date(mail_texts, start.date()))),
       ],
     ),
   }
 }
 
-fn lines(texts: &Texts, content: &EmailReminderContent, span: &Span) -> Vec<Line> {
-  let mut lines = vec![Line {
-    label: texts.get("reminder-label-when"),
-    value: when(texts, span),
-    is_link: false,
-  }];
+fn lines(texts: &Texts, content: &EmailReminderContent) -> Vec<Line> {
+  let mut lines = Vec::new();
   if let Some(location) = content
     .maybe_location
     .as_deref()
-    .filter(|text| !text.trim().is_empty())
+    .map(str::trim)
+    .filter(|text| !text.is_empty())
   {
     lines.push(Line {
       label: texts.get("reminder-label-where"),
       value: location.to_owned(),
-      is_link: false,
     });
   }
   if !content.calendar_name.trim().is_empty() {
     lines.push(Line {
       label: texts.get("reminder-label-calendar"),
-      value: content.calendar_name.clone(),
-      is_link: false,
-    });
-  }
-  if let Some(url) = content.maybe_join_url.as_deref() {
-    lines.push(Line {
-      label: texts.get("reminder-label-join"),
-      value: url.to_owned(),
-      is_link: true,
+      value: content.calendar_name.trim().to_owned(),
     });
   }
   lines
 }
 
-/// "Thursday, 3 December 2026, 10:00–11:00 (Europe/Berlin)" and its forms.
-fn when(texts: &Texts, span: &Span) -> String {
-  match span {
-    Span::AllDay { first, last } if first == last => texts.format(
-      "reminder-when-all-day",
-      &[("date", TextArg::Text(&date(texts, *first)))],
-    ),
-    Span::AllDay { first, last } => texts.format(
-      "reminder-when-all-days",
-      &[
-        ("from", TextArg::Text(&date(texts, *first))),
-        ("until", TextArg::Text(&date(texts, *last))),
-      ],
-    ),
-    Span::Timed {
-      start,
-      end,
-      zone_name,
-    } => {
-      let when = if start.date() == end.date() {
-        texts.format(
-          "reminder-when-same-day",
-          &[
-            ("date", TextArg::Text(&date(texts, start.date()))),
-            ("from", TextArg::Text(&time(start))),
-            ("until", TextArg::Text(&time(end))),
-          ],
-        )
-      } else {
-        texts.format(
-          "reminder-when-days",
-          &[
-            ("from", TextArg::Text(&date_time(texts, start))),
-            ("until", TextArg::Text(&date_time(texts, end))),
-          ],
-        )
-      };
-      texts.format(
-        "reminder-when-zone",
-        &[("when", TextArg::Text(&when)), ("zone", TextArg::Text(zone_name))],
-      )
-    },
-  }
-}
-
-fn date_time(texts: &Texts, at: &DateTime) -> String {
-  texts.format(
-    "reminder-date-time",
-    &[
-      ("date", TextArg::Text(&date(texts, at.date()))),
-      ("time", TextArg::Text(&time(at))),
-    ],
-  )
-}
-
-/// "Thursday, 3 December 2026": the names from the texts, the pattern too.
-fn date(texts: &Texts, date: Date) -> String {
-  texts.format(
-    "reminder-date",
-    &[
-      ("weekday", TextArg::Text(&texts.get(weekday_key(date.weekday())))),
-      ("day", TextArg::Text(&date.day().to_string())),
-      ("month", TextArg::Text(&texts.get(month_key(date.month())))),
-      ("year", TextArg::Text(&date.year().to_string())),
-    ],
-  )
-}
-
-/// 24-hour time, "09:05".
-fn time(at: &DateTime) -> String {
-  format!("{:02}:{:02}", at.hour(), at.minute())
-}
-
-fn weekday_key(weekday: Weekday) -> &'static str {
-  match weekday {
-    Weekday::Monday => "weekday-monday",
-    Weekday::Tuesday => "weekday-tuesday",
-    Weekday::Wednesday => "weekday-wednesday",
-    Weekday::Thursday => "weekday-thursday",
-    Weekday::Friday => "weekday-friday",
-    Weekday::Saturday => "weekday-saturday",
-    Weekday::Sunday => "weekday-sunday",
-  }
-}
-
-fn month_key(month: i8) -> &'static str {
-  match month {
-    1 => "month-january",
-    2 => "month-february",
-    3 => "month-march",
-    4 => "month-april",
-    5 => "month-may",
-    6 => "month-june",
-    7 => "month-july",
-    8 => "month-august",
-    9 => "month-september",
-    10 => "month-october",
-    11 => "month-november",
-    _ => "month-december",
-  }
-}
-
-fn plain_body(title: &str, lines: &[Line], footer: &str) -> String {
-  let mut out = format!("{title}\n\n");
-  for line in lines {
+fn plain_body(texts: &Texts, body: &Body<'_>, brand: MailBrand<'_>) -> String {
+  let mut out = format!("{}\n\n", body.title);
+  out.push_str(&format!("{}: {}\n", texts.get("reminder-label-when"), body.when));
+  for line in body.lines {
     out.push_str(&format!("{}: {}\n", line.label, line.value));
   }
-  out.push_str(&format!("\n-- \n{footer}\n"));
+  if let Some(url) = body.maybe_join_url {
+    out.push_str(&format!("{}: {url}\n", texts.get("reminder-label-join")));
+  }
+  if let Some(url) = brand.maybe_calendar_url {
+    out.push_str(&format!("\n{}: {url}\n", body.open_label));
+  }
+  out.push_str(&format!("\n-- \n{}\n", body.footer));
   out
 }
 
-fn html_body(language: &str, title: &str, lines: &[Line], footer: &str, brand: MailBrand<'_>) -> String {
+fn html_body(mail_texts: &MailTexts, body: &Body<'_>, brand: MailBrand<'_>) -> String {
   let color = link_color(brand.maybe_link_color);
-  let mut out = document_start(language);
-  out.push_str(&format!(
-    "<div style=\"margin-bottom:16px\"><b style=\"font-size:20px\">{}</b></div>\n<table role=\"presentation\" style=\"border-collapse:collapse\">\n",
-    escape_html(title)
-  ));
-  for line in lines {
-    let value = if line.is_link {
-      link(&line.value, &line.value, color, "font-weight:600")
-    } else {
-      escape_html(&line.value)
-    };
+  let mut out = document_start(mail_texts.tag());
+  out.push_str(&heading(body.title));
+  out.push_str(&line(body.when));
+  for item in body.lines {
+    out.push_str(&labelled_line(&item.label, &item.value));
+  }
+  if let Some(url) = body.maybe_join_url {
+    let join_label = mail_texts.get("invitation-join");
+    let location = mail_texts.format("invitation-location", &[("brand", brand.name)]);
+    out.push_str(&meeting_block(&MeetingBlock {
+      heading: &location,
+      join_url: url,
+      join_label: &join_label,
+      maybe_color: Some(color),
+      details: Vec::new(),
+      links: Vec::new(),
+    }));
+  }
+  if let Some(url) = brand.maybe_calendar_url {
     out.push_str(&format!(
-      "<tr><td style=\"padding:2px 16px 2px 0;color:#6b6b6b;vertical-align:top\">{}</td><td style=\"padding:2px 0\">{value}</td></tr>\n",
-      escape_html(&line.label)
+      "<p style=\"margin:16px 0 0\">{}</p>\n",
+      link(url, body.open_label, color, "font-weight:600")
     ));
   }
-  out.push_str("</table>\n<hr style=\"border:0;border-top:1px solid #d0d0d0;margin:16px 0\">\n");
-  out.push_str(&format!(
-    "<div style=\"color:#6b6b6b;font-size:13px\">{}</div>\n{DOCUMENT_END}",
-    escape_html(footer)
-  ));
+  out.push_str(&footer(body.footer));
+  out.push_str(DOCUMENT_END);
   out
 }
 
@@ -309,18 +209,19 @@ mod tests {
   const BRAND: MailBrand<'static> = MailBrand {
     name: "Example Chat",
     maybe_link_color: Some("#123456"),
+    maybe_calendar_url: Some("https://chat.example.com/calendar"),
   };
 
   #[test]
   fn both_languages_have_the_same_messages_and_parse() {
     assert!(parses(SOURCES.en) && parses(SOURCES.de));
     assert_eq!(message_ids(SOURCES.en), message_ids(SOURCES.de));
-    assert!(message_ids(SOURCES.en).len() > 30);
+    assert!(message_ids(SOURCES.en).len() > 8);
   }
 
   #[test]
   fn english_names_date_time_and_zone() {
-    let mail = compose(&content(ReminderMailLanguage::En), BRAND);
+    let mail = compose(&content(MailLanguage::En), BRAND);
     assert_eq!(
       mail.subject,
       "Reminder: Planning at 10:00 on Thursday, 3 December 2026"
@@ -338,13 +239,18 @@ mod tests {
     assert!(
       mail
         .text
-        .ends_with("You get this e-mail because you set an e-mail reminder in Example Chat.\n")
+        .contains("\nOpen in Example Chat: https://chat.example.com/calendar\n")
+    );
+    assert!(
+      mail
+        .text
+        .ends_with("You're receiving this e-mail because an e-mail reminder is set for this event.\n")
     );
   }
 
   #[test]
   fn german_uses_its_own_pattern_and_names() {
-    let mail = compose(&content(ReminderMailLanguage::De), BRAND);
+    let mail = compose(&content(MailLanguage::De), BRAND);
     assert_eq!(
       mail.subject,
       "Erinnerung: Planning um 10:00 am Donnerstag, 3. Dezember 2026"
@@ -355,12 +261,17 @@ mod tests {
         .contains("Wann: Donnerstag, 3. Dezember 2026, 10:00–11:00 (Europe/Berlin)\n")
     );
     assert!(mail.text.contains("Wo: Room 4\n"));
-    assert!(mail.text.contains("Du bekommst diese E-Mail"));
+    assert!(
+      mail
+        .text
+        .contains("Du erhältst diese E-Mail, weil für diesen Termin")
+    );
+    assert!(mail.html.contains(">Jetzt teilnehmen</a>") && mail.html.contains(">In Example Chat öffnen</a>"));
   }
 
   #[test]
   fn all_day_entries_name_their_days() {
-    let mut one_day = content(ReminderMailLanguage::En);
+    let mut one_day = content(MailLanguage::En);
     one_day.is_all_day = true;
     // Midnight to midnight in Berlin.
     one_day.starts_at = UnixMillis(START_MS - 10 * HOUR_MS);
@@ -370,7 +281,7 @@ mod tests {
     assert!(mail.text.contains("When: Thursday, 3 December 2026, all day\n"));
     let mut three_days = one_day.clone();
     three_days.ends_at = UnixMillis(START_MS + 62 * HOUR_MS);
-    three_days.language = ReminderMailLanguage::De;
+    three_days.language = MailLanguage::De;
     let mail = compose(&three_days, BRAND);
     assert!(
       mail
@@ -383,7 +294,7 @@ mod tests {
 
   #[test]
   fn an_entry_over_midnight_names_both_days_and_missing_parts_are_left_out() {
-    let mut late = content(ReminderMailLanguage::En);
+    let mut late = content(MailLanguage::En);
     late.ends_at = UnixMillis(START_MS + 15 * HOUR_MS);
     late.maybe_location = None;
     late.calendar_name = String::new();
@@ -403,7 +314,7 @@ mod tests {
 
   #[test]
   fn the_html_body_escapes_what_people_wrote_and_links_only_web_addresses() {
-    let mut hostile = content(ReminderMailLanguage::En);
+    let mut hostile = content(MailLanguage::En);
     hostile.title = "<script>alert(1)</script>".into();
     hostile.maybe_location = Some("\"><img src=x>".into());
     hostile.maybe_join_url = Some("javascript:alert(1)".into());
@@ -411,18 +322,33 @@ mod tests {
     assert!(!mail.html.contains("<script>") && !mail.html.contains("<img"));
     assert!(mail.html.contains("&lt;script&gt;"));
     assert!(!mail.html.contains("href=\"javascript"));
-    let mail = compose(&content(ReminderMailLanguage::En), BRAND);
+    let mail = compose(&content(MailLanguage::En), BRAND);
     assert!(mail.html.contains("<html lang=\"en\">"));
     assert!(
       mail
         .html
-        .contains("href=\"https://chat.example.com/meeting/abc\" style=\"color:#123456;")
+        .contains("href=\"https://chat.example.com/meeting/abc\" style=\"display:inline-block;")
     );
+    assert!(mail.html.contains("background-color:#123456") && mail.html.contains(">Join meeting</a>"));
+    assert!(mail.html.contains("Calendar:</span> Team"));
+  }
+
+  #[test]
+  fn without_a_join_link_or_host_there_is_no_button_or_open_link() {
+    let mut plain = content(MailLanguage::En);
+    plain.maybe_join_url = None;
+    let brand = MailBrand {
+      maybe_calendar_url: None,
+      ..BRAND
+    };
+    let mail = compose(&plain, brand);
+    assert!(!mail.html.contains("Join meeting") && !mail.html.contains("Open in"));
+    assert!(!mail.text.contains("Open in"));
   }
 
   #[test]
   fn an_unknown_zone_or_language_falls_back_to_utc_and_english() {
-    let mut odd = content(ReminderMailLanguage::Unknown("fr".into()));
+    let mut odd = content(MailLanguage::Unknown("fr".into()));
     odd.time_zone = "Mars/Olympus".into();
     let mail = compose(&odd, BRAND);
     assert!(
@@ -432,7 +358,7 @@ mod tests {
     );
   }
 
-  fn content(language: ReminderMailLanguage) -> EmailReminderContent {
+  fn content(language: MailLanguage) -> EmailReminderContent {
     EmailReminderContent {
       title: "Planning".into(),
       starts_at: UnixMillis(START_MS),

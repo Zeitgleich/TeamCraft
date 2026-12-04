@@ -17,6 +17,8 @@ pub mod ical;
 pub mod invitation;
 pub mod layout;
 pub mod mail_html;
+pub mod mail_texts;
+pub mod mail_when;
 pub mod mapping;
 pub mod merge;
 pub mod reminder_draft;

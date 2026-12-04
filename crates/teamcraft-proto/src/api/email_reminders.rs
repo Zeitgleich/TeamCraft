@@ -61,12 +61,21 @@ wire_enum! {
 }
 
 wire_enum! {
-  /// The language of a reminder mail, the user's app language; English for anything else.
+  /// The language of a mail the server writes for a user (a reminder, a meeting invitation): the
+  /// user's app language; English for anything else.
   #[derive(Default)]
-  pub enum ReminderMailLanguage {
+  pub enum MailLanguage {
     #[default]
     En => "en",
     De => "de",
+  }
+}
+
+impl MailLanguage {
+  /// The language of a BCP 47 tag like `de-DE` or `en_US`, by its primary subtag.
+  pub fn from_tag(tag: &str) -> Self {
+    let primary = tag.split(['-', '_']).next().unwrap_or_default().trim();
+    Self::from(primary.to_ascii_lowercase())
   }
 }
 
@@ -115,7 +124,7 @@ pub struct EmailReminderContent {
   #[serde(rename = "join_url", default, skip_serializing_if = "Option::is_none")]
   pub maybe_join_url: Option<String>,
   #[serde(default)]
-  pub language: ReminderMailLanguage,
+  pub language: MailLanguage,
 }
 
 /// The answer of a `PUT`: how many reminders wait to be sent now.
@@ -159,7 +168,10 @@ mod tests {
       }
     });
     let registration: EmailReminderRegistration = serde_json::from_value(json).unwrap();
-    assert_eq!(registration.content.language, ReminderMailLanguage::En);
+    assert_eq!(registration.content.language, MailLanguage::En);
+    assert_eq!(MailLanguage::from_tag("de-DE"), MailLanguage::De);
+    assert_eq!(MailLanguage::from_tag("EN_us"), MailLanguage::En);
+    assert_eq!(MailLanguage::from_tag("fr"), MailLanguage::Unknown("fr".into()));
     assert!(!registration.content.is_all_day);
     assert_eq!(registration.content.maybe_join_url, None);
   }

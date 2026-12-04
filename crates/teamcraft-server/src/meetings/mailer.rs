@@ -1,16 +1,18 @@
-//! Invitation e-mail (iMIP, RFC 6047): `multipart/alternative` with the plain text, the HTML body
-//! (where the mail has one) and the calendar object as `text/calendar; method=...`, in that order,
-//! as the large calendar vendors send it, so every mail client shows the invitation with
-//! accept/decline buttons (docs/meetings.md, "Invitations from your own mail").
+//! Invitation e-mail (iMIP, RFC 6047), as the large calendar vendors send it: `multipart/mixed`
+//! with a `multipart/alternative` of the plain text, the HTML body and the calendar object as
+//! `text/calendar; method=...`, in that order, so mail programs offer accept and decline, and the
+//! same calendar object again as the attachment `invite.ics`, for the programs that show only
+//! attachments (docs/meetings.md, "Invitation mails").
 
 use std::time::Duration;
 
-use lettre::message::header::{ContentTransferEncoding, ContentType};
+use lettre::message::header::{ContentDisposition, ContentTransferEncoding, ContentType};
 use lettre::message::{Mailbox, MultiPart, SinglePart};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::transport::smtp::client::{Tls, TlsParameters};
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 use secrecy::ExposeSecret;
+use teamcraft_client_api::calendar::invitation::{INVITATION_FILE_NAME, INVITATION_MEDIA_TYPE};
 
 use super::ical::Method;
 use crate::auth::BoxFuture;
@@ -119,8 +121,9 @@ impl Mailer for SmtpMailer {
   }
 }
 
-/// The message for one mail: plain text alone, or `multipart/alternative` with the HTML body and,
-/// for an invitation, the calendar object (RFC 6047).
+/// The message for one mail: plain text alone; `multipart/alternative` with the HTML body; or, for
+/// an invitation, `multipart/mixed` with that alternative (the calendar object as its last part)
+/// and the calendar object as an attachment (RFC 6047).
 fn build_message(default_from: &Mailbox, mail: &OutgoingMail) -> Result<Message, MailError> {
   let from = sender(default_from, mail)?;
   let builder = Message::builder()
@@ -146,22 +149,34 @@ fn build_message(default_from: &Mailbox, mail: &OutgoingMail) -> Result<Message,
         .body(html.clone()),
     );
   }
-  if !mail.ics.is_empty() {
-    let method = match mail.method {
-      Method::Request => "REQUEST",
-      Method::Cancel => "CANCEL",
-    };
-    let calendar_type = ContentType::parse(&format!("text/calendar; charset=UTF-8; method={method}"))
-      .map_err(|error| MailError::Build(error.to_string()))?;
-    body = body.singlepart(
-      SinglePart::builder()
-        .header(calendar_type)
-        .header(ContentTransferEncoding::Base64)
-        .body(mail.ics.clone()),
-    );
+  if mail.ics.is_empty() {
+    return builder
+      .multipart(body)
+      .map_err(|error| MailError::Build(error.to_string()));
   }
+  let method = match mail.method {
+    Method::Request => "REQUEST",
+    Method::Cancel => "CANCEL",
+  };
+  let calendar_type = |extra: &str| {
+    ContentType::parse(&format!(
+      "{INVITATION_MEDIA_TYPE}; charset=UTF-8; method={method}{extra}"
+    ))
+    .map_err(|error| MailError::Build(error.to_string()))
+  };
+  body = body.singlepart(
+    SinglePart::builder()
+      .header(calendar_type("")?)
+      .header(ContentTransferEncoding::Base64)
+      .body(mail.ics.clone()),
+  );
+  let attachment = SinglePart::builder()
+    .header(calendar_type(&format!("; name=\"{INVITATION_FILE_NAME}\""))?)
+    .header(ContentDisposition::attachment(INVITATION_FILE_NAME))
+    .header(ContentTransferEncoding::Base64)
+    .body(mail.ics.clone());
   builder
-    .multipart(body)
+    .multipart(MultiPart::mixed().multipart(body).singlepart(attachment))
     .map_err(|error| MailError::Build(error.to_string()))
 }
 
@@ -189,15 +204,15 @@ mod tests {
   use super::*;
 
   #[test]
-  fn the_message_is_text_html_and_calendar_alternatives_in_that_order() {
+  fn an_invitation_is_mixed_with_the_alternatives_and_the_attached_calendar() {
     let from = mailbox("meetings@example.com", Some("TeamCraft")).unwrap();
     let mail = OutgoingMail {
       to_address: "gus@example.org".into(),
       maybe_to_name: Some("Gus Guest".into()),
       subject: "Invitation: Sprint review".into(),
       text: "Join soon".into(),
-      method: Method::Request,
-      ics: "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nEND:VCALENDAR\r\n".into(),
+      method: Method::Cancel,
+      ics: "BEGIN:VCALENDAR\r\nMETHOD:CANCEL\r\nEND:VCALENDAR\r\n".into(),
       maybe_html: Some("<p>Join soon</p>".into()),
       maybe_from_name: None,
       maybe_from_address: None,
@@ -210,17 +225,36 @@ mod tests {
     assert!(
       raw.contains("To: \"Gus Guest\" <gus@example.org>") || raw.contains("To: Gus Guest <gus@example.org>")
     );
-    assert!(raw.contains("multipart/alternative") && !raw.contains("multipart/mixed"));
+    let mixed = raw.find("Content-Type: multipart/mixed").expect("mixed");
+    let alternative = raw
+      .find("Content-Type: multipart/alternative")
+      .expect("alternative");
     let plain = raw.find("text/plain").expect("plain part");
     let html = raw.find("text/html").expect("html part");
     let calendar = raw
-      .find("text/calendar; charset=utf-8; method=REQUEST")
-      .expect("calendar part");
-    assert!(plain < html && html < calendar, "{raw}");
+      .find("text/calendar; charset=utf-8; method=CANCEL\r\n")
+      .expect("inline calendar part");
+    let attachment = raw
+      .find("Content-Disposition: attachment; filename=\"invite.ics\"")
+      .expect("attachment");
     assert!(
-      raw[calendar..].contains("Content-Transfer-Encoding: base64"),
+      mixed < alternative && alternative < plain && plain < html && html < calendar && calendar < attachment,
       "{raw}"
     );
+    // The alternative ends before the attachment: its closing boundary comes first.
+    let boundary = raw[alternative..]
+      .split("boundary=\"")
+      .nth(1)
+      .and_then(|rest| rest.split('"').next())
+      .expect("boundary");
+    let closing = raw.find(&format!("--{boundary}--")).expect("closed");
+    assert!(calendar < closing && closing < attachment, "{raw}");
+    let attached = &raw[raw[..attachment].rfind("Content-Type").unwrap()..];
+    assert!(
+      attached.starts_with("Content-Type: text/calendar; charset=utf-8; method=CANCEL; name=\"invite.ics\""),
+      "{attached}"
+    );
+    assert!(raw[calendar..].contains("Content-Transfer-Encoding: base64"));
   }
 
   #[test]

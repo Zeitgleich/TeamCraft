@@ -38,7 +38,7 @@ use teamcraft_proto::{
   Base64Bytes, CalendarDetails, CalendarEditRule, CalendarEntryKind, CalendarEventId, CalendarId,
   CalendarKind, CalendarOccurrenceKey, CalendarPayload, CalendarProtection, CalendarResponse,
   CalendarSyncToken, DeviceId, EmailReminderContent, EmailReminderRegistration,
-  MAX_EMAIL_REMINDER_OCCURRENCES, ReminderChannel, ReminderMailLanguage, UnixMillis, UserId,
+  MAX_EMAIL_REMINDER_OCCURRENCES, MailLanguage, ReminderChannel, UnixMillis, UserId,
 };
 
 use crate::account_data::{AccountData, CalendarReminderNote};
@@ -1187,20 +1187,15 @@ pub fn email_registrations(
 }
 
 /// The app language the user last used the calendar in (`en`, `de`), for e-mail reminders.
-pub fn viewer_language(store: &impl LocalStore) -> Result<ReminderMailLanguage, CoreError> {
+pub fn viewer_language(store: &impl LocalStore) -> Result<MailLanguage, CoreError> {
   let maybe_language: Option<String> = records::get_json(store, Table::SyncState, VIEWER_LANGUAGE_KEY)?;
-  Ok(maybe_language.map_or_else(ReminderMailLanguage::default, ReminderMailLanguage::from))
+  Ok(maybe_language.map_or_else(MailLanguage::default, MailLanguage::from))
 }
 
 /// Keeps the app's language (the first part of a tag like `de-DE`); written only when it changed.
 pub fn note_viewer_language(store: &impl LocalStore, language: &str) -> Result<(), CoreError> {
-  let primary = language
-    .split(['-', '_'])
-    .next()
-    .unwrap_or_default()
-    .to_ascii_lowercase();
-  let known = ReminderMailLanguage::from(primary);
-  if matches!(known, ReminderMailLanguage::Unknown(_)) || viewer_language(store)? == known {
+  let known = MailLanguage::from_tag(language);
+  if matches!(known, MailLanguage::Unknown(_)) || viewer_language(store)? == known {
     return Ok(());
   }
   records::put_json(

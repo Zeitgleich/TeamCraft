@@ -667,16 +667,18 @@ served_hostnames = []
 # from_name = "TeamCraft"
 # timeout_secs = 20
 #
-# Opening texts of the invitation e-mails (translate them here). Placeholders: {title} {organizer}
-# {start} {end} (UTC) {description} {join_url}. The meeting's description and the meeting block (join
-# link, help page, meeting options) follow the opening text in every mail.
+# Subjects and opening texts of the invitation e-mails. Left at their defaults, the mails use the
+# built-in texts in the organizer's language (English, German); a text written here is used for every
+# language. Placeholders: {title} {organizer} {start} {end} (organizer's zone) {description}
+# {join_url}. An empty body leaves the opening text out. Title, time, organizer, description and the
+# meeting block (join button, help page, meeting options) follow in every mail.
 # [meetings.mail_texts]
 # invitation_subject = "Invitation: {title}"
-# invitation_body = "{organizer} invites you to \"{title}\".\n\nStart: {start}\nEnd: {end}\n"
-# update_subject = "Updated: {title}"
-# update_body = "{organizer} changed \"{title}\".\n\nStart: {start}\nEnd: {end}\n"
+# invitation_body = ""
+# update_subject = "Updated invitation: {title}"
+# update_body = "This meeting has been changed."
 # cancellation_subject = "Cancelled: {title}"
-# cancellation_body = "{organizer} cancelled \"{title}\" ({start}).\n"
+# cancellation_body = "This meeting has been cancelled."
 
 # Push notifications: encrypted wake-ups (the payload is sealed with the device's push key, e2ee.md §7).
 # Each provider is on when its credentials are set: Web Push (VAPID key), APNs (.p8 key), FCM (service

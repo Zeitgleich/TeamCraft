@@ -205,11 +205,15 @@ async fn send_one(
     retry_or_give_up(state, reminder, now).await?;
     return Ok(false);
   };
+  let origin = brand.origin();
+  let calendar_url = format!("{origin}/calendar");
   let mail = compose(
     &content,
     MailBrand {
       name: &brand.display_name,
       maybe_link_color: brand.response.colors.light.get("accent").map(String::as_str),
+      // A brand without a host name has no link of its own to open.
+      maybe_calendar_url: (!origin.is_empty()).then_some(calendar_url.as_str()),
     },
   );
   let mail = OutgoingMail {
@@ -401,7 +405,7 @@ fn stored(registration: &EmailReminderRegistration) -> Result<NewEmailReminder<'
 
 #[cfg(test)]
 mod tests {
-  use teamcraft_proto::{ReminderMailLanguage, UnixMillis};
+  use teamcraft_proto::{MailLanguage, UnixMillis};
 
   use super::*;
 
@@ -471,7 +475,7 @@ mod tests {
         maybe_location: None,
         calendar_name: String::new(),
         maybe_join_url: Some("https://chat.example.com/meeting/abc".into()),
-        language: ReminderMailLanguage::En,
+        language: MailLanguage::En,
       },
     }
   }

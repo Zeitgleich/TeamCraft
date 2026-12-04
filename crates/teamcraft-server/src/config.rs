@@ -1371,9 +1371,12 @@ pub struct SmtpConfig {
   pub timeout_secs: u64,
 }
 
-/// Opening texts of the invitation e-mails. Placeholders: `{title}`, `{organizer}`, `{start}`,
-/// `{end}` (UTC), `{description}` and `{join_url}`. Admins translate them here. The invitation
-/// builder adds the meeting's description and the meeting block after them.
+/// Subjects and opening texts of the invitation e-mails. While a field holds its default, the mails
+/// use the built-in text in the organizer's language (English or German); a text an admin wrote is
+/// used as it is, for every language. Placeholders: `{title}`, `{organizer}`, `{start}`, `{end}`
+/// (in the organizer's zone and language), `{description}` and `{join_url}`. An empty body leaves
+/// the opening text out. The invitation builder adds the title, time, organizer, description and
+/// the meeting block after it.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct MailTexts {
@@ -2072,16 +2075,70 @@ impl Default for UnifiedPushConfig {
 }
 
 impl Default for MailTexts {
+  /// The English built-in texts. While a field holds its default, the mails use the built-in text
+  /// in the organizer's language instead ([`MailTexts::own`]).
   fn default() -> Self {
     Self {
       invitation_subject: "Invitation: {title}".into(),
-      invitation_body: "{organizer} invites you to \"{title}\".\n\nStart: {start}\nEnd: {end}\n".into(),
-      update_subject: "Updated: {title}".into(),
-      update_body: "{organizer} changed \"{title}\".\n\nStart: {start}\nEnd: {end}\n".into(),
+      invitation_body: String::new(),
+      update_subject: "Updated invitation: {title}".into(),
+      update_body: "This meeting has been changed.".into(),
       cancellation_subject: "Cancelled: {title}".into(),
-      cancellation_body: "{organizer} cancelled \"{title}\" ({start}).\n".into(),
+      cancellation_body: "This meeting has been cancelled.".into(),
     }
   }
+}
+
+impl MailTexts {
+  /// The fields an admin wrote themselves: `None` for a field that still holds its default or the
+  /// default of an earlier version (those come in the organizer's language instead).
+  pub fn own(&self) -> OwnMailTexts<'_> {
+    let defaults = Self::default();
+    OwnMailTexts {
+      invitation_subject: own_text(&self.invitation_subject, &defaults.invitation_subject, &[]),
+      invitation_body: own_text(
+        &self.invitation_body,
+        &defaults.invitation_body,
+        &[LEGACY_INVITATION_BODY],
+      ),
+      update_subject: own_text(
+        &self.update_subject,
+        &defaults.update_subject,
+        &[LEGACY_UPDATE_SUBJECT],
+      ),
+      update_body: own_text(&self.update_body, &defaults.update_body, &[LEGACY_UPDATE_BODY]),
+      cancellation_subject: own_text(&self.cancellation_subject, &defaults.cancellation_subject, &[]),
+      cancellation_body: own_text(
+        &self.cancellation_body,
+        &defaults.cancellation_body,
+        &[LEGACY_CANCELLATION_BODY],
+      ),
+    }
+  }
+}
+
+/// The default texts of versions before the mails came in the organizer's language: an instance
+/// whose settings hold them never changed them.
+const LEGACY_INVITATION_BODY: &str =
+  "{organizer} invites you to \"{title}\".\n\nStart: {start}\nEnd: {end}\n";
+const LEGACY_UPDATE_SUBJECT: &str = "Updated: {title}";
+const LEGACY_UPDATE_BODY: &str = "{organizer} changed \"{title}\".\n\nStart: {start}\nEnd: {end}\n";
+const LEGACY_CANCELLATION_BODY: &str = "{organizer} cancelled \"{title}\" ({start}).\n";
+
+/// [`MailTexts`] as an admin wrote them; `None` uses the built-in text in the organizer's language.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OwnMailTexts<'a> {
+  pub invitation_subject: Option<&'a str>,
+  pub invitation_body: Option<&'a str>,
+  pub update_subject: Option<&'a str>,
+  pub update_body: Option<&'a str>,
+  pub cancellation_subject: Option<&'a str>,
+  pub cancellation_body: Option<&'a str>,
+}
+
+fn own_text<'a>(value: &'a str, default: &str, legacy: &[&str]) -> Option<&'a str> {
+  let is_default = value.trim() == default.trim() || legacy.contains(&value);
+  (!is_default).then_some(value)
 }
 
 impl Default for NotificationsConfig {

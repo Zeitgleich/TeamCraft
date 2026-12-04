@@ -12,7 +12,7 @@
 
 use leptos::prelude::*;
 use teamcraft_client_api::calendar::invitation::{
-  INVITATION_FILE_NAME, InvitationMethod, InvitationTexts, MeetingInvitation, e_mail_invitees, mailto_url,
+  INVITATION_FILE_NAME, InvitationMethod, MeetingInvitation, e_mail_invitees, mailto_url,
 };
 use teamcraft_proto::{MeetingId, MeetingInvitationResponse, MeetingResponse};
 use wasm_bindgen::JsCast;
@@ -130,7 +130,7 @@ async fn hand_off(
     &parts,
     &with_verifier(&meeting.join_url, &fragment),
     &recipients,
-    texts(i18n, &parts),
+    language(i18n),
     now_ms(),
   )
   .map_err(|error| ActionFailure::other(error.to_string()))?;
@@ -153,15 +153,9 @@ async fn hand_off(
   }
 }
 
-/// The invitation's wording in the app's language, with the brand's name.
-fn texts(i18n: I18n, parts: &MeetingInvitationResponse) -> InvitationTexts {
-  InvitationTexts {
-    language: i18n.locale().tag().to_owned(),
-    meeting_heading: i18n.t_with("meetings-invitation-heading", &[("brand", &parts.brand_name)]),
-    join_label: i18n.t("meetings-invitation-join"),
-    help_label: i18n.t("meetings-invitation-help"),
-    options_label: i18n.t("meetings-invitation-options"),
-  }
+/// The invitation's language: the app's (the wording comes from the shared mail texts).
+fn language(i18n: I18n) -> teamcraft_proto::MailLanguage {
+  teamcraft_proto::MailLanguage::from_tag(i18n.locale().tag())
 }
 
 /// "Invitation: A", "Updated invitation: A" once the meeting changed, "Cancelled: A".
