@@ -247,6 +247,8 @@ Google lists the public calling API as beta: only Internal/Closed Testing tracks
 (WhatsApp has had calls since 2023 as an early-access partner). That is fine for a company app
 distributed to employees via a Closed Testing track. Sideloaded APKs are hidden by Android Auto unless
 "unknown sources" is enabled in its developer settings. We also apply as early-access partner.
+Google rejected the production release that declared the CALLING category, so the `CarAppService`
+stays in the code but out of the manifest until Google opens the category (apps/android/README.md).
 
 Video effects pipeline (all on the device, before encoding):
 

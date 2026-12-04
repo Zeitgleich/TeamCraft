@@ -301,12 +301,13 @@ our call for a cellular one. The media and the end-to-end encryption run in the 
 (`TeamCraft.joinCall`, `CallSession`), on a call thread of its own; `CallService` keeps the
 microphone alive with the ongoing-call notification.
 
-On Android Auto, `calls/CarCallService.kt` (a `CarAppService` in the category
-`androidx.car.app.category.CALLING`) lists direct and group conversations and starts their calls;
-the car's own in-call screen then shows the Telecom call. Google lists the calling category as beta:
-it is accepted only on Internal and Closed Testing tracks (PLAN.md §8), which suits a company app
-distributed through Closed Testing. Release builds only accept the hosts in the Car App Library's
-allowlist; debug builds accept every host (Desktop Head Unit).
+`calls/CarCallService.kt` (a `CarAppService` in the category `androidx.car.app.category.CALLING`)
+lists direct and group conversations on Android Auto and starts their calls; the car's own in-call
+screen then shows the Telecom call. It is **not declared in the manifest**: Google lists the calling
+category as beta, accepts it only on Internal and Closed Testing tracks (PLAN.md §8) and rejected the
+production release that declared it ("Category not permitted"). Once Google opens the category,
+declare the service again (the manifest comment names the entries). Release builds only accept the
+hosts in the Car App Library's allowlist; debug builds accept every host (Desktop Head Unit).
 
 Calls are audio-only on Android so far, and the microphone runs without platform echo cancellation
 (cpal's AAudio input doesn't use the voice-communication preset); use a headset or the car kit
@@ -363,9 +364,9 @@ each other. Its index is signed with a separate repository key (`FDROID_*` secre
    "Diagnostics" are collected, optional, not shared with third parties and not linked to the
    user: only when the instance's admin enabled crash reports, sent to the operator's own backend
    (docs/crash-reports.md).
-5. Android Auto: declare messaging and calling in the app's Play Console "Android Auto" setting.
-   The calling category is beta and only allowed on Internal and Closed Testing tracks: keep the
-   app there (a production release with the CALLING category is rejected until Google opens it).
+5. Android Auto: declare messaging in the app's Play Console "Android Auto" setting. Calling
+   (CarCallService) is not declared: its category is beta, allowed only on Internal and Closed
+   Testing tracks, and a production release with it is rejected.
 
 ## Not done yet
 
