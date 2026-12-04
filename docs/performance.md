@@ -3871,6 +3871,40 @@ device's core checks: team calendar protection in MLS commits, calendar key ring
 the calendar fields of the account data and the workspace policy, the meetings' new fields and the
 new gateway events, about 55 kB of code before compression; merging less (above) pays for it.
 
+#### The calendar's last code out of first visits (#2543, 2026-12-04)
+
+The calendar's later work (editor, colleagues' calendars, flexible reminders) took both visits over
+their budgets again. Compared function by function against `main` (the names maps of both builds),
+most of it was three things every page linked:
+
+- **`ChatBackend::colleague_calendars`** was a default trait method: every backend's vtable carried
+  the colleagues' layout (`layout_day`) and with it jiff's time zone handling (its database, the
+  `strtime` formatter, its errors' `Debug`), about 60 kB of code before compression, in a guest's
+  meeting too. It is a function now, `colleagues::of_backend`, which only the calendar's view and
+  the phones' `colleague_calendars_json` call.
+- **`CalendarNav`** was made at the app's start and worked out today's date (jiff's time zone
+  database). The app provides an empty `CalendarNavSlot`; the calendar fills it when it first
+  opens, with the app's owner, so the view and the day still outlive the calendar's views.
+- **The reminder planner** (`calendar_reminders.rs`) is a split module of its own,
+  `calendar_reminders` (about 10 kB gzip). The signed-in app keeps the two marks' memos and hands
+  each turn (plan, change notices, a notification's action) to the module, which loads with the
+  first turn after sign-in: reminders fire while the calendar was never opened. A turn whose module
+  didn't load (offline before it was cached) waits for the next move of a mark.
+
+Release builds in the e2e web image, gzip -9, `main` 49f8aa17 and the calendar branch before and
+after:
+
+| Download                                     | `main`       | Before       | After        |
+|----------------------------------------------|--------------|--------------|--------------|
+| A guest in a meeting (lobby, meeting, calls) | 6,862,252 B  | 7,012,100 B  | 6,872,324 B  |
+| Signed-in first visit                        | 6,001,775 B  | 6,148,528 B  | 5,998,610 B  |
+| Desktop page at its start (uncompressed)     | 11,626,439 B | 11,987,452 B | 11,543,589 B |
+
+What the calendar still adds to a guest's meeting (about 10 kB) is no calendar feature but what
+every core reads and checks: the calendar fields of the wire types, the account data and the
+workspace policy, team calendar protection in MLS commits, calendar key rings in the key bag, and
+the derived `Clone`/`PartialEq` of the calendar's answers in the backends' vtables.
+
 #### The service worker's proofs without the `url` crate (#1462, 2026-11-27)
 
 What #1909 (below) left in the worker: `url` with `idna` and the ICU normalizer's data, about 95 kB
