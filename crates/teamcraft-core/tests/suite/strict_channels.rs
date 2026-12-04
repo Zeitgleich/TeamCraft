@@ -1220,6 +1220,45 @@ mod coming_back {
     );
   }
 
+  /// The way back after a held welcome (issue #2483): it ends the device's asking. Once the roster
+  /// is visible again Carol's device doesn't ask again on its own, even past `rejoin_retry` and
+  /// Bob's `rejoin_cooldown` (#149), so nobody commits for a device that holds every welcome. Her
+  /// user's word, once `strict_rejoin_wait` is over, asks again; Bob answers past his cooldown,
+  /// and that welcome is judged afresh.
+  #[tokio::test]
+  async fn a_held_welcome_waits_for_the_users_word_also_once_the_roster_shows() {
+    let server = FakeServer::new();
+    let carol_clock = Arc::new(ManualClock::new(1_800_000_000_000));
+    let mut team = Team::with_carol_clock(&server, carol_clock.clone()).await;
+    let channel = team.strict_channel().await;
+    team.dave_changes_the_roles_while_carol_is_away(channel).await;
+    team.alice_hands_the_channel_to_bob(channel).await;
+    team.carol_comes_online(channel).await;
+    run_until_quiet(&mut [&mut team.bob, &mut team.carol]).await;
+    let prompt = team.carol.client.strict_rejoin_prompt(channel).unwrap().unwrap();
+    assert_eq!(prompt.hold.sender, team.bob.client.user_id());
+
+    team.show_carol_the_roster();
+    let requests_before = rejoin_requests(&team.bob, channel).await;
+    carol_clock.advance(i64::try_from(quick().rejoin_retry.as_millis()).unwrap());
+    server.advance_clock(quick().rejoin_cooldown + std::time::Duration::from_secs(60));
+    run_until_quiet(&mut [&mut team.bob, &mut team.carol]).await;
+    assert_eq!(
+      rejoin_requests(&team.bob, channel).await,
+      requests_before,
+      "a held device doesn't ask again on its own"
+    );
+    assert!(team.carol.client.strict_rejoin_prompt(channel).unwrap().is_some());
+
+    carol_clock.advance(i64::try_from(quick().strict_rejoin_wait.as_millis()).unwrap());
+    assert!(team.carol.client.strict_rejoin_prompt(channel).unwrap().unwrap().is_due);
+    team.carol.client.accept_strict_rejoin(channel).await.unwrap();
+    run_until_quiet(&mut [&mut team.bob, &mut team.carol]).await;
+
+    assert_eq!(team.carol.client.strict_rejoin_prompt(channel).unwrap(), None);
+    assert_eq!(epoch(&mut team.carol, channel), epoch(&mut team.bob, channel));
+  }
+
   /// A hostile server leaves out a link: the chain has a gap and is refused as a whole.
   #[tokio::test]
   async fn a_gapped_chain_keeps_the_hold() {

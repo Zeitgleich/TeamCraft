@@ -3693,6 +3693,14 @@ independent crypto review of these points is still asked for before any app swit
   next welcome. A further device of the user, never in the group, joins as before.
 - **Answering rejoin requests**: in a strict group, members who are neither its admins nor workspace
   admins answer only after `strict_rejoin_wait`.
+- **After a held welcome** (#2483): the device stops asking to be added back. It doesn't ask again
+  on its own, also not once what held the welcome is gone (a roster shown again, a chain read that
+  passes now): a device that holds every welcome would otherwise make members commit, and spend its
+  key packages, after every `rejoin_cooldown`. The way back is the user's word: `accept_strict_rejoin`
+  (once `strict_rejoin_prompt` is due) asks again, members answer it past their `rejoin_cooldown`
+  since the held add-back (#149; they can't see the hold), and that welcome is judged afresh, the
+  chain read again. A welcome from an admin arriving otherwise (an admin adding the device) still
+  opens at once.
 
 **The opt-in and the rest** (#1924, `strict-channels` still off). In `teamcraft-core`
 (`client/strict_opt_in.rs`) and `teamcraft-server`:
@@ -3751,7 +3759,8 @@ independent crypto review of these points is still asked for before any app swit
   one reader an older roster. Tested: a plain member's signed removal or addition refused alike by
   every member, "Remove {name} and continue" and "Continue" through the rewind, two admins continuing
   at once, a withheld roster making a device fall out and an admin's welcome bringing it back, and a
-  member's welcome held until the user takes it after `strict_rejoin_wait`.
+  member's welcome held until the user takes it after `strict_rejoin_wait`, and a welcome held for a
+  withheld roster not asked for again without the user's word once the roster shows (#2483).
 - **Two admins continuing at once.** A rewind names the refused commit it replaces (`replaces`, the
   stop's queue entry). The server rewinds only while that commit still holds the epoch; otherwise it
   answers an epoch conflict, and the second admin catches up: the first one's commit for the stopped
