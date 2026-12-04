@@ -975,8 +975,9 @@
 }
 
 /* The title as the dialog's headline, as in the quick form: large, no box, an underline. */
-.input.cal-title-input {
+.modal-body .input.cal-title-input {
   height: auto;
+  min-height: 0;
   padding: 4px 0 6px;
   border: 0;
   border-bottom: 1.5px solid var(--border);
@@ -988,14 +989,15 @@
   box-shadow: none;
 }
 
-.input.cal-title-input:focus,
-.input.cal-title-input:focus-visible {
+.modal-body .input.cal-title-input:focus,
+.modal-body .input.cal-title-input:focus-visible {
   border-bottom-color: var(--accent);
+  background: transparent;
   outline: none;
   box-shadow: none;
 }
 
-.input.cal-title-input[aria-invalid="true"] {
+.modal-body .input.cal-title-input[aria-invalid="true"] {
   border-bottom-color: var(--danger);
 }
 
