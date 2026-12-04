@@ -214,6 +214,8 @@ pub enum CalendarLabel {
   Weekday,
   /// "December 2026": the month view's title.
   Month,
+  /// "Dec 2026": the month view's title where room is short.
+  MonthShort,
   /// "3 December": a day in a range ("30 November – 4 December 2026").
   MonthDay,
   /// "3 Dec": a day in a range where room is short ("30 Nov – 4 Dec 2026").
@@ -238,6 +240,12 @@ pub fn format_calendar(ts: TimestampMs, label: CalendarLabel, locale: &str) -> S
         locale,
         Format::CalendarMonth,
         &[("month", "long"), ("year", "numeric")],
+      ),
+      CalendarLabel::MonthShort => formatted(
+        ts,
+        locale,
+        Format::CalendarMonthShort,
+        &[("month", "short"), ("year", "numeric")],
       ),
       CalendarLabel::MonthDay => formatted(
         ts,
@@ -285,7 +293,7 @@ pub fn format_calendar(ts: TimestampMs, label: CalendarLabel, locale: &str) -> S
       CalendarLabel::Weekday => ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"]
         [usize::try_from(local_day(ts).rem_euclid(7)).unwrap_or(0)]
       .to_owned(),
-      CalendarLabel::Month => format!("{year}-{month:02}"),
+      CalendarLabel::Month | CalendarLabel::MonthShort => format!("{year}-{month:02}"),
       CalendarLabel::MonthDay | CalendarLabel::MonthDayShort | CalendarLabel::NumericDay => {
         format!("{month:02}-{day:02}")
       },
@@ -307,6 +315,7 @@ enum Format {
   CalendarDay,
   CalendarWeekday,
   CalendarMonth,
+  CalendarMonthShort,
   CalendarMonthDay,
   CalendarMonthDayShort,
   CalendarNumericDay,

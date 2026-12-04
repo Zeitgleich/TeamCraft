@@ -1696,3 +1696,10 @@
   flex: none;
   width: 18px;
 }
+
+/* In a narrow month the cells have no room for the week number beside the day. */
+@container cal (max-width: 560px) {
+  .cal-month-cell > .cal-week-number {
+    display: none;
+  }
+}

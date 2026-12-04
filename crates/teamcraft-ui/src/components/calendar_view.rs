@@ -508,7 +508,11 @@ fn numeric_range_title(shown: &ShownDays, kind: CalendarViewKind, ctx: CalendarC
   let at = |day: Date| day_start_ms(day, &zone);
   match kind {
     CalendarViewKind::Day => format_calendar(at(shown.first), CalendarLabel::NumericDate, locale),
-    CalendarViewKind::Month => range_title(shown, kind, ctx, i18n, CalendarLabel::MonthDayShort),
+    CalendarViewKind::Month => format_calendar(
+      at(ctx.anchor.get().first_of_month()),
+      CalendarLabel::MonthShort,
+      locale,
+    ),
     CalendarViewKind::WorkWeek | CalendarViewKind::Week | CalendarViewKind::Agenda => format!(
       "{}\u{2013}{}",
       format_calendar(at(shown.first), CalendarLabel::NumericDay, locale),
