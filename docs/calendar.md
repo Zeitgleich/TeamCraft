@@ -336,7 +336,7 @@ the admin console; same rule here). A personal calendar's name and colour are se
 
 An event linked to a meeting inherits the meeting record's server-readable title, time and
 invitees (§6.1); the app marks such events as not end-to-end encrypted, like the missing lock badge
-of a readable calendar. Reminders of encrypted calendars are device-local only (§8).
+of a readable calendar. App reminders of encrypted calendars are device-local only (§8); an e-mail reminder the user chooses gives the server that entry's title, time and place (§8.2).
 
 ## 6. Meetings, invitations and free/busy
 
@@ -830,6 +830,66 @@ simple: sharing a calendar and connecting an app are two separate steps.
 - The server-held web wake-up reveals reminder times to the server (roughly event times); that is
   why it is opt-in and only for the web.
 
+*As built (D6): reminder rows.* A reminder is a `VALARM` with a channel: **App notification**
+(`ACTION:DISPLAY`, or `AUDIO` kept as it came) or **E-mail** (`ACTION:EMAIL`, written with `SUMMARY`
+and `DESCRIPTION`, no `ATTENDEE`: the recipient is always the account's own address); other actions
+are kept by name and never fire. The editor shows rows (`ReminderDraft`,
+`teamcraft_client_api::calendar::reminder_draft`): for timed entries "[App notification ▾] [10]
+[minutes ▾] before" (minutes, hours, days, weeks; up to four weeks), for all-day entries and tasks
+due on a day "[E-mail ▾] [On the day | N days before] at [17:00]" (a trigger relative to the day's
+midnight, read as days and a time of day, so it stays at 17:00 across a daylight-saving change), "+
+Add reminder" and a remove button per row. Reminders the rows can't show (after the start of a timed
+entry, relative to the end, at a fixed time, other actions) are kept unchanged. Switching an entry
+between timed and all-day converts the rows ("1 hour before" becomes "the day before at 17:00").
+Checks at their row (forms.md): the number's range, a time of day, doubles, "E-mail" while it isn't
+available (an e-mail row the entry already had may stay), and at most `calendar_max_reminders` rows
+(signed policy, 1–20, 5 when absent) at "+ Add reminder". The planner (`calendar/reminders.rs`) plans
+one channel at a time: the devices only app reminders. On a team calendar the member's own rows are
+account data (`CalendarReminderNote::Choice`, rows as JSON; older minute lists still read), the
+editor shows them, and a save never writes them into the shared entry. Desktop and web:
+`components/calendar_reminder_rows.rs`; Android `ui/calendar/ReminderRows.kt`; iOS
+`UI/Calendar/ReminderRowsView.swift`.
+
+### 8.2 E-mail reminders (as built, D6)
+
+The server sends them, so they arrive while every device of the user is off.
+
+- **Registration.** For every entry with e-mail reminders the device registers the next occurrences'
+  reminders: 30 days ahead, at most 10 occurrences per entry
+  (`teamcraft_core::client::EMAIL_REMINDER_HORIZON`, `MAX_EMAIL_REMINDER_OCCURRENCES`), each with its
+  send time and what the mail says: title, start and end (all-day: the first day's midnight and the
+  day after the last, in the user's zone), place, the calendar's name, a meeting's join link, the
+  user's zone and app language (en/de). `PUT /api/v1/calendars/{calendar_id}/events/{event_id}/email-reminders`
+  replaces the user's whole set of that entry, keyed by occurrence and reminder (`{start_ms}:{index}`),
+  so a retry or a second device writes the same rows and a sent reminder is never sent twice; an
+  empty set cancels (always allowed, also with the policy off). The device keeps what it registered
+  and sends only entries whose set changed (compared without the reminders already due), once per
+  calendar change, policy change, availability answer or day, so the series' next occurrences are
+  registered as it goes on; an edit, a deletion or a removed reminder replaces or cancels the set.
+  Server-readable calendars use the same registration (no server-side derivation).
+- **Availability.** `GET /api/v1/calendars/email-reminders/availability`: `available`, `policy_off`
+  (signed policy `calendar_email_reminders`: `allowed` (default) or `off`), `no_mail_server` (no mail
+  sending set up, for the user's brand), `no_address`. Asked once per gateway connection and after a
+  refusal; the apps offer "E-mail" only when it is `available` (`ReminderRules` in the calendar access
+  rules, FFI `calendar_reminder_rules_json`). The admin console's switch is disabled with "Set up mail
+  sending first" while the server has no mail server.
+- **Refusals.** `email_reminders_off` (403), `email_reminders_unavailable` (503), `email_reminders_no_address`
+  (409), `email_reminder_limit` (409, more than `max_email_reminders_per_user` waiting, default 1000,
+  admin console limit), `invalid_request` (count, key, text lengths, zone, time window). The device
+  asks the availability again after one of the first three and registers nothing more that round.
+- **Sending.** A job every 30 s on every instance takes due rows (`FOR UPDATE SKIP LOCKED`, a short
+  lease), mails them through the mail server of the user's brand with the invitation mail's layout
+  (plain text and HTML, texts in `crates/teamcraft-server/i18n/{en,de}.ftl`), retries after 1, 5, 15
+  and 60 minutes but never after the occurrence ended, and gives up (failed) for a deactivated or
+  deleted account, a calendar the user lost, no address, or an ended occurrence. Sent and failed rows
+  go after three days. Deleting the event (its series object) or the calendar deletes its rows; the
+  policy turned off deletes all waiting rows.
+- **Privacy.** For an encrypted calendar this is what the server learns (e2ee.md §4.15, "E-mail
+  reminders"); the editor shows "For e-mail reminders the server gets this event's title, time and
+  place." when an e-mail row is there on an encrypted calendar.
+- **Not done.** No Mailpit end-to-end test (the send job is tested with a fake mail sender). Two
+  devices with different data may briefly overwrite each other's set until both synced.
+
 ## 9. Admin, compliance, leavers
 
 ### 9.1 Admin console
@@ -1050,15 +1110,15 @@ following" ends the series there and deletes its later overrides.
 Per user, synced to all the user's devices as settings in the key bag's account data (e2ee.md §6.4,
 settings rule), so the server doesn't learn them:
 
-| Setting                  | Default                                     | Used by                                                                    |
-|--------------------------|---------------------------------------------|----------------------------------------------------------------------------|
-| Work days                | Monday to Friday                            | Work week view, the "every working day" repeat preset, shading of off days |
-| Working hours            | 08:00–18:00                                 | First visible hours of the day and week views, shading outside them        |
-| First day of the week    | From the language and region (Monday in DE) | Week and month views, date pickers                                         |
-| Default length           | 30 min                                      | New events and meetings                                                    |
-| Default reminder         | 10 min before (meetings: as today, 5 min)   | New events                                                                 |
-| Calendars shown, colours | All shown, colour per calendar              | Calendar list (§10.1)                                                      |
-| Second time zone         | None                                        | Week and day views on desktop                                              |
+| Setting                  | Default                                                                   | Used by                                                                                                         |
+|--------------------------|---------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------|
+| Work days                | Monday to Friday                                                          | Work week view, the "every working day" repeat preset, shading of off days                                      |
+| Working hours            | 08:00–18:00                                                               | First visible hours of the day and week views, shading outside them                                             |
+| First day of the week    | From the language and region (Monday in DE)                               | Week and month views, date pickers                                                                              |
+| Default length           | 30 min                                                                    | New events and meetings                                                                                         |
+| Default reminders        | Timed: 10 min before; all-day and tasks: none (meetings: as today, 5 min) | New events and tasks: the reminder rows of §8, one list for timed entries and one for all-day entries and tasks |
+| Calendars shown, colours | All shown, colour per calendar                                            | Calendar list (§10.1)                                                                                           |
+| Second time zone         | None                                                                      | Week and day views on desktop                                                                                   |
 
 - The "every working day" preset is stored as an explicit rule (`BYDAY=MO,TU,WE,TH,FR` for the
   default), so invitees and CalDAV tools see the same days whatever their own setting is; changing

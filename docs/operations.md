@@ -195,7 +195,7 @@ no error texts.**
   probes, "Health and alerts").
 - `check`: the checks of "Health and alerts" below. `state` of a check: `ok`, `failing`, `alert`,
   `no_data`, `not_configured`; the values come from the last evaluation (every 30 seconds).
-- `job`: `database_check`, `email_digest`, `guest_expiry`, `key_package_pruning`,
+- `job`: `database_check`, `email_digest`, `email_reminders`, `guest_expiry`, `key_package_pruning`,
   `meeting_notices`, `oidc_sync`, `partition_maintenance`, `retention`, `scheduled_messages`,
   `urgent_scheduler`.
 

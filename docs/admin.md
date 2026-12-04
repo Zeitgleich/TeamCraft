@@ -1499,12 +1499,12 @@ whom: e2ee.md §8.4.
 
 Administration > **Calendars** (docs/calendar.md §9.4). Metadata only: nobody reads an entry here.
 
-| Part                        | What                                                                                                                                    | Who                                             |
-|-----------------------------|-----------------------------------------------------------------------------------------------------------------------------------------|-------------------------------------------------|
-| Calendar rules              | Signed policy: CalDAV (`calendar_caldav`), busy times (`calendar_free_busy`), subscribe links, retention (`calendar_retention`, months) | Owners sign, admins see                         |
-| Team calendars              | Per space: name, members, entries, protection, last change; archive, restore, delete (`GET /spaces/{id}/team-calendars`)                | Server admins; the endpoint space admins        |
-| Meetings of people who left | Scheduled meetings ahead whose organizer is deactivated; cancel (`GET /meetings/left-behind`, `POST /meetings/{id}/cancel-left-behind`) | Server admins; space admins and co-hosts by API |
-| CalDAV access of a person   | App passwords and subscribe links: name, kind, calendars, last use; revoke (`/admin/users/{id}/calendar-access`)                        | Server admins                                   |
+| Part                        | What                                                                                                                                                                                                                                                       | Who                                             |
+|-----------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-------------------------------------------------|
+| Calendar rules              | Signed policy: CalDAV (`calendar_caldav`), busy times (`calendar_free_busy`), subscribe links, retention (`calendar_retention`, months), e-mail reminders (`calendar_email_reminders`, needs mail sending), reminders per entry (`calendar_max_reminders`) | Owners sign, admins see                         |
+| Team calendars              | Per space: name, members, entries, protection, last change; archive, restore, delete (`GET /spaces/{id}/team-calendars`)                                                                                                                                   | Server admins; the endpoint space admins        |
+| Meetings of people who left | Scheduled meetings ahead whose organizer is deactivated; cancel (`GET /meetings/left-behind`, `POST /meetings/{id}/cancel-left-behind`)                                                                                                                    | Server admins; space admins and co-hosts by API |
+| CalDAV access of a person   | App passwords and subscribe links: name, kind, calendars, last use; revoke (`/admin/users/{id}/calendar-access`)                                                                                                                                           | Server admins                                   |
 
 - **Retention** is done by the apps that manage a calendar, with signed deletions, once a day: the
   server can't see when an encrypted entry ended. A legal hold keeps a calendar (its space's members
