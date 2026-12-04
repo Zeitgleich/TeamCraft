@@ -2,8 +2,8 @@
 //! so that a kit the user got always opens the backup, even when the setup never finishes:
 //!
 //! 1. [`Client::stage_recovery_key`], before the key is shown: the new key's wrap of the current
-//!    backup key joins the wrap list, nothing leaves it. The wrap is marked unconfirmed in the
-//!    account data; the next setup replaces it, so abandoned setups don't pile up wraps.
+//!    backup key joins the wrap list. The wrap is marked unconfirmed in the account data, oldest
+//!    first; past [`MAX_UNCONFIRMED_KITS`] the oldest unconfirmed one leaves, nothing else.
 //! 2. [`Client::set_recovery_key`], once the user checked the kit: the kit stays, the legacy
 //!    passphrase and every other kit leave the list.
 //!
@@ -32,45 +32,58 @@ use crate::store::LocalStore;
 /// user uploaded in between (each attempt is one fetch and one upload).
 const MAX_WRAP_CHANGE_ATTEMPTS: usize = 3;
 
+/// How many unconfirmed kits (from setups that never finished) open the backup at once. Each may
+/// be a file the user kept, so none is dropped for merely showing a new key; past this bound the
+/// oldest goes, so repeated abandoned setups can't grow the wrap list without end (the server takes
+/// at most 255 wraps). A finished kit removes them all (e2ee.md §6.5.7).
+pub(crate) const MAX_UNCONFIRMED_KITS: usize = 5;
+
 impl<A: ServerApi, S: LocalStore> Client<A, S> {
   /// Adds a wrap of the current backup key under `recovery_key`, the key of a kit being made, to
   /// the wrap list on the server (e2ee.md §6.5.4). Called before the kit is shown or saved: once
-  /// this returns, the kit opens the backup whatever happens to the setup. The other factors stay;
-  /// the wrap of an earlier setup that never finished is replaced. Calling it again with the same
-  /// key keeps its wrap.
+  /// this returns, the kit opens the backup whatever happens to the setup. Nothing leaves the list
+  /// but the oldest unconfirmed kit beyond [`MAX_UNCONFIRMED_KITS`]: a kit the user may hold stops
+  /// working when they finish a newer one, not because another key was shown. Calling it again
+  /// with the same key keeps its wrap.
   pub async fn stage_recovery_key(&mut self, recovery_key: &RecoveryKey) -> Result<(), CoreError> {
     let wrapper = RecoveryKeyWrapper::new(recovery_key);
     self
-      .change_wrap_list(|context, wraps, data| {
-        let earlier = unconfirmed_kit_wraps(data);
-        let mut kept = Vec::with_capacity(wraps.len() + 1);
-        let mut maybe_own = None;
-        for wrap in wraps {
-          if wrap.method() != WrapMethod::RecoveryKey {
-            kept.push(wrap);
-          } else if maybe_own.is_none() && context.opens(&wrapper, &wrap) {
-            maybe_own = Some(kit_wrap_id(&wrap));
-            kept.push(wrap);
-          } else if !earlier.contains(&kit_wrap_id(&wrap)) {
-            // A confirmed kit (or one an older app made): only a finished setup removes it.
-            kept.push(wrap);
-          }
-        }
+      .change_wrap_list(|context, mut wraps, data| {
+        let present: Vec<String> = wraps
+          .iter()
+          .filter(|wrap| wrap.method() == WrapMethod::RecoveryKey)
+          .map(kit_wrap_id)
+          .collect();
+        // Oldest first; wraps another device removed meanwhile are gone from the list too.
+        let mut unconfirmed: Vec<String> = unconfirmed_kit_wraps(data)
+          .into_iter()
+          .filter(|id| present.contains(id))
+          .collect();
+        let maybe_own = wraps
+          .iter()
+          .find(|wrap| wrap.method() == WrapMethod::RecoveryKey && context.opens(&wrapper, wrap))
+          .map(kit_wrap_id);
         let own = match maybe_own {
           Some(id) => id,
           None => {
             let wrap = context.wrap(&wrapper)?;
             let id = kit_wrap_id(&wrap);
-            kept.push(wrap);
+            wraps.push(wrap);
             id
           },
         };
+        unconfirmed.retain(|id| *id != own);
+        unconfirmed.push(own);
+        let excess = unconfirmed.len().saturating_sub(MAX_UNCONFIRMED_KITS);
+        let dropped: Vec<String> = unconfirmed.drain(..excess).collect();
+        wraps
+          .retain(|wrap| wrap.method() != WrapMethod::RecoveryKey || !dropped.contains(&kit_wrap_id(wrap)));
         data.maybe_unconfirmed_kit_wraps = Some(Stamped {
-          value: vec![own],
+          value: unconfirmed,
           updated_at_ms: context.now_ms,
           is_removed: false,
         });
-        Ok(kept)
+        Ok(wraps)
       })
       .await
   }

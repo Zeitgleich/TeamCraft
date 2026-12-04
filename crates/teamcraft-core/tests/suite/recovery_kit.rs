@@ -141,6 +141,9 @@ async fn a_new_kit_replaces_the_old_one() {
 mod staged_kit {
   use super::*;
 
+  /// `MAX_UNCONFIRMED_KITS` in the core (client/recovery_kit.rs).
+  const MAX_UNCONFIRMED_KITS: usize = 5;
+
   #[tokio::test]
   async fn a_kit_staged_for_download_opens_the_backup_and_nothing_stops_working() {
     let server = FakeServer::new();
@@ -217,46 +220,78 @@ mod staged_kit {
   }
 
   #[tokio::test]
-  async fn abandoned_setups_replace_each_other_and_keep_the_confirmed_kit() {
+  async fn an_abandoned_kit_still_opens_after_another_setup_is_abandoned() {
     let server = FakeServer::new();
     let api = server.add_user("Alice");
     let confirmed = RecoveryKey::generate(&mut OsRng);
     let mut device = enroll(&api, with_key(&confirmed)).await.unwrap();
-    let abandoned: Vec<RecoveryKey> = (0..5).map(|_| RecoveryKey::generate(&mut OsRng)).collect();
+    // Kit A downloaded, page reloaded; later key B shown, then Cancel.
+    let first = RecoveryKey::generate(&mut OsRng);
+    let second = RecoveryKey::generate(&mut OsRng);
+    device.stage_recovery_key(&first).await.unwrap();
+    device.stage_recovery_key(&second).await.unwrap();
+
+    assert_eq!(wraps(&server, &api).len(), 3);
+    enroll(&api, with_key(&confirmed)).await.unwrap();
+    enroll(&api, with_key(&first)).await.unwrap();
+    enroll(&api, with_key(&second)).await.unwrap();
+  }
+
+  #[tokio::test]
+  async fn the_oldest_unconfirmed_kit_goes_past_the_bound() {
+    let server = FakeServer::new();
+    let api = server.add_user("Alice");
+    let confirmed = RecoveryKey::generate(&mut OsRng);
+    let mut device = enroll(&api, with_key(&confirmed)).await.unwrap();
+    let abandoned: Vec<RecoveryKey> = (0..=MAX_UNCONFIRMED_KITS)
+      .map(|_| RecoveryKey::generate(&mut OsRng))
+      .collect();
     for kit in &abandoned {
       device.stage_recovery_key(kit).await.unwrap();
     }
 
     assert_eq!(
-      wrap_methods(&server, &api),
-      [WrapMethod::RecoveryKey, WrapMethod::RecoveryKey],
-      "the confirmed kit and the latest unfinished one, no more"
+      wraps(&server, &api).len(),
+      1 + MAX_UNCONFIRMED_KITS,
+      "the confirmed kit and the newest unconfirmed ones, no more"
     );
-    enroll(&api, with_key(&confirmed)).await.unwrap();
-    enroll(&api, with_key(&abandoned[4])).await.unwrap();
     assert!(enroll(&api, with_key(&abandoned[0])).await.is_err());
+    for kit in &abandoned[1..] {
+      enroll(&api, with_key(kit)).await.unwrap();
+    }
+    enroll(&api, with_key(&confirmed)).await.unwrap();
+
+    // Finishing one removes every other kit, unconfirmed or not.
+    device.set_recovery_key(&abandoned[3]).await.unwrap();
+    assert_eq!(wraps(&server, &api).len(), 1);
+    enroll(&api, with_key(&abandoned[3])).await.unwrap();
+    assert!(enroll(&api, with_key(&confirmed)).await.is_err());
+    assert!(enroll(&api, with_key(&abandoned[5])).await.is_err());
   }
 
   #[tokio::test]
-  async fn another_device_learns_which_kit_is_unconfirmed() {
+  async fn another_devices_unconfirmed_kit_counts_toward_the_bound() {
     let server = FakeServer::new();
     let api = server.add_user("Alice");
     let confirmed = RecoveryKey::generate(&mut OsRng);
     let mut phone = enroll(&api, with_key(&confirmed)).await.unwrap();
     let mut laptop = enroll(&api, with_key(&confirmed)).await.unwrap();
-    phone
-      .stage_recovery_key(&RecoveryKey::generate(&mut OsRng))
-      .await
-      .unwrap();
+    let on_phone = RecoveryKey::generate(&mut OsRng);
+    phone.stage_recovery_key(&on_phone).await.unwrap();
 
-    // The laptop starts a new setup: the phone's unfinished kit goes, the confirmed one stays.
+    // The laptop learns the phone's unconfirmed kit and stages more past the bound: it goes first.
     laptop.sync_account_data().await.unwrap();
-    let latest = RecoveryKey::generate(&mut OsRng);
-    laptop.stage_recovery_key(&latest).await.unwrap();
+    let on_laptop: Vec<RecoveryKey> = (0..MAX_UNCONFIRMED_KITS)
+      .map(|_| RecoveryKey::generate(&mut OsRng))
+      .collect();
+    for kit in &on_laptop {
+      laptop.stage_recovery_key(kit).await.unwrap();
+    }
 
-    assert_eq!(wraps(&server, &api).len(), 2);
+    assert_eq!(wraps(&server, &api).len(), 1 + MAX_UNCONFIRMED_KITS);
+    assert!(enroll(&api, with_key(&on_phone)).await.is_err());
     enroll(&api, with_key(&confirmed)).await.unwrap();
-    enroll(&api, with_key(&latest)).await.unwrap();
+    enroll(&api, with_key(&on_laptop[0])).await.unwrap();
   }
 
   #[tokio::test]

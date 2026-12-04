@@ -6763,14 +6763,16 @@ bag is still needed to read anything.
      leave the list, the other factors (org, passkey) stay.
 
   An **abandoned setup** (a reload, an app restart, Cancel) leaves the old factors and the new kit,
-  all of which open the backup. So that abandoned setups don't pile up wraps, step 1 notes the new
-  wrap as unconfirmed in the account data (`unconfirmed_kit_wraps`: the wraps' public parameters,
-  base64, whose random salt names each wrap; last change wins when merging, §6.4), and the next
-  step 1 on any device removes the wraps listed there. A kit from an abandoned setup thus works
-  until the next setup starts, and the list holds at most the confirmed kit plus the latest
-  unconfirmed one (two setups started at once on two devices can leave one more, which the next
-  finished kit removes; an older app that drops the field does the same). Step 2 and a backup key
-  rotation (§6.6) empty the list.
+  all of which open the backup. Showing a new key never removes a kit the user may hold: a kit from
+  an abandoned setup keeps working until the user finishes a newer kit (step 2), also when further
+  setups are abandoned in between. So that abandoned setups don't grow the list without end, step 1
+  notes the new wrap as unconfirmed in the account data (`unconfirmed_kit_wraps`: the wraps' public
+  parameters, base64, whose random salt names each wrap, oldest first; last change wins when
+  merging, §6.4) and keeps at most `MAX_UNCONFIRMED_KITS` (5) of them: past that, the oldest
+  unconfirmed wrap leaves the list. Five abandoned setups in a row without finishing one is rare;
+  the bound only protects the list (the server takes at most 255 wraps). Two setups started at once
+  on two devices, or an older app that drops the field, can leave a wrap outside the list, which the
+  next finished kit removes. Step 2 and a backup key rotation (§6.6) empty the list.
 
   Both steps are compare-and-swap uploads of the key bag: when another device of the user uploaded
   in between, the client merges that bag, takes its wrap list and makes its change again on it (up
@@ -6836,7 +6838,9 @@ bots' passphrase comes from the bridge's configuration; both are exempt):
   shown (§6.5.7), before the user checked it. It weakens nothing: the key is fresh, made and kept
   in the client like a confirmed kit's, and the server learns only one more wrap of 2¹²⁸ strength.
   The account data's list of unconfirmed wraps names them by public parameters the server already
-  stores.
+  stores. Up to five unconfirmed kits (and the confirmed one) can open the backup at once; each is
+  such a fresh key, and the user can end them all by finishing a new kit or replacing the backup
+  key (§6.6).
 - **Keychain** trade-offs: §6.5.6.
 - **Passkeys** (WebAuthn PRF) wrap the backup key as a further factor since issue #1965 (§6.2.1).
 

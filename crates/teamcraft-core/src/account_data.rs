@@ -123,9 +123,10 @@ pub struct AccountData {
   )]
   pub maybe_recovery_key_set_at: Option<i64>,
   /// The recovery-key wraps a kit setup added to the wrap list before the user confirmed the kit
-  /// (e2ee.md §6.5.4), by `kit_wrap_id` (client/recovery_kit.rs). A new setup replaces the wraps
-  /// listed here, a finished one empties the list; the newer change wins when merging. An older app
-  /// drops the field on upload: the wrap it named then stays until the next finished kit.
+  /// (e2ee.md §6.5.4), by `kit_wrap_id` (client/recovery_kit.rs), oldest first. A new setup adds
+  /// its wrap (dropping the oldest past `MAX_UNCONFIRMED_KITS`), a finished one empties the list;
+  /// the newer change wins when merging. An older app drops the field on upload: the wraps it named
+  /// then stay until the next finished kit.
   #[serde(
     rename = "unconfirmed_kit_wraps",
     default,
