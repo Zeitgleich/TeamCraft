@@ -23,11 +23,10 @@ pub const MIN_DRAG_MINUTES: u32 = 15;
 pub const JOIN_EARLY_MS: i64 = 10 * 60_000;
 /// Minutes in a day.
 pub const DAY_MINUTES: u32 = 24 * 60;
-/// The reminders the editor offers for timed entries, in minutes before the start.
-pub const TIMED_REMINDERS: [u32; 8] = [0, 5, 10, 15, 30, 60, 120, 1440];
-/// The reminders the editor offers for all-day entries and tasks with a due date: minutes before
-/// the day's midnight ("the day before at 17:00" is 420).
-pub const ALL_DAY_REMINDERS: [u32; 3] = [420, 900, 2340];
+/// A new reminder row of a timed entry: 10 minutes before.
+pub const NEW_TIMED_REMINDER_MINUTES: u32 = 10;
+/// A new reminder row of an all-day entry or a task due on a day: the day before at 17:00.
+pub const NEW_DAY_REMINDER: (u32, u32) = (1, 17 * 60);
 
 /// The views of the calendar area, in the order of the view menu and the keys `1` to `5`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -293,7 +292,11 @@ pub fn new_draft(
 ) -> EntryDraft {
   let length = i64::from(settings.default_length_minutes.clamp(1, DAY_MINUTES * 14));
   let end = start.checked_add(length.minutes()).unwrap_or(start);
-  let reminder_minutes = settings.maybe_default_reminder_minutes.into_iter().collect();
+  let reminders = match kind {
+    EntryKindView::Event => settings.default_timed_reminders(),
+    // A new task is due on a day.
+    EntryKindView::Task => settings.default_all_day_reminders(),
+  };
   let (maybe_timing, maybe_due) = match kind {
     EntryKindView::Event => (
       Some(DraftTiming::Timed {
@@ -325,7 +328,7 @@ pub fn new_draft(
       EntryKindView::Event => ShowAsView::Busy,
       EntryKindView::Task => ShowAsView::Free,
     },
-    reminder_minutes,
+    reminders,
     maybe_rule: None,
     maybe_meeting: None,
   }
@@ -362,7 +365,7 @@ pub fn all_day_draft(day: Date, settings: &CalendarSettings) -> EntryDraft {
     first_day: format_day(day),
     last_day: format_day(day),
   });
-  draft.reminder_minutes = Vec::new();
+  draft.reminders = settings.default_all_day_reminders();
   draft.show_as = ShowAsView::Free;
   draft
 }
@@ -725,7 +728,10 @@ mod tests {
       let fields = TimeFields::of(draft.maybe_timing.as_ref());
       assert_eq!(fields.end_time, "11:00");
       assert_eq!(fields.length_minutes(), Some(30));
-      assert_eq!(draft.reminder_minutes, vec![10]);
+      assert_eq!(
+        draft.reminders,
+        vec![crate::calendar::reminder_draft::ReminderDraft::app_before_minutes(10)]
+      );
     }
 
     #[test]

@@ -723,6 +723,9 @@ pub struct LimitSettings {
   /// Calendars one CalDAV app password reaches.
   #[serde(default = "default_max_calendars_per_access")]
   pub max_calendars_per_access: u32,
+  /// E-mail reminders one user may wait for over all calendar entries (docs/calendar.md §8.2).
+  #[serde(default = "default_max_email_reminders_per_user")]
+  pub max_email_reminders_per_user: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -889,6 +892,10 @@ fn default_max_calendar_access_per_user() -> u32 {
 
 fn default_max_calendars_per_access() -> u32 {
   crate::DEFAULT_MAX_CALENDARS_PER_ACCESS
+}
+
+fn default_max_email_reminders_per_user() -> u32 {
+  crate::DEFAULT_MAX_EMAIL_REMINDERS_PER_USER
 }
 
 /// Texts of the server's own mail. Placeholders: invitation `{inviter}` `{space}` `{role}` `{url}`,

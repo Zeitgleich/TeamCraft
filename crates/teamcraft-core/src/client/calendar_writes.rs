@@ -17,11 +17,14 @@
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 use rand_core::OsRng;
-use teamcraft_client_api::calendar::entry::{CalendarEntry, EntryDetails, EntryUid, EventTiming, Recurrence};
+use teamcraft_client_api::calendar::entry::{
+  CalendarEntry, EntryDetails, EntryUid, EventTiming, Recurrence, ReminderTrigger,
+};
 use teamcraft_client_api::calendar::expand::{ExpansionLimits, occurrences_between};
 use teamcraft_client_api::calendar::ical::ParseLimits;
 use teamcraft_client_api::calendar::mapping::{CalendarObject, entry_to_component, plain_occurrence_key};
 use teamcraft_client_api::calendar::merge::merge_entries;
+use teamcraft_client_api::calendar::reminder_draft::ReminderDraft;
 use teamcraft_client_api::calendar::rrule::RecurrenceRule;
 use teamcraft_client_api::calendar::settings::CalendarSettings;
 use teamcraft_client_api::calendar::split::{
@@ -39,7 +42,8 @@ use teamcraft_crypto::calendar::{
 use teamcraft_proto::synced_settings::{SettingWrite, SettingWriteKind};
 use teamcraft_proto::{
   Base64Bytes, CalendarEntryKind, CalendarEventId, CalendarId, CalendarOccurrenceKey, CalendarPayload,
-  DeleteCalendarObjectRequest, ErrorCode, ICalendarText, PutCalendarObjectRequest, SealedCalendarPayload,
+  DeleteCalendarObjectRequest, ErrorCode, ICalendarText, PutCalendarObjectRequest, ReminderChannel,
+  SealedCalendarPayload,
 };
 
 use super::Client;
@@ -127,7 +131,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
           None => override_of(&series, &key)
             .ok_or_else(|| CoreError::InvalidRequest("no such occurrence in the series".into()))?,
         };
-        let entry = apply_draft(Some(&base), uid, draft, now).map_err(draft_error)?;
+        let mut entry = apply_draft(Some(&base), uid, draft, now).map_err(draft_error)?;
+        keep_shared_reminders(&stored, Some(&base), &mut entry);
         self.queue_entry(&stored, event, entry_kind, entry, now)?;
         Ok(EntryRef {
           calendar_id: calendar,
@@ -136,7 +141,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         })
       },
       (_, _, maybe_series) => {
-        let entry = apply_draft(maybe_series.as_ref(), uid, draft, now).map_err(draft_error)?;
+        let mut entry = apply_draft(maybe_series.as_ref(), uid, draft, now).map_err(draft_error)?;
+        keep_shared_reminders(&stored, maybe_series.as_ref(), &mut entry);
         self.queue_entry(&stored, event, entry_kind, entry, now)?;
         Ok(EntryRef {
           calendar_id: calendar,
@@ -398,7 +404,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
 
   /// The user's reminders of an entry (§8): part of a personal entry; on a team calendar this
   /// user's own choice in the account data, not a change of the shared entry.
-  pub fn set_entry_reminders(&mut self, entry: &EntryRef, minutes: Vec<u32>) -> Result<(), CoreError> {
+  pub fn set_entry_reminders(&mut self, entry: &EntryRef, rows: Vec<ReminderDraft>) -> Result<(), CoreError> {
     let calendar = self.writable_calendar(entry.calendar_id)?;
     if calendar.server.kind.is_group() {
       let key = calendar_store::reminder_choice_key(entry.calendar_id, entry.event_id);
@@ -406,7 +412,21 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         data.calendar_reminders.insert(
           key,
           Stamped {
-            value: CalendarReminderNote::Choice { minutes }.into(),
+            value: CalendarReminderNote::Choice {
+              minutes: rows
+                .iter()
+                .filter_map(|row| match (&row.channel, row.trigger()) {
+                  (ReminderChannel::App, Some(ReminderTrigger::RelativeToStart(offset)))
+                    if offset <= SignedDuration::ZERO =>
+                  {
+                    u32::try_from(-offset.as_mins()).ok()
+                  },
+                  _ => None,
+                })
+                .collect(),
+              rows: serde_json::to_value(&rows).ok(),
+            }
+            .into(),
             updated_at_ms: now,
             is_removed: false,
           },
@@ -419,7 +439,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       return Err(CoreError::InvalidRequest("no such entry".into()));
     };
     let mut draft = details.draft;
-    draft.reminder_minutes = minutes;
+    draft.reminders = rows;
     let scope = if entry.maybe_recurrence_key.is_some() {
       EditScope::ThisOccurrence
     } else {
@@ -509,7 +529,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       },
       CalendarCommand::ConfirmReadable { calendar } => self.confirm_calendar_readable(calendar),
       CalendarCommand::SetSettings { settings } => self.set_calendar_settings(&settings),
-      CalendarCommand::SetEntryReminders { entry, minutes } => self.set_entry_reminders(&entry, minutes),
+      CalendarCommand::SetEntryReminders { entry, reminders } => self.set_entry_reminders(&entry, reminders),
       CalendarCommand::HandleReminder {
         entry,
         occurrence_starts_at_ms,
@@ -1193,6 +1213,19 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
 }
 
 /// An override of `series` at the occurrence `key`: the series' values at that occurrence.
+/// On a team calendar the reminders of the shared entry stay as they were (a new entry gets none):
+/// each member's own reminders are their account data (§8, `set_entry_reminders`), so an editor
+/// showing them never writes them into the shared entry.
+fn keep_shared_reminders(
+  calendar: &StoredCalendar,
+  maybe_base: Option<&CalendarEntry>,
+  entry: &mut CalendarEntry,
+) {
+  if calendar.server.kind.is_group() {
+    entry.reminders = maybe_base.map(|base| base.reminders.clone()).unwrap_or_default();
+  }
+}
+
 fn override_of(series: &CalendarEntry, key: &str) -> Option<CalendarEntry> {
   let occurrence = find_occurrence(series, key)?;
   let mut entry = series.clone();

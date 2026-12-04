@@ -7,15 +7,18 @@
 //! writes it back onto the entry, keeping everything the editor doesn't show (attendees, other
 //! tools' properties, alarms of other kinds) unchanged.
 
+use jiff::Timestamp;
 use jiff::civil::{Date, DateTime};
 use jiff::tz::TimeZone;
-use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use teamcraft_proto::{CalendarEventId, CalendarId, SpaceId, UserId};
 
 use super::entry::{
-  CalendarEntry, EntryDetails, EntryUid, EventDetails, EventStatus, EventTiming, Reminder, ReminderTrigger,
-  ShowAs, TaskDetails, TaskPriority, TaskProgress,
+  CalendarEntry, EntryDetails, EntryUid, EventDetails, EventStatus, EventTiming, ShowAs, TaskDetails,
+  TaskPriority, TaskProgress,
+};
+use super::reminder_draft::{
+  ReminderDraft, ReminderProblem, ReminderRules, check_reminders, reminder_drafts, reminders_from_drafts,
 };
 use super::rrule::RecurrenceRule;
 use super::time::{CalendarTime, TimeZoneRef, WallTime, ZoneName, format_date, format_date_time};
@@ -347,9 +350,10 @@ pub struct EntryDraft {
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub assignees: Vec<UserId>,
   pub show_as: ShowAsView,
-  /// Reminders, minutes before the start (a task: before its due time).
+  /// The reminder rows (docs/calendar.md §8): before the start of a timed entry (a task: its due
+  /// time), or a day and time for all-day entries and tasks due on a day.
   #[serde(default)]
-  pub reminder_minutes: Vec<u32>,
+  pub reminders: Vec<ReminderDraft>,
   /// The repeat rule as an iCalendar `RRULE` value; `None`: doesn't repeat.
   #[serde(rename = "rule", default, skip_serializing_if = "Option::is_none")]
   pub maybe_rule: Option<String>,
@@ -418,6 +422,12 @@ pub enum DraftProblem {
   InvalidRule,
   #[error("an event needs a time")]
   MissingTime,
+  /// A reminder row is wrong, at that row (index into [`EntryDraft::reminders`]).
+  #[error("reminder {index}: {issue}")]
+  InvalidReminder { index: u32, issue: ReminderProblem },
+  /// More reminder rows than the policy allows.
+  #[error("more than {max} reminders")]
+  TooManyReminders { max: u32 },
 }
 
 /// A one-time notice after a merge (docs/calendar.md §11): somebody else changed these fields
@@ -441,6 +451,9 @@ pub struct RangeQuery {
   /// The viewer's zone (IANA); unknown or absent: UTC.
   #[serde(rename = "zone", default, skip_serializing_if = "Option::is_none")]
   pub maybe_zone: Option<String>,
+  /// The app's language (`en`, `de-DE`): what e-mail reminders are written in (§8.2).
+  #[serde(rename = "language", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_language: Option<String>,
   pub layout: RangeLayout,
   /// Only these calendars; empty: every calendar not hidden.
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -672,7 +685,7 @@ pub enum CalendarCommand {
   /// The user's reminders of an entry (on a team calendar: their own, not the shared entry's).
   SetEntryReminders {
     entry: EntryRef,
-    minutes: Vec<u32>,
+    reminders: Vec<ReminderDraft>,
   },
   /// Dismiss, snooze or complete from a reminder notification.
   HandleReminder {
@@ -824,7 +837,7 @@ pub fn draft_of(entry: &CalendarEntry) -> EntryDraft {
     is_done,
     assignees,
     show_as,
-    reminder_minutes: reminder_minutes(entry),
+    reminders: reminder_drafts(entry),
     maybe_rule: entry.recurrence.maybe_rule.as_ref().map(RecurrenceRule::to_ical),
     maybe_meeting: entry.maybe_meeting,
   }
@@ -851,6 +864,7 @@ pub fn apply_draft(
     EntryKindView::Event => event_details(maybe_existing, draft, &mut problems),
     EntryKindView::Task => task_details(maybe_existing, draft, now, &mut problems),
   };
+  check_reminder_rows(draft, &ReminderRules::permissive(), None, &mut problems);
   let maybe_rule = match draft.maybe_rule.as_deref().map(str::trim) {
     None | Some("") => None,
     Some(text) => match RecurrenceRule::parse(text) {
@@ -879,7 +893,7 @@ pub fn apply_draft(
   if entry.maybe_recurrence_id.is_none() {
     entry.recurrence.maybe_rule = maybe_rule;
   }
-  entry.reminders = reminders_for(&entry, &draft.reminder_minutes);
+  entry.reminders = reminders_from_drafts(&entry, &draft.reminders);
   entry.maybe_meeting = draft.maybe_meeting;
   if is_changed_for_others {
     entry.sequence = entry.sequence.saturating_add(1);
@@ -895,18 +909,49 @@ pub fn check_draft(draft: &EntryDraft, now_ms: i64) -> Vec<DraftProblem> {
   apply_draft(None, uid, draft, now).err().unwrap_or_default()
 }
 
-/// The entry's reminders as minutes before its start, for those the editor shows.
-pub fn reminder_minutes(entry: &CalendarEntry) -> Vec<u32> {
-  entry
-    .reminders
-    .iter()
-    .filter_map(|reminder| match reminder.trigger {
-      ReminderTrigger::RelativeToStart(offset) if offset <= SignedDuration::ZERO => {
-        u32::try_from(offset.abs().as_mins()).ok()
-      },
-      _ => None,
+/// [`check_draft`] with the reminder rules of the policy and the server (the editor's check): too
+/// many rows, and e-mail rows while e-mail reminders aren't available, unless the entry already had
+/// them (`maybe_saved`: its rows as saved).
+pub fn check_draft_with(
+  draft: &EntryDraft,
+  now_ms: i64,
+  rules: &ReminderRules,
+  maybe_saved: Option<&[ReminderDraft]>,
+) -> Vec<DraftProblem> {
+  let mut problems: Vec<DraftProblem> = check_draft(draft, now_ms)
+    .into_iter()
+    .filter(|problem| {
+      !matches!(
+        problem,
+        DraftProblem::InvalidReminder { .. } | DraftProblem::TooManyReminders { .. }
+      )
     })
-    .collect()
+    .collect();
+  check_reminder_rows(draft, rules, maybe_saved, &mut problems);
+  problems
+}
+
+/// The reminder rows' problems, added to `problems`.
+fn check_reminder_rows(
+  draft: &EntryDraft,
+  rules: &ReminderRules,
+  maybe_saved: Option<&[ReminderDraft]>,
+  problems: &mut Vec<DraftProblem>,
+) {
+  let (row_problems, is_too_many) = check_reminders(&draft.reminders, rules, maybe_saved);
+  if is_too_many {
+    problems.push(DraftProblem::TooManyReminders {
+      max: rules.max_per_entry,
+    });
+  }
+  problems.extend(
+    row_problems
+      .into_iter()
+      .map(|(index, issue)| DraftProblem::InvalidReminder {
+        index: u32::try_from(index).unwrap_or(u32::MAX),
+        issue,
+      }),
+  );
 }
 
 pub fn show_as_view(show_as: ShowAs) -> ShowAsView {
@@ -916,32 +961,6 @@ pub fn show_as_view(show_as: ShowAs) -> ShowAsView {
     ShowAs::Free => ShowAsView::Free,
     ShowAs::OutOfOffice => ShowAsView::OutOfOffice,
   }
-}
-
-/// The reminders of `minutes`: kept unchanged where the entry already has them (with their other
-/// properties), otherwise plain display reminders. Other kinds of reminders are kept.
-fn reminders_for(entry: &CalendarEntry, minutes: &[u32]) -> Vec<Reminder> {
-  let mut reminders: Vec<Reminder> = entry
-    .reminders
-    .iter()
-    .filter(|reminder| {
-      !matches!(reminder.trigger, ReminderTrigger::RelativeToStart(offset) if offset <= SignedDuration::ZERO)
-    })
-    .cloned()
-    .collect();
-  for minute in minutes {
-    let before = SignedDuration::from_mins(i64::from(*minute));
-    let maybe_kept = entry
-      .reminders
-      .iter()
-      .find(|reminder| reminder.trigger == ReminderTrigger::RelativeToStart(-before));
-    reminders.push(
-      maybe_kept
-        .cloned()
-        .unwrap_or_else(|| Reminder::before_start(before)),
-    );
-  }
-  reminders
 }
 
 fn event_details(
@@ -1149,16 +1168,49 @@ fn non_empty(maybe_text: Option<&str>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+  use jiff::SignedDuration;
   use jiff::civil::date;
 
   use super::*;
   use crate::calendar::ical::Property;
 
   #[test]
+  fn reminder_rows_are_checked_with_the_rules() {
+    let mut draft = timed_draft("Dentist");
+    draft.reminders = vec![
+      ReminderDraft::app_before_minutes(10),
+      ReminderDraft {
+        channel: teamcraft_proto::ReminderChannel::Email,
+        when: super::super::reminder_draft::ReminderWhen::before_minutes(60),
+      },
+    ];
+    // A save takes e-mail rows; the editor's check with e-mail off refuses the new one at its row.
+    assert!(check_draft(&draft, 0).is_empty());
+    let rules = ReminderRules {
+      max_per_entry: 1,
+      allows_email: false,
+      maybe_email_unavailable: Some(teamcraft_proto::EmailReminderAvailability::NoMailServer),
+    };
+    assert_eq!(
+      check_draft_with(&draft, 0, &rules, None),
+      vec![
+        DraftProblem::TooManyReminders { max: 1 },
+        DraftProblem::InvalidReminder {
+          index: 1,
+          issue: ReminderProblem::EmailNotAllowed
+        },
+      ]
+    );
+  }
+
+  #[test]
   fn a_new_event_takes_the_drafts_fields() {
     let entry = apply_draft(None, uid(), &timed_draft("Dentist"), now()).unwrap();
     assert_eq!(entry.title, "Dentist");
-    assert_eq!(reminder_minutes(&entry), vec![10]);
+    assert_eq!(
+      reminder_drafts(&entry),
+      vec![ReminderDraft::app_before_minutes(10)]
+    );
     let EntryDetails::Event(event) = &entry.details else {
       panic!("an event")
     };
@@ -1263,7 +1315,7 @@ mod tests {
       is_done: false,
       assignees: Vec::new(),
       show_as: ShowAsView::Busy,
-      reminder_minutes: vec![10],
+      reminders: vec![ReminderDraft::app_before_minutes(10)],
       maybe_rule: None,
       maybe_meeting: None,
     }

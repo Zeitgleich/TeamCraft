@@ -327,6 +327,8 @@ fn range_query(shown: &ShownDays, kind: CalendarViewKind, ctx: &CalendarCtx) -> 
     from_ms,
     to_ms,
     maybe_zone: ctx.zone_name.get_value(),
+    // The language e-mail reminders are written in (docs/calendar.md §8.2).
+    maybe_language: use_context::<I18n>().map(|i18n| i18n.locale().tag().to_owned()),
     layout: match kind {
       CalendarViewKind::Day | CalendarViewKind::WorkWeek | CalendarViewKind::Week => RangeLayout::Days,
       CalendarViewKind::Month => RangeLayout::Month {

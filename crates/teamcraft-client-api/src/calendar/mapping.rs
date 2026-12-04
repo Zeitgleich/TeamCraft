@@ -8,7 +8,7 @@
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
-use teamcraft_proto::{CalendarOccurrenceKey, MeetingId, UserId};
+use teamcraft_proto::{CalendarOccurrenceKey, MeetingId, ReminderChannel, UserId};
 
 use super::entry::{
   CalendarEntry, EntryDetails, EntryUid, EventDetails, EventStatus, EventTiming, Recurrence, Reminder,
@@ -448,17 +448,20 @@ fn recurrence(component: &Component, reader: &mut Reader) -> Recurrence {
   }
 }
 
-/// A `VALARM` this model holds as a reminder: display or sound, with a readable trigger.
+/// A `VALARM` this model holds as a reminder: one with a readable trigger. `DISPLAY`, `AUDIO` (or
+/// no action) is an app reminder, `EMAIL` an e-mail reminder; other actions are kept by name.
 fn reminder_from_alarm(alarm: &Component) -> Option<Reminder> {
   if alarm.name != "VALARM" {
     return None;
   }
   let action = alarm
     .property("ACTION")
-    .map(|property| property.value.to_ascii_uppercase());
-  if !matches!(action.as_deref(), None | Some("DISPLAY" | "AUDIO")) {
-    return None;
-  }
+    .map(|property| property.value.trim().to_ascii_uppercase());
+  let channel = match action.as_deref() {
+    None | Some("DISPLAY" | "AUDIO") => ReminderChannel::App,
+    Some("EMAIL") => ReminderChannel::Email,
+    Some(other) => ReminderChannel::Unknown(other.to_owned()),
+  };
   let trigger_property = alarm.property("TRIGGER")?;
   let trigger = if trigger_property.parameter("VALUE") == Some("DATE-TIME") {
     let (local, is_utc) = parse_date_time(trigger_property.value.trim())?;
@@ -473,13 +476,16 @@ fn reminder_from_alarm(alarm: &Component) -> Option<Reminder> {
       _ => ReminderTrigger::RelativeToStart(offset),
     }
   };
+  // The action is the channel; only an `AUDIO` action stays as it came (the app plays its sound).
+  let is_audio = action.as_deref() == Some("AUDIO");
   let extra_properties = alarm
     .properties
     .iter()
-    .filter(|property| property.name != "TRIGGER")
+    .filter(|property| property.name != "TRIGGER" && (is_audio || property.name != "ACTION"))
     .cloned()
     .collect();
   Some(Reminder {
+    channel,
     trigger,
     extra_properties,
   })
@@ -505,15 +511,35 @@ fn alarm_from_reminder(reminder: &Reminder, title: &str) -> Component {
       .iter()
       .any(|property| property.name == name)
   };
-  if !has("ACTION") {
-    alarm.properties.push(Property::new("ACTION", "DISPLAY"));
+  // A kept `AUDIO` action of an app reminder wins; otherwise the channel names the action.
+  let keeps_action = reminder.is_app() && has("ACTION");
+  if !keeps_action {
+    let action = match &reminder.channel {
+      ReminderChannel::App => "DISPLAY",
+      ReminderChannel::Email => "EMAIL",
+      ReminderChannel::Unknown(action) => action.as_str(),
+    };
+    alarm.properties.push(Property::new("ACTION", action));
   }
   if !has("DESCRIPTION") {
     alarm
       .properties
       .push(Property::new("DESCRIPTION", escape_text(title)));
   }
-  alarm.properties.extend(reminder.extra_properties.iter().cloned());
+  // RFC 5545 §3.6.6: an e-mail alarm has a subject. The recipient is always the account's own
+  // address (the server decides), so no `ATTENDEE` is written.
+  if reminder.channel == ReminderChannel::Email && !has("SUMMARY") {
+    alarm
+      .properties
+      .push(Property::new("SUMMARY", escape_text(title)));
+  }
+  alarm.properties.extend(
+    reminder
+      .extra_properties
+      .iter()
+      .filter(|property| keeps_action || property.name != "ACTION")
+      .cloned(),
+  );
   alarm
 }
 
@@ -661,6 +687,8 @@ TRIGGER:-PT10M\r
 END:VALARM\r
 BEGIN:VALARM\r
 ACTION:EMAIL\r
+DESCRIPTION:Agenda attached\r
+SUMMARY:Planning\r
 TRIGGER:-P1D\r
 END:VALARM\r
 END:VEVENT\r
@@ -689,16 +717,18 @@ END:VCALENDAR\r
         "FREQ=WEEKLY;BYDAY=MO"
       );
       assert_eq!(series.recurrence.excluded_dates.len(), 2);
-      assert_eq!(series.reminders.len(), 1);
+      assert_eq!(series.reminders.len(), 2);
       assert_eq!(
         series.reminders[0].trigger,
         ReminderTrigger::RelativeToStart(SignedDuration::from_mins(-10))
       );
+      assert_eq!(series.reminders[0].channel, ReminderChannel::App);
+      assert_eq!(series.reminders[1].channel, ReminderChannel::Email);
       assert_eq!(
-        series.extra_components.len(),
-        1,
-        "the e-mail alarm is kept as it came"
+        series.reminders[1].trigger,
+        ReminderTrigger::RelativeToStart(SignedDuration::from_hours(-24))
       );
+      assert!(series.extra_components.is_empty());
       let kept: Vec<&str> = series
         .extra_properties
         .iter()
@@ -837,10 +867,10 @@ END:VCALENDAR\r
       entry.maybe_meeting = Some("42".parse().unwrap());
       entry.reminders = vec![
         Reminder::before_start(SignedDuration::from_mins(10)),
-        Reminder {
-          trigger: ReminderTrigger::At(Timestamp::from_second(1_796_000_000).unwrap()),
-          extra_properties: Vec::new(),
-        },
+        Reminder::new(
+          ReminderChannel::App,
+          ReminderTrigger::At(Timestamp::from_second(1_796_000_000).unwrap()),
+        ),
       ];
       if let EntryDetails::Event(event) = &mut entry.details {
         event.show_as = ShowAs::OutOfOffice;
@@ -852,15 +882,71 @@ END:VCALENDAR\r
       assert!(text.contains("X-TEAMCRAFT-MEETING:42\r\n"));
       assert!(text.contains("DTEND;TZID=America/New_York:20261203T180000\r\n"));
       let again = CalendarObject::parse(&text, &ParseLimits::default()).unwrap();
-      // Written alarms gain ACTION and DESCRIPTION.
+      // Written alarms gain a DESCRIPTION.
       let mut expected = object.clone();
       for reminder in &mut expected.entries[0].reminders {
-        reminder.extra_properties = vec![
-          Property::new("ACTION", "DISPLAY"),
-          Property::new("DESCRIPTION", escape_text("Dentist; then lunch")),
-        ];
+        reminder.extra_properties = vec![Property::new("DESCRIPTION", escape_text("Dentist; then lunch"))];
       }
       assert_eq!(again, expected);
+    }
+
+    #[test]
+    fn e_mail_and_other_alarms_round_trip_with_their_action() {
+      let mut entry = CalendarEntry::event(
+        EntryUid::new("e").unwrap(),
+        "Review",
+        EventTiming::all_day(date(2026, 12, 3), 1),
+      );
+      entry.reminders = vec![
+        Reminder::new(
+          ReminderChannel::Email,
+          ReminderTrigger::RelativeToStart(SignedDuration::from_hours(-15)),
+        ),
+        Reminder::new(
+          ReminderChannel::App,
+          ReminderTrigger::RelativeToStart(SignedDuration::from_hours(9)),
+        ),
+        Reminder::new(
+          ReminderChannel::Unknown("PROCEDURE".into()),
+          ReminderTrigger::RelativeToStart(SignedDuration::ZERO),
+        ),
+      ];
+      let text = CalendarObject::single(entry).to_ical();
+      assert!(text.contains("ACTION:EMAIL\r\n"));
+      assert!(text.contains("TRIGGER:-PT15H\r\n"));
+      assert!(text.contains("SUMMARY:Review\r\n"));
+      assert!(text.contains("ACTION:PROCEDURE\r\n"));
+      let again = CalendarObject::parse(&text, &ParseLimits::default()).unwrap();
+      let channels: Vec<ReminderChannel> = again.entries[0]
+        .reminders
+        .iter()
+        .map(|reminder| reminder.channel.clone())
+        .collect();
+      assert_eq!(
+        channels,
+        vec![
+          ReminderChannel::Email,
+          ReminderChannel::App,
+          ReminderChannel::Unknown("PROCEDURE".into())
+        ]
+      );
+      assert_eq!(
+        again.entries[0].reminders[1].trigger,
+        ReminderTrigger::RelativeToStart(SignedDuration::from_hours(9))
+      );
+      // Written again, the text is the same.
+      assert_eq!(again.to_ical(), text);
+    }
+
+    #[test]
+    fn an_audio_alarm_keeps_its_action() {
+      let text = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:a\r\nDTSTART:20261203T100000Z\r\nSUMMARY:A\r\nBEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER:-PT5M\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+      let object = CalendarObject::parse(text, &ParseLimits::default()).unwrap();
+      let reminder = &object.entries[0].reminders[0];
+      assert_eq!(reminder.channel, ReminderChannel::App);
+      let written = object.to_ical();
+      assert!(written.contains("ACTION:AUDIO\r\n"));
+      assert!(!written.contains("ACTION:DISPLAY"));
     }
 
     #[test]

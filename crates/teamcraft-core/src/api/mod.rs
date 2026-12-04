@@ -428,6 +428,19 @@ pub trait ServerApi {
     source: &teamcraft_proto::BusySourceKey,
     request: &teamcraft_proto::PutBusyRecordsRequest,
   ) -> impl Future<Output = Result<(), ApiError>>;
+  /// `GET /calendars/email-reminders/availability`: whether e-mail reminders reach this user
+  /// (docs/calendar.md §8.2).
+  fn email_reminder_availability(
+    &self,
+  ) -> impl Future<Output = Result<teamcraft_proto::EmailReminderAvailabilityResponse, ApiError>>;
+  /// `PUT /calendars/{id}/events/{event}/email-reminders`: replaces the user's e-mail reminders of
+  /// one entry; empty cancels them.
+  fn put_email_reminders(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    event: teamcraft_proto::CalendarEventId,
+    request: &teamcraft_proto::PutEmailRemindersRequest,
+  ) -> impl Future<Output = Result<teamcraft_proto::PutEmailRemindersResponse, ApiError>>;
   /// `GET /free-busy`: when the named users are busy in a range.
   fn free_busy(
     &self,

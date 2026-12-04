@@ -164,20 +164,59 @@ calendar-show-free = Frei
 calendar-show-out-of-office = Abwesend
 calendar-reminders = Erinnerungen
 calendar-reminders-own = Deine eigenen Erinnerungen: Die anderen, die diesen Kalender sehen, behalten ihre.
-calendar-reminder-at-start = Zu Beginn
-calendar-reminder-minutes = { $count } Min. vorher
-calendar-reminder-hours = { $count ->
-    [one] 1 Stunde vorher
-   *[other] { $count } Stunden vorher
+calendar-reminder-row = Erinnerung { $number }
+calendar-reminder-kind-label = Erinnerung { $number }, Art
+calendar-reminder-amount-label = Erinnerung { $number }, Anzahl
+calendar-reminder-unit-label = Erinnerung { $number }, Einheit
+calendar-reminder-day-label = Erinnerung { $number }, Tag
+calendar-reminder-days-label = Erinnerung { $number }, Tage vorher
+calendar-reminder-time-label = Erinnerung { $number }, Uhrzeit
+calendar-reminder-remove = Erinnerung { $number } entfernen
+calendar-reminder-kind-app = App-Mitteilung
+calendar-reminder-kind-email = E-Mail
+calendar-reminder-unit-minutes = { $count ->
+    [one] Minute
+   *[other] Minuten
 }
-calendar-reminder-days = { $count ->
-    [one] 1 Tag vorher
-   *[other] { $count } Tage vorher
+calendar-reminder-unit-hours = { $count ->
+    [one] Stunde
+   *[other] Stunden
 }
-calendar-reminder-days-before-at = { $count ->
-    [one] Am Vortag um { $time }
-   *[other] { $count } Tage vorher um { $time }
+calendar-reminder-unit-days = { $count ->
+    [one] Tag
+   *[other] Tage
 }
+calendar-reminder-unit-weeks = { $count ->
+    [one] Woche
+   *[other] Wochen
+}
+calendar-reminder-before = vorher
+calendar-reminder-on-the-day = Am selben Tag
+calendar-reminder-days-before-choice = Tage vorher
+calendar-reminder-days-unit = { $count ->
+    [one] Tag vorher
+   *[other] Tage vorher
+}
+calendar-reminder-at = um
+calendar-reminder-add = Erinnerung hinzufügen
+calendar-reminder-max = { $count ->
+    [one] Du kannst 1 Erinnerung hinzufügen.
+   *[other] Du kannst bis zu { $count } Erinnerungen hinzufügen.
+}
+calendar-reminder-too-many = { $count ->
+    [one] Behalte höchstens 1 Erinnerung.
+   *[other] Behalte höchstens { $count } Erinnerungen.
+}
+calendar-reminder-unknown = Eine Erinnerung aus einer anderen App; sie lässt sich hier nicht ändern.
+calendar-reminder-error-range = Gib eine Zahl von { $min } bis { $max } ein.
+calendar-reminder-error-time = Gib eine Uhrzeit ein.
+calendar-reminder-error-duplicate = Diese Erinnerung gibt es schon.
+calendar-reminder-error-unknown = Diese Erinnerung lässt sich hier nicht speichern. Entferne sie.
+calendar-reminder-email-policy-off = E-Mail-Erinnerungen sind in diesem Arbeitsbereich ausgeschaltet. Wähle App-Mitteilung oder entferne die Erinnerung.
+calendar-reminder-email-no-mail-server = Dieser Server verschickt keine E-Mails. Wähle App-Mitteilung oder entferne die Erinnerung.
+calendar-reminder-email-no-address = Dein Konto hat keine E-Mail-Adresse. Wähle App-Mitteilung oder entferne die Erinnerung.
+calendar-reminder-email-unavailable = E-Mail-Erinnerungen sind gerade nicht verfügbar. Wähle App-Mitteilung oder entferne die Erinnerung.
+calendar-reminder-email-note = Für E-Mail-Erinnerungen erhält der Server Titel, Zeit und Ort dieses Termins.
 calendar-scope-save = Dieser Termin wiederholt sich. Nur diesen ändern oder alle?
 calendar-scope-this = Diesen Termin
 calendar-scope-all = Alle Termine

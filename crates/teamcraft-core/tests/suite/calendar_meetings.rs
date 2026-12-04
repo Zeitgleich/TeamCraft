@@ -216,7 +216,7 @@ fn event(title: &str) -> EntryDraft {
     is_done: false,
     assignees: Vec::new(),
     show_as: ShowAsView::Busy,
-    reminder_minutes: Vec::new(),
+    reminders: Vec::new(),
     maybe_rule: None,
     maybe_meeting: None,
   }
@@ -227,6 +227,7 @@ fn week(peer: &Peer) -> CalendarRange {
     from_ms: ms("2027-01-18T00:00:00Z"),
     to_ms: ms("2027-01-25T00:00:00Z"),
     maybe_zone: Some("UTC".into()),
+    maybe_language: None,
     layout: RangeLayout::Agenda,
     calendars: Vec::new(),
   })

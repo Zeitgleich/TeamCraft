@@ -6044,6 +6044,18 @@ access): they come back by self-add once the server lists them again. A team cal
 a vouched member created or renamed it in that space; that the member was a space admin stays the
 server's word.
 
+**E-mail reminders (docs/calendar.md §8.2).** An e-mail reminder is sent by the server, because the
+user's devices may all be off. For an entry of an end-to-end encrypted calendar the user's device
+therefore registers, per reminder and occurrence, the send time and a minimal plain text: the
+entry's title, start and end (or the days), place, the calendar's name as the user sees it, the
+join link of a meeting, the user's time zone and app language. The server learns exactly that, for
+the entries the user chose an e-mail reminder for and for the next occurrences only (30 days ahead,
+at most 10 per entry), plus which calendar and event ID it belongs to; the recipient is always the
+account's own address. Nothing else of the entry (description, invitees, other reminders) leaves the
+device. App reminders stay device-local. The editor says so in one quiet line when "E-mail" is chosen
+on an encrypted calendar. The signed policy `calendar_email_reminders` turns the feature off for a
+workspace; the server then drops every waiting registration and refuses new ones.
+
 ## 5. Adding a device (Threema/WhatsApp style)
 
 Two ways, the user picks whichever is convenient:

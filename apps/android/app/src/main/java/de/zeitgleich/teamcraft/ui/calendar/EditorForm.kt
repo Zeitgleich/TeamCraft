@@ -8,6 +8,10 @@ import de.zeitgleich.teamcraft.core.DraftTime
 import de.zeitgleich.teamcraft.core.DraftTiming
 import de.zeitgleich.teamcraft.core.EntryDraft
 import de.zeitgleich.teamcraft.core.Occurrence
+import de.zeitgleich.teamcraft.core.ReminderDraft
+import de.zeitgleich.teamcraft.core.ReminderIssue
+import de.zeitgleich.teamcraft.core.ReminderRules
+import de.zeitgleich.teamcraft.core.ReminderWhen
 import de.zeitgleich.teamcraft.core.REPEAT_CUSTOM
 import de.zeitgleich.teamcraft.core.REPEAT_NEVER
 import de.zeitgleich.teamcraft.core.RepeatCustom
@@ -16,7 +20,6 @@ import de.zeitgleich.teamcraft.ui.forms.FieldErrors
 import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalDateTime
-import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
@@ -47,7 +50,10 @@ data class EditorForm(
   val description: String,
   val maybeColor: String?,
   val showAs: String,
-  val reminderMinutes: List<Int>,
+  /** The reminder rows (§8), of the kind [isDayBased] says. */
+  val reminders: List<ReminderDraft>,
+  /** The rows as the entry was opened; `null` for a new entry. */
+  val maybeSavedReminders: List<ReminderDraft>?,
   val isDone: Boolean,
   val priority: Int,
   val assignees: List<String>,
@@ -55,6 +61,19 @@ data class EditorForm(
 ) {
   /** The length shown next to the times ("30 min"); `null` for all-day entries. */
   val lengthMinutes: Long? get() = if (isAllDay) null else Duration.between(start, end).toMinutes()
+
+  /**
+   * Whether the reminders are days and times ("the day before at 17:00"): an all-day event or a
+   * task due on a day, as the core's `is_day_based`.
+   */
+  val isDayBased: Boolean get() = if (isTask) hasDue && !hasDueTime else isAllDay
+
+  /**
+   * This form after a change from [previous]: when the change switched between timed and
+   * day-based (the all-day switch, a task's due time), the rows become the other kind.
+   */
+  fun withRemindersOf(previous: EditorForm): EditorForm =
+    if (isDayBased == previous.isDayBased) this else copy(reminders = convertedReminders(reminders, isDayBased))
 
   /** The core's draft, or the repeat form's problem (at the repeat field). */
   fun toDraft(settings: CalendarSettings?): Pair<EntryDraft?, Int?> {
@@ -83,7 +102,7 @@ data class EditorForm(
       isDone = isDone,
       assignees = assignees,
       showAs = showAs,
-      reminderMinutes = reminderMinutes.sorted(),
+      reminders = reminders,
       maybeRule = maybeRule,
     ) to null
   }
@@ -147,7 +166,9 @@ data class EditorForm(
         description = "",
         maybeColor = null,
         showAs = "busy",
-        reminderMinutes = listOfNotNull(settings?.maybeDefaultReminderMinutes ?: if (settings == null) 10 else null),
+        // A task without a due date has nothing to remind of yet.
+        reminders = if (isTask && maybeAt == null) emptyList() else defaultReminders(settings, isDayBased = isTask || isAllDay),
+        maybeSavedReminders = null,
         isDone = false,
         priority = 0,
         assignees = emptyList(),
@@ -193,7 +214,8 @@ data class EditorForm(
         description = draft.maybeDescription.orEmpty(),
         maybeColor = draft.maybeColor,
         showAs = draft.showAs,
-        reminderMinutes = draft.reminderMinutes,
+        reminders = draft.reminders,
+        maybeSavedReminders = draft.reminders,
         isDone = draft.isDone,
         priority = draft.priority,
         assignees = draft.assignees,
@@ -219,6 +241,8 @@ fun editorErrors(problems: List<DraftProblem>, maybeRepeatError: Int?): FieldErr
       "unknown_zone" -> EditorField.Zone to R.string.calendar_error_zone
       "invalid_rule" -> EditorField.Repeat to R.string.calendar_error_repeat
       "missing_time" -> EditorField.Start to R.string.calendar_error_missing_time
+      // At their rows: [ReminderErrors].
+      DraftProblem.INVALID_REMINDER, DraftProblem.TOO_MANY_REMINDERS -> return@forEach
       "invalid_time" -> when (problem.maybeField) {
         "end" -> EditorField.End
         "due" -> EditorField.Due
@@ -242,30 +266,90 @@ private fun repeatProblemText(maybeProblem: String?): Int = when (maybeProblem) 
   else -> R.string.calendar_error_repeat
 }
 
-/** Reminder choices of timed entries, minutes before the start. */
-val TIMED_REMINDERS = listOf(0, 5, 10, 15, 30, 60, 120, 1440)
-
-/** Reminder choices of all-day entries and tasks: the day before at 17:00 or 09:00, two days before at 17:00. */
-val DAY_REMINDERS = listOf(7 * 60, 15 * 60, 31 * 60)
-
-/** "None", "At start", "10 min before", "1 h before", "1 day before"; day reminders as the time of the day before. */
-fun reminderLabel(minutes: Int, isDayBased: Boolean, words: ReminderWords): String = when {
-  isDayBased -> {
-    val daysBefore = minutes / (24 * 60) + 1
-    val time = LocalTime.MIDNIGHT.minusMinutes((minutes % (24 * 60)).toLong())
-    words.dayBefore(daysBefore, time)
-  }
-  minutes == 0 -> words.atStart
-  minutes % (24 * 60) == 0 -> words.daysBefore(minutes / (24 * 60))
-  minutes % 60 == 0 -> words.hoursBefore(minutes / 60)
-  else -> words.minutesBefore(minutes)
+/** The rows of a new entry (§10.4): the settings' defaults; without settings 10 minutes before (timed) or none. */
+fun defaultReminders(settings: CalendarSettings?, isDayBased: Boolean): List<ReminderDraft> = when {
+  isDayBased -> settings?.defaultAllDayReminders.orEmpty()
+  settings == null -> listOf(ReminderDraft.NEW_TIMED)
+  else -> settings.defaultTimedReminders
 }
 
-/** The words of [reminderLabel], from the resources. */
-class ReminderWords(
-  val atStart: String,
-  val minutesBefore: (Int) -> String,
-  val hoursBefore: (Int) -> String,
-  val daysBefore: (Int) -> String,
-  val dayBefore: (Int, LocalTime) -> String,
-)
+/**
+ * Rows of one kind as the other ([toDayBased]), keeping the channel: "At the start" is "On the day
+ * at 09:00", N minutes or hours "The day before at 17:00", N days or weeks "N days before at
+ * 17:00"; back, "N days before at …" is "N days before", "On the day" "At the start". Rows of a
+ * newer version stay; rows that turn equal are kept once.
+ */
+fun convertedReminders(rows: List<ReminderDraft>, toDayBased: Boolean): List<ReminderDraft> = rows.map { row ->
+  val timing = row.timing
+  when {
+    toDayBased && timing.isBefore -> {
+      val minutes = timing.maybeMinutesBefore ?: 0
+      val days = (minutes / (24 * 60)).coerceIn(1, ReminderWhen.MAX_DAYS)
+      if (minutes == 0) ReminderDraft.dayAt(0, 9 * 60, row.channel) else ReminderDraft.dayAt(days, 17 * 60, row.channel)
+    }
+    !toDayBased && timing.isDayAt -> {
+      val days = (timing.maybeDaysBefore ?: 0).coerceAtMost(ReminderWhen.MAX_DAYS)
+      if (days == 0) ReminderDraft.before(0, ReminderWhen.MINUTES, row.channel) else ReminderDraft.appBeforeMinutes(days * 24 * 60).copy(channel = row.channel)
+    }
+    else -> row
+  }
+}.distinct()
+
+/**
+ * The checks of reminder rows the settings page makes before it saves them, as the core's
+ * `check_reminders` (the editor asks the core): range, time, duplicates, e-mail and the number of
+ * rows. An e-mail row of [maybeSavedRows] stays allowed while e-mail is off.
+ */
+fun checkReminderRows(rows: List<ReminderDraft>, rules: ReminderRules, maybeSavedRows: List<ReminderDraft>?): ReminderErrors {
+  val byIndex = mutableMapOf<Int, ReminderIssue>()
+  rows.forEachIndexed { index, row ->
+    val timing = row.timing
+    val maybeIssue = when {
+      !row.isKnown -> ReminderIssue("unknown")
+      row.isEmail && !rules.allowsEmail && maybeSavedRows?.contains(row) != true -> ReminderIssue(ReminderIssue.EMAIL_NOT_ALLOWED)
+      timing.isBefore && (timing.maybeAmount ?: 0) !in 0..ReminderWhen.maxAmount(timing.maybeUnit ?: ReminderWhen.MINUTES) ->
+        ReminderIssue(ReminderIssue.AMOUNT_OUT_OF_RANGE, 0, ReminderWhen.maxAmount(timing.maybeUnit ?: ReminderWhen.MINUTES))
+      timing.isDayAt && (timing.maybeMinuteOfDay ?: 0) !in 0 until 24 * 60 -> ReminderIssue(ReminderIssue.INVALID_TIME)
+      timing.isDayAt && (timing.maybeDaysBefore ?: 0) !in 0..ReminderWhen.MAX_DAYS -> ReminderIssue(ReminderIssue.AMOUNT_OUT_OF_RANGE, 0, ReminderWhen.MAX_DAYS)
+      row in rows.subList(0, index) -> ReminderIssue(ReminderIssue.DUPLICATE)
+      else -> null
+    }
+    maybeIssue?.let { byIndex[index] = it }
+  }
+  return ReminderErrors(byIndex, rules.maxPerEntry.takeIf { rows.size > it })
+}
+
+/**
+ * The reminder rows' problems from the core (forms.md: each at its row): per row index, and the
+ * most rows allowed when there are more.
+ */
+data class ReminderErrors(val byIndex: Map<Int, ReminderIssue>, val maybeTooMany: Int?) {
+  val isValid: Boolean get() = byIndex.isEmpty() && maybeTooMany == null
+
+  /**
+   * The errors still standing after the user changed [rows] since the refused save of [maybeRefused]:
+   * a row's error goes when that row changed, "too many" when enough rows were removed.
+   */
+  fun still(rows: List<ReminderDraft>, maybeRefused: List<ReminderDraft>?): ReminderErrors {
+    val refused = maybeRefused ?: return this
+    return ReminderErrors(
+      byIndex = byIndex.filterKeys { index -> rows.getOrNull(index) != null && rows.getOrNull(index) == refused.getOrNull(index) },
+      maybeTooMany = maybeTooMany?.takeIf { rows.size > it },
+    )
+  }
+
+  /** The first row with a problem, top to bottom. */
+  val maybeFirstIndex: Int? get() = byIndex.keys.minOrNull()
+
+  companion object {
+    val NONE = ReminderErrors(emptyMap(), null)
+
+    fun of(problems: List<DraftProblem>): ReminderErrors = ReminderErrors(
+      byIndex = problems.filter { it.problem == DraftProblem.INVALID_REMINDER }.mapNotNull { problem ->
+        val index = problem.maybeIndex ?: return@mapNotNull null
+        index to (problem.maybeIssue ?: ReminderIssue("unknown"))
+      }.distinctBy { it.first }.toMap(),
+      maybeTooMany = problems.firstOrNull { it.problem == DraftProblem.TOO_MANY_REMINDERS }?.max,
+    )
+  }
+}

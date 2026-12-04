@@ -19,6 +19,7 @@ mod custom_emoji;
 mod devices;
 mod directory;
 mod e2ee;
+mod email_reminders;
 mod free_busy;
 mod health;
 mod import;
@@ -147,6 +148,7 @@ pub(crate) fn routes() -> OpenApiRouter<AppState> {
     .merge(devices::routes())
     .merge(directory::routes())
     .merge(free_busy::routes())
+    .merge(email_reminders::routes())
     .merge(e2ee::routes())
     .merge(health::routes())
     .merge(import::routes())

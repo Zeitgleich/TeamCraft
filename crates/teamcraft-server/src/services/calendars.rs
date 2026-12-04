@@ -732,7 +732,7 @@ fn is_workspace_member(caller: &AuthenticatedUser) -> bool {
 }
 
 /// A calendar the caller may read and write; one they don't know of is not found.
-async fn usable_calendar(
+pub(crate) async fn usable_calendar(
   state: &AppState,
   caller: &AuthenticatedUser,
   id: CalendarId,

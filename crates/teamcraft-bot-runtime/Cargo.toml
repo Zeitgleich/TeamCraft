@@ -17,10 +17,9 @@ teamcraft-crypto = { path = "../teamcraft-crypto" }
 # The native call driver (WebTransport, DAVE, Opus): the bots are ordinary call participants.
 teamcraft-media = { path = "../teamcraft-media", features = ["native"] }
 teamcraft-proto.workspace = true
-base64.workspace = true
 # The posted texts in German and English, from Fluent files like the app's.
-fluent-bundle = "0.16"
-unic-langid = "0.9"
+teamcraft-ops = { workspace = true, features = ["texts"] }
+base64.workspace = true
 secrecy.workspace = true
 serde.workspace = true
 thiserror.workspace = true

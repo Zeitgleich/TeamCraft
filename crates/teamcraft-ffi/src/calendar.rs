@@ -9,12 +9,13 @@
 use teamcraft_client_api::backend::ChatBackend as _;
 use teamcraft_client_api::calendar::busy::FreeBusyLookup;
 use teamcraft_client_api::calendar::colleagues::{ColleagueChange, ColleaguesQuery};
+use teamcraft_client_api::calendar::reminder_draft::ReminderDraft;
 use teamcraft_client_api::calendar::repeat::{
   RepeatCustom, RepeatPreset, RepeatProblem, custom_rule, preset_rule, repeat_view,
 };
 use teamcraft_client_api::calendar::settings::CalendarSettings;
 use teamcraft_client_api::calendar::view::{
-  CalendarCommand, EntryDraft, EntryKindView, EntryRef, RangeQuery, ReminderView, check_draft,
+  CalendarCommand, EntryDraft, EntryKindView, EntryRef, RangeQuery, ReminderView, check_draft_with,
 };
 
 use teamcraft_proto::UserId;
@@ -157,15 +158,35 @@ impl TeamCraft {
       .await
   }
 
-  /// Checks the editor's fields (`EntryDraft` JSON) as the core will: the problems at their fields
-  /// (`Vec<DraftProblem>` JSON, empty when it saves).
+  /// Checks the editor's fields (`EntryDraft` JSON) as the core will, with the reminder rules of
+  /// the policy and the server: the problems at their fields (`Vec<DraftProblem>` JSON, empty when
+  /// it saves; a reminder row's as `invalid_reminder` with its `index`). `saved_reminders_json`:
+  /// the rows as the entry was opened (`Vec<ReminderDraft>` JSON), so an e-mail reminder it already
+  /// had stays allowed while e-mail is off.
   pub async fn check_calendar_draft(
     &self,
     draft_json: String,
     now_ms: i64,
+    saved_reminders_json: Option<String>,
   ) -> Result<String, TeamCraftError> {
     let draft: EntryDraft = from_json(&draft_json)?;
-    to_json(&check_draft(&draft, now_ms))
+    let maybe_saved: Option<Vec<ReminderDraft>> =
+      saved_reminders_json.as_deref().map(from_json).transpose()?;
+    self
+      .read(move |reads| {
+        let rules = reads.backend()?.calendar_access_rules().reminders;
+        to_json(&check_draft_with(&draft, now_ms, &rules, maybe_saved.as_deref()))
+      })
+      .await
+  }
+
+  /// What the reminder rows may hold (`ReminderRules` JSON, docs/calendar.md §8): how many rows an
+  /// entry may have, whether "E-mail" is offered, and why not when it isn't (`policy_off`,
+  /// `no_mail_server`, `no_address`, or not asked yet). Read again when the calendar mark moves.
+  pub async fn calendar_reminder_rules_json(&self) -> Result<String, TeamCraftError> {
+    self
+      .read(|reads| to_json(&reads.backend()?.calendar_access_rules().reminders))
+      .await
   }
 
   /// A calendar command (`CalendarCommand` JSON): save, delete, check off, retry, calendars,

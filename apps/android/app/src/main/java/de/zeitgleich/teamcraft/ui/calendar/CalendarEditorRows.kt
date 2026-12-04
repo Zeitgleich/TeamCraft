@@ -110,6 +110,7 @@ internal fun EditorRows(
   canChangeKind: Boolean,
   isEnabled: Boolean,
   onMakeMeeting: (Boolean) -> Unit,
+  reminders: ReminderRowsState,
   meeting: MeetingRowsState?,
 ) {
   val defaultName = stringResource(R.string.calendar_default_name)
@@ -184,7 +185,7 @@ internal fun EditorRows(
     modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.l),
   )
   if (form.isTask) DoneRow(form.isDone, isEnabled) { change(form.copy(isDone = it)) }
-  MoreOptions(viewModel, form, calendars, isMeeting, meeting, isEnabled, change)
+  MoreOptions(viewModel, form, calendars, isMeeting, meeting, reminders, isEnabled, change)
 }
 
 /** "Time zone: Europe/Berlin (UTC+01:00)", a quiet line with a choice of another zone for this event (§10.2). */
@@ -665,10 +666,14 @@ private fun MoreOptions(
   calendars: List<CalendarInfo>,
   isMeeting: Boolean,
   meeting: MeetingRowsState?,
+  reminders: ReminderRowsState,
   isEnabled: Boolean,
   change: (EditorForm) -> Unit,
 ) {
   var isOpen by rememberSaveable { mutableStateOf(false) }
+  // A refused save with a reminder row's problem opens the options, so the row can be seen.
+  val hasReminderErrors = !reminders.errors.isValid
+  LaunchedEffect(hasReminderErrors) { if (hasReminderErrors) isOpen = true }
   HorizontalDivider()
   TextButton(onClick = { isOpen = !isOpen }, modifier = Modifier.padding(horizontal = Spacing.s)) {
     Text(stringResource(if (isOpen) R.string.calendar_editor_fewer_options else R.string.calendar_editor_more_options))
@@ -702,17 +707,24 @@ private fun MoreOptions(
       }
     }
     OptionTitle(R.string.calendar_editor_reminders)
-    val isDayBased = form.isAllDay || (form.isTask && !form.hasDueTime)
-    val words = reminderWords()
-    FlowRow(Modifier.padding(horizontal = Spacing.l), horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-      ((if (isDayBased) DAY_REMINDERS else TIMED_REMINDERS) + form.reminderMinutes).distinct().sorted().forEach { minutes ->
-        FilterChip(
-          selected = minutes in form.reminderMinutes,
-          onClick = { change(form.copy(reminderMinutes = if (minutes in form.reminderMinutes) form.reminderMinutes - minutes else form.reminderMinutes + minutes)) },
-          label = { Text(reminderLabel(minutes, isDayBased, words)) },
-          enabled = isEnabled,
-        )
-      }
+    ReminderRowsEditor(
+      rows = form.reminders,
+      isDayBased = form.isDayBased,
+      rules = reminders.rules,
+      errors = reminders.errors,
+      maybeSavedRows = form.maybeSavedReminders,
+      focusRequest = reminders.focusRequest,
+      isEnabled = isEnabled,
+      modifier = Modifier.padding(horizontal = Spacing.l),
+      onChange = { change(form.copy(reminders = it)) },
+    )
+    if (reminders.isEncrypted && form.reminders.any { it.isEmail }) {
+      Text(
+        stringResource(R.string.calendar_reminder_email_not_e2ee),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(horizontal = Spacing.l),
+      )
     }
     if (form.isTask) {
       OptionTitle(R.string.calendar_editor_priority)
@@ -740,18 +752,4 @@ private fun MoreOptions(
 @Composable
 private fun OptionTitle(text: Int) {
   Text(stringResource(text), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(horizontal = Spacing.l))
-}
-
-@Composable
-internal fun reminderWords(): ReminderWords {
-  val context = LocalContext.current
-  val resources = context.resources
-  val timeFormat = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT)
-  return ReminderWords(
-    atStart = stringResource(R.string.calendar_reminder_at_start),
-    minutesBefore = { resources.getQuantityString(R.plurals.calendar_reminder_minutes, it, it) },
-    hoursBefore = { resources.getQuantityString(R.plurals.calendar_reminder_hours, it, it) },
-    daysBefore = { resources.getQuantityString(R.plurals.calendar_reminder_days, it, it) },
-    dayBefore = { days, time -> resources.getQuantityString(R.plurals.calendar_reminder_day_before, days, days, timeFormat.format(time)) },
-  )
 }

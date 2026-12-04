@@ -11,12 +11,11 @@
 
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
-use teamcraft_proto::{
-  MeetingInvitationResponse, MeetingResponse, MeetingStatus, RsvpStatus, is_brand_hex_color,
-};
+use teamcraft_proto::{MeetingInvitationResponse, MeetingResponse, MeetingStatus, RsvpStatus};
 use thiserror::Error;
 
 use super::ical::{Component, Property, escape_text};
+use super::mail_html::{DOCUMENT_END, SEPARATOR, document_start, escape_html, link, link_color, paragraph};
 use super::time::{format_date_time, named};
 use super::vtimezone::vtimezone;
 
@@ -26,14 +25,8 @@ const PRODUCT_ID: &str = "-//TeamCraft//Meetings//EN";
 pub const INVITATION_FILE_NAME: &str = "invite.ics";
 /// The media type of the attached invitation, without the method.
 pub const INVITATION_MEDIA_TYPE: &str = "text/calendar";
-/// Links in the HTML body when the brand names no colour of its own.
-const DEFAULT_LINK_COLOR: &str = "#005dfc";
-/// The separator lines of the plain body.
-const SEPARATOR: &str = "________________________________________________________________________________";
 /// The reminder an invitation asks the invitee's calendar for.
 const REMINDER_MINUTES: i64 = 15;
-/// Font stack of the HTML body: the system fonts every mail program has.
-const FONT_STACK: &str = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif";
 
 /// The iMIP method (RFC 5546) of an invitation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -272,15 +265,8 @@ impl MeetingInvitation {
   /// Outlook, Gmail and Apple Mail show alike, in light and dark; no images, nothing loaded from
   /// elsewhere, no tracking. Every text from people is escaped.
   pub fn html_body(&self, maybe_intro: Option<&str>) -> String {
-    let link_color = self
-      .maybe_link_color
-      .as_deref()
-      .filter(|color| is_brand_hex_color(color))
-      .unwrap_or(DEFAULT_LINK_COLOR);
-    let mut out = format!(
-      "<!DOCTYPE html>\n<html lang=\"{}\"><head><meta charset=\"utf-8\"><meta name=\"color-scheme\" content=\"light dark\"></head>\n<body style=\"font-family:{FONT_STACK};font-size:14px;line-height:1.45\">\n",
-      escape_html(&self.texts.language)
-    );
+    let link_color = link_color(self.maybe_link_color.as_deref());
+    let mut out = document_start(&self.texts.language);
     if let Some(intro) = maybe_intro.map(str::trim_end).filter(|text| !text.is_empty()) {
       out.push_str(&format!("<p>{}</p>\n", paragraph(intro)));
     }
@@ -318,7 +304,7 @@ impl MeetingInvitation {
       ));
     }
     out.push_str(&format!(
-      "<div style=\"color:#8a8a8a;margin-top:16px\">{SEPARATOR}</div>\n</div>\n</body></html>\n"
+      "<div style=\"color:#8a8a8a;margin-top:16px\">{SEPARATOR}</div>\n</div>\n{DOCUMENT_END}"
     ));
     out
   }
@@ -526,39 +512,6 @@ fn utc_text(instant: Timestamp) -> String {
 /// that would end the line are dropped.
 fn plain_value(value: &str) -> String {
   value.chars().filter(|c| !c.is_control()).collect()
-}
-
-/// A link for the HTML body; a value that isn't an http(s) URL stays text.
-fn link(url: &str, text: &str, color: &str, style: &str) -> String {
-  let is_web = url.starts_with("https://") || url.starts_with("http://");
-  if !is_web {
-    return escape_html(text);
-  }
-  format!(
-    "<a href=\"{}\" style=\"color:{color};text-decoration:underline;{style}\">{}</a>",
-    escape_html(url),
-    escape_html(text)
-  )
-}
-
-/// Text as an HTML paragraph's content: escaped, line breaks kept.
-fn paragraph(text: &str) -> String {
-  escape_html(text).replace("\r\n", "\n").replace('\n', "<br>\n")
-}
-
-fn escape_html(text: &str) -> String {
-  let mut out = String::with_capacity(text.len());
-  for character in text.chars() {
-    match character {
-      '&' => out.push_str("&amp;"),
-      '<' => out.push_str("&lt;"),
-      '>' => out.push_str("&gt;"),
-      '"' => out.push_str("&quot;"),
-      '\'' => out.push_str("&#39;"),
-      other => out.push(other),
-    }
-  }
-  out
 }
 
 #[cfg(test)]

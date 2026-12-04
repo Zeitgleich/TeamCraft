@@ -87,6 +87,18 @@ pub enum ApiError {
   /// (docs/calendar.md §5.1, §7.2).
   #[error("forbidden by the workspace policy: {0}")]
   CaldavNotAllowed(String),
+  /// The signed workspace policy turned e-mail reminders off (docs/calendar.md §8.2).
+  #[error("e-mail reminders are turned off in this workspace")]
+  EmailRemindersOff,
+  /// No mail server can send this user mail.
+  #[error("this server can't send e-mail reminders")]
+  EmailRemindersUnavailable,
+  /// The account has no e-mail address.
+  #[error("the account has no e-mail address")]
+  EmailRemindersNoAddress,
+  /// The user waits for as many e-mail reminders as the server allows.
+  #[error("at most {max} e-mail reminders waiting")]
+  EmailReminderLimit { max: u32 },
   /// Compare-and-swap on a versioned object failed.
   #[error("the stored version is {current_version}, not the expected one")]
   VersionConflict { current_version: u64 },
@@ -470,6 +482,7 @@ impl ApiError {
       Self::Auth(AuthError::NoTeamcraftRole | AuthError::AccountDeactivated)
       | Self::Forbidden(_)
       | Self::CaldavNotAllowed(_)
+      | Self::EmailRemindersOff
       | Self::ScheduledMessagesDisabled
       | Self::GuestDmNotAllowed
       | Self::ImportNotAllowed
@@ -494,6 +507,8 @@ impl ApiError {
       | Self::CalendarLimit { .. }
       | Self::CalendarArchived
       | Self::CalendarIsDefault
+      | Self::EmailRemindersNoAddress
+      | Self::EmailReminderLimit { .. }
       | Self::AdminJoinRequestTooSoon
       | Self::CallDeviceLimit { .. }
       | Self::CannotDeleteSelf
@@ -515,9 +530,10 @@ impl ApiError {
       | Self::InviteAlreadyOpen => StatusCode::CONFLICT,
       Self::PayloadTooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
       Self::RateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
-      Self::Unavailable(_) | Self::Busy { .. } | Self::DependencyDown { .. } => {
-        StatusCode::SERVICE_UNAVAILABLE
-      },
+      Self::Unavailable(_)
+      | Self::EmailRemindersUnavailable
+      | Self::Busy { .. }
+      | Self::DependencyDown { .. } => StatusCode::SERVICE_UNAVAILABLE,
       Self::Database(error) if error.is_transient() => StatusCode::SERVICE_UNAVAILABLE,
       Self::ShareUnavailable | Self::CalendarSyncTokenExpired => StatusCode::GONE,
       Self::LocalAccountsDisabled => StatusCode::FORBIDDEN,
@@ -581,6 +597,10 @@ impl ApiError {
       Self::CalendarLimit { .. } => ErrorCode::CalendarLimit,
       Self::CalendarArchived => ErrorCode::CalendarArchived,
       Self::CalendarIsDefault => ErrorCode::CalendarIsDefault,
+      Self::EmailRemindersOff => ErrorCode::EmailRemindersOff,
+      Self::EmailRemindersUnavailable => ErrorCode::EmailRemindersUnavailable,
+      Self::EmailRemindersNoAddress => ErrorCode::EmailRemindersNoAddress,
+      Self::EmailReminderLimit { .. } => ErrorCode::EmailReminderLimit,
       Self::ScheduledMessageLimit { .. } => ErrorCode::ScheduledMessageLimit,
       Self::ScheduledTimeInvalid(_) => ErrorCode::ScheduledTimeInvalid,
       Self::EpochConflict { .. } => ErrorCode::EpochConflict,
@@ -1131,6 +1151,26 @@ mod tests {
         ApiError::CaldavNotAllowed("x".into()),
         StatusCode::FORBIDDEN,
         ErrorCode::CaldavNotAllowed,
+      ),
+      (
+        ApiError::EmailRemindersOff,
+        StatusCode::FORBIDDEN,
+        ErrorCode::EmailRemindersOff,
+      ),
+      (
+        ApiError::EmailRemindersUnavailable,
+        StatusCode::SERVICE_UNAVAILABLE,
+        ErrorCode::EmailRemindersUnavailable,
+      ),
+      (
+        ApiError::EmailRemindersNoAddress,
+        StatusCode::CONFLICT,
+        ErrorCode::EmailRemindersNoAddress,
+      ),
+      (
+        ApiError::EmailReminderLimit { max: 1000 },
+        StatusCode::CONFLICT,
+        ErrorCode::EmailReminderLimit,
       ),
       (
         ApiError::calendar_access_not_found(),

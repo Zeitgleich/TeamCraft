@@ -23,8 +23,11 @@ extension AppModel {
 
   /// The occurrences from `fromMs` to `toMs` in `zone`, laid out as `layout`.
   func calendarRange(fromMs: Int64, toMs: Int64, zone: String, layout: RangeLayout) async -> CalendarRange? {
+    // The app's language goes along: e-mail reminders are written in it (§8.2).
+    let language = Bundle.main.preferredLocalizations.first ?? "en"
     let query = JSONValue.object([
-      "from_ms": .int(Int64(fromMs)), "to_ms": .int(Int64(toMs)), "zone": .string(zone), "layout": layout.json,
+      "from_ms": .int(Int64(fromMs)), "to_ms": .int(Int64(toMs)), "zone": .string(zone), "language": .string(language),
+      "layout": layout.json,
     ])
     guard let json = try? await core().calendarRangeJson(queryJson: query.text) else { return nil }
     return CalendarJSON.decode(CalendarRange.self, from: json)
@@ -60,12 +63,25 @@ extension AppModel {
   }
 
   /// The core's checks of a draft, at their fields (forms.md); nil when it couldn't check.
-  func checkCalendarDraft(_ draft: EntryDraft) async -> [DraftProblem]? {
+  /// `maybeSavedReminders`: the rows as the entry was opened (nil for a new one), so an e-mail
+  /// reminder it had stays allowed while e-mail is off.
+  func checkCalendarDraft(_ draft: EntryDraft, savedReminders maybeSavedReminders: [ReminderDraft]?) async
+    -> [DraftProblem]?
+  {
     let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-    guard let json = try? await core().checkCalendarDraft(draftJson: CalendarJSON.encode(draft), nowMs: nowMs) else {
-      return nil
-    }
+    let maybeSavedJson = maybeSavedReminders.map { CalendarJSON.encode($0) }
+    guard
+      let json = try? await core().checkCalendarDraft(
+        draftJson: CalendarJSON.encode(draft), nowMs: nowMs, savedRemindersJson: maybeSavedJson)
+    else { return nil }
     return CalendarJSON.decode([DraftProblem].self, from: json)
+  }
+
+  /// What reminder rows may hold (§8): read with the other calendar reads, again when the calendar
+  /// mark moves.
+  func calendarReminderRules() async -> ReminderRules? {
+    guard let json = try? await core().calendarReminderRulesJson() else { return nil }
+    return CalendarJSON.decode(ReminderRules.self, from: json)
   }
 
   /// Queues a command built by `CalendarCommand`; false when the core didn't take it (signed out,
@@ -124,10 +140,32 @@ struct CalendarSettings: Equatable {
   var workEndMinute: Int { hours?["end_minute"]?.maybeInt ?? 18 * 60 }
   var defaultLengthMinutes: Int { fields["default_length_minutes"]?.maybeInt ?? 30 }
 
-  /// Nil: new events get no reminder. Ten minutes while nothing is stored (§10.4).
+  /// The older single default (minutes before; nil: none), read where no rows are stored. Ten
+  /// minutes while nothing is stored (§10.4).
   var maybeDefaultReminderMinutes: Int? {
     guard let value = fields["default_reminder_minutes"] else { return 10 }
     return value.maybeInt
+  }
+
+  /// Reminder rows of new timed events and tasks with a due time (§10.4); the older minute value
+  /// without them.
+  var defaultTimedReminders: [ReminderDraft] {
+    reminderRows("default_timed_reminders") ?? (maybeDefaultReminderMinutes.map { [ReminderDraft.appBefore(minutes: $0)] } ?? [])
+  }
+
+  /// Reminder rows of new all-day events and tasks due on a day; none by default.
+  var defaultAllDayReminders: [ReminderDraft] { reminderRows("default_all_day_reminders") ?? [] }
+
+  /// Sets the timed rows, and the older single minute value to the first app row before the start,
+  /// for older apps (the core's `set_default_timed_reminders`).
+  func withDefaultTimedReminders(_ rows: [ReminderDraft]) -> CalendarSettings {
+    let maybeMinutes = rows.first { $0.channel == ReminderDraft.app && $0.timing.isBefore }?.timing.maybeMinutesBefore
+    return with("default_timed_reminders", Self.rowsJson(rows))
+      .with("default_reminder_minutes", maybeMinutes.map { JSONValue.int(Int64($0)) } ?? JSONValue.null)
+  }
+
+  func withDefaultAllDayReminders(_ rows: [ReminderDraft]) -> CalendarSettings {
+    with("default_all_day_reminders", Self.rowsJson(rows))
   }
 
   /// The chosen first day (`mon`), or nil for the language's.
@@ -195,6 +233,15 @@ struct CalendarSettings: Equatable {
 
   private var hours: [String: JSONValue]? { fields["working_hours"]?.maybeObject }
 
+  private func reminderRows(_ key: String) -> [ReminderDraft]? {
+    guard let value = fields[key], case .array = value else { return nil }
+    return CalendarJSON.decode([ReminderDraft].self, from: value.text)
+  }
+
+  private static func rowsJson(_ rows: [ReminderDraft]) -> JSONValue {
+    JSONValue.parse(CalendarJSON.encode(rows)) ?? .array([])
+  }
+
   private func look(_ calendarId: String) -> [String: JSONValue]? {
     fields["calendars"]?.maybeObject?[calendarId]?.maybeObject
   }
@@ -234,7 +281,7 @@ enum CalendarCommand: Equatable {
   case setProtection(calendarId: String, isReadable: Bool, maybeSharedName: String? = nil)
   case setSettings(CalendarSettings)
   /// The user's own reminders of an entry (a team calendar's: account data, not the shared entry).
-  case setEntryReminders(EntryRef, minutes: [Int])
+  case setEntryReminders(EntryRef, reminders: [ReminderDraft])
   case handleReminder(EntryRef, occurrenceStartsAtMs: Int64, action: ReminderAction)
   case dismissChangeNotice(id: UInt64)
   case dismissConflict(id: UInt64)
@@ -267,10 +314,10 @@ enum CalendarCommand: Equatable {
       if let sharedName = maybeSharedName { fields["shared_name"] = .string(sharedName) }
     case .setSettings(let settings):
       fields = ["command": .string("set_settings"), "settings": settings.json]
-    case .setEntryReminders(let entry, let minutes):
+    case .setEntryReminders(let entry, let reminders):
       fields = [
         "command": .string("set_entry_reminders"), "entry": Self.value(entry),
-        "minutes": .array(minutes.map { .int(Int64($0)) }),
+        "reminders": JSONValue.parse(CalendarJSON.encode(reminders)) ?? .array([]),
       ]
     case .handleReminder(let entry, let startsAtMs, let action):
       fields = [

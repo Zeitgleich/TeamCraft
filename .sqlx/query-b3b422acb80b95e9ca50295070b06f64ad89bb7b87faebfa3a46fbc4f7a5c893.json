@@ -1,0 +1,121 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE calendar_email_reminders r\n         SET next_attempt_at = $1 + make_interval(secs => $2), attempts = r.attempts + 1\n         FROM (SELECT user_id, calendar_id, event_id, reminder_key FROM calendar_email_reminders\n               WHERE state = 'pending' AND next_attempt_at <= $1\n               ORDER BY next_attempt_at\n               LIMIT $3\n               FOR UPDATE SKIP LOCKED) due\n         WHERE r.user_id = due.user_id AND r.calendar_id = due.calendar_id\n           AND r.event_id = due.event_id AND r.reminder_key = due.reminder_key\n         RETURNING r.user_id, r.calendar_id, r.event_id, r.reminder_key, r.fire_at, r.ends_at,\n                   r.content::text AS \"content!\", r.attempts, r.next_attempt_at",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "calendar_email_reminders",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "calendar_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "calendar_email_reminders",
+            "name": "calendar_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "event_id",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "calendar_email_reminders",
+            "name": "event_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "reminder_key",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "calendar_email_reminders",
+            "name": "reminder_key"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "fire_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "calendar_email_reminders",
+            "name": "fire_at"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "ends_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "calendar_email_reminders",
+            "name": "ends_at"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "content!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "attempts",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "calendar_email_reminders",
+            "name": "attempts"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "next_attempt_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "calendar_email_reminders",
+            "name": "next_attempt_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Float8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      null,
+      false,
+      false
+    ]
+  },
+  "hash": "b3b422acb80b95e9ca50295070b06f64ad89bb7b87faebfa3a46fbc4f7a5c893"
+}

@@ -291,6 +291,22 @@ pub(crate) fn space_of_meeting_chat(
   )
 }
 
+/// The members' join links of the meetings this device holds, for e-mail reminders
+/// (docs/calendar.md §8.2).
+pub(crate) fn meeting_join_urls(
+  store: &impl LocalStore,
+) -> Result<std::collections::BTreeMap<teamcraft_proto::MeetingId, String>, CoreError> {
+  let held: HeldMeetings = records::get_json(store, Table::SyncState, MEETINGS_KEY)?.unwrap_or_default();
+  Ok(
+    held
+      .meetings
+      .into_iter()
+      .filter(|meeting| !meeting.join_url.is_empty())
+      .map(|meeting| (meeting.id, meeting.join_url))
+      .collect(),
+  )
+}
+
 /// Whether `conversation` is the chat of a space-wide meeting still to come at `now_ms`, as the
 /// meetings this device holds say: its leftovers are taken out like a members group's
 /// (docs/calendar.md §6.5).
@@ -415,7 +431,7 @@ fn kept_draft(meeting: &MeetingResponse, answer: MeetingAnswer) -> EntryDraft {
       ShowAsView::Busy
     },
     // The meeting's own server push reminds (docs/calendar.md §8).
-    reminder_minutes: Vec::new(),
+    reminders: Vec::new(),
     maybe_rule,
     maybe_meeting: Some(meeting.id),
   }

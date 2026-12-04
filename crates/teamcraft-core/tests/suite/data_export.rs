@@ -164,7 +164,7 @@ async fn every_calendar_goes_in_as_one_icalendar_file() {
     is_done: false,
     assignees: Vec::new(),
     show_as: teamcraft_client_api::calendar::view::ShowAsView::Busy,
-    reminder_minutes: Vec::new(),
+    reminders: Vec::new(),
     maybe_rule: None,
     maybe_meeting: None,
   };

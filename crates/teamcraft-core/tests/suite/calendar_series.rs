@@ -133,7 +133,8 @@ async fn an_entry_linked_to_a_meeting_gets_no_own_reminder() {
   };
   let mut single = standup("Review");
   single.maybe_rule = None;
-  single.reminder_minutes = vec![10];
+  single.reminders =
+    vec![teamcraft_client_api::calendar::reminder_draft::ReminderDraft::app_before_minutes(10)];
   alice
     .client
     .save_calendar_entry(&entry, EditScope::Series, &single)
@@ -184,7 +185,7 @@ fn standup(title: &str) -> EntryDraft {
     is_done: false,
     assignees: Vec::new(),
     show_as: ShowAsView::Busy,
-    reminder_minutes: Vec::new(),
+    reminders: Vec::new(),
     maybe_rule: Some("FREQ=WEEKLY;COUNT=6".into()),
     maybe_meeting: None,
   }
@@ -210,6 +211,7 @@ fn range(backend: &CoreChatBackend<Arc<MemoryStore>>) -> CalendarRange {
     from_ms: ms("2027-02-01T00:00:00Z"),
     to_ms: ms("2027-06-01T00:00:00Z"),
     maybe_zone: Some("Europe/Berlin".into()),
+    maybe_language: None,
     layout: RangeLayout::Agenda,
     calendars: Vec::new(),
   })

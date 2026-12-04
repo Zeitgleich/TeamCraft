@@ -19,6 +19,7 @@ import uniffi.teamcraft_ffi.calendarCustomRule
 import uniffi.teamcraft_ffi.calendarPresetRule
 import uniffi.teamcraft_ffi.calendarRepeatJson
 import uniffi.teamcraft_ffi.calendarWeekStart
+import java.util.Locale
 
 /**
  * The calendar of the core (docs/calendar.md §10, calendar.rs of teamcraft-ffi), decoded. Reads
@@ -38,6 +39,8 @@ class CalendarClient(private val core: suspend () -> TeamCraft) {
       put("from_ms", fromMs)
       put("to_ms", toMs)
       put("zone", zone)
+      // The language e-mail reminders are written in (§8.2).
+      put("language", Locale.getDefault().toLanguageTag())
       put("layout", layout)
     }
     return WireJson.decodeFromString(CalendarRange.serializer(), core().calendarRangeJson(query.toString()))
@@ -71,9 +74,18 @@ class CalendarClient(private val core: suspend () -> TeamCraft) {
   suspend fun changeNotices(): List<CalendarChangeNotice> =
     WireJson.decodeFromString(ListSerializer(CalendarChangeNotice.serializer()), core().calendarChangeNoticesJson())
 
-  /** The core's checks of a draft, at their fields (forms.md). */
-  suspend fun check(draft: EntryDraft, nowMs: Long): List<DraftProblem> =
-    WireJson.decodeFromString(ListSerializer(DraftProblem.serializer()), core().checkCalendarDraft(WireJson.encodeToString(EntryDraft.serializer(), draft), nowMs))
+  /**
+   * The core's checks of a draft, at their fields (forms.md). [maybeSavedReminders]: the rows as the
+   * entry was opened (`null` for a new one), so an e-mail reminder it had stays allowed while e-mail is off.
+   */
+  suspend fun check(draft: EntryDraft, nowMs: Long, maybeSavedReminders: List<ReminderDraft>?): List<DraftProblem> {
+    val saved = maybeSavedReminders?.let { WireJson.encodeToString(ListSerializer(ReminderDraft.serializer()), it) }
+    val json = core().checkCalendarDraft(WireJson.encodeToString(EntryDraft.serializer(), draft), nowMs, saved)
+    return WireJson.decodeFromString(ListSerializer(DraftProblem.serializer()), json)
+  }
+
+  /** What reminder rows may hold (§8): read with the other calendar reads, again when the calendar mark moves. */
+  suspend fun reminderRules(): ReminderRules = WireJson.decodeFromString(ReminderRules.serializer(), core().calendarReminderRulesJson())
 
   /** Queues a command built by [CalendarCommands]. */
   suspend fun command(command: JsonObject) = core().calendarCommand(command.toString())
@@ -90,12 +102,27 @@ class CalendarSettings(val json: JsonObject) {
   val workEndMinute: Int get() = hours()?.get("end_minute")?.jsonPrimitive?.intOrNull ?: 18 * 60
   val defaultLengthMinutes: Int get() = json["default_length_minutes"]?.jsonPrimitive?.intOrNull ?: 30
 
-  /** `null`: new events get no reminder. */
-  val maybeDefaultReminderMinutes: Int? get() = when (val value = json["default_reminder_minutes"]) {
+  /** The older single default (minutes before; `null`: none), read where no rows are stored. */
+  private val maybeDefaultReminderMinutes: Int? get() = when (val value = json["default_reminder_minutes"]) {
     null -> 10
     is JsonNull -> null
     else -> value.jsonPrimitive.intOrNull
   }
+
+  /** Reminder rows of new timed events and tasks with a due time (§10.4); the older minute value without them. */
+  val defaultTimedReminders: List<ReminderDraft> get() =
+    reminderRows("default_timed_reminders") ?: listOfNotNull(maybeDefaultReminderMinutes?.let(ReminderDraft::appBeforeMinutes))
+
+  /** Reminder rows of new all-day events and tasks due on a day; none by default. */
+  val defaultAllDayReminders: List<ReminderDraft> get() = reminderRows("default_all_day_reminders").orEmpty()
+
+  /** Sets the timed rows, and the older single minute value to the first app row before the start, for older apps. */
+  fun withDefaultTimedReminders(rows: List<ReminderDraft>): CalendarSettings {
+    val maybeMinutes = rows.firstOrNull { it.channel == ReminderDraft.CHANNEL_APP && it.timing.isBefore }?.timing?.maybeMinutesBefore
+    return with("default_timed_reminders", rowsJson(rows)).with("default_reminder_minutes", maybeMinutes?.let(::JsonPrimitive) ?: JsonNull)
+  }
+
+  fun withDefaultAllDayReminders(rows: List<ReminderDraft>) = with("default_all_day_reminders", rowsJson(rows))
 
   /** The chosen first day ("mon"), or `null` for the language's. */
   val maybeFirstDay: String? get() = json["first_day_of_week"]?.jsonObject?.takeIf { it["kind"]?.jsonPrimitive?.content == "day" }?.get("day")?.jsonPrimitive?.content
@@ -143,6 +170,11 @@ class CalendarSettings(val json: JsonObject) {
     WireJson.decodeFromString(RepeatRuleAnswer.serializer(), calendarPresetRule(JsonPrimitive(preset).toString(), json.toString()))
 
   private fun hours(): JsonObject? = json["working_hours"] as? JsonObject
+
+  private fun reminderRows(key: String): List<ReminderDraft>? =
+    (json[key] as? JsonArray)?.let { runCatching { WireJson.decodeFromJsonElement(ListSerializer(ReminderDraft.serializer()), it) }.getOrNull() }
+
+  private fun rowsJson(rows: List<ReminderDraft>): JsonElement = WireJson.encodeToJsonElement(ListSerializer(ReminderDraft.serializer()), rows)
 
   private fun look(calendarId: String): JsonObject? = (json["calendars"] as? JsonObject)?.get(calendarId) as? JsonObject
 }
@@ -200,9 +232,9 @@ object CalendarCommands {
   }
 
   /** The user's own reminders of an entry (on a team calendar: account data, not the shared entry). */
-  fun setEntryReminders(entry: EntryRef, minutes: List<Int>) = command("set_entry_reminders") {
+  fun setEntryReminders(entry: EntryRef, reminders: List<ReminderDraft>) = command("set_entry_reminders") {
     put("entry", entryJson(entry))
-    put("minutes", JsonArray(minutes.map(::JsonPrimitive)))
+    put("reminders", WireJson.encodeToJsonElement(ListSerializer(ReminderDraft.serializer()), reminders))
   }
 
   fun dismissChangeNotice(id: Long) = command("dismiss_change_notice") { put("id", id) }

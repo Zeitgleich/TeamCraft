@@ -459,6 +459,21 @@ impl<A: ServerApi> ServerApi for ReadOnlyApi<A> {
     self.refused("put_busy_records")
   }
 
+  fn email_reminder_availability(
+    &self,
+  ) -> impl Future<Output = Result<teamcraft_proto::EmailReminderAvailabilityResponse, ApiError>> {
+    self.inner.email_reminder_availability()
+  }
+
+  fn put_email_reminders(
+    &self,
+    _calendar: teamcraft_proto::CalendarId,
+    _event: teamcraft_proto::CalendarEventId,
+    _request: &teamcraft_proto::PutEmailRemindersRequest,
+  ) -> impl Future<Output = Result<teamcraft_proto::PutEmailRemindersResponse, ApiError>> {
+    self.refused("put_email_reminders")
+  }
+
   fn free_busy(
     &self,
     query: &teamcraft_proto::FreeBusyQuery,

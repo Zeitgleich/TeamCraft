@@ -37,6 +37,8 @@ final class CalendarStore {
   private(set) var maybeSettings: CalendarSettings?
   private(set) var conflicts: [ConflictNotice] = []
   private(set) var spaceNames: [String: String] = [:]
+  /// What reminder rows may hold (§8): rows per entry, whether "E-mail" is offered.
+  private(set) var reminderRules = ReminderRules()
   /// The calendar mark of the last read; the range reads wait on it.
   private(set) var mark: UInt64 = 0
   private(set) var hasRead = false
@@ -53,6 +55,7 @@ final class CalendarStore {
     if let read = await model.calendars() { calendars = read }
     if let read = await model.calendarSettings() { maybeSettings = read }
     conflicts = await model.calendarConflicts()
+    if let read = await model.calendarReminderRules() { reminderRules = read }
     if spaceNames.isEmpty, let snapshot = await model.browseSnapshot() {
       spaceNames = Dictionary(
         (snapshot.spaces ?? []).map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })

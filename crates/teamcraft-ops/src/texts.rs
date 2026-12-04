@@ -1,5 +1,5 @@
-//! The texts a bot posts, in German or English (English for everything else), from Fluent files
-//! like the app's (`i18n/*.ftl` of each bot).
+//! Texts in German or English (English for everything else) from Fluent files like the app's: what
+//! a bot posts (`i18n/*.ftl` of each bot) and the mails the server writes itself.
 
 use fluent_bundle::{FluentArgs, FluentBundle, FluentResource, FluentValue};
 use tracing::warn;
@@ -11,7 +11,7 @@ pub struct Texts {
   fallback: FluentBundle<FluentResource>,
 }
 
-/// A bot's translations: English, the source language and the fallback, and German.
+/// The translations of one program: English, the source language and the fallback, and German.
 pub struct TextSources {
   pub en: &'static str,
   pub de: &'static str,

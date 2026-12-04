@@ -1,19 +1,21 @@
 //! The calendar's personal settings (docs/calendar.md §10.4) in Preferences: work days, working
-//! hours, the first day of the week, the length and reminder of new events and a second time
+//! hours, the first day of the week, the length and default reminders of new events and a second time
 //! zone. They are the user's synced settings (account data, e2ee.md §6.4): every device shows the
 //! same, the server learns none of them.
 
 use leptos::prelude::*;
+use teamcraft_client_api::calendar::reminder_draft::{ReminderDraft, ReminderRules, check_reminders};
 use teamcraft_client_api::calendar::rrule::{weekday_from_proto, weekday_to_proto};
-use teamcraft_client_api::calendar::screen::{TIMED_REMINDERS, week_days};
+use teamcraft_client_api::calendar::screen::week_days;
 use teamcraft_client_api::calendar::settings::{CalendarSettings, FirstDayOfWeek, WorkingHours};
 use teamcraft_client_api::calendar::time::ZoneName;
 use teamcraft_client_api::calendar::view::CalendarCommand;
 use teamcraft_proto::Weekday as WeekdayProto;
 
-use crate::components::calendar_editor::{length_text, reminder_text, weekday_short_key};
+use crate::components::calendar_editor::{length_text, weekday_short_key};
+use crate::components::calendar_reminder_rows::{ReminderRows, reminder_errors};
 use crate::components::settings_rows::{SelectRow, SettingRow, SettingsCard};
-use crate::form_errors::error_id;
+use crate::form_errors::{FormErrors, error_id};
 use crate::i18n::use_i18n;
 use crate::state::use_app_state;
 
@@ -165,27 +167,9 @@ pub fn CalendarSettingsCard() -> impl IntoView {
           }}
         </select>
       </SettingRow>
-      <SettingRow label="settings-calendar-reminder">
-        <select
-          class="input set-select"
-          aria-label=move || i18n.t("settings-calendar-reminder")
-          on:change=move |ev| {
-            let maybe_minutes = event_target_value(&ev).parse::<u32>().ok();
-            save(Box::new(move |settings| settings.maybe_default_reminder_minutes = maybe_minutes));
-          }
-        >
-          <option value="none" selected=move || settings.with(|settings| settings.maybe_default_reminder_minutes.is_none())>
-            {move || i18n.t("settings-calendar-reminder-none")}
-          </option>
-          {TIMED_REMINDERS
-            .into_iter()
-            .map(|minutes| view! {
-              <option value=minutes.to_string() selected=move || settings.with(|settings| settings.maybe_default_reminder_minutes == Some(minutes))>
-                {move || reminder_text(i18n, minutes, false)}
-              </option>
-            })
-            .collect_view()}
-        </select>
+      <SettingRow label="settings-calendar-reminders" hint="settings-calendar-reminders-hint" is_stacked=true>
+        <DefaultReminders is_all_day=false />
+        <DefaultReminders is_all_day=true />
       </SettingRow>
       <SettingRow label="settings-calendar-second-zone" hint="settings-calendar-second-zone-hint">
         <form class="field-row" on:submit=move |ev| {
@@ -246,5 +230,75 @@ mod tests {
     for slug in ["locale", "monday", "sunday", "saturday"] {
       assert_eq!(first_day_slug(&first_day_from_slug(slug)), slug);
     }
+  }
+}
+
+/// "Default reminders" of new timed events, or of new all-day events and tasks (§10.4): the
+/// editor's rows. The rows are this card's while the user types; a set the core takes is saved
+/// at once, one it refuses stays here with its errors at their rows.
+#[component]
+fn DefaultReminders(is_all_day: bool) -> impl IntoView {
+  let state = use_app_state();
+  let i18n = use_i18n();
+  let errors = FormErrors::new();
+  let id_prefix = if is_all_day {
+    "settings-reminder-all-day"
+  } else {
+    "settings-reminder-timed"
+  };
+  let saved = move || {
+    let settings = state.read(|backend| backend.personal_calendar_settings());
+    if is_all_day {
+      settings.default_all_day_reminders()
+    } else {
+      settings.default_timed_reminders()
+    }
+  };
+  let rows = RwSignal::new(untrack(saved));
+  let rules = Memo::new(move |_| state.read(|backend| backend.calendar_access_rules().reminders));
+  let on_change = Callback::new(move |next: Vec<ReminderDraft>| {
+    untrack(|| {
+      rows.set(next.clone());
+      let current_rules: ReminderRules = rules.get_untracked();
+      let (problems, is_too_many) = check_reminders(&next, &current_rules, None);
+      let as_draft: Vec<_> = problems
+        .into_iter()
+        .map(
+          |(index, issue)| teamcraft_client_api::calendar::view::DraftProblem::InvalidReminder {
+            index: u32::try_from(index).unwrap_or(u32::MAX),
+            issue,
+          },
+        )
+        .chain(is_too_many.then_some(
+          teamcraft_client_api::calendar::view::DraftProblem::TooManyReminders {
+            max: current_rules.max_per_entry,
+          },
+        ))
+        .collect();
+      let found = reminder_errors(i18n, &as_draft, &current_rules, id_prefix);
+      if !found.is_empty() {
+        errors.show(found);
+        return;
+      }
+      errors.clear();
+      let mut settings = state.read(|backend| backend.personal_calendar_settings());
+      if is_all_day {
+        settings.default_all_day_reminders = next;
+      } else {
+        settings.set_default_timed_reminders(next);
+      }
+      state.write(|backend| backend.calendar_command(CalendarCommand::SetSettings { settings }));
+    });
+  });
+  let heading = if is_all_day {
+    "settings-calendar-reminders-all-day"
+  } else {
+    "settings-calendar-reminders-timed"
+  };
+  view! {
+    <fieldset class="field set-reminders" id=id_prefix>
+      <legend>{move || i18n.t(heading)}</legend>
+      <ReminderRows rows=rows on_change=on_change is_day_based=Signal::derive(move || is_all_day) rules=rules errors=errors id_prefix=id_prefix />
+    </fieldset>
   }
 }

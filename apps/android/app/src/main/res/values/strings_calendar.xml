@@ -182,8 +182,6 @@
   <string name="calendar_reminder_dismiss">Dismiss</string>
   <string name="calendar_reminder_snooze_15">Snooze 15 min</string>
   <string name="calendar_reminder_snooze_start">Remind at start</string>
-  <string name="calendar_reminder_at_start">At start</string>
-  <string name="calendar_reminder_none">None</string>
   <string name="calendar_settings_title">Calendar</string>
   <string name="calendar_settings_summary">Work days, hours, week start, defaults</string>
   <string name="calendar_settings_work">Work</string>
@@ -196,7 +194,6 @@
   <string name="calendar_settings_first_day_locale">From language and region</string>
   <string name="calendar_settings_new">New events</string>
   <string name="calendar_settings_length">Default length</string>
-  <string name="calendar_settings_reminder">Default reminder</string>
   <string name="space_member_removal_pending">Removal pending</string>
   <string name="calendar_list_notify_changes">Tell me about new and changed events</string>
   <string name="calendar_notice_created">%1$s added “%2$s”</string>
@@ -215,22 +212,6 @@
   <plurals name="calendar_length_hours">
     <item quantity="one">%1$d hour</item>
     <item quantity="other">%1$d hours</item>
-  </plurals>
-  <plurals name="calendar_reminder_minutes">
-    <item quantity="one">%1$d min before</item>
-    <item quantity="other">%1$d min before</item>
-  </plurals>
-  <plurals name="calendar_reminder_hours">
-    <item quantity="one">%1$d hour before</item>
-    <item quantity="other">%1$d hours before</item>
-  </plurals>
-  <plurals name="calendar_reminder_days">
-    <item quantity="one">%1$d day before</item>
-    <item quantity="other">%1$d days before</item>
-  </plurals>
-  <plurals name="calendar_reminder_day_before">
-    <item quantity="one">The day before at %2$s</item>
-    <item quantity="other">%1$d days before at %2$s</item>
   </plurals>
   <plurals name="calendar_reminder_summary">
     <item quantity="one">%1$d calendar reminder</item>
@@ -378,5 +359,61 @@
   <plurals name="calendar_colleague_day">
     <item quantity="one">%1$s: busy %2$d time</item>
     <item quantity="other">%1$s: busy %2$d times</item>
+  </plurals>
+  <string name="calendar_settings_reminders">Default reminders</string>
+  <string name="calendar_settings_reminders_timed">Timed events</string>
+  <string name="calendar_settings_reminders_all_day">All-day events and tasks</string>
+  <string name="calendar_reminder_kind_app">App notification</string>
+  <string name="calendar_reminder_kind_email">E-mail</string>
+  <string name="calendar_reminder_kind_other">Other</string>
+  <string name="calendar_reminder_before">before</string>
+  <string name="calendar_reminder_on_the_day">On the day</string>
+  <string name="calendar_reminder_days_before_choice">Days before</string>
+  <string name="calendar_reminder_at">at</string>
+  <string name="calendar_reminder_add">Add reminder</string>
+  <string name="calendar_reminder_remove">Remove reminder %1$d</string>
+  <string name="calendar_reminder_a11y_kind">Reminder %1$d, kind</string>
+  <string name="calendar_reminder_a11y_number">Reminder %1$d, number</string>
+  <string name="calendar_reminder_a11y_unit">Reminder %1$d, unit</string>
+  <string name="calendar_reminder_a11y_day">Reminder %1$d, day</string>
+  <string name="calendar_reminder_a11y_time">Reminder %1$d, time</string>
+  <string name="calendar_reminder_unknown">This reminder comes from a newer version and can’t be changed here.</string>
+  <string name="calendar_reminder_error_range">Enter a number from %1$d to %2$d.</string>
+  <string name="calendar_reminder_error_time">Pick a valid time.</string>
+  <string name="calendar_reminder_error_duplicate">This reminder is already there. Change or remove it.</string>
+  <string name="calendar_reminder_error_unknown">This reminder can’t be saved. Remove it.</string>
+  <string name="calendar_reminder_email_policy_off">E-mail reminders are turned off for your workspace.</string>
+  <string name="calendar_reminder_email_no_mail_server">This server can’t send e-mail reminders.</string>
+  <string name="calendar_reminder_email_no_address">Your account has no e-mail address.</string>
+  <string name="calendar_reminder_email_unavailable">E-mail reminders aren’t available right now.</string>
+  <string name="calendar_reminder_email_not_sent">%1$s This reminder isn’t sent.</string>
+  <string name="calendar_reminder_email_not_e2ee">For e-mail reminders the server gets this event’s title, time and place.</string>
+  <plurals name="calendar_reminder_unit_minutes">
+    <item quantity="one">minute</item>
+    <item quantity="other">minutes</item>
+  </plurals>
+  <plurals name="calendar_reminder_unit_hours">
+    <item quantity="one">hour</item>
+    <item quantity="other">hours</item>
+  </plurals>
+  <plurals name="calendar_reminder_unit_days">
+    <item quantity="one">day</item>
+    <item quantity="other">days</item>
+  </plurals>
+  <plurals name="calendar_reminder_unit_weeks">
+    <item quantity="one">week</item>
+    <item quantity="other">weeks</item>
+  </plurals>
+  <plurals name="calendar_reminder_days_before_unit">
+    <item quantity="one">day before</item>
+    <item quantity="other">days before</item>
+  </plurals>
+  <plurals name="calendar_reminder_max">
+    <item quantity="one">You can add up to %1$d reminder.</item>
+    <item quantity="other">You can add up to %1$d reminders.</item>
+  </plurals>
+  <plurals name="calendar_reminder_too_many">
+    <item quantity="one">Remove reminders to keep at most %1$d.</item>
+    <item quantity="other">Remove reminders to keep at most %1$d.</item>
   </plurals>
 </resources>

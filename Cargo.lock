@@ -11018,19 +11018,18 @@ name = "teamcraft-bot-runtime"
 version = "1.0.48"
 dependencies = [
  "base64 0.23.1",
- "fluent-bundle",
  "rand_core 0.6.4",
  "secrecy",
  "serde",
  "teamcraft-core",
  "teamcraft-crypto",
  "teamcraft-media",
+ "teamcraft-ops",
  "teamcraft-proto",
  "teamcraft-sfu",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
- "unic-langid",
  "wtransport",
 ]
 
@@ -11468,12 +11467,14 @@ name = "teamcraft-ops"
 version = "1.0.48"
 dependencies = [
  "axum",
+ "fluent-bundle",
  "prometheus",
  "reqwest",
  "socket2",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "unic-langid",
 ]
 
 [[package]]

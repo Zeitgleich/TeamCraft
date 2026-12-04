@@ -3456,6 +3456,9 @@ impl<S: LocalStore> ChatBackend for CoreChatBackend<S> {
     if let Some(zone) = &query.maybe_zone {
       self.read(crate::calendar_store::note_viewer_zone(&self.store, zone));
     }
+    if let Some(language) = &query.maybe_language {
+      self.read(crate::calendar_store::note_viewer_language(&self.store, language));
+    }
     let mut range = self.read(crate::calendar_store::range(
       &self.store,
       query,

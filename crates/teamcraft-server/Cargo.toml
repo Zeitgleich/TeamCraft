@@ -26,7 +26,7 @@ teamcraft-proto.workspace = true
 # builder and scrubber as the apps, so one set of privacy tests covers them.
 teamcraft-client-api = { path = "../teamcraft-client-api" }
 teamcraft-db.workspace = true
-teamcraft-ops = { workspace = true, features = ["metrics"] }
+teamcraft-ops = { workspace = true, features = ["metrics", "texts"] }
 # The retry policy shared with the clients (src/dependencies.rs).
 teamcraft-net.workspace = true
 anyhow.workspace = true

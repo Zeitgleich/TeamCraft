@@ -182,8 +182,6 @@
   <string name="calendar_reminder_dismiss">Schließen</string>
   <string name="calendar_reminder_snooze_15">15 Min. später</string>
   <string name="calendar_reminder_snooze_start">Zu Beginn erinnern</string>
-  <string name="calendar_reminder_at_start">Zu Beginn</string>
-  <string name="calendar_reminder_none">Keine</string>
   <string name="calendar_settings_title">Kalender</string>
   <string name="calendar_settings_summary">Arbeitstage, Arbeitszeit, Wochenbeginn, Vorgaben</string>
   <string name="calendar_settings_work">Arbeit</string>
@@ -196,7 +194,6 @@
   <string name="calendar_settings_first_day_locale">Nach Sprache und Region</string>
   <string name="calendar_settings_new">Neue Termine</string>
   <string name="calendar_settings_length">Standarddauer</string>
-  <string name="calendar_settings_reminder">Standarderinnerung</string>
   <string name="space_member_removal_pending">Entfernen ausstehend</string>
   <string name="calendar_list_notify_changes">Über neue und geänderte Termine informieren</string>
   <string name="calendar_notice_created">%1$s hat „%2$s“ hinzugefügt</string>
@@ -215,22 +212,6 @@
   <plurals name="calendar_length_hours">
     <item quantity="one">%1$d Stunde</item>
     <item quantity="other">%1$d Stunden</item>
-  </plurals>
-  <plurals name="calendar_reminder_minutes">
-    <item quantity="one">%1$d Min. vorher</item>
-    <item quantity="other">%1$d Min. vorher</item>
-  </plurals>
-  <plurals name="calendar_reminder_hours">
-    <item quantity="one">%1$d Stunde vorher</item>
-    <item quantity="other">%1$d Stunden vorher</item>
-  </plurals>
-  <plurals name="calendar_reminder_days">
-    <item quantity="one">%1$d Tag vorher</item>
-    <item quantity="other">%1$d Tage vorher</item>
-  </plurals>
-  <plurals name="calendar_reminder_day_before">
-    <item quantity="one">Am Vortag um %2$s</item>
-    <item quantity="other">%1$d Tage vorher um %2$s</item>
   </plurals>
   <plurals name="calendar_reminder_summary">
     <item quantity="one">%1$d Kalendererinnerung</item>
@@ -378,5 +359,61 @@
   <plurals name="calendar_colleague_day">
     <item quantity="one">%1$s: %2$d-mal belegt</item>
     <item quantity="other">%1$s: %2$d-mal belegt</item>
+  </plurals>
+  <string name="calendar_settings_reminders">Standarderinnerungen</string>
+  <string name="calendar_settings_reminders_timed">Termine mit Uhrzeit</string>
+  <string name="calendar_settings_reminders_all_day">Ganztägige Termine und Aufgaben</string>
+  <string name="calendar_reminder_kind_app">App-Benachrichtigung</string>
+  <string name="calendar_reminder_kind_email">E-Mail</string>
+  <string name="calendar_reminder_kind_other">Andere</string>
+  <string name="calendar_reminder_before">vorher</string>
+  <string name="calendar_reminder_on_the_day">Am selben Tag</string>
+  <string name="calendar_reminder_days_before_choice">Tage vorher</string>
+  <string name="calendar_reminder_at">um</string>
+  <string name="calendar_reminder_add">Erinnerung hinzufügen</string>
+  <string name="calendar_reminder_remove">Erinnerung %1$d entfernen</string>
+  <string name="calendar_reminder_a11y_kind">Erinnerung %1$d, Art</string>
+  <string name="calendar_reminder_a11y_number">Erinnerung %1$d, Zahl</string>
+  <string name="calendar_reminder_a11y_unit">Erinnerung %1$d, Einheit</string>
+  <string name="calendar_reminder_a11y_day">Erinnerung %1$d, Tag</string>
+  <string name="calendar_reminder_a11y_time">Erinnerung %1$d, Uhrzeit</string>
+  <string name="calendar_reminder_unknown">Diese Erinnerung stammt aus einer neueren Version und kann hier nicht geändert werden.</string>
+  <string name="calendar_reminder_error_range">Gib eine Zahl von %1$d bis %2$d ein.</string>
+  <string name="calendar_reminder_error_time">Wähle eine gültige Uhrzeit.</string>
+  <string name="calendar_reminder_error_duplicate">Diese Erinnerung gibt es schon. Ändere oder entferne sie.</string>
+  <string name="calendar_reminder_error_unknown">Diese Erinnerung kann nicht gespeichert werden. Entferne sie.</string>
+  <string name="calendar_reminder_email_policy_off">E-Mail-Erinnerungen sind in deinem Workspace ausgeschaltet.</string>
+  <string name="calendar_reminder_email_no_mail_server">Dieser Server kann keine E-Mail-Erinnerungen senden.</string>
+  <string name="calendar_reminder_email_no_address">Dein Konto hat keine E-Mail-Adresse.</string>
+  <string name="calendar_reminder_email_unavailable">E-Mail-Erinnerungen sind gerade nicht verfügbar.</string>
+  <string name="calendar_reminder_email_not_sent">%1$s Diese Erinnerung wird nicht gesendet.</string>
+  <string name="calendar_reminder_email_not_e2ee">Für E-Mail-Erinnerungen erhält der Server Titel, Zeit und Ort dieses Termins.</string>
+  <plurals name="calendar_reminder_unit_minutes">
+    <item quantity="one">Minute</item>
+    <item quantity="other">Minuten</item>
+  </plurals>
+  <plurals name="calendar_reminder_unit_hours">
+    <item quantity="one">Stunde</item>
+    <item quantity="other">Stunden</item>
+  </plurals>
+  <plurals name="calendar_reminder_unit_days">
+    <item quantity="one">Tag</item>
+    <item quantity="other">Tage</item>
+  </plurals>
+  <plurals name="calendar_reminder_unit_weeks">
+    <item quantity="one">Woche</item>
+    <item quantity="other">Wochen</item>
+  </plurals>
+  <plurals name="calendar_reminder_days_before_unit">
+    <item quantity="one">Tag vorher</item>
+    <item quantity="other">Tage vorher</item>
+  </plurals>
+  <plurals name="calendar_reminder_max">
+    <item quantity="one">Du kannst bis zu %1$d Erinnerung hinzufügen.</item>
+    <item quantity="other">Du kannst bis zu %1$d Erinnerungen hinzufügen.</item>
+  </plurals>
+  <plurals name="calendar_reminder_too_many">
+    <item quantity="one">Entferne Erinnerungen, sodass höchstens %1$d bleibt.</item>
+    <item quantity="other">Entferne Erinnerungen, sodass höchstens %1$d bleiben.</item>
   </plurals>
 </resources>

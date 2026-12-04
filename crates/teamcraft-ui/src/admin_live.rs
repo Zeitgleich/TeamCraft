@@ -2567,7 +2567,8 @@ impl Reads {
       | AdminSection::Webhooks
       | AdminSection::Notetaker => Self::POLICY,
       // The policy's calendar rules; spaces and people by name for the pickers.
-      AdminSection::Calendars => Self::POLICY | Self::SPACES | Self::USERS,
+      // The mail settings and brands: e-mail reminders need mail sending (docs/calendar.md §8.2).
+      AdminSection::Calendars => Self::POLICY | Self::SPACES | Self::USERS | Self::MAIL | Self::BRANDS,
     }
   }
 }

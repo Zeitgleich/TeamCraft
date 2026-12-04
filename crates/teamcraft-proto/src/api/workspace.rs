@@ -703,6 +703,18 @@ wire_enum! {
   }
 }
 
+wire_enum! {
+  /// Whether the server may send e-mail reminders of calendar entries (docs/calendar.md §8.2). With
+  /// it off the apps don't offer e-mail reminders and the server refuses and drops registrations.
+  /// An app that doesn't know the value offers none. `allowed` when absent.
+  #[derive(Default)]
+  pub enum CalendarEmailReminderPolicy {
+    #[default]
+    Allowed => "allowed",
+    Off => "off",
+  }
+}
+
 /// How long calendar entries are kept after they ended (docs/calendar.md §9.2): the devices of a
 /// calendar's owner or managers delete older ones with signed tombstones. Kept for good when
 /// absent; the message retention never touches calendars.
@@ -939,6 +951,17 @@ pub struct WorkspacePolicy {
   /// Busy times for scheduling (docs/calendar.md §6.3, D7); published when absent.
   #[serde(default)]
   pub calendar_free_busy: CalendarFreeBusyPolicy,
+  /// E-mail reminders sent by the server (docs/calendar.md §8.2); allowed when absent.
+  #[serde(default)]
+  pub calendar_email_reminders: CalendarEmailReminderPolicy,
+  /// Reminders one calendar entry may have (1 to [`crate::MAX_REMINDERS_PER_ENTRY_LIMIT`]);
+  /// [`crate::DEFAULT_MAX_REMINDERS_PER_ENTRY`] when absent.
+  #[serde(
+    rename = "calendar_max_reminders",
+    default,
+    skip_serializing_if = "Option::is_none"
+  )]
+  pub maybe_calendar_max_reminders: Option<u32>,
   /// How long calendar entries are kept after they ended (docs/calendar.md §9.2); for good when
   /// absent.
   #[serde(default)]
@@ -1124,6 +1147,24 @@ pub struct PolicyDocument {
   pub policy: WorkspacePolicy,
 }
 
+impl WorkspacePolicy {
+  /// Reminders one calendar entry may have (docs/calendar.md §8): the signed number, clamped to
+  /// its range, or the default.
+  pub fn calendar_max_reminders(&self) -> u32 {
+    self
+      .maybe_calendar_max_reminders
+      .unwrap_or(crate::DEFAULT_MAX_REMINDERS_PER_ENTRY)
+      .clamp(1, crate::MAX_REMINDERS_PER_ENTRY_LIMIT)
+  }
+
+  /// Whether `calendar_max_reminders` is absent or in its range.
+  pub fn is_calendar_max_reminders_valid(&self) -> bool {
+    self
+      .maybe_calendar_max_reminders
+      .is_none_or(|max| (1..=crate::MAX_REMINDERS_PER_ENTRY_LIMIT).contains(&max))
+  }
+}
+
 impl Default for WorkspacePolicy {
   fn default() -> Self {
     Self {
@@ -1177,6 +1218,8 @@ impl Default for WorkspacePolicy {
       calendar_caldav: CalendarCaldavPolicy::default(),
       calendar_subscribe_links: crate::CalendarSubscribeLinkPolicy::default(),
       calendar_free_busy: CalendarFreeBusyPolicy::default(),
+      calendar_email_reminders: CalendarEmailReminderPolicy::default(),
+      maybe_calendar_max_reminders: None,
       calendar_retention: CalendarRetentionPolicy::default(),
     }
   }

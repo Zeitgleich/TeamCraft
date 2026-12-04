@@ -431,6 +431,8 @@ pub struct LimitsConfig {
   pub max_calendar_access_per_user: u32,
   /// Calendars one CalDAV app password reaches.
   pub max_calendars_per_access: u32,
+  /// E-mail reminders one user may wait for over all calendar entries (docs/calendar.md §8.2).
+  pub max_email_reminders_per_user: u32,
   /// How long a request for organization recovery waits for approvals.
   pub org_recovery_request_ttl_secs: u64,
   /// Largest sealed share or sealed backup key.
@@ -1960,6 +1962,7 @@ impl Default for LimitsConfig {
       max_free_busy_range_days: teamcraft_proto::DEFAULT_MAX_FREE_BUSY_RANGE_DAYS,
       max_calendar_access_per_user: teamcraft_proto::DEFAULT_MAX_CALENDAR_ACCESS_PER_USER,
       max_calendars_per_access: teamcraft_proto::DEFAULT_MAX_CALENDARS_PER_ACCESS,
+      max_email_reminders_per_user: teamcraft_proto::DEFAULT_MAX_EMAIL_REMINDERS_PER_USER,
       org_recovery_request_ttl_secs: 86_400,
       max_recovery_blob_bytes: 8192,
       max_profile_text_chars: 100,

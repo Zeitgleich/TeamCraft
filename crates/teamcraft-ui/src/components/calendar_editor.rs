@@ -17,17 +17,16 @@
 use leptos::html;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use teamcraft_client_api::calendar::reminder_draft::{ReminderDraft, ReminderRules};
 use teamcraft_client_api::calendar::repeat::{
   RepeatCustom, RepeatEnd, RepeatFrequency, RepeatPreset, RepeatProblem, custom_rule, preset_rule,
   repeat_view,
 };
 use teamcraft_client_api::calendar::rrule::weekday_to_proto;
-use teamcraft_client_api::calendar::screen::{
-  ALL_DAY_REMINDERS, TIMED_REMINDERS, TimeFields, parse_day, timing_ms,
-};
+use teamcraft_client_api::calendar::screen::{TimeFields, parse_day, timing_ms};
 use teamcraft_client_api::calendar::view::{
   AuthorMark, CalendarCommand, CalendarScope, DraftField, DraftProblem, DraftTime, DraftTiming, EditScope,
-  EntryDraft, EntryKindView, EntryRef, ShowAsView, WriteState, check_draft,
+  EntryDraft, EntryKindView, EntryRef, ProtectionView, ShowAsView, WriteState, check_draft_with,
 };
 use teamcraft_client_api::composer_format::{Format, apply_format};
 use teamcraft_client_api::meeting_edits::{Repeat, SeriesEnd};
@@ -37,6 +36,7 @@ use crate::channel_access::is_guest;
 use crate::clock::now_ms;
 use crate::components::calendar_find_time::FindTime;
 use crate::components::calendar_month::CalendarSelect;
+use crate::components::calendar_reminder_rows::{ReminderRows, converted_rows, reminder_errors};
 use crate::components::calendar_view::{CalendarCtx, EditorOpen, EntryMark, is_hex_color};
 use crate::components::icons::{Icon, IconName};
 use crate::components::meetings_view::{create_meeting, show_created};
@@ -62,6 +62,8 @@ const DUE_ID: &str = "cal-due-date";
 const REPEAT_ID: &str = "cal-repeat";
 const ZONE_ID: &str = "cal-zone";
 const EXTERNALS_ID: &str = "cal-externals";
+/// The reminder rows' fields: `cal-reminder-{index}`, `cal-reminder-add`.
+const REMINDER_ID: &str = "cal-reminder";
 /// The colours the editor offers besides the calendar's own.
 const COLORS: [&str; 8] = [
   "#e5484d", "#f76b15", "#ffc53d", "#30a46c", "#12a594", "#0090ff", "#6e56cf", "#d6409f",
@@ -91,7 +93,7 @@ struct EditorForm {
   description: String,
   maybe_color: Option<String>,
   show_as: ShowAsView,
-  reminders: Vec<u32>,
+  reminders: Vec<ReminderDraft>,
   due_date: String,
   due_time: String,
   priority: u8,
@@ -268,6 +270,17 @@ fn EditorBody(
     let calendar = chosen_calendar.get();
     edit(&|form| form.maybe_calendar = calendar);
   });
+  // What the reminder rows may hold (the policy, and whether the server sends e-mail to the user).
+  let rules = Memo::new(move |_| {
+    ctx.calendars.track();
+    state.read(|backend| backend.calendar_access_rules().reminders)
+  });
+  let is_encrypted = Memo::new(move |_| {
+    chosen_calendar
+      .get()
+      .and_then(|id| ctx.calendar(id))
+      .is_some_and(|calendar| calendar.protection == ProtectionView::Encrypted)
+  });
   let is_team = Memo::new(move |_| {
     chosen_calendar
       .get()
@@ -338,8 +351,21 @@ fn EditorBody(
     if current.maybe_calendar.is_none() {
       found.push((CALENDAR_ID, i18n.t("calendar-error-calendar")));
     }
-    for problem in check_draft(&draft, now_ms()) {
-      found.push(draft_problem(i18n, problem, current.kind));
+    // The rows as the form shows them (a team calendar's are the user's own, saved apart).
+    let mut checked = draft.clone();
+    checked.reminders = converted_rows(&current.reminders, current.is_day_based());
+    let saved_rows =
+      details.with_untracked(|details| details.as_ref().map(|details| details.draft.reminders.clone()));
+    let current_rules = rules.get_untracked();
+    let problems = check_draft_with(&checked, now_ms(), &current_rules, saved_rows.as_deref());
+    let row_errors = reminder_errors(i18n, &problems, &current_rules, REMINDER_ID);
+    for problem in problems {
+      if !matches!(
+        problem,
+        DraftProblem::InvalidReminder { .. } | DraftProblem::TooManyReminders { .. }
+      ) {
+        found.push(draft_problem(i18n, problem, current.kind));
+      }
     }
     if is_new && current.is_meeting {
       let checked = current
@@ -360,7 +386,10 @@ fn EditorBody(
     // One message per field: the first.
     let mut seen = std::collections::HashSet::new();
     found.retain(|(field_id, _)| seen.insert(*field_id));
-    (in_field_order(found), Some(draft))
+    let mut all = in_field_order(found);
+    // The reminders are the last fields, in "More options".
+    all.extend(row_errors);
+    (all, Some(draft))
   };
   // After a refused save the errors follow the input.
   Effect::new(move |_| {
@@ -381,7 +410,9 @@ fn EditorBody(
       event_id: CalendarEventId::random(),
       maybe_recurrence_key: None,
     });
-    let team_reminders = is_team.get_untracked().then(|| current.reminders.clone());
+    let team_reminders = is_team
+      .get_untracked()
+      .then(|| converted_rows(&current.reminders, current.is_day_based()));
     let maybe_meeting = (is_new && current.is_meeting)
       .then(|| {
         current
@@ -406,11 +437,11 @@ fn EditorBody(
               })
             });
             // A team calendar's reminders are the user's own choice, not a change of the event.
-            if let Some(minutes) = team_reminders {
+            if let Some(reminders) = team_reminders {
               state.write(|backend| {
                 backend.calendar_command(CalendarCommand::SetEntryReminders {
                   entry: saved_entry,
-                  minutes,
+                  reminders,
                 })
               });
             }
@@ -492,6 +523,13 @@ fn EditorBody(
     }
     let (found, maybe_draft) = validate();
     if !found.is_empty() {
+      // A wrong reminder is in "More options": open it, so the focus can reach the row.
+      if found
+        .first_field()
+        .is_some_and(|field| field.starts_with(REMINDER_ID))
+      {
+        is_more_open.set(true);
+      }
       errors.refuse(BODY_ID, found);
       return;
     }
@@ -726,7 +764,7 @@ fn EditorBody(
             <span>{move || i18n.t("calendar-more-options")}</span>
           </button>
           <Show when=move || is_more_open.get() fallback=|| ()>
-            <MoreOptions form=form invitees=invitees is_team=is_team can_meet=can_meet />
+            <MoreOptions form=form invitees=invitees is_team=is_team can_meet=can_meet errors=errors rules=rules is_encrypted=is_encrypted />
           </Show>
         </fieldset>
       </div>
@@ -1012,7 +1050,7 @@ fn TimeRow(form: RwSignal<Option<EditorForm>>, errors: FormErrors) -> impl IntoV
               set_time(time.get_untracked().with_all_day(is_all_day, default_minutes));
               form.update(|form| {
                 if let Some(form) = form {
-                  form.reminders.clear();
+                  form.reminders = converted_rows(&form.reminders, is_all_day);
                 }
               });
             }
@@ -1073,7 +1111,11 @@ fn TaskFields(
               prop:value=text(|form| form.due_time.clone())
               on:change=move |ev| {
                 let at = event_target_value(&ev);
-                set(Box::new(move |form| form.due_time = at.clone()));
+                set(Box::new(move |form| {
+                  form.due_time = at.clone();
+                  // A task due at a time reminds before it, one due on a day at a time of day.
+                  form.reminders = converted_rows(&form.reminders, form.is_day_based());
+                }));
               }
             />
           </div>
@@ -1406,6 +1448,9 @@ fn MoreOptions(
   invitees: RwSignal<Vec<User>>,
   is_team: Memo<bool>,
   can_meet: bool,
+  errors: FormErrors,
+  rules: Memo<ReminderRules>,
+  is_encrypted: Memo<bool>,
 ) -> impl IntoView {
   let state = use_app_state();
   let i18n = use_i18n();
@@ -1417,26 +1462,19 @@ fn MoreOptions(
     })
   };
   let get = move |read: fn(&EditorForm) -> bool| form.with(|form| form.as_ref().is_some_and(read));
-  let reminder_choices = Memo::new(move |_| {
+  let reminder_rows = Memo::new(move |_| {
     form.with(|form| {
-      let Some(form) = form else {
-        return Vec::new();
-      };
-      let presets: &[u32] = if form.kind == EntryKindView::Task || form.time.is_all_day {
-        &ALL_DAY_REMINDERS
-      } else {
-        &TIMED_REMINDERS
-      };
-      let mut choices = presets.to_vec();
-      for minutes in &form.reminders {
-        if !choices.contains(minutes) {
-          choices.push(*minutes);
-        }
-      }
-      choices
+      form
+        .as_ref()
+        .map(|form| form.reminders.clone())
+        .unwrap_or_default()
     })
   });
-  let is_untimed = move || get(|form| form.kind == EntryKindView::Task || form.time.is_all_day);
+  let is_day_based = Memo::new(move |_| get(EditorForm::is_day_based));
+  let on_rows = Callback::new(move |rows: Vec<ReminderDraft>| {
+    // Writes only the rows; the memo above reads them back.
+    untrack(|| set(Box::new(move |form| form.reminders = rows.clone())));
+  });
   let notetaker = Memo::new(move |_| notetaker_bot(state));
   view! {
     <div class="cal-more" id="cal-more">
@@ -1488,36 +1526,15 @@ fn MoreOptions(
       <fieldset class="field">
         <legend>{move || i18n.t("calendar-reminders")}</legend>
         {move || is_team.get().then(|| view! { <p class="muted-text small">{move || i18n.t("calendar-reminders-own")}</p> })}
-        <ul class="invite-list">
-          {move || {
-            let untimed = is_untimed();
-            reminder_choices
-              .get()
-              .into_iter()
-              .map(|minutes| view! {
-                <li>
-                  <label class="checkbox">
-                    <input
-                      type="checkbox"
-                      prop:checked=move || form.with(|form| form.as_ref().is_some_and(|form| form.reminders.contains(&minutes)))
-                      on:change=move |ev| {
-                        let is_on = event_target_checked(&ev);
-                        set(Box::new(move |form| {
-                          form.reminders.retain(|existing| *existing != minutes);
-                          if is_on {
-                            form.reminders.push(minutes);
-                            form.reminders.sort_unstable();
-                          }
-                        }));
-                      }
-                    />
-                    <span>{reminder_text(i18n, minutes, untimed)}</span>
-                  </label>
-                </li>
-              })
-              .collect_view()
-          }}
-        </ul>
+        <ReminderRows
+          rows=reminder_rows
+          on_change=on_rows
+          is_day_based=is_day_based
+          rules=rules
+          errors=errors
+          id_prefix=REMINDER_ID
+          e_mail_note=is_encrypted
+        />
       </fieldset>
       <Show when=move || can_meet && get(|form| form.is_meeting) fallback=|| ()>
         <label class="checkbox">
@@ -1642,7 +1659,7 @@ impl EditorForm {
       description: draft.maybe_description.clone().unwrap_or_default(),
       maybe_color: draft.maybe_color.clone().filter(|color| is_hex_color(color)),
       show_as: draft.show_as,
-      reminders: draft.reminder_minutes.clone(),
+      reminders: draft.reminders.clone(),
       due_date,
       due_time,
       priority: draft.priority,
@@ -1696,6 +1713,14 @@ impl EditorForm {
   }
 
   /// A draft of nothing but this form's kind, for a new entry.
+  /// Whether the reminders are days and times: an all-day event, or a task due on a day.
+  fn is_day_based(&self) -> bool {
+    match self.kind {
+      EntryKindView::Event => self.time.is_all_day,
+      EntryKindView::Task => self.due_time.trim().is_empty(),
+    }
+  }
+
   fn empty_draft(&self) -> EntryDraft {
     EntryDraft {
       kind: self.kind,
@@ -1709,7 +1734,7 @@ impl EditorForm {
       is_done: false,
       assignees: Vec::new(),
       show_as: self.show_as,
-      reminder_minutes: Vec::new(),
+      reminders: Vec::new(),
       maybe_rule: None,
       maybe_meeting: None,
     }
@@ -1734,7 +1759,7 @@ impl EditorForm {
     draft.show_as = self.show_as;
     draft.maybe_rule = maybe_rule;
     if !is_team {
-      draft.reminder_minutes = self.reminders.clone();
+      draft.reminders = converted_rows(&self.reminders, self.is_day_based());
     }
     match self.kind {
       EntryKindView::Event => {
@@ -1968,6 +1993,10 @@ fn draft_problem(i18n: I18n, problem: DraftProblem, kind: EntryKindView) -> (&'s
     DraftProblem::UnknownZone => (ZONE_ID, i18n.t("calendar-error-zone")),
     DraftProblem::InvalidRule => (REPEAT_ID, i18n.t("calendar-error-repeat")),
     DraftProblem::MissingTime => (start, i18n.t("calendar-error-start")),
+    // At their rows (`reminder_errors`); the editor leaves them out before it gets here.
+    DraftProblem::InvalidReminder { .. } | DraftProblem::TooManyReminders { .. } => {
+      (REMINDER_ID, i18n.t("calendar-reminder-error-unknown"))
+    },
   }
 }
 
@@ -2127,33 +2156,6 @@ pub fn length_text(i18n: I18n, minutes: i64) -> String {
   }
 }
 
-/// A reminder's words: "At the start", "10 min before", "The day before at 17:00".
-pub fn reminder_text(i18n: I18n, minutes: u32, is_untimed: bool) -> String {
-  let count = |value: u32| usize::try_from(value).unwrap_or(0);
-  if is_untimed && minutes > 0 {
-    // Minutes before the day's midnight: the day(s) before at a time.
-    let days = minutes.div_ceil(1440);
-    let minute_of_day = days * 1440 - minutes;
-    let time = format!("{:02}:{:02}", minute_of_day / 60, minute_of_day % 60);
-    return i18n.t_count_with(
-      "calendar-reminder-days-before-at",
-      count(days),
-      &[("time", &time)],
-    );
-  }
-  match minutes {
-    0 => i18n.t("calendar-reminder-at-start"),
-    minutes if minutes % 1440 == 0 => i18n.t_count("calendar-reminder-days", count(minutes / 1440)),
-    minutes if minutes % 60 == 0 => i18n.t_count("calendar-reminder-hours", count(minutes / 60)),
-    minutes => i18n.t_count("calendar-reminder-minutes", count(minutes)),
-  }
-}
-
-/// The reminder minutes the editor offers, for the settings' default reminder.
-pub fn reminder_choices() -> &'static [u32] {
-  &TIMED_REMINDERS
-}
-
 /// What a description tool shows (the composer's toolbar draws the same).
 #[derive(Clone, Copy)]
 enum ToolGlyph {
@@ -2202,12 +2204,12 @@ mod tests {
       &CalendarSettings::default(),
     );
     let mut form = EditorForm::of(&draft, None, false, &WORK_DAYS);
-    form.reminders = vec![60];
+    form.reminders = vec![ReminderDraft::app_before_minutes(60)];
+    assert_eq!(form.to_draft(&draft, None, &[], true).reminders, draft.reminders);
     assert_eq!(
-      form.to_draft(&draft, None, &[], true).reminder_minutes,
-      draft.reminder_minutes
+      form.to_draft(&draft, None, &[], false).reminders,
+      vec![ReminderDraft::app_before_minutes(60)]
     );
-    assert_eq!(form.to_draft(&draft, None, &[], false).reminder_minutes, vec![60]);
   }
 
   #[test]

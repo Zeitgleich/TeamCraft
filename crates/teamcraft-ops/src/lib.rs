@@ -7,9 +7,12 @@
 //! - [`shutdown_signal`]: resolves on SIGINT or SIGTERM. In a container the process is PID 1 and
 //!   the kernel ignores SIGTERM there unless a handler is installed, so every binary needs this.
 //! - [`metrics`] (feature `metrics`): the optional `GET /metrics` listener and HTTP counters.
+//! - [`texts`] (feature `texts`): texts in German and English from Fluent files.
 
 #[cfg(feature = "metrics")]
 pub mod metrics;
+#[cfg(feature = "texts")]
+pub mod texts;
 
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
