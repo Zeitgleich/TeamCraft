@@ -420,13 +420,12 @@ pub(crate) fn GuestLinks(
           <span>{move || i18n.t("meetings-guest-link")}</span>
         </PendingButton>
         {can_renew_link.then(|| view! {
-          <PendingButton pending=renewing class="btn btn-quiet" on_click=renew>
+          <PendingButton pending=renewing class="btn btn-quiet" on_click=renew attr:title=move || i18n.t("meetings-new-link-hint")>
             <Icon name=IconName::Rotate />
             <span>{move || i18n.t("meetings-new-link")}</span>
           </PendingButton>
         })}
       </div>
-      {can_renew_link.then(|| view! { <p class="muted-text small">{move || i18n.t("meetings-new-link-hint")}</p> })}
       {move || organizer_code().map(|code| view! {
         <p class="muted-text small">
           {move || i18n.t("meetings-organizer-code")}
