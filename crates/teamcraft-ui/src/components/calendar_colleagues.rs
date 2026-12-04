@@ -5,7 +5,7 @@
 //! week views lay their blocks under the user's events in the person's colour, the month view
 //! marks their busy days.
 //!
-//! Everything comes from the backend's `colleague_calendars` (the free/busy answer laid out by the
+//! Everything comes from `colleagues::of_backend` (the free/busy answer laid out by the
 //! client model), which never waits: it is read again when the range or the calendar mark moves,
 //! and the mark moves when the server's answer is in. No polling.
 

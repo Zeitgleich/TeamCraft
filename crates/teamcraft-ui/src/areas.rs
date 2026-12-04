@@ -100,7 +100,7 @@ use crate::components::window_controls::WindowControls;
 use crate::components::workspace_dialogs::{
   BrowseChannelsDialog, ChannelSettingsDialog, NewChannelDialog, NewSpaceDialog, SpaceSettingsDialog,
 };
-use crate::i18n::{TextPart, use_i18n};
+use crate::i18n::{I18n, TextPart, use_i18n};
 use crate::lightbox::MediaKey;
 use crate::meetings::GuestLink;
 use crate::model::{CallTile, ConversationId, Message, MessageId, SpaceId, ThreadId, UserId};
@@ -391,6 +391,20 @@ pub fn share_report(
   maybe_json: Option<teamcraft_client_api::video_stats::VideoStatsJson>,
 ) -> Result<(), SplitLoaderError> {
   crate::share_quality::observe(maybe_json);
+  Ok(())
+}
+
+/// A turn of the calendar reminders' planner (`calendar_reminders.rs`, docs/calendar.md §8.1): the
+/// planner and the notifications' wording, in a module of their own that a member's page loads
+/// with the first turn after its start, a meeting guest's never. Not with the calendar's views:
+/// reminders fire while the calendar was never opened.
+#[wasm_split(calendar_reminders, wasm_split_path = ::leptos::wasm_split, fallible)]
+pub fn calendar_reminders(
+  state: AppState,
+  i18n: I18n,
+  turn: crate::calendar_reminders::Turn,
+) -> Result<(), SplitLoaderError> {
+  crate::calendar_reminders::run_turn(state, i18n, turn);
   Ok(())
 }
 

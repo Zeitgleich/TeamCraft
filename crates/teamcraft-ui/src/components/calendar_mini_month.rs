@@ -23,7 +23,7 @@ const WEEKS: usize = 6;
 #[component]
 pub fn MiniMonth(settings: Memo<CalendarSettings>) -> impl IntoView {
   let i18n = use_i18n();
-  let nav = use_context::<CalendarNav>().unwrap_or_default();
+  let nav = CalendarNav::current();
   let zone = StoredValue::new(zone_or_utc(local_time_zone().as_deref()));
   // The month shown here follows the calendar, and pages on its own with the arrows.
   let month = RwSignal::new(nav.anchor.get_untracked().first_of_month());

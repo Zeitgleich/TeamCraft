@@ -11,7 +11,7 @@ use jiff::civil::{Date, Weekday};
 use jiff::tz::TimeZone;
 use leptos::html;
 use leptos::prelude::*;
-use teamcraft_client_api::calendar::colleagues::{ColleagueCalendars, ColleaguesQuery};
+use teamcraft_client_api::calendar::colleagues::{self, ColleagueCalendars, ColleaguesQuery};
 use teamcraft_client_api::calendar::screen::{
   CalendarViewKind, ShownDays, day_at, day_start_ms, zone_or_utc,
 };
@@ -202,7 +202,7 @@ pub fn CalendarArea() -> impl IntoView {
   let now = RwSignal::new(now_ms());
   // Shared with the small month in the sidebar's place; each visit starts today, in the view this
   // device used last.
-  let nav = use_context::<CalendarNav>().unwrap_or_default();
+  let nav = CalendarNav::current();
   let kind = nav.kind;
   let anchor = nav.anchor;
   kind.set(load_json::<CalendarViewKind>(VIEW_KEY).unwrap_or_else(|| {
@@ -234,7 +234,7 @@ pub fn CalendarArea() -> impl IntoView {
       to_ms,
       maybe_zone: zone_name.get_value(),
     };
-    state.read(|backend| backend.colleague_calendars(&query))
+    state.read(|backend| colleagues::of_backend(backend, &query))
   });
   let ctx = CalendarCtx {
     kind,
