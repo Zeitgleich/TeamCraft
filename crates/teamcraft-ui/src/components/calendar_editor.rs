@@ -755,12 +755,12 @@ fn EditorBody(
           <DescriptionField form=form />
           <button
             type="button"
-            class="link-btn cal-more-toggle"
+            class="cal-more-toggle"
             aria-expanded=move || is_more_open.get().to_string()
             aria-controls="cal-more"
             on:click=move |_| is_more_open.update(|open| *open = !*open)
           >
-            <Icon name=if is_more_open.get_untracked() { IconName::ChevronDown } else { IconName::ChevronRight } />
+            <Icon name=IconName::ChevronRight class="chevron" />
             <span>{move || i18n.t("calendar-more-options")}</span>
           </button>
           <Show when=move || is_more_open.get() fallback=|| ()>

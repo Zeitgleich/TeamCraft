@@ -975,7 +975,7 @@
 }
 
 /* The title as the dialog's headline, as in the quick form: large, no box, an underline. */
-.cal-title-input {
+.input.cal-title-input {
   height: auto;
   padding: 4px 0 6px;
   border: 0;
@@ -988,14 +988,14 @@
   box-shadow: none;
 }
 
-.cal-title-input:focus,
-.cal-title-input:focus-visible {
+.input.cal-title-input:focus,
+.input.cal-title-input:focus-visible {
   border-bottom-color: var(--accent);
   outline: none;
   box-shadow: none;
 }
 
-.cal-title-input[aria-invalid="true"] {
+.input.cal-title-input[aria-invalid="true"] {
   border-bottom-color: var(--danger);
 }
 
@@ -1077,11 +1077,42 @@
   font-weight: var(--weight-semibold);
 }
 
+/* A disclosure, not a link: its chevron turns as the options open. */
 .cal-more-toggle {
   align-self: flex-start;
   display: inline-flex;
   align-items: center;
-  gap: var(--space-1);
+  gap: var(--space-3);
+  min-height: 32px;
+  padding: 0 var(--space-2) 0 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .cal-more-toggle:hover {
+    color: var(--text);
+  }
+}
+
+.cal-more-toggle .chevron {
+  width: 18px;
+  height: 18px;
+  transition: transform 160ms ease-out;
+}
+
+.cal-more-toggle[aria-expanded="true"] .chevron {
+  transform: rotate(90deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cal-more-toggle .chevron {
+    transition: none;
+  }
 }
 
 .cal-more {
