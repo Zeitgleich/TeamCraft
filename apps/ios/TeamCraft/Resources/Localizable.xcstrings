@@ -28586,13 +28586,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Nothing planned in this time."
+            "value": "No events in this period."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "In dieser Zeit ist nichts geplant."
+            "value": "Keine Termine in diesem Zeitraum."
           }
         }
       }
@@ -28618,13 +28618,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "No tasks."
+            "value": "No tasks"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Keine Aufgaben."
+            "value": "Keine Aufgaben"
           }
         }
       }
@@ -28762,13 +28762,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Waits for your confirmation"
+            "value": "Confirmation required"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Wartet auf deine Bestätigung"
+            "value": "Bestätigung erforderlich"
           }
         }
       }
@@ -28794,13 +28794,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Written outside the app"
+            "value": "Created externally, not signed"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Außerhalb der App geschrieben"
+            "value": "Extern erstellt, nicht signiert"
           }
         }
       }
@@ -28810,13 +28810,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Author can’t be verified"
+            "value": "Signature can't be verified"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Verfasser nicht überprüfbar"
+            "value": "Signatur nicht prüfbar"
           }
         }
       }
@@ -28826,13 +28826,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Author doesn’t match the keys"
+            "value": "Signed with a replaced key – check with the author"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Verfasser passt nicht zu den Schlüsseln"
+            "value": "Signiert mit ersetztem Schlüssel – bitte beim Absender nachfragen"
           }
         }
       }
@@ -29194,13 +29194,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This calendar is shared with other calendar apps. This device was restored from a backup and can't check on its own whether that is still wanted."
+            "value": "This calendar is shared with other apps. This device was restored from a backup, so please confirm the sharing."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Dieser Kalender ist für andere Kalender-Apps freigegeben. Dieses Gerät wurde aus einer Sicherung wiederhergestellt und kann nicht selbst prüfen, ob das noch so gewollt ist."
+            "value": "Dieser Kalender ist für andere Apps freigegeben. Da dieses Gerät aus einer Sicherung wiederhergestellt wurde, bitte die Freigabe bestätigen."
           }
         }
       }
@@ -29258,13 +29258,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Couldn’t update"
+            "value": "Update failed. Retrying."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Aktualisierung fehlgeschlagen"
+            "value": "Aktualisierung fehlgeschlagen. Neuer Versuch folgt."
           }
         }
       }
@@ -30026,13 +30026,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Repeats by a rule from another app; it stays as it is."
+            "value": "Repeat rule from another app. It stays unchanged unless you choose another."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Wiederholt sich nach einer Regel aus einer anderen App; sie bleibt, wie sie ist."
+            "value": "Wiederholungsregel aus einer anderen App. Sie bleibt unverändert, solange keine andere gewählt wird."
           }
         }
       }
@@ -30250,13 +30250,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pick another repeat rule."
+            "value": "Invalid repeat rule. Choose another one."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Wähle eine andere Wiederholung."
+            "value": "Ungültige Wiederholungsregel. Wähle eine andere."
           }
         }
       }
@@ -31034,13 +31034,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@ also uses this calendar in other calendar apps."
+            "value": "Shared with other apps by %@."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@ nutzt diesen Kalender auch in anderen Kalender-Apps."
+            "value": "Von %@ für andere Apps freigegeben."
           }
         }
       }
@@ -31050,13 +31050,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@ stopped using this calendar in other apps."
+            "value": "Sharing with other apps stopped by %@."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@ nutzt diesen Kalender nicht mehr in anderen Apps."
+            "value": "Freigabe für andere Apps von %@ beendet."
           }
         }
       }
@@ -31066,13 +31066,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Shared with other calendar apps on another of your devices."
+            "value": "Shared with other apps on another device."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Auf einem anderen deiner Geräte für andere Kalender-Apps freigegeben."
+            "value": "Auf einem anderen Gerät für andere Apps freigegeben."
           }
         }
       }
@@ -31082,13 +31082,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Stopped sharing with other apps on another of your devices."
+            "value": "Sharing with other apps stopped on another device."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Auf einem anderen deiner Geräte die Freigabe für andere Apps beendet."
+            "value": "Freigabe für andere Apps auf einem anderen Gerät beendet."
           }
         }
       }
@@ -31762,13 +31762,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Meeting details (title, time, invitees) are not end-to-end encrypted: the server sends the invitations and reminders. The meeting’s chat and call are encrypted."
+            "value": "A meeting's title, time and invitees are not end-to-end encrypted, because the server sends the invitations and reminders. Its chat and call are encrypted."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Die Angaben zur Besprechung (Titel, Zeit, Eingeladene) sind nicht Ende-zu-Ende-verschlüsselt: Der Server verschickt die Einladungen und Erinnerungen. Chat und Anruf der Besprechung sind verschlüsselt."
+            "value": "Titel, Zeit und Teilnehmende von Besprechungen sind nicht Ende-zu-Ende-verschlüsselt, da der Server Einladungen und Erinnerungen versendet. Chat und Anruf sind verschlüsselt."
           }
         }
       }
@@ -32578,13 +32578,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Name the device or app this password is for."
+            "value": "Enter a device name."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Gib das Gerät oder die App an, für die das Passwort ist."
+            "value": "Gib einen Gerätenamen ein."
           }
         }
       }
@@ -32722,13 +32722,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Calendar apps like Thunderbird, Apple Calendar, DAVx5 or Outlook can show and change the calendars you share with other apps. They can't use your sign-in, so each app gets its own password."
+            "value": "Calendar apps such as Thunderbird, Apple Calendar, DAVx5 or Outlook can show and edit shared calendars. Each app gets its own app password."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Kalender-Apps wie Thunderbird, Apple Kalender, DAVx5 oder Outlook können die Kalender zeigen und ändern, die du für andere Apps freigibst. Deine Anmeldung können sie nicht nutzen, darum bekommt jede App ein eigenes Passwort."
+            "value": "Kalender-Apps wie Thunderbird, Apple Kalender, DAVx5 oder Outlook können freigegebene Kalender anzeigen und bearbeiten. Jede App erhält ein eigenes App-Passwort."
           }
         }
       }
@@ -32738,13 +32738,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "What to make"
+            "value": "Type"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Was erstellen"
+            "value": "Art"
           }
         }
       }
@@ -32802,13 +32802,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Copy the link for “%@” now: it is shown only this once."
+            "value": "Copy the link for “%@” now – it is shown only once."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Kopiere den Link für „%@“ jetzt: Er wird nur dieses eine Mal angezeigt."
+            "value": "Link für „%@“ jetzt kopieren – er wird nur einmal angezeigt."
           }
         }
       }
@@ -32914,13 +32914,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "So you can tell your app passwords apart and revoke the right one."
+            "value": "To tell your app passwords apart."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Damit du deine App-Passwörter auseinanderhältst und das richtige widerrufst."
+            "value": "Zur Unterscheidung deiner App-Passwörter."
           }
         }
       }
@@ -32946,13 +32946,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "So calendar apps can show “%@”, the server reads the calendar from now on and could also change it."
+            "value": "To use it in other apps, “%@” becomes readable and changeable for the server."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Damit Kalender-Apps „%@“ zeigen können, liest der Server den Kalender ab jetzt mit und könnte ihn auch ändern."
+            "value": "Für die Nutzung in anderen Apps wird „%@“ für den Server lesbar und änderbar."
           }
         }
       }
@@ -32978,13 +32978,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The server can then read and change this whole calendar, including the other members' entries."
+            "value": "This applies to the whole calendar, including other members' entries."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Der Server kann dann diesen ganzen Kalender lesen und ändern, auch die Einträge der anderen Mitglieder."
+            "value": "Das betrifft den ganzen Kalender, auch die Einträge anderer Mitglieder."
           }
         }
       }
@@ -33010,13 +33010,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Copy the password for “%@” now: it is shown only this once. If it gets lost, make a new one."
+            "value": "Copy the password for “%@” now – it is shown only once."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Kopiere das Passwort für „%@“ jetzt: Es wird nur dieses eine Mal angezeigt. Geht es verloren, erstelle ein neues."
+            "value": "Passwort für „%@“ jetzt kopieren – es wird nur einmal angezeigt."
           }
         }
       }
@@ -33106,13 +33106,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Sharing the calendar…"
+            "value": "Sharing…"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Der Kalender wird freigegeben …"
+            "value": "Freigabe läuft …"
           }
         }
       }
@@ -33186,13 +33186,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Stop using"
+            "value": "Stop sharing"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Nicht mehr nutzen"
+            "value": "Freigabe beenden"
           }
         }
       }
@@ -33202,13 +33202,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Connected calendar apps get no more changes, and the server can no longer read the calendar. What the apps already loaded stays with them."
+            "value": "Connected apps get no more changes, and the server can no longer read the calendar. Data the apps already loaded stays there."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Verbundene Kalender-Apps bekommen keine Änderungen mehr, und der Server kann den Kalender nicht mehr lesen. Was die Apps schon geladen haben, bleibt dort."
+            "value": "Verbundene Apps erhalten keine Änderungen mehr, und der Server kann den Kalender nicht mehr lesen. Bereits geladene Daten bleiben in den Apps."
           }
         }
       }
@@ -33218,13 +33218,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Stop using this calendar in other apps?"
+            "value": "Stop sharing with other apps?"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Diesen Kalender nicht mehr in anderen Apps nutzen?"
+            "value": "Freigabe für andere Apps beenden?"
           }
         }
       }
@@ -33250,13 +33250,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Busy times couldn't be loaded. The rows show none."
+            "value": "Busy times couldn't be loaded."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Die Belegtzeiten ließen sich nicht laden. Die Zeilen zeigen keine."
+            "value": "Belegte Zeiten konnten nicht geladen werden."
           }
         }
       }
@@ -33298,13 +33298,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Looking up busy times…"
+            "value": "Loading busy times…"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Belegtzeiten werden abgefragt …"
+            "value": "Belegte Zeiten werden geladen …"
           }
         }
       }
@@ -33314,13 +33314,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Nobody's shared times leave a free slot this day."
+            "value": "No common free time on this day."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "An diesem Tag lassen die geteilten Zeiten keine gemeinsame Lücke."
+            "value": "Kein gemeinsamer freier Zeitraum an diesem Tag."
           }
         }
       }
@@ -33378,13 +33378,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "So other calendar apps can show it, the server then reads this calendar too and could also change it. That covers all earlier entries as well. What another app adds is marked."
+            "value": "To use it in other apps, the calendar becomes readable and changeable for the server, including all earlier entries. Entries created by other apps are marked."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Damit andere Kalender-Apps ihn zeigen können, liest der Server diesen Kalender dann mit und könnte ihn auch ändern. Das gilt auch für alle bisherigen Einträge. Was eine andere App einträgt, wird markiert."
+            "value": "Für die Nutzung in anderen Apps wird der Kalender für den Server lesbar und änderbar, auch alle bisherigen Einträge. Von anderen Apps erstellte Einträge werden markiert."
           }
         }
       }
@@ -33458,13 +33458,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "You see when they’re busy, never what they do. Calendars they keep private aren’t included."
+            "value": "Only busy times are shown, no details. Private calendars are left out."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Du siehst, wann jemand belegt ist, nie, was die Person tut. Privat gehaltene Kalender sind nicht dabei."
+            "value": "Angezeigt werden nur belegte Zeiten, keine Details. Private Kalender sind ausgenommen."
           }
         }
       }
@@ -33530,13 +33530,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Busy times are switched off on this server. Colleagues’ calendars show only their meetings."
+            "value": "Busy times are turned off on this server. Only meetings are shown."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Belegte Zeiten sind auf diesem Server ausgeschaltet. Kalender von Kolleginnen und Kollegen zeigen nur ihre Besprechungen."
+            "value": "Belegte Zeiten sind auf diesem Server deaktiviert. Es werden nur Besprechungen angezeigt."
           }
         }
       }
@@ -33546,13 +33546,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Colleagues’ busy times couldn’t be loaded."
+            "value": "Busy times couldn't be loaded."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Die belegten Zeiten der Kolleginnen und Kollegen konnten nicht geladen werden."
+            "value": "Belegte Zeiten konnten nicht geladen werden."
           }
         }
       }
@@ -33722,13 +33722,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "You don't share a calendar with other apps yet. To add one, choose “Use in another app…” on it."
+            "value": "No calendar is shared with other apps yet. Share one with “Use in another app…” in the calendar's menu."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Du gibst noch keinen Kalender für andere Apps frei. Wähle dazu „In einer anderen App nutzen …“ beim Kalender."
+            "value": "Noch kein Kalender für andere Apps freigegeben. Freigeben über „In einer anderen App nutzen …“ im Kalendermenü."
           }
         }
       }
@@ -33738,13 +33738,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "To add another calendar, choose “Use in another app…” on it."
+            "value": "Share more calendars with “Use in another app…” in the calendar's menu."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Für einen weiteren Kalender wähle „In einer anderen App nutzen …“ bei ihm."
+            "value": "Weitere Kalender über „In einer anderen App nutzen …“ im Kalendermenü freigeben."
           }
         }
       }
@@ -33754,13 +33754,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "“%@” will appear in your connected calendar apps the next time they update."
+            "value": "“%@” appears in your connected apps at their next sync."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "„%@“ erscheint in deinen verbundenen Kalender-Apps, sobald sie das nächste Mal abgleichen."
+            "value": "„%@“ erscheint beim nächsten Abgleich in deinen verbundenen Apps."
           }
         }
       }
@@ -34106,13 +34106,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This reminder comes from a newer version and can’t be changed here."
+            "value": "Reminder from another app (can't be changed here)"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Diese Erinnerung stammt aus einer neueren Version und kann hier nicht geändert werden."
+            "value": "Erinnerung aus einer anderen App (hier nicht änderbar)"
           }
         }
       }
@@ -34418,13 +34418,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This reminder can’t be saved. Remove it."
+            "value": "This reminder can't be saved. Please remove it."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Diese Erinnerung kann nicht gespeichert werden. Entferne sie."
+            "value": "Diese Erinnerung kann nicht gespeichert werden. Bitte entfernen."
           }
         }
       }
@@ -34434,13 +34434,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "E-mail reminders are turned off for your workspace."
+            "value": "E-mail reminders are turned off. Choose app notification or remove the reminder."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "E-Mail-Erinnerungen sind in deinem Workspace ausgeschaltet."
+            "value": "E-Mail-Erinnerungen sind deaktiviert. Wähle App-Mitteilung oder entferne die Erinnerung."
           }
         }
       }
@@ -34450,13 +34450,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This server can’t send e-mail reminders."
+            "value": "This server has no e-mail sending set up. Choose app notification or remove the reminder."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Dieser Server kann keine E-Mail-Erinnerungen senden."
+            "value": "Auf diesem Server ist kein E-Mail-Versand eingerichtet. Wähle App-Mitteilung oder entferne die Erinnerung."
           }
         }
       }
@@ -34466,13 +34466,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Your account has no e-mail address."
+            "value": "Your account has no e-mail address. Choose app notification or remove the reminder."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Dein Konto hat keine E-Mail-Adresse."
+            "value": "Für dein Konto ist keine E-Mail-Adresse hinterlegt. Wähle App-Mitteilung oder entferne die Erinnerung."
           }
         }
       }
@@ -34482,13 +34482,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "E-mail reminders aren’t available right now."
+            "value": "E-mail reminders are currently unavailable. Choose app notification or remove the reminder."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "E-Mail-Erinnerungen sind gerade nicht verfügbar."
+            "value": "E-Mail-Erinnerungen sind derzeit nicht verfügbar. Wähle App-Mitteilung oder entferne die Erinnerung."
           }
         }
       }
