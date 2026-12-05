@@ -536,10 +536,11 @@ impl LocalStore for SqlCipherStore {
         (classifier.flags(message), classifier.revision().get())
       });
     self.write_atomic(|connection| {
-      if maybe_classifier.is_none() {
-        // A row nobody decided: its conversation counts by decoding until the job decides it.
-        forget_classified(connection, message.conversation_id)?;
-      }
+      // A row decided by other rules than its conversation's (another process, none at all): the
+      // conversation counts by decoding until the job decides it again.
+      connection
+        .prepare_cached("DELETE FROM classified_feeds WHERE conversation_id = ?1 AND revision != ?2")?
+        .execute(params![message.conversation_id.snowflake().get(), classified_by])?;
       let was_feed_row = note_feed_change(
         connection,
         message.conversation_id,
@@ -955,9 +956,11 @@ impl LocalStore for SqlCipherStore {
       return Ok(ClassifySlice::Done);
     };
     let revision = classifier.revision().get();
-    let (after_value, after_client) = maybe_resume.map_or((start.lowest(), Vec::new()), |resume| {
-      (resume.value, resume.client_message_id.to_vec())
-    });
+    // From the later of the cursor and the start: rows the start passed meanwhile need no flags.
+    let (after_value, after_client) = match maybe_resume {
+      Some(resume) if resume.value >= start.lowest() => (resume.value, resume.client_message_id.to_vec()),
+      _ => (start.lowest(), Vec::new()),
+    };
     let mut outcome = Ok(ClassifySlice::Done);
     self.write_atomic(|connection| {
       let rows = undecided_rows(
@@ -994,6 +997,11 @@ impl LocalStore for SqlCipherStore {
       }
       if let Some(last) = rows.last().filter(|_| rows.len() >= max_rows) {
         outcome = Ok(ClassifySlice::Continue(last.order));
+        return Ok(rows.len());
+      }
+      // Another writer may have written a row by other rules behind the cursor: the conversation
+      // stays undecided, and the job's next pass decides that row.
+      if has_undecided_rows(connection, conversation, revision, start.lowest())? {
         return Ok(rows.len());
       }
       connection
@@ -1551,6 +1559,24 @@ fn undecided_rows(
     .collect()
 }
 
+/// Whether a server row of the feed from server ID `lowest` on carries flags of other rules than
+/// `revision`: keys and the flags' column only, no record.
+fn has_undecided_rows(
+  connection: &Connection,
+  conversation: ConversationId,
+  revision: i64,
+  lowest: i64,
+) -> rusqlite::Result<bool> {
+  connection
+    .prepare_cached(
+      "SELECT 1 FROM messages
+       WHERE conversation_id = ?1 AND is_feed_row = 1 AND sort_group = 0 AND sort_value >= ?2
+         AND classified_by != ?3
+       LIMIT 1",
+    )?
+    .exists(params![conversation.snowflake().get(), lowest, revision])
+}
+
 /// From which server ID on `conversation`'s flags are all decided by `classifier`'s rules; `None`
 /// when they aren't.
 fn decided_from(
@@ -1644,7 +1670,13 @@ fn visit_decoded_range(
     .map_err(database_error)?;
   while let Some(row) = rows.next().map_err(database_error)? {
     let record: Vec<u8> = row.get(0).map_err(database_error)?;
-    if !visit(&decode_message(&record)?) {
+    // A record that doesn't decode counts nowhere, as the job leaves it out of the flags: the
+    // answer is the same before and after the job reached it.
+    let Ok(message) = decode_message(&record) else {
+      tracing::warn!("a message left out of the unread counts: its record doesn't decode");
+      continue;
+    };
+    if !visit(&message) {
       break;
     }
   }
@@ -1685,8 +1717,7 @@ fn decoded_first_counting(
   Ok(maybe_first)
 }
 
-/// `conversation`'s flags are no longer all decided (a row was written without a classifier, its
-/// rows went).
+/// `conversation`'s flags are no longer all decided: its rows went.
 fn forget_classified(connection: &Connection, conversation: ConversationId) -> rusqlite::Result<usize> {
   connection
     .prepare_cached("DELETE FROM classified_feeds WHERE conversation_id = ?1")?
@@ -3097,6 +3128,82 @@ mod tests {
       assert_eq!(
         store.first_unread(conversation, mark, rules.as_ref()).unwrap(),
         Some(message(conversation, 2, Some(102), None, 0).order())
+      );
+    }
+
+    /// A second writer (another process) writes a row behind the job's cursor by other rules:
+    /// the conversation is not noted as decided until the job decided that row too.
+    #[test]
+    fn a_row_written_behind_the_cursor_by_other_rules_is_decided_again() {
+      let store = store();
+      let conversation = id(7);
+      for at in 1..=6u8 {
+        store
+          .upsert_message(&message(conversation, at, Some(100 + i64::from(at)), None, 0))
+          .unwrap();
+      }
+      store.set_row_classifier(keyword("2", 1)).unwrap();
+      let ClassifySlice::Continue(after) = store
+        .classify_rows(conversation, UnreadStart::Everything, None, 2)
+        .unwrap()
+      else {
+        panic!("rows wait");
+      };
+      store_beside(&store)
+        .upsert_message(&message(conversation, 1, Some(101), None, 0))
+        .unwrap();
+      let mut maybe_resume = Some(after);
+      while let ClassifySlice::Continue(after) = store
+        .classify_rows(conversation, UnreadStart::Everything, maybe_resume, 2)
+        .unwrap()
+      {
+        maybe_resume = Some(after);
+      }
+      assert_eq!(store.next_unclassified().unwrap(), Some(conversation));
+      classify_all(&store, conversation, UnreadStart::Everything);
+      assert_eq!(store.next_unclassified().unwrap(), None);
+      assert_eq!(
+        store
+          .flags_of(conversation, ClientMessageId::from_bytes([1; 16]))
+          .1,
+        1
+      );
+    }
+
+    /// A record that doesn't decode counts nowhere, before the job reached it and after.
+    #[test]
+    fn an_undecodable_row_counts_the_same_before_and_after_the_job() {
+      let store = store();
+      let conversation = id(7);
+      for at in 1..=3u8 {
+        store
+          .upsert_message(&message(conversation, at, Some(100 + i64::from(at)), None, 0))
+          .unwrap();
+      }
+      store
+        .lock()
+        .connection
+        .execute(
+          "UPDATE messages SET record = x'00ff' WHERE client_message_id = ?1",
+          params![[2u8; 16].as_slice()],
+        )
+        .unwrap();
+      let rules = keyword("3", 1);
+      store.set_row_classifier(rules.clone()).unwrap();
+      let expected = UnreadTally { rows: 2, mentions: 1 };
+      assert_eq!(
+        store
+          .unread_tally(conversation, UnreadStart::Everything, rules.as_ref())
+          .unwrap(),
+        expected
+      );
+      classify_all(&store, conversation, UnreadStart::Everything);
+      assert_eq!(store.next_unclassified().unwrap(), None);
+      assert_eq!(
+        store
+          .unread_tally(conversation, UnreadStart::Everything, rules.as_ref())
+          .unwrap(),
+        expected
       );
     }
 

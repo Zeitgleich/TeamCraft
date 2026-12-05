@@ -352,7 +352,7 @@ summary. The feed layout is the feed index itself once import visibility is a ro
 | Read position moves to the newest (mark read)                   | Zero; first unread none                                                                                                         | O(1)                              |
 | Read position moves part-way (reading along, `MarkReadThrough`) | Subtract the counting rows passed: index range count over flags, no decrypt                                                     | O(rows passed) from the index     |
 | Server position arrives (sync, other device)                    | Same as above, only when it is newer than the effective position                                                                | as above                          |
-| Mark unread set                                                 | Range count from the mark over flags                                                                                            | O(rows after mark) from the index |
+| Mark unread set                                                 | Range count from the mark over flags; rows between a mark and the decided point decoded                                         | O(rows after mark), index + decode|
 | Mention rules or display name change                            | Bump `rules_revision`; reclassification job (§4.7)                                                                              | background                        |
 | Conversation dropped, history wiped                             | Summary deleted / rebuilt (§4.7)                                                                                                | –                                 |
 
@@ -370,7 +370,13 @@ says per conversation from which server ID on every row carries flags of which r
 the flags don't cover (a conversation not decided yet, other rules, a mark before that point) is
 counted by decoding its rows with the same classifier, so the answer never depends on the job's
 progress. A new revision drops the other revisions' rows of that table in one statement; a row
-written without a classifier drops its conversation's.
+written by other rules than its conversation's (another process, none) drops its conversation's,
+and a conversation is noted as decided only when no row of the range carries other rules. A
+mark before the decided point decodes the rows between the mark and that point; the rest of the
+range comes from the index. The marked row itself, when it is the user's own, is not a counting
+row: `UnreadRules::unread_tally` adds it by one lookup, deciding it by `UnreadBoundary`, the one
+boundary rule (`UnreadStart` is derived from it). The revision is a CRC-32 of a fixed encoding of
+the rules, so a new toolchain doesn't decide every row again.
 
 ### 4.5 Attention policy and totals
 

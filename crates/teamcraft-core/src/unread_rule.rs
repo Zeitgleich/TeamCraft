@@ -19,11 +19,11 @@ use teamcraft_client_api::notify::{MentionCandidate, MentionRule};
 use teamcraft_proto::{ClientMessageId, MessageId, UserId};
 
 use crate::imported;
-use crate::store::{MessageContent, StoredMessage};
+use crate::store::{MessageContent, StoredMessage, UnreadStart};
 
 /// What a row is to the unread counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RowClass {
+pub enum RowClass {
   /// Somebody else's message on the feed: unread after the read position.
   Counts { mentions_me: bool },
   /// The user's own message on the feed: unread only as the row a "mark unread" marks.
@@ -41,7 +41,7 @@ pub(crate) struct RowRules<'a> {
 
 /// The first unread place of a conversation: the "mark unread" mark, else the read position.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct UnreadBoundary {
+pub struct UnreadBoundary {
   maybe_mark: Option<MessageId>,
   maybe_last_read: Option<MessageId>,
 }
@@ -61,7 +61,7 @@ impl RowClass {
     Self::decided(row, rules, |row| mentions_me(row, rules.mention))
   }
 
-  pub(crate) fn mentions_me(self) -> bool {
+  pub fn mentions_me(self) -> bool {
     matches!(self, Self::Counts { mentions_me: true })
   }
 
@@ -84,27 +84,40 @@ impl RowClass {
 }
 
 impl UnreadBoundary {
-  pub(crate) fn new(maybe_mark: Option<MessageId>, maybe_last_read: Option<MessageId>) -> Self {
+  pub fn new(maybe_mark: Option<MessageId>, maybe_last_read: Option<MessageId>) -> Self {
     Self {
       maybe_mark,
       maybe_last_read,
     }
   }
 
+  /// Where the counting rows start: from the mark on, else after the read position. The store
+  /// counts the range by it (`LocalStore::unread_tally`); only the marked row, when it is the
+  /// user's own, lies outside what it counts ([`Self::is_unread`]).
+  pub fn start(self) -> UnreadStart {
+    match (self.maybe_mark, self.maybe_last_read) {
+      (Some(mark), _) => UnreadStart::From(mark),
+      (None, Some(last_read)) => UnreadStart::After(last_read),
+      (None, None) => UnreadStart::Everything,
+    }
+  }
+
+  /// The "mark unread" mark, if one is set.
+  pub fn maybe_mark(self) -> Option<MessageId> {
+    self.maybe_mark
+  }
+
   /// Whether `row`, of class `class`, is unread. A conversation never read counts everything (its
   /// read position starts at the join, `crate::read_position`). Under a mark, the marked row is
   /// unread also when it is the user's own; no other own row ever is.
-  pub(crate) fn is_unread(self, row: &StoredMessage, class: RowClass) -> bool {
-    let Some(id) = row.maybe_server_id else {
-      // Not placed yet: the user's own message on its way.
-      return false;
-    };
-    match (class, self.maybe_mark, self.maybe_last_read) {
-      (RowClass::Never, _, _) | (RowClass::Own, None, _) => false,
-      (RowClass::Own, Some(mark), _) => id == mark,
-      (RowClass::Counts { .. }, Some(mark), _) => id >= mark,
-      (RowClass::Counts { .. }, None, Some(last_read)) => id > last_read,
-      (RowClass::Counts { .. }, None, None) => true,
+  pub fn is_unread(self, row: &StoredMessage, class: RowClass) -> bool {
+    // A row not placed yet (the user's own message on its way) is in no range.
+    match class {
+      RowClass::Never => false,
+      RowClass::Own => self
+        .maybe_mark
+        .is_some_and(|mark| row.maybe_server_id == Some(mark)),
+      RowClass::Counts { .. } => self.start().holds(row),
     }
   }
 }

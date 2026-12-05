@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 
 use crate::markdown::{self, Inline};
-use crate::model::{MentionableGroup, UserId};
+use crate::model::{Id, MentionableGroup, UserId};
 
 pub use teamcraft_proto::{CHANNEL_MENTIONS, addresses_everyone};
 
@@ -83,6 +83,25 @@ impl MentionRule {
   /// The user the rule decides for.
   pub fn me(&self) -> UserId {
     self.me
+  }
+
+  /// The rule as bytes that are equal exactly when the rules are, the same in every build: what a
+  /// store keys the decisions it keeps by (the unread counts' rules revision).
+  pub fn canonical_bytes(&self) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&self.me.snowflake().get().to_le_bytes());
+    put_text(&mut bytes, self.maybe_username_tag.as_deref());
+    put_text(&mut bytes, self.maybe_first_name.as_deref());
+    bytes.push(u8::from(self.channel_mentions_notify));
+    bytes.extend_from_slice(
+      &u64::try_from(self.keywords.len())
+        .unwrap_or(u64::MAX)
+        .to_le_bytes(),
+    );
+    for keyword in &self.keywords {
+      put_text(&mut bytes, Some(keyword));
+    }
+    bytes
   }
 
   pub fn mentions_me(&self, candidate: MentionCandidate<'_>) -> bool {
@@ -223,6 +242,18 @@ pub fn expanded_mentions(direct: Vec<UserId>, reach: &GroupMentionReach, cap: us
   mentioned.sort();
   mentioned.dedup();
   mentioned
+}
+
+/// `maybe_text` length-prefixed, `None` apart from an empty text.
+fn put_text(bytes: &mut Vec<u8>, maybe_text: Option<&str>) {
+  match maybe_text {
+    None => bytes.push(0),
+    Some(text) => {
+      bytes.push(1);
+      bytes.extend_from_slice(&u64::try_from(text.len()).unwrap_or(u64::MAX).to_le_bytes());
+      bytes.extend_from_slice(text.as_bytes());
+    },
+  }
 }
 
 #[cfg(test)]

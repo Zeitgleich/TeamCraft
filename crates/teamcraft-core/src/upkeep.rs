@@ -235,12 +235,10 @@ impl Upkeep {
   /// wait. Nothing the UI shows changes, so it reports no change. Nothing for a store without flags.
   #[cfg(all(feature = "ui", not(target_arch = "wasm32")))]
   pub fn classify_rows<A: ServerApi, S: LocalStore>(&mut self, client: &Client<A, S>) {
-    let now_ms = || client.now_ms();
-    if let Err(error) = self.row_flags.step(
-      client.store(),
-      &now_ms,
-      crate::row_flags::RowFlagsSlice::default(),
-    ) {
+    if let Err(error) = self
+      .row_flags
+      .step(client.store(), crate::row_flags::RowFlagsSlice::default())
+    {
       tracing::warn!(%error, "unread row flags not decided yet");
     }
   }

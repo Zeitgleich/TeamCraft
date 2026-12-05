@@ -1240,7 +1240,8 @@ pub trait LocalStore {
     Ok(ClassifySlice::Done)
   }
   /// How many rows of `conversation` from `start` on count by `classifier`, and how many of them
-  /// mention the user: from the flags where they are known, else by decoding the rows.
+  /// mention the user: from the flags where they are known, else by decoding the rows. Counting
+  /// rows only: the user's own row under a mark is the caller's (`row_flags::UnreadRules`).
   fn unread_tally(
     &self,
     conversation: ConversationId,
