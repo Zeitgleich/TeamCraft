@@ -28,6 +28,12 @@
 //! ([`CacheWrites`]), which writes it in a group of its own. A write there, even one that only tries
 //! for the lock, holds the store's group while it writes, and the engine and every read waited for
 //! it (937 ms inside a chat list read on 1.0.33).
+//!
+//! Those cache writes run on a thread of their own (issue #2530): on the actions' thread a write
+//! that waited for the engine's group of writes held up the read markers and sends behind it, which
+//! never needed the lock ("Read lane blocked: unknown", 2.4 s for a read marker after a resume on
+//! 1.0.49). Every job of a read thread is timed, the ones posted without an answer too, so a report
+//! names what held the thread instead of `unknown`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::AssertUnwindSafe;
@@ -90,6 +96,8 @@ const KEEP_CHAT_LIST_EVERY: Duration = Duration::from_secs(10);
 
 /// The name the chat list pass after a start runs under between jobs ([`Reads::when_idle`]).
 const IDLE_CHAT_LIST_JOB: &str = "chat_list_after_start";
+/// The cache thread's write of what the read threads computed, as reports name it.
+const KEEP_CACHES_JOB: &str = "keep_caches";
 
 /// Work for the read thread.
 type ReadJob = Box<dyn FnOnce(&mut Reads) + Send>;
@@ -115,6 +123,8 @@ pub(crate) struct ReadQueue {
   query_jobs: mpsc::Sender<ReadJob>,
   /// Actions' local halves, which wait for the write lock: a thread of their own (issue #1756).
   act_jobs: mpsc::Sender<ReadJob>,
+  /// The read threads' cache writes ([`CacheWrites`]): a thread of their own (issue #2530).
+  cache_jobs: mpsc::Sender<ReadJob>,
   /// The chat list's read, shared by everyone who asks while one waits to start (issue #1466).
   conversations: Arc<SharedRead<Vec<ConversationItem>>>,
   /// What each conversation's screen reads, moved by the store's writes (issue #2533).
@@ -129,13 +139,15 @@ pub(crate) struct ReadLanes {
   pub(crate) query: Store,
   /// Actions' local halves: they read and write through the writing connection, in a group.
   pub(crate) act: Store,
+  /// The read threads' cache writes: through the writing connection, in a group of their own.
+  pub(crate) cache: Store,
 }
 
-/// Caches the read threads computed, waiting for the actions' thread to write them (issue #1962).
-/// One write is queued at a time: what comes meanwhile joins it.
+/// Caches the read threads computed, waiting for the cache thread to write them (issues #1962,
+/// #2530). One write is queued at a time: what comes meanwhile joins it.
 struct CacheWrites {
   pending: Mutex<PendingCache>,
-  act_jobs: mpsc::Sender<ReadJob>,
+  cache_jobs: mpsc::Sender<ReadJob>,
 }
 
 /// What [`CacheWrites`] holds until its write runs.
@@ -146,7 +158,7 @@ struct PendingCache {
   /// Conversations whose notification record the store caught up with ([`notified::forget_caught_up`],
   /// issue #2225).
   caught_up_notifications: BTreeSet<ConversationId>,
-  /// A write is queued on the actions' thread and hasn't taken these yet.
+  /// A write is queued on the cache thread and hasn't taken these yet.
   is_queued: bool,
 }
 
@@ -156,6 +168,7 @@ enum Lane {
   Main,
   Query,
   Act,
+  Cache,
 }
 
 /// What a read does when its caller is gone before it starts.
@@ -284,8 +297,16 @@ impl ReadQueue {
       None,
       hold.clone(),
     )?;
-    // Only the read threads hold the actions' queue: the actions' thread ends once they did.
-    let cache_writes = Arc::new(CacheWrites::new(act_jobs.clone()));
+    let cache_jobs = spawn_lane(
+      "teamcraft-caches",
+      lanes.cache,
+      listener.clone(),
+      catch_up_focus.clone(),
+      engine.clone(),
+      None,
+      hold.clone(),
+    )?;
+    let cache_writes = Arc::new(CacheWrites::new(cache_jobs.clone()));
     let jobs = spawn_lane(
       "teamcraft-reads",
       lanes.main,
@@ -308,6 +329,7 @@ impl ReadQueue {
       jobs,
       query_jobs,
       act_jobs,
+      cache_jobs,
       conversations: Arc::new(SharedRead::new()),
       views,
     })
@@ -436,9 +458,11 @@ impl ReadQueue {
     let (closed, is_closed) = mpsc::channel();
     let query_closed = closed.clone();
     let act_closed = closed.clone();
+    let cache_closed = closed.clone();
     self.post(move |reads| reads.maybe_closing = Some(closed));
     self.post_to(Lane::Query, move |reads| reads.maybe_closing = Some(query_closed));
     self.post_to(Lane::Act, move |reads| reads.maybe_closing = Some(act_closed));
+    self.post_to(Lane::Cache, move |reads| reads.maybe_closing = Some(cache_closed));
     // Ends once every thread answered or ended: an error means every sender is gone, which is
     // what this waits for.
     while is_closed.recv().is_ok() {}
@@ -550,11 +574,7 @@ impl ReadQueue {
   {
     let (reply, answer) = oneshot::channel();
     let queued = Instant::now();
-    let timing = match lane {
-      Lane::Query => perf_jobs::queued_for_query(name),
-      Lane::Act => perf_jobs::queued_for_action(name),
-      Lane::Main => perf_jobs::queued(PerfJobKind::ReadQueue, name),
-    };
+    let timing = lane.timing(name);
     let boxed: ReadJob = Box::new(move |reads| {
       if when_gone == WhenCallerGone::Skip && reply.is_closed() {
         timing.skip();
@@ -646,9 +666,13 @@ impl ReadQueue {
     self.post_to(Lane::Main, job);
   }
 
-  fn post_to(&self, lane: Lane, job: impl FnOnce(&mut Reads) + Send + 'static) {
+  /// Queues `job` on `lane` without an answer, timed like every job (issue #2530): one that held
+  /// the thread is named by what waited behind it, not `unknown`.
+  fn post_to<F: FnOnce(&mut Reads) + Send + 'static>(&self, lane: Lane, job: F) {
     // Refused only by a thread that ended, which has nobody left to tell.
-    let _ = self.lane(lane).send(Box::new(job));
+    let _ = self
+      .lane(lane)
+      .send(timed(lane.timing(std::any::type_name::<F>()), job));
   }
 
   /// Runs `job` on every thread: what each keeps of the account.
@@ -670,8 +694,31 @@ impl ReadQueue {
       Lane::Main => &self.jobs,
       Lane::Query => &self.query_jobs,
       Lane::Act => &self.act_jobs,
+      Lane::Cache => &self.cache_jobs,
     }
   }
+}
+
+impl Lane {
+  /// A job named `name` joins this thread's queue.
+  fn timing(self, name: &'static str) -> perf_jobs::Queued {
+    match self {
+      Self::Query => perf_jobs::queued_for_query(name),
+      Self::Act => perf_jobs::queued_for_action(name),
+      Self::Cache => perf_jobs::queued_for_cache(name),
+      Self::Main => perf_jobs::queued(PerfJobKind::ReadQueue, name),
+    }
+  }
+}
+
+/// `job` as a job of its thread, timed from `timing` on.
+fn timed(timing: perf_jobs::Queued, job: impl FnOnce(&mut Reads) + Send + 'static) -> ReadJob {
+  Box::new(move |reads| {
+    let span = timing.span();
+    let running = timing.start();
+    span.in_scope(|| job(reads));
+    running.done();
+  })
 }
 
 /// Whether a slice that started at `started` ran its time ([`SliceLimit::max_ms`]).
@@ -760,10 +807,10 @@ fn spawn_lane(
 }
 
 impl CacheWrites {
-  fn new(act_jobs: mpsc::Sender<ReadJob>) -> Self {
+  fn new(cache_jobs: mpsc::Sender<ReadJob>) -> Self {
     Self {
       pending: Mutex::new(PendingCache::default()),
-      act_jobs,
+      cache_jobs,
     }
   }
 
@@ -788,18 +835,20 @@ impl CacheWrites {
     self.queue_write(&mut pending);
   }
 
-  /// Queues the write on the actions' thread unless one is queued already.
+  /// Queues the write on the cache thread unless one is queued already.
   fn queue_write(self: &Arc<Self>, pending: &mut PendingCache) {
     if pending.is_queued {
       return;
     }
     let cache_writes = Arc::clone(self);
-    let job: ReadJob = Box::new(move |reads: &mut Reads| cache_writes.write(&reads.store));
-    // Refused only once the actions' thread ended: nothing writes any more, and a cache may be lost.
-    pending.is_queued = self.act_jobs.send(job).is_ok();
+    let job = timed(Lane::Cache.timing(KEEP_CACHES_JOB), move |reads: &mut Reads| {
+      cache_writes.write(&reads.store);
+    });
+    // Refused only once the cache thread ended: nothing writes any more, and a cache may be lost.
+    pending.is_queued = self.cache_jobs.send(job).is_ok();
   }
 
-  /// On the actions' thread: writes what waits, in one group. A failure is logged and dropped: it is
+  /// On the cache thread: writes what waits, in one group. A failure is logged and dropped: it is
   /// a cache, and the reads count again what isn't there.
   fn write(&self, store: &Store) {
     let taken = std::mem::take(&mut *self.lock());
@@ -1345,6 +1394,11 @@ impl Reads {
       backend.refresh_channel_roles(id);
     }
     Ok(channel_leave(&conversation, backend.me().id, &roles).into())
+  }
+
+  /// How many conversations the server claimed deleted at once, if suspect; not taken.
+  pub(crate) fn suspect_deletions(&self) -> Result<u32, TeamCraftError> {
+    Ok(self.backend()?.suspect_deletions())
   }
 
   /// How many conversations the server claimed deleted at once, if suspect; told once.
@@ -1911,8 +1965,8 @@ mod tests {
 
     /// Issue #1962: a read that keeps a cache (the chat list for the next start, the unread
     /// tallies) doesn't take the store's write lock while the engine holds a group of writes, and
-    /// the reads behind it don't wait either. The actions' thread writes the cache once the group
-    /// ended, before the actions queued after it.
+    /// the reads behind it don't wait either. The cache thread writes the cache once the group
+    /// ended.
     #[tokio::test]
     async fn a_read_keeping_a_cache_waits_for_no_write_lock() {
       let files = FileLanes::open();
@@ -1950,9 +2004,64 @@ mod tests {
 
       release.send(()).unwrap();
       catch_up.join().unwrap();
-      // Queued after the cache's write on the same thread: it ran once this answers. No engine here
-      // to take what the action hands on, so it fails after its local half.
-      assert!(files.queue.act(|_| Ok(())).await.is_err());
+      files.caches_written();
+      assert_eq!(kept_chat_list(&files.engine), Some(Vec::new()));
+      files.finish();
+    }
+
+    /// Issue #2530: a cache write waiting for the store's write lock while the engine holds a group
+    /// holds up no action behind it. A read marker never takes the lock, and waited 2.4 s behind
+    /// such a write on the actions' thread after a resume.
+    #[tokio::test]
+    async fn a_cache_write_waiting_for_the_write_lock_holds_up_no_action() {
+      let files = FileLanes::open();
+      let engine = files.engine.clone();
+      let (held, is_held) = mpsc::channel();
+      let (release, released) = mpsc::channel::<()>();
+      let catch_up = std::thread::spawn(move || {
+        write_group(&engine, || {
+          engine.put(Table::Users, "engine", b"1")?;
+          held.send(()).map_err(|_| TeamCraftError::EngineStopped)?;
+          // Deliberately ignored: the test ends the wait either way.
+          let _ = released.recv();
+          Ok::<_, TeamCraftError>(())
+        })
+        .unwrap();
+      });
+      is_held.recv().unwrap();
+
+      // The cache write is queued, and waits for the engine's group, before the action is asked.
+      files
+        .queue
+        .read(move |reads| {
+          let cache_writes = reads
+            .maybe_cache_writes
+            .clone()
+            .ok_or(TeamCraftError::NotEnrolled)?;
+          cache_writes.keep_chat_list(KeptChatList { items: Vec::new() });
+          Ok(())
+        })
+        .await
+        .unwrap();
+      let marked = files
+        .queue
+        .queue_job(Lane::Act, WhenCallerGone::Run, "mark_read", |_| Ok(()))
+        .unwrap();
+      tokio::time::timeout(std::time::Duration::from_secs(30), marked)
+        .await
+        .expect("the action doesn't wait for the cache write")
+        .unwrap()
+        .unwrap();
+      let seen = files
+        .queue
+        .read(|reads| Ok(kept_chat_list(&reads.store)))
+        .await
+        .unwrap();
+      assert_eq!(seen, None, "the cache write still waits");
+
+      release.send(()).unwrap();
+      catch_up.join().unwrap();
+      files.caches_written();
       assert_eq!(kept_chat_list(&files.engine), Some(Vec::new()));
       files.finish();
     }
@@ -2234,6 +2343,7 @@ mod tests {
             main: lane(),
             query: lane(),
             act: engine.sharing(LaneStore::writer(Arc::clone(&writer))),
+            cache: engine.sharing(LaneStore::writer(Arc::clone(&writer))),
           },
           listener,
           CatchUpFocus::default(),
@@ -2246,6 +2356,16 @@ mod tests {
           queue,
           directory,
         }
+      }
+
+      /// Returns once the cache writes queued so far ran: the cache thread runs its jobs in order.
+      fn caches_written(&self) {
+        let (written, is_written) = mpsc::channel();
+        self.queue.post_to(Lane::Cache, move |_| {
+          // The test waits for it; gone only if the test failed already.
+          let _ = written.send(());
+        });
+        is_written.recv().unwrap();
       }
 
       fn finish(self) {
@@ -2335,7 +2455,8 @@ mod tests {
       ReadLanes {
         main: store.clone(),
         query: store.clone(),
-        act: store,
+        act: store.clone(),
+        cache: store,
       },
       Arc::new(Quiet),
       CatchUpFocus::default(),
