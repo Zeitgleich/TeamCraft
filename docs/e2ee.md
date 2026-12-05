@@ -8978,10 +8978,10 @@ syncing twice inside the commit under the writer's lock.
 
 The SQLCipher store offers the same (storage plan S2, docs/unread-model.md §9), so the phones can move
 to it: reader connections (`open_reader`, `query_only`), the extension's open
-(`open_without_building`: a small page cache, no layout step and no write when it opens, a store that
+(`open_without_building`: a small page cache, no layout step and no commit when it opens, a store that
 needs a step refused as `LayoutBehind`), the `commit_stamp` table, the purge thread, and groups of
-writes or reads that belong to the thread that began them (another thread's write waits for their end
-instead of joining them). Its readers keep no records in memory, so it needs no journal of what a
+writes that belong to the thread that began them (another thread's write waits for their end instead
+of joining them). Reads never wait: a reader's group of reads is a snapshot, the writer's is nothing. Its readers keep no records in memory, so it needs no journal of what a
 commit changed: a reader reads the database, and only the commit numbers order its snapshot against
 the published notes. A write outside a group is a transaction of its own, numbered like a group.
 

@@ -5,9 +5,10 @@
 //! does too: read connections beside the writer ([`SqlCipherStore::open_reader`], issue #1476),
 //! the notification extension's open ([`SqlCipherStore::open_without_building`], #1198), a number
 //! on every commit, so a checkpoint of the log tells apart from another process's commit, and the
-//! purge of the write-ahead log on a thread of its own (`log_purger`, #1684). Groups of writes or
-//! reads belong to the thread that began them: another thread's write waits for their end
-//! instead of joining them.
+//! purge of the write-ahead log on a thread of its own (`log_purger`, #1684). A group of writes
+//! belongs to the thread that began it: another thread's write waits for its end instead of
+//! joining it. Reads never wait: on the writer they see the latest commit (and an open group's
+//! writes), on a reader a group of reads holds one snapshot.
 //!
 //! The layout has a version (`PRAGMA user_version`, [`MIGRATIONS`]); opening upgrades an older
 //! database step by step and refuses a newer one instead of misreading it (issue #160).
@@ -261,14 +262,14 @@ struct Inner {
   /// Closes in its turn among the store's connections (issue #2542).
   connection: ClosingConnection,
   group: WriteGroup,
-  /// The thread whose group of writes or reads is open: other threads' writes and groups wait for
-  /// it to end, so they never join it. Reads don't wait.
+  /// The thread whose group of writes is open: other threads' writes and groups wait for it to end,
+  /// so they never join it. Reads never wait.
   maybe_owner: Option<OsThreadId>,
   /// Threads waiting for the owner's group to end ([`LocalStore::is_awaited`]).
   awaiting: u32,
-  /// Depth of the open group of reads ([`LocalStore::begin_reads`]).
+  /// A reader: depth of the open group of reads ([`LocalStore::begin_reads`]).
   read_depth: u32,
-  /// A read transaction is open for the group of reads: its snapshot.
+  /// A reader: a read transaction is open for the group of reads, its snapshot.
   is_reading: bool,
   /// The transaction open on the connection, as [`SqlCipherStore::maybe_purge`] counts it.
   maybe_ticket: Option<Ticket>,
@@ -488,8 +489,8 @@ impl SqlCipherStore {
     self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
   }
 
-  /// The connection for a write: waits while another thread's group of writes or reads is open,
-  /// which the write would otherwise join (and be undone with, or end early).
+  /// The connection for a write: waits while another thread's group of writes is open, which the
+  /// write would otherwise join (and be undone with).
   fn lock_to_write(&self) -> MutexGuard<'_, Inner> {
     let mut inner = self.lock();
     let me = thread::current().id();
@@ -560,17 +561,7 @@ impl SqlCipherStore {
         database_error(error)
       });
     }
-    // A read group's snapshot ends for the write, and begins again after it, so it sees the write.
-    Self::end_read(inner);
-    let written = self.write_alone(inner, statements);
-    if inner.read_depth > 0
-      && let Err(error) = Self::begin_read(inner)
-    {
-      // The next read begins one by itself and reports a broken connection.
-      tracing::warn!(%error, "could not take a new snapshot of the local store");
-    }
-    self.note_transaction(inner);
-    written
+    self.write_alone(inner, statements)
   }
 
   /// A write outside a group: its own transaction, numbered.
@@ -583,6 +574,7 @@ impl SqlCipherStore {
       inner.group.note_failure();
       return Err(error);
     }
+    Self::follow_others(inner);
     let result = statements(&inner.connection);
     let maybe_staged = match &result {
       Ok(_) => self.stage_commit(inner),
@@ -605,53 +597,60 @@ impl SqlCipherStore {
   /// Begins a group of writes, or a nested one, with the connection locked by a thread whose turn it
   /// is.
   fn begin_writes_locked(&self, mut guard: MutexGuard<'_, Inner>) -> Result<(), StoreError> {
-    if self.is_reader {
-      return Err(StoreError::ReadOnly);
-    }
     let inner = &mut *guard;
     let is_outermost = !inner.group.is_open();
+    inner.group.begin(&inner.connection)?;
     if is_outermost {
-      // A read group's snapshot ends for the writes, and begins again after them.
-      Self::end_read(inner);
-    }
-    let began = inner.group.begin(&inner.connection);
-    if is_outermost {
-      match &began {
-        Ok(()) => {
-          inner.maybe_owner = Some(thread::current().id());
-          // Looked at once the group holds the write lock: nobody else commits from here on.
-          if let Some(stamp) = stamp_of(&inner.connection) {
-            inner.commit = stamp.sequence;
-          }
-        },
-        Err(_) if inner.read_depth > 0 => {
-          // Deliberately ignored: the next read takes a snapshot by itself if this fails.
-          let _ = Self::begin_read(inner);
-        },
-        Err(_) => {},
+      inner.maybe_owner = Some(thread::current().id());
+      // Looked at once the group holds the write lock: nobody else commits from here on.
+      Self::follow_others(inner);
+      if let Some(stamp) = stamp_of(&inner.connection) {
+        inner.commit = stamp.sequence;
       }
     }
     self.note_transaction(inner);
-    began
+    Ok(())
+  }
+
+  /// Counts another process's commit (the notification extension's) before this connection's own
+  /// commit moves the stamp it knows: once the group holds the write lock, nobody else commits, and
+  /// what moved the data version so far is in the tally ([`LocalStore::write_tally`]).
+  fn follow_others(inner: &mut Inner) {
+    let Inner {
+      connection,
+      group,
+      maybe_known_stamp,
+      ..
+    } = inner;
+    tally_foreign(connection, group, maybe_known_stamp);
   }
 
   /// Numbers the commit of the group that ends, if it will commit (issue #1476). Every commit is
   /// numbered, also of a process with no readers (the notification extension): the app must tell
-  /// its commits from the log purge's checkpoints ([`LocalStore::write_tally`]).
+  /// its commits from the log purge's checkpoints ([`LocalStore::write_tally`]). A failure other
+  /// than a missing table (a full disk, an I/O error) fails the group.
   fn stage_commit(&self, inner: &mut Inner) -> Option<CommitStamp> {
     if !inner.group.will_commit(&inner.connection) {
       return None;
     }
     let writer = i64::from_ne_bytes(inner.writer.to_ne_bytes());
-    // A store without the table (the extension opened it before the app made it) numbers
-    // nothing: the app then counts every change of the data version as another's commit.
-    let sequence: i64 = inner
+    let numbered = inner
       .connection
       .prepare_cached(
         "UPDATE commit_stamp SET sequence = sequence + 1, writer = ?1 WHERE id = 0 RETURNING sequence",
       )
-      .and_then(|mut statement| statement.query_row(params![writer], |row| row.get(0)))
-      .ok()?;
+      .and_then(|mut statement| statement.query_row(params![writer], |row| row.get::<_, i64>(0)));
+    let sequence = match numbered {
+      Ok(sequence) => sequence,
+      // A store without the table (the extension opened it before the app made it) numbers
+      // nothing: the app then counts every change of the data version as another's commit.
+      Err(error) if is_missing_table(&error) => return None,
+      Err(error) => {
+        tracing::warn!(%error, "could not number a commit of the local store; the group fails");
+        inner.group.note_failure();
+        return None;
+      },
+    };
     Some(CommitStamp {
       sequence: u64::try_from(sequence).ok()?,
       writer: inner.writer,
@@ -670,25 +669,26 @@ impl SqlCipherStore {
     }
   }
 
-  /// Begins the read transaction of a group of reads, unless a group of writes holds the
-  /// connection; a reader notes the commit its snapshot holds (the stamp is its first read).
-  fn begin_read(inner: &mut Inner) -> Result<(), StoreError> {
-    if inner.is_reading || inner.group.is_open() {
-      return Ok(());
+  /// Begins a reader's read transaction, and notes the commit its snapshot holds (the stamp is its
+  /// first read).
+  fn begin_read(&self, inner: &mut Inner) -> Result<(), StoreError> {
+    if !inner.is_reading {
+      inner.connection.execute_batch("BEGIN").map_err(database_error)?;
+      inner.is_reading = true;
+      Self::follow_disk(inner);
     }
-    inner.connection.execute_batch("BEGIN").map_err(database_error)?;
-    inner.is_reading = true;
-    Self::follow_disk(inner);
+    self.note_transaction(inner);
     Ok(())
   }
 
-  /// Ends the read transaction of a group of reads, if one is open.
-  fn end_read(inner: &mut Inner) {
+  /// Ends a reader's read transaction, if one is open.
+  fn end_read(&self, inner: &mut Inner) {
     if std::mem::take(&mut inner.is_reading) {
       // Deliberately ignored: nothing was written, and the next statement reports a broken
       // connection.
       let _ = inner.connection.execute_batch("COMMIT");
     }
+    self.note_transaction(inner);
   }
 
   /// A reader notes the commit it reads from now on.
@@ -696,6 +696,24 @@ impl SqlCipherStore {
     if let Some(stamp) = stamp_of(&inner.connection) {
       inner.commit = inner.commit.max(stamp.sequence);
     }
+  }
+
+  /// Runs `reads`, several statements, on one snapshot: inside the open transaction, or a short one
+  /// of their own (a reader's feed length and rows must agree, also when a commit lands between
+  /// them).
+  fn read_once<T>(
+    inner: &Inner,
+    reads: impl FnOnce(&Connection) -> Result<T, StoreError>,
+  ) -> Result<T, StoreError> {
+    if !inner.connection.is_autocommit() {
+      return reads(&inner.connection);
+    }
+    inner.connection.execute_batch("BEGIN").map_err(database_error)?;
+    let result = reads(&inner.connection);
+    // Deliberately ignored: nothing was written, and the next statement reports a broken
+    // connection.
+    let _ = inner.connection.execute_batch("COMMIT");
+    result
   }
 
   /// Tells the purge whether the connection has a transaction open now (a group of reads or of
@@ -715,7 +733,7 @@ impl SqlCipherStore {
     }
   }
 
-  /// The group of writes or reads that held the connection ended: the threads waiting for it go.
+  /// The group of writes that held the connection ended: the threads waiting for it go.
   fn release(&self, mut guard: MutexGuard<'_, Inner>) {
     guard.maybe_owner = None;
     drop(guard);
@@ -724,21 +742,23 @@ impl SqlCipherStore {
 }
 
 impl LaneConnection for SqlCipherStore {
+  /// A reader in a group of reads ends its snapshot and takes a new one; outside one it notes the
+  /// commit its next reads see. The writer reads what it wrote anyway.
   fn renew_reads(&self) {
-    let mut guard = self.lock();
-    let inner = &mut *guard;
-    if inner.group.is_open() {
+    if !self.is_reader {
       return;
     }
-    if inner.read_depth > 0 {
-      Self::end_read(inner);
-      if let Err(error) = Self::begin_read(inner) {
-        // The next read begins one by itself and reports a broken connection.
-        tracing::warn!(%error, "could not take a new snapshot of the local store");
-      }
-      self.note_transaction(inner);
-    } else if self.is_reader {
+    let mut guard = self.lock();
+    let inner = &mut *guard;
+    if inner.read_depth == 0 {
       Self::follow_disk(inner);
+      return;
+    }
+    // Each end and begin reaches the purge, which may truncate in between.
+    self.end_read(inner);
+    if let Err(error) = self.begin_read(inner) {
+      // The next read begins one by itself and reports a broken connection.
+      tracing::warn!(%error, "could not take a new snapshot of the local store");
     }
   }
 }
@@ -1326,8 +1346,10 @@ impl LocalStore for SqlCipherStore {
     len: usize,
   ) -> Result<Vec<StoredMessage>, StoreError> {
     let inner = self.lock();
-    let total = stored_feed_len(&inner.connection, conversation)?;
-    Self::feed_rows_from_nearer_end(&inner.connection, conversation, start, len, total)
+    Self::read_once(&inner, |connection| {
+      let total = stored_feed_len(connection, conversation)?;
+      Self::feed_rows_from_nearer_end(connection, conversation, start, len, total)
+    })
   }
 
   /// A rank counted from the nearer end of the index; several in one walk between the first and the
@@ -1337,18 +1359,22 @@ impl LocalStore for SqlCipherStore {
     conversation: ConversationId,
     orders: &[MessageOrder],
   ) -> Result<Vec<usize>, StoreError> {
-    let inner = self.lock();
-    let total = stored_feed_len(&inner.connection, conversation)?;
-    match orders {
-      [] => Ok(Vec::new()),
-      [order] => Ok(vec![rank_from_nearer_end(
-        &inner.connection,
-        conversation,
-        order,
-        total,
-      )?]),
-      orders => Self::feed_ranks_by_walk(&inner.connection, conversation, orders, total),
+    if orders.is_empty() {
+      return Ok(Vec::new());
     }
+    let inner = self.lock();
+    Self::read_once(&inner, |connection| {
+      let total = stored_feed_len(connection, conversation)?;
+      match orders {
+        [order] => Ok(vec![rank_from_nearer_end(
+          connection,
+          conversation,
+          order,
+          total,
+        )?]),
+        orders => Self::feed_ranks_by_walk(connection, conversation, orders, total),
+      }
+    })
   }
 
   /// A keyset read of the feed's index from the anchor: no rank, no offset.
@@ -1649,38 +1675,51 @@ impl LocalStore for SqlCipherStore {
     self.renew_reads();
   }
 
-  /// A read transaction: the reads up to [`Self::end_reads`] see one snapshot. Other threads'
-  /// writes wait for it on the writing connection, which they would otherwise join.
+  /// On a reader, a read transaction: the reads up to [`Self::end_reads`] see one snapshot. Nobody
+  /// waits for it, and it waits for nobody. On the writer a group of reads is nothing: its reads see
+  /// the latest commit, and the writes of a group another thread holds open; a snapshot there would
+  /// make other threads' writes wait for the reads, or the reads for a group (the desktop's core
+  /// thread runs both the engine and the UI's reads).
   fn begin_reads(&self) -> Result<(), StoreError> {
-    let mut guard = self.lock_to_begin();
+    if !self.is_reader {
+      return Ok(());
+    }
+    let mut guard = self.lock();
     let inner = &mut *guard;
-    if !inner.group.is_open() && inner.read_depth == 0 {
-      Self::begin_read(inner)?;
-      inner.maybe_owner = Some(thread::current().id());
-      self.note_transaction(inner);
+    if inner.read_depth == 0 {
+      self.begin_read(inner)?;
     }
     inner.read_depth += 1;
     Ok(())
   }
 
   fn end_reads(&self) {
+    if !self.is_reader {
+      return;
+    }
     let mut guard = self.lock();
     let inner = &mut *guard;
     inner.read_depth = inner.read_depth.saturating_sub(1);
-    if inner.read_depth == 0 && !inner.group.is_open() {
-      Self::end_read(inner);
-      self.note_transaction(inner);
-      self.release(guard);
+    if inner.read_depth == 0 {
+      self.end_read(inner);
     }
   }
 
+  /// Waits while another thread's group of writes is open (it would otherwise join it), and while
+  /// an overdue log purge holds writes back (at most `MAX_WRITE_HOLD`, 5 s).
   fn begin_writes(&self) -> Result<(), StoreError> {
+    if self.is_reader {
+      return Err(StoreError::ReadOnly);
+    }
     self.before_writes();
     let inner = self.lock_to_begin();
     self.begin_writes_locked(inner)
   }
 
   fn try_begin_writes(&self) -> Result<bool, StoreError> {
+    if self.is_reader {
+      return Err(StoreError::ReadOnly);
+    }
     if self
       .maybe_purge
       .as_ref()
@@ -1712,15 +1751,8 @@ impl LocalStore for SqlCipherStore {
     if ended.is_ok() {
       self.after_commit(inner, maybe_staged);
     }
-    if inner.read_depth > 0 {
-      // Within a read group, which goes on with a snapshot after these writes. Deliberately
-      // ignored: the next read takes one by itself if this fails.
-      let _ = Self::begin_read(inner);
-      self.note_transaction(inner);
-    } else {
-      self.note_transaction(inner);
-      self.release(guard);
-    }
+    self.note_transaction(inner);
+    self.release(guard);
     ended
   }
 
@@ -1739,14 +1771,7 @@ impl LocalStore for SqlCipherStore {
       maybe_known_stamp,
       ..
     } = &mut *guard;
-    // The known number moves only here, when the data version moved, and with this connection's
-    // own commits: a commit between the two reads then still counts at the next look.
-    Some(group.tally_checking(connection, || {
-      let maybe_now = stamp_of(connection);
-      let is_commit = maybe_now.is_none() || maybe_now != *maybe_known_stamp;
-      *maybe_known_stamp = maybe_now;
-      is_commit
-    }))
+    Some(tally_foreign(connection, group, maybe_known_stamp))
   }
 }
 
@@ -1766,6 +1791,29 @@ impl std::fmt::Debug for SqlCipherStore {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     f.write_str("SqlCipherStore")
   }
+}
+
+/// The tally of `group`, where a moved data version counts as another connection's commit only if
+/// the commit number moved too: a checkpoint of the log by the purge's connection (issue #1684)
+/// changes no record, and counting it would drop the caches and save the whole MLS state. The known
+/// number moves only here, when the data version moved, and with this connection's own commits: a
+/// commit between the two reads then still counts at the next look.
+fn tally_foreign(
+  connection: &Connection,
+  group: &mut WriteGroup,
+  maybe_known_stamp: &mut Option<CommitStamp>,
+) -> WriteTally {
+  group.tally_checking(connection, || {
+    let maybe_now = stamp_of(connection);
+    let is_commit = maybe_now.is_none() || maybe_now != *maybe_known_stamp;
+    *maybe_known_stamp = maybe_now;
+    is_commit
+  })
+}
+
+/// SQLite's answer for a table that isn't there (`commit_stamp` in a store the app hasn't opened).
+fn is_missing_table(error: &rusqlite::Error) -> bool {
+  matches!(error, rusqlite::Error::SqliteFailure(_, Some(message)) if message.starts_with("no such table"))
 }
 
 /// The number of the last commit to the database `connection` sees; `None` without the table.
@@ -3046,6 +3094,7 @@ mod tests {
         Err(StoreError::ReadOnly)
       ));
       assert!(matches!(reader.begin_writes(), Err(StoreError::ReadOnly)));
+      assert!(matches!(reader.try_begin_writes(), Err(StoreError::ReadOnly)));
       assert_eq!(reader.write_tally().map(|tally| tally.lost), Some(0));
 
       let lane = LaneStore::reader(Arc::clone(&lanes.writer), reader);
@@ -3121,23 +3170,80 @@ mod tests {
       lanes.finish();
     }
 
+    /// The desktop's core thread runs the engine and the UI's reads: a long group of writes on
+    /// another thread (the search index's) never holds its reads up, nor a reader's.
     #[test]
-    fn a_group_of_reads_on_the_writer_holds_other_threads_writes_off() {
+    fn reads_and_groups_of_reads_never_wait_for_another_threads_group() {
       let lanes = Lanes::open();
       lanes.writer.put(Table::Users, "a", b"1").unwrap();
-      lanes.writer.begin_reads().unwrap();
+      let reader = lanes.reader();
+      let (began, group_began) = mpsc::channel();
+      let (end, may_end) = mpsc::channel::<()>();
       let writer = Arc::clone(&lanes.writer);
-      let other = std::thread::spawn(move || writer.put(Table::Users, "a", b"2").unwrap());
-      while !lanes.writer.is_awaited() {
-        std::thread::yield_now();
-      }
-      assert_eq!(lanes.writer.get(Table::Users, "a").unwrap(), Some(b"1".to_vec()));
-      // Its own write ends the snapshot and takes a new one after it.
-      lanes.writer.put(Table::Users, "c", b"3").unwrap();
-      assert_eq!(lanes.writer.get(Table::Users, "c").unwrap(), Some(b"3".to_vec()));
-      lanes.writer.end_reads();
-      other.join().unwrap();
-      assert_eq!(lanes.writer.get(Table::Users, "a").unwrap(), Some(b"2".to_vec()));
+      let holder = std::thread::spawn(move || {
+        write_group(&*writer, || {
+          writer.put(Table::Users, "a", b"2")?;
+          began.send(()).unwrap();
+          may_end.recv().unwrap();
+          Ok::<_, StoreError>(())
+        })
+        .unwrap();
+      });
+      group_began.recv().unwrap();
+
+      let (read, has_read) = mpsc::channel();
+      let (writer, reading) = (Arc::clone(&lanes.writer), Arc::clone(&reader));
+      std::thread::spawn(move || {
+        let on_writer = read_together(&*writer, || writer.get(Table::Users, "a")).unwrap();
+        let on_reader = read_together(&*reading, || reading.get(Table::Users, "a")).unwrap();
+        read.send((on_writer, on_reader)).unwrap();
+      });
+      let (on_writer, on_reader) = has_read
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the reads waited for the group");
+      assert_eq!(
+        on_writer,
+        Some(b"2".to_vec()),
+        "the writer reads the open group's write"
+      );
+      assert_eq!(
+        on_reader,
+        Some(b"1".to_vec()),
+        "a reader reads what was committed"
+      );
+      assert!(!lanes.writer.is_awaited());
+
+      end.send(()).unwrap();
+      holder.join().unwrap();
+      drop(reader);
+      lanes.finish();
+    }
+
+    /// The app must notice that the extension committed (its MLS state may be newer), also when the
+    /// app's own next commit comes before it looks.
+    #[test]
+    fn another_process_commit_counts_when_an_own_commit_follows_it() {
+      let lanes = Lanes::open();
+      let extension = || {
+        SqlCipherStore::open_without_building(&lanes.path, &lanes.key, SqlCipherLimits::minimal()).unwrap()
+      };
+      assert_eq!(lanes.writer.write_tally().map(|tally| tally.foreign), Some(0));
+
+      extension().put(Table::Users, "b", b"1").unwrap();
+      lanes.writer.put(Table::Users, "a", b"alone").unwrap();
+      assert_eq!(
+        lanes.writer.write_tally().map(|tally| tally.foreign),
+        Some(1),
+        "a write outside a group"
+      );
+
+      extension().put(Table::Users, "b", b"2").unwrap();
+      write_group(&*lanes.writer, || lanes.writer.put(Table::Users, "a", b"grouped")).unwrap();
+      assert_eq!(
+        lanes.writer.write_tally().map(|tally| tally.foreign),
+        Some(2),
+        "a group of writes"
+      );
       lanes.finish();
     }
 
@@ -3258,6 +3364,10 @@ mod tests {
       assert!(reader.get(Table::MlsStorage, "secret").unwrap().is_some());
       lanes.writer.delete(Table::MlsStorage, "secret").unwrap();
       lanes.writer.purge_freed().unwrap();
+      assert!(
+        !lanes.writer.wait_for_purge(Duration::from_millis(500)),
+        "the reader's snapshot holds the purge back"
+      );
       assert!(log_len(&lanes.path) > 0);
 
       reader.end_reads();
@@ -3268,17 +3378,29 @@ mod tests {
       lanes.finish();
     }
 
+    /// Another connection stays open (the extension's), so SQLite doesn't checkpoint the log when
+    /// the store closes: only the purge's last try clears it.
     #[test]
-    fn a_debounced_purge_is_cleared_by_closing_the_store() {
+    fn closing_the_store_clears_a_debounced_purge() {
       let lanes = Lanes::open();
       lanes.writer.set_log_purge_limits(LogPurgeLimits {
         debounce: Duration::from_secs(3600),
         max_delay: Duration::from_secs(3600),
       });
       assert!(lanes.writer.wait_for_purge(Duration::from_secs(10)));
+      let other = Connection::open(&lanes.path).unwrap();
+      lanes.key.database_key().map(|key| keyed(&other, &key)).unwrap();
+      other
+        .query_row("SELECT count(*) FROM kv", [], |row| row.get::<_, i64>(0))
+        .unwrap();
       lanes.writer.put(Table::MlsStorage, "state", &[3; 8192]).unwrap();
-      lanes.writer.purge_freed_soon();
       lanes.writer.delete(Table::MlsStorage, "state").unwrap();
+      lanes.writer.purge_freed_soon();
+      assert!(
+        !lanes.writer.wait_for_purge(Duration::from_millis(200)),
+        "it waits for the interval"
+      );
+      assert!(log_len(&lanes.path) > 0);
       let Lanes {
         writer,
         path,
@@ -3286,10 +3408,8 @@ mod tests {
         ..
       } = lanes;
       drop(writer);
-      assert!(
-        !path.with_extension("db-wal").exists() || log_len(&path) == 0,
-        "closing purged what was due"
-      );
+      assert_eq!(log_len(&path), 0, "closing purged what was due");
+      drop(other);
       std::fs::remove_dir_all(&directory).unwrap();
     }
 
