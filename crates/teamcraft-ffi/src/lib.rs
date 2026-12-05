@@ -1383,6 +1383,24 @@ impl TeamCraft {
       .await
   }
 
+  /// A conversation's feed opened at `message_id` (a search hit, a permalink, a notification, the
+  /// activity list), as JSON (`MessageTail`): the newest messages down to `older` messages before
+  /// it, found by the feed index however far back it is, so the app can scroll to its row. `None`
+  /// when the message is no row of the feed (a thread reply, deleted, not on this device). Moves
+  /// the catch-up focus there, as [`Self::message_tail`] does; later rereads anchor at the tail's
+  /// oldest message.
+  pub async fn message_tail_reaching(
+    &self,
+    conversation_id: String,
+    message_id: String,
+    older: u32,
+  ) -> Result<Option<String>, TeamCraftError> {
+    self
+      .read_queue()?
+      .query(move |reads| reads.tail_reaching_json(&conversation_id, &message_id, older))
+      .await
+  }
+
   /// The newest `len` messages of a conversation as JSON (`MessageTail`), read ahead so that it
   /// opens without waiting; it doesn't move the catch-up focus, as [`Self::message_tail`] does.
   pub async fn message_tail_ahead(
