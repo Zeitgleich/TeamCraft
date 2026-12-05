@@ -23,3 +23,5 @@ $E -d 10 --cicp 9/18/9 deep.png hdr-hlg.avif
 $E -y 420 --grid 2x2 big.png grid.avif
 $E --timescale 10 colors.png alpha.png animated.avif
 rm -f colors.png alpha.png deep.png big.png
+# fuzz-golomb-overflow.avif is no avifenc output: the fuzzer's input that overflowed rav1d's
+# `read_golomb` (recon.rs) in a build with overflow checks; kept as a regression test.

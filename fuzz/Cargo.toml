@@ -35,6 +35,13 @@ openmls_memory_storage = { path = "../crates/vendor/openmls_memory_storage" }
 [profile.release]
 debug = 1
 
+# rav1d keeps dav1d's wrapping arithmetic: its overflows don't panic in release builds, and in
+# debug builds the AVIF decoder catches them on its thread (#2588). The fuzzer looks past them;
+# rav1d's debug assertions stay on.
+[profile.release.package.rav1d]
+debug-assertions = true
+overflow-checks = false
+
 [[bin]]
 name = "proto_requests"
 path = "fuzz_targets/proto_requests.rs"

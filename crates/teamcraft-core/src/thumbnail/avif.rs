@@ -907,6 +907,7 @@ mod tests {
   const HDR_HLG: &[u8] = fixture!("hdr-hlg");
   const GRID: &[u8] = fixture!("grid");
   const ANIMATED: &[u8] = fixture!("animated");
+  const GOLOMB_OVERFLOW: &[u8] = fixture!("fuzz-golomb-overflow");
 
   #[test]
   fn depths_layouts_and_lossless_decode_to_their_colours() {
@@ -1068,6 +1069,15 @@ mod tests {
       assert_eq!(upright_size(junk), None);
       assert_eq!(decode_upright(junk, MAX_PIXELS), None);
     }
+  }
+
+  /// The fuzzer's input that overflows rav1d's `read_golomb`: with overflow checks (debug builds,
+  /// tests) rav1d panics on the decode thread, which costs the thumbnail and nothing else.
+  #[test]
+  fn a_panic_in_the_decoder_stays_on_its_thread() {
+    assert!(is_avif(GOLOMB_OVERFLOW));
+    let _ = decode_upright(GOLOMB_OVERFLOW, MAX_PIXELS);
+    let _ = thumbnail(GOLOMB_OVERFLOW, "image/avif");
   }
 
   #[test]
