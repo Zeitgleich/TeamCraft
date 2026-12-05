@@ -1108,6 +1108,7 @@ fn write_mentions(connection: &Connection, message: &StoredMessage) -> rusqlite:
 }
 
 fn decode_message(record: &[u8]) -> Result<StoredMessage, StoreError> {
+  super::note_decoded();
   serde_json::from_slice(record).map_err(|error| StoreError::Corrupt(error.to_string()))
 }
 
