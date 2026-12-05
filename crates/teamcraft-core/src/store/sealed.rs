@@ -2067,6 +2067,30 @@ impl<B: RecordBackend> LocalStore for SealedStore<B> {
     })
   }
 
+  /// Walks the relations index's events from the newest and reads their records one at a time
+  /// until one is wanted.
+  fn newest_event(
+    &self,
+    conversation: ConversationId,
+    is_wanted: &dyn Fn(&StoredMessage) -> bool,
+  ) -> Result<Option<StoredMessage>, StoreError> {
+    self.reading(|state| {
+      let keys = self.related_keys(state, conversation, Relation::Event)?;
+      for key in keys.iter().rev() {
+        let listed = self.load_listed(
+          state,
+          conversation,
+          std::slice::from_ref(key),
+          StoredMessage::is_event,
+        )?;
+        if let Some(found) = listed.into_iter().find(|message| is_wanted(message)) {
+          return Ok(Some(found));
+        }
+      }
+      Ok(None)
+    })
+  }
+
   /// The relations index lists them in display order: its root, the page that holds them, and
   /// their records, whatever the conversation's length.
   fn pinned_messages(&self, conversation: ConversationId) -> Result<Vec<StoredMessage>, StoreError> {

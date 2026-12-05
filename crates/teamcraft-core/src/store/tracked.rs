@@ -960,6 +960,14 @@ impl<S: LocalStore> LocalStore for TrackedStore<S> {
     self.inner.event_messages(conversation)
   }
 
+  fn newest_event(
+    &self,
+    conversation: ConversationId,
+    is_wanted: &dyn Fn(&StoredMessage) -> bool,
+  ) -> Result<Option<StoredMessage>, StoreError> {
+    self.inner.newest_event(conversation, is_wanted)
+  }
+
   fn pinned_messages(&self, conversation: ConversationId) -> Result<Vec<StoredMessage>, StoreError> {
     self.inner.pinned_messages(conversation)
   }
