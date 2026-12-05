@@ -4,6 +4,8 @@
 //! then frees memory into it, and the process aborts with "double free or corruption" after its
 //! tests passed. SQLite removes the database's log when its last connection closes: once the
 //! handle is gone, the log must be.
+// Seeds and reads the SQLCipher store's file: not in the `sealed-store` test build.
+#![cfg(not(feature = "sealed-store"))]
 // Test helpers outside `#[test]` functions panic on failure like the tests themselves.
 #![allow(clippy::unwrap_used)]
 

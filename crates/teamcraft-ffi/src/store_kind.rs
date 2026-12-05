@@ -10,9 +10,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-#[cfg(target_os = "ios")]
+// The sealed store on iOS, and on Linux with the test feature `sealed-store`, so the engine's tests
+// also run on what iOS ships until S4.
+#[cfg(any(target_os = "ios", feature = "sealed-store"))]
 pub(crate) use sealed::*;
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", feature = "sealed-store")))]
 pub(crate) use sqlcipher::*;
 
 /// The listener of [`set_store_move_listener`], if the app set one.
@@ -23,8 +25,40 @@ static MOVE_LISTENER: Mutex<Option<Arc<dyn StoreMoveListener>>> = Mutex::new(Non
 /// most: implementations note the value and hand over to their UI thread.
 #[uniffi::export(with_foreign)]
 pub trait StoreMoveListener: Send + Sync {
-  /// `Some(percent)` while the move runs, from 0 to 100; `None` once it ended, however it did.
-  fn on_store_move(&self, maybe_percent: Option<u8>);
+  fn on_store_move(&self, state: StoreMoveState);
+}
+
+/// Where the move of the local store stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum StoreMoveState {
+  /// Running: `percent` of the records copied, 0 to 100.
+  Moving { percent: u8 },
+  /// Didn't start: the device lacks about `missing_bytes` of free space for the copy. The store
+  /// doesn't open until there is room; the next open tries again.
+  NeedsSpace { missing_bytes: u64 },
+  /// Ended, moved or not; nothing to show.
+  Done,
+}
+
+/// What [`prepare_store`] did, for [`after_open`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Prepared {
+  /// The store at the store path came from a move: an old store beside it is a leftover. Read
+  /// only where stores move (not on iOS yet).
+  #[cfg_attr(any(target_os = "ios", feature = "sealed-store"), allow(dead_code))]
+  is_moved: bool,
+}
+
+/// Tells the app's listener, if there is one.
+#[cfg_attr(any(target_os = "ios", feature = "sealed-store"), allow(dead_code))]
+fn tell_move(state: StoreMoveState) {
+  let maybe_listener = MOVE_LISTENER
+    .lock()
+    .unwrap_or_else(PoisonError::into_inner)
+    .clone();
+  if let Some(listener) = maybe_listener {
+    listener.on_store_move(state);
+  }
 }
 
 /// Sets (or, with `None`, clears) who is told about the move of the local store. Call it before
@@ -47,14 +81,14 @@ pub(crate) fn store_paths_to_set_aside(data_dir: &Path, account: &str) -> Vec<Pa
     .collect()
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", feature = "sealed-store")))]
 mod sqlcipher {
   use std::path::{Path, PathBuf};
 
   use teamcraft_core::store::sealed_move::{self, MoveOutcome, MoveProgress, SealedMoveError};
   use teamcraft_core::store::{SqlCipherLimits, SqlCipherStore, StaticKeySource, StoreError};
 
-  use super::{MOVE_LISTENER, PoisonError};
+  use super::{Prepared, StoreMoveState, tell_move};
 
   /// File name of the store after the account: `<account>.sqlcipher.db`.
   pub(crate) const STORE_FILE_SUFFIX: &str = "sqlcipher.db";
@@ -97,26 +131,28 @@ mod sqlcipher {
     account: &str,
     key_source: &StaticKeySource,
     is_memory_constrained: bool,
-  ) -> Result<(), StoreError> {
+  ) -> Result<Prepared, StoreError> {
     if is_memory_constrained {
-      return Ok(());
+      return Ok(Prepared { is_moved: false });
     }
     let sealed = sealed_store_path(data_dir, account);
     let target = super::store_path(data_dir, account);
-    let mut last_percent = None;
+    check_room(data_dir, &sealed, &target)?;
+    let mut maybe_last_percent = None;
     let mut progress = |progress: MoveProgress| {
       let percent = progress.percent();
-      if last_percent != Some(percent) {
-        last_percent = Some(percent);
-        tell_move(Some(percent));
+      if maybe_last_percent != Some(percent) {
+        maybe_last_percent = Some(percent);
+        tell_move(StoreMoveState::Moving { percent });
       }
     };
     let outcome = sealed_move::move_sealed_store(&sealed, &target, key_source, &mut progress);
-    if last_percent.is_some() {
-      tell_move(None);
+    if maybe_last_percent.is_some() {
+      tell_move(StoreMoveState::Done);
     }
     match outcome {
-      Ok(MoveOutcome::Moved(_) | MoveOutcome::AlreadyMoved | MoveOutcome::NoSealedStore) => Ok(()),
+      Ok(MoveOutcome::Moved(_) | MoveOutcome::AlreadyMoved) => Ok(Prepared { is_moved: true }),
+      Ok(MoveOutcome::NoSealedStore) => Ok(Prepared { is_moved: false }),
       // Unreadable with this key: the app offers to set it aside (issue #414).
       Err(SealedMoveError::Store(error)) => Err(error),
       // The sealed store stays as it was; the next open tries again.
@@ -124,15 +160,54 @@ mod sqlcipher {
     }
   }
 
-  /// Tells the app's listener, if there is one.
-  fn tell_move(maybe_percent: Option<u8>) {
-    let maybe_listener = MOVE_LISTENER
-      .lock()
-      .unwrap_or_else(PoisonError::into_inner)
-      .clone();
-    if let Some(listener) = maybe_listener {
-      listener.on_store_move(maybe_percent);
+  /// Refuses a move the disk has no room for, telling the app how much to free: the copy needs
+  /// about the sealed store's size (it ends up near half of it) while both files exist. A move
+  /// under way needs only what is left of it.
+  fn check_room(data_dir: &Path, sealed: &Path, target: &Path) -> Result<(), StoreError> {
+    let io_error = |error: std::io::Error| StoreError::Database(format!("checking the local store: {error}"));
+    if target.try_exists().map_err(io_error)? || !sealed.try_exists().map_err(io_error)? {
+      return Ok(());
     }
+    let Some(free_bytes) = free_bytes(data_dir) else {
+      return Ok(());
+    };
+    let size_of = |path: PathBuf| std::fs::metadata(path).map_or(0, |metadata| metadata.len());
+    let with_log = |path: &Path| size_of(path.to_path_buf()) + size_of(side_file(path, "-wal"));
+    let needed = with_log(sealed).saturating_sub(with_log(&sealed_move::temporary_path(target)));
+    if free_bytes >= needed {
+      return Ok(());
+    }
+    let missing_bytes = needed - free_bytes;
+    tracing::warn!(missing_bytes, "no room to move the local store");
+    tell_move(StoreMoveState::NeedsSpace { missing_bytes });
+    Err(StoreError::Database(format!(
+      "not enough free space to move the local store ({missing_bytes} bytes missing)"
+    )))
+  }
+
+  /// Free space for the app in `folder`'s file system; `None` where it can't be read (the move
+  /// then finds out by trying).
+  #[cfg(any(target_os = "android", target_os = "linux"))]
+  fn free_bytes(folder: &Path) -> Option<u64> {
+    match rustix::fs::statvfs(folder) {
+      Ok(stats) => Some(stats.f_bavail.saturating_mul(stats.f_frsize)),
+      Err(error) => {
+        tracing::debug!(%error, "could not read the free space of the local store's folder");
+        None
+      },
+    }
+  }
+
+  #[cfg(not(any(target_os = "android", target_os = "linux")))]
+  fn free_bytes(_folder: &Path) -> Option<u64> {
+    None
+  }
+
+  /// SQLite's file beside the database at `path`.
+  fn side_file(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
   }
 
   /// The account's writing connection.
@@ -150,8 +225,12 @@ mod sqlcipher {
 
   /// After the writing connection opened: the sealed store it was moved from goes (unlinking is
   /// quick; its records are already in the new store). A kill before that leaves it for the next
-  /// open, which removes it then.
-  pub(crate) fn after_open(data_dir: &Path, account: &str) {
+  /// open, which removes it then. Only after a move: a store that came about otherwise never
+  /// deletes a sealed one.
+  pub(crate) fn after_open(prepared: Prepared, data_dir: &Path, account: &str) {
+    if !prepared.is_moved {
+      return;
+    }
     match sealed_move::remove_sealed_store(&sealed_store_path(data_dir, account)) {
       Ok(true) => tracing::info!("removed the local store's old format"),
       Ok(false) => {},
@@ -179,7 +258,7 @@ mod sqlcipher {
   }
 }
 
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", feature = "sealed-store"))]
 mod sealed {
   use std::path::Path;
   use std::sync::Arc;
@@ -187,6 +266,8 @@ mod sealed {
   use teamcraft_core::store::{
     CommitJournal, SealedSqliteStore, SealedStoreLimits, StaticKeySource, StoreError,
   };
+
+  use super::Prepared;
 
   /// File name of the store after the account: `<account>.teamcraft.db`.
   pub(crate) const STORE_FILE_SUFFIX: &str = "teamcraft.db";
@@ -225,8 +306,8 @@ mod sealed {
     _account: &str,
     _key_source: &StaticKeySource,
     _is_memory_constrained: bool,
-  ) -> Result<(), StoreError> {
-    Ok(())
+  ) -> Result<Prepared, StoreError> {
+    Ok(Prepared { is_moved: false })
   }
 
   /// The account's writing connection. A process short of memory never builds the catalog: a
@@ -243,7 +324,7 @@ mod sealed {
     }
   }
 
-  pub(crate) fn after_open(_data_dir: &Path, _account: &str) {}
+  pub(crate) fn after_open(_prepared: Prepared, _data_dir: &Path, _account: &str) {}
 
   /// The writer stages what each commit changed for its readers, if it has readers.
   pub(crate) fn publish_commits(writer: &Backend, has_readers: bool) -> Commits {

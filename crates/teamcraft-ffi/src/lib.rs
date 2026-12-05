@@ -141,7 +141,7 @@ pub use settings_sync::{
 pub use space_deletion::{
   ChannelRenamer, ChannelRenamerRole, SpaceDeletionChannel, SpaceDeletionHistoryNote, SpaceDeletionPreview,
 };
-pub use store_kind::{StoreMoveListener, set_store_move_listener};
+pub use store_kind::{StoreMoveListener, StoreMoveState, set_store_move_listener};
 use teamcraft_client_api::remote::ChatAction;
 use teamcraft_core::api::proxy::SystemProxy;
 use teamcraft_core::call_group_wait::{CallGroupWait, CallGroupWaitSettings};
@@ -3133,7 +3133,7 @@ mod tests {
   /// while a link runs on this device.
   /// Store plan S3 (docs/unread-model.md §9): the store an earlier Android version left moves to
   /// SQLCipher when the app opens it, once.
-  #[cfg(not(target_os = "ios"))]
+  #[cfg(not(any(target_os = "ios", feature = "sealed-store")))]
   mod store_move {
     use std::sync::Mutex as StdMutex;
 
@@ -3170,8 +3170,16 @@ mod tests {
         "removed once the new store opened"
       );
       let seen = told.take();
-      assert_eq!(seen.first(), Some(&Some(0)), "{seen:?}");
-      assert_eq!(&seen[seen.len() - 2..], &[Some(100), None], "{seen:?}");
+      assert_eq!(
+        seen.first(),
+        Some(&StoreMoveState::Moving { percent: 0 }),
+        "{seen:?}"
+      );
+      assert_eq!(
+        &seen[seen.len() - 2..],
+        &[StoreMoveState::Moving { percent: 100 }, StoreMoveState::Done],
+        "{seen:?}"
+      );
       drop(core);
       let reopened = open(&directory, KEY).unwrap();
       assert!(matches!(
@@ -3209,17 +3217,17 @@ mod tests {
 
     /// The move's progress as the app heard it.
     #[derive(Default)]
-    struct Told(StdMutex<Vec<Option<u8>>>);
+    struct Told(StdMutex<Vec<StoreMoveState>>);
 
     impl Told {
-      fn take(&self) -> Vec<Option<u8>> {
+      fn take(&self) -> Vec<StoreMoveState> {
         std::mem::take(&mut *self.0.lock().unwrap())
       }
     }
 
     impl StoreMoveListener for Told {
-      fn on_store_move(&self, maybe_percent: Option<u8>) {
-        self.0.lock().unwrap().push(maybe_percent);
+      fn on_store_move(&self, state: StoreMoveState) {
+        self.0.lock().unwrap().push(state);
       }
     }
 
@@ -3648,7 +3656,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn the_notification_extension_leaves_an_old_store_to_the_app() {
       const FIXTURE_KEY: [u8; 32] = [0x5a; 32];
-      #[cfg(not(target_os = "ios"))]
+      #[cfg(not(any(target_os = "ios", feature = "sealed-store")))]
       let _moves = super::store_move::MOVES.lock().await;
       let directory = TestDir::new("old-layout");
       std::fs::copy(

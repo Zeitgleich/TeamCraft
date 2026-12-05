@@ -12,4 +12,7 @@
   <!-- The one-time move of the local data to its new format (store plan S3), under the loading mark. -->
   <string name="store_move_title">Updating local data</string>
   <string name="store_move_percent">%1$d %%</string>
+  <string name="store_move_no_space_title">Not enough storage to update local data</string>
+  <!-- %1$s: the amount to free, e.g. "120 MB" -->
+  <string name="store_move_no_space_body">Free up %1$s on this device, then open TeamCraft again.</string>
 </resources>

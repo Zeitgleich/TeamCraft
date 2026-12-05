@@ -20,11 +20,26 @@
 //!
 //! Both files are keyed by the same database key: SQLCipher takes it as its raw key, the sealed
 //! store derives its record keys from it.
+//!
+//! One move per store at a time: a file lock beside the target (`<target>.move-lock`) is held for
+//! the whole move, so a second open of the same store (another thread whose caller gave up waiting,
+//! another process) waits and then finds the store moved.
+//!
+//! Records that don't open with the key (damaged) are counted, not copied; the sealed store is then
+//! set aside (`….unreadable-<ms>`) instead of deleted, so nothing that might be recovered goes.
+//!
+//! The sealed store's own content is never changed by a move, but opening it runs its layout steps
+//! and its log purge, as any open of it did.
+//!
+//! Keep this module until every install has moved (store plan S8 deletes the sealed store): an
+//! app that skips versions still finds its sealed store here.
 
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+use crate::clock::{Clock as _, SystemClock};
 
 use rusqlite::{OptionalExtension, params};
 use teamcraft_crypto::local_store::{LOOKUP_ID_LEN, LookupId};
@@ -32,7 +47,8 @@ use teamcraft_proto::Id as _;
 
 use super::sealed::{CATALOG_BATCH, OpenedRecord};
 use super::{
-  DatabaseKeySource, LocalStore, SealedSqliteStore, SqlCipherStore, StoreError, Table, write_group,
+  DatabaseKeySource, LocalStore, SealedSqliteStore, SqlCipherStore, StoreError, Table, set_database_aside,
+  write_group,
 };
 
 /// Records copied per transaction: as many as a catalog build decrypts per batch, a few MiB on a
@@ -66,6 +82,9 @@ pub enum MoveOutcome {
   /// The SQLCipher store is there already; a sealed one beside it is left over.
   AlreadyMoved,
   Moved(MoveReport),
+  /// Tests: stopped as if the process was killed. Never leads to a new store.
+  #[cfg(test)]
+  Stopped,
 }
 
 /// What a move copied.
@@ -114,6 +133,7 @@ pub enum SealedMoveError {
 struct MoveLimits {
   batch: usize,
   /// Stop after this many batches, as if the process was killed then.
+  #[cfg(test)]
   maybe_batches: Option<usize>,
   /// Panic inside this batch's transaction, after its first record, as a kill in the middle would.
   #[cfg(test)]
@@ -146,10 +166,29 @@ struct BatchTally {
   unopened: u64,
 }
 
+/// Held for a whole move of the store at a target; a second mover waits for it.
+struct MoveLock {
+  _file: File,
+}
+
+impl MoveLock {
+  /// Waits until no other move of the store at `target` runs, in this process or another.
+  fn acquire(target: &Path) -> Result<Self, std::io::Error> {
+    let file = OpenOptions::new()
+      .create(true)
+      .truncate(false)
+      .write(true)
+      .open(side_file(target, ".move-lock"))?;
+    file.lock()?;
+    Ok(Self { _file: file })
+  }
+}
+
 impl Default for MoveLimits {
   fn default() -> Self {
     Self {
       batch: MOVE_BATCH,
+      #[cfg(test)]
       maybe_batches: None,
       #[cfg(test)]
       maybe_panic_in_batch: None,
@@ -181,8 +220,8 @@ pub fn move_sealed_store(
   move_with(sealed, target, key_source, progress, MoveLimits::default())
 }
 
-/// [`move_sealed_store`] within `limits`; `NoSealedStore` never comes back from a move stopped by
-/// them, which tests tell by the copy left behind.
+/// [`move_sealed_store`] within `limits`. A file system that can't tell whether a file is there
+/// fails the move: taking that for "no store" would open an empty one and lose the old.
 fn move_with(
   sealed: &Path,
   target: &Path,
@@ -190,19 +229,21 @@ fn move_with(
   progress: &mut dyn FnMut(MoveProgress),
   limits: MoveLimits,
 ) -> Result<MoveOutcome, SealedMoveError> {
-  if target.exists() {
+  let _moving = MoveLock::acquire(target)?;
+  if target.try_exists()? {
     return Ok(MoveOutcome::AlreadyMoved);
   }
   let temporary = temporary_path(target);
-  if !sealed.exists() {
+  if !sealed.try_exists()? {
     remove_database_files(&temporary)?;
     return Ok(MoveOutcome::NoSealedStore);
   }
   let _step = crate::timing::step("sealed_move");
   let report = match copy(sealed, &temporary, key_source, progress, limits) {
-    Ok(Some(report)) => report,
+    Ok(CopyEnd::Copied(report)) => report,
     // Stopped as if killed (tests): the copy stays as it is.
-    Ok(None) => return Ok(MoveOutcome::NoSealedStore),
+    #[cfg(test)]
+    Ok(CopyEnd::Stopped) => return Ok(MoveOutcome::Stopped),
     Err(error) => {
       // A copy found wrong starts over next time; one only interrupted (no room, an I/O error) goes
       // on from its last batch.
@@ -216,6 +257,14 @@ fn move_with(
     },
   };
   place(&temporary, target)?;
+  if report.unopened > 0 {
+    // Damaged records the sealed store would have reported as unreadable: kept for whoever looks.
+    tracing::warn!(
+      unopened = report.unopened,
+      "records of the local store didn't open; kept it aside"
+    );
+    set_database_aside(sealed, SystemClock.now_ms())?;
+  }
   tracing::info!(
     entries = report.entries,
     messages = report.messages,
@@ -243,16 +292,22 @@ pub fn temporary_path(target: &Path) -> PathBuf {
   PathBuf::from(name)
 }
 
+/// How [`copy`] ended.
+enum CopyEnd {
+  Copied(MoveReport),
+  #[cfg(test)]
+  Stopped,
+}
+
 /// Copies every record of the sealed store at `sealed` into the copy at `temporary`, resuming one
-/// begun before, and checks it. The copy is closed when this returns; `None` when `limits` stopped
-/// it first.
+/// begun before, and checks it. The copy is closed when this returns.
 fn copy(
   sealed: &Path,
   temporary: &Path,
   key_source: &impl DatabaseKeySource,
   progress: &mut dyn FnMut(MoveProgress),
   limits: MoveLimits,
-) -> Result<Option<MoveReport>, SealedMoveError> {
+) -> Result<CopyEnd, SealedMoveError> {
   let source = SealedSqliteStore::open_to_move(sealed, key_source)?;
   let copy = open_copy(temporary, key_source)?;
   copy.write_sql(|connection| connection.execute_batch(MOVE_TABLES).map(|()| 0))?;
@@ -269,9 +324,13 @@ fn copy(
     done_records: state.done(),
     total_records,
   });
-  for batch_number in 0.. {
+  for batch_number in 0usize.. {
+    // Only tests stop or kill a move at a batch.
+    #[cfg(not(test))]
+    let _ = batch_number;
+    #[cfg(test)]
     if limits.maybe_batches == Some(batch_number) {
-      return Ok(None);
+      return Ok(CopyEnd::Stopped);
     }
     let batch = source.opened_records_after(state.maybe_after.as_ref(), limits.batch)?;
     let Some((last, _)) = batch.last() else {
@@ -300,6 +359,13 @@ fn copy(
       total_records,
     });
   }
+  // The walk saw every record the sealed store holds (it doesn't change during the move), and the
+  // copy holds every one it copied.
+  check_count(
+    "records of the sealed store walked".into(),
+    total_records,
+    state.done(),
+  )?;
   state.verify(&copy)?;
   copy.write_sql(|connection| connection.execute_batch(DROP_MOVE_TABLES).map(|()| 0))?;
   // The store's own purge writes the log back and truncates it: a checkpoint of ours beside it
@@ -310,7 +376,7 @@ fn copy(
   if !is_written_back {
     return Err(SealedMoveError::LogNotWrittenBack);
   }
-  Ok(Some(state.report()))
+  Ok(CopyEnd::Copied(state.report()))
 }
 
 /// The copy at `temporary`, created or as an interrupted move left it. One that doesn't open (its
@@ -655,6 +721,54 @@ mod tests {
   }
 
   #[test]
+  fn two_moves_at_once_move_once() {
+    let place = Place::new("concurrent");
+    fill(&place);
+
+    let outcomes: Vec<MoveOutcome> = std::thread::scope(|scope| {
+      let movers: Vec<_> = (0..2)
+        .map(|_| {
+          scope.spawn(|| move_sealed_store(&place.sealed, &place.target, &key(), &mut |_| {}).unwrap())
+        })
+        .collect();
+      movers.into_iter().map(|mover| mover.join().unwrap()).collect()
+    });
+
+    assert_eq!(
+      outcomes
+        .iter()
+        .filter(|outcome| matches!(outcome, MoveOutcome::Moved(_)))
+        .count(),
+      1,
+      "{outcomes:?}"
+    );
+    assert!(outcomes.contains(&MoveOutcome::AlreadyMoved), "{outcomes:?}");
+    assert_same(&place);
+  }
+
+  #[test]
+  fn damaged_records_keep_the_sealed_store_aside() {
+    let place = Place::new("damaged");
+    fill(&place);
+    damage_one_record(&place.sealed);
+
+    let outcome = move_sealed_store(&place.sealed, &place.target, &key(), &mut |_| {}).unwrap();
+
+    let MoveOutcome::Moved(report) = outcome else {
+      panic!("not moved: {outcome:?}");
+    };
+    assert_eq!(report.unopened, 1);
+    assert!(!place.sealed.exists(), "set aside, not left for deletion");
+    let kept: Vec<_> = std::fs::read_dir(&place.directory)
+      .unwrap()
+      .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+      .filter(|name| name.starts_with("alice.teamcraft.db.unreadable-"))
+      .collect();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert!(!remove_sealed_store(&place.sealed).unwrap());
+  }
+
+  #[test]
   fn a_new_install_has_nothing_to_move() {
     let place = Place::new("new");
 
@@ -693,7 +807,7 @@ mod tests {
         let stopped = limited(stop_after, None);
 
         let outcome = move_with(&place.sealed, &place.target, &key(), &mut |_| {}, stopped).unwrap();
-        assert_eq!(outcome, MoveOutcome::NoSealedStore, "stopped after {stop_after}");
+        assert_eq!(outcome, MoveOutcome::Stopped, "stopped after {stop_after}");
         assert!(!place.target.exists());
         let mut first_progress = None;
         let resumed = move_with(
@@ -768,7 +882,7 @@ mod tests {
         limited_batch(),
       )
       .unwrap();
-      assert!(copied.is_some());
+      assert!(matches!(copied, CopyEnd::Copied(_)));
 
       let resumed = move_sealed_store(&place.sealed, &place.target, &key(), &mut |_| {}).unwrap();
 
@@ -878,6 +992,26 @@ mod tests {
       Ok(())
     })
     .unwrap();
+  }
+
+  /// Flips a byte of one record's ciphertext, as a damaged disk would.
+  fn damage_one_record(sealed: &Path) {
+    let connection = rusqlite::Connection::open(sealed).unwrap();
+    let (id, mut value): (Vec<u8>, Vec<u8>) = connection
+      .query_row(
+        "SELECT id, value FROM sealed_records ORDER BY id LIMIT 1 OFFSET 5",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+      )
+      .unwrap();
+    let middle = value.len() / 2;
+    value[middle] ^= 0xff;
+    connection
+      .execute(
+        "UPDATE sealed_records SET value = ?1 WHERE id = ?2",
+        params![value, id],
+      )
+      .unwrap();
   }
 
   /// The moved store holds exactly what the sealed one does.

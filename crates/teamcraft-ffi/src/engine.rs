@@ -698,20 +698,8 @@ fn reporting_panics<T>(open: impl FnOnce() -> Result<T, OpenError>) -> Result<T,
 /// first: a new database must never find the old one's log, and a failure leaves the database
 /// where it was.
 pub(crate) fn set_store_aside(path: &Path, now_ms: i64) -> Result<(), TeamCraftError> {
-  for extension in ["db-wal", "db-shm", "db"] {
-    let file = path.with_extension(extension);
-    let aside = path.with_extension(format!("{extension}.unreadable-{now_ms}"));
-    match std::fs::rename(&file, &aside) {
-      Ok(()) => tracing::warn!(file = extension, "set the unreadable local database aside"),
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
-      Err(error) => {
-        return Err(TeamCraftError::Storage(format!(
-          "could not set the local database aside: {error}"
-        )));
-      },
-    }
-  }
-  Ok(())
+  teamcraft_core::store::set_database_aside(path, now_ms)
+    .map_err(|error| TeamCraftError::Storage(format!("could not set the local database aside: {error}")))
 }
 
 /// Deletes plaintext folders (decrypted downloads, staged uploads); a missing one is fine.
@@ -824,7 +812,7 @@ impl Engine {
     let key_source_key = key.duplicate();
     let key_source = StaticKeySource::new(key);
     // Android's store from before SQLCipher moves first (store_kind), before anything reads.
-    store_kind::prepare_store(&data_dir, &account, &key_source, is_memory_constrained)
+    let prepared = store_kind::prepare_store(&data_dir, &account, &key_source, is_memory_constrained)
       .map_err(|error| open_error(error.into()))?;
     let cached_bytes = if is_memory_constrained {
       0
@@ -833,7 +821,7 @@ impl Engine {
     };
     let store = store_kind::open_writer(&path, &key_source, is_memory_constrained)
       .map_err(|error| open_error(error.into()))?;
-    store_kind::after_open(&data_dir, &account);
+    store_kind::after_open(prepared, &data_dir, &account);
     let store = Arc::new(store);
     let commits = store_kind::publish_commits(&store, !is_memory_constrained);
     // The apps keep drafts of conversations, which go with them (#1161).

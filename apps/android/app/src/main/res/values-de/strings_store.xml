@@ -10,4 +10,6 @@
   <string name="store_reset_confirm_button">Ja, neu einrichten</string>
   <string name="store_move_title">Lokale Daten werden aktualisiert</string>
   <string name="store_move_percent">%1$d %%</string>
+  <string name="store_move_no_space_title">Zu wenig Speicher, um die lokalen Daten zu aktualisieren</string>
+  <string name="store_move_no_space_body">Gib %1$s auf diesem Gerät frei und öffne TeamCraft dann erneut.</string>
 </resources>

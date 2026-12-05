@@ -7,7 +7,8 @@
 //! 100,000 messages in 300 conversations, half of them in one; every 20th message has a file, every
 //! other of those a picture. "Before" reads each conversation's files the way the view did on every
 //! 15 s tick (`conversation_files` per conversation); "after" is the indexed page.
-
+// Seeds and reads the SQLCipher store's file: not in the `sealed-store` test build.
+#![cfg(not(feature = "sealed-store"))]
 #![allow(clippy::print_stderr, reason = "the numbers are what this test is for")]
 #![allow(clippy::unwrap_used)]
 

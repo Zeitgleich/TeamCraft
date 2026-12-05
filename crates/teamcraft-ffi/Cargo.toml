@@ -19,6 +19,9 @@ crate-type = ["cdylib", "lib"]
 [features]
 # Tests against the dev stack (tests/dev_stack.rs; skipped without TEAMCRAFT_TEST_SERVER_URL).
 integration = []
+# Tests only: the engine on the sealed store, as iOS runs it until store plan S4 (store_kind.rs), so
+# CI runs the ffi's tests on both stores. No app turns it on.
+sealed-store = []
 
 [dependencies]
 # Records sealed on plain SQLite (e2ee.md §9.1): iOS runs on it until it moves to SQLCipher (store
@@ -59,7 +62,7 @@ teamcraft-core = { path = "../teamcraft-core", default-features = false, feature
 [target.'cfg(any(target_os = "android", target_os = "linux"))'.dependencies]
 # The thread's CPU time beside a slow job's wall time (issue #1634): a frozen process from real
 # work. Safe clock_gettime; already in the tree (tempfile).
-rustix = { version = "1.1.5", default-features = false, features = ["std", "time"] }
+rustix = { version = "1.1.5", default-features = false, features = ["std", "time", "fs"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 # Core tracing to logcat (liblog through ndk-sys), the maintained tracing layer for it.
