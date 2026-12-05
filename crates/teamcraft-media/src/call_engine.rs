@@ -4523,14 +4523,20 @@ impl CallEngine {
     if self.maybe_authenticator.is_none() {
       return Ok(());
     }
-    let members: HashSet<DeviceId> = self
+    let members: HashMap<DeviceId, Vec<u8>> = self
       .dave()?
       .member_signature_keys()
       .into_iter()
-      .filter_map(|(member, _)| member.to_device().ok())
+      .filter_map(|(member, key)| Some((member.to_device().ok()?, key)))
       .collect();
-    self.verified_keys.retain(|device, _| members.contains(device));
-    self.departures.retain(|device, _| members.contains(device));
+    self
+      .verified_keys
+      .retain(|device, _| members.contains_key(device));
+    // A departure stays only while the device's leaf is still the one it left with: back with a
+    // new leaf (a quick reconnect), it is a verified member again, not a leftover.
+    self
+      .departures
+      .retain(|device, departure| members.get(device) == Some(&departure.key));
     Ok(())
   }
 
@@ -10611,6 +10617,59 @@ mod tests {
           .iter()
           .all(|output| !matches!(output, EngineOutput::Datagram(_)))
       );
+    }
+
+    /// A departure ends with the leaf it left with: Carol, carried once, comes back with a new
+    /// leaf (a quick reconnect) in the commit that removes her old one. Her old record must not
+    /// stop media at its deadline.
+    #[test]
+    fn a_departed_member_back_with_a_new_leaf_is_not_held_to_the_deadline() {
+      let now = Instant::now();
+      let (mut alice, _, (gateway, authenticators)) = alice_with_carol_added(now);
+      bob_and_carol_leave_and_bob_is_removed(&mut alice, &gateway, now);
+      let mut carol = joined_engine(3, &[1], &gateway, Some(&authenticators[&3]), now);
+      let (package, binding_again) = key_package_of(&mut carol);
+      alice
+        .handle_signal(
+          event(
+            13,
+            CallEvent::ParticipantJoined {
+              participant: participant(3),
+            },
+          ),
+          now,
+        )
+        .unwrap();
+      let proposals = gateway
+        .propose(
+          DaveCallId::from_call(call()),
+          DaveEpoch(3),
+          &[(DaveParticipantId(3), &package)],
+          &[DaveLeafIndex(2)],
+        )
+        .unwrap();
+      let bindings = vec![binding(3, binding_again.unwrap())];
+      alice
+        .handle_signal(event(14, dave_proposals(3, proposals, &[1, 3], bindings)), now)
+        .unwrap();
+      let (commit, _) = take_commit(&mut alice);
+      alice
+        .handle_signal(
+          event(
+            15,
+            CallEvent::DaveAnnounceCommit {
+              epoch: 3,
+              commit,
+              maybe_transition_id: None,
+            },
+          ),
+          now,
+        )
+        .unwrap();
+      assert!(alice.departures.is_empty());
+      alice.on_timer(now + DEPARTED_MEMBER_REMOVAL_TIMEOUT);
+      alice.on_timer(now + 2 * DEPARTED_MEMBER_REMOVAL_TIMEOUT);
+      assert!(alice.is_secured() && !alice.is_compromised);
     }
 
     /// No grace after the deadline either: a commit that first carries a departed member after it
