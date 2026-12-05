@@ -344,44 +344,60 @@ pub fn run_message_action(action: MessageAction, message: &Message, maybe_extras
   }
 }
 
-/// Copies `text` and says whether it worked: "Copied", or an error when the browser refused.
+/// Copies `text` and says whether it worked: "Copied", or an error when nothing took it.
 pub(crate) fn copy_and_confirm(text: String) {
   let state = use_app_state();
   let i18n = use_i18n();
   let (copied, failed) = (i18n.t("action-copied"), i18n.t("action-copy-failed"));
-  let Some(promise) = clipboard_write(&text) else {
-    state.show_error(failed, String::new());
-    return;
-  };
+  let copying = copy_text(&text);
   leptos::task::spawn_local(async move {
     // `show_error` does nothing once the shell is gone (issue #322); the toast checks first.
-    match wasm_bindgen_futures::JsFuture::from(promise).await {
-      Ok(_) => {
-        if state.is_alive() {
-          state.show_brief_toast(copied);
-        }
-      },
-      Err(_) => state.show_error(failed, String::new()),
+    match copying.await {
+      true if state.is_alive() => state.show_brief_toast(copied),
+      true => {},
+      false => state.show_error(failed, String::new()),
     }
   });
 }
 
-/// Starts copying `text` at once (inside the click, where browsers allow it) and resolves to
-/// whether the browser took it.
-pub(crate) fn copy_text(text: &str) -> impl std::future::Future<Output = bool> + 'static {
-  let maybe_promise = clipboard_write(text);
-  async move {
-    match maybe_promise {
-      Some(promise) => wasm_bindgen_futures::JsFuture::from(promise).await.is_ok(),
-      None => false,
+/// Copies `text` without a confirmation of its own (the caller's button shows it); a failure still
+/// reaches the user.
+pub(crate) fn copy_to_clipboard(text: &str) {
+  let state = use_app_state();
+  let failed = use_i18n().t("action-copy-failed");
+  let copying = copy_text(text);
+  leptos::task::spawn_local(async move {
+    if !copying.await {
+      state.show_error(failed, String::new());
     }
-  }
+  });
 }
 
-/// Writes to the clipboard through the page's `navigator.clipboard` (web-sys keeps that API unstable).
-pub(crate) fn copy_to_clipboard(text: &str) {
-  // A refused write (no permission, insecure context) leaves the clipboard as it was.
-  drop(clipboard_write(text));
+/// The one clipboard write of the UI. Starts at once (inside the click, where browsers keep the
+/// user activation; prepare the text before any `.await` and call this first) and resolves to
+/// whether something took the text. A refusal of the page's Clipboard API (WebKitGTK without fresh
+/// activation, a window without focus) falls back to the desktop shell's clipboard, which needs no
+/// activation.
+pub(crate) fn copy_text(text: &str) -> impl std::future::Future<Output = bool> + 'static {
+  let maybe_promise = clipboard_write(text);
+  let text = text.to_owned();
+  async move {
+    let is_web_written = match maybe_promise {
+      Some(promise) => wasm_bindgen_futures::JsFuture::from(promise).await.is_ok(),
+      None => false,
+    };
+    if is_web_written {
+      return true;
+    }
+    match crate::auth::tauri::clipboard_write_text(&text).await {
+      Ok(()) => true,
+      Err(error) => {
+        // Never the text itself.
+        tracing::warn!(%error, "could not write to the clipboard");
+        false
+      },
+    }
+  }
 }
 
 /// Starts a clipboard write; `None` where the page has no clipboard API.

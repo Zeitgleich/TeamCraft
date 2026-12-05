@@ -108,6 +108,7 @@
     "allow-open-external",
     "allow-open-screen-recording-settings",
     "allow-clipboard-write-image",
+    "allow-clipboard-write-text",
     "allow-notify-user",
     "allow-withdraw-notifications",
     "allow-request-attention",

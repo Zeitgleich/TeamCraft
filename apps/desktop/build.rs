@@ -110,6 +110,7 @@ const COMMANDS: &[&str] = &[
   "open_external",
   "open_screen_recording_settings",
   "clipboard_write_image",
+  "clipboard_write_text",
   "notify_user",
   "withdraw_notifications",
   "request_attention",
