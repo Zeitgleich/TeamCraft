@@ -179,6 +179,11 @@ impl<S: FixtureStore> LargeWorkspace<S> {
     ))
   }
 
+  /// The bare store, opened anew: no tracking, no message cache.
+  pub fn open_raw(&self) -> S {
+    S::open_at(&self.directory.join("store.db"))
+  }
+
   /// The UI adapter over `store`, as the apps create it.
   pub fn backend(&self, store: &AppStore<S>) -> CoreChatBackend<AppStore<S>> {
     CoreChatBackend::new(store.clone(), self.me, clock())

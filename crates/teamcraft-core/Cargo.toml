@@ -260,6 +260,10 @@ zip = { version = "9.2.2", default-features = false }
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dev-dependencies]
 sqlite-plugin = "0.11.0"
 
+# Storage spike: evicts the store's files from the page cache before a cold run (`fadvise`).
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dev-dependencies]
+rustix = { version = "1.1.5", default-features = false, features = ["std", "fs"] }
+
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 zbus = { version = "5.13", default-features = false, features = ["tokio"] }
 

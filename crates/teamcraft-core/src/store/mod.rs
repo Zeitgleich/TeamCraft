@@ -88,7 +88,7 @@ pub use sealed_sqlite::{SealedSqliteStore, SqliteRecords};
 #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
 pub use secret_vault::{Keystore, OsKeystore, SecretVault, SessionNote, TokenKind};
 #[cfg(all(feature = "sqlcipher", not(target_arch = "wasm32")))]
-pub use sqlite::SqlCipherStore;
+pub use sqlite::{SqlCipherStore, set_spike_optimised};
 pub use tracked::{DEFAULT_MESSAGE_CACHE_BYTES, RemovedRendition, StoreChanges, TrackedStore};
 pub use view_revisions::{ViewMovesSince, ViewRevision, ViewRevisions};
 pub use word_filter::WordProbe;
@@ -1179,6 +1179,18 @@ pub trait LocalStore {
     rows.retain(StoredMessage::is_feed_row);
     rows.sort_by_key(StoredMessage::order);
     Ok(rows.into_iter().skip(start).take(len).collect())
+  }
+  /// Storage spike: the `len` rows of the feed right before `before`, in display order: how a list
+  /// that scrolls back pages by anchor. By default through the rank of the anchor.
+  fn feed_rows_before(
+    &self,
+    conversation: ConversationId,
+    before: MessageOrder,
+    len: usize,
+  ) -> Result<Vec<StoredMessage>, StoreError> {
+    let rank = self.feed_ranks(conversation, &[before])?[0];
+    let start = rank.saturating_sub(len);
+    self.feed_rows(conversation, start, rank - start)
   }
   /// For each of `orders`, how many rows of the feed sort before it: where a row is, or would be.
   fn feed_ranks(

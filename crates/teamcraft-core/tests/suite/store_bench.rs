@@ -1,22 +1,31 @@
 //! Storage spike: the sealed store (sealed records on plain SQLite, the apps' store today) against
-//! the SQLCipher store (the desktop's), on the same large workspace and through the same
-//! `LocalStore` API, as the apps read and write it. A measurement, not a check: both tests are
-//! ignored; run them by hand, in release mode:
+//! the SQLCipher store (the desktop's), as it is and in an optimised variant (the feed's length kept
+//! on write, reads from the feed's end, paging by anchor: `store::set_spike_optimised`), on the
+//! same large workspace and through the same `LocalStore` API. A measurement, not a check: the
+//! tests are ignored; run them by hand, in release mode:
 //!
 //! `cargo test --release -p teamcraft-core --features sqlcipher,sealed-sqlite,ui --test suite --
 //! --ignored --nocapture --test-threads 1 store_bench`
 //!
 //! `BENCH_SHAPE=test|large` (default large) picks the workspace, `BENCH_RUNS` (default 3) how often
-//! each step is measured on a store opened anew; the median is reported, with min and max. Every
-//! step opens the store anew, as an app start does, so no step profits from an earlier one's
-//! caches. The operating system's page cache stays warm: "cold" is the first open of the process.
-#![cfg(all(feature = "ui", feature = "sqlcipher", feature = "sealed-sqlite"))]
+//! each step is measured; the median is reported. Every run opens the store anew, as an app start
+//! does, so no run profits from an earlier one's caches. Each step runs warm (the operating
+//! system's page cache holds the files) and cold (the store's files evicted from it before each run
+//! with `fadvise(DONTNEED)` after a sync; Linux and Android).
+#![cfg(all(
+  feature = "ui",
+  feature = "sqlcipher",
+  feature = "sealed-sqlite",
+  any(target_os = "linux", target_os = "android")
+))]
 #![allow(clippy::unwrap_used)]
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use teamcraft_core::store::{
-  LocalStore, MessageFilter, SealedSqliteStore, SqlCipherStore, StoreError, decoded_rows, write_group,
+  LocalStore, MessageEdge, MessageFilter, MessageOrder, SealedSqliteStore, SqlCipherStore, StoreError,
+  decoded_rows, set_spike_optimised, write_group,
 };
 use teamcraft_proto::{ConversationId, MessageId};
 
@@ -30,14 +39,24 @@ const WRITTEN_MESSAGES: i64 = 1_000;
 
 #[tokio::test]
 #[ignore = "a measurement: run by hand with --release"]
-async fn store_bench_sealed() {
+async fn store_bench_1_sealed() {
+  set_spike_optimised(false);
   bench::<SealedSqliteStore>("sealed").await;
 }
 
 #[tokio::test]
 #[ignore = "a measurement: run by hand with --release"]
-async fn store_bench_sqlcipher() {
+async fn store_bench_2_sqlcipher() {
+  set_spike_optimised(false);
   bench::<SqlCipherStore>("sqlcipher").await;
+}
+
+#[tokio::test]
+#[ignore = "a measurement: run by hand with --release"]
+async fn store_bench_3_sqlcipher_optimised() {
+  set_spike_optimised(true);
+  bench::<SqlCipherStore>("sqlcipher-opt").await;
+  set_spike_optimised(false);
 }
 
 async fn bench<S: FixtureStore>(name: &str) {
@@ -46,19 +65,33 @@ async fn bench<S: FixtureStore>(name: &str) {
   let build_start = Instant::now();
   let workspace = LargeWorkspace::<S>::build(shape, &format!("bench-{name}")).await;
   let build = build_start.elapsed();
-  let bytes = database_bytes(&workspace);
   eprintln!(
     "BENCH {name} shape={shape:?} runs={runs} build={} ms database={} KiB",
     build.as_millis(),
-    bytes / 1024
+    database_bytes(&workspace) / 1024
   );
   let longest = workspace.longest;
-  let mut report = Report::new(name);
+  let mid_anchor = mid_anchor(&workspace, longest);
+  let mut report = Report::new(name, &workspace);
 
-  report.once("open, cold (first open)", || drop(workspace.open()));
-  report.measure("open, warm", runs, || drop(workspace.open()));
+  report.both("app start (open, chat list, newest 50)", runs, || {
+    let started = Instant::now();
+    let store = workspace.open();
+    let backend = workspace.backend(&store);
+    assert_eq!(
+      backend.whole_list_pass().into_listed().len(),
+      workspace.conversations.len()
+    );
+    assert_eq!(
+      backend.feed_tail(longest, None, PAGE_ROWS).messages.len(),
+      PAGE_ROWS
+    );
+    started.elapsed()
+  });
 
-  report.measure("chat list (whole list pass)", runs, || {
+  report.both("open", runs, || drop(workspace.open()));
+
+  report.both("chat list (whole list pass)", runs, || {
     let store = workspace.open();
     let backend = workspace.backend(&store);
     let started = Instant::now();
@@ -67,7 +100,7 @@ async fn bench<S: FixtureStore>(name: &str) {
     started.elapsed()
   });
 
-  report.measure("feed window, newest 50 rows", runs, || {
+  report.both("UI feed_tail, newest 50", runs, || {
     let store = workspace.open();
     let backend = workspace.backend(&store);
     let started = Instant::now();
@@ -78,8 +111,25 @@ async fn bench<S: FixtureStore>(name: &str) {
     started.elapsed()
   });
 
-  report.measure("feed window, 50 rows mid-history", runs, || {
-    let store = workspace.open();
+  report.both("store: newest 50 (feed_len + feed_rows)", runs, || {
+    let store = workspace.open_raw();
+    let started = Instant::now();
+    let len = store.feed_len(longest).unwrap();
+    let rows = store.feed_rows(longest, len - PAGE_ROWS, PAGE_ROWS).unwrap();
+    assert_eq!(rows.len(), PAGE_ROWS);
+    started.elapsed()
+  });
+
+  report.both("store: 50 before an anchor mid-history", runs, || {
+    let store = workspace.open_raw();
+    let started = Instant::now();
+    let rows = store.feed_rows_before(longest, mid_anchor, PAGE_ROWS).unwrap();
+    assert_eq!(rows.len(), PAGE_ROWS);
+    started.elapsed()
+  });
+
+  report.both("store: 50 at rank len/2 (feed_rows)", runs, || {
+    let store = workspace.open_raw();
     let started = Instant::now();
     let len = store.feed_len(longest).unwrap();
     let rows = store.feed_rows(longest, len / 2, PAGE_ROWS).unwrap();
@@ -87,8 +137,8 @@ async fn bench<S: FixtureStore>(name: &str) {
     started.elapsed()
   });
 
-  report.measure("whole long conversation", runs, || {
-    let store = workspace.open();
+  report.both("store: whole long conversation", runs, || {
+    let store = workspace.open_raw();
     let started = Instant::now();
     let messages = store.messages(longest, MessageFilter::TopLevel).unwrap();
     assert!(i64::try_from(messages.len()).unwrap() >= shape.rows_of(0));
@@ -97,7 +147,7 @@ async fn bench<S: FixtureStore>(name: &str) {
 
   // Writes go past the seeded rows of the longest conversation (index 0); each run writes its own.
   let mut next_row = shape.rows_of(0);
-  report.measure("write 1,000 messages, groups of 50", runs, || {
+  report.warm("write 1,000 messages, groups of 50", runs, || {
     let store = workspace.open();
     let first = next_row;
     next_row += WRITTEN_MESSAGES;
@@ -108,7 +158,7 @@ async fn bench<S: FixtureStore>(name: &str) {
     started.elapsed()
   });
 
-  report.measure("catch-up page (edge, write 50, show 50)", runs, || {
+  report.warm("catch-up page (edge, write 50, show 50)", runs, || {
     let store = workspace.open();
     let backend = workspace.backend(&store);
     let first = next_row;
@@ -130,6 +180,14 @@ async fn bench<S: FixtureStore>(name: &str) {
   report.print();
 }
 
+/// The order of the row in the middle of the longest conversation's feed: where a list that
+/// scrolled back half way pages from.
+fn mid_anchor<S: FixtureStore>(workspace: &LargeWorkspace<S>, conversation: ConversationId) -> MessageOrder {
+  let store = workspace.open_raw();
+  let len = store.feed_len(conversation).unwrap();
+  store.feed_rows(conversation, len / 2, 1).unwrap()[0].order()
+}
+
 /// One page of the sync: [`PAGE_ROWS`] messages of the longest conversation in one group.
 fn write_page<S: FixtureStore>(workspace: &LargeWorkspace<S>, store: &impl LocalStore, first: i64) {
   write_group(store, || {
@@ -143,22 +201,42 @@ fn write_page<S: FixtureStore>(workspace: &LargeWorkspace<S>, store: &impl Local
 
 /// What a catch-up asks first: the newest server ID the conversation holds.
 fn newest_server_id(store: &impl LocalStore, conversation: ConversationId) -> Option<MessageId> {
-  store
-    .edge_server_id(conversation, teamcraft_core::store::MessageEdge::Newest)
-    .unwrap()
+  store.edge_server_id(conversation, MessageEdge::Newest).unwrap()
 }
 
 /// The database file with its write-ahead log.
 fn database_bytes<S: FixtureStore>(workspace: &LargeWorkspace<S>) -> u64 {
-  let path = workspace.database_path();
-  ["", "-wal"]
+  database_files(workspace)
     .iter()
-    .map(|suffix| {
-      std::fs::metadata(format!("{}{suffix}", path.display()))
+    .filter(|path| !path.to_string_lossy().ends_with("-shm"))
+    .map(|path| {
+      std::fs::metadata(path)
         .map(|metadata| metadata.len())
         .unwrap_or(0)
     })
     .sum()
+}
+
+fn database_files<S: FixtureStore>(workspace: &LargeWorkspace<S>) -> Vec<PathBuf> {
+  let path = workspace.database_path();
+  ["", "-wal", "-shm"]
+    .iter()
+    .map(|suffix| PathBuf::from(format!("{}{suffix}", path.display())))
+    .filter(|path| path.exists())
+    .collect()
+}
+
+/// Drops the store's files from the page cache: written back first, then `DONTNEED`.
+fn evict<S: FixtureStore>(workspace: &LargeWorkspace<S>) {
+  for path in database_files(workspace) {
+    let file = std::fs::OpenOptions::new()
+      .read(true)
+      .write(true)
+      .open(&path)
+      .unwrap();
+    file.sync_all().unwrap();
+    rustix::fs::fadvise(&file, 0, None, rustix::fs::Advice::DontNeed).unwrap();
+  }
 }
 
 fn shape() -> Shape {
@@ -176,14 +254,16 @@ fn runs() -> usize {
 }
 
 /// The steps measured, in order.
-struct Report {
+struct Report<'a, S: FixtureStore> {
   name: String,
+  workspace: &'a LargeWorkspace<S>,
   steps: Vec<Step>,
 }
 
 struct Step {
   label: &'static str,
-  times: Vec<Duration>,
+  warm: Duration,
+  maybe_cold: Option<Duration>,
   decoded: u64,
 }
 
@@ -204,51 +284,84 @@ impl Timed for Duration {
   }
 }
 
-impl Report {
-  fn new(name: &str) -> Self {
+impl<'a, S: FixtureStore> Report<'a, S> {
+  fn new(name: &str, workspace: &'a LargeWorkspace<S>) -> Self {
     Self {
       name: name.into(),
+      workspace,
       steps: Vec::new(),
     }
   }
 
-  fn once<T: Timed>(&mut self, label: &'static str, work: impl FnMut() -> T) {
-    self.measure(label, 1, work);
+  /// Warm, then cold.
+  fn both<T: Timed>(&mut self, label: &'static str, runs: usize, mut work: impl FnMut() -> T) {
+    let (warm, decoded) = self.median(label, "warm", runs, false, &mut work);
+    let (cold, _) = self.median(label, "cold", runs, true, &mut work);
+    self.steps.push(Step {
+      label,
+      warm,
+      maybe_cold: Some(cold),
+      decoded,
+    });
+  }
+
+  fn warm<T: Timed>(&mut self, label: &'static str, runs: usize, mut work: impl FnMut() -> T) {
+    let (warm, decoded) = self.median(label, "warm", runs, false, &mut work);
+    self.steps.push(Step {
+      label,
+      warm,
+      maybe_cold: None,
+      decoded,
+    });
   }
 
   /// Runs `work` `runs` times; it times itself (returns the [`Duration`]) or is timed whole.
-  fn measure<T: Timed>(&mut self, label: &'static str, runs: usize, mut work: impl FnMut() -> T) {
+  fn median<T: Timed>(
+    &self,
+    label: &str,
+    kind: &str,
+    runs: usize,
+    is_cold: bool,
+    work: &mut impl FnMut() -> T,
+  ) -> (Duration, u64) {
     let mut times = Vec::with_capacity(runs);
-    let before = decoded_rows();
+    let mut decoded = 0;
     for _ in 0..runs {
+      if is_cold {
+        evict(self.workspace);
+      }
+      let before = decoded_rows();
       let started = Instant::now();
       let timed = work();
       times.push(timed.into_time(started.elapsed()));
+      decoded = decoded_rows().wrapping_sub(before);
     }
-    let decoded = decoded_rows().wrapping_sub(before) / runs.max(1) as u64;
     times.sort();
     eprintln!(
-      "BENCH {} {label}: median {:.1} ms (min {:.1}, max {:.1}), decoded {decoded}",
+      "BENCH {} {label} {kind}: median {:.1} ms (min {:.1}, max {:.1}), decoded {decoded}",
       self.name,
       millis(times[times.len() / 2]),
       millis(times[0]),
       millis(times[times.len() - 1]),
     );
-    self.steps.push(Step {
-      label,
-      times,
-      decoded,
-    });
+    (times[times.len() / 2], decoded)
   }
 
   fn print(&self) {
-    eprintln!("BENCH {} summary (median ms | decoded rows per run)", self.name);
+    eprintln!(
+      "BENCH {} summary | step | warm ms | cold ms | decoded rows",
+      self.name
+    );
     for step in &self.steps {
+      let cold = step
+        .maybe_cold
+        .map_or_else(|| "-".to_string(), |cold| format!("{:.1}", millis(cold)));
       eprintln!(
-        "BENCH {} | {:<40} | {:>10.1} | {:>8}",
+        "BENCH {} | {:<42} | {:>9.1} | {:>9} | {:>7}",
         self.name,
         step.label,
-        millis(step.times[step.times.len() / 2]),
+        millis(step.warm),
+        cold,
         step.decoded
       );
     }

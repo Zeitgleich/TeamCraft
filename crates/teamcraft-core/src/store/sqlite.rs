@@ -169,7 +169,43 @@ const SCHEMA_V1: &str = "
 
 pub struct SqlCipherStore {
   inner: Mutex<Inner>,
+  /// Storage spike: the feed's length kept on write, reads from the end and by anchor
+  /// ([`set_spike_optimised`]).
+  is_optimised: bool,
 }
+
+/// Storage spike, not for merge: stores opened while this is set keep each conversation's feed
+/// length in `feed_lengths` (triggers, same transaction as the row), read the feed from its end
+/// instead of counting and skipping from its start, and page by anchor with a keyset query.
+static SPIKE_OPTIMISED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Storage spike: whether stores opened from now on are the optimised variant.
+#[doc(hidden)]
+pub fn set_spike_optimised(is_optimised: bool) {
+  SPIKE_OPTIMISED.store(is_optimised, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Storage spike: the feed's length per conversation, kept by triggers on `messages`.
+const SPIKE_FEED_LENGTHS: &str = "
+  CREATE TABLE feed_lengths (conversation_id INTEGER PRIMARY KEY, len INTEGER NOT NULL);
+  INSERT INTO feed_lengths (conversation_id, len)
+    SELECT conversation_id, count(*) FROM messages WHERE is_feed_row = 1 GROUP BY conversation_id;
+  CREATE TRIGGER feed_lengths_insert AFTER INSERT ON messages WHEN NEW.is_feed_row = 1 BEGIN
+    INSERT INTO feed_lengths (conversation_id, len) VALUES (NEW.conversation_id, 1)
+      ON CONFLICT (conversation_id) DO UPDATE SET len = len + 1;
+  END;
+  CREATE TRIGGER feed_lengths_delete AFTER DELETE ON messages WHEN OLD.is_feed_row = 1 BEGIN
+    UPDATE feed_lengths SET len = len - 1 WHERE conversation_id = OLD.conversation_id;
+  END;
+  CREATE TRIGGER feed_lengths_update AFTER UPDATE OF is_feed_row, conversation_id ON messages
+    WHEN OLD.is_feed_row != NEW.is_feed_row OR OLD.conversation_id != NEW.conversation_id BEGIN
+    UPDATE feed_lengths SET len = len - OLD.is_feed_row WHERE conversation_id = OLD.conversation_id;
+    INSERT INTO feed_lengths (conversation_id, len) VALUES (NEW.conversation_id, NEW.is_feed_row)
+      ON CONFLICT (conversation_id) DO UPDATE SET len = len + NEW.is_feed_row;
+  END;
+";
+/// The feed's display order backwards, for reads from its end.
+const FEED_ORDER_DESC: &str = "ORDER BY sort_group DESC, sort_value DESC, client_message_id DESC";
 
 /// The feed's columns of a message ([`FEED_COLUMNS_V4`]).
 struct FeedColumns {
@@ -229,6 +265,21 @@ impl SqlCipherStore {
       .execute_batch(&format!("{LOG_PRAGMAS} PRAGMA secure_delete = ON;"))
       .map_err(database_error)?;
     run_migrations(&connection, MIGRATIONS)?;
+    let is_optimised = SPIKE_OPTIMISED.load(std::sync::atomic::Ordering::SeqCst);
+    if is_optimised {
+      let has_lengths: i64 = connection
+        .query_row(
+          "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'feed_lengths'",
+          [],
+          |row| row.get(0),
+        )
+        .map_err(database_error)?;
+      if has_lengths == 0 {
+        connection
+          .execute_batch(SPIKE_FEED_LENGTHS)
+          .map_err(database_error)?;
+      }
+    }
     let mut group = WriteGroup::default();
     group.watch_other_connections(&connection)?;
     // A crash may have left a log that still holds a deleted record's pages (issue #1684).
@@ -241,6 +292,7 @@ impl SqlCipherStore {
         group,
         purge,
       }),
+      is_optimised,
     })
   }
 
@@ -268,6 +320,93 @@ impl SqlCipherStore {
 }
 
 impl SqlCipherStore {
+  /// Storage spike: the rows `start..start + len` of a feed of `total` rows, read from its end
+  /// (`LIMIT … OFFSET` from the end: no offset for the newest rows).
+  fn feed_rows_from_end(
+    &self,
+    conversation: ConversationId,
+    start: usize,
+    len: usize,
+    total: usize,
+  ) -> Result<Vec<StoredMessage>, StoreError> {
+    let take = len.min(total.saturating_sub(start));
+    let skip = total.saturating_sub(start + take);
+    let inner = self.lock();
+    let mut records: Vec<Vec<u8>> = inner
+      .connection
+      .prepare_cached(&format!(
+        "SELECT record FROM messages WHERE conversation_id = ?1 AND is_feed_row = 1 {FEED_ORDER_DESC}
+         LIMIT ?2 OFFSET ?3"
+      ))
+      .and_then(|mut statement| {
+        statement
+          .query_map(
+            params![
+              conversation.snowflake().get(),
+              i64::try_from(take).unwrap_or(i64::MAX),
+              i64::try_from(skip).unwrap_or(i64::MAX)
+            ],
+            |row| row.get(0),
+          )?
+          .collect()
+      })
+      .map_err(database_error)?;
+    records.reverse();
+    records.iter().map(|record| decode_message(record)).collect()
+  }
+
+  /// Storage spike: [`LocalStore::feed_ranks`] of several orders, the index walked from its end
+  /// down to the first of them (anchors and hidden lines sit near the end), keys only.
+  fn feed_ranks_from_end(
+    &self,
+    conversation: ConversationId,
+    orders: &[MessageOrder],
+  ) -> Result<Vec<usize>, StoreError> {
+    let total = self.feed_len(conversation)?;
+    let mut sorted: Vec<(usize, MessageOrder)> = orders.iter().copied().enumerate().collect();
+    sorted.sort_by_key(|(_, order)| std::cmp::Reverse(*order));
+    let Some((_, first)) = sorted.last().copied() else {
+      return Ok(Vec::new());
+    };
+    let inner = self.lock();
+    let mut statement = inner
+      .connection
+      .prepare_cached(&format!(
+        "SELECT sort_group, sort_value, client_message_id FROM messages
+         WHERE conversation_id = ?1 AND is_feed_row = 1
+           AND (sort_group, sort_value, client_message_id) >= (?2, ?3, ?4) {FEED_ORDER_DESC}"
+      ))
+      .map_err(database_error)?;
+    let mut rows = statement
+      .query(params![
+        conversation.snowflake().get(),
+        first.group,
+        first.value,
+        first.client_message_id.as_slice()
+      ])
+      .map_err(database_error)?;
+    let mut ranks = vec![0; orders.len()];
+    let mut pending = sorted.into_iter().peekable();
+    // Rows at or after each pending order seen so far: all rows read until a row sorts before it.
+    let mut seen = 0usize;
+    while let Some(row) = rows.next().map_err(database_error)? {
+      let client: Vec<u8> = row.get(2).map_err(database_error)?;
+      let row_order = MessageOrder {
+        group: row.get(0).map_err(database_error)?,
+        value: row.get(1).map_err(database_error)?,
+        client_message_id: client.try_into().unwrap_or([0; 16]),
+      };
+      while let Some((at, _)) = pending.next_if(|(_, order)| *order > row_order) {
+        ranks[at] = total.saturating_sub(seen);
+      }
+      seen += 1;
+    }
+    for (at, _) in pending {
+      ranks[at] = total.saturating_sub(seen);
+    }
+    Ok(ranks)
+  }
+
   /// [`LocalStore::feed_ranks`] of several orders: the feed's index walked once from its start to
   /// the last of them, reading keys only.
   fn feed_ranks_by_walk(
@@ -700,6 +839,20 @@ impl LocalStore for SqlCipherStore {
   }
 
   fn feed_len(&self, conversation: ConversationId) -> Result<usize, StoreError> {
+    if self.is_optimised {
+      let len: i64 = self
+        .lock()
+        .connection
+        .prepare_cached("SELECT len FROM feed_lengths WHERE conversation_id = ?1")
+        .and_then(|mut statement| {
+          statement
+            .query_row(params![conversation.snowflake().get()], |row| row.get(0))
+            .optional()
+        })
+        .map_err(database_error)?
+        .unwrap_or(0);
+      return Ok(usize::try_from(len).unwrap_or(0));
+    }
     let count: i64 = self
       .lock()
       .connection
@@ -718,6 +871,12 @@ impl LocalStore for SqlCipherStore {
     start: usize,
     len: usize,
   ) -> Result<Vec<StoredMessage>, StoreError> {
+    if self.is_optimised {
+      let total = self.feed_len(conversation)?;
+      if start >= total / 2 {
+        return self.feed_rows_from_end(conversation, start, len, total);
+      }
+    }
     let inner = self.lock();
     let records: Vec<Vec<u8>> = inner
       .connection
@@ -773,8 +932,46 @@ impl LocalStore for SqlCipherStore {
           .map_err(database_error)?;
         Ok(vec![len.saturating_sub(usize::try_from(after).unwrap_or(0))])
       },
+      orders if self.is_optimised => self.feed_ranks_from_end(conversation, orders),
       orders => self.feed_ranks_by_walk(conversation, orders),
     }
+  }
+
+  fn feed_rows_before(
+    &self,
+    conversation: ConversationId,
+    before: MessageOrder,
+    len: usize,
+  ) -> Result<Vec<StoredMessage>, StoreError> {
+    if !self.is_optimised {
+      let rank = self.feed_ranks(conversation, &[before])?[0];
+      let start = rank.saturating_sub(len);
+      return self.feed_rows(conversation, start, rank - start);
+    }
+    let inner = self.lock();
+    let mut records: Vec<Vec<u8>> = inner
+      .connection
+      .prepare_cached(&format!(
+        "SELECT record FROM messages WHERE conversation_id = ?1 AND is_feed_row = 1
+           AND (sort_group, sort_value, client_message_id) < (?2, ?3, ?4) {FEED_ORDER_DESC} LIMIT ?5"
+      ))
+      .and_then(|mut statement| {
+        statement
+          .query_map(
+            params![
+              conversation.snowflake().get(),
+              before.group,
+              before.value,
+              before.client_message_id.as_slice(),
+              i64::try_from(len).unwrap_or(i64::MAX)
+            ],
+            |row| row.get(0),
+          )?
+          .collect()
+      })
+      .map_err(database_error)?;
+    records.reverse();
+    records.iter().map(|record| decode_message(record)).collect()
   }
 
   fn event_messages(&self, conversation: ConversationId) -> Result<Vec<StoredMessage>, StoreError> {
@@ -1366,6 +1563,18 @@ mod tests {
   fn sqlcipher_store_behaves_like_a_store() {
     let store =
       SqlCipherStore::open_in_memory(&StaticKeySource::new(SymmetricKey::generate(&mut OsRng))).unwrap();
+    exercise_store(&store);
+  }
+
+  /// Storage spike: the optimised variant passes the same checks (feed reads among them). The flag
+  /// is global: run alone (`spike_optimised`), as a parallel test would open optimised stores too.
+  #[test]
+  fn spike_optimised_sqlcipher_store_behaves_like_a_store() {
+    set_spike_optimised(true);
+    let store =
+      SqlCipherStore::open_in_memory(&StaticKeySource::new(SymmetricKey::generate(&mut OsRng))).unwrap();
+    set_spike_optimised(false);
+    assert!(store.is_optimised);
     exercise_store(&store);
   }
 
