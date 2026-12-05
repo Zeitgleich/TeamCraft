@@ -174,7 +174,7 @@ where
 }
 
 pub(crate) type Api = HttpServerApi<ForeignTokens>;
-pub(crate) type Store = TrackedStore<LaneStore>;
+pub(crate) type Store = TrackedStore<LaneStore<SealedSqliteStore>>;
 pub(crate) type CoreClient = Client<Api, Store>;
 
 pub(crate) struct Engine {

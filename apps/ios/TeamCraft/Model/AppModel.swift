@@ -844,6 +844,13 @@ final class AppModel {
       older: older)
   }
 
+  /// The messages of a conversation from the newest down to `older` messages before `messageId`,
+  /// however far back it is (a search hit, a link); `nil` when it is no feed row or the read failed.
+  func messages(conversationId: String, reaching messageId: String, older: UInt32) async -> MessagePage? {
+    guard let core = try? await core() else { return nil }
+    return await Self.readTailReaching(core, conversationId: conversationId, messageId: messageId, older: older)
+  }
+
   /// Root and replies of a thread, oldest first, their authors not named yet (`Message.named`);
   /// `nil` when the read failed.
   func thread(conversationId: String, threadId: String) async -> [Message]? {
@@ -863,6 +870,17 @@ final class AppModel {
     guard
       let json = try? await core.messageTail(
         conversationId: conversationId, maybeOldestId: maybeOldestId, oldestSentAtMs: oldestSentAtMs, older: older)
+    else { return nil }
+    return Wire.decode(MessageTail.self, from: json)?.page
+  }
+
+  private nonisolated static func readTailReaching(
+    _ core: TeamCraft, conversationId: String, messageId: String, older: UInt32
+  ) async -> MessagePage? {
+    // `try?` flattens the export's optional: `nil` for a failed read and for no row alike.
+    guard
+      let json = try? await core.messageTailReaching(
+        conversationId: conversationId, messageId: messageId, older: older)
     else { return nil }
     return Wire.decode(MessageTail.self, from: json)?.page
   }

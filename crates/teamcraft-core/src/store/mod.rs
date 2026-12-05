@@ -6,7 +6,10 @@
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod browser;
-#[cfg(all(feature = "sealed-sqlite", not(target_arch = "wasm32")))]
+#[cfg(all(
+  any(feature = "sqlcipher", feature = "sealed-sqlite"),
+  not(target_arch = "wasm32")
+))]
 mod closing_connection;
 mod commit_journal;
 mod decoded_rows;
@@ -19,11 +22,17 @@ mod decoded_rows;
 mod fixtures;
 mod footprint;
 mod key_source;
-#[cfg(all(feature = "sealed-sqlite", not(target_arch = "wasm32")))]
+#[cfg(all(
+  any(feature = "sqlcipher", feature = "sealed-sqlite"),
+  not(target_arch = "wasm32")
+))]
 mod lane;
 #[cfg(not(target_arch = "wasm32"))]
 mod lock;
-#[cfg(all(feature = "sealed-sqlite", not(target_arch = "wasm32")))]
+#[cfg(all(
+  any(feature = "sqlcipher", feature = "sealed-sqlite"),
+  not(target_arch = "wasm32")
+))]
 mod log_purger;
 mod lru;
 mod memory;
@@ -75,11 +84,17 @@ pub(crate) use decoded_rows::note_decoded;
 pub use key_source::{DatabaseKeySource, KeySourceError, StaticKeySource};
 #[cfg(not(target_arch = "wasm32"))]
 pub use key_source::{KeystoreThreadError, run_outside_runtime};
-#[cfg(all(feature = "sealed-sqlite", not(target_arch = "wasm32")))]
-pub use lane::LaneStore;
+#[cfg(all(
+  any(feature = "sqlcipher", feature = "sealed-sqlite"),
+  not(target_arch = "wasm32")
+))]
+pub use lane::{LaneConnection, LaneStore};
 #[cfg(not(target_arch = "wasm32"))]
 pub use lock::StoreLock;
-#[cfg(all(feature = "sealed-sqlite", not(target_arch = "wasm32")))]
+#[cfg(all(
+  any(feature = "sqlcipher", feature = "sealed-sqlite"),
+  not(target_arch = "wasm32")
+))]
 pub use log_purger::{DEFAULT_MAX_PURGE_DELAY, LogPurgeLimits};
 pub use memory::MemoryStore;
 pub use overlay::OverlayStore;
@@ -90,7 +105,7 @@ pub use sealed_sqlite::{SealedSqliteStore, SqliteRecords};
 #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
 pub use secret_vault::{Keystore, OsKeystore, SecretVault, SessionNote, TokenKind};
 #[cfg(all(feature = "sqlcipher", not(target_arch = "wasm32")))]
-pub use sqlite::SqlCipherStore;
+pub use sqlite::{SqlCipherLimits, SqlCipherStore};
 pub use tracked::{DEFAULT_MESSAGE_CACHE_BYTES, RemovedRendition, StoreChanges, TrackedStore};
 pub use view_revisions::{ViewMovesSince, ViewRevision, ViewRevisions};
 pub use word_filter::WordProbe;

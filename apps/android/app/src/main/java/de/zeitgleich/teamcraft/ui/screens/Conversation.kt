@@ -280,7 +280,9 @@ fun ConversationScreen(
   var maybeStandIn by remember(conversationId) { mutableStateOf<ChatSnapshot?>(null) }
   val naming = maybeStandIn ?: snapshot
   // What it showed last or was read ahead with: the messages are there in the first frame.
-  val maybeSeed = remember(conversationId) { viewModel.feedSeed(conversationId) }
+  // Opened at a message, the feed waits for the read that reaches it: the seed's newest rows would
+  // open it at the end before the message is there.
+  val maybeSeed = remember(conversationId) { viewModel.feedSeed(conversationId).takeIf { maybeFocusMessage == null } }
   var messages by remember(conversationId) { mutableStateOf(maybeSeed?.messages ?: emptyList()) }
   // Messages sent from the composer that the core hasn't listed yet (#2530): shown at once.
   val shownSends by viewModel.shownSends.all.collectAsState()
@@ -299,7 +301,12 @@ fun ConversationScreen(
   // What the notification that opened it showed, until the store has it (issue #1065).
   var maybeNotified by remember(conversationId) { mutableStateOf<NotifiedConversation?>(null) }
   val feed = remember(conversationId) {
-    PagedFeed(PAGE, PAGE_BACK) { maybeOldest, older -> viewModel.readChat { tail(conversationId, maybeOldest, older) } }
+    PagedFeed(
+      PAGE,
+      PAGE_BACK,
+      maybeFocus = maybeFocusMessage,
+      reach = { message, older -> viewModel.readChat { tailReaching(conversationId, message, older) } },
+    ) { maybeOldest, older -> viewModel.readChat { tail(conversationId, maybeOldest, older) } }
   }
   // The reader came back to the newest messages with more than a page shown: one full pass reads
   // the newest page alone again, and the rows paged back to go (#2533).

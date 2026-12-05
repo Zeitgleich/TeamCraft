@@ -118,6 +118,56 @@ class PagedFeedTest {
     assertEquals(listOf(null to 200, "5" to 100, "5" to 0), reads)
   }
 
+  /** A search hit or link older than the first page: the first read reaches it, later ones keep it. */
+  @Test
+  fun aFeedOpenedAtAMessageReachesItAndKeepsItsRows() = runBlocking {
+    val reads = mutableListOf<Pair<String?, Int>>()
+    val reaches = mutableListOf<Pair<String, Int>>()
+    val reached = MessageTail(conversation = "c", messages = (1L..300L).map { message(it.toString()) }, hasOlder = true)
+    val feed = PagedFeed(
+      firstPage = 200,
+      pageBack = 100,
+      maybeFocus = "42",
+      reach = { message, older ->
+        reaches += message to older
+        reached
+      },
+    ) { maybeOldest, older ->
+      reads += maybeOldest?.id to older
+      tail(message("1"))
+    }
+    assertEquals(reached, feed.reread())
+    feed.reread()
+    assertEquals(listOf("42" to 100), reaches)
+    assertEquals("anchored at the reached tail's oldest row, away from the newest", listOf("1" to 0), reads)
+  }
+
+  /** A message that is no row of the feed (a thread reply, not on this device) opens at the end. */
+  @Test
+  fun aFocusThatIsNoRowOpensAtTheNewestPage() = runBlocking {
+    val reads = mutableListOf<Pair<String?, Int>>()
+    val feed = PagedFeed(firstPage = 200, pageBack = 100, maybeFocus = "42", reach = { _, _ -> null }) { maybeOldest, older ->
+      reads += maybeOldest?.id to older
+      tail(message("5"))
+    }
+    feed.reread()
+    feed.reread()
+    assertEquals(listOf(null to 200, null to 200), reads)
+  }
+
+  /** The message is among the newest: the feed stays at the newest, a reread is one page again. */
+  @Test
+  fun aFocusInTheFirstPageStaysAtTheNewest() = runBlocking {
+    val reads = mutableListOf<Pair<String?, Int>>()
+    val feed = PagedFeed(firstPage = 200, pageBack = 100, maybeFocus = "6", reach = { _, _ -> tail(message("5"), message("6")) }) { maybeOldest, older ->
+      reads += maybeOldest?.id to older
+      tail(message("5"))
+    }
+    feed.reread()
+    feed.reread()
+    assertEquals(listOf(null to 200), reads)
+  }
+
   @Test
   fun aHoleNearTheScreenIsReadFromTheReadersSide() {
     // Rows counted from the newest: rows 10 to 20 are on screen.

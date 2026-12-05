@@ -175,6 +175,44 @@ final class PagedFeedTests: XCTestCase {
     XCTAssertEqual(reads, 1)
   }
 
+  /// A link to a message older than the first page: one read reaches it, later rereads keep the
+  /// rows down to it.
+  func testReachingAMessageReadsDownToItAndRereadsKeepIt() async {
+    var reads: [Read] = []
+    var reaches: [Read] = []
+    let feed = PagedFeed(
+      firstPage: 2, pageBack: 2,
+      reach: { messageId, older in
+        reaches.append(Read(maybeOldestId: messageId, older: older))
+        return self.page(["1", "2", "3", "4", "5", "6"])
+      },
+      read: { maybeOldest, older in
+        reads.append(Read(maybeOldestId: maybeOldest?.id, older: older))
+        return self.page(["1", "2", "3", "4", "5", "6"])
+      })
+    feed.isAtNewest = false
+    let reached = await feed.reach("3")
+    _ = await feed.reread()
+    XCTAssertEqual(reached?.messages.count, 6)
+    XCTAssertEqual(reaches, [Read(maybeOldestId: "3", older: 2)])
+    XCTAssertEqual(reads, [Read(maybeOldestId: "1", older: 0)])
+  }
+
+  /// A message that is no feed row reaches nothing; the next reread is the newest page.
+  func testAMessageThatIsNoRowReachesNothing() async {
+    var reads: [Read] = []
+    let feed = PagedFeed(
+      firstPage: 2, pageBack: 2, reach: { _, _ in nil },
+      read: { maybeOldest, older in
+        reads.append(Read(maybeOldestId: maybeOldest?.id, older: older))
+        return self.page("5", "6")
+      })
+    let reached = await feed.reach("3")
+    _ = await feed.reread()
+    XCTAssertNil(reached)
+    XCTAssertEqual(reads, [Read(maybeOldestId: nil, older: 2)])
+  }
+
   private func page(_ ids: String...) -> MessagePage {
     page(ids)
   }

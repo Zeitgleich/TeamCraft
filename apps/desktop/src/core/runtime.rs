@@ -3084,8 +3084,9 @@ impl Core {
 }
 
 /// Deletes the cached pictures of `conversations`, then their records. A record deleted while the
-/// core thread's group of writes is open joins that group; were it rolled back, the folder (already
-/// gone) is only deleted again.
+/// core thread's group of writes is open waits for that group to end (`SqlCipherStore`: a group
+/// belongs to its thread), then commits on its own; were it lost, the folder (already gone) is only
+/// deleted again.
 fn drop_conversations_media<S: LocalStore>(
   cache: &FileMediaCache,
   store: &TrackedStore<S>,

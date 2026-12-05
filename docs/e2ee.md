@@ -994,7 +994,8 @@ for months must keep fresh ones on the server:
   and, not yet overwritten by its zeroed version, in the database file. Inside a group of writes
   (§9.5) the purge waits for the commit, and a truncation can only finish once no connection
   holds a snapshot that reads from the log.
-  - **On mobile (sealed SQLite, issue #1684)** the purge runs on a connection and a thread of its own, never on
+  - **In both SQLite stores (issue #1684; the SQLCipher store since storage plan S2,
+    docs/unread-model.md §9)** the purge runs on a connection and a thread of its own, never on
     the engine's writing connection: nothing waits for a purge that can't finish. Every connection
     of the store in the process (the writer and the read threads' connections, §9.5) reports when
     its transactions begin and end, and the purge truncates as soon as they are all idle. It
@@ -1015,11 +1016,10 @@ for months must keep fresh ones on the server:
     the log again when its last connection closes. A crash (or a kill) before the truncation
     leaves the log on disk: every opening of the store asks for a purge at once, which finishes
     before any read thread is open, so the bound after a crash runs from the next start.
-  - **On the desktop and the bots (SQLCipher)** the store has one connection and no read threads,
-    so nothing in the process keeps the log: the purge runs at the end of the group of writes (or
-    at once outside one) on that connection and finishes there, never waits for a lock, and one
-    that another process holds up is tried again every 2 seconds. Opening the store truncates a
-    log a crash left, and closing it purges what the 30-second interval kept back.
+  - **On the desktop and the bots (SQLCipher)** the store has one connection and no read threads
+    today, so the purge finishes as soon as the writer's group ends; the bound above holds the
+    same. Opening the store asks for a purge at once (a log a crash left), and closing it purges
+    what the 30-second interval kept back.
   So old storage records are not left in the files for somebody who later gets the database key
   (#391, #417), beyond the bound above. The first start after #391 rebuilt each
   database once (`VACUUM`), wiping free pages left from before; a rebuild that fails (full disk) is
@@ -8975,6 +8975,15 @@ makes the next MLS save write everything) only if the commit number moved too. T
 takes over SQLite's automatic checkpoint (issue #1681): the writer turns it off, and a commit that
 leaves more than 1000 pages in the log asks the purge's thread for a passive checkpoint, instead of
 syncing twice inside the commit under the writer's lock.
+
+The SQLCipher store offers the same (storage plan S2, docs/unread-model.md §9), so the phones can move
+to it: reader connections (`open_reader`, `query_only`), the extension's open
+(`open_without_building`: a small page cache, no layout step and no commit when it opens, a store that
+needs a step refused as `LayoutBehind`), the `commit_stamp` table, the purge thread, and groups of
+writes that belong to the thread that began them (another thread's write waits for their end instead
+of joining them). Reads never wait: a reader's group of reads is a snapshot, the writer's is nothing. Its readers keep no records in memory, so it needs no journal of what a
+commit changed: a reader reads the database, and only the commit numbers order its snapshot against
+the published notes. A write outside a group is a transaction of its own, numbered like a group.
 
 **MLS state (issue #424).** The openmls provider storage (every group's tree, context, epoch and
 message secrets; key package private keys) is a map from storage key to value; each entry is one

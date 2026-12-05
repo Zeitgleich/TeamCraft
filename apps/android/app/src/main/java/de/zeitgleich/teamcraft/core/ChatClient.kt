@@ -124,6 +124,15 @@ class ChatClient(
       core().messageTail(conversation, maybeOldest?.id, maybeOldest?.sentAt ?: 0, older.toUInt()),
     )
 
+  /**
+   * The messages of a conversation from the newest down to [older] messages before [message],
+   * however far back it is: a feed opened at a search hit, link, notification or activity entry
+   * scrolls to its row. Null when the message is no row of the feed (a thread reply, deleted, not
+   * on this device).
+   */
+  suspend fun tailReaching(conversation: String, message: String, older: Int): MessageTail? =
+    core().messageTailReaching(conversation, message, older.toUInt())?.let { WireJson.decodeFromString(MessageTail.serializer(), it) }
+
   /** [MessageTail.authorsSnapshot], with deleted accounts named like the snapshot's. */
   fun authorsSnapshot(tail: MessageTail): ChatSnapshot? {
     val snapshot = tail.authorsSnapshot() ?: return null

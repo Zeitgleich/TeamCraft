@@ -11,6 +11,8 @@ import Foundation
 @MainActor
 final class PagedFeed {
   typealias Read = @MainActor (_ maybeOldest: Message?, _ older: UInt32) async -> MessagePage?
+  /// The newest messages down to `older` messages before `messageId`, found however far back it is.
+  typealias Reach = @MainActor (_ messageId: String, _ older: UInt32) async -> MessagePage?
 
   /// Whether the reader is at the newest messages (the list at its end), set by the screen as the
   /// list moves. Coming back to them lets a later reread drop the rows paged back to, which nobody
@@ -24,6 +26,7 @@ final class PagedFeed {
   private let firstPage: UInt32
   private let pageBack: UInt32
   private let read: Read
+  private let reachRead: Reach
   private var maybeOldest: Message?
   /// How many messages the last read brought.
   private var shownCount = 0
@@ -37,12 +40,14 @@ final class PagedFeed {
   init(
     firstPage: UInt32 = 60, pageBack: UInt32 = 60,
     sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+    reach: @escaping Reach = { _, _ in nil },
     read: @escaping Read
   ) {
     self.firstPage = firstPage
     self.pageBack = pageBack
     self.newestWindow = firstPage
     self.sleep = sleep
+    self.reachRead = reach
     self.read = read
   }
 
@@ -65,6 +70,15 @@ final class PagedFeed {
     await queue { [self] in Request(maybeOldest: maybeOldest, older: pageBack, isPagingBack: true) }
   }
 
+  /// The messages from the newest down to a page before `messageId`, however far back it is: a
+  /// linked message older than what is shown is reached in one read, not page by page. Later
+  /// rereads keep those rows. `nil` when the message is no row of the feed or the read failed.
+  func reach(_ messageId: String) async -> MessagePage? {
+    await queue { [self] in
+      Request(maybeOldest: nil, older: pageBack, isPagingBack: true, maybeReachId: messageId)
+    }
+  }
+
   // MARK: Private
 
   /// One read: from `maybeOldest` (`nil`: the newest messages) and `older` messages before it.
@@ -72,6 +86,8 @@ final class PagedFeed {
     let maybeOldest: Message?
     let older: UInt32
     var isPagingBack = false
+    /// The message the read reaches (`reach`); `maybeOldest` is unused then.
+    var maybeReachId: String?
   }
 
   /// What a reread asks for, decided when it runs, after the reads queued before it.
@@ -89,7 +105,13 @@ final class PagedFeed {
       _ = await maybePrevious?.value
       let asked = request()
       // A failed read keeps the anchor; the next change or scroll asks again.
-      guard let page = await read(asked.maybeOldest, asked.older) else { return nil }
+      let maybePage: MessagePage?
+      if let reachId = asked.maybeReachId {
+        maybePage = await reachRead(reachId, asked.older)
+      } else {
+        maybePage = await read(asked.maybeOldest, asked.older)
+      }
+      guard let page = maybePage else { return nil }
       maybeOldest = page.messages.first
       shownCount = page.messages.count
       if asked.isPagingBack { newestWindow = max(firstPage, UInt32(clamping: page.messages.count)) }

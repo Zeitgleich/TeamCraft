@@ -1,5 +1,5 @@
-//! The purge of the sealed SQLite store's write-ahead log on a connection and a thread of its own
-//! (issue #1684, docs/e2ee.md §4.3.1, §9.5).
+//! The purge of the SQLite stores' write-ahead log on a connection and a thread of its own
+//! (issue #1684, docs/e2ee.md §4.3.1, §9.5): the sealed store's and the SQLCipher store's.
 //!
 //! A truncating checkpoint can only finish when no connection holds a snapshot that still reads
 //! from the log. The app's read threads read through connections of their own (issue #1476), so it
@@ -151,11 +151,15 @@ impl Default for LogPurgeLimits {
 
 impl LogPurger {
   /// Opens the purge's connection to the database at `path` (as the writer opened it, a `file:`
-  /// URI included) and starts its thread. A purge is due at once: a crash may have left a log
-  /// that still holds a deleted key's pages.
-  pub(crate) fn start(path: &Path) -> Result<Self, StoreError> {
+  /// URI included), lets `unlock` key it (SQLCipher) before anything is read, and starts its
+  /// thread. A purge is due at once: a crash may have left a log that still holds a deleted key's
+  /// pages.
+  pub(crate) fn start(
+    path: &Path,
+    unlock: impl FnOnce(&Connection) -> Result<(), StoreError>,
+  ) -> Result<Self, StoreError> {
     // Closes in its turn among the store's connections when the thread ends (issue #2542).
-    let connection = ClosingConnection::new(open_connection(path)?);
+    let connection = ClosingConnection::new(open_connection(path, unlock)?);
     let purge = Arc::new(LogPurge::new(LogPurgeLimits::default()));
     purge.request_now();
     let thread_purge = Arc::clone(&purge);
@@ -267,7 +271,7 @@ impl LogPurge {
   }
 
   /// Waits until a passive checkpoint ran, at most `max_wait`; whether one did.
-  #[cfg(test)]
+  #[cfg(all(test, feature = "sealed-sqlite"))]
   pub(crate) fn wait_for_backfill(&self, max_wait: Duration) -> bool {
     let (schedule, _) = self
       .changed
@@ -578,12 +582,16 @@ fn purge_log(connection: &Connection) -> Result<bool, StoreError> {
 
 /// The purge's own connection: it never waits for a lock, so a checkpoint that can't finish
 /// returns at once instead of holding anything up.
-fn open_connection(path: &Path) -> Result<Connection, StoreError> {
+fn open_connection(
+  path: &Path,
+  unlock: impl FnOnce(&Connection) -> Result<(), StoreError>,
+) -> Result<Connection, StoreError> {
   let connection = Connection::open_with_flags(
     path,
     OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_URI,
   )
   .map_err(sqlite_error)?;
+  unlock(&connection)?;
   connection.execute_batch(LOG_PRAGMAS).map_err(sqlite_error)?;
   connection.busy_timeout(Duration::ZERO).map_err(sqlite_error)?;
   Ok(connection)

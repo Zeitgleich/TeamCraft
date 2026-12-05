@@ -19,6 +19,10 @@ import kotlinx.coroutines.sync.withLock
 class PagedFeed(
   private val firstPage: Int,
   private val pageBack: Int,
+  /** The message the feed opens at (a search hit, a link): its first read reaches it. */
+  private var maybeFocus: String? = null,
+  /** The newest messages down to `older` before `message`, found however far back it is. */
+  private val reach: suspend (message: String, older: Int) -> MessageTail? = { _, _ -> null },
   private val read: suspend (maybeOldest: Message?, older: Int) -> MessageTail?,
 ) {
   private val mutex = Mutex()
@@ -31,8 +35,23 @@ class PagedFeed(
    */
   @Volatile var isAtNewest: Boolean = true
 
-  /** The messages shown so far, read again (the newest [firstPage] at the newest messages). */
+  /**
+   * The messages shown so far, read again (the newest [firstPage] at the newest messages). The
+   * first read of a feed opened at a message reaches it, with a page back before it, wherever it
+   * is in the history: only the loaded rows were searched for it, and an older one opened the
+   * feed at its end. A message that is no row (or a failed read) opens at the newest page.
+   */
   suspend fun reread(): MessageTail? = mutex.withLock {
+    maybeFocus?.let { focus ->
+      maybeFocus = null
+      reach(focus, pageBack)?.let { tail ->
+        // Beyond the first page the reader is away from the newest messages, until the list says
+        // it shows them.
+        if (tail.messages.size > firstPage) isAtNewest = false
+        maybeOldest = tail.messages.firstOrNull()
+        return@withLock tail
+      }
+    }
     if (isAtNewest) maybeOldest = null
     load(if (maybeOldest == null) firstPage else 0)
   }
