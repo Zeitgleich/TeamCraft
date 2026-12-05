@@ -23,6 +23,8 @@ pub(super) const WRAPPING_KEY: &str = "wrapping_key";
 const WRAPPED_DATABASE_KEY: &str = "wrapped_database_key";
 const AES_GCM: &str = "AES-GCM";
 const IV_LEN: usize = 12;
+/// Length of a wrapping key kept as bytes ([`import_wrapping_key`]): AES-256.
+pub(super) const WRAPPING_KEY_LEN: usize = 32;
 
 /// Returns the database key of the IndexedDB database `name`, creating and storing it on first
 /// use; the database is upgraded to this version (a page).
@@ -82,6 +84,23 @@ pub(super) async fn generate_wrapping_key(subtle: &SubtleCrypto) -> Result<Crypt
     .map_err(|error| crypto_error(&error))?
     .dyn_into()
     .map_err(|_| StoreError::Database("generateKey returned no key".into()))
+}
+
+/// A non-extractable AES-GCM key of `bytes`, for browsers that can't keep a `CryptoKey` in
+/// IndexedDB (#2592): there the bytes are what is stored, and this key only lives in the page.
+pub(super) async fn import_wrapping_key(
+  subtle: &SubtleCrypto,
+  bytes: &[u8],
+) -> Result<CryptoKey, StoreError> {
+  let usages = js_sys::Array::of2(&JsValue::from_str("encrypt"), &JsValue::from_str("decrypt"));
+  let promise = subtle
+    .import_key_with_str("raw", &js_sys::Uint8Array::from(bytes), AES_GCM, false, &usages)
+    .map_err(|error| crypto_error(&error))?;
+  JsFuture::from(promise)
+    .await
+    .map_err(|error| crypto_error(&error))?
+    .dyn_into()
+    .map_err(|_| StoreError::Database("importKey returned no key".into()))
 }
 
 /// `iv (12) || AES-GCM ciphertext and tag`.

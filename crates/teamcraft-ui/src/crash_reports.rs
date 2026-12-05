@@ -54,6 +54,7 @@ thread_local! {
   static BROWSER_NOISE: RefCell<BrowserNoiseCount> = RefCell::new(BrowserNoiseCount::default());
   static SCRIPT_ERRORS: Cell<u32> = const { Cell::new(0) };
   static SIGN_OUT_REPORTS: Cell<u32> = const { Cell::new(0) };
+  static IS_UNSAVED_SIGN_IN_REPORTED: Cell<bool> = const { Cell::new(false) };
   static STORAGE_REPORTS: Cell<u32> = const { Cell::new(0) };
   static CALL_REPORTS: Cell<u32> = const { Cell::new(0) };
   static CALL_GATE: RefCell<CallReportGate> = RefCell::new(CallReportGate::new(0));
@@ -485,6 +486,15 @@ pub fn capture_lost_sign_in(reason: &'static str) {
     return;
   }
   capture_handled("LostSignIn", reason.to_owned());
+}
+
+/// The web sign-in could not be saved for the next page load (#2592); once per page load. The
+/// IndexedDB failure itself, if that was it, has its own report and breadcrumb.
+pub fn capture_sign_in_not_saved() {
+  if IS_UNSAVED_SIGN_IN_REPORTED.with(|reported| reported.replace(true)) {
+    return;
+  }
+  capture_handled("SignInNotSaved", "web: the sign-in could not be saved".to_owned());
 }
 
 /// A call failed on this device for a reason that isn't the user's or the device's (a blocked

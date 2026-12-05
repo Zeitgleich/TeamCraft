@@ -20,4 +20,4 @@ pub use indexed_db::{IndexedDbRecords, IndexedDbStore};
 pub use opfs::{OpfsOpening, OpfsRecords, OpfsStore};
 pub use own_sound::{own_sound_delete, own_sound_get, own_sound_put};
 pub use service_worker::{OpfsCopy, ServiceWorkerRecords, ServiceWorkerStore};
-pub use vault::{vault_delete, vault_get, vault_put};
+pub use vault::{VaultValue, vault_delete, vault_get, vault_put};

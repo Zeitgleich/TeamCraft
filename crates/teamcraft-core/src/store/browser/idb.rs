@@ -187,6 +187,14 @@ pub(crate) fn js_error(context: &'static str, error: &JsValue) -> StoreError {
   ))
 }
 
+/// Whether `error` is a `DataCloneError`: the browser can't store the value. WebKit throws it for a
+/// `CryptoKey` when wrapping it with its per-app master key (from the keychain) fails (#2592).
+pub(crate) fn is_data_clone_error(error: &JsValue) -> bool {
+  error
+    .dyn_ref::<web_sys::DomException>()
+    .is_some_and(|error| error.name() == "DataCloneError")
+}
+
 /// Runs its function when dropped. Handlers set on a request or transaction are unset by one
 /// declared after their closures, so it runs first also when the waiting future is dropped (it lost
 /// a `select`, its task went): an event that fires later then finds no handler, not a dropped
