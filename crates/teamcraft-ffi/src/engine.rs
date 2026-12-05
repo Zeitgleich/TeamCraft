@@ -2433,6 +2433,8 @@ impl LaneOpener {
       // No read connection: an action reads inside its group, which goes to the writer anyway.
       // A view of its own, so its groups never send the main read thread's reads to the writer.
       act: self.engine.sharing(LaneStore::writer(Arc::clone(&self.writer))),
+      // Like the actions': its groups go to the writer, and its reads too.
+      cache: self.engine.sharing(LaneStore::writer(Arc::clone(&self.writer))),
     }
   }
 

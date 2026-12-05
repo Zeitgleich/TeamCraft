@@ -992,6 +992,11 @@ impl TeamCraft {
   /// How many conversations the server just claimed deleted at once, if that looks suspect (e2ee.md
   /// §4.6); 0 otherwise. The app tells the user once.
   pub async fn take_suspect_deletions(&self) -> Result<u32, TeamCraftError> {
+    // Almost always none: looked at on the read thread first, as taking them waits for the store's
+    // write lock (600 ms at a start on 1.0.49, issue #2530) and holds up the actions behind it.
+    if self.read(|reads| reads.suspect_deletions()).await? == 0 {
+      return Ok(0);
+    }
     self.act_locally(|reads| reads.take_suspect_deletions()).await
   }
 
