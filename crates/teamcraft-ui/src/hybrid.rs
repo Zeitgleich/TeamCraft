@@ -74,6 +74,19 @@ pub struct Hybrid<C> {
 }
 
 impl<C: ChatBackend + 'static> Hybrid<C> {
+  /// Over `chat` alone: no live server, admin console or calls.
+  #[cfg(test)]
+  pub(crate) fn over_chat(chat: Rc<C>) -> Self {
+    Self {
+      chat,
+      role: Role::Member,
+      maybe_live: None,
+      maybe_admin: None,
+      maybe_calls: None,
+      calls_unavailable: CallsUnavailableReason::NotInThisApp,
+    }
+  }
+
   /// Calls, with the media in the desktop shell or in the page.
   #[must_use]
   pub fn with_calls(mut self, calls: RemoteCalls) -> Self {
@@ -389,6 +402,14 @@ impl<C: ChatBackend + 'static> ChatBackend for Hybrid<C> {
 
   fn newest_rows(&self, conversation: ConversationId, len: usize) -> Vec<Message> {
     self.as_shown(conversation, self.chat.newest_rows(conversation, len))
+  }
+
+  fn feed_position(
+    &self,
+    conversation: ConversationId,
+    message: MessageId,
+  ) -> teamcraft_client_api::model::FeedPosition {
+    self.chat.feed_position(conversation, message)
   }
 
   fn thread(&self, conversation: ConversationId, thread: ThreadId) -> Vec<Message> {

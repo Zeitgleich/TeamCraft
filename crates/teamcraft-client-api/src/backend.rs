@@ -188,6 +188,16 @@ pub trait ChatBackend {
       self.messages(conversation, start, len),
     )
   }
+  /// Where `message` is in the feed, for a jump to it: an index lookup, independent of the rows
+  /// a paging backend holds. Backends that hold every message find it among them.
+  fn feed_position(&self, conversation: ConversationId, message: MessageId) -> crate::model::FeedPosition {
+    let count = self.message_count(conversation);
+    self
+      .messages(conversation, 0, count)
+      .iter()
+      .position(|candidate| candidate.id == message)
+      .map_or(crate::model::FeedPosition::Absent, crate::model::FeedPosition::At)
+  }
   /// The thread root followed by its replies, oldest first.
   fn thread(&self, conversation: ConversationId, thread: ThreadId) -> Vec<Message>;
   fn followed_threads(&self) -> Vec<ThreadSummary>;

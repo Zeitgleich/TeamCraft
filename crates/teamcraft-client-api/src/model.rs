@@ -965,6 +965,18 @@ pub struct Reaction {
   pub maybe_custom: Option<teamcraft_proto::CustomEmojiRef>,
 }
 
+/// Where a message is among a conversation's feed rows ([`crate::backend::ChatBackend::messages`]
+/// counts them): what a jump to the message (search, link, activity) scrolls to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FeedPosition {
+  /// The backend is still asking (a backend that answers asynchronously); asked again on change.
+  Pending,
+  /// The row's index in the feed.
+  At(usize),
+  /// The message is no feed row: a thread reply, deleted, hidden or not on this device.
+  Absent,
+}
+
 /// Reactions of others to the user's own messages in a conversation that the user hasn't seen yet:
 /// the conversation view's "jump to reaction" button (notifications.md, "Reactions to my
 /// messages").

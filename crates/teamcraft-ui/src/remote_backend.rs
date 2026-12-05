@@ -1320,6 +1320,7 @@ fn view_read(query: &ChatQuery) -> Option<ConversationId> {
     | ChatQuery::UnseenReactions { conversation }
     | ChatQuery::NewestMessage { conversation }
     | ChatQuery::FirstUnread { conversation }
+    | ChatQuery::FeedPosition { conversation, .. }
     | ChatQuery::MembershipIssues { conversation }
     | ChatQuery::MentionableGroups { conversation }
     | ChatQuery::Draft { conversation, .. }
@@ -2814,6 +2815,24 @@ impl ChatBackend for RemoteChat {
     match self.ask(ChatQuery::FirstUnread { conversation }) {
       Some(ChatAnswer::Message { maybe_message }) => maybe_message,
       _ => None,
+    }
+  }
+
+  fn feed_position(
+    &self,
+    conversation: ConversationId,
+    message: MessageId,
+  ) -> teamcraft_client_api::model::FeedPosition {
+    use teamcraft_client_api::model::FeedPosition;
+    match self.ask(ChatQuery::FeedPosition {
+      conversation,
+      message,
+    }) {
+      Some(ChatAnswer::FeedPosition {
+        maybe_index: Some(index),
+      }) => FeedPosition::At(index),
+      Some(ChatAnswer::FeedPosition { maybe_index: None } | ChatAnswer::Unsupported) => FeedPosition::Absent,
+      _ => FeedPosition::Pending,
     }
   }
 

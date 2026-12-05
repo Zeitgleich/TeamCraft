@@ -25,11 +25,11 @@ use teamcraft_client_api::live::LiveSnapshot;
 use teamcraft_client_api::meeting_invitees::ChatInvitees;
 use teamcraft_client_api::model::{
   Bookmark, BookmarkKind, CallTile, CallTileState, Conversation, ConversationId, ConversationKind,
-  CustomStatus, DeviceSetup, GapEdge, HistoryGap, ImportedAuthorView, ImportedFrom, ImportedMark,
-  InviteMailState, JoinableSpace, MembershipIssue, MentionableGroup, Message, MessageKind, OlderHistory,
-  PENDING_ID_BIT, PendingInvite, Placeholder, PresenceStatus, REACTORS_LIMIT, Reaction, SidebarCategory,
-  Space, SpaceId, SpaceMember, SpaceRoster, SystemEvent, ThreadId, ThreadSummary, TimestampMs, TypingNow,
-  UnseenReactions, User, UserId, hue_from_hex, pending_message_id,
+  CustomStatus, DeviceSetup, FeedPosition, GapEdge, HistoryGap, ImportedAuthorView, ImportedFrom,
+  ImportedMark, InviteMailState, JoinableSpace, MembershipIssue, MentionableGroup, Message, MessageKind,
+  OlderHistory, PENDING_ID_BIT, PendingInvite, Placeholder, PresenceStatus, REACTORS_LIMIT, Reaction,
+  SidebarCategory, Space, SpaceId, SpaceMember, SpaceRoster, SystemEvent, ThreadId, ThreadSummary,
+  TimestampMs, TypingNow, UnseenReactions, User, UserId, hue_from_hex, pending_message_id,
 };
 use teamcraft_proto::synced_settings::{SettingWrite, SyncedSettings};
 use teamcraft_proto::{
@@ -2640,10 +2640,23 @@ impl<S: LocalStore> CoreChatBackend<S> {
     layout: &FeedLayout,
     anchor: FeedAnchor,
   ) -> Option<usize> {
-    let slot = if anchor.id.snowflake().get() & PENDING_ID_BIT != 0 {
+    self
+      .row_position(conversation, layout, anchor.id)
+      .or_else(|| self.position_by_time(conversation, layout, anchor.sent_at))
+  }
+
+  /// Where the feed row of `message` is: its rank in the store's feed index, read for that one
+  /// row. `None` when the message is no row (a thread reply, hidden, deleted, not held).
+  fn row_position(
+    &self,
+    conversation: ConversationId,
+    layout: &FeedLayout,
+    message: MessageId,
+  ) -> Option<usize> {
+    let slot = if message.snowflake().get() & PENDING_ID_BIT != 0 {
       MessageSlot::Pending
     } else {
-      MessageSlot::At(anchor.id)
+      MessageSlot::At(message)
     };
     let candidates = self.read(
       self
@@ -2651,23 +2664,18 @@ impl<S: LocalStore> CoreChatBackend<S> {
         .messages_at(conversation, slot)
         .map_err(CoreError::from),
     );
-    let maybe_row = candidates.iter().find(|message| {
-      message.is_feed_row()
-        && ui_message_id(message) == anchor.id
-        && !layout.hidden.contains(&message.client_message_id)
-    });
-    match maybe_row {
-      Some(row) => {
-        let ranks = self.read(
-          self
-            .store
-            .feed_ranks(conversation, &[row.order()])
-            .map_err(CoreError::from),
-        );
-        ranks.first().map(|rank| layout.row_position(*rank))
-      },
-      None => self.position_by_time(conversation, layout, anchor.sent_at),
-    }
+    let row = candidates.iter().find(|candidate| {
+      candidate.is_feed_row()
+        && ui_message_id(candidate) == message
+        && !layout.hidden.contains(&candidate.client_message_id)
+    })?;
+    let ranks = self.read(
+      self
+        .store
+        .feed_ranks(conversation, &[row.order()])
+        .map_err(CoreError::from),
+    );
+    ranks.first().map(|rank| layout.row_position(*rank))
   }
 
   /// The anchor row went away (deleted, hidden): the oldest row of the run of rows from the newest
@@ -3872,6 +3880,25 @@ impl<S: LocalStore> ChatBackend for CoreChatBackend<S> {
 
   fn first_unread(&self, conversation: ConversationId) -> Option<MessageId> {
     self.ui_first_unread(conversation)
+  }
+
+  /// An index lookup in a store that indexes the feed; otherwise the kept feed view, which holds
+  /// every row already.
+  fn feed_position(&self, conversation: ConversationId, message: MessageId) -> FeedPosition {
+    let maybe_index = if self.store.indexes_feed() {
+      let layout = self.feed_layout(conversation);
+      self.row_position(conversation, &layout, message)
+    } else {
+      let mut maybe_found = None;
+      self.with_feed(conversation, &mut |all, view| {
+        maybe_found = view
+          .rows
+          .iter()
+          .position(|&at| ui_message_id(&all[at]) == message);
+      });
+      maybe_found
+    };
+    maybe_index.map_or(FeedPosition::Absent, FeedPosition::At)
   }
 
   fn unseen_reactions(&self, conversation: ConversationId) -> UnseenReactions {
@@ -7189,6 +7216,25 @@ mod tests {
         );
       }
       assert_eq!(whole.rows_through(conversation, rows[0].id), 1);
+      // A jump to a message (search, link) finds its row by the index, as a whole read does; a
+      // thread reply and an unknown message are no row.
+      for row in &rows {
+        let position = whole.feed_position(conversation, row.id);
+        assert_eq!(
+          indexed.feed_position(conversation, row.id),
+          position,
+          "{}",
+          row.id
+        );
+        match position {
+          FeedPosition::At(index) => assert_eq!(rows[index].id, row.id),
+          other => panic!("{} not found: {other:?}", row.id),
+        }
+      }
+      for absent in [id(1_540), id(777_777)] {
+        assert_eq!(whole.feed_position(conversation, absent), FeedPosition::Absent);
+        assert_eq!(indexed.feed_position(conversation, absent), FeedPosition::Absent);
+      }
       let mut anchors: Vec<Option<FeedAnchor>> = rows
         .iter()
         .map(|row| {
