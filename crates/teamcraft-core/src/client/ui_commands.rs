@@ -7,11 +7,10 @@ use teamcraft_proto::{ManualPresence, SetPresenceRequest, UnixMillis, UpdateConv
 use super::{Client, PendingAction, list_outcomes};
 use crate::api::ServerApi;
 use crate::error::CoreError;
+use crate::read_position;
 use crate::records;
-use crate::store::{LocalStore, MessageFilter, Table};
-use crate::ui_backend::{
-  CommandPart, CoreCommand, history_jump_key, newest_server_id, note_lines_read, note_read_position,
-};
+use crate::store::{LocalStore, Table};
+use crate::ui_backend::{CommandPart, CoreCommand, history_jump_key};
 
 impl<A: ServerApi, S: LocalStore> Client<A, S> {
   /// Runs a command, whatever its part ([`CommandPart`]): the hosts that are one program (desktop,
@@ -29,8 +28,9 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   }
 
   /// Marks the conversation read: the badge clears at once and the read position is queued at the
-  /// newest message in the local store, or at `maybe_notified` when that is newer (a notification
-  /// shows messages the sync has not brought yet, #2079).
+  /// newest row in the local store, or at `maybe_notified` when that is newer (a notification
+  /// shows messages the sync has not brought yet, #2079). Reads no message
+  /// ([`read_position::mark_read_here`]).
   async fn mark_read_through_newest(
     &mut self,
     conversation: ConversationId,
@@ -39,13 +39,9 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     self.update_account_data(|data, now| data.clear_unread_mark(conversation, now))?;
     // The badge clears now; the server's `unread_update` confirms it.
     crate::read_state::note_unread(&self.store, conversation, 0, 0)?;
-    let messages = self.store.messages(conversation, MessageFilter::All)?;
-    note_lines_read(&self.store, conversation, &messages)?;
-    let maybe_latest = newest_server_id(&messages).max(maybe_notified);
-    match maybe_latest {
+    match read_position::mark_read_here(&self.store, conversation, maybe_notified)? {
       // Queued: offline, it reaches the server (and the other devices) once back.
       Some(message) => {
-        note_read_position(&self.store, conversation, message)?;
         self
           .queue_action(PendingAction::ReadPosition {
             conversation,
@@ -200,6 +196,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         conversation,
         message,
       } => {
+        // The position moves here now, forward only, so the badge goes without the round trip.
+        read_position::note_local(&self.store, conversation, message)?;
         // Queued: offline, it reaches the server (and the other devices) once back.
         self
           .queue_action(PendingAction::ReadPosition {

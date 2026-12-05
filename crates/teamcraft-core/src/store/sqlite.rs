@@ -20,7 +20,8 @@ use super::sqlite_log::{LOG_PRAGMAS, PurgeState};
 use super::sqlite_wipe::wipe_free_pages;
 use super::{
   Attached, AttachedRange, DatabaseKeySource, FeedChange, FeedVersion, LocalStore, MessageEdge,
-  MessageFilter, MessageOrder, MessageSlot, StoreError, StoredMessage, Table, UserLink, WriteTally,
+  MessageFilter, MessageOrder, MessageSlot, ReadThrough, StoreError, StoredMessage, Table, UserLink,
+  WriteTally,
 };
 
 /// The layout steps of this store, in order ([`run_migrations`]). Released 1.0 databases carry
@@ -523,6 +524,45 @@ impl LocalStore for SqlCipherStore {
   }
 
   /// One place of the order index.
+  /// Walks the order index from the newest server-ordered row: a row that is no event is a server
+  /// message; only an event's record is decoded, to tell a line this device derived from the
+  /// server's event messages.
+  fn read_through(&self, conversation: ConversationId) -> Result<ReadThrough, StoreError> {
+    let inner = self.lock();
+    let mut statement = inner
+      .connection
+      .prepare_cached(
+        "SELECT sort_value, CASE WHEN is_event = 1 THEN record END FROM messages
+           WHERE conversation_id = ?1 AND sort_group = 0 ORDER BY sort_value DESC",
+      )
+      .map_err(database_error)?;
+    let mut rows = statement
+      .query(params![conversation.snowflake().get()])
+      .map_err(database_error)?;
+    let mut through = ReadThrough::default();
+    while let Some(row) = rows.next().map_err(database_error)? {
+      let maybe_event: Option<Vec<u8>> = row.get(1).map_err(database_error)?;
+      let maybe_message = maybe_event.map(|record| decode_message(&record)).transpose()?;
+      match maybe_message {
+        Some(message) if message.maybe_server_id.is_none() => {
+          through.maybe_line = through.maybe_line.or(message.line_position());
+        },
+        Some(message) => {
+          through.maybe_server_id = message.maybe_server_id;
+          break;
+        },
+        None => {
+          let raw: i64 = row.get(0).map_err(database_error)?;
+          through.maybe_server_id = teamcraft_proto::Snowflake::new(raw)
+            .ok()
+            .map(MessageId::from_snowflake);
+          break;
+        },
+      }
+    }
+    Ok(through)
+  }
+
   fn messages_at(
     &self,
     conversation: ConversationId,

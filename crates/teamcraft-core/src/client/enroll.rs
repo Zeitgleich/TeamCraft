@@ -336,6 +336,8 @@ impl PendingEnrollment {
         super::guest::mark_guest_device(&client.store)?;
       }
       records::save_account(&client.store, &client.account)?;
+      // A new store has no read positions from before their register to move over.
+      crate::read_position::note_filled(&client.store)?;
       records::delete_pending_device(&client.store)?;
       records::delete_pending_link(&client.store)?;
       records::delete_pending_guest_secret(&client.store)

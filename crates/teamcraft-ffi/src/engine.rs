@@ -849,6 +849,13 @@ impl Engine {
     // The apps keep drafts of conversations, which go with them (#1161).
     let engine_store = TrackedStore::with_message_cache(LaneStore::writer(Arc::clone(&store)), cached_bytes)
       .with_conversation_purges();
+    // A store from before the read-position register (docs/unread-model.md §5 step 2) gets it
+    // before any read lane reads a count, the snapshot or a preview: an empty register reads as
+    // "never read". Not in a process short of memory, which writes nothing when it opens (#1198).
+    if !is_memory_constrained && let Err(error) = teamcraft_core::read_position::fill_once(&engine_store) {
+      // Nothing is lost: the client's open tries again, and the records stay.
+      tracing::warn!(%error, "could not move the read positions to their own records");
+    }
     let lanes = LaneOpener {
       engine: engine_store.clone(),
       writer: Arc::clone(&store),
@@ -2945,6 +2952,57 @@ mod tests {
 
     const UNREACHABLE_SERVER: &str = "http://127.0.0.1:9";
     const KEY: [u8; 32] = [7; 32];
+
+    /// docs/unread-model.md §5 step 2: on the first start after the update the read lanes may read
+    /// before the client opens. The store's read positions are in the register by then, so no
+    /// conversation reads as never read.
+    #[tokio::test]
+    async fn a_store_from_before_the_register_has_it_before_the_client_opens() {
+      in_engine_thread(async {
+        let directory = TestDir::new("read-register");
+        let start = enrolled_start(&directory, Listener::default(), Arc::new(Token)).await;
+        let conversation = teamcraft_proto::ConversationId::from_snowflake(Snowflake::new(77).unwrap());
+        let read = MessageId::from_snowflake(Snowflake::new(4_000).unwrap());
+        {
+          // The store as 1.0.50 left it: the position in the conversation's record only.
+          let key_source = StaticKeySource::new(SymmetricKey::from_slice(&KEY).unwrap());
+          let old = SealedSqliteStore::open(&start.store_path(), &key_source).unwrap();
+          old.delete(Table::SyncState, "read_states_filled").unwrap();
+          let record = serde_json::json!({
+            "id": conversation,
+            "kind": "channel",
+            "name": "general",
+            "visibility": "public",
+            "history_policy": "full",
+            "is_archived": false,
+            "moderation": teamcraft_proto::ChannelModeration::default(),
+            "contains_guests": false,
+            "my_membership": {
+              "role": "member",
+              "notification_level": "all",
+              "is_favorite": false,
+              "last_read_message_id": read,
+            },
+          });
+          old
+            .put(
+              Table::Conversations,
+              &conversation.to_string(),
+              &serde_json::to_vec(&record).unwrap(),
+            )
+            .unwrap();
+        }
+        let engine = opened_store(start);
+        assert!(
+          matches!(engine.client, ClientSlot::Missing),
+          "the client hasn't opened"
+        );
+        let reader = engine.lanes.open(READ_LANE_LIMITS, LaneWrites::Refused);
+        let state = teamcraft_core::read_position::read_state(&reader, conversation).unwrap();
+        assert_eq!(state.effective(), Some(read));
+      })
+      .await;
+    }
 
     #[tokio::test]
     async fn stopping_or_taking_an_idle_client_keeps_it() {

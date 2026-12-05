@@ -200,6 +200,30 @@ async fn opening_an_entry_reads_it_up_to_that_message_and_never_back() {
   assert_eq!(alice_ui.activity().unread_count, 2);
 }
 
+/// docs/unread-model.md §5 step 2: offline, a read moves only this device's register; the
+/// activity entries follow it before the server knows.
+#[tokio::test]
+async fn reading_offline_reads_the_entries_at_once() {
+  let Scenario {
+    server,
+    mut alice,
+    alice_ui,
+    channel,
+    ..
+  } = scenario().await;
+  server.set_offline(alice.client.user_id(), true);
+  let feed = alice_ui.activity();
+  let reaction = entry(&feed, |kind| matches!(kind, ActivityKind::Reaction { .. }));
+
+  alice_ui.mark_read_through(channel, reaction.maybe_read_through.unwrap());
+  run_commands(&mut alice, &alice_ui).await;
+  assert_eq!(unread_kinds(&alice_ui.activity()), ["mention", "reply"]);
+
+  alice_ui.mark_read(channel);
+  run_commands(&mut alice, &alice_ui).await;
+  assert_eq!(unread_kinds(&alice_ui.activity()), ["reply"]);
+}
+
 #[tokio::test]
 async fn reading_the_thread_directly_reads_its_reply_and_nothing_else() {
   let Scenario {

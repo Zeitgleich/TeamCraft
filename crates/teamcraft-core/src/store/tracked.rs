@@ -35,8 +35,8 @@ use super::message_cache::MessageCache;
 use super::view_revisions::{ViewRevisions, ViewScope, view_scope};
 use super::{
   Attached, AttachedRange, AttachmentRef, FeedVersion, LocalStore, MessageContent, MessageEdge,
-  MessageFilter, MessageOrder, MessageSlot, StoreError, StoredMessage, Table, UserLink, WordProbe,
-  WriteTally, Written,
+  MessageFilter, MessageOrder, MessageSlot, ReadThrough, StoreError, StoredMessage, Table, UserLink,
+  WordProbe, WriteTally, Written,
 };
 use crate::records::draft_reply_key;
 
@@ -627,6 +627,7 @@ impl<S: LocalStore> TrackedStore<S> {
     }
     if table == Table::Conversations {
       self.inner.delete(Table::EntryTallies, key)?;
+      self.inner.delete(Table::ReadStates, key)?;
       if let Ok(conversation) = key.parse::<ConversationId>() {
         self
           .inner
@@ -812,6 +813,10 @@ impl<S: LocalStore> LocalStore for TrackedStore<S> {
     edge: MessageEdge,
   ) -> Result<Option<MessageId>, StoreError> {
     self.inner.edge_server_id(conversation, edge)
+  }
+
+  fn read_through(&self, conversation: ConversationId) -> Result<ReadThrough, StoreError> {
+    self.inner.read_through(conversation)
   }
 
   /// From the cache when it holds the conversation; otherwise read whole and kept, unless a write
@@ -1185,6 +1190,8 @@ fn classify(table: Table, key: &str) -> Change {
     Table::AnnouncedPresence => key.parse().map_or(Change::Live, Change::Announced),
     Table::Unread | Table::Threads | Table::ReadReceipts => Change::Live,
     Table::BallotBoxes => conversation_of(key),
+    // A read position moves that conversation's counts and its "new messages" line.
+    Table::ReadStates => conversation_of(key),
     Table::PinnedIdentities => Change::Security,
     // The "catching up" marks and the unseen reactions; the rest are sync cursors.
     Table::SyncState => key

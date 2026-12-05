@@ -11,7 +11,7 @@ use teamcraft_proto::{ClientMessageId, ConversationId, MessageId, ThreadId, User
 
 use super::{
   Attached, AttachedRange, FeedVersion, LocalStore, MessageEdge, MessageFilter, MessageOrder, MessageSlot,
-  SealedSqliteStore, StoreError, StoredMessage, Table, UserLink, WordProbe, WriteTally, Written,
+  ReadThrough, SealedSqliteStore, StoreError, StoredMessage, Table, UserLink, WordProbe, WriteTally, Written,
 };
 use crate::push_preview::ShownMessage;
 
@@ -239,6 +239,10 @@ impl LocalStore for LaneStore {
     edge: MessageEdge,
   ) -> Result<Option<MessageId>, StoreError> {
     self.reading().edge_server_id(conversation, edge)
+  }
+
+  fn read_through(&self, conversation: ConversationId) -> Result<ReadThrough, StoreError> {
+    self.reading().read_through(conversation)
   }
 
   fn attached_messages(
