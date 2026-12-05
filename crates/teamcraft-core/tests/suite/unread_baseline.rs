@@ -47,16 +47,16 @@ mod sealed {
   use super::*;
 
   /// Today's decodes on the sealed store (the apps' store), measured at release 1.0.50 on
-  /// [`Shape::TEST`]: the snapshot decodes about every row, mark read the whole longest
-  /// conversation. Later steps lower these bounds (step 5: the chat list and previews to the rows
-  /// they show, mark read to none).
+  /// [`Shape::TEST`]: the snapshot decodes about every row. Later steps lower these bounds (step 5:
+  /// the chat list and previews to the rows they show).
   const TODAY: Decoded = Decoded {
     chat_list_first: 1_722,
     chat_list_next: 0,
     chat_previews: 2_603,
     snapshot: 5_970,
     first_unread: 256,
-    mark_read: 1_800,
+    // Step 2 (#2606): mark read takes the newest row from the feed index, decoding none.
+    mark_read: 0,
   };
 
   #[tokio::test]
@@ -93,7 +93,8 @@ mod sqlcipher {
     chat_previews: 2_900,
     snapshot: 6_272,
     first_unread: 256,
-    mark_read: 1_800,
+    // Step 2 (#2606): mark read takes the newest row from the feed index, decoding none.
+    mark_read: 0,
   };
 
   #[tokio::test]
