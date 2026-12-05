@@ -54,6 +54,49 @@ async fn a_new_message_sends_only_its_conversation() {
   carol.assert_up_to_date();
 }
 
+/// docs/unread-model.md §5 step 2: a read moves the conversation's register only, not the
+/// server's record; its entry (count, badge) still follows at once, offline too, and only its own.
+#[tokio::test]
+async fn a_read_on_this_device_sends_its_conversation_with_the_new_count() {
+  let (mut alice, mut carol, [first, second]) = workspace().await;
+  for body in ["one", "two", "three"] {
+    alice.client.send_text(first, None, body).await.unwrap();
+  }
+  carol.catch_up(&mut alice).await;
+  let changes = carol.changes();
+  carol.held.apply(changes);
+  // The three messages, and (until events stop counting, step 3) the line of Carol's addition.
+  assert!(carol.unread(first) >= 3);
+  let rows = carol.backend.messages(first, 0, 10);
+  let second_row = rows.iter().find(|message| message.body == "two").unwrap().id;
+  // Offline: nothing comes back from the server, only the register moves.
+  carol.api.server().set_offline(carol.client.user_id(), true);
+
+  for (command, expected) in [
+    (
+      CoreCommand::MarkReadThrough {
+        conversation: first,
+        message: second_row,
+      },
+      1,
+    ),
+    (CoreCommand::MarkRead { conversation: first }, 0),
+  ] {
+    carol.client.run_ui_command(command).await.unwrap();
+    let changes = carol.changes();
+    let changed: Vec<ConversationId> = changes
+      .conversations
+      .iter()
+      .map(|change| change.conversation.id)
+      .collect();
+    assert_eq!(changed, vec![first]);
+    let applied = carol.held.apply(changes);
+    assert!(applied.touches(first) && !applied.touches(second));
+    assert_eq!(carol.unread(first), expected);
+    carol.assert_up_to_date();
+  }
+}
+
 /// The sidebar's draft marker (#1220) costs one conversation's entry per saved draft, not a sidebar.
 #[tokio::test]
 async fn a_saved_draft_sends_only_its_conversation() {
@@ -434,6 +477,17 @@ impl Reader {
     );
     self.cursor = changes.cursor;
     changes
+  }
+
+  /// The unread count the held snapshot shows for `conversation`.
+  fn unread(&self, conversation: ConversationId) -> u32 {
+    self
+      .held
+      .conversations
+      .iter()
+      .find(|entry| entry.id == conversation)
+      .unwrap()
+      .unread_count
   }
 
   /// What the UI put together equals a full read of the store.

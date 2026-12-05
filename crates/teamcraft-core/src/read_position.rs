@@ -133,7 +133,7 @@ fn note_lines_read(
 /// Fills the register of a store from before it, once: the position of every stored conversation
 /// record and how far its derived lines were read. Later starts read one record to learn it was
 /// done. Merged by `max`, so a position this device noted meanwhile stays.
-pub(crate) fn fill_once(store: &impl LocalStore) -> Result<(), CoreError> {
+pub fn fill_once(store: &impl LocalStore) -> Result<(), CoreError> {
   if store.get(Table::SyncState, FILLED_KEY)?.is_some() {
     return Ok(());
   }

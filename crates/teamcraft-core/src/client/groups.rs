@@ -337,8 +337,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   ) -> Result<ConversationId, CoreError> {
     let id = conversation.id;
     self.pin_if_direct(&conversation)?;
-    records::put_json(&self.store, Table::Conversations, &id.to_string(), &conversation)?;
-    crate::read_position::merge_server(&self.store, &conversation)?;
+    self.keep_conversation_record(&conversation)?;
     let maybe_setup = records::get_json::<DmSetupRecord>(&self.store, Table::SyncState, &dm_setup_key(id))?;
     if self.has_group(id)? && maybe_setup.is_none() {
       return Ok(id);
@@ -466,8 +465,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       return Err(CoreError::NotAMeetingChat(id));
     }
     self.pin_if_direct(&conversation)?;
-    records::put_json(&self.store, Table::Conversations, &id.to_string(), &conversation)?;
-    crate::read_position::merge_server(&self.store, &conversation)?;
+    self.keep_conversation_record(&conversation)?;
     if !self.has_group(id)? && !had_setup && self.server_has_group_info(id).await? {
       // Founded already (by this user's other device): this device joins it, never founds.
       self.store.delete(Table::SyncState, &dm_setup_key(id))?;
@@ -951,8 +949,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         None => match self.api.conversation(id).await {
           Ok(response) => {
             self.pin_if_direct(&response)?;
-            records::put_json(&self.store, Table::Conversations, &id.to_string(), &response)?;
-            crate::read_position::merge_server(&self.store, &response)?;
+            self.keep_conversation_record(&response)?;
             (response.maybe_my_membership.is_some(), response.kind)
           },
           Err(error) if error.is_not_found() || error.is_forbidden() => (false, ConversationKind::Dm),
@@ -4196,6 +4193,23 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   fn set_cursor(&mut self, conversation: ConversationId, id: MlsMessageId) -> Result<(), CoreError> {
     self.sync.mls_cursors.insert(conversation, id);
     self.persist_sync()
+  }
+
+  /// Keeps the server's record of a conversation this device just asked for, with its read
+  /// position merged into the register ([`crate::read_position`]) in the same group of writes.
+  fn keep_conversation_record(
+    &self,
+    response: &teamcraft_proto::ConversationResponse,
+  ) -> Result<(), CoreError> {
+    crate::store::write_group(&self.store, || -> Result<(), CoreError> {
+      records::put_json(
+        &self.store,
+        Table::Conversations,
+        &response.id.to_string(),
+        response,
+      )?;
+      crate::read_position::merge_server(&self.store, response)
+    })
   }
 }
 
