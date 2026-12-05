@@ -15,7 +15,7 @@
 //! executed (at once without a transition id). The protocol version never drops to 0 here: calls
 //! have no unencrypted mode (ARCHITECTURE.md §6.2).
 
-use std::{borrow::Cow, num::NonZeroU16};
+use std::{borrow::Cow, collections::HashSet, num::NonZeroU16};
 
 use davey::{
   CommitWelcome, DAVE_PROTOCOL_VERSION, DaveSession, ProposalsOperationType, SigningKeyPair,
@@ -91,6 +91,15 @@ pub struct DaveEpoch(pub u64);
 /// Position of a member in the MLS ratchet tree, needed for Remove proposals.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DaveLeafIndex(pub u32);
+
+/// A member's leaf in the call's MLS group, as a whole: who, where, and its public keys.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DaveMemberLeaf {
+  pub participant: DaveParticipantId,
+  pub leaf_index: DaveLeafIndex,
+  pub signature_key: Vec<u8>,
+  pub encryption_key: Vec<u8>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaKind {
@@ -366,6 +375,25 @@ impl DaveParticipant {
           participant_from_credential(&member.credential).ok()?,
           member.signature_key,
         ))
+      })
+      .collect()
+  }
+
+  /// Current group members' whole leaves (position, signature and encryption key); empty before
+  /// joining. A leaf that is equal before and after a commit is one the commit left untouched.
+  pub fn member_leaves(&self) -> HashSet<DaveMemberLeaf> {
+    let Some(group) = self.session.group() else {
+      return HashSet::new();
+    };
+    group
+      .members()
+      .filter_map(|member| {
+        Some(DaveMemberLeaf {
+          participant: participant_from_credential(&member.credential).ok()?,
+          leaf_index: DaveLeafIndex(member.index.u32()),
+          signature_key: member.signature_key,
+          encryption_key: member.encryption_key,
+        })
       })
       .collect()
   }

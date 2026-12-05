@@ -7270,6 +7270,14 @@ keys.
    Before committing proposals, and after every epoch change, each member checks that every other
    member's MLS leaf signature key equals the key in that member's verified binding. A mismatch or a
    member without a verified binding stops media for the call (no unencrypted fallback).
+   **Overlapping departures** (#2563). The SFU batches a leave that comes while a transition is in
+   flight into the next commit, so the commit that removes the first leaver can still have a second
+   one, whose key the member already retired when the SFU said it left. After a commit such a
+   leftover passes only if its whole leaf (position, signature and encryption key) is the one it had
+   before the commit, which was verified when it came in, and its key is the one retired for that
+   device; the next commit takes it out. It gains nothing: its leaf and keys didn't change, the SFU
+   no longer forwards media to it, and a proposal that brings it back is still refused. Anything
+   else without a verified key, a new or changed leaf included, still stops media.
 4. Members only accept proposed devices that are on the call roster they trust (from the server,
    verified like chat membership); the SFU's own list of expected members is not trusted.
 

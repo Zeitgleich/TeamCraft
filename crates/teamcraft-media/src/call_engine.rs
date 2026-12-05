@@ -53,7 +53,8 @@ use crate::datagram::{
   DatagramHeader, MediaDatagram, SimulcastLayer, StreamId, TransportSeq, padding_datagram,
 };
 use crate::dave::{
-  DaveCallId, DaveEpoch, DaveError, DaveFrameStats, DaveParticipant, DaveParticipantId, FrameCodec, MediaKind,
+  DaveCallId, DaveEpoch, DaveError, DaveFrameStats, DaveMemberLeaf, DaveParticipant, DaveParticipantId,
+  FrameCodec, MediaKind,
 };
 use crate::join_probe::{JoinProbe, JoinProbeConfig, LinkMeasurement};
 use crate::link_probe::{PriorLink, PriorUplink};
@@ -4209,11 +4210,12 @@ impl CallEngine {
         maybe_transition_id,
         ..
       } => {
+        let before = self.dave()?.member_leaves();
         if !self.dave()?.process_commit(commit.as_slice())? {
           debug!("ignoring a DAVE commit without a group to apply it to");
           return Ok(());
         }
-        self.verify_members()?;
+        self.verify_members_after_commit(&before)?;
         self.keep_member_keys_only()?;
         self.prepare_transition(maybe_transition_id)
       },
@@ -4467,20 +4469,37 @@ impl CallEngine {
   /// Every other member's leaf key must be the key from its verified binding; otherwise media
   /// stops for this call (e2ee.md §8).
   fn verify_members(&mut self) -> Result<(), CallEngineError> {
+    self.verify_members_after_commit(&HashSet::new())
+  }
+
+  /// [`Self::verify_members`] after a commit, which may leave behind a member that left the call
+  /// meanwhile (#2563). Departures overlap: the SFU batches a second leave into the next commit,
+  /// so the commit for the first one still has the second leaver, whose verified key this device
+  /// retired when the SFU said it left. Such a leftover passes only if its whole leaf is the one
+  /// it had in the group `before` the commit (same position, same keys: the commit didn't touch
+  /// it, and the leaf was verified when it came in) and its key is the one retired for it here (it
+  /// left, its key wasn't swapped). Anything new, changed or never verified still stops media.
+  fn verify_members_after_commit(&mut self, before: &HashSet<DaveMemberLeaf>) -> Result<(), CallEngineError> {
     if self.maybe_authenticator.is_none() {
       self.report_unauthenticated_keys();
       return Ok(());
     }
     let own = DaveParticipantId::from_device(self.config.device_id);
-    let members = self.dave()?.member_signature_keys();
-    for (member, leaf_key) in members.into_iter().filter(|(member, _)| *member != own) {
-      let device = member
+    let members = self.dave()?.member_leaves();
+    for leaf in members.iter().filter(|leaf| leaf.participant != own) {
+      let device = leaf
+        .participant
         .to_device()
         .map_err(|_| CallEngineError::Protocol("member id"))?;
-      if self.verified_keys.get(&device) != Some(&leaf_key) {
-        self.is_compromised = true;
-        return Err(CallEngineError::UnverifiedMember(device));
+      if self.verified_keys.get(&device) == Some(&leaf.signature_key) {
+        continue;
       }
+      if before.contains(leaf) && self.retired_keys.contains(device, &leaf.signature_key) {
+        debug!(%device, "a member that left is still in the group until the next commit");
+        continue;
+      }
+      self.is_compromised = true;
+      return Err(CallEngineError::UnverifiedMember(device));
     }
     Ok(())
   }
@@ -10395,6 +10414,118 @@ mod tests {
       );
     }
 
+    /// #2563: Bob and Carol hang up one after the other. The SFU batches Carol's leave into the
+    /// next commit, so the commit that removes Bob still has Carol, whose key Alice retired when
+    /// the SFU said she left. Alice stays in the call, secured, and Carol goes with the next commit.
+    #[test]
+    fn overlapping_departures_keep_the_call() {
+      let now = Instant::now();
+      let (mut alice, _, (gateway, _)) = alice_with_carol_added(now);
+      // Leaves: Alice 0, Bob 1, Carol 2.
+      alice
+        .handle_signal(event(9, CallEvent::ParticipantLeft { device_id: device(2) }), now)
+        .unwrap();
+      let without_bob = gateway
+        .propose(
+          DaveCallId::from_call(call()),
+          DaveEpoch(2),
+          &[],
+          &[DaveLeafIndex(1)],
+        )
+        .unwrap();
+      alice
+        .handle_signal(
+          event(10, dave_proposals(2, without_bob, &[1, 3], Vec::new())),
+          now,
+        )
+        .unwrap();
+      let commit = take_removal_commit(&mut alice);
+      // Carol leaves while the commit for Bob's leave is on its way.
+      alice
+        .handle_signal(
+          event(11, CallEvent::ParticipantLeft { device_id: device(3) }),
+          now,
+        )
+        .unwrap();
+      alice
+        .handle_signal(
+          event(
+            12,
+            CallEvent::DaveAnnounceCommit {
+              epoch: 2,
+              commit,
+              maybe_transition_id: None,
+            },
+          ),
+          now,
+        )
+        .unwrap();
+      assert!(alice.is_secured() && !alice.is_compromised);
+      // The next commit takes Carol out; Alice is alone and still secured.
+      let without_carol = gateway
+        .propose(
+          DaveCallId::from_call(call()),
+          DaveEpoch(3),
+          &[],
+          &[DaveLeafIndex(2)],
+        )
+        .unwrap();
+      alice
+        .handle_signal(event(13, dave_proposals(3, without_carol, &[1], Vec::new())), now)
+        .unwrap();
+      let commit = take_removal_commit(&mut alice);
+      alice
+        .handle_signal(
+          event(
+            14,
+            CallEvent::DaveAnnounceCommit {
+              epoch: 3,
+              commit,
+              maybe_transition_id: None,
+            },
+          ),
+          now,
+        )
+        .unwrap();
+      assert!(alice.is_secured() && !alice.is_compromised);
+      assert_eq!(alice.dave().unwrap().member_leaves().len(), 1);
+    }
+
+    /// The leftover rule (#2563) is for a member a commit left untouched: a member whose verified
+    /// key was dropped without it leaving the call still stops media.
+    #[test]
+    fn member_without_a_verified_key_that_did_not_leave_still_stops_media() {
+      let now = Instant::now();
+      let (mut alice, _, (gateway, _)) = alice_with_carol_added(now);
+      // Carol's verified key is gone, but she never left: nothing retired it.
+      alice.verified_keys.remove(&device(3));
+      let without_bob = gateway
+        .propose(
+          DaveCallId::from_call(call()),
+          DaveEpoch(2),
+          &[],
+          &[DaveLeafIndex(1)],
+        )
+        .unwrap();
+      alice
+        .handle_signal(event(9, dave_proposals(2, without_bob, &[1, 3], Vec::new())), now)
+        .unwrap();
+      let commit = take_removal_commit(&mut alice);
+      let result = alice.handle_signal(
+        event(
+          10,
+          CallEvent::DaveAnnounceCommit {
+            epoch: 2,
+            commit,
+            maybe_transition_id: None,
+          },
+        ),
+        now,
+      );
+      assert!(matches!(result, Err(CallEngineError::UnverifiedMember(member)) if member == device(3)));
+      assert!(alice.is_compromised);
+    }
+
     /// Alice and Bob paired, Carol added by Alice's commit (events up to 8); Carol's binding, and
     /// the gateway and authenticators to bring her back.
     #[allow(clippy::type_complexity)]
@@ -11761,6 +11892,17 @@ mod tests {
         .all(|output| !matches!(output, EngineOutput::Signal(CallClientMessage::DaveCommit { .. }))),
       "no commit for a joiner whose binding doesn't verify"
     );
+  }
+
+  /// The commit of proposals that only remove members: nobody to welcome.
+  fn take_removal_commit(engine: &mut CallEngine) -> Base64Bytes {
+    drain(engine)
+      .into_iter()
+      .find_map(|output| match output {
+        EngineOutput::Signal(CallClientMessage::DaveCommit { commit, .. }) => Some(commit),
+        _ => None,
+      })
+      .unwrap()
   }
 
   fn take_commit(engine: &mut CallEngine) -> (Base64Bytes, Base64Bytes) {
