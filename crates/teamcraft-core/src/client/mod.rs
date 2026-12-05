@@ -505,10 +505,11 @@ pub struct ClientSettings {
   /// #1448); meanwhile the feed shows a hole there (`history_gaps.rs`). The MLS queue is always read
   /// whole. `None` (default): every page in order, at once, for hosts whose feed shows no holes.
   pub catch_up_message_pages: Option<u32>,
-  /// For a host whose client shares its thread with the UI (the browser's only thread, issue
-  /// #1575): long work (a catch-up, a page of history, a backlog) hands the thread back at least
-  /// this often, so the UI's input and reads are answered meanwhile. `None` (default): a host with
-  /// a thread of its own for the client, where readers have their own thread too.
+  /// For a host whose client shares its thread with other work (the browser's only thread, issue
+  /// #1575; the apps' engine thread and its jobs, #2530): long work (a catch-up, a page of history,
+  /// a backlog) hands the thread back at least this often, so the UI's input and reads, or the
+  /// jobs, are answered meanwhile. `None` (default): a host with a thread of its own for the
+  /// client, where readers have their own thread too.
   pub maybe_thread_turn: Option<std::time::Duration>,
   /// Whether history this device skipped (a catch-up's backlog, history imported before what it
   /// held) is read in the background or only when the reader scrolls there. Default

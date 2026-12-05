@@ -6,8 +6,10 @@
 //! [`Client::hand_back_thread`], which lets the rest of the thread run once its turn
 //! ([`super::ClientSettings::maybe_thread_turn`]) is used up.
 //!
-//! Natively the client has a thread of its own and the readers theirs; they take turns at the store
-//! instead (`store.is_awaited()`), and these breaks cost nothing there.
+//! The apps' engine thread runs the sync loop beside its queue of jobs (`start`, a send's hand-over,
+//! a meeting watch): there the breaks let a waiting job run (#2530). Where the client has a thread
+//! of its own and the readers theirs, they take turns at the store instead (`store.is_awaited()`),
+//! and these breaks cost nothing.
 
 use super::Client;
 use crate::api::ServerApi;

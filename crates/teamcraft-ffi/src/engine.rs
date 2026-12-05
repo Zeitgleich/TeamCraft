@@ -103,6 +103,11 @@ pub(crate) const THREAD_STACK_BYTES: usize = 8 * 1024 * 1024;
 /// Names of the engine thread's work outside its jobs, as a lane-blocked report names them.
 const SYNC_LOOP_WORK: &str = "sync_loop";
 const OPEN_CLIENT_WORK: &str = "open_client";
+/// How long the sync loop works on the engine thread before it hands the thread to the jobs
+/// waiting there (#2530): its catch-up after a start or a resume ran 2 s and more in one go
+/// ("Engine lane blocked: sync_loop"), and `start`, a meeting watch or a send's hand-over waited
+/// for all of it. A job now waits about one turn; the catch-up ends a group of writes at each break.
+pub(crate) const ENGINE_THREAD_TURN: Duration = Duration::from_millis(50);
 /// How long stopping the engine waits for the purge of the local database's log (#1684): a few
 /// syncs of a phone's flash when no read holds the log.
 const PURGE_BEFORE_SUSPEND: Duration = Duration::from_secs(1);
@@ -2188,6 +2193,8 @@ impl Engine {
       creates_notes_to_self: true,
       history_backfill: HistoryBackfill::KEEP_RECENT,
       leaves_mls_upkeep_to_app: self.is_memory_constrained,
+      // The sync loop shares the engine thread with the jobs: it takes turns (#2530).
+      maybe_thread_turn: Some(ENGINE_THREAD_TURN),
       // The feeds show holes (issue #1438): a busy conversation's newest messages come ahead of
       // the rest.
       ..ClientSettings::default().with_capped_catch_up()
