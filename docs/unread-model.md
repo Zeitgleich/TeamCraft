@@ -518,18 +518,15 @@ Reviewed with the maintainer on 2026-12-05:
 2. **Placeholders count as unread**: agreed. They count only after the read position, so older
    history loaded by scrolling up never counts, decrypted or not.
 3. **Never-read conversations start at the member's join**: agreed.
-4. **Badge unit** (messages or conversations on the app icon): open, see below.
+4. **Badge unit: messages**, on every platform, by the desktop's rule (#1997): every unread
+   message of a conversation at "all messages", DMs and group DMs at any level, mentions elsewhere;
+   muted and integration channels count only their mentions; archived nothing. Phones change from
+   counting conversations to this. The server's push badge follows the same rule as far as it
+   can see it: it knows server-side mutes and notification levels, not mutes kept only in the
+   encrypted account data, so until the app runs again such a channel may still count.
 5. **Mark unread does not make own messages count**, except the marked row itself: as proposed.
 6. **Threads**: the server's thread counts stay the source, with a local read position for an
    instant clear (§4.2). Reason: the app must not download every reply of every thread to count
    them (principle 6). The same principle makes the server's count fill any range the device does
    not hold (§4.6).
 7. **Drift check**: none (§4.6).
-
-Open: **badge unit.** Today the app icon on the phones shows how many *conversations* need
-attention (3 = three chats), the desktop dock and taskbar how many *messages* (12 = twelve
-messages). One unit for every platform, also for the server's push badge:
-
-- *Messages* (the desktop's rule, #1997): more information, grows fast in busy channels at "all
-  messages".
-- *Conversations*: calmer, matches what the user has to open.
