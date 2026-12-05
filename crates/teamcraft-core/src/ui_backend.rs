@@ -56,7 +56,9 @@ use crate::client::workspace_admin::{ChannelOptions, StoredRoster};
 use crate::client::{ForwardScope, bookmarks_key};
 use crate::clock::Clock;
 pub use crate::entry_tally::EntryNeed;
-use crate::entry_tally::{self, AheadStep, Counted, EntryPass, EntryTally, TallyInputs, UnreadRows};
+use crate::entry_tally::{
+  self, AheadStep, Counted, EntryPass, EntryTally, TallyInputs, UnreadRows, UnreadScan, UnreadStep,
+};
 use crate::error::CoreError;
 use crate::group_mentions::{may_mention_groups, mentionable_groups, stored_rosters};
 use crate::imported::{Authorship, ImportAdditions, ImportSource, ImportedAuthor, ImportedOrigin};
@@ -81,6 +83,9 @@ const FOLLOWED_KEEP_EVERY_MS: i64 = 5_000;
 /// How often a count ahead starts again when what it counted no longer holds
 /// ([`CoreChatBackend::count_ahead_step`]); after that the count reads the rest in one go.
 const COUNT_AHEAD_STARTS: u32 = 3;
+/// How often a stepwise scan of the unread counts begins again when what it read no longer holds
+/// ([`CoreChatBackend::advance_unread_scan`]); after that the count reads the rest in one go.
+const UNREAD_SCAN_STARTS: u32 = 3;
 /// The key prefix of how far a conversation's derived lines were read, in [`Table::SyncState`].
 const LINES_READ_PREFIX: &str = "lines_read/";
 
@@ -946,6 +951,9 @@ pub struct CoreChatBackend<S> {
   /// The unread rows of conversations whose counts follow the store's journal of writes
   /// ([`EntryNeed::Unread`]): a change costs a read of what it changed (issue #1466).
   live_unread: RefCell<HashMap<ConversationId, LiveUnread>>,
+  /// Scans of unread counts the chat list advances a step at a time between its slices
+  /// ([`Self::advance_unread_scan`], issue #2477).
+  unread_scans: RefCell<HashMap<ConversationId, SteppedScan>>,
   /// Whether this backend already asked for the default calendar (§4.1): once per backend, since
   /// the calendar screens read the calendars on every render and a refused request must not
   /// repeat at render speed.
@@ -1059,6 +1067,7 @@ impl<S: LocalStore> CoreChatBackend<S> {
       maybe_tally_keeper: None,
       entry_need: EntryNeed::Everything,
       live_unread: RefCell::default(),
+      unread_scans: RefCell::default(),
       has_asked_default_calendar: std::cell::Cell::new(false),
       followed_kept_at: std::cell::Cell::new(None),
       feeds: RefCell::default(),
@@ -1584,6 +1593,140 @@ impl<S: LocalStore> CoreChatBackend<S> {
     result.unwrap_or_else(|error| {
       tracing::error!(%error, "local store read failed");
       EntryCounts::default()
+    })
+  }
+
+  /// Reads the next few rows of `response`'s unread counts where [`Self::entry_counts`] would read
+  /// hundreds or thousands of them in one go ([`EntryNeed::Unread`], issue #2477): older history
+  /// came into a busy channel, and its kept tally no longer holds. True once the counts read few
+  /// rows: then [`Self::entry_counts`] answers from the tally or the unread rows this scan found.
+  /// The chat list calls it between entries and lets other reads in while it returns false. A scan
+  /// that no longer holds begins again a few times, then leaves the rest to the count in one go.
+  pub(crate) fn advance_unread_scan(
+    &self,
+    response: &ConversationResponse,
+    maybe_mark: Option<MessageId>,
+    maybe_me: Option<&UserSummary>,
+    preferences: &MentionPreferences,
+  ) -> bool {
+    let conversation = response.id;
+    let maybe_stepped = self.unread_scans.borrow_mut().remove(&conversation);
+    let mut stepped = match maybe_stepped {
+      Some(stepped) => stepped,
+      None => match self.begin_unread_scan(response, maybe_mark, maybe_me, preferences) {
+        Some(scan) => SteppedScan { scan, starts: 1 },
+        None => return true,
+      },
+    };
+    let _step = crate::timing::step("entry_unread_step");
+    let step = self.with_entry_pass(
+      response,
+      maybe_mark,
+      maybe_me,
+      preferences,
+      |pass, maybe_inputs| {
+        let inputs = maybe_inputs?;
+        Some(
+          stepped
+            .scan
+            .step(&self.store, conversation, &inputs, pass)
+            .map(|(step, maybe_scan)| (step, maybe_scan, inputs.unread_key)),
+        )
+      },
+    );
+    match step {
+      Some(Ok((UnreadStep::More, Some(scan), _))) => {
+        stepped.scan = scan;
+        self.unread_scans.borrow_mut().insert(conversation, stepped);
+        false
+      },
+      Some(Ok((
+        UnreadStep::Done {
+          maybe_tally,
+          rows,
+          cursor,
+          ..
+        },
+        _,
+        unread_key,
+      ))) => {
+        if let Some(tally) = maybe_tally {
+          self.entry_tallies.borrow_mut().insert(conversation, tally);
+        }
+        self.live_unread.borrow_mut().insert(
+          conversation,
+          LiveUnread {
+            unread_key,
+            cursor,
+            rows,
+            maybe_unkept: None,
+          },
+        );
+        true
+      },
+      Some(Ok((UnreadStep::Lost, _, _))) if stepped.starts < UNREAD_SCAN_STARTS => {
+        match self.begin_unread_scan(response, maybe_mark, maybe_me, preferences) {
+          Some(scan) => {
+            let starts = stepped.starts + 1;
+            self
+              .unread_scans
+              .borrow_mut()
+              .insert(conversation, SteppedScan { scan, starts });
+            false
+          },
+          None => true,
+        }
+      },
+      Some(Ok(_)) | None => true,
+      Some(Err(error)) => {
+        // The count after reads the store again and says so if it fails.
+        tracing::debug!(%error, "local store read failed, counting in one go");
+        true
+      },
+    }
+  }
+
+  /// A stepwise scan of `response`'s unread counts, where [`Self::entry_counts`] would scan many
+  /// rows: neither the journal nor a kept tally answers them.
+  fn begin_unread_scan(
+    &self,
+    response: &ConversationResponse,
+    maybe_mark: Option<MessageId>,
+    maybe_me: Option<&UserSummary>,
+    preferences: &MentionPreferences,
+  ) -> Option<UnreadScan> {
+    let conversation = response.id;
+    self.with_entry_pass(
+      response,
+      maybe_mark,
+      maybe_me,
+      preferences,
+      |pass, maybe_inputs| {
+        let inputs = maybe_inputs?;
+        if self.is_followed(conversation, &inputs) {
+          return None;
+        }
+        let begun = entry_tally::kept_tally(&self.store, conversation)
+          .map(|kept| entry_tally::kept_holds_unread(&self.store, conversation, &inputs, &kept))
+          .transpose()
+          .and_then(|maybe_holds| match maybe_holds {
+            Some(true) => Ok(None),
+            _ => UnreadScan::begin(&self.store, conversation, &inputs, pass),
+          });
+        begun.unwrap_or_else(|error| {
+          // The count after reads the store again and says so if it fails.
+          tracing::debug!(%error, "local store read failed, counting in one go");
+          None
+        })
+      },
+    )
+  }
+
+  /// Whether `conversation`'s unread counts follow the store's journal under `inputs`
+  /// ([`Self::followed_unread`]), without following it yet.
+  fn is_followed(&self, conversation: ConversationId, inputs: &TallyInputs) -> bool {
+    self.live_unread.borrow().get(&conversation).is_some_and(|live| {
+      live.unread_key == inputs.unread_key && self.store.written_since(conversation, live.cursor).is_some()
     })
   }
 
@@ -5023,6 +5166,12 @@ struct LiveUnread {
   rows: UnreadRows,
   /// A tally of them not handed to the store yet ([`CoreChatBackend::keep_followed_tallies_if_due`]).
   maybe_unkept: Option<EntryTally>,
+}
+
+/// A scan of unread counts under way, and how often it began ([`CoreChatBackend::advance_unread_scan`]).
+struct SteppedScan {
+  scan: UnreadScan,
+  starts: u32,
 }
 
 /// What a sidebar entry counts of a conversation ([`CoreChatBackend::entry_counts`]).

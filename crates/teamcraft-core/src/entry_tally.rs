@@ -66,6 +66,13 @@ const AHEAD_ROWS_PER_STEP: usize = 3;
 const AHEAD_MIN_ROWS: usize = 2 * ROWS_PER_READ;
 #[cfg(test)]
 const AHEAD_MIN_ROWS: usize = 4;
+/// Rows a scan of the unread counts alone reads in one step ([`UnreadScan::step`]), and fewer
+/// rows than this to read are read in one go. About 70 ms on a mid-range phone (1.1 ms a row,
+/// issue #2477).
+#[cfg(not(test))]
+pub(crate) const UNREAD_ROWS_PER_STEP: usize = 64;
+#[cfg(test)]
+pub(crate) const UNREAD_ROWS_PER_STEP: usize = 2;
 /// The numbers of a tally's record.
 const TALLY_WORDS: usize = 13;
 /// A tally's record: the numbers and the last counted row's client message ID.
@@ -393,6 +400,18 @@ pub(crate) fn counted(
   }
 }
 
+/// Whether `kept` answers `conversation`'s unread counts alone under `inputs` as [`counted`] takes
+/// it: then they read only the rows after it.
+pub(crate) fn kept_holds_unread(
+  store: &dyn LocalStore,
+  conversation: ConversationId,
+  inputs: &TallyInputs,
+  kept: &EntryTally,
+) -> Result<bool, StoreError> {
+  let rows_now = store.feed_len(conversation)?;
+  Ok(kept.unread_key == inputs.unread_key && kept.holds(store, conversation, inputs, rows_now)?)
+}
+
 /// What [`ahead_step`] got to.
 pub(crate) enum AheadStep {
   /// A tally of the rows counted so far: more are left.
@@ -486,6 +505,151 @@ fn counted_unread(
     unread,
     unread_only_tally(inputs, unread, rows_now, maybe_last_placed),
   ))
+}
+
+/// A scan of a conversation's unread counts alone ([`EntryNeed::Unread`]) that reads a few rows at
+/// a time (issue #2477): older history coming into a busy channel (a catch-up's backlog) makes its
+/// kept tally stop holding, and [`counted`] then reads up to [`UNREAD_WINDOW_ROWS`] rows in one go,
+/// 2.3 s of the chat list's read on a phone. The chat list advances a scan between its slices
+/// instead. It reads the same rows as [`counted`] would, in the same order, so its counts are the
+/// same; a scan that no longer holds (older rows came in again, another read position) is begun
+/// again by its caller.
+pub(crate) struct UnreadScan {
+  version: FeedVersion,
+  unread_key: u64,
+  maybe_importer: Option<UserId>,
+  /// The next row to read and the end, as the feed was when the scan began. Rows written after the
+  /// end come from the store's journal from `cursor` on.
+  at: usize,
+  end: usize,
+  /// The row before the end: while it stays at its place, no row came in or left before the end.
+  last: MessageOrder,
+  /// Where the store's journal of writes stood when the scan began.
+  cursor: u64,
+  additions: ImportAdditions,
+  has_earlier_events: bool,
+  unread: UnreadCounts,
+  maybe_last_placed: Option<(Through, usize)>,
+  rows: UnreadRows,
+}
+
+/// What [`UnreadScan::step`] got to.
+pub(crate) enum UnreadStep {
+  /// More rows are left to read.
+  More,
+  /// All rows read: the tally of the counts to keep, and the unread rows for the journal to follow
+  /// from where it stood when the scan began.
+  Done {
+    maybe_tally: Option<EntryTally>,
+    rows: UnreadRows,
+    cursor: u64,
+  },
+  /// What the scan read no longer holds: begin again.
+  Lost,
+}
+
+impl UnreadScan {
+  /// A scan of `conversation`'s unread counts as [`counted`] would read them, when that reads at
+  /// least [`UNREAD_ROWS_PER_STEP`] rows; `None` when it reads fewer, or the store keeps no journal
+  /// for the counts to follow afterwards.
+  pub(crate) fn begin(
+    store: &dyn LocalStore,
+    conversation: ConversationId,
+    inputs: &TallyInputs,
+    pass: EntryPass<'_>,
+  ) -> Result<Option<Self>, StoreError> {
+    let Some(cursor) = store.written_cursor() else {
+      return Ok(None);
+    };
+    let end = store.feed_len(conversation)?;
+    let at = unread_start(store, conversation, inputs, end, true)?;
+    if end.saturating_sub(at) < UNREAD_ROWS_PER_STEP {
+      return Ok(None);
+    }
+    let Some(last) = store
+      .feed_rows(conversation, end - 1, 1)?
+      .first()
+      .map(StoredMessage::order)
+    else {
+      return Ok(None);
+    };
+    Ok(Some(Self {
+      version: inputs.version,
+      unread_key: inputs.unread_key,
+      maybe_importer: inputs.maybe_importer,
+      at,
+      end,
+      last,
+      cursor,
+      additions: pass.additions,
+      has_earlier_events: pass.has_earlier_events,
+      unread: UnreadCounts::default(),
+      maybe_last_placed: None,
+      rows: UnreadRows::new(),
+    }))
+  }
+
+  /// Reads the next [`UNREAD_ROWS_PER_STEP`] rows with `pass` (made as for [`counted`]), unless the
+  /// scan no longer holds under `inputs`.
+  pub(crate) fn step(
+    mut self,
+    store: &dyn LocalStore,
+    conversation: ConversationId,
+    inputs: &TallyInputs,
+    mut pass: EntryPass<'_>,
+  ) -> Result<(UnreadStep, Option<Self>), StoreError> {
+    let is_holding = self.version.generation == inputs.version.generation
+      && self.version.reshaped == inputs.version.reshaped
+      && self.unread_key == inputs.unread_key
+      && self.maybe_importer == inputs.maybe_importer;
+    if !is_holding || store.feed_ranks(conversation, &[self.last])?.first() != Some(&(self.end - 1)) {
+      return Ok((UnreadStep::Lost, None));
+    }
+    pass.additions = std::mem::replace(&mut self.additions, ImportAdditions::new(None));
+    pass.has_earlier_events = self.has_earlier_events;
+    pass.counts = EntryCounts {
+      unread: self.unread,
+      ..EntryCounts::default()
+    };
+    let rows = store.feed_rows(
+      conversation,
+      self.at,
+      UNREAD_ROWS_PER_STEP.min(self.end - self.at),
+    )?;
+    if rows.is_empty() {
+      // The feed is shorter than when the scan began: what it read no longer holds.
+      return Ok((UnreadStep::Lost, None));
+    }
+    let first = self.at;
+    self.at += rows.len();
+    for (offset, row) in rows.iter().enumerate() {
+      take_unread_row(
+        store,
+        conversation,
+        row,
+        first + offset,
+        &mut pass,
+        &mut self.maybe_last_placed,
+        Some(&mut self.rows),
+      )?;
+    }
+    self.unread = pass.counts.unread;
+    self.has_earlier_events = pass.has_earlier_events;
+    self.additions = pass.additions;
+    if self.at < self.end {
+      return Ok((UnreadStep::More, Some(self)));
+    }
+    let maybe_last_placed = match self.maybe_last_placed {
+      Some(last) => Some(last),
+      None => last_placed(store, conversation, self.end)?,
+    };
+    let done = UnreadStep::Done {
+      maybe_tally: unread_only_tally(inputs, self.unread, self.end, maybe_last_placed),
+      rows: self.rows,
+      cursor: self.cursor,
+    };
+    Ok((done, None))
+  }
 }
 
 /// A tally of the unread counts alone as they are now ([`EntryNeed::Unread`]), kept up to the
@@ -735,19 +899,7 @@ fn unread_between(
   pass: &mut EntryPass<'_>,
   mut maybe_rows: Option<&mut UnreadRows>,
 ) -> Result<(UnreadCounts, Option<(Through, usize)>), StoreError> {
-  let from_boundary = match inputs.maybe_boundary {
-    Some(boundary) => store
-      .feed_ranks(conversation, &[boundary])?
-      .first()
-      .copied()
-      .unwrap_or(0),
-    None => 0,
-  };
-  let mut at = if is_windowed {
-    from_boundary.max(end.saturating_sub(UNREAD_WINDOW_ROWS))
-  } else {
-    from_boundary
-  };
+  let mut at = unread_start(store, conversation, inputs, end, is_windowed)?;
   let mut maybe_last_placed = None;
   pass.counts = EntryCounts::default();
   while at < end {
@@ -757,25 +909,72 @@ fn unread_between(
     }
     let first = at;
     at += rows.len();
-    #[cfg(test)]
-    UNREAD_ROWS.with(|read| read.set(read.get() + rows.len()));
     for (offset, row) in rows.iter().enumerate() {
-      let order = row.order();
-      if order.group == PLACED_GROUP {
-        maybe_last_placed = Some((Through::of(order), first + offset + 1));
-      }
-      if row.is_event() {
-        pass.note_earlier_events(store, conversation, row.order())?;
-      }
-      if pass.additions.shows(row)
-        && let Some(is_mention) = pass.take_unread(row)
-        && let Some(rows) = maybe_rows.as_deref_mut()
-      {
-        rows.insert(row.client_message_id, is_mention);
-      }
+      take_unread_row(
+        store,
+        conversation,
+        row,
+        first + offset,
+        pass,
+        &mut maybe_last_placed,
+        maybe_rows.as_deref_mut(),
+      )?;
     }
   }
   Ok((pass.counts.unread, maybe_last_placed))
+}
+
+/// The first of the feed's first `end` rows the unread counts read: the read position's, and with
+/// `is_windowed` at most [`UNREAD_WINDOW_ROWS`] from the end.
+fn unread_start(
+  store: &dyn LocalStore,
+  conversation: ConversationId,
+  inputs: &TallyInputs,
+  end: usize,
+  is_windowed: bool,
+) -> Result<usize, StoreError> {
+  let from_boundary = match inputs.maybe_boundary {
+    Some(boundary) => store
+      .feed_ranks(conversation, &[boundary])?
+      .first()
+      .copied()
+      .unwrap_or(0),
+    None => 0,
+  };
+  Ok(if is_windowed {
+    from_boundary.max(end.saturating_sub(UNREAD_WINDOW_ROWS))
+  } else {
+    from_boundary
+  })
+}
+
+/// Counts the feed's row at `place` into `pass`'s unread counts, notes it as the last placed row
+/// where it is one, and as an unread row in `maybe_rows`.
+fn take_unread_row(
+  store: &dyn LocalStore,
+  conversation: ConversationId,
+  row: &StoredMessage,
+  place: usize,
+  pass: &mut EntryPass<'_>,
+  maybe_last_placed: &mut Option<(Through, usize)>,
+  maybe_rows: Option<&mut UnreadRows>,
+) -> Result<(), StoreError> {
+  #[cfg(test)]
+  UNREAD_ROWS.with(|read| read.set(read.get() + 1));
+  let order = row.order();
+  if order.group == PLACED_GROUP {
+    *maybe_last_placed = Some((Through::of(order), place + 1));
+  }
+  if row.is_event() {
+    pass.note_earlier_events(store, conversation, order)?;
+  }
+  if pass.additions.shows(row)
+    && let Some(is_mention) = pass.take_unread(row)
+    && let Some(rows) = maybe_rows
+  {
+    rows.insert(row.client_message_id, is_mention);
+  }
+  Ok(())
 }
 
 /// The oldest unread row of the feed, where the "new messages" line goes. Only rows from the read
@@ -1591,6 +1790,91 @@ mod tests {
     }
   }
 
+  /// Issue #2477: where the unread counts would read many rows in one go (older history came into
+  /// a busy channel), the chat list reads them a step at a time between its slices, and the counts
+  /// come out the same.
+  mod stepwise {
+    use super::*;
+
+    #[test]
+    fn older_history_is_scanned_a_few_rows_at_a_time() {
+      let (store, _dir) = tracked_sealed_store();
+      let mut fixture = Fixture::new(store);
+      // Rows 3 to 6 are after the read position: as many as the window holds.
+      fixture.set_last_read(Some(2));
+      fixture.check_unread();
+      // A new start: only the kept tally, nothing followed yet.
+      fixture.reopen();
+      fixture.write(&text(0, PEER, "older, loaded later"));
+
+      let steps = fixture.advance_until_done(|_, _| {});
+      assert_eq!(steps, UNREAD_WINDOW_ROWS.div_ceil(UNREAD_ROWS_PER_STEP));
+      assert_eq!(
+        fixture.check_unread(),
+        (0, 0),
+        "the count after reads no row: the scan's unread rows follow the journal"
+      );
+      fixture.write(&text(100, PEER, "new, @alice"));
+      fixture.write(&text(-1, PEER, "even older"));
+      assert_eq!(fixture.check_unread(), (0, 0));
+      assert_eq!(fixture.counts().unread.mentions, 1);
+    }
+
+    #[test]
+    fn a_scan_that_no_longer_holds_begins_again() {
+      let (store, _dir) = tracked_sealed_store();
+      let mut fixture = Fixture::new(store);
+      // Rows 3 to 6 are after the read position: as many as the window holds.
+      fixture.set_last_read(Some(2));
+      fixture.check_unread();
+      // A new start: only the kept tally, nothing followed yet.
+      fixture.reopen();
+      fixture.write(&text(0, PEER, "older, loaded later"));
+
+      let steps = fixture.advance_until_done(|fixture, step| {
+        if step == 1 {
+          fixture.write(&text(-1, PEER, "even older, meanwhile"));
+        }
+      });
+      assert!(
+        steps > UNREAD_WINDOW_ROWS.div_ceil(UNREAD_ROWS_PER_STEP),
+        "it began again"
+      );
+      assert_eq!(fixture.check_unread(), (0, 0));
+    }
+
+    #[test]
+    fn a_few_rows_are_counted_in_one_go() {
+      let (store, _dir) = tracked_sealed_store();
+      let mut fixture = Fixture::new(store);
+      fixture.set_last_read(Some(FIRST_ROWS));
+      fixture.check_unread();
+      fixture.reopen();
+      fixture.write(&text(0, PEER, "older, loaded later"));
+      let rows_before = UNREAD_ROWS.with(std::cell::Cell::get);
+      assert!(fixture.advance(), "one unread row: nothing to step");
+      assert_eq!(UNREAD_ROWS.with(std::cell::Cell::get), rows_before);
+      fixture.check_unread();
+    }
+
+    #[test]
+    fn a_holding_tally_needs_no_scan() {
+      let (store, _dir) = tracked_sealed_store();
+      let mut fixture = Fixture::new(store);
+      // Rows 3 to 6 are after the read position: as many as the window holds.
+      fixture.set_last_read(Some(2));
+      fixture.check_unread();
+      fixture.reopen();
+      fixture.write(&text(100, PEER, "new"));
+      assert!(fixture.advance());
+      assert_eq!(
+        fixture.check_unread(),
+        (0, 0),
+        "the kept tally counts the new row"
+      );
+    }
+  }
+
   /// After one scan, the unread counts follow the store's journal: no rewrite reads more than the
   /// messages it wrote.
   mod followed {
@@ -2015,6 +2299,31 @@ mod tests {
         &self.preferences,
         self.need,
       )
+    }
+
+    /// One step of the chat list's scan of the unread counts; true once they read few rows.
+    fn advance(&self) -> bool {
+      self
+        .backend
+        .advance_unread_scan(&self.response, self.maybe_mark, Some(&me()), &self.preferences)
+    }
+
+    /// Advances the scan until it is done, `between` run after each step that left more (its number,
+    /// from 1); the steps it took. No step reads more than [`UNREAD_ROWS_PER_STEP`] rows.
+    fn advance_until_done(&mut self, mut between: impl FnMut(&mut Self, usize)) -> usize {
+      let mut steps = 0;
+      loop {
+        let rows_before = UNREAD_ROWS.with(std::cell::Cell::get);
+        let is_done = self.advance();
+        steps += 1;
+        assert!(UNREAD_ROWS.with(std::cell::Cell::get) - rows_before <= UNREAD_ROWS_PER_STEP);
+        if is_done {
+          self.backend.flush_entry_tallies();
+          return steps;
+        }
+        assert!(steps < 100, "the scan never ends");
+        between(self, steps);
+      }
     }
 
     /// Counts ahead of the next read, a step at a time: the steps it took, none if it didn't start.
