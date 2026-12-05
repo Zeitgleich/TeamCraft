@@ -16,6 +16,9 @@ workspace = true
 default = ["sqlcipher"]
 # Encrypted local database (SQLCipher) on native targets. Links the system libcrypto.
 sqlcipher = ["dep:rusqlite", "rusqlite/bundled-sqlcipher"]
+# SQLCipher with OpenSSL built from source, for targets without a system libcrypto (storage spike:
+# Android; Windows gets it through its target dependency below).
+sqlcipher-vendored-openssl = ["sqlcipher", "rusqlite/bundled-sqlcipher-vendored-openssl"]
 # Plain SQLite with records sealed by teamcraft-crypto (e2ee.md §9.1): for Android, whose NDK has
 # no libcrypto for SQLCipher.
 # `hooks`: the writer hands its checkpoints to the log purge's connection (`store::log_purger`).
@@ -246,13 +249,17 @@ peak_alloc = "0.3.0"
 # Reads the data export's archives back in the tests (src/export, tests/suite/data_export.rs), as a
 # reader that isn't ours; already in the tree through the desktop updater, without compression.
 zip = { version = "9.2.2", default-features = false }
-# A SQLite VFS whose syncs are slow, as on a phone (tests/suite/slow_disk, issue #1680): its `Vfs`
-# trait is safe, the FFI glue a VFS needs is `unsafe`, which the workspace forbids in our own code.
-sqlite-plugin = "0.11.0"
 
 # The desktop build's zbus features, so the keystore tests see the same Secret Service backend: with
 # `tokio`, zbus' blocking API nests a tokio runtime (store/key_source.rs). Already in the tree
 # through keyring.
+# A SQLite VFS whose syncs are slow, as on a phone (tests/suite/slow_disk, issue #1680): its `Vfs`
+# trait is safe, the FFI glue a VFS needs is `unsafe`, which the workspace forbids in our own code.
+# Not on Android: its bindgen needs libclang, which the Android build image lacks (storage spike runs
+# the suite on a phone).
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dev-dependencies]
+sqlite-plugin = "0.11.0"
+
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 zbus = { version = "5.13", default-features = false, features = ["tokio"] }
 

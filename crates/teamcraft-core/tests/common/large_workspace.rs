@@ -197,6 +197,18 @@ impl<S: FixtureStore> LargeWorkspace<S> {
       .unwrap()
   }
 
+  /// The store's database file, for its size.
+  pub fn database_path(&self) -> PathBuf {
+    self.directory.join("store.db")
+  }
+
+  /// A row after the seeded history of conversation `index` (`n` at or past its seeded rows), as a
+  /// sync would write it next.
+  pub fn later_row(&self, index: i64, n: i64) -> StoredMessage {
+    assert!(n >= self.shape.rows_of(index), "row {n} is seeded already");
+    self.row(index, n, n + 1)
+  }
+
   fn seed(&mut self, store: &S) {
     let mut state = WorkspaceState::default();
     state.policy.import.maybe_importer = Some(self.importer);

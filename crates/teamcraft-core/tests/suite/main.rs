@@ -100,11 +100,13 @@ mod server_changes;
 mod settings_sync;
 mod signed_deletions;
 mod single_image;
+#[cfg(not(target_os = "android"))]
 mod slow_disk;
 mod snapshot_cache;
 mod space_meetings;
 mod space_members_group;
 mod stickers;
+mod store_bench;
 mod store_integrity;
 mod strict_channels;
 mod sync_engine;
