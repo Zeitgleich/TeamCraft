@@ -42,7 +42,7 @@ pub struct SlowStore {
   pub writer: Arc<SealedSqliteStore>,
   /// A read thread's view (the main read lane): reads through a connection of its own, writes
   /// through `writer`.
-  pub lane: LaneStore,
+  pub lane: LaneStore<SealedSqliteStore>,
   /// The other read thread's connection (the query lane: searches, long walks).
   pub second_reader: Arc<SealedSqliteStore>,
   directory: PathBuf,

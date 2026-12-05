@@ -259,7 +259,8 @@ impl SealedStore<SqliteRecords> {
       Purging::None => (None, None),
       Purging::Runs(path) => {
         LogPurger::take_over_checkpoints(&connection)?;
-        let purger = LogPurger::start(path)?;
+        // Plain SQLite: the purge's connection needs no key.
+        let purger = LogPurger::start(path, |_| Ok(()))?;
         (Some(Arc::clone(purger.purge())), Some(purger))
       },
       Purging::Reports(path) => {
@@ -284,6 +285,12 @@ impl SealedStore<SqliteRecords> {
       maybe_purge,
       maybe_purger,
     })
+  }
+}
+
+impl super::lane::LaneConnection for SealedStore<SqliteRecords> {
+  fn renew_reads(&self) {
+    SealedStore::renew_reads(self);
   }
 }
 

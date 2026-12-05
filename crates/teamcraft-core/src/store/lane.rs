@@ -3,6 +3,9 @@
 //! the engine's groups of writes, and writes through the writer's: the writer's caches stay valid,
 //! and once the write committed the read connection takes a new snapshot, so the thread reads what
 //! it wrote. Inside the thread's own group of writes its reads go to the writer, which holds them.
+//!
+//! The same for both SQLite stores ([`LaneConnection`]): the sealed store the phones run today and
+//! the SQLCipher store they move to (docs/unread-model.md §9).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -11,25 +14,43 @@ use teamcraft_proto::{ClientMessageId, ConversationId, MessageId, ThreadId, User
 
 use super::{
   Attached, AttachedRange, FeedSide, FeedVersion, LocalStore, MessageEdge, MessageFilter, MessageOrder,
-  MessageSlot, ReadThrough, SealedSqliteStore, StoreError, StoredMessage, Table, UserLink, WordProbe,
-  WriteTally, Written,
+  MessageSlot, ReadThrough, StoreError, StoredMessage, Table, UserLink, WordProbe, WriteTally, Written,
 };
 use crate::push_preview::ShownMessage;
 
-/// A thread's view of a sealed SQLite store: the writer alone, or a reader beside it.
-#[derive(Clone)]
-pub struct LaneStore {
-  writer: Arc<SealedSqliteStore>,
-  maybe_reader: Option<Arc<SealedSqliteStore>>,
+/// A thread's view of a SQLite store: the writer alone, or a reader beside it.
+pub struct LaneStore<S> {
+  writer: Arc<S>,
+  maybe_reader: Option<Arc<S>>,
   /// Depth of this lane's groups of writes; inside one, reads go to the writer.
   writing: Arc<AtomicU32>,
   /// A lane that must not write ([`Self::read_only`]).
   is_read_only: bool,
 }
 
-impl LaneStore {
+/// A connection a lane reads or writes through: the writing connection of a SQLite store, or one
+/// opened beside it that only reads (`open_reader`).
+pub trait LaneConnection: LocalStore {
+  /// A reader catches up with the writer: inside a group of reads it takes a new snapshot, and
+  /// either way what it keeps follows the commits since its last look. What this thread wrote
+  /// through the writer is seen from here on.
+  fn renew_reads(&self);
+}
+
+impl<S> Clone for LaneStore<S> {
+  fn clone(&self) -> Self {
+    Self {
+      writer: Arc::clone(&self.writer),
+      maybe_reader: self.maybe_reader.clone(),
+      writing: Arc::clone(&self.writing),
+      is_read_only: self.is_read_only,
+    }
+  }
+}
+
+impl<S: LaneConnection> LaneStore<S> {
   /// The writing connection alone: the engine, and every thread of a process that opens no reader.
-  pub fn writer(writer: Arc<SealedSqliteStore>) -> Self {
+  pub fn writer(writer: Arc<S>) -> Self {
     Self {
       writer,
       maybe_reader: None,
@@ -38,8 +59,8 @@ impl LaneStore {
     }
   }
 
-  /// Reads through `reader` ([`SealedSqliteStore::open_reader`]) and writes through `writer`.
-  pub fn reader(writer: Arc<SealedSqliteStore>, reader: Arc<SealedSqliteStore>) -> Self {
+  /// Reads through `reader` (`open_reader` of the store) and writes through `writer`.
+  pub fn reader(writer: Arc<S>, reader: Arc<S>) -> Self {
     Self {
       writer,
       maybe_reader: Some(reader),
@@ -52,7 +73,7 @@ impl LaneStore {
   /// #2225). A write there waits for the writer's lock and the log purge's hold on writes, and
   /// every read queued on the thread waits with it; it is a bug, caught in debug builds and logged
   /// in release builds.
-  pub fn read_only(writer: Arc<SealedSqliteStore>, reader: Arc<SealedSqliteStore>) -> Self {
+  pub fn read_only(writer: Arc<S>, reader: Arc<S>) -> Self {
     Self {
       is_read_only: true,
       ..Self::reader(writer, reader)
@@ -60,7 +81,7 @@ impl LaneStore {
   }
 
   /// The connection reads go to now.
-  fn reading(&self) -> &SealedSqliteStore {
+  fn reading(&self) -> &S {
     match &self.maybe_reader {
       Some(reader) if self.writing.load(Ordering::Acquire) == 0 => reader,
       _ => &self.writer,
@@ -76,10 +97,7 @@ impl LaneStore {
     }
   }
 
-  fn write<T>(
-    &self,
-    write: impl FnOnce(&SealedSqliteStore) -> Result<T, StoreError>,
-  ) -> Result<T, StoreError> {
+  fn write<T>(&self, write: impl FnOnce(&S) -> Result<T, StoreError>) -> Result<T, StoreError> {
     self.check_may_write();
     let result = write(&self.writer);
     self.wrote();
@@ -102,7 +120,7 @@ impl LaneStore {
   }
 }
 
-impl LocalStore for LaneStore {
+impl<S: LaneConnection> LocalStore for LaneStore<S> {
   fn get(&self, table: Table, key: &str) -> Result<Option<Vec<u8>>, StoreError> {
     self.reading().get(table, key)
   }
@@ -424,7 +442,9 @@ impl LocalStore for LaneStore {
   }
 }
 
+// The SQLCipher store's lanes are tested in `sqlite.rs` (`tests::lanes`).
 #[cfg(test)]
+#[cfg(feature = "sealed-sqlite")]
 mod tests {
   use std::path::{Path, PathBuf};
   use std::sync::mpsc;
@@ -435,7 +455,8 @@ mod tests {
   use super::*;
   use crate::store::tests::{id, message};
   use crate::store::{
-    CommitJournal, SealedStoreLimits, StaticKeySource, TrackedStore, read_together, try_write_group,
+    CommitJournal, SealedSqliteStore, SealedStoreLimits, StaticKeySource, TrackedStore, read_together,
+    try_write_group,
   };
 
   mod caches {
