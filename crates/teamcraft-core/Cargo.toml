@@ -254,6 +254,9 @@ sqlite-plugin = "0.11.0"
 # `tokio`, zbus' blocking API nests a tokio runtime (store/key_source.rs). Already in the tree
 # through keyring.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+# Evicts the store's files from the page cache before a cold run of `tests/suite/store_bench.rs`
+# (`fadvise`); already in the tree through tempfile and others.
+rustix = { version = "1.1.5", default-features = false, features = ["std", "fs"] }
 zbus = { version = "5.13", default-features = false, features = ["tokio"] }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
