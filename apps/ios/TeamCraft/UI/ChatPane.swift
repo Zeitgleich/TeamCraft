@@ -127,6 +127,8 @@ struct ChatPane: View {
   @State private var isRefreshFailed = false
   /// The message the heart button goes to, until its row is loaded.
   @State private var maybeReactionTarget: String?
+  /// The linked message last read toward: reached once, not on every change.
+  @State private var maybeReachedFocus: String?
   /// The person whose profile an @mention or an avatar opened (#2002).
   @State private var maybeProfile: PeopleSnapshot.Person?
   /// A reply's quote was tapped (#2001): its original, handed to the same jump as the heart button.
@@ -1631,13 +1633,29 @@ struct ChatPane: View {
   /// Scrolls to the message a link pointed at, once it is loaded, and highlights it for a moment.
   /// With Reduce Motion it jumps.
   private func focusLinkedMessage() {
-    guard let focus = model.focusMessageId, feed.positions[focus] != nil else { return }
+    guard let focus = model.focusMessageId else { return }
+    guard feed.positions[focus] != nil else {
+      reachLinkedMessage(focus)
+      return
+    }
     model.focusMessageId = nil
     maybeHighlighted = focus
     listController.scrollTo(focus, place: .center, animated: !reduceMotion)
     Task {
       try? await Task.sleep(for: .seconds(2.5))
       withAnimation(Motion.slow(reduceMotion)) { maybeHighlighted = nil }
+    }
+  }
+
+  /// A linked message older than the loaded rows: one read reaches it by the feed index, however
+  /// far back it is, and the next feed revision focuses it. Only the loaded rows were searched for
+  /// it before, and the conversation opened at its end.
+  private func reachLinkedMessage(_ focus: String) {
+    guard threadId == nil, maybeReachedFocus != focus else { return }
+    maybeReachedFocus = focus
+    Task {
+      guard let page = await pagedFeed().reach(focus) else { return }
+      await show(page)
     }
   }
 
@@ -2192,9 +2210,13 @@ struct ChatPane: View {
   private func pagedFeed() -> PagedFeed {
     if let maybeFeed, maybeFeed.conversationId == conversation.id { return maybeFeed.feed }
     let conversationId = conversation.id
-    let feed = PagedFeed { [model] maybeOldest, older in
-      await model.messages(conversationId: conversationId, from: maybeOldest, older: older)
-    }
+    let feed = PagedFeed(
+      reach: { [model] messageId, older in
+        await model.messages(conversationId: conversationId, reaching: messageId, older: older)
+      },
+      read: { [model] maybeOldest, older in
+        await model.messages(conversationId: conversationId, from: maybeOldest, older: older)
+      })
     feed.isAtNewest = isAtBottom
     maybeFeed = (conversationId, feed)
     hasOlder = false
@@ -2218,6 +2240,11 @@ struct ChatPane: View {
     defer { isLoadingOlder = false }
     // A failed read keeps what is shown; the trigger row asks again when it scrolls back in.
     guard let page = await pagedFeed().older() else { return }
+    await show(page)
+  }
+
+  /// A page read beyond the rows shown (paged back, or reaching a linked message), with its extras.
+  private func show(_ page: MessagePage) async {
     let readExtras = await model.extras(conversationId: conversation.id, messageIds: page.messages.map(\.id))
     messages = page.messages
     gaps = page.gaps
