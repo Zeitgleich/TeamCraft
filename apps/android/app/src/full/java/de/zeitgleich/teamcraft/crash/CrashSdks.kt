@@ -46,9 +46,11 @@ object CrashSdks {
  */
 private object SentryCrashSdk : CrashSdk {
   private const val TAG = "CrashReports"
-  private var maybeRunning: CrashSdkSettings? = null
+  @Volatile private var maybeRunning: CrashSdkSettings? = null
 
   override val isAvailable = true
+
+  override val isRunning: Boolean get() = maybeRunning != null
 
   @Synchronized
   override fun start(context: Context, settings: CrashSdkSettings) {
