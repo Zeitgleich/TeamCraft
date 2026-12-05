@@ -195,13 +195,27 @@ fn raise(slot: &mut Option<MessageId>, position: MessageId) -> bool {
 #[cfg(test)]
 #[cfg(feature = "ui")]
 mod tests {
+  #[cfg(all(
+    any(feature = "sqlcipher", feature = "sealed-sqlite"),
+    not(target_arch = "wasm32")
+  ))]
   use std::cell::Cell;
 
-  use teamcraft_proto::{ClientMessageId, ConversationId, MessageId};
+  #[cfg(all(
+    any(feature = "sqlcipher", feature = "sealed-sqlite"),
+    not(target_arch = "wasm32")
+  ))]
+  use teamcraft_proto::ClientMessageId;
+  use teamcraft_proto::{ConversationId, MessageId};
 
   use super::*;
   use crate::store::tests::{id, message};
-  use crate::store::{MemoryStore, MessageFilter, ReadThrough, StoreError, StoredMessage, Unreadable};
+  use crate::store::{MemoryStore, Unreadable};
+  #[cfg(all(
+    any(feature = "sqlcipher", feature = "sealed-sqlite"),
+    not(target_arch = "wasm32")
+  ))]
+  use crate::store::{MessageFilter, ReadThrough, StoreError, StoredMessage};
 
   const CONVERSATION: i64 = 10;
 
@@ -321,7 +335,7 @@ mod tests {
       assert_eq!(read_state(&store, conversation()).unwrap(), ReadState::default());
     }
 
-    #[cfg(feature = "sqlcipher")]
+    #[cfg(all(feature = "sqlcipher", not(target_arch = "wasm32")))]
     #[test]
     fn reads_no_message_of_the_sqlcipher_store() {
       let key = crate::store::StaticKeySource::new(teamcraft_crypto::secret::SymmetricKey::generate(
@@ -330,7 +344,7 @@ mod tests {
       reads_no_message(crate::store::SqlCipherStore::open_in_memory(&key).unwrap());
     }
 
-    #[cfg(feature = "sealed-sqlite")]
+    #[cfg(all(feature = "sealed-sqlite", not(target_arch = "wasm32")))]
     #[test]
     fn reads_no_message_of_the_sealed_store() {
       let key = crate::store::StaticKeySource::new(teamcraft_crypto::secret::SymmetricKey::generate(
@@ -341,7 +355,10 @@ mod tests {
 
     /// docs/unread-model.md §5 step 2: mark read takes the newest row from the store's index;
     /// it reads no message, however long the conversation.
-    #[cfg(any(feature = "sqlcipher", feature = "sealed-sqlite"))]
+    #[cfg(all(
+      any(feature = "sqlcipher", feature = "sealed-sqlite"),
+      not(target_arch = "wasm32")
+    ))]
     fn reads_no_message(store: impl LocalStore) {
       fill(&store);
       let counted = MessageReads::new(store);
@@ -413,11 +430,19 @@ mod tests {
   }
 
   /// A store that counts the messages read from it; everything else goes to `inner`.
+  #[cfg(all(
+    any(feature = "sqlcipher", feature = "sealed-sqlite"),
+    not(target_arch = "wasm32")
+  ))]
   struct MessageReads<S> {
     inner: S,
     reads: Cell<usize>,
   }
 
+  #[cfg(all(
+    any(feature = "sqlcipher", feature = "sealed-sqlite"),
+    not(target_arch = "wasm32")
+  ))]
   impl<S: LocalStore> MessageReads<S> {
     fn new(inner: S) -> Self {
       Self {
@@ -427,6 +452,10 @@ mod tests {
     }
   }
 
+  #[cfg(all(
+    any(feature = "sqlcipher", feature = "sealed-sqlite"),
+    not(target_arch = "wasm32")
+  ))]
   impl<S: LocalStore> LocalStore for MessageReads<S> {
     fn get(&self, table: Table, key: &str) -> Result<Option<Vec<u8>>, StoreError> {
       self.inner.get(table, key)
