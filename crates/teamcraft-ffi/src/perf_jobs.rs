@@ -40,6 +40,11 @@ pub const MAX_SPANS_PER_MEASURE: usize = 24;
 const MIN_KEPT: Duration = Duration::from_millis(2);
 /// ... unless the queue was this deep when they joined it: a crowded queue is the story (#1466).
 const KEPT_DEPTH: u32 = 4;
+/// ... or it decoded this many message records: about 70 ms on a mid-range phone (the core's
+/// `UNREAD_ROWS_PER_STEP`), history a quick job shouldn't read. Not every job that decoded one: a
+/// preview, a message window or a query decodes a few, and keeping those would push the slow jobs
+/// a measure needs out of [`MAX_RECORDS`] during a catch-up or a scroll.
+const KEPT_DECODED_ROWS: u64 = 64;
 /// Default for what counts as a slow job, until the instance's setting arrives.
 const DEFAULT_SLOW_MS: u64 = 1_000;
 /// Jobs that held a thread for at least this long are remembered as possible blockers.
@@ -506,8 +511,7 @@ impl Running {
         is_frozen: frozen.is_run_frozen,
       });
     }
-    // A job that decoded message records is kept however quick: what reads history is the story.
-    if waited + ran < MIN_KEPT && self.queued.depth < KEPT_DEPTH && decoded == 0 {
+    if !is_kept(waited + ran, self.queued.depth, decoded) {
       return;
     }
     let span = PerfJobSpan {
@@ -544,6 +548,12 @@ impl Running {
       None => {},
     }
   }
+}
+
+/// Whether a job that took `took` (wait and run), joined a queue `depth` deep and decoded `decoded`
+/// message records is kept for the measures: thousands of instant reads explain nothing.
+fn is_kept(took: Duration, depth: u32, decoded: u64) -> bool {
+  took >= MIN_KEPT || depth >= KEPT_DEPTH || decoded >= KEPT_DECODED_ROWS
 }
 
 /// Name of the engine lane's gateway event handling, as a lane-blocked report names it.
@@ -1015,31 +1025,31 @@ mod tests {
 
   #[test]
   fn a_job_records_the_message_records_it_decoded() {
+    const ROWS: i64 = 70;
     let path = std::env::temp_dir().join(format!("teamcraft-perf-decoded-{}.db", std::process::id()));
     let key = || StaticKeySource::new(SymmetricKey::from_bytes([3; 32]));
     let conversation: ConversationId = Id::from_snowflake(Snowflake::new(70).unwrap());
     {
       let store = SealedSqliteStore::open(&path, &key()).unwrap();
-      for n in 1..=3 {
+      for n in 1..=ROWS {
         store.upsert_message(&decoded_message(conversation, n)).unwrap();
       }
     }
     // Opened again: nothing is cached, so the read decodes every record.
     let store = SealedSqliteStore::open(&path, &key()).unwrap();
-    let queued = queued_for_query("teamcraft_ffi::perf_jobs::tests::read_three_records::{{closure}}");
+    let queued = queued_for_query("teamcraft_ffi::perf_jobs::tests::read_seventy_records::{{closure}}");
     let span = queued.span();
     let running = queued.start();
     let read = span.in_scope(|| store.messages(conversation, MessageFilter::All).unwrap());
     running.done();
-    assert_eq!(read.len(), 3);
+    assert_eq!(read.len(), 70);
     let recorded: Vec<PerfJobSpan> = recorded_between(0.0, f64::MAX)
       .into_iter()
-      .filter(|job| job.name == "read_three_records")
+      .filter(|job| job.name == "read_seventy_records")
       .collect();
     assert_eq!(
       recorded.iter().map(|job| job.decoded_rows).collect::<Vec<_>>(),
-      [3],
-      "kept, as quick as it was"
+      [70]
     );
     drop(store);
     for suffix in ["", "-wal", "-shm"] {
@@ -1047,10 +1057,27 @@ mod tests {
     }
   }
 
+  #[test]
+  fn a_quick_job_is_kept_only_when_it_decoded_many_records() {
+    let quick = Duration::from_millis(1);
+    assert!(!is_kept(quick, 1, 0));
+    assert!(
+      !is_kept(quick, 1, KEPT_DECODED_ROWS - 1),
+      "a preview's few rows would flood the records"
+    );
+    assert!(is_kept(quick, 1, KEPT_DECODED_ROWS), "reads history");
+    assert!(is_kept(MIN_KEPT, 1, 0), "slow enough");
+    assert!(is_kept(quick, KEPT_DEPTH, 0), "behind a crowded queue");
+  }
+
   fn decoded_message(conversation: ConversationId, n: i64) -> StoredMessage {
     StoredMessage {
       conversation_id: conversation,
-      client_message_id: ClientMessageId::from_bytes([u8::try_from(n).unwrap(); 16]),
+      client_message_id: {
+        let mut bytes = [0u8; 16];
+        bytes[..8].copy_from_slice(&n.to_be_bytes());
+        ClientMessageId::from_bytes(bytes)
+      },
       maybe_server_id: Some(Id::from_snowflake(Snowflake::new(1_000 + n).unwrap())),
       sender_user_id: Id::from_snowflake(Snowflake::new(5).unwrap()),
       maybe_thread_id: None,

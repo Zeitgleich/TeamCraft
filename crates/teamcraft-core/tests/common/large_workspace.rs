@@ -186,6 +186,7 @@ impl<S: FixtureStore> LargeWorkspace<S> {
 
   /// The client of the enrolled device over `store`, for commands (mark read).
   pub fn client(&self, store: &AppStore<S>) -> Client<FakeServerApi, AppStore<S>> {
+    // Invariant: the workspace enrolled this store when it was built, so the account is there.
     Client::open(
       self.api.clone(),
       store.clone(),
@@ -193,8 +194,7 @@ impl<S: FixtureStore> LargeWorkspace<S> {
       ClientSettings::default(),
     )
     .unwrap()
-    // Invariant: the workspace enrolled this store when it was built.
-      .unwrap()
+    .unwrap()
   }
 
   fn seed(&mut self, store: &S) {
