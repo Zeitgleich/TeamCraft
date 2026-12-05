@@ -31,7 +31,7 @@ async fn the_store_is_closed_once_the_handle_is_dropped() {
       .start_device_link("Test phone".into(), LinkPlatform::Android)
       .await
       .unwrap();
-    let log = directory.join(format!("{ACCOUNT}.teamcraft.db-wal"));
+    let log = directory.join(format!("{ACCOUNT}.sqlcipher.db-wal"));
     assert!(log.exists(), "the store is open in WAL mode");
     drop(teamcraft);
     assert!(!log.exists(), "every connection to the store is closed");

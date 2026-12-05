@@ -21,7 +21,8 @@ crate-type = ["cdylib", "lib"]
 integration = []
 
 [dependencies]
-# Records sealed on plain SQLite (e2ee.md §9.2): SQLCipher can't link on Android.
+# Records sealed on plain SQLite (e2ee.md §9.1): iOS runs on it until it moves to SQLCipher (store
+# plan S4, docs/unread-model.md §9); Android moves its old store from it to SQLCipher once.
 # `avif`: AVIF thumbnails and pictures where the platform has no decoder (Android before 12, #2588).
 teamcraft-core = { path = "../teamcraft-core", default-features = false, features = ["ui", "sealed-sqlite", "avif"] }
 # Foreign async traits in UniFFI (the app's token requests with a proof).
@@ -49,6 +50,11 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["r
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time", "macros"] }
 # Kotlin (and later Swift) bindings from proc-macros; Mozilla's generator, used by Firefox mobile.
 uniffi = "0.32.2"
+
+# The store everywhere but iOS (e2ee.md §9.2): SQLCipher, on Android with OpenSSL built from source
+# (teamcraft-core's Cargo.toml). Linux builds it for the tests.
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+teamcraft-core = { path = "../teamcraft-core", default-features = false, features = ["sqlcipher"] }
 
 [target.'cfg(any(target_os = "android", target_os = "linux"))'.dependencies]
 # The thread's CPU time beside a slow job's wall time (issue #1634): a frozen process from real

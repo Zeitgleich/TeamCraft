@@ -32,6 +32,7 @@ import uniffi.teamcraft_ffi.TeamCraft
 import uniffi.teamcraft_ffi.TeamCraftException
 import uniffi.teamcraft_ffi.TokenProvider
 import uniffi.teamcraft_ffi.setDeletedUserName
+import uniffi.teamcraft_ffi.setStoreMoveListener
 
 /**
  * Owns the Rust client core ([TeamCraft]) of the signed-in account on the active server. The
@@ -73,6 +74,8 @@ class CoreRepository(
 
   init {
     scope.launch { followConnectionAndFailures() }
+    // Before any core opens: the first open after the update moves the store (store plan S3).
+    setStoreMoveListener(StoreMoves)
   }
 
   /** Queued actions the server or the network refused (#2242), each once, for the screens to show. */

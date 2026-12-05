@@ -9,4 +9,7 @@
   <string name="store_reset_confirm_title">Set this device up again?</string>
   <string name="store_reset_confirm_message">TeamCraft keeps the unreadable data beside the new data, so nothing is deleted, but this device starts empty and fills again from the server once you unlocked your keys.</string>
   <string name="store_reset_confirm_button">Yes, set up again</string>
+  <!-- The one-time move of the local data to its new format (store plan S3), under the loading mark. -->
+  <string name="store_move_title">Updating local data</string>
+  <string name="store_move_percent">%1$d %%</string>
 </resources>

@@ -18,8 +18,7 @@ use teamcraft_core::api::fake::FakeServer;
 use teamcraft_core::clock::SystemClock;
 use teamcraft_core::records;
 use teamcraft_core::store::{
-  LocalStore, MessageContent, MessageMeta, SealedSqliteStore, StaticKeySource, StoredMessage, Table,
-  write_group,
+  LocalStore, MessageContent, MessageMeta, SqlCipherStore, StaticKeySource, StoredMessage, Table, write_group,
 };
 use teamcraft_core::{ClientSettings, EnrollmentOptions, EnrollmentSecret, PendingEnrollment};
 use teamcraft_crypto::backup::Argon2Settings;
@@ -110,7 +109,7 @@ async fn measure_the_files_view() {
 }
 
 async fn seed(directory: &std::path::Path, messages: i64) {
-  let store = SealedSqliteStore::open(
+  let store = SqlCipherStore::open(
     &store_path(directory),
     &StaticKeySource::new(SymmetricKey::from_bytes(KEY)),
   )
@@ -242,7 +241,7 @@ fn ms(duration: Duration) -> f64 {
 }
 
 fn store_path(directory: &std::path::Path) -> std::path::PathBuf {
-  directory.join(format!("{ACCOUNT}.teamcraft.db"))
+  directory.join(format!("{ACCOUNT}.sqlcipher.db"))
 }
 
 fn config(directory: &std::path::Path) -> AppConfig {

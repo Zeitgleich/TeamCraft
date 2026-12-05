@@ -301,6 +301,20 @@ enum ShownRecord {
   Message { message: ShownMessage },
 }
 
+/// A record as the move to SQLCipher reads it ([`SealedStore::opened_records_after`]).
+#[cfg(all(feature = "sqlcipher", feature = "sealed-sqlite", not(target_arch = "wasm32")))]
+pub(crate) enum OpenedRecord {
+  /// An entry of a table, or of the catalog (`_catalog`, which isn't a [`Table`]).
+  Entry {
+    table: String,
+    key: String,
+    value: Zeroizing<Vec<u8>>,
+  },
+  Message(Box<StoredMessage>),
+  /// Doesn't open with the key: damaged, or the key is wrong.
+  Unopened,
+}
+
 /// Where a step of the catalog build left off ([`SealedStore::build_catalog`]).
 #[derive(Debug, PartialEq, Eq)]
 enum BuildProgress {
@@ -1587,6 +1601,34 @@ impl<B: RecordBackend> SealedStore<B> {
       state.is_catalog_damaged = true;
     }
     Ok(())
+  }
+
+  /// Up to `limit` records after `maybe_after` in ID order, each opened, with nothing cached: the
+  /// move to SQLCipher walks the records once, as the catalog build does, without the catalog.
+  #[cfg(all(feature = "sqlcipher", feature = "sealed-sqlite", not(target_arch = "wasm32")))]
+  pub(crate) fn opened_records_after(
+    &self,
+    maybe_after: Option<&LookupId>,
+    limit: usize,
+  ) -> Result<Vec<(LookupId, OpenedRecord)>, StoreError> {
+    let batch = self.backend.records_after(maybe_after, limit)?;
+    Ok(
+      batch
+        .into_iter()
+        .map(|(id, sealed)| {
+          let opened = match self.open_record(&id, &sealed) {
+            Ok(Record::Entry { table, key, value }) => OpenedRecord::Entry {
+              table,
+              key,
+              value: Zeroizing::new(value.into_vec()),
+            },
+            Ok(Record::Message { message }) => OpenedRecord::Message(message),
+            Err(_) => OpenedRecord::Unopened,
+          };
+          (id, opened)
+        })
+        .collect(),
+    )
   }
 
   /// Removes a stored message from the disk, its index and the cache.

@@ -793,7 +793,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   suspend fun refreshChatList(myId: String) = chatListLock.withLock {
     // Taken before the read: a change while it runs leaves the start cache stale.
     val change = storeChanges.any.value
+    val readStartedMs = System.currentTimeMillis()
     val conversations = runCatching { graph.core.conversations() }.getOrNull()
+    Perf.chatListReadInDebug(System.currentTimeMillis() - readStartedMs)
     if (conversations == null) {
       // A start whose chat list can't be read failed (#1375): its measure says so.
       Perf.chatListFailed()

@@ -17,8 +17,8 @@ default = ["sqlcipher"]
 # Encrypted local database (SQLCipher) on native targets. Links the system libcrypto.
 # `hooks`: as for `sealed-sqlite`, the writer hands its checkpoints to the log purge.
 sqlcipher = ["dep:rusqlite", "rusqlite/bundled-sqlcipher", "rusqlite/hooks"]
-# Plain SQLite with records sealed by teamcraft-crypto (e2ee.md §9.1): for Android, whose NDK has
-# no libcrypto for SQLCipher.
+# Plain SQLite with records sealed by teamcraft-crypto (e2ee.md §9.1): for iOS until it moves to
+# SQLCipher, and for Android to move its old store (`store::sealed_move`, with `sqlcipher`).
 # `hooks`: the writer hands its checkpoints to the log purge's connection (`store::log_purger`).
 sealed-sqlite = ["dep:rusqlite", "rusqlite/bundled", "rusqlite/hooks"]
 # Adapter implementing the UI's backend traits (crates/teamcraft-client-api).
@@ -125,9 +125,10 @@ rustls-platform-verifier = "0.7.1"
 # extra features on iOS and the app's shared keychain group covers it anyway).
 keyring = "4"
 
-# Windows has no system libcrypto for SQLCipher: OpenSSL is built from source (needs Perl and NASM at
-# build time, see apps/desktop/packaging/windows/README.md).
-[target.'cfg(windows)'.dependencies]
+# Windows and Android have no system libcrypto for SQLCipher: OpenSSL is built from source (Windows
+# needs Perl and NASM at build time, see apps/desktop/packaging/windows/README.md; Android builds it
+# with the NDK's clang and the build image's Perl, docs/unread-model.md §9, store plan S3).
+[target.'cfg(any(windows, target_os = "android"))'.dependencies]
 rusqlite = { version = "0.39", optional = true, features = ["bundled-sqlcipher-vendored-openssl"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

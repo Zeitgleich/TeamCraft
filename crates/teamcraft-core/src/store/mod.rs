@@ -43,6 +43,8 @@ mod record_log;
 pub mod sealed;
 mod sealed_catalog;
 mod sealed_index;
+#[cfg(all(feature = "sqlcipher", feature = "sealed-sqlite", not(target_arch = "wasm32")))]
+pub mod sealed_move;
 #[cfg(all(feature = "sealed-sqlite", not(target_arch = "wasm32")))]
 mod sealed_sqlite;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
