@@ -52,7 +52,8 @@ The target (§4): one **conversation summary** per conversation in the store, ma
 same write group as the rows and the read position, O(1) to read. The per-row decision (counts as
 unread? mentions me?) is taken once, when the row is written or decrypted, and kept in the index.
 One core module turns summaries plus preferences into every badge. Every surface on every platform
-reads only that. The server's counts become a hint for the time before the device caught up.
+reads only that. The server's counts fill in for rows the device does not hold, so nothing has to
+be downloaded to count it.
 
 ## 2. Inventory
 
@@ -259,24 +260,30 @@ The causes:
    it except an explicit reclassification (rules changed).
 3. **One owner.** `teamcraft-core` owns the counts, the read positions and the badge rules. The UI,
    the shells, the widget and the notification code only read.
-4. **Server counts are a hint**, used until the device has caught up on a conversation and for the
-   push badge when the app does not run.
+4. **Server counts fill what the device does not hold.** The device never has to download a
+   conversation to count it: where rows after the read position are not on the device, the
+   server's count stands in for them (§4.6). The server's counts also give the push badge while
+   the app does not run.
 5. **The count's cost does not depend on history.** Older history, gap repair, resync or an index
    rebuild that lands before the read position changes nothing.
+6. **Counting never downloads and never keeps more.** The app stays small: it holds what the
+   user looks at and what the sync brings, not every message of every conversation (unlike chat
+   apps that mirror everything on the phone). No count, badge or thread number may need more
+   history on the device than that.
 
 ### 4.2 Semantics
 
 A row **counts** (is unread when after the read position) when all hold:
 
-| Rule                                                                                                                     | Change from today                                                                                                           |
-|--------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------|
-| It is a top-level feed row, or a thread reply also sent to the channel                                                   | –                                                                                                                           |
-| Somebody else sent it                                                                                                    | Mark unread no longer makes own messages count (only the marked row itself counts, see below)                               |
-| It is a message: text, files, poll, forwarded, bot or integration post                                                   | –                                                                                                                           |
-| It is **not** an event or system line (join, addition, removal, admin or server change, call line, locally derived line) | **Changed**: joins and additions count today. With this, import additions never matter for counts (C3 goes away for counts) |
-| It is not a control row (edit, reaction, vote, pin, delete)                                                              | Server counts reactions today; it stops (§5 step 9)                                                                         |
-| It is not imported history                                                                                               | –                                                                                                                           |
-| An undecrypted placeholder counts (it is somebody's message); it mentions nobody until decrypted                         | **Changed**: the core skips placeholders today, the server counts them                                                      |
+| Rule                                                                                                                                                                                                                     | Change from today                                                                                                           |
+|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------|
+| It is a top-level feed row, or a thread reply also sent to the channel                                                                                                                                                   | –                                                                                                                           |
+| Somebody else sent it                                                                                                                                                                                                    | Mark unread no longer makes own messages count (only the marked row itself counts, see below)                               |
+| It is a message: text, files, poll, forwarded, bot or integration post                                                                                                                                                   | –                                                                                                                           |
+| It is **not** an event or system line (join, addition, removal, admin or server change, call line, locally derived line)                                                                                                 | **Changed**: joins and additions count today. With this, import additions never matter for counts (C3 goes away for counts) |
+| It is not a control row (edit, reaction, vote, pin, delete)                                                                                                                                                              | Server counts reactions today; it stops (§5 step 9)                                                                         |
+| It is not imported history                                                                                                                                                                                               | –                                                                                                                           |
+| An undecrypted placeholder counts (it is somebody's message); it mentions nobody until decrypted. Only placeholders after the read position matter: older history loaded by scrolling up lies before it and never counts | **Changed**: the core skips placeholders today, the server counts them                                                      |
 
 A counting row **mentions me** when, by the one rule in `teamcraft-client-api::notify` (moved into a
 `MentionRule` used everywhere): explicit `mentions ∋ me`, `@username`, `@channel`/`@here`/`@all` when
@@ -291,8 +298,11 @@ away.
 **Mark unread** (account data) sets a separate boundary: the marked row and every counting row after
 it are unread. Reading the conversation clears the mark, as today.
 
-**Thread unread**: a followed thread's replies by others after the thread's read position count;
-mentions as above. Thread counts are kept apart from the conversation's (as on the server today).
+**Thread unread** comes from the server (`GET /threads`, `thread_update`), not from local rows: a
+device does not download every reply of every followed thread to count it (principle 6). The core
+keeps the server's thread counts and a local thread read position (`ThreadReadState`) that moves at
+once when the user reads a thread, so a read clears its count before the server confirms. Thread
+counts are kept apart from the conversation's, as on the server today.
 
 **Muted, levels, integration channels, archived** do not change the stored counts. They are
 applied in one place, the attention policy (§4.5), so a changed preference changes badges at once
@@ -371,10 +381,14 @@ instead of calling `conversations()`.
 ### 4.6 Server counts
 
 - `GET /unread` and `unread_update` keep coming in and land in `maybe_server_hint`.
-- A conversation shows the server's numbers only while this device has not caught up on it
-  (its content head is behind the server's; `client/heads.rs`): `shown = max(local, hint)` then,
-  `local` afterwards. This covers the push that announces messages the sync has not brought yet
-  (#2079) without overriding local rules afterwards.
+- The summary keeps `is_complete`: the device holds every row from the read position to the
+  conversation's head with no gap (`client/segments.rs` knows the gaps, `client/heads.rs` the head).
+  - **Complete:** the local count is shown. Local rules apply (keyword mentions, no events).
+  - **Not complete** (a busy channel the sync did not fully bring, a long absence, a push ahead of
+    the sync, #2079): `unread = hint.unread + local counting rows newer than hint.counted_through`;
+    `mentions = hint.mentions + local mentions among held rows that the server cannot see`
+    (keywords, `@here`, first name). The device downloads nothing to complete the count; it becomes
+    complete when the user opens the conversation or the sync fills the gap, as today.
 - The core stops incrementing server counts per live message (`note_new_message` goes away): the
   row itself updates the summary.
 - The UI overlay (`apply_counts`, `clear_unread`, the 5-minute poll) goes away. A UI without a core
@@ -383,8 +397,9 @@ instead of calling `conversations()`.
 - The push badge stays a server value for the time the app does not run. It follows the client's
   unit (messages) and documents what it cannot know (keywords, mutes in encrypted account data). A
   running app sets the icon badge from `Totals.app_badge` and nothing else.
-- Optional drift check: the summary also keeps the count by the server's rules (explicit mentions
-  only); when caught up and it differs from the hint, a debug log and a repair (§4.7).
+- No drift check against the server's counts: the two differ by design (events, keyword mentions),
+  so a second counter would mostly report expected differences. Correctness comes from the property
+  test (§5 step 5) and the rebuild triggers in §4.7.
 
 ### 4.7 Rebuild and repair
 
@@ -397,7 +412,6 @@ A summary is rebuilt from the index flags (no decrypt) when:
 | Store generation changed (catalog rebuilt, index rebuilt) | Rebuild all, in slices                                                                           |
 | Rules revision changed                                    | Reclassify rows after each read position (decrypt), then rebuild                                 |
 | Full resync that rewrote a conversation's rows            | Rebuild that conversation                                                                        |
-| Drift check failed                                        | Rebuild that conversation, logged                                                                |
 
 While a conversation rebuilds, it shows the server hint (as before catch-up) and is marked
 `rebuilding` in the summary, so the UI never shows a wrong zero. A rebuild runs on the cache lane
@@ -439,7 +453,7 @@ are in addition.
 | 6    | **Server counts as hint.** `maybe_server_hint`, caught-up rule (§4.6); drop live increments                                                                                                                                                                                                                    | `note_new_message`, `Table::Unread` as a count source, UI `apply_counts` / `clear_unread` / 5-min poll                                                            | Push before sync shows the count; after catch-up local wins; keyword mention shows red on web; #2079 test still passes                                                                                                                                                                             | –                                      |
 | 7    | **Attention policy and totals in core**, FFI `attention_totals()`; UI uses it everywhere                                                                                                                                                                                                                       | `badge_count`, `app_badge_count`, `RailBadge::of` sums, `unread_hidden`, `home.rs` row rule, UI predicates, `with_mutes`, `shown_unread_messages`                 | Table test of every (kind × level × mute × integration × archived); totals update O(changed)                                                                                                                                                                                                       | –                                      |
 | 8    | **Apps read totals and summaries.** Kotlin `tabBadge`, Swift `TabBadge` and `BadgeCount.local`, widget filters, `ReadWatcher`, iOS `reconcileNotifications`, `Conversation.kt` rights read stop calling `conversations()`; widget and watcher lifecycle-gated                                                  | The shell rules and their copies (`StartCache` counts, watcher maps)                                                                                              | Android compile check and phone run (entry paths); iOS by Jan. No full pass while backgrounded on Android                                                                                                                                                                                          | –                                      |
-| 9    | **Threads in the summary.** `ThreadReadState`, thread counts from local rows; `thread_update` no longer refetches all threads                                                                                                                                                                                  | `refresh_read_state` refetch per thread update, `ReadCheck` inference                                                                                             | Two devices reading a thread; offline thread read                                                                                                                                                                                                                                                  | –                                      |
+| 9    | **Threads in the summary.** Server thread counts folded into the summary; local `ThreadReadState` clears a read thread at once; `thread_update` carries the thread's counts instead of a refetch of all threads and `/unread` (server change)                                                                  | `refresh_read_state` refetch per thread update, `ReadCheck` inference                                                                                             | Two devices reading a thread; offline thread read                                                                                                                                                                                                                                                  | –                                      |
 | 10   | **Server alignment.** Server counts by the §4.2 rules (no reactions, edits), push badge in messages with the documented gap; `unread_update` only when the position moved                                                                                                                                      | –                                                                                                                                                                 | Server tests for counts and push badge                                                                                                                                                                                                                                                             | –                                      |
 | 11   | **Snapshot slice.** The snapshot reads summaries (no counting left), sliced like the chat list                                                                                                                                                                                                                 | Unsliced `snapshot` read                                                                                                                                          | Cold-start `snapshot` p95 on the fixture                                                                                                                                                                                                                                                           | Closes #2477 (snapshot), #2518         |
 
@@ -456,7 +470,7 @@ not: step 10 changes the server's own counting, not what it stores).
 Per [robustness.md](../.claude/rules/robustness.md):
 
 - **Network loss and change.** Counts are local and need no network. While a conversation is not
-  caught up, the server hint covers messages not yet synced; after reconnect `GET /unread` refreshes
+  complete on the device, the server hint covers messages not yet synced; after reconnect `GET /unread` refreshes
   the hint once, as today. A gap repair inserts rows through the normal write path, so counts stay
   right without a rescan.
 - **Offline and queued actions.** Read positions and marks still go through the pending-action queue
@@ -496,18 +510,26 @@ Per [robustness.md](../.claude/rules/robustness.md):
 - **User-visible status.** A rebuilding conversation shows the server's number, never a wrong
   zero. A failed action (mark read) goes through `feedback::report_failure` as today.
 
-## 7. Decisions for review
+## 7. Decisions
 
-1. **Events and system lines stop counting as unread** (joins, additions, admin lines). This is
-   what removes the import rule from the counts. Alternative: keep them counting and maintain the
-   import flag per row (step 4) before step 5.
-2. **Placeholders count as unread** (somebody wrote; content pending). Alternative: keep skipping
-   them and count them when decrypted.
-3. **Never-read conversations start at the member's join**, not at the first stored row.
-4. **One badge unit, messages,** on all platforms, also for the server's push badge. Today phones
-   count conversations.
-5. **Mark unread does not make own messages count**, except the marked row itself.
-6. **Threads (step 9)**: local thread counts, or keep the server's thread counts as the source and
-   only fold them into the summary.
-7. **Drift check** against the server's rules (§4.6): worth the extra counter, or rely on the
-   property test.
+Reviewed with the maintainer on 2026-12-05:
+
+1. **Events and system lines stop counting as unread** (joins, additions, admin lines): agreed.
+2. **Placeholders count as unread**: agreed. They count only after the read position, so older
+   history loaded by scrolling up never counts, decrypted or not.
+3. **Never-read conversations start at the member's join**: agreed.
+4. **Badge unit** (messages or conversations on the app icon): open, see below.
+5. **Mark unread does not make own messages count**, except the marked row itself: as proposed.
+6. **Threads**: the server's thread counts stay the source, with a local read position for an
+   instant clear (§4.2). Reason: the app must not download every reply of every thread to count
+   them (principle 6). The same principle makes the server's count fill any range the device does
+   not hold (§4.6).
+7. **Drift check**: none (§4.6).
+
+Open: **badge unit.** Today the app icon on the phones shows how many *conversations* need
+attention (3 = three chats), the desktop dock and taskbar how many *messages* (12 = twelve
+messages). One unit for every platform, also for the server's push badge:
+
+- *Messages* (the desktop's rule, #1997): more information, grows fast in busy channels at "all
+  messages".
+- *Conversations*: calmer, matches what the user has to open.
