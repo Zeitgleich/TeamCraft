@@ -165,7 +165,12 @@ class TeamCraftApplication : Application(), Configuration.Provider {
     // mid-range phone), which the first frame's theme needs; the main thread then finds it loaded
     // instead of waiting for it. The core sets it again before it opens (CoreRepository.core).
     val deletedName = getString(R.string.user_deleted_name)
-    thread(name = "core-library") { setDeletedUserName(deletedName) }
+    // Runs before the crash SDK is installed: a library that doesn't load must not end the process
+    // here, unreported. The next call into the core fails again, after the install.
+    thread(name = "core-library") {
+      runCatching { setDeletedUserName(deletedName) }
+        .onFailure { Log.w(TAG, "core library not loaded at start: ${it.javaClass.simpleName}") }
+    }
     graph = AppGraph(this)
     // First, so a crash during the rest of the start is reported (the last known setting).
     graph.crashReports.install()
