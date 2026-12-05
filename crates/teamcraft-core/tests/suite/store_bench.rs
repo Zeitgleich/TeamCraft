@@ -24,8 +24,10 @@
 )]
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use teamcraft_core::row_flags::UnreadRules;
 use teamcraft_core::store::{
   FeedSide, LocalStore, MessageEdge, MessageFilter, MessageOrder, SealedSqliteStore, SqlCipherStore,
   StoreError, decoded_rows, write_group,
@@ -144,6 +146,7 @@ async fn bench<S: FixtureStore>(name: &str) {
   let mut next_row = shape.rows_of(0);
   report.warm("write 1,000 messages, groups of 50", runs, || {
     let store = workspace.open();
+    decide_flags_on_write(store.as_ref());
     let first = next_row;
     next_row += WRITTEN_MESSAGES;
     let started = Instant::now();
@@ -156,6 +159,7 @@ async fn bench<S: FixtureStore>(name: &str) {
   report.warm("catch-up page (edge, write 50, show 50)", runs, || {
     let store = workspace.open();
     let backend = workspace.backend(&store);
+    decide_flags_on_write(store.as_ref());
     let first = next_row;
     next_row += i64::try_from(PAGE_ROWS).unwrap();
     let started = Instant::now();
@@ -192,6 +196,14 @@ fn write_page<S: FixtureStore>(workspace: &LargeWorkspace<S>, store: &impl Local
     Ok::<_, StoreError>(())
   })
   .unwrap();
+}
+
+/// The unread counts' rules, handed to the store as the app's upkeep does: a store that keeps row
+/// flags decides them on every write (docs/unread-model.md §4.3).
+fn decide_flags_on_write(store: &impl LocalStore) {
+  if let Some(rules) = UnreadRules::from_store(store) {
+    store.set_row_classifier(Arc::new(rules)).unwrap();
+  }
 }
 
 /// What a catch-up asks first: the newest server ID the conversation holds.

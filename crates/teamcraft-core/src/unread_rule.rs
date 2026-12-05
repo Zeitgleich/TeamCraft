@@ -166,7 +166,7 @@ fn mentions_me(row: &StoredMessage, rule: &MentionRule) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
   use teamcraft_client_api::notify::MentionRules;
   use teamcraft_proto::{
     AttachmentId, Base64Bytes, ConversationId, HistoryPolicy, Id, MlsMessageId, PollChoice, PollResults,
@@ -180,16 +180,29 @@ mod tests {
     MessageMeta, ServerChange, Unreadable,
   };
 
-  const ME: i64 = 1;
+  pub(crate) const ME: i64 = 1;
   const PEER: i64 = 2;
-  const IMPORTER: i64 = 9;
+  pub(crate) const IMPORTER: i64 = 9;
 
   /// docs/unread-model.md §4.2: one row of every kind, and what it is to the counts.
   #[test]
   fn every_kind_of_row_counts_by_the_one_rule() {
+    let rule = rule();
+    let rules = rules(&rule);
+    let mut memo = MentionMemo::default();
+    for (name, row, expected) in &every_kind_of_row() {
+      assert_eq!(RowClass::of(row, &rules), *expected, "{name}");
+      assert_eq!(memo.class_of(row, &rules), *expected, "{name}, kept");
+    }
+  }
+
+  /// One row of every kind (§4.2) under [`rule`] and [`IMPORTER`], and its class: also the table
+  /// the store's row flags are checked against (`crate::row_flags`). Rows with the same number
+  /// are one message written again (a placeholder decrypted).
+  pub(crate) fn every_kind_of_row() -> Vec<(&'static str, StoredMessage, RowClass)> {
     let counts = RowClass::Counts { mentions_me: false };
     let mentions = RowClass::Counts { mentions_me: true };
-    let cases: Vec<(&str, StoredMessage, RowClass)> = vec![
+    vec![
       ("own message", text(1, ME, "mine"), RowClass::Own),
       ("other's text", text(2, PEER, "hello"), counts),
       ("other's text naming me", named(text(3, PEER, "hi")), mentions),
@@ -258,14 +271,7 @@ mod tests {
         named(text(31, ME, "@alice deploy")),
         RowClass::Own,
       ),
-    ];
-    let rule = rule();
-    let rules = rules(&rule);
-    let mut memo = MentionMemo::default();
-    for (name, row, expected) in &cases {
-      assert_eq!(RowClass::of(row, &rules), *expected, "{name}");
-      assert_eq!(memo.class_of(row, &rules), *expected, "{name}, kept");
-    }
+    ]
   }
 
   #[test]
@@ -347,7 +353,7 @@ mod tests {
     }
   }
 
-  fn rule() -> MentionRule {
+  pub(crate) fn rule() -> MentionRule {
     MentionRule::new(id(ME), &mention_rules(&KEYWORDS))
   }
 
@@ -370,7 +376,7 @@ mod tests {
     }
   }
 
-  fn text(n: i64, sender: i64, body: &str) -> StoredMessage {
+  pub(crate) fn text(n: i64, sender: i64, body: &str) -> StoredMessage {
     StoredMessage {
       conversation_id: id::<ConversationId>(10),
       client_message_id: client_id(n),
@@ -642,7 +648,7 @@ mod tests {
     id(1_000 + n)
   }
 
-  fn id<T: Id>(raw: i64) -> T {
+  pub(crate) fn id<T: Id>(raw: i64) -> T {
     T::from_snowflake(Snowflake::new(raw).unwrap())
   }
 }

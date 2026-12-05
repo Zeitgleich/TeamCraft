@@ -91,6 +91,7 @@ mod reads_during_catch_up;
 mod recovery_kit;
 mod removal_followups;
 mod role_signing;
+mod row_flags;
 mod runner;
 mod scheduled;
 mod search;

@@ -79,6 +79,8 @@ pub mod records;
 pub mod retry;
 pub mod role_signing;
 pub mod row_badge;
+#[cfg(feature = "ui")]
+pub mod row_flags;
 pub mod runner;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod search;
