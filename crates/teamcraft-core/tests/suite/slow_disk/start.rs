@@ -199,13 +199,16 @@ async fn enroll_on(
 }
 
 /// The main read thread's backend, as the apps set it up.
-pub(super) fn list_backend(lane: &LaneStore, me: UserId) -> CoreChatBackend<LaneStore> {
+pub(super) fn list_backend(
+  lane: &LaneStore<SealedSqliteStore>,
+  me: UserId,
+) -> CoreChatBackend<LaneStore<SealedSqliteStore>> {
   CoreChatBackend::new(lane.clone(), me, Box::new(SystemClock)).with_entry_need(EntryNeed::Unread)
 }
 
 /// The apps' chat list read (`conversations` of the FFI): one pass, in one go.
 pub(super) fn list_pass(
-  backend: &CoreChatBackend<LaneStore>,
+  backend: &CoreChatBackend<LaneStore<SealedSqliteStore>>,
 ) -> Vec<teamcraft_client_api::model::Conversation> {
   backend.whole_list_pass().take_listed()
 }

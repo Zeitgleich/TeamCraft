@@ -15,7 +15,8 @@ workspace = true
 [features]
 default = ["sqlcipher"]
 # Encrypted local database (SQLCipher) on native targets. Links the system libcrypto.
-sqlcipher = ["dep:rusqlite", "rusqlite/bundled-sqlcipher"]
+# `hooks`: as for `sealed-sqlite`, the writer hands its checkpoints to the log purge.
+sqlcipher = ["dep:rusqlite", "rusqlite/bundled-sqlcipher", "rusqlite/hooks"]
 # Plain SQLite with records sealed by teamcraft-crypto (e2ee.md §9.1): for Android, whose NDK has
 # no libcrypto for SQLCipher.
 # `hooks`: the writer hands its checkpoints to the log purge's connection (`store::log_purger`).

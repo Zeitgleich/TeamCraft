@@ -78,7 +78,7 @@ impl WriteGroup {
 
   /// What was lost so far, and whether another connection committed since the last look. A
   /// `data_version` that can't be read counts as a foreign commit: the caller then writes all.
-  #[cfg(any(feature = "sqlcipher", test))]
+  #[cfg(test)]
   pub(crate) fn tally(&mut self, connection: &Connection) -> WriteTally {
     self.tally_checking(connection, || true)
   }
@@ -87,7 +87,6 @@ impl WriteGroup {
   /// connection committed since the last look; otherwise it was a checkpoint of the log (the
   /// sealed store's purge, issue #1684), which changes no record. `is_commit` runs after the
   /// data version was read, so a commit after that read shows at the next look.
-  #[cfg_attr(not(feature = "sealed-sqlite"), allow(dead_code))]
   pub(crate) fn tally_checking(
     &mut self,
     connection: &Connection,
@@ -118,13 +117,11 @@ impl WriteGroup {
 
   /// Whether the open group is the outermost and will commit when it ends (none of its writes
   /// failed, and SQLite didn't end its transaction early).
-  #[cfg_attr(not(feature = "sealed-sqlite"), allow(dead_code))]
   pub(crate) fn will_commit(&self, connection: &Connection) -> bool {
     self.depth == 1 && !self.has_failed && !connection.is_autocommit()
   }
 
   /// Whether a group of writes is open on the connection.
-  #[cfg_attr(not(feature = "sealed-sqlite"), allow(dead_code))]
   pub(crate) fn is_open(&self) -> bool {
     self.depth > 0
   }
@@ -363,7 +360,6 @@ fn run_due_upkeep(connection: &Connection, steps: &[Migration]) -> Result<(), St
 /// step: a newer layout is refused as always, and so is any step that changes tables or the file.
 /// Marker steps change neither, so a store with only those ahead reads as it is; they stay ahead,
 /// as does upkeep noted as due, for the app.
-#[cfg(feature = "sealed-sqlite")]
 pub(crate) fn check_layout_left_to_app(
   connection: &Connection,
   steps: &[Migration],
