@@ -6,6 +6,8 @@
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod browser;
+#[cfg(all(feature = "sealed-sqlite", not(target_arch = "wasm32")))]
+mod closing_connection;
 mod commit_journal;
 #[cfg(all(
   test,
