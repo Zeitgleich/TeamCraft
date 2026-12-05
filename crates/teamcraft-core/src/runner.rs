@@ -294,6 +294,7 @@ impl<A: ServerApi + 'static, S: LocalStore + 'static> SyncRunner<A, S> {
         Wake::Tick => {
           self.on_tick().await;
           self.load_background_history().await;
+          self.decide_row_flags();
         },
       }
       self.report_progress();
@@ -329,6 +330,9 @@ impl<A: ServerApi + 'static, S: LocalStore + 'static> SyncRunner<A, S> {
     } else {
       until_ms
     };
+    // Rows waiting for their unread flags or the import's decision: the next slice at once, after
+    // everything the select looks at first, as the desktop's loop runs them.
+    let until_ms = if self.is_row_flags_backlog() { 0 } else { until_ms };
     let Self {
       commands,
       connection,
@@ -481,6 +485,27 @@ impl<A: ServerApi + 'static, S: LocalStore + 'static> SyncRunner<A, S> {
       .await;
     if is_changed {
       self.changed();
+    }
+  }
+
+  /// One more slice of the unread counts' row flags and the import's decisions while a backlog
+  /// waits (docs/unread-model.md §4.7, §5 step 4): the tick runs one per minute, too few for the
+  /// backlog an update leaves (every conversation of an imported workspace).
+  fn decide_row_flags(&mut self) {
+    #[cfg(all(feature = "ui", not(target_arch = "wasm32")))]
+    if self.upkeep.is_row_flags_backlog() {
+      self.upkeep.classify_rows(&self.client);
+    }
+  }
+
+  fn is_row_flags_backlog(&self) -> bool {
+    #[cfg(all(feature = "ui", not(target_arch = "wasm32")))]
+    {
+      self.upkeep.is_row_flags_backlog()
+    }
+    #[cfg(not(all(feature = "ui", not(target_arch = "wasm32"))))]
+    {
+      false
     }
   }
 

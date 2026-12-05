@@ -2459,6 +2459,12 @@ mod tests {
       ] {
         result.unwrap();
       }
+      // As the client does when it opens (`row_flags::install`): SQLCipher then keeps the
+      // additions out of its feed on write.
+      self.store.set_import_account(Some(id(IMPORTER))).unwrap();
+      while let Some(conversation) = self.store.next_import_undecided().unwrap() {
+        self.store.decide_import_rows(conversation).unwrap();
+      }
     }
 
     /// Sets the register as the server's word, also backwards (another account's view of it).

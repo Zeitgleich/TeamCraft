@@ -282,6 +282,30 @@ impl<S: LaneConnection> LocalStore for LaneStore<S> {
     self.reading().indexes_feed()
   }
 
+  fn set_import_account(&self, maybe_importer: Option<UserId>) -> Result<bool, StoreError> {
+    self.write(|writer| writer.set_import_account(maybe_importer))
+  }
+
+  fn next_import_undecided(&self) -> Result<Option<ConversationId>, StoreError> {
+    self.reading().next_import_undecided()
+  }
+
+  fn decide_import_rows(&self, conversation: ConversationId) -> Result<(), StoreError> {
+    self.write(|writer| writer.decide_import_rows(conversation))
+  }
+
+  fn feed_hides_imports(
+    &self,
+    conversation: ConversationId,
+    maybe_importer: Option<UserId>,
+  ) -> Result<bool, StoreError> {
+    self.reading().feed_hides_imports(conversation, maybe_importer)
+  }
+
+  fn import_hidden_rows(&self, conversation: ConversationId) -> Result<Vec<ClientMessageId>, StoreError> {
+    self.reading().import_hidden_rows(conversation)
+  }
+
   fn feed_len(&self, conversation: ConversationId) -> Result<usize, StoreError> {
     self.reading().feed_len(conversation)
   }

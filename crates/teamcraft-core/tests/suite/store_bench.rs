@@ -172,6 +172,20 @@ async fn bench<S: FixtureStore>(name: &str) {
     started.elapsed()
   });
 
+  // After an update, or another import account: the job decides every conversation with events
+  // once (docs/unread-model.md §5 step 4), in 40 ms slices; this is their sum. Nothing for the
+  // sealed store, which keeps no such flag.
+  report.warm("decide the import's additions, whole workspace", runs, || {
+    let store = workspace.open_raw();
+    store.set_import_account(None).unwrap();
+    let started = Instant::now();
+    store.set_import_account(Some(workspace.importer)).unwrap();
+    while let Some(conversation) = store.next_import_undecided().unwrap() {
+      store.decide_import_rows(conversation).unwrap();
+    }
+    started.elapsed()
+  });
+
   eprintln!(
     "BENCH {name} database after writes={} KiB",
     database_bytes(&workspace) / 1024

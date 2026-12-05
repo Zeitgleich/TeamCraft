@@ -1816,7 +1816,7 @@ impl<S: LocalStore> CoreChatBackend<S> {
     // The import's additions among the rows come from the feed's layout, kept while the
     // conversation doesn't change: the message count reads no event of it again (issue #2518).
     // The unread counts never need them: no event counts.
-    let hidden_events = || Rc::clone(&self.feed_layout(response.id).hidden);
+    let hidden_events = || self.hidden_rows(response.id);
     let maybe_hidden_events: Option<HiddenEvents<'_>> =
       maybe_importer.map(|_| HiddenEvents::new(&hidden_events));
     let pass = EntryPass::new(
@@ -2598,11 +2598,31 @@ impl<S: LocalStore> CoreChatBackend<S> {
         .messages_at(conversation, slot)
         .map_err(CoreError::from),
     );
-    let row = candidates.iter().find(|candidate| {
-      candidate.is_feed_row()
-        && ui_message_id(candidate) == message
-        && !layout.hidden.contains(&candidate.client_message_id)
-    })?;
+    // Rows the store keeps out of its index: only events can be, read only when one is here.
+    let kept_out: HashSet<ClientMessageId> =
+      if layout.is_kept_by_store && candidates.iter().any(StoredMessage::is_event) {
+        self
+          .read(
+            self
+              .store
+              .import_hidden_rows(conversation)
+              .map_err(CoreError::from),
+          )
+          .into_iter()
+          .collect()
+      } else {
+        HashSet::new()
+      };
+    // The first in display order, as a whole read finds it: a line can sit at a message's place.
+    let row = candidates
+      .iter()
+      .filter(|candidate| {
+        candidate.is_feed_row()
+          && ui_message_id(candidate) == message
+          && !layout.hidden.contains(&candidate.client_message_id)
+          && !kept_out.contains(&candidate.client_message_id)
+      })
+      .min_by_key(|candidate| candidate.order())?;
     let ranks = self.read(
       self
         .store
@@ -2661,8 +2681,10 @@ impl<S: LocalStore> CoreChatBackend<S> {
     layout
   }
 
-  /// Reads what [`FeedLayout`] holds: only with an import account the events are read, the only
-  /// messages its additions can be.
+  /// Reads what [`FeedLayout`] holds. A store that keeps the import's additions out of its feed
+  /// index ([`LocalStore::feed_hides_imports`]) is the feed as shown: its length is all there is to
+  /// read. Otherwise, only with an import account, the events are read, the only messages its
+  /// additions can be.
   fn derive_layout(
     &self,
     conversation: ConversationId,
@@ -2672,9 +2694,17 @@ impl<S: LocalStore> CoreChatBackend<S> {
     #[cfg(test)]
     tests::FEED_LAYOUTS_DERIVED.with(|derived| derived.set(derived.get() + 1));
     let index_len = self.read(self.store.feed_len(conversation).map_err(CoreError::from));
+    let is_kept_by_store = self
+      .store
+      .feed_hides_imports(conversation, maybe_importer)
+      .unwrap_or_else(|error| {
+        // Laid out as before: right, only slower.
+        tracing::debug!(%error, "could not tell whether the store hides the import's additions");
+        false
+      });
     let mut hidden = Rc::default();
     let mut hidden_positions = Vec::new();
-    if maybe_importer.is_some() {
+    if maybe_importer.is_some() && !is_kept_by_store {
       let events = self.read(self.store.event_messages(conversation).map_err(CoreError::from));
       let mut additions = ImportAdditions::new(maybe_importer);
       let left_out: Vec<&StoredMessage> = events
@@ -2695,9 +2725,27 @@ impl<S: LocalStore> CoreChatBackend<S> {
       maybe_revision,
       maybe_importer,
       index_len,
+      is_kept_by_store,
       hidden,
       hidden_positions,
     }
+  }
+
+  /// The rows of a conversation's feed index the lists leave out, for the entry counts' pass over
+  /// all its messages ([`HiddenEvents`]): from the store's flag where it keeps them out of its
+  /// index (an index read, no record), else the layout's.
+  fn hidden_rows(&self, conversation: ConversationId) -> Rc<HashSet<ClientMessageId>> {
+    let layout = self.feed_layout(conversation);
+    if !layout.is_kept_by_store {
+      return Rc::clone(&layout.hidden);
+    }
+    let rows = self.read(
+      self
+        .store
+        .import_hidden_rows(conversation)
+        .map_err(CoreError::from),
+    );
+    Rc::new(rows.into_iter().collect())
   }
 
   /// How many rows of the feed sort at or before the server message `after`: where a hole after
@@ -5185,14 +5233,20 @@ struct FeedView {
 
 /// What paging a store's feed index ([`LocalStore::indexes_feed`]) takes besides the index (issue
 /// #155): which of its rows the lists leave out, the import account's additions
-/// ([`ImportAdditions`]). They depend on the verified policy, so the store can't leave them out
-/// itself. A list asks a position among the rows it shows; the index counts all of its own.
+/// ([`ImportAdditions`]). A store told the policy's import account leaves them out itself, kept on
+/// write ([`LocalStore::feed_hides_imports`], SQLCipher): then the layout is the index's length
+/// and nothing else. A store that doesn't (the sealed store until it goes, docs/unread-model.md
+/// §9), or a conversation it hasn't decided yet, is laid out from the conversation's events. A
+/// list asks a position among the rows it shows; the index counts all of its own.
 struct FeedLayout {
   /// As [`FeedView::maybe_revision`].
   maybe_revision: Option<u64>,
   maybe_importer: Option<UserId>,
   /// Rows of the store's feed index.
   index_len: usize,
+  /// The store keeps the import's additions out of its index ([`LocalStore::feed_hides_imports`]):
+  /// the index is the feed, and nothing below is derived.
+  is_kept_by_store: bool,
   /// The rows left out, by the message: shared with the entry counts ([`HiddenEvents`]).
   hidden: Rc<HashSet<ClientMessageId>>,
   /// Where they are among the index's rows, ascending.
@@ -6842,6 +6896,7 @@ mod tests {
     const IMPORTER: i64 = 9;
     const ADDED: i64 = 3;
     const OTHER: i64 = 4;
+    const LET_IN_FIRST: i64 = 6;
     const CONVERSATION: i64 = 10;
 
     #[cfg(feature = "sqlcipher")]
@@ -6852,6 +6907,139 @@ mod tests {
         let store = crate::store::SqlCipherStore::open_in_memory(&key).unwrap();
         pages_like_a_whole_read(store, maybe_importer);
       }
+    }
+
+    /// docs/unread-model.md §5 step 4: told the import account, SQLCipher keeps its additions out
+    /// of the feed on write, also when they arrive after the rows they hide (a backlog in reverse,
+    /// a gap repaired), and when the job decides rows written before; the feed is the store's
+    /// index then, and pages as a whole read does.
+    #[cfg(feature = "sqlcipher")]
+    #[test]
+    fn sqlcipher_keeps_the_import_s_additions_out_of_its_feed() {
+      for is_reversed in [false, true] {
+        for is_told_first in [true, false] {
+          let key = StaticKeySource::new(SymmetricKey::generate(&mut OsRng));
+          let indexed = with_policy(
+            crate::store::SqlCipherStore::open_in_memory(&key).unwrap(),
+            Some(IMPORTER),
+          );
+          if is_told_first {
+            indexed.store.set_import_account(Some(id(IMPORTER))).unwrap();
+          }
+          let mut messages = messages();
+          if is_reversed {
+            messages.reverse();
+          }
+          for message in &messages {
+            indexed.store.upsert_message(message).unwrap();
+          }
+          if !is_told_first {
+            assert!(
+              !indexed
+                .store
+                .feed_hides_imports(id(CONVERSATION), Some(id(IMPORTER)))
+                .unwrap()
+            );
+            indexed.store.set_import_account(Some(id(IMPORTER))).unwrap();
+            assert_eq!(
+              indexed.store.next_import_undecided().unwrap(),
+              Some(id(CONVERSATION))
+            );
+            indexed.store.decide_import_rows(id(CONVERSATION)).unwrap();
+            assert_eq!(indexed.store.next_import_undecided().unwrap(), None);
+          }
+          assert!(
+            indexed
+              .store
+              .feed_hides_imports(id(CONVERSATION), Some(id(IMPORTER)))
+              .unwrap(),
+            "reversed {is_reversed}, told first {is_told_first}"
+          );
+          let whole = with_policy(MemoryStore::new(), Some(IMPORTER));
+          fill(&whole.store);
+          assert_pages_alike(&indexed, &whole);
+        }
+      }
+    }
+
+    /// Review of #2622: the verified policy's account goes to the store with the state's write, so
+    /// a change (the import done: none; another account) pages like a whole read at once, before
+    /// any tick of the job; telling the same account again forgets nothing.
+    #[cfg(feature = "sqlcipher")]
+    #[test]
+    fn a_policy_change_lays_the_feed_out_for_the_new_account_at_once() {
+      let key = StaticKeySource::new(SymmetricKey::generate(&mut OsRng));
+      let store = crate::store::TrackedStore::with_message_cache(
+        crate::store::SqlCipherStore::open_in_memory(&key).unwrap(),
+        1 << 20,
+      );
+      let indexed = CoreChatBackend::new(store, id(1), Box::new(ManualClock::new(0)));
+      let tell = |maybe_importer: Option<i64>| {
+        let mut state = WorkspaceState::default();
+        state.policy.import.maybe_importer = maybe_importer.map(id);
+        crate::client::store_workspace(&indexed.store, &state).unwrap();
+      };
+      tell(Some(IMPORTER));
+      fill(&indexed.store);
+      let conversation = id(CONVERSATION);
+      assert!(
+        indexed
+          .store
+          .feed_hides_imports(conversation, Some(id(IMPORTER)))
+          .unwrap()
+      );
+
+      let revision = indexed.store.message_revision(conversation);
+      tell(Some(IMPORTER));
+      assert_eq!(
+        indexed.store.message_revision(conversation),
+        revision,
+        "the same account"
+      );
+
+      for maybe_next in [None, Some(OTHER), Some(IMPORTER)] {
+        tell(maybe_next);
+        assert_ne!(indexed.store.message_revision(conversation), revision);
+        let whole = with_policy(MemoryStore::new(), maybe_next);
+        fill(&whole.store);
+        assert_pages_alike(&indexed, &whole);
+      }
+    }
+
+    /// Another import account shows the rows the first one hid until the store decided them for
+    /// the new one; no account hides none.
+    #[cfg(feature = "sqlcipher")]
+    #[test]
+    fn another_import_account_decides_the_rows_again() {
+      let key = StaticKeySource::new(SymmetricKey::generate(&mut OsRng));
+      let store = crate::store::SqlCipherStore::open_in_memory(&key).unwrap();
+      store.set_import_account(Some(id(IMPORTER))).unwrap();
+      fill(&store);
+      let conversation = id(CONVERSATION);
+      let hidden_by_importer = store.feed_len(conversation).unwrap();
+      let all_rows = MemoryStore::new();
+      fill(&all_rows);
+      let all = all_rows.feed_len(conversation).unwrap();
+      assert!(hidden_by_importer < all);
+
+      store.set_import_account(None).unwrap();
+      assert_eq!(store.feed_len(conversation).unwrap(), all);
+      assert!(store.feed_hides_imports(conversation, None).unwrap());
+      assert!(store.import_hidden_rows(conversation).unwrap().is_empty());
+
+      store.set_import_account(Some(id(IMPORTER))).unwrap();
+      assert_eq!(store.feed_len(conversation).unwrap(), all, "until decided");
+      assert!(
+        !store
+          .feed_hides_imports(conversation, Some(id(IMPORTER)))
+          .unwrap()
+      );
+      store.decide_import_rows(conversation).unwrap();
+      assert_eq!(store.feed_len(conversation).unwrap(), hidden_by_importer);
+      assert_eq!(
+        store.import_hidden_rows(conversation).unwrap().len(),
+        all - hidden_by_importer
+      );
     }
 
     #[cfg(feature = "sealed-sqlite")]
@@ -7062,13 +7250,59 @@ mod tests {
       assert_eq!(derived() - before, 1);
     }
 
+    /// Issue #2518: on SQLCipher told the import account, a preview is the store's read of its
+    /// rows: no event of the conversation is decoded to lay the feed out.
+    #[cfg(feature = "sqlcipher")]
+    #[test]
+    fn sqlcipher_previews_decode_only_the_rows_they_show() {
+      const CONVERSATIONS: i64 = 20;
+      const PREVIEW_ROWS: usize = 8;
+      let key = StaticKeySource::new(SymmetricKey::generate(&mut OsRng));
+      let store = crate::store::SqlCipherStore::open_in_memory(&key).unwrap();
+      store.set_import_account(Some(id(IMPORTER))).unwrap();
+      let backend = with_policy(store, Some(IMPORTER));
+      let conversations: Vec<ConversationId> = (0..CONVERSATIONS).map(|n| id(1_000 + n)).collect();
+      for conversation in &conversations {
+        for n in 0..12u8 {
+          let mut message = text(n + 1, Some(1_000 + i64::from(n)), 1_000 + i64::from(n), None);
+          message.conversation_id = *conversation;
+          if n % 3 == 0 {
+            message.sender_user_id = id(IMPORTER);
+            message.content = MessageContent::Event {
+              event: ConversationEvent::MemberAdded {
+                user: id(100 + i64::from(n)),
+                history: teamcraft_proto::HistoryPolicy::Full,
+              },
+            };
+          }
+          backend.store.upsert_message(&message).unwrap();
+        }
+      }
+      let before = crate::store::decoded_rows();
+      for conversation in &conversations {
+        let tail = backend.feed_tail(*conversation, None, PREVIEW_ROWS);
+        assert_eq!(tail.messages.len(), PREVIEW_ROWS);
+        // Twelve rows, four of them the import's additions.
+        assert!(!tail.has_older);
+        assert!(tail.messages.iter().all(|message| message.author != id(IMPORTER)));
+      }
+      assert_eq!(
+        crate::store::decoded_rows() - before,
+        CONVERSATIONS.unsigned_abs() * PREVIEW_ROWS as u64
+      );
+    }
+
     fn pages_like_a_whole_read<S: LocalStore>(store: S, maybe_importer: Option<i64>) {
       let whole = with_policy(MemoryStore::new(), maybe_importer);
       let indexed = with_policy(store, maybe_importer);
-      assert!(indexed.store.indexes_feed());
-      assert!(!whole.store.indexes_feed());
       fill(&whole.store);
       fill(&indexed.store);
+      assert_pages_alike(&indexed, &whole);
+    }
+
+    fn assert_pages_alike<S: LocalStore>(indexed: &CoreChatBackend<S>, whole: &CoreChatBackend<MemoryStore>) {
+      assert!(indexed.store.indexes_feed());
+      assert!(!whole.store.indexes_feed());
       let conversation = id(CONVERSATION);
 
       let count = whole.message_count(conversation);
@@ -7161,9 +7395,16 @@ mod tests {
       backend
     }
 
-    /// Rows with reactions and replies, the import account's additions among them, some deleted,
-    /// a line at a message's place and two messages not sent yet.
     fn fill(store: &impl LocalStore) {
+      for message in &messages() {
+        store.upsert_message(message).unwrap();
+      }
+    }
+
+    /// Rows with reactions and replies, the import account's additions among them (one after a
+    /// member let that person in, #2497), some deleted, a line at a message's place and two
+    /// messages not sent yet.
+    fn messages() -> Vec<StoredMessage> {
       let added = |client: u8, sender: i64, server: i64, user: i64| {
         let mut line = text(client, Some(server), server, None);
         line.sender_user_id = id(sender);
@@ -7185,9 +7426,14 @@ mod tests {
       };
       let mut messages = vec![
         joined(1, IMPORTER, 1_000),
+        // A member lets somebody in before the import account adds them: shown; their joining
+        // after the addition is not.
+        added(6, OTHER, 1_005, LET_IN_FIRST),
         added(2, IMPORTER, 1_010, ADDED),
+        added(7, IMPORTER, 1_015, LET_IN_FIRST),
         added(3, OTHER, 1_020, ADDED),
         joined(4, ADDED, 1_030),
+        joined(8, LET_IN_FIRST, 1_035),
         joined(5, OTHER, 1_040),
       ];
       for n in 0..40u8 {
@@ -7234,9 +7480,7 @@ mod tests {
       messages.push(line);
       messages.push(text(72, None, 3_000, None));
       messages.push(text(73, None, 3_100, None));
-      for message in &messages {
-        store.upsert_message(message).unwrap();
-      }
+      messages
     }
 
     fn text(

@@ -86,12 +86,13 @@ mod sqlcipher {
   use super::*;
 
   /// Today's decodes on the SQLCipher store, measured at release 1.0.50 on [`Shape::TEST`]. Later
-  /// steps lower these bounds.
+  /// steps lower these bounds. Step 4 keeps the import's additions out of the feed on write: no
+  /// event is decoded to lay a feed out, so the previews decode the rows they show (300 × 8).
   const TODAY: Decoded = Decoded {
-    chat_list_first: 1_805,
+    chat_list_first: 1_548,
     chat_list_next: 0,
-    chat_previews: 2_900,
-    snapshot: 6_272,
+    chat_previews: 2_400,
+    snapshot: 5_970,
     first_unread: 256,
     // Step 2 (#2606): mark read takes the newest row from the feed index, decoding none.
     mark_read: 0,

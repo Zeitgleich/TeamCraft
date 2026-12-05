@@ -38,6 +38,7 @@ use super::{
   LocalStore, MessageEdge, MessageFilter, MessageOrder, MessageSlot, ReadThrough, RowClassifier, RowFlags,
   StoreError, StoredMessage, Table, UnreadStart, UnreadTally, UserLink, WriteTally,
 };
+use crate::imported::{ImportAdditions, ImportRole};
 use crate::timing::Mark;
 
 /// The layout steps of this store, in order ([`run_migrations`]). Released 1.0 databases carry
@@ -87,6 +88,12 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
   Migration {
     version: 9,
     kind: MigrationKind::Layout(migrate_to_v9),
+  },
+  // Whether the import account's additions hide a row, kept on write (docs/unread-model.md §5
+  // step 4), decided later for the account the core names.
+  Migration {
+    version: 10,
+    kind: MigrationKind::Layout(migrate_to_v10),
   },
 ];
 /// How a message record spells the media type of a picture or a video (`AttachmentRef`, compact JSON):
@@ -178,6 +185,9 @@ const CONVERSATION_SUMMARY_V8: &str = "
   INSERT INTO conversation_summary (conversation_id, feed_len)
     SELECT conversation_id, count(*) FROM messages WHERE is_feed_row = 1 GROUP BY conversation_id;
 ";
+/// Prepared statements a connection keeps: more than the store's distinct ones, so a write's
+/// statements aren't parsed again because reads pushed them out (rusqlite keeps 16).
+const STATEMENT_CACHE: usize = 64;
 /// How long a statement waits for another connection's lock: the log purge's truncation, or a
 /// group of writes of another process (the iOS notification extension).
 const BUSY_TIMEOUT: Duration = Duration::from_secs(1);
@@ -212,6 +222,31 @@ const ROW_FLAGS_V9: &str = "
     revision INTEGER NOT NULL,
     classified_from INTEGER NOT NULL
   );
+";
+/// Whether the import account's additions hide a row (`crate::imported::ImportRole`, issue #2518),
+/// kept on write so the feed's columns are the feed as the lists show it and nothing reads a
+/// conversation's events to lay it out. `hidden_by_import` marks a row of the feed
+/// ([`StoredMessage::is_feed_row`]) the additions hide: its `is_feed_row` is 0, so the feed's
+/// index, its length and its ranks leave it out. `import_person` is the person a row of the import
+/// account adds (`is_import_addition`), or the person a row lets in or says joined: hidden after
+/// the first row that adds them, in display order (#2497). A row is never both (an addition is a
+/// quiet line), so one column and one partial index serve both: a write re-decides one person's
+/// rows through it, not the conversation. Hidden rows are events, found through `messages_events`.
+/// `import_account` names the account the rows were decided for (no row: not told yet, nothing
+/// hidden); `import_undecided` lists the conversations whose events wait for the core's job to
+/// decide them for it ([`LocalStore::decide_import_rows`]).
+const IMPORT_FLAGS_V10: &str = "
+  ALTER TABLE messages ADD COLUMN hidden_by_import INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE messages ADD COLUMN import_person INTEGER;
+  ALTER TABLE messages ADD COLUMN is_import_addition INTEGER NOT NULL DEFAULT 0;
+  CREATE INDEX messages_import_people
+    ON messages (conversation_id, import_person, is_import_addition, sort_group, sort_value, client_message_id)
+    WHERE import_person IS NOT NULL;
+  CREATE TABLE import_account (
+    id INTEGER PRIMARY KEY CHECK (id = 0),
+    importer INTEGER
+  );
+  CREATE TABLE import_undecided (conversation_id INTEGER PRIMARY KEY);
 ";
 /// The feed's display order, ties broken as [`super::MessageOrder`] does.
 const FEED_ORDER: &str = "ORDER BY sort_group, sort_value, client_message_id";
@@ -282,6 +317,40 @@ struct FeedColumns {
   is_pinned: bool,
   /// The poster of a post ([`USER_INDEXES_V7`]).
   maybe_poster: Option<i64>,
+}
+
+/// A row's place in the display order as SQL compares it: group, value, client message ID.
+type RowKey = (i64, i64, Vec<u8>);
+
+/// What a write replaces ([`note_feed_change`]).
+#[derive(Clone, Copy, Debug, Default)]
+struct EarlierRow {
+  /// It is a row of the feed's index (shown).
+  was_feed_row: bool,
+  /// The person it adds as the import account ([`IMPORT_FLAGS_V10`]).
+  maybe_adds: Option<i64>,
+}
+
+/// For which import account the store decided its rows ([`IMPORT_FLAGS_V10`]), and whether a
+/// conversation's are decided for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ImportState {
+  /// The core hasn't named the account yet: nothing is hidden.
+  Untold,
+  Told {
+    maybe_importer: Option<UserId>,
+    /// The conversation's rows are decided for it: a write keeps them so.
+    is_decided: bool,
+  },
+}
+
+/// The import flags of a row ([`IMPORT_FLAGS_V10`]) as a write sets them: its own part of the rule.
+/// The rows that let somebody in are decided after the write, by where that person's first
+/// addition is ([`redecide_subject_rows`]).
+struct ImportColumns {
+  is_hidden: bool,
+  maybe_adds: Option<i64>,
+  maybe_subject: Option<i64>,
 }
 
 /// The connection and the group of writes or reads open on it: one lock, so a write and the group
@@ -451,6 +520,7 @@ impl SqlCipherStore {
         "{LOG_PRAGMAS} PRAGMA secure_delete = ON; PRAGMA cache_size = -{cache_kib};"
       ))
       .map_err(database_error)?;
+    connection.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
     connection.busy_timeout(BUSY_TIMEOUT).map_err(database_error)
   }
 
@@ -1032,23 +1102,37 @@ impl LocalStore for SqlCipherStore {
       connection
         .prepare_cached("DELETE FROM classified_feeds WHERE conversation_id = ?1 AND revision != ?2")?
         .execute(params![message.conversation_id.snowflake().get(), classified_by])?;
-      let was_feed_row = note_feed_change(
-        connection,
-        message.conversation_id,
-        message.client_message_id,
-        Some(message),
-      )?;
+      let conversation = message.conversation_id;
+      let earlier = note_feed_change(connection, conversation, message.client_message_id, Some(message))?;
+      // Only events can be the import's additions or what they hide (`ImportRole`): other rows
+      // need no lookup, unless the row they replace was an addition.
+      let state = if feed.is_event || earlier.maybe_adds.is_some() {
+        ImportState::of(connection, conversation)?
+      } else {
+        ImportState::Untold
+      };
+      let mut import = ImportColumns::of(message, feed.is_feed_row, state);
+      // A row that lets somebody in: hidden after the import account's first addition of them.
+      if state.is_decided()
+        && let Some(person) = import.maybe_subject
+        && let Some(first) = first_addition(connection, conversation, person)?
+      {
+        import.is_hidden = first < (i64::from(sort_group), sort_value, message.client_message_id.as_bytes().to_vec());
+      }
+      let is_shown = feed.is_feed_row && !import.is_hidden;
       add_feed_len(
         connection,
-        message.conversation_id,
-        i64::from(feed.is_feed_row) - i64::from(was_feed_row),
+        conversation,
+        i64::from(is_shown) - i64::from(earlier.was_feed_row),
       )?;
-      connection.execute(
+      // Cached: parsing this statement anew cost more than writing the row (a profile of
+      // `store_bench`'s writes).
+      connection.prepare_cached(
         "INSERT INTO messages
            (conversation_id, client_message_id, sort_group, sort_value, thread_id, is_hidden, in_channel, record,
             is_feed_row, is_event, reaction_target, is_reply, is_pinned, poster_id, counts, mentions_me,
-            classified_by)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+            classified_by, hidden_by_import, import_person, is_import_addition)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
          ON CONFLICT (conversation_id, client_message_id) DO UPDATE SET
            sort_group = excluded.sort_group, sort_value = excluded.sort_value,
            thread_id = excluded.thread_id, is_hidden = excluded.is_hidden,
@@ -1057,9 +1141,11 @@ impl LocalStore for SqlCipherStore {
            reaction_target = excluded.reaction_target, is_reply = excluded.is_reply,
            is_pinned = excluded.is_pinned, poster_id = excluded.poster_id,
            counts = excluded.counts, mentions_me = excluded.mentions_me,
-           classified_by = excluded.classified_by",
-        params![
-          message.conversation_id.snowflake().get(),
+           classified_by = excluded.classified_by, hidden_by_import = excluded.hidden_by_import,
+           import_person = excluded.import_person, is_import_addition = excluded.is_import_addition",
+      )?
+      .execute(params![
+          conversation.snowflake().get(),
           message.client_message_id.as_bytes().as_slice(),
           sort_group,
           sort_value,
@@ -1067,7 +1153,7 @@ impl LocalStore for SqlCipherStore {
           message.is_hidden(),
           message.is_also_in_channel(),
           record,
-          feed.is_feed_row,
+          is_shown,
           feed.is_event,
           feed.maybe_reaction_target.as_ref().map(<[u8; 16]>::as_slice),
           feed.is_reply,
@@ -1076,8 +1162,19 @@ impl LocalStore for SqlCipherStore {
           flags.counts,
           flags.mentions_me,
           classified_by,
-        ],
-      )?;
+          import.is_hidden,
+          import.maybe_person(),
+          import.maybe_adds.is_some(),
+        ])?;
+      // The rows of the people this row adds, or added before: hidden or shown again by where the
+      // import account's first addition of them is now (#2497), also when it arrives after them
+      // (a backlog, a gap repaired).
+      if state.is_decided() {
+        let maybe_before = earlier.maybe_adds.filter(|person| Some(*person) != import.maybe_adds);
+        for person in [maybe_before, import.maybe_adds].into_iter().flatten() {
+          redecide_subject_rows(connection, conversation, person)?;
+        }
+      }
       write_mentions(connection, message)
     })
   }
@@ -1551,6 +1648,167 @@ impl LocalStore for SqlCipherStore {
     first_flagged(connection, conversation, lowest.max(decided_from))
   }
 
+  /// Another account than the rows were decided for: the rows it hid show again, in one statement
+  /// through their index, and every conversation with events waits for the job, which decides it
+  /// for the new account ([`LocalStore::decide_import_rows`]). Meanwhile its feed is the feed of
+  /// all rows, which the core lays out as before. A connection that only reads leaves it to the
+  /// writer.
+  fn set_import_account(&self, maybe_importer: Option<UserId>) -> Result<bool, StoreError> {
+    if self.is_reader {
+      return Ok(false);
+    }
+    let raw = maybe_importer.map(|importer| importer.snowflake().get());
+    let is_same = {
+      let inner = self.lock();
+      let maybe_told: Option<Option<i64>> = inner
+        .connection
+        .prepare_cached("SELECT importer FROM import_account WHERE id = 0")
+        .and_then(|mut statement| statement.query_row([], |row| row.get(0)).optional())
+        .map_err(database_error)?;
+      maybe_told == Some(raw)
+    };
+    if is_same {
+      return Ok(false);
+    }
+    self.write(|connection| {
+      let shown_again: Vec<(i64, i64)> = connection
+        .prepare(
+          "SELECT conversation_id, count(*) FROM messages WHERE is_event = 1 AND hidden_by_import = 1
+           GROUP BY conversation_id",
+        )?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+      for (conversation, rows) in shown_again {
+        if let Some(conversation) = conversation_of(conversation) {
+          add_feed_len(connection, conversation, rows)?;
+          bump_feed_version(connection, conversation, FeedChange::Reshaped)?;
+        }
+      }
+      connection.execute_batch(
+        "UPDATE messages SET is_feed_row = 1, hidden_by_import = 0 WHERE is_event = 1 AND hidden_by_import = 1;
+         UPDATE messages SET import_person = NULL, is_import_addition = 0 WHERE import_person IS NOT NULL;
+         DELETE FROM import_undecided;",
+      )?;
+      connection.execute(
+        "INSERT INTO import_account (id, importer) VALUES (0, ?1)
+         ON CONFLICT (id) DO UPDATE SET importer = excluded.importer",
+        params![raw],
+      )?;
+      // Without an account nothing is hidden: every conversation is decided as it is.
+      if raw.is_none() {
+        return Ok(0);
+      }
+      connection.execute(
+        "INSERT INTO import_undecided (conversation_id) SELECT DISTINCT conversation_id FROM messages
+         WHERE is_event = 1",
+        [],
+      )
+    })?;
+    Ok(true)
+  }
+
+  /// The highest conversation ID first; the order matters little, each is decided once.
+  fn next_import_undecided(&self) -> Result<Option<ConversationId>, StoreError> {
+    let maybe_raw: Option<i64> = self
+      .lock()
+      .connection
+      .prepare_cached("SELECT conversation_id FROM import_undecided ORDER BY conversation_id DESC LIMIT 1")
+      .and_then(|mut statement| statement.query_row([], |row| row.get(0)).optional())
+      .map_err(database_error)?;
+    Ok(maybe_raw.and_then(conversation_of))
+  }
+
+  /// Decodes the conversation's events in display order (`messages_events`) and decides each
+  /// through [`ImportAdditions::shows`], the pass every other store lays the feed out with; the
+  /// feed's length and version follow in the same transaction. A record that doesn't decode keeps
+  /// its columns, as for the feed's columns.
+  fn decide_import_rows(&self, conversation: ConversationId) -> Result<(), StoreError> {
+    if self.is_reader {
+      return Ok(());
+    }
+    self.write(|connection| {
+      let state = ImportState::of(connection, conversation)?;
+      let ImportState::Told { maybe_importer, .. } = state else {
+        return Ok(0);
+      };
+      let rows: Vec<(i64, Vec<u8>, bool, bool)> = connection
+        .prepare_cached(&format!(
+          "SELECT rowid, record, is_feed_row, hidden_by_import FROM messages
+           WHERE conversation_id = ?1 AND is_event = 1 {FEED_ORDER}"
+        ))?
+        .query_map(params![conversation.snowflake().get()], |row| {
+          Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+      let mut update = connection.prepare_cached(
+        "UPDATE messages SET is_feed_row = ?2, hidden_by_import = ?3, import_person = ?4, is_import_addition = ?5
+         WHERE rowid = ?1",
+      )?;
+      let mut additions = ImportAdditions::new(maybe_importer);
+      let mut delta = 0i64;
+      let mut is_changed = false;
+      for (rowid, record, was_shown, was_hidden) in rows {
+        let Ok(message) = decode_message(&record) else {
+          continue;
+        };
+        let is_feed_row = message.is_feed_row();
+        let columns = ImportColumns::of(&message, is_feed_row, state);
+        let is_hidden = is_feed_row && !additions.shows(&message);
+        let is_shown = is_feed_row && !is_hidden;
+        update.execute(params![
+          rowid,
+          is_shown,
+          is_hidden,
+          columns.maybe_person(),
+          columns.maybe_adds.is_some()
+        ])?;
+        delta += i64::from(is_shown) - i64::from(was_shown);
+        is_changed |= is_hidden != was_hidden;
+      }
+      add_feed_len(connection, conversation, delta)?;
+      if is_changed {
+        bump_feed_version(connection, conversation, FeedChange::Reshaped)?;
+      }
+      connection.execute(
+        "DELETE FROM import_undecided WHERE conversation_id = ?1",
+        params![conversation.snowflake().get()],
+      )
+    })
+  }
+
+  /// Two lookups: the account, and whether the conversation waits for the job.
+  fn feed_hides_imports(
+    &self,
+    conversation: ConversationId,
+    maybe_importer: Option<UserId>,
+  ) -> Result<bool, StoreError> {
+    let state = ImportState::of(&self.lock().connection, conversation).map_err(database_error)?;
+    Ok(state.is_decided() && state.maybe_importer() == maybe_importer)
+  }
+
+  /// The events' index (`messages_events`), the flag beside: IDs alone, no record decoded.
+  fn import_hidden_rows(&self, conversation: ConversationId) -> Result<Vec<ClientMessageId>, StoreError> {
+    let inner = self.lock();
+    let ids: Vec<Vec<u8>> = inner
+      .connection
+      .prepare_cached(
+        "SELECT client_message_id FROM messages WHERE conversation_id = ?1 AND is_event = 1 AND hidden_by_import = 1",
+      )
+      .and_then(|mut statement| {
+        statement
+          .query_map(params![conversation.snowflake().get()], |row| row.get(0))?
+          .collect()
+      })
+      .map_err(database_error)?;
+    Ok(
+      ids
+        .into_iter()
+        .filter_map(|id| <[u8; 16]>::try_from(id).ok())
+        .map(ClientMessageId::from_bytes)
+        .collect(),
+    )
+  }
+
   /// One lookup: the length is kept on write ([`CONVERSATION_SUMMARY_V8`]).
   fn feed_len(&self, conversation: ConversationId) -> Result<usize, StoreError> {
     stored_feed_len(&self.lock().connection, conversation)
@@ -1826,6 +2084,11 @@ impl LocalStore for SqlCipherStore {
         params![conversation.snowflake().get()],
       )?;
       forget_classified(connection, conversation)?;
+      // No events left to decide.
+      connection.execute(
+        "DELETE FROM import_undecided WHERE conversation_id = ?1",
+        params![conversation.snowflake().get()],
+      )?;
       connection.execute(
         "DELETE FROM messages WHERE conversation_id = ?1",
         params![conversation.snowflake().get()],
@@ -1839,8 +2102,8 @@ impl LocalStore for SqlCipherStore {
     client_message_id: ClientMessageId,
   ) -> Result<(), StoreError> {
     self.write(|connection| {
-      let was_feed_row = note_feed_change(connection, conversation, client_message_id, None)?;
-      add_feed_len(connection, conversation, -i64::from(was_feed_row))?;
+      let earlier = note_feed_change(connection, conversation, client_message_id, None)?;
+      add_feed_len(connection, conversation, -i64::from(earlier.was_feed_row))?;
       connection.execute(
         "DELETE FROM message_mentions WHERE conversation_id = ?1 AND client_message_id = ?2",
         params![
@@ -1848,13 +2111,20 @@ impl LocalStore for SqlCipherStore {
           client_message_id.as_bytes().as_slice()
         ],
       )?;
-      connection.execute(
+      let deleted = connection.execute(
         "DELETE FROM messages WHERE conversation_id = ?1 AND client_message_id = ?2",
         params![
           conversation.snowflake().get(),
           client_message_id.as_bytes().as_slice()
         ],
-      )
+      )?;
+      // The rows its addition hid show again, unless an earlier addition hides them.
+      if let Some(person) = earlier.maybe_adds
+        && ImportState::of(connection, conversation)?.is_decided()
+      {
+        redecide_subject_rows(connection, conversation, person)?;
+      }
+      Ok(deleted)
     })
   }
 
@@ -2352,6 +2622,14 @@ fn migrate_to_v9(connection: &Connection) -> Result<(), StoreError> {
   connection.execute_batch(ROW_FLAGS_V9).map_err(database_error)
 }
 
+/// Version 10: the import flags, their indexes and tables, all empty: the store is told the import
+/// account when the client opens, and the core's job then decides the conversations with events
+/// (`crate::row_flags::RowFlagsJob`); until then their feeds are laid out as before.
+fn migrate_to_v10(connection: &Connection) -> Result<(), StoreError> {
+  let _step = crate::timing::step("sqlite_migrate");
+  connection.execute_batch(IMPORT_FLAGS_V10).map_err(database_error)
+}
+
 fn migrate_to_v5(connection: &Connection) -> Result<(), StoreError> {
   let _step = crate::timing::step("sqlite_migrate");
   connection.execute_batch(FEED_VERSIONS_V5).map_err(database_error)
@@ -2424,29 +2702,30 @@ fn migrate_to_v7(connection: &Connection) -> Result<(), StoreError> {
 }
 
 /// Counts what replacing the stored message with `maybe_new` (`None`: removing it) changes of the
-/// feed, and says whether the stored message is a row of the feed's index now (`false` when there
-/// is none): what the write changes of the feed's length. A record that doesn't decode counts as a
-/// change, whatever it was.
+/// feed, and says what the stored message is to it now ([`EarlierRow`]; the default when there is
+/// none): what the write changes of the feed's length, and whose rows its addition decided. A
+/// record that doesn't decode counts as a change, whatever it was.
 fn note_feed_change(
   connection: &Connection,
   conversation: ConversationId,
   client_message_id: ClientMessageId,
   maybe_new: Option<&StoredMessage>,
-) -> rusqlite::Result<bool> {
-  let maybe_earlier: Option<(Vec<u8>, bool)> = connection
+) -> rusqlite::Result<EarlierRow> {
+  let maybe_earlier: Option<(Vec<u8>, bool, Option<i64>)> = connection
     .prepare_cached(
-      "SELECT record, is_feed_row FROM messages WHERE conversation_id = ?1 AND client_message_id = ?2",
+      "SELECT record, is_feed_row, CASE WHEN is_import_addition = 1 THEN import_person END FROM messages
+       WHERE conversation_id = ?1 AND client_message_id = ?2",
     )?
     .query_row(
       params![
         conversation.snowflake().get(),
         client_message_id.as_bytes().as_slice()
       ],
-      |row| Ok((row.get(0)?, row.get(1)?)),
+      |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )
     .optional()?;
-  let Some((record, was_feed_row)) = maybe_earlier else {
-    return Ok(false);
+  let Some((record, was_feed_row, maybe_adds)) = maybe_earlier else {
+    return Ok(EarlierRow::default());
   };
   let maybe_change = match decode_message(&record) {
     Ok(earlier) => FeedChange::of(&earlier, maybe_new),
@@ -2455,7 +2734,67 @@ fn note_feed_change(
   if let Some(change) = maybe_change {
     bump_feed_version(connection, conversation, change)?;
   }
-  Ok(was_feed_row)
+  Ok(EarlierRow {
+    was_feed_row,
+    maybe_adds,
+  })
+}
+
+/// Where the import account's first addition of `person` is in `conversation`'s display order, as
+/// (group, value, client message ID): one row of `messages_import_people`.
+fn first_addition(
+  connection: &Connection,
+  conversation: ConversationId,
+  person: i64,
+) -> rusqlite::Result<Option<RowKey>> {
+  connection
+    .prepare_cached(&format!(
+      "SELECT sort_group, sort_value, client_message_id FROM messages
+       WHERE conversation_id = ?1 AND import_person = ?2 AND is_import_addition = 1 {FEED_ORDER} LIMIT 1"
+    ))?
+    .query_row(params![conversation.snowflake().get(), person], |row| {
+      Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+    })
+    .optional()
+}
+
+/// Hides or shows `person`'s rows of `conversation` that let them in or say they joined
+/// (`import_person`, no addition): hidden after the import account's first addition of them in display order
+/// (`crate::imported::ImportAdditions`), shown before it or without one. Reads that person's rows
+/// alone, through their indexes; moves the feed's length with them.
+fn redecide_subject_rows(
+  connection: &Connection,
+  conversation: ConversationId,
+  person: i64,
+) -> rusqlite::Result<()> {
+  let maybe_first = first_addition(connection, conversation, person)?;
+  let rows: Vec<(i64, RowKey, bool)> = connection
+    .prepare_cached(
+      "SELECT rowid, sort_group, sort_value, client_message_id, hidden_by_import FROM messages
+       WHERE conversation_id = ?1 AND import_person = ?2 AND is_import_addition = 0",
+    )?
+    .query_map(params![conversation.snowflake().get(), person], |row| {
+      Ok((row.get(0)?, (row.get(1)?, row.get(2)?, row.get(3)?), row.get(4)?))
+    })?
+    .collect::<rusqlite::Result<_>>()?;
+  let mut update = connection
+    .prepare_cached("UPDATE messages SET hidden_by_import = ?2, is_feed_row = ?3 WHERE rowid = ?1")?;
+  let mut delta = 0i64;
+  let mut is_changed = false;
+  for (rowid, order, was_hidden) in rows {
+    // Such a row is a feed row that is no quiet line: shown unless hidden here.
+    let is_hidden = maybe_first.as_ref().is_some_and(|first| *first < order);
+    if is_hidden != was_hidden {
+      update.execute(params![rowid, is_hidden, !is_hidden])?;
+      delta += if is_hidden { -1 } else { 1 };
+      is_changed = true;
+    }
+  }
+  if is_changed {
+    add_feed_len(connection, conversation, delta)?;
+    bump_feed_version(connection, conversation, FeedChange::Reshaped)?;
+  }
+  Ok(())
 }
 
 /// Moves `conversation`'s kept feed length by `delta` (nothing for 0), in the write's transaction.
@@ -2546,12 +2885,13 @@ fn bump_feed_version(
     FeedChange::Reshaped => (1, 0),
     FeedChange::Edited => (0, 1),
   };
-  connection.execute(
-    "INSERT INTO feed_versions (conversation_id, reshaped, edited) VALUES (?1, ?2, ?3)
-     ON CONFLICT (conversation_id) DO UPDATE SET
-       reshaped = reshaped + excluded.reshaped, edited = edited + excluded.edited",
-    params![conversation.snowflake().get(), reshaped, edited],
-  )?;
+  connection
+    .prepare_cached(
+      "INSERT INTO feed_versions (conversation_id, reshaped, edited) VALUES (?1, ?2, ?3)
+       ON CONFLICT (conversation_id) DO UPDATE SET
+         reshaped = reshaped + excluded.reshaped, edited = edited + excluded.edited",
+    )?
+    .execute(params![conversation.snowflake().get(), reshaped, edited])?;
   Ok(())
 }
 
@@ -2613,6 +2953,68 @@ impl FeedColumns {
         .then(|| message.sender_user_id.snowflake().get()),
     }
   }
+}
+
+impl ImportState {
+  /// One lookup of the account and the conversation.
+  fn of(connection: &Connection, conversation: ConversationId) -> rusqlite::Result<Self> {
+    let maybe_told: Option<(Option<i64>, bool)> = connection
+      .prepare_cached(
+        "SELECT importer, EXISTS (SELECT 1 FROM import_undecided WHERE conversation_id = ?1)
+         FROM import_account WHERE id = 0",
+      )?
+      .query_row(params![conversation.snowflake().get()], |row| {
+        Ok((row.get(0)?, row.get(1)?))
+      })
+      .optional()?;
+    Ok(match maybe_told {
+      None => Self::Untold,
+      Some((maybe_raw, is_undecided)) => Self::Told {
+        maybe_importer: maybe_raw.and_then(user_of),
+        is_decided: !is_undecided,
+      },
+    })
+  }
+
+  fn maybe_importer(self) -> Option<UserId> {
+    match self {
+      Self::Untold => None,
+      Self::Told { maybe_importer, .. } => maybe_importer,
+    }
+  }
+
+  fn is_decided(self) -> bool {
+    matches!(self, Self::Told { is_decided: true, .. })
+  }
+}
+
+impl ImportColumns {
+  /// `message`'s flags, a row of the feed or not (`is_feed_row`): the additions decide feed rows
+  /// only, as a pass in display order does. A quiet line is hidden once its conversation is
+  /// decided; until then nothing is, and the job decides it whole.
+  fn of(message: &StoredMessage, is_feed_row: bool, state: ImportState) -> Self {
+    let role = if is_feed_row {
+      ImportRole::of(message, state.maybe_importer())
+    } else {
+      ImportRole::default()
+    };
+    Self {
+      is_hidden: state.is_decided() && role.is_quiet,
+      maybe_adds: role.maybe_adds.map(|user| user.snowflake().get()),
+      maybe_subject: role.maybe_subject.map(|user| user.snowflake().get()),
+    }
+  }
+
+  /// The person of `import_person`: whom the row adds, or else whom it lets in (never both).
+  fn maybe_person(&self) -> Option<i64> {
+    self.maybe_adds.or(self.maybe_subject)
+  }
+}
+
+fn user_of(raw: i64) -> Option<UserId> {
+  teamcraft_proto::Snowflake::new(raw)
+    .ok()
+    .map(UserId::from_snowflake)
 }
 
 /// `?2, ?3, …` for `count` values after the conversation.

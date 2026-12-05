@@ -218,6 +218,9 @@ impl<S: FixtureStore> LargeWorkspace<S> {
     let mut state = WorkspaceState::default();
     state.policy.import.maybe_importer = Some(self.importer);
     records::put_json(store, Table::Workspace, WORKSPACE_KEY, &state).unwrap();
+    // As the client tells the store when it opens, before a sync writes anything
+    // (`row_flags::install`): the store keeps the import's additions out of its feed on write.
+    store.set_import_account(Some(self.importer)).unwrap();
     for index in 0..self.shape.conversations {
       let conversation = conversation_id(index);
       let rows = self.shape.rows_of(index);

@@ -983,6 +983,44 @@ impl<S: LocalStore> LocalStore for TrackedStore<S> {
     self.inner.first_unread(conversation, start, classifier)
   }
 
+  /// Another account than before may show or hide rows of any conversation: nothing derived from
+  /// a revision holds. The same account again changes nothing, and nothing is forgotten.
+  fn set_import_account(&self, maybe_importer: Option<UserId>) -> Result<bool, StoreError> {
+    let is_changed = self.inner.set_import_account(maybe_importer)?;
+    if is_changed {
+      self.cache().forget_all();
+    }
+    Ok(is_changed)
+  }
+
+  fn next_import_undecided(&self) -> Result<Option<ConversationId>, StoreError> {
+    self.inner.next_import_undecided()
+  }
+
+  /// The conversation's feed may have lost rows: its revision moves, and its readers look again.
+  /// No message changed, so the journal of writes has nothing to tell: no event counts as unread.
+  fn decide_import_rows(&self, conversation: ConversationId) -> Result<(), StoreError> {
+    self.grouped(|| {
+      self.inner.decide_import_rows(conversation)?;
+      self.cache().remove_conversation(conversation);
+      self.note(Change::Conversation(conversation));
+      self.note_view(ViewScope::Conversation(conversation));
+      Ok(())
+    })
+  }
+
+  fn feed_hides_imports(
+    &self,
+    conversation: ConversationId,
+    maybe_importer: Option<UserId>,
+  ) -> Result<bool, StoreError> {
+    self.inner.feed_hides_imports(conversation, maybe_importer)
+  }
+
+  fn import_hidden_rows(&self, conversation: ConversationId) -> Result<Vec<ClientMessageId>, StoreError> {
+    self.inner.import_hidden_rows(conversation)
+  }
+
   fn feed_len(&self, conversation: ConversationId) -> Result<usize, StoreError> {
     self.inner.feed_len(conversation)
   }
