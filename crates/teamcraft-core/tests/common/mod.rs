@@ -15,6 +15,10 @@ use teamcraft_crypto::backup::Argon2Settings;
 use teamcraft_crypto::secret::SecretBytes;
 use teamcraft_proto::{ConversationId, SpaceId};
 
+/// A large workspace on disk, for the tests that measure what reads cost (docs/unread-model.md §5).
+#[cfg(all(feature = "ui", not(target_arch = "wasm32")))]
+pub mod large_workspace;
+
 pub const PASSPHRASE: &str = "correct horse battery staple";
 
 pub type TestClient = Client<FakeServerApi, Arc<MemoryStore>>;

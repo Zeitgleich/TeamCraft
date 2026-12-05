@@ -480,9 +480,12 @@ queue depth 41, next to forty `core.read conversations` steps. A test reproduces
 **Slow jobs as warnings.** A job that *runs* longer than the instance's threshold
 (Administration → Crash reports → `slow_job_ms`, 1000 ms by default, 0: never) is sent as a warning
 event `Slow core job: <name>`, grouped per job. A job that only *waited* that long is not slow itself
-(#1759): one event `Read lane blocked: <blocker>` (`Engine lane blocked` for the engine thread) names
-the job that held the thread meanwhile, grouped by it, with the tags `blocker`, `blocker_run_ms` and
-`waiters` (jobs queued behind it); `unknown` when no job is known. Both are tagged with `job`, `queue`, `wait_ms`, `run_ms`,
+(#1759): one event `Read lane blocked: <lane>/<blocker>` (`Engine lane blocked: <blocker>` for the
+engine thread) names the job that held the thread meanwhile, grouped by it, with the tags `blocker`,
+`blocker_run_ms` and `waiters` (jobs queued behind it); `unknown` when no job is known. `<lane>` is
+the read thread it held: `main` (chat list, snapshot), `query` (the open chat), `act` (actions) or
+`cache` (cache writes); before, `Read lane blocked: unknown` lumped the four together
+(docs/unread-model.md §4.8). Both are tagged with `job`, `queue`, `wait_ms`, `run_ms`,
 `cpu_ms` and `queue_depth`, sampled like handled errors; at most one per job a minute and 20 per
 process (the blocked report is limited per blocker). It shows slow jobs that no measure was open for (a background sync holding the read thread).
 `cpu_ms` is the CPU time the job's thread used while it ran (Android; #1634): far below `run_ms`,

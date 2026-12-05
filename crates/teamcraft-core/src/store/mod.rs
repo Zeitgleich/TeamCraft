@@ -9,6 +9,7 @@ pub(crate) mod browser;
 #[cfg(all(feature = "sealed-sqlite", not(target_arch = "wasm32")))]
 mod closing_connection;
 mod commit_journal;
+mod decoded_rows;
 #[cfg(all(
   test,
   feature = "sqlcipher",
@@ -68,6 +69,8 @@ pub use browser::{
   own_sound_get, own_sound_put, set_idb_failure_hook, vault_delete, vault_get, vault_put,
 };
 pub use commit_journal::{CommitJournal, CommitStamp};
+pub use decoded_rows::decoded_rows;
+pub(crate) use decoded_rows::note_decoded;
 pub use key_source::{DatabaseKeySource, KeySourceError, StaticKeySource};
 #[cfg(not(target_arch = "wasm32"))]
 pub use key_source::{KeystoreThreadError, run_outside_runtime};

@@ -109,6 +109,7 @@ mod store_integrity;
 mod strict_channels;
 mod sync_engine;
 mod sync_heads;
+mod unread_baseline;
 mod unseen_reactions;
 mod upkeep;
 mod upload_parts;

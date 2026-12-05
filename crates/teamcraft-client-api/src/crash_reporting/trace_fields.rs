@@ -15,7 +15,17 @@ const MAX_CODE_NAME_LEN: usize = 48;
 /// An SQL summary at most this many characters.
 const MAX_SQL_LEN: usize = 120;
 /// Fields kept as numbers besides those ending in `_ms` or `_bytes`.
-const NUMBER_FIELDS: [&str; 7] = ["status", "attempt", "depth", "rows", "count", "items", "pages"];
+const NUMBER_FIELDS: [&str; 8] = [
+  "status",
+  "attempt",
+  "depth",
+  "rows",
+  "count",
+  "items",
+  "pages",
+  // Message records a queue job decoded (docs/unread-model.md §5, step 1).
+  "decoded_rows",
+];
 
 /// What text that failed the checks becomes.
 pub const OTHER: &str = "other";
@@ -220,6 +230,10 @@ mod tests {
       assert_eq!(keep_number("status", 200.0), Kept::Number("status", 200.0));
       assert_eq!(keep_number("ttfb_ms", 12.0), Kept::Number("ttfb_ms", 12.0));
       assert_eq!(keep_number("body_bytes", 9.0), Kept::Number("body_bytes", 9.0));
+      assert_eq!(
+        keep_number("decoded_rows", 3.0),
+        Kept::Number("decoded_rows", 3.0)
+      );
       for field in ["conversation_id", "user", "message", "seq", "phone"] {
         assert_eq!(keep_number(field, 7.0), Kept::Dropped, "{field}");
       }

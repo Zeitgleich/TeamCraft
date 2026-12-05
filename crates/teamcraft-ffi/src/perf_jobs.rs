@@ -25,7 +25,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use teamcraft_client_api::crash_reporting::trace::{self, ClosedSpan};
+use teamcraft_core::store::decoded_rows;
 use teamcraft_core::timing;
+use tracing::field::Empty;
 
 use crate::logging;
 use crate::stall_watch::{self, PROCESS_STALL};
@@ -38,6 +40,11 @@ pub const MAX_SPANS_PER_MEASURE: usize = 24;
 const MIN_KEPT: Duration = Duration::from_millis(2);
 /// ... unless the queue was this deep when they joined it: a crowded queue is the story (#1466).
 const KEPT_DEPTH: u32 = 4;
+/// ... or it decoded this many message records: about 70 ms on a mid-range phone (the core's
+/// `UNREAD_ROWS_PER_STEP`), history a quick job shouldn't read. Not every job that decoded one: a
+/// preview, a message window or a query decodes a few, and keeping those would push the slow jobs
+/// a measure needs out of [`MAX_RECORDS`] during a catch-up or a scroll.
+const KEPT_DECODED_ROWS: u64 = 64;
 /// Default for what counts as a slow job, until the instance's setting arrives.
 const DEFAULT_SLOW_MS: u64 = 1_000;
 /// Jobs that held a thread for at least this long are remembered as possible blockers.
@@ -105,6 +112,12 @@ pub struct PerfJobSpan {
   /// Jobs queued behind the blocker when it ended, or behind the slow job when it did (0 if none).
   #[uniffi(default = 0)]
   pub waiters: u32,
+  /// Message records the job decoded from the local store (docs/unread-model.md §5, step 1;
+  /// `teamcraft_core::store::decoded_rows`): about 1.1 ms each on a mid-range phone, so a slow read
+  /// that decoded thousands read history it shouldn't have. 0 for a store wait or a core step. The
+  /// queue job's span carries it as `decoded_rows`, so kept traces show it without the apps.
+  #[uniffi(default = 0)]
+  pub decoded_rows: u64,
 }
 
 /// Which thread a job waited for.
@@ -154,6 +167,7 @@ pub(crate) struct Running {
   started_at_ms: f64,
   started: Instant,
   maybe_cpu_at_start: Option<Duration>,
+  decoded_at_start: u64,
   lifecycle: Lifecycle,
 }
 
@@ -254,6 +268,19 @@ impl Lane {
 
   fn depth(self) -> &'static AtomicU32 {
     &LANE_DEPTH[self.index()]
+  }
+
+  /// The read lane's name in a "lane blocked" report (docs/unread-model.md §4.8): the apps say
+  /// "Read lane" for all four read threads, so the blocker carries which one it held. `None` for
+  /// the engine, which the apps name themselves.
+  fn maybe_read_name(self) -> Option<&'static str> {
+    match self {
+      Self::Main => Some("main"),
+      Self::Query => Some("query"),
+      Self::Act => Some("act"),
+      Self::Cache => Some("cache"),
+      Self::Engine => None,
+    }
   }
 }
 
@@ -384,11 +411,19 @@ fn queued_on(kind: PerfJobKind, lane: Lane, type_name: &'static str) -> Queued {
   }
   let name = job_name(type_name);
   let span = match (kind, lane) {
-    (PerfJobKind::ReadQueue, Lane::Main) => tracing::trace_span!("queue.read", name, depth),
-    (PerfJobKind::ReadQueue, Lane::Query) => tracing::trace_span!("queue.query", name, depth),
-    (PerfJobKind::ReadQueue, Lane::Act) => tracing::trace_span!("queue.act", name, depth),
-    (PerfJobKind::ReadQueue, Lane::Cache) => tracing::trace_span!("queue.cache", name, depth),
-    (PerfJobKind::EngineQueue, _) => tracing::trace_span!("queue.engine", name, depth),
+    (PerfJobKind::ReadQueue, Lane::Main) => {
+      tracing::trace_span!("queue.read", name, depth, decoded_rows = Empty)
+    },
+    (PerfJobKind::ReadQueue, Lane::Query) => {
+      tracing::trace_span!("queue.query", name, depth, decoded_rows = Empty)
+    },
+    (PerfJobKind::ReadQueue, Lane::Act) => {
+      tracing::trace_span!("queue.act", name, depth, decoded_rows = Empty)
+    },
+    (PerfJobKind::ReadQueue, Lane::Cache) => {
+      tracing::trace_span!("queue.cache", name, depth, decoded_rows = Empty)
+    },
+    (PerfJobKind::EngineQueue, _) => tracing::trace_span!("queue.engine", name, depth, decoded_rows = Empty),
     _ => tracing::Span::none(),
   };
   Queued {
@@ -427,6 +462,7 @@ impl Queued {
       started_at_ms: now_ms(),
       started: Instant::now(),
       maybe_cpu_at_start: logging::thread_cpu_time(),
+      decoded_at_start: decoded_rows(),
       lifecycle: Lifecycle::now(),
       queued: self,
     }
@@ -447,6 +483,8 @@ impl Running {
       .maybe_cpu_at_start
       .zip(logging::thread_cpu_time())
       .map(|(before, after)| after.saturating_sub(before));
+    let decoded = decoded_rows().wrapping_sub(self.decoded_at_start);
+    self.queued.span.record("decoded_rows", decoded);
     let ended = Lifecycle::now();
     let frozen = Frozen {
       is_wait_frozen: was_frozen(
@@ -473,7 +511,7 @@ impl Running {
         is_frozen: frozen.is_run_frozen,
       });
     }
-    if waited + ran < MIN_KEPT && self.queued.depth < KEPT_DEPTH {
+    if !is_kept(waited + ran, self.queued.depth, decoded) {
       return;
     }
     let span = PerfJobSpan {
@@ -488,6 +526,7 @@ impl Running {
       blocked_by: String::new(),
       blocker_run_ms: 0.0,
       waiters: 0,
+      decoded_rows: decoded,
     };
     keep(span.clone());
     match slow_kind(SLOW_MS.load(Ordering::Relaxed), waited, ran, frozen) {
@@ -509,6 +548,12 @@ impl Running {
       None => {},
     }
   }
+}
+
+/// Whether a job that took `took` (wait and run), joined a queue `depth` deep and decoded `decoded`
+/// message records is kept for the measures: thousands of instant reads explain nothing.
+fn is_kept(took: Duration, depth: u32, decoded: u64) -> bool {
+  took >= MIN_KEPT || depth >= KEPT_DEPTH || decoded >= KEPT_DECODED_ROWS
 }
 
 /// Name of the engine lane's gateway event handling, as a lane-blocked report names it.
@@ -553,7 +598,7 @@ fn report_blocked(lane: Option<Lane>, span: PerfJobSpan) {
     let runs = LANE_RUNS.lock().unwrap_or_else(PoisonError::into_inner);
     blocker_of(&runs, lane, span.enqueued_at_ms, span.started_at_ms).cloned()
   });
-  if let Some((name, span)) = blocked_report(blocker, span) {
+  if let Some((name, span)) = blocked_report(lane, blocker, span) {
     report_slow(&name, span);
   }
 }
@@ -585,19 +630,29 @@ fn report_stalled(span: PerfJobSpan, stalled_ms: f64) {
   );
 }
 
-/// The report name and span of a job that waited behind `maybe_blocker`; none when the blocker did
-/// not run because the process was frozen, as nothing blocked the lane then (issue #2146).
-fn blocked_report(maybe_blocker: Option<LaneRun>, span: PerfJobSpan) -> Option<(String, PerfJobSpan)> {
+/// The report name and span of a job that waited on `maybe_lane` behind `maybe_blocker`; none when
+/// the blocker did not run because the process was frozen, as nothing blocked the lane then (issue
+/// #2146). On a read lane the blocker is named with the lane (`query/message_window`,
+/// `main/unknown`): the apps' text says "Read lane" for all four.
+fn blocked_report(
+  maybe_lane: Option<Lane>,
+  maybe_blocker: Option<LaneRun>,
+  span: PerfJobSpan,
+) -> Option<(String, PerfJobSpan)> {
   if maybe_blocker.as_ref().is_some_and(|run| run.is_frozen) {
     return None;
   }
   let (name, run_ms, waiters) = maybe_blocker.map_or(("unknown", 0.0, 1), |run| {
     (run.name, run.run_ms(), run.waiters.max(1))
   });
+  let blocked_by = match maybe_lane.and_then(Lane::maybe_read_name) {
+    Some(lane) => format!("{lane}/{name}"),
+    None => name.to_owned(),
+  };
   Some((
-    format!("blocked:{name}"),
+    format!("blocked:{blocked_by}"),
     PerfJobSpan {
-      blocked_by: name.to_owned(),
+      blocked_by,
       blocker_run_ms: run_ms,
       waiters,
       ..span
@@ -630,6 +685,7 @@ fn job_span_of(span: &ClosedSpan) -> PerfJobSpan {
     blocked_by: String::new(),
     blocker_run_ms: 0.0,
     waiters: 0,
+    decoded_rows: 0,
   }
 }
 
@@ -658,6 +714,7 @@ pub(crate) fn query_ran(kind: &str, started_at_ms: f64, ran: Duration) {
     blocked_by: String::new(),
     blocker_run_ms: 0.0,
     waiters: 0,
+    decoded_rows: 0,
   };
   keep(span.clone());
   // Only the end of the query is known: frozen when the app is in the background now.
@@ -742,6 +799,12 @@ fn duration_ms(duration: Duration) -> f64 {
 
 #[cfg(test)]
 mod tests {
+  use teamcraft_core::store::{
+    LocalStore, MessageContent, MessageFilter, SealedSqliteStore, StaticKeySource, StoredMessage,
+  };
+  use teamcraft_crypto::secret::SymmetricKey;
+  use teamcraft_proto::{ClientMessageId, ConversationId, Id, Snowflake};
+
   use super::*;
 
   #[test]
@@ -912,11 +975,12 @@ mod tests {
     fn a_frozen_blocker_blocks_nothing() {
       let waiter = span(0.0, 4_000.0);
       let mut blocker = lane_run(Lane::Engine, "frozen_blocker", 0.0, 4_000.0);
-      assert!(blocked_report(Some(blocker.clone()), waiter.clone()).is_some());
+      let engine = Some(Lane::Engine);
+      assert!(blocked_report(engine, Some(blocker.clone()), waiter.clone()).is_some());
       blocker.is_frozen = true;
-      assert!(blocked_report(Some(blocker), waiter.clone()).is_none());
+      assert!(blocked_report(engine, Some(blocker), waiter.clone()).is_none());
       // An unknown blocker is still reported.
-      assert!(blocked_report(None, waiter).is_some());
+      assert!(blocked_report(engine, None, waiter).is_some());
     }
 
     #[test]
@@ -957,6 +1021,106 @@ mod tests {
     // Another lane's jobs and those before the wait never block.
     assert!(blocker_of(&runs, Lane::Act, 500.0, 4_300.0).is_none());
     assert!(blocker_of(&runs, Lane::Main, 60.0, 90.0).is_none());
+  }
+
+  #[test]
+  fn a_job_records_the_message_records_it_decoded() {
+    const ROWS: i64 = 70;
+    let path = std::env::temp_dir().join(format!("teamcraft-perf-decoded-{}.db", std::process::id()));
+    let key = || StaticKeySource::new(SymmetricKey::from_bytes([3; 32]));
+    let conversation: ConversationId = Id::from_snowflake(Snowflake::new(70).unwrap());
+    {
+      let store = SealedSqliteStore::open(&path, &key()).unwrap();
+      for n in 1..=ROWS {
+        store.upsert_message(&decoded_message(conversation, n)).unwrap();
+      }
+    }
+    // Opened again: nothing is cached, so the read decodes every record.
+    let store = SealedSqliteStore::open(&path, &key()).unwrap();
+    let queued = queued_for_query("teamcraft_ffi::perf_jobs::tests::read_seventy_records::{{closure}}");
+    let span = queued.span();
+    let running = queued.start();
+    let read = span.in_scope(|| store.messages(conversation, MessageFilter::All).unwrap());
+    running.done();
+    assert_eq!(read.len(), 70);
+    let recorded: Vec<PerfJobSpan> = recorded_between(0.0, f64::MAX)
+      .into_iter()
+      .filter(|job| job.name == "read_seventy_records")
+      .collect();
+    assert_eq!(
+      recorded.iter().map(|job| job.decoded_rows).collect::<Vec<_>>(),
+      [70]
+    );
+    drop(store);
+    for suffix in ["", "-wal", "-shm"] {
+      let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    }
+  }
+
+  #[test]
+  fn a_quick_job_is_kept_only_when_it_decoded_many_records() {
+    let quick = Duration::from_millis(1);
+    assert!(!is_kept(quick, 1, 0));
+    assert!(
+      !is_kept(quick, 1, KEPT_DECODED_ROWS - 1),
+      "a preview's few rows would flood the records"
+    );
+    assert!(is_kept(quick, 1, KEPT_DECODED_ROWS), "reads history");
+    assert!(is_kept(MIN_KEPT, 1, 0), "slow enough");
+    assert!(is_kept(quick, KEPT_DEPTH, 0), "behind a crowded queue");
+  }
+
+  fn decoded_message(conversation: ConversationId, n: i64) -> StoredMessage {
+    StoredMessage {
+      conversation_id: conversation,
+      client_message_id: {
+        let mut bytes = [0u8; 16];
+        bytes[..8].copy_from_slice(&n.to_be_bytes());
+        ClientMessageId::from_bytes(bytes)
+      },
+      maybe_server_id: Some(Id::from_snowflake(Snowflake::new(1_000 + n).unwrap())),
+      sender_user_id: Id::from_snowflake(Snowflake::new(5).unwrap()),
+      maybe_thread_id: None,
+      sent_at_ms: 1_700_000_000_000 + n,
+      content: MessageContent::text("a message", Vec::new()),
+      is_edited: false,
+      edits: Vec::new(),
+      maybe_edit_id: None,
+      is_pinned: false,
+      maybe_verified_commit: None,
+      maybe_server_change: None,
+      maybe_unreadable: None,
+    }
+  }
+
+  #[test]
+  fn a_read_lane_blocker_is_named_with_its_lane() {
+    // docs/unread-model.md §4.8: "Read lane blocked" covered main, query, act and cache alike.
+    let waiter = span(0.0, 4_000.0);
+    let named = |lane: Lane, maybe_blocker: Option<LaneRun>| {
+      blocked_report(Some(lane), maybe_blocker, waiter.clone()).expect("a report")
+    };
+    let (name, report) = named(
+      Lane::Query,
+      Some(lane_run(Lane::Query, "message_window", 0.0, 4_000.0)),
+    );
+    assert_eq!(name, "blocked:query/message_window");
+    assert_eq!(report.blocked_by, "query/message_window");
+    assert_eq!(named(Lane::Main, None).1.blocked_by, "main/unknown");
+    assert_eq!(
+      named(Lane::Act, Some(lane_run(Lane::Act, "mark_read", 0.0, 4_000.0)))
+        .1
+        .blocked_by,
+      "act/mark_read"
+    );
+    assert_eq!(named(Lane::Cache, None).1.blocked_by, "cache/unknown");
+    // The apps name the engine lane themselves.
+    assert_eq!(
+      named(Lane::Engine, Some(lane_run(Lane::Engine, "send", 0.0, 4_000.0)))
+        .1
+        .blocked_by,
+      "send"
+    );
   }
 
   #[test]
@@ -1047,6 +1211,7 @@ mod tests {
       blocked_by: String::new(),
       blocker_run_ms: 0.0,
       waiters: 0,
+      decoded_rows: 0,
     };
     let reports = Arc::new(Mutex::new(Vec::new()));
     struct Collect(Arc<Mutex<Vec<PerfJobSpan>>>);
@@ -1088,6 +1253,7 @@ mod tests {
       blocked_by: String::new(),
       blocker_run_ms: 0.0,
       waiters: 0,
+      decoded_rows: 0,
     }
   }
 }

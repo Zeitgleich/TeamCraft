@@ -1427,8 +1427,13 @@ impl<B: RecordBackend> SealedStore<B> {
     }
   }
 
+  /// A record opened whole; a message among them counts as decoded ([`super::decoded_rows`]).
   fn open_record(&self, id: &LookupId, sealed: &[u8]) -> Result<Record, StoreError> {
-    self.open_as(id, sealed)
+    let record = self.open_as(id, sealed)?;
+    if matches!(record, Record::Message { .. }) {
+      super::note_decoded();
+    }
+    Ok(record)
   }
 
   /// A record read as `T`: [`Record`], or one of the narrower readers of it.
@@ -1458,7 +1463,10 @@ impl<B: RecordBackend> SealedStore<B> {
       return Ok(None);
     };
     match self.open_as::<ShownRecord>(&id, &sealed)? {
-      ShownRecord::Message { message } => Ok(Some(message)),
+      ShownRecord::Message { message } => {
+        super::note_decoded();
+        Ok(Some(message))
+      },
       ShownRecord::Entry => Err(StoreError::Corrupt("a message record holds an entry".into())),
     }
   }
