@@ -205,13 +205,12 @@ impl<S: FixtureStore> LargeWorkspace<S> {
       let conversation = conversation_id(index);
       let rows = self.shape.rows_of(index);
       let maybe_read_through = self.read_position(index, rows);
-      records::put_json(
-        store,
-        Table::Conversations,
-        &conversation.to_string(),
-        &conversation_record(conversation, self.me, peer_of(index), maybe_read_through),
-      )
-      .unwrap();
+      let record = conversation_record(conversation, self.me, peer_of(index), maybe_read_through);
+      records::put_json(store, Table::Conversations, &conversation.to_string(), &record).unwrap();
+      // The read position lives in the register (#2606), filled as a sync fills it: the backend
+      // alone never runs the upgrade that would fill it from the records (`fill_once`).
+      let response: ConversationResponse = serde_json::from_value(record).unwrap();
+      teamcraft_core::read_position::merge_server(store, &response).unwrap();
       for start in (0..rows).step_by(usize::try_from(SEED_GROUP).unwrap()) {
         write_group(store, || {
           for n in start..(start + SEED_GROUP).min(rows) {
