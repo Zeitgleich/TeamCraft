@@ -112,17 +112,21 @@ async fn a_key_that_never_comes_ends_as_not_available_not_as_an_endless_wait() {
   assert_eq!(laptop.client.undecrypted_count().unwrap(), shown.len());
 }
 
+/// docs/unread-model.md §4.2: a placeholder counts as unread (it is somebody's message), but not
+/// as the newest activity, which needs its time from the readable text.
 #[tokio::test]
-async fn placeholders_count_as_neither_unread_nor_newest_activity() {
+async fn placeholders_count_as_unread_but_not_as_newest_activity() {
   let server = FakeServer::new();
   let (_phone, _bob, laptop, channel, _clock) = laptop_missing_a_key(&server).await;
   let backend = common::backend_of(&laptop);
 
   let conversation = backend.conversation(channel).unwrap();
-  let readable_unread = laptop_readable_others(&laptop, channel);
+  let (readable, placeholders) = laptop_counting_others(&laptop, channel);
+  assert!(placeholders > 0);
   assert_eq!(
-    conversation.unread_count as usize, readable_unread,
-    "the placeholder may be a reaction or an edit: no phantom unread"
+    conversation.unread_count as usize,
+    readable + placeholders,
+    "the placeholders count with the readable messages"
   );
   let newest_readable = laptop
     .store
@@ -265,18 +269,23 @@ fn placeholders(
     .collect()
 }
 
-/// Readable messages of others: what alone may count as unread on a device that read nothing.
-fn laptop_readable_others(laptop: &Peer, channel: ConversationId) -> usize {
-  laptop
+/// The messages of others on the laptop's feed (no events), readable and placeholders.
+fn laptop_counting_others(laptop: &Peer, channel: ConversationId) -> (usize, usize) {
+  let others: Vec<_> = laptop
     .store
     .messages(channel, MessageFilter::TopLevel)
     .unwrap()
     .into_iter()
     .filter(|message| {
-      message.maybe_unreadable.is_none()
-        && message.sender_user_id != laptop.client.user_id()
+      message.sender_user_id != laptop.client.user_id()
         && message.maybe_server_id.is_some()
         && !message.is_hidden()
+        && !message.is_event()
     })
-    .count()
+    .collect();
+  let placeholders = others
+    .iter()
+    .filter(|message| message.maybe_unreadable.is_some())
+    .count();
+  (others.len() - placeholders, placeholders)
 }
