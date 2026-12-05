@@ -1,5 +1,8 @@
 # Source pictures for make.sh (see there). Plain Python, no imaging library.
-import zlib, struct, sys
+import struct
+import zlib
+
+
 def png(path, w, h, px, rgba=False, depth=8):
     ct = 6 if rgba else 2
     ch = 4 if rgba else 3
@@ -10,7 +13,9 @@ def png(path, w, h, px, rgba=False, depth=8):
             for v in px(x, y)[:ch]:
                 raw += struct.pack('>H', v) if depth == 16 else bytes([v])
     def chunk(t, d): return struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d) & 0xffffffff)
-    open(path, 'wb').write(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, depth, ct, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(raw, 9)) + chunk(b'IEND', b''))
+    header = chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, depth, ct, 0, 0, 0))
+    with open(path, 'wb') as out:
+        out.write(b'\x89PNG\r\n\x1a\n' + header + chunk(b'IDAT', zlib.compress(raw, 9)) + chunk(b'IEND', b''))
 W, H = 64, 48
 # Left half red, right half blue, top-left 8x8 white marker: shows turns and mirrors.
 def colors(x, y):
