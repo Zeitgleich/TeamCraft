@@ -8594,7 +8594,8 @@ or evicted it), sealed under a key that can't be read now, or not openable.
 **Browsers that can't keep a key (issue #2592).** WebKit wraps a `CryptoKey` with a per-app master
 key from the keychain before writing it to IndexedDB. When that fails, `put` throws
 `DataCloneError`, and a stored key whose unwrap fails reads back as `null`. Seen on iOS, in the
-home-screen web app. There the vault keeps its wrapping key as 32 random bytes in its own database
+home-screen web app. A stored key that reads as nothing is read once more after 300 ms (the
+keychain may be back); if it still doesn't read, or the browser refused to store it, the vault keeps its wrapping key as 32 random bytes in its own database
 (`wrapping_key_bytes`) and imports it non-extractable for each use; records open with either key,
 and a record sealed under a key that can't be read now is kept, not deleted, in case it reads again.
 The DPoP key does the same with a private JWK (§3.1.2). The database key of §9.1 point 5 is not

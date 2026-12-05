@@ -21,6 +21,9 @@ use crate::store::StoreError;
 
 /// The wrapping key as bytes, where a `CryptoKey` can't be stored.
 const WRAPPING_KEY_BYTES: &str = "wrapping_key_bytes";
+/// How long to wait before reading a stored key that read as nothing once more, before keeping a
+/// key as bytes: WebKit's keychain may be back a moment later.
+pub(super) const UNREADABLE_KEY_RETRY: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// What [`vault_get`] found under a slot. `Debug` never shows the value.
 pub enum VaultValue {
@@ -124,7 +127,11 @@ impl VaultKeys {
 
 async fn put(database: &IdbDatabase, slot: &str, plaintext: &[u8]) -> Result<(), StoreError> {
   let subtle = browser_key::subtle()?;
-  let keys = VaultKeys::read(database, &subtle).await?;
+  let mut keys = VaultKeys::read(database, &subtle).await?;
+  if keys.sealing_key().is_none() && matches!(keys.web_crypto, StoredKey::Unreadable) {
+    crate::platform::sleep(UNREADABLE_KEY_RETRY).await;
+    keys = VaultKeys::read(database, &subtle).await?;
+  }
   let key = match keys.sealing_key() {
     Some(key) => key.clone(),
     None if matches!(keys.web_crypto, StoredKey::Missing) => create_key(database, &subtle).await?,

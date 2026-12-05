@@ -20,6 +20,7 @@ use web_sys::{CryptoKey, EcKeyGenParams, EcdsaParams, IdbDatabase, IdbTransactio
 
 use super::browser_key::{crypto_error, subtle};
 use super::idb::{self, KEYS};
+use super::vault::UNREADABLE_KEY_RETRY;
 use crate::api::dpop::{DpopProofError, DpopProver, DpopSignature, DpopSigner, SignFuture};
 use crate::store::StoreError;
 
@@ -84,10 +85,17 @@ pub async fn browser_dpop_prover_or_new() -> Result<Arc<DpopProver>, StoreError>
 }
 
 async fn stored_or_new(database: &IdbDatabase) -> Result<Arc<DpopProver>, StoreError> {
-  match stored_prover(database).await {
+  let mut read = stored_prover(database).await;
+  if matches!(read, Err(StoreError::Corrupt(_))) {
+    // A key pair is stored that this browser can't read (#2592): once more, as WebKit's keychain
+    // may be back a moment later.
+    crate::platform::sleep(UNREADABLE_KEY_RETRY).await;
+    read = stored_prover(database).await;
+  }
+  match read {
     Ok(Some(prover)) => return Ok(prover),
     Ok(None) => {},
-    // A key pair is stored that this browser can't read (#2592). It stays, in case it reads again.
+    // Still unreadable: it stays, in case it reads again, and a key kept as a JWK is made.
     Err(StoreError::Corrupt(_)) => return new_jwk_prover(database).await,
     Err(error) => return Err(error),
   }
