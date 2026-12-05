@@ -192,7 +192,7 @@ class MainActivity : FragmentActivity() {
           if (!isLocked.value) TextPreviewHost()
           // The animated mark while the core starts, from where the system splash left it (#463).
           LoadingMarkOverlay(isLoading = state == AppState.Starting, maybeHandoff = splashHandoff.value)
-          // The one-time move of the local data after the update (store plan S3), under the mark.
+          // The one-time move of the local data after the update (store plan S3), above the tab bar.
           StoreMoveNotice(Modifier.align(Alignment.BottomCenter))
         }
       }

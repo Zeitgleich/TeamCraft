@@ -32,6 +32,8 @@ object Perf {
   private var maybeStartOutcome: StartOutcome? = null
   /** Debug builds: when the running start began, until its chat list showed (0: none runs). */
   private var debugStartAtMs = 0L
+  /** Debug builds: when each running measure began, whatever the trace rate. */
+  private val debugBegun = HashMap<Pair<PerfMeasure, String>, Long>()
 
   /** The crash SDK of this build, set once at start. */
   fun install(crashSdk: CrashSdk) {
@@ -41,6 +43,7 @@ object Perf {
   @Synchronized
   fun begin(measure: PerfMeasure, key: String = NO_KEY, startedAtMs: Long = System.currentTimeMillis()) {
     pending.remove(measure to key)?.cancel()
+    if (BuildConfig.DEBUG && debugBegun.size < MAX_PENDING) debugBegun[measure to key] = startedAtMs
     val name = runCatching { perfMeasureName(measure) }.getOrNull() ?: return
     val handle = sdk.startTransaction(name.name, name.op, startedAtMs) ?: return
     if (pending.size >= MAX_PENDING) {
@@ -59,11 +62,15 @@ object Perf {
 
   @Synchronized
   fun end(measure: PerfMeasure, key: String = NO_KEY, isOk: Boolean = true) {
+    debugBegun.remove(measure to key)?.let { begunAtMs ->
+      Log.i(DEBUG_TAG, "${measure.name.lowercase()} ${System.currentTimeMillis() - begunAtMs} ms ok=$isOk")
+    }
     pending.remove(measure to key)?.finish(isOk)
   }
 
   @Synchronized
   fun cancel(measure: PerfMeasure, key: String = NO_KEY) {
+    debugBegun.remove(measure to key)
     pending.remove(measure to key)?.cancel()
   }
 
