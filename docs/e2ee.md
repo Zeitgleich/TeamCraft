@@ -7275,9 +7275,18 @@ keys.
    one, whose key the member already retired when the SFU said it left. After a commit such a
    leftover passes only if its whole leaf (position, signature and encryption key) is the one it had
    before the commit, which was verified when it came in, and its key is the one retired for that
-   device; the next commit takes it out. It gains nothing: its leaf and keys didn't change, the SFU
-   no longer forwards media to it, and a proposal that brings it back is still refused. Anything
-   else without a verified key, a new or changed leaf included, still stops media.
+   device. The grace is bounded twice, since the SFU's "left" alone must not let it keep a departed
+   or removed device in the group: **one commit**, the first one processed after its leave (any
+   later commit that still has it stops media, so the SFU can't carry it through further adds or
+   rekeys), and **a deadline** of `DEPARTED_MEMBER_REMOVAL_TIMEOUT` (15 s) from the leave, checked
+   on the engine's timer: a device the commit carried that is still in the group then stops media
+   (`EncryptionFailed`), and a commit that first carries it after the deadline gets no grace. The
+   15 s are what an honest SFU needs: the carrying transition executes (at most
+   `DAVE_TRANSITION_TIMEOUT`, 5 s), then the removal is proposed and committed within one commit
+   deadline (10 s). Until then the carried device could decrypt at most that one new epoch, which
+   the SFU no longer forwards to it, the same exposure as a removal that comes a deadline later
+   (below). A proposal that brings it back is still refused. Anything else without a verified key,
+   a new or changed leaf included, still stops media at once.
 4. Members only accept proposed devices that are on the call roster they trust (from the server,
    verified like chat membership); the SFU's own list of expected members is not trusted.
 
