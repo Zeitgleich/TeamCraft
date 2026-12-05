@@ -1204,6 +1204,22 @@ pub trait LocalStore {
     events.sort_by_key(StoredMessage::order);
     Ok(events)
   }
+  /// The newest of `conversation`'s events ([`Self::event_messages`]) that `is_wanted` takes (the
+  /// last call moved, issue #2518). A store with an index of them reads them newest first and
+  /// stops at it; the default reads them all.
+  fn newest_event(
+    &self,
+    conversation: ConversationId,
+    is_wanted: &dyn Fn(&StoredMessage) -> bool,
+  ) -> Result<Option<StoredMessage>, StoreError> {
+    Ok(
+      self
+        .event_messages(conversation)?
+        .into_iter()
+        .rev()
+        .find(|message| is_wanted(message)),
+    )
+  }
   /// `conversation`'s pinned messages ([`StoredMessage::is_shown_pin`]), in display order: what the
   /// pinned panel lists (issue #1757). A store with an index of them reads only those, kept up to
   /// date by every write of a message; the default reads the conversation whole.
@@ -1691,6 +1707,14 @@ macro_rules! forward_local_store {
 
       fn event_messages(&self, conversation: ConversationId) -> Result<Vec<StoredMessage>, StoreError> {
         (**self).event_messages(conversation)
+      }
+
+      fn newest_event(
+        &self,
+        conversation: ConversationId,
+        is_wanted: &dyn Fn(&StoredMessage) -> bool,
+      ) -> Result<Option<StoredMessage>, StoreError> {
+        (**self).newest_event(conversation, is_wanted)
       }
 
       fn pinned_messages(&self, conversation: ConversationId) -> Result<Vec<StoredMessage>, StoreError> {

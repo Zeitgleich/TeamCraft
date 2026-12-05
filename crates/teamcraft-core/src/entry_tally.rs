@@ -23,15 +23,16 @@
 //!
 //! Stores without a feed version (the in-memory one) count all rows every time.
 
-use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::rc::Rc;
 
 use teamcraft_client_api::model::TimestampMs;
 use teamcraft_client_api::notify::MentionRules;
 use teamcraft_proto::{ClientMessageId, ConversationId, Id, MessageId, Snowflake, UserId};
 
-use crate::imported::ImportAdditions;
+use crate::imported::{self, ImportAdditions};
 use crate::store::{
   FeedVersion, LocalStore, MessageFilter, MessageOrder, StoreError, StoredMessage, Table, Written,
 };
@@ -140,6 +141,10 @@ pub(crate) struct EntryPass<'a> {
   memo: &'a mut MentionMemo,
   is_unread: &'a dyn Fn(&StoredMessage) -> bool,
   additions: ImportAdditions,
+  /// The events a pass over the whole conversation leaves out, where the caller knows them (the
+  /// feed's layout, kept while the conversation doesn't change): then no row is decided by the
+  /// events before it, and none of them are read (issue #2518).
+  maybe_hidden_events: Option<HiddenEvents<'a>>,
   /// The events before this pass started were noted; a pass over whole conversation sees them.
   has_earlier_events: bool,
   counts: EntryCounts,
@@ -162,6 +167,27 @@ impl Through {
   }
 }
 
+/// The events a pass over the whole conversation leaves out (the feed's layout, issue #2518),
+/// fetched when a pass meets its first event row: most passes meet none.
+pub(crate) struct HiddenEvents<'a> {
+  fetch: &'a dyn Fn() -> Rc<HashSet<ClientMessageId>>,
+  maybe_fetched: Option<Rc<HashSet<ClientMessageId>>>,
+}
+
+impl<'a> HiddenEvents<'a> {
+  pub(crate) fn new(fetch: &'a dyn Fn() -> Rc<HashSet<ClientMessageId>>) -> Self {
+    Self {
+      fetch,
+      maybe_fetched: None,
+    }
+  }
+
+  fn get(&mut self) -> Rc<HashSet<ClientMessageId>> {
+    let fetch = self.fetch;
+    Rc::clone(self.maybe_fetched.get_or_insert_with(fetch))
+  }
+}
+
 impl<'a> EntryPass<'a> {
   pub(crate) fn new(
     me: UserId,
@@ -169,6 +195,7 @@ impl<'a> EntryPass<'a> {
     memo: &'a mut MentionMemo,
     is_unread: &'a dyn Fn(&StoredMessage) -> bool,
     maybe_importer: Option<UserId>,
+    maybe_hidden_events: Option<HiddenEvents<'a>>,
   ) -> Self {
     Self {
       me,
@@ -176,6 +203,7 @@ impl<'a> EntryPass<'a> {
       memo,
       is_unread,
       additions: ImportAdditions::new(maybe_importer),
+      maybe_hidden_events,
       // Without an import account there are no additions to know of.
       has_earlier_events: maybe_importer.is_none(),
       counts: EntryCounts::default(),
@@ -185,7 +213,7 @@ impl<'a> EntryPass<'a> {
   /// All of a top-level message's counts; only rows of the feed have any, decided as the feed
   /// decides them ([`ImportAdditions::shows`]).
   fn take(&mut self, message: &StoredMessage) {
-    if !self.additions.shows(message) {
+    if !self.shows(message) {
       return;
     }
     self.counts.messages += 1;
@@ -208,14 +236,25 @@ impl<'a> EntryPass<'a> {
     Some(is_mention)
   }
 
-  /// Before an event in the middle of a conversation: the additions told of before it.
+  /// Whether `message`, the next row of the pass, is a row of the feed: from the events left out
+  /// where they are known, else from the additions told of so far.
+  fn shows(&mut self, message: &StoredMessage) -> bool {
+    let maybe_importer = self.additions.importer();
+    match &mut self.maybe_hidden_events {
+      Some(hidden) => imported::shows_given(|| hidden.get(), maybe_importer, message),
+      None => self.additions.shows(message),
+    }
+  }
+
+  /// Before an event in the middle of a conversation: the additions told of before it. Nothing to
+  /// read where the events left out are known.
   fn note_earlier_events(
     &mut self,
     store: &dyn LocalStore,
     conversation: ConversationId,
     before: MessageOrder,
   ) -> Result<(), StoreError> {
-    if self.has_earlier_events {
+    if self.has_earlier_events || self.maybe_hidden_events.is_some() {
       return Ok(());
     }
     self.has_earlier_events = true;
@@ -767,7 +806,7 @@ fn unread_between(
       if row.is_event() {
         pass.note_earlier_events(store, conversation, row.order())?;
       }
-      if pass.additions.shows(row)
+      if pass.shows(row)
         && let Some(is_mention) = pass.take_unread(row)
         && let Some(rows) = maybe_rows.as_deref_mut()
       {
@@ -787,6 +826,7 @@ pub(crate) fn first_unread_row(
   conversation: ConversationId,
   maybe_boundary: Option<MessageOrder>,
   maybe_importer: Option<UserId>,
+  mut maybe_hidden_events: Option<HiddenEvents<'_>>,
   is_unread: &dyn Fn(&StoredMessage) -> bool,
 ) -> Result<Option<StoredMessage>, StoreError> {
   let end = store.feed_len(conversation)?;
@@ -810,6 +850,12 @@ pub(crate) fn first_unread_row(
     #[cfg(test)]
     UNREAD_ROWS.with(|read| read.set(read.get() + rows.len()));
     for row in rows {
+      if let Some(hidden) = &mut maybe_hidden_events {
+        if imported::shows_given(|| hidden.get(), maybe_importer, &row) && is_unread(&row) {
+          return Ok(Some(row));
+        }
+        continue;
+      }
       if row.is_event() && !has_earlier_events {
         has_earlier_events = true;
         for event in store.event_messages(conversation)? {

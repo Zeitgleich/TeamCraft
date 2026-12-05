@@ -56,7 +56,9 @@ use crate::client::workspace_admin::{ChannelOptions, StoredRoster};
 use crate::client::{ForwardScope, bookmarks_key};
 use crate::clock::Clock;
 pub use crate::entry_tally::EntryNeed;
-use crate::entry_tally::{self, AheadStep, Counted, EntryPass, EntryTally, TallyInputs, UnreadRows};
+use crate::entry_tally::{
+  self, AheadStep, Counted, EntryPass, EntryTally, HiddenEvents, TallyInputs, UnreadRows,
+};
 use crate::error::CoreError;
 use crate::group_mentions::{may_mention_groups, mentionable_groups, stored_rosters};
 use crate::imported::{Authorship, ImportAdditions, ImportSource, ImportedAuthor, ImportedOrigin};
@@ -1700,7 +1702,19 @@ impl<S: LocalStore> CoreChatBackend<S> {
     };
     let mut memo = self.mentions.borrow_mut();
     memo.follow(&rules);
-    let pass = EntryPass::new(self.me, &rules, &mut memo, &is_unread, maybe_importer);
+    // The import's additions among the rows come from the feed's layout, kept while the
+    // conversation doesn't change: no count reads every event of it again (issue #2518).
+    let hidden_events = || Rc::clone(&self.feed_layout(response.id).hidden);
+    let maybe_hidden_events: Option<HiddenEvents<'_>> =
+      maybe_importer.map(|_| HiddenEvents::new(&hidden_events));
+    let pass = EntryPass::new(
+      self.me,
+      &rules,
+      &mut memo,
+      &is_unread,
+      maybe_importer,
+      maybe_hidden_events,
+    );
     let maybe_inputs = self.kept_feed_version(response.id).map(|version| {
       let maybe_last_read = response
         .maybe_my_membership
@@ -2092,12 +2106,15 @@ impl<S: LocalStore> CoreChatBackend<S> {
       .as_ref()
       .and_then(|membership| membership.maybe_last_read_message_id);
     let is_unread = self.unread_check(response, maybe_mark);
+    let hidden_events = || Rc::clone(&self.feed_layout(response.id).hidden);
+    let maybe_importer = self.importer();
     self.read(
       entry_tally::first_unread_row(
         &self.store,
         response.id,
         entry_tally::read_boundary(maybe_mark, maybe_last_read),
-        self.importer(),
+        maybe_importer,
+        maybe_importer.map(|_| HiddenEvents::new(&hidden_events)),
         &is_unread,
       )
       .map_err(CoreError::from),
@@ -2600,7 +2617,7 @@ impl<S: LocalStore> CoreChatBackend<S> {
     #[cfg(test)]
     tests::FEED_LAYOUTS_DERIVED.with(|derived| derived.set(derived.get() + 1));
     let index_len = self.read(self.store.feed_len(conversation).map_err(CoreError::from));
-    let mut hidden = HashSet::new();
+    let mut hidden = Rc::default();
     let mut hidden_positions = Vec::new();
     if maybe_importer.is_some() {
       let events = self.read(self.store.event_messages(conversation).map_err(CoreError::from));
@@ -2617,7 +2634,7 @@ impl<S: LocalStore> CoreChatBackend<S> {
           .map_err(CoreError::from),
       );
       hidden_positions.sort_unstable();
-      hidden = left_out.iter().map(|message| message.client_message_id).collect();
+      hidden = Rc::new(left_out.iter().map(|message| message.client_message_id).collect());
     }
     FeedLayout {
       maybe_revision,
@@ -5141,8 +5158,8 @@ struct FeedLayout {
   maybe_importer: Option<UserId>,
   /// Rows of the store's feed index.
   index_len: usize,
-  /// The rows left out, by the message.
-  hidden: HashSet<ClientMessageId>,
+  /// The rows left out, by the message: shared with the entry counts ([`HiddenEvents`]).
+  hidden: Rc<HashSet<ClientMessageId>>,
   /// Where they are among the index's rows, ascending.
   hidden_positions: Vec<usize>,
 }
@@ -6907,6 +6924,124 @@ mod tests {
         .unwrap();
       assert_eq!(backend.message_count(id(CONVERSATION)), count + 1);
       assert_eq!(FEED_LAYOUTS_DERIVED.with(std::cell::Cell::get) - before, 2);
+    }
+
+    /// Issue #2518: the unread counts of an imported conversation decide the import's additions
+    /// from the feed's layout, read once per change of the conversation: a count that meets no
+    /// event reads none, and the counts are what a pass over all of it says.
+    #[cfg(feature = "sealed-sqlite")]
+    #[test]
+    fn unread_counts_read_the_events_once_per_change() {
+      let key = StaticKeySource::new(SymmetricKey::generate(&mut OsRng));
+      let backend = with_policy(
+        crate::store::SealedSqliteStore::open_in_memory(&key).unwrap(),
+        Some(IMPORTER),
+      );
+      let whole = with_policy(MemoryStore::new(), Some(IMPORTER));
+      fill(&backend.store);
+      fill(&whole.store);
+      // The layouts the counts read, and that they agree with a pass over every message.
+      let count = || {
+        let preferences = MentionPreferences::default();
+        let before = FEED_LAYOUTS_DERIVED.with(std::cell::Cell::get);
+        let counts = backend.entry_counts(&channel(), None, None, &preferences, EntryNeed::Unread);
+        backend.flush_entry_tallies();
+        let derived = FEED_LAYOUTS_DERIVED.with(std::cell::Cell::get) - before;
+        let expected = whole.entry_counts(&channel(), None, None, &preferences, EntryNeed::Unread);
+        assert_eq!(counts.unread.messages, expected.unread.messages);
+        assert_eq!(counts.unread.mentions, expected.unread.mentions);
+        derived
+      };
+      let write = |message: &StoredMessage| {
+        backend.store.upsert_message(message).unwrap();
+        whole.store.upsert_message(message).unwrap();
+      };
+
+      // Read up to just before the newest messages: a count reads only what comes after.
+      assert_eq!(count() + count(), 0, "no event among the unread rows: none read");
+      let mut new = text(90, Some(3_000), 3_000, None);
+      new.sender_user_id = id(OTHER);
+      write(&new);
+      assert_eq!(count(), 0);
+
+      // The person the import added says they joined: left out, from the layout read once.
+      let mut joined = text(91, Some(3_010), 3_010, None);
+      joined.sender_user_id = id(ADDED);
+      joined.content = MessageContent::Event {
+        event: ConversationEvent::Joined,
+      };
+      write(&joined);
+      assert_eq!(count(), 1);
+      assert_eq!(count(), 0, "kept while nothing changed");
+    }
+
+    /// The moved call is the newest `CallMoved` among the events, found from the newest.
+    #[cfg(feature = "sealed-sqlite")]
+    #[test]
+    fn the_moved_call_is_the_newest_one() {
+      let key = StaticKeySource::new(SymmetricKey::generate(&mut OsRng));
+      let backend = with_policy(
+        crate::store::SealedSqliteStore::open_in_memory(&key).unwrap(),
+        None,
+      );
+      fill(&backend.store);
+      assert!(backend.ui_moved_call(id(CONVERSATION)).is_none());
+      for (client, server, room) in [(80u8, 2_000, 500), (81, 2_010, 501)] {
+        let mut moved = text(client, Some(server), server, None);
+        moved.content = MessageContent::Event {
+          event: ConversationEvent::CallMoved {
+            meeting: id(room),
+            added: Vec::new(),
+            maybe_call: None,
+          },
+        };
+        backend.store.upsert_message(&moved).unwrap();
+      }
+      backend
+        .store
+        .upsert_message(&text(82, Some(2_020), 2_020, None))
+        .unwrap();
+      let moved = backend.ui_moved_call(id(CONVERSATION)).unwrap();
+      assert_eq!(moved.room, id(501));
+      assert_eq!(moved.moved_at, 2_010);
+    }
+
+    #[cfg(feature = "sealed-sqlite")]
+    fn channel() -> ConversationResponse {
+      let last_read: MessageId = id(2_999);
+      ConversationResponse {
+        maybe_strict: None,
+        id: id(CONVERSATION),
+        maybe_space_id: None,
+        kind: ConversationKindProto::Channel,
+        maybe_name: Some("general".into()),
+        maybe_topic: None,
+        maybe_description: None,
+        visibility: ConversationVisibility::Public,
+        history_policy: teamcraft_proto::HistoryPolicy::Full,
+        maybe_category_id: None,
+        is_archived: false,
+        moderation: Default::default(),
+        is_integration: false,
+        contains_guests: false,
+        maybe_organizer_user_id: None,
+        maybe_meeting_id: None,
+        maybe_my_permissions: None,
+        maybe_importer_user_id: None,
+        maybe_imported_through: None,
+        maybe_inactivity: None,
+        maybe_my_membership: Some(
+          serde_json::from_value(serde_json::json!({
+            "role": "member",
+            "notification_level": "all",
+            "is_favorite": false,
+            "last_read_message_id": last_read,
+          }))
+          .unwrap(),
+        ),
+        participants: Vec::new(),
+        maybe_image: None,
+      }
     }
 
     /// Issue #2477: the chat list reads the newest rows of every conversation in it on every

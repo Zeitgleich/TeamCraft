@@ -9,6 +9,10 @@
 //! [`MessageMeta::imported`]: crate::store::MessageMeta::imported
 
 use std::collections::BTreeSet;
+#[cfg(feature = "ui")]
+use std::collections::HashSet;
+#[cfg(feature = "ui")]
+use std::rc::Rc;
 
 use serde::{Deserialize, Serialize};
 use teamcraft_proto::{ClientMessageId, ConversationId, ImportPolicy, UserId};
@@ -193,6 +197,11 @@ impl ImportAdditions {
     }
   }
 
+  /// The import account whose additions these are.
+  pub fn importer(&self) -> Option<UserId> {
+    self.maybe_importer
+  }
+
   /// Whether `message`, the next of a conversation's messages in display order, is a row of its
   /// feed: a feed row ([`StoredMessage::is_feed_row`]) that is none of the additions.
   pub fn shows(&mut self, message: &StoredMessage) -> bool {
@@ -225,6 +234,23 @@ impl ImportAdditions {
     };
     self.added.contains(&subject) && Some(subject) != self.maybe_importer
   }
+}
+
+/// [`ImportAdditions::shows`] without a pass in display order (issue #2518): `hidden_events` gives
+/// the events such a pass over the whole conversation left out (the feed's layout), which decides
+/// every event the same way; any other message is left out only as a quiet line of the import.
+#[cfg(feature = "ui")]
+pub(crate) fn shows_given(
+  hidden_events: impl FnOnce() -> Rc<HashSet<ClientMessageId>>,
+  maybe_importer: Option<UserId>,
+  message: &StoredMessage,
+) -> bool {
+  message.is_feed_row()
+    && if message.is_event() {
+      !hidden_events().contains(&message.client_message_id)
+    } else {
+      !is_quiet_import_line(message, maybe_importer)
+    }
 }
 
 /// The person `message` says the import account `maybe_importer` added, if it does.

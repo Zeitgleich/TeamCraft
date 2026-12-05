@@ -1121,26 +1121,29 @@ impl<S: LocalStore> CoreChatBackend<S> {
     &self,
     conversation: ConversationId,
   ) -> Option<teamcraft_client_api::notetaker::MovedCall> {
-    let mut newest: Option<(i64, UserId, ConversationId)> = None;
-    // Events only, through the store's index of them (issue #1757), not the whole conversation.
-    let events = self.read(
+    // The events from the newest, through the store's index of them (issues #1757, #2518): not
+    // the whole conversation, and not all of its events.
+    let is_moved = |stored: &StoredMessage| {
+      matches!(
+        stored.content,
+        MessageContent::Event {
+          event: ConversationEvent::CallMoved { .. }
+        }
+      )
+    };
+    let newest = self.read(
       self
         .store_ref()
-        .event_messages(conversation)
+        .newest_event(conversation, &is_moved)
         .map_err(CoreError::from),
-    );
-    for stored in &events {
-      let MessageContent::Event {
-        event: ConversationEvent::CallMoved { meeting, .. },
-      } = &stored.content
-      else {
-        continue;
-      };
-      if newest.is_none_or(|(at, ..)| stored.sent_at_ms >= at) {
-        newest = Some((stored.sent_at_ms, stored.sender_user_id, *meeting));
-      }
-    }
-    let (moved_at, by, room) = newest?;
+    )?;
+    let MessageContent::Event {
+      event: ConversationEvent::CallMoved { meeting: room, .. },
+    } = newest.content
+    else {
+      return None;
+    };
+    let (moved_at, by) = (newest.sent_at_ms, newest.sender_user_id);
     let WorkspaceEvent::CallMoved { room_name, .. } = self.with_room_name(WorkspaceEvent::CallMoved {
       by,
       room,

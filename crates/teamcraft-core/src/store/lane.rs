@@ -284,6 +284,14 @@ impl LocalStore for LaneStore {
     self.reading().event_messages(conversation)
   }
 
+  fn newest_event(
+    &self,
+    conversation: ConversationId,
+    is_wanted: &dyn Fn(&StoredMessage) -> bool,
+  ) -> Result<Option<StoredMessage>, StoreError> {
+    self.reading().newest_event(conversation, is_wanted)
+  }
+
   fn pinned_messages(&self, conversation: ConversationId) -> Result<Vec<StoredMessage>, StoreError> {
     self.reading().pinned_messages(conversation)
   }
