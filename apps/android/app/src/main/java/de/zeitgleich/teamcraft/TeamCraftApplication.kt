@@ -9,11 +9,13 @@ import de.zeitgleich.teamcraft.ui.StartCacheStore
 import de.zeitgleich.teamcraft.ui.Stickers
 import de.zeitgleich.teamcraft.ui.media.MediaDraftStore
 import de.zeitgleich.teamcraft.ui.MAX_IMPORT_BYTES
+import android.app.ActivityManager
 import android.app.Application
 import android.content.Context
 import android.os.StrictMode
 import android.util.Log
 import java.io.File
+import kotlin.concurrent.thread
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -158,6 +160,17 @@ class TeamCraftApplication : Application(), Configuration.Provider {
   override fun onCreate() {
     super.onCreate()
     if (BuildConfig.DEBUG) watchMainThread()
+    // DM titles, members and notifications name deleted accounts in the user's language (#1066).
+    // First, and off the main thread: this first call loads the core's native library (~0.1 s on a
+    // mid-range phone), which the first frame's theme needs; the main thread then finds it loaded
+    // instead of waiting for it. The core sets it again before it opens (CoreRepository.core).
+    val deletedName = getString(R.string.user_deleted_name)
+    // Runs before the crash SDK is installed: a library that doesn't load must not end the process
+    // here, unreported. The next call into the core fails again, after the install.
+    thread(name = "core-library") {
+      runCatching { setDeletedUserName(deletedName) }
+        .onFailure { Log.w(TAG, "core library not loaded at start: ${it.javaClass.simpleName}") }
+    }
     graph = AppGraph(this)
     // First, so a crash during the rest of the start is reported (the last known setting).
     graph.crashReports.install()
@@ -174,13 +187,11 @@ class TeamCraftApplication : Application(), Configuration.Provider {
     graph.scope.launch {
       graph.auth.isSignedIn.collect { isSignedIn -> if (isSignedIn) refreshCrashReports(graph) }
     }
-    // DM titles, members and notifications name deleted accounts in the user's language (#1066).
-    // Off the main thread: the first call loads the core's native library, which is not needed
-    // for the first frame. The core sets it again before it opens (CoreRepository.core).
-    val deletedName = getString(R.string.user_deleted_name)
-    graph.scope.launch { setDeletedUserName(deletedName) }
     // The core waits for these before it opens (issue #157).
     NetworkTrust.startInstalling(this, graph.scope, graph.network::currentLinkProperties)
+    // A start for the app's screen reads the last chat list for the first frame; its key is unsealed
+    // by the Keystore, here off the main thread. Not for a push or a widget update: nothing shows it.
+    if (isStartedForScreen()) graph.scope.launch(Dispatchers.IO) { graph.startCache.prefetch() }
     // The first use starts WorkManager (its database), which needn't hold up the first frame.
     graph.scope.launch(Dispatchers.IO) { graph.segmentPrefetch.schedule() }
     graph.carProjection.start { graph.scope.launch { graph.push.endHolds(isForced = true) } }
@@ -215,6 +226,12 @@ class TeamCraftApplication : Application(), Configuration.Provider {
         .penaltyDeathOnNetwork()
         .build(),
     )
+  }
+
+  /** Whether the system started this process to show an activity (it is in the foreground already). */
+  private fun isStartedForScreen(): Boolean {
+    val state = ActivityManager.RunningAppProcessInfo().also(ActivityManager::getMyMemoryState)
+    return state.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
   }
 
   /** WorkManager starts on first use instead of at process start (AndroidManifest.xml). */

@@ -22,8 +22,14 @@ interface RetryRounds {
   fun restart()
 }
 
-/** The rounds of the core's policy: 5 seconds doubling up to 5 minutes, with jitter (issue #743). */
-class CoreRetryRounds(private val rounds: PictureRetryRounds = PictureRetryRounds()) : RetryRounds {
+/**
+ * The rounds of the core's policy: 5 seconds doubling up to 5 minutes, with jitter (issue #743).
+ * The core's object is made on first use: the app builds this at process start on the main thread,
+ * and making it there loaded the core's native library before the first frame.
+ */
+class CoreRetryRounds : RetryRounds {
+  private val rounds by lazy { PictureRetryRounds() }
+
   override fun failed(maybeServerWaitMs: Long?): Long? = rounds.failed(maybeServerWaitMs?.toULong())?.toLong()
 
   override fun roundStarted() = rounds.roundStarted()
