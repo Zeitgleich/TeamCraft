@@ -788,6 +788,14 @@ pub enum MessageEdge {
   Newest,
 }
 
+/// Which side of an anchor [`LocalStore::feed_rows_beside`] reads: the rows that sort before it
+/// (older, paging back) or after it (newer, paging forward). The anchor itself is on neither side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FeedSide {
+  Before,
+  After,
+}
+
 /// What marking a conversation read moves to (docs/unread-model.md §4.2, "Read position"):
 /// [`LocalStore::read_through`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1216,6 +1224,35 @@ pub trait LocalStore {
     rows.retain(StoredMessage::is_feed_row);
     rows.sort_by_key(StoredMessage::order);
     Ok(rows.into_iter().skip(start).take(len).collect())
+  }
+  /// Up to `len` rows of the feed right before or right after `anchor` (which needn't be a row), in
+  /// display order: how a reader pages from a key it holds, without a rank. A store with an index
+  /// reads only those rows; the default goes through the anchor's rank.
+  fn feed_rows_beside(
+    &self,
+    conversation: ConversationId,
+    anchor: MessageOrder,
+    side: FeedSide,
+    len: usize,
+  ) -> Result<Vec<StoredMessage>, StoreError> {
+    let rank = self
+      .feed_ranks(conversation, &[anchor])?
+      .first()
+      .copied()
+      .unwrap_or(0);
+    Ok(match side {
+      FeedSide::Before => {
+        let start = rank.saturating_sub(len);
+        self.feed_rows(conversation, start, rank - start)?
+      },
+      // The anchor's own row, if it is one, sits at its rank: one more read, then left out.
+      FeedSide::After => self
+        .feed_rows(conversation, rank, len.saturating_add(1))?
+        .into_iter()
+        .filter(|row| row.order() != anchor)
+        .take(len)
+        .collect(),
+    })
   }
   /// For each of `orders`, how many rows of the feed sort before it: where a row is, or would be.
   fn feed_ranks(
@@ -1749,6 +1786,16 @@ macro_rules! forward_local_store {
         orders: &[MessageOrder],
       ) -> Result<Vec<usize>, StoreError> {
         (**self).feed_ranks(conversation, orders)
+      }
+
+      fn feed_rows_beside(
+        &self,
+        conversation: ConversationId,
+        anchor: MessageOrder,
+        side: FeedSide,
+        len: usize,
+      ) -> Result<Vec<StoredMessage>, StoreError> {
+        (**self).feed_rows_beside(conversation, anchor, side, len)
       }
 
       fn event_messages(&self, conversation: ConversationId) -> Result<Vec<StoredMessage>, StoreError> {
@@ -2532,6 +2579,7 @@ pub(crate) mod tests {
     prefixes_list_only_their_keys(store);
     a_place_holds_its_message_and_lines_and_pending_ones_their_own(store);
     feed_reads_follow_every_write(store);
+    feed_length_follows_rows_entering_and_leaving(store);
     pinned_messages_follow_every_write(store);
     controls_from_a_point_are_what_a_whole_read_finds(store);
     thread_and_user_reads_follow_every_write(store);
@@ -2936,6 +2984,105 @@ pub(crate) mod tests {
     assert!(store.feed_rows(conversation, 0, 10).unwrap().is_empty());
   }
 
+  /// Storage plan PR 1: the feed's length and its windows follow every write that adds a row,
+  /// takes one away or rewrites one into or out of the feed, older history written before the
+  /// newest rows, and the conversation's removal; the anchor reads page from either end.
+  fn feed_length_follows_rows_entering_and_leaving(store: &impl LocalStore) {
+    let conversation = id(90);
+    let empty = id(91);
+    assert_eq!(store.feed_len(empty).unwrap(), 0);
+    assert!(store.feed_rows(empty, 0, 10).unwrap().is_empty());
+    let nowhere = message(empty, 1, Some(10), None, 10).order();
+    for side in [FeedSide::Before, FeedSide::After] {
+      assert!(
+        store
+          .feed_rows_beside(empty, nowhere, side, 10)
+          .unwrap()
+          .is_empty()
+      );
+    }
+
+    let newest: Vec<StoredMessage> = (0..12u8)
+      .map(|at| {
+        let server = 2_000 + i64::from(at);
+        message(conversation, 100 + at, Some(server), None, server)
+      })
+      .collect();
+    for row in &newest {
+      store.upsert_message(row).unwrap();
+    }
+    check_feed_reads(store, conversation, &[]);
+    // Older history arrives after the newest rows, as a catch-up then a scroll back writes it.
+    let older: Vec<StoredMessage> = (0..12u8)
+      .map(|at| {
+        let server = 1_000 + i64::from(at);
+        message(conversation, 150 + at, Some(server), None, server)
+      })
+      .collect();
+    for row in &older {
+      store.upsert_message(row).unwrap();
+    }
+    assert_eq!(store.feed_len(conversation).unwrap(), 24);
+    check_feed_reads(store, conversation, &[]);
+
+    // Written again unchanged, edited: the length stays.
+    store.upsert_message(&newest[3]).unwrap();
+    store
+      .upsert_message(&StoredMessage {
+        is_edited: true,
+        ..newest[4].clone()
+      })
+      .unwrap();
+    assert_eq!(store.feed_len(conversation).unwrap(), 24);
+    // Deleted (a placeholder stays, no row) and a reply only in its thread: they leave the feed.
+    let mut deleted = older[5].clone();
+    deleted.content = MessageContent::Deleted;
+    store.upsert_message(&deleted).unwrap();
+    let mut moved = newest[6].clone();
+    moved.maybe_thread_id = Some(id(2_000));
+    store.upsert_message(&moved).unwrap();
+    assert_eq!(store.feed_len(conversation).unwrap(), 22);
+    check_feed_reads(store, conversation, &[]);
+    // And come back.
+    store.upsert_message(&older[5]).unwrap();
+    assert_eq!(store.feed_len(conversation).unwrap(), 23);
+    // A pending message is a row; sent, it moves but stays one.
+    let mut pending = message(conversation, 200, None, None, 9_000);
+    store.upsert_message(&pending).unwrap();
+    assert_eq!(store.feed_len(conversation).unwrap(), 24);
+    pending.maybe_server_id = Some(id(3_000));
+    store.upsert_message(&pending).unwrap();
+    assert_eq!(store.feed_len(conversation).unwrap(), 24);
+    check_feed_reads(store, conversation, &[]);
+
+    // Removed: a row, a message that is none, one never stored.
+    store
+      .delete_message(conversation, newest[0].client_message_id)
+      .unwrap();
+    store
+      .delete_message(conversation, moved.client_message_id)
+      .unwrap();
+    store
+      .delete_message(conversation, ClientMessageId::from_bytes([250; 16]))
+      .unwrap();
+    assert_eq!(store.feed_len(conversation).unwrap(), 23);
+    check_feed_reads(store, conversation, &[]);
+
+    // Inside a group of writes the reads see the group's writes.
+    store.begin_writes().unwrap();
+    store.upsert_message(&newest[0]).unwrap();
+    assert_eq!(store.feed_len(conversation).unwrap(), 24);
+    store.end_writes().unwrap();
+    check_feed_reads(store, conversation, &[]);
+
+    store.delete_messages(conversation).unwrap();
+    assert_eq!(store.feed_len(conversation).unwrap(), 0);
+    store.upsert_message(&older[0]).unwrap();
+    assert_eq!(store.feed_len(conversation).unwrap(), 1);
+    check_feed_reads(store, conversation, &[]);
+    store.delete_messages(conversation).unwrap();
+  }
+
   /// Compares every feed read of `conversation` with what its messages, read whole, say.
   fn check_feed_reads(store: &impl LocalStore, conversation: ConversationId, targets: &[ClientMessageId]) {
     let mut all = store.messages(conversation, MessageFilter::All).unwrap();
@@ -2958,6 +3105,14 @@ pub(crate) mod tests {
       .map(|order| rows.iter().filter(|row| row.order() < *order).count())
       .collect();
     assert_eq!(store.feed_ranks(conversation, &orders).unwrap(), ranks);
+    for (order, rank) in orders.iter().zip(&ranks) {
+      assert_eq!(
+        store.feed_ranks(conversation, &[*order]).unwrap(),
+        [*rank],
+        "one rank"
+      );
+    }
+    check_feed_rows_beside(store, conversation, &rows, &orders);
     let events: Vec<StoredMessage> = all.iter().filter(|message| message.is_event()).cloned().collect();
     assert_eq!(store.event_messages(conversation).unwrap(), events);
     let reactions: Vec<StoredMessage> = all
@@ -3569,6 +3724,52 @@ pub(crate) mod tests {
         .is_empty()
     );
     assert_eq!(store.messages(other, MessageFilter::All).unwrap().len(), 1);
+  }
+
+  /// [`LocalStore::feed_rows_beside`] from every message's place and from past both ends of the
+  /// feed, on either side, against `rows` (the feed, read whole).
+  fn check_feed_rows_beside(
+    store: &impl LocalStore,
+    conversation: ConversationId,
+    rows: &[StoredMessage],
+    orders: &[MessageOrder],
+  ) {
+    let before_all = MessageOrder {
+      group: 0,
+      value: i64::MIN,
+      client_message_id: [0; 16],
+    };
+    let after_all = MessageOrder {
+      group: u8::MAX,
+      value: i64::MAX,
+      client_message_id: [u8::MAX; 16],
+    };
+    for anchor in orders.iter().copied().chain([before_all, after_all]) {
+      for len in [0, 1, 3, rows.len() + 1] {
+        let before: Vec<StoredMessage> = rows.iter().filter(|row| row.order() < anchor).cloned().collect();
+        let before: Vec<StoredMessage> = before[before.len().saturating_sub(len)..].to_vec();
+        assert_eq!(
+          store
+            .feed_rows_beside(conversation, anchor, FeedSide::Before, len)
+            .unwrap(),
+          before,
+          "{len} before {anchor:?}"
+        );
+        let after: Vec<StoredMessage> = rows
+          .iter()
+          .filter(|row| row.order() > anchor)
+          .take(len)
+          .cloned()
+          .collect();
+        assert_eq!(
+          store
+            .feed_rows_beside(conversation, anchor, FeedSide::After, len)
+            .unwrap(),
+          after,
+          "{len} after {anchor:?}"
+        );
+      }
+    }
   }
 
   pub(crate) fn message(

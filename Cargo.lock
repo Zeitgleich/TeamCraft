@@ -11267,6 +11267,7 @@ dependencies = [
  "reqwest",
  "resvg",
  "rusqlite",
+ "rustix 1.1.6",
  "rustls",
  "rustls-platform-verifier",
  "serde",

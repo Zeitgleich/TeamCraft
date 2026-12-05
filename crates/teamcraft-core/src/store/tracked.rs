@@ -34,7 +34,7 @@ use teamcraft_proto::{AttachmentId, ClientMessageId, ConversationId, MessageId, 
 use super::message_cache::MessageCache;
 use super::view_revisions::{ViewRevisions, ViewScope, view_scope};
 use super::{
-  Attached, AttachedRange, AttachmentRef, FeedVersion, LocalStore, MessageContent, MessageEdge,
+  Attached, AttachedRange, AttachmentRef, FeedSide, FeedVersion, LocalStore, MessageContent, MessageEdge,
   MessageFilter, MessageOrder, MessageSlot, ReadThrough, StoreError, StoredMessage, Table, UserLink,
   WordProbe, WriteTally, Written,
 };
@@ -959,6 +959,16 @@ impl<S: LocalStore> LocalStore for TrackedStore<S> {
     orders: &[MessageOrder],
   ) -> Result<Vec<usize>, StoreError> {
     self.inner.feed_ranks(conversation, orders)
+  }
+
+  fn feed_rows_beside(
+    &self,
+    conversation: ConversationId,
+    anchor: MessageOrder,
+    side: FeedSide,
+    len: usize,
+  ) -> Result<Vec<StoredMessage>, StoreError> {
+    self.inner.feed_rows_beside(conversation, anchor, side, len)
   }
 
   fn event_messages(&self, conversation: ConversationId) -> Result<Vec<StoredMessage>, StoreError> {

@@ -10,8 +10,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use teamcraft_proto::{ClientMessageId, ConversationId, MessageId, ThreadId, UserId};
 
 use super::{
-  Attached, AttachedRange, FeedVersion, LocalStore, MessageEdge, MessageFilter, MessageOrder, MessageSlot,
-  ReadThrough, SealedSqliteStore, StoreError, StoredMessage, Table, UserLink, WordProbe, WriteTally, Written,
+  Attached, AttachedRange, FeedSide, FeedVersion, LocalStore, MessageEdge, MessageFilter, MessageOrder,
+  MessageSlot, ReadThrough, SealedSqliteStore, StoreError, StoredMessage, Table, UserLink, WordProbe,
+  WriteTally, Written,
 };
 use crate::push_preview::ShownMessage;
 
@@ -282,6 +283,16 @@ impl LocalStore for LaneStore {
     orders: &[MessageOrder],
   ) -> Result<Vec<usize>, StoreError> {
     self.reading().feed_ranks(conversation, orders)
+  }
+
+  fn feed_rows_beside(
+    &self,
+    conversation: ConversationId,
+    anchor: MessageOrder,
+    side: FeedSide,
+    len: usize,
+  ) -> Result<Vec<StoredMessage>, StoreError> {
+    self.reading().feed_rows_beside(conversation, anchor, side, len)
   }
 
   fn event_messages(&self, conversation: ConversationId) -> Result<Vec<StoredMessage>, StoreError> {

@@ -179,6 +179,23 @@ impl<S: FixtureStore> LargeWorkspace<S> {
     ))
   }
 
+  /// The bare store, opened anew: no tracking, no message cache.
+  pub fn open_raw(&self) -> S {
+    S::open_at(&self.database_path())
+  }
+
+  /// The store's database file.
+  pub fn database_path(&self) -> PathBuf {
+    self.directory.join("store.db")
+  }
+
+  /// A row after the seeded history of conversation `index` (`n` at or past its seeded rows), as a
+  /// sync would write it next.
+  pub fn later_row(&self, index: i64, n: i64) -> StoredMessage {
+    assert!(n >= self.shape.rows_of(index), "row {n} is seeded already");
+    self.row(index, n, n + 1)
+  }
+
   /// The UI adapter over `store`, as the apps create it.
   pub fn backend(&self, store: &AppStore<S>) -> CoreChatBackend<AppStore<S>> {
     CoreChatBackend::new(store.clone(), self.me, clock())
