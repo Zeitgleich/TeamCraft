@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 
 use teamcraft_client_api::activity::{ActivityFeed, ActivityItem, ActivityKind};
 use teamcraft_client_api::model::{ConversationId, Id, MessageId, ThreadId, UserId};
+use teamcraft_client_api::notify::{MentionCandidate, MentionRule};
 use teamcraft_proto::ClientMessageId;
 
 use crate::imported::Authorship;
@@ -49,6 +50,7 @@ impl<S: LocalStore> CoreChatBackend<S> {
     let read_states = self.read(crate::read_position::all(self.store_ref()));
     let ids = self.conversation_ids();
     let maybe_importer = self.importer();
+    let rule = self.mention_rule();
     let mut cache = self.activity.borrow_mut();
     cache.retain(|conversation, _| ids.contains(conversation));
     let mut items = Vec::new();
@@ -71,15 +73,20 @@ impl<S: LocalStore> CoreChatBackend<S> {
       if let (Some(revision), Some(kept)) = (maybe_revision, cache.get(&conversation))
         && kept.revision == revision
         && kept.reads == reads
+        && kept.rule == rule
       {
         items.extend(kept.items.iter().cloned());
         continue;
       }
-      let maybe_relevant = cache.remove(&conversation).map(|kept| kept.relevant);
-      let relevant = self.relevant_messages(conversation, maybe_relevant);
+      // Other mention rules make other messages relevant: read them again.
+      let maybe_relevant = cache
+        .remove(&conversation)
+        .filter(|kept| kept.rule == rule)
+        .map(|kept| kept.relevant);
+      let relevant = self.relevant_messages(&rule, conversation, reads.maybe_last_read, maybe_relevant);
       let is_bot = |user| self.read(crate::integration_sources::is_known_bot(self.store_ref(), user));
       let fresh = items_of(
-        self.me_id(),
+        &rule,
         maybe_importer,
         &is_bot,
         &reads,
@@ -93,6 +100,7 @@ impl<S: LocalStore> CoreChatBackend<S> {
           KeptActivity {
             revision,
             reads,
+            rule: rule.clone(),
             items: fresh.clone(),
             relevant,
           },
@@ -109,10 +117,11 @@ impl<S: LocalStore> CoreChatBackend<S> {
   /// read whole when there are none or the journal can't tell.
   fn relevant_messages(
     &self,
+    rule: &MentionRule,
     conversation: ConversationId,
+    maybe_last_read: Option<MessageId>,
     maybe_kept: Option<RelevantMessages>,
   ) -> RelevantMessages {
-    let me = self.me_id();
     let store = self.store_ref();
     // Taken before reading: a write in between is followed again next time, which changes nothing.
     let maybe_cursor = store.written_cursor();
@@ -120,7 +129,7 @@ impl<S: LocalStore> CoreChatBackend<S> {
       && let Some(from) = kept.maybe_cursor
       && let Some(written) = store.written_since(conversation, from)
     {
-      match kept.follow(me, store, conversation, &written) {
+      match kept.follow(rule, store, conversation, &written) {
         Ok(true) => {
           kept.maybe_cursor = Some(cursor);
           return kept;
@@ -130,14 +139,14 @@ impl<S: LocalStore> CoreChatBackend<S> {
       }
     }
     if store.indexes_feed() {
-      match RelevantMessages::indexed(me, store, conversation, maybe_cursor) {
+      match RelevantMessages::indexed(rule, store, conversation, maybe_last_read, maybe_cursor) {
         Ok(relevant) => return relevant,
         Err(error) => tracing::debug!(%error, "local store read failed, reading the conversation whole"),
       }
     }
     let mut relevant = RelevantMessages::default();
     self.with_all_messages(conversation, &mut |messages| {
-      relevant = RelevantMessages::of(me, maybe_cursor, messages);
+      relevant = RelevantMessages::of(rule, maybe_cursor, messages);
     });
     relevant
   }
@@ -189,7 +198,7 @@ impl<S: LocalStore> CoreChatBackend<S> {
 
 /// The feed for `me` over the stored messages and read state of the given conversations.
 pub fn build_feed(
-  me: UserId,
+  rule: &MentionRule,
   maybe_importer: Option<UserId>,
   is_bot: &dyn Fn(UserId) -> bool,
   conversations: impl IntoIterator<Item = (ConversationId, ConversationReads, Vec<StoredMessage>)>,
@@ -197,7 +206,7 @@ pub fn build_feed(
   let mut items = Vec::new();
   for (conversation, reads, messages) in conversations {
     items.extend(conversation_items(
-      me,
+      rule,
       maybe_importer,
       is_bot,
       &reads,
@@ -216,7 +225,7 @@ fn feed_of(mut items: Vec<ActivityItem>) -> ActivityFeed {
 }
 
 fn conversation_items(
-  me: UserId,
+  rule: &MentionRule,
   maybe_importer: Option<UserId>,
   is_bot: &dyn Fn(UserId) -> bool,
   reads: &ConversationReads,
@@ -224,9 +233,9 @@ fn conversation_items(
   messages: &[StoredMessage],
 ) -> Vec<ActivityItem> {
   let all: Vec<&StoredMessage> = messages.iter().collect();
-  let maybe_newest_top_level = newest_top_level_of_others(me, &all);
+  let maybe_newest_top_level = newest_top_level_of_others(rule.me(), &all);
   items_of(
-    me,
+    rule,
     maybe_importer,
     is_bot,
     reads,
@@ -239,7 +248,7 @@ fn conversation_items(
 /// The entries of one conversation from `messages` (in display order), which hold at least the
 /// [`is_relevant`] ones; `maybe_newest_top_level` is [`newest_top_level_of_others`] of all of them.
 fn items_of(
-  me: UserId,
+  rule: &MentionRule,
   maybe_importer: Option<UserId>,
   is_bot: &dyn Fn(UserId) -> bool,
   reads: &ConversationReads,
@@ -247,6 +256,7 @@ fn items_of(
   messages: &[&StoredMessage],
   maybe_newest_top_level: Option<MessageId>,
 ) -> Vec<ActivityItem> {
+  let me = rule.me();
   let read = ReadCheck::new(me, reads, messages, maybe_newest_top_level);
   let by_id: HashMap<_, _> = messages
     .iter()
@@ -263,7 +273,7 @@ fn items_of(
     .filter(|stored| stored.sender_user_id != me)
   {
     match &stored.content {
-      MessageContent::Text { body, mentions, .. } if mentions.contains(&me) => {
+      MessageContent::Text { body, .. } if mentions_me(rule, stored) => {
         items.push(item(
           stored,
           maybe_importer,
@@ -380,6 +390,8 @@ fn item(
 pub(crate) struct KeptActivity {
   revision: u64,
   reads: ConversationReads,
+  /// The mention rule the entries were decided by.
+  rule: MentionRule,
   items: Vec<ActivityItem>,
   /// What the entries were built from, followed from here when the conversation changes.
   relevant: RelevantMessages,
@@ -406,13 +418,13 @@ pub(crate) struct RelevantMessages {
 impl RelevantMessages {
   /// The relevant ones of all of a conversation's `messages`, read after the journal stood at
   /// `maybe_cursor`.
-  fn of(me: UserId, maybe_cursor: Option<u64>, messages: &[StoredMessage]) -> Self {
+  fn of(rule: &MentionRule, maybe_cursor: Option<u64>, messages: &[StoredMessage]) -> Self {
     let mut relevant = Self {
       maybe_cursor,
       ..Self::default()
     };
     for message in messages {
-      relevant.note(me, message);
+      relevant.note(rule, message);
     }
     relevant
   }
@@ -429,11 +441,13 @@ impl RelevantMessages {
   /// among themselves) as the newest top-level message: replies in a thread nobody follows are
   /// read up to the newest top-level row instead.
   fn indexed(
-    me: UserId,
+    rule: &MentionRule,
     store: &impl LocalStore,
     conversation: ConversationId,
+    maybe_last_read: Option<MessageId>,
     maybe_cursor: Option<u64>,
   ) -> Result<Self, StoreError> {
+    let me = rule.me();
     let mut relevant = Self {
       maybe_cursor,
       maybe_loaded_threads: Some(HashSet::new()),
@@ -444,16 +458,18 @@ impl RelevantMessages {
     let pending = store.messages_at(conversation, MessageSlot::Pending)?;
     let targets: Vec<ClientMessageId> = posts.iter().map(|post| post.client_message_id).collect();
     let reactions = store.reactions_to(conversation, &targets)?;
+    let unread = unread_rows(store, conversation, maybe_last_read)?;
     let found: Vec<&StoredMessage> = mentions
       .iter()
       .chain(&posts)
       .chain(&pending)
       .chain(&reactions)
+      .chain(&unread)
       .collect();
     for message in &found {
-      relevant.note(me, message);
+      relevant.note(rule, message);
     }
-    relevant.load_threads(me, store, conversation, found.iter().copied())?;
+    relevant.load_threads(rule, store, conversation, found.iter().copied())?;
     relevant.maybe_newest_top_level = relevant
       .maybe_newest_top_level
       .max(newest_top_level_row_of_others(me, store, conversation)?);
@@ -465,7 +481,7 @@ impl RelevantMessages {
   /// messages went), so they are read whole again.
   fn follow(
     &mut self,
-    me: UserId,
+    rule: &MentionRule,
     store: &impl LocalStore,
     conversation: ConversationId,
     written: &[Written],
@@ -477,13 +493,13 @@ impl RelevantMessages {
       };
       self.messages.remove(client_message_id);
       if let Some(message) = store.message(conversation, *client_message_id)? {
-        self.note(me, &message);
+        self.note(rule, &message);
         noted.push(message);
       }
     }
     // A thread that became one an entry can be in (my first reply there, a mention in it) brings
     // its earlier messages, which a read through the indexes didn't keep.
-    self.load_threads(me, store, conversation, noted.iter())?;
+    self.load_threads(rule, store, conversation, noted.iter())?;
     Ok(true)
   }
 
@@ -491,7 +507,7 @@ impl RelevantMessages {
   /// read yet, when these were read through the indexes (all of them are here otherwise).
   fn load_threads<'a>(
     &mut self,
-    me: UserId,
+    rule: &MentionRule,
     store: &impl LocalStore,
     conversation: ConversationId,
     messages: impl IntoIterator<Item = &'a StoredMessage>,
@@ -501,7 +517,7 @@ impl RelevantMessages {
     };
     let mut threads = Vec::new();
     for message in messages {
-      for thread in entry_threads(me, message) {
+      for thread in entry_threads(rule, message) {
         if loaded.insert(thread) {
           threads.push(thread);
         }
@@ -509,7 +525,7 @@ impl RelevantMessages {
     }
     for thread in threads {
       for message in store.messages(conversation, MessageFilter::Thread(thread))? {
-        self.note(me, &message);
+        self.note(rule, &message);
       }
     }
     Ok(())
@@ -524,11 +540,11 @@ impl RelevantMessages {
 
   /// A deleted or edited message doesn't move [`Self::maybe_newest_top_level`] back: it only
   /// decides that the conversation is read up to there while the server counts nothing unread.
-  fn note(&mut self, me: UserId, message: &StoredMessage) {
-    if let Some(newest) = newest_top_level_of_others(me, &[message]) {
+  fn note(&mut self, rule: &MentionRule, message: &StoredMessage) {
+    if let Some(newest) = newest_top_level_of_others(rule.me(), &[message]) {
       self.maybe_newest_top_level = self.maybe_newest_top_level.max(Some(newest));
     }
-    if is_relevant(me, message) {
+    if is_relevant(rule, message) {
       self.messages.insert(message.client_message_id, message.clone());
     }
   }
@@ -592,23 +608,35 @@ impl ReadCheck {
 }
 
 /// Whether an entry can come from `message` or depend on it: the user's own messages (what others
-/// react to, the threads they are in), mentions of the user, every thread message (replies, and
-/// the replies a thread's read position counts) and reactions. Everything else (a channel's
-/// ordinary top-level posts) matters only through [`newest_top_level_of_others`].
-fn is_relevant(me: UserId, message: &StoredMessage) -> bool {
-  message.sender_user_id == me
+/// react to, the threads they are in), mentions of the user ([`mentions_me`]), every thread
+/// message (replies, and the replies a thread's read position counts) and reactions. Everything
+/// else (a channel's ordinary top-level posts) matters only through [`newest_top_level_of_others`].
+fn is_relevant(rule: &MentionRule, message: &StoredMessage) -> bool {
+  message.sender_user_id == rule.me()
     || message.maybe_thread_id.is_some()
-    || match &message.content {
-      MessageContent::Text { mentions, .. } => mentions.contains(&me),
-      MessageContent::Reaction { .. } => true,
-      _ => false,
-    }
+    || message.is_reaction()
+    || mentions_me(rule, message)
+}
+
+/// Whether `message` mentions the user: the one rule the counts and the notifications decide by
+/// too ([`MentionRule`]). A message not readable yet mentions nobody.
+fn mentions_me(rule: &MentionRule, message: &StoredMessage) -> bool {
+  match &message.content {
+    MessageContent::Text { body, mentions, .. } if message.maybe_unreadable.is_none() => {
+      rule.mentions_me(MentionCandidate {
+        sender: message.sender_user_id,
+        is_named: mentions.contains(&rule.me()),
+        body,
+      })
+    },
+    _ => false,
+  }
 }
 
 /// The threads whose messages decide `message`'s entries: those it is in or starts when it is mine
 /// ([`threads_involving`]), the one it is in when it mentions me (its thread's read position).
-fn entry_threads(me: UserId, message: &StoredMessage) -> Vec<ThreadId> {
-  if message.sender_user_id == me && !message.is_hidden() {
+fn entry_threads(rule: &MentionRule, message: &StoredMessage) -> Vec<ThreadId> {
+  if message.sender_user_id == rule.me() && !message.is_hidden() {
     // A reply starts no thread of its own.
     return match message.maybe_thread_id {
       Some(thread) => vec![thread],
@@ -619,10 +647,36 @@ fn entry_threads(me: UserId, message: &StoredMessage) -> Vec<ThreadId> {
         .collect(),
     };
   }
-  if message.mentions_user(me) {
+  if mentions_me(rule, message) {
     return message.maybe_thread_id.into_iter().collect();
   }
   Vec::new()
+}
+
+/// Unread rows looked through for mentions the store's index doesn't list, per conversation: the
+/// first build of the feed reads them for every conversation (issue #1814), so they stay few.
+const UNREAD_ROWS_MAX: usize = 32;
+
+/// The feed's rows after the read position (never read: all), the newest [`UNREAD_ROWS_MAX`] at
+/// most: where a mention the store's index doesn't list (a keyword, `@here`, the first name) can
+/// be unread. Older ones of those are listed while the app keeps the conversation's entries; the
+/// index lists only the people a message names.
+fn unread_rows(
+  store: &impl LocalStore,
+  conversation: ConversationId,
+  maybe_last_read: Option<MessageId>,
+) -> Result<Vec<StoredMessage>, StoreError> {
+  let end = store.feed_len(conversation)?;
+  let from = match crate::entry_tally::read_boundary(None, maybe_last_read) {
+    Some(boundary) => store
+      .feed_ranks(conversation, &[boundary])?
+      .first()
+      .copied()
+      .unwrap_or(end),
+    None => 0,
+  };
+  let start = from.max(end.saturating_sub(UNREAD_ROWS_MAX));
+  store.feed_rows(conversation, start, end - start)
 }
 
 /// Rows of the feed read at first when its newest top-level message of others is looked for from
@@ -969,7 +1023,7 @@ mod tests {
       }));
     }
     let feed = build_feed(
-      user(ME),
+      &rule(),
       Some(user(IMPORTER)),
       &|_| false,
       [(id_from_raw(50), ConversationReads::default(), vec![stored])],
@@ -991,7 +1045,7 @@ mod tests {
     }
     let of = |is_bot: &dyn Fn(UserId) -> bool, stored: StoredMessage| {
       build_feed(
-        user(ME),
+        &rule(),
         None,
         is_bot,
         [(id_from_raw(50), ConversationReads::default(), vec![stored])],
@@ -1017,7 +1071,7 @@ mod tests {
         text(3, BEN, 120, "a bot post", &[], None),
       ];
       write(&store, &before);
-      let mut relevant = RelevantMessages::of(user(ME), Some(0), &before);
+      let mut relevant = RelevantMessages::of(&rule(), Some(0), &before);
 
       let after = [
         reaction(4, ANNA, 130, 1, "🎉", true),
@@ -1033,7 +1087,7 @@ mod tests {
         .collect();
       assert!(
         relevant
-          .follow(user(ME), &store, id_from_raw(50), &written)
+          .follow(&rule(), &store, id_from_raw(50), &written)
           .unwrap()
       );
 
@@ -1047,7 +1101,7 @@ mod tests {
       assert_eq!(
         sorted(followed_items(&reads, &relevant)),
         sorted(conversation_items(
-          user(ME),
+          &rule(),
           None,
           &|_| false,
           &reads,
@@ -1066,7 +1120,7 @@ mod tests {
       let posts: Vec<StoredMessage> = (1..=50)
         .map(|raw| text(raw, BEN, i64::from(raw), "a bot post", &[], None))
         .collect();
-      let relevant = RelevantMessages::of(user(ME), Some(0), &posts);
+      let relevant = RelevantMessages::of(&rule(), Some(0), &posts);
       assert!(relevant.messages.is_empty());
       assert_eq!(relevant.maybe_newest_top_level, Some(message_id(50)));
     }
@@ -1074,10 +1128,10 @@ mod tests {
     #[test]
     fn a_conversation_whose_messages_all_went_is_read_whole_again() {
       let store = MemoryStore::new();
-      let mut relevant = RelevantMessages::of(user(ME), Some(0), &[]);
+      let mut relevant = RelevantMessages::of(&rule(), Some(0), &[]);
       assert!(
         !relevant
-          .follow(user(ME), &store, id_from_raw(50), &[Written::Conversation])
+          .follow(&rule(), &store, id_from_raw(50), &[Written::Conversation])
           .unwrap()
       );
     }
@@ -1112,7 +1166,7 @@ mod tests {
           reply(17, ANNA, 210, "unrelated reply", &[], 16),
         ],
       );
-      let relevant = RelevantMessages::indexed(user(ME), &store, id_from_raw(50), Some(0)).unwrap();
+      let relevant = RelevantMessages::indexed(&rule(), &store, id_from_raw(50), None, Some(0)).unwrap();
       assert!(
         !relevant.messages.contains_key(&client_id(17)),
         "a thread that concerns no entry is not read"
@@ -1132,7 +1186,7 @@ mod tests {
           ..ConversationReads::default()
         },
       ] {
-        let whole = conversation_items(user(ME), None, &|_| false, &reads, id_from_raw(50), &all);
+        let whole = conversation_items(&rule(), None, &|_| false, &reads, id_from_raw(50), &all);
         assert_eq!(whole.len(), 7, "{reads:?}");
         assert_eq!(
           sorted(followed_items(&reads, &relevant)),
@@ -1153,7 +1207,7 @@ mod tests {
           reply(3, BEN, 120, "second", &[], 1),
         ],
       );
-      let mut relevant = RelevantMessages::indexed(user(ME), &store, id_from_raw(50), Some(0)).unwrap();
+      let mut relevant = RelevantMessages::indexed(&rule(), &store, id_from_raw(50), None, Some(0)).unwrap();
       assert!(relevant.messages.is_empty());
 
       let joined = reply(4, ME, 130, "i join", &[], 1);
@@ -1161,7 +1215,7 @@ mod tests {
       assert!(
         relevant
           .follow(
-            user(ME),
+            &rule(),
             &store,
             id_from_raw(50),
             &[Written::Message(joined.client_message_id)]
@@ -1172,7 +1226,7 @@ mod tests {
         .messages(id_from_raw(50), crate::store::MessageFilter::All)
         .unwrap();
       let reads = ConversationReads::default();
-      let whole = conversation_items(user(ME), None, &|_| false, &reads, id_from_raw(50), &all);
+      let whole = conversation_items(&rule(), None, &|_| false, &reads, id_from_raw(50), &all);
       assert_eq!(whole.len(), 2);
       assert_eq!(sorted(followed_items(&reads, &relevant)), sorted(whole));
     }
@@ -1185,7 +1239,7 @@ mod tests {
 
     fn followed_items(reads: &ConversationReads, relevant: &RelevantMessages) -> Vec<ActivityItem> {
       items_of(
-        user(ME),
+        &rule(),
         None,
         &|_| false,
         reads,
@@ -1211,7 +1265,7 @@ mod tests {
   }
 
   fn feed_with(reads: ConversationReads, messages: Vec<StoredMessage>) -> ActivityFeed {
-    build_feed(user(ME), None, &|_| false, [(id_from_raw(50), reads, messages)])
+    build_feed(&rule(), None, &|_| false, [(id_from_raw(50), reads, messages)])
   }
 
   fn kinds(feed: &ActivityFeed) -> Vec<ActivityKind> {
@@ -1220,6 +1274,24 @@ mod tests {
 
   fn user(raw: u64) -> UserId {
     id_from_raw(raw)
+  }
+
+  /// The mention rule of `ME` (username `me`), with no first name or keywords.
+  fn rule() -> MentionRule {
+    rule_with(&[])
+  }
+
+  fn rule_with(keywords: &[String]) -> MentionRule {
+    MentionRule::new(
+      user(ME),
+      &teamcraft_client_api::notify::MentionRules {
+        username: "me",
+        display_name: "",
+        first_name_is_mention: false,
+        channel_mentions_notify: true,
+        keywords,
+      },
+    )
   }
 
   fn message_id(raw: u64) -> teamcraft_client_api::model::MessageId {

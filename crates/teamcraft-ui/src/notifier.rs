@@ -10,10 +10,10 @@ use std::collections::HashMap;
 
 use crate::clock::{local_utc_offset_minutes, now_ms};
 use teamcraft_client_api::actions::MessagePriority;
-use teamcraft_client_api::notify::{self, MentionRules};
 pub use teamcraft_client_api::notify::{
   GroupMentionReach, group_mention_reach, needs_channel_confirmation, needs_group_confirmation,
 };
+use teamcraft_client_api::notify::{MentionCandidate, MentionRule, MentionRules};
 use teamcraft_proto::{ChannelMentions, DndCandidate, PushContentMode};
 
 use crate::model::{
@@ -100,7 +100,11 @@ pub fn decide(input: &PolicyInput) -> Decision {
   }
   // A group mention is an ID in the message's list: who was in the group then, not who is now.
   let is_mentioned =
-    input.mentions_me || is_mentioned(input.body, input.me, input.prefs, &filters.channel_mentions);
+    mention_rule(input.me, input.prefs, &filters.channel_mentions).mentions_me(MentionCandidate {
+      sender: input.sender,
+      is_named: input.mentions_me,
+      body: input.body,
+    });
   if let CandidateKind::ThreadReply { is_thread_mine } = input.kind {
     let allowed = match input.prefs.thread_replies {
       ThreadReplies::Participating => true,
@@ -169,16 +173,12 @@ fn is_silenced_by_dnd(input: &PolicyInput) -> bool {
     })
 }
 
-/// `@username`, `@channel`/`@here`/`@all` (when enabled, generally or in this conversation), the
-/// first name (when enabled) or a keyword (the rules are shared with the mobile apps).
-pub fn is_mentioned(
-  body: &str,
-  me: &User,
-  prefs: &NotificationPrefs,
-  channel_mentions: &ChannelMentions,
-) -> bool {
-  notify::is_mentioned(
-    body,
+/// The one mention rule ([`MentionRule`], shared with the core's counts and activity feed and the
+/// mobile apps) with this device's preferences: `@channel`/`@here`/`@all` by the general choice or
+/// this conversation's own.
+pub fn mention_rule(me: &User, prefs: &NotificationPrefs, channel_mentions: &ChannelMentions) -> MentionRule {
+  MentionRule::new(
+    me.id,
     &MentionRules {
       username: &me.username,
       display_name: &me.display_name,
@@ -1373,6 +1373,21 @@ mod tests {
     assert_eq!(decide(&reply), Decision::Notify);
   }
 
+  /// Whether somebody else's `body` mentions `me` by the notifier's rule.
+  fn is_mentioned(
+    body: &str,
+    me: &User,
+    prefs: &NotificationPrefs,
+    channel_mentions: &ChannelMentions,
+  ) -> bool {
+    let somebody: UserId = crate::model::id_from_raw(999);
+    mention_rule(me, prefs, channel_mentions).mentions_me(MentionCandidate {
+      sender: somebody,
+      is_named: false,
+      body,
+    })
+  }
+
   #[test]
   fn mentions_are_whole_words() {
     let me = me();
@@ -1416,6 +1431,22 @@ mod tests {
       &prefs,
       &ChannelMentions::Default
     ));
+  }
+
+  /// The one mention rule (docs/unread-model.md §4.2): a keyword and an `@here` mention notify in
+  /// a mentions-only channel, as they count in the core's mention counts and list in its activity.
+  #[test]
+  fn keyword_and_here_mentions_notify() {
+    let prefs = NotificationPrefs {
+      keywords: vec!["deploy".into()],
+      ..mentions_only()
+    };
+    for body in ["the deploy is out", "@here standup"] {
+      let candidate = input(&prefs, ConversationKind::Public, body);
+      assert_eq!(decide(&candidate), Decision::Notify, "{body}");
+    }
+    let plain = input(&prefs, ConversationKind::Public, "plain words");
+    assert_eq!(decide(&plain), Decision::Skip(SkipReason::NotMentioned));
   }
 
   #[test]

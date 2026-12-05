@@ -10,7 +10,7 @@ use crate::model::{MentionableGroup, UserId};
 
 pub use teamcraft_proto::{CHANNEL_MENTIONS, addresses_everyone};
 
-/// The user's mention preferences, with who the user is.
+/// The user's mention preferences, with who the user is: what [`MentionRule::new`] is made from.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MentionRules<'a> {
   pub username: &'a str,
@@ -22,31 +22,90 @@ pub struct MentionRules<'a> {
   pub keywords: &'a [String],
 }
 
-/// `@username`, `@channel`/`@here`/`@all` (when enabled), the first name (when enabled) or a keyword.
-pub fn is_mentioned(body: &str, rules: &MentionRules) -> bool {
-  let lower = body.to_lowercase();
-  let words = words(&lower);
-  let username = format!("@{}", rules.username.to_lowercase());
-  if words.contains(&username.as_str()) {
-    return true;
+/// The one rule of whether a message mentions the user (docs/notifications.md, "Mentions"): the
+/// unread counts, the activity feed, the desktop notifier and the phones' notification texts all
+/// decide it here, so a message that notifies as a mention also counts and lists as one.
+///
+/// A message mentions the user when somebody else sent it and it names the user explicitly (the
+/// sender's list of mentioned people, which a group mention expands into), or its text has
+/// `@username`, `@channel`/`@here`/`@all` (when they notify the user), the first name (when that
+/// is on) or a keyword. The user's own messages never do. An edit decides it again on the edited
+/// text.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct MentionRule {
+  me: UserId,
+  /// `@username`, lower-cased; `None` while the username is unknown.
+  maybe_username_tag: Option<String>,
+  /// The first word of the display name, lower-cased, when the first name counts.
+  maybe_first_name: Option<String>,
+  channel_mentions_notify: bool,
+  /// Trimmed, lower-cased, none empty.
+  keywords: Vec<String>,
+}
+
+/// A message as [`MentionRule::mentions_me`] judges it.
+#[derive(Clone, Copy, Debug)]
+pub struct MentionCandidate<'a> {
+  pub sender: UserId,
+  /// The sender's list of mentioned people names the user.
+  pub is_named: bool,
+  /// The decrypted text; empty where the message has none (a file, a placeholder).
+  pub body: &'a str,
+}
+
+impl MentionRule {
+  pub fn new(me: UserId, rules: &MentionRules<'_>) -> Self {
+    let username = rules.username.trim().to_lowercase();
+    let maybe_first_name = rules
+      .first_name_is_mention
+      .then(|| {
+        rules
+          .display_name
+          .split_whitespace()
+          .next()
+          .map(str::to_lowercase)
+      })
+      .flatten();
+    Self {
+      me,
+      maybe_username_tag: (!username.is_empty()).then(|| format!("@{username}")),
+      maybe_first_name,
+      channel_mentions_notify: rules.channel_mentions_notify,
+      keywords: rules
+        .keywords
+        .iter()
+        .map(|keyword| keyword.trim().to_lowercase())
+        .filter(|keyword| !keyword.is_empty())
+        .collect(),
+    }
   }
-  if rules.channel_mentions_notify && addresses_everyone(body) {
-    return true;
+
+  /// The user the rule decides for.
+  pub fn me(&self) -> UserId {
+    self.me
   }
-  let first_name = rules
-    .display_name
-    .split_whitespace()
-    .next()
-    .map(str::to_lowercase);
-  if rules.first_name_is_mention && first_name.is_some_and(|name| words.contains(&name.as_str())) {
-    return true;
+
+  pub fn mentions_me(&self, candidate: MentionCandidate<'_>) -> bool {
+    candidate.sender != self.me && (candidate.is_named || self.text_mentions_me(candidate.body))
   }
-  rules
-    .keywords
-    .iter()
-    .map(|keyword| keyword.trim().to_lowercase())
-    .filter(|keyword| !keyword.is_empty())
-    .any(|keyword| lower.contains(&keyword))
+
+  /// The text alone: `@username`, `@channel`/`@here`/`@all` (when enabled), the first name (when
+  /// enabled) or a keyword.
+  fn text_mentions_me(&self, body: &str) -> bool {
+    if body.is_empty() {
+      return false;
+    }
+    let lower = body.to_lowercase();
+    let words = words(&lower);
+    let has_word = |word: &str| words.contains(&word);
+    self.maybe_username_tag.as_deref().is_some_and(has_word)
+      || (self.channel_mentions_notify && addresses_everyone(body))
+      || self.maybe_first_name.as_deref().is_some_and(has_word)
+      || self
+        .keywords
+        .iter()
+        .any(|keyword| lower.contains(keyword.as_str()))
+  }
 }
 
 /// Whether sending `body` would notify a whole large conversation and should be confirmed first:
@@ -251,28 +310,77 @@ mod tests {
     assert_eq!(expanded_mentions(vec![], &GroupMentionReach::default(), 2), []);
   }
 
-  #[test]
-  fn mentions_by_username_channel_first_name_and_keyword() {
-    let keywords = vec!["launch".to_string(), "  ".to_string()];
-    let rules = rules(&keywords);
-    assert!(is_mentioned("hey @alice!", &rules));
-    assert!(!is_mentioned("hey @alicejones", &rules));
-    assert!(is_mentioned("@channel standup", &rules));
-    assert!(is_mentioned("Alice, can you look?", &rules));
-    assert!(is_mentioned("the Launch plan", &rules));
-    assert!(!is_mentioned("nothing here", &rules));
-  }
+  mod mention_rule {
+    use super::*;
 
-  #[test]
-  fn disabled_rules_do_not_mention() {
-    let rules = MentionRules {
-      first_name_is_mention: false,
-      channel_mentions_notify: false,
-      ..rules(&[])
-    };
-    assert!(!is_mentioned("@here please", &rules));
-    assert!(!is_mentioned("Alice, please", &rules));
-    assert!(is_mentioned("@Alice please", &rules));
+    #[test]
+    fn mentions_by_username_channel_first_name_and_keyword() {
+      let keywords = vec!["launch".to_string(), "  ".to_string()];
+      let rule = rule(&rules(&keywords));
+      assert!(says(&rule, "hey @alice!"));
+      assert!(!says(&rule, "hey @alicejones"));
+      assert!(says(&rule, "@channel standup"));
+      assert!(says(&rule, "@here standup"));
+      assert!(says(&rule, "Alice, can you look?"));
+      assert!(says(&rule, "the Launch plan"));
+      assert!(!says(&rule, "nothing here"));
+      assert!(!says(&rule, ""));
+    }
+
+    #[test]
+    fn disabled_rules_do_not_mention() {
+      let rule = rule(&MentionRules {
+        first_name_is_mention: false,
+        channel_mentions_notify: false,
+        ..rules(&[])
+      });
+      assert!(!says(&rule, "@here please"));
+      assert!(!says(&rule, "Alice, please"));
+      assert!(says(&rule, "@Alice please"));
+    }
+
+    #[test]
+    fn an_explicit_mention_needs_no_text() {
+      let rule = rule(&rules(&[]));
+      let named = MentionCandidate {
+        sender: id(2),
+        is_named: true,
+        body: "",
+      };
+      assert!(rule.mentions_me(named));
+    }
+
+    #[test]
+    fn my_own_message_never_mentions_me() {
+      let rule = rule(&rules(&[]));
+      let own = MentionCandidate {
+        sender: id(1),
+        is_named: true,
+        body: "@alice @here",
+      };
+      assert!(!rule.mentions_me(own));
+    }
+
+    #[test]
+    fn an_unknown_username_is_no_lone_at_sign() {
+      let rule = rule(&MentionRules {
+        username: "",
+        ..rules(&[])
+      });
+      assert!(!says(&rule, "mail @ noon"));
+    }
+
+    fn rule(rules: &MentionRules<'_>) -> MentionRule {
+      MentionRule::new(id(1), rules)
+    }
+
+    fn says(rule: &MentionRule, body: &str) -> bool {
+      rule.mentions_me(MentionCandidate {
+        sender: id(2),
+        is_named: false,
+        body,
+      })
+    }
   }
 
   #[test]

@@ -45,7 +45,7 @@ use teamcraft_proto::{
 
 use teamcraft_proto::{DEFAULT_MAX_MENTIONS_PER_MESSAGE, DEFAULT_MAX_MENTIONS_WITHOUT_GROUP_MENTIONS};
 
-use teamcraft_client_api::notify::{MentionRules, expanded_mentions, group_mention_reach, is_mentioned};
+use teamcraft_client_api::notify::{MentionRule, expanded_mentions, group_mention_reach};
 use teamcraft_client_api::receipts::{ReadIndicator, seen_by};
 use teamcraft_client_api::scheduled::ScheduledOverview;
 
@@ -64,7 +64,7 @@ use crate::error::CoreError;
 use crate::group_mentions::{may_mention_groups, mentionable_groups, stored_rosters};
 use crate::imported::{Authorship, ImportAdditions, ImportSource, ImportedAuthor, ImportedOrigin};
 use crate::meeting_invitees::InviteeList;
-use crate::notify_rules::{MentionPreferences, load_mention_preferences};
+use crate::notify_rules::{MentionPreferences, load_mention_preferences, mention_rule};
 use crate::people_names::shown_name;
 use crate::read_position::ReadState;
 use crate::records::{self, Draft};
@@ -73,6 +73,7 @@ use crate::store::{
   MessageEdge, MessageFilter, MessageMeta, MessageOrder, MessageSlot, StoreError, StoredMessage, Table,
   Unreadable, read_together, try_write_group, write_group,
 };
+use crate::unread_rule::{MentionMemo, RowClass, RowRules, UnreadBoundary};
 
 /// Rows read at a time when a list's anchor is looked for by its time ([`FeedAnchor`]).
 const ANCHOR_WALK_ROWS: usize = 64;
@@ -1677,30 +1678,24 @@ impl<S: LocalStore> CoreChatBackend<S> {
     preferences: &MentionPreferences,
   ) -> Option<UnreadScan> {
     let conversation = response.id;
-    self.with_entry_pass(
-      response,
-      maybe_mark,
-      maybe_me,
-      preferences,
-      |pass, maybe_inputs| {
-        let inputs = maybe_inputs?;
-        if self.is_followed(conversation, &inputs) {
-          return None;
-        }
-        let begun = entry_tally::kept_tally(&self.store, conversation)
-          .map(|kept| entry_tally::kept_holds_unread(&self.store, conversation, &inputs, &kept))
-          .transpose()
-          .and_then(|maybe_holds| match maybe_holds {
-            Some(true) => Ok(None),
-            _ => UnreadScan::begin(&self.store, conversation, &inputs, pass),
-          });
-        begun.unwrap_or_else(|error| {
-          // The count after reads the store again and says so if it fails.
-          tracing::debug!(%error, "local store read failed, counting in one go");
-          None
-        })
-      },
-    )
+    self.with_entry_pass(response, maybe_mark, maybe_me, preferences, |_, maybe_inputs| {
+      let inputs = maybe_inputs?;
+      if self.is_followed(conversation, &inputs) {
+        return None;
+      }
+      let begun = entry_tally::kept_tally(&self.store, conversation)
+        .map(|kept| entry_tally::kept_holds_unread(&self.store, conversation, &inputs, &kept))
+        .transpose()
+        .and_then(|maybe_holds| match maybe_holds {
+          Some(true) => Ok(None),
+          _ => UnreadScan::begin(&self.store, conversation, &inputs),
+        });
+      begun.unwrap_or_else(|error| {
+        // The count after reads the store again and says so if it fails.
+        tracing::debug!(%error, "local store read failed, counting in one go");
+        None
+      })
+    })
   }
 
   /// Whether `conversation`'s unread counts follow the store's journal under `inputs`
@@ -1810,47 +1805,31 @@ impl<S: LocalStore> CoreChatBackend<S> {
     preferences: &MentionPreferences,
     run: impl FnOnce(EntryPass<'_>, Option<TallyInputs>) -> T,
   ) -> T {
-    let read = self.read_state(response.id);
-    let is_unread = self.unread_check_given(maybe_mark, read);
+    let maybe_last_read = self.read_state(response.id).effective();
     let maybe_importer = self.importer();
-    let rules = MentionRules {
-      username: maybe_me
-        .and_then(|me| me.maybe_username.as_deref())
-        .unwrap_or_default(),
-      display_name: maybe_me.map_or("", |me| me.display_name.as_str()),
-      first_name_is_mention: preferences.first_name_is_mention,
-      channel_mentions_notify: preferences.channel_mentions_notify,
-      keywords: &preferences.keywords,
+    let mention = mention_rule(self.me, maybe_me, preferences);
+    let rules = RowRules {
+      mention: &mention,
+      maybe_importer,
     };
     let mut memo = self.mentions.borrow_mut();
-    memo.follow(&rules);
     // The import's additions among the rows come from the feed's layout, kept while the
-    // conversation doesn't change: no count reads every event of it again (issue #2518).
+    // conversation doesn't change: the message count reads no event of it again (issue #2518).
+    // The unread counts never need them: no event counts.
     let hidden_events = || Rc::clone(&self.feed_layout(response.id).hidden);
     let maybe_hidden_events: Option<HiddenEvents<'_>> =
       maybe_importer.map(|_| HiddenEvents::new(&hidden_events));
     let pass = EntryPass::new(
-      self.me,
       &rules,
       &mut memo,
-      &is_unread,
-      maybe_importer,
+      UnreadBoundary::new(maybe_mark, maybe_last_read),
       maybe_hidden_events,
     );
-    let maybe_inputs = self.kept_feed_version(response.id).map(|version| {
-      let maybe_last_read = read.effective();
-      TallyInputs {
-        version,
-        maybe_importer,
-        unread_key: entry_tally::unread_key(
-          maybe_mark,
-          maybe_last_read,
-          read.maybe_lines_read,
-          maybe_importer,
-          &rules,
-        ),
-        maybe_boundary: entry_tally::read_boundary(maybe_mark, maybe_last_read),
-      }
+    let maybe_inputs = self.kept_feed_version(response.id).map(|version| TallyInputs {
+      version,
+      maybe_importer,
+      unread_key: entry_tally::unread_key(maybe_mark, maybe_last_read, maybe_importer, &mention),
+      maybe_boundary: entry_tally::read_boundary(maybe_mark, maybe_last_read),
     });
     run(pass, maybe_inputs)
   }
@@ -2206,31 +2185,26 @@ impl<S: LocalStore> CoreChatBackend<S> {
     })
   }
 
-  /// The oldest top-level message the user hasn't read: others' messages after the server's read
-  /// position, or everything from the user's own "mark unread" on. A store with a feed index reads
-  /// only the rows after the read position ([`entry_tally::first_unread_row`]), not the whole
-  /// conversation (TEAMCRAFT-1D).
+  /// The oldest row the user hasn't read ([`crate::unread_rule`]): where the "new messages" line
+  /// goes. A store with a feed index reads only the rows after the read position
+  /// ([`entry_tally::first_unread_row`]), not the whole conversation (TEAMCRAFT-1D).
   pub(crate) fn first_unread_message(&self, response: &ConversationResponse) -> Option<StoredMessage> {
     let maybe_mark = self
       .read(crate::client::stored_account_data(&self.store))
       .unread_mark(response.id);
+    let is_unread = self.unread_check(response, maybe_mark);
     if !self.store.indexes_feed() {
       return self
-        .unread_among(response, maybe_mark, self.top_level(response.id))
+        .top_level(response.id)
         .into_iter()
-        .next();
+        .find(|message| is_unread(message));
     }
     let maybe_last_read = self.read_state(response.id).effective();
-    let is_unread = self.unread_check(response, maybe_mark);
-    let hidden_events = || Rc::clone(&self.feed_layout(response.id).hidden);
-    let maybe_importer = self.importer();
     self.read(
       entry_tally::first_unread_row(
         &self.store,
         response.id,
         entry_tally::read_boundary(maybe_mark, maybe_last_read),
-        maybe_importer,
-        maybe_importer.map(|_| HiddenEvents::new(&hidden_events)),
         &is_unread,
       )
       .map_err(CoreError::from),
@@ -2247,73 +2221,33 @@ impl<S: LocalStore> CoreChatBackend<S> {
     )
   }
 
-  /// The unread ones of a conversation's top-level `messages`, given the user's "mark unread".
-  pub(crate) fn unread_among(
-    &self,
-    response: &ConversationResponse,
-    maybe_mark: Option<MessageId>,
-    messages: Vec<StoredMessage>,
-  ) -> Vec<StoredMessage> {
-    let is_unread = self.unread_check(response, maybe_mark);
-    let mut additions = ImportAdditions::new(self.importer());
-    messages
-      .into_iter()
-      .filter(|message| additions.shows(message) && is_unread(message))
-      .collect()
-  }
-
-  /// Whether a top-level message of `response`'s conversation is unread, given the user's "mark
-  /// unread" ([`Self::unread_among`] one message at a time).
+  /// Whether a row of `response`'s conversation is unread, given the user's "mark unread": the one
+  /// row rule ([`crate::unread_rule`]) against the read position.
   pub(crate) fn unread_check(
     &self,
     response: &ConversationResponse,
     maybe_mark: Option<MessageId>,
   ) -> impl Fn(&StoredMessage) -> bool + use<S> {
-    self.unread_check_given(maybe_mark, self.read_state(response.id))
-  }
-
-  /// [`Self::unread_check`] with the conversation's read state at hand.
-  fn unread_check_given(
-    &self,
-    maybe_mark: Option<MessageId>,
-    read: ReadState,
-  ) -> impl Fn(&StoredMessage) -> bool + use<S> {
-    let me = self.me;
-    let maybe_last_read = read.effective();
-    let maybe_lines_read = read.maybe_lines_read;
-    // A line this device derived (from a commit, issue #811, or from the server's record, issue
-    // #818) counts like a message at its place: the server's read position covers it once a later
-    // message was read; one newer than all of them is read once this device marked the
-    // conversation read after it arrived (`maybe_lines_read`).
-    // Imported history counts as read (e2ee.md §4.10), like on the server, and so do the lines of
-    // the import account adding people: they are part of the import.
+    let boundary = UnreadBoundary::new(maybe_mark, self.read_state(response.id).effective());
+    let mention = self.mention_rule();
     let maybe_importer = self.importer();
     move |message: &StoredMessage| {
-      // A call's line is no news to read: its start rang or showed in the conversation already,
-      // and the server doesn't count it either (docs/notifications.md, "Calls in the timeline").
-      if message.maybe_call_line().is_some() {
-        return false;
-      }
-      // Not readable yet: it may turn out to be a reaction or an edit, so it counts once it is
-      // decrypted (issue #888).
-      if message.maybe_unreadable.is_some() {
-        return false;
-      }
-      if crate::imported::trusted_origin(message, maybe_importer).is_some()
-        || crate::imported::is_import_line(message, maybe_importer)
-      {
-        return false;
-      }
-      let is_read_line = message
-        .line_position()
-        .is_some_and(|at| maybe_lines_read.is_some_and(|read| at <= read));
-      match (unread_position(message), maybe_mark, maybe_last_read) {
-        (Some(id), Some(mark), _) => id >= mark,
-        (Some(id), None, Some(last_read)) => message.sender_user_id != me && id > last_read && !is_read_line,
-        (Some(_), None, None) => message.sender_user_id != me && !is_read_line,
-        (None, _, _) => false,
-      }
+      let rules = RowRules {
+        mention: &mention,
+        maybe_importer,
+      };
+      boundary.is_unread(message, RowClass::of(message, &rules))
     }
+  }
+
+  /// The one mention rule ([`crate::notify_rules::mention_rule`]) for the user as the store knows
+  /// them.
+  pub(crate) fn mention_rule(&self) -> MentionRule {
+    mention_rule(
+      self.me,
+      self.summary_of(self.me).as_ref(),
+      &self.mention_preferences(),
+    )
   }
 
   /// The source a message shows (docs/bridge.md, "Source identity"), checked to come from a bot.
@@ -5207,15 +5141,6 @@ pub(crate) struct UnreadCounts {
   pub(crate) mentions: u32,
 }
 
-/// Mention decisions kept per message (and its number of edits, which change the text) while the
-/// rules stay the same: reading the text of every unread message again on each change of a busy
-/// conversation was most of what the core did there.
-#[derive(Debug, Default)]
-pub(crate) struct MentionMemo {
-  maybe_rules: Option<(String, String, bool, bool, Vec<String>)>,
-  decided: HashMap<(ClientMessageId, usize), bool>,
-}
-
 impl FeedAnchor {
   /// Where the anchor row is in `feed`, or the first row sent at or after it.
   fn position_in(self, feed: &[&StoredMessage]) -> Option<usize> {
@@ -5223,42 +5148,6 @@ impl FeedAnchor {
       .iter()
       .position(|message| ui_message_id(message) == self.id)
       .or_else(|| feed.iter().position(|message| message.sent_at_ms >= self.sent_at))
-  }
-}
-
-impl MentionMemo {
-  /// Decisions kept at most; past it they are made again (a bound, not a working size).
-  const MAX_DECIDED: usize = 200_000;
-
-  /// Forgets every decision if `rules` differ from the ones they were made by.
-  fn follow(&mut self, rules: &MentionRules<'_>) {
-    let key = (
-      rules.username.to_owned(),
-      rules.display_name.to_owned(),
-      rules.first_name_is_mention,
-      rules.channel_mentions_notify,
-      rules.keywords.to_vec(),
-    );
-    if self.maybe_rules.as_ref() != Some(&key) || self.decided.len() > Self::MAX_DECIDED {
-      self.decided.clear();
-      self.maybe_rules = Some(key);
-    }
-  }
-
-  pub(crate) fn is_mention(&mut self, message: &StoredMessage, me: UserId, rules: &MentionRules<'_>) -> bool {
-    if message.sender_user_id == me {
-      return false;
-    }
-    let MessageContent::Text { body, mentions, .. } = &message.content else {
-      return false;
-    };
-    if mentions.contains(&me) {
-      return true;
-    }
-    *self
-      .decided
-      .entry((message.client_message_id, message.edits.len()))
-      .or_insert_with(|| is_mentioned(body, rules))
   }
 }
 
@@ -5667,12 +5556,6 @@ fn with_imported_reactions(
   }
   reactions.sort_by(|left, right| left.emoji.cmp(&right.emoji));
   reactions
-}
-
-/// Where a message stands for unread counting: the server's ID, a line this device derived at
-/// its place (the same clock); an outbox message not at all.
-fn unread_position(message: &StoredMessage) -> Option<MessageId> {
-  message.maybe_server_id.or_else(|| message.line_position())
 }
 
 /// The ID the UI uses: the server's, for a line this device derived its place (a commit's ID, or
@@ -7006,12 +6889,12 @@ mod tests {
       assert_eq!(FEED_LAYOUTS_DERIVED.with(std::cell::Cell::get) - before, 2);
     }
 
-    /// Issue #2518: the unread counts of an imported conversation decide the import's additions
-    /// from the feed's layout, read once per change of the conversation: a count that meets no
-    /// event reads none, and the counts are what a pass over all of it says.
+    /// Issue #2518: the unread counts of an imported conversation never read the feed's layout (the
+    /// import's additions): no event counts (docs/unread-model.md §4.2), and the counts are what a
+    /// pass over all of it says.
     #[cfg(feature = "sealed-sqlite")]
     #[test]
-    fn unread_counts_read_the_events_once_per_change() {
+    fn unread_counts_never_read_the_events() {
       let key = StaticKeySource::new(SymmetricKey::generate(&mut OsRng));
       let backend = with_policy(
         crate::store::SealedSqliteStore::open_in_memory(&key).unwrap(),
@@ -7046,15 +6929,14 @@ mod tests {
       write(&new);
       assert_eq!(count(), 0);
 
-      // The person the import added says they joined: left out, from the layout read once.
+      // The person the import added says they joined: an event, never counted, no layout read.
       let mut joined = text(91, Some(3_010), 3_010, None);
       joined.sender_user_id = id(ADDED);
       joined.content = MessageContent::Event {
         event: ConversationEvent::Joined,
       };
       write(&joined);
-      assert_eq!(count(), 1);
-      assert_eq!(count(), 0, "kept while nothing changed");
+      assert_eq!(count(), 0);
     }
 
     /// The moved call is the newest `CallMoved` among the events, found from the newest.
@@ -8092,8 +7974,8 @@ mod tests {
         .unwrap();
     }
 
-    /// Issue #811: a line derived from a commit is a change row at the commit's place, and
-    /// counts as unread like a message there (review of #815, L1).
+    /// Issue #811: a line derived from a commit is a change row at the commit's place. Like every
+    /// event it is never unread (docs/unread-model.md §4.2).
     mod admin_lines {
       use super::*;
 
@@ -8108,20 +7990,17 @@ mod tests {
       }
 
       #[test]
-      fn a_line_after_the_read_position_is_unread_until_read_here() {
+      fn a_line_after_the_read_position_is_never_unread() {
         let (backend, mut conversation, users) = mention_fixture(&[(2, "before", &[])]);
         conversation.maybe_my_membership = Some(test_membership());
         set_server_read(&backend, &conversation, id(101));
-        store_line(&backend, &conversation, 90, 2);
         let unread = |backend: &CoreChatBackend<MemoryStore>| {
           backend
             .to_conversation(&conversation, &users, &backend.mention_preferences())
             .unread_count
         };
-        assert_eq!(unread(&backend), 0, "older than what was read");
-
         store_line(&backend, &conversation, 150, 2);
-        assert_eq!(unread(&backend), 1, "newer than everything read");
+        assert_eq!(unread(&backend), 0, "newer than everything read");
         records::put_json(
           &backend.store,
           Table::Conversations,
@@ -8129,10 +8008,11 @@ mod tests {
           &conversation,
         )
         .unwrap();
-        assert_eq!(backend.ui_first_unread(conversation.id), Some(id(150)));
-
-        crate::read_position::mark_read_here(&backend.store, conversation.id, None).unwrap();
-        assert_eq!(unread(&backend), 0, "read on this device");
+        assert_eq!(
+          backend.ui_first_unread(conversation.id),
+          None,
+          "no new messages line"
+        );
       }
 
       #[test]
@@ -8225,22 +8105,15 @@ mod tests {
       }
 
       #[test]
-      fn a_line_after_the_read_position_is_unread_until_read_here() {
+      fn a_line_after_the_read_position_is_never_unread() {
         let (backend, mut conversation, users) = mention_fixture(&[(2, "before", &[])]);
         conversation.maybe_my_membership = Some(test_membership());
         set_server_read(&backend, &conversation, id(101));
-        let unread = |backend: &CoreChatBackend<MemoryStore>| {
-          backend
-            .to_conversation(&conversation, &users, &backend.mention_preferences())
-            .unread_count
-        };
-        store_line(&backend, &conversation, 90, ChangeActor::Nobody, nobody());
-        assert_eq!(unread(&backend), 0, "older than what was read");
-
         store_line(&backend, &conversation, 150, ChangeActor::Nobody, nobody());
-        assert_eq!(unread(&backend), 1, "newer than everything read, by nobody named");
-        crate::read_position::mark_read_here(&backend.store, conversation.id, None).unwrap();
-        assert_eq!(unread(&backend), 0, "read on this device");
+        let unread = backend
+          .to_conversation(&conversation, &users, &backend.mention_preferences())
+          .unread_count;
+        assert_eq!(unread, 0, "newer than everything read, by nobody named");
       }
 
       #[test]

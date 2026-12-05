@@ -53,6 +53,23 @@ newest row the store holds from its index (no message is read, however long the 
 the message a notification showed when that is newer (#2079); reading up to a message (the
 activity's "mark read") moves the position at once too, so the badge clears before the round trip.
 
+What the device counts is decided per row by one rule (`teamcraft_core::unread_rule`,
+[unread-model.md](unread-model.md) §4.2), the same for the chat list, the snapshot, the "new
+messages" line and every scan:
+
+- A row counts when it is somebody else's message on the conversation's feed: a top-level text,
+  file, poll, forwarded or bot post, or a thread reply also sent to the conversation. It is unread
+  when it is after the read position.
+- Events and system lines never count: joins, additions, removals, renames, admin and server
+  changes, call lines and the lines the device derives. Nor do control rows (edits, reactions,
+  votes, pins, deletes), thread replies and imported history.
+- A message the device can't read yet (a placeholder) counts, and mentions nobody until it is
+  decrypted; then the rule decides it again, as it does for an edit.
+- "Mark unread" counts from the marked row on; of the user's own messages only the marked row
+  itself counts.
+- Whether a counting row mentions the user is the one mention rule ("Mention rules on the
+  device"), so a keyword or `@here` mention shows in the red count where it notifies.
+
 Clients keep the counts current from gateway events instead of polling `GET /unread` (issue #183):
 
 - A new top-level `message_create` from someone else raises the conversation's unread count by one, and
@@ -222,9 +239,13 @@ mentions") and links to the app, never where, from whom or what. Off by default.
 
 ## Mention rules on the device
 
-What counts as a mention beyond `@username` is decided on the device, on the decrypted text, because the
-server cannot read it: `@channel` / `@here` / `@all`, the user's first name and their own keywords
-(`teamcraft_client_api::notify`, shared by desktop and mobile; desktop: Settings → Notifications). The
+What counts as a mention beyond the sender's list of mentioned people is decided on the device, on the
+decrypted text, because the server cannot read it: `@username`, `@channel` / `@here` / `@all`, the
+user's first name and their own keywords (desktop: Settings → Notifications). One rule decides it
+everywhere on the device (`teamcraft_client_api::notify::MentionRule`): the unread mention counts, the
+activity feed, the desktop notifier and the phones' notification texts. The user's own message never
+mentions them; an edit decides it again on the new text. `@channel` follows the general setting in
+the counts and the activity; the desktop notifier also applies the conversation's own `channel_mentions`. The
 mobile core keeps the preferences in the sealed local store (`teamcraft_core::notify_rules`, set with
 `TeamCraft.set_mention_settings`), so the app and the iOS push extension, which opens the same store,
 apply the same ones: `notification_for_push` sets `is_mention` when the decrypted text matches. The text
@@ -1164,8 +1185,11 @@ server cannot read reactions or message text. The client core builds it from its
 messages (`teamcraft-core`, `ui_activity`), newest first, and the UI shows it with an unread state and
 a jump to the message.
 
-- Mention: a message from somebody else whose `mentions` list contains me (a reply that mentions me is
-  a mention, not also a thread reply).
+- Mention: a message from somebody else that mentions me by the one mention rule ("Mention rules on
+  the device"): its `mentions` list contains me, or its text has `@username`, `@channel` / `@here` /
+  `@all` (when they notify me), my first name (when on) or a keyword. A reply that mentions me is a
+  mention, not also a thread reply. The store indexes only the people a message names, so a mention
+  by its text is found among the unread messages and the ones that arrive while the app runs.
 - Reaction: the newest reaction message of a person, message and emoji, if it adds the reaction and
   the message is mine. Removed reactions leave nothing.
 - Thread reply: a reply from somebody else in a thread I started or replied in.
