@@ -19,7 +19,7 @@ use super::sql_group::{
 use super::sqlite_log::{LOG_PRAGMAS, PurgeState};
 use super::sqlite_wipe::wipe_free_pages;
 use super::{
-  Attached, AttachedRange, DatabaseKeySource, FeedChange, FeedVersion, LocalStore, MessageEdge,
+  Attached, AttachedRange, DatabaseKeySource, FeedChange, FeedSide, FeedVersion, LocalStore, MessageEdge,
   MessageFilter, MessageOrder, MessageSlot, ReadThrough, StoreError, StoredMessage, Table, UserLink,
   WriteTally,
 };
@@ -61,6 +61,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
   Migration {
     version: 7,
     kind: MigrationKind::Layout(migrate_to_v7),
+  },
+  // Each conversation's feed length, kept on write (storage plan PR 1), counted once here.
+  Migration {
+    version: 8,
+    kind: MigrationKind::Layout(migrate_to_v8),
   },
 ];
 /// How a message record spells the media type of a picture or a video (`AttachmentRef`, compact JSON):
@@ -140,8 +145,26 @@ const USER_INDEXES_V7: &str = "
   CREATE INDEX message_mentions_by_user
     ON message_mentions (conversation_id, user_id, sort_group, sort_value, client_message_id);
 ";
+/// What the store keeps per conversation so a read needn't count its messages: for now the length
+/// of its feed ([`LocalStore::feed_len`]), written in the same transaction as the rows that change
+/// it. The unread model's summary (docs/unread-model.md) adds its columns here. The layout step
+/// counts the feeds of an existing database once.
+const CONVERSATION_SUMMARY_V8: &str = "
+  CREATE TABLE conversation_summary (
+    conversation_id INTEGER PRIMARY KEY,
+    feed_len INTEGER NOT NULL DEFAULT 0
+  );
+  INSERT INTO conversation_summary (conversation_id, feed_len)
+    SELECT conversation_id, count(*) FROM messages WHERE is_feed_row = 1 GROUP BY conversation_id;
+";
 /// The feed's display order, ties broken as [`super::MessageOrder`] does.
 const FEED_ORDER: &str = "ORDER BY sort_group, sort_value, client_message_id";
+/// The feed's display order backwards, for reads from its end.
+const FEED_ORDER_DESC: &str = "ORDER BY sort_group DESC, sort_value DESC, client_message_id DESC";
+/// Rows a rank probe counts from either end of the feed before it tries again with four times as
+/// many ([`rank_from_nearer_end`]): small, so a rank near either end costs little, also the one
+/// near the start that the probe from the end misses first.
+const RANK_PROBE_ROWS: usize = 64;
 
 /// The layout this version writes.
 #[cfg(test)]
@@ -266,33 +289,107 @@ impl SqlCipherStore {
       },
     }
   }
+
+  /// [`Self::write`] for a write of several statements that must land together. Inside a group of
+  /// writes the group's transaction holds them (a failure undoes the group); outside one they run in
+  /// a savepoint, so a crash or a failure between them leaves none of them.
+  fn write_atomic(
+    &self,
+    statements: impl FnOnce(&Connection) -> rusqlite::Result<usize>,
+  ) -> Result<(), StoreError> {
+    self.write(|connection| {
+      if !connection.is_autocommit() {
+        return statements(connection);
+      }
+      connection.execute_batch("SAVEPOINT message_write")?;
+      match statements(connection) {
+        Ok(changed) => {
+          connection.execute_batch("RELEASE message_write")?;
+          Ok(changed)
+        },
+        Err(error) => {
+          // The write already failed; a failed rollback leaves the savepoint to the next one, which
+          // SQLite nests. The first error is the one worth reporting.
+          let _ = connection.execute_batch("ROLLBACK TO message_write; RELEASE message_write");
+          Err(error)
+        },
+      }
+    })
+  }
 }
 
 impl SqlCipherStore {
-  /// [`LocalStore::feed_ranks`] of several orders: the feed's index walked once from its start to
-  /// the last of them, reading keys only.
+  /// The rows `start..start + len` of a feed of `total` rows, read from whichever end of its index
+  /// is nearer: the newest rows skip nothing, older ones skip the rows after them.
+  fn feed_rows_from_nearer_end(
+    connection: &Connection,
+    conversation: ConversationId,
+    start: usize,
+    len: usize,
+    total: usize,
+  ) -> Result<Vec<StoredMessage>, StoreError> {
+    let take = len.min(total.saturating_sub(start));
+    if take == 0 {
+      return Ok(Vec::new());
+    }
+    let after = total - start - take;
+    let (order, skip, is_backwards) = if after < start {
+      (FEED_ORDER_DESC, after, true)
+    } else {
+      (FEED_ORDER, start, false)
+    };
+    let mut records: Vec<Vec<u8>> = connection
+      .prepare_cached(&format!(
+        "SELECT record FROM messages WHERE conversation_id = ?1 AND is_feed_row = 1 {order}
+         LIMIT ?2 OFFSET ?3"
+      ))
+      .and_then(|mut statement| {
+        statement
+          .query_map(
+            params![
+              conversation.snowflake().get(),
+              i64::try_from(take).unwrap_or(i64::MAX),
+              i64::try_from(skip).unwrap_or(i64::MAX)
+            ],
+            |row| row.get(0),
+          )?
+          .collect()
+      })
+      .map_err(database_error)?;
+    if is_backwards {
+      records.reverse();
+    }
+    records.iter().map(|record| decode_message(record)).collect()
+  }
+
+  /// [`LocalStore::feed_ranks`] of several orders: the ranks of the first and the last from the
+  /// nearer end, then the feed's index walked between them, reading keys only.
   fn feed_ranks_by_walk(
-    &self,
+    connection: &Connection,
     conversation: ConversationId,
     orders: &[MessageOrder],
+    total: usize,
   ) -> Result<Vec<usize>, StoreError> {
     let mut sorted: Vec<(usize, MessageOrder)> = orders.iter().copied().enumerate().collect();
     sorted.sort_by_key(|(_, order)| *order);
-    let Some((_, last)) = sorted.last().copied() else {
+    let (Some((_, first)), Some((_, last))) = (sorted.first().copied(), sorted.last().copied()) else {
       return Ok(Vec::new());
     };
-    let inner = self.lock();
-    let mut statement = inner
-      .connection
+    let first_rank = rank_from_nearer_end(connection, conversation, &first, total)?;
+    let mut statement = connection
       .prepare_cached(&format!(
         "SELECT sort_group, sort_value, client_message_id FROM messages
          WHERE conversation_id = ?1 AND is_feed_row = 1
-           AND (sort_group, sort_value, client_message_id) < (?2, ?3, ?4) {FEED_ORDER}"
+           AND (sort_group, sort_value, client_message_id) >= (?2, ?3, ?4)
+           AND (sort_group, sort_value, client_message_id) < (?5, ?6, ?7) {FEED_ORDER}"
       ))
       .map_err(database_error)?;
     let mut rows = statement
       .query(params![
         conversation.snowflake().get(),
+        first.group,
+        first.value,
+        first.client_message_id.as_slice(),
         last.group,
         last.value,
         last.client_message_id.as_slice()
@@ -300,7 +397,7 @@ impl SqlCipherStore {
       .map_err(database_error)?;
     let mut ranks = vec![0; orders.len()];
     let mut pending = sorted.into_iter().peekable();
-    let mut before = 0usize;
+    let mut before = first_rank;
     while let Some(row) = rows.next().map_err(database_error)? {
       let client: Vec<u8> = row.get(2).map_err(database_error)?;
       let row_order = MessageOrder {
@@ -394,12 +491,17 @@ impl LocalStore for SqlCipherStore {
     let record = serde_json::to_vec(message).map_err(|error| StoreError::Corrupt(error.to_string()))?;
     let (sort_group, sort_value) = message.sort_key();
     let feed = FeedColumns::of(message);
-    self.write(|connection| {
-      note_feed_change(
+    self.write_atomic(|connection| {
+      let was_feed_row = note_feed_change(
         connection,
         message.conversation_id,
         message.client_message_id,
         Some(message),
+      )?;
+      add_feed_len(
+        connection,
+        message.conversation_id,
+        i64::from(feed.is_feed_row) - i64::from(was_feed_row),
       )?;
       connection.execute(
         "INSERT INTO messages
@@ -739,19 +841,13 @@ impl LocalStore for SqlCipherStore {
     true
   }
 
+  /// One lookup: the length is kept on write ([`CONVERSATION_SUMMARY_V8`]).
   fn feed_len(&self, conversation: ConversationId) -> Result<usize, StoreError> {
-    let count: i64 = self
-      .lock()
-      .connection
-      .prepare_cached("SELECT count(*) FROM messages WHERE conversation_id = ?1 AND is_feed_row = 1")
-      .and_then(|mut statement| {
-        statement.query_row(params![conversation.snowflake().get()], |row| row.get(0))
-      })
-      .map_err(database_error)?;
-    Ok(usize::try_from(count).unwrap_or(0))
+    stored_feed_len(&self.lock().connection, conversation)
   }
 
-  /// A range of the feed's index; the offset steps through the index only, not the records.
+  /// A range of the feed's index from its nearer end; the offset steps through the index only, not
+  /// the records, and the newest rows need none.
   fn feed_rows(
     &self,
     conversation: ConversationId,
@@ -759,62 +855,69 @@ impl LocalStore for SqlCipherStore {
     len: usize,
   ) -> Result<Vec<StoredMessage>, StoreError> {
     let inner = self.lock();
-    let records: Vec<Vec<u8>> = inner
+    let total = stored_feed_len(&inner.connection, conversation)?;
+    Self::feed_rows_from_nearer_end(&inner.connection, conversation, start, len, total)
+  }
+
+  /// A rank counted from the nearer end of the index; several in one walk between the first and the
+  /// last of them.
+  fn feed_ranks(
+    &self,
+    conversation: ConversationId,
+    orders: &[MessageOrder],
+  ) -> Result<Vec<usize>, StoreError> {
+    let inner = self.lock();
+    let total = stored_feed_len(&inner.connection, conversation)?;
+    match orders {
+      [] => Ok(Vec::new()),
+      [order] => Ok(vec![rank_from_nearer_end(
+        &inner.connection,
+        conversation,
+        order,
+        total,
+      )?]),
+      orders => Self::feed_ranks_by_walk(&inner.connection, conversation, orders, total),
+    }
+  }
+
+  /// A keyset read of the feed's index from the anchor: no rank, no offset.
+  fn feed_rows_beside(
+    &self,
+    conversation: ConversationId,
+    anchor: MessageOrder,
+    side: FeedSide,
+    len: usize,
+  ) -> Result<Vec<StoredMessage>, StoreError> {
+    let (comparison, order) = match side {
+      FeedSide::Before => ("<", FEED_ORDER_DESC),
+      FeedSide::After => (">", FEED_ORDER),
+    };
+    let inner = self.lock();
+    let mut records: Vec<Vec<u8>> = inner
       .connection
       .prepare_cached(&format!(
-        "SELECT record FROM messages WHERE conversation_id = ?1 AND is_feed_row = 1 {FEED_ORDER}
-         LIMIT ?2 OFFSET ?3"
+        "SELECT record FROM messages WHERE conversation_id = ?1 AND is_feed_row = 1
+           AND (sort_group, sort_value, client_message_id) {comparison} (?2, ?3, ?4) {order} LIMIT ?5"
       ))
       .and_then(|mut statement| {
         statement
           .query_map(
             params![
               conversation.snowflake().get(),
-              i64::try_from(len).unwrap_or(i64::MAX),
-              i64::try_from(start).unwrap_or(i64::MAX)
+              anchor.group,
+              anchor.value,
+              anchor.client_message_id.as_slice(),
+              i64::try_from(len).unwrap_or(i64::MAX)
             ],
             |row| row.get(0),
           )?
           .collect()
       })
       .map_err(database_error)?;
-    records.iter().map(|record| decode_message(record)).collect()
-  }
-
-  /// One order is counted from the end of the index, where the lists' anchors are; several in one
-  /// walk from its start up to the last of them.
-  fn feed_ranks(
-    &self,
-    conversation: ConversationId,
-    orders: &[MessageOrder],
-  ) -> Result<Vec<usize>, StoreError> {
-    match orders {
-      [] => Ok(Vec::new()),
-      [order] => {
-        let len = self.feed_len(conversation)?;
-        let after: i64 = self
-          .lock()
-          .connection
-          .prepare_cached(
-            "SELECT count(*) FROM messages WHERE conversation_id = ?1 AND is_feed_row = 1
-               AND (sort_group, sort_value, client_message_id) >= (?2, ?3, ?4)",
-          )
-          .and_then(|mut statement| {
-            statement.query_row(
-              params![
-                conversation.snowflake().get(),
-                order.group,
-                order.value,
-                order.client_message_id.as_slice()
-              ],
-              |row| row.get(0),
-            )
-          })
-          .map_err(database_error)?;
-        Ok(vec![len.saturating_sub(usize::try_from(after).unwrap_or(0))])
-      },
-      orders => self.feed_ranks_by_walk(conversation, orders),
+    if side == FeedSide::Before {
+      records.reverse();
     }
+    records.iter().map(|record| decode_message(record)).collect()
   }
 
   fn event_messages(&self, conversation: ConversationId) -> Result<Vec<StoredMessage>, StoreError> {
@@ -996,8 +1099,12 @@ impl LocalStore for SqlCipherStore {
   }
 
   fn delete_messages(&self, conversation: ConversationId) -> Result<(), StoreError> {
-    self.write(|connection| {
+    self.write_atomic(|connection| {
       bump_feed_version(connection, conversation, FeedChange::Reshaped)?;
+      connection.execute(
+        "UPDATE conversation_summary SET feed_len = 0 WHERE conversation_id = ?1",
+        params![conversation.snowflake().get()],
+      )?;
       connection.execute(
         "DELETE FROM message_mentions WHERE conversation_id = ?1",
         params![conversation.snowflake().get()],
@@ -1014,8 +1121,9 @@ impl LocalStore for SqlCipherStore {
     conversation: ConversationId,
     client_message_id: ClientMessageId,
   ) -> Result<(), StoreError> {
-    self.write(|connection| {
-      note_feed_change(connection, conversation, client_message_id, None)?;
+    self.write_atomic(|connection| {
+      let was_feed_row = note_feed_change(connection, conversation, client_message_id, None)?;
+      add_feed_len(connection, conversation, -i64::from(was_feed_row))?;
       connection.execute(
         "DELETE FROM message_mentions WHERE conversation_id = ?1 AND client_message_id = ?2",
         params![
@@ -1152,6 +1260,15 @@ fn decode_message(record: &[u8]) -> Result<StoredMessage, StoreError> {
   serde_json::from_slice(record).map_err(|error| StoreError::Corrupt(error.to_string()))
 }
 
+/// Version 8: the per-conversation summary with each feed's length, counted once from the feed's
+/// columns (no record is decoded). From here on every write keeps it.
+fn migrate_to_v8(connection: &Connection) -> Result<(), StoreError> {
+  let _step = crate::timing::step("sqlite_migrate");
+  connection
+    .execute_batch(CONVERSATION_SUMMARY_V8)
+    .map_err(database_error)
+}
+
 fn migrate_to_v5(connection: &Connection) -> Result<(), StoreError> {
   let _step = crate::timing::step("sqlite_migrate");
   connection.execute_batch(FEED_VERSIONS_V5).map_err(database_error)
@@ -1224,35 +1341,117 @@ fn migrate_to_v7(connection: &Connection) -> Result<(), StoreError> {
 }
 
 /// Counts what replacing the stored message with `maybe_new` (`None`: removing it) changes of the
-/// feed. Before the write it counts: a crash between the two only makes a reader count again. A
-/// record that doesn't decode counts as a change, whatever it was.
+/// feed, and says whether the stored message is a row of the feed's index now (`false` when there
+/// is none): what the write changes of the feed's length. A record that doesn't decode counts as a
+/// change, whatever it was.
 fn note_feed_change(
   connection: &Connection,
   conversation: ConversationId,
   client_message_id: ClientMessageId,
   maybe_new: Option<&StoredMessage>,
-) -> rusqlite::Result<()> {
-  let maybe_record: Option<Vec<u8>> = connection
+) -> rusqlite::Result<bool> {
+  let maybe_earlier: Option<(Vec<u8>, bool)> = connection
+    .prepare_cached(
+      "SELECT record, is_feed_row FROM messages WHERE conversation_id = ?1 AND client_message_id = ?2",
+    )?
     .query_row(
-      "SELECT record FROM messages WHERE conversation_id = ?1 AND client_message_id = ?2",
       params![
         conversation.snowflake().get(),
         client_message_id.as_bytes().as_slice()
       ],
-      |row| row.get(0),
+      |row| Ok((row.get(0)?, row.get(1)?)),
     )
     .optional()?;
-  let Some(record) = maybe_record else {
-    return Ok(());
+  let Some((record, was_feed_row)) = maybe_earlier else {
+    return Ok(false);
   };
   let maybe_change = match decode_message(&record) {
     Ok(earlier) => FeedChange::of(&earlier, maybe_new),
     Err(_) => Some(FeedChange::Reshaped),
   };
-  match maybe_change {
-    Some(change) => bump_feed_version(connection, conversation, change),
-    None => Ok(()),
+  if let Some(change) = maybe_change {
+    bump_feed_version(connection, conversation, change)?;
   }
+  Ok(was_feed_row)
+}
+
+/// Moves `conversation`'s kept feed length by `delta` (nothing for 0), in the write's transaction.
+fn add_feed_len(connection: &Connection, conversation: ConversationId, delta: i64) -> rusqlite::Result<()> {
+  if delta == 0 {
+    return Ok(());
+  }
+  connection
+    .prepare_cached(
+      "INSERT INTO conversation_summary (conversation_id, feed_len) VALUES (?1, ?2)
+       ON CONFLICT (conversation_id) DO UPDATE SET feed_len = feed_len + excluded.feed_len",
+    )?
+    .execute(params![conversation.snowflake().get(), delta])?;
+  Ok(())
+}
+
+/// `conversation`'s kept feed length; 0 for one the store has no row of.
+fn stored_feed_len(connection: &Connection, conversation: ConversationId) -> Result<usize, StoreError> {
+  let maybe_len: Option<i64> = connection
+    .prepare_cached("SELECT feed_len FROM conversation_summary WHERE conversation_id = ?1")
+    .and_then(|mut statement| {
+      statement
+        .query_row(params![conversation.snowflake().get()], |row| row.get(0))
+        .optional()
+    })
+    .map_err(database_error)?;
+  Ok(usize::try_from(maybe_len.unwrap_or(0)).unwrap_or(0))
+}
+
+/// How many rows of the feed sort before `order`, counted from whichever end of the index is
+/// nearer: both ends are probed for a few rows, then for four times as many, until one probe ends
+/// short of its limit. The cost follows the distance to the nearer end, not the feed's length.
+fn rank_from_nearer_end(
+  connection: &Connection,
+  conversation: ConversationId,
+  order: &MessageOrder,
+  total: usize,
+) -> Result<usize, StoreError> {
+  let mut limit = RANK_PROBE_ROWS;
+  loop {
+    let after = count_beside(connection, conversation, order, ">=", limit)?;
+    if after < limit {
+      return Ok(total.saturating_sub(after));
+    }
+    let before = count_beside(connection, conversation, order, "<", limit)?;
+    if before < limit {
+      return Ok(before);
+    }
+    limit = limit.saturating_mul(4);
+  }
+}
+
+/// How many rows of the feed compare to `order` as `comparison` says, counting at most `limit`.
+fn count_beside(
+  connection: &Connection,
+  conversation: ConversationId,
+  order: &MessageOrder,
+  comparison: &str,
+  limit: usize,
+) -> Result<usize, StoreError> {
+  let count: i64 = connection
+    .prepare_cached(&format!(
+      "SELECT count(*) FROM (SELECT 1 FROM messages WHERE conversation_id = ?1 AND is_feed_row = 1
+         AND (sort_group, sort_value, client_message_id) {comparison} (?2, ?3, ?4) LIMIT ?5)"
+    ))
+    .and_then(|mut statement| {
+      statement.query_row(
+        params![
+          conversation.snowflake().get(),
+          order.group,
+          order.value,
+          order.client_message_id.as_slice(),
+          i64::try_from(limit).unwrap_or(i64::MAX)
+        ],
+        |row| row.get(0),
+      )
+    })
+    .map_err(database_error)?;
+  Ok(usize::try_from(count).unwrap_or(0))
 }
 
 fn bump_feed_version(
@@ -1830,6 +2029,160 @@ mod tests {
     assert!(posts(peer).is_empty());
     drop(store);
     std::fs::remove_dir_all(&directory).unwrap();
+  }
+
+  /// Storage plan PR 1: a database from before the kept feed lengths gets them, counted once from
+  /// the feed's columns; opened again, the step doesn't run again (a length left as it was shows
+  /// it), and writes after the upgrade move it.
+  #[test]
+  fn a_database_before_the_kept_feed_lengths_has_them_counted_once() {
+    use crate::store::tests::{id, message};
+
+    let directory = scratch_dir();
+    let path = directory.join("store.db");
+    let key = SymmetricKey::generate(&mut OsRng);
+    let (conversation, other) = (id(7), id(8));
+    let mut rows: Vec<StoredMessage> = (1..=5u8)
+      .map(|at| message(conversation, at, Some(100 + i64::from(at)), None, i64::from(at)))
+      .collect();
+    rows[1].content = crate::store::MessageContent::Deleted;
+    rows.push(message(other, 9, Some(200), None, 9));
+    {
+      // The layout and the writes of the version before: no lengths kept.
+      let connection = Connection::open(&path).unwrap();
+      keyed(&connection, &key);
+      run_migrations(&connection, &MIGRATIONS[..7]).unwrap();
+      for row in &rows {
+        let (sort_group, sort_value) = row.sort_key();
+        connection
+          .execute(
+            "INSERT INTO messages
+               (conversation_id, client_message_id, sort_group, sort_value, is_hidden, in_channel, record, is_feed_row)
+             VALUES (?1, ?2, ?3, ?4, 0, 0, ?5, ?6)",
+            params![
+              row.conversation_id.snowflake().get(),
+              row.client_message_id.as_bytes().as_slice(),
+              sort_group,
+              sort_value,
+              serde_json::to_vec(row).unwrap(),
+              FeedColumns::of(row).is_feed_row,
+            ],
+          )
+          .unwrap();
+      }
+    }
+    let store = SqlCipherStore::open(&path, &StaticKeySource::new(key.duplicate())).unwrap();
+    assert_eq!(store.feed_len(conversation).unwrap(), 4);
+    assert_eq!(store.feed_len(other).unwrap(), 1);
+    assert_eq!(store.feed_rows(conversation, 3, 5).unwrap().len(), 1);
+    // A length set by hand stays through a second open: the step ran once.
+    store
+      .lock()
+      .connection
+      .execute(
+        "UPDATE conversation_summary SET feed_len = 40 WHERE conversation_id = ?1",
+        params![other.snowflake().get()],
+      )
+      .unwrap();
+    drop(store);
+    let store = SqlCipherStore::open(&path, &StaticKeySource::new(key)).unwrap();
+    assert_eq!(store.feed_len(other).unwrap(), 40);
+    store
+      .upsert_message(&message(conversation, 6, Some(106), None, 6))
+      .unwrap();
+    assert_eq!(store.feed_len(conversation).unwrap(), 5);
+    drop(store);
+    std::fs::remove_dir_all(&directory).unwrap();
+  }
+
+  /// A rank in a feed longer than a probe is counted from the nearer end, in any place: the probes
+  /// grow until one ends short. Several ranks are walked between the first and the last.
+  #[test]
+  fn ranks_in_a_long_feed_are_counted_from_the_nearer_end() {
+    use crate::store::tests::{id, message};
+
+    let store =
+      SqlCipherStore::open_in_memory(&StaticKeySource::new(SymmetricKey::generate(&mut OsRng))).unwrap();
+    let conversation = id(11);
+    let total = RANK_PROBE_ROWS * 5 + 7;
+    let rows: Vec<StoredMessage> = (0..total)
+      .map(|at| {
+        let mut row = message(conversation, 0, Some(1_000 + at as i64), None, at as i64);
+        row.client_message_id = ClientMessageId::from_bytes((at as u128).to_be_bytes());
+        row
+      })
+      .collect();
+    store.begin_writes().unwrap();
+    for row in &rows {
+      store.upsert_message(row).unwrap();
+    }
+    store.end_writes().unwrap();
+    assert_eq!(store.feed_len(conversation).unwrap(), total);
+    let places = [
+      0,
+      1,
+      RANK_PROBE_ROWS - 1,
+      RANK_PROBE_ROWS,
+      total / 2,
+      total - RANK_PROBE_ROWS,
+      total - 1,
+    ];
+    for at in places {
+      assert_eq!(store.feed_ranks(conversation, &[rows[at].order()]).unwrap(), [at]);
+      let window = store.feed_rows(conversation, at, 3).unwrap();
+      assert_eq!(window, rows[at..(at + 3).min(total)].to_vec(), "rows at {at}");
+    }
+    let orders: Vec<MessageOrder> = places.iter().rev().map(|at| rows[*at].order()).collect();
+    let expected: Vec<usize> = places.iter().rev().copied().collect();
+    assert_eq!(store.feed_ranks(conversation, &orders).unwrap(), expected);
+    let newest = store
+      .feed_rows_beside(conversation, rows[total - 1].order(), FeedSide::Before, 50)
+      .unwrap();
+    assert_eq!(newest, rows[total - 51..total - 1].to_vec());
+  }
+
+  /// A group SQLite rolled back takes the lengths its writes moved along, and a failed write
+  /// outside a group moves none.
+  #[test]
+  fn a_rolled_back_write_takes_its_feed_length_along() {
+    use crate::store::tests::{id, message};
+
+    let store =
+      SqlCipherStore::open_in_memory(&StaticKeySource::new(SymmetricKey::generate(&mut OsRng))).unwrap();
+    let conversation = id(12);
+    store
+      .upsert_message(&message(conversation, 1, Some(10), None, 1))
+      .unwrap();
+    store.begin_writes().unwrap();
+    store
+      .upsert_message(&message(conversation, 2, Some(11), None, 2))
+      .unwrap();
+    assert_eq!(store.feed_len(conversation).unwrap(), 2);
+    store.lock().connection.execute_batch("ROLLBACK").unwrap();
+    store.end_writes().unwrap_err();
+    assert_eq!(store.feed_len(conversation).unwrap(), 1);
+    // The mentions' table refuses the write after the length moved: the savepoint undoes both.
+    store
+      .lock()
+      .connection
+      .execute_batch(
+        "CREATE TRIGGER refuse_mentions BEFORE INSERT ON message_mentions BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+      )
+      .unwrap();
+    let mut mentioning = message(conversation, 3, Some(12), None, 3);
+    mentioning.content = crate::store::MessageContent::Text {
+      body: "hi".into(),
+      mentions: vec![id(1)],
+      meta: Default::default(),
+    };
+    store.upsert_message(&mentioning).unwrap_err();
+    assert_eq!(store.feed_len(conversation).unwrap(), 1);
+    assert!(
+      store
+        .message(conversation, mentioning.client_message_id)
+        .unwrap()
+        .is_none()
+    );
   }
 
   /// Issue #424 review, H2: a commit of another connection to the same file (another process)

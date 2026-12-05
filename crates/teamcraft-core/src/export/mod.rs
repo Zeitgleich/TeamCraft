@@ -49,7 +49,7 @@ use crate::client::files::attachments_of;
 use crate::error::CoreError;
 use crate::records;
 use crate::store::{
-  AttachmentRef, LocalStore, MessageContent, MessageFilter, MessageOrder, StoredMessage, Table,
+  AttachmentRef, FeedSide, LocalStore, MessageContent, MessageFilter, MessageOrder, StoredMessage, Table,
 };
 use format::{
   AccountDataRecord, ConversationSummary, Counts, EarlierVersion, FileRecord, Manifest, ManifestFile,
@@ -580,20 +580,11 @@ impl ExportJob {
     };
     let store = client.store();
     let me = client.user_id();
-    let start = match after {
-      Some(key) => store
-        .feed_ranks(conversation, &[key.order()])?
-        .first()
-        .copied()
-        .unwrap_or(0),
-      None => 0,
+    // The next page after the last row written, by its key: no rank of it.
+    let rows: Vec<StoredMessage> = match after {
+      Some(key) => store.feed_rows_beside(conversation, key.order(), FeedSide::After, FEED_PAGE)?,
+      None => store.feed_rows(conversation, 0, FEED_PAGE)?,
     };
-    let rows: Vec<StoredMessage> = store
-      .feed_rows(conversation, start, FEED_PAGE + 1)?
-      .into_iter()
-      .filter(|row| after.is_none_or(|key| row.order() > key.order()))
-      .take(FEED_PAGE)
-      .collect();
     let Some(last) = rows.last() else {
       return self.end_conversation(client, sink, index);
     };
