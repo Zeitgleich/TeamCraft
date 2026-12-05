@@ -317,6 +317,10 @@ pub(crate) fn note_unread(
 /// up to the server's cap. Only for messages that arrive live: history that sync loads was counted
 /// by the server already, and so was a message this device stored before (a duplicate delivery) or
 /// one the last `GET /unread` covered (`counted_through`).
+///
+/// This is the server's count, not the device's: a mention here is the sender's explicit list only,
+/// as the server counts it, not the one mention rule (`crate::unread_rule`). It stays as it is until
+/// the server's counts become a hint (docs/unread-model.md §5, step 6), which removes it.
 pub(crate) fn note_new_message(
   store: &impl LocalStore,
   message: &MessageResponse,

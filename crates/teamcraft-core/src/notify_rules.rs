@@ -1,9 +1,14 @@
 //! The user's mention preferences, kept in the sealed local store so that every process that opens
 //! it (the app and the iOS notification extension) applies the same ones. The matching itself is
-//! `teamcraft_client_api::notify::is_mentioned`, shared with the desktop; what counts as a mention
-//! beyond `@username` is decided on the device, on the decrypted text (docs/notifications.md).
+//! `teamcraft_client_api::notify::MentionRule`, shared with the desktop; what counts as a mention
+//! beyond the sender's explicit list is decided on the device, on the decrypted text
+//! (docs/notifications.md).
 
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "ui")]
+use teamcraft_client_api::notify::{MentionRule, MentionRules};
+#[cfg(feature = "ui")]
+use teamcraft_proto::{UserId, UserSummary};
 
 use crate::error::CoreError;
 use crate::records;
@@ -56,6 +61,45 @@ impl MentionPreferences {
 /// The saved preferences, or the defaults if none were saved.
 pub fn load_mention_preferences(store: &impl LocalStore) -> Result<MentionPreferences, CoreError> {
   Ok(records::get_json(store, Table::Account, MENTION_PREFERENCES_RECORD)?.unwrap_or_default())
+}
+
+/// The mention rule of `me` (whose summary is `maybe_me`, `None` while the store doesn't know it)
+/// under `preferences`: what the counts, the activity feed and the notification texts decide by.
+/// Here `@channel` follows the general choice; the desktop notifier also applies a conversation's
+/// own (`teamcraft-ui`'s `notifier::mention_rule`).
+#[cfg(feature = "ui")]
+pub fn mention_rule(
+  me: UserId,
+  maybe_me: Option<&UserSummary>,
+  preferences: &MentionPreferences,
+) -> MentionRule {
+  MentionRule::new(
+    me,
+    &MentionRules {
+      username: maybe_me
+        .and_then(|me| me.maybe_username.as_deref())
+        .unwrap_or_default(),
+      display_name: maybe_me.map_or("", |me| me.display_name.as_str()),
+      first_name_is_mention: preferences.first_name_is_mention,
+      channel_mentions_notify: preferences.channel_mentions_notify,
+      keywords: &preferences.keywords,
+    },
+  )
+}
+
+/// [`mention_rule`] as the store knows the user and the preferences; `None` before enrollment. A
+/// broken preferences record only costs the preferences (the defaults apply).
+#[cfg(feature = "ui")]
+pub fn stored_mention_rule(store: &impl LocalStore) -> Option<MentionRule> {
+  let account = records::load_account(store).ok().flatten()?;
+  let maybe_me: Option<UserSummary> = records::get_json(store, Table::Users, &account.user_id.to_string())
+    .ok()
+    .flatten();
+  let preferences = load_mention_preferences(store).unwrap_or_else(|error| {
+    tracing::warn!(%error, "mention preferences unreadable, using defaults");
+    MentionPreferences::default()
+  });
+  Some(mention_rule(account.user_id, maybe_me.as_ref(), &preferences))
 }
 
 pub fn save_mention_preferences(

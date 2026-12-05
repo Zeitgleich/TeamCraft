@@ -123,6 +123,8 @@ pub mod ui_snapshot;
 mod ui_strict;
 #[cfg(feature = "ui")]
 mod ui_workspace;
+#[cfg(feature = "ui")]
+pub(crate) mod unread_rule;
 pub mod unseen_reactions;
 pub mod upkeep;
 #[cfg(target_arch = "wasm32")]

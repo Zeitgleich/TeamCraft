@@ -15,17 +15,14 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use teamcraft_client_api::notify::{MentionRules, is_mentioned};
+use teamcraft_client_api::notify::MentionCandidate;
 use teamcraft_core::api::AccessTokenSource as _;
 use teamcraft_core::clock::{Clock as _, SystemClock};
 use teamcraft_core::notified;
-use teamcraft_core::notify_rules::load_mention_preferences;
-use teamcraft_core::people_names::shown_name;
+use teamcraft_core::notify_rules::stored_mention_rule;
 use teamcraft_core::push_guard;
 use teamcraft_core::push_preview::{PushPreview, is_read, push_preview};
-use teamcraft_core::records;
-use teamcraft_core::store::Table;
-use teamcraft_proto::{PushWakeUp, UserSummary};
+use teamcraft_proto::PushWakeUp;
 use tokio::sync::mpsc;
 
 use crate::engine::{
@@ -381,50 +378,24 @@ pub(crate) fn notification_of(
 ) -> Result<PushNotification, TeamCraftError> {
   let is_read = is_read(store, &preview.wake_up);
   let maybe_suppression = push_guard::local_suppression(store, &preview.wake_up, now_ms, utc_offset_minutes)?;
+  let maybe_sender = preview.wake_up.maybe_sender_id;
   let mut notification: PushNotification = preview.into();
   notification.is_duplicate = is_duplicate;
   notification.is_read = is_read;
   notification.maybe_suppression = maybe_suppression.map(Into::into);
   notification.is_ring_answered = is_ring_answered;
-  if !notification.is_mention
-    && let (Some(text), Some(me)) = (&notification.maybe_text, own_names(store))
+  // The one mention rule (`MentionRule`), read from the store, where the actions' thread keeps
+  // it (issue #2225): the server's push says only whether the sender named the user.
+  if let Some(rule) = stored_mention_rule(store)
+    && let Some(sender) = maybe_sender
   {
-    // Read from the store, where the actions' thread keeps them (issue #2225); a broken record
-    // only costs the preferences.
-    let preferences = load_mention_preferences(store).unwrap_or_default();
-    notification.is_mention = is_mentioned(
-      text,
-      &MentionRules {
-        username: &me.username,
-        display_name: &me.display_name,
-        first_name_is_mention: preferences.first_name_is_mention,
-        channel_mentions_notify: preferences.channel_mentions_notify,
-        keywords: &preferences.keywords,
-      },
-    );
+    notification.is_mention = rule.mentions_me(MentionCandidate {
+      sender,
+      is_named: notification.is_mention,
+      body: notification.maybe_text.as_deref().unwrap_or_default(),
+    });
   }
   Ok(notification)
-}
-
-/// The names a mention of the user would use, as the store knows them; `None` before enrollment.
-fn own_names(store: &Store) -> Option<OwnNames> {
-  let account = records::load_account(store).ok().flatten()?;
-  let maybe_summary: Option<UserSummary> =
-    records::get_json(store, Table::Users, &account.user_id.to_string())
-      .ok()
-      .flatten();
-  // As the chat backend names the user: empty where the store doesn't know them yet.
-  Some(maybe_summary.map_or_else(OwnNames::default, |summary| OwnNames {
-    username: summary.maybe_username.clone().unwrap_or_default(),
-    display_name: shown_name(&summary),
-  }))
-}
-
-/// The user's own names.
-#[derive(Default)]
-struct OwnNames {
-  username: String,
-  display_name: String,
 }
 
 /// Why a notification said less, and how long it took: IDs and reasons only (security.md), so an

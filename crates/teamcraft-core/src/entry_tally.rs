@@ -29,14 +29,15 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use teamcraft_client_api::model::TimestampMs;
-use teamcraft_client_api::notify::MentionRules;
+use teamcraft_client_api::notify::MentionRule;
 use teamcraft_proto::{ClientMessageId, ConversationId, Id, MessageId, Snowflake, UserId};
 
 use crate::imported::{self, ImportAdditions};
 use crate::store::{
   FeedVersion, LocalStore, MessageFilter, MessageOrder, StoreError, StoredMessage, Table, Written,
 };
-use crate::ui_backend::{EntryCounts, MentionMemo, UnreadCounts};
+use crate::ui_backend::{EntryCounts, UnreadCounts};
+use crate::unread_rule::{MentionMemo, RowRules, UnreadBoundary};
 
 /// Rows of the feed read at a time.
 const ROWS_PER_READ: usize = 256;
@@ -44,12 +45,13 @@ const ROWS_PER_READ: usize = 256;
 /// pending ones come after them, change without notice and are never kept.
 const PLACED_GROUP: u8 = 0;
 /// What [`EntryTally::to_bytes`] writes first. Another one reads as no tally, so it is counted again.
-/// 3 since the feed and the tally decide the import's additions by one rule (issue #2496): the
-/// tallies of formats 1 and 2 are counted again once, whatever an older app may have kept in them.
-const TALLY_FORMAT: u64 = 3;
+/// 5 since the unread counts follow one row rule (`crate::unread_rule`, docs/unread-model.md §4.2:
+/// events stop counting, placeholders count): the tallies of formats 1 to 4 are counted again once,
+/// whatever an older app may have kept in them.
+const TALLY_FORMAT: u64 = 5;
 /// The same record for a tally of the unread counts alone ([`EntryTally::is_unread_only`]): an
 /// older app reads it as none and counts again.
-const UNREAD_ONLY_FORMAT: u64 = 4;
+const UNREAD_ONLY_FORMAT: u64 = 6;
 /// The newest rows the unread counts alone are read from at most: beyond them a badge says "99+"
 /// anyway, and a conversation never read (an import) holds tens of thousands (issue #1466).
 #[cfg(not(test))]
@@ -143,10 +145,11 @@ pub(crate) enum Counted {
 
 /// One pass over rows in display order, adding them up.
 pub(crate) struct EntryPass<'a> {
-  me: UserId,
-  rules: &'a MentionRules<'a>,
+  rules: &'a RowRules<'a>,
   memo: &'a mut MentionMemo,
-  is_unread: &'a dyn Fn(&StoredMessage) -> bool,
+  boundary: UnreadBoundary,
+  /// Decides which rows the feed shows, for the message count alone: the unread counts never need
+  /// it, since no event counts (docs/unread-model.md §4.2).
   additions: ImportAdditions,
   /// The events a pass over the whole conversation leaves out, where the caller knows them (the
   /// feed's layout, kept while the conversation doesn't change): then no row is decided by the
@@ -197,46 +200,43 @@ impl<'a> HiddenEvents<'a> {
 
 impl<'a> EntryPass<'a> {
   pub(crate) fn new(
-    me: UserId,
-    rules: &'a MentionRules<'a>,
+    rules: &'a RowRules<'a>,
     memo: &'a mut MentionMemo,
-    is_unread: &'a dyn Fn(&StoredMessage) -> bool,
-    maybe_importer: Option<UserId>,
+    boundary: UnreadBoundary,
     maybe_hidden_events: Option<HiddenEvents<'a>>,
   ) -> Self {
     Self {
-      me,
       rules,
       memo,
-      is_unread,
-      additions: ImportAdditions::new(maybe_importer),
+      boundary,
+      additions: ImportAdditions::new(rules.maybe_importer),
       maybe_hidden_events,
       // Without an import account there are no additions to know of.
-      has_earlier_events: maybe_importer.is_none(),
+      has_earlier_events: rules.maybe_importer.is_none(),
       counts: EntryCounts::default(),
     }
   }
 
-  /// All of a top-level message's counts; only rows of the feed have any, decided as the feed
-  /// decides them ([`ImportAdditions::shows`]).
+  /// All of a top-level message's counts: the message count and last activity of the rows the
+  /// feed shows ([`ImportAdditions::shows`]), the unread counts of the rows that count.
   fn take(&mut self, message: &StoredMessage) {
-    if !self.shows(message) {
-      return;
-    }
-    self.counts.messages += 1;
-    if message.maybe_unreadable.is_none() {
-      self.counts.maybe_last_activity = self.counts.maybe_last_activity.max(Some(message.sent_at_ms));
+    if self.shows(message) {
+      self.counts.messages += 1;
+      if message.maybe_unreadable.is_none() {
+        self.counts.maybe_last_activity = self.counts.maybe_last_activity.max(Some(message.sent_at_ms));
+      }
     }
     let _ = self.take_unread(message);
   }
 
-  /// Counts `message` if it is unread; whether it mentions the user, then.
+  /// Counts `message` if it is unread ([`crate::unread_rule`]); whether it mentions the user, then.
   fn take_unread(&mut self, message: &StoredMessage) -> Option<bool> {
-    if !(self.is_unread)(message) {
+    let class = self.memo.class_of(message, self.rules);
+    if !self.boundary.is_unread(message, class) {
       return None;
     }
     self.counts.unread.messages = self.counts.unread.messages.saturating_add(1);
-    let is_mention = self.memo.is_mention(message, self.me, self.rules);
+    let is_mention = class.mentions_me();
     if is_mention {
       self.counts.unread.mentions = self.counts.unread.mentions.saturating_add(1);
     }
@@ -565,8 +565,6 @@ pub(crate) struct UnreadScan {
   last: MessageOrder,
   /// Where the store's journal of writes stood when the scan began.
   cursor: u64,
-  additions: ImportAdditions,
-  has_earlier_events: bool,
   unread: UnreadCounts,
   maybe_last_placed: Option<(Through, usize)>,
   rows: UnreadRows,
@@ -595,7 +593,6 @@ impl UnreadScan {
     store: &dyn LocalStore,
     conversation: ConversationId,
     inputs: &TallyInputs,
-    pass: EntryPass<'_>,
   ) -> Result<Option<Self>, StoreError> {
     let Some(cursor) = store.written_cursor() else {
       return Ok(None);
@@ -620,8 +617,6 @@ impl UnreadScan {
       end,
       last,
       cursor,
-      additions: pass.additions,
-      has_earlier_events: pass.has_earlier_events,
       unread: UnreadCounts::default(),
       maybe_last_placed: None,
       rows: UnreadRows::new(),
@@ -644,8 +639,6 @@ impl UnreadScan {
     if !is_holding || store.feed_ranks(conversation, &[self.last])?.first() != Some(&(self.end - 1)) {
       return Ok((UnreadStep::Lost, None));
     }
-    pass.additions = std::mem::replace(&mut self.additions, ImportAdditions::new(None));
-    pass.has_earlier_events = self.has_earlier_events;
     pass.counts = EntryCounts {
       unread: self.unread,
       ..EntryCounts::default()
@@ -663,18 +656,14 @@ impl UnreadScan {
     self.at += rows.len();
     for (offset, row) in rows.iter().enumerate() {
       take_unread_row(
-        store,
-        conversation,
         row,
         first + offset,
         &mut pass,
         &mut self.maybe_last_placed,
         Some(&mut self.rows),
-      )?;
+      );
     }
     self.unread = pass.counts.unread;
-    self.has_earlier_events = pass.has_earlier_events;
-    self.additions = pass.additions;
     if self.at < self.end {
       return Ok((UnreadStep::More, Some(self)));
     }
@@ -730,9 +719,9 @@ fn unread_only_tally(
 
 /// The unread counts of `rows` (the unread rows a scan counted) after `written`, what the store's
 /// journal says was written since: each message's part is decided again from what it is now, so
-/// a rewrite costs a read of that message, whatever the conversation's size. `None` where a
-/// message alone can't tell (an event, which can hide the import's additions; all of it gone):
-/// the caller scans again.
+/// a rewrite costs a read of that message, whatever the conversation's size: every row decides its
+/// own part ([`crate::unread_rule`]). `None` when the journal can't tell which messages were written
+/// (all of the conversation's went): the caller scans again.
 pub(crate) fn followed_unread(
   store: &dyn LocalStore,
   conversation: ConversationId,
@@ -748,12 +737,6 @@ pub(crate) fn followed_unread(
     let Some(message) = store.message(conversation, *id)? else {
       continue;
     };
-    if !message.is_feed_row() {
-      continue;
-    }
-    if message.is_event() {
-      return Ok(None);
-    }
     if let Some(is_mention) = pass.take_unread(&message) {
       rows.insert(*id, is_mention);
     }
@@ -909,10 +892,16 @@ fn counted_from(
       {
         continue;
       }
+      progress.note_row(row, &pass.counts);
+      if is_unread_only {
+        // Only the unread counts are kept: the feed's message count, and the events that decide it,
+        // aren't read.
+        let _ = pass.take_unread(row);
+        continue;
+      }
       if row.is_event() {
         pass.note_earlier_events(store, conversation, row.order())?;
       }
-      progress.note_row(row, &pass.counts);
       pass.take(row);
     }
   }
@@ -950,14 +939,12 @@ fn unread_between(
     at += rows.len();
     for (offset, row) in rows.iter().enumerate() {
       take_unread_row(
-        store,
-        conversation,
         row,
         first + offset,
         pass,
         &mut maybe_last_placed,
         maybe_rows.as_deref_mut(),
-      )?;
+      );
     }
   }
   Ok((pass.counts.unread, maybe_last_placed))
@@ -990,30 +977,23 @@ fn unread_start(
 /// Counts the feed's row at `place` into `pass`'s unread counts, notes it as the last placed row
 /// where it is one, and as an unread row in `maybe_rows`.
 fn take_unread_row(
-  store: &dyn LocalStore,
-  conversation: ConversationId,
   row: &StoredMessage,
   place: usize,
   pass: &mut EntryPass<'_>,
   maybe_last_placed: &mut Option<(Through, usize)>,
   maybe_rows: Option<&mut UnreadRows>,
-) -> Result<(), StoreError> {
+) {
   #[cfg(test)]
   UNREAD_ROWS.with(|read| read.set(read.get() + 1));
   let order = row.order();
   if order.group == PLACED_GROUP {
     *maybe_last_placed = Some((Through::of(order), place + 1));
   }
-  if row.is_event() {
-    pass.note_earlier_events(store, conversation, order)?;
-  }
-  if pass.shows(row)
-    && let Some(is_mention) = pass.take_unread(row)
+  if let Some(is_mention) = pass.take_unread(row)
     && let Some(rows) = maybe_rows
   {
     rows.insert(row.client_message_id, is_mention);
   }
-  Ok(())
 }
 
 /// The oldest unread row of the feed, where the "new messages" line goes. Only rows from the read
@@ -1024,8 +1004,6 @@ pub(crate) fn first_unread_row(
   store: &dyn LocalStore,
   conversation: ConversationId,
   maybe_boundary: Option<MessageOrder>,
-  maybe_importer: Option<UserId>,
-  mut maybe_hidden_events: Option<HiddenEvents<'_>>,
   is_unread: &dyn Fn(&StoredMessage) -> bool,
 ) -> Result<Option<StoredMessage>, StoreError> {
   let end = store.feed_len(conversation)?;
@@ -1037,9 +1015,6 @@ pub(crate) fn first_unread_row(
       .unwrap_or(0),
     None => end.saturating_sub(UNREAD_WINDOW_ROWS),
   };
-  let mut additions = ImportAdditions::new(maybe_importer);
-  // Without an import account there are no additions to know of.
-  let mut has_earlier_events = maybe_importer.is_none();
   while at < end {
     let rows = store.feed_rows(conversation, at, ROWS_PER_READ.min(end - at))?;
     if rows.is_empty() {
@@ -1048,24 +1023,8 @@ pub(crate) fn first_unread_row(
     at += rows.len();
     #[cfg(test)]
     UNREAD_ROWS.with(|read| read.set(read.get() + rows.len()));
-    for row in rows {
-      if let Some(hidden) = &mut maybe_hidden_events {
-        if imported::shows_given(|| hidden.get(), maybe_importer, &row) && is_unread(&row) {
-          return Ok(Some(row));
-        }
-        continue;
-      }
-      if row.is_event() && !has_earlier_events {
-        has_earlier_events = true;
-        for event in store.event_messages(conversation)? {
-          if event.order() < row.order() {
-            additions.shows(&event);
-          }
-        }
-      }
-      if additions.shows(&row) && is_unread(&row) {
-        return Ok(Some(row));
-      }
+    if let Some(row) = rows.into_iter().find(|row| is_unread(row)) {
+      return Ok(Some(row));
     }
   }
   Ok(None)
@@ -1093,20 +1052,15 @@ pub(crate) fn read_boundary(
 pub(crate) fn unread_key(
   maybe_mark: Option<MessageId>,
   maybe_last_read: Option<MessageId>,
-  maybe_lines_read: Option<MessageId>,
   maybe_importer: Option<UserId>,
-  rules: &MentionRules<'_>,
+  rule: &MentionRule,
 ) -> u64 {
   let mut hasher = DefaultHasher::new();
-  for maybe_id in [maybe_mark, maybe_last_read, maybe_lines_read] {
+  for maybe_id in [maybe_mark, maybe_last_read] {
     maybe_id.map(|id| id.snowflake().get()).hash(&mut hasher);
   }
   maybe_importer.map(|id| id.snowflake().get()).hash(&mut hasher);
-  rules.username.hash(&mut hasher);
-  rules.display_name.hash(&mut hasher);
-  rules.first_name_is_mention.hash(&mut hasher);
-  rules.channel_mentions_notify.hash(&mut hasher);
-  rules.keywords.hash(&mut hasher);
+  rule.hash(&mut hasher);
   hasher.finish()
 }
 
@@ -1186,7 +1140,7 @@ mod tests {
     an_edit_decides_the_unread_rows_again,
     a_deleted_message_leaves_the_counts,
     a_removed_message_leaves_the_counts,
-    a_decrypted_placeholder_starts_to_count,
+    a_placeholder_counts_and_mentions_once_decrypted,
     imported_history_counts_as_read_and_its_additions_stay_hidden,
     the_read_position_moves_either_way,
     mark_unread_counts_from_the_mark,
@@ -1320,6 +1274,59 @@ mod tests {
     assert_eq!(fixture.counts().messages, FIRST_ROWS as usize - 2 + 6);
   }
 
+  /// docs/unread-model.md §4.2: one mention rule. A keyword and an `@here` mention are mentions in
+  /// the unread counts, in the activity feed and by the rule the notifiers decide by.
+  #[test]
+  fn keyword_and_channel_mentions_count_everywhere_alike() {
+    let (store, _dir) = sealed_store();
+    let mut fixture = Fixture::new(store);
+    fixture.preferences.keywords = vec!["deploy".into()];
+    crate::notify_rules::save_mention_preferences(fixture.store.as_ref(), &fixture.preferences).unwrap();
+    records::put_json(
+      fixture.store.as_ref(),
+      Table::Users,
+      &id::<UserId>(ME).to_string(),
+      &me(),
+    )
+    .unwrap();
+    records::put_json(
+      fixture.store.as_ref(),
+      Table::Conversations,
+      &conversation().to_string(),
+      &response(),
+    )
+    .unwrap();
+    fixture.check();
+    let before = fixture.counts();
+    let keyword = text(100, PEER, "the deploy is out");
+    let channel = text(101, PEER, "@here standup");
+    fixture.write(&keyword);
+    fixture.write(&channel);
+    fixture.check();
+    let after = fixture.counts();
+    assert_eq!(after.unread.messages, before.unread.messages + 2);
+    assert_eq!(after.unread.mentions, before.unread.mentions + 2, "the counts");
+    let feed = fixture.backend.ui_activity();
+    for message in [&keyword, &channel] {
+      assert!(
+        feed.items.iter().any(
+          |item| item.kind == teamcraft_client_api::activity::ActivityKind::Mention
+            && Some(item.message) == message.maybe_server_id
+        ),
+        "the activity feed"
+      );
+      let MessageContent::Text { body, .. } = &message.content else {
+        unreachable!("a text");
+      };
+      let candidate = teamcraft_client_api::notify::MentionCandidate {
+        sender: message.sender_user_id,
+        is_named: false,
+        body,
+      };
+      assert!(fixture.backend.mention_rule().mentions_me(candidate), "the rule");
+    }
+  }
+
   // Issue #2437: what a count would read in one go is read a few rows at a time ahead of it.
   fn counted_ahead_the_count_reads_no_whole_feed<S: LocalStore>(mut fixture: Fixture<S>) {
     assert_eq!(fixture.count_ahead(), 2, "six rows, three a step");
@@ -1438,8 +1445,10 @@ mod tests {
     assert_eq!(fixture.check(), 0);
   }
 
-  fn a_decrypted_placeholder_starts_to_count<S: LocalStore>(mut fixture: Fixture<S>) {
-    fixture.check();
+  /// docs/unread-model.md §4.2: a placeholder counts (it is somebody's message) and mentions
+  /// nobody until it is decrypted.
+  fn a_placeholder_counts_and_mentions_once_decrypted<S: LocalStore>(mut fixture: Fixture<S>) {
+    let before = fixture.counts();
     let mut placeholder = text(100, PEER, "");
     placeholder.content = MessageContent::Unknown;
     placeholder.maybe_unreadable = Some(Unreadable::Waiting { since_ms: 1 });
@@ -1447,10 +1456,13 @@ mod tests {
     assert_eq!(fixture.check(), 0);
     let waiting = fixture.counts();
     assert_eq!(waiting.maybe_last_activity, Some(sent_at(FIRST_ROWS)));
-    fixture.write(&text(100, PEER, "readable"));
+    assert_eq!(waiting.unread.messages, before.unread.messages + 1);
+    assert_eq!(waiting.unread.mentions, before.unread.mentions);
+    fixture.write(&text(100, PEER, "readable, @alice"));
     assert_eq!(fixture.check(), 1);
     assert_eq!(fixture.counts().messages, waiting.messages);
-    assert_eq!(fixture.counts().unread.messages, waiting.unread.messages + 1);
+    assert_eq!(fixture.counts().unread.messages, waiting.unread.messages);
+    assert_eq!(fixture.counts().unread.mentions, waiting.unread.mentions + 1);
     assert_eq!(fixture.counts().maybe_last_activity, Some(sent_at(100)));
   }
 
@@ -1504,7 +1516,11 @@ mod tests {
     fixture.check();
     fixture.set_mark(Some(3));
     assert_eq!(fixture.check(), 0);
-    // Its own rows count too once marked (row 3 is the user's).
+    // The marked row counts also as the user's own (row 3 is).
+    assert_eq!(fixture.counts().unread.messages, 4);
+    fixture.set_mark(Some(2));
+    assert_eq!(fixture.check(), 0);
+    // No other own row does (docs/unread-model.md §7.5): rows 2, 4, 5 and 6.
     assert_eq!(fixture.counts().unread.messages, 4);
     fixture.set_mark(None);
     assert_eq!(fixture.check(), 0);
@@ -2046,7 +2062,7 @@ mod tests {
       .to_bytes();
       assert_eq!(EntryTally::from_bytes(&[]), None);
       assert_eq!(EntryTally::from_bytes(&bytes[..bytes.len() - 1]), None);
-      for other_format in [0, 1, 2, 5] {
+      for other_format in [0, 1, 2, 3, 4, 7] {
         let mut other = bytes.clone();
         other[0] = other_format;
         assert_eq!(EntryTally::from_bytes(&other), None, "format {other_format}");
