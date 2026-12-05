@@ -40,6 +40,7 @@ mod message_cache;
 mod overlay;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod record_log;
+mod row_flags;
 pub mod sealed;
 mod sealed_catalog;
 mod sealed_index;
@@ -97,6 +98,7 @@ pub use lock::StoreLock;
 pub use log_purger::{DEFAULT_MAX_PURGE_DELAY, LogPurgeLimits};
 pub use memory::MemoryStore;
 pub use overlay::OverlayStore;
+pub use row_flags::{ClassifySlice, RowClassifier, RowFlags, RulesRevision, UnreadStart, UnreadTally};
 pub use sealed::SealedStoreLimits;
 #[cfg(all(feature = "sealed-sqlite", not(target_arch = "wasm32")))]
 pub use sealed_sqlite::{SealedSqliteStore, SqliteRecords};
@@ -1220,6 +1222,58 @@ pub trait LocalStore {
   fn indexes_feed(&self) -> bool {
     false
   }
+  /// Whether the store keeps row flags (docs/unread-model.md §4.3): a classifier it is given
+  /// decides every message it writes, and [`Self::unread_tally`] and [`Self::first_unread`] read
+  /// them instead of decoding rows. The default keeps none.
+  fn keeps_row_flags(&self) -> bool {
+    false
+  }
+  /// Decides the flags of every message written from now on by `classifier` (the user's current
+  /// rules). Flags decided by other rules are no longer trusted: their conversations count by
+  /// decoding until [`Self::classify_rows`] decided them again. Stores without flags ignore it.
+  fn set_row_classifier(&self, classifier: std::sync::Arc<dyn RowClassifier>) -> Result<(), StoreError> {
+    let _ = classifier;
+    Ok(())
+  }
+  /// A conversation whose rows after its read position aren't known to carry flags of the current
+  /// classifier yet; `None` once there is none (or no classifier was set).
+  fn next_unclassified(&self) -> Result<Option<ConversationId>, StoreError> {
+    Ok(None)
+  }
+  /// Decides the flags of up to `max_rows` rows of `conversation`'s feed from `start` on, after
+  /// `maybe_resume` (where the previous slice stopped). Rows already decided by the current
+  /// classifier are passed over without decoding. Once it reaches the end, the conversation counts
+  /// from its flags from `start` on.
+  fn classify_rows(
+    &self,
+    conversation: ConversationId,
+    start: UnreadStart,
+    maybe_resume: Option<MessageOrder>,
+    max_rows: usize,
+  ) -> Result<ClassifySlice, StoreError> {
+    let _ = (conversation, start, maybe_resume, max_rows);
+    Ok(ClassifySlice::Done)
+  }
+  /// How many rows of `conversation` from `start` on count by `classifier`, and how many of them
+  /// mention the user: from the flags where they are known, else by decoding the rows. Counting
+  /// rows only: the user's own row under a mark is the caller's (`row_flags::UnreadRules`).
+  fn unread_tally(
+    &self,
+    conversation: ConversationId,
+    start: UnreadStart,
+    classifier: &dyn RowClassifier,
+  ) -> Result<UnreadTally, StoreError> {
+    row_flags::decoded_tally(self, conversation, start, classifier)
+  }
+  /// The first row of `conversation` from `start` on that counts by `classifier`.
+  fn first_unread(
+    &self,
+    conversation: ConversationId,
+    start: UnreadStart,
+    classifier: &dyn RowClassifier,
+  ) -> Result<Option<MessageOrder>, StoreError> {
+    row_flags::decoded_first_unread(self, conversation, start, classifier)
+  }
   /// How many of `conversation`'s messages are rows of its feed ([`StoredMessage::is_feed_row`]).
   fn feed_len(&self, conversation: ConversationId) -> Result<usize, StoreError> {
     let mut len = 0;
@@ -1780,6 +1834,46 @@ macro_rules! forward_local_store {
 
       fn written_since(&self, conversation: ConversationId, cursor: u64) -> Option<Vec<Written>> {
         (**self).written_since(conversation, cursor)
+      }
+
+      fn keeps_row_flags(&self) -> bool {
+        (**self).keeps_row_flags()
+      }
+
+      fn set_row_classifier(&self, classifier: std::sync::Arc<dyn RowClassifier>) -> Result<(), StoreError> {
+        (**self).set_row_classifier(classifier)
+      }
+
+      fn next_unclassified(&self) -> Result<Option<ConversationId>, StoreError> {
+        (**self).next_unclassified()
+      }
+
+      fn classify_rows(
+        &self,
+        conversation: ConversationId,
+        start: UnreadStart,
+        maybe_resume: Option<MessageOrder>,
+        max_rows: usize,
+      ) -> Result<ClassifySlice, StoreError> {
+        (**self).classify_rows(conversation, start, maybe_resume, max_rows)
+      }
+
+      fn unread_tally(
+        &self,
+        conversation: ConversationId,
+        start: UnreadStart,
+        classifier: &dyn RowClassifier,
+      ) -> Result<UnreadTally, StoreError> {
+        (**self).unread_tally(conversation, start, classifier)
+      }
+
+      fn first_unread(
+        &self,
+        conversation: ConversationId,
+        start: UnreadStart,
+        classifier: &dyn RowClassifier,
+      ) -> Result<Option<MessageOrder>, StoreError> {
+        (**self).first_unread(conversation, start, classifier)
       }
 
       fn feed_len(&self, conversation: ConversationId) -> Result<usize, StoreError> {

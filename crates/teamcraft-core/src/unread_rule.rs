@@ -19,11 +19,11 @@ use teamcraft_client_api::notify::{MentionCandidate, MentionRule};
 use teamcraft_proto::{ClientMessageId, MessageId, UserId};
 
 use crate::imported;
-use crate::store::{MessageContent, StoredMessage};
+use crate::store::{MessageContent, StoredMessage, UnreadStart};
 
 /// What a row is to the unread counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RowClass {
+pub enum RowClass {
   /// Somebody else's message on the feed: unread after the read position.
   Counts { mentions_me: bool },
   /// The user's own message on the feed: unread only as the row a "mark unread" marks.
@@ -41,7 +41,7 @@ pub(crate) struct RowRules<'a> {
 
 /// The first unread place of a conversation: the "mark unread" mark, else the read position.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct UnreadBoundary {
+pub struct UnreadBoundary {
   maybe_mark: Option<MessageId>,
   maybe_last_read: Option<MessageId>,
 }
@@ -61,7 +61,7 @@ impl RowClass {
     Self::decided(row, rules, |row| mentions_me(row, rules.mention))
   }
 
-  pub(crate) fn mentions_me(self) -> bool {
+  pub fn mentions_me(self) -> bool {
     matches!(self, Self::Counts { mentions_me: true })
   }
 
@@ -84,27 +84,40 @@ impl RowClass {
 }
 
 impl UnreadBoundary {
-  pub(crate) fn new(maybe_mark: Option<MessageId>, maybe_last_read: Option<MessageId>) -> Self {
+  pub fn new(maybe_mark: Option<MessageId>, maybe_last_read: Option<MessageId>) -> Self {
     Self {
       maybe_mark,
       maybe_last_read,
     }
   }
 
+  /// Where the counting rows start: from the mark on, else after the read position. The store
+  /// counts the range by it (`LocalStore::unread_tally`); only the marked row, when it is the
+  /// user's own, lies outside what it counts ([`Self::is_unread`]).
+  pub fn start(self) -> UnreadStart {
+    match (self.maybe_mark, self.maybe_last_read) {
+      (Some(mark), _) => UnreadStart::From(mark),
+      (None, Some(last_read)) => UnreadStart::After(last_read),
+      (None, None) => UnreadStart::Everything,
+    }
+  }
+
+  /// The "mark unread" mark, if one is set.
+  pub fn maybe_mark(self) -> Option<MessageId> {
+    self.maybe_mark
+  }
+
   /// Whether `row`, of class `class`, is unread. A conversation never read counts everything (its
   /// read position starts at the join, `crate::read_position`). Under a mark, the marked row is
   /// unread also when it is the user's own; no other own row ever is.
-  pub(crate) fn is_unread(self, row: &StoredMessage, class: RowClass) -> bool {
-    let Some(id) = row.maybe_server_id else {
-      // Not placed yet: the user's own message on its way.
-      return false;
-    };
-    match (class, self.maybe_mark, self.maybe_last_read) {
-      (RowClass::Never, _, _) | (RowClass::Own, None, _) => false,
-      (RowClass::Own, Some(mark), _) => id == mark,
-      (RowClass::Counts { .. }, Some(mark), _) => id >= mark,
-      (RowClass::Counts { .. }, None, Some(last_read)) => id > last_read,
-      (RowClass::Counts { .. }, None, None) => true,
+  pub fn is_unread(self, row: &StoredMessage, class: RowClass) -> bool {
+    // A row not placed yet (the user's own message on its way) is in no range.
+    match class {
+      RowClass::Never => false,
+      RowClass::Own => self
+        .maybe_mark
+        .is_some_and(|mark| row.maybe_server_id == Some(mark)),
+      RowClass::Counts { .. } => self.start().holds(row),
     }
   }
 }
@@ -166,7 +179,7 @@ fn mentions_me(row: &StoredMessage, rule: &MentionRule) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
   use teamcraft_client_api::notify::MentionRules;
   use teamcraft_proto::{
     AttachmentId, Base64Bytes, ConversationId, HistoryPolicy, Id, MlsMessageId, PollChoice, PollResults,
@@ -180,16 +193,29 @@ mod tests {
     MessageMeta, ServerChange, Unreadable,
   };
 
-  const ME: i64 = 1;
+  pub(crate) const ME: i64 = 1;
   const PEER: i64 = 2;
-  const IMPORTER: i64 = 9;
+  pub(crate) const IMPORTER: i64 = 9;
 
   /// docs/unread-model.md §4.2: one row of every kind, and what it is to the counts.
   #[test]
   fn every_kind_of_row_counts_by_the_one_rule() {
+    let rule = rule();
+    let rules = rules(&rule);
+    let mut memo = MentionMemo::default();
+    for (name, row, expected) in &every_kind_of_row() {
+      assert_eq!(RowClass::of(row, &rules), *expected, "{name}");
+      assert_eq!(memo.class_of(row, &rules), *expected, "{name}, kept");
+    }
+  }
+
+  /// One row of every kind (§4.2) under [`rule`] and [`IMPORTER`], and its class: also the table
+  /// the store's row flags are checked against (`crate::row_flags`). Rows with the same number
+  /// are one message written again (a placeholder decrypted).
+  pub(crate) fn every_kind_of_row() -> Vec<(&'static str, StoredMessage, RowClass)> {
     let counts = RowClass::Counts { mentions_me: false };
     let mentions = RowClass::Counts { mentions_me: true };
-    let cases: Vec<(&str, StoredMessage, RowClass)> = vec![
+    vec![
       ("own message", text(1, ME, "mine"), RowClass::Own),
       ("other's text", text(2, PEER, "hello"), counts),
       ("other's text naming me", named(text(3, PEER, "hi")), mentions),
@@ -258,14 +284,7 @@ mod tests {
         named(text(31, ME, "@alice deploy")),
         RowClass::Own,
       ),
-    ];
-    let rule = rule();
-    let rules = rules(&rule);
-    let mut memo = MentionMemo::default();
-    for (name, row, expected) in &cases {
-      assert_eq!(RowClass::of(row, &rules), *expected, "{name}");
-      assert_eq!(memo.class_of(row, &rules), *expected, "{name}, kept");
-    }
+    ]
   }
 
   #[test]
@@ -347,7 +366,7 @@ mod tests {
     }
   }
 
-  fn rule() -> MentionRule {
+  pub(crate) fn rule() -> MentionRule {
     MentionRule::new(id(ME), &mention_rules(&KEYWORDS))
   }
 
@@ -370,7 +389,7 @@ mod tests {
     }
   }
 
-  fn text(n: i64, sender: i64, body: &str) -> StoredMessage {
+  pub(crate) fn text(n: i64, sender: i64, body: &str) -> StoredMessage {
     StoredMessage {
       conversation_id: id::<ConversationId>(10),
       client_message_id: client_id(n),
@@ -642,7 +661,7 @@ mod tests {
     id(1_000 + n)
   }
 
-  fn id<T: Id>(raw: i64) -> T {
+  pub(crate) fn id<T: Id>(raw: i64) -> T {
     T::from_snowflake(Snowflake::new(raw).unwrap())
   }
 }

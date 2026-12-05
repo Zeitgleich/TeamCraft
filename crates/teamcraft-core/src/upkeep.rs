@@ -89,6 +89,10 @@ pub struct Upkeep {
   maybe_call_lines_connection: Option<u64>,
   /// When reading the call history last failed.
   maybe_call_lines_failed_ms: Option<i64>,
+  /// The unread counts' row flags still to decide (docs/unread-model.md §4.7). Native only: the
+  /// browser's store keeps no flags.
+  #[cfg(all(feature = "ui", not(target_arch = "wasm32")))]
+  row_flags: crate::row_flags::RowFlagsJob,
   /// When the local search index is brought up to date next ([`SEARCH_INDEX_PACE_MS`]).
   #[cfg(not(target_arch = "wasm32"))]
   next_search_index_ms: i64,
@@ -154,6 +158,8 @@ impl Upkeep {
       maybe_scheduled_connection: None,
       maybe_call_lines_connection: None,
       maybe_call_lines_failed_ms: None,
+      #[cfg(all(feature = "ui", not(target_arch = "wasm32")))]
+      row_flags: crate::row_flags::RowFlagsJob::default(),
       #[cfg(not(target_arch = "wasm32"))]
       next_search_index_ms: i64::MIN,
       #[cfg(feature = "ui")]
@@ -222,6 +228,25 @@ impl Upkeep {
     let now = client.now_ms();
     let interval_ms = i64::try_from(self.interval.as_millis()).unwrap_or(i64::MAX);
     Box::pin(self.tend_calendars(client, now, interval_ms)).await
+  }
+
+  /// Decides a slice of the unread counts' row flags that wait ([`crate::row_flags`]): on every
+  /// tick, and soon again from the host's loop while [`Self::is_row_flags_backlog`] says rows
+  /// wait. Nothing the UI shows changes, so it reports no change. Nothing for a store without flags.
+  #[cfg(all(feature = "ui", not(target_arch = "wasm32")))]
+  pub fn classify_rows<A: ServerApi, S: LocalStore>(&mut self, client: &Client<A, S>) {
+    if let Err(error) = self
+      .row_flags
+      .step(client.store(), crate::row_flags::RowFlagsSlice::default())
+    {
+      tracing::warn!(%error, "unread row flags not decided yet");
+    }
+  }
+
+  /// Whether rows wait for their flags after the last slice: the host runs the next soon.
+  #[cfg(all(feature = "ui", not(target_arch = "wasm32")))]
+  pub fn is_row_flags_backlog(&self) -> bool {
+    self.row_flags.is_backlog()
   }
 
   /// Whether the workspace's signing waits for [`Self::run_member_rounds`].
@@ -303,6 +328,10 @@ impl Upkeep {
         now.saturating_add(SEARCH_INDEX_PACE_MS)
       };
     }
+    // The unread counts' row flags (docs/unread-model.md §4.7): one slice of at most 40 ms; the
+    // host runs more while a backlog waits.
+    #[cfg(all(feature = "ui", not(target_arch = "wasm32")))]
+    self.classify_rows(client);
     // On the heap: the read is rare, and its future would add to every tick's frame.
     is_changed |= Box::pin(self.tend_call_lines(client, now, interval_ms)).await;
     #[cfg(feature = "ui")]

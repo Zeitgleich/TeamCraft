@@ -34,9 +34,9 @@ use teamcraft_proto::{AttachmentId, ClientMessageId, ConversationId, MessageId, 
 use super::message_cache::MessageCache;
 use super::view_revisions::{ViewRevisions, ViewScope, view_scope};
 use super::{
-  Attached, AttachedRange, AttachmentRef, FeedSide, FeedVersion, LocalStore, MessageContent, MessageEdge,
-  MessageFilter, MessageOrder, MessageSlot, ReadThrough, StoreError, StoredMessage, Table, UserLink,
-  WordProbe, WriteTally, Written,
+  Attached, AttachedRange, AttachmentRef, ClassifySlice, FeedSide, FeedVersion, LocalStore, MessageContent,
+  MessageEdge, MessageFilter, MessageOrder, MessageSlot, ReadThrough, RowClassifier, StoreError,
+  StoredMessage, Table, UnreadStart, UnreadTally, UserLink, WordProbe, WriteTally, Written,
 };
 use crate::records::draft_reply_key;
 
@@ -938,6 +938,49 @@ impl<S: LocalStore> LocalStore for TrackedStore<S> {
 
   fn indexes_feed(&self) -> bool {
     self.inner.indexes_feed()
+  }
+
+  fn keeps_row_flags(&self) -> bool {
+    self.inner.keeps_row_flags()
+  }
+
+  fn set_row_classifier(&self, classifier: Arc<dyn RowClassifier>) -> Result<(), StoreError> {
+    self.inner.set_row_classifier(classifier)
+  }
+
+  fn next_unclassified(&self) -> Result<Option<ConversationId>, StoreError> {
+    self.inner.next_unclassified()
+  }
+
+  // The flags aren't part of any record the cache keeps or a reader is told of.
+  fn classify_rows(
+    &self,
+    conversation: ConversationId,
+    start: UnreadStart,
+    maybe_resume: Option<MessageOrder>,
+    max_rows: usize,
+  ) -> Result<ClassifySlice, StoreError> {
+    self
+      .inner
+      .classify_rows(conversation, start, maybe_resume, max_rows)
+  }
+
+  fn unread_tally(
+    &self,
+    conversation: ConversationId,
+    start: UnreadStart,
+    classifier: &dyn RowClassifier,
+  ) -> Result<UnreadTally, StoreError> {
+    self.inner.unread_tally(conversation, start, classifier)
+  }
+
+  fn first_unread(
+    &self,
+    conversation: ConversationId,
+    start: UnreadStart,
+    classifier: &dyn RowClassifier,
+  ) -> Result<Option<MessageOrder>, StoreError> {
+    self.inner.first_unread(conversation, start, classifier)
   }
 
   fn feed_len(&self, conversation: ConversationId) -> Result<usize, StoreError> {

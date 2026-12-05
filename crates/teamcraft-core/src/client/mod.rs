@@ -904,6 +904,12 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       // Nothing is lost: the stored records stay, and the next start tries again.
       tracing::warn!(%error, "could not move the read positions to their own records");
     }
+    // The unread counts' rules go to the store before the catch-up writes anything, so its rows
+    // carry flags (docs/unread-model.md §4.3); not in a process that must not write when it opens.
+    #[cfg(feature = "ui")]
+    if !settings.leaves_mls_upkeep_to_app {
+      crate::row_flags::install(&store);
+    }
     let sync = records::load_sync_state(&store)?;
     let maybe_preview_fetcher = previews::default_fetcher(&settings.link_previews);
     let mut client = Self {
