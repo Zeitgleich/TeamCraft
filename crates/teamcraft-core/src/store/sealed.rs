@@ -57,8 +57,8 @@ use super::sealed_catalog::{
 use super::sealed_index::{self, Direction};
 use super::word_filter::{WordFilter, WordProbe};
 use super::{
-  Attached, AttachedRange, FeedChange, FeedVersion, LocalStore, MessageEdge, MessageFilter, MessageOrder,
-  MessageSlot, ReadThrough, StoreError, StoredMessage, Table, UserLink, WriteTally,
+  Attached, AttachedRange, FeedChange, FeedSide, FeedVersion, LocalStore, MessageEdge, MessageFilter,
+  MessageOrder, MessageSlot, ReadThrough, StoreError, StoredMessage, Table, UserLink, WriteTally,
 };
 use crate::push_preview::ShownMessage;
 use crate::timing::Mark;
@@ -2096,6 +2096,37 @@ impl<B: RecordBackend> LocalStore for SealedStore<B> {
           .map(|order| sealed_index::rank(nodes, &MessageKey::from(*order)))
           .collect()
       })
+    })
+  }
+
+  /// The anchor's rank and the pages beside it, from the feed index in one pass, then the messages.
+  fn feed_rows_beside(
+    &self,
+    conversation: ConversationId,
+    anchor: MessageOrder,
+    side: FeedSide,
+    len: usize,
+  ) -> Result<Vec<StoredMessage>, StoreError> {
+    let anchor_key = MessageKey::from(anchor);
+    self.reading(|state| {
+      let keys = self.feed(state, conversation, |nodes| {
+        let rank = sealed_index::rank(nodes, &anchor_key)?;
+        match side {
+          FeedSide::Before => {
+            let start = rank.saturating_sub(len);
+            sealed_index::keys_at(nodes, start, rank - start)
+          },
+          // The anchor's own key, if it is a row, sits at its rank.
+          FeedSide::After => Ok(
+            sealed_index::keys_at(nodes, rank, len.saturating_add(1))?
+              .into_iter()
+              .filter(|key| *key != anchor_key)
+              .take(len)
+              .collect(),
+          ),
+        }
+      })?;
+      self.load_listed(state, conversation, &keys, StoredMessage::is_feed_row)
     })
   }
 
