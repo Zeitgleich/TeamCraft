@@ -248,18 +248,24 @@ peak_alloc = "0.3.0"
 # Reads the data export's archives back in the tests (src/export, tests/suite/data_export.rs), as a
 # reader that isn't ours; already in the tree through the desktop updater, without compression.
 zip = { version = "9.2.2", default-features = false }
-# A SQLite VFS whose syncs are slow, as on a phone (tests/suite/slow_disk, issue #1680): its `Vfs`
-# trait is safe, the FFI glue a VFS needs is `unsafe`, which the workspace forbids in our own code.
-sqlite-plugin = "0.11.0"
 
 # The desktop build's zbus features, so the keystore tests see the same Secret Service backend: with
 # `tokio`, zbus' blocking API nests a tokio runtime (store/key_source.rs). Already in the tree
 # through keyring.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-# Evicts the store's files from the page cache before a cold run of `tests/suite/store_bench.rs`
-# (`fadvise`); already in the tree through tempfile and others.
-rustix = { version = "1.1.5", default-features = false, features = ["std", "fs"] }
 zbus = { version = "5.13", default-features = false, features = ["tokio"] }
+
+# Evicts the store's files from the page cache before a cold run of `tests/suite/store_bench.rs`
+# and `sealed_move_bench.rs` (`fadvise`), also on a phone; already in the tree.
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dev-dependencies]
+rustix = { version = "1.1.5", default-features = false, features = ["std", "fs"] }
+
+# A SQLite VFS whose syncs are slow, as on a phone (tests/suite/slow_disk, issue #1680): its `Vfs`
+# trait is safe, the FFI glue a VFS needs is `unsafe`, which the workspace forbids in our own code.
+# Not on Android: its bindgen needs libclang, which the build image lacks, and the suite's phone
+# runs are the benchmarks.
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dev-dependencies]
+sqlite-plugin = "0.11.0"
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 # Store and crypto round trips in headless Chromium (tests/web.rs).

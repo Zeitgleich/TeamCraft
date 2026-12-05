@@ -3177,7 +3177,7 @@ mod tests {
       );
       assert_eq!(
         &seen[seen.len() - 2..],
-        &[StoreMoveState::Moving { percent: 100 }, StoreMoveState::Done],
+        &[StoreMoveState::Moving { percent: 95 }, StoreMoveState::Done],
         "{seen:?}"
       );
       drop(core);

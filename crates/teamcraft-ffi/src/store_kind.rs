@@ -92,6 +92,8 @@ mod sqlcipher {
 
   /// File name of the store after the account: `<account>.sqlcipher.db`.
   pub(crate) const STORE_FILE_SUFFIX: &str = "sqlcipher.db";
+  /// Room for the copy's log between two write-backs (16 batches of 4,096 records).
+  const MOVE_LOG_BYTES: u64 = 64 * 1024 * 1024;
 
   pub(crate) type Backend = SqlCipherStore;
   pub(crate) type Limits = SqlCipherLimits;
@@ -160,9 +162,11 @@ mod sqlcipher {
     }
   }
 
-  /// Refuses a move the disk has no room for, telling the app how much to free: the copy needs
-  /// about the sealed store's size (it ends up near half of it) while both files exist. A move
-  /// under way needs only what is left of it.
+  /// Refuses a move the disk has no room for, telling the app how much to free. What is written:
+  /// the copy, 53 to 59 % of the sealed file in every measurement (the sealed store's per-record
+  /// overhead and catalog stay behind, and so does the search index, which only lowers it), so two
+  /// thirds of it, and the log between two write-backs ([`MOVE_LOG_BYTES`]). Both files exist until
+  /// the move is done. A move under way needs only what is left of it.
   fn check_room(data_dir: &Path, sealed: &Path, target: &Path) -> Result<(), StoreError> {
     let io_error = |error: std::io::Error| StoreError::Database(format!("checking the local store: {error}"));
     if target.try_exists().map_err(io_error)? || !sealed.try_exists().map_err(io_error)? {
@@ -173,7 +177,8 @@ mod sqlcipher {
     };
     let size_of = |path: PathBuf| std::fs::metadata(path).map_or(0, |metadata| metadata.len());
     let with_log = |path: &Path| size_of(path.to_path_buf()) + size_of(side_file(path, "-wal"));
-    let needed = with_log(sealed).saturating_sub(with_log(&sealed_move::temporary_path(target)));
+    let copy_bytes = with_log(sealed) / 3 * 2 + MOVE_LOG_BYTES;
+    let needed = copy_bytes.saturating_sub(with_log(&sealed_move::temporary_path(target)));
     if free_bytes >= needed {
       return Ok(());
     }
@@ -230,6 +235,9 @@ mod sqlcipher {
   pub(crate) fn after_open(prepared: Prepared, data_dir: &Path, account: &str) {
     if !prepared.is_moved {
       return;
+    }
+    if let Err(error) = sealed_move::remove_move_lock(&super::store_path(data_dir, account)) {
+      tracing::debug!(%error, "could not remove the local store's move lock");
     }
     match sealed_move::remove_sealed_store(&sealed_store_path(data_dir, account)) {
       Ok(true) => tracing::info!("removed the local store's old format"),

@@ -8660,15 +8660,21 @@ same key and the sealed-record construction of §9.1 over plain SQLite (`SealedS
 only there, so the first open after the update copies it (`teamcraft_core::store::sealed_move`)
 before anything reads the store:
 
-1. The sealed records are walked in ID order, 4,096 per batch, each opened and written to
-   `<account>.sqlcipher.db.tmp` (entries with `put`, messages with `upsert_message`); the catalog's
-   own nodes are derived and stay behind. Each batch is one SQLCipher transaction together with the
-   last record ID copied and how many entries of each table and messages of each conversation were
-   copied, so a process killed at any point goes on after the last batch that committed.
-2. At the end the walk must have seen every record the sealed file holds, and every count is
-   checked against the copy (per table, per conversation, and in total);
-   the bookkeeping goes, the log is written back into the file (the store's truncating purge),
-   the file is synced, renamed to `<account>.sqlcipher.db` and the folder synced.
+1. The sealed records are walked in ID order, read 4,096 at a time, each opened and written to
+   `<account>.sqlcipher.db.tmp` (entries with `put`, messages with `upsert_message`). Left behind:
+   the catalog's own nodes, and an explicit list of tables the app builds again from the copied
+   records (`DERIVED_TABLES`: the local search index and its queue, §10.1, indexed again from the
+   messages, and the chat list's kept counts, counted again); every other table is copied. Every
+   32,768 records are one SQLCipher transaction together with the last record ID copied and how
+   many entries of each table and messages of each conversation were copied, so a process killed at
+   any point goes on after the last commit. While the copy is written, the secondary indexes of the
+   message tables are set aside (their definitions kept in the bookkeeping) and built again at the
+   end: the records come in random order.
+2. At the end the walk must have seen every record the sealed file holds (left-behind records
+   count as walked), and every count is checked against the copy (per copied table, per
+   conversation, and in total); the bookkeeping goes, the log is written back into the file (the
+   store's truncating purge), the file is synced, renamed to `<account>.sqlcipher.db` and the
+   folder synced.
 3. Once that file has opened, the sealed files are deleted. A copy that fails its check is deleted
    and the sealed store kept, so the next start copies again; a store whose key doesn't open the
    sealed records is the unreadable store of §9.5 (set aside, both files, never deleted).
@@ -8678,8 +8684,8 @@ the sealed store's HKDF, which derives its lookup and record keys from it. One k
 constructions is accepted here (the desktop's media cache does the same with its key): the sealed
 file only lives until the move is done. One move runs at a time (a file lock beside the new file);
 records that don't open with the key are counted and the sealed file is then set aside
-(`….unreadable-<ms>`) instead of deleted. The sealed file is deleted, not overwritten: it is ciphertext under a key the new store keeps, and
-flash keeps old blocks anyway. Until it is deleted it adds nothing a copy of the new file doesn't
+(`….unreadable-<ms>`) instead of deleted. The sealed file is deleted, not overwritten: it is
+ciphertext under a key the new store keeps, and flash keeps old blocks anyway. Until it is deleted it adds nothing a copy of the new file doesn't
 already show to someone without the Keystore. What changes for an attacker with the files but not
 the Keystore: the sealed store hid the record count only up to its padding, SQLCipher shows the
 file's page count; neither shows names, IDs or contents.
