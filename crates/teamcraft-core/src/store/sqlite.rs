@@ -162,8 +162,9 @@ const FEED_ORDER: &str = "ORDER BY sort_group, sort_value, client_message_id";
 /// The feed's display order backwards, for reads from its end.
 const FEED_ORDER_DESC: &str = "ORDER BY sort_group DESC, sort_value DESC, client_message_id DESC";
 /// Rows a rank probe counts from either end of the feed before it tries again with four times as
-/// many ([`rank_from_nearer_end`]): small enough that a rank near either end costs little.
-const RANK_PROBE_ROWS: usize = 512;
+/// many ([`rank_from_nearer_end`]): small, so a rank near either end costs little, also the one
+/// near the start that the probe from the end misses first.
+const RANK_PROBE_ROWS: usize = 64;
 
 /// The layout this version writes.
 #[cfg(test)]
