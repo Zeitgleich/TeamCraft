@@ -30,6 +30,10 @@ service-worker = ["dep:teamcraft-client-api"]
 # module (`client/strict_channels.rs`) is built natively anyway, for the tests; on wasm32 only with
 # this feature, so the web bundle doesn't carry it while the apps don't turn it on.
 strict-channels = ["teamcraft-crypto/strict-channels"]
+# AVIF thumbnails (`src/thumbnail/avif.rs`, #2588): the native codec decodes AVIF itself, so a
+# platform without an AVIF decoder (Android before 12) still gets a thumbnail. Natively only, for
+# the apps (teamcraft-ffi, the desktop app); hosts that don't need it stay without the AV1 decoder.
+avif = ["dep:mp4parse", "dep:rav1d", "dep:yuv", "dep:bytemuck"]
 # Tests against the running dev stack (README.md): server on 8081, Keycloak on 8080.
 integration = []
 # Test kits for other crates' tests (`api::black_hole`: Happy Eyeballs with a black-holed IPv6).
@@ -98,6 +102,15 @@ tantivy = { version = "0.27.0", default-features = false, features = ["lz4-compr
 # images, so an SVG can't make it load anything. Native only: the browser rasterizes SVG itself,
 # which keeps the web bundle within its budget.
 resvg = { version = "0.50.0", default-features = false }
+# AVIF (feature `avif`): the container is Firefox's parser, the AV1 decoder a pure-Rust port of
+# dav1d without its assembly (no NASM, nothing to link), the colour conversion pure Rust.
+mp4parse = { version = "0.17.0", optional = true, default-features = false }
+# 1.1.1 (unreleased on crates.io): the safe Rust API and the fix for memorysafety/rav1d#1497, where
+# any decode error with one frame context aborted the process. Back to crates.io once it's out.
+rav1d = { git = "https://github.com/memorysafety/rav1d", rev = "2e7216c20ac2a75de204d6c8d7268b75a45959b4", optional = true, default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
+yuv = { version = "0.8.21", optional = true }
+# 10- and 12-bit planes as `u16` without a copy where they are aligned (already in the tree via image).
+bytemuck = { version = "1.25.2", optional = true }
 
 
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dependencies]

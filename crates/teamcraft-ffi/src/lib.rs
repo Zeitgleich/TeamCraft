@@ -49,6 +49,7 @@ mod os_log;
 mod own_invitation;
 mod perf_jobs;
 mod picture_retries;
+mod pictures;
 mod polls;
 mod push_lane;
 mod reads;

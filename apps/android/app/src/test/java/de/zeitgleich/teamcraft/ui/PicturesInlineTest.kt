@@ -5,8 +5,8 @@ import org.junit.Test
 
 class PicturesInlineTest {
   @Test
-  fun `avif is drawn from the original from Android 12`() {
-    assertEquals(false, canDecodeHere("image/avif", sdk = 30))
+  fun `avif is drawn from the original on every release, before 12 by the core`() {
+    assertEquals(true, canDecodeHere("image/avif", sdk = 26))
     assertEquals(true, canDecodeHere("image/avif", sdk = 31))
   }
 
@@ -36,8 +36,9 @@ class PicturesInlineTest {
 
   @Test
   fun `a picture without a thumbnail shows when the phone can decode it`() {
-    assertEquals(true, showsAsPicture("image/avif", hasThumbnail = false, isUploading = false, sdk = 35))
-    assertEquals(false, showsAsPicture("image/avif", hasThumbnail = false, isUploading = false, sdk = 30))
+    assertEquals(true, showsAsPicture("image/avif", hasThumbnail = false, isUploading = false, sdk = 30))
+    assertEquals(true, showsAsPicture("image/heic", hasThumbnail = false, isUploading = false, sdk = 28))
+    assertEquals(false, showsAsPicture("image/heic", hasThumbnail = false, isUploading = false, sdk = 27))
   }
 
   @Test
@@ -47,8 +48,10 @@ class PicturesInlineTest {
 
   @Test
   fun `senders make the thumbnail of what the core cannot decode`() {
-    assertEquals(true, needsPictureThumbnail("image/avif", sdk = 33))
     assertEquals(true, needsPictureThumbnail("image/heic", sdk = 33))
+    assertEquals(false, needsPictureThumbnail("image/heic", sdk = 27))
+    // The core makes AVIF thumbnails itself (#2588).
+    assertEquals(false, needsPictureThumbnail("image/avif", sdk = 33))
     assertEquals(false, needsPictureThumbnail("image/avif", sdk = 30))
     assertEquals(false, needsPictureThumbnail("image/png", sdk = 33))
   }

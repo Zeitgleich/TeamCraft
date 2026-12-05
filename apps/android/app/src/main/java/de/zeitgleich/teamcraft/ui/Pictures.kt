@@ -18,6 +18,7 @@ import java.nio.ByteBuffer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import de.zeitgleich.teamcraft.core.FileInfo
+import uniffi.teamcraft_ffi.redrawPictureFile
 
 /**
  * Thumbnails are decoded at up to this size: senders make them 640 px on the longer side, older
@@ -83,7 +84,7 @@ object Pictures {
     return cached(key) ?: withContext(Dispatchers.IO) {
       // The core keeps the most recently used downloads when it trims its folder.
       File(path).setLastModified(System.currentTimeMillis())
-      decodeFile(path, maxSidePx)?.asImageBitmap()?.also { fullImages.put(key, it) }
+      decodeAnyFile(path, maxSidePx)?.asImageBitmap()?.also { fullImages.put(key, it) }
     }
   }
 
@@ -96,7 +97,7 @@ object Pictures {
     cached(key) ?: withContext(Dispatchers.IO) {
       // The core keeps the most recently used downloads when it trims its folder.
       File(path).setLastModified(System.currentTimeMillis())
-      decodeFile(path, maxSidePx)?.asImageBitmap()?.also { memory.put(key, it) }
+      decodeAnyFile(path, maxSidePx)?.asImageBitmap()?.also { memory.put(key, it) }
     }
 
   fun fileKey(path: String, maxSidePx: Int): String = "file:$maxSidePx:$path"
@@ -113,6 +114,14 @@ object Pictures {
 
   /** A picture file decoded upright at about `maxSidePx`, not kept: for editing before sending. */
   fun decodeUpright(path: String, maxSidePx: Int): Bitmap? = decodeFile(path, maxSidePx)
+
+  /**
+   * [decodeFile], else the core's decoder (#2588): it reads AVIF, which this phone's doesn't before
+   * Android 12, and hands back a JPEG or PNG at the size asked for.
+   */
+  private suspend fun decodeAnyFile(path: String, maxSidePx: Int): Bitmap? =
+    decodeFile(path, maxSidePx)
+      ?: redrawPictureFile(path, maxSidePx.coerceAtLeast(1).toUInt())?.let { decodeBytes(it, maxSidePx) }
 
   private fun decodeBytes(bytes: ByteArray, maxSidePx: Int): Bitmap? =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -171,21 +180,19 @@ private fun uprighted(bitmap: Bitmap, path: String): Bitmap {
   return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
 }
 
-/** First Android release whose [ImageDecoder] reads AVIF. */
-private const val AVIF_MIN_SDK = 31
-
 /** First Android release whose [ImageDecoder] reads HEIC and HEIF. */
 private const val HEIF_MIN_SDK = 28
 
 /**
- * Whether this phone's decoder can read a picture of `mediaType`: what a tile can show from the
- * original when the sender attached no thumbnail (the Rust core can't decode AVIF, HEIC and the like,
- * so those senders rely on a browser that may not be there). Anything else stays a file card.
+ * Whether this phone can read a picture of `mediaType`: what a tile can show from the original when
+ * the sender attached no thumbnail (the Rust core can't decode HEIC, and older apps made none of
+ * AVIF). AVIF before Android 12 goes through the core's decoder ([Pictures.file]). Anything else
+ * stays a file card.
  */
 fun canDecodeHere(mediaType: String, sdk: Int = Build.VERSION.SDK_INT): Boolean =
   when (mediaTypeEssence(mediaType)) {
     "image/jpeg", "image/jpg", "image/png", "image/gif", "image/webp", "image/bmp" -> true
-    "image/avif" -> sdk >= AVIF_MIN_SDK
+    "image/avif" -> true
     "image/heic", "image/heif", "image/heic-sequence", "image/heif-sequence" -> sdk >= HEIF_MIN_SDK
     else -> false
   }

@@ -7,12 +7,16 @@
 //! The pictures are decoded and encoded by the platform's [`PictureCodec`]: natively the `image`
 //! crate (`native.rs`); in the browser the browser's own decoders and canvas (`browser.rs`), so the
 //! web app carries no image codecs of its own (#135; docs/performance.md, "Web bundle size"). The
-//! engine asks through [`make_thumbnail`] and [`make_without_metadata`]. [`image_dimensions`] reads headers only: natively with `image`, in
-//! the browser with the small reader in `image_header.rs`.
+//! engine asks through [`make_thumbnail`] and [`make_without_metadata`]. AVIF, which `image` can't
+//! read in pure Rust, has its own decoder natively (`avif.rs`, feature `avif`). [`image_dimensions`]
+//! reads headers only: natively with `image`, in the browser with the small reader in
+//! `image_header.rs`.
 
 use std::future::Future;
 use std::pin::Pin;
 
+#[cfg(all(feature = "avif", not(target_arch = "wasm32")))]
+mod avif;
 #[cfg(target_arch = "wasm32")]
 pub mod browser;
 #[cfg(not(target_arch = "wasm32"))]
@@ -22,7 +26,7 @@ mod native;
 pub use browser::BrowserCodec;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::{NativeCodec, thumbnail, thumbnail_within, without_metadata};
+pub use native::{NativeCodec, redrawn, thumbnail, thumbnail_within, without_metadata};
 
 /// Longest side of a thumbnail in pixels: sharp at the ~300 dp a phone shows it at on a 2–3×
 /// screen, and at 360 CSS pixels on a HiDPI desktop.

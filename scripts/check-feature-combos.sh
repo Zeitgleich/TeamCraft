@@ -32,6 +32,8 @@ combos=(
   "teamcraft-core|all|--no-default-features --features ui,sealed-sqlite"
   "teamcraft-core|all|--no-default-features --features ui,sqlcipher,sealed-sqlite"
   "teamcraft-core|all|--features ui"
+  # The AVIF decoder, as the apps (teamcraft-ffi, the desktop app) build it.
+  "teamcraft-core|all|--features ui,avif"
   # The other crates, each with the feature sets its own Cargo.toml picks for its dependencies.
   "teamcraft-ffi|all|"
   "teamcraft-ui|all|"

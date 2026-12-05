@@ -22,7 +22,8 @@ integration = []
 
 [dependencies]
 # Records sealed on plain SQLite (e2ee.md §9.2): SQLCipher can't link on Android.
-teamcraft-core = { path = "../teamcraft-core", default-features = false, features = ["ui", "sealed-sqlite"] }
+# `avif`: AVIF thumbnails and pictures where the platform has no decoder (Android before 12, #2588).
+teamcraft-core = { path = "../teamcraft-core", default-features = false, features = ["ui", "sealed-sqlite", "avif"] }
 # Foreign async traits in UniFFI (the app's token requests with a proof).
 async-trait = "0.1.92"
 # The core's network-change stream, polled on the call thread (already in the tree via the core).
@@ -69,6 +70,6 @@ oslog = { version = "0.2.0", default-features = false }
 base64 = "0.23.1"
 tokio = { workspace = true, features = ["rt", "macros", "time", "net", "io-util", "test-util"] }
 # The Happy Eyeballs test kit (`api::black_hole`) for `http_fetch`'s tests.
-teamcraft-core = { path = "../teamcraft-core", default-features = false, features = ["ui", "sealed-sqlite", "test-support"] }
+teamcraft-core = { path = "../teamcraft-core", default-features = false, features = ["ui", "sealed-sqlite", "avif", "test-support"] }
 # The other side of the dev-stack conversation is a plain core client.
 reqwest.workspace = true

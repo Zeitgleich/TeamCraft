@@ -1464,7 +1464,12 @@ logs. Revoking links and the options dialog are separate (#501).
 by the photo's EXIF orientation and is at most 640 pixels on its longer side: a JPEG (quality 80),
 or a PNG when the picture has transparency. A preview larger than 96 KiB is made smaller or lower
 in quality, since it counts against the message's size limit. Receivers read the format from the
-bytes; clients before 1.0.2 sent 320-pixel PNGs, which still show.
+bytes; clients before 1.0.2 sent 320-pixel PNGs, which still show. The apps decode AVIF themselves
+(#2588; pure Rust: `mp4parse`, `rav1d` without its assembly, `yuv`): the size is read from the
+header and checked before decoding, the decoder holds the frames to the same limit, and it runs on
+a thread of its own so a panic costs the thumbnail, not the app. HDR pictures (PQ, HLG) are
+tone-mapped to sRGB; grids, layered pictures and animated AVIF get no thumbnail. Android before 12,
+whose decoder can't read AVIF, draws AVIF pictures from the core's decode too.
 
 **Decrypted files on the device:** downloads are decrypted into the app's private storage, one
 folder per account, which doubles as the cache that reopens pictures without downloading them
