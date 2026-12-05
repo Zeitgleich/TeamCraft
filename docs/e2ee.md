@@ -629,7 +629,13 @@ Android: `security/DeviceProofKeys.kt`, `auth/DeviceProofs.kt`; the import tool:
 
 - **Key.** Behind `DpopSigner`: a public key and "sign these bytes", so that a hardware-backed key
   fits. One per device and server. In the browser a non-extractable Web Crypto ES256 key pair in
-  its own IndexedDB database (the origin is the server), also for the service worker. On the desktop
+  its own IndexedDB database (the origin is the server), also for the service worker. Where the
+  browser can't keep a `CryptoKey` in IndexedDB (WebKit, #2592; §9.1, "Browsers that can't keep a
+  key"), the key pair is made extractable and kept as a private JWK in the same database, and each
+  page imports it non-extractable: then script on the origin can copy the key, and a copy of the
+  browser's files plus a token makes proofs. A token alone still doesn't. The JWK, once there, is the
+  browser's key from then on, so a session bound to it isn't lost when the old key pair reads again.
+  On the desktop
   in the sealed secrets file (`SecretVault`), read with it at the start: no keychain access of its own
   at the start or later (#1150), and it is only made when it is needed. It stays after a sign-out,
   because other tabs may be signing with it and it says nothing without a token. On iOS the key is in
@@ -8567,8 +8573,10 @@ non-extractable Web Crypto key in the same way as the database key; nothing toke
 to `localStorage` or `sessionStorage`. A reload restores the session with a refresh-token grant
 instead of a redirect round trip to the identity provider. The record names the issuer, client and
 account (`sub` of the ID token) it belongs to (a provider switch discards it) and is deleted at
-sign-out, as soon as the provider refuses the refresh token, and when the server answers 401 (a
-back-channel logout ended the session). Tabs refresh one at a time under the Web Lock
+sign-out and as soon as the provider refuses the refresh token. When the server answers 401 (the
+access token expired, or a back-channel logout ended the session) the record is only marked expired,
+so the next start asks the provider, which ends it if the session is over; deleting it there lost
+the sign-in whenever the page went before the next refresh (#2592). Tabs refresh one at a time under the Web Lock
 `teamcraft-auth-refresh` and take over tokens another tab of the same account got meanwhile, so a
 rotated refresh token is never used twice; sign-out deletes under the same lock. Tokens that name
 no account are neither saved nor taken over.
@@ -8576,6 +8584,36 @@ The protection is the store's (table above): a copy of the profile or script on 
 the tokens. A server-side session cookie (backend for frontend) was not chosen: it would hand the
 refresh token to the server, which the threat model does not trust (§2 of ARCHITECTURE.md), and
 needs CSRF protection and server endpoints for a gain the client can have alone.
+
+A save that fails is reported once (`SignInNotSaved`), and the session goes on in memory. Next to
+the hint that this browser is signed in, Web Storage holds what happened to the record last
+(`teamcraft.sign_in_vault`: saved, unsaved, cleared; no token-like content), so a start that finds
+no record reports which it was: never saved, removed by the app, saved and gone (the browser cleared
+or evicted it), sealed under a key that can't be read now, or not openable.
+
+**Browsers that can't keep a key (issue #2592).** WebKit wraps a `CryptoKey` with a per-app master
+key from the keychain before writing it to IndexedDB. When that fails, `put` throws
+`DataCloneError`, and a stored key whose unwrap fails reads back as `null`. Seen on iOS, in the
+home-screen web app. A stored key that reads as nothing is read once more after 300 ms (the
+keychain may be back); if it still doesn't read, or the browser refused to store it, the vault keeps its wrapping key as 32 random bytes in its own database
+(`wrapping_key_bytes`) and imports it non-extractable for each use; records open with either key,
+and a record sealed under a key that can't be read now is kept, not deleted, in case it reads again.
+The DPoP key does the same with a private JWK (§3.1.2). The database key of §9.1 point 5 is not
+changed by this (no such failure has been seen for it).
+
+| Attacker                                      | `CryptoKey` kept (normal)                               | Key kept as bytes (fallback)                    |
+|-----------------------------------------------|---------------------------------------------------------|-------------------------------------------------|
+| Copy of the browser's files, without keychain | Protected on WebKit (the master key is in the keychain) | No: the key is next to the records              |
+| Copy of the whole profile (Chromium)          | No (table above)                                        | No                                              |
+| Script on the origin, while it runs           | Can use the key and read the tokens                     | Same                                            |
+| Script on the origin, after it's gone         | Has the tokens it read; no DPoP key                     | Has the tokens and may have copied the DPoP key |
+
+What stays: the tokens are never in Web Storage, the fallback is only taken where the browser
+refused the key (no downgrade by choice), and the OS's own protection of the app's files (iOS data
+protection) is unchanged. What is lost on such a browser is protection against someone holding the
+browser's files but not its keychain; the alternative, nothing kept across a reload, would send the
+user through the identity provider on every start, and to its login page once the provider's session
+ended.
 
 ### 9.2 Android (implemented)
 
