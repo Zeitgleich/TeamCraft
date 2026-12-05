@@ -29,13 +29,16 @@
 )]
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use teamcraft_core::search_index::SearchIndexer;
+use teamcraft_core::search::{SearchQuery, SearchService};
+use teamcraft_core::search_index::{DEFAULT_STEP_MESSAGES, SearchIndexer};
 use teamcraft_core::store::sealed_move::{
-  DERIVED_TABLES, MoveOutcome, move_sealed_store, remove_sealed_store,
+  DERIVED_TABLES, MoveOutcome, move_sealed_store, remove_sealed_store, temporary_path,
 };
-use teamcraft_core::store::{LocalStore, SealedSqliteStore, Table};
+use teamcraft_core::store::{LocalStore, SealedSqliteStore, SqlCipherStore, Table};
 
 use crate::common::large_workspace::{LargeWorkspace, Shape, fixture_key_source};
 
@@ -91,6 +94,7 @@ async fn sealed_move_bench_run() {
         let _ = std::fs::read(&sealed).unwrap();
       }
       let sealed_bytes = file_bytes(&sealed);
+      let peak = PeakDisk::watch(&target);
       let started = Instant::now();
       let mut last_progress = None;
       let outcome = move_sealed_store(&sealed, &target, &fixture_key_source(), &mut |progress| {
@@ -98,6 +102,14 @@ async fn sealed_move_bench_run() {
       })
       .unwrap();
       let took = started.elapsed();
+      let peak_bytes = peak.stop();
+      let check_bytes = sealed_bytes / 4 * 3 + 64 * 1024 * 1024;
+      eprintln!(
+        "MOVE disk: peak {:.1} MB (copy and its log), {:.0} % of the sealed file; the free-space check asks {:.1} MB",
+        megabytes(peak_bytes),
+        peak_bytes as f64 * 100.0 / sealed_bytes as f64,
+        megabytes(check_bytes),
+      );
       let MoveOutcome::Moved(report) = outcome else {
         panic!("not moved: {outcome:?}");
       };
@@ -118,7 +130,69 @@ async fn sealed_move_bench_run() {
       remove_sealed_store(&sealed).unwrap();
     }
   }
+  reindex(&target);
   let _ = std::fs::remove_dir_all(&directory);
+}
+
+/// After the move: how long a search takes before the index is built again, how long the indexer
+/// takes for the whole store in the steps the app runs, and a search after.
+fn reindex(target: &Path) {
+  let store = SqlCipherStore::open(target, &fixture_key_source()).unwrap();
+  let query = SearchQuery {
+    terms: vec!["reply".to_owned()],
+    ..SearchQuery::default()
+  };
+  let searching = Instant::now();
+  let hits = SearchService::new().search(&store, &query).unwrap().hits.len();
+  eprintln!(
+    "MOVE search before the index is built again: {:?}, {hits} hits",
+    searching.elapsed()
+  );
+  let indexing = Instant::now();
+  let mut indexer = SearchIndexer::new();
+  let mut steps = 0;
+  while !indexer.step(&store, DEFAULT_STEP_MESSAGES).unwrap().is_done {
+    steps += 1;
+  }
+  eprintln!(
+    "MOVE index built again in {:?}, {steps} steps of {DEFAULT_STEP_MESSAGES} messages",
+    indexing.elapsed()
+  );
+  let searching = Instant::now();
+  let hits = SearchService::new().search(&store, &query).unwrap().hits.len();
+  eprintln!("MOVE search after: {:?}, {hits} hits", searching.elapsed());
+}
+
+/// The largest the moved store's files (the copy, the final file and their logs) grew while a
+/// move ran, sampled every 20 ms.
+struct PeakDisk {
+  stop: Arc<AtomicBool>,
+  sampler: std::thread::JoinHandle<u64>,
+}
+
+impl PeakDisk {
+  fn watch(target: &Path) -> Self {
+    let stop = Arc::new(AtomicBool::new(false));
+    let files: Vec<PathBuf> = [temporary_path(target), target.to_path_buf()]
+      .into_iter()
+      .flat_map(|path| [side_file(&path, "-wal"), path])
+      .collect();
+    let stopped = Arc::clone(&stop);
+    let sampler = std::thread::spawn(move || {
+      let mut peak = 0;
+      while !stopped.load(Ordering::Relaxed) {
+        peak = peak.max(files.iter().map(|path| file_bytes(path)).sum::<u64>());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+      }
+      peak
+    });
+    Self { stop, sampler }
+  }
+
+  fn stop(self) -> u64 {
+    self.stop.store(true, Ordering::Relaxed);
+    self.sampler.join().unwrap()
+  }
 }
 
 /// What each table holds, in records and plaintext bytes, and how much of it the move leaves behind.

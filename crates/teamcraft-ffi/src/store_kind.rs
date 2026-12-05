@@ -152,6 +152,15 @@ mod sqlcipher {
     if maybe_last_percent.is_some() {
       tell_move(StoreMoveState::Done);
     }
+    if let Err(error) = &outcome
+      && is_disk_full(error)
+    {
+      // The copy stays and goes on once there is room; the app says how much to free.
+      let sealed_bytes = std::fs::metadata(&sealed).map_or(0, |metadata| metadata.len());
+      tell_move(StoreMoveState::NeedsSpace {
+        missing_bytes: finishing_bytes(sealed_bytes).max(MOVE_LOG_BYTES),
+      });
+    }
     match outcome {
       Ok(MoveOutcome::Moved(_) | MoveOutcome::AlreadyMoved) => Ok(Prepared { is_moved: true }),
       Ok(MoveOutcome::NoSealedStore) => Ok(Prepared { is_moved: false }),
@@ -162,11 +171,12 @@ mod sqlcipher {
     }
   }
 
-  /// Refuses a move the disk has no room for, telling the app how much to free. What is written:
-  /// the copy, 53 to 59 % of the sealed file in every measurement (the sealed store's per-record
-  /// overhead and catalog stay behind, and so does the search index, which only lowers it), so two
-  /// thirds of it, and the log between two write-backs ([`MOVE_LOG_BYTES`]). Both files exist until
-  /// the move is done. A move under way needs only what is left of it.
+  /// Refuses a move the disk has no room for, telling the app how much to free. At its peak (the
+  /// indexes built again at the end, in the log before its last write-back) the copy and its log
+  /// took 70 % of the sealed file (300,000 messages); the search index left behind only lowers it.
+  /// So three quarters of it, and the log between two write-backs ([`MOVE_LOG_BYTES`]). Both files
+  /// exist until the move is done. A move under way needs only what is left of it, but never less
+  /// than its finish takes ([`finishing_bytes`]).
   fn check_room(data_dir: &Path, sealed: &Path, target: &Path) -> Result<(), StoreError> {
     let io_error = |error: std::io::Error| StoreError::Database(format!("checking the local store: {error}"));
     if target.try_exists().map_err(io_error)? || !sealed.try_exists().map_err(io_error)? {
@@ -175,10 +185,7 @@ mod sqlcipher {
     let Some(free_bytes) = free_bytes(data_dir) else {
       return Ok(());
     };
-    let size_of = |path: PathBuf| std::fs::metadata(path).map_or(0, |metadata| metadata.len());
-    let with_log = |path: &Path| size_of(path.to_path_buf()) + size_of(side_file(path, "-wal"));
-    let copy_bytes = with_log(sealed) / 3 * 2 + MOVE_LOG_BYTES;
-    let needed = copy_bytes.saturating_sub(with_log(&sealed_move::temporary_path(target)));
+    let needed = needed_bytes(sealed, target);
     if free_bytes >= needed {
       return Ok(());
     }
@@ -188,6 +195,33 @@ mod sqlcipher {
     Err(StoreError::Database(format!(
       "not enough free space to move the local store ({missing_bytes} bytes missing)"
     )))
+  }
+
+  /// The free space a move of `sealed` to `target` needs now ([`check_room`]).
+  fn needed_bytes(sealed: &Path, target: &Path) -> u64 {
+    let size_of = |path: PathBuf| std::fs::metadata(path).map_or(0, |metadata| metadata.len());
+    let with_log = |path: &Path| size_of(path.to_path_buf()) + size_of(side_file(path, "-wal"));
+    let sealed_bytes = with_log(sealed);
+    let copied_bytes = with_log(&sealed_move::temporary_path(target));
+    (sealed_bytes / 4 * 3 + MOVE_LOG_BYTES)
+      .saturating_sub(copied_bytes)
+      .max(finishing_bytes(sealed_bytes))
+  }
+
+  /// What the finish of a move writes on top of the copy: the indexes built again, in the log until
+  /// its last write-back (11 % of the sealed file at 300,000 messages), so an eighth of it.
+  fn finishing_bytes(sealed_bytes: u64) -> u64 {
+    sealed_bytes / 8
+  }
+
+  /// A move that ran out of disk: SQLite's "database or disk is full", or a file write that found
+  /// no room.
+  fn is_disk_full(error: &SealedMoveError) -> bool {
+    match error {
+      SealedMoveError::Io(error) => error.kind() == std::io::ErrorKind::StorageFull,
+      SealedMoveError::Store(StoreError::Database(message)) => message.contains("disk is full"),
+      _ => false,
+    }
   }
 
   /// Free space for the app in `folder`'s file system; `None` where it can't be read (the move
@@ -263,6 +297,39 @@ mod sqlcipher {
     _commits: &Commits,
   ) -> Result<Backend, StoreError> {
     SqlCipherStore::open_reader(path, key_source, limits)
+  }
+  #[cfg(test)]
+  mod tests {
+    use super::*;
+
+    #[test]
+    fn a_full_disk_is_told_apart_from_other_failures() {
+      let full = SealedMoveError::Store(StoreError::Database("database or disk is full".into()));
+      let no_room = SealedMoveError::Io(std::io::Error::from(std::io::ErrorKind::StorageFull));
+      let locked = SealedMoveError::Store(StoreError::Database("database is locked".into()));
+
+      assert!(is_disk_full(&full));
+      assert!(is_disk_full(&no_room));
+      assert!(!is_disk_full(&locked));
+      assert!(!is_disk_full(&SealedMoveError::LogLeftBeside));
+    }
+
+    #[test]
+    fn a_resumed_move_still_asks_for_room_to_finish() {
+      let directory = std::env::temp_dir().join(format!("teamcraft-room-{}", std::process::id()));
+      std::fs::create_dir_all(&directory).unwrap();
+      let (sealed, target) = (directory.join("a.teamcraft.db"), directory.join("a.sqlcipher.db"));
+      // Sparse: only the lengths count.
+      let sized = |path: &Path, bytes: u64| std::fs::File::create(path).unwrap().set_len(bytes).unwrap();
+      sized(&sealed, 2 << 30);
+      // A copy as large as the sealed file: nothing is left to copy, but the finish needs room.
+      sized(&sealed_move::temporary_path(&target), 2 << 30);
+
+      let needed = needed_bytes(&sealed, &target);
+
+      assert_eq!(needed, finishing_bytes(2 << 30));
+      std::fs::remove_dir_all(&directory).unwrap();
+    }
   }
 }
 
