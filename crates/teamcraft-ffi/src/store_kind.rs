@@ -34,17 +34,6 @@ pub fn set_store_move_listener(maybe_listener: Option<Arc<dyn StoreMoveListener>
   *MOVE_LISTENER.lock().unwrap_or_else(PoisonError::into_inner) = maybe_listener;
 }
 
-/// Tells the app's listener, if there is one.
-fn tell_move(maybe_percent: Option<u8>) {
-  let maybe_listener = MOVE_LISTENER
-    .lock()
-    .unwrap_or_else(PoisonError::into_inner)
-    .clone();
-  if let Some(listener) = maybe_listener {
-    listener.on_store_move(maybe_percent);
-  }
-}
-
 /// The account's store file in `data_dir`.
 pub(crate) fn store_path(data_dir: &Path, account: &str) -> PathBuf {
   data_dir.join(format!("{account}.{STORE_FILE_SUFFIX}"))
@@ -53,10 +42,9 @@ pub(crate) fn store_path(data_dir: &Path, account: &str) -> PathBuf {
 /// The files of the account's store that are set aside when it can't be read (issue #414): the
 /// store, and on Android the sealed store it may still be moving from.
 pub(crate) fn store_paths_to_set_aside(data_dir: &Path, account: &str) -> Vec<PathBuf> {
-  let mut paths = vec![store_path(data_dir, account)];
-  #[cfg(not(target_os = "ios"))]
-  paths.push(sqlcipher::sealed_store_path(data_dir, account));
-  paths
+  std::iter::once(store_path(data_dir, account))
+    .chain(old_store_path(data_dir, account))
+    .collect()
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -66,7 +54,7 @@ mod sqlcipher {
   use teamcraft_core::store::sealed_move::{self, MoveOutcome, MoveProgress, SealedMoveError};
   use teamcraft_core::store::{SqlCipherLimits, SqlCipherStore, StaticKeySource, StoreError};
 
-  use super::tell_move;
+  use super::{MOVE_LISTENER, PoisonError};
 
   /// File name of the store after the account: `<account>.sqlcipher.db`.
   pub(crate) const STORE_FILE_SUFFIX: &str = "sqlcipher.db";
@@ -90,6 +78,11 @@ mod sqlcipher {
   pub(crate) const SEGMENT_PLAN_LIMITS: Limits = SqlCipherLimits {
     max_page_cache_bytes: 256 * 1024,
   };
+
+  /// The store an earlier version left beside this one, while it may still be there.
+  pub(crate) fn old_store_path(data_dir: &Path, account: &str) -> Option<PathBuf> {
+    Some(sealed_store_path(data_dir, account))
+  }
 
   /// The store the app ran on before SQLCipher (Android up to store plan S3).
   pub(crate) fn sealed_store_path(data_dir: &Path, account: &str) -> PathBuf {
@@ -128,6 +121,17 @@ mod sqlcipher {
       Err(SealedMoveError::Store(error)) => Err(error),
       // The sealed store stays as it was; the next open tries again.
       Err(error) => Err(StoreError::Database(error.to_string())),
+    }
+  }
+
+  /// Tells the app's listener, if there is one.
+  fn tell_move(maybe_percent: Option<u8>) {
+    let maybe_listener = MOVE_LISTENER
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .clone();
+    if let Some(listener) = maybe_listener {
+      listener.on_store_move(maybe_percent);
     }
   }
 
@@ -209,6 +213,11 @@ mod sealed {
     max_message_bytes: 1024 * 1024,
     max_index_node_bytes: 512 * 1024,
   };
+
+  /// No store of another format beside it.
+  pub(crate) fn old_store_path(_data_dir: &Path, _account: &str) -> Option<std::path::PathBuf> {
+    None
+  }
 
   /// Nothing to move: the iOS app stays on the sealed store for now.
   pub(crate) fn prepare_store(
