@@ -3015,6 +3015,48 @@ mod tests {
       assert!(!directory.files_containing("-shm").is_empty());
     }
 
+    /// Issue #2542: a job still running on the store when the wait runs out keeps its connection;
+    /// suspend says so, and the store is closed once the job ends, with nothing of it left.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_job_still_running_closes_the_store_once_it_ends() {
+      let directory = TestDir::new("suspend-held");
+      let core = open(&directory, KEY).unwrap();
+      let (started, has_started) = std::sync::mpsc::channel();
+      let (release, released) = std::sync::mpsc::channel::<()>();
+      let job = tokio::spawn({
+        let core = core.clone();
+        async move {
+          core
+            .read(move |_reads: &mut Reads| {
+              started.send(()).unwrap();
+              // Holds the read thread, and its connection, until the test lets it go.
+              let _ = released.recv();
+              Ok(())
+            })
+            .await
+        }
+      });
+      has_started.recv().unwrap();
+
+      assert_eq!(core.suspend(), StoreSuspension::StillClosing);
+      assert!(
+        !directory.files_containing("-shm").is_empty(),
+        "the job holds the store"
+      );
+      assert!(matches!(
+        core.mention_settings().await,
+        Err(TeamCraftError::EngineStopped)
+      ));
+      drop(release);
+      job.await.unwrap().unwrap();
+      assert_eq!(core.suspend(), StoreSuspension::Closed);
+      assert!(directory.files_containing("-shm").is_empty());
+      assert!(directory.files_containing("-wal").is_empty());
+
+      core.clone().resume().await.unwrap();
+      assert!(core.pending_work().await.unwrap().is_empty);
+    }
+
     #[tokio::test]
     async fn calls_are_refused_until_resumed_and_never_open_the_store() {
       let directory = TestDir::new("suspend-refused");
