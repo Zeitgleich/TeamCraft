@@ -1,6 +1,6 @@
 # Unread counts, read positions and badges: audit and target model
 
-Status: **proposal for review.** Nothing here is implemented yet. The audit describes `main` at
+Status: **approved, in migration** (§5). Storage decision 2026-12-05: SQLCipher on every platform (§9). The audit describes `main` at
 release 1.0.50 (`af709c128`); line numbers refer to that commit. Once the user agrees, the migration
 in §5 runs one pull request per step, and each step deletes the path it replaces.
 
@@ -18,6 +18,7 @@ Related: [notifications.md](notifications.md) (server counts, where the counts s
 6. [Robustness](#6-robustness)
 7. [Decisions](#7-decisions)
 8. [How Signal and Threema do it](#8-how-signal-and-threema-do-it)
+9. [Storage: SQLCipher on every platform](#9-storage-sqlcipher-on-every-platform)
 
 ## 1. Summary
 
@@ -61,8 +62,8 @@ be downloaded to count it.
 Cost notation: *O(1)* a record or index lookup; *O(new)* rows written since the last read;
 *O(unread)* rows after the read position (often capped at 2,000); *O(events)* every event row of a
 conversation, decrypted; *O(history)* every row of a conversation, decrypted; *O(N)* per
-conversation of the workspace. A sealed row costs about 1.1 ms to decrypt and decode on a mid-range
-phone (#2477).
+conversation of the workspace. A sealed row costs about 1.1 ms of job time on a mid-range phone
+(#2477; the decode itself is about 30 µs, the rest is the work around it, §9).
 
 ### 2.1 Unread and mention counts
 
@@ -317,15 +318,16 @@ message (any sender), events excluded.
 
 ### 4.3 Data model
 
-New store data (both stores: SQLCipher and sealed), all written only by the writer:
+New store data, in SQL tables and columns of the SQLCipher store, which every platform moves to
+(§9); all written only by the writer:
 
-| Record                                   | Key                    | Fields                                                                                                                                                                                                                                                                              |
-|------------------------------------------|------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Row flags (index columns / catalog bits) | per message            | `counts: bool`, `mentions_me: bool`, `is_event: bool` (exists), `classified_by: u16` (rules revision)                                                                                                                                                                               |
-| `ReadState`                              | conversation           | `server_position`, `local_position`, `maybe_mark`, `lines_read`, `maybe_join_position` → `effective()`                                                                                                                                                                              |
-| `ThreadReadState`                        | (conversation, thread) | `server_position`, `local_position`                                                                                                                                                                                                                                                 |
-| `ConversationSummary`                    | conversation           | `unread`, `mentions`, `maybe_first_unread` (sort key), `maybe_last_activity`, `maybe_newest_readable` (server id), `maybe_newest_line`, `thread_unread`, `thread_mentions`, `maybe_server_hint` (counts, `counted_through`), `basis` (rules revision, store generation), `revision` |
-| `AttentionTotals`                        | one record             | Derived totals per space, Chats, app badge, activity; rebuilt in memory from summaries, not persisted (§4.5)                                                                                                                                                                        |
+| Record                                 | Key                    | Fields                                                                                                                                                                                                                                                                              |
+|----------------------------------------|------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Row flags (SQL columns, partial index) | per message            | `counts: bool`, `mentions_me: bool`, `is_event: bool` (exists), `classified_by: u16` (rules revision)                                                                                                                                                                               |
+| `ReadState`                            | conversation           | `server_position`, `local_position`, `maybe_mark`, `lines_read`, `maybe_join_position` → `effective()`                                                                                                                                                                              |
+| `ThreadReadState`                      | (conversation, thread) | `server_position`, `local_position`                                                                                                                                                                                                                                                 |
+| `ConversationSummary`                  | conversation           | `unread`, `mentions`, `maybe_first_unread` (sort key), `maybe_last_activity`, `maybe_newest_readable` (server id), `maybe_newest_line`, `thread_unread`, `thread_mentions`, `maybe_server_hint` (counts, `counted_through`), `basis` (rules revision, store generation), `revision` |
+| `AttentionTotals`                      | one record             | Derived totals per space, Chats, app badge, activity; rebuilt in memory from summaries, not persisted (§4.5)                                                                                                                                                                        |
 
 `ConversationSummary` replaces `EntryTallies`, the in-memory `live_unread`, `unread_scans`, the
 count-ahead state, `MentionMemo` and the server counts record `Table::Unread` (its numbers move into
@@ -333,9 +335,9 @@ count-ahead state, `MentionMemo` and the server counts record `Table::Unread` (i
 `store_conversation_from` merges the server's position into `ReadState.server_position` with `max`
 and no longer touches anything else of it.
 
-The message count and feed length come from the feed index (O(log n), exists). The feed layout is
-the feed index itself once import visibility is a row flag (step 4), so `FeedLayout`'s derive and
-`HiddenEvents` go away.
+The feed length is kept on write per conversation (store PR S1, §9) and becomes a column of the
+summary. The feed layout is the feed index itself once import visibility is a row flag (step 4), so
+`FeedLayout`'s derive and `HiddenEvents` go away.
 
 ### 4.4 Maintenance (writer only, same write group)
 
@@ -354,10 +356,11 @@ the feed index itself once import visibility is a row flag (step 4), so `FeedLay
 | Mention rules or display name change                            | Bump `rules_revision`; reclassification job (§4.7)                                                                              | background                        |
 | Conversation dropped, history wiped                             | Summary deleted / rebuilt (§4.7)                                                                                                | –                                 |
 
-The index range count needs counting rows to be countable without decrypting: SQLCipher gets
-`counts` / `mentions_me` columns and an index on `(conversation, counts, sort_value)`; the sealed
-catalog keeps the two bits per `MessageEntry` and a per-page count of counting rows (like the page
-lengths used by `feed_ranks`), so a range count is O(pages).
+The index range count needs counting rows to be countable without decoding: the `messages` table
+gets `counts`, `mentions_me` and `classified_by` columns and a partial index `(conversation_id,
+sort_group, sort_value, client_message_id) WHERE counts = 1`, so a range count is `SELECT count(*)
+… WHERE counts = 1 AND key > boundary`: O(rows passed), no decode. The sealed store never gets
+these flags; it goes away (§9).
 
 ### 4.5 Attention policy and totals
 
@@ -448,23 +451,28 @@ implementations alive; where a step changes semantics, the PR says so in its tit
 notes. Each step runs `scripts/check-feature-combos.sh` on the crates it touches; the checks below
 are in addition.
 
-| Step | What                                                                                                                                                                                                                                                                                                                                                          | Deletes                                                                                                                                                           | Test / perf check                                                                                                                                                                                                                                                                                  | Issues                                 |
-|------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|----------------------------------------|
-| 1    | **Measure.** A store counter of rows decrypted per job, reported in `PerfJobSpan`; slow-job names per lane (`main`, `query`, `act`, `cache`). A large-workspace test fixture (300 conversations, 100k messages, import account) shared by later steps                                                                                                         | The lumped "Read lane" label                                                                                                                                      | Fixture test asserts today's decrypt counts so later steps can lower the bound                                                                                                                                                                                                                     | Refs #2477, #2518                      |
-| 2    | **`ReadState` register.** Monotonic merge of server, local, other devices; join position for never-read conversations; mark read and `show_read_now` take the newest readable id from the feed index (O(1)); `MarkReadThrough` and thread reads move local positions at once                                                                                  | `mark_read_through_newest`'s whole read, `newest_server_id(&messages)`, the read position inside `store_conversation_from`                                        | Older server record during a queued position does not move it back; two devices; offline then restart; placeholder newest. Mark read does no row decrypt                                                                                                                                           | Refs #2530                             |
-| 3    | **One mention rule, row flags.** `MentionRule` used by counts, activity, notifier, push preview; `counts` / `mentions_me` flags written with every row, decrypt and edit; store migration classifies rows after each read position; semantic change: events and system lines stop counting, placeholders count                                                | `MentionMemo`, the other mention checks, `unread_check_given`'s per-row decision                                                                                  | Table test per row kind (§4.2) on both stores; migration test from a 1.0.50 store; edit and decrypt reclassify                                                                                                                                                                                     | –                                      |
-| 4    | **Import visibility as a row flag.** When an import-account addition is written, the matching later join/addition lines of that user are flagged hidden (relations index lookup), also when it arrives out of order                                                                                                                                           | `ImportAdditions` pass, `note_earlier_events`, `HiddenEvents`, `FeedLayout` derive and its cache bounds                                                           | `every_kind_of_message_counts_as_the_feed_shows_it` stays; backlog in reverse order gives the same feed; previews of the fixture derive nothing                                                                                                                                                    | Closes #2518 (event reads)             |
-| 5    | **`ConversationSummary`.** Maintained in the write groups (§4.4); rebuild on the cache lane (§4.7); chat list, snapshot, previews and `first_unread` read it                                                                                                                                                                                                  | `entry_tally.rs` (tally, `UnreadScan`, count ahead, followed unread), `live_unread`, `unread_scans`, `CacheWrites` tally path, `flush_entry_tallies`, `EntryNeed` | Property test: random writes, backlog, deletes, decrypts, positions on both stores; summary equals a full recount after each step. Fixture: chat list pass decrypts 0 rows; backlog page before the position leaves summaries untouched. `start_budget` and `perf.rs` within robustness.md budgets | Closes #2477 (conversations, previews) |
-| 6    | **Server counts as hint.** `maybe_server_hint`, caught-up rule (§4.6); drop live increments                                                                                                                                                                                                                                                                   | `note_new_message`, `Table::Unread` as a count source, UI `apply_counts` / `clear_unread` / 5-min poll                                                            | Push before sync shows the count; after catch-up local wins; keyword mention shows red on web; #2079 test still passes                                                                                                                                                                             | –                                      |
-| 7    | **Attention policy and totals in core**, FFI `attention_totals()`; UI uses it everywhere                                                                                                                                                                                                                                                                      | `badge_count`, `app_badge_count`, `RailBadge::of` sums, `unread_hidden`, `home.rs` row rule, UI predicates, `with_mutes`, `shown_unread_messages`                 | Table test of every (kind × level × mute × integration × archived); totals update O(changed)                                                                                                                                                                                                       | –                                      |
-| 8    | **Apps read totals and summaries.** Kotlin `tabBadge`, Swift `TabBadge` and `BadgeCount.local`, widget filters, `ReadWatcher`, iOS `reconcileNotifications`, `Conversation.kt` rights read stop calling `conversations()`; widget and watcher lifecycle-gated; the push path (iOS extension, Android push lane) sets the icon badge from `attention_totals()` | The shell rules and their copies (`StartCache` counts, watcher maps)                                                                                              | Android compile check and phone run (entry paths); iOS by Jan. No full pass while backgrounded on Android                                                                                                                                                                                          | –                                      |
-| 9    | **Threads in the summary.** Server thread counts folded into the summary; local `ThreadReadState` clears a read thread at once; `thread_update` carries the thread's counts instead of a refetch of all threads and `/unread` (server change)                                                                                                                 | `refresh_read_state` refetch per thread update, `ReadCheck` inference                                                                                             | Two devices reading a thread; offline thread read                                                                                                                                                                                                                                                  | –                                      |
-| 10   | **Server alignment.** Server counts by the §4.2 rules (no reactions, edits); the push badge is removed (the device sets it, §4.6); `unread_update` only when the position moved                                                                                                                                                                               | –                                                                                                                                                                 | Server tests for counts and push badge                                                                                                                                                                                                                                                             | –                                      |
-| 11   | **Snapshot slice.** The snapshot reads summaries (no counting left), sliced like the chat list                                                                                                                                                                                                                                                                | Unsliced `snapshot` read                                                                                                                                          | Cold-start `snapshot` p95 on the fixture                                                                                                                                                                                                                                                           | Closes #2477 (snapshot), #2518         |
+| Step | What                                                                                                                                                                                                                                                                                                                                                          | Deletes                                                                                                                                                           | Test / perf check                                                                                                                                                                                                                                                                                | Issues                                 |
+|------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|----------------------------------------|
+| 1    | **Measure.** A store counter of rows decrypted per job, reported in `PerfJobSpan`; slow-job names per lane (`main`, `query`, `act`, `cache`). A large-workspace test fixture (300 conversations, 100k messages, import account) shared by later steps                                                                                                         | The lumped "Read lane" label                                                                                                                                      | Fixture test asserts today's decrypt counts so later steps can lower the bound                                                                                                                                                                                                                   | Refs #2477, #2518                      |
+| 2    | **`ReadState` register.** Monotonic merge of server, local, other devices; join position for never-read conversations; mark read and `show_read_now` take the newest readable id from the feed index (O(1)); `MarkReadThrough` and thread reads move local positions at once                                                                                  | `mark_read_through_newest`'s whole read, `newest_server_id(&messages)`, the read position inside `store_conversation_from`                                        | Older server record during a queued position does not move it back; two devices; offline then restart; placeholder newest. Mark read does no row decrypt                                                                                                                                         | Refs #2530                             |
+| 3a   | **One mention rule, row classifier.** `MentionRule` used by counts, activity, notifier, push preview; one pure classifier of §4.2; semantic change: events and system lines stop counting, placeholders count; counting paths drop the import additions                                                                                                       | `MentionMemo` (or kept only as the classifier's cache), the other mention checks, `unread_check_given`'s own rules, `ImportAdditions` in the counts               | Table test per row kind (§4.2); keyword and `@here` mentions in counts, activity and notifier                                                                                                                                                                                                    | –                                      |
+| 3b   | **Row flags in SQL.** `counts` / `mentions_me` / `classified_by` columns written with every row, decrypt and edit; layout step classifies the rows after each read position; reclassification when the rules change (§4.7)                                                                                                                                    | The per-row decision on read                                                                                                                                      | Migration test from a 1.0.50 store; edit and decrypt reclassify; range count matches a recount                                                                                                                                                                                                   | –                                      |
+| 4    | **Import visibility as a row flag.** When an import-account addition is written, the matching later join/addition lines of that user are flagged hidden (relations index lookup), also when it arrives out of order; a `hidden_by_import` column, `is_feed_row` excludes hidden rows                                                                          | `ImportAdditions` pass, `note_earlier_events`, `HiddenEvents`, `FeedLayout` derive and its cache bounds                                                           | `every_kind_of_message_counts_as_the_feed_shows_it` stays; backlog in reverse order gives the same feed; previews of the fixture derive nothing                                                                                                                                                  | Closes #2518 (event reads)             |
+| 5    | **`ConversationSummary`.** A SQL table maintained in the row's transaction (§4.4), the feed length of S1 one of its columns; rebuild on the cache lane (§4.7); chat list, snapshot, previews and `first_unread` read it                                                                                                                                       | `entry_tally.rs` (tally, `UnreadScan`, count ahead, followed unread), `live_unread`, `unread_scans`, `CacheWrites` tally path, `flush_entry_tallies`, `EntryNeed` | Property test: random writes, backlog, deletes, decrypts, positions on SQLCipher; summary equals a full recount after each step. Fixture: chat list pass decrypts 0 rows; backlog page before the position leaves summaries untouched. `start_budget` and `perf.rs` within robustness.md budgets | Closes #2477 (conversations, previews) |
+| 6    | **Server counts as hint.** `maybe_server_hint`, caught-up rule (§4.6); drop live increments                                                                                                                                                                                                                                                                   | `note_new_message`, `Table::Unread` as a count source, UI `apply_counts` / `clear_unread` / 5-min poll                                                            | Push before sync shows the count; after catch-up local wins; keyword mention shows red on web; #2079 test still passes                                                                                                                                                                           | –                                      |
+| 7    | **Attention policy and totals in core**, FFI `attention_totals()`; UI uses it everywhere                                                                                                                                                                                                                                                                      | `badge_count`, `app_badge_count`, `RailBadge::of` sums, `unread_hidden`, `home.rs` row rule, UI predicates, `with_mutes`, `shown_unread_messages`                 | Table test of every (kind × level × mute × integration × archived); totals update O(changed)                                                                                                                                                                                                     | –                                      |
+| 8    | **Apps read totals and summaries.** Kotlin `tabBadge`, Swift `TabBadge` and `BadgeCount.local`, widget filters, `ReadWatcher`, iOS `reconcileNotifications`, `Conversation.kt` rights read stop calling `conversations()`; widget and watcher lifecycle-gated; the push path (iOS extension, Android push lane) sets the icon badge from `attention_totals()` | The shell rules and their copies (`StartCache` counts, watcher maps)                                                                                              | Android compile check and phone run (entry paths); iOS by Jan. No full pass while backgrounded on Android                                                                                                                                                                                        | –                                      |
+| 9    | **Threads in the summary.** Server thread counts folded into the summary; local `ThreadReadState` clears a read thread at once; `thread_update` carries the thread's counts instead of a refetch of all threads and `/unread` (server change)                                                                                                                 | `refresh_read_state` refetch per thread update, `ReadCheck` inference                                                                                             | Two devices reading a thread; offline thread read                                                                                                                                                                                                                                                | –                                      |
+| 10   | **Server alignment.** Server counts by the §4.2 rules (no reactions, edits); the push badge is removed (the device sets it, §4.6); `unread_update` only when the position moved                                                                                                                                                                               | –                                                                                                                                                                 | Server tests for counts and push badge                                                                                                                                                                                                                                                           | –                                      |
+| 11   | **Snapshot slice.** The snapshot reads summaries (no counting left), sliced like the chat list                                                                                                                                                                                                                                                                | Unsliced `snapshot` read                                                                                                                                          | Cold-start `snapshot` p95 on the fixture                                                                                                                                                                                                                                                         | Closes #2477 (snapshot), #2518         |
 
-Order: 1 first (numbers before and after), then 2–5 in sequence (each needs the previous one), then
-6 and 7 can run in parallel, 8 after 7, 9–11 after 5. Steps 3 and 5 are the big ones; step 5 removes
-most of the code (about 2,700 lines of `entry_tally.rs` and the count parts of `ui_backend.rs`).
+Order: 1 first (numbers before and after), then 2, 3a. Steps 3b–5 build on SQL columns and need
+store PR S1 (§9); the phones get them with S3 (iOS S4), the web with S6, and until then those
+platforms keep the derived counts (a short, deliberate window: §9, "Risks"). 6 and 7 can run in
+parallel after 5, 8 after 7, 9–11 after 5. Steps 3b and 5 are the big ones; step 5 removes most of
+the code (about 2,700 lines of `entry_tally.rs` and the count parts of `ui_backend.rs`).
+
+Approved, merging on green CI: step 1 (#2605), step 2 (#2606). Running: step 3a, S1.
 
 Docs updated per step: notifications.md ("Unread and mention counts", "Where the counts show"),
 performance.md ("Clients"), robustness-audit.md, e2ee.md only if the server learns more (it does
@@ -538,6 +546,9 @@ Reviewed with the maintainer on 2026-12-05:
 8. **Setting "Count muted conversations"** (as Signal has it), default off: off counts only the
    mentions of a muted conversation (the rule above), on counts it like any other. A per-user
    preference in the synced account data, applied in `attention.rs`.
+9. **Storage: SQLCipher on every platform** (2026-12-05), after a measured spike (§9): the phones
+   first, then the web; the unread steps 3b–5 use SQL columns, the sealed store is deleted at the end.
+   The web size budget may grow by what the store adds.
 
 ## 8. How Signal and Threema do it
 
@@ -555,7 +566,64 @@ threema-ios `ab390387`, threema-android `895c101e`), for comparison:
 | History on the device        | All of it                                                                                                                                                                         | All of it; the server only stores and forwards                                                                         | Not all: the server's count fills the rest (§4.6)                             |
 
 Both keep a per-message read flag in plaintext columns of an encrypted database, so an index can
-count unread rows directly. This design's sealed stores cannot do that, which is why the count is
-kept per conversation (like Signal's Android counter) and the row flags sit in the index for range
-counts. Neither app has a server-side count; a TeamCraft server keeps its counts because history
+count unread rows directly. With SQLCipher on every platform (§9) this design can do the same: the
+count is kept per conversation (like Signal's Android counter) and the row flags are SQL columns
+with a partial index for range counts. Neither app has a server-side count; a TeamCraft server keeps its counts because history
 stays on the server and a device need not download it.
+
+## 9. Storage: SQLCipher on every platform
+
+Decided 2026-12-05 after a spike that measured both stores through the same `LocalStore` API on the
+large-workspace fixture of step 1 (300 conversations, 100,000 messages, the longest 30,000), warm
+and **cold** (the store's files evicted from the page cache with `fadvise(DONTNEED)`, as an app start
+sees them after the phone dropped them). "SQLCipher optimised" keeps the feed length on write, reads
+the newest rows from the end of the order index and pages by anchor instead of `count(*)` and
+`OFFSET`.
+
+| Phone (mid-range, 2017), cold             | Sealed   | SQLCipher today | SQLCipher optimised |
+|-------------------------------------------|----------|-----------------|---------------------|
+| App start: open, chat list, newest 50     | 1,075 ms | 683 ms          | 409 ms              |
+| Chat list                                 | 1,091 ms | 493 ms          | 225 ms              |
+| Newest 50 rows (store)                    | 188 ms   | 75 ms           | 3.4 ms              |
+| 50 rows before an anchor, mid-history     | 169 ms   | 107 ms          | 3.2 ms              |
+| Whole conversation (30,000 rows)          | 1,853 ms | 364 ms          | 368 ms              |
+| Write 1,000 messages, groups of 50 (warm) | 405 ms   | 225 ms          | 319 ms (triggers)   |
+| Database size                             | 92 MB    | 52 MB           | 52 MB               |
+
+- Warm, the stores are close. Cold, the sealed store loses: its file is larger and a read faults in
+  scattered pages (catalog nodes, then records under pseudorandom IDs); a conversation's rows sit
+  together in SQLite's b-tree.
+- Decoding a row costs about 30 µs sealed and 10 µs SQLCipher on the phone. #2477's ~1.1 ms per row
+  is what the jobs do around each row, which the unread steps remove on either store.
+- Rank-based paging (`feed_rows(offset)`) stays O(rows) in SQL; after steps 4 and 5 only the
+  desktop/web list's offset paging and the gap index want a rank, and both can page by anchor.
+- Web: rusqlite with `sqlite-wasm-rs` (SQLite3 Multiple Ciphers) and the OPFS `sahpool` VFS runs in
+  the core's dedicated worker without COOP/COEP; one tab owns the database, as with today's OPFS log.
+  It adds about 468 KB gzip -9 to a member's first visit and about 55 KB to a guest's when the store
+  sits behind a worker-only split. Guests run in the page and need their own decision (S7).
+
+### Plan
+
+| PR | What                                                                                                                                                       | Depends on         |
+|----|------------------------------------------------------------------------------------------------------------------------------------------------------------|--------------------|
+| S1 | `SqlCipherStore`: feed length kept on write (in Rust), newest rows from the end, paging by anchor, ranks from the nearer end; `store_bench` in the repo    | –                  |
+| S2 | `SqlCipherStore` parity for the phones: reader connections, the notification extension's open, the commit stamp, the log purge thread                      | S1                 |
+| S3 | Android: SQLCipher with vendored OpenSSL; one-shot, resumable copy from the sealed store on first open, with progress; phone run of every entry path       | S2                 |
+| S4 | iOS: SQLCipher (CommonCrypto) with a plaintext header and the salt in the shared Keychain (#2528); device test                                             | S2                 |
+| S5 | Unread steps 3b–5 on SQL columns (§5)                                                                                                                      | S1 (S3 for phones) |
+| S6 | Web: SQLite-WASM with encryption in the core worker, behind a worker-only split; browser benchmark against the OPFS record log first; copy; budgets raised | S1                 |
+| S7 | Guests: decide their store (in-page SQLite, `MemoryStore`, or the sealed store for guests only)                                                            | S6                 |
+| S8 | Delete the sealed store (sealed store, catalog, index, record log, IndexedDB backend; about 6,200 lines)                                                   | S3, S4, S6, S7     |
+
+### Risks
+
+- **Local-only state** (MLS state, key bag, outbox, pending actions) moves by copy into a new file,
+  verified before the switch; the sealed file stays until the first successful open. A bug there
+  forces re-linking.
+- **iOS 0xdead10cc** (#2528) unless the app and the extension both use the plaintext header and the
+  external salt.
+- **Write cost** of maintained values: target within 10 % of SQLCipher today (`store_bench`).
+- **Web unmeasured** in a browser: S6 measures first and can still stop.
+- **A temporary second path:** until a platform moves, it keeps the derived counts while the moved
+  ones read the summary. The phones move before step 5 lands to keep that window short.
+
