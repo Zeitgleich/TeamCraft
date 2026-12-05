@@ -23,6 +23,10 @@ const VAULT_DATABASE: &str = "teamcraft-session";
 const TOKENS_SLOT: &str = "oidc_tokens";
 #[cfg(target_arch = "wasm32")]
 const ACCOUNT_SLOT: &str = "cached_account";
+/// What happened to the saved sign-in last, in Web Storage next to `teamcraft.signed_in`, so a
+/// lost sign-in can say why (#2592): [`VaultMark`].
+#[cfg(target_arch = "wasm32")]
+const VAULT_MARK_KEY: &str = "teamcraft.sign_in_vault";
 /// The Web Lock every tab takes to refresh.
 #[cfg(target_arch = "wasm32")]
 const REFRESH_LOCK: &str = "teamcraft-auth-refresh";
@@ -45,6 +49,35 @@ const READ_RETRY_PAUSES: [Duration; 3] = [
 #[derive(Debug, thiserror::Error)]
 #[error("the saved sign-in can't be read now: {0}")]
 pub(super) struct VaultUnreadable(String);
+
+/// What [`load`] found.
+pub(super) enum Loaded {
+  Tokens(Tokens),
+  Missing(Missing),
+}
+
+/// Why [`load`] found no tokens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Missing {
+  /// Nothing saved.
+  Empty,
+  /// Saved, but sealed under a key this browser can't read now (WebKit, #2592); kept for later.
+  #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+  KeyUnreadable,
+  /// Saved, but no key of this browser opens it any more; removed.
+  Unopenable,
+}
+
+/// The last thing that happened to the saved tokens, remembered outside the vault: if the vault is
+/// empty on the next start, it tells a write that failed from tokens that were there and are gone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum VaultMark {
+  Saved,
+  /// The last save failed: the vault holds older tokens or none.
+  Unsaved,
+  /// This app removed them (sign-out, refused session, tokens that can't be kept).
+  Cleared,
+}
 
 #[derive(Clone)]
 pub(super) struct Tokens {
@@ -202,26 +235,38 @@ pub(super) async fn refresh_turn() -> RefreshTurn {
 /// The saved tokens, if they belong to this provider and client. `issuer` and `client_id` come from
 /// the server, under the refresh lock: tokens of another provider are of no use any more.
 /// [`VaultUnreadable`] when IndexedDB failed even after a few tries: not the same as nothing saved.
-pub(super) async fn load(issuer: &str, client_id: &str) -> Result<Option<Tokens>, VaultUnreadable> {
-  let Some(saved) = read_saved().await? else {
-    return Ok(None);
+pub(super) async fn load(issuer: &str, client_id: &str) -> Result<Loaded, VaultUnreadable> {
+  let saved = match read_saved().await? {
+    Ok(saved) => saved,
+    Err(missing) => return Ok(Loaded::Missing(missing)),
   };
   if saved.issuer != issuer || saved.client_id != client_id {
     forget().await;
-    return Ok(None);
+    return Ok(Loaded::Missing(Missing::Empty));
   }
-  Ok(Some(tokens_of(saved)))
+  Ok(Loaded::Tokens(tokens_of(saved)))
 }
 
 /// [`load`] that changes nothing, for what a cached record claims: without the lock, and a record
 /// that doesn't match says nothing against the tokens.
 pub(super) async fn peek(issuer: &str, client_id: &str) -> Option<Tokens> {
-  let saved = read_saved().await.ok()??;
+  let saved = read_saved().await.ok()?.ok()?;
   (saved.issuer == issuer && saved.client_id == client_id).then(|| tokens_of(saved))
 }
 
-async fn read_saved() -> Result<Option<Saved>, VaultUnreadable> {
-  Ok(vault_read(TOKENS_SLOT).await?.and_then(|bytes| decode(&bytes)))
+async fn read_saved() -> Result<Result<Saved, Missing>, VaultUnreadable> {
+  Ok(match vault_read(TOKENS_SLOT).await? {
+    VaultSlot::Found(bytes) => decode(&bytes).ok_or(Missing::Unopenable),
+    VaultSlot::Missing(missing) => Err(missing),
+  })
+}
+
+/// A slot of the vault as read.
+// Read and written only by the browser vault; native builds have none.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+enum VaultSlot {
+  Found(Zeroizing<Vec<u8>>),
+  Missing(Missing),
 }
 
 fn tokens_of(saved: Saved) -> Tokens {
@@ -249,21 +294,92 @@ pub(super) async fn save(issuer: &str, client_id: &str, tokens: &Tokens) {
     refresh: refresh.expose_secret(),
     expires_at_ms: tokens.expires_at_ms,
   };
-  match serde_json::to_vec(&saved) {
+  write_saved(&saved).await;
+}
+
+/// The saved tokens stay, marked as expired: the next start refreshes them, and if the provider
+/// refuses, they go then. For an access token the server refused, which says nothing about the
+/// refresh token; removing it lost the sign-in whenever the page went before the next refresh
+/// (#2592).
+pub(super) async fn expire_saved() {
+  let Ok(Ok(saved)) = read_saved().await else {
+    return;
+  };
+  write_saved(&SavedRef {
+    issuer: &saved.issuer,
+    client_id: &saved.client_id,
+    subject: &saved.subject,
+    access: saved.access.expose_secret(),
+    refresh: saved.refresh.expose_secret(),
+    expires_at_ms: 0,
+  })
+  .await;
+}
+
+/// Writes `saved`, and remembers whether that worked; a failure is reported once.
+async fn write_saved(saved: &SavedRef<'_>) {
+  let is_saved = match serde_json::to_vec(saved) {
     Ok(bytes) => vault_write(TOKENS_SLOT, &Zeroizing::new(bytes)).await,
-    Err(error) => tracing::warn!(%error, "could not encode the sign-in tokens"),
+    Err(error) => {
+      tracing::warn!(%error, "could not encode the sign-in tokens");
+      false
+    },
+  };
+  if is_saved {
+    set_mark(VaultMark::Saved);
+  } else {
+    // The session goes on in memory; the next reload needs the provider (e2ee.md §9.1).
+    set_mark(VaultMark::Unsaved);
+    super::report_sign_in_not_saved();
   }
 }
 
 /// Removes the saved tokens and the account they stand for (sign-out, revoked session).
 pub(super) async fn forget() {
   vault_clear(TOKENS_SLOT).await;
+  set_mark(VaultMark::Cleared);
   forget_account().await;
+}
+
+/// What a lost sign-in is reported as (a fixed text, no content): why [`load`] found no tokens
+/// (`None`: tokens are there, of another account), and what happened to them last.
+pub(super) fn lost_reason(maybe_missing: Option<Missing>, maybe_mark: Option<VaultMark>) -> &'static str {
+  match (maybe_missing, maybe_mark) {
+    (None, _) => "web: signed in before, the saved sign-in is another account's",
+    (Some(Missing::KeyUnreadable), _) => "web: the saved sign-in's key can't be read",
+    (Some(Missing::Unopenable), _) => "web: the saved sign-in could not be opened",
+    (Some(Missing::Empty), Some(VaultMark::Unsaved)) => "web: signed in before, the sign-in was never saved",
+    (Some(Missing::Empty), Some(VaultMark::Cleared)) => {
+      "web: signed in before, the saved sign-in was removed"
+    },
+    (Some(Missing::Empty), Some(VaultMark::Saved)) => "web: signed in before, the saved sign-in is gone",
+    (Some(Missing::Empty), None) => "web: signed in before, no saved sign-in",
+  }
+}
+
+// Read and written only by the browser vault; native builds have none.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+impl VaultMark {
+  fn as_str(self) -> &'static str {
+    match self {
+      Self::Saved => "saved",
+      Self::Unsaved => "unsaved",
+      Self::Cleared => "cleared",
+    }
+  }
+
+  fn parse(value: &str) -> Option<Self> {
+    [Self::Saved, Self::Unsaved, Self::Cleared]
+      .into_iter()
+      .find(|mark| mark.as_str() == value)
+  }
 }
 
 /// The account saved for the next start, if it reads.
 pub(super) async fn load_account() -> Option<CachedAccount> {
-  let bytes = vault_read(ACCOUNT_SLOT).await.ok()??;
+  let VaultSlot::Found(bytes) = vault_read(ACCOUNT_SLOT).await.ok()? else {
+    return None;
+  };
   serde_json::from_slice(&bytes)
     .inspect_err(|_| tracing::debug!("the cached account does not read"))
     .ok()
@@ -272,7 +388,8 @@ pub(super) async fn load_account() -> Option<CachedAccount> {
 /// Saves the account for the next start.
 pub(super) async fn save_account(account: &CachedAccount) {
   match serde_json::to_vec(account) {
-    Ok(bytes) => vault_write(ACCOUNT_SLOT, &Zeroizing::new(bytes)).await,
+    // A failure only makes the next start wait for the server; the tokens' write reports.
+    Ok(bytes) => drop(vault_write(ACCOUNT_SLOT, &Zeroizing::new(bytes)).await),
     Err(error) => tracing::warn!(%error, "could not encode the account for the next start"),
   }
 }
@@ -291,11 +408,15 @@ fn decode(bytes: &[u8]) -> Option<Saved> {
 /// The sealed value of `slot`, read again after a pause while IndexedDB fails
 /// ([`READ_RETRY_PAUSES`]).
 #[cfg(target_arch = "wasm32")]
-async fn vault_read(slot: &str) -> Result<Option<Zeroizing<Vec<u8>>>, VaultUnreadable> {
+async fn vault_read(slot: &str) -> Result<VaultSlot, VaultUnreadable> {
+  use teamcraft_core::store::VaultValue;
   let mut pauses = READ_RETRY_PAUSES.iter();
   loop {
     match teamcraft_core::store::vault_get(VAULT_DATABASE, slot).await {
-      Ok(found) => return Ok(found),
+      Ok(VaultValue::Found(bytes)) => return Ok(VaultSlot::Found(bytes)),
+      Ok(VaultValue::Empty) => return Ok(VaultSlot::Missing(Missing::Empty)),
+      Ok(VaultValue::Unopenable { is_kept: true }) => return Ok(VaultSlot::Missing(Missing::KeyUnreadable)),
+      Ok(VaultValue::Unopenable { is_kept: false }) => return Ok(VaultSlot::Missing(Missing::Unopenable)),
       Err(error) => {
         let Some(pause) = pauses.next() else {
           tracing::warn!(%error, "could not read the saved sign-in; keeping it for the next try");
@@ -308,11 +429,30 @@ async fn vault_read(slot: &str) -> Result<Option<Zeroizing<Vec<u8>>>, VaultUnrea
   }
 }
 
+/// Whether `bytes` were saved.
 #[cfg(target_arch = "wasm32")]
-async fn vault_write(slot: &str, bytes: &[u8]) {
-  if let Err(error) = teamcraft_core::store::vault_put(VAULT_DATABASE, slot, bytes).await {
-    // The session still works; only the next reload goes through the provider again.
-    tracing::warn!(%error, "could not save the sign-in");
+async fn vault_write(slot: &str, bytes: &[u8]) -> bool {
+  match teamcraft_core::store::vault_put(VAULT_DATABASE, slot, bytes).await {
+    Ok(()) => true,
+    Err(error) => {
+      // The session still works; only the next reload goes through the provider again.
+      tracing::warn!(%error, "could not save the sign-in");
+      false
+    },
+  }
+}
+
+/// [`VaultMark`] as last set in this browser.
+#[cfg(target_arch = "wasm32")]
+pub(super) fn mark() -> Option<VaultMark> {
+  crate::settings::load_string(VAULT_MARK_KEY).and_then(|value| VaultMark::parse(&value))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn set_mark(mark: VaultMark) {
+  if let Some(Some(storage)) = web_sys::window().and_then(|window| window.local_storage().ok()) {
+    // Only a diagnosis of a later loss; Web Storage that refuses it changes nothing else.
+    drop(storage.set_item(VAULT_MARK_KEY, mark.as_str()));
   }
 }
 
@@ -330,12 +470,22 @@ const TOKENS_SLOT: &str = "";
 const ACCOUNT_SLOT: &str = "";
 
 #[cfg(not(target_arch = "wasm32"))]
-async fn vault_read(_slot: &str) -> Result<Option<Zeroizing<Vec<u8>>>, VaultUnreadable> {
-  Ok(None)
+async fn vault_read(_slot: &str) -> Result<VaultSlot, VaultUnreadable> {
+  Ok(VaultSlot::Missing(Missing::Empty))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-async fn vault_write(_slot: &str, _bytes: &[u8]) {}
+async fn vault_write(_slot: &str, _bytes: &[u8]) -> bool {
+  true
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn mark() -> Option<VaultMark> {
+  None
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn set_mark(_mark: VaultMark) {}
 
 #[cfg(not(target_arch = "wasm32"))]
 async fn vault_clear(_slot: &str) {}
@@ -451,6 +601,60 @@ mod tests {
     assert_eq!(saved.expires_at_ms, NOW_MS);
     assert!(decode(b"").is_none());
     assert!(decode(br#"{"issuer":"x"}"#).is_none());
+  }
+
+  mod lost_sign_in {
+    use super::*;
+
+    /// #2592: a write that failed is told apart from tokens that were saved and are gone.
+    #[test]
+    fn a_failed_write_is_not_a_lost_vault() {
+      assert_eq!(
+        lost_reason(Some(Missing::Empty), Some(VaultMark::Unsaved)),
+        "web: signed in before, the sign-in was never saved"
+      );
+      assert_eq!(
+        lost_reason(Some(Missing::Empty), Some(VaultMark::Saved)),
+        "web: signed in before, the saved sign-in is gone"
+      );
+      assert_eq!(
+        lost_reason(Some(Missing::Empty), Some(VaultMark::Cleared)),
+        "web: signed in before, the saved sign-in was removed"
+      );
+      // Saved by a version before the mark: the old report, so the issue stays one.
+      assert_eq!(
+        lost_reason(Some(Missing::Empty), None),
+        "web: signed in before, no saved sign-in"
+      );
+    }
+
+    /// What the vault found decides over the mark: a record was there.
+    #[test]
+    fn a_record_that_does_not_open_says_why() {
+      for mark in [None, Some(VaultMark::Saved), Some(VaultMark::Unsaved)] {
+        assert_eq!(
+          lost_reason(Some(Missing::KeyUnreadable), mark),
+          "web: the saved sign-in's key can't be read"
+        );
+        assert_eq!(
+          lost_reason(Some(Missing::Unopenable), mark),
+          "web: the saved sign-in could not be opened"
+        );
+      }
+      assert_eq!(
+        lost_reason(None, Some(VaultMark::Saved)),
+        "web: signed in before, the saved sign-in is another account's"
+      );
+    }
+
+    #[test]
+    fn the_mark_round_trips_and_garbage_is_none() {
+      for mark in [VaultMark::Saved, VaultMark::Unsaved, VaultMark::Cleared] {
+        assert_eq!(VaultMark::parse(mark.as_str()), Some(mark));
+      }
+      assert_eq!(VaultMark::parse(""), None);
+      assert_eq!(VaultMark::parse("1"), None);
+    }
   }
 
   fn assert_refresh(plan: RefreshPlan, expected_token: &str, expected_shared: bool) {

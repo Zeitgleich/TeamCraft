@@ -29,7 +29,7 @@ use teamcraft_crypto::dpop::{JwkThumbprint, token_bound_key};
 use teamcraft_proto::{ErrorBody, ErrorCode, GetMeResponse, SERVER_INFO_PRODUCT, ServerInfoResponse};
 
 use super::fetch::{FetchResponse, fetch, fetch_uncached};
-use super::token_vault::{self, CachedAccount, RefreshPlan, Tokens};
+use super::token_vault::{self, CachedAccount, Loaded, Missing, RefreshPlan, Tokens};
 use super::{
   ApiBytes, ApiMethod, ApiResponse, AppConfig, AuthError, Authenticator, BinaryBody, LocalFuture, SignInLook,
 };
@@ -403,10 +403,11 @@ impl BrowserAuth {
     let sign_in = self.sign_in().await?;
     self.drop_tokens_of_another_provider(&sign_in);
     let _turn = token_vault::refresh_turn().await;
-    let maybe_saved = match token_vault::load(&sign_in.issuer, &sign_in.client_id).await {
-      Ok(maybe_saved) => maybe_saved,
+    let (maybe_saved, maybe_missing) = match token_vault::load(&sign_in.issuer, &sign_in.client_id).await {
+      Ok(Loaded::Tokens(saved)) => (Some(saved), None),
+      Ok(Loaded::Missing(missing)) => (None, Some(missing)),
       // This tab's own tokens still do; another tab's newer ones are looked for next time.
-      Err(_) if self.tokens.borrow().is_some() => None,
+      Err(_) if self.tokens.borrow().is_some() => (None, Some(Missing::Empty)),
       // On start an unreadable vault is not a missing sign-in: the tokens stay for the next try,
       // and the user isn't sent to the provider's login page for it.
       Err(error) => {
@@ -429,7 +430,16 @@ impl BrowserAuth {
       RefreshPlan::NotSignedIn => {
         // Signed in before in this browser, and nothing saved any more: lost, not signed out.
         if local_get(SIGNED_IN_HINT_KEY).is_some() {
-          super::report_lost_sign_in("web: signed in before, no saved sign-in");
+          let maybe_mark = token_vault::mark();
+          // For the report's breadcrumbs: storage the browser may evict is one way to lose it.
+          #[cfg(target_arch = "wasm32")]
+          tracing::warn!(
+            is_persisted = crate::web_core::is_storage_persisted().await,
+            ?maybe_missing,
+            ?maybe_mark,
+            "no saved sign-in to renew"
+          );
+          super::report_lost_sign_in(token_vault::lost_reason(maybe_missing, maybe_mark));
         }
         return Err(AuthError::NotSignedIn);
       },
@@ -508,9 +518,11 @@ impl BrowserAuth {
     }
   }
 
-  /// The server refused the access token (the session ended, e.g. by a back-channel logout): the
-  /// saved tokens go, so no reload brings them back, and the next call renews the session at the
-  /// provider or ends it. A local account's session has nothing saved.
+  /// The server refused the access token (it expired, or the session ended, e.g. by a back-channel
+  /// logout): the next call renews the session at the provider, and if the provider refuses, that
+  /// ends it, in memory and in the vault. The saved tokens stay, marked expired: removing them here
+  /// lost the sign-in whenever the page went before that renewal (#2592). The cached account goes,
+  /// so the next start waits for the server. A local account's session has nothing saved.
   async fn on_unauthorized(&self) {
     if self.local.borrow().is_some() {
       return;
@@ -519,7 +531,8 @@ impl BrowserAuth {
       tokens.expires_at_ms = 0;
     }
     let _turn = token_vault::refresh_turn().await;
-    token_vault::forget().await;
+    token_vault::expire_saved().await;
+    token_vault::forget_account().await;
   }
 
   /// Saves this tab's tokens for reloads and the other tabs, unless the user signed out meanwhile.
@@ -739,9 +752,15 @@ impl BrowserAuth {
         self.maybe_prover.replace(Some(Arc::clone(&made)));
         made
       },
+      // A key this browser can't read (WebKit, #2592): a new one kept where it can be read.
       Err(error) => {
-        tracing::warn!(%error, "could not read the DPoP key, the session stays unbound");
-        return None;
+        tracing::warn!(%error, "could not read the DPoP key");
+        let Some(made) = new_prover().await else {
+          tracing::warn!("no DPoP key, the session stays unbound");
+          return None;
+        };
+        self.maybe_prover.replace(Some(Arc::clone(&made)));
+        made
       },
     };
     prover.remember_nonce(server_nonce);
@@ -751,7 +770,15 @@ impl BrowserAuth {
   /// The provider's prover for the key a session is bound to. [`AuthError::KeyLost`] only if the
   /// store was read and doesn't have that key.
   async fn provider_prover_of_key(&self, bound: &JwkThumbprint) -> Result<Arc<DpopProver>, AuthError> {
-    let prover = key_of_session(self.prover().await, bound)?;
+    let prover = match key_of_session(self.prover().await, bound) {
+      // The key this tab read before isn't the session's: another tab may have made a new one
+      // since (#2592). The store says.
+      Err(AuthError::KeyLost) if self.maybe_prover.borrow().is_some() => {
+        self.maybe_prover.replace(None);
+        key_of_session(self.prover().await, bound)?
+      },
+      found => found?,
+    };
     // The nonce server-info offered saves the first request its challenge.
     let sign_in = self.sign_in.borrow();
     if let Some(nonce) = sign_in

@@ -18,9 +18,9 @@ use teamcraft_core::api::ServerApi;
 use teamcraft_core::api::fake::FakeServer;
 use teamcraft_core::clock::{Clock, SystemClock};
 use teamcraft_core::store::{
-  IndexedDbStore, LocalStore, MessageContent, MessageFilter, StoreError, StoredMessage, Table,
+  IndexedDbStore, LocalStore, MessageContent, MessageFilter, StoreError, StoredMessage, Table, VaultValue,
   browser_database_key, browser_database_key_without_upgrade, browser_dpop_prover,
-  browser_dpop_prover_or_new,
+  browser_dpop_prover_or_new, vault_delete, vault_get, vault_put,
 };
 use teamcraft_core::{PendingEnrollment, mls_storage};
 use teamcraft_crypto::dpop::{DpopExpectation, PublicOrigin, verify_proof};
@@ -176,6 +176,84 @@ async fn a_dpop_key_store_that_cannot_be_read_is_an_error() {
   );
   delete_database("teamcraft-dpop").await;
   assert!(browser_dpop_prover().await.unwrap().is_none());
+}
+
+/// Where WebKit can't unwrap a stored key (#2592) it reads as `null`: a new key pair is kept as a
+/// JWK, wins from then on, and signs what the server takes.
+#[wasm_bindgen_test]
+async fn a_dpop_key_that_reads_as_nothing_is_replaced_by_one_kept_as_a_jwk() {
+  let origins = [PublicOrigin::parse("https://chat.example.com").unwrap()];
+  let first = browser_dpop_prover_or_new().await.unwrap();
+  put_null("teamcraft-dpop", "keys", "key_pair").await;
+  assert!(browser_dpop_prover().await.is_err());
+
+  let made = browser_dpop_prover_or_new().await.unwrap();
+  assert_ne!(made.thumbprint(), first.thumbprint());
+  let again = browser_dpop_prover().await.unwrap().unwrap();
+  assert_eq!(again.thumbprint(), made.thumbprint());
+  assert_eq!(
+    browser_dpop_prover_or_new().await.unwrap().thumbprint(),
+    made.thumbprint()
+  );
+  let proof = again
+    .proof("GET", "https://chat.example.com/api/v1/me", Some("token"))
+    .await
+    .unwrap();
+  let bound = made.thumbprint();
+  verify_proof(
+    proof.as_str(),
+    &DpopExpectation {
+      method: "GET",
+      path: "/api/v1/me",
+      public_origins: &origins,
+      now_unix: SystemClock.now_ms() / 1000,
+      max_age_secs: 60,
+      leeway_secs: 60,
+      access_token: "token",
+      maybe_bound_key: Some(&bound),
+    },
+  )
+  .unwrap();
+  delete_database("teamcraft-dpop").await;
+}
+
+/// The token vault (e2ee.md §9.1): a value comes back, and a removed one is empty.
+#[wasm_bindgen_test]
+async fn the_vault_keeps_a_value_until_it_is_removed() {
+  let name = database_name();
+  vault_put(&name, "slot", b"tokens").await.unwrap();
+  assert_found(vault_get(&name, "slot").await.unwrap(), b"tokens");
+  vault_put(&name, "slot", b"newer").await.unwrap();
+  assert_found(vault_get(&name, "slot").await.unwrap(), b"newer");
+  vault_delete(&name, "slot").await.unwrap();
+  assert!(matches!(
+    vault_get(&name, "slot").await.unwrap(),
+    VaultValue::Empty
+  ));
+  delete_database(&name).await;
+}
+
+/// #2592: the vault's key reads as `null` (WebKit could not unwrap it). What it sealed is kept, not
+/// deleted, and the next save goes under a key kept as bytes, which opens on the next load.
+#[wasm_bindgen_test]
+async fn a_vault_whose_key_reads_as_nothing_keeps_working_with_a_key_kept_as_bytes() {
+  let name = database_name();
+  vault_put(&name, "slot", b"sealed before").await.unwrap();
+  put_null(&name, "keys", "wrapping_key").await;
+  assert!(matches!(
+    vault_get(&name, "slot").await.unwrap(),
+    VaultValue::Unopenable { is_kept: true }
+  ));
+  assert!(matches!(
+    vault_get(&name, "slot").await.unwrap(),
+    VaultValue::Unopenable { is_kept: true }
+  ));
+
+  vault_put(&name, "slot", b"sealed after").await.unwrap();
+  assert_found(vault_get(&name, "slot").await.unwrap(), b"sealed after");
+  vault_put(&name, "other", b"second").await.unwrap();
+  assert_found(vault_get(&name, "other").await.unwrap(), b"second");
+  delete_database(&name).await;
 }
 
 /// e2ee.md §3.1.2: the DPoP key stays non-extractable and the same across page loads, and what Web
@@ -736,6 +814,33 @@ async fn delete_database(name: &str) {
     request.set_onerror(Some(&reject));
   });
   wasm_bindgen_futures::JsFuture::from(deleted).await.unwrap();
+}
+
+/// Writes `null` under `key` of `store` in the database `name`: what WebKit reads for a stored
+/// `CryptoKey` it can't unwrap (#2592).
+async fn put_null(name: &str, store: &str, key: &str) {
+  use wasm_bindgen::JsCast;
+  let script = format!(
+    "new Promise((resolve, reject) => {{
+      const request = indexedDB.open({name:?});
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {{
+        const transaction = request.result.transaction({store:?}, 'readwrite');
+        transaction.objectStore({store:?}).put(null, {key:?});
+        transaction.oncomplete = () => {{ request.result.close(); resolve(); }};
+        transaction.onerror = () => reject(transaction.error);
+      }};
+    }})"
+  );
+  let written: js_sys::Promise = js_sys::eval(&script).unwrap().unchecked_into();
+  wasm_bindgen_futures::JsFuture::from(written).await.unwrap();
+}
+
+fn assert_found(value: VaultValue, expected: &[u8]) {
+  match value {
+    VaultValue::Found(bytes) => assert_eq!(bytes.as_slice(), expected),
+    other => panic!("expected the value, got {other:?}"),
+  }
 }
 
 /// Opens `name` with a higher schema version, as a newer release of the app would.
