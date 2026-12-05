@@ -16,7 +16,8 @@ Related: [notifications.md](notifications.md) (server counts, where the counts s
 4. [Target model](#4-target-model)
 5. [Migration plan](#5-migration-plan)
 6. [Robustness](#6-robustness)
-7. [Decisions for review](#7-decisions-for-review)
+7. [Decisions](#7-decisions)
+8. [How Signal and Threema do it](#8-how-signal-and-threema-do-it)
 
 ## 1. Summary
 
@@ -262,8 +263,7 @@ The causes:
    the shells, the widget and the notification code only read.
 4. **Server counts fill what the device does not hold.** The device never has to download a
    conversation to count it: where rows after the read position are not on the device, the
-   server's count stands in for them (§4.6). The server's counts also give the push badge while
-   the app does not run.
+   server's count stands in for them (§4.6).
 5. **The count's cost does not depend on history.** Older history, gap repair, resync or an index
    rebuild that lands before the read position changes nothing.
 6. **Counting never downloads and never keeps more.** The app stays small: it holds what the
@@ -394,9 +394,14 @@ instead of calling `conversations()`.
 - The UI overlay (`apply_counts`, `clear_unread`, the 5-minute poll) goes away. A UI without a core
   does not exist any more besides the desktop's background accounts, which keep the raw server
   numbers and say so (notifications.md).
-- The push badge stays a server value for the time the app does not run. It follows the client's
-  unit (messages) and documents what it cannot know (keywords, mutes in encrypted account data). A
-  running app sets the icon badge from `Totals.app_badge` and nothing else.
+- **The app icon badge is always computed on the device**, also when the app does not run, as
+  Signal and Threema do (§8). The push wakes the app's push path (iOS Notification Service
+  Extension, Android push lane), which stores the new rows (their summaries move in the same write
+  group) and sets the badge from `Totals.app_badge`: on iOS on the notification's content, on
+  Android as the summary notification's number. A push the device could not process (timeout, no
+  key yet) leaves the badge as it was plus the server's hint for that conversation. The server
+  sends no badge any more (`push_badge_count` and `PushWakeUp.maybe_badge` go away), so the mutes
+  kept only in the encrypted account data are honoured everywhere.
 - No drift check against the server's counts: the two differ by design (events, keyword mentions),
   so a second counter would mostly report expected differences. Correctness comes from the property
   test (§5 step 5) and the rebuild triggers in §4.7.
@@ -454,7 +459,7 @@ are in addition.
 | 7    | **Attention policy and totals in core**, FFI `attention_totals()`; UI uses it everywhere                                                                                                                                                                                                                       | `badge_count`, `app_badge_count`, `RailBadge::of` sums, `unread_hidden`, `home.rs` row rule, UI predicates, `with_mutes`, `shown_unread_messages`                 | Table test of every (kind × level × mute × integration × archived); totals update O(changed)                                                                                                                                                                                                       | –                                      |
 | 8    | **Apps read totals and summaries.** Kotlin `tabBadge`, Swift `TabBadge` and `BadgeCount.local`, widget filters, `ReadWatcher`, iOS `reconcileNotifications`, `Conversation.kt` rights read stop calling `conversations()`; widget and watcher lifecycle-gated                                                  | The shell rules and their copies (`StartCache` counts, watcher maps)                                                                                              | Android compile check and phone run (entry paths); iOS by Jan. No full pass while backgrounded on Android                                                                                                                                                                                          | –                                      |
 | 9    | **Threads in the summary.** Server thread counts folded into the summary; local `ThreadReadState` clears a read thread at once; `thread_update` carries the thread's counts instead of a refetch of all threads and `/unread` (server change)                                                                  | `refresh_read_state` refetch per thread update, `ReadCheck` inference                                                                                             | Two devices reading a thread; offline thread read                                                                                                                                                                                                                                                  | –                                      |
-| 10   | **Server alignment.** Server counts by the §4.2 rules (no reactions, edits), push badge in messages with the documented gap; `unread_update` only when the position moved                                                                                                                                      | –                                                                                                                                                                 | Server tests for counts and push badge                                                                                                                                                                                                                                                             | –                                      |
+| 10   | **Server alignment.** Server counts by the §4.2 rules (no reactions, edits); the push badge is removed (the device sets it, §4.6); `unread_update` only when the position moved                                                                                                                                | –                                                                                                                                                                 | Server tests for counts and push badge                                                                                                                                                                                                                                                             | –                                      |
 | 11   | **Snapshot slice.** The snapshot reads summaries (no counting left), sliced like the chat list                                                                                                                                                                                                                 | Unsliced `snapshot` read                                                                                                                                          | Cold-start `snapshot` p95 on the fixture                                                                                                                                                                                                                                                           | Closes #2477 (snapshot), #2518         |
 
 Order: 1 first (numbers before and after), then 2–5 in sequence (each needs the previous one), then
@@ -521,12 +526,36 @@ Reviewed with the maintainer on 2026-12-05:
 4. **Badge unit: messages**, on every platform, by the desktop's rule (#1997): every unread
    message of a conversation at "all messages", DMs and group DMs at any level, mentions elsewhere;
    muted and integration channels count only their mentions; archived nothing. Phones change from
-   counting conversations to this. The server's push badge follows the same rule as far as it
-   can see it: it knows server-side mutes and notification levels, not mutes kept only in the
-   encrypted account data, so until the app runs again such a channel may still count.
+   counting conversations to this. The badge is computed on the device also from a push (§4.6),
+   so mutes kept only in the encrypted account data count correctly; the server's push badge
+   goes away.
 5. **Mark unread does not make own messages count**, except the marked row itself: as proposed.
 6. **Threads**: the server's thread counts stay the source, with a local read position for an
    instant clear (§4.2). Reason: the app must not download every reply of every thread to count
    them (principle 6). The same principle makes the server's count fill any range the device does
    not hold (§4.6).
 7. **Drift check**: none (§4.6).
+8. **Setting "Count muted conversations"** (as Signal has it), default off: off counts only the
+   mentions of a muted conversation (the rule above), on counts it like any other. A per-user
+   preference in the synced account data, applied in `attention.rs`.
+
+## 8. How Signal and Threema do it
+
+Read from their source (Signal-iOS `bfac545b`, Signal-Android `a9e65a59`, Signal-Server `413b1506`,
+threema-ios `ab390387`, threema-android `895c101e`), for comparison:
+
+| Question                     | Signal                                                                                                                                                                            | Threema                                                                                                                | This design                                                                   |
+|------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------|
+| Who computes the badge       | The device. The push carries no badge or content; the iOS extension fetches, decrypts, stores, then sets the badge from a local query                                             | The device, the same way (iOS extension, up to about 25 s)                                                             | The device, from summaries (§4.6)                                             |
+| Badge unit                   | Messages by default (a setting switches to chats); a chat marked unread counts at least 1                                                                                         | Messages; a chat marked unread counts 1                                                                                | Messages                                                                      |
+| Muted                        | Not counted by default; setting "count muted chats" (iOS). Android: the notification count, muted chats post none                                                                 | iOS counts them; Android: the notification count, muted chats post none                                                | Mentions only; setting to count them (§7.8)                                   |
+| Stored count                 | Android: counter columns per chat (unread, mentions), +1 on insert, recount on read through a partial index of unread rows. iOS: `COUNT` per chat on an index leading with `read` | iOS: a counter per chat, recounted (indexed) only for chats a write touched. Android: `COUNT` per chat, kept in memory | Summary per chat, maintained in the write group; index flags for range counts |
+| Read state                   | A `read` flag per message; a linked device's read marks everything up to its message read                                                                                         | A `read` flag per message; linked devices reflect read receipts per message                                            | A read position per chat, monotonic (§4.2)                                    |
+| System lines (group changes) | Not counted (stored as read, or excluded by the query)                                                                                                                            | Not counted (status messages excluded)                                                                                 | Not counted (§7.1)                                                            |
+| History on the device        | All of it                                                                                                                                                                         | All of it; the server only stores and forwards                                                                         | Not all: the server's count fills the rest (§4.6)                             |
+
+Both keep a per-message read flag in plaintext columns of an encrypted database, so an index can
+count unread rows directly. This design's sealed stores cannot do that, which is why the count is
+kept per conversation (like Signal's Android counter) and the row flags sit in the index for range
+counts. Neither app has a server-side count; a TeamCraft server keeps its counts because history
+stays on the server and a device need not download it.
