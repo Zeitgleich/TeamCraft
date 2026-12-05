@@ -10,6 +10,9 @@ interface CrashSdk {
   /** Whether this build can send crash reports at all; the settings show the switch only then. */
   val isAvailable: Boolean
 
+  /** Whether the SDK runs now, so [startTransaction] can start one. Cheap; any thread. */
+  val isRunning: Boolean get() = false
+
   /** Starts capturing with [settings], or restarts with them when they changed. */
   fun start(context: Context, settings: CrashSdkSettings)
 

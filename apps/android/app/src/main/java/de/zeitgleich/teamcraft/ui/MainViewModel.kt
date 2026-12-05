@@ -869,8 +869,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
   /**
    * Shows the account and chat list of the last run at once, before the store is open; the real
-   * state replaces them when it is read. Read on the main thread on purpose: a few milliseconds
-   * that make the first frame the list instead of a loading screen. Returns the account it showed.
+   * state replaces them when it is read. Read on the main thread on purpose, so the first frame is
+   * the list instead of a loading screen; at a cold start the application has read it ahead off the
+   * main thread ([StartCacheStore.prefetch]), so this takes it. Returns the account it showed.
    */
   private fun showStartCache(): String? {
     val cached = runCatching { startCache.read() }

@@ -44,6 +44,9 @@ object Perf {
   fun begin(measure: PerfMeasure, key: String = NO_KEY, startedAtMs: Long = System.currentTimeMillis()) {
     pending.remove(measure to key)?.cancel()
     if (BuildConfig.DEBUG && debugBegun.size < MAX_PENDING) debugBegun[measure to key] = startedAtMs
+    // Nothing to start while the SDK is off: no call into the core, whose native library the main
+    // thread would otherwise wait for when this is the start's first call into it.
+    if (!sdk.isRunning) return
     val name = runCatching { perfMeasureName(measure) }.getOrNull() ?: return
     val handle = sdk.startTransaction(name.name, name.op, startedAtMs) ?: return
     if (pending.size >= MAX_PENDING) {

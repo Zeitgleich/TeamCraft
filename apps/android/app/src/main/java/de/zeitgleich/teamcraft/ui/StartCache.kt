@@ -192,20 +192,49 @@ class StartCacheStore(filesDir: File) {
     SealedFile(File(filesDir, KEY_FILE_NAME), KeystoreBox(KEY_ALIAS)),
   )
 
+  /** What [prefetch] read, until the first [read] takes it or a write or delete makes it stale. */
+  private var maybePrefetched: Result<StartCache?>? = null
+  /** Whether a prefetch or a read happened: a prefetch comes once, before the first read. */
+  private var isPrefetchDone = false
+
+  /**
+   * Reads the cache ahead, off the main thread, for the first screen's [read] (the key is unsealed
+   * by the Keystore, a call to another process that took ~50 ms on the main thread at a cold
+   * start). Started at process start; a read that comes while it runs waits for it under the lock.
+   */
+  @Synchronized
+  fun prefetch() {
+    if (isPrefetchDone) return
+    isPrefetchDone = true
+    maybePrefetched = runCatching { readNow() }
+  }
+
   /** `null` when there is none, or it can't be read (written by another version, or damaged). */
   @Synchronized
-  fun read(): StartCache? = sealed.read()?.let { bytes ->
-    runCatching { json.decodeFromString<StartCache>(bytes.decodeToString()) }.getOrNull()
+  fun read(): StartCache? {
+    isPrefetchDone = true
+    val maybeAhead = maybePrefetched
+    maybePrefetched = null
+    return if (maybeAhead != null) maybeAhead.getOrThrow() else readNow()
   }
 
   /** Writes [cache] if [isStillWanted] holds, checked under the lock (the session may just have ended). */
   @Synchronized
   fun write(cache: StartCache, isStillWanted: () -> Boolean) {
-    if (isStillWanted()) sealed.write(json.encodeToString(cache).encodeToByteArray())
+    if (!isStillWanted()) return
+    maybePrefetched = null
+    sealed.write(json.encodeToString(cache).encodeToByteArray())
   }
 
   @Synchronized
-  fun delete() = sealed.delete()
+  fun delete() {
+    maybePrefetched = null
+    sealed.delete()
+  }
+
+  private fun readNow(): StartCache? = sealed.read()?.let { bytes ->
+    runCatching { json.decodeFromString<StartCache>(bytes.decodeToString()) }.getOrNull()
+  }
 
   private companion object {
     const val FILE_NAME = "start-cache.sealed"

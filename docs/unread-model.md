@@ -323,7 +323,7 @@ New store data, in SQL tables and columns of the SQLCipher store, which every pl
 
 | Record                                 | Key                    | Fields                                                                                                                                                                                                                                                                              |
 |----------------------------------------|------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Row flags (SQL columns, partial index) | per message            | `counts: bool`, `mentions_me: bool`, `is_event: bool` (exists), `classified_by: u16` (rules revision)                                                                                                                                                                               |
+| Row flags (SQL columns, partial index) | per message            | `counts: bool`, `mentions_me: bool`, `is_event: bool` (exists), `classified_by: i64` (rules revision, 63-bit hash)                                                                                                                                                                  |
 | `ReadState`                            | conversation           | `server_position`, `local_position`, `maybe_mark`, `lines_read`, `maybe_join_position` → `effective()`                                                                                                                                                                              |
 | `ThreadReadState`                      | (conversation, thread) | `server_position`, `local_position`                                                                                                                                                                                                                                                 |
 | `ConversationSummary`                  | conversation           | `unread`, `mentions`, `maybe_first_unread` (sort key), `maybe_last_activity`, `maybe_newest_readable` (server id), `maybe_newest_line`, `thread_unread`, `thread_mentions`, `maybe_server_hint` (counts, `counted_through`), `basis` (rules revision, store generation), `revision` |
@@ -352,15 +352,31 @@ summary. The feed layout is the feed index itself once import visibility is a ro
 | Read position moves to the newest (mark read)                   | Zero; first unread none                                                                                                         | O(1)                              |
 | Read position moves part-way (reading along, `MarkReadThrough`) | Subtract the counting rows passed: index range count over flags, no decrypt                                                     | O(rows passed) from the index     |
 | Server position arrives (sync, other device)                    | Same as above, only when it is newer than the effective position                                                                | as above                          |
-| Mark unread set                                                 | Range count from the mark over flags                                                                                            | O(rows after mark) from the index |
+| Mark unread set                                                 | Range count from the mark over flags; rows between a mark and the decided point decoded                                         | O(rows after mark), index + decode|
 | Mention rules or display name change                            | Bump `rules_revision`; reclassification job (§4.7)                                                                              | background                        |
 | Conversation dropped, history wiped                             | Summary deleted / rebuilt (§4.7)                                                                                                | –                                 |
 
 The index range count needs counting rows to be countable without decoding: the `messages` table
 gets `counts`, `mentions_me` and `classified_by` columns and a partial index `(conversation_id,
-sort_group, sort_value, client_message_id) WHERE counts = 1`, so a range count is `SELECT count(*)
-… WHERE counts = 1 AND key > boundary`: O(rows passed), no decode. The sealed store never gets
-these flags; it goes away (§9).
+sort_group, sort_value, client_message_id, mentions_me) WHERE counts = 1` (the mention in it makes
+the count covering), so a range count is `SELECT count(*), sum(mentions_me) … WHERE counts = 1 AND
+key > boundary`: O(rows passed), no decode. The sealed store never gets these flags; it goes away
+(§9).
+
+The store does not know the rules: the core hands it a classifier (`row_flags::UnreadRules`, the
+mention rule and the import account, with their hash as the revision), and every write of a row
+(new, decrypted placeholder, edited target) decides its flags by it. A table `classified_feeds`
+says per conversation from which server ID on every row carries flags of which revision; a range
+the flags don't cover (a conversation not decided yet, other rules, a mark before that point) is
+counted by decoding its rows with the same classifier, so the answer never depends on the job's
+progress. A new revision drops the other revisions' rows of that table in one statement; a row
+written by other rules than its conversation's (another process, none) drops its conversation's,
+and a conversation is noted as decided only when no row of the range carries other rules. A
+mark before the decided point decodes the rows between the mark and that point; the rest of the
+range comes from the index. The marked row itself, when it is the user's own, is not a counting
+row: `UnreadRules::unread_tally` adds it by one lookup, deciding it by `UnreadBoundary`, the one
+boundary rule (`UnreadStart` is derived from it). The revision is a CRC-32 of a fixed encoding of
+the rules, so a new toolchain doesn't decide every row again.
 
 ### 4.5 Attention policy and totals
 
@@ -421,6 +437,12 @@ A summary is rebuilt from the index flags (no decrypt) when:
 | Rules revision changed                                    | Reclassify rows after each read position (decrypt), then rebuild                                 |
 | Full resync that rewrote a conversation's rows            | Rebuild that conversation                                                                        |
 
+Step 3b's job (`row_flags::RowFlagsJob`) decides the rows after each read position on the
+upgrade and after a change of the rules: from the upkeep tick and, while rows wait, from the
+desktop core's loop between other work, one slice of at most 40 ms at a time, the newest
+conversations first. Rows the current rules decided already (everything written since) are passed
+over without decoding, so a restart begins at the conversation again at little cost.
+
 While a conversation rebuilds, it shows the server hint (as before catch-up) and is marked
 `rebuilding` in the summary, so the UI never shows a wrong zero. A rebuild runs on the cache lane
 in slices of at most 40 ms, newest conversations in the chat list first, and survives a restart
@@ -472,7 +494,8 @@ platforms keep the derived counts (a short, deliberate window: §9, "Risks"). 6 
 parallel after 5, 8 after 7, 9–11 after 5. Steps 3b and 5 are the big ones; step 5 removes most of
 the code (about 2,700 lines of `entry_tally.rs` and the count parts of `ui_backend.rs`).
 
-Approved, merging on green CI: step 1 (#2605), step 2 (#2606). Running: step 3a, S1.
+Approved, merging on green CI: step 1 (#2605), step 2 (#2606), step 3a (#2616), S1 (#2614).
+Running: step 3b.
 
 Docs updated per step: notifications.md ("Unread and mention counts", "Where the counts show"),
 performance.md ("Clients"), robustness-audit.md, e2ee.md only if the server learns more (it does

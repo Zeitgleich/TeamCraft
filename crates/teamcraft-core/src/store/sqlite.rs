@@ -14,7 +14,7 @@
 //! database step by step and refuses a newer one instead of misreading it (issue #160).
 
 use std::path::Path;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock};
 use std::thread::{self, ThreadId as OsThreadId};
 use std::time::Duration;
 
@@ -34,9 +34,9 @@ use super::sql_group::{
 use super::sqlite_log::LOG_PRAGMAS;
 use super::sqlite_wipe::wipe_free_pages;
 use super::{
-  Attached, AttachedRange, CommitStamp, DatabaseKeySource, FeedChange, FeedSide, FeedVersion, LocalStore,
-  MessageEdge, MessageFilter, MessageOrder, MessageSlot, ReadThrough, StoreError, StoredMessage, Table,
-  UserLink, WriteTally,
+  Attached, AttachedRange, ClassifySlice, CommitStamp, DatabaseKeySource, FeedChange, FeedSide, FeedVersion,
+  LocalStore, MessageEdge, MessageFilter, MessageOrder, MessageSlot, ReadThrough, RowClassifier, RowFlags,
+  StoreError, StoredMessage, Table, UnreadStart, UnreadTally, UserLink, WriteTally,
 };
 use crate::timing::Mark;
 
@@ -82,6 +82,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
   Migration {
     version: 8,
     kind: MigrationKind::Layout(migrate_to_v8),
+  },
+  // The unread counts' row flags (docs/unread-model.md §4.3), decided later by the core's rules.
+  Migration {
+    version: 9,
+    kind: MigrationKind::Layout(migrate_to_v9),
   },
 ];
 /// How a message record spells the media type of a picture or a video (`AttachmentRef`, compact JSON):
@@ -188,6 +193,26 @@ const COMMIT_STAMP_TABLE: &str = "
   );
   INSERT OR IGNORE INTO commit_stamp (id, sequence, writer) VALUES (0, 0, 0);
 ";
+/// The unread counts' row flags (docs/unread-model.md §4.3, §4.4): whether a message counts as
+/// unread after the read position, whether it then mentions the user, and the revision of the
+/// rules that decided both ([`super::RulesRevision`]; 0: not decided). The partial index holds the
+/// counting rows only, with the mention, so a range count or a first-unread seek reads it alone.
+/// `classified_feeds` says from where on a conversation's flags were all decided by which rules;
+/// a conversation without a row there, or with other rules, is counted by decoding its rows. The
+/// layout step decides nothing: the store doesn't know the rules, the core's job does it
+/// (`crate::row_flags`).
+const ROW_FLAGS_V9: &str = "
+  ALTER TABLE messages ADD COLUMN counts INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE messages ADD COLUMN mentions_me INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE messages ADD COLUMN classified_by INTEGER NOT NULL DEFAULT 0;
+  CREATE INDEX messages_counting
+    ON messages (conversation_id, sort_group, sort_value, client_message_id, mentions_me) WHERE counts = 1;
+  CREATE TABLE classified_feeds (
+    conversation_id INTEGER PRIMARY KEY,
+    revision INTEGER NOT NULL,
+    classified_from INTEGER NOT NULL
+  );
+";
 /// The feed's display order, ties broken as [`super::MessageOrder`] does.
 const FEED_ORDER: &str = "ORDER BY sort_group, sort_value, client_message_id";
 /// The feed's display order backwards, for reads from its end.
@@ -235,6 +260,9 @@ pub struct SqlCipherStore {
   maybe_purge: Option<Arc<LogPurge>>,
   /// The writing connection's purge thread (issue #1684); `None` for a connection that only reads.
   maybe_purger: Option<LogPurger>,
+  /// What decides the row flags of every message written ([`LocalStore::set_row_classifier`]);
+  /// apart from the connection, so a write decides them before it waits for the connection.
+  maybe_classifier: RwLock<Option<Arc<dyn RowClassifier>>>,
 }
 
 /// What one connection keeps in memory.
@@ -500,7 +528,17 @@ impl SqlCipherStore {
       is_reader,
       maybe_purge,
       maybe_purger,
+      maybe_classifier: RwLock::new(None),
     })
+  }
+
+  fn classifier(&self) -> Option<Arc<dyn RowClassifier>> {
+    // A poisoned lock only means another thread panicked while it swapped the pointer.
+    self
+      .maybe_classifier
+      .read()
+      .unwrap_or_else(PoisonError::into_inner)
+      .clone()
   }
 
   /// The connection for a read: never waits for another thread's group, whose writes it sees.
@@ -1002,7 +1040,18 @@ impl LocalStore for SqlCipherStore {
     let record = serde_json::to_vec(message).map_err(|error| StoreError::Corrupt(error.to_string()))?;
     let (sort_group, sort_value) = message.sort_key();
     let feed = FeedColumns::of(message);
+    let maybe_classifier = self.classifier();
+    let (flags, classified_by) = maybe_classifier
+      .as_ref()
+      .map_or((RowFlags::default(), 0), |classifier| {
+        (classifier.flags(message), classifier.revision().get())
+      });
     self.write(|connection| {
+      // A row decided by other rules than its conversation's (another process, none at all): the
+      // conversation counts by decoding until the job decides it again.
+      connection
+        .prepare_cached("DELETE FROM classified_feeds WHERE conversation_id = ?1 AND revision != ?2")?
+        .execute(params![message.conversation_id.snowflake().get(), classified_by])?;
       let was_feed_row = note_feed_change(
         connection,
         message.conversation_id,
@@ -1017,15 +1066,18 @@ impl LocalStore for SqlCipherStore {
       connection.execute(
         "INSERT INTO messages
            (conversation_id, client_message_id, sort_group, sort_value, thread_id, is_hidden, in_channel, record,
-            is_feed_row, is_event, reaction_target, is_reply, is_pinned, poster_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+            is_feed_row, is_event, reaction_target, is_reply, is_pinned, poster_id, counts, mentions_me,
+            classified_by)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
          ON CONFLICT (conversation_id, client_message_id) DO UPDATE SET
            sort_group = excluded.sort_group, sort_value = excluded.sort_value,
            thread_id = excluded.thread_id, is_hidden = excluded.is_hidden,
            in_channel = excluded.in_channel, record = excluded.record,
            is_feed_row = excluded.is_feed_row, is_event = excluded.is_event,
            reaction_target = excluded.reaction_target, is_reply = excluded.is_reply,
-           is_pinned = excluded.is_pinned, poster_id = excluded.poster_id",
+           is_pinned = excluded.is_pinned, poster_id = excluded.poster_id,
+           counts = excluded.counts, mentions_me = excluded.mentions_me,
+           classified_by = excluded.classified_by",
         params![
           message.conversation_id.snowflake().get(),
           message.client_message_id.as_bytes().as_slice(),
@@ -1041,6 +1093,9 @@ impl LocalStore for SqlCipherStore {
           feed.is_reply,
           feed.is_pinned,
           feed.maybe_poster,
+          flags.counts,
+          flags.mentions_me,
+          classified_by,
         ],
       )?;
       write_mentions(connection, message)
@@ -1352,6 +1407,170 @@ impl LocalStore for SqlCipherStore {
     true
   }
 
+  fn keeps_row_flags(&self) -> bool {
+    true
+  }
+
+  /// Flags decided by other rules than `classifier`'s stop counting for their conversations: the
+  /// conversations' `classified_feeds` rows go, in one statement, and the job decides them again.
+  fn set_row_classifier(&self, classifier: Arc<dyn RowClassifier>) -> Result<(), StoreError> {
+    let revision = classifier.revision();
+    let is_same = self
+      .classifier()
+      .is_some_and(|current| current.revision() == revision);
+    // A connection that only reads keeps the rules for its counts and writes nothing.
+    if !is_same && !self.is_reader {
+      self.write(|connection| {
+        connection.execute(
+          "DELETE FROM classified_feeds WHERE revision != ?1",
+          params![revision.get()],
+        )
+      })?;
+    }
+    *self
+      .maybe_classifier
+      .write()
+      .unwrap_or_else(PoisonError::into_inner) = Some(classifier);
+    Ok(())
+  }
+
+  /// The newest conversation with feed rows and no decided flags; those without feed rows have no
+  /// row that could count.
+  fn next_unclassified(&self) -> Result<Option<ConversationId>, StoreError> {
+    if self.classifier().is_none() {
+      return Ok(None);
+    }
+    let maybe_raw: Option<i64> = self
+      .lock()
+      .connection
+      .prepare_cached(
+        "SELECT summary.conversation_id FROM conversation_summary AS summary
+         WHERE summary.feed_len > 0 AND NOT EXISTS
+           (SELECT 1 FROM classified_feeds AS done WHERE done.conversation_id = summary.conversation_id)
+         ORDER BY summary.conversation_id DESC LIMIT 1",
+      )
+      .and_then(|mut statement| statement.query_row([], |row| row.get(0)).optional())
+      .map_err(database_error)?;
+    Ok(maybe_raw.and_then(conversation_of))
+  }
+
+  /// Reads the feed's server rows in order through the feed's index, decodes those whose flags
+  /// another revision (or none) decided, and writes their flags; at the end the conversation is
+  /// noted as decided from `start` on.
+  fn classify_rows(
+    &self,
+    conversation: ConversationId,
+    start: UnreadStart,
+    maybe_resume: Option<MessageOrder>,
+    max_rows: usize,
+  ) -> Result<ClassifySlice, StoreError> {
+    let Some(classifier) = self.classifier() else {
+      return Ok(ClassifySlice::Done);
+    };
+    let revision = classifier.revision().get();
+    // From the later of the cursor and the start: rows the start passed meanwhile need no flags.
+    let (after_value, after_client) = match maybe_resume {
+      Some(resume) if resume.value >= start.lowest() => (resume.value, resume.client_message_id.to_vec()),
+      _ => (start.lowest(), Vec::new()),
+    };
+    let mut outcome = Ok(ClassifySlice::Done);
+    self.write(|connection| {
+      let rows = undecided_rows(
+        connection,
+        conversation,
+        revision,
+        after_value,
+        &after_client,
+        max_rows,
+      )?;
+      let mut update = connection.prepare_cached(
+        "UPDATE messages SET counts = ?2, mentions_me = ?3, classified_by = ?4 WHERE rowid = ?1",
+      )?;
+      let mut undecodable = 0usize;
+      for row in &rows {
+        let Some(record) = &row.maybe_record else {
+          continue;
+        };
+        // A record that doesn't decode counts nowhere, as a decoding count fails on it.
+        let flags = decode_message(record).map_or_else(
+          |_| {
+            undecodable += 1;
+            RowFlags::default()
+          },
+          |message| classifier.flags(&message),
+        );
+        update.execute(params![row.rowid, flags.counts, flags.mentions_me, revision])?;
+      }
+      if undecodable > 0 {
+        tracing::warn!(
+          undecodable,
+          "messages left out of the unread counts: their records don't decode"
+        );
+      }
+      if let Some(last) = rows.last().filter(|_| rows.len() >= max_rows) {
+        outcome = Ok(ClassifySlice::Continue(last.order));
+        return Ok(rows.len());
+      }
+      // Another writer may have written a row by other rules behind the cursor: the conversation
+      // stays undecided, and the job's next pass decides that row.
+      if has_undecided_rows(connection, conversation, revision, start.lowest())? {
+        return Ok(rows.len());
+      }
+      connection
+        .prepare_cached(
+          "INSERT INTO classified_feeds (conversation_id, revision, classified_from) VALUES (?1, ?2, ?3)
+           ON CONFLICT (conversation_id) DO UPDATE SET
+             classified_from = min(classified_from, excluded.classified_from), revision = excluded.revision",
+        )?
+        .execute(params![conversation.snowflake().get(), revision, start.lowest()])
+    })?;
+    outcome
+  }
+
+  /// The counting rows' index from where the flags are decided; the rows before that, if `start`
+  /// lies before it, decoded. A conversation the current rules haven't decided is decoded whole
+  /// from `start`.
+  fn unread_tally(
+    &self,
+    conversation: ConversationId,
+    start: UnreadStart,
+    classifier: &dyn RowClassifier,
+  ) -> Result<UnreadTally, StoreError> {
+    let inner = self.lock();
+    let connection = &inner.connection;
+    let lowest = start.lowest();
+    let Some(decided_from) = decided_from(connection, conversation, classifier)? else {
+      return decoded_range_tally(connection, conversation, lowest, i64::MAX, classifier);
+    };
+    let before = if lowest < decided_from {
+      decoded_range_tally(connection, conversation, lowest, decided_from, classifier)?
+    } else {
+      UnreadTally::default()
+    };
+    Ok(before + flagged_tally(connection, conversation, lowest.max(decided_from))?)
+  }
+
+  /// As [`Self::unread_tally`]: one seek in the counting rows' index where the flags are decided.
+  fn first_unread(
+    &self,
+    conversation: ConversationId,
+    start: UnreadStart,
+    classifier: &dyn RowClassifier,
+  ) -> Result<Option<MessageOrder>, StoreError> {
+    let inner = self.lock();
+    let connection = &inner.connection;
+    let lowest = start.lowest();
+    let Some(decided_from) = decided_from(connection, conversation, classifier)? else {
+      return decoded_first_counting(connection, conversation, lowest, i64::MAX, classifier);
+    };
+    if lowest < decided_from
+      && let Some(first) = decoded_first_counting(connection, conversation, lowest, decided_from, classifier)?
+    {
+      return Ok(Some(first));
+    }
+    first_flagged(connection, conversation, lowest.max(decided_from))
+  }
+
   /// One lookup: the length is kept on write ([`CONVERSATION_SUMMARY_V8`]).
   fn feed_len(&self, conversation: ConversationId) -> Result<usize, StoreError> {
     stored_feed_len(&self.lock().connection, conversation)
@@ -1626,6 +1845,7 @@ impl LocalStore for SqlCipherStore {
         "DELETE FROM message_mentions WHERE conversation_id = ?1",
         params![conversation.snowflake().get()],
       )?;
+      forget_classified(connection, conversation)?;
       connection.execute(
         "DELETE FROM messages WHERE conversation_id = ?1",
         params![conversation.snowflake().get()],
@@ -1795,6 +2015,38 @@ impl LocalStore for SqlCipherStore {
   }
 }
 
+#[cfg(test)]
+impl SqlCipherStore {
+  /// A row's flags and the revision that decided them (0: none).
+  pub(crate) fn flags_of(
+    &self,
+    conversation: ConversationId,
+    client_message_id: ClientMessageId,
+  ) -> (RowFlags, i64) {
+    self
+      .lock()
+      .connection
+      .query_row(
+        "SELECT counts, mentions_me, classified_by FROM messages
+         WHERE conversation_id = ?1 AND client_message_id = ?2",
+        params![
+          conversation.snowflake().get(),
+          client_message_id.as_bytes().as_slice()
+        ],
+        |row| {
+          Ok((
+            RowFlags {
+              counts: row.get(0)?,
+              mentions_me: row.get(1)?,
+            },
+            row.get(2)?,
+          ))
+        },
+      )
+      .unwrap()
+  }
+}
+
 impl Drop for SqlCipherStore {
   fn drop(&mut self) {
     // Closing the app is the last chance to clear what the interval kept back: the purge thread
@@ -1875,6 +2127,230 @@ fn write_mentions(connection: &Connection, message: &StoredMessage) -> rusqlite:
   Ok(written)
 }
 
+/// A feed row [`LocalStore::classify_rows`] looked at: its record only if its flags need deciding.
+struct UndecidedRow {
+  rowid: i64,
+  order: MessageOrder,
+  maybe_record: Option<Vec<u8>>,
+}
+
+/// Up to `max_rows` server rows of the feed after (`after_client` empty: from) `after_value`, in
+/// order, with the records of those `revision` didn't decide.
+fn undecided_rows(
+  connection: &Connection,
+  conversation: ConversationId,
+  revision: i64,
+  after_value: i64,
+  after_client: &[u8],
+  max_rows: usize,
+) -> rusqlite::Result<Vec<UndecidedRow>> {
+  // Resuming: after the last row looked at. Starting: from the range's first server ID on (an
+  // empty blob sorts before every client message ID).
+  let comparison = if after_client.is_empty() { ">=" } else { ">" };
+  connection
+    .prepare_cached(&format!(
+      "SELECT rowid, sort_value, client_message_id,
+         CASE WHEN classified_by = ?2 THEN NULL ELSE record END
+       FROM messages
+       WHERE conversation_id = ?1 AND is_feed_row = 1 AND sort_group = 0
+         AND (sort_value, client_message_id) {comparison} (?3, ?4)
+       ORDER BY sort_value, client_message_id LIMIT ?5"
+    ))?
+    .query_map(
+      params![
+        conversation.snowflake().get(),
+        revision,
+        after_value,
+        after_client,
+        i64::try_from(max_rows).unwrap_or(i64::MAX)
+      ],
+      |row| {
+        let client: Vec<u8> = row.get(2)?;
+        Ok(UndecidedRow {
+          rowid: row.get(0)?,
+          order: MessageOrder {
+            group: 0,
+            value: row.get(1)?,
+            client_message_id: client.try_into().unwrap_or([0; 16]),
+          },
+          maybe_record: row.get(3)?,
+        })
+      },
+    )?
+    .collect()
+}
+
+/// Whether a server row of the feed from server ID `lowest` on carries flags of other rules than
+/// `revision`: keys and the flags' column only, no record.
+fn has_undecided_rows(
+  connection: &Connection,
+  conversation: ConversationId,
+  revision: i64,
+  lowest: i64,
+) -> rusqlite::Result<bool> {
+  connection
+    .prepare_cached(
+      "SELECT 1 FROM messages
+       WHERE conversation_id = ?1 AND is_feed_row = 1 AND sort_group = 0 AND sort_value >= ?2
+         AND classified_by != ?3
+       LIMIT 1",
+    )?
+    .exists(params![conversation.snowflake().get(), lowest, revision])
+}
+
+/// From which server ID on `conversation`'s flags are all decided by `classifier`'s rules; `None`
+/// when they aren't.
+fn decided_from(
+  connection: &Connection,
+  conversation: ConversationId,
+  classifier: &dyn RowClassifier,
+) -> Result<Option<i64>, StoreError> {
+  connection
+    .prepare_cached(
+      "SELECT classified_from FROM classified_feeds WHERE conversation_id = ?1 AND revision = ?2",
+    )
+    .and_then(|mut statement| {
+      statement
+        .query_row(
+          params![conversation.snowflake().get(), classifier.revision().get()],
+          |row| row.get(0),
+        )
+        .optional()
+    })
+    .map_err(database_error)
+}
+
+/// The counting rows from server ID `lowest` on, and their mentions: the partial index alone.
+fn flagged_tally(
+  connection: &Connection,
+  conversation: ConversationId,
+  lowest: i64,
+) -> Result<UnreadTally, StoreError> {
+  let (rows, mentions): (i64, i64) = connection
+    .prepare_cached(
+      "SELECT count(*), coalesce(sum(mentions_me), 0) FROM messages
+       WHERE conversation_id = ?1 AND counts = 1 AND sort_group = 0 AND sort_value >= ?2",
+    )
+    .and_then(|mut statement| {
+      statement.query_row(params![conversation.snowflake().get(), lowest], |row| {
+        Ok((row.get(0)?, row.get(1)?))
+      })
+    })
+    .map_err(database_error)?;
+  Ok(UnreadTally {
+    rows: usize::try_from(rows).unwrap_or(0),
+    mentions: usize::try_from(mentions).unwrap_or(0),
+  })
+}
+
+/// The first counting row from server ID `lowest` on: one seek in the partial index.
+fn first_flagged(
+  connection: &Connection,
+  conversation: ConversationId,
+  lowest: i64,
+) -> Result<Option<MessageOrder>, StoreError> {
+  connection
+    .prepare_cached(
+      "SELECT sort_value, client_message_id FROM messages
+       WHERE conversation_id = ?1 AND counts = 1 AND sort_group = 0 AND sort_value >= ?2
+       ORDER BY sort_value, client_message_id LIMIT 1",
+    )
+    .and_then(|mut statement| {
+      statement
+        .query_row(params![conversation.snowflake().get(), lowest], |row| {
+          let client: Vec<u8> = row.get(1)?;
+          Ok(MessageOrder {
+            group: 0,
+            value: row.get(0)?,
+            client_message_id: client.try_into().unwrap_or([0; 16]),
+          })
+        })
+        .optional()
+    })
+    .map_err(database_error)
+}
+
+/// Visits the decoded server rows of the feed with IDs in `lowest..below`, in order, until `visit`
+/// says to stop.
+fn visit_decoded_range(
+  connection: &Connection,
+  conversation: ConversationId,
+  lowest: i64,
+  below: i64,
+  visit: &mut dyn FnMut(&StoredMessage) -> bool,
+) -> Result<(), StoreError> {
+  let mut statement = connection
+    .prepare_cached(&format!(
+      "SELECT record FROM messages
+       WHERE conversation_id = ?1 AND is_feed_row = 1 AND sort_group = 0
+         AND sort_value >= ?2 AND sort_value < ?3 {FEED_ORDER}"
+    ))
+    .map_err(database_error)?;
+  let mut rows = statement
+    .query(params![conversation.snowflake().get(), lowest, below])
+    .map_err(database_error)?;
+  while let Some(row) = rows.next().map_err(database_error)? {
+    let record: Vec<u8> = row.get(0).map_err(database_error)?;
+    // A record that doesn't decode counts nowhere, as the job leaves it out of the flags: the
+    // answer is the same before and after the job reached it.
+    let Ok(message) = decode_message(&record) else {
+      tracing::warn!("a message left out of the unread counts: its record doesn't decode");
+      continue;
+    };
+    if !visit(&message) {
+      break;
+    }
+  }
+  Ok(())
+}
+
+/// [`flagged_tally`] by decoding the rows with IDs in `lowest..below`.
+fn decoded_range_tally(
+  connection: &Connection,
+  conversation: ConversationId,
+  lowest: i64,
+  below: i64,
+  classifier: &dyn RowClassifier,
+) -> Result<UnreadTally, StoreError> {
+  let mut tally = UnreadTally::default();
+  visit_decoded_range(connection, conversation, lowest, below, &mut |message| {
+    tally.add(classifier.flags(message));
+    true
+  })?;
+  Ok(tally)
+}
+
+/// [`first_flagged`] by decoding the rows with IDs in `lowest..below`.
+fn decoded_first_counting(
+  connection: &Connection,
+  conversation: ConversationId,
+  lowest: i64,
+  below: i64,
+  classifier: &dyn RowClassifier,
+) -> Result<Option<MessageOrder>, StoreError> {
+  let mut maybe_first = None;
+  visit_decoded_range(connection, conversation, lowest, below, &mut |message| {
+    if classifier.flags(message).counts {
+      maybe_first = Some(message.order());
+    }
+    maybe_first.is_none()
+  })?;
+  Ok(maybe_first)
+}
+
+/// `conversation`'s flags are no longer all decided: its rows went.
+fn forget_classified(connection: &Connection, conversation: ConversationId) -> rusqlite::Result<usize> {
+  connection
+    .prepare_cached("DELETE FROM classified_feeds WHERE conversation_id = ?1")?
+    .execute(params![conversation.snowflake().get()])
+}
+
+fn conversation_of(raw: i64) -> Option<ConversationId> {
+  teamcraft_proto::Snowflake::new(raw)
+    .ok()
+    .map(ConversationId::from_snowflake)
+}
+
 fn decode_message(record: &[u8]) -> Result<StoredMessage, StoreError> {
   super::note_decoded();
   serde_json::from_slice(record).map_err(|error| StoreError::Corrupt(error.to_string()))
@@ -1887,6 +2363,13 @@ fn migrate_to_v8(connection: &Connection) -> Result<(), StoreError> {
   connection
     .execute_batch(CONVERSATION_SUMMARY_V8)
     .map_err(database_error)
+}
+
+/// Version 9: the row flags, their index and the table of decided conversations, all empty: no
+/// conversation counts from flags until the core's job decided them (`crate::row_flags`).
+fn migrate_to_v9(connection: &Connection) -> Result<(), StoreError> {
+  let _step = crate::timing::step("sqlite_migrate");
+  connection.execute_batch(ROW_FLAGS_V9).map_err(database_error)
 }
 
 fn migrate_to_v5(connection: &Connection) -> Result<(), StoreError> {
@@ -3467,6 +3950,365 @@ mod tests {
 
     fn log_len(path: &std::path::Path) -> u64 {
       std::fs::metadata(path.with_extension("db-wal")).map_or(0, |metadata| metadata.len())
+    }
+  }
+
+  mod row_flags {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::store::tests::{id, message};
+    use crate::store::{MessageContent, RulesRevision, decoded_rows};
+
+    /// A text counts; it mentions the user when it holds the keyword.
+    struct Keyword {
+      word: &'static str,
+      revision: i64,
+    }
+
+    /// docs/unread-model.md §5 step 3b: a database of release 1.0.50 (layout 7) gets the columns
+    /// empty. It counts by decoding until its rows are decided, then from the index alone; the
+    /// rows before the read position are never decided.
+    #[test]
+    fn a_database_of_1_0_50_counts_from_flags_once_decided() {
+      let directory = scratch_dir();
+      let path = directory.join("store.db");
+      let key = SymmetricKey::generate(&mut OsRng);
+      let conversation = id(7);
+      let rows: Vec<StoredMessage> = (1..=6u8)
+        .map(|at| message(conversation, at, Some(100 + i64::from(at)), None, i64::from(at)))
+        .collect();
+      {
+        let connection = Connection::open(&path).unwrap();
+        keyed(&connection, &key);
+        run_migrations(&connection, &MIGRATIONS[..7]).unwrap();
+        for row in &rows {
+          let (sort_group, sort_value) = row.sort_key();
+          connection
+            .execute(
+              "INSERT INTO messages
+                 (conversation_id, client_message_id, sort_group, sort_value, is_hidden, in_channel, record,
+                  is_feed_row)
+               VALUES (?1, ?2, ?3, ?4, 0, 0, ?5, 1)",
+              params![
+                row.conversation_id.snowflake().get(),
+                row.client_message_id.as_bytes().as_slice(),
+                sort_group,
+                sort_value,
+                serde_json::to_vec(row).unwrap(),
+              ],
+            )
+            .unwrap();
+        }
+      }
+      let store = SqlCipherStore::open(&path, &StaticKeySource::new(key)).unwrap();
+      let version: i64 = store
+        .lock()
+        .connection
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+      assert_eq!(version, SCHEMA_VERSION);
+      assert_eq!(store.next_unclassified().unwrap(), None, "no rules yet");
+      let rules = keyword("5", 1);
+      store.set_row_classifier(rules.clone()).unwrap();
+      let read = UnreadStart::After(id(102));
+      let expected = UnreadTally { rows: 4, mentions: 1 };
+      assert_eq!(
+        store.unread_tally(conversation, read, rules.as_ref()).unwrap(),
+        expected
+      );
+
+      assert_eq!(store.next_unclassified().unwrap(), Some(conversation));
+      classify_all(&store, conversation, read);
+      assert_eq!(store.next_unclassified().unwrap(), None);
+      let before = decoded_rows();
+      assert_eq!(
+        store.unread_tally(conversation, read, rules.as_ref()).unwrap(),
+        expected
+      );
+      assert_eq!(
+        store.first_unread(conversation, read, rules.as_ref()).unwrap(),
+        Some(rows[2].order())
+      );
+      assert_eq!(decoded_rows() - before, 0, "counted from the index");
+      assert_eq!(
+        store.flags_of(conversation, rows[0].client_message_id).1,
+        0,
+        "before the read"
+      );
+      assert_eq!(
+        store.flags_of(conversation, rows[4].client_message_id),
+        (
+          RowFlags {
+            counts: true,
+            mentions_me: true
+          },
+          1
+        )
+      );
+      drop(store);
+      std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    /// §4.7: other rules stop the flags counting; the conversation is decoded until decided again.
+    #[test]
+    fn other_rules_decide_the_rows_again() {
+      let store = store();
+      let conversation = id(7);
+      for at in 1..=4u8 {
+        store
+          .upsert_message(&message(conversation, at, Some(100 + i64::from(at)), None, 0))
+          .unwrap();
+      }
+      let first = keyword("3", 1);
+      store.set_row_classifier(first.clone()).unwrap();
+      classify_all(&store, conversation, UnreadStart::Everything);
+      let second = keyword("4", 2);
+      store.set_row_classifier(second.clone()).unwrap();
+      assert_eq!(store.next_unclassified().unwrap(), Some(conversation));
+      let before = decoded_rows();
+      let expected = UnreadTally { rows: 4, mentions: 1 };
+      assert_eq!(
+        store
+          .unread_tally(conversation, UnreadStart::Everything, second.as_ref())
+          .unwrap(),
+        expected
+      );
+      assert_eq!(decoded_rows() - before, 4, "decoded while undecided");
+      classify_all(&store, conversation, UnreadStart::Everything);
+      let before = decoded_rows();
+      assert_eq!(
+        store
+          .unread_tally(conversation, UnreadStart::Everything, second.as_ref())
+          .unwrap(),
+        expected
+      );
+      assert_eq!(decoded_rows() - before, 0);
+      assert_eq!(
+        store
+          .flags_of(conversation, ClientMessageId::from_bytes([4; 16]))
+          .1,
+        2
+      );
+    }
+
+    /// Rows written by the current rules are decided already: the job reads their keys only.
+    #[test]
+    fn rows_written_under_the_rules_need_no_decoding() {
+      let store = store();
+      let conversation = id(7);
+      store.set_row_classifier(keyword("2", 1)).unwrap();
+      for at in 1..=4u8 {
+        store
+          .upsert_message(&message(conversation, at, Some(100 + i64::from(at)), None, 0))
+          .unwrap();
+      }
+      let before = decoded_rows();
+      classify_all(&store, conversation, UnreadStart::Everything);
+      assert_eq!(decoded_rows() - before, 0);
+    }
+
+    /// A write that nobody decided (another process without the rules) undoes the conversation's
+    /// decision; so does dropping its history.
+    #[test]
+    fn an_undecided_write_or_a_wipe_forgets_the_decision() {
+      let store = store();
+      let conversation = id(7);
+      store
+        .upsert_message(&message(conversation, 1, Some(101), None, 0))
+        .unwrap();
+      store.set_row_classifier(keyword("1", 1)).unwrap();
+      classify_all(&store, conversation, UnreadStart::Everything);
+      assert_eq!(store.next_unclassified().unwrap(), None);
+
+      let undecided = store_beside(&store);
+      undecided
+        .upsert_message(&message(conversation, 2, Some(102), None, 0))
+        .unwrap();
+      assert_eq!(store.next_unclassified().unwrap(), Some(conversation));
+      classify_all(&store, conversation, UnreadStart::Everything);
+      store.delete_messages(conversation).unwrap();
+      store
+        .upsert_message(&message(conversation, 3, Some(103), None, 0))
+        .unwrap();
+      assert_eq!(store.next_unclassified().unwrap(), Some(conversation));
+    }
+
+    /// A mark before where the flags are decided: the rows between are decoded, the rest counted
+    /// from the index.
+    #[test]
+    fn a_mark_before_the_decided_rows_decodes_only_those_between() {
+      let store = store();
+      let conversation = id(7);
+      for at in 1..=6u8 {
+        store
+          .upsert_message(&message(conversation, at, Some(100 + i64::from(at)), None, 0))
+          .unwrap();
+      }
+      // Written before the rules came: undecided.
+      let rules = keyword("2", 1);
+      store.set_row_classifier(rules.clone()).unwrap();
+      classify_all(&store, conversation, UnreadStart::After(id(104)));
+      let mark = UnreadStart::From(id(102));
+      let before = decoded_rows();
+      assert_eq!(
+        store.unread_tally(conversation, mark, rules.as_ref()).unwrap(),
+        UnreadTally { rows: 5, mentions: 1 }
+      );
+      assert_eq!(decoded_rows() - before, 3, "rows 2, 3 and 4");
+      assert_eq!(
+        store.first_unread(conversation, mark, rules.as_ref()).unwrap(),
+        Some(message(conversation, 2, Some(102), None, 0).order())
+      );
+    }
+
+    /// A second writer (another process) writes a row behind the job's cursor by other rules:
+    /// the conversation is not noted as decided until the job decided that row too.
+    #[test]
+    fn a_row_written_behind_the_cursor_by_other_rules_is_decided_again() {
+      let store = store();
+      let conversation = id(7);
+      for at in 1..=6u8 {
+        store
+          .upsert_message(&message(conversation, at, Some(100 + i64::from(at)), None, 0))
+          .unwrap();
+      }
+      store.set_row_classifier(keyword("2", 1)).unwrap();
+      let ClassifySlice::Continue(after) = store
+        .classify_rows(conversation, UnreadStart::Everything, None, 2)
+        .unwrap()
+      else {
+        panic!("rows wait");
+      };
+      store_beside(&store)
+        .upsert_message(&message(conversation, 1, Some(101), None, 0))
+        .unwrap();
+      let mut maybe_resume = Some(after);
+      while let ClassifySlice::Continue(after) = store
+        .classify_rows(conversation, UnreadStart::Everything, maybe_resume, 2)
+        .unwrap()
+      {
+        maybe_resume = Some(after);
+      }
+      assert_eq!(store.next_unclassified().unwrap(), Some(conversation));
+      classify_all(&store, conversation, UnreadStart::Everything);
+      assert_eq!(store.next_unclassified().unwrap(), None);
+      assert_eq!(
+        store
+          .flags_of(conversation, ClientMessageId::from_bytes([1; 16]))
+          .1,
+        1
+      );
+    }
+
+    /// A record that doesn't decode counts nowhere, before the job reached it and after.
+    #[test]
+    fn an_undecodable_row_counts_the_same_before_and_after_the_job() {
+      let store = store();
+      let conversation = id(7);
+      for at in 1..=3u8 {
+        store
+          .upsert_message(&message(conversation, at, Some(100 + i64::from(at)), None, 0))
+          .unwrap();
+      }
+      store
+        .lock()
+        .connection
+        .execute(
+          "UPDATE messages SET record = x'00ff' WHERE client_message_id = ?1",
+          params![[2u8; 16].as_slice()],
+        )
+        .unwrap();
+      let rules = keyword("3", 1);
+      store.set_row_classifier(rules.clone()).unwrap();
+      let expected = UnreadTally { rows: 2, mentions: 1 };
+      assert_eq!(
+        store
+          .unread_tally(conversation, UnreadStart::Everything, rules.as_ref())
+          .unwrap(),
+        expected
+      );
+      classify_all(&store, conversation, UnreadStart::Everything);
+      assert_eq!(store.next_unclassified().unwrap(), None);
+      assert_eq!(
+        store
+          .unread_tally(conversation, UnreadStart::Everything, rules.as_ref())
+          .unwrap(),
+        expected
+      );
+    }
+
+    #[test]
+    fn a_range_count_reads_only_the_counting_rows_index() {
+      let store = store();
+      let plan: Vec<String> = store
+        .lock()
+        .connection
+        .prepare(
+          "EXPLAIN QUERY PLAN SELECT count(*), coalesce(sum(mentions_me), 0) FROM messages
+           WHERE conversation_id = 1 AND counts = 1 AND sort_group = 0 AND sort_value >= 5",
+        )
+        .unwrap()
+        .query_map([], |row| row.get(3))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+      assert!(
+        plan
+          .iter()
+          .any(|step| step.contains("COVERING INDEX messages_counting")),
+        "{plan:?}"
+      );
+    }
+
+    impl RowClassifier for Keyword {
+      fn revision(&self) -> RulesRevision {
+        RulesRevision::from_hash(u64::try_from(self.revision).unwrap() << 1)
+      }
+
+      fn flags(&self, message: &StoredMessage) -> RowFlags {
+        match &message.content {
+          MessageContent::Text { body, .. } => RowFlags {
+            counts: true,
+            mentions_me: body.contains(self.word),
+          },
+          _ => RowFlags::default(),
+        }
+      }
+    }
+
+    fn keyword(word: &'static str, revision: i64) -> Arc<Keyword> {
+      Arc::new(Keyword { word, revision })
+    }
+
+    fn classify_all(store: &SqlCipherStore, conversation: ConversationId, start: UnreadStart) {
+      let mut maybe_resume = None;
+      while let ClassifySlice::Continue(after) =
+        store.classify_rows(conversation, start, maybe_resume, 2).unwrap()
+      {
+        maybe_resume = Some(after);
+      }
+    }
+
+    fn store() -> SqlCipherStore {
+      SqlCipherStore::open_in_memory(&StaticKeySource::new(SymmetricKey::generate(&mut OsRng))).unwrap()
+    }
+
+    /// The same database without the rules: another process. In memory, one connection is
+    /// all there is, so the rules are taken off for a write and given back.
+    fn store_beside(store: &SqlCipherStore) -> Beside<'_> {
+      Beside(store)
+    }
+
+    struct Beside<'a>(&'a SqlCipherStore);
+
+    impl Beside<'_> {
+      fn upsert_message(&self, message: &StoredMessage) -> Result<(), StoreError> {
+        let maybe_rules = self.0.maybe_classifier.write().unwrap().take();
+        let result = self.0.upsert_message(message);
+        *self.0.maybe_classifier.write().unwrap() = maybe_rules;
+        result
+      }
     }
   }
 

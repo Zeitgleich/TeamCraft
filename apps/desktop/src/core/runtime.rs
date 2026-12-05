@@ -1260,6 +1260,13 @@ impl Core {
             break;
           }
         },
+        // The unread counts' row flags after an upgrade or a change of the mention rules
+        // (docs/unread-model.md §4.7): a slice of at most 40 ms per turn while rows wait.
+        () = std::future::ready(()), if self.client.is_some() && self.upkeep.is_row_flags_backlog() => {
+          if let Some(client) = self.client.as_ref() {
+            self.upkeep.classify_rows(client);
+          }
+        },
         // A data export (issue #211): one bounded step per turn, like a page of history. A step that
         // waits for the network comes due again with the flush tick.
         () = std::future::ready(()), if self.is_export_due() => {
