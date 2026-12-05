@@ -106,7 +106,8 @@ fun AgendaList(
   onLater: () -> Unit,
 ) {
   val byDay = remember(range, zone) {
-    range?.occurrences.orEmpty().filterNot { it.isCancelled }.groupBy { dayOf(it, zone) }.toSortedMap()
+    range?.occurrences.orEmpty().filterNot { it.isCancelled }.distinctBy(::occurrenceKey)
+      .groupBy { dayOf(it, zone) }.toSortedMap()
   }
   LazyColumn(Modifier.fillMaxSize(), contentPadding = contentPadding) {
     if (range != null && byDay.isEmpty()) {
@@ -114,7 +115,7 @@ fun AgendaList(
     }
     byDay.forEach { (day, occurrences) ->
       item(key = "day-$day") { DayHeading(day) }
-      items(occurrences, key = { "${it.entry.calendarId}/${it.entry.eventId}/${it.entry.maybeRecurrenceKey}" }) { occurrence ->
+      items(occurrences, key = ::occurrenceKey) { occurrence ->
         OccurrenceRow(occurrence, calendars, defaultName, zone, actions)
       }
     }
@@ -142,7 +143,7 @@ fun TasksList(
     groups?.forEach { (label, tasks) ->
       if (tasks.isNotEmpty()) {
         item(key = "group-$label") { SectionHeading(stringResource(label)) }
-        items(tasks, key = { "${it.entry.calendarId}/${it.entry.eventId}/${it.entry.maybeRecurrenceKey}" }) { task ->
+        items(tasks, key = ::occurrenceKey) { task ->
           OccurrenceRow(task, calendars, defaultName, zone, actions)
         }
       }
@@ -152,7 +153,7 @@ fun TasksList(
 
 /** The groups of the Tasks list, each soonest first; done ones last. */
 fun taskGroups(tasks: List<Occurrence>, today: LocalDate, zone: ZoneId): List<Pair<Int, List<Occurrence>>> {
-  val (done, open) = tasks.partition { it.isDone }
+  val (done, open) = tasks.distinctBy(::occurrenceKey).partition { it.isDone }
   val (dated, undated) = open.partition { it.startsAtMs != 0L }
   val sorted = dated.sortedBy { it.startsAtMs }
   return listOf(
@@ -163,6 +164,14 @@ fun taskGroups(tasks: List<Occurrence>, today: LocalDate, zone: ZoneId): List<Pa
     R.string.calendar_tasks_done to done.sortedByDescending { it.startsAtMs },
   )
 }
+
+/**
+ * A lazy list key for an occurrence. The entry alone isn't unique: the occurrences of a series
+ * share it (only a changed occurrence has a recurrence key), so the start is part of it. A
+ * LazyColumn throws on a key it has seen, so the lists also drop exact repeats by this key.
+ */
+fun occurrenceKey(occurrence: Occurrence): String =
+  "${occurrence.entry.calendarId}/${occurrence.entry.eventId}/${occurrence.entry.maybeRecurrenceKey}/${occurrence.startsAtMs}"
 
 /** The day an occurrence starts on, as the viewer sees it; all-day ones by their date. */
 fun dayOf(occurrence: Occurrence, zone: ZoneId): LocalDate =

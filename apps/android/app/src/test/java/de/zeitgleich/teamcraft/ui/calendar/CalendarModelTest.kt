@@ -7,6 +7,7 @@ import de.zeitgleich.teamcraft.core.EntryDraft
 import de.zeitgleich.teamcraft.core.EntryRef
 import de.zeitgleich.teamcraft.core.Occurrence
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 import java.time.DayOfWeek
@@ -57,6 +58,16 @@ class CalendarModelTest {
     assertEquals(listOf("c"), groups.getValue(R.string.calendar_tasks_upcoming).map { it.title })
     assertEquals(listOf("d"), groups.getValue(R.string.calendar_tasks_no_date).map { it.title })
     assertEquals(listOf("e"), groups.getValue(R.string.calendar_tasks_done).map { it.title })
+  }
+
+  @Test
+  fun aSeriesOccurrencesGetDistinctKeysAndRepeatsAreDropped() {
+    val first = task("a", dayMs(today))
+    val second = task("a", dayMs(today.plusDays(1)))
+    assertNotEquals(occurrenceKey(first), occurrenceKey(second))
+    val groups = taskGroups(listOf(first, first, second), today, zone).toMap()
+    assertEquals(1, groups.getValue(R.string.calendar_tasks_today).size)
+    assertEquals(1, groups.getValue(R.string.calendar_tasks_upcoming).size)
   }
 
   @Test
