@@ -24,6 +24,7 @@ use teamcraft_proto::{
 use super::Client;
 use crate::api::ServerApi;
 use crate::error::CoreError;
+use crate::read_position;
 use crate::records;
 use crate::store::{
   self, ChangeActor, ConversationEvent, LocalStore, MessageContent, MessageFilter, ServerChange,
@@ -126,18 +127,24 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       // Nothing to compare with (a conversation new to this device): nothing it saw change.
       None => Vec::new(),
     };
-    if events.is_empty() {
-      return records::put_json(&self.store, Table::Conversations, &key, after);
-    }
-    let lines = self.change_lines(after.id, events, observed)?;
+    let lines = if events.is_empty() {
+      Vec::new()
+    } else {
+      self.change_lines(after.id, events, observed)?
+    };
     store::write_group(&self.store, || -> Result<(), CoreError> {
       records::put_json(&self.store, Table::Conversations, &key, after)?;
+      // The record keeps no read position this device reads: the server's joins the register by
+      // `max`, so an older record never moves a read back (docs/unread-model.md §4.3).
+      read_position::merge_server(&self.store, after)?;
       for line in &lines {
         self.store.upsert_message(line)?;
       }
       Ok(())
     })?;
-    tracing::info!(conversation_id = %after.id, lines = lines.len(), "the server reports changes to the channel");
+    if !lines.is_empty() {
+      tracing::info!(conversation_id = %after.id, lines = lines.len(), "the server reports changes to the channel");
+    }
     Ok(())
   }
 

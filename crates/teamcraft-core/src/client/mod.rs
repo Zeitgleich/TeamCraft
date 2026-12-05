@@ -896,6 +896,14 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         records::put_json(&store, Table::Account, MAX_UPLOAD_KEY, &settings.max_upload_bytes)?;
       }
     }
+    // A store from before the read position had its own record (docs/unread-model.md §5 step 2):
+    // the app fills it, not a process that must not write when it opens (#1198).
+    if !settings.leaves_mls_upkeep_to_app
+      && let Err(error) = crate::read_position::fill_once(&store)
+    {
+      // Nothing is lost: the stored records stay, and the next start tries again.
+      tracing::warn!(%error, "could not move the read positions to their own records");
+    }
     let sync = records::load_sync_state(&store)?;
     let maybe_preview_fetcher = previews::default_fetcher(&settings.link_previews);
     let mut client = Self {

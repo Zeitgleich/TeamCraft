@@ -31,7 +31,7 @@ static LAST_NUMBER: AtomicU64 = AtomicU64::new(0);
 /// one conversation's screen shows (catch-up marks, reactions, older history and its holes, drafts,
 /// bookmarks, the shared page) or what only that conversation's sync reads. Any other record of
 /// these tables is shared.
-const CONVERSATION_RECORD_PREFIXES: [&str; 23] = [
+const CONVERSATION_RECORD_PREFIXES: [&str; 22] = [
   "catching_up/",
   "my_reactions/",
   "early_reactions/",
@@ -39,7 +39,6 @@ const CONVERSATION_RECORD_PREFIXES: [&str; 23] = [
   "history_gaps/",
   "history/",
   "history-jump/",
-  "lines_read/",
   "key_wait/",
   "live_head/",
   "newest-control/",
@@ -212,6 +211,7 @@ pub(crate) fn view_scope(table: Table, key: &str) -> ViewScope {
     | Table::PendingPreviews
     | Table::RemovedSenders
     | Table::BallotBoxes
+    | Table::ReadStates
     | Table::Undecrypted => leading_conversation(key),
     Table::SyncState if UNSEEN_SYNC_RECORDS.contains(&key) => ViewScope::Unseen,
     // The server's unread counts of every conversation, amended with each message: only the

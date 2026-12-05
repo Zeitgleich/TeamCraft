@@ -338,6 +338,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     let id = conversation.id;
     self.pin_if_direct(&conversation)?;
     records::put_json(&self.store, Table::Conversations, &id.to_string(), &conversation)?;
+    crate::read_position::merge_server(&self.store, &conversation)?;
     let maybe_setup = records::get_json::<DmSetupRecord>(&self.store, Table::SyncState, &dm_setup_key(id))?;
     if self.has_group(id)? && maybe_setup.is_none() {
       return Ok(id);
@@ -466,6 +467,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     }
     self.pin_if_direct(&conversation)?;
     records::put_json(&self.store, Table::Conversations, &id.to_string(), &conversation)?;
+    crate::read_position::merge_server(&self.store, &conversation)?;
     if !self.has_group(id)? && !had_setup && self.server_has_group_info(id).await? {
       // Founded already (by this user's other device): this device joins it, never founds.
       self.store.delete(Table::SyncState, &dm_setup_key(id))?;
@@ -950,6 +952,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
           Ok(response) => {
             self.pin_if_direct(&response)?;
             records::put_json(&self.store, Table::Conversations, &id.to_string(), &response)?;
+            crate::read_position::merge_server(&self.store, &response)?;
             (response.maybe_my_membership.is_some(), response.kind)
           },
           Err(error) if error.is_not_found() || error.is_forbidden() => (false, ConversationKind::Dm),

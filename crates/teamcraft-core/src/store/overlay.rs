@@ -13,7 +13,8 @@ use teamcraft_proto::{ClientMessageId, ConversationId, MessageId};
 use zeroize::Zeroize as _;
 
 use super::{
-  FeedVersion, LocalStore, MessageEdge, MessageFilter, StoreError, StoredMessage, Table, WriteTally,
+  FeedVersion, LocalStore, MessageEdge, MessageFilter, ReadThrough, StoreError, StoredMessage, Table,
+  WriteTally,
 };
 
 /// What one key-value entry costs besides its key and value (map node, allocator).
@@ -255,6 +256,14 @@ impl<S: LocalStore> LocalStore for OverlayStore<S> {
       MessageEdge::Oldest => server_ids.min(),
       MessageEdge::Newest => server_ids.max(),
     })
+  }
+
+  fn read_through(&self, conversation: ConversationId) -> Result<ReadThrough, StoreError> {
+    // As `edge_server_id`: the base's index while the overlay holds nothing of the conversation.
+    if !Self::touches(&self.lock(), conversation) {
+      return self.base.read_through(conversation);
+    }
+    Ok(ReadThrough::of(&self.messages(conversation, MessageFilter::All)?))
   }
 
   fn feed_version(&self, conversation: ConversationId) -> Result<Option<FeedVersion>, StoreError> {

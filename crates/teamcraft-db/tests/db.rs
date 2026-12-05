@@ -645,6 +645,103 @@ async fn sending_the_same_client_message_id_twice_stores_one_message() {
   test_db.drop_database().await;
 }
 
+#[tokio::test]
+async fn a_member_starts_reading_at_the_newest_message_when_joining() {
+  let Some(test_db) = TestDatabase::create().await else {
+    return;
+  };
+  let db = &test_db.db;
+  let ids = SnowflakeGenerator::new(1).unwrap();
+  let alice = db
+    .upsert_oidc_user(&identity("a", "Alice"), ids.next_id().unwrap())
+    .await
+    .unwrap()
+    .id;
+  let bob = db
+    .upsert_oidc_user(&identity("b", "Bob"), ids.next_id().unwrap())
+    .await
+    .unwrap()
+    .id;
+  let space: SpaceId = ids.next_id().unwrap();
+  db.create_space(&NewSpace {
+    id: space,
+    name: "S",
+    maybe_icon: None,
+    maybe_color: None,
+    maybe_description: None,
+    join_policy: JoinPolicy::Open,
+    creator: alice,
+    maybe_idempotency_key: None,
+  })
+  .await
+  .unwrap();
+  let channel: ConversationId = ids.next_id().unwrap();
+  db.create_channel(
+    &NewConversation {
+      id: channel,
+      maybe_space: Some(space),
+      kind: ConversationKind::Channel,
+      maybe_name: Some("general"),
+      maybe_topic: None,
+      maybe_description: None,
+      visibility: ConversationVisibility::Public,
+      history_policy: HistoryPolicy::Full,
+      maybe_category: None,
+      maybe_participants_key: None,
+      is_integration: false,
+    },
+    alice,
+    RoleLogFounding::Open,
+    None,
+  )
+  .await
+  .unwrap();
+  let read_position = |user: UserId| async move {
+    db.get_conversation(channel, user)
+      .await
+      .unwrap()
+      .and_then(|view| view.maybe_membership)
+      .and_then(|membership| membership.maybe_last_read_message_id)
+  };
+  // Nothing to read yet: the founder's position stays empty.
+  assert_eq!(read_position(alice).await, None);
+  let device: DeviceId = ids.next_id().unwrap();
+  sqlx::query("INSERT INTO devices (id, user_id, name, public_key, cross_signature) VALUES ($1, $2, 'd', '\\x00', '\\x00')")
+    .bind(device.snowflake().get())
+    .bind(alice.snowflake().get())
+    .execute(&test_db.pool)
+    .await
+    .unwrap();
+  let mut newest = None;
+  for byte in [1, 2] {
+    let id: MessageId = ids.next_id().unwrap();
+    db.store_message(&NewMessage {
+      id,
+      client_message_id: ClientMessageId::from_bytes([byte; 16]),
+      conversation_id: channel,
+      sender_user_id: alice,
+      sender_device_id: device,
+      maybe_thread_id: None,
+      mentioned_user_ids: &[],
+      is_urgent: false,
+      content_key_id: b"k",
+      ciphertext: b"opaque",
+    })
+    .await
+    .unwrap();
+    newest = Some(id);
+  }
+
+  // The shared history before the join is read: Bob's unread starts at what comes after it.
+  assert!(
+    db.add_conversation_member(channel, bob, teamcraft_proto::ChannelRole::Member)
+      .await
+      .unwrap()
+  );
+  assert_eq!(read_position(bob).await, newest);
+  test_db.drop_database().await;
+}
+
 mod health_alerts {
   use teamcraft_db::{
     HealthNoticeChannel, HealthNoticeKind, HealthStateChanges, HealthStateRetention, StoredHealthAlert,

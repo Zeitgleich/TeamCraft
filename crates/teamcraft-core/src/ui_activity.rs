@@ -46,11 +46,7 @@ impl<S: LocalStore> CoreChatBackend<S> {
         .or_default()
         .insert(thread.thread_id, thread.unread_count);
     }
-    let responses: HashMap<_, _> = self
-      .conversations_raw()
-      .into_iter()
-      .map(|response| (response.id, response))
-      .collect();
+    let read_states = self.read(crate::read_position::all(self.store_ref()));
     let ids = self.conversation_ids();
     let maybe_importer = self.importer();
     let mut cache = self.activity.borrow_mut();
@@ -58,10 +54,9 @@ impl<S: LocalStore> CoreChatBackend<S> {
     let mut items = Vec::new();
     for conversation in ids {
       let reads = ConversationReads {
-        maybe_last_read: responses
+        maybe_last_read: read_states
           .get(&conversation)
-          .and_then(|response| response.maybe_my_membership.as_ref())
-          .and_then(|membership| membership.maybe_last_read_message_id),
+          .and_then(crate::read_position::ReadState::effective),
         is_caught_up: unread.as_ref().is_some_and(|unread| {
           unread
             .conversations

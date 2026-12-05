@@ -1136,8 +1136,7 @@ mod tests {
   use teamcraft_client_api::backend::ChatBackend;
   use teamcraft_crypto::secret::SymmetricKey;
   use teamcraft_proto::{
-    ChannelRole, ClientMessageId, ConversationResponse, ConversationVisibility, HistoryPolicy, MyMembership,
-    NotificationLevel, UserKind, UserSummary,
+    ClientMessageId, ConversationResponse, ConversationVisibility, HistoryPolicy, UserKind, UserSummary,
   };
 
   use super::*;
@@ -2446,11 +2445,15 @@ mod tests {
       }
     }
 
+    /// Sets the register as the server's word, also backwards (another account's view of it).
     fn set_last_read(&mut self, maybe_n: Option<i64>) {
-      self.response.maybe_my_membership = Some(MyMembership {
-        maybe_last_read_message_id: maybe_n.map(server_id),
-        ..membership()
-      });
+      let read = crate::read_position::ReadState {
+        maybe_server: maybe_n.map(server_id),
+        ..Default::default()
+      };
+      let key = conversation().to_string();
+      crate::records::put_json(&*self.store, Table::ReadStates, &key, &read).unwrap();
+      crate::records::put_json(&*self.mirror_store, Table::ReadStates, &key, &read).unwrap();
     }
 
     fn set_mark(&mut self, maybe_n: Option<i64>) {
@@ -2619,15 +2622,6 @@ mod tests {
       participants: Vec::new(),
       maybe_image: None,
     }
-  }
-
-  fn membership() -> MyMembership {
-    serde_json::from_value(serde_json::json!({
-      "role": ChannelRole::Member,
-      "notification_level": NotificationLevel::All,
-      "is_favorite": false,
-    }))
-    .unwrap()
   }
 
   fn me() -> UserSummary {

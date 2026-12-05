@@ -604,16 +604,14 @@ fn mentions_this_user(store: &impl LocalStore, content: &ShownContent) -> Option
 
 /// Whether the read position this device knows has passed this wake-up's message: read elsewhere
 /// before its notification got its text. Top-level messages only: a thread's read position is not
-/// in the conversation's record, and a `dismiss` still takes such a line away.
+/// in the conversation's register, and a `dismiss` still takes such a line away.
 pub fn is_read(store: &impl LocalStore, wake_up: &PushWakeUp) -> bool {
   let (Some(message), None) = (wake_up.maybe_message_id, wake_up.maybe_thread_id) else {
     return false;
   };
-  records::get_json::<ConversationResponse>(store, Table::Conversations, &wake_up.conversation_id.to_string())
+  crate::read_position::read_state(store, wake_up.conversation_id)
     .ok()
-    .flatten()
-    .and_then(|conversation| conversation.maybe_my_membership)
-    .and_then(|membership| membership.maybe_last_read_message_id)
+    .and_then(|read| read.effective())
     .is_some_and(|last_read| last_read >= message)
 }
 

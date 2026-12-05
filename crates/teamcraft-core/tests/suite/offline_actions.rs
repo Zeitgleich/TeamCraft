@@ -14,7 +14,8 @@ use teamcraft_core::client::{PendingAction, PendingActionSettings};
 use teamcraft_core::clock::ManualClock;
 use teamcraft_core::retry::JitterMode;
 use teamcraft_core::store::{LocalStore, MessageFilter, Table};
-use teamcraft_core::{Client, ClientSettings, GatewayOutcome, read_state, upkeep};
+use teamcraft_core::ui_backend::CoreCommand;
+use teamcraft_core::{Client, ClientSettings, GatewayOutcome, read_position, read_state, upkeep};
 use teamcraft_proto::{ConversationId, Id, MessageId, Snowflake};
 
 const START_MS: i64 = 1_800_000_000_000;
@@ -51,6 +52,72 @@ mod queue {
     // Later flushes find nothing to send: it was applied exactly once.
     upkeep::flush(&mut restarted).await;
     assert_eq!(server.read_position_writes(), 1);
+  }
+
+  /// docs/unread-model.md §2.3: a sync that brings the server's record while this device's read
+  /// still waits to be sent no longer moves the read back, also not across a restart.
+  #[tokio::test]
+  async fn a_read_waiting_to_be_sent_stays_through_a_sync_and_a_restart() {
+    let (server, _alice, mut bob, channel) = channel_with_messages(2).await;
+    let latest = latest_server_id(&bob, channel);
+    let me = bob.client.user_id();
+
+    server.fail_read_positions(channel, true);
+    bob
+      .client
+      .run_ui_command(CoreCommand::MarkRead {
+        conversation: channel,
+      })
+      .await
+      .unwrap();
+    assert_eq!(bob.client.pending_action_count().unwrap(), 1);
+    let read_here = || {
+      read_position::read_state(&bob.store, channel)
+        .unwrap()
+        .effective()
+    };
+    assert_eq!(read_here(), Some(latest));
+
+    // The server's record, without the position yet, comes in with a full sync.
+    bob.client.full_sync().await.unwrap();
+    assert_eq!(server.read_position(channel, me), None);
+    assert_eq!(read_here(), Some(latest));
+
+    // The app is killed and started again before the position went out.
+    drop(bob.client);
+    let mut restarted = Client::open(bob.api.clone(), bob.store.clone(), clock(), settings())
+      .unwrap()
+      .unwrap();
+    assert_eq!(read_here(), Some(latest));
+    restarted.full_sync().await.unwrap();
+    assert_eq!(server.read_position(channel, me), None);
+    assert_eq!(read_here(), Some(latest));
+    assert_eq!(
+      restarted.pending_action_count().unwrap(),
+      1,
+      "still waiting to be sent"
+    );
+  }
+
+  /// Reading up to a message (the activity's "mark read") moves the position here at once, forward
+  /// only, before the server has it.
+  #[tokio::test]
+  async fn reading_up_to_a_message_moves_the_position_before_the_round_trip() {
+    let (server, _alice, mut bob, channel) = channel_with_messages(3).await;
+    let ids = server_ids(&bob, channel);
+    server.set_offline(bob.client.user_id(), true);
+    for (message, expected) in [(ids[1], ids[1]), (ids[0], ids[1]), (ids[2], ids[2])] {
+      bob
+        .client
+        .run_ui_command(CoreCommand::MarkReadThrough {
+          conversation: channel,
+          message,
+        })
+        .await
+        .unwrap();
+      let read = read_position::read_state(&bob.store, channel).unwrap();
+      assert_eq!(read.effective(), Some(expected));
+    }
   }
 
   #[tokio::test]

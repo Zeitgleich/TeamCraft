@@ -58,7 +58,7 @@ use super::sealed_index::{self, Direction};
 use super::word_filter::{WordFilter, WordProbe};
 use super::{
   Attached, AttachedRange, FeedChange, FeedVersion, LocalStore, MessageEdge, MessageFilter, MessageOrder,
-  MessageSlot, StoreError, StoredMessage, Table, UserLink, WriteTally,
+  MessageSlot, ReadThrough, StoreError, StoredMessage, Table, UserLink, WriteTally,
 };
 use crate::push_preview::ShownMessage;
 use crate::timing::Mark;
@@ -1918,6 +1918,37 @@ impl<B: RecordBackend> LocalStore for SealedStore<B> {
           .filter(|message| message.maybe_unreadable.is_none())
           .find_map(|message| message.maybe_server_id),
       )
+    })
+  }
+
+  /// Walks the message index from the newest entry and reads no record: an entry carries its
+  /// server ID, and one of the server's order without it is a line this device derived.
+  fn read_through(&self, conversation: ConversationId) -> Result<ReadThrough, StoreError> {
+    self.reading(|state| {
+      let mut through = ReadThrough::default();
+      self.index_keys(
+        state,
+        conversation,
+        Bound::Unbounded,
+        Direction::Backward,
+        &mut |key, entry| {
+          // Pending messages sort after the server's and have no place yet.
+          if key.0 != 0 {
+            return Some(false);
+          }
+          if let Some(server_id) = entry.server_id() {
+            through.maybe_server_id = Some(server_id);
+            return None;
+          }
+          if through.maybe_line.is_none() {
+            through.maybe_line = teamcraft_proto::Snowflake::new(key.1)
+              .ok()
+              .map(<MessageId as teamcraft_proto::Id>::from_snowflake);
+          }
+          Some(false)
+        },
+      )?;
+      Ok(through)
     })
   }
 

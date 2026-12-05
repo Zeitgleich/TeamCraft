@@ -38,6 +38,21 @@ raise the server's count too, so a reaction to a message on screen is read at on
 Moving the read position also sends the DM read receipt (subject to the read-receipt setting), so a
 DM shows as read as soon as the recipient is at its bottom in a focused, visible window.
 
+A member's read position starts at their join: the server sets it to the conversation's newest
+message when the membership is created (a trigger on `memberships`, so every way of joining gets
+it), so a conversation never read counts nothing from before the join, also where the history is
+shared. Memberships from before this rule got the newest message before their join.
+
+On the device the read position is a register of its own per conversation (`ReadState`,
+[unread-model.md](unread-model.md) §4.3), not a field of the server's conversation record that a
+sync replaces. It keeps the server's position (this account's: the other devices' reads arrive
+here) and this device's, and every count, "new messages" line and activity entry reads the newer of
+the two. Neither moves back: a sync that brings the server's record while this device's position
+still waits in the queue leaves the read where it is, also across a restart. Mark read takes the
+newest row the store holds from its index (no message is read, however long the conversation), or
+the message a notification showed when that is newer (#2079); reading up to a message (the
+activity's "mark read") moves the position at once too, so the badge clears before the round trip.
+
 Clients keep the counts current from gateway events instead of polling `GET /unread` (issue #183):
 
 - A new top-level `message_create` from someone else raises the conversation's unread count by one, and

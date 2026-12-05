@@ -177,6 +177,9 @@ pub enum Table {
   /// (`crate::entry_tally`). Derived: checked against [`LocalStore::feed_version`], so a lost or
   /// stale record only means counting again.
   EntryTallies,
+  /// The read position of each conversation, keyed by conversation (`crate::read_position`,
+  /// docs/unread-model.md §4.3): the server's, this device's and how far its derived lines were read.
+  ReadStates,
   /// The local search index's files in chunks and its manifest (`crate::search_index`, issue #154):
   /// derived from the messages, and built again from them when it is lost.
   SearchIndex,
@@ -782,6 +785,33 @@ pub enum MessageEdge {
   Newest,
 }
 
+/// What marking a conversation read moves to (docs/unread-model.md §4.2, "Read position"):
+/// [`LocalStore::read_through`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReadThrough {
+  /// The newest server ID of any of the conversation's rows: placeholders, reactions, edits and
+  /// votes too, which the server counts (#641 wants a reaction read at once).
+  pub maybe_server_id: Option<MessageId>,
+  /// The newest line this device derived ([`StoredMessage::line_position`]) after that message,
+  /// if any: the server's position names messages only, and covers every line before it.
+  pub maybe_line: Option<MessageId>,
+}
+
+impl ReadThrough {
+  /// From `messages`, all of one conversation, in any order (the stores without an index).
+  pub(crate) fn of<'a>(messages: impl IntoIterator<Item = &'a StoredMessage>) -> Self {
+    let (mut maybe_server_id, mut maybe_line) = (None, None);
+    for message in messages {
+      maybe_server_id = maybe_server_id.max(message.maybe_server_id);
+      maybe_line = maybe_line.max(message.line_position());
+    }
+    Self {
+      maybe_server_id,
+      maybe_line: maybe_line.filter(|line| maybe_server_id.is_none_or(|newest| *line > newest)),
+    }
+  }
+}
+
 /// A message's place in its conversation's display order ([`StoredMessage::sort_key`]), ties
 /// broken by client message ID: what the feed reads count positions in ([`LocalStore::feed_rows`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -1126,6 +1156,13 @@ pub trait LocalStore {
       MessageEdge::Oldest => server_ids.min(),
       MessageEdge::Newest => server_ids.max(),
     })
+  }
+  /// What marking `conversation` read moves to ([`ReadThrough`]). Asked by every "mark read", so a
+  /// store with an index walks it from the newest row and decrypts no message; the default scans.
+  fn read_through(&self, conversation: ConversationId) -> Result<ReadThrough, StoreError> {
+    let mut through = ReadThrough::default();
+    self.with_all_messages(conversation, &mut |messages| through = ReadThrough::of(messages))?;
+    Ok(through)
   }
   /// Up to `limit` listed server messages with an attachment of `kind`, in the `range`, nearest to
   /// its start first. The image viewer pages through a conversation's media with it, the Files
@@ -1622,6 +1659,10 @@ macro_rules! forward_local_store {
         edge: MessageEdge,
       ) -> Result<Option<MessageId>, StoreError> {
         (**self).edge_server_id(conversation, edge)
+      }
+
+      fn read_through(&self, conversation: ConversationId) -> Result<ReadThrough, StoreError> {
+        (**self).read_through(conversation)
       }
 
       fn messages(
@@ -2139,7 +2180,7 @@ pub fn pick_attached(
 
 impl Table {
   /// Every table; a new variant goes here too (stores that load by name skip unknown tables).
-  pub const ALL: [Self; 43] = [
+  pub const ALL: [Self; 44] = [
     Self::Account,
     Self::Spaces,
     Self::Conversations,
@@ -2177,6 +2218,7 @@ impl Table {
     Self::AnnouncedPresence,
     Self::Downloads,
     Self::EntryTallies,
+    Self::ReadStates,
     Self::SearchIndex,
     Self::SearchQueue,
     Self::BallotBoxes,
@@ -2230,6 +2272,7 @@ impl Table {
       Self::AnnouncedPresence => "announced_presence",
       Self::Downloads => "downloads",
       Self::EntryTallies => "entry_tallies",
+      Self::ReadStates => "read_states",
       Self::SearchIndex => "search_index",
       Self::SearchQueue => "search_queue",
       Self::BallotBoxes => "ballot_boxes",
@@ -2482,6 +2525,7 @@ pub(crate) mod tests {
     admin_joins_show_only_as_lines_from_commits(store);
     server_changes_show_only_as_lines(store);
     edge_server_ids_skip_lines_pending_messages_and_placeholders(store);
+    read_through_names_the_newest_row_and_the_lines_after_it(store);
     prefixes_list_only_their_keys(store);
     a_place_holds_its_message_and_lines_and_pending_ones_their_own(store);
     feed_reads_follow_every_write(store);
@@ -2983,6 +3027,64 @@ pub(crate) mod tests {
       store.delete(Table::Undecrypted, key).unwrap();
     }
     store.delete(Table::ReadReceipts, "7/c").unwrap();
+  }
+
+  /// docs/unread-model.md §5 step 2: mark read moves to the newest row the server stored,
+  /// placeholders and reactions included (the server counts them), and to the lines after it.
+  fn read_through_names_the_newest_row_and_the_lines_after_it(store: &impl LocalStore) {
+    let conversation = id(43);
+    assert_eq!(store.read_through(conversation).unwrap(), ReadThrough::default());
+    let line_at = |client: u8, at: i64| {
+      let mut line = message(conversation, client, None, None, 0);
+      line.content = MessageContent::Event {
+        event: ConversationEvent::Archived,
+      };
+      line.maybe_server_change = Some(ServerChange {
+        at: id(at),
+        seen_after: id(at),
+        seen_until: id(at),
+        actor: ChangeActor::Nobody,
+      });
+      line
+    };
+    let mut placeholder = message(conversation, 3, Some(300), None, 3_000);
+    placeholder.content = MessageContent::Unknown;
+    placeholder.maybe_unreadable = Some(Unreadable::Waiting { since_ms: 0 });
+    let mut reaction = message(conversation, 4, Some(400), None, 4_000);
+    reaction.content = MessageContent::Reaction {
+      target: ClientMessageId::from_bytes([1; 16]),
+      emoji: "+1".into(),
+      is_added: true,
+      maybe_custom: None,
+    };
+    for stored in [
+      &message(conversation, 1, Some(100), None, 1_000),
+      &line_at(2, 150),
+      &placeholder,
+      &message(conversation, 9, None, None, 9_000),
+    ] {
+      store.upsert_message(stored).unwrap();
+    }
+    // A line before the newest message is covered by the position; pending ones have no place.
+    assert_eq!(
+      store.read_through(conversation).unwrap(),
+      ReadThrough {
+        maybe_server_id: Some(id(300)),
+        maybe_line: None,
+      }
+    );
+    for stored in [&line_at(5, 350), &reaction, &line_at(6, 500), &line_at(7, 450)] {
+      store.upsert_message(stored).unwrap();
+    }
+    assert_eq!(
+      store.read_through(conversation).unwrap(),
+      ReadThrough {
+        maybe_server_id: Some(id(400)),
+        maybe_line: Some(id(500)),
+      }
+    );
+    assert_eq!(store.read_through(id(44)).unwrap(), ReadThrough::default());
+    store.delete_messages(conversation).unwrap();
   }
 
   fn edge_server_ids_skip_lines_pending_messages_and_placeholders(store: &impl LocalStore) {

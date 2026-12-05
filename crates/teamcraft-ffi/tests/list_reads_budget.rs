@@ -745,6 +745,8 @@ async fn seed(directory: &std::path::Path) -> UserId {
     }
     write_group(store.as_ref(), || {
       records::put_json(store.as_ref(), Table::Conversations, &conversation.to_string(), &record)?;
+      // The read position lives in its own register (docs/unread-model.md §4.3), as a sync puts it.
+      teamcraft_core::read_position::merge_server(store.as_ref(), &serde_json::from_value(record.clone()).unwrap())?;
       let members: Vec<_> = (0..MEMBERS_PER_CHANNEL)
         .map(|n| serde_json::json!({ "user": people[usize::try_from((index + n) % PEOPLE).unwrap()], "role": "member" }))
         .collect();

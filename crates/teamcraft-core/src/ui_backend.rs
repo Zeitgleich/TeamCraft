@@ -66,6 +66,7 @@ use crate::imported::{Authorship, ImportAdditions, ImportSource, ImportedAuthor,
 use crate::meeting_invitees::InviteeList;
 use crate::notify_rules::{MentionPreferences, load_mention_preferences};
 use crate::people_names::shown_name;
+use crate::read_position::ReadState;
 use crate::records::{self, Draft};
 use crate::store::{
   BookmarkItem, CallLine, CallLineState, ConversationEvent, FeedVersion, LocalStore, MessageContent,
@@ -87,8 +88,6 @@ const COUNT_AHEAD_STARTS: u32 = 3;
 /// How often a stepwise scan of the unread counts begins again when what it read no longer holds
 /// ([`CoreChatBackend::advance_unread_scan`]); after that the count reads the rest in one go.
 const UNREAD_SCAN_STARTS: u32 = 3;
-/// The key prefix of how far a conversation's derived lines were read, in [`Table::SyncState`].
-const LINES_READ_PREFIX: &str = "lines_read/";
 
 /// Requests from the UI that need the server; the sync task drains and runs them.
 #[derive(Clone, Debug, PartialEq)]
@@ -987,14 +986,14 @@ pub(crate) enum EntryDetail {
 }
 
 /// What the entries of a chat list slice read alike, read once for the slice (issue #1819): the
-/// import account, the spaces, and the few conversations with a catch-up mark or lines read. The
-/// last two are a scan of the store's key directory each; asked per conversation they were a
-/// lookup each, and most of them found nothing after several page reads.
+/// import account, the spaces, the few conversations with a catch-up mark, and the read states.
+/// The last two are a scan of the store's key directory each; asked per conversation they were a
+/// lookup each.
 pub(crate) struct PassMemo {
   maybe_importer: Option<UserId>,
   spaces: BTreeMap<SpaceId, SpaceResponse>,
   catching_up: BTreeSet<ConversationId>,
-  lines_read: BTreeMap<ConversationId, MessageId>,
+  read_states: BTreeMap<ConversationId, ReadState>,
 }
 
 /// Puts back the memo that was there before [`CoreChatBackend::with_pass_memo`], also when the run
@@ -1193,7 +1192,7 @@ impl<S: LocalStore> CoreChatBackend<S> {
         .keyed_by_conversation(Table::SyncState, crate::client::CATCHING_UP_PREFIX)
         .into_keys()
         .collect(),
-      lines_read: self.decoded_by_conversation(Table::SyncState, LINES_READ_PREFIX),
+      read_states: self.read(crate::read_position::all(&self.store)),
     }
   }
 
@@ -1206,20 +1205,6 @@ impl<S: LocalStore> CoreChatBackend<S> {
       .collect()
   }
 
-  /// [`Self::keyed_by_conversation`], decoded; a record that doesn't decode is left out, as a
-  /// lookup of it would read nothing.
-  fn decoded_by_conversation<T: serde::de::DeserializeOwned>(
-    &self,
-    table: Table,
-    prefix: &str,
-  ) -> BTreeMap<ConversationId, T> {
-    self
-      .keyed_by_conversation(table, prefix)
-      .into_iter()
-      .filter_map(|(conversation, bytes)| Some((conversation, records::decode(&bytes).ok()?)))
-      .collect()
-  }
-
   /// Whether `conversation` has a catch-up under way.
   fn is_catching_up(&self, conversation: ConversationId) -> bool {
     if let Some(memo) = self.pass_memo.borrow().as_ref() {
@@ -1228,12 +1213,13 @@ impl<S: LocalStore> CoreChatBackend<S> {
     self.read(crate::client::is_catching_up(&self.store, conversation))
   }
 
-  /// How far this device's derived lines of `conversation` count as read ([`note_lines_read`]).
-  fn lines_read(&self, conversation: ConversationId) -> Option<MessageId> {
+  /// The read position of `conversation` ([`crate::read_position`]): the only one any count, line
+  /// or activity entry reads.
+  pub(crate) fn read_state(&self, conversation: ConversationId) -> ReadState {
     if let Some(memo) = self.pass_memo.borrow().as_ref() {
-      return memo.lines_read.get(&conversation).copied();
+      return memo.read_states.get(&conversation).copied().unwrap_or_default();
     }
-    self.read(lines_read_through(&self.store, conversation))
+    self.read(crate::read_position::read_state(&self.store, conversation))
   }
 
   /// A space's record, as stored.
@@ -1318,15 +1304,9 @@ impl<S: LocalStore> CoreChatBackend<S> {
   /// unread mark the user set clears, with the [`ChatBackend::mark_read`] the host runs once the
   /// client is free.
   pub fn show_read_now(&self, conversation: ConversationId) {
-    let cleared = crate::read_state::note_unread(&self.store, conversation, 0, 0).and_then(|()| {
-      let messages = self.store.messages(conversation, MessageFilter::All)?;
-      note_lines_read(&self.store, conversation, &messages)?;
-      match newest_server_id(&messages) {
-        Some(newest) => note_read_position(&self.store, conversation, newest),
-        None => Ok(()),
-      }
-    });
-    self.read(cleared);
+    let cleared = crate::read_state::note_unread(&self.store, conversation, 0, 0)
+      .and_then(|()| crate::read_position::mark_read_here(&self.store, conversation, None));
+    self.read(cleared.map(|_| ()));
   }
 
   pub(crate) fn command(&self, command: CoreCommand) {
@@ -1830,8 +1810,8 @@ impl<S: LocalStore> CoreChatBackend<S> {
     preferences: &MentionPreferences,
     run: impl FnOnce(EntryPass<'_>, Option<TallyInputs>) -> T,
   ) -> T {
-    let maybe_lines_read = self.lines_read(response.id);
-    let is_unread = self.unread_check_given(response, maybe_mark, maybe_lines_read);
+    let read = self.read_state(response.id);
+    let is_unread = self.unread_check_given(maybe_mark, read);
     let maybe_importer = self.importer();
     let rules = MentionRules {
       username: maybe_me
@@ -1858,17 +1838,14 @@ impl<S: LocalStore> CoreChatBackend<S> {
       maybe_hidden_events,
     );
     let maybe_inputs = self.kept_feed_version(response.id).map(|version| {
-      let maybe_last_read = response
-        .maybe_my_membership
-        .as_ref()
-        .and_then(|membership| membership.maybe_last_read_message_id);
+      let maybe_last_read = read.effective();
       TallyInputs {
         version,
         maybe_importer,
         unread_key: entry_tally::unread_key(
           maybe_mark,
           maybe_last_read,
-          maybe_lines_read,
+          read.maybe_lines_read,
           maybe_importer,
           &rules,
         ),
@@ -2243,10 +2220,7 @@ impl<S: LocalStore> CoreChatBackend<S> {
         .into_iter()
         .next();
     }
-    let maybe_last_read = response
-      .maybe_my_membership
-      .as_ref()
-      .and_then(|membership| membership.maybe_last_read_message_id);
+    let maybe_last_read = self.read_state(response.id).effective();
     let is_unread = self.unread_check(response, maybe_mark);
     let hidden_events = || Rc::clone(&self.feed_layout(response.id).hidden);
     let maybe_importer = self.importer();
@@ -2295,21 +2269,18 @@ impl<S: LocalStore> CoreChatBackend<S> {
     response: &ConversationResponse,
     maybe_mark: Option<MessageId>,
   ) -> impl Fn(&StoredMessage) -> bool + use<S> {
-    self.unread_check_given(response, maybe_mark, self.lines_read(response.id))
+    self.unread_check_given(maybe_mark, self.read_state(response.id))
   }
 
-  /// [`Self::unread_check`] with how far the derived lines were read already at hand.
+  /// [`Self::unread_check`] with the conversation's read state at hand.
   fn unread_check_given(
     &self,
-    response: &ConversationResponse,
     maybe_mark: Option<MessageId>,
-    maybe_lines_read: Option<MessageId>,
+    read: ReadState,
   ) -> impl Fn(&StoredMessage) -> bool + use<S> {
     let me = self.me;
-    let maybe_last_read = response
-      .maybe_my_membership
-      .as_ref()
-      .and_then(|membership| membership.maybe_last_read_message_id);
+    let maybe_last_read = read.effective();
+    let maybe_lines_read = read.maybe_lines_read;
     // A line this device derived (from a commit, issue #811, or from the server's record, issue
     // #818) counts like a message at its place: the server's read position covers it once a later
     // message was read; one newer than all of them is read once this device marked the
@@ -5671,72 +5642,6 @@ fn with_imported_reactions(
   reactions
 }
 
-/// The newest of `messages` the server stored (outbox messages have no server ID yet): the read
-/// position that covers everything, reactions included.
-/// The user read `conversation` through `message`: the stored record's read position moves there
-/// now, never back, so the badge goes before the server confirms it, also offline (issue #778).
-/// The server's record replaces it once it has the position this device sent.
-pub(crate) fn note_read_position(
-  store: &impl LocalStore,
-  conversation: ConversationId,
-  message: MessageId,
-) -> Result<(), CoreError> {
-  let key = conversation.to_string();
-  let Some(mut response) = records::get_json::<ConversationResponse>(store, Table::Conversations, &key)?
-  else {
-    return Ok(());
-  };
-  let Some(membership) = response.maybe_my_membership.as_mut() else {
-    return Ok(());
-  };
-  if membership
-    .maybe_last_read_message_id
-    .is_some_and(|read| read >= message)
-  {
-    return Ok(());
-  }
-  membership.maybe_last_read_message_id = Some(message);
-  records::put_json(store, Table::Conversations, &key, &response)
-}
-
-pub(crate) fn newest_server_id(messages: &[StoredMessage]) -> Option<MessageId> {
-  messages
-    .iter()
-    .filter_map(|message| message.maybe_server_id)
-    .max()
-}
-
-/// The place of the newest line this device derived ([`StoredMessage::line_position`]) that the
-/// user read in `conversation` (issues #811, #818). The server's read position names messages
-/// only, so a line newer than all of them is read when the user marks the conversation read on
-/// this device. Kept as the commit's ID before #818: the same time-ordered number.
-fn lines_read_through(
-  store: &impl LocalStore,
-  conversation: ConversationId,
-) -> Result<Option<MessageId>, CoreError> {
-  records::get_json(store, Table::SyncState, &lines_read_key(conversation))
-}
-
-/// The user read `conversation`: its derived lines up to the newest of `messages` count as read
-/// here. Never moves back.
-pub(crate) fn note_lines_read(
-  store: &impl LocalStore,
-  conversation: ConversationId,
-  messages: &[StoredMessage],
-) -> Result<(), CoreError> {
-  let Some(newest) = messages.iter().filter_map(StoredMessage::line_position).max() else {
-    return Ok(());
-  };
-  if lines_read_through(store, conversation)?.is_some_and(|read| read >= newest) {
-    return Ok(());
-  }
-  records::put_json(store, Table::SyncState, &lines_read_key(conversation), &newest)
-}
-
-fn lines_read_key(conversation: ConversationId) -> String {
-  format!("{LINES_READ_PREFIX}{conversation}")
-}
-
 /// Where a message stands for unread counting: the server's ID, a line this device derived at
 /// its place (the same clock); an outbox message not at all.
 fn unread_position(message: &StoredMessage) -> Option<MessageId> {
@@ -7088,6 +6993,8 @@ mod tests {
       let whole = with_policy(MemoryStore::new(), Some(IMPORTER));
       fill(&backend.store);
       fill(&whole.store);
+      crate::read_position::merge_server(&backend.store, &channel()).unwrap();
+      crate::read_position::merge_server(&whole.store, &channel()).unwrap();
       // The layouts the counts read, and that they agree with a pass over every message.
       let count = || {
         let preferences = MentionPreferences::default();
@@ -7926,20 +7833,15 @@ mod tests {
           .mention_count,
         2
       );
-      let mut membership = test_membership();
-      membership.maybe_last_read_message_id = Some(id(101));
-      conversation.maybe_my_membership = Some(membership);
+      conversation.maybe_my_membership = Some(test_membership());
+      set_server_read(&backend, &conversation, id(101));
       assert_eq!(
         backend
           .to_conversation(&conversation, &users, &backend.mention_preferences())
           .mention_count,
         1
       );
-      conversation
-        .maybe_my_membership
-        .as_mut()
-        .unwrap()
-        .maybe_last_read_message_id = Some(id(102));
+      set_server_read(&backend, &conversation, id(102));
       assert_eq!(
         backend
           .to_conversation(&conversation, &users, &backend.mention_preferences())
@@ -8044,6 +7946,20 @@ mod tests {
     }
 
     /// Alice (1) is the user; messages are `(sender, body, explicit mentions)` with server IDs 101...
+    /// The server's record of `conversation` says it was read through `message`.
+    fn set_server_read(
+      backend: &CoreChatBackend<MemoryStore>,
+      conversation: &ConversationResponse,
+      message: MessageId,
+    ) {
+      let mut response = conversation.clone();
+      response
+        .maybe_my_membership
+        .get_or_insert_with(test_membership)
+        .maybe_last_read_message_id = Some(message);
+      crate::read_position::merge_server(&backend.store, &response).unwrap();
+    }
+
     fn mention_fixture(
       messages: &[(i64, &str, &[i64])],
     ) -> (
@@ -8148,9 +8064,8 @@ mod tests {
       #[test]
       fn a_line_after_the_read_position_is_unread_until_read_here() {
         let (backend, mut conversation, users) = mention_fixture(&[(2, "before", &[])]);
-        let mut membership = test_membership();
-        membership.maybe_last_read_message_id = Some(id(101));
-        conversation.maybe_my_membership = Some(membership);
+        conversation.maybe_my_membership = Some(test_membership());
+        set_server_read(&backend, &conversation, id(101));
         store_line(&backend, &conversation, 90, 2);
         let unread = |backend: &CoreChatBackend<MemoryStore>| {
           backend
@@ -8170,8 +8085,7 @@ mod tests {
         .unwrap();
         assert_eq!(backend.ui_first_unread(conversation.id), Some(id(150)));
 
-        let messages = backend.all_messages(conversation.id);
-        note_lines_read(&backend.store, conversation.id, &messages).unwrap();
+        crate::read_position::mark_read_here(&backend.store, conversation.id, None).unwrap();
         assert_eq!(unread(&backend), 0, "read on this device");
       }
 
@@ -8267,9 +8181,8 @@ mod tests {
       #[test]
       fn a_line_after_the_read_position_is_unread_until_read_here() {
         let (backend, mut conversation, users) = mention_fixture(&[(2, "before", &[])]);
-        let mut membership = test_membership();
-        membership.maybe_last_read_message_id = Some(id(101));
-        conversation.maybe_my_membership = Some(membership);
+        conversation.maybe_my_membership = Some(test_membership());
+        set_server_read(&backend, &conversation, id(101));
         let unread = |backend: &CoreChatBackend<MemoryStore>| {
           backend
             .to_conversation(&conversation, &users, &backend.mention_preferences())
@@ -8280,8 +8193,7 @@ mod tests {
 
         store_line(&backend, &conversation, 150, ChangeActor::Nobody, nobody());
         assert_eq!(unread(&backend), 1, "newer than everything read, by nobody named");
-        let messages = backend.all_messages(conversation.id);
-        note_lines_read(&backend.store, conversation.id, &messages).unwrap();
+        crate::read_position::mark_read_here(&backend.store, conversation.id, None).unwrap();
         assert_eq!(unread(&backend), 0, "read on this device");
       }
 

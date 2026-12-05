@@ -1647,6 +1647,10 @@ mod tests {
       self.cache.edge_server_id(conversation, edge)
     }
 
+    fn read_through(&self, conversation: ConversationId) -> Result<crate::store::ReadThrough, StoreError> {
+      self.cache.read_through(conversation)
+    }
+
     fn delete_messages(&self, conversation: ConversationId) -> Result<(), StoreError> {
       self.cache.delete_messages(conversation)
     }
