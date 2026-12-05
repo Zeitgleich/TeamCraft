@@ -2928,6 +2928,7 @@ mod tests {
     use teamcraft_crypto::backup::Argon2Settings;
 
     use super::*;
+    use crate::store_threads::WaitForStore;
 
     const UNREACHABLE_SERVER: &str = "http://127.0.0.1:9";
     const KEY: [u8; 32] = [7; 32];
@@ -3375,7 +3376,7 @@ mod tests {
     }
 
     /// An engine as a restarted app has it: the device enrolled earlier, the account in the store.
-    async fn enrolled_engine(directory: &TestDir, listener: Listener) -> Engine {
+    async fn enrolled_engine(directory: &TestDir, listener: Listener) -> TestEngine {
       enrolled_engine_with(directory, listener, Arc::new(Token)).await
     }
 
@@ -3384,7 +3385,7 @@ mod tests {
       directory: &TestDir,
       listener: Listener,
       tokens: Arc<dyn TokenProvider>,
-    ) -> Engine {
+    ) -> TestEngine {
       let start = enrolled_start(directory, listener, tokens).await;
       let mut engine = opened_store(start);
       engine.open_client().map_err(|_| "client did not open").unwrap();
@@ -3441,13 +3442,20 @@ mod tests {
     }
 
     /// A running engine on an enrolled store, and a push of a message the store doesn't have.
-    async fn spawned_engine_with_push(directory: &TestDir) -> (EngineThreads, Vec<u8>) {
+    async fn spawned_engine_with_push(directory: &TestDir) -> (TestThreads, Vec<u8>) {
       let start = enrolled_start(directory, Listener::default(), Arc::new(Token)).await;
       let payload = sealed_message_push(&opened_store(start.duplicate()));
-      let threads = spawn(&start, Box::new(|_, _, _| {}), StoreHold::detached())
+      let store = WaitForStore::new();
+      let threads = spawn(&start, Box::new(|_, _, _| {}), store.hold())
         .map_err(|_| "engine did not open")
         .unwrap();
-      (threads, payload)
+      (
+        TestThreads {
+          threads,
+          _store: store,
+        },
+        payload,
+      )
     }
 
     /// Holds the engine with a job that runs until the returned sender goes, like a long backlog
@@ -3467,11 +3475,52 @@ mod tests {
       release
     }
 
-    fn opened_store(start: EngineStart) -> Engine {
+    fn opened_store(start: EngineStart) -> TestEngine {
       let (jobs, _queue) = mpsc::unbounded_channel::<Job>();
-      Engine::open(start, jobs.downgrade(), &StoreHold::detached())
+      let store = WaitForStore::new();
+      let engine = Engine::open(start, jobs.downgrade(), &store.hold())
         .map_err(|_| "engine did not open")
-        .unwrap()
+        .unwrap();
+      TestEngine {
+        engine,
+        _store: store,
+      }
+    }
+
+    /// An engine whose threads have let go of the store once it is dropped (#1980).
+    struct TestEngine {
+      engine: Engine,
+      // Below the engine: dropped after it.
+      _store: WaitForStore,
+    }
+
+    impl std::ops::Deref for TestEngine {
+      type Target = Engine;
+
+      fn deref(&self) -> &Engine {
+        &self.engine
+      }
+    }
+
+    impl std::ops::DerefMut for TestEngine {
+      fn deref_mut(&mut self) -> &mut Engine {
+        &mut self.engine
+      }
+    }
+
+    /// Spawned engine threads that have let go of the store once dropped (#1980).
+    struct TestThreads {
+      threads: EngineThreads,
+      // Below the threads' queues: dropped after them.
+      _store: WaitForStore,
+    }
+
+    impl std::ops::Deref for TestThreads {
+      type Target = EngineThreads;
+
+      fn deref(&self) -> &EngineThreads {
+        &self.threads
+      }
     }
 
     fn running_task(engine: &Engine) -> tokio::task::Id {
