@@ -120,3 +120,6 @@ deny = [
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+# rav1d 1.1.1 (the AVIF decoder, #2588) isn't on crates.io yet: pinned to a commit of its main
+# branch for the safe Rust API and the fix for memorysafety/rav1d#1497. Remove once 1.1.1 is out.
+allow-git = ["https://github.com/memorysafety/rav1d"]

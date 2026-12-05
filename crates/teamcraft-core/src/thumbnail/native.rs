@@ -20,6 +20,8 @@ use super::{
 
 /// Memory the decoder may allocate.
 const MAX_DECODER_BYTES: u64 = 256 * 1024 * 1024;
+/// JPEG quality (in percent) of a picture [`redrawn`] for a platform that can't decode it.
+const REDRAWN_JPEG_QUALITY: u8 = 90;
 
 /// The [`PictureCodec`] of the native platforms: [`thumbnail`] and [`without_metadata`], done
 /// right away.
@@ -79,6 +81,10 @@ fn svg_thumbnail(bytes: &[u8]) -> Option<Vec<u8>> {
 /// Decodes within the limits and turns the picture as its EXIF orientation says: phone cameras
 /// store portrait photos sideways, and a thumbnail without the turn shows them lying down.
 fn decode_upright(bytes: &[u8], max_pixels: u64) -> Option<DynamicImage> {
+  #[cfg(feature = "avif")]
+  if super::avif::is_avif(bytes) {
+    return super::avif::decode_upright(bytes, max_pixels);
+  }
   let mut decoder = bounded_reader(bytes, max_pixels)?.into_decoder().ok()?;
   let orientation = decoder.orientation().ok()?;
   let mut image = DynamicImage::from_decoder(decoder).ok()?;
@@ -141,8 +147,28 @@ pub fn without_metadata(bytes: &[u8]) -> Option<(Vec<u8>, &'static str)> {
   }
 }
 
+/// A picture the platform can't decode itself (AVIF on Android before 12, #2588) decoded here,
+/// upright, scaled down to at most `max_side` pixels on its longer side and encoded again as one it
+/// draws: a JPEG when opaque, a PNG when transparent. `None` for anything this codec can't read or
+/// over [`MAX_PIXELS`].
+pub fn redrawn(bytes: &[u8], max_side: u32) -> Option<Vec<u8>> {
+  let image = fitted(&decode_upright(bytes, MAX_PIXELS)?, max_side.max(1));
+  if has_transparency(&image) {
+    let mut out = Vec::new();
+    let encoder = PngEncoder::new_with_quality(&mut out, CompressionType::Fast, PngFilter::Adaptive);
+    image.write_with_encoder(encoder).ok()?;
+    Some(out)
+  } else {
+    encode_jpeg(&image, REDRAWN_JPEG_QUALITY)
+  }
+}
+
 /// [`super::image_dimensions`] of a picture's bytes.
 pub(super) fn image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+  #[cfg(feature = "avif")]
+  if super::avif::is_avif(bytes) {
+    return super::avif::upright_size(bytes);
+  }
   // The format's decoder called directly, as `ImageReader::into_decoder` makes it (the same
   // decoders, limits and orientation): that one is a `dyn ImageDecoder`, which would link every
   // decoder's whole decoding into each page of the browser, where only the thumbnails need it.

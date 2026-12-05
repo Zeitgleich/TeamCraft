@@ -2572,8 +2572,8 @@ internal fun Thumbnail(file: FileInfo, contentScale: ContentScale) {
 }
 
 /**
- * A picture the sender attached no thumbnail to (AVIF, HEIC: the sender's device couldn't draw
- * one): drawn from the original, decoded down to the tile's size, never full size. A file not here
+ * A picture the sender attached no thumbnail to (HEIC, or AVIF from an older app: the sender's
+ * device couldn't draw one): drawn from the original, decoded down to the tile's size, never full size. A file not here
  * yet is fetched once the tile has stayed in view, on the networks and up to the size the animated
  * pictures use; anything else waits for a tap, which opens the viewer.
  */

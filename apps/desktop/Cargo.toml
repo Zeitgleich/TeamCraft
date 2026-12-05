@@ -21,7 +21,8 @@ serde_json.workspace = true
 # tray-icon: the tray icon with its menu and closing the window to the tray.
 tauri = { version = "2", features = ["tray-icon"] }
 # The client core runs on the Rust side of the shell: encrypted store, sync engine, MLS.
-teamcraft-core = { path = "../../crates/teamcraft-core", features = ["ui"] }
+# `avif`: thumbnails of AVIF pictures (#2588).
+teamcraft-core = { path = "../../crates/teamcraft-core", features = ["ui", "avif"] }
 teamcraft-client-api = { path = "../../crates/teamcraft-client-api" }
 teamcraft-crypto = { path = "../../crates/teamcraft-crypto" }
 # Call media: WebTransport to the SFU, microphone and speakers, Opus, DAVE; the message sounds and
