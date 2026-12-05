@@ -593,6 +593,16 @@ pub async fn set_ringtone(maybe_ringtone: Option<Ringtone>) {
   }
 }
 
+/// Desktop: puts `text` on the system clipboard through the shell, which needs no user activation
+/// (the webview's Clipboard API refuses without it). In a browser: an error, nothing to fall back to.
+pub async fn clipboard_write_text(text: &str) -> Result<(), String> {
+  if !is_available() {
+    return Err("not running in the desktop app".to_owned());
+  }
+  let args = serde_json::json!({ "text": text });
+  call::<()>("clipboard_write_text", &args).await
+}
+
 /// Desktop: shows the incoming-call window (#650); `false` if the shell couldn't or the window
 /// can't be relied on there (Wayland, #962), so the caller shows the notification instead.
 pub async fn show_call_window(window: &CallWindow) -> bool {

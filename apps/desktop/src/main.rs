@@ -422,6 +422,7 @@ fn main() -> anyhow::Result<()> {
       external_links::open_external,
       external_links::open_screen_recording_settings,
       clipboard::clipboard_write_image,
+      clipboard::clipboard_write_text,
       notifications::notify_user,
       notifications::withdraw_notifications,
       notifications::request_attention,

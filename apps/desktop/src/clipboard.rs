@@ -16,6 +16,8 @@ const ORIGINAL_TYPE_HEADER: &str = "x-original-type";
 /// Largest picture (PNG and original together) the page may put on the clipboard.
 const MAX_CLIPBOARD_BYTES: usize = 128 * 1024 * 1024;
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+/// Largest text the page may put on the clipboard.
+const MAX_CLIPBOARD_TEXT_BYTES: usize = 16 * 1024 * 1024;
 
 /// A picture for the clipboard: the PNG, and maybe the original with its media type.
 #[derive(Debug, PartialEq, Eq)]
@@ -40,7 +42,6 @@ pub enum ClipboardError {
   #[cfg_attr(target_os = "linux", allow(dead_code))]
   #[error("this platform copies pictures in the page")]
   Unsupported,
-  #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
   #[error("the clipboard could not be reached")]
   Unavailable,
 }
@@ -55,6 +56,16 @@ pub async fn clipboard_write_image(app: tauri::AppHandle, request: Request<'_>) 
   let picture = parse(body, header(PNG_LENGTH_HEADER), header(ORIGINAL_TYPE_HEADER))
     .map_err(|error| error.to_string())?;
   place(&app, picture).await.map_err(|error| error.to_string())
+}
+
+/// Puts `text` on the system clipboard. The webview's Clipboard API refuses a write without fresh
+/// user activation (WebKitGTK is strict, #2589); the page falls back to this, which needs none.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn clipboard_write_text(app: tauri::AppHandle, text: String) -> Result<(), String> {
+  if text.len() > MAX_CLIPBOARD_TEXT_BYTES {
+    return Err(ClipboardError::TooLarge.to_string());
+  }
+  place_text(&app, text).await.map_err(|error| error.to_string())
 }
 
 /// Splits and checks the page's body: the PNG first (`png_length` bytes), then the original of
@@ -116,6 +127,30 @@ async fn place(app: &tauri::AppHandle, picture: ClipboardPicture) -> Result<(), 
 #[cfg(not(target_os = "linux"))]
 async fn place(_app: &tauri::AppHandle, _picture: ClipboardPicture) -> Result<(), ClipboardError> {
   Err(ClipboardError::Unsupported)
+}
+
+#[cfg(target_os = "linux")]
+async fn place_text(app: &tauri::AppHandle, text: String) -> Result<(), ClipboardError> {
+  let (sender, receiver) = tokio::sync::oneshot::channel();
+  // GTK lives on the main thread.
+  app
+    .run_on_main_thread(move || {
+      gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD).set_text(&text);
+      // The receiver is gone only if the command was dropped; nothing to tell then.
+      let _ = sender.send(());
+    })
+    .map_err(|_| ClipboardError::Unavailable)?;
+  receiver.await.map_err(|_| ClipboardError::Unavailable)
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn place_text(app: &tauri::AppHandle, text: String) -> Result<(), ClipboardError> {
+  use tauri_plugin_clipboard_manager::ClipboardExt;
+
+  app
+    .clipboard()
+    .write_text(text)
+    .map_err(|_| ClipboardError::Unavailable)
 }
 
 /// Offers `image/png` and the original's type on the clipboard; GTK asks for the bytes when another
