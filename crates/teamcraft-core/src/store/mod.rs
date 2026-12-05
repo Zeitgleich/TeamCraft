@@ -1274,6 +1274,44 @@ pub trait LocalStore {
   ) -> Result<Option<MessageOrder>, StoreError> {
     row_flags::decoded_first_unread(self, conversation, start, classifier)
   }
+  /// Tells the store the import account of the verified workspace policy (e2ee.md §4.10), so it
+  /// keeps with every row whether the account's additions hide it (`crate::imported::ImportRole`,
+  /// docs/unread-model.md §5 step 4). Another account than the one it decided its rows for makes
+  /// every conversation with events wait for [`Self::decide_import_rows`]. Stores that keep no
+  /// such flag ignore it.
+  fn set_import_account(&self, maybe_importer: Option<UserId>) -> Result<(), StoreError> {
+    let _ = maybe_importer;
+    Ok(())
+  }
+  /// A conversation whose rows wait for [`Self::decide_import_rows`]; `None` once none does.
+  fn next_import_undecided(&self) -> Result<Option<ConversationId>, StoreError> {
+    Ok(None)
+  }
+  /// Decides which rows of `conversation` the import account's additions hide, from its events (the
+  /// only messages that can be additions), in one go. Afterwards every write keeps it.
+  fn decide_import_rows(&self, conversation: ConversationId) -> Result<(), StoreError> {
+    let _ = conversation;
+    Ok(())
+  }
+  /// Whether the feed reads below ([`Self::feed_len`] to [`Self::feed_rows_beside`]) of
+  /// `conversation` leave out the rows `maybe_importer`'s additions hide, decided on write: then
+  /// they are the feed as the lists show it, and nobody reads its events to lay it out (issue
+  /// #2518). `false` for a store that keeps no such flag, and until the store decided the
+  /// conversation for that account.
+  fn feed_hides_imports(
+    &self,
+    conversation: ConversationId,
+    maybe_importer: Option<UserId>,
+  ) -> Result<bool, StoreError> {
+    let _ = (conversation, maybe_importer);
+    Ok(false)
+  }
+  /// The rows of `conversation` the import account's additions hide, where
+  /// [`Self::feed_hides_imports`] holds: read from the flag, no record decoded.
+  fn import_hidden_rows(&self, conversation: ConversationId) -> Result<Vec<ClientMessageId>, StoreError> {
+    let _ = conversation;
+    Ok(Vec::new())
+  }
   /// How many of `conversation`'s messages are rows of its feed ([`StoredMessage::is_feed_row`]).
   fn feed_len(&self, conversation: ConversationId) -> Result<usize, StoreError> {
     let mut len = 0;
@@ -1874,6 +1912,30 @@ macro_rules! forward_local_store {
         classifier: &dyn RowClassifier,
       ) -> Result<Option<MessageOrder>, StoreError> {
         (**self).first_unread(conversation, start, classifier)
+      }
+
+      fn set_import_account(&self, maybe_importer: Option<UserId>) -> Result<(), StoreError> {
+        (**self).set_import_account(maybe_importer)
+      }
+
+      fn next_import_undecided(&self) -> Result<Option<ConversationId>, StoreError> {
+        (**self).next_import_undecided()
+      }
+
+      fn decide_import_rows(&self, conversation: ConversationId) -> Result<(), StoreError> {
+        (**self).decide_import_rows(conversation)
+      }
+
+      fn feed_hides_imports(
+        &self,
+        conversation: ConversationId,
+        maybe_importer: Option<UserId>,
+      ) -> Result<bool, StoreError> {
+        (**self).feed_hides_imports(conversation, maybe_importer)
+      }
+
+      fn import_hidden_rows(&self, conversation: ConversationId) -> Result<Vec<ClientMessageId>, StoreError> {
+        (**self).import_hidden_rows(conversation)
       }
 
       fn feed_len(&self, conversation: ConversationId) -> Result<usize, StoreError> {

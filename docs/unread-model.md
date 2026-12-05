@@ -488,6 +488,15 @@ are in addition.
 | 10   | **Server alignment.** Server counts by the §4.2 rules (no reactions, edits); the push badge is removed (the device sets it, §4.6); `unread_update` only when the position moved                                                                                                                                                                               | –                                                                                                                                                                 | Server tests for counts and push badge                                                                                                                                                                                                                                                           | –                                      |
 | 11   | **Snapshot slice.** The snapshot reads summaries (no counting left), sliced like the chat list                                                                                                                                                                                                                                                                | Unsliced `snapshot` read                                                                                                                                          | Cold-start `snapshot` p95 on the fixture                                                                                                                                                                                                                                                         | Closes #2477 (snapshot), #2518         |
 
+Step 4 as built: the core tells the store the import account (`LocalStore::set_import_account`,
+at client open and on every upkeep tick); SQLCipher writes each row's part of the rule
+(`imported::ImportRole`: a quiet line, whom it adds, whom it lets in) beside it and re-decides one
+person's rows through their indexes when an addition of them is written or removed, in the
+write's transaction with the feed length. A store from before, or another account, waits for the
+row-flags job, which decides a conversation's events in one go. The UI's `FeedLayout` is then the
+index's length; the derive from the events stays as the path of the sealed store (until S8 deletes
+it) and of a conversation not decided yet: one switch, `LocalStore::feed_hides_imports`.
+
 Order: 1 first (numbers before and after), then 2, 3a. Steps 3b–5 build on SQL columns and need
 store PR S1 (§9); the phones get them with S3 (iOS S4), the web with S6, and until then those
 platforms keep the derived counts (a short, deliberate window: §9, "Risks"). 6 and 7 can run in

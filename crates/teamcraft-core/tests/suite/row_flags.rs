@@ -199,11 +199,18 @@ fn recount(
 }
 
 /// Server rows of the feed after the boundary's start: what the job decodes.
+/// The rows of the feed after `boundary`: the import's additions the store keeps out of its feed
+/// (step 4) are events, which never count, and need no flags.
 fn feed_rows_unread(store: &impl LocalStore, conversation: ConversationId, boundary: UnreadBoundary) -> u64 {
   let messages = store.messages(conversation, MessageFilter::TopLevel).unwrap();
+  let kept_out = store.import_hidden_rows(conversation).unwrap();
   let count = messages
     .iter()
-    .filter(|message| message.is_feed_row() && boundary.start().holds(message))
+    .filter(|message| {
+      message.is_feed_row()
+        && boundary.start().holds(message)
+        && !kept_out.contains(&message.client_message_id)
+    })
     .count();
   u64::try_from(count).unwrap()
 }

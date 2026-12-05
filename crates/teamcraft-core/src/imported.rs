@@ -211,28 +211,73 @@ impl ImportAdditions {
   /// [`Self::hides`] for a pass in conversation order: the import account adds people before
   /// anybody lets them in again.
   fn note(&mut self, message: &StoredMessage) -> bool {
-    if let Some(user) = imported_addition(message, self.maybe_importer) {
+    let role = ImportRole::of(message, self.maybe_importer);
+    if let Some(user) = role.maybe_adds {
       self.added.insert(user);
     }
-    self.hides(message)
+    self.hides_role(role)
   }
 
   /// Whether `message` is a quiet line of the import account, adds one of them, or is one of them
   /// saying they joined.
+  #[cfg(test)]
   fn hides(&self, message: &StoredMessage) -> bool {
-    if is_quiet_import_line(message, self.maybe_importer) {
-      return true;
+    self.hides_role(ImportRole::of(message, self.maybe_importer))
+  }
+
+  fn hides_role(&self, role: ImportRole) -> bool {
+    role.is_quiet
+      || role
+        .maybe_subject
+        .is_some_and(|subject| self.added.contains(&subject))
+  }
+}
+
+/// What a message is to the import account's additions ([`ImportAdditions`]): the parts of the
+/// rule that each message decides alone. A store that keeps the decision with the row (issue
+/// #2518, docs/unread-model.md §5 step 4) writes them beside it and hides a row of
+/// [`Self::maybe_subject`] when a row of the conversation before it, in display order,
+/// [`Self::maybe_adds`] the same person; [`ImportAdditions`] decides the same in a pass.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ImportRole {
+  /// A quiet line of the import account ([`is_quiet_import_line`]): never shown.
+  pub is_quiet: bool,
+  /// The person the import account adds with it.
+  pub maybe_adds: Option<UserId>,
+  /// The person it lets in, or who says they joined: hidden after an addition of them by the import
+  /// account. Never set on a quiet line, which is hidden anyway.
+  pub maybe_subject: Option<UserId>,
+}
+
+impl ImportRole {
+  /// `message`'s role under the import account `maybe_importer`; none without one.
+  pub fn of(message: &StoredMessage, maybe_importer: Option<UserId>) -> Self {
+    if maybe_importer.is_none() {
+      return Self::default();
     }
-    let subject = match message.content {
+    let maybe_adds = imported_addition(message, maybe_importer);
+    if is_quiet_import_line(message, maybe_importer) {
+      return Self {
+        is_quiet: true,
+        maybe_adds,
+        maybe_subject: None,
+      };
+    }
+    let maybe_subject = match message.content {
       MessageContent::Event {
         event: ConversationEvent::MemberAdded { user, .. },
-      } => user,
+      } => Some(user),
       MessageContent::Event {
         event: ConversationEvent::Joined,
-      } => message.sender_user_id,
-      _ => return false,
-    };
-    self.added.contains(&subject) && Some(subject) != self.maybe_importer
+      } => Some(message.sender_user_id),
+      _ => None,
+    }
+    .filter(|subject| Some(*subject) != maybe_importer);
+    Self {
+      is_quiet: false,
+      maybe_adds,
+      maybe_subject,
+    }
   }
 }
 
