@@ -653,9 +653,13 @@ fn entry_threads(rule: &MentionRule, message: &StoredMessage) -> Vec<ThreadId> {
   Vec::new()
 }
 
-/// The feed's rows after the read position (never read: all), the newest [`MAX_ITEMS`] at most:
-/// where a mention the store's index doesn't list (a keyword, `@here`, the first name) can be
-/// unread. Older ones of those are listed while the app keeps the conversation's entries; the
+/// Unread rows looked through for mentions the store's index doesn't list, per conversation: the
+/// first build of the feed reads them for every conversation (issue #1814), so they stay few.
+const UNREAD_ROWS_MAX: usize = 32;
+
+/// The feed's rows after the read position (never read: all), the newest [`UNREAD_ROWS_MAX`] at
+/// most: where a mention the store's index doesn't list (a keyword, `@here`, the first name) can
+/// be unread. Older ones of those are listed while the app keeps the conversation's entries; the
 /// index lists only the people a message names.
 fn unread_rows(
   store: &impl LocalStore,
@@ -671,7 +675,7 @@ fn unread_rows(
       .unwrap_or(end),
     None => 0,
   };
-  let start = from.max(end.saturating_sub(MAX_ITEMS));
+  let start = from.max(end.saturating_sub(UNREAD_ROWS_MAX));
   store.feed_rows(conversation, start, end - start)
 }
 
