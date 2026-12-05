@@ -12,16 +12,16 @@ use teamcraft_client_api::model::{ConversationId, SpaceId, User, UserId};
 use teamcraft_client_api::remote::ChatAnswer;
 use teamcraft_core::CoreError;
 use teamcraft_core::api::ApiError;
-use teamcraft_core::api::ServerApi as _;
 use teamcraft_core::client::workspace_admin::ChannelOptions;
 use teamcraft_core::ui_backend::CoreCommand;
 use teamcraft_proto::role_rules::can_in_workspace;
 use teamcraft_proto::{
-  CreateSpaceRequest, ErrorCode, HistoryPolicy, IdempotencyKey, JoinPolicy, Permission, PermissionScheme,
+  CreateSpaceRequest, ErrorCode, GetMeResponse, HistoryPolicy, IdempotencyKey, JoinPolicy, Permission,
+  PermissionScheme,
 };
 
 use crate::TeamCraft;
-use crate::bridge::to_json;
+use crate::bridge::{from_json, to_json};
 use crate::channel_anchor::ChannelNameProblem;
 use crate::engine::{parse_id, parse_ids};
 use crate::error::TeamCraftError;
@@ -114,19 +114,19 @@ impl TeamCraft {
   /// Whether the user may create spaces (`create_space`), so "New space" shows only to them. As on
   /// desktop: the instance role from the server and the built-in scheme (admins and owners); the
   /// server still decides, and a refusal comes back as [`CreateOutcome::NotAllowed`].
+  /// Read beside the engine (#2530): as an engine job it waited behind the sync loop's catch-up,
+  /// and held up every job behind it for as long as the network took.
   pub async fn can_create_spaces(&self) -> Result<bool, TeamCraftError> {
-    self
-      .call(|engine| {
-        Box::pin(async move {
-          let me = engine.api().me().await.map_err(CoreError::from)?;
-          Ok(can_in_workspace(
-            &PermissionScheme::default(),
-            &me.role,
-            &Permission::CreateSpace,
-          ))
-        })
-      })
-      .await
+    let me: GetMeResponse = from_json(
+      &self
+        .request_beside_engine("GET".into(), "/me".into(), None)
+        .await?,
+    )?;
+    Ok(can_in_workspace(
+      &PermissionScheme::default(),
+      &me.role,
+      &Permission::CreateSpace,
+    ))
   }
 
   /// Opens, or finds, the direct conversation with exactly these people and the user: a DM for
