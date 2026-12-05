@@ -984,13 +984,13 @@ impl<S: LocalStore> LocalStore for TrackedStore<S> {
   }
 
   /// Another account than before may show or hide rows of any conversation: nothing derived from
-  /// a revision holds.
-  fn set_import_account(&self, maybe_importer: Option<UserId>) -> Result<(), StoreError> {
-    self.grouped(|| {
-      self.inner.set_import_account(maybe_importer)?;
+  /// a revision holds. The same account again changes nothing, and nothing is forgotten.
+  fn set_import_account(&self, maybe_importer: Option<UserId>) -> Result<bool, StoreError> {
+    let is_changed = self.inner.set_import_account(maybe_importer)?;
+    if is_changed {
       self.cache().forget_all();
-      Ok(())
-    })
+    }
+    Ok(is_changed)
   }
 
   fn next_import_undecided(&self) -> Result<Option<ConversationId>, StoreError> {

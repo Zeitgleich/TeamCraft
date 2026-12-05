@@ -122,6 +122,8 @@ mod workspace;
 pub mod workspace_admin;
 pub(crate) use account::ACCOUNT_DATA_KEY;
 pub(crate) use workspace::WORKSPACE_KEY;
+#[cfg(all(test, feature = "sqlcipher"))]
+pub(crate) use workspace::store_workspace;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 

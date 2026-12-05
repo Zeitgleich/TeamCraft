@@ -1277,11 +1277,11 @@ pub trait LocalStore {
   /// Tells the store the import account of the verified workspace policy (e2ee.md §4.10), so it
   /// keeps with every row whether the account's additions hide it (`crate::imported::ImportRole`,
   /// docs/unread-model.md §5 step 4). Another account than the one it decided its rows for makes
-  /// every conversation with events wait for [`Self::decide_import_rows`]. Stores that keep no
-  /// such flag ignore it.
-  fn set_import_account(&self, maybe_importer: Option<UserId>) -> Result<(), StoreError> {
+  /// every conversation with events wait for [`Self::decide_import_rows`]. Whether the account
+  /// changed: telling the same one again writes nothing. Stores that keep no such flag ignore it.
+  fn set_import_account(&self, maybe_importer: Option<UserId>) -> Result<bool, StoreError> {
     let _ = maybe_importer;
-    Ok(())
+    Ok(false)
   }
   /// A conversation whose rows wait for [`Self::decide_import_rows`]; `None` once none does.
   fn next_import_undecided(&self) -> Result<Option<ConversationId>, StoreError> {
@@ -1914,7 +1914,7 @@ macro_rules! forward_local_store {
         (**self).first_unread(conversation, start, classifier)
       }
 
-      fn set_import_account(&self, maybe_importer: Option<UserId>) -> Result<(), StoreError> {
+      fn set_import_account(&self, maybe_importer: Option<UserId>) -> Result<bool, StoreError> {
         (**self).set_import_account(maybe_importer)
       }
 

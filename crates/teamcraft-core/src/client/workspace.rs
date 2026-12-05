@@ -30,6 +30,17 @@ const MAX_WORKSPACE_LOG_PAGES: usize = 1000;
 /// Where [`PendingChange::RevocationCheck`]s wait in the pending queue, before the device ID.
 pub(crate) const REVOCATION_CHECK_KEY_PREFIX: &str = "revocation_check/";
 
+/// Stores the verified workspace state and tells the store its import account in the same group
+/// of writes (docs/unread-model.md §5 step 4): a store that keeps the import's additions out of its
+/// feed never lays it out for another account than the policy names.
+pub(crate) fn store_workspace(store: &impl LocalStore, state: &WorkspaceState) -> Result<(), CoreError> {
+  crate::store::write_group(store, || {
+    records::put_json(store, Table::Workspace, WORKSPACE_KEY, state)?;
+    store.set_import_account(state.policy.import.maybe_importer)?;
+    Ok(())
+  })
+}
+
 /// A membership change waiting to be committed by this device.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -359,7 +370,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     if let Some(alarm) = &state.maybe_alarm {
       tracing::error!(%alarm, "workspace log alarm");
     }
-    records::put_json(&self.store, Table::Workspace, WORKSPACE_KEY, &state)?;
+    store_workspace(&self.store, &state)?;
     // Counted on every device, also one whose admin history is incomplete (issue #1264), and
     // compared with what was queued, not with the state before this sync, so a crash right after
     // storing the roster loses nothing.
@@ -388,14 +399,14 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     if !state.rebuild_admin_history(entries) {
       tracing::warn!("the server's roster log doesn't end on the head this device verified");
     }
-    records::put_json(&self.store, Table::Workspace, WORKSPACE_KEY, &state)
+    store_workspace(&self.store, &state)
   }
 
   /// Compares a member's workspace head (from a message) with this device's.
   pub(crate) fn note_workspace_head(&self, head: &WorkspaceHead) -> Result<(), CoreError> {
     let mut state = self.workspace()?;
     state.note_head(head);
-    records::put_json(&self.store, Table::Workspace, WORKSPACE_KEY, &state)
+    store_workspace(&self.store, &state)
   }
 
   /// Syncs the logs if a member showed a newer head; afterwards the state says whether this device

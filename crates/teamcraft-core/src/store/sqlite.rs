@@ -1653,9 +1653,9 @@ impl LocalStore for SqlCipherStore {
   /// for the new account ([`LocalStore::decide_import_rows`]). Meanwhile its feed is the feed of
   /// all rows, which the core lays out as before. A connection that only reads leaves it to the
   /// writer.
-  fn set_import_account(&self, maybe_importer: Option<UserId>) -> Result<(), StoreError> {
+  fn set_import_account(&self, maybe_importer: Option<UserId>) -> Result<bool, StoreError> {
     if self.is_reader {
-      return Ok(());
+      return Ok(false);
     }
     let raw = maybe_importer.map(|importer| importer.snowflake().get());
     let is_same = {
@@ -1668,7 +1668,7 @@ impl LocalStore for SqlCipherStore {
       maybe_told == Some(raw)
     };
     if is_same {
-      return Ok(());
+      return Ok(false);
     }
     self.write(|connection| {
       let shown_again: Vec<(i64, i64)> = connection
@@ -1703,10 +1703,11 @@ impl LocalStore for SqlCipherStore {
          WHERE is_event = 1",
         [],
       )
-    })
+    })?;
+    Ok(true)
   }
 
-  /// The newest conversation first: the chat list shows it at the top.
+  /// The highest conversation ID first; the order matters little, each is decided once.
   fn next_import_undecided(&self) -> Result<Option<ConversationId>, StoreError> {
     let maybe_raw: Option<i64> = self
       .lock()

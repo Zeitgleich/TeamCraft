@@ -6962,6 +6962,50 @@ mod tests {
       }
     }
 
+    /// Review of #2622: the verified policy's account goes to the store with the state's write, so
+    /// a change (the import done: none; another account) pages like a whole read at once, before
+    /// any tick of the job; telling the same account again forgets nothing.
+    #[cfg(feature = "sqlcipher")]
+    #[test]
+    fn a_policy_change_lays_the_feed_out_for_the_new_account_at_once() {
+      let key = StaticKeySource::new(SymmetricKey::generate(&mut OsRng));
+      let store = crate::store::TrackedStore::with_message_cache(
+        crate::store::SqlCipherStore::open_in_memory(&key).unwrap(),
+        1 << 20,
+      );
+      let indexed = CoreChatBackend::new(store, id(1), Box::new(ManualClock::new(0)));
+      let tell = |maybe_importer: Option<i64>| {
+        let mut state = WorkspaceState::default();
+        state.policy.import.maybe_importer = maybe_importer.map(id);
+        crate::client::store_workspace(&indexed.store, &state).unwrap();
+      };
+      tell(Some(IMPORTER));
+      fill(&indexed.store);
+      let conversation = id(CONVERSATION);
+      assert!(
+        indexed
+          .store
+          .feed_hides_imports(conversation, Some(id(IMPORTER)))
+          .unwrap()
+      );
+
+      let revision = indexed.store.message_revision(conversation);
+      tell(Some(IMPORTER));
+      assert_eq!(
+        indexed.store.message_revision(conversation),
+        revision,
+        "the same account"
+      );
+
+      for maybe_next in [None, Some(OTHER), Some(IMPORTER)] {
+        tell(maybe_next);
+        assert_ne!(indexed.store.message_revision(conversation), revision);
+        let whole = with_policy(MemoryStore::new(), maybe_next);
+        fill(&whole.store);
+        assert_pages_alike(&indexed, &whole);
+      }
+    }
+
     /// Another import account shows the rows the first one hid until the store decided them for
     /// the new one; no account hides none.
     #[cfg(feature = "sqlcipher")]

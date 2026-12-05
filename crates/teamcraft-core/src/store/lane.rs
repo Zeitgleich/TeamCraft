@@ -282,7 +282,7 @@ impl<S: LaneConnection> LocalStore for LaneStore<S> {
     self.reading().indexes_feed()
   }
 
-  fn set_import_account(&self, maybe_importer: Option<UserId>) -> Result<(), StoreError> {
+  fn set_import_account(&self, maybe_importer: Option<UserId>) -> Result<bool, StoreError> {
     self.write(|writer| writer.set_import_account(maybe_importer))
   }
 

@@ -219,19 +219,25 @@ impl RowFlagsJob {
   /// Hands the store the current rules, then decides waiting rows until `limit` or until none
   /// wait. Returns [`Self::is_backlog`]. Nothing for a store that keeps no flags, or before
   /// enrollment.
+  ///
+  /// The import's additions (docs/unread-model.md §5 step 4) are decided with what the slice has
+  /// left: the counts decode until their rows carry flags, a feed not decided yet is laid out as
+  /// before, so the counts go first.
   pub fn step(&mut self, store: &impl LocalStore, limit: RowFlagsSlice) -> Result<bool, CoreError> {
+    let started = Instant::now();
     self.is_backlog = false;
-    if decide_import_rows(store, limit)? {
-      self.is_backlog = true;
-      return Ok(true);
-    }
-    if !store.keeps_row_flags() {
-      return Ok(false);
-    }
-    let Some(rules) = UnreadRules::from_store(store) else {
-      return Ok(false);
+    let is_flags_backlog = match UnreadRules::from_store(store).filter(|_| store.keeps_row_flags()) {
+      Some(rules) => self.step_with(store, Arc::new(rules), limit)?,
+      None => false,
     };
-    self.step_with(store, Arc::new(rules), limit)
+    let left = limit.max_duration.saturating_sub(started.elapsed());
+    let is_import_backlog = if is_flags_backlog || left.is_zero() {
+      store.next_import_undecided()?.is_some()
+    } else {
+      decide_import_rows(store, left)?
+    };
+    self.is_backlog = is_flags_backlog || is_import_backlog;
+    Ok(self.is_backlog)
   }
 
   /// [`Self::step`] under `rules`.
@@ -280,12 +286,12 @@ impl RowFlagsJob {
   }
 }
 
-/// Hands the store the import account of the verified policy, then decides the conversations whose
-/// rows wait for it, one per call into the store (docs/unread-model.md §5 step 4), until none
-/// waits or the slice's time is up: whether some still wait. A conversation is decided in one go;
-/// its events, not its messages, are read. Nothing for a store that keeps no such flag.
-fn decide_import_rows(store: &impl LocalStore, limit: RowFlagsSlice) -> Result<bool, CoreError> {
-  store.set_import_account(crate::imported::importer(store))?;
+/// Decides the conversations whose rows wait for the import account the store was told (at client
+/// open and with every write of the verified workspace state), one per call into the store
+/// (docs/unread-model.md §5 step 4), until none waits or `max_duration` is up: whether some still
+/// wait. A conversation is decided in one go; its events, not its messages, are read. Nothing for
+/// a store that keeps no such flag.
+fn decide_import_rows(store: &impl LocalStore, max_duration: Duration) -> Result<bool, CoreError> {
   let started = Instant::now();
   let mut maybe_last = None;
   while let Some(conversation) = store.next_import_undecided()? {
@@ -295,7 +301,7 @@ fn decide_import_rows(store: &impl LocalStore, limit: RowFlagsSlice) -> Result<b
     }
     store.decide_import_rows(conversation)?;
     maybe_last = Some(conversation);
-    if started.elapsed() >= limit.max_duration {
+    if started.elapsed() >= max_duration {
       return Ok(store.next_import_undecided()?.is_some());
     }
   }
@@ -395,9 +401,8 @@ mod tests {
     );
   }
 
-  /// Step 4: the job hands the store the policy's import account and decides the conversations
-  /// written before, so their feeds leave the import's additions out; one written by then is
-  /// decided on write.
+  /// Step 4: told the policy's import account, the store leaves the conversations written before
+  /// to the job, which decides them, so their feeds leave the import's additions out.
   #[test]
   fn the_job_decides_the_import_s_additions_of_rows_written_before() {
     use crate::store::{ConversationEvent, LocalStore as _};
@@ -420,7 +425,10 @@ mod tests {
     assert_eq!(store.feed_len(conversation).unwrap(), 2, "not told yet: all rows");
     let mut state = WorkspaceState::default();
     state.policy.import.maybe_importer = Some(id(IMPORTER));
-    crate::records::put_json(&store, Table::Workspace, crate::client::WORKSPACE_KEY, &state).unwrap();
+    // Stored as a workspace sync stores it: the store is told the account, and its conversation
+    // with events waits for the job.
+    crate::client::store_workspace(&store, &state).unwrap();
+    assert_eq!(store.next_import_undecided().unwrap(), Some(conversation));
 
     let mut job = RowFlagsJob::default();
     assert!(!job.step(&store, RowFlagsSlice::default()).unwrap());
