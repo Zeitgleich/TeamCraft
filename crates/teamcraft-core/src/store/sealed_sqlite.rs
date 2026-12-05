@@ -13,6 +13,7 @@ use rand_core::{OsRng, RngCore};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use teamcraft_crypto::local_store::{LOOKUP_ID_LEN, LookupId};
 
+use super::closing_connection::ClosingConnection;
 use super::log_purger::{LogPurge, LogPurgeLimits, LogPurger, Ticket};
 use super::sealed::{RecordBackend, SealedStore, SealedStoreLimits};
 use super::sql_group::{
@@ -99,7 +100,8 @@ pub struct SqliteRecords {
 
 /// The connection and its open group of writes, under one lock.
 struct Inner {
-  connection: Connection,
+  /// Closes in its turn among the store's connections (issue #2542).
+  connection: ClosingConnection,
   group: WriteGroup,
   /// The transaction open on the connection, as [`SqliteRecords::maybe_purge`] counts it.
   maybe_ticket: Option<Ticket>,
@@ -246,6 +248,7 @@ impl SealedStore<SqliteRecords> {
   }
 
   fn records_on(connection: Connection, purging: Purging<'_>) -> Result<SqliteRecords, StoreError> {
+    let connection = ClosingConnection::new(connection);
     // Before anything is read: a commit of another connection after it counts (the caches drop
     // what they hold).
     // Read before the data version: a commit in between then counts once more, never not at all.
@@ -904,6 +907,54 @@ mod tests {
     let purge = Arc::clone(store.backend().maybe_purge.as_ref().unwrap());
     assert!(purge.wait_for_backfill(PURGE_WAIT), "the commit asked for none");
     drop(store);
+    std::fs::remove_dir_all(&directory).unwrap();
+  }
+
+  /// Issue #2542: SQLite removes the log and its shared memory only on the last connection to
+  /// close, and only when that one gets the database's exclusive lock. The app's threads close
+  /// their connections at the same moment (suspend, the handle dropped); two closing together
+  /// each saw the other still open, nobody removed the files, and the suspended iOS app kept a
+  /// lock in its App Group container (0xdead10cc, #2528). Closes now take turns.
+  #[test]
+  fn connections_closing_at_once_leave_no_log_behind() {
+    const ROUNDS: usize = 40;
+    const READERS: usize = 6;
+    let directory = scratch_dir();
+    let path = directory.join("store.db");
+    let key = StaticKeySource::new(SymmetricKey::generate(&mut OsRng));
+    for round in 0..ROUNDS {
+      let journal = CommitJournal::new();
+      let writer = SealedSqliteStore::open(&path, &key).unwrap();
+      writer.publish_commits(Arc::clone(&journal));
+      writer.put(Table::Users, "1", &[1; 64]).unwrap();
+      let mut stores = vec![writer];
+      for _ in 0..READERS {
+        let reader =
+          SealedSqliteStore::open_reader(&path, &key, SealedStoreLimits::default(), Arc::clone(&journal))
+            .unwrap();
+        assert!(reader.get(Table::Users, "1").unwrap().is_some());
+        stores.push(reader);
+      }
+      assert!(path.with_extension("db-shm").exists(), "open in WAL mode");
+      let start = Arc::new(std::sync::Barrier::new(stores.len()));
+      let closes: Vec<_> = stores
+        .into_iter()
+        .map(|store| {
+          let start = Arc::clone(&start);
+          std::thread::spawn(move || {
+            start.wait();
+            drop(store);
+          })
+        })
+        .collect();
+      for close in closes {
+        close.join().unwrap();
+      }
+      assert!(
+        !path.with_extension("db-shm").exists() && !path.with_extension("db-wal").exists(),
+        "round {round}: every connection closed, the log stayed"
+      );
+    }
     std::fs::remove_dir_all(&directory).unwrap();
   }
 

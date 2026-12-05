@@ -6,6 +6,8 @@
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod browser;
+#[cfg(all(feature = "sealed-sqlite", not(target_arch = "wasm32")))]
+mod closing_connection;
 mod commit_journal;
 #[cfg(all(
   test,
@@ -61,7 +63,7 @@ mod write_queue;
 #[cfg(target_arch = "wasm32")]
 pub use browser::{
   BrowserRecords, BrowserStore, IdbFailureHook, IndexedDbRecords, IndexedDbStore, OpfsCopy, OpfsOpening,
-  OpfsRecords, OpfsStore, ServiceWorkerRecords, ServiceWorkerStore, browser_database_key,
+  OpfsRecords, OpfsStore, ServiceWorkerRecords, ServiceWorkerStore, VaultValue, browser_database_key,
   browser_database_key_without_upgrade, browser_dpop_prover, browser_dpop_prover_or_new, own_sound_delete,
   own_sound_get, own_sound_put, set_idb_failure_hook, vault_delete, vault_get, vault_put,
 };

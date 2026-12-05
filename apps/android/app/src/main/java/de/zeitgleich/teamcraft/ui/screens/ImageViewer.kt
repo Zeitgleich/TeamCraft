@@ -509,8 +509,8 @@ private fun PicturePage(
     }
     val overlay = Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(bottom = 88.dp)
     when {
-      // A format this device can't decode (SVG, AVIF before Android 12, HEIC before 9): another
-      // app may open it (issue #337).
+      // A format neither this device nor the core can decode (SVG, HEIC before Android 9, an AVIF
+      // grid or sequence before 12): another app may open it (issue #337).
       decoded is FullImage.Unreadable -> Column(
         Modifier.align(Alignment.Center).background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(14.dp)).padding(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,

@@ -138,7 +138,12 @@ impl StoreClosing {
         Ok(()) => {},
         Err(RecvTimeoutError::Disconnected) => return StoreClose::Closed,
         Err(RecvTimeoutError::Timeout) => {
-          tracing::warn!("a thread still held the local store when the wait ran out");
+          // An error: on iOS a suspended app that still holds the store is killed (0xdead10cc,
+          // #2528); the caller gets `StillClosing` (#2542).
+          tracing::error!(
+            max_wait_ms = u64::try_from(max_wait.as_millis()).unwrap_or(u64::MAX),
+            "a thread still held the local store when the wait ran out"
+          );
           return StoreClose::TimedOut;
         },
       }

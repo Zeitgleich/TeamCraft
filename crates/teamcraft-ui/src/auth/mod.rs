@@ -214,3 +214,10 @@ pub(crate) fn report_lost_sign_in(reason: &'static str) {
   #[cfg(target_arch = "wasm32")]
   crate::crash_reports::capture_lost_sign_in(reason);
 }
+
+/// The web sign-in could not be saved for the next page load (#2592): the session goes on, but a
+/// reload needs the identity provider. Reported once per page load.
+pub(crate) fn report_sign_in_not_saved() {
+  #[cfg(target_arch = "wasm32")]
+  crate::crash_reports::capture_sign_in_not_saved();
+}

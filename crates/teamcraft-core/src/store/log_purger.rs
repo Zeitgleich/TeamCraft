@@ -34,6 +34,7 @@ use rusqlite::hooks::Wal;
 use rusqlite::{Connection, OpenFlags};
 
 use super::StoreError;
+use super::closing_connection::ClosingConnection;
 use super::sql_group::sqlite_error;
 use super::sqlite_log::{LOG_PRAGMAS, PURGE_INTERVAL, checkpoint_truncate_now};
 
@@ -153,7 +154,8 @@ impl LogPurger {
   /// URI included) and starts its thread. A purge is due at once: a crash may have left a log
   /// that still holds a deleted key's pages.
   pub(crate) fn start(path: &Path) -> Result<Self, StoreError> {
-    let connection = open_connection(path)?;
+    // Closes in its turn among the store's connections when the thread ends (issue #2542).
+    let connection = ClosingConnection::new(open_connection(path)?);
     let purge = Arc::new(LogPurge::new(LogPurgeLimits::default()));
     purge.request_now();
     let thread_purge = Arc::clone(&purge);

@@ -2907,6 +2907,25 @@ desktop could load the effects' model as NNEF like the browser (no ONNX parser, 
 about 3 MB of code), the remaining split areas whose engine parts the desktop never runs
 (`workspace`, `settings`, `admin`, `dialogs`), and the macOS and Windows builds (not measured here).
 
+### The AVIF decoder in the native core (issue #2588)
+
+The apps' core decodes AVIF itself (`thumbnail/avif.rs`, feature `avif`: `mp4parse`, `rav1d`
+without its assembly, `yuv`), so the sender's app makes the thumbnail and Android before 12 draws
+AVIF pictures. Measured 2026-12-05 on `libteamcraft_ffi.so`, release (16 codegen units, as the
+Android build makes it), with and without the feature:
+
+| `libteamcraft_ffi.so`, release      | Without  | With     | Difference        |
+|-------------------------------------|----------|----------|-------------------|
+| arm64-v8a, stripped                 | 64.74 MB | 66.69 MB | +1.95 MB (+3.0 %) |
+| arm64-v8a, stripped, gzip -9        | 26.85 MB | 27.62 MB | +0.77 MB          |
+| x86_64, stripped                    | 74.53 MB | 76.54 MB | +2.01 MB          |
+| x86_64, mapped sections (as budget) | 72.01 MB | 73.93 MB | +1.92 MB          |
+
+The desktop executable's budget (`scripts/check-desktop-size.py`) went up by 2.0 MB to 120.6 MB
+for it. rav1d runs without its assembly (no NASM, nothing to link), slower than with it: a thumbnail
+decodes a picture once, on a thread of its own, off every hot path. The web app is unchanged: the
+browser decodes AVIF, and no codec goes into wasm.
+
 ### Coming back and bad networks, end to end (issue #972)
 
 `tests/e2e` runs the app as the apps do (the sync runner with its connection supervisor, the

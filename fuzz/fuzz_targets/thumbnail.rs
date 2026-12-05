@@ -6,7 +6,7 @@
 use libfuzzer_sys::fuzz_target;
 use teamcraft_core::thumbnail::{MAX_THUMBNAIL_BYTES, image_dimensions, thumbnail_within};
 
-const MEDIA_TYPES: [&str; 8] = [
+const MEDIA_TYPES: [&str; 9] = [
   "image/png",
   "image/jpeg",
   "image/gif",
@@ -15,6 +15,8 @@ const MEDIA_TYPES: [&str; 8] = [
   "image/x-icon",
   "image/svg+xml",
   "image/unknown",
+  // Last, so the seeds' selectors keep their types.
+  "image/avif",
 ];
 /// The bridge's default limit (`files.max_thumbnail_pixels`) divided by four: the fuzzer's memory
 /// limit holds a few decodes of this size.

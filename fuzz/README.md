@@ -24,7 +24,7 @@ the lockfile. Fuzzing itself stays manual (`run.sh`).
 | `proto_gateway`        | gateway frames in both directions, events, rendezvous frames and the main response types                         |
 | `bridge_ingest`        | Slack/Mattermost webhook bodies (JSON and form), plain/NDJSON log lines, Slack markup, then batching             |
 | `bridge_multipart`     | webhooks with files (`multipart/form-data`) cut at random points: same outcome, bounded buffer, limits held      |
-| `thumbnail`            | untrusted pictures of every format apps and the bridge decode for thumbnails, within the bridge's pixel limit    |
+| `thumbnail`            | untrusted pictures of every format apps and the bridge decode for thumbnails (AVIF too), within a pixel limit    |
 | `app_link`             | links the operating system hands to the apps: no panic, no traversal, stable round trip through both spellings   |
 | `motion_photo`         | pictures with a video behind the JPEG (Motion Photos): parts inside the file, video an MP4, metadata blanked     |
 | `voice_decode`         | voice messages (Ogg or WebM Opus) decoded to WAV: no panic, output bounded by the input's size                   |

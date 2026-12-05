@@ -251,9 +251,16 @@ A sign-in that the user didn't end and that the app loses is reported as a handl
 time" shows up without a bug report. The message is one of a few fixed texts naming the path: the
 provider refused the stored or refresh token (`invalid_grant`), the web page was signed in before
 and has no saved sign-in any more, its saved sign-in can't be read (IndexedDB failed after
-retries), or the DPoP key of the sign-in is gone. The breadcrumbs (the redacted debug log) show
-what led there. At most three per page life, sampled like other handled errors; it is queued before
-the page goes to the identity provider and sent on the next start.
+retries), or the DPoP key of the sign-in is gone. For the web page's missing sign-in the text says
+which (#2592, e2ee.md §9.1): never saved (the last write failed), removed by the app, saved and gone
+(cleared or evicted by the browser), sealed under a key that can't be read now, not openable, or
+another account's; the breadcrumbs add whether the browser keeps the site's storage persistently.
+The breadcrumbs (the redacted debug log) show what led there. At most three per page life, sampled
+like other handled errors; it is queued before the page goes to the identity provider and sent on
+the next start.
+
+A web sign-in that can't be saved for the next page load is reported once per page load as
+`SignInNotSaved` (the session goes on in memory; the IndexedDB failure has its own report).
 
 ### Waits on the UI thread
 

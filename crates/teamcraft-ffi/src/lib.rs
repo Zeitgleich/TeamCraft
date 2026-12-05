@@ -49,6 +49,7 @@ mod os_log;
 mod own_invitation;
 mod perf_jobs;
 mod picture_retries;
+mod pictures;
 mod polls;
 mod push_lane;
 mod reads;
@@ -992,6 +993,11 @@ impl TeamCraft {
   /// How many conversations the server just claimed deleted at once, if that looks suspect (e2ee.md
   /// §4.6); 0 otherwise. The app tells the user once.
   pub async fn take_suspect_deletions(&self) -> Result<u32, TeamCraftError> {
+    // Almost always none: looked at on the read thread first, as taking them waits for the store's
+    // write lock (600 ms at a start on 1.0.49, issue #2530) and holds up the actions behind it.
+    if self.read(|reads| reads.suspect_deletions()).await? == 0 {
+      return Ok(0);
+    }
     self.act_locally(|reads| reads.take_suspect_deletions()).await
   }
 
@@ -3013,6 +3019,48 @@ mod tests {
       core.clone().resume().await.unwrap();
       assert_eq!(core.mention_settings().await.unwrap(), settings);
       assert!(!directory.files_containing("-shm").is_empty());
+    }
+
+    /// Issue #2542: a job still running on the store when the wait runs out keeps its connection;
+    /// suspend says so, and the store is closed once the job ends, with nothing of it left.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_job_still_running_closes_the_store_once_it_ends() {
+      let directory = TestDir::new("suspend-held");
+      let core = open(&directory, KEY).unwrap();
+      let (started, has_started) = std::sync::mpsc::channel();
+      let (release, released) = std::sync::mpsc::channel::<()>();
+      let job = tokio::spawn({
+        let core = core.clone();
+        async move {
+          core
+            .read(move |_reads: &mut Reads| {
+              started.send(()).unwrap();
+              // Holds the read thread, and its connection, until the test lets it go.
+              let _ = released.recv();
+              Ok(())
+            })
+            .await
+        }
+      });
+      has_started.recv().unwrap();
+
+      assert_eq!(core.suspend(), StoreSuspension::StillClosing);
+      assert!(
+        !directory.files_containing("-shm").is_empty(),
+        "the job holds the store"
+      );
+      assert!(matches!(
+        core.mention_settings().await,
+        Err(TeamCraftError::EngineStopped)
+      ));
+      drop(release);
+      job.await.unwrap().unwrap();
+      assert_eq!(core.suspend(), StoreSuspension::Closed);
+      assert!(directory.files_containing("-shm").is_empty());
+      assert!(directory.files_containing("-wal").is_empty());
+
+      core.clone().resume().await.unwrap();
+      assert!(core.pending_work().await.unwrap().is_empty);
     }
 
     #[tokio::test]

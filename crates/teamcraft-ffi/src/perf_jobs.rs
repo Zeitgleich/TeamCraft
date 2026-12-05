@@ -60,7 +60,8 @@ static READ_DEPTH: AtomicU32 = AtomicU32::new(0);
 static ENGINE_DEPTH: AtomicU32 = AtomicU32::new(0);
 static SLOW_MS: AtomicU64 = AtomicU64::new(DEFAULT_SLOW_MS);
 static SLOW_REPORTS: AtomicU32 = AtomicU32::new(0);
-static LANE_DEPTH: [AtomicU32; 4] = [
+static LANE_DEPTH: [AtomicU32; 5] = [
+  AtomicU32::new(0),
   AtomicU32::new(0),
   AtomicU32::new(0),
   AtomicU32::new(0),
@@ -224,12 +225,19 @@ pub(crate) fn queued_for_action(type_name: &'static str) -> Queued {
   queued_on(PerfJobKind::ReadQueue, Lane::Act, type_name)
 }
 
+/// [`queued`] on the cache thread (issue #2530): the read threads' cache writes, which wait for the
+/// store's write lock, are named there, never on the actions' thread.
+pub(crate) fn queued_for_cache(type_name: &'static str) -> Queued {
+  queued_on(PerfJobKind::ReadQueue, Lane::Cache, type_name)
+}
+
 /// Which thread of its kind a job runs on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Lane {
   Main,
   Query,
   Act,
+  Cache,
   Engine,
 }
 
@@ -240,6 +248,7 @@ impl Lane {
       Self::Query => 1,
       Self::Act => 2,
       Self::Engine => 3,
+      Self::Cache => 4,
     }
   }
 
@@ -378,6 +387,7 @@ fn queued_on(kind: PerfJobKind, lane: Lane, type_name: &'static str) -> Queued {
     (PerfJobKind::ReadQueue, Lane::Main) => tracing::trace_span!("queue.read", name, depth),
     (PerfJobKind::ReadQueue, Lane::Query) => tracing::trace_span!("queue.query", name, depth),
     (PerfJobKind::ReadQueue, Lane::Act) => tracing::trace_span!("queue.act", name, depth),
+    (PerfJobKind::ReadQueue, Lane::Cache) => tracing::trace_span!("queue.cache", name, depth),
     (PerfJobKind::EngineQueue, _) => tracing::trace_span!("queue.engine", name, depth),
     _ => tracing::Span::none(),
   };
