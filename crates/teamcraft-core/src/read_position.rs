@@ -8,8 +8,6 @@
 //! pending actions leaves the read where it is (§2.3). Every reader of the read position reads it
 //! from here, nowhere else.
 
-use std::collections::BTreeMap;
-
 use serde::{Deserialize, Serialize};
 use teamcraft_proto::{ConversationId, ConversationResponse, MessageId};
 
@@ -57,7 +55,10 @@ pub fn read_state(store: &impl LocalStore, conversation: ConversationId) -> Resu
 
 /// Every kept read state, by conversation: one read for a chat list's slice instead of one per
 /// entry. A record that doesn't decode is left out, as a lookup of it would fail.
-pub(crate) fn all(store: &impl LocalStore) -> Result<BTreeMap<ConversationId, ReadState>, CoreError> {
+#[cfg(feature = "ui")]
+pub(crate) fn all(
+  store: &impl LocalStore,
+) -> Result<std::collections::BTreeMap<ConversationId, ReadState>, CoreError> {
   Ok(
     store
       .list(Table::ReadStates)?
@@ -84,6 +85,7 @@ pub fn merge_server(store: &impl LocalStore, response: &ConversationResponse) ->
 
 /// The user read `conversation` through `message` on this device: the position moves there now,
 /// never back, so the badge goes before the server confirms it, also offline (issue #778).
+#[cfg(feature = "ui")]
 pub(crate) fn note_local(
   store: &impl LocalStore,
   conversation: ConversationId,
@@ -98,6 +100,7 @@ pub(crate) fn note_local(
 /// holds ([`LocalStore::read_through`], no message is read), or to `maybe_notified` when that is
 /// newer (a notification shows messages the sync has not brought yet, #2079), and its derived
 /// lines count as read. The position to send to the server, if there is one.
+#[cfg(feature = "ui")]
 pub(crate) fn mark_read_here(
   store: &impl LocalStore,
   conversation: ConversationId,
@@ -190,6 +193,7 @@ fn raise(slot: &mut Option<MessageId>, position: MessageId) -> bool {
 }
 
 #[cfg(test)]
+#[cfg(feature = "ui")]
 mod tests {
   use std::cell::Cell;
 
