@@ -2102,6 +2102,10 @@ pub enum ChatQuery {
   FirstUnread {
     conversation: ConversationId,
   },
+  FeedPosition {
+    conversation: ConversationId,
+    message: MessageId,
+  },
   UnseenReactions {
     conversation: ConversationId,
   },
@@ -2354,6 +2358,11 @@ pub enum ChatQuery {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "answer", rename_all = "snake_case")]
 pub enum ChatAnswer {
+  FeedPosition {
+    /// `None`: the message is no feed row.
+    #[serde(rename = "index", default, skip_serializing_if = "Option::is_none")]
+    maybe_index: Option<usize>,
+  },
   UnseenReactions {
     unseen: crate::model::UnseenReactions,
   },
@@ -2860,6 +2869,15 @@ impl ChatQuery {
       },
       Self::FirstUnread { conversation } => ChatAnswer::Message {
         maybe_message: backend.first_unread(conversation),
+      },
+      Self::FeedPosition {
+        conversation,
+        message,
+      } => ChatAnswer::FeedPosition {
+        maybe_index: match backend.feed_position(conversation, message) {
+          crate::model::FeedPosition::At(index) => Some(index),
+          crate::model::FeedPosition::Pending | crate::model::FeedPosition::Absent => None,
+        },
       },
       Self::UnseenReactions { conversation } => ChatAnswer::UnseenReactions {
         unseen: backend.unseen_reactions(conversation),

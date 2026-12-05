@@ -8,11 +8,10 @@ use std::ops::Range;
 
 use leptos::prelude::*;
 
-use crate::components::channel_view::{DateSearch, first_index_at_or_after};
 use crate::components::count_badge::{BadgeTone, CountBadge};
 use crate::components::icons::{Icon, IconName};
 use crate::i18n::{I18n, use_i18n};
-use crate::model::{ConversationId, Id, MessageId, UnseenReactions};
+use crate::model::{ConversationId, MessageId, UnseenReactions};
 use crate::state::use_app_state;
 
 /// The largest count the badge shows; more reads "99+", so the round button keeps its size.
@@ -54,38 +53,10 @@ pub fn ReactionJump(
     mark(in_view(shown.iter().map(|message| message.id), &waiting));
   });
 
-  // The message to jump to, until its row is found among the loaded ones.
-  let target = RwSignal::new(None::<MessageId>);
-  Effect::new(move |_| {
-    let Some(message) = target.get() else {
-      return;
-    };
-    let search = state.read(|backend| {
-      first_index_at_or_after(
-        backend.message_count(conversation),
-        |index| {
-          backend
-            .messages(conversation, index, 1)
-            .first()
-            .map(|row| row.id.snowflake().get())
-        },
-        message.snowflake().get(),
-      )
-    });
-    match search {
-      DateSearch::Found(index) => {
-        target.set(None);
-        state.highlight(message);
-        state.jump_to_index.set(Some((conversation, index)));
-      },
-      DateSearch::Empty => target.set(None),
-      DateSearch::Pending => {},
-    }
-  });
   let jump = move |_| {
     if let Some(oldest) = unseen.with_untracked(jump_target) {
       mark(vec![oldest]);
-      target.set(Some(oldest));
+      state.jump_to_message(conversation, oldest);
     }
   };
 
@@ -131,7 +102,7 @@ fn in_view(shown: impl Iterator<Item = MessageId>, waiting: &[MessageId]) -> Vec
 
 #[cfg(test)]
 mod tests {
-  use crate::model::Snowflake;
+  use crate::model::{Id, Snowflake};
 
   use super::*;
 

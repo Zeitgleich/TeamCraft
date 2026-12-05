@@ -431,6 +431,10 @@ pub fn MessageList(
     settle_when_resting();
   };
 
+  // A jump to a message waits here for its row's place: a backend that pages the feed answers
+  // asynchronously, and the jump must not depend on the rows loaded so far.
+  Effect::new(move |_| state.resolve_message_jump(conversation));
+
   // Jump to a message (date, search, link): it goes near the top, with a little context above.
   Effect::new(move |_| {
     let Some((target, index)) = state.jump_to_index.get() else {
