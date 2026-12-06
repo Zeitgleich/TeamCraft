@@ -3839,8 +3839,8 @@ in the VFS (upstream or a vendored copy) is the follow-up; per message it is abo
 The move from the sealed records on the first start (`bench_move_large_workspace`, 30,000 messages):
 from the record log 1.4 / 1.8 s, from IndexedDB 3.2 / 1.8 s.
 
-**Page members.** Members whose core runs in the page stay on the sealed IndexedDB store until S7's
-durable flush. The page path (`relaxed-idb`: the whole database read from IndexedDB at open, held in
+**Page members.** Members whose core runs in the page stay on the sealed IndexedDB store; since S7
+the page path has its durable flush (below). The page path (`relaxed-idb`: the whole database read from IndexedDB at open, held in
 memory) against it, opened in a page that never had the database (`bench_page_members`,
 `tests/web_sqlite_page.rs`, a raw copy of the database opened):
 
@@ -3852,8 +3852,35 @@ memory) against it, opened in a page that never had the database (`bench_page_me
 | Sealed IndexedDB, 100,000 messages | 1,086 / 610 ms      | 84.9 MiB       |
 
 A 100,000-message store opens well under the 1.5 s reload budget on the page path and holds less
-than the sealed store does, so page members can follow on it once the flush exists, without waiting
+than the sealed store does, so page members can follow on it now that the flush exists, without waiting
 for the worker to become the default (#2407).
+
+**Guests in the page (store plan S7).** A meeting guest's core runs on the SQL store in the page, on
+the IndexedDB mirror. A guest's store is small (a meeting chat): #2631 measured a guest-sized store
+(5 conversations, 2,000 messages) building in 175 ms on the mirror against 337 ms on the sealed
+IndexedDB store, and opening with a read in 0.7 ms against 57.9 ms.
+
+What the durable flush adds to every request that changes server state (the web core's write
+barrier waits for it), `bench_page_flush` (`tests/web_sqlite_page.rs`, release, guest-sized store,
+medians of 20, Chromium 156 / Firefox 160): **0.3 / 0.3 ms** after a small group (an MLS state, a key
+and an outbox entry), **0.9 / 0.9 ms** after a catch-up's group of 50 messages.
+
+A guest's first visit, end to end (`measure_guest_time_to_lobby`, e2e, release web builds of main
+and this change in the e2e container, local server, headless Chromium 158, a fresh browser per
+visit; medians, the last round on an otherwise idle machine, ten lobbies and five knocks of each kind
+per build):
+
+| A guest's first visit                            | main   | S7     |
+|--------------------------------------------------|--------|--------|
+| Link opened until the lobby shows                | 407 ms | 408 ms |
+| Knock until the server lists the device, at once | 353 ms | 359 ms |
+| The same, knocking 3 s after the lobby showed    | 306 ms | 353 ms |
+
+Earlier rounds with other builds running beside them agree on the lobby (50 visits each: 423 / 425
+ms) and put the knock at once at +54 ms (35 each). The lobby doesn't wait for SQLite: the `sql_store`
+module loads after it, behind the device check's module, so a guest who knocks at once rarely waits
+for it. What the knock pays, about 45 ms, is creating the new encrypted database (the store's schema,
+keyed) and mirroring it; the guest then waits for a host anyway.
 
 ### Web bundle size
 
@@ -3880,10 +3907,30 @@ the chunks that load later. The limit:
 
 | Limit                                | Value        | Above it                         |
 |--------------------------------------|--------------|----------------------------------|
-| A guest in a meeting: gzip -9 total  | 6,910,000 B  | fails; warns from 95 % (6.56 MB) |
-| Signed-in first visit: gzip -9 total | 6,630,000 B  | fails; warns from 95 % (6.30 MB) |
+| A guest in a meeting: gzip -9 total  | 7,510,000 B  | fails; warns from 95 % (7.13 MB) |
+| Signed-in first visit: gzip -9 total | 6,645,000 B  | fails; warns from 95 % (6.31 MB) |
 | The call module: gzip -9             | 2,100,000 B  | fails                            |
 | Desktop page's start: uncompressed   | 11,900,000 B | fails                            |
+
+On 2026-12-06 (store plan S7) a meeting guest's core moved to the encrypted SQLite store in the
+page, and a guest's visit counts the `sql_store` module, which the lobby loads after it shows. CI's
+Web size job on the branch (main b6559d959 with S7): a guest's meeting **7,509,414 B** (main
+6,918,624 B, already 8.6 kB over its 6,910,000 B budget; +590,790 B this change), the signed-in
+first visit **6,644,836 B** (+20 kB: the page's store code is in the same `sql_store` module a
+member's worker loads). Both budgets went to those numbers, rounded up to the next kB: 7,510,000 and
+6,645,000 B (the user's decision: one store on the web for members and guests, a raise accepted).
+Local release builds of main and the branch (e2e container, `trunk build --release`), gzip -9 bytes:
+
+| gzip -9                                   | main       | S7         | Delta   |
+|-------------------------------------------|------------|------------|---------|
+| A guest before the lobby (app, SW, texts) | 1,201,008  | 1,202,565  | +1.6 kB |
+| SQL store (`sql_store`)                   | 564,219    | 584,578    | +20 kB  |
+| **A guest's meeting**                     | 6,927,706  | 7,518,420  | +591 kB |
+| **Signed-in first visit**                 | 6,631,196  | 6,651,513  | +20 kB  |
+| Desktop page's start (uncompressed)       | 11,645,248 | 11,641,154 | -4 kB   |
+
+The `sql_store` module stays out of everything before the lobby (#2633): the guest's page reaches
+SQLite only through the split, which it loads behind the device check's module.
 
 On 2026-12-06 (#2610) a guest's budget went up by 10 kB to 6.89 MB: the core every client runs
 applies received messages in one group of writes each, which took a guest's visit to 6,880,508 B,
