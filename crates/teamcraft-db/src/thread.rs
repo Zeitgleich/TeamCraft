@@ -4,7 +4,7 @@ use teamcraft_proto::{ConversationId, MessageId, ThreadId, UserId};
 
 use crate::database::Database;
 use crate::error::DbError;
-use crate::ids::{from_db, to_db, to_db_all};
+use crate::ids::{from_db, from_db_opt, to_db, to_db_all};
 
 /// A reply that was just stored in a thread.
 #[derive(Debug, Clone)]
@@ -31,6 +31,29 @@ pub struct FollowedThread {
   pub unread_count: u32,
   pub mention_count: u32,
   pub last_reply: MessageId,
+  /// The user's thread read position; `None` while they read no reply.
+  pub maybe_last_read: Option<MessageId>,
+}
+
+/// One user's standing in one thread right after a change, for `thread_update`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadStanding {
+  pub user: UserId,
+  /// `None`: the user doesn't follow the thread (unfollowed, or no longer a member).
+  pub maybe_counts: Option<ThreadStandingCounts>,
+}
+
+/// A followed thread's counts for one user, relative to their read position.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadStandingCounts {
+  /// `started`, `replied`, `mentioned` or `manual`.
+  pub reason: String,
+  pub reply_count: u32,
+  pub unread_count: u32,
+  pub mention_count: u32,
+  /// `None` while the thread has no reply.
+  pub maybe_last_reply: Option<MessageId>,
+  pub maybe_last_read: Option<MessageId>,
 }
 
 /// Filter and page of the threads inbox.
@@ -200,7 +223,7 @@ impl Database {
     query: &ThreadQuery,
   ) -> Result<Vec<FollowedThread>, DbError> {
     let rows = sqlx::query!(
-      r#"SELECT tf.conversation_id, tf.thread_id, tf.reason,
+      r#"SELECT tf.conversation_id, tf.thread_id, tf.reason, tf.last_read_message_id,
                 COUNT(m.id) AS "reply_count!",
                 MAX(m.id) AS "last_reply!",
                 COUNT(m.id) FILTER (WHERE m.id > COALESCE(tf.last_read_message_id, 0) AND NOT m.is_imported
@@ -212,7 +235,7 @@ impl Database {
          JOIN memberships ms ON ms.conversation_id = tf.conversation_id AND ms.user_id = tf.user_id
          JOIN messages m ON m.conversation_id = tf.conversation_id AND m.thread_id = tf.thread_id
          WHERE tf.user_id = $1 AND tf.state = 'following'
-         GROUP BY tf.conversation_id, tf.thread_id, tf.reason
+         GROUP BY tf.conversation_id, tf.thread_id, tf.reason, tf.last_read_message_id
          HAVING ($2::bigint IS NULL OR MAX(m.id) < $2)
             AND (NOT $3 OR COUNT(m.id) FILTER (WHERE m.id > COALESCE(tf.last_read_message_id, 0) AND NOT m.is_imported
                                                  AND m.sender_user_id <> tf.user_id) > 0)
@@ -236,9 +259,76 @@ impl Database {
           unread_count: saturating_u32(row.unread),
           mention_count: saturating_u32(row.mentions),
           last_reply: from_db(row.last_reply)?,
+          maybe_last_read: from_db_opt(row.last_read_message_id)?,
         })
       })
       .collect()
+  }
+
+  /// The standing in `thread` of `users`, and of every follower when `with_followers` (a new reply
+  /// changes all their counts), counted like [`Self::list_followed_threads`]. A user who never
+  /// followed the thread or left the conversation is listed as not following. One look at the
+  /// thread's replies for the totals, then one index range per follower over their unread replies.
+  pub async fn thread_standings(
+    &self,
+    conversation: ConversationId,
+    thread: ThreadId,
+    users: &[UserId],
+    with_followers: bool,
+  ) -> Result<Vec<ThreadStanding>, DbError> {
+    let rows = sqlx::query!(
+      r#"SELECT tf.user_id, tf.state, tf.reason, tf.last_read_message_id,
+                totals.reply_count AS "reply_count!", totals.last_reply,
+                counted.unread AS "unread!", counted.mentions AS "mentions!"
+         FROM threads_followed tf
+         JOIN memberships ms ON ms.conversation_id = tf.conversation_id AND ms.user_id = tf.user_id
+         CROSS JOIN (
+           SELECT COUNT(*) AS reply_count, MAX(m.id) AS last_reply
+           FROM messages m WHERE m.conversation_id = $1 AND m.thread_id = $2
+         ) totals
+         CROSS JOIN LATERAL (
+           SELECT COUNT(*) AS unread,
+                  COUNT(*) FILTER (WHERE tf.user_id = ANY(m.mentioned_user_ids)) AS mentions
+           FROM messages m
+           WHERE m.conversation_id = tf.conversation_id AND m.thread_id = tf.thread_id
+             AND m.id > COALESCE(tf.last_read_message_id, 0) AND NOT m.is_imported
+             AND m.sender_user_id <> tf.user_id
+         ) counted
+         WHERE tf.conversation_id = $1 AND tf.thread_id = $2
+           AND (tf.user_id = ANY($3) OR ($4 AND tf.state = 'following'))"#,
+      to_db(conversation),
+      to_db(thread),
+      &to_db_all(users),
+      with_followers,
+    )
+    .fetch_all(self.pool())
+    .await?;
+    let mut standings = Vec::with_capacity(rows.len().max(users.len()));
+    for row in rows {
+      let user = from_db(row.user_id)?;
+      let maybe_counts = if row.state == "following" {
+        Some(ThreadStandingCounts {
+          reason: row.reason,
+          reply_count: saturating_u32(row.reply_count),
+          unread_count: saturating_u32(row.unread),
+          mention_count: saturating_u32(row.mentions),
+          maybe_last_reply: from_db_opt(row.last_reply)?,
+          maybe_last_read: from_db_opt(row.last_read_message_id)?,
+        })
+      } else {
+        None
+      };
+      standings.push(ThreadStanding { user, maybe_counts });
+    }
+    for &user in users {
+      if !standings.iter().any(|standing| standing.user == user) {
+        standings.push(ThreadStanding {
+          user,
+          maybe_counts: None,
+        });
+      }
+    }
+    Ok(standings)
   }
 
   /// Unread top-level messages per conversation (only those with something unread). Messages from

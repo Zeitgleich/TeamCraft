@@ -594,6 +594,29 @@ the read position in the extension, so messages the store holds stay on the badg
 syncs; other `conversations()` callers (calls, share, bubbles, the Android `HomeFilter.Unread` chip)
 are not counts and stay.
 
+Step 9 as built: the server's `thread_update` carries the user's standing in the thread
+(`ThreadFollowState`: `following` with `ThreadCounts`, the reply and unread counts, mentions, the
+newest reply and the thread read position, or `unfollowed`; `Unknown` for a form a client doesn't
+know). Every follower gets it with each reply (before, only who started following), and the user's
+devices when they follow, unfollow or read; one query counts the thread once and each follower's
+unread replies by an index range (`Database::thread_standings`, index `threads_followed_thread_idx`),
+for a reply in a task of its own after the reply is stored, so the sender's send doesn't wait on it.
+`GET /threads` lists the read position too. The server learns nothing new: it counted the threads
+and kept the positions before. On the device each followed thread is one record in `Table::Threads`
+(`teamcraft_core::thread_read::FollowedThread`): the server's counts and a `ThreadReadState` (the
+server's position and this device's, merged by `max`). A read here (`MarkThreadRead`, also from the
+desktop and web UI, which went straight to the server before) moves the local position at once and
+queues the server's; a thread read through its newest reply shows no unread replies until a newer
+reply's counts arrive. Counts older than the kept ones (an older newest reply or read position: a
+`GET /threads` answer that crossed an update) are not taken. Records from before read as threads
+with no position. The thread counts stay per thread and apart from the conversation's: no surface
+shows a conversation's thread totals yet, so the per-conversation sum is not kept (it would be
+written and never read); the threads list (`LiveSnapshot.threads`) and the activity read the records.
+Deleted: the `refresh_read_state` per `thread_update` (it stays once per connection) and the
+`ReadCheck` inference of a thread's first unread reply from its count (the activity reads the
+thread's position). The core's `followed_threads` (the phones' thread list) is still empty, as
+before; that is not this step (#2647).
+
 Order: 1 first (numbers before and after), then 2, 3a. Steps 3b–5 build on SQL columns and need
 store PR S1 (§9); the phones get them with S3 (iOS S4), the web with S6, and until then those
 platforms keep the derived counts (a short, deliberate window: §9, "Risks"). 6 and 7 can run in
@@ -601,7 +624,7 @@ parallel after 5, 8 after 7, 9–11 after 5. Steps 3b and 5 are the big ones; st
 the code (about 2,700 lines of `entry_tally.rs` and the count parts of `ui_backend.rs`).
 
 Merged: steps 1 (#2605), 2 (#2606), 3a (#2616), 3b (#2620), 4 (#2622), 5a (#2630), 5b (#2635),
-7 (#2634), S1 (#2614), S2 (#2619). Running: steps 6 (#2639), 8 (#2641).
+6 (#2639), 7 (#2634), 8 (#2641), S1 (#2614), S2 (#2619). Running: step 9.
 
 Docs updated per step: notifications.md ("Unread and mention counts", "Where the counts show"),
 performance.md ("Clients"), robustness-audit.md, e2ee.md only if the server learns more (it does

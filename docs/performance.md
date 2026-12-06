@@ -3907,8 +3907,8 @@ the chunks that load later. The limit:
 
 | Limit                                | Value        | Above it                         |
 |--------------------------------------|--------------|----------------------------------|
-| A guest in a meeting: gzip -9 total  | 7,510,000 B  | fails; warns from 95 % (7.13 MB) |
-| Signed-in first visit: gzip -9 total | 6,645,000 B  | fails; warns from 95 % (6.31 MB) |
+| A guest in a meeting: gzip -9 total  | 7,520,000 B  | fails; warns from 95 % (7.14 MB) |
+| Signed-in first visit: gzip -9 total | 6,655,000 B  | fails; warns from 95 % (6.32 MB) |
 | The call module: gzip -9             | 2,100,000 B  | fails                            |
 | Desktop page's start: uncompressed   | 11,900,000 B | fails                            |
 
@@ -3944,6 +3944,16 @@ client call into the store branches between the sealed and the SQL arm, until S8
 store; forwarding by `match`
 instead of `dyn LocalStore`, whose vtable kept every sealed-store method, took it from 38 to 25 kB)
 and a few kB of the member's helpers in the web core a guest runs too.
+
+The same day the guest's budget went to 6,920,000 B: #2636 was measured on a base without #2639
+(step 6, the server's counts as a hint, code in the core every client runs), and main with both
+measured 6,918,629 B.
+
+The same day (docs/unread-model.md step 9, #2646) a guest's budget went to 6,930,000 B and the
+signed-in one to 6,635,000 B: thread counts in `thread_update` (`thread_read` and the event's state in
+the core every client runs, a guest's too; the core runs in the page, so a guest can't skip it). CI
+measured 6,925,331 and 6,631,029 B; decoding the state from one flat struct instead of a tagged enum
+in the tagged event took 1.1 and 1.7 kB of it back.
 
 On 2026-12-06 (store plan S6, docs/unread-model.md §9, #2636) a member's core in the worker runs on
 the encrypted SQLite store, and the signed-in budget went up by what that measured (the user's

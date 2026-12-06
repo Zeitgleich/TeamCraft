@@ -17,8 +17,14 @@ content stays encrypted; keyword notifications and the activity feed are built o
 - The signed policy can switch threads off (`threads.is_threaded_view_enabled`): the server then refuses
   messages with a `thread_id` (403); existing threads stay readable.
 - `GET /threads` is the threads inbox: followed threads, newest activity first, with reply, unread and
-  mention counts and the newest reply (ciphertext) for the preview; `unread_only=true` filters.
-- `thread_update` (gateway) tells the user's other devices that a follow or read position changed.
+  mention counts, the user's thread read position (`last_read_message_id`) and the newest reply
+  (ciphertext) for the preview; `unread_only=true` filters.
+- `thread_update` (gateway) carries one user's standing in one thread: `following` with the counts
+  (`follow_reason`, `reply_count`, `unread_count`, `mention_count`, `last_reply_id`,
+  `last_read_message_id`) or `unfollowed`. Every follower gets one with each new reply; the user's
+  devices get one when they follow, unfollow or read the thread (on any device) and when an automatic
+  follow starts. A state the client doesn't know (`Unknown`) changes nothing until its next
+  `GET /threads`.
 
 ## Unread and mention counts
 
@@ -98,7 +104,11 @@ than the server's number.
   counts once.
 - Moving the read position, on any device, sends `unread_update` with the conversation's new counts to
   the user's devices; it replaces that conversation's hint, which then covers the rows held.
-- `thread_update` makes the client read `GET /threads` and `GET /unread` again.
+- `thread_update` replaces that thread's counts on the device; nothing is read again for it
+  (unread-model.md §5 step 9). The device keeps a thread read position of its own
+  (`teamcraft_core::thread_read`): a thread read here shows no unread replies at once, also offline,
+  until the server's counts after a newer reply say otherwise. Threads are counted apart from the
+  conversation's top-level messages.
 - After every gateway connection (resumed or new) the client reads the counts once. After a resume
   it reads them only once the replay (`resumed.replayed` events) has been applied, so
   `counted_through` lies after the replayed messages. A fresh session's full sync marks every
@@ -1225,8 +1235,9 @@ a jump to the message.
   the message is mine. Removed reactions leave nothing.
 - Thread reply: a reply from somebody else in a thread I started or replied in.
 - Read state: **one rule, no flag of its own.** An entry is read when the read position of its
-  target is at or after it: the thread's position for a message in a followed thread (derived from
-  the thread's unread count, newest replies first), else the conversation's (the member's
+  target is at or after it: the thread's position for a message in a followed thread (the server's
+  `last_read_message_id` or this device's own read, whichever is newer; a thread whose counts are zero
+  is read whole), else the conversation's (the member's
   `last_read_message_id`, or counts of zero from `unread_update`, which reach every device). A
   reaction counts by the reaction message itself. So reading the message anywhere, on any device,
   clears the entry, and positions only move forward.

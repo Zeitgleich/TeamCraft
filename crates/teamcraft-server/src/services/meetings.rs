@@ -245,7 +245,15 @@ pub async fn list_meetings(
   caller: &AuthenticatedUser,
   query: ListMeetingsQuery,
 ) -> Result<ListMeetingsResponse, ApiError> {
-  let service = service_of(state)?;
+  // Without meetings configured none can be scheduled: the list is empty, not "unavailable". A 503
+  // here read as a passing outage, and the apps' calendar asked again every minute, also hidden
+  // in the tray (robustness.md: no polling while idle).
+  let Some(service) = state.maybe_meetings.as_deref() else {
+    return Ok(ListMeetingsResponse {
+      meetings: Vec::new(),
+      maybe_server_now: Some(unix_millis(OffsetDateTime::now_utc())),
+    });
+  };
   let from = match query.maybe_from {
     Some(millis) => time_from_millis(millis)?,
     None => OffsetDateTime::now_utc(),

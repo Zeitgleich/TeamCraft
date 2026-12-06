@@ -856,7 +856,7 @@ fn live_since<S: LocalStore>(
 ) -> LiveSnapshot {
   let store = backend.store_ref();
   LiveSnapshot {
-    threads: backend.read(crate::read_state::threads(store)),
+    threads: backend.read(crate::thread_read::summaries(store)),
     presence: backend.read(index.since(store, presence)),
     receipts: backend.read(crate::read_state::all_read_receipts(store)),
     delivered: backend.read(crate::read_state::all_delivered_to_others(store)),

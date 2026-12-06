@@ -13,11 +13,11 @@ use teamcraft_client_api::notify::{MentionCandidate, MentionRule};
 use teamcraft_proto::ClientMessageId;
 
 use crate::imported::Authorship;
-use crate::read_state;
 use crate::readable_text::readable_text;
 use crate::store::{
   LocalStore, MessageContent, MessageFilter, MessageSlot, StoreError, StoredMessage, UserLink, Written,
 };
+use crate::thread_read;
 use crate::ui_backend::{CoreChatBackend, CoreCommand, ui_message_id};
 
 /// Entries kept in the feed.
@@ -33,18 +33,32 @@ pub struct ConversationReads {
   /// The server's counts for the conversation are zero: every top-level message is read, which
   /// holds on this device before the new position itself arrived.
   pub is_caught_up: bool,
-  /// Unread replies per followed thread (the thread's own read position, as a count).
-  pub thread_unread: HashMap<ThreadId, u32>,
+  /// How far each followed thread was read: a reply in one is read by its thread's position.
+  pub thread_reads: HashMap<ThreadId, ThreadRead>,
+}
+
+/// How far a followed thread was read (`crate::thread_read`), here or on another device.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ThreadRead {
+  /// The thread's read position; `None` while no reply was read.
+  pub maybe_through: Option<MessageId>,
+  /// The thread's counts are zero: every reply is read, also one the position doesn't reach yet
+  /// (the server's answer to this device's read is on its way).
+  pub is_caught_up: bool,
 }
 
 impl<S: LocalStore> CoreChatBackend<S> {
   pub(crate) fn ui_activity(&self) -> ActivityFeed {
-    let mut threads: HashMap<ConversationId, HashMap<ThreadId, u32>> = HashMap::new();
-    for thread in self.read(read_state::threads(self.store_ref())) {
+    let mut threads: HashMap<ConversationId, HashMap<ThreadId, ThreadRead>> = HashMap::new();
+    for thread in self.read(thread_read::followed(self.store_ref())) {
+      let read = ThreadRead {
+        maybe_through: thread.read.effective(),
+        is_caught_up: thread.shown_counts().0 == 0,
+      };
       threads
         .entry(thread.conversation_id)
         .or_default()
-        .insert(thread.thread_id, thread.unread_count);
+        .insert(thread.thread_id, read);
     }
     let read_states = self.read(crate::read_position::all(self.store_ref()));
     let ids = self.conversation_ids();
@@ -59,7 +73,7 @@ impl<S: LocalStore> CoreChatBackend<S> {
           .get(&conversation)
           .and_then(crate::read_position::ReadState::effective),
         is_caught_up: self.read(crate::count_hint::is_server_read(self.store_ref(), conversation)),
-        thread_unread: threads.remove(&conversation).unwrap_or_default(),
+        thread_reads: threads.remove(&conversation).unwrap_or_default(),
       };
       // The entries follow from the messages and the read state alone: a conversation neither
       // changed is not read again (issue #1000: this read every message of every conversation).
@@ -151,7 +165,7 @@ impl<S: LocalStore> CoreChatBackend<S> {
   pub(crate) fn ui_mark_activity_read(&self) {
     let feed = self.ui_activity();
     let followed: HashSet<(ConversationId, ThreadId)> = self
-      .read(read_state::threads(self.store_ref()))
+      .read(thread_read::followed(self.store_ref()))
       .into_iter()
       .map(|thread| (thread.conversation_id, thread.thread_id))
       .collect();
@@ -251,7 +265,7 @@ fn items_of(
   maybe_newest_top_level: Option<MessageId>,
 ) -> Vec<ActivityItem> {
   let me = rule.me();
-  let read = ReadCheck::new(me, reads, messages, maybe_newest_top_level);
+  let read = ReadCheck::new(reads, maybe_newest_top_level);
   let by_id: HashMap<_, _> = messages
     .iter()
     .map(|stored| (stored.client_message_id, *stored))
@@ -545,47 +559,21 @@ impl RelevantMessages {
 }
 
 /// Decides from the read positions whether an entry was seen. The one rule: an entry is read when
-/// the read position of its target (the thread of a thread message, else the conversation) is at
-/// or after it.
+/// the read position of its target (the thread of a followed thread's message, else the
+/// conversation) is at or after it.
 struct ReadCheck {
   /// The conversation's read position, with the top-level messages the server counts as read.
   conversation_through: Option<MessageId>,
-  /// Per followed thread: the oldest reply of others that is still unread (none: all read).
-  thread_first_unread: HashMap<ThreadId, Option<MessageId>>,
+  /// Per followed thread, its read position.
+  threads: HashMap<ThreadId, ThreadRead>,
 }
 
 impl ReadCheck {
-  fn new(
-    me: UserId,
-    reads: &ConversationReads,
-    messages: &[&StoredMessage],
-    maybe_newest_top_level: Option<MessageId>,
-  ) -> Self {
+  fn new(reads: &ConversationReads, maybe_newest_top_level: Option<MessageId>) -> Self {
     let newest_top_level = reads.is_caught_up.then_some(maybe_newest_top_level).flatten();
-    let thread_first_unread = reads
-      .thread_unread
-      .iter()
-      .map(|(thread, unread)| {
-        let mut others: Vec<MessageId> = messages
-          .iter()
-          .filter(|stored| stored.maybe_thread_id == Some(*thread) && stored.sender_user_id != me)
-          .filter_map(|stored| stored.maybe_server_id)
-          .collect();
-        others.sort_unstable_by_key(|id| std::cmp::Reverse(*id));
-        let unread = usize::try_from(*unread).unwrap_or(usize::MAX);
-        // The newest `unread` replies are after the thread's read position. Fewer stored than
-        // counted (history not loaded): the oldest stored one is the best known bound.
-        let first_unread = if unread == 0 {
-          None
-        } else {
-          others.get(unread.saturating_sub(1)).or(others.last()).copied()
-        };
-        (*thread, first_unread)
-      })
-      .collect();
     Self {
       conversation_through: reads.maybe_last_read.max(newest_top_level),
-      thread_first_unread,
+      threads: reads.thread_reads.clone(),
     }
   }
 
@@ -594,8 +582,8 @@ impl ReadCheck {
     let Some(id) = entry.maybe_server_id else {
       return false;
     };
-    match thread.and_then(|thread| self.thread_first_unread.get(&thread)) {
-      Some(first_unread) => first_unread.is_none_or(|first| id < first),
+    match thread.and_then(|thread| self.threads.get(&thread)) {
+      Some(read) => read.is_caught_up || read.maybe_through.is_some_and(|through| id <= through),
       None => self.conversation_through.is_some_and(|through| id <= through),
     }
   }
@@ -959,21 +947,45 @@ mod tests {
         reply(3, ANNA, 120, "second", &[], 1),
         text(9, ANNA, 130, "later top level", &[], None),
       ];
-      let reads = |unread, last_read| ConversationReads {
+      let reads = |maybe_thread_read: Option<u64>, last_read| ConversationReads {
         maybe_last_read: Some(message_id(last_read)),
-        thread_unread: HashMap::from([(thread(1), unread)]),
+        thread_reads: HashMap::from([(
+          thread(1),
+          ThreadRead {
+            maybe_through: maybe_thread_read.map(message_id),
+            is_caught_up: false,
+          },
+        )]),
         ..ConversationReads::default()
       };
       let unread_of =
         |feed: &ActivityFeed| -> Vec<bool> { feed.items.iter().map(|item| item.is_unread).collect() };
       // Two unread replies although the conversation was read past both: the thread decides.
-      assert_eq!(unread_of(&feed_with(reads(2, 9), messages.clone())), [true, true]);
-      // One unread: only the newest.
       assert_eq!(
-        unread_of(&feed_with(reads(1, 0), messages.clone())),
+        unread_of(&feed_with(reads(None, 9), messages.clone())),
+        [true, true]
+      );
+      // Read through the first: only the newest.
+      assert_eq!(
+        unread_of(&feed_with(reads(Some(2), 0), messages.clone())),
         [true, false]
       );
-      assert_eq!(unread_of(&feed_with(reads(0, 0), messages)), [false, false]);
+      assert_eq!(
+        unread_of(&feed_with(reads(Some(3), 0), messages.clone())),
+        [false, false]
+      );
+      // Counted read before the position arrived (this device's read, answered by the server).
+      let caught_up = ConversationReads {
+        thread_reads: HashMap::from([(
+          thread(1),
+          ThreadRead {
+            maybe_through: None,
+            is_caught_up: true,
+          },
+        )]),
+        ..ConversationReads::default()
+      };
+      assert_eq!(unread_of(&feed_with(caught_up, messages)), [false, false]);
     }
 
     #[test]
@@ -1176,7 +1188,11 @@ mod tests {
         },
         ConversationReads {
           maybe_last_read: Some(message_id(9)),
-          thread_unread: HashMap::from([(thread(4), 1), (thread(8), 2), (thread(1), 0)]),
+          thread_reads: HashMap::from([
+            (thread(4), thread_read(Some(6))),
+            (thread(8), thread_read(None)),
+            (thread(1), thread_read(Some(2))),
+          ]),
           ..ConversationReads::default()
         },
       ] {
@@ -1271,6 +1287,13 @@ mod tests {
   }
 
   /// The mention rule of `ME` (username `me`), with no first name or keywords.
+  fn thread_read(maybe_through: Option<u64>) -> ThreadRead {
+    ThreadRead {
+      maybe_through: maybe_through.map(message_id),
+      is_caught_up: false,
+    }
+  }
+
   fn rule() -> MentionRule {
     rule_with(&[])
   }
