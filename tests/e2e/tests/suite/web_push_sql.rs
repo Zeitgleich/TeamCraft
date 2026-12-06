@@ -12,7 +12,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use chromiumoxide::cdp::browser_protocol::service_worker::StopAllWorkersParams;
+use chromiumoxide::cdp::browser_protocol::network::ClearBrowserCacheParams;
+use chromiumoxide::cdp::browser_protocol::service_worker::{EnableParams, StopAllWorkersParams};
 use chromiumoxide::page::Page;
 use teamcraft_e2e::browser::{BrowserSession, lease_web_port, web_dir};
 use teamcraft_e2e::{Peer, Stack};
@@ -96,6 +97,8 @@ async fn pushes_read_the_store_where_it_is() {
       // app shows the message when opened). The probe takes the same way a push does.
       let gone = web_ref.join(format!("{PUSH_SQL_WASM}.gone"));
       std::fs::rename(web_ref.join(PUSH_SQL_WASM), &gone).unwrap();
+      // A development build's worker fetches the code over HTTP: not from the browser's cache.
+      page.execute(ClearBrowserCacheParams::default()).await.unwrap();
       stop_service_workers(&page).await;
       let missing = probe(&page).await;
       assert!(!missing.ready, "{missing:?}");
@@ -183,6 +186,7 @@ async fn wait_until_moved(page: &Page) {
 
 /// Ends every service worker: the next message starts a fresh one, which has no code loaded.
 async fn stop_service_workers(page: &Page) {
+  page.execute(EnableParams::default()).await.unwrap();
   page.execute(StopAllWorkersParams::default()).await.unwrap();
 }
 
