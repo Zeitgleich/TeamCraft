@@ -531,7 +531,7 @@ message on SQLCipher: 5 commits and 62 KiB of log before, 1 commit and 46 KiB li
 and 2.4 KiB in a burst (performance.md). Step 6 deletes the unread note from
 `Client::receive_live_message`, where it is the first write.
 
-Step 6 as built: the server's counts are one record per conversation in `Table::CountHints`
+Step 6 as built (#2639): the server's counts are one record per conversation in `Table::CountHints`
 (`count_hint::CountBasis`: the hint, `unread`, `mentions`, `counted_through`, and whether the last
 full sync caught the conversation up), written by `GET /unread` (zero for every conversation it
 doesn't list, so "the server says read" stays known for the activity), by `unread_update` (it
@@ -560,7 +560,7 @@ parallel after 5, 8 after 7, 9–11 after 5. Steps 3b and 5 are the big ones; st
 the code (about 2,700 lines of `entry_tally.rs` and the count parts of `ui_backend.rs`).
 
 Merged: steps 1 (#2605), 2 (#2606), 3a (#2616), 3b (#2620), 4 (#2622), 5a (#2630), 5b (#2635),
-S1 (#2614), S2 (#2619). Running: steps 6, 7.
+S1 (#2614), S2 (#2619). Running: steps 6 (#2639), 7.
 
 Docs updated per step: notifications.md ("Unread and mention counts", "Where the counts show"),
 performance.md ("Clients"), robustness-audit.md, e2ee.md only if the server learns more (it does
