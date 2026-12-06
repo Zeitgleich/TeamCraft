@@ -43,18 +43,6 @@ pub async fn has_page_sql_store(name: &str) -> Result<bool, StoreError> {
   Ok(counted? > 0)
 }
 
-/// Whether the origin lists the IndexedDB database of the store `name`'s mirror, holding pages or
-/// not; `true` where the browser can't list its databases. What the service worker's push code
-/// without SQLite refuses: the sealed records of such a store are gone or going. Opens nothing.
-#[cfg(not(feature = "web-sqlite"))]
-pub(crate) async fn has_page_sql_database(name: &str) -> Result<bool, StoreError> {
-  let mirror = mirror_database_name(name);
-  Ok(match listed_databases(&idb::factory()?).await? {
-    Some(listed) => listed.contains(&mirror),
-    None => true,
-  })
-}
-
 /// The database of the store `name` as its mirror holds it, its encrypted pages in order, read in
 /// one transaction; `None` when the mirror holds none.
 #[cfg(feature = "web-sqlite")]

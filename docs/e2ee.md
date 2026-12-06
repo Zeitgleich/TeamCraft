@@ -8742,9 +8742,11 @@ their catalog are only read by the move now, and go with S8.
   release marked `on_demand`, so it is fetched and checked against the signed hash only for such an
   account: when a page says the store moved (`push_store_moved`), or within the push otherwise. If
   it can't be loaded, the push shows the generic notification (logged once), as for a store that
-  doesn't open; the plain push code refuses a moved store (a pool, or a mirror that holds a
-  database) instead of reading the emptied sealed one. `sw.js` takes the push code with SQLite when
-  OPFS holds the pool or the origin lists the mirror's database.
+  doesn't open. `sw.js` takes the push code with SQLite when OPFS holds the pool or the origin
+  lists the mirror's database (`indexedDB.databases()`; where it can't list them, too: that code
+  reads the sealed records as well); the plain push code refuses a pool instead of reading the
+  emptied sealed records, and doesn't look for the mirror again (the probe stays out of the service
+  worker every visitor installs).
 - **Deleting** a page store (a guest's "Leave the meeting", or a later guest page cleaning up after
   one closed without leaving; a member's sign-out or reset): the page that has the mirror open
   deletes its pages (the mirror keeps its connection to the database for the page's life), and the
