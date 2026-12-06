@@ -355,6 +355,7 @@ fn main() -> anyhow::Result<()> {
       core::commands::core_retry_keychain,
       core::commands::core_status,
       core::commands::core_connection,
+      core::commands::core_caught_up,
       core::commands::core_recent_log,
       core::commands::core_network_changed,
       core::commands::core_focus,

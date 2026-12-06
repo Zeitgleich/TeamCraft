@@ -769,6 +769,13 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     }
   }
 
+  /// Whether the events a resumed session replays are still coming: what the device missed while
+  /// it was away (a channel it was added to, its welcome) is only there once they are handled. A
+  /// host that waits for the catch-up waits for this too.
+  pub fn is_replaying(&self) -> bool {
+    self.maybe_replay_left.is_some()
+  }
+
   /// Counts down the resume replay (the server sends it right after `resumed`, before any live
   /// event); the last replayed event triggers the resync.
   async fn note_replayed_event(&mut self) -> Result<(), CoreError> {

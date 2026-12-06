@@ -108,6 +108,12 @@ async fn a_signed_in_start_needs_no_answer_from_anybody() {
   browser
     .screenshot_on_failure("cached-start", |page| async move {
       sign_in_and_unlock(&page, WEB_ORIGIN, "carol").await;
+      // The account is written after the start; give it its moment before the page goes.
+      tokio::time::sleep(Duration::from_secs(2)).await;
+      // No core of this browser runs while Carol is added: the channel comes only with the next
+      // start, from the cached account, whose session resumes and replays it after the connect.
+      // The link waits for that instead of saying the page isn't available (#2654).
+      page.goto("about:blank").await.unwrap();
       // After the browser's device exists, so it gets its welcome without anybody's help.
       let channel = alice_ref.client.create_channel(space, CHANNEL).await.unwrap();
       alice_ref.client.add_member(channel, carol).await.unwrap();
