@@ -619,6 +619,34 @@ mod tests {
       );
     }
 
+    /// The UI's totals take only the conversations a change names (docs/unread-model.md §4.5): a
+    /// `GET /unread` answer or an `unread_update` names the conversations whose hint moved, never
+    /// every conversation.
+    #[test]
+    fn a_server_answer_moves_only_the_conversations_whose_hint_changed() {
+      let store = crate::store::TrackedStore::new(MemoryStore::new());
+      let (busy, quiet) = (id(10), id(11));
+      save_server_counts(&store, &answer(&[(busy, 2), (quiet, 1)]), []).unwrap();
+      store.take_changes();
+
+      save_server_counts(&store, &answer(&[(busy, 5), (quiet, 1)]), [busy, quiet]).unwrap();
+      let changes = store.take_changes();
+      assert_eq!(changes.conversations, BTreeSet::from([busy]));
+      assert!(!changes.is_everything && !changes.is_live);
+
+      note_server_counts(&store, quiet, 0, 0).unwrap();
+      let changes = store.take_changes();
+      assert_eq!(changes.conversations, BTreeSet::from([quiet]));
+      assert!(!changes.is_everything);
+
+      save_server_counts(&store, &answer(&[(busy, 5)]), [busy, quiet]).unwrap();
+      assert_eq!(
+        store.take_changes(),
+        crate::store::StoreChanges::default(),
+        "the same answer again moves nothing"
+      );
+    }
+
     /// The upgrade: a resumed session runs no full sync, so the followed set is taken over once.
     #[test]
     fn a_store_from_before_takes_the_followed_conversations_once() {
@@ -681,6 +709,24 @@ mod tests {
       "the hints read at once answer like a lookup"
     );
     looked_up
+  }
+
+  /// A `GET /unread` answer counting these conversations' unread messages.
+  fn answer(counts: &[(ConversationId, u32)]) -> UnreadResponse {
+    UnreadResponse {
+      conversations: counts
+        .iter()
+        .map(|(conversation, unread_count)| ConversationUnread {
+          conversation_id: *conversation,
+          unread_count: *unread_count,
+          mention_count: 0,
+        })
+        .collect(),
+      unread_thread_count: 0,
+      thread_mention_count: 0,
+      maybe_max_counted: None,
+      maybe_counted_through: None,
+    }
   }
 
   fn store_with_rows(rows: impl IntoIterator<Item = i64>) -> MemoryStore {
