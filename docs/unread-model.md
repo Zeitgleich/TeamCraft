@@ -683,6 +683,13 @@ the chunk under way), and the notification extension never moves: its open fails
 2026-12-06: go for members (numbers in #2631); guests (S7) after the splitter fix and a durable
 flush on the page path.
 
+As built, S6 splitter fix (2026-12-06): SQLite stayed in the main module because sqlite-wasm-rs's
+`#[no_mangle]` libc and OS shims are exports, and the splitter roots exports (`sqlite3_os_init`
+reaches `sqlite3_initialize`). The vendored splitter leaves exports nothing outside calls unrooted
+(`Options::internal_exports`); with `web-sqlite` a guest's lobby now costs 4 kB more instead of
+373 kB, and the `sql_store` split holds SQLite (476 kB gzip). Numbers: docs/performance.md,
+"SQLite out of the app".
+
 S6 as built (second PR): a member's core in the worker moves the sealed records (the OPFS record
 log, or IndexedDB's records) into the SQL store on its first start, with the copy Android's move
 runs (`store::sealed_move`, now a stepper over any sealed store; `store::browser::store_move` for

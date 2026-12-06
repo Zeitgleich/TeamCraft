@@ -567,6 +567,11 @@ impl<'a> ModuleEmitState<'a> {
                     if program_info.split_point_exports.contains(&exported_fun) {
                         continue; // don't export split point functions, they are only shared
                     }
+                    if output_module_index != MAIN_MODULE
+                        && program_info.internal_exports.contains(&exported_fun)
+                    {
+                        continue; // nothing outside calls it; only main keeps its export
+                    }
                     *dep_to_local_index
                         .get(&DepNode::Function(exported_fun))
                         .unwrap() as u32

@@ -49,6 +49,10 @@ path = "src/bin/wasm-split-cli.rs"
 required-features = ["build-binary"]
 
 [[test]]
+name = "internal_exports_end_to_end"
+path = "tests/internal_exports_end_to_end.rs"
+
+[[test]]
 name = "no_reloc_stub_end_to_end"
 path = "tests/no_reloc_stub_end_to_end.rs"
 

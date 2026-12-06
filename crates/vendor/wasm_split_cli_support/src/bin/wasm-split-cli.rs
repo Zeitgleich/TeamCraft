@@ -58,6 +58,11 @@ struct Cli {
     #[arg(short, long)]
     verbose: bool,
 
+    /// An exported function nothing outside the module calls (repeatable; a trailing `*` names
+    /// a prefix): not rooted in the main module, see `Options::internal_exports`.
+    #[arg(long = "internal-export")]
+    internal_exports: Vec<String>,
+
     #[clap(flatten)]
     cost_model_bin_opts: CostModelBinaryOpts,
 }
@@ -73,9 +78,11 @@ fn main() -> Result<()> {
     };
     let main_module;
     let main_out_path = args.output.join(&format!("{stem}.wasm"));
+    let internal_exports: Vec<&str> = args.internal_exports.iter().map(String::as_str).collect();
     let _ = this::transform({
         let mut opts = this::Options::new(&input_wasm);
         opts.verbose = args.verbose;
+        opts.internal_exports = &internal_exports;
         match args.cost_model.unwrap_or_default() {
             CostModel::Binary if args.cost_model_bin_opts.request_cost > 0 => {
                 opts.cost_model = Some(this::CostModel::Binary(this::BernoulliCost {
