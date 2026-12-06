@@ -644,10 +644,9 @@ them either, and the device decides what to show.
 Step 11 as built: `SnapshotCache` keeps its read of every entry (the first read of a process, and
 after everything changed) as a `FullRead` that goes on over calls, and `SnapshotCache::advance`
 reads one slice of it: the first slice what every entry shares (the spaces, the conversations'
-records, their order, the server's counts), then the entries in the order the lists show them, at
-most 40 ms or a slice's count at a time (`chat_list_pass::SliceLimit`, as the chat list), then the
-people: their table in one read, their views (presence, status) a slice at a time. Each entry reads
-its summary and the people it names (a DM's), no longer the whole users table. A conversation a
+and people's records, their order, the server's counts), then the entries in the order the lists
+show them, at most 40 ms or a slice's count at a time (`chat_list_pass::SliceLimit`, as the chat
+list), then the people's views (presence, status) a slice at a time. A conversation a
 view opens (the catch-up's focus: a deep link, a notification, an open chat) is read in the next
 slice, ahead of the rest. The apps' `snapshot`, `attention_totals`, `summaries_since` and the push
 badge are sliced reads on the main read lane (`Reads::snapshot_slice`): the reads queued meanwhile
