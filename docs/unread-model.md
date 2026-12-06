@@ -652,6 +652,13 @@ the newest rows from the end of the order index and pages by anchor instead of `
 2026-12-06: go for members (numbers in #2631); guests (S7) after the splitter fix and a durable
 flush on the page path.
 
+As built, S6 splitter fix (2026-12-06): SQLite stayed in the main module because sqlite-wasm-rs's
+`#[no_mangle]` libc and OS shims are exports, and the splitter roots exports (`sqlite3_os_init`
+reaches `sqlite3_initialize`). The vendored splitter leaves exports nothing outside calls unrooted
+(`Options::internal_exports`); with `web-sqlite` a guest's lobby now costs 4 kB more instead of
+373 kB, and the `sql_store` split holds SQLite (476 kB gzip). Numbers: docs/performance.md,
+"SQLite out of the app".
+
 ### Risks
 
 - **Local-only state** (MLS state, key bag, outbox, pending actions) moves by copy into a new file,

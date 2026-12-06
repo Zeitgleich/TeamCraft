@@ -3828,6 +3828,40 @@ without asking anybody for logs. On 2026-11-20 the module had reached 1.103 MB a
 pull request; the maintainer raised its budget by 1 MB to 2,100,000 B, and a guest's meeting, which
 includes it, by the same to 7,340,000 B (6,337,154 B then).
 
+#### SQLite out of the app: exports that root nothing (store plan S6, 2026-12-06)
+
+With `web-sqlite` (#2631), every caller of SQLite sits behind the `sql_store` split, yet 373 kB
+gzip of it stayed in the app, before a guest's lobby and in the desktop app's page. The cause was
+not SQLite's function tables in data (the splitter follows those into split modules): rustc exports
+every `#[no_mangle] extern "C"` function of the app, sqlite-wasm-rs has such shims for SQLite's
+libc and OS hooks, and the splitter roots every export in the main module. `sqlite3_os_init` calls
+`sqlite3_vfs_find` → `sqlite3_initialize`, which reaches the whole engine. Found with a
+breadth-first search from the main module's roots to `sqlite3VdbeExec`, as above.
+
+The vendored splitter now takes exports that nothing outside calls (`Options::internal_exports`,
+crates/vendor/wasm_split_cli_support/VENDORED.md): they root nothing and go where their callers
+are. `teamcraft-web-bundle` names sqlite-wasm-rs's shims; without `web-sqlite` none exist, and
+nothing changes.
+
+Release `trunk build` on Linux (trunk 0.22.0, local toolchain, `main` a4c6de34), gzip -9, bytes:
+
+| What                                            | Feature off | `web-sqlite`, before | `web-sqlite`, after |
+|-------------------------------------------------|-------------|----------------------|---------------------|
+| The app (before a guest's lobby)                | 716,614     | 1,089,769            | 720,671             |
+| `sql_store` split                               | –           | 142,540              | 475,910             |
+| A guest's meeting visit (script's total)        | 6,927,113   | 7,301,852            | 6,934,645           |
+| Signed-in first visit (script's total)          | 6,051,961   | 6,426,729            | 6,058,282           |
+| … plus `sql_store`, which a member's core loads | 6,051,961   | 6,569,269            | 6,534,192           |
+| Desktop page's start (uncompressed)             | 11,657,556  | 12,439,804           | 11,677,505          |
+| `guest` split                                   | 47,237      | 47,377               | 47,379              |
+| `calls` split                                   | 415,150     | 415,900              | 415,759             |
+| `engine` split (browser core)                   | 1,009,146   | 1,009,932            | 1,009,866           |
+| `session` split (signed-in app)                 | 3,844,476   | 3,845,303            | 3,846,020           |
+
+A guest gets 4 kB more before the lobby with `web-sqlite` (SQLite's data moved with its code, not
+the 55 kB projected for its data segments), the desktop page 20 kB uncompressed. The budgets did
+not change.
+
 #### The calendars' engine in a module of its own (#2543, 2026-12-03)
 
 The calendar (docs/calendar.md) put its core code into the browser's core (`engine`) and the
