@@ -3835,10 +3835,14 @@ the chunks that load later. The limit:
 
 | Limit                                | Value        | Above it                         |
 |--------------------------------------|--------------|----------------------------------|
-| A guest in a meeting: gzip -9 total  | 6,880,000 B  | fails; warns from 95 % (6.54 MB) |
+| A guest in a meeting: gzip -9 total  | 6,890,000 B  | fails; warns from 95 % (6.55 MB) |
 | Signed-in first visit: gzip -9 total | 6,030,000 B  | fails; warns from 95 % (5.73 MB) |
 | The call module: gzip -9             | 2,100,000 B  | fails                            |
 | Desktop page's start: uncompressed   | 11,900,000 B | fails                            |
+
+On 2026-12-06 (#2610) a guest's budget went up by 10 kB to 6.89 MB: the core every client runs
+applies received messages in one group of writes each, which took a guest's visit to 6,880,508 B,
+0.5 kB over 6.88 MB.
 
 On 2026-11-27 (#1462) both budgets went down by 70 kB, from 6.95 and 6.10 MB: the service worker
 makes its proofs without the `url` crate (below).

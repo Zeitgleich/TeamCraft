@@ -29,7 +29,9 @@ use zeroize::Zeroizing;
 use self::summary::{Before, RowChange, SUMMARY_V11};
 use super::closing_connection::ClosingConnection;
 use super::lane::LaneConnection;
-use super::log_purger::{LogPurge, LogPurgeLimits, LogPurger, LogVolume, Ticket};
+#[cfg(not(target_arch = "wasm32"))]
+use super::log_purger::LogVolume;
+use super::log_purger::{LogPurge, LogPurgeLimits, LogPurger, Ticket};
 use super::sql_group::{
   Migration, MigrationKind, WriteGroup, check_layout_left_to_app, run_migrations,
   sqlite_error as database_error,
@@ -689,6 +691,7 @@ impl SqlCipherStore {
   /// What this writing connection appended to the write-ahead log since it opened, and the size of
   /// a page: a received message's cost on the disk (issue #2610, docs/performance.md). `None` for a
   /// connection without a log purge (one that only reads, in memory, the browser's).
+  #[cfg(not(target_arch = "wasm32"))]
   pub fn log_volume(&self) -> Option<(LogVolume, u64)> {
     let purger = self.maybe_purger.as_ref()?;
     // SQLCipher answers with its own pragma's value, as text.

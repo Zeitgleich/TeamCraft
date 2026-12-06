@@ -26,6 +26,7 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ffi::c_int;
 use std::path::Path;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread::{self, JoinHandle, ThreadId};
@@ -74,16 +75,15 @@ pub struct LogPurgeLimits {
 pub(crate) struct LogPurger {
   purge: Arc<LogPurge>,
   maybe_thread: Option<JoinHandle<()>>,
+  // The browser's store has no log purge: a measurement it never makes stays out of its download.
+  #[cfg(not(target_arch = "wasm32"))]
   volume: VolumeCount,
 }
 
 /// What the writing connection appended to the write-ahead log since it opened: the commits that
 /// reached it and their pages ([`super::SqlCipherStore::log_volume`]). What a write costs the disk
 /// (issue #2610: commits and bytes per received message).
-#[cfg(any(
-  all(feature = "sqlcipher", not(target_arch = "wasm32")),
-  all(feature = "web-sqlite", target_arch = "wasm32")
-))]
+#[cfg(all(feature = "sqlcipher", not(target_arch = "wasm32")))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LogVolume {
   /// Commits that appended pages to the log.
@@ -93,6 +93,7 @@ pub struct LogVolume {
 }
 
 /// [`LogVolume`] as [`LogPurger::after_commit`] counts it, on the committing thread.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 struct VolumeCount {
   commits: AtomicU64,
@@ -200,6 +201,7 @@ impl LogPurger {
     Ok(Self {
       purge,
       maybe_thread: Some(thread),
+      #[cfg(not(target_arch = "wasm32"))]
       volume: VolumeCount::default(),
     })
   }
@@ -223,6 +225,7 @@ impl LogPurger {
   /// checkpoint once the log is long.
   pub(crate) fn after_commit(&self) {
     let log_pages = LOG_PAGES.with(|pages| pages.replace(0));
+    #[cfg(not(target_arch = "wasm32"))]
     self.volume.note(log_pages);
     if log_pages >= BACKFILL_PAGES {
       self.purge.request_backfill();
@@ -230,10 +233,7 @@ impl LogPurger {
   }
 
   /// What the writing connection appended to the log since it opened.
-  #[cfg(any(
-    all(feature = "sqlcipher", not(target_arch = "wasm32")),
-    all(feature = "web-sqlite", target_arch = "wasm32")
-  ))]
+  #[cfg(all(feature = "sqlcipher", not(target_arch = "wasm32")))]
   pub(crate) fn log_volume(&self) -> LogVolume {
     LogVolume {
       commits: self.volume.commits.load(Ordering::Relaxed),
@@ -257,6 +257,7 @@ impl Drop for LogPurger {
   }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl VolumeCount {
   /// A commit left `log_pages` pages in the log (0: it appended none, SQLite's hook didn't run).
   fn note(&self, log_pages: c_int) {
