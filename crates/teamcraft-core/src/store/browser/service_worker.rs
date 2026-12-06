@@ -89,18 +89,6 @@ impl PushStore {
   }
 }
 
-impl std::ops::Deref for PushStore {
-  type Target = dyn crate::store::LocalStore;
-
-  fn deref(&self) -> &Self::Target {
-    match self {
-      Self::Sealed(store) => store,
-      #[cfg(feature = "web-sqlite")]
-      Self::Sql(copy) => copy.store(),
-    }
-  }
-}
-
 impl SealedStore<ServiceWorkerRecords> {
   /// Opens the store `name` with `database_key` for the service worker, a reader beside the page
   /// that owns it: never upgrading IndexedDB or building the catalog, and never writing OPFS.

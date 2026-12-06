@@ -1,20 +1,18 @@
 //! The store the web core runs on: the sealed records ([`BrowserStore`]) for a core in the page
 //! (guests, and members whose core runs there until S7), and the encrypted SQLite store for a
 //! member's core in its worker (store plan S6, `store_move`). One type, so the core and everything
-//! that takes its client is written once; it reads and writes as a [`LocalStore`] through either.
+//! that takes its client is written once; it reads and writes as a [`LocalStore`](crate::store::LocalStore) through either.
 //!
 //! What only the web core asks of its store (flushing before a request that changes server state,
 //! the page going away, the "unsaved changes" signal of e2ee.md §9.4) is here, per store.
-
-use std::ops::Deref;
 
 #[cfg(feature = "web-sqlite")]
 use std::cell::Cell;
 
 use super::BrowserStore;
-use crate::store::{LocalStore, StoreError};
+use crate::store::StoreError;
 #[cfg(feature = "web-sqlite")]
-use crate::store::{SqlCipherStore, WriteHealth};
+use crate::store::{LocalStore, SqlCipherStore, WriteHealth};
 
 /// What the web core calls on the SQL store, through a trait object ([`SqlWebStore`]).
 #[cfg(feature = "web-sqlite")]
@@ -129,18 +127,6 @@ impl WebStore {
   }
 }
 
-impl Deref for WebStore {
-  type Target = dyn LocalStore;
-
-  fn deref(&self) -> &Self::Target {
-    match self {
-      Self::Sealed(store) => store,
-      #[cfg(feature = "web-sqlite")]
-      Self::Sql(store) => store.store.local(),
-    }
-  }
-}
-
 #[cfg(feature = "web-sqlite")]
 impl SqlHandle for SqlCipherStore {
   fn local(&self) -> &(dyn LocalStore + 'static) {
@@ -162,6 +148,11 @@ impl SqlHandle for SqlCipherStore {
 
 #[cfg(feature = "web-sqlite")]
 impl SqlWebStore {
+  /// The store, read and written through its trait object.
+  pub(crate) fn local(&self) -> &(dyn LocalStore + 'static) {
+    self.store.local()
+  }
+
   /// A lost group is reported once: as [`StoreError::QuotaExceeded`] for as long as the origin's
   /// storage stays full (the sync pauses meanwhile), else as the failed group it was. Once there is
   /// room again it is forgotten: what it held comes back with the sync.
