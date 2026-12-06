@@ -1508,6 +1508,11 @@ async fn start(user: UserId) -> Result<CoreStatus, String> {
       Ownership::Unsupported if has_moved(user).await => {
         return Err("the local data is in a store this browser can't open without Web Locks".to_owned());
       },
+      // A guest's store is the page's SQLite mirror: two tabs writing it would tear the database,
+      // and only the Web Lock keeps them apart (e2ee.md §9.1). Every supported browser has it.
+      Ownership::Unsupported if !is_member_page() => {
+        return Err("this browser has no Web Locks, which the guest's local store needs".to_owned());
+      },
       Ownership::Unsupported => {
         note_browser_unsupported();
         start_owner(user, None).await?;

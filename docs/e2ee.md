@@ -8655,8 +8655,13 @@ records and their catalog stay for a member whose core runs in the page, and go 
     device was set up keeps the device on reload (e2e `web_guest_store`).
   - **One owner:** the mirror has no lock; two pages writing it would lose each other's pages.
     §9.4's Web Lock decides: a second tab of the same guest follows the first and never opens the
-    store, and takes it over once the first is gone (e2e `web_guest_store`). A browser without Web
-    Locks runs the core in each tab, as it did on the sealed IndexedDB store.
+    store, and takes it over once the first is gone (e2e `web_guest_store`). Two SQLite instances writing pages into one mirror would tear the database, so a guest
+    page without Web Locks refuses to open the store (the guest sees the setup failure); every
+    supported browser has them.
+  - **Durability:** the mirror's transactions use IndexedDB's default durability, which Chromium
+    and Firefox treat as relaxed: a tab or browser crash keeps what a flush waited for, an OS crash
+    or power loss can lose the last flushes, MLS state among them (messages the sync fetches
+    again). `strict` was not chosen without measuring what it adds to every request.
   - **Without the key** IndexedDB shows what the OPFS pool's files show: the database's size and
     which pages each commit rewrote, and when.
   A store only in memory (`open_in_memory`) is not keyed in the browser: SQLite3 Multiple Ciphers
