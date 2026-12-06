@@ -26,6 +26,8 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ffi::c_int;
 use std::path::Path;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread::{self, JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
@@ -73,6 +75,32 @@ pub struct LogPurgeLimits {
 pub(crate) struct LogPurger {
   purge: Arc<LogPurge>,
   maybe_thread: Option<JoinHandle<()>>,
+  // The browser's store has no log purge: a measurement it never makes stays out of its download.
+  #[cfg(not(target_arch = "wasm32"))]
+  volume: VolumeCount,
+}
+
+/// What the writing connection appended to the write-ahead log since it opened: the commits that
+/// reached it and their pages ([`super::SqlCipherStore::log_volume`]). What a write costs the disk
+/// (issue #2610: commits and bytes per received message).
+#[cfg(all(feature = "sqlcipher", not(target_arch = "wasm32")))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LogVolume {
+  /// Commits that appended pages to the log.
+  pub commits: u64,
+  /// Pages they appended; each is a frame of the page and a 24-byte header in the log.
+  pub pages: u64,
+}
+
+/// [`LogVolume`] as [`LogPurger::after_commit`] counts it, on the committing thread.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct VolumeCount {
+  commits: AtomicU64,
+  pages: AtomicU64,
+  /// Pages in the log after the last commit: the next commit appended what is beyond them, or all
+  /// of the log once a checkpoint started it again.
+  last_log_pages: AtomicI64,
 }
 
 /// What the store's connections in this process share about the log: their open transactions and
@@ -173,6 +201,8 @@ impl LogPurger {
     Ok(Self {
       purge,
       maybe_thread: Some(thread),
+      #[cfg(not(target_arch = "wasm32"))]
+      volume: VolumeCount::default(),
     })
   }
 
@@ -194,8 +224,20 @@ impl LogPurger {
   /// After a commit on the writing connection, on the thread that committed: asks for a passive
   /// checkpoint once the log is long.
   pub(crate) fn after_commit(&self) {
-    if LOG_PAGES.with(|pages| pages.replace(0)) >= BACKFILL_PAGES {
+    let log_pages = LOG_PAGES.with(|pages| pages.replace(0));
+    #[cfg(not(target_arch = "wasm32"))]
+    self.volume.note(log_pages);
+    if log_pages >= BACKFILL_PAGES {
       self.purge.request_backfill();
+    }
+  }
+
+  /// What the writing connection appended to the log since it opened.
+  #[cfg(all(feature = "sqlcipher", not(target_arch = "wasm32")))]
+  pub(crate) fn log_volume(&self) -> LogVolume {
+    LogVolume {
+      commits: self.volume.commits.load(Ordering::Relaxed),
+      pages: self.volume.pages.load(Ordering::Relaxed),
     }
   }
 }
@@ -212,6 +254,27 @@ impl Drop for LogPurger {
     {
       tracing::warn!("the log purge thread panicked");
     }
+  }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl VolumeCount {
+  /// A commit left `log_pages` pages in the log (0: it appended none, SQLite's hook didn't run).
+  fn note(&self, log_pages: c_int) {
+    if log_pages <= 0 {
+      return;
+    }
+    let log_pages = i64::from(log_pages);
+    let last = self.last_log_pages.swap(log_pages, Ordering::Relaxed);
+    let appended = if log_pages > last {
+      log_pages - last
+    } else {
+      log_pages
+    };
+    self.commits.fetch_add(1, Ordering::Relaxed);
+    self
+      .pages
+      .fetch_add(u64::try_from(appended).unwrap_or(0), Ordering::Relaxed);
   }
 }
 

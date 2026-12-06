@@ -123,6 +123,8 @@ pub use key_source::{KeystoreThreadError, run_outside_runtime};
 pub use lane::{LaneConnection, LaneStore};
 #[cfg(not(target_arch = "wasm32"))]
 pub use lock::StoreLock;
+#[cfg(all(feature = "sqlcipher", not(target_arch = "wasm32")))]
+pub use log_purger::LogVolume;
 #[cfg(any(
   all(
     any(feature = "sqlcipher", feature = "sealed-sqlite"),

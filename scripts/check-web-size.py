@@ -74,7 +74,9 @@ except ImportError:  # Optional: gzip is the budget, brotli is informational.
 # every start (about 12 MiB of its memory). A guest loads the same code in more files: 6.88 MB, plus
 # about 1 %. Lowered by 70 kB to 6.88 MB on 2026-11-27 (#1462): the service worker's proofs without
 # the `url` crate.
-DEFAULT_GUEST_BUDGET_BYTES = 6_880_000
+# Raised by 10 kB to 6.89 MB on 2026-12-06 (#2610): core code every client runs, a guest's too, applies
+# the received messages in one group of writes each (+0.5 kB over 6.88 MB).
+DEFAULT_GUEST_BUDGET_BYTES = 6_890_000
 # The split modules a guest loads once let into a meeting (teamcraft-ui `areas.rs`), and the
 # browser's core, which every browser page that starts a core loads (#2384).
 ENGINE_MODULE = "engine"

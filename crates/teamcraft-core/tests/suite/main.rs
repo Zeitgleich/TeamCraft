@@ -88,6 +88,7 @@ mod push;
 mod push_guard;
 mod queries;
 mod reads_during_catch_up;
+mod received_writes;
 mod recovery_kit;
 mod removal_followups;
 mod role_signing;
