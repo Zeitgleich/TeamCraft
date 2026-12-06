@@ -8575,8 +8575,9 @@ reads one when it is asked for. Only the backend under the sealed store changes
   reaches the owner tab: the same `core_*` commands and change notices, as JSON over `postMessage`.
   What needs the window stays in the page and crosses the channel: the access and ID tokens (the
   worker reads the non-extractable DPoP key from IndexedDB itself, §3.1.2; the token never leaves
-  the origin), visibility and the lifecycle (hidden, frozen, closed: the worker saves the index and
-  flushes), the request for persistent storage, the service worker's messages, background
+  the origin), visibility and the lifecycle (hidden or closed: the worker saves and flushes; in the
+  back/forward cache or frozen: the page ends the worker, below), the request for persistent
+  storage, the service worker's messages, background
   failures, and the "store was set up" mark in `localStorage`. Nothing decrypted crosses besides
   what the page's UI reads today (snapshots, messages, a file's bytes for the viewer).
 - **Which core runs where.** For a member, the worker runs when the user turned it on
@@ -8584,14 +8585,33 @@ reads one when it is asked for. Only the backend under the sealed store changes
   store on OPFS on the first start in the worker (below), with its progress on the catalog-build
   screen. It always runs when the store already moved (OPFS holds its SQL store's pool or an older
   version's record log: `has_worker_store_files`, which only looks for the names, since the worker
-  of the page before may still hold the files). It isn't the default yet:
-  Chrome's renderer crashes when it ends a worker in the middle of a write through an OPFS sync
-  access handle, which a reload or a navigation of the tab does (docs/robustness-audit.md). The
-  move is one way: IndexedDB's records are emptied, so a moved store is never opened in the page
-  again; if its worker can't start, the start fails and the user tries again. A store that hasn't moved falls
+  of the page before may still hold the files). It isn't the default yet (#2407; whether it can
+  be is the back/forward cache's, below). The move is one way: IndexedDB's records are emptied,
+  so a moved store is never opened in the page again; if its worker can't start, the start fails and the user tries again. A store that hasn't moved falls
   back to the page when the worker can't start (no module workers, no sync access handles). Guests
   always run the core in the page, on the encrypted SQLite store's IndexedDB mirror (below, store
   plan S7).
+- **The back/forward cache (#2407):** a navigation that keeps the page in the history (a link,
+  `location.href`, going to another site) may put it into the browser's back/forward cache, which
+  freezes the page and its worker, possibly between two writes through a sync access handle. When
+  Chrome later ends the frozen worker (the cache evicts the page, for instance because the next page
+  of the app asks for the lock of §9.4), its renderer crashes in the worker's next write
+  (`FileSystemAccessRegularFileDelegate::Write`) or hangs with the files locked; asking the worker
+  to close its handles doesn't help, the browser freezes it before it reads the message. So the page
+  ends the worker itself (`Worker.terminate`, `core_worker::watch_page_lifecycle`) on `pagehide`
+  with `persisted` and on `freeze`, which fire before the browser freezes its workers (Firefox fires
+  only the first): the worker is then torn down as on a reload, where nothing crashes, and every
+  write it made is in the files (SQLite rolls back a transaction it didn't finish, as after a
+  crash). The page keeps the lock of §9.4 meanwhile. When it comes back (`pageshow` with
+  `persisted`, `resume`), a new worker starts with the same start message (the newest access token,
+  which crossed the channel already) and opens the store, waiting for the old worker's handles as a
+  handover does, and the core catches up. Calls the old worker had may or may not have run: they
+  fail ("try again"); calls made while the page was away (the lifecycle listener runs first, so the
+  drafts and Undo toasts the page settles on `pagehide` are among them) wait and go to the new
+  worker. Video streams and a call's prepared signer were the old worker's and end with it (a call
+  doesn't survive the page leaving anyway). After a panic of the page nothing would end the worker,
+  so the panic hook ends it. The app's own navigations that leave nothing to come back to replace
+  the page (`location.replace`: the identity provider's sign-in) and cache nothing.
 - **Calls** from a page whose core is in the worker: the page runs the call, the worker keeps the
   device key and signs the call key binding (§8, "Where the device key is"), forwards the
   gateway's call events and answers the join, devices, probe tickets and background pictures.
@@ -9116,7 +9136,11 @@ So exactly one core owns a device's store at a time:
   file handles. A handover flushes the worker's store, has it stop its core and drop the store,
   which closes the handles, then ends the worker, and only then lets the lock go: the next owner's
   worker opens the files the moment it has the lock. Its open tries again for 3 s if the files are
-  still held (a crashed worker the browser hasn't cleaned up yet), then fails with `InUse`.
+  still held (a crashed worker the browser hasn't cleaned up yet), then fails with `InUse`. A page
+  that goes into the back/forward cache ends its worker but keeps the lock and the channel (§9.1):
+  a tab that asks for the lock meanwhile gets it once the browser evicts the cached page (Chrome
+  evicts a cached page whose lock another page waits for; Firefox 160 didn't cache the app's page
+  at all in the e2e test), and a page that comes back starts a new worker on the files.
 - **Desktop.** One running instance on every OS (Tauri's single-instance plugin: a named mutex on
   Windows, D-Bus on Linux, a Unix socket on macOS); a second launch shows the first instance's window
   and exits. Behind that, an OS file lock (`<store>.lock`, `StoreLock`) keeps any second process off
