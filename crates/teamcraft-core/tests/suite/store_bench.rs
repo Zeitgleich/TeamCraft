@@ -7,7 +7,7 @@
 //! --ignored --nocapture --test-threads 1 store_bench`
 //!
 //! `BENCH_SHAPE=test|large` (default large) picks the workspace, `BENCH_RUNS` (default 3) how often
-//! each step is measured; the median is reported. `BENCH_HINTS=complete|tenth` gives every
+//! each step is measured; the median is reported (and the p95 of each step's runs). `BENCH_HINTS=complete|tenth` gives every
 //! conversation the server's counts as a hint (docs/unread-model.md §4.6), every one caught up or
 //! every tenth not, so the chat list combines the hint with rows; without it there is none. Every run opens the store anew, as an app start
 //! does, so no run profits from an earlier one's caches. Each step runs warm (the operating
@@ -421,11 +421,14 @@ impl<'a, S: FixtureStore> Report<'a, S> {
       decoded = decoded_rows().wrapping_sub(before);
     }
     times.sort();
+    // The nearest-rank 95th percentile: with fewer than 20 runs it is the slowest.
+    let p95 = times[(times.len() * 95).div_ceil(100).saturating_sub(1)];
     eprintln!(
-      "BENCH {} {label} {kind}: median {:.1} ms (min {:.1}, max {:.1}), decoded {decoded}",
+      "BENCH {} {label} {kind}: median {:.1} ms (min {:.1}, p95 {:.1}, max {:.1}), decoded {decoded}",
       self.name,
       millis(times[times.len() / 2]),
       millis(times[0]),
+      millis(p95),
       millis(times[times.len() - 1]),
     );
     (times[times.len() / 2], decoded)
