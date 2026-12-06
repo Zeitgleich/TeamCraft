@@ -28,6 +28,7 @@
   reason = "a measurement run by hand prints its numbers with --nocapture"
 )]
 
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -99,6 +100,7 @@ async fn sealed_move_bench_run() {
       let mut last_progress = None;
       let outcome = move_sealed_store(&sealed, &target, &fixture_key_source(), &mut |progress| {
         last_progress = Some(progress);
+        ControlFlow::Continue(())
       })
       .unwrap();
       let took = started.elapsed();

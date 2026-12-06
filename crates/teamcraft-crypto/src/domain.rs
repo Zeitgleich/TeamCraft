@@ -52,6 +52,9 @@ pub(crate) const LOCAL_STORE_LOOKUP: &str = "TeamCraft-v1 local store lookup";
 pub(crate) const LOCAL_STORE_RECORD: &str = "TeamCraft-v1 local store record";
 /// HKDF info of the persistent media cache's root key, derived from the local database key.
 pub(crate) const MEDIA_CACHE_ROOT_KEY: &str = "TeamCraft-v1 media cache root key";
+/// HKDF info of the SQLCipher salt kept outside the database file (e2ee.md §9.2: the iOS store's
+/// plaintext header), derived from the local database key.
+pub(crate) const SQLCIPHER_FILE_SALT: &str = "TeamCraft-v1 sqlcipher file salt";
 /// Associated data of the desktop's sealed file of local secrets (e2ee.md §9).
 pub(crate) const LOCAL_SECRETS_FILE: &str = "TeamCraft-v1 local secrets file";
 /// Associated data of a sealed file's key kept on disk, sealed under a device key (e2ee.md §8.3:
@@ -144,7 +147,7 @@ pub(crate) fn labeled(label: &str, body: &[u8]) -> Vec<u8> {
 mod tests {
   use super::*;
 
-  const ALL_LABELS: [&str; 72] = [
+  const ALL_LABELS: [&str; 73] = [
     DEVICE_CERTIFICATE,
     IDENTITY_FINGERPRINT,
     MESSAGE_AAD,
@@ -182,6 +185,7 @@ mod tests {
     LOCAL_STORE_LOOKUP,
     LOCAL_STORE_RECORD,
     MEDIA_CACHE_ROOT_KEY,
+    SQLCIPHER_FILE_SALT,
     LOCAL_SECRETS_FILE,
     SEALED_STREAM_KEY_WRAP,
     GUEST_RESUME,

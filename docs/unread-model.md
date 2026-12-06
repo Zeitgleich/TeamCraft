@@ -647,6 +647,13 @@ the newest rows from the end of the order index and pages by anchor instead of `
 | S7 | Guests: decide their store (in-page SQLite, `MemoryStore`, or the sealed store for guests only)                                                            | S6                 |
 | S8 | Delete the sealed store (sealed store, catalog, index, record log, IndexedDB backend; about 6,200 lines)                                                   | S3, S4, S6, S7     |
 
+S4 as built: iOS runs `SqlCipherStore` (CommonCrypto) through the same `store_kind` and
+`sealed_move` as Android; the ffi's `sealed-store` test feature became `ios-store`. The salt is not
+a second Keychain item but derived from the database key in `teamcraft-crypto`
+(`sqlcipher_file_salt`), so it lives in the key's shared Keychain item (e2ee.md §9.2, "iOS"). A move
+pauses whenever the app isn't in the foreground (`set_store_moves_paused`; `sealed_move` stops after
+the chunk under way), and the notification extension never moves: its open fails while a move is due.
+
 ### Risks
 
 - **Local-only state** (MLS state, key bag, outbox, pending actions) moves by copy into a new file,

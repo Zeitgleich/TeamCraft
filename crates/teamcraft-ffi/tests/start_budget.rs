@@ -6,8 +6,8 @@
 //!
 //! `TEAMCRAFT_STORE_BUDGET_MESSAGES` sets the messages (default 100,000 in 300 conversations, half
 //! of them in one). MLS state is filler of a plausible size, the sync loop finds no server.
-// Seeds and reads the SQLCipher store's file: not in the `sealed-store` test build.
-#![cfg(not(feature = "sealed-store"))]
+// Seeds and reads the store's file with SQLCipher's own header: not in the `ios-store` test build.
+#![cfg(not(feature = "ios-store"))]
 #![allow(clippy::print_stderr, reason = "the numbers are what this test is for")]
 #![allow(clippy::unwrap_used)]
 

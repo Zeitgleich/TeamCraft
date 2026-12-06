@@ -8,6 +8,7 @@ struct RootView: View {
   /// Settings closes: the screens are built again, which a change underneath the open sheet would
   /// close.
   @State private var appliedFont = AppFont.current
+  @State private var storeMoves = StoreMoves.shared
 
   var body: some View {
     ZStack {
@@ -33,6 +34,15 @@ struct RootView: View {
     .overlay(alignment: .top) {
       if let share = model.waitingShare, !isReady, !isStarting { ShareWaitingNotice(share: share) }
     }
+    // The move of the local data to its new format, once after the update (store plan S4).
+    .overlay(alignment: .bottom) {
+      if let state = storeMoves.shown {
+        StoreMoveNotice(state: state)
+          .padding(.bottom, 72)
+          .transition(.opacity)
+      }
+    }
+    .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: storeMoves.shown != nil)
     .sheet(item: shareToPick) { share in SharePickerView(share: share) }
     // A share picked for a conversation in the extension opens that composer (#1037).
     .task(id: shareRoutingMoment) { await model.routeWaitingShare() }

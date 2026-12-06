@@ -1259,6 +1259,10 @@ final class AppModel {
   /// The screens show the local store at once; syncing catches up in the background.
   func sceneBecameActive() async {
     foregroundGeneration += 1
+    // The move of the local store goes on in the foreground only (#2528). A start it stopped when
+    // the app left (or that began in the background) failed as storage: it opens again now.
+    setStoreMovesPaused(isPaused: false)
+    if case .failed(.storage) = phase { await retry() }
     await resumeStoreAhead()
     guard case .ready = phase else { return }
     // The extension may have written while the app was suspended, and its notification not reached
@@ -1284,6 +1288,9 @@ final class AppModel {
   /// container (issues #158, #2179). From here on push wakes the app (robustness.md, "Lifecycle").
   /// What is left goes out on the next start; the core keeps it in the store.
   func sceneWillEnterBackground() {
+    // A move of the local store under way stops after its current chunk and lets go of its files:
+    // a suspended app holding a lock in the shared container is killed (0xdead10cc, #2528).
+    setStoreMovesPaused(isPaused: true)
     let time = beginBackgroundJob("Send pending messages")
     let generation = foregroundGeneration
     // The next refill of the calendar's reminders while the app is away (docs/calendar.md §8).

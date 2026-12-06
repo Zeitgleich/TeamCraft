@@ -16,6 +16,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     let entry =
       launchOptions?[.remoteNotification] != nil ? "notification" : launchOptions?[.url] != nil ? "link" : "launcher"
     Perf.beginStart(entry: entry)
+    // Before anything opens the store: the move of the local store to SQLCipher runs only in the
+    // foreground, also at a launch into the background (#2528; store plan S4). Two cheap setters.
+    setStoreMovesPaused(isPaused: application.applicationState == .background)
+    setStoreMoveListener(maybeListener: StoreMoveRelay())
     UNUserNotificationCenter.current().delegate = self
     // DM titles, members and notifications name deleted accounts in the user's language (#1066).
     setDeletedUserName(name: String(localized: "user_deleted_name"))

@@ -21,6 +21,7 @@ use std::time::Duration;
 use rand_core::{OsRng, RngCore};
 use rusqlite::types::Value;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params, params_from_iter};
+use teamcraft_crypto::local_store::sqlcipher_file_salt;
 use teamcraft_proto::{ClientMessageId, ConversationId, Id, MessageId, ThreadId, UserId};
 use zeroize::Zeroizing;
 
@@ -35,8 +36,8 @@ use super::sqlite_log::LOG_PRAGMAS;
 use super::sqlite_wipe::wipe_free_pages;
 use super::{
   Attached, AttachedRange, ClassifySlice, CommitStamp, DatabaseKeySource, FeedChange, FeedSide, FeedVersion,
-  LocalStore, MessageEdge, MessageFilter, MessageOrder, MessageSlot, ReadThrough, RowClassifier, RowFlags,
-  StoreError, StoredMessage, Table, UnreadStart, UnreadTally, UserLink, WriteTally,
+  FileHeader, LocalStore, MessageEdge, MessageFilter, MessageOrder, MessageSlot, ReadThrough, RowClassifier,
+  RowFlags, StoreError, StoredMessage, Table, UnreadStart, UnreadTally, UserLink, WriteTally,
 };
 use crate::imported::{ImportAdditions, ImportRole};
 use crate::timing::Mark;
@@ -98,6 +99,9 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
 ];
 /// How a message record spells the media type of a picture or a video (`AttachmentRef`, compact JSON):
 /// the bytes [`SqlCipherStore::attached_messages`] looks for.
+/// Bytes at the start of a [`FileHeader::Plaintext`] database left unencrypted: SQLite's header up
+/// to the fields iOS reads to know a SQLite file (SQLCipher's recommended value; e2ee.md §9.2).
+pub const PLAINTEXT_HEADER_BYTES: usize = 32;
 const MEDIA_IMAGE_MARKER: &[u8] = br#""media_type":"image/"#;
 const MEDIA_VIDEO_MARKER: &[u8] = br#""media_type":"video/"#;
 /// How a message record spells any attachment (`AttachmentRef`, compact JSON).
@@ -391,7 +395,8 @@ enum Purging<'a> {
   Reports(&'a Path),
 }
 
-/// The `PRAGMA key` of the database key, which every connection to the file runs first.
+/// The `PRAGMA key` of the database key, which every connection to the file runs first, with the
+/// plaintext header where the key source asks for it.
 #[derive(Clone)]
 struct Unlock {
   pragma: Zeroizing<String>,
@@ -912,16 +917,26 @@ impl Default for SqlCipherLimits {
 impl Unlock {
   fn new(key_source: &impl DatabaseKeySource) -> Result<Self, StoreError> {
     let key = key_source.database_key()?;
-    let hex: Zeroizing<String> = Zeroizing::new(
+    let mut hex: Zeroizing<String> = Zeroizing::new(
       key
         .expose_secret()
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect(),
     );
+    let header = match key_source.file_header() {
+      FileHeader::Encrypted => String::new(),
+      FileHeader::Plaintext => {
+        // Raw key with an explicit salt (the 16 bytes after the key): the file no longer holds it.
+        for byte in sqlcipher_file_salt(&key) {
+          hex.push_str(&format!("{byte:02x}"));
+        }
+        format!(" PRAGMA cipher_plaintext_header_size = {PLAINTEXT_HEADER_BYTES};")
+      },
+    };
     // Raw key syntax: SQLCipher uses the 256 bits directly instead of deriving them from a passphrase.
     Ok(Self {
-      pragma: Zeroizing::new(format!("PRAGMA key = \"x'{}'\";", hex.as_str())),
+      pragma: Zeroizing::new(format!("PRAGMA key = \"x'{}'\";{header}", hex.as_str())),
     })
   }
 
@@ -3140,6 +3155,79 @@ mod tests {
     // Windows can't delete a database file that is still open.
     drop(reopened);
     std::fs::remove_dir_all(&directory).unwrap();
+  }
+
+  /// The iOS store (e2ee.md §9.2, #2528): SQLite's header in plaintext, nothing else.
+  mod plaintext_header {
+    use super::*;
+
+    #[test]
+    fn the_file_starts_with_sqlites_header_and_hides_the_rest() {
+      let directory = scratch_dir();
+      let path = directory.join("store.db");
+      let key = SymmetricKey::generate(&mut OsRng);
+      {
+        let store =
+          SqlCipherStore::open(&path, &StaticKeySource::with_plaintext_header(key.duplicate())).unwrap();
+        store
+          .put(Table::Users, "1", b"very recognizable plaintext")
+          .unwrap();
+        store.purge_freed().unwrap();
+        store.wait_for_purge(Duration::from_secs(10));
+      }
+
+      let raw = std::fs::read(&path).unwrap();
+      assert!(raw.starts_with(b"SQLite format 3\0"));
+      assert!(!raw.windows(12).any(|window| window == b"recognizable"));
+      // Page 1 past the header is ciphertext: no schema text either.
+      assert!(!raw.windows(12).any(|window| window == b"CREATE TABLE"));
+      let reopened = SqlCipherStore::open(&path, &StaticKeySource::with_plaintext_header(key)).unwrap();
+      assert_eq!(
+        reopened.get(Table::Users, "1").unwrap(),
+        Some(b"very recognizable plaintext".to_vec())
+      );
+      drop(reopened);
+      std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn it_opens_only_with_its_key_and_its_header() {
+      let directory = scratch_dir();
+      let path = directory.join("store.db");
+      let key = SymmetricKey::generate(&mut OsRng);
+      drop(SqlCipherStore::open(&path, &StaticKeySource::with_plaintext_header(key.duplicate())).unwrap());
+
+      let other_key = SqlCipherStore::open(
+        &path,
+        &StaticKeySource::with_plaintext_header(SymmetricKey::generate(&mut OsRng)),
+      );
+      // The salt would be read from the header, which is SQLite's: the key's own salt is needed.
+      let salt_in_file = SqlCipherStore::open(&path, &StaticKeySource::new(key.duplicate()));
+
+      assert!(matches!(other_key, Err(StoreError::WrongKey)));
+      assert!(matches!(salt_in_file, Err(StoreError::WrongKey)));
+      std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn readers_and_the_extensions_open_follow_the_writer() {
+      let directory = scratch_dir();
+      let path = directory.join("store.db");
+      let key = || StaticKeySource::with_plaintext_header(SymmetricKey::from_bytes([9; 32]));
+      let writer = SqlCipherStore::open(&path, &key()).unwrap();
+      writer.publish_commits();
+      let reader = SqlCipherStore::open_reader(&path, &key(), SqlCipherLimits::minimal()).unwrap();
+
+      writer.put(Table::Users, "1", b"one").unwrap();
+
+      assert_eq!(reader.get(Table::Users, "1").unwrap(), Some(b"one".to_vec()));
+      drop((reader, writer));
+      let extension =
+        SqlCipherStore::open_without_building(&path, &key(), SqlCipherLimits::minimal()).unwrap();
+      assert_eq!(extension.get(Table::Users, "1").unwrap(), Some(b"one".to_vec()));
+      drop(extension);
+      std::fs::remove_dir_all(&directory).unwrap();
+    }
   }
 
   #[test]

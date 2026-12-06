@@ -141,7 +141,7 @@ pub use settings_sync::{
 pub use space_deletion::{
   ChannelRenamer, ChannelRenamerRole, SpaceDeletionChannel, SpaceDeletionHistoryNote, SpaceDeletionPreview,
 };
-pub use store_kind::{StoreMoveListener, StoreMoveState, set_store_move_listener};
+pub use store_kind::{StoreMoveListener, StoreMoveState, set_store_move_listener, set_store_moves_paused};
 use teamcraft_client_api::remote::ChatAction;
 use teamcraft_core::api::proxy::SystemProxy;
 use teamcraft_core::call_group_wait::{CallGroupWait, CallGroupWaitSettings};
@@ -2937,7 +2937,7 @@ mod tests {
       let directory = TestDir::new("wrong-key");
       let store = AppStore::open(
         &directory.store(),
-        &StaticKeySource::new(SymmetricKey::from_bytes([1; 32])),
+        &crate::store_kind::key_source(SymmetricKey::from_bytes([1; 32])),
       )
       .unwrap();
       store.put(Table::Users, "1", b"someone").unwrap();
@@ -3131,9 +3131,8 @@ mod tests {
 
   /// Issue #415: reading the account state drops the key pair of a setup given up on, but not
   /// while a link runs on this device.
-  /// Store plan S3 (docs/unread-model.md §9): the store an earlier Android version left moves to
+  /// Store plans S3, S4 (docs/unread-model.md §9): the store an earlier version left moves to
   /// SQLCipher when the app opens it, once.
-  #[cfg(not(any(target_os = "ios", feature = "sealed-store")))]
   mod store_move {
     use std::sync::Mutex as StdMutex;
 
@@ -3215,6 +3214,68 @@ mod tests {
       assert!(!directory.old_store().exists());
     }
 
+    /// e2ee.md §9.2: on iOS the moved store keeps SQLite's header in plaintext (#2528); Android
+    /// keeps SQLCipher's own, which looks like random bytes.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_moved_store_shows_sqlites_header_only_where_ios_needs_it() {
+      let _moves = MOVES.lock().await;
+      let directory = TestDir::new("move-header");
+      enroll_sealed(&directory).await;
+
+      drop(open(&directory, KEY).unwrap());
+
+      let raw = std::fs::read(directory.store()).unwrap();
+      assert_eq!(
+        raw.starts_with(b"SQLite format 3\0"),
+        cfg!(any(target_os = "ios", feature = "ios-store"))
+      );
+    }
+
+    /// The iOS app pauses moves in the background (#2528): a store that still has to move doesn't
+    /// open, and opens once the pause is lifted.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_paused_move_waits_and_the_store_opens_once_it_may_move() {
+      let _moves = MOVES.lock().await;
+      let directory = TestDir::new("move-paused");
+      enroll_sealed(&directory).await;
+      let before = std::fs::read(directory.old_store()).unwrap();
+      set_store_moves_paused(true);
+
+      let refused = open(&directory, KEY);
+
+      set_store_moves_paused(false);
+      assert!(
+        matches!(refused, Err(TeamCraftError::Storage(_))),
+        "never unreadable"
+      );
+      assert_eq!(std::fs::read(directory.old_store()).unwrap(), before);
+      assert!(!directory.store().exists());
+      let core = open(&directory, KEY).unwrap();
+      assert!(matches!(
+        core.account_state().await.unwrap(),
+        AccountState::Ready { .. }
+      ));
+      assert!(!directory.old_store().exists());
+    }
+
+    /// A paused move leaves a store that needs none alone: it opens as ever.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pause_keeps_no_moved_store_from_opening() {
+      let _moves = MOVES.lock().await;
+      let directory = TestDir::new("move-paused-after");
+      enroll_sealed(&directory).await;
+      drop(open(&directory, KEY).unwrap());
+      set_store_moves_paused(true);
+
+      let opened = open(&directory, KEY);
+
+      set_store_moves_paused(false);
+      assert!(matches!(
+        opened.unwrap().account_state().await.unwrap(),
+        AccountState::Ready { .. }
+      ));
+    }
+
     /// The move's progress as the app heard it.
     #[derive(Default)]
     struct Told(StdMutex<Vec<StoreMoveState>>);
@@ -3273,7 +3334,7 @@ mod tests {
       let directory = TestDir::new("abandoned");
       let store = AppStore::open(
         &directory.store(),
-        &StaticKeySource::new(SymmetricKey::from_bytes(KEY)),
+        &crate::store_kind::key_source(SymmetricKey::from_bytes(KEY)),
       )
       .unwrap();
       let user = teamcraft_proto::UserId::from_snowflake(Snowflake::new(5).unwrap());
@@ -3311,7 +3372,7 @@ mod tests {
     fn has_pending_device(directory: &TestDir) -> bool {
       let store = AppStore::open(
         &directory.store(),
-        &StaticKeySource::new(SymmetricKey::from_bytes(KEY)),
+        &crate::store_kind::key_source(SymmetricKey::from_bytes(KEY)),
       )
       .unwrap();
       store.get(Table::Account, "pending_device").unwrap().is_some()
@@ -3656,7 +3717,6 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn the_notification_extension_leaves_an_old_store_to_the_app() {
       const FIXTURE_KEY: [u8; 32] = [0x5a; 32];
-      #[cfg(not(any(target_os = "ios", feature = "sealed-store")))]
       let _moves = super::store_move::MOVES.lock().await;
       let directory = TestDir::new("old-layout");
       std::fs::copy(
@@ -3735,7 +3795,7 @@ mod tests {
     async fn enroll(directory: &TestDir) {
       let store = AppStore::open(
         &directory.store(),
-        &StaticKeySource::new(SymmetricKey::from_bytes(KEY)),
+        &crate::store_kind::key_source(SymmetricKey::from_bytes(KEY)),
       )
       .unwrap();
       let client = PendingEnrollment::new()
@@ -3764,7 +3824,7 @@ mod tests {
     fn announce_segment(directory: &TestDir) {
       let store = AppStore::open(
         &directory.store(),
-        &StaticKeySource::new(SymmetricKey::from_bytes(KEY)),
+        &crate::store_kind::key_source(SymmetricKey::from_bytes(KEY)),
       )
       .unwrap();
       let conversation: teamcraft_proto::ConversationId = CONVERSATION.parse().unwrap();
@@ -3807,7 +3867,7 @@ mod tests {
 
       let store = AppStore::open(
         &directory.store(),
-        &StaticKeySource::new(SymmetricKey::from_bytes(KEY)),
+        &crate::store_kind::key_source(SymmetricKey::from_bytes(KEY)),
       )
       .unwrap();
       let me = teamcraft_core::records::load_account(&store)
@@ -3837,7 +3897,7 @@ mod tests {
     fn kept_chat_list(directory: &TestDir) -> Option<Vec<u8>> {
       let store = AppStore::open(
         &directory.store(),
-        &StaticKeySource::new(SymmetricKey::from_bytes(KEY)),
+        &crate::store_kind::key_source(SymmetricKey::from_bytes(KEY)),
       )
       .unwrap();
       store.get(Table::Account, "chat_list").unwrap()
@@ -3851,7 +3911,7 @@ mod tests {
     fn damage_sync_state(directory: &TestDir) {
       let store = AppStore::open(
         &directory.store(),
-        &StaticKeySource::new(SymmetricKey::from_bytes(KEY)),
+        &crate::store_kind::key_source(SymmetricKey::from_bytes(KEY)),
       )
       .unwrap();
       store

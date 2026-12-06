@@ -9,11 +9,30 @@ const KEYSTORE_THREAD_NAME: &str = "teamcraft-keystore";
 /// Provides the 256-bit key of the local database, creating it on first use.
 pub trait DatabaseKeySource {
   fn database_key(&self) -> Result<SymmetricKey, KeySourceError>;
+
+  /// What the first bytes of a SQLCipher database keyed by this source hold. SQLCipher's own
+  /// layout unless the platform needs the SQLite header in plaintext.
+  fn file_header(&self) -> FileHeader {
+    FileHeader::Encrypted
+  }
+}
+
+/// What the first 32 bytes of a SQLCipher database file hold (e2ee.md §9.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileHeader {
+  /// SQLCipher's default: a random salt, then ciphertext; the file looks like random bytes.
+  Encrypted,
+  /// SQLite's own header in plaintext (the magic string, page size, format numbers: nothing of
+  /// the content), and the salt derived from the key instead of kept in the file. iOS kills a
+  /// suspended app that holds a lock on a file in the shared App Group container unless it sees a
+  /// SQLite database there (0xdead10cc, #2528).
+  Plaintext,
 }
 
 /// A fixed key, for tests and for platforms that hand the key in from outside (mobile shells).
 pub struct StaticKeySource {
   key: SymmetricKey,
+  header: FileHeader,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -60,13 +79,28 @@ pub fn run_outside_runtime<T: Send>(action: impl FnOnce() -> T + Send) -> Result
 
 impl StaticKeySource {
   pub fn new(key: SymmetricKey) -> Self {
-    Self { key }
+    Self {
+      key,
+      header: FileHeader::Encrypted,
+    }
+  }
+
+  /// `key` for a database whose SQLite header stays in plaintext ([`FileHeader::Plaintext`]).
+  pub fn with_plaintext_header(key: SymmetricKey) -> Self {
+    Self {
+      key,
+      header: FileHeader::Plaintext,
+    }
   }
 }
 
 impl DatabaseKeySource for StaticKeySource {
   fn database_key(&self) -> Result<SymmetricKey, KeySourceError> {
     Ok(self.key.duplicate())
+  }
+
+  fn file_header(&self) -> FileHeader {
+    self.header
   }
 }
 

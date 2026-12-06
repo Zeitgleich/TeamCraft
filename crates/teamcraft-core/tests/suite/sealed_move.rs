@@ -5,6 +5,7 @@
 #![cfg(all(feature = "ui", feature = "sqlcipher", feature = "sealed-sqlite"))]
 #![allow(clippy::unwrap_used)]
 
+use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use teamcraft_core::search::{SearchQuery, SearchService};
@@ -43,7 +44,7 @@ async fn the_search_index_and_the_tallies_come_back_after_the_move() {
     &workspace.database_path(),
     &target,
     &fixture_key_source(),
-    &mut |_| {},
+    &mut |_| ControlFlow::Continue(()),
   )
   .unwrap();
 

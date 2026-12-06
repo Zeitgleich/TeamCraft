@@ -322,13 +322,14 @@ jobs:
           # At a lower priority than the runner's own processes: runs also lost their runner in the
           # middle of the tests ("lost communication"), which starving it of CPU causes (#2344).
           nice -n 10 cargo nextest run --workspace --profile ci --features teamcraft-server/integration,teamcraft-db/integration
-      - name: Test the ffi on the sealed store
-        # The apps' engine runs on SQLCipher on Linux (and Android); iOS ships the sealed store until
-        # store plan S4 (docs/unread-model.md §9), so its engine, lanes and push paths run here too.
+      - name: Test the ffi on the iOS store
+        # The apps' engine runs on SQLCipher; iOS keeps SQLite's header in plaintext with the salt
+        # derived from the key (e2ee.md §9.2, #2528), so its engine, lanes, move and push paths run
+        # here too.
         if: matrix.arch == 'x86_64'
         env:
           RUST_MIN_STACK: "16777216"
-        run: nice -n 10 cargo nextest run -p teamcraft-ffi --features sealed-store --profile ci --lib
+        run: nice -n 10 cargo nextest run -p teamcraft-ffi --features ios-store --profile ci --lib
       - name: Test durations
         # Every test's duration, per test binary (nextest's JUnit report), to see which suites to
         # group or move to the nightly run.
