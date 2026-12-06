@@ -8602,11 +8602,25 @@ their catalog once the web switches; until then the web app opens it only in a m
   `"TeamCraft-v1 local store sql key"`), so the SQLite file and the sealed records of the same
   account never share a key while both exist (the copy). It goes to SQLite as a raw key
   (`PRAGMA key = "x'…'"`, no passphrase derivation) inside wasm; it never passes through
-  JavaScript, a log or a URL.
-- **Cipher:** ChaCha20-Poly1305 per page (`PRAGMA cipher = 'chacha20'`, set explicitly so a change
-  of the library's default never changes the format): every page, the first one included, is
-  encrypted and authenticated; a page altered or moved fails to open, a wrong key fails the open
-  (`WrongKey`). Freed pages are zeroed (`secure_delete`). The journal is a write-ahead log as
+  JavaScript, a log or a URL. A failed keying statement is reported by its SQLite error code only:
+  rusqlite's error for a statement it couldn't prepare quotes the SQL, which holds the key (on
+  every platform; tested natively and in the browser).
+- **Cipher:** SQLite3 Multiple Ciphers' ChaCha20-Poly1305 per page
+  ([cipher_chacha20](https://utelle.github.io/SQLite3MultipleCiphers/docs/ciphers/cipher_chacha20/)),
+  `PRAGMA cipher = 'chacha20'`, set explicitly so a change of the library's default never changes
+  the format. It encrypts only through its own VFS shim (`multipleciphers-<vfs>`); on the bare VFS
+  keying fails, so the store can't end up unencrypted by mistake. Each page carries a random
+  16-byte nonce and a 16-byte Poly1305 tag; the page's one-time key is derived from the key, the
+  nonce and the page number, so a changed byte or a page moved to another place fails its tag
+  (`Corrupt`; page 1: the open fails), and a wrong key fails the open (`WrongKey`) — tested in
+  `tests/web_sqlite.rs`. Replacing the whole file with an older copy of itself (a rollback) is
+  not detected, the same as natively.
+- **Raw key:** `PRAGMA key = "x'<64 hex>'"` is SQLite3 Multiple Ciphers' raw-key syntax (as
+  SQLCipher's, [configuration](https://utelle.github.io/SQLite3MultipleCiphers/docs/configuration/config_sql_pragmas/)):
+  the 256 bits are the ChaCha20 key itself, no PBKDF2 (checked in its source:
+  `sqlite3mcExtractRawKey` bypasses `fastpbkdf2_hmac_sha256`). Page 1 starts with the cipher's
+  16-byte salt in plaintext, random per database; with a raw key it is written but never used.
+- **Journal:** freed pages are zeroed (`secure_delete`). The journal is a write-ahead log as
   natively, held exclusively by the one connection (`locking_mode = EXCLUSIVE`, set before the
   key: the browser's VFSs have no shared memory). The worker has no thread for the log purge of
   §4.3.1, so the connection truncates the log itself (`wal_checkpoint(TRUNCATE)`): at once on

@@ -581,6 +581,8 @@ Reviewed with the maintainer on 2026-12-05:
 9. **Storage: SQLCipher on every platform** (2026-12-05), after a measured spike (§9): the phones
    first, then the web; the unread steps 3b–5 use SQL columns, the sealed store is deleted at the end.
    The web size budget may grow by what the store adds.
+10. **Web store** (2026-12-06): go for members (numbers in #2631); guests (S7) after the splitter
+    fix and a durable flush on the page path.
 
 ## 8. How Signal and Threema do it
 
@@ -646,6 +648,9 @@ the newest rows from the end of the order index and pages by anchor instead of `
 | S6 | Web: SQLite-WASM with encryption in the core worker, behind a worker-only split; browser benchmark against the OPFS record log first; copy; budgets raised | S1                 |
 | S7 | Guests: decide their store (in-page SQLite, `MemoryStore`, or the sealed store for guests only)                                                            | S6                 |
 | S8 | Delete the sealed store (sealed store, catalog, index, record log, IndexedDB backend; about 6,200 lines)                                                   | S3, S4, S6, S7     |
+
+2026-12-06: go for members (numbers in #2631); guests (S7) after the splitter fix and a durable
+flush on the page path.
 
 ### Risks
 

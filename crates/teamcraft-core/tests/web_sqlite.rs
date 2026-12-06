@@ -51,6 +51,17 @@ const WEB_SHAPE: Shape = Shape {
   conversations: 300,
   messages: 30_000,
 };
+/// SQLite's page size in the browser build (`sqlite-wasm-rs`: `SQLITE_DEFAULT_PAGE_SIZE=8192`).
+const PAGE_BYTES: u64 = 8192;
+/// Records the tamper tests write: several pages of them.
+const TAMPER_RECORDS: usize = 200;
+/// A JavaScript helper: the pool file that holds the database (its header names `/store.db`).
+const DATABASE_FILE_JS: &str = "const databaseFile = async (path) => { let dir = await navigator.storage.getDirectory(); \
+  for (const part of path.split('/')) dir = await dir.getDirectoryHandle(part); \
+  const wanted = new TextEncoder().encode('/store.db\\0'); \
+  for await (const [, handle] of dir.entries()) { if (handle.kind !== 'file') continue; \
+  const head = new Uint8Array(await (await handle.getFile()).slice(0, wanted.length).arrayBuffer()); \
+  if (head.every((byte, at) => byte === wanted[at])) return handle; } throw new Error('no database file'); };";
 /// What the encryption test looks for in the files.
 const MARKER: &str = "a plaintext marker that must never reach the disk";
 
@@ -114,6 +125,63 @@ async fn the_files_hold_no_plaintext() {
     !contains(&bytes, b"SQLite format 3"),
     "an unencrypted database header"
   );
+  delete_sql_store(&name).await.unwrap();
+}
+
+/// Keying through the bare VFS (no SQLite3 Multiple Ciphers shim) fails, and the error never
+/// carries the key or the keying statement (rusqlite quotes the SQL of a statement it couldn't
+/// prepare).
+#[cfg(feature = "test-hooks")]
+#[wasm_bindgen_test]
+async fn a_keying_error_never_carries_the_key() {
+  let name = database_name();
+  let key = SymmetricKey::generate(&mut OsRng);
+  let error = teamcraft_core::store::open_sql_store_without_cipher_shim(&name, &key)
+    .await
+    .unwrap_err()
+    .to_string();
+  let sql_key = teamcraft_crypto::local_store::LocalStoreKeys::derive_sql_database_key(&key);
+  assert!(error.contains("keying the local store failed"), "{error}");
+  assert!(
+    !error.contains(&hex(sql_key.expose_secret())),
+    "the SQL key in the error"
+  );
+  assert!(
+    !error.contains(&hex(key.expose_secret())),
+    "the database key in the error"
+  );
+  assert!(!error.contains("PRAGMA key"), "the keying statement in the error");
+  release_sql_store_files(&name).unwrap();
+  delete_sql_store(&name).await.unwrap();
+}
+
+/// A byte changed inside an encrypted page fails its tag (ChaCha20-Poly1305 per page): the read is
+/// `Corrupt`, never other data.
+#[wasm_bindgen_test]
+async fn a_changed_page_fails_to_read() {
+  let name = database_name();
+  let key = SymmetricKey::generate(&mut OsRng);
+  fill_and_close(&name, &key).await;
+  let pages = database_pages(&name).await;
+  tamper(&name, "flip", pages - 1, 0).await;
+
+  let result = read_back(&name, &key).await;
+  assert!(matches!(result, Err(StoreError::Corrupt(_))), "{result:?}");
+  delete_sql_store(&name).await.unwrap();
+}
+
+/// Two pages swapped fail too: each page's one-time key is derived with its page number, so a
+/// page moved to another place doesn't open there.
+#[wasm_bindgen_test]
+async fn swapped_pages_fail_to_read() {
+  let name = database_name();
+  let key = SymmetricKey::generate(&mut OsRng);
+  fill_and_close(&name, &key).await;
+  let pages = database_pages(&name).await;
+  tamper(&name, "swap", pages - 2, pages - 1).await;
+
+  let result = read_back(&name, &key).await;
+  assert!(matches!(result, Err(StoreError::Corrupt(_))), "{result:?}");
   delete_sql_store(&name).await.unwrap();
 }
 
@@ -484,6 +552,84 @@ async fn open(name: &str, key: &SymmetricKey) -> SqlCipherStore {
 fn close(store: SqlCipherStore, name: &str) {
   drop(store);
   release_sql_store_files(name).unwrap();
+}
+
+/// Records over several pages, written back from the log into the database file, and closed.
+async fn fill_and_close(name: &str, key: &SymmetricKey) {
+  let store = open(name, key).await;
+  for n in 0..TAMPER_RECORDS {
+    store.put(Table::Users, &format!("{n:04}"), &[7; 512]).unwrap();
+  }
+  store.purge_freed().unwrap();
+  close(store, name);
+}
+
+/// Opens the store again and reads every record of the tampered table.
+async fn read_back(name: &str, key: &SymmetricKey) -> Result<usize, StoreError> {
+  let opened = open_sql_store(name, key, SqlCipherLimits::default()).await;
+  let result = opened.and_then(|store| {
+    let read = store.list(Table::Users).map(|records| records.len());
+    drop(store);
+    read
+  });
+  release_sql_store_files(name).unwrap();
+  result
+}
+
+/// The database file's pages (after its 4 KiB pool header), of [`PAGE_BYTES`] each.
+async fn database_pages(name: &str) -> u32 {
+  let bytes = database_file_bytes(name).await;
+  assert_eq!(bytes % PAGE_BYTES, 0, "whole pages: {bytes}");
+  let pages = u32::try_from(bytes / PAGE_BYTES).unwrap();
+  assert!(pages >= 4, "several pages: {pages}");
+  pages
+}
+
+async fn database_file_bytes(name: &str) -> u64 {
+  let size = js_sys::Function::new_with_args(
+    "path",
+    &format!(
+      "{DATABASE_FILE_JS} return (async () => {{ const file = await databaseFile(path); \
+     return (await file.getFile()).size - 4096; }})();"
+    ),
+  );
+  let path = format!("teamcraft-sql/{name}/.opaque");
+  let promise: js_sys::Promise = size.call1(&JsValue::NULL, &path.into()).unwrap().into();
+  JsFuture::from(promise).await.unwrap().as_f64().unwrap() as u64
+}
+
+/// Changes the database file in place: `flip` inverts one byte in the middle of page `first`
+/// (counted from 0); `swap` exchanges pages `first` and `second`.
+async fn tamper(name: &str, mode: &str, first: u32, second: u32) {
+  let tamper = js_sys::Function::new_with_args(
+    "path, mode, first, second, pageBytes",
+    &format!(
+      "{DATABASE_FILE_JS} return (async () => {{ const file = await databaseFile(path); \
+     const access = await file.createSyncAccessHandle(); \
+     const at = (page) => 4096 + page * pageBytes; \
+     if (mode === 'flip') {{ const byte = new Uint8Array(1); const offset = at(first) + pageBytes / 2; \
+       access.read(byte, {{ at: offset }}); byte[0] ^= 0xff; access.write(byte, {{ at: offset }}); }} \
+     else {{ const a = new Uint8Array(pageBytes); const b = new Uint8Array(pageBytes); \
+       access.read(a, {{ at: at(first) }}); access.read(b, {{ at: at(second) }}); \
+       access.write(b, {{ at: at(first) }}); access.write(a, {{ at: at(second) }}); }} \
+     access.flush(); access.close(); }})();"
+    ),
+  );
+  let path = format!("teamcraft-sql/{name}/.opaque");
+  let arguments = js_sys::Array::of5(
+    &path.into(),
+    &mode.into(),
+    &first.into(),
+    &second.into(),
+    &JsValue::from_f64(PAGE_BYTES as f64),
+  );
+  let promise: js_sys::Promise = tamper.apply(&JsValue::NULL, &arguments).unwrap().into();
+  JsFuture::from(promise).await.unwrap();
+}
+
+#[cfg(feature = "test-hooks")]
+fn hex(bytes: &[u8]) -> String {
+  bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// Every byte of the store's pool files (released first), in directory order; empty without them.

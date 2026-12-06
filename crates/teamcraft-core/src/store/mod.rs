@@ -94,6 +94,8 @@ mod word_filter;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod write_queue;
 
+#[cfg(all(feature = "web-sqlite", feature = "test-hooks", target_arch = "wasm32"))]
+pub use browser::open_sql_store_without_cipher_shim;
 #[cfg(target_arch = "wasm32")]
 pub use browser::{
   BrowserRecords, BrowserStore, IdbFailureHook, IndexedDbRecords, IndexedDbStore, OpfsCopy, OpfsOpening,

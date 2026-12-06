@@ -1012,7 +1012,14 @@ impl Unlock {
   }
 
   fn apply(&self, connection: &Connection) -> Result<(), StoreError> {
-    connection.execute_batch(&self.pragma).map_err(database_error)?;
+    // Never the error's text: rusqlite's error for a statement it couldn't prepare quotes the SQL,
+    // which here holds the key (`SqlInputError`); its code says enough.
+    connection.execute_batch(&self.pragma).map_err(|error| {
+      StoreError::Database(format!(
+        "keying the local store failed ({:?})",
+        error.sqlite_error_code()
+      ))
+    })?;
     // The key is only checked on first access; a wrong one shows up as "not a database".
     connection
       .query_row("SELECT count(*) FROM sqlite_master", [], |row| {
@@ -3231,6 +3238,29 @@ mod tests {
     assert_eq!(prefix_end("a\u{10FFFF}").as_deref(), Some("b"));
     assert_eq!(prefix_end(""), None);
     assert_eq!(prefix_end("\u{10FFFF}"), None);
+  }
+
+  /// A failed keying statement reports its error code, never its SQL: rusqlite's error for a
+  /// statement it couldn't prepare quotes the whole batch, which holds the key.
+  #[test]
+  fn a_keying_error_never_carries_the_key() {
+    let key = SymmetricKey::generate(&mut OsRng);
+    let hex: String = key
+      .expose_secret()
+      .iter()
+      .map(|byte| format!("{byte:02x}"))
+      .collect();
+    let mut unlock = Unlock::new(&StaticKeySource::new(key)).unwrap();
+    // A statement SQLite can't prepare after the key, as a VFS without encryption fails the key.
+    unlock.pragma.push_str(" PRAGMA (;");
+    let connection = Connection::open_in_memory().unwrap();
+    let error = unlock.apply(&connection).unwrap_err().to_string();
+    assert!(
+      error.starts_with("database error: keying the local store failed"),
+      "{error}"
+    );
+    assert!(!error.contains(&hex), "the key in the error");
+    assert!(!error.contains("PRAGMA key"), "the keying statement in the error");
   }
 
   #[test]

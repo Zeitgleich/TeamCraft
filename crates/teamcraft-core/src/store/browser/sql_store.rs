@@ -89,6 +89,27 @@ pub async fn open_sql_store(
   SqlCipherStore::open_on(connection, &key, limits, LOG_PRAGMAS)
 }
 
+/// [`open_sql_store`] on the pool's bare VFS, without SQLite3 Multiple Ciphers' shim: keying fails
+/// there. For the test that the failure never carries the key (feature `test-hooks`).
+#[cfg(feature = "test-hooks")]
+pub async fn open_sql_store_without_cipher_shim(
+  name: &str,
+  database_key: &SymmetricKey,
+) -> Result<SqlCipherStore, StoreError> {
+  let pool = pool_of(name).await?;
+  if pool.is_paused() {
+    pool.unpause_vfs().await.map_err(pool_error)?;
+  }
+  let connection = Connection::open_with_flags_and_vfs(
+    DATABASE_FILE,
+    OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    vfs_name(name).as_str(),
+  )
+  .map_err(|error| StoreError::Database(error.to_string()))?;
+  let key = StaticKeySource::new(LocalStoreKeys::derive_sql_database_key(database_key));
+  SqlCipherStore::open_on(connection, &key, SqlCipherLimits::default(), LOG_PRAGMAS)
+}
+
 /// Opens (or creates) the store `name` in the page, where OPFS has no sync access handles: in
 /// memory, mirrored to IndexedDB (module docs). Loads the whole database first.
 pub async fn open_sql_store_in_page(
