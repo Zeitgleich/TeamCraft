@@ -2926,6 +2926,43 @@ for it. rav1d runs without its assembly (no NASM, nothing to link), slower than 
 decodes a picture once, on a thread of its own, off every hot path. The web app is unchanged: the
 browser decodes AVIF, and no codec goes into wasm.
 
+### Desktop on Linux: photos dropped and sent on two cores (issue #2659)
+
+`desktop_drop.rs` drags 22 camera-sized JPEGs (34.6 MB, 4032×3024) onto the debug app over XDND and
+sends them as one album; the longest frame gap may be 500 ms in either phase. The nightly runner has
+two cores. Reproduced in a container of the runner's packages (Ubuntu 24.04, WebKitGTK 2.52.6, Xvfb),
+pinned to one core's two threads (`--cpuset-cpus`), the stack's server and the harness inside it.
+
+What held the page, found with WebKit's inspector (sampling profiler) and timings of the page's
+`fetch`, JSON and worker messages:
+
+| Cause                                                                                                                                                     | Change                                                                                   |
+|-----------------------------------------------------------------------------------------------------------------------------------------------------------|------------------------------------------------------------------------------------------|
+| Thumbnails decoded and encoded on the page's thread (`drawImage`, `toBlob`), 0.1-1 s each                                                                 | `picture-worker.js`: `createImageBitmap` and `OffscreenCanvas` in a worker (`raster.rs`) |
+| Chips and the album row painted the 12 MP files (WebKit decodes an `<img>` as it paints)                                                                  | Chips show the worker's thumbnail only; the row gets the same (`local_previews`)         |
+| Thumbnails over the core's 96 KB, so the core decoded every photo again for the message                                                                   | The worker encodes through the core's `JPEG_STEPS` within `MAX_THUMBNAIL_BYTES`          |
+| Thumbnails made for chips already sent                                                                                                                    | Skipped once the chip left the composer                                                  |
+| 22 dropped files sent back to the shell, 35 MB of raw requests at once                                                                                    | The shell stages a file it read itself from disk (`PageFile`); stagings one at a time    |
+| `draft_files` and `message_extras` answers of 4.35 MB (thumbnails as JSON numbers), parsed into JavaScript objects and written back to text on every read | `core_query` answers and `core_action` arguments travel as JSON text in raw bodies       |
+
+The same test (the drag starts once the helper is up and the page drew 3 s without a long frame) on
+`main` and on the branch:
+
+| Longest frame gap      | main    | Branch       |
+|------------------------|---------|--------------|
+| Drop until 22 pictures | 293 ms  | 1155-1934 ms |
+| Send until the album   | 2556 ms | 1125-1345 ms |
+| Send time              | 29.3 s  | 9.3-12.2 s   |
+
+`main`'s drop phase ends 1.1 s after the drop, when its chips show the full files; its freezes fall
+into the send. On the branch the drop phase lasts until the 22 thumbnails are made (9 s), and one stall
+of 1.1-1.9 s right after the drop remains, with smaller ones per file: the page's JavaScript keeps
+running in it, but no frame is drawn. A plain WebKitGTK page running the same worker on the same 22
+photos draws throughout (longest gap 105 ms), and the shell's GTK main loop is not held; the cause is
+open (docs/robustness-audit.md, "Desktop drop: frames on two cores"). Also seen: about 6 s after the
+page starts it loads the update banner's module, and frames stop for 1.5-2 s on two cores (also on
+`main`); the test now waits until the page is quiet before it drags.
+
 ### Coming back and bad networks, end to end (issue #972)
 
 `tests/e2e` runs the app as the apps do (the sync runner with its connection supervisor, the

@@ -33,9 +33,9 @@ pub const READ_WHOLE_MAX_BYTES: u64 = 8 * 1024 * 1024;
 const STAGE_CHUNK_BYTES: u64 = 8 * 1024 * 1024;
 
 thread_local! {
-  /// Held while one chunk is read and sent to the shell: chunks go one at a time. A drop of 22
-  /// photos staged them all at once, 35 MB of raw requests together, and held the window for over a
-  /// second (#2659).
+  /// Held while one chunk is read and sent to the shell, or the shell copies one file: they go one
+  /// at a time. A drop of 22 photos staged them all at once, 35 MB of raw requests together, and
+  /// held the window for over a second (#2659).
   static STAGE_TURN: Rc<Mutex<()>> = Rc::new(Mutex::new(()));
 }
 
@@ -135,6 +135,10 @@ pub async fn source_of(file: &LargeFile) -> Result<FileSource, String> {
   match file {
     LargeFile::Picked(file) => source_of_picked(file).await,
     LargeFile::InShell(file) => {
+      // One copy at a time, like the chunks below: 22 dropped photos copied at once held the
+      // machine's cores and with them the window (#2659).
+      let turn = STAGE_TURN.with(Rc::clone);
+      let _turn = turn.lock().await;
       let args = serde_json::json!({ "id": file.id, "stage_id": stage_id() });
       let path = tauri::call::<String>("core_stage_dropped_file", &args).await?;
       Ok(FileSource::Path { path })

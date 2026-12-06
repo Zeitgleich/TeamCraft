@@ -1,3 +1,4 @@
+use std::rc::Rc;
 use std::sync::Arc;
 
 use leptos::html;
@@ -150,6 +151,12 @@ impl FileContent {
 
 /// Largest picture read whole only for the chip's thumbnail; bigger ones go without.
 const MAX_THUMBNAIL_READ_BYTES: u64 = 32 * 1024 * 1024;
+
+thread_local! {
+  /// Held while an attached file is read and its thumbnail made: one file at a time, so a drop of
+  /// 22 photos doesn't copy 35 MB into the page at once (#2659). The chips show at once anyway.
+  static READ_TURN: Rc<futures_util::lock::Mutex<()>> = Rc::new(futures_util::lock::Mutex::new(()));
+}
 
 /// One line in the picker under the input.
 #[derive(Clone, Debug, PartialEq)]
@@ -1562,6 +1569,15 @@ pub fn Composer(
           || displayable_type(&media_type).is_some_and(|shown| shown.starts_with("image/"));
         let is_large = size > large_files::READ_WHOLE_MAX_BYTES;
         let is_read = !is_large || (wants_thumbnail && size <= MAX_THUMBNAIL_READ_BYTES);
+        let turn = READ_TURN.with(Rc::clone);
+        let _turn = turn.lock().await;
+        // Sent or removed while it waited: it goes (or went) as the file it is.
+        let is_attached = attachments
+          .try_with_untracked(|list| list.iter().any(|waiting| waiting.draft_id == draft_id))
+          .unwrap_or(false);
+        if !is_attached {
+          return;
+        }
         let read = match is_read {
           true => JsFuture::from(file.array_buffer())
             .await
