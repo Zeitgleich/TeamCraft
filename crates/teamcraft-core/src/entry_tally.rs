@@ -2132,13 +2132,14 @@ mod tests {
       let mut cache = SnapshotCache::new(1);
       let snapshot = cache.snapshot(&fixture.backend, StoreChanges::default(), || None);
       assert_eq!(snapshot.message_counts, [(conversation(), FIRST_ROWS as usize)]);
-      assert_eq!(WHOLE_PASSES.with(std::cell::Cell::get) - before, 1);
+      // Every host reads the entries through the same slices, which count ahead a step at a time.
+      assert_eq!(WHOLE_PASSES.with(std::cell::Cell::get) - before, 0);
       assert!(kept_tally(fixture.store.as_ref(), conversation()).is_some());
       // The cache of the next start.
       let mut next = SnapshotCache::new(2);
       let again = next.snapshot(&fixture.backend, StoreChanges::default(), || None);
       assert_eq!(again.message_counts, [(conversation(), FIRST_ROWS as usize)]);
-      assert_eq!(WHOLE_PASSES.with(std::cell::Cell::get) - before, 1);
+      assert_eq!(WHOLE_PASSES.with(std::cell::Cell::get) - before, 0);
     }
 
     /// Issue #2437: the web's sliced snapshot counts a conversation's entry ahead, a step at a

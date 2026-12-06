@@ -106,6 +106,7 @@ mod signed_deletions;
 mod single_image;
 mod slow_disk;
 mod snapshot_cache;
+mod snapshot_slice;
 mod space_meetings;
 mod space_members_group;
 mod stickers;

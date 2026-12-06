@@ -7,7 +7,7 @@
 //! --ignored --nocapture --test-threads 1 store_bench`
 //!
 //! `BENCH_SHAPE=test|large` (default large) picks the workspace, `BENCH_RUNS` (default 3) how often
-//! each step is measured; the median is reported. `BENCH_HINTS=complete|tenth` gives every
+//! each step is measured; the median is reported (and the p95 of each step's runs). `BENCH_HINTS=complete|tenth` gives every
 //! conversation the server's counts as a hint (docs/unread-model.md §4.6), every one caught up or
 //! every tenth not, so the chat list combines the hint with rows; without it there is none. Every run opens the store anew, as an app start
 //! does, so no run profits from an earlier one's caches. Each step runs warm (the operating
@@ -29,6 +29,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use teamcraft_core::chat_list_pass::SliceLimit;
+use teamcraft_core::clock::SystemClock;
 use teamcraft_core::count_hint::{CountBasis, ServerHint};
 use teamcraft_core::records::put_json;
 use teamcraft_core::row_flags::UnreadRules;
@@ -36,7 +38,8 @@ use teamcraft_core::store::{
   FeedSide, LocalStore, MessageEdge, MessageFilter, MessageOrder, SealedSqliteStore, SqlCipherStore,
   StoreChanges, StoreError, Table, decoded_rows, write_group,
 };
-use teamcraft_core::ui_snapshot::SnapshotCache;
+use teamcraft_core::ui_backend::CoreChatBackend;
+use teamcraft_core::ui_snapshot::{SnapshotCache, SnapshotRead};
 use teamcraft_proto::{ConversationId, Id, MessageId, Snowflake};
 
 use crate::common::large_workspace::{FixtureStore, LargeWorkspace, Shape};
@@ -127,6 +130,32 @@ async fn bench<S: FixtureStore>(name: &str) {
     assert!(!snapshot.conversations.is_empty());
     started.elapsed()
   });
+
+  // The slices end by time: the backend runs on the system's clock, as in the apps. On a desktop the
+  // apps' 40 ms slice holds about all of it, so the web's half frame shows how it divides.
+  for (label, slice_ms) in [
+    ("snapshot: longest slice of 40 ms (apps)", 40),
+    ("snapshot: longest slice of 8 ms (web)", 8),
+  ] {
+    report.both(label, runs, || {
+      let store = workspace.open();
+      let backend = CoreChatBackend::new(store.clone(), workspace.me, Box::new(SystemClock));
+      let mut cache = SnapshotCache::new(1);
+      let limit = SliceLimit {
+        max_ms: slice_ms,
+        max_entries: usize::MAX,
+      };
+      let mut longest = Duration::ZERO;
+      loop {
+        let started = Instant::now();
+        let read = cache.advance(&backend, StoreChanges::default(), None, limit);
+        longest = longest.max(started.elapsed());
+        if read == SnapshotRead::Ready {
+          return longest;
+        }
+      }
+    });
+  }
 
   report.both("UI feed_tail, newest 50", runs, || {
     let store = workspace.open();
@@ -421,11 +450,14 @@ impl<'a, S: FixtureStore> Report<'a, S> {
       decoded = decoded_rows().wrapping_sub(before);
     }
     times.sort();
+    // The nearest-rank 95th percentile: with fewer than 20 runs it is the slowest.
+    let p95 = times[(times.len() * 95).div_ceil(100).saturating_sub(1)];
     eprintln!(
-      "BENCH {} {label} {kind}: median {:.1} ms (min {:.1}, max {:.1}), decoded {decoded}",
+      "BENCH {} {label} {kind}: median {:.1} ms (min {:.1}, p95 {:.1}, max {:.1}), decoded {decoded}",
       self.name,
       millis(times[times.len() / 2]),
       millis(times[0]),
+      millis(p95),
       millis(times[times.len() - 1]),
     );
     (times[times.len() / 2], decoded)
