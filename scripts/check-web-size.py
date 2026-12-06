@@ -92,12 +92,12 @@ except ImportError:  # Optional: gzip is the budget, brotli is informational.
 # Raised to 6,930,000 B on 2026-12-06 (docs/unread-model.md step 9, #2646): thread counts in
 # `thread_update` (the flat wire state, `thread_read` in the core every client runs, a guest's too);
 # CI measured 6,925,331 B.
-# Raised to 7,520,000 B on 2026-12-06 (store plan S7): CI measured 7,516,121 B for the branch on main
-# with #2646, about 591 kB of it this change: a guest's page now loads its store, the encrypted
+# Raised to 7,515,000 B on 2026-12-06 (store plan S7): CI measured 7,514,091 B for the branch on main
+# with #2646 (6,925,331 B), +588,760 B this change: a guest's page now loads its store, the encrypted
 # SQLite store in the page, in the `sql_store` module after the lobby (the user's decision: one store
 # on the web, a raise accepted); before the lobby it grew by 1.6 kB (docs/performance.md, "Web bundle
 # size").
-DEFAULT_GUEST_BUDGET_BYTES = 7_520_000
+DEFAULT_GUEST_BUDGET_BYTES = 7_515_000
 # The split modules a guest loads once let into a meeting (teamcraft-ui `areas.rs`), and the
 # browser's core, which every browser page that starts a core loads (#2384).
 ENGINE_MODULE = "engine"
@@ -133,9 +133,10 @@ SPLIT_MODULE = re.compile(
 # member's worker loads the SQL store's module (`sql_store`, 564 kB) at every first start (#2636).
 # Raised to 6,635,000 B on 2026-12-06 (docs/unread-model.md step 9, #2646), with the guest's budget
 # above: thread counts in `thread_update`; CI measured 6,631,029 B.
-# Raised to 6,655,000 B on 2026-12-06 (store plan S7): CI measured 6,651,000 B; the `sql_store`
-# module carries the page's store too (the IndexedDB mirror, the move in the page), +20 kB.
-DEFAULT_BUDGET_BYTES = 6_655_000
+# Raised to 6,650,000 B on 2026-12-06 (store plan S7): CI measured 6,648,662 B (main with #2646:
+# 6,631,029 B); the `sql_store` module carries the page's store too (the IndexedDB mirror, the move
+# in the page), +17.6 kB.
+DEFAULT_BUDGET_BYTES = 6_650_000
 # The call module's gzip -9 size, decimal megabytes: 0.86 MB with the effects' compositors (#439),
 # plus about 15 %; raised to 1.1 MB when the call problem reports (#1762) took it to 1.02 MB. The
 # segmentation is a module of its own that only loads when an effect starts.

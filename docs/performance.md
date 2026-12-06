@@ -3907,18 +3907,18 @@ the chunks that load later. The limit:
 
 | Limit                                | Value        | Above it                         |
 |--------------------------------------|--------------|----------------------------------|
-| A guest in a meeting: gzip -9 total  | 7,520,000 B  | fails; warns from 95 % (7.14 MB) |
-| Signed-in first visit: gzip -9 total | 6,655,000 B  | fails; warns from 95 % (6.32 MB) |
+| A guest in a meeting: gzip -9 total  | 7,515,000 B  | fails; warns from 95 % (7.14 MB) |
+| Signed-in first visit: gzip -9 total | 6,650,000 B  | fails; warns from 95 % (6.32 MB) |
 | The call module: gzip -9             | 2,100,000 B  | fails                            |
 | Desktop page's start: uncompressed   | 11,900,000 B | fails                            |
 
 On 2026-12-06 (store plan S7) a meeting guest's core moved to the encrypted SQLite store in the
 page, and a guest's visit counts the `sql_store` module, which the lobby loads after it shows. CI's
-Web size job on the branch (main b6559d959 with S7): a guest's meeting **7,509,414 B** (main
-6,918,624 B, already 8.6 kB over its 6,910,000 B budget; +590,790 B this change), the signed-in
-first visit **6,644,836 B** (+20 kB: the page's store code is in the same `sql_store` module a
-member's worker loads). Both budgets went to those numbers, rounded up to the next kB: 7,510,000 and
-6,645,000 B (the user's decision: one store on the web for members and guests, a raise accepted).
+Web size job on the branch (main e8c8f8388, with #2646, and S7): a guest's meeting **7,514,091 B**
+(main 6,925,331 B; +588,760 B this change), the signed-in first visit **6,648,662 B** (main
+6,631,029 B; +17.6 kB: the page's store code is in the same `sql_store` module a member's worker
+loads). Both budgets went to those numbers, rounded up to 5 kB: 7,515,000 and 6,650,000 B (the user's
+decision: one store on the web for members and guests, a raise accepted).
 Local release builds of main and the branch (e2e container, `trunk build --release`), gzip -9 bytes:
 
 | gzip -9                                   | main       | S7         | Delta   |
