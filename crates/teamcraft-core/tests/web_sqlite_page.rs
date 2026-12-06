@@ -476,11 +476,10 @@ mod page_members {
         .unwrap();
       let open_ms = millis(started);
       let listed = store.list(Table::Conversations).unwrap().len();
-      let start_ms = millis(started);
       assert!(listed >= 300, "{listed} conversations");
       report("sqlite-relaxed-idb", messages, open_ms, held);
       console_log!(
-        "BENCH page member sqlite-relaxed-idb {messages}: open and chat list {start_ms:.0} ms, wasm memory {wasm_before:.1} -> {:.1} MiB",
+        "BENCH page member sqlite-relaxed-idb {messages}: wasm memory {wasm_before:.1} -> {:.1} MiB (the build's high-water mark)",
         wasm_mib()
       );
       drop(store);
@@ -521,6 +520,7 @@ mod page_members {
       Seeded::build(shape, Arc::clone(&store)).await;
       Arc::into_inner(store).unwrap().flush().await.unwrap();
       let wasm_before = wasm_mib();
+      let tasks = watch_long_tasks();
       let started = Instant::now();
       let (moved, opening) =
         open_moved_sql_store(SqlPlace::Page, &name, &key, SqlCipherLimits::default(), |_| {
@@ -530,14 +530,41 @@ mod page_members {
         .unwrap();
       let move_ms = millis(started);
       assert!(matches!(opening, SqlOpening::Moved(_)), "{opening:?}");
+      // The observer reports after the task that ended; give it a turn.
+      sleep_ms(100).await;
       console_log!(
-        "BENCH page member move {messages}: {move_ms:.0} ms, wasm memory {wasm_before:.1} -> {:.1} MiB",
+        "BENCH page member move {messages}: {move_ms:.0} ms, long tasks {}, wasm memory {wasm_before:.1} -> {:.1} MiB",
+        long_tasks(&tasks),
         wasm_mib()
       );
       drop(moved);
       delete_sql_store_in_page(&name).await.unwrap();
       OpfsStore::delete(&name).await.unwrap();
     }
+  }
+
+  /// Starts noting the page's long tasks (over 50 ms; Chromium only, elsewhere nothing).
+  fn watch_long_tasks() -> JsValue {
+    js_sys::Function::new_no_args(
+      "const tasks = []; try { new PerformanceObserver((list) => { for (const entry of list.getEntries()) \
+       tasks.push(entry.duration); }).observe({ type: 'longtask' }); } catch (error) {} return tasks;",
+    )
+    .call0(&JsValue::NULL)
+    .unwrap()
+  }
+
+  /// Count, longest and total of the long tasks [`watch_long_tasks`] noted.
+  fn long_tasks(tasks: &JsValue) -> String {
+    let durations: Vec<f64> = js_sys::Array::from(tasks)
+      .iter()
+      .filter_map(|duration| duration.as_f64())
+      .collect();
+    let longest = durations.iter().copied().fold(0.0, f64::max);
+    let total: f64 = durations.iter().sum();
+    format!(
+      "{} (longest {longest:.0} ms, {total:.0} ms in all)",
+      durations.len()
+    )
   }
 
   /// The page's wasm memory: SQLite's page cache, the Rust heap and what the move holds.
