@@ -50,6 +50,9 @@ use teamcraft_client_api::receipts::{ReadIndicator, seen_by};
 use teamcraft_client_api::scheduled::ScheduledOverview;
 
 use crate::account_data::AccountData;
+use crate::attention::{AttentionInput, AttentionKind, AttentionLevel, LevelChoice, RowAttention};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::attention::{AttentionPolicy, COUNTS_MUTED_SETTING_KEY, DEFAULT_LEVEL_SETTING_KEY};
 use crate::client::history_gaps::{Gap, read_record as read_gaps_record};
 use crate::client::older_history::{is_failure_current, older_history_record};
 use crate::client::workspace_admin::{ChannelOptions, StoredRoster};
@@ -2035,6 +2038,8 @@ impl<S: LocalStore> CoreChatBackend<S> {
       member_ids = vec![self.me];
     }
     let kind = view_kind(response);
+    // docs/unread-model.md §4.5: the integration rule and the mute, by the one rule.
+    let attention = RowAttention::of(&self.attention_input(response, unread));
     let is_favorite = response
       .maybe_my_membership
       .as_ref()
@@ -2074,10 +2079,10 @@ impl<S: LocalStore> CoreChatBackend<S> {
       name,
       topic: response.maybe_topic.clone().unwrap_or_default(),
       member_ids,
-      unread_count: shown_unread_messages(response, kind, unread.messages),
+      unread_count: attention.unread,
       mention_count: unread.mentions,
       is_favorite,
-      is_muted: self.is_muted(response),
+      is_muted: attention.is_muted,
       can_post: response.may_post(),
       bookmarks: if detail == EntryDetail::List {
         Vec::new()
@@ -2156,6 +2161,68 @@ impl<S: LocalStore> CoreChatBackend<S> {
         }
       })
       .collect()
+  }
+
+  /// What the attention rule (docs/unread-model.md §4.5) reads of a conversation: its counts and
+  /// the server's word on its mute and its own and its space's notification choices.
+  pub(crate) fn attention_input(
+    &self,
+    response: &ConversationResponse,
+    unread: UnreadCounts,
+  ) -> AttentionInput {
+    let now = self.now_ms();
+    let is_running =
+      |maybe_until: Option<teamcraft_proto::UnixMillis>| maybe_until.is_some_and(|until| until.0 > now);
+    let own = response
+      .maybe_my_membership
+      .as_ref()
+      .map(|membership| LevelChoice {
+        maybe_level: (!membership.is_notification_inherited)
+          .then(|| attention_level(&membership.notification_level))
+          .flatten(),
+        is_muted: is_running(membership.maybe_muted_until),
+      })
+      .unwrap_or_default();
+    let space = response
+      .maybe_space_id
+      .and_then(|space| self.space_record(space))
+      .and_then(|space| space.maybe_my_notifications)
+      .map(|settings| LevelChoice {
+        maybe_level: settings.maybe_level.as_ref().and_then(attention_level),
+        is_muted: is_running(settings.maybe_muted_until),
+      })
+      .unwrap_or_default();
+    AttentionInput {
+      id: response.id,
+      maybe_space: response.maybe_space_id,
+      kind: attention_kind(view_kind(response)),
+      unread: unread.messages,
+      mentions: unread.mentions,
+      is_archived: response.is_archived,
+      is_muted_by_server: self.is_muted(response),
+      own,
+      space,
+    }
+  }
+
+  /// What applies to every conversation's attention: the synced default level and "Count muted
+  /// conversations" (docs/unread-model.md §4.5). Only the apps' and the shell's ledger read it
+  /// (`ui_snapshot`); a browser's page reads its own preferences.
+  #[cfg(not(target_arch = "wasm32"))]
+  pub(crate) fn attention_policy(&self) -> AttentionPolicy {
+    let settings = self
+      .read(crate::client::stored_account_data(&self.store))
+      .settings
+      .entries;
+    let value = |key: &str| settings.get(key).map(|entry| entry.value.clone());
+    AttentionPolicy {
+      default_level: value(DEFAULT_LEVEL_SETTING_KEY)
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default(),
+      counts_muted_conversations: value(COUNTS_MUTED_SETTING_KEY)
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false),
+    }
   }
 
   /// Whether notifications of the conversation are off now: its level is none or a mute time has
@@ -5188,10 +5255,6 @@ fn view_kind(response: &ConversationResponse) -> ConversationKind {
   }
 }
 
-/// The unread messages a sidebar entry shows. A log (integration) channel is quiet by default
-/// (issue #943): its lines never pile up as an unread number, mentions still count. Only a member
-/// who set the channel's level to "all" themselves gets the count, so the per-channel notification
-/// setting is the switch and a channel that follows its space or the default stays quiet.
 /// How many people a message may name: the server's default caps, the larger one where the user
 /// may use group mentions (docs/e2ee.md §4.4).
 fn mention_cap(may_mention_groups: bool) -> usize {
@@ -5202,14 +5265,22 @@ fn mention_cap(may_mention_groups: bool) -> usize {
   }
 }
 
-fn shown_unread_messages(response: &ConversationResponse, kind: ConversationKind, messages: u32) -> u32 {
-  let wants_every_message = response.maybe_my_membership.as_ref().is_some_and(|membership| {
-    !membership.is_notification_inherited && membership.notification_level == NotificationLevel::All
-  });
-  if kind == ConversationKind::Integration && !wants_every_message {
-    0
-  } else {
-    messages
+/// A level as the attention rule reads it; one this build doesn't know is no choice.
+fn attention_level(level: &NotificationLevel) -> Option<AttentionLevel> {
+  match level {
+    NotificationLevel::All => Some(AttentionLevel::All),
+    NotificationLevel::Mentions => Some(AttentionLevel::Mentions),
+    NotificationLevel::None => Some(AttentionLevel::Nothing),
+    NotificationLevel::Unknown(_) => None,
+  }
+}
+
+/// A conversation kind as the attention rule tells them apart.
+fn attention_kind(kind: ConversationKind) -> AttentionKind {
+  match kind {
+    ConversationKind::Direct | ConversationKind::Group => AttentionKind::Direct,
+    ConversationKind::Integration => AttentionKind::Integration,
+    ConversationKind::Public | ConversationKind::Private => AttentionKind::Channel,
   }
 }
 

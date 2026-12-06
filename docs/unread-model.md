@@ -531,6 +531,26 @@ message on SQLCipher: 5 commits and 62 KiB of log before, 1 commit and 46 KiB li
 and 2.4 KiB in a burst (performance.md). Step 6 deletes the unread note from
 `Client::receive_live_message`, where it is the first write.
 
+Step 7 as built: `teamcraft_core::attention` holds the rule. `RowAttention::of(AttentionInput)`
+reads a conversation's counts, the server's mute and its own and its space's choice (`LevelChoice`);
+`AttentionPolicy` holds what applies to all (the default level, "Count muted conversations").
+`AttentionLedger` keeps each conversation's part of `AttentionTotals { per_space, chats, app_badge,
+tab_title }` and takes a changed conversation in O(1); a changed policy decides every held row
+again without a read; `rows_since(revision)` answers what changed. Two hosts feed it, with the same
+rule: the UI (`AppState::attention_totals`, `attention_totals.rs`) from the conversations the
+backend says changed (`ChatBackend::conversation_changes`, a bounded `ChangeLog` in the desktop and
+web mirror) and its own preferences, which may be ahead of the server's (a mute just set); and
+the core's `SnapshotCache` for the FFI (`attention_totals()`, `summaries_since(revision)`) from
+membership, space records and the synced settings. The core's entries carry the rule's mute and
+shown unread, so the apps keep the integration rule until step 8. Activity keeps its own rule
+(`ActivityFeed::badge_count`, entries rather than messages) and is not part of the totals. Until
+step 6 ends the server-count overlay of `Hybrid`, a change of the server's counts makes the UI's
+ledger read every listed conversation again (in memory, no store read). Deleted: `badge_count`,
+`app_badge_count`, `RailBadge`, `unread_hidden`, the `home.rs` row rule, the UI's "is unread"
+predicates, `AppState::with_mutes`, `shown_unread_messages`. Changed numbers: archived channels no
+longer add to a space's rail entry; a muted conversation with a mention counts as unread in the
+lists (the one predicate), as it already did for "jump to next unread" and the Unread chip.
+
 Order: 1 first (numbers before and after), then 2, 3a. Steps 3b–5 build on SQL columns and need
 store PR S1 (§9); the phones get them with S3 (iOS S4), the web with S6, and until then those
 platforms keep the derived counts (a short, deliberate window: §9, "Risks"). 6 and 7 can run in

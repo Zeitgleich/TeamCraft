@@ -434,12 +434,18 @@ impl Settings {
   /// Sidebar grouping from the current preferences. `usize::MAX` as limit shows every DM (keyboard
   /// navigation must reach conversations that the list currently hides).
   /// `maybe_held_open` is the conversation that stays in the "Unreads" section while it is open.
-  pub fn sidebar_options(&self, maybe_held_open: Option<ConversationId>) -> SidebarOptions {
+  /// How the sidebar groups, with `notifications` (the preferences' own, read by the caller).
+  pub fn sidebar_options<'a>(
+    &self,
+    maybe_held_open: Option<ConversationId>,
+    notifications: &'a crate::prefs::NotificationPrefs,
+  ) -> SidebarOptions<'a> {
     SidebarOptions {
       show_unreads_group: self.prefs.with(|prefs| prefs.sidebar.shows_unreads_section),
       sort: self.prefs.with(|prefs| prefs.sidebar.sort),
       maybe_held_open,
       lists_archived: false,
+      notifications,
     }
   }
 

@@ -26,6 +26,7 @@ use teamcraft_client_api::actions::{
 };
 use teamcraft_client_api::backend::{ChatBackend, SearchBackend};
 use teamcraft_client_api::calls::BackgroundImageInfo;
+use teamcraft_client_api::conversation_changes::{ChangeLog, ConversationChanges};
 use teamcraft_client_api::files_query::{FilesPage, FilesQuery, PageThumbnails};
 use teamcraft_client_api::links::{LinkPage, links_page};
 use teamcraft_client_api::markdown;
@@ -643,6 +644,8 @@ struct Mirror {
   pending_extras: Vec<MessageExtras>,
   /// The newest rows of each conversation the notifier looked at, apart from the feeds (#2362).
   tails: HashMap<ConversationId, Tail>,
+  /// Which conversations' entries changed, for the UI's totals ([`ChatBackend::conversation_changes`]).
+  changes: ChangeLog,
 }
 
 /// The newest few rows of a conversation ([`ChatBackend::newest_rows`]), read on their own: the
@@ -1468,6 +1471,7 @@ impl RemoteChat {
         outdated: HashSet::new(),
         pending_extras: Vec::new(),
         tails: HashMap::new(),
+        changes: ChangeLog::default(),
       })),
       notify: Rc::new(RefCell::new(None)),
       maybe_error: Rc::new(RefCell::new(None)),
@@ -1738,6 +1742,11 @@ impl RemoteChat {
       mirror.cursor = changes.cursor;
       let applied = mirror.snapshot.apply(changes);
       plan.is_snapshot_changed = applied.is_changed;
+      if applied.is_replaced {
+        mirror.changes.note_everything();
+      } else if applied.is_changed {
+        mirror.changes.note(applied.conversations.iter().copied());
+      }
       let snapshot = &mirror.snapshot;
       mirror
         .tails
@@ -2250,11 +2259,16 @@ impl RemoteChat {
     let mut mirror = self.mirror.borrow_mut();
     if let Some(found) = mirror.snapshot.conversation_mut(conversation) {
       change(found);
+      mirror.changes.note([conversation]);
     }
   }
 }
 
 impl ChatBackend for RemoteChat {
+  fn conversation_changes(&self, since: u64) -> ConversationChanges {
+    self.mirror.borrow().changes.since(since)
+  }
+
   fn can_sign_workspace(&self) -> bool {
     true
   }
@@ -5665,6 +5679,7 @@ mod tests {
           outdated: HashSet::new(),
           pending_extras: Vec::new(),
           tails: HashMap::new(),
+          changes: ChangeLog::default(),
         })),
         notify: Rc::new(RefCell::new(None)),
         maybe_error: Rc::new(RefCell::new(None)),
@@ -5698,6 +5713,58 @@ mod tests {
         .find(|(id, _)| *id == conversation)
         .expect("the conversation is counted");
       entry.1 = count;
+    }
+  }
+
+  mod attention_totals {
+    use teamcraft_client_api::snapshot_changes::ConversationChange;
+
+    use super::refresh_plan::backend;
+    use super::*;
+    use crate::attention_totals::AttentionCache;
+    use crate::prefs::NotificationPrefs;
+
+    /// docs/unread-model.md §4.5: a new message in one conversation decides that row alone, never
+    /// every conversation again, and the totals follow it.
+    #[test]
+    fn a_change_decides_only_the_conversations_it_touched() {
+      let backend = backend();
+      let notifications = NotificationPrefs::default();
+      let mut cache = AttentionCache::default();
+      let before = cache.refresh(&backend, &notifications);
+      let first = cache.evaluations();
+      assert!(first > 1, "the first read decides every conversation");
+      assert_eq!(cache.refresh(&backend, &notifications), before);
+      assert_eq!(cache.evaluations(), first, "nothing changed: nothing decided");
+
+      let mut direct = backend
+        .direct_conversations()
+        .into_iter()
+        .find(|conversation| !conversation.is_muted)
+        .expect("an unmuted DM");
+      direct.unread_count = direct.unread_count.max(direct.mention_count) + 3;
+      let (message_count, maybe_last_activity) = {
+        let mirror = backend.mirror.borrow();
+        (
+          mirror.snapshot.message_count(direct.id).unwrap_or(0),
+          mirror.snapshot.last_activity_of(direct.id),
+        )
+      };
+      backend.plan_refresh(
+        SnapshotChanges {
+          conversations: vec![ConversationChange {
+            conversation: direct,
+            message_count,
+            maybe_last_activity,
+          }],
+          ..SnapshotChanges::default()
+        },
+        0.0,
+      );
+      let after = cache.refresh(&backend, &notifications);
+      assert_eq!(cache.evaluations(), first + 1);
+      assert_eq!(after.chats, before.chats + 3);
+      assert_eq!(after.app_badge, before.app_badge + 3);
     }
   }
 

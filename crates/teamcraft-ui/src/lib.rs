@@ -20,6 +20,7 @@ pub mod anchor_marks;
 pub mod app_links;
 pub mod areas;
 pub mod attention;
+pub mod attention_totals;
 pub mod audio;
 pub mod audio_player;
 pub(crate) mod audit_detail;

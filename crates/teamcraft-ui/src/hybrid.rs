@@ -54,6 +54,7 @@ use crate::remote_calls::RemoteCalls;
 use crate::search::{ParsedQuery, SavedSearch, SearchHit, SearchResults};
 use crate::security::KeyChange;
 use crate::settings::{load_string, store_string};
+use teamcraft_client_api::conversation_changes::ConversationChanges;
 use teamcraft_client_api::custom_status::shown_status;
 use teamcraft_client_api::receipts::{ReadIndicator, is_delivered, is_read_by_all};
 use teamcraft_client_api::remote::CallAction;
@@ -71,6 +72,10 @@ pub struct Hybrid<C> {
   maybe_calls: Option<RemoteCalls>,
   /// Why there are no calls, when there are none.
   calls_unavailable: CallsUnavailableReason,
+  /// The live counts' revision at the last [`ChatBackend::conversation_changes`]: the server's
+  /// counts are laid over every entry, so a change of them may change any (until step 6 of
+  /// docs/unread-model.md ends the overlay).
+  counts_seen: std::cell::Cell<u64>,
 }
 
 impl<C: ChatBackend + 'static> Hybrid<C> {
@@ -84,6 +89,7 @@ impl<C: ChatBackend + 'static> Hybrid<C> {
       maybe_admin: None,
       maybe_calls: None,
       calls_unavailable: CallsUnavailableReason::NotInThisApp,
+      counts_seen: std::cell::Cell::new(0),
     }
   }
 
@@ -117,6 +123,7 @@ impl<C: ChatBackend + 'static> Hybrid<C> {
       maybe_admin,
       maybe_calls: None,
       calls_unavailable: CallsUnavailableReason::NotInThisApp,
+      counts_seen: std::cell::Cell::new(0),
     }
   }
 }
@@ -219,6 +226,19 @@ impl<C: ChatBackend> Hybrid<C> {
 }
 
 impl<C: ChatBackend + 'static> ChatBackend for Hybrid<C> {
+  fn conversation_changes(&self, since: u64) -> ConversationChanges {
+    let changes = self.chat.conversation_changes(since);
+    let Some(live) = &self.maybe_live else {
+      return changes;
+    };
+    let counts = live.counts_revision();
+    if self.counts_seen.replace(counts) == counts {
+      changes
+    } else {
+      ConversationChanges::everything(changes.mark)
+    }
+  }
+
   fn set_change_notifier(&self, notify: Rc<dyn Fn()>) {
     if let Some(calls) = &self.maybe_calls {
       calls.set_change_notifier(notify.clone());
@@ -2935,6 +2955,7 @@ mod tests {
       maybe_admin: None,
       maybe_calls: None,
       calls_unavailable: CallsUnavailableReason::NotInThisApp,
+      counts_seen: std::cell::Cell::new(0),
     };
     let conversation = id_from_raw(7);
 
@@ -2962,6 +2983,7 @@ mod tests {
       maybe_admin: None,
       maybe_calls: None,
       calls_unavailable: CallsUnavailableReason::NotInThisApp,
+      counts_seen: std::cell::Cell::new(0),
     };
 
     assert_eq!(hybrid.last_activity(id_from_raw(7)), Some(1_234));

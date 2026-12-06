@@ -10,7 +10,6 @@ use crate::components::icons::{Icon, IconName};
 use crate::components::rail::activity_tone;
 use crate::components::sliding_indicator::SlidingIndicator;
 use crate::i18n::use_i18n;
-use crate::sections::badge_count;
 use crate::state::{AppState, MainView, Overlay, RailEntry, use_app_state};
 use crate::viewport::CompactPane;
 
@@ -21,27 +20,16 @@ pub fn BottomNav() -> impl IntoView {
   let me = Memo::new(move |_| state.me());
   let is_list_layout = Memo::new(move |_| state.is_list_layout());
   let home_count = Memo::new(move |_| {
-    let is_list_layout = is_list_layout.get();
-    let list = state.with_mutes(state.read(|backend| {
-      if is_list_layout {
-        backend.listed_conversations()
-      } else {
-        backend.direct_conversations()
-      }
-    }));
-    badge_count(&list)
+    let totals = state.attention_totals();
+    if is_list_layout.get() {
+      totals.everywhere()
+    } else {
+      totals.chats
+    }
   });
   let activity_count = Memo::new(move |_| state.read(|backend| backend.activity().badge_count()));
-  let spaces_count = Memo::new(move |_| {
-    let list = state.with_mutes(state.read(|backend| {
-      backend
-        .spaces()
-        .into_iter()
-        .flat_map(|space| backend.space_conversations(space.id))
-        .collect()
-    }));
-    badge_count(&list)
-  });
+  // Mentions in the spaces' channels, as Chats counts a channel.
+  let spaces_count = Memo::new(move |_| state.attention_totals().all_spaces().mention_count);
   let is_list = move || state.compact_pane() == CompactPane::List;
   let is_home = Signal::derive(move || {
     state.overlay.get() != Overlay::StatusMenu
