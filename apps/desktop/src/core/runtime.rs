@@ -1238,7 +1238,11 @@ impl Core {
           Some(Request::Shutdown) | None => break,
           Some(request) => on_heap(|| self.handle(request)).await,
         },
-        frame = self.connection.receive() => on_heap(|| self.on_frame(frame)).await,
+        frame = self.connection.receive() => {
+          on_heap(|| self.on_frame(frame)).await;
+          // The last event of a resumed session's replay may have come.
+          self.answer_caught_up();
+        },
         _ = flush.tick(), if self.client.is_some() => {
           on_heap(|| self.connection.on_tick(SystemClock.now_ms())).await;
           on_heap(|| self.upkeep()).await;
@@ -2958,10 +2962,14 @@ impl Core {
     if is_closed { Flow::Stop } else { Flow::Go }
   }
 
-  /// Answers the [`Request::CatchUp`] requests while connected: requests that came during a
-  /// connect wait for its end, so its catch-up is done (the core's runner does the same).
+  /// Answers the [`Request::CatchUp`] requests while connected, once the connect's catch-up and a
+  /// resumed session's replay are done: requests that came during a connect wait for its end, and
+  /// the replayed events come after it (the core's runner does the same).
   fn answer_caught_up(&mut self) {
-    if self.caught_up.is_empty() || !self.connection.is_connected() {
+    if self.caught_up.is_empty()
+      || !self.connection.is_connected()
+      || self.client.as_ref().is_none_or(Client::is_replaying)
+    {
       return;
     }
     for caught_up in self.caught_up.drain(..) {
