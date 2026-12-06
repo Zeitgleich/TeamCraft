@@ -1364,11 +1364,14 @@ fn redirect_uri() -> Result<String, AuthError> {
   Ok(format!("{origin}/"))
 }
 
+/// Goes to the provider in place of this page: nothing to come back to (the sign-in it started
+/// waits in `sessionStorage`), and a page left in the history may go into the back/forward cache
+/// while its core's worker writes (#2407).
 fn navigate(url: &str) -> Result<(), AuthError> {
   web_sys::window()
     .ok_or_else(|| AuthError::Unsupported("no window".to_owned()))?
     .location()
-    .set_href(url)
+    .replace(url)
     .map_err(|_| AuthError::Unsupported("navigation was blocked".to_owned()))
 }
 

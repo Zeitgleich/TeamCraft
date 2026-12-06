@@ -1,8 +1,9 @@
 //! A video plays while it streams in the web client whose core runs in the worker (#200, #2397):
 //! the service worker's range reads go through the page to the core in the worker, which decrypts
-//! only the chunks they cover. The worker is turned on for it (it isn't the default while Chrome
-//! crashes ending a worker that writes to OPFS, so the test opens the channel in the app instead
-//! of loading a new page).
+//! only the chunks they cover. The worker is turned on for it. The channel opens in a new page
+//! (`location.href`) while the worker writes the clips' message: the page before goes into the
+//! back/forward cache, which crashed Chrome's renderer in about 60 % of runs until the page ended
+//! its worker on `pagehide` (#2407).
 
 use std::time::Duration;
 
@@ -83,21 +84,17 @@ async fn a_video_streams_from_the_core_in_the_worker() {
         .send_files(channel, None, "clips", vec![clip("a.webm"), clip("b.webm")])
         .await
         .unwrap();
-      // Through the app's router, not by loading the page again: the worker stays (see above).
-      // Told again every 3 s until the tiles show: a router not ready yet misses the first.
+      // A new page of the channel, the one before goes into the back/forward cache (see above).
+      page
+        .evaluate(format!(
+          "setTimeout(() => {{ location.href = '/c/{channel}'; }}, 50)"
+        ))
+        .await
+        .unwrap();
       wait_until(
         &page,
         "both clips show as tiles",
-        &format!(
-          "(() => {{ \
-             if (document.querySelectorAll('.media-tile [data-media-key]').length === 2) return true; \
-             if (Date.now() - (window.e2eNavigatedAt || 0) > 3000) {{ \
-               window.e2eNavigatedAt = Date.now(); \
-               history.pushState(null, '', '/c/{channel}'); \
-               dispatchEvent(new PopStateEvent('popstate')); \
-             }} \
-             return false; }})()"
-        ),
+        "document.querySelectorAll('.media-tile [data-media-key]').length === 2",
       )
       .await;
       let is_on_opfs: bool = page.evaluate(STORE_ON_OPFS).await.unwrap().into_value().unwrap();

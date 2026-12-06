@@ -19,6 +19,7 @@ use teamcraft_e2e::{Peer, Stack};
 use teamcraft_media::call_engine::CallEngineEvent;
 use teamcraft_proto::VideoTrackKind;
 
+use crate::perf::CoreAt;
 use crate::web::{TEST_CSP, WEB_ORIGIN};
 
 const WAIT: Duration = Duration::from_secs(60);
@@ -220,19 +221,32 @@ fn required_web_dir() -> Option<std::path::PathBuf> {
 /// Signs in through Keycloak's login page in Firefox and unlocks the account's keys on this new
 /// browser with the recovery passphrase (`web::sign_in_as_alice` for Chromium).
 async fn sign_in_as_alice(firefox: &mut FirefoxSession) {
+  sign_in_in_firefox(firefox, WEB_ORIGIN, "alice", CoreAt::Page).await;
+}
+
+/// Signs `user` in at `origin` in Firefox and unlocks the account's keys with the recovery
+/// passphrase, with the core where `core` says.
+pub(crate) async fn sign_in_in_firefox(firefox: &mut FirefoxSession, origin: &str, user: &str, core: CoreAt) {
   // The UI follows the browser language; pin English before the app loads (same origin).
-  firefox.goto(&format!("{WEB_ORIGIN}/healthz")).await;
+  firefox.goto(&format!("{origin}/healthz")).await;
   firefox
     .evaluate("localStorage.setItem('teamcraft.locale', 'en')")
     .await;
-  firefox.goto(&format!("{WEB_ORIGIN}/")).await;
+  if core == CoreAt::Worker {
+    firefox
+      .evaluate("localStorage.setItem('teamcraft.coreWorker', '1')")
+      .await;
+  }
+  firefox.goto(&format!("{origin}/")).await;
   firefox.wait_for_text("Sign in", WAIT).await;
   firefox.click_text("Sign in").await;
 
   // Keycloak's login form.
   firefox.wait_for_element("input[name=username]", WAIT).await;
-  firefox.fill("input[name=username]", "alice").await;
-  firefox.fill("input[name=password]", "alice-dev-pass").await;
+  firefox.fill("input[name=username]", user).await;
+  firefox
+    .fill("input[name=password]", &format!("{user}-dev-pass"))
+    .await;
   firefox
     .evaluate(
       "(() => { const form = document.querySelector('input[name=password]').form; \

@@ -179,6 +179,10 @@ pub use components::app::App;
 
 /// Mounts the application into `<body>`. Called from the wasm entry point.
 pub fn mount() {
+  // First, so it hears the page lifecycle before everything else: the core's worker ends when the
+  // page goes into the back/forward cache (#2407).
+  #[cfg(target_arch = "wasm32")]
+  core_worker::watch_page_lifecycle();
   // Before the panic hook: a panic during start is reported too (docs/crash-reports.md).
   #[cfg(target_arch = "wasm32")]
   crash_reports::install();

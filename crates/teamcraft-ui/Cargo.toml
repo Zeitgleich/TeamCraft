@@ -55,6 +55,8 @@ web-sys = { version = "0.3", features = [
   "MediaTrackConstraints", "MediaStreamTrack", "MediaStreamTrackState", "RecordingState", "AnalyserNode", "MediaStreamAudioSourceNode",
   # The core in a dedicated worker over the OPFS store (core_worker.rs, #2363).
   "Worker", "WorkerOptions", "WorkerType", "DedicatedWorkerGlobalScope",
+  # Its page ends it when it goes into the back/forward cache (`pagehide` with `persisted`, #2407).
+  "PageTransitionEvent",
 ] }
 # Fluent: the i18n format mandated by the project rules (English source + translations).
 fluent-bundle = "0.16"
