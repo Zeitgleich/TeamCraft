@@ -19,7 +19,7 @@ workspace = true
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # 0.39: the native store's version (sqlx's libsqlite3-sys pins it); its wasm backend is
 # sqlite-wasm-rs 0.5. `cache`: prepared statements, as natively; `hooks`: the store's commit hooks.
-rusqlite = { version = "0.39", default-features = false, features = ["cache", "hooks"] }
+rusqlite = { version = "0.41", default-features = false, features = ["cache", "hooks"] }
 # rusqlite's wasm backend, built with SQLite3 Multiple Ciphers (`sqlite3mc`: ChaCha20-Poly1305 per
 # page); the newest release rusqlite 0.39 accepts (0.6+ needs rusqlite 0.40+).
 sqlite-wasm-rs = { version = "0.5.5", default-features = false, features = ["sqlite3mc"] }
