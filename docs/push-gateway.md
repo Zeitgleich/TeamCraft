@@ -136,6 +136,10 @@ provider's health. Such a gateway works, but its pushes lose the carried message
 encoded (2731 characters) the wake-up leaves room under the 4 KB that APNs and FCM take for the alert
 and the data key.
 
+**Badge.** The gateway never sets an icon badge: the count was only ever inside the sealed wake-up, and
+since docs/unread-model.md step 10 the server sends none at all (the device counts its badge, §4.6). The
+contract has no badge field, so the change needs nothing from a gateway.
+
 The contract is the versioned HTTP API `/v1` (api.md in the gateway repository). Both repositories carry
 the same JSON fixtures, one per request and response plus a known-answer signature; keep them
 identical when the contract changes:

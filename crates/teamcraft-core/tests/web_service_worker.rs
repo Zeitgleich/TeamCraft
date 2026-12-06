@@ -110,7 +110,6 @@ async fn service_worker_previews_a_push_from_the_encrypted_store() {
       is_urgent: false,
       maybe_thread_id: None,
       maybe_call_id: None,
-      maybe_badge: None,
       maybe_sent_at: None,
       maybe_meeting: None,
       maybe_message: None,

@@ -4478,7 +4478,7 @@ impl<S: LocalStore> ChatBackend for CoreChatBackend<S> {
   fn live_snapshot(&self) -> Option<LiveSnapshot> {
     // Each part is one record, except the receipts (one per member of each DM).
     Some(LiveSnapshot {
-      threads: self.read(crate::read_state::threads(&self.store)),
+      threads: self.read(crate::thread_read::summaries(&self.store)),
       presence: self.read(crate::read_state::announced_presence(&self.store)),
       receipts: self.read(crate::read_state::all_read_receipts(&self.store)),
       delivered: self.read(crate::read_state::all_delivered_to_others(&self.store)),

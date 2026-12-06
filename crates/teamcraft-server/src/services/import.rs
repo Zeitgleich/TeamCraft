@@ -214,6 +214,7 @@ pub async fn set_member_state(
     if state.database.get_message(conversation, message).await?.is_none() {
       return Err(ApiError::InvalidRequest("unknown message".into()));
     }
+    // Whether it moved doesn't matter here: the imported member's devices learn it at their sync.
     state
       .database
       .set_read_position(conversation, user, message)

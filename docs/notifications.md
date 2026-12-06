@@ -17,15 +17,24 @@ content stays encrypted; keyword notifications and the activity feed are built o
 - The signed policy can switch threads off (`threads.is_threaded_view_enabled`): the server then refuses
   messages with a `thread_id` (403); existing threads stay readable.
 - `GET /threads` is the threads inbox: followed threads, newest activity first, with reply, unread and
-  mention counts and the newest reply (ciphertext) for the preview; `unread_only=true` filters.
-- `thread_update` (gateway) tells the user's other devices that a follow or read position changed.
+  mention counts, the user's thread read position (`last_read_message_id`) and the newest reply
+  (ciphertext) for the preview; `unread_only=true` filters.
+- `thread_update` (gateway) carries one user's standing in one thread: `following` with the counts
+  (`follow_reason`, `reply_count`, `unread_count`, `mention_count`, `last_reply_id`,
+  `last_read_message_id`) or `unfollowed`. Every follower gets one with each new reply; the user's
+  devices get one when they follow, unfollow or read the thread (on any device) and when an automatic
+  follow starts. A state the client doesn't know (`Unknown`) changes nothing until its next
+  `GET /threads`.
 
 ## Unread and mention counts
 
 `GET /unread` lists, per conversation with something unread, the number of unread top-level messages
 and how many mention the user, plus the number of followed threads with unread replies and the unread
-thread mentions. Messages of the user themselves, thread replies (they count in the threads) and
-messages from before the user joined are not counted. The read position is
+thread mentions. Messages of the user themselves, thread replies (they count in the threads),
+messages from before the user joined, imported history and withdrawals (a `deletes` row, and a
+message withdrawn under a legal hold) are not counted. The server counts only what it sees as
+metadata (unread-model.md §4.6, step 10): reactions, edits, votes and pins are encrypted messages
+to it, so its number counts them, while the device's own count doesn't. The read position is
 `PUT /conversations/{id}/read-position`; the server keeps the larger of the stored and the new
 position, so a late or repeated write never moves it back. Clients queue read positions,
 acknowledgements, pin flags and the manual presence in their store while offline and send them once
@@ -33,8 +42,9 @@ back (issue #159), also after an app restart. Clients move the read position whe
 conversation, sends a top-level message in it, and whenever something in the open conversation is
 unread while its newest message is in view of the focused window (a message that arrives while the
 user reads along, coming back to the window, scrolling down to the end), once per newest message.
-"Newest" is the newest message the server stored, reactions, edits and deletions included: they
-raise the server's count too, so a reaction to a message on screen is read at once (issue #641).
+"Newest" is the newest message the server stored, reactions, edits and deletions included: reactions
+and edits raise the server's count too, so a reaction to a message on screen is read at once (issue
+#641).
 Moving the read position also sends the DM read receipt (subject to the read-receipt setting), so a
 DM shows as read as soon as the recipient is at its bottom in a focused, visible window.
 
@@ -89,16 +99,25 @@ unread count is the server's count plus the device's counting rows newer than wh
 counted (`counted_through`), and never less than what the device counts itself, so a keyword or
 `@here` mention the server can't see still shows. Nothing is downloaded to complete a count; the
 conversation is complete again once the sync or the reader filled what is missing. A "mark unread"
-is the device's own and always counted there. The server counts by other rules (events and
-reactions count there until unread-model.md step 10), so a complete conversation may show less
-than the server's number.
+is the device's own and always counted there. The server counts by what it can see (reactions,
+edits, votes and pins count there; events are never message rows on the server), so a complete
+conversation may show less than the server's number. A user may briefly see a conversation the
+device doesn't hold complete (a push before the sync, a long absence) count a reaction or an edit
+as a new message, at most one per such row, until the sync or opening the conversation makes it
+complete; then the device's count shows.
 
 - A new `message_create` never counts up the server's number: its row counts on the device in the
   same group of writes as the message (unread-model.md §4.4), so a message applied in part and received again
   counts once.
 - Moving the read position, on any device, sends `unread_update` with the conversation's new counts to
-  the user's devices; it replaces that conversation's hint, which then covers the rows held.
-- `thread_update` makes the client read `GET /threads` and `GET /unread` again.
+  the user's devices; it replaces that conversation's hint, which then covers the rows held. A
+  position at or behind the stored one (a retry, a device behind another) moves nothing and sends
+  nothing, neither `unread_update` nor `conversation_update`.
+- `thread_update` replaces that thread's counts on the device; nothing is read again for it
+  (unread-model.md §5 step 9). The device keeps a thread read position of its own
+  (`teamcraft_core::thread_read`): a thread read here shows no unread replies at once, also offline,
+  until the server's counts after a newer reply say otherwise. Threads are counted apart from the
+  conversation's top-level messages.
 - After every gateway connection (resumed or new) the client reads the counts once. After a resume
   it reads them only once the replay (`resumed.replayed` events) has been applied, so
   `counted_through` lies after the replayed messages. A fresh session's full sync marks every
@@ -406,7 +425,7 @@ on real devices.
 | TTL per kind         | `[push.ttl]`: messages 1 day, calls the ring timeout, dismiss 1 day, test 5 minutes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | Retries              | A send that failed for a temporary reason (5xx, 429, timeout, connection) goes into a durable queue in the database and is tried again with exponential backoff and jitter, at least as long as the push service asked (`Retry-After`), until its TTL ends (at most `push.max_retries` times). While a provider is failing, new wake-ups are queued before the first attempt. Workers claim queued wake-ups with `FOR UPDATE SKIP LOCKED` and hold the row lock while sending: a restart or a killed server loses none and no two workers send one twice. A message read meanwhile, a revoked device or a refused or gone registration ends the retries; a withdrawal drops the queued wake-ups it covers; deleting a channel, a space or a direct conversation drops its queued wake-ups in the same transaction (a retry is never claimed once its conversation is marked deleted). |
 | Duplicates and order | The apps remember the message IDs they showed (per conversation) and ignore a second wake-up for the same message; MessagingStyle and iOS threads sort by the message time, not by arrival.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| Badge                | Counted on the device (docs/unread-model.md §4.6): after a push's records are stored, the core sets the notification's badge from `attention_totals()` (the app badge's rule above, so mutes kept only in the encrypted account data count), plus the messages pushes announced that the store doesn't hold yet (the preview never stores them; `notified.rs`); a `dismiss` drops those read elsewhere, and the Android app also refreshes the read position. iOS sets it on the notification content, Android as the summary notification's number (`setNumber`) and launcher. A push the device can't count (store not open) leaves the badge. The server still sends its own count until step 10; the apps ignore it. |
+| Badge                | Counted on the device (docs/unread-model.md §4.6): after a push's records are stored, the core sets the notification's badge from `attention_totals()` (the app badge's rule above, so mutes kept only in the encrypted account data count), plus the messages pushes announced that the store doesn't hold yet (the preview never stores them; `notified.rs`); a `dismiss` drops those read elsewhere, and the Android app also refreshes the read position. iOS sets it on the notification content, Android as the summary notification's number (`setNumber`) and launcher. A push the device can't count (store not open) leaves the badge. The server sends no badge (unread-model.md step 10); a wake-up from an older server that still names one is read without it. |
 | Android channels     | `direct_messages` (high), `mentions` (high), `channel_messages` (high; replaced `messages` at default importance, see "Android: how loud a message is"), `incoming_calls` (high, full-screen intent, ringtone; importance can't be raised after creation, so the older `calls` stays the ongoing-call channel), `meetings` (high: reminders), `join_requests` (default: an admin asks to join a channel the user owns, posted by the app while it runs, admin.md §2.4.1), `other` (low: test pushes). Users change sound and importance in the system settings; the app links there.                                                                                                                       |
 | Android extras       | MessagingStyle per conversation with long-lived conversation shortcuts and a group summary, inline reply, mark read and mute (8 hours, the server's per-conversation setting), battery state in the diagnostics (no exemption request; with UnifiedPush the distributor's), UnifiedPush distributor detection and choice. Senders show their profile picture (circle, fetched in the background through the core, cached; never from the push) or generated initials; bubbles follow in v1.0.5.                                                                                                                                                                                                            |
 | iOS extras           | Mutable-content alerts through the NSE as communication notifications, thread identifier per conversation, relevance score, time-sensitive for urgent, badge.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
@@ -1225,8 +1244,9 @@ a jump to the message.
   the message is mine. Removed reactions leave nothing.
 - Thread reply: a reply from somebody else in a thread I started or replied in.
 - Read state: **one rule, no flag of its own.** An entry is read when the read position of its
-  target is at or after it: the thread's position for a message in a followed thread (derived from
-  the thread's unread count, newest replies first), else the conversation's (the member's
+  target is at or after it: the thread's position for a message in a followed thread (the server's
+  `last_read_message_id` or this device's own read, whichever is newer; a thread whose counts are zero
+  is read whole), else the conversation's (the member's
   `last_read_message_id`, or counts of zero from `unread_update`, which reach every device). A
   reaction counts by the reaction message itself. So reading the message anywhere, on any device,
   clears the entry, and positions only move forward.

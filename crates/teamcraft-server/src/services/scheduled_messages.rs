@@ -618,6 +618,8 @@ fn new_message<'a>(
     maybe_thread_id: entry.maybe_thread_id,
     mentioned_user_ids: mentions,
     is_urgent: entry.is_urgent,
+    // A scheduled message is always a post, never a withdrawal.
+    is_withdrawal: false,
     content_key_id: &entry.content_key_id,
     ciphertext: &entry.ciphertext,
   }

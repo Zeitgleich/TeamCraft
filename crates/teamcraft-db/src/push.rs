@@ -137,36 +137,4 @@ impl Database {
       })
       .collect()
   }
-
-  /// What the app icon badge of the user shows (notifications.md, "Badge"): conversations with an
-  /// unread mention or an unread message in a DM or group DM, plus followed threads with an unread
-  /// mention. Each conversation and thread counts once, however much is unread in it.
-  pub async fn push_badge_count(&self, user: UserId) -> Result<u32, DbError> {
-    let row = sqlx::query!(
-      r#"SELECT
-           (SELECT COUNT(*) FROM memberships ms
-            JOIN conversations c ON c.id = ms.conversation_id
-            WHERE ms.user_id = $1
-              AND EXISTS (
-                SELECT 1 FROM messages m
-                WHERE m.conversation_id = ms.conversation_id AND m.thread_id IS NULL
-                  AND m.sender_user_id <> ms.user_id
-                  AND m.id > COALESCE(ms.last_read_message_id, 0) AND NOT m.is_imported
-                  AND m.id >= tc_snowflake_floor(ms.joined_at)
-                  AND (c.kind IN ('dm', 'group') OR ms.user_id = ANY(m.mentioned_user_ids))))
-         + (SELECT COUNT(*) FROM threads_followed tf
-            WHERE tf.user_id = $1 AND tf.state = 'following'
-              AND EXISTS (
-                SELECT 1 FROM messages m
-                WHERE m.conversation_id = tf.conversation_id AND m.thread_id = tf.thread_id
-                  AND m.sender_user_id <> tf.user_id
-                  AND m.id > COALESCE(tf.last_read_message_id, 0) AND NOT m.is_imported
-                  AND tf.user_id = ANY(m.mentioned_user_ids)))
-           AS "badge!""#,
-      to_db(user),
-    )
-    .fetch_one(self.pool())
-    .await?;
-    Ok(u32::try_from(row.badge).unwrap_or(u32::MAX))
-  }
 }

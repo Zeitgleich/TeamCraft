@@ -32,8 +32,8 @@ pub struct SearchIndexThread {
 
 impl SearchIndexThread {
   /// Starts the thread over `store`, indexing at most `budget` messages per step. `keep` is held
-  /// for as long as the thread runs and dropped when it ends (a host's note that a thread still has
-  /// the store open).
+  /// for as long as the thread runs and dropped when it ends, after the store (a host's note that a
+  /// thread still has the store open).
   pub fn start<S, K>(store: S, budget: usize, keep: K) -> std::io::Result<Self>
   where
     S: LocalStore + Send + 'static,
@@ -65,7 +65,12 @@ impl SearchIndexThread {
     std::thread::Builder::new()
       .name("teamcraft-search-index".into())
       .spawn(move || {
+        // Moved into locals, so the store is dropped (its connection closed) before `keep` tells
+        // the host the thread let go of it. Left in the closure's captures, the store would drop
+        // after the body's locals: the host stopped waiting while its connection still closed,
+        // and a process exiting then crashed in SQLCipher's torn-down state (#2640).
         let _keep = keep;
+        let store = store;
         run(&store, &woken, budget, &observe);
       })?;
     Ok(Self { wake })
@@ -183,6 +188,23 @@ mod tests {
     assert!(released.recv().is_err());
   }
 
+  /// #2640: what the thread keeps tells the host it let go of the store, so it goes after the
+  /// store: a host that stops waiting then may exit, and a connection still closing crashed.
+  #[test]
+  fn the_store_is_closed_before_the_thread_lets_go_of_what_it_keeps() {
+    let memory = Arc::new(MemoryStore::new());
+    let maybe_store = Arc::downgrade(&memory);
+    let (closed, was_closed) = mpsc::channel();
+    let thread = SearchIndexThread::start(
+      TrackedStore::new(memory),
+      10,
+      StoreClosedCheck { maybe_store, closed },
+    )
+    .unwrap();
+    drop(thread);
+    assert_eq!(was_closed.recv(), Ok(true), "the store was still open");
+  }
+
   /// Queues `count` messages of one conversation, as their writes do.
   fn queue_messages(store: &impl LocalStore, count: usize) {
     let conversation = id::<ConversationId>(7);
@@ -213,6 +235,19 @@ mod tests {
       if matches!(observed, Observed::Stepping) {
         before_step();
       }
+    }
+  }
+
+  /// Kept by the thread; tells, when dropped, whether the store was gone by then.
+  struct StoreClosedCheck {
+    maybe_store: std::sync::Weak<MemoryStore>,
+    closed: Sender<bool>,
+  }
+
+  impl Drop for StoreClosedCheck {
+    fn drop(&mut self) {
+      // A test that already failed has dropped the receiver; nothing to tell then.
+      let _ = self.closed.send(self.maybe_store.upgrade().is_none());
     }
   }
 

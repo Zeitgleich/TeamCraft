@@ -282,7 +282,7 @@ A row **counts** (is unread when after the read position) when all hold:
 | Somebody else sent it                                                                                                                                                                                                    | Mark unread no longer makes own messages count (only the marked row itself counts, see below)                               |
 | It is a message: text, files, poll, forwarded, bot or integration post                                                                                                                                                   | –                                                                                                                           |
 | It is **not** an event or system line (join, addition, removal, admin or server change, call line, locally derived line)                                                                                                 | **Changed**: joins and additions count today. With this, import additions never matter for counts (C3 goes away for counts) |
-| It is not a control row (edit, reaction, vote, pin, delete)                                                                                                                                                              | Server counts reactions today; it stops (§5 step 9)                                                                         |
+| It is not a control row (edit, reaction, vote, pin, delete)                                                                                                                                                              | The server can't see them (ciphertext); it leaves out only withdrawals (§4.6, step 10)                                      |
 | It is not imported history                                                                                                                                                                                               | –                                                                                                                           |
 | An undecrypted placeholder counts (it is somebody's message); it mentions nobody until decrypted. Only placeholders after the read position matter: older history loaded by scrolling up lies before it and never counts | **Changed**: the core skips placeholders today, the server counts them                                                      |
 
@@ -421,6 +421,15 @@ instead of calling `conversations()`.
   key yet) leaves the badge as it was plus the server's hint for that conversation. The server
   sends no badge any more (`push_badge_count` and `PushWakeUp.maybe_badge` go away), so the mutes
   kept only in the encrypted account data are honoured everywhere.
+- **What the server counts** (step 10): only what it sees as metadata, and it learns nothing new for
+  it. A top-level row of somebody else after the read position (which starts at the join), not
+  imported, not a withdrawal (`deletes`, and a message withdrawn under a legal hold); a mention is
+  one in `mentioned_user_ids`. Events and system lines are not message rows on the server and never
+  counted. Reactions, edits, votes and pins are ciphertext like a message, so the server still
+  counts them (e2ee.md §4.4: "not even reaction counts are visible"). The hint can therefore run high
+  by those quiet rows, but only where the device does not hold the conversation complete; there
+  `max(local, hint + …)` shows at most that many extra until the device is complete, and then the
+  device's count is the count.
 - No drift check against the server's counts: the two differ by design (events, keyword mentions),
   so a second counter would mostly report expected differences. Correctness comes from the property
   test (§5 step 5) and the rebuild triggers in §4.7.
@@ -485,7 +494,7 @@ are in addition.
 | 7    | **Attention policy and totals in core**, FFI `attention_totals()`; UI uses it everywhere                                                                                                                                                                                                                                                                      | `badge_count`, `app_badge_count`, `RailBadge::of` sums, `unread_hidden`, `home.rs` row rule, UI predicates, `with_mutes`, `shown_unread_messages`                 | Table test of every (kind × level × mute × integration × archived); totals update O(changed)                                                                                                                                                                                                     | –                                      |
 | 8    | **Apps read totals and summaries.** Kotlin `tabBadge`, Swift `TabBadge` and `BadgeCount.local`, widget filters, `ReadWatcher`, iOS `reconcileNotifications`, `Conversation.kt` rights read stop calling `conversations()`; widget and watcher lifecycle-gated; the push path (iOS extension, Android push lane) sets the icon badge from `attention_totals()` | The shell rules and their copies (`StartCache` counts, watcher maps)                                                                                              | Android compile check and phone run (entry paths); iOS by Jan. No full pass while backgrounded on Android                                                                                                                                                                                        | –                                      |
 | 9    | **Threads in the summary.** Server thread counts folded into the summary; local `ThreadReadState` clears a read thread at once; `thread_update` carries the thread's counts instead of a refetch of all threads and `/unread` (server change)                                                                                                                 | `refresh_read_state` refetch per thread update, `ReadCheck` inference                                                                                             | Two devices reading a thread; offline thread read                                                                                                                                                                                                                                                | –                                      |
-| 10   | **Server alignment.** Server counts by the §4.2 rules (no reactions, edits); the push badge is removed (the device sets it, §4.6); `unread_update` only when the position moved                                                                                                                                                                               | –                                                                                                                                                                 | Server tests for counts and push badge                                                                                                                                                                                                                                                           | –                                      |
+| 10   | **Server alignment.** Server counts by the §4.2 rules as far as it sees them (withdrawals out; reactions and edits it can't see, §4.6); the push badge is removed (the device sets it, §4.6); `unread_update` only when the position moved                                                                                                                    | –                                                                                                                                                                 | Server tests for counts and push badge                                                                                                                                                                                                                                                           | –                                      |
 | 11   | **Snapshot slice.** The snapshot reads summaries (no counting left), sliced like the chat list                                                                                                                                                                                                                                                                | Unsliced `snapshot` read                                                                                                                                          | Cold-start `snapshot` p95 on the fixture                                                                                                                                                                                                                                                         | Closes #2477 (snapshot), #2518         |
 
 Step 4 as built: the core tells the store the import account (`LocalStore::set_import_account`,
@@ -594,6 +603,44 @@ the read position in the extension, so messages the store holds stay on the badg
 syncs; other `conversations()` callers (calls, share, bubbles, the Android `HomeFilter.Unread` chip)
 are not counts and stay.
 
+Step 9 as built: the server's `thread_update` carries the user's standing in the thread
+(`ThreadFollowState`: `following` with `ThreadCounts`, the reply and unread counts, mentions, the
+newest reply and the thread read position, or `unfollowed`; `Unknown` for a form a client doesn't
+know). Every follower gets it with each reply (before, only who started following), and the user's
+devices when they follow, unfollow or read; one query counts the thread once and each follower's
+unread replies by an index range (`Database::thread_standings`, index `threads_followed_thread_idx`),
+for a reply in a task of its own after the reply is stored, so the sender's send doesn't wait on it.
+`GET /threads` lists the read position too. The server learns nothing new: it counted the threads
+and kept the positions before. On the device each followed thread is one record in `Table::Threads`
+(`teamcraft_core::thread_read::FollowedThread`): the server's counts and a `ThreadReadState` (the
+server's position and this device's, merged by `max`). A read here (`MarkThreadRead`, also from the
+desktop and web UI, which went straight to the server before) moves the local position at once and
+queues the server's; a thread read through its newest reply shows no unread replies until a newer
+reply's counts arrive. Counts older than the kept ones (an older newest reply or read position: a
+`GET /threads` answer that crossed an update) are not taken. Records from before read as threads
+with no position. The thread counts stay per thread and apart from the conversation's: no surface
+shows a conversation's thread totals yet, so the per-conversation sum is not kept (it would be
+written and never read); the threads list (`LiveSnapshot.threads`) and the activity read the records.
+Deleted: the `refresh_read_state` per `thread_update` (it stays once per connection) and the
+`ReadCheck` inference of a thread's first unread reply from its count (the activity reads the
+thread's position). The core's `followed_threads` (the phones' thread list) is still empty, as
+before; that is not this step (#2647).
+
+Step 10 as built: the server learns nothing new (decided with the orchestrator, option "B"). A row
+that withdraws a message (`deletes` of the send request) is stored with `is_withdrawal` (migration
+0140; the server learned it from the request before, the column keeps it), and the counts of `GET
+/unread`, `unread_update` and the followed threads leave out withdrawals and messages withdrawn under
+a legal hold (`deleted_at`). Reactions, edits, votes and pins still count there, as they must without
+a server-visible bit: what a user may see is in notifications.md. The push badge is gone:
+`PushWakeUp.maybe_badge`, `Database::push_badge_count` and the retry queue's `badge` column (migration
+0139); the FFI's `PushNotification.maybe_badge` stays, filled only by `with_device_badge`. A wake-up
+from an older server that still names a badge is read without it; an older app reads one without a
+badge as "no badge" and leaves its icon as it was. `set_read_position` reports whether the position
+moved; only then go `conversation_update` and `unread_update` (the push dismissal and the read
+receipt keep their own deduplication). The push gateway's contract is unchanged: the badge only ever
+travelled inside the sealed wake-up. Pushes for quiet rows stay as they were: the server can't tell
+them either, and the device decides what to show.
+
 Order: 1 first (numbers before and after), then 2, 3a. Steps 3b–5 build on SQL columns and need
 store PR S1 (§9); the phones get them with S3 (iOS S4), the web with S6, and until then those
 platforms keep the derived counts (a short, deliberate window: §9, "Risks"). 6 and 7 can run in
@@ -601,11 +648,11 @@ parallel after 5, 8 after 7, 9–11 after 5. Steps 3b and 5 are the big ones; st
 the code (about 2,700 lines of `entry_tally.rs` and the count parts of `ui_backend.rs`).
 
 Merged: steps 1 (#2605), 2 (#2606), 3a (#2616), 3b (#2620), 4 (#2622), 5a (#2630), 5b (#2635),
-7 (#2634), S1 (#2614), S2 (#2619). Running: steps 6 (#2639), 8 (#2641).
+6 (#2639), 7 (#2634), 8 (#2641), 9 (#2646), S1 (#2614), S2 (#2619). Running: step 10.
 
 Docs updated per step: notifications.md ("Unread and mention counts", "Where the counts show"),
 performance.md ("Clients"), robustness-audit.md, e2ee.md only if the server learns more (it does
-not: step 10 changes the server's own counting, not what it stores).
+not: step 10 changes the server's own counting and drops the badge from the wake-up).
 
 ## 6. Robustness
 
@@ -743,7 +790,7 @@ the newest rows from the end of the order index and pages by anchor instead of `
 | S4 | iOS: SQLCipher (CommonCrypto) with a plaintext header and the salt in the shared Keychain (#2528); device test                                                                                                           | S2                 |
 | S5 | Unread steps 3b–5 on SQL columns (§5)                                                                                                                                                                                    | S1 (S3 for phones) |
 | S6 | Web: SQLite-WASM with encryption in the core worker, behind a worker-only split; browser benchmark against the OPFS record log first; copy; budgets raised                                                               | S1                 |
-| S7 | Guests: decide their store (in-page SQLite, `MemoryStore`, or the sealed store for guests only)                                                                                                                          | S6                 |
+| S7 | Guests: the SQL store in the page on the IndexedDB mirror, with a durable flush; their sealed store moves in                                                                                                             | S6                 |
 | S8 | Delete the sealed store (sealed store, catalog, index, record log, IndexedDB backend; about 6,200 lines) and its count-on-read path (`entry_tally.rs`, `UnreadScan`, count ahead, `live_unread`, `EntryTallies`; step 5) | S3, S4, S6, S7     |
 
 S4 as built: iOS runs `SqlCipherStore` (CommonCrypto) through the same `store_kind` and
@@ -772,6 +819,19 @@ stay sealed until S7 or #2407. The service worker installs without SQLite; for a
 moved it loads the push code with SQLite (`teamcraft-push-sql`, a signed `on_demand` file of the
 release), prefetched once the page says the store moved, and reads a copy of the pool's files in
 memory. The CI image has clang for wasm32.
+
+S7 as built (2026-12-06): a meeting guest's core opens the encrypted SQLite store in the page, on
+its IndexedDB mirror (`relaxed-idb`), through the `sql_store` split, which the guest's lobby loads
+after its device check; nothing before the lobby grew. The vendored `sqlite-wasm-vfs`
+(`crates/vendor/sqlite-wasm-vfs`) has the durable flush upstream lacks (`flush`, and a failed
+IndexedDB write marked changed again instead of dropped); the web core's write barrier waits for it
+before every request that changes server state, so MLS state, keys and the outbox are in IndexedDB
+before the server hears of them (0.3 ms after a small group). `cache_spill = OFF` keeps an open
+group out of the mirror. Guests resume across a reload, so the sealed IndexedDB store moves in on
+the first start (`store_move`'s `SqlPlace::Page`), flushed before the sealed records go. Two tabs
+of a guest: §9.4's Web Lock, tested end to end with a crash and a takeover (`web_guest_store`).
+Members whose core runs in the page stay sealed; the page path is ready for them. Numbers:
+docs/performance.md, "Guests in the page".
 
 ### Risks
 

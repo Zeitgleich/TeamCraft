@@ -1163,7 +1163,8 @@ none of the user's devices processed (or that only a device not updated yet know
 messages too, so nobody can change or delete someone else's message. A delete also names the withdrawn
 message to the server (`deletes`, its client message ID), which then removes that message's ciphertext,
 or keeps it marked and hidden while a legal hold keeps the conversation (data-export.md §4.2); only the
-sender's own message counts. A device that left a conversation
+sender's own message counts. The server keeps that the row was such a withdrawal (`is_withdrawal`),
+which it learned from the request, so its unread counts leave it out (docs/unread-model.md §4.6). A device that left a conversation
 (removed, or its user removed) can't add messages dated after it left and before it was added
 back, if it was (five minutes of slack for clocks). Messages from before signatures existed are refused unless the client setting
 `accept_unsigned_messages` allows them.
@@ -7010,8 +7011,9 @@ Details:
   - *Urgent breaks DND* (opt-in): with the option on, an urgent message reaches the user during DND, by
     default only in DMs and group DMs (`urgent_scope: direct`), so not everybody in a big channel can
     wake them; `everywhere` widens it. People on the allow list break through anyway.
-- A forged `dismiss` (the server knows the push key) can only remove notifications and set the badge;
-  it never shows anything.
+- A forged `dismiss` (the server knows the push key) can only remove notifications; it never shows
+  anything. The icon badge is the device's own count (docs/unread-model.md §4.6), so no wake-up can
+  set it.
 - The push key is chosen when the device first registers with a push service and kept while it
   stays with that service: the apps register their token again on every start and whenever the
   service hands it out again (a UnifiedPush distributor re-sends its endpoint after reconnecting),
@@ -7024,7 +7026,7 @@ Details:
   `scheduled_seal` (above), `sync` (catch up in the background, silent, names nothing; above) and `test`
   (diagnostics), and `meeting_reminder` and `meeting_start` (a planned meeting's time, docs/meetings.md
   "Starting"; alerts like a message, and a gateway is told `message`). Besides conversation, message,
-  sender, thread, call and meeting IDs the sealed wake-up carries the badge count, the send time,
+  sender, thread, call and meeting IDs the sealed wake-up carries the send time,
   a meeting's start and, when it fits, the message's own end-to-end encrypted ciphertext (§7.3); all of
   it is inside the ciphertext. What push services
   and a gateway additionally learn is the push type and priority: that a push was a silent withdrawal
@@ -8588,19 +8590,20 @@ reads one when it is asked for. Only the backend under the sealed store changes
   move is one way: IndexedDB's records are emptied, so a moved store is never opened in the page
   again; if its worker can't start, the start fails and the user tries again. A store that hasn't moved falls
   back to the page when the worker can't start (no module workers, no sync access handles). Guests
-  always run the core in the page on IndexedDB.
+  always run the core in the page, on the encrypted SQLite store's IndexedDB mirror (below, store
+  plan S7).
 - **Calls** from a page whose core is in the worker: the page runs the call, the worker keeps the
   device key and signs the call key binding (§8, "Where the device key is"), forwards the
   gateway's call events and answers the join, devices, probe tickets and background pictures.
 - **What is left** (#2363): streamed videos from such a page (until then they download whole),
   and the service worker asking the owning tab's worker instead of copying the files.
 
-**Encrypted SQLite on OPFS (store plan S6, docs/unread-model.md §9; used by a member's core in
-its worker):** the desktop's `SqlCipherStore` also runs in the core's dedicated worker, on
-SQLite3 Multiple Ciphers compiled to wasm (`sqlite-wasm-rs`) and the OPFS `sahpool` VFS
-(`store/browser/sql_store.rs`, Cargo feature `web-sqlite`, on in the web app). A member's core in
-the worker runs on it; the sealed records and their catalog stay for a core in the page (guests,
-and members whose core runs there) until S7, and go with S8.
+**Encrypted SQLite on OPFS and in the page (store plans S6 and S7, docs/unread-model.md §9; used
+by a member's core in its worker and a meeting guest's core in the page):** the desktop's
+`SqlCipherStore` also runs in the core's dedicated worker, on SQLite3 Multiple Ciphers compiled to
+wasm (`sqlite-wasm-rs`) and the OPFS `sahpool` VFS (`store/browser/sql_store.rs`, Cargo feature
+`web-sqlite`, on in the web app), and in a guest's page on an IndexedDB mirror (below). The sealed
+records and their catalog stay for a member whose core runs in the page, and go with S8.
 
 - **Key:** the database key of point 5 (IndexedDB, wrapped by the non-extractable key), from which
   HKDF-SHA256 derives the SQLite key (`LocalStoreKeys::derive_sql_database_key`, info
@@ -8631,14 +8634,40 @@ and members whose core runs there) until S7, and go with S8.
   §4.3.1, so the connection truncates the log itself (`wal_checkpoint(TRUNCATE)`): at once on
   `purge_freed` (or when the open group of writes ends), at most every 30 s for
   `purge_freed_soon`, and when the store is closed.
-- **In the page** (a meeting guest's core, whose page has no sync access handles): the same store
-  in memory, mirrored to IndexedDB page by page (`relaxed-idb` VFS, database
-  `teamcraft-sql-page-<database name>`): the same encrypted pages, written to IndexedDB after
-  each commit (`synchronous = OFF`, so a crash of the tab can lose the last commits). Not safe
-  yet for groups that write MLS state, keys or the outbox, whose loss the sync doesn't repair:
-  those need a durable flush before the guests' switch (S7). A store
-  only in memory (`open_in_memory`) is not keyed in the browser: SQLite3 Multiple Ciphers refuses
-  keys for memory databases, and its pages never leave the wasm memory.
+- **In the page** (a meeting guest's core, whose page has no sync access handles; S7): the same
+  store in memory, mirrored to IndexedDB page by page (`relaxed-idb` VFS, vendored in
+  `crates/vendor/sqlite-wasm-vfs`, database `teamcraft-sql-page-<database name>`, one object store
+  `blocks` keyed by file name and offset): the same encrypted pages, read whole at the open and
+  written to IndexedDB after each commit through one ordered queue, a commit's changed pages in one
+  IndexedDB transaction (`synchronous = OFF`: SQLite doesn't wait for it). The journal is in memory,
+  so the mirror must only see whole commits: `cache_spill = OFF` keeps an open group's pages out of
+  the database file until its commit (a group spans `await`s, and the queue may run in between).
+  - **Durable flush:** `flush_sql_store_in_page` puts a sync behind everything queued and waits
+    for it (the vendored patch: upstream has no such wait); a sync whose transaction fails marks
+    its pages changed again, so the next one writes them. The web core's write barrier
+    (`HttpServerApi::with_write_barrier`) awaits it before every request that changes server
+    state, so a group that wrote MLS state, keys or the outbox is in IndexedDB before the server
+    hears of what it led to: a commit is posted, a key package or device uploaded, a message sent
+    only from a state on disk. What a crash can lose is what was committed since the last such
+    request: messages and state the sync fetches again, and a server answer the next start asks
+    for again (idempotency keys). If IndexedDB refuses the writes (quota), the request goes
+    out anyway and the store's health shows "changes not saved on this device" (§9.4), as for the
+    sealed store. Tested: a page that dies right after a flush has the group on reload, one that
+    dies before it doesn't (`tests/web_sqlite_page.rs`); a guest's page crashed right after its
+    device was set up keeps the device on reload (e2e `web_guest_store`).
+  - **One owner:** the mirror has no lock; two pages writing it would lose each other's pages.
+    §9.4's Web Lock decides: a second tab of the same guest follows the first and never opens the
+    store, and takes it over once the first is gone (e2e `web_guest_store`). Two SQLite instances writing pages into one mirror would tear the database, so a guest
+    page without Web Locks refuses to open the store (the guest sees the setup failure); every
+    supported browser has them.
+  - **Durability:** the mirror's transactions use IndexedDB's default durability, which Chromium
+    and Firefox treat as relaxed: a tab or browser crash keeps what a flush waited for, an OS crash
+    or power loss can lose the last flushes, MLS state among them (messages the sync fetches
+    again). `strict` was not chosen without measuring what it adds to every request.
+  - **Without the key** IndexedDB shows what the OPFS pool's files show: the database's size and
+    which pages each commit rewrote, and when.
+  A store only in memory (`open_in_memory`) is not keyed in the browser: SQLite3 Multiple Ciphers
+  refuses keys for memory databases, and its pages never leave the wasm memory.
 - **Files:** one pool per store, `teamcraft-sql/<database name>/.opaque`: a few files with random
   names, each a 4 KiB header that names the file it holds (`/store.db`, its journal) in plaintext,
   then the encrypted pages. Without the key they show the database's size, which pages a commit
@@ -8650,15 +8679,16 @@ and members whose core runs there) until S7, and go with S8.
   closes the handles (or, without ending it, `release_sql_store_files`).
 - **The move (`store/browser/store_move.rs`):** on a member's first start in the worker after the
   update, the sealed records (the record log on OPFS, or IndexedDB's records for a member whose
-  core ran in the page) are copied into the SQL store by the same copy Android's move runs
+  core ran in the page), and on a guest's first start in the page after it (a guest who reloads
+  during a meeting keeps the device), IndexedDB's records, are copied into the SQL store by the same copy Android's move runs
   (`store::sealed_move`, §9.2): walked in ID order, opened with the sealed store's keys, written
   with `put` and `upsert_message`, 8,192 records per transaction together with how far the walk
   got and the counts per table and conversation, the derived tables left behind and built again,
-  every count checked at the end. The browser's pool has no rename, so the copy is written into
-  the store's own database and its bookkeeping (`sealed_move`) marks it unfinished until the last
+  every count checked at the end. Neither the browser's pool nor the page's mirror has a rename, so
+  the copy is written into the store's own database and its bookkeeping (`sealed_move`) marks it unfinished until the last
   transaction drops it; an open that finds the bookkeeping goes on with the copy, one that finds a
   store with data and no bookkeeping takes it as moved. Only then, and only after the SQL store
-  opened again, the sealed records go: the record log's directory and IndexedDB's records, never
+  opened again (in the page: and the mirror flushed), the sealed records go: the record log's directory and IndexedDB's records, never
   the IndexedDB database, which wraps the database key (point 5) the SQL key is derived from. A
   copy found wrong (counts, or a key that opens no sealed record) is deleted and the sealed records
   kept; records that don't open are counted and the sealed records then kept (`sealed_kept`) for
@@ -8668,13 +8698,12 @@ and members whose core runs there) until S7, and go with S8.
   (the sealed records under the database key's HKDF lookup and record keys, the SQL file under
   `derive_sql_database_key`); what the copy adds for someone holding the files without the key is
   nothing either store doesn't show alone.
-- **Where it doesn't run (yet):** a core in the page has no sync access handles (Safari 17 and 18
-  per the OS policy, private modes of some browsers, a member who keeps the core in the page,
-  `teamcraft.coreWorker = "0"`, and the default while the worker is opt-in, #2407). Its store
-  stays the sealed one on IndexedDB until S7: the page's SQLite mirror (`relaxed-idb`) writes after
-  the commit, and a durable flush for groups that carry MLS state, keys or the outbox has to exist
-  first. A store that moved to SQLite is only opened by a worker again (its pool on OPFS says so,
-  as the record log's files did): if the worker can't start, the start fails and the user tries
+- **Where it doesn't run (yet):** a member whose core runs in the page (Safari 17 and 18 per the
+  OS policy, private modes of some browsers, a member who keeps the core in the page,
+  `teamcraft.coreWorker = "0"`, and the default while the worker is opt-in, #2407) stays on the
+  sealed store on IndexedDB; the page path with its durable flush is what such members can follow
+  on. A member's store that moved to SQLite is only opened by a worker again (its pool on OPFS says
+  so, as the record log's files did): if the worker can't start, the start fails and the user tries
   again.
 - **Writes that fail:** SQLite answers a write at once: a group the pool can't write (quota) rolls
   back whole and its caller gets the error, nothing is retried, and the sync fetches again what it
@@ -8696,7 +8725,11 @@ and members whose core runs there) until S7, and go with S8.
   account: when a page says the store moved (`push_store_moved`), or within the push otherwise. If
   it can't be loaded, the push shows the generic notification (logged once), as for a store that
   doesn't open; the plain push code refuses a moved store instead of reading the emptied sealed one.
-- **Not yet:** the guests' switch (S7).
+- **Deleting** a guest's store ("Leave the meeting", or a later guest page cleaning up after one
+  closed without leaving): the page that has the mirror open deletes its pages (the mirror keeps its
+  connection to the database for the page's life), and the database key's IndexedDB database goes
+  as before, so what is left can't be opened; the next guest page deletes the empty database.
+- **Not yet:** members whose core runs in the page; S8 deletes the sealed store.
 
 **Sign-in tokens across reloads:** the web client keeps its OIDC tokens (access and refresh token)
 in a separate IndexedDB database, `teamcraft-session`, sealed with AES-256-GCM under a

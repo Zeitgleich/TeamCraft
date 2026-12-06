@@ -365,7 +365,6 @@ async fn dms_go_with_their_deleted_participant_not_with_other_members() {
       is_urgent: false,
       maybe_thread_id: None,
       maybe_call_id: None,
-      maybe_badge: None,
       maybe_sent_at: None,
       maybe_meeting: None,
       maybe_message: None,
@@ -633,6 +632,7 @@ async fn sending_the_same_client_message_id_twice_stores_one_message() {
     maybe_thread_id: None,
     mentioned_user_ids: &[],
     is_urgent: false,
+    is_withdrawal: false,
     content_key_id: b"k",
     ciphertext: b"opaque",
   };
@@ -724,6 +724,7 @@ async fn a_member_starts_reading_at_the_newest_message_when_joining() {
       maybe_thread_id: None,
       mentioned_user_ids: &[],
       is_urgent: false,
+      is_withdrawal: false,
       content_key_id: b"k",
       ciphertext: b"opaque",
     })
@@ -739,6 +740,145 @@ async fn a_member_starts_reading_at_the_newest_message_when_joining() {
       .unwrap()
   );
   assert_eq!(read_position(bob).await, newest);
+  test_db.drop_database().await;
+}
+
+/// The server counts by what it can see of docs/unread-model.md §4.2 (step 10): somebody else's
+/// top-level message counts, a mention of the reader counts as one; own messages, thread replies,
+/// withdrawals and messages withdrawn under a hold don't. A reaction is ciphertext like a message,
+/// so it counts: the devices leave it out (§4.6).
+#[tokio::test]
+async fn unread_counts_take_only_what_the_server_sees_as_messages() {
+  let Some(test_db) = TestDatabase::create().await else {
+    return;
+  };
+  let db = &test_db.db;
+  let ids = SnowflakeGenerator::new(1).unwrap();
+  let alice = db
+    .upsert_oidc_user(&identity("a", "Alice"), ids.next_id().unwrap())
+    .await
+    .unwrap()
+    .id;
+  let bob = db
+    .upsert_oidc_user(&identity("b", "Bob"), ids.next_id().unwrap())
+    .await
+    .unwrap()
+    .id;
+  let space: SpaceId = ids.next_id().unwrap();
+  db.create_space(&NewSpace {
+    id: space,
+    name: "S",
+    maybe_icon: None,
+    maybe_color: None,
+    maybe_description: None,
+    join_policy: JoinPolicy::Open,
+    creator: alice,
+    maybe_idempotency_key: None,
+  })
+  .await
+  .unwrap();
+  let channel: ConversationId = ids.next_id().unwrap();
+  db.create_channel(
+    &NewConversation {
+      id: channel,
+      maybe_space: Some(space),
+      kind: ConversationKind::Channel,
+      maybe_name: Some("general"),
+      maybe_topic: None,
+      maybe_description: None,
+      visibility: ConversationVisibility::Public,
+      history_policy: HistoryPolicy::Full,
+      maybe_category: None,
+      maybe_participants_key: None,
+      is_integration: false,
+    },
+    alice,
+    RoleLogFounding::Open,
+    None,
+  )
+  .await
+  .unwrap();
+  assert!(
+    db.add_conversation_member(channel, bob, teamcraft_proto::ChannelRole::Member)
+      .await
+      .unwrap()
+  );
+  let mut devices = Vec::new();
+  for user in [alice, bob] {
+    let device: DeviceId = ids.next_id().unwrap();
+    sqlx::query("INSERT INTO devices (id, user_id, name, public_key, cross_signature) VALUES ($1, $2, 'd', '\\x00', '\\x00')")
+      .bind(device.snowflake().get())
+      .bind(user.snowflake().get())
+      .execute(&test_db.pool)
+      .await
+      .unwrap();
+    devices.push(device);
+  }
+  let store = |byte: u8,
+               sender: UserId,
+               maybe_thread: Option<MessageId>,
+               mentions: Vec<UserId>,
+               is_withdrawal: bool| {
+    let id: MessageId = ids.next_id().unwrap();
+    let device = if sender == alice { devices[0] } else { devices[1] };
+    async move {
+      db.store_message(&NewMessage {
+        id,
+        client_message_id: ClientMessageId::from_bytes([byte; 16]),
+        conversation_id: channel,
+        sender_user_id: sender,
+        sender_device_id: device,
+        maybe_thread_id: maybe_thread.map(|root| teamcraft_proto::ThreadId::from_snowflake(root.snowflake())),
+        mentioned_user_ids: &mentions,
+        is_urgent: false,
+        is_withdrawal,
+        content_key_id: b"k",
+        ciphertext: b"opaque",
+      })
+      .await
+      .unwrap();
+      id
+    }
+  };
+  let message = store(1, alice, None, vec![], false).await;
+  store(2, alice, None, vec![bob], false).await;
+  store(3, bob, None, vec![], false).await;
+  store(4, alice, Some(message), vec![bob], false).await;
+  let held = store(5, alice, None, vec![bob], false).await;
+  store(6, alice, None, vec![], true).await;
+  let reaction = store(7, alice, None, vec![], false).await;
+  assert_eq!(
+    db.withdraw_message_locked(channel, alice, ClientMessageId::from_bytes([5; 16]), |_| {
+      Ok::<_, teamcraft_db::DbError>(true)
+    })
+    .await
+    .unwrap(),
+    teamcraft_db::Withdrawal::KeptForHold
+  );
+
+  let counts = db.conversation_unread_count(channel, bob, 1_000).await.unwrap();
+  // The message, the mention and the reaction; not bob's own, the reply, the withdrawal row or
+  // the message it withdrew.
+  assert_eq!(
+    (counts.unread_count, counts.mention_count),
+    (3, 1),
+    "held {held:?}"
+  );
+  let listed = db.conversation_unread_counts(bob, 1_000).await.unwrap();
+  assert_eq!(
+    listed
+      .iter()
+      .map(|row| (row.conversation, row.unread_count, row.mention_count))
+      .collect::<Vec<_>>(),
+    vec![(channel, 3, 1)]
+  );
+
+  // The position moves forward once; the same or an older one changes nothing.
+  assert!(db.set_read_position(channel, bob, reaction).await.unwrap());
+  assert!(!db.set_read_position(channel, bob, reaction).await.unwrap());
+  assert!(!db.set_read_position(channel, bob, message).await.unwrap());
+  let counts = db.conversation_unread_count(channel, bob, 1_000).await.unwrap();
+  assert_eq!((counts.unread_count, counts.mention_count), (0, 0));
   test_db.drop_database().await;
 }
 
@@ -1266,6 +1406,7 @@ mod legal_hold_race {
         maybe_thread_id: None,
         mentioned_user_ids: &[],
         is_urgent: false,
+        is_withdrawal: false,
         content_key_id: b"k",
         ciphertext: b"opaque",
       })
@@ -1470,6 +1611,7 @@ mod legal_hold_race {
       maybe_thread_id: None,
       mentioned_user_ids: &[],
       is_urgent: false,
+      is_withdrawal: false,
       content_key_id: b"k",
       ciphertext: b"opaque",
     })

@@ -30,7 +30,6 @@ async fn a_withdrawal_fetches_and_shows_nothing() {
   let dismiss = PushWakeUp {
     kind: PushKind::Dismiss,
     maybe_sender_id: None,
-    maybe_badge: Some(3),
     ..wake_up(&alice, channel, message)
   };
   let preview = push_preview(bob.store.as_ref(), Some(&bob.api), &seal(&server, &bob, &dismiss))
@@ -38,7 +37,6 @@ async fn a_withdrawal_fetches_and_shows_nothing() {
     .unwrap();
   assert_eq!(preview.content, PreviewContent::Unavailable);
   assert_eq!(preview.wake_up.kind, PushKind::Dismiss);
-  assert_eq!(preview.wake_up.maybe_badge, Some(3));
   settle(&mut [&mut bob]).await;
 }
 

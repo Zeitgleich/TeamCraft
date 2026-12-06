@@ -1,4 +1,4 @@
-//! Read state the server reports: followed threads, other members' read receipts
+//! Read state the server reports: other members' read receipts
 //! and acknowledgements of urgent messages. The sync engine writes it from gateway events; UIs read
 //! it with the functions here.
 
@@ -9,8 +9,7 @@ use teamcraft_proto::live::{
   AnnouncedPresence, LiveDelivered, LiveMarks, LiveMeetingNoticeDismissal, LiveReceipt, RevisedPresence,
 };
 use teamcraft_proto::{
-  AdminJoinRequestResponse, ConversationId, ExpiringGuestResponse, MessageId, ThreadId, ThreadSummary,
-  UserId, UserPresence,
+  AdminJoinRequestResponse, ConversationId, ExpiringGuestResponse, MessageId, UserId, UserPresence,
 };
 
 use crate::error::CoreError;
@@ -31,14 +30,6 @@ const MAX_MEETING_NOTICE_DISMISSALS: usize = 16;
 /// in [`Table::AnnouncedPresence`]. Before 1.0.2 it held the whole log; that form reads as a head
 /// with an empty log.
 pub(crate) const ANNOUNCED_PRESENCE_KEY: &str = "announced";
-
-/// Followed threads, most recently active first. Last replies are decrypted into the message store
-/// separately; `maybe_last_reply` here keeps only the ciphertext the server sent.
-pub fn threads(store: &impl LocalStore) -> Result<Vec<ThreadSummary>, CoreError> {
-  let mut threads: Vec<ThreadSummary> = records::list_json(store, Table::Threads)?;
-  threads.sort_by_key(|thread| std::cmp::Reverse(thread.maybe_last_reply.as_ref().map(|reply| reply.id)));
-  Ok(threads)
-}
 
 /// The open requests of admins to join a private channel as the server last listed them: the
 /// user's own and those for channels they own (admin.md §2.4). Only the server's word: the UI
@@ -260,22 +251,6 @@ pub fn acknowledgements(
   Ok(records::get_json(store, Table::MessageAcks, &ack_key(conversation, message))?.unwrap_or_default())
 }
 
-/// Replaces the stored threads with the server's list.
-pub(crate) fn save_threads(store: &impl LocalStore, threads: &[ThreadSummary]) -> Result<(), CoreError> {
-  for (key, _) in store.list(Table::Threads)? {
-    store.delete(Table::Threads, &key)?;
-  }
-  for thread in threads {
-    records::put_json(
-      store,
-      Table::Threads,
-      &thread_key(thread.conversation_id, thread.thread_id),
-      thread,
-    )?;
-  }
-  Ok(())
-}
-
 /// Keeps a person's presence for the UI under the next revision: one record per person, so an
 /// announcement writes that person's record and the log's head, not the whole log (issue #259).
 /// The same presence again is no announcement. Beyond `max_entries` people the oldest tenth is
@@ -445,10 +420,6 @@ pub(crate) fn note_acknowledgement(
     records::put_json(store, Table::MessageAcks, &key, &users)?;
   }
   Ok(())
-}
-
-fn thread_key(conversation: ConversationId, thread: ThreadId) -> String {
-  format!("{conversation}/{thread}")
 }
 
 fn ack_key(conversation: ConversationId, message: MessageId) -> String {

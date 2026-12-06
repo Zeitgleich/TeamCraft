@@ -80,7 +80,8 @@ use teamcraft_proto::{
   WebPushKeyResponse,
 };
 use teamcraft_proto::{
-  ListThreadsQuery, ListThreadsResponse, ThreadFollowReason, ThreadId, ThreadSummary, UnreadResponse,
+  ListThreadsQuery, ListThreadsResponse, ThreadCounts, ThreadFollowReason, ThreadFollowState, ThreadId,
+  ThreadSummary, UnreadResponse,
 };
 use teamcraft_proto::{MAX_STRICT_CHANGES_PAGE, MlsStrictHintQuery, StrictChainChange, StrictChannelHint};
 use teamcraft_proto::{NotificationSettings, PushKind, PushMode, TestPushOutcome, TestPushResponse};
@@ -213,6 +214,8 @@ struct State {
   is_next_role_append_in_conflict: bool,
   /// `PUT read-position` requests that arrived, to check that queued ones are sent once.
   read_position_writes: u64,
+  /// `GET /threads` answered so far.
+  thread_list_reads: u64,
   /// Meetings cancelled through the API, in order.
   cancelled_meetings: Vec<teamcraft_proto::MeetingId>,
   /// What `GET /meetings` lists (set by a test, [`FakeServer::set_listed_meetings`]).
@@ -1019,6 +1022,26 @@ impl FakeServer {
   /// How many read positions were written so far (requests, not changes).
   pub fn read_position_writes(&self) -> u64 {
     self.lock().read_position_writes
+  }
+
+  /// How many times `GET /threads` was answered: a `thread_update` carries the counts, so it is
+  /// read once per connection, not once per update.
+  pub fn thread_list_reads(&self) -> u64 {
+    self.lock().thread_list_reads
+  }
+
+  /// How far the user has read the thread, as the server stores it.
+  pub fn thread_read_position(
+    &self,
+    conversation: ConversationId,
+    thread: ThreadId,
+    user: UserId,
+  ) -> Option<MessageId> {
+    self
+      .lock()
+      .conversations
+      .get(&conversation)
+      .and_then(|entry| entry.thread_read_positions.get(&(user, thread)).copied())
   }
 
   /// How far the user has read the conversation, as the server stores it.
@@ -4981,6 +5004,7 @@ impl ServerApi for FakeServerApi {
         .thread_read_positions;
       let position = positions.entry((me, thread)).or_insert(request.message_id);
       *position = (*position).max(request.message_id);
+      state.announce_thread(conversation, thread, [me]);
       Ok(())
     })
   }
@@ -5751,13 +5775,7 @@ impl ServerApi for FakeServerApi {
           .thread_participants(conversation, thread)
           .into_iter()
           .collect();
-        state.publish(
-          followers,
-          &GatewayEvent::ThreadUpdate {
-            conversation_id: conversation,
-            thread_id: thread,
-          },
-        );
+        state.announce_thread(conversation, thread, followers);
       }
       if state.send_answers_to_lose > 0 {
         state.send_answers_to_lose -= 1;
@@ -6833,6 +6851,7 @@ impl ServerApi for FakeServerApi {
 
   async fn list_threads(&self, query: &ListThreadsQuery) -> Result<ListThreadsResponse, ApiError> {
     self.with(|state, me| {
+      state.thread_list_reads += 1;
       let mut threads: Vec<ThreadSummary> = state
         .conversations
         .values()
@@ -9113,6 +9132,41 @@ impl State {
   }
 
   /// Authors of a thread's root and replies: the users following it.
+  /// Like the server: each user's devices get their standing in the thread.
+  fn announce_thread(
+    &mut self,
+    conversation: ConversationId,
+    thread: ThreadId,
+    users: impl IntoIterator<Item = UserId>,
+  ) {
+    for user in users {
+      let maybe_summary = self.conversations.get(&conversation).and_then(|entry| {
+        entry
+          .threads(user)
+          .into_iter()
+          .find(|summary| summary.thread_id == thread)
+      });
+      let state = maybe_summary.map_or(ThreadFollowState::Unfollowed, |summary| {
+        ThreadFollowState::Following(ThreadCounts {
+          follow_reason: summary.follow_reason,
+          reply_count: summary.reply_count,
+          unread_count: summary.unread_count,
+          mention_count: summary.mention_count,
+          maybe_last_reply_id: summary.maybe_last_reply.map(|reply| reply.id),
+          maybe_last_read: summary.maybe_last_read,
+        })
+      });
+      self.publish(
+        [user],
+        &GatewayEvent::ThreadUpdate {
+          conversation_id: conversation,
+          thread_id: thread,
+          state,
+        },
+      );
+    }
+  }
+
   fn thread_participants(&self, conversation: ConversationId, thread: ThreadId) -> Vec<UserId> {
     self
       .conversations
@@ -9965,6 +10019,7 @@ impl Conversation {
             .iter()
             .max_by_key(|reply| reply.id)
             .map(|reply| (*reply).clone()),
+          maybe_last_read: maybe_read,
         })
       })
       .collect()

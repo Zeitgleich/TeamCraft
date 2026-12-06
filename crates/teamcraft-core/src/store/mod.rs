@@ -107,8 +107,9 @@ pub use browser::{
 };
 #[cfg(all(feature = "web-sqlite", target_arch = "wasm32"))]
 pub use browser::{
-  SqlCopy, SqlOpening, SqlWebStore, delete_sql_store, delete_sql_store_in_page, open_moved_sql_store,
-  open_sql_store, open_sql_store_copy, open_sql_store_in_page, release_sql_store_files,
+  SqlCopy, SqlOpening, SqlPlace, SqlWebStore, delete_sql_store, delete_sql_store_in_page,
+  flush_sql_store_in_page, open_moved_sql_store, open_sql_store, open_sql_store_copy, open_sql_store_in_page,
+  release_sql_store_files,
 };
 #[cfg(all(feature = "web-sqlite", feature = "test-hooks", target_arch = "wasm32"))]
 pub use browser::{

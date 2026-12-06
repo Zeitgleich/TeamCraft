@@ -15,7 +15,7 @@ use crate::{
   ConversationId, CustomStatus, DeviceActivity, DeviceId, DeviceLinkClosedReason, DeviceLinkRequest,
   ErrorBody, LobbyState, MeetingId, MessageId, MessageResponse, MlsMessageResponse, PresenceState,
   RecoveryRequestId, RingEndCause, SignedChannelDeletion, SignedSpaceDeletion, SpaceId, SystemEventResponse,
-  ThreadId, UnixMillis, UserGroupId, UserId, UserSummary, WorkspaceLogKind,
+  ThreadFollowState, ThreadId, UnixMillis, UserGroupId, UserId, UserSummary, WorkspaceLogKind,
 };
 
 /// How long a client waits before it reports that the user stopped being attentive, so the server
@@ -313,11 +313,15 @@ pub enum GatewayEvent {
   /// The user's notification settings (DND schedule and overrides, push mode) changed on another
   /// device; refetch `GET /me/notification-settings`. Sent only to that user.
   NotificationSettingsUpdate,
-  /// The user's thread follow or thread read position changed (on another device or by an
-  /// automatic follow); refetch `GET /threads` or `GET /unread`. Sent only to that user.
+  /// The user's standing in a thread changed: a reply was written in a thread they follow, they
+  /// followed or unfollowed it (here, on another device or by an automatic follow), or their
+  /// thread read position moved. Carries the thread's counts for that user, so the client doesn't
+  /// read `GET /threads` and `GET /unread` again. Sent only to that user.
   ThreadUpdate {
     conversation_id: ConversationId,
     thread_id: ThreadId,
+    #[serde(default)]
+    state: ThreadFollowState,
   },
   /// The first participant joined: a call is running in the conversation.
   CallStart {
@@ -961,6 +965,64 @@ mod tests {
     let unknown: GatewayEvent =
       serde_json::from_str(r#"{"type":"unread_update_v2","conversation_id":"7"}"#).unwrap();
     assert_eq!(unknown, GatewayEvent::Unknown);
+  }
+
+  mod thread_update {
+    use super::*;
+    use crate::{ThreadCounts, ThreadFollowReason};
+
+    #[test]
+    fn carries_the_counts_in_a_stable_wire_format() {
+      let event = GatewayEvent::ThreadUpdate {
+        conversation_id: conversation(),
+        thread_id: ThreadId::from_snowflake(Snowflake::new(8).unwrap()),
+        state: ThreadFollowState::Following(ThreadCounts {
+          follow_reason: ThreadFollowReason::Replied,
+          reply_count: 4,
+          unread_count: 2,
+          mention_count: 1,
+          maybe_last_reply_id: Some(MessageId::from_snowflake(Snowflake::new(12).unwrap())),
+          maybe_last_read: Some(MessageId::from_snowflake(Snowflake::new(10).unwrap())),
+        }),
+      };
+      let json = r#"{"type":"thread_update","conversation_id":"7","thread_id":"8","state":{"follow":"following","follow_reason":"replied","reply_count":4,"unread_count":2,"mention_count":1,"last_reply_id":"12","last_read_message_id":"10"}}"#;
+      assert_eq!(serde_json::to_string(&event).unwrap(), json);
+      assert_eq!(serde_json::from_str::<GatewayEvent>(json).unwrap(), event);
+    }
+
+    #[test]
+    fn an_unfollow_carries_no_counts() {
+      let event = GatewayEvent::ThreadUpdate {
+        conversation_id: conversation(),
+        thread_id: ThreadId::from_snowflake(Snowflake::new(8).unwrap()),
+        state: ThreadFollowState::Unfollowed,
+      };
+      let json =
+        r#"{"type":"thread_update","conversation_id":"7","thread_id":"8","state":{"follow":"unfollowed"}}"#;
+      assert_eq!(serde_json::to_string(&event).unwrap(), json);
+      assert_eq!(serde_json::from_str::<GatewayEvent>(json).unwrap(), event);
+    }
+
+    #[test]
+    fn a_state_this_version_does_not_know_and_none_read_as_unknown() {
+      for json in [
+        r#"{"type":"thread_update","conversation_id":"7","thread_id":"8","state":{"follow":"muted","level":3}}"#,
+        r#"{"type":"thread_update","conversation_id":"7","thread_id":"8"}"#,
+        r#"{"type":"thread_update","conversation_id":"7","thread_id":"8","state":{"follow":"following"}}"#,
+      ] {
+        let parsed: GatewayEvent = serde_json::from_str(json).unwrap();
+        assert!(
+          matches!(
+            parsed,
+            GatewayEvent::ThreadUpdate {
+              state: ThreadFollowState::Unknown,
+              ..
+            }
+          ),
+          "{json}"
+        );
+      }
+    }
   }
 
   #[test]

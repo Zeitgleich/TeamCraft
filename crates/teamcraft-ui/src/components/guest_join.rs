@@ -182,6 +182,7 @@ pub fn GuestJoinPage(link: GuestLink) -> impl IntoView {
       },
     };
     devices_state.set_if_alive(state);
+    prefetch_sql_store().await;
   });
   match maybe_resumed {
     Some(session) => spawn_local(enter(
@@ -678,6 +679,19 @@ fn configure_core(auth: Rc<dyn Authenticator>, config: &AppConfig) {
 async fn delete_stale_guest_store() {
   crate::web_core::delete_stale_guest_store().await;
 }
+
+/// The guest's store (store plan S7) is in the `sql_store` module: loaded while the lobby shows,
+/// after the device check's module, so the knock opens the store without waiting for it. A module
+/// that doesn't load now is loaded (or reported) again by the store's open.
+#[cfg(target_arch = "wasm32")]
+async fn prefetch_sql_store() {
+  if let Err(error) = areas::prefetch_sql_store().await {
+    tracing::debug!(%error, "the store's module didn't load ahead of the knock");
+  }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn prefetch_sql_store() {}
 
 #[cfg(not(target_arch = "wasm32"))]
 async fn delete_stale_guest_store() {}

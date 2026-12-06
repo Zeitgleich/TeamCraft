@@ -224,6 +224,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         thread,
         message,
       } => {
+        // Like a conversation's: the thread's count goes now, the position follows to the server.
+        crate::thread_read::note_local(&self.store, conversation, thread, message)?;
         self
           .queue_action(PendingAction::ThreadReadPosition {
             conversation,

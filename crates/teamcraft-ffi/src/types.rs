@@ -944,7 +944,9 @@ impl From<PushPreview> for PushNotification {
       kind: notification_kind(&wake_up.kind),
       maybe_thread_id: wake_up.maybe_thread_id.map(|id| id.to_string()),
       maybe_call_id: wake_up.maybe_call_id.map(|id| id.to_string()),
-      maybe_badge: wake_up.maybe_badge,
+      // Counted on the device once the push's records are stored (`TeamCraft::with_device_badge`);
+      // the server sends no badge (docs/unread-model.md §4.6).
+      maybe_badge: None,
       maybe_sent_at_ms: wake_up.maybe_sent_at.map(|at| at.0),
       is_duplicate: false,
       is_read: false,

@@ -68,12 +68,12 @@ impl Database {
     let result = sqlx::query!(
       r#"INSERT INTO push_retries
            (id, user_id, device_id, is_user_endpoint, kind, conversation_id, message_id, sender_id,
-            is_urgent, thread_id, call_id, badge, sent_at_ms, attempts, next_attempt_at, expires_at,
+            is_urgent, thread_id, call_id, sent_at_ms, attempts, next_attempt_at, expires_at,
             meeting_id, meeting_starts_at_ms)
-         SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-                now() + $15::bigint * interval '1 millisecond',
-                now() + $16::bigint * interval '1 millisecond', $18, $19
-         WHERE (SELECT COUNT(*) FROM push_retries WHERE device_id = $3) < $17"#,
+         SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
+                now() + $14::bigint * interval '1 millisecond',
+                now() + $15::bigint * interval '1 millisecond', $17, $18
+         WHERE (SELECT COUNT(*) FROM push_retries WHERE device_id = $3) < $16"#,
       to_db(retry.id),
       to_db(retry.user),
       to_db(retry.device),
@@ -85,9 +85,6 @@ impl Database {
       wake_up.is_urgent,
       wake_up.maybe_thread_id.map(to_db),
       wake_up.maybe_call_id.map(to_db),
-      wake_up
-        .maybe_badge
-        .map(|badge| i32::try_from(badge).unwrap_or(i32::MAX)),
       wake_up.maybe_sent_at.map(|at| at.0),
       i32::try_from(retry.attempts).unwrap_or(i32::MAX),
       millis(retry.delay),
@@ -108,7 +105,7 @@ impl Database {
     let mut transaction = self.pool().begin().await?;
     let maybe_row = sqlx::query!(
       r#"SELECT id, user_id, device_id, kind, conversation_id, message_id, sender_id, is_urgent,
-                thread_id, call_id, badge, sent_at_ms, attempts, meeting_id, meeting_starts_at_ms,
+                thread_id, call_id, sent_at_ms, attempts, meeting_id, meeting_starts_at_ms,
                 (EXTRACT(EPOCH FROM (expires_at - now())) * 1000)::bigint AS "remaining_ms!"
          FROM push_retries
          WHERE is_user_endpoint = $1 AND next_attempt_at <= now() AND expires_at > now()
@@ -140,7 +137,6 @@ impl Database {
       is_urgent: row.is_urgent,
       maybe_thread_id: from_db_opt(row.thread_id)?,
       maybe_call_id: from_db_opt(row.call_id)?,
-      maybe_badge: row.badge.map(|badge| u32::try_from(badge).unwrap_or(0)),
       maybe_sent_at: row.sent_at_ms.map(UnixMillis),
       maybe_meeting,
       // The queue keeps no ciphertext (it would outlive a retention purge by the TTL): a retried
