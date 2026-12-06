@@ -258,6 +258,7 @@ async fn bench_web_stores() {
 
 /// Where the SQL store's write time goes: the same writes as `bench_web_stores` on the store in
 /// memory (no file, no encryption: the browser's memory database is unkeyed) and on OPFS.
+#[cfg(feature = "test-hooks")]
 #[wasm_bindgen_test]
 #[ignore = "benchmark; run alone in release with --include-ignored --nocapture"]
 async fn bench_sql_write_cost() {
