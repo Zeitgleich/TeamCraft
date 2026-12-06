@@ -84,8 +84,11 @@ thread_local! {
   static WAS_STORE_READY: Cell<bool> = const { Cell::new(false) };
   /// In the worker: the core's token copy, which [`run`] feeds from the page.
   static TOKENS: RefCell<Option<mpsc::UnboundedSender<TokenUpdate>>> = const { RefCell::new(None) };
-  /// In the page: its core's worker, which the page lifecycle ends and starts again.
-  static CURRENT: RefCell<Weak<WorkerLink>> = const { RefCell::new(Weak::new()) };
+  /// In the page: what its core's worker does on the page lifecycle ([`watch_page_lifecycle`]),
+  /// set while the link lives. The link's code is in `tabs`, which a guest's page never loads.
+  static ON_LIFECYCLE: RefCell<Option<js_sys::Function>> = const { RefCell::new(None) };
+  /// In the page: its core's worker, which the panic hook ends ([`end_after_panic`]).
+  static CURRENT_WORKER: RefCell<Option<Worker>> = const { RefCell::new(None) };
 }
 
 /// The page's end of its core's worker. Dropping it ends the worker.
@@ -115,6 +118,8 @@ pub(crate) struct WorkerLink {
   /// Set on each worker the link starts.
   on_message: Closure<dyn FnMut(MessageEvent)>,
   on_error: Closure<dyn FnMut(web_sys::ErrorEvent)>,
+  /// What [`watch_page_lifecycle`] calls while the link lives (`ON_LIFECYCLE`).
+  on_lifecycle: Closure<dyn FnMut(web_sys::Event)>,
 }
 
 /// Where the worker stands in the page's lifecycle (#2407).
@@ -198,6 +203,8 @@ pub(crate) fn is_wanted() -> bool {
 
 impl WorkerLink {
   /// Starts the worker and its core. `on_event` hears its notices for as long as the link lives.
+  /// Called through `areas::start_core_worker`: only a member's page runs a worker, so the code
+  /// that starts it and hears it is in `tabs`, not in a guest's download.
   pub(crate) async fn start(
     start: WorkerStart,
     on_event: impl Fn(WorkerEvent) + 'static,
@@ -210,6 +217,7 @@ impl WorkerLink {
     let (started, mut is_started) = oneshot::channel();
     let link = Rc::new_cyclic(|weak: &Weak<Self>| {
       let weak_for_errors = weak.clone();
+      let weak_for_lifecycle = weak.clone();
       let weak = weak.clone();
       let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
         if let Some(link) = weak.upgrade() {
@@ -219,6 +227,11 @@ impl WorkerLink {
       let on_error = Closure::<dyn FnMut(web_sys::ErrorEvent)>::new(move |event: web_sys::ErrorEvent| {
         if let Some(link) = weak_for_errors.upgrade() {
           link.died(&event.message());
+        }
+      });
+      let on_lifecycle = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
+        if let Some(link) = weak_for_lifecycle.upgrade() {
+          link.on_page_lifecycle(&event);
         }
       });
       Self {
@@ -236,11 +249,13 @@ impl WorkerLink {
         is_dead: Cell::new(false),
         on_message,
         on_error,
+        on_lifecycle,
       }
     });
     link.listen(&link.worker.borrow());
     link.boot().map_err(StartFailure::Failed)?;
-    CURRENT.with(|current| *current.borrow_mut() = Rc::downgrade(&link));
+    let handler: &js_sys::Function = link.on_lifecycle.as_ref().unchecked_ref();
+    ON_LIFECYCLE.with(|current| *current.borrow_mut() = Some(handler.clone()));
     loop {
       let suspensions = link.suspensions.get();
       let timeout = Box::pin(platform::sleep(START_TIMEOUT));
@@ -330,6 +345,17 @@ impl WorkerLink {
     Rc::downgrade(&self.alive)
   }
 
+  /// The page went into the back/forward cache or was frozen, or came back.
+  fn on_page_lifecycle(self: &Rc<Self>, event: &web_sys::Event) {
+    match event.type_().as_str() {
+      "pagehide" if is_persisted(event) => self.suspend(),
+      "freeze" => self.suspend(),
+      "pageshow" if is_persisted(event) => self.resume(),
+      "resume" => self.resume(),
+      _ => {},
+    }
+  }
+
   /// The page goes into the back/forward cache or is frozen: the worker ends now, before the
   /// browser freezes it (#2407). It is torn down like on a reload; the store's writes are in its
   /// files. The calls it had may or may not have run: they fail, and the caller asks again. Calls
@@ -395,10 +421,11 @@ impl WorkerLink {
     });
   }
 
-  /// Hands `worker` the link's listeners.
+  /// Hands `worker` the link's listeners; the panic hook ends it from now on.
   fn listen(&self, worker: &Worker) {
     worker.set_onmessage(Some(self.on_message.as_ref().unchecked_ref()));
     worker.set_onerror(Some(self.on_error.as_ref().unchecked_ref()));
+    CURRENT_WORKER.with(|current| *current.borrow_mut() = Some(worker.clone()));
   }
 
   /// Sends the worker the app's module and its core's start.
@@ -580,6 +607,27 @@ impl Drop for WorkerLink {
   /// sync access handle writes through); a handover closes it first ([`WorkerLink::close`]).
   fn drop(&mut self) {
     self.end_worker();
+    // Another account's link may have taken over already: only this link's handler and worker go.
+    let handler: &JsValue = self.on_lifecycle.as_ref();
+    ON_LIFECYCLE.with(|current| {
+      let mut current = current.borrow_mut();
+      if current
+        .as_ref()
+        .is_some_and(|other| js_sys::Object::is(other.as_ref(), handler))
+      {
+        *current = None;
+      }
+    });
+    let worker = self.worker.borrow();
+    CURRENT_WORKER.with(|current| {
+      let mut current = current.borrow_mut();
+      if current
+        .as_ref()
+        .is_some_and(|other| js_sys::Object::is(other.as_ref(), worker.as_ref()))
+      {
+        *current = None;
+      }
+    });
   }
 }
 
@@ -594,16 +642,12 @@ pub fn watch_page_lifecycle() {
     return;
   };
   let listener = Closure::<dyn FnMut(web_sys::Event)>::new(|event: web_sys::Event| {
-    // async-ok: a thread-local weak reference, not a signal.
-    let Some(link) = CURRENT.with(|current| current.borrow().upgrade()) else {
-      return;
-    };
-    match event.type_().as_str() {
-      "pagehide" if is_persisted(&event) => link.suspend(),
-      "freeze" => link.suspend(),
-      "pageshow" if is_persisted(&event) => link.resume(),
-      "resume" => link.resume(),
-      _ => {},
+    // async-ok: a thread-local, not a signal.
+    let maybe_handler = ON_LIFECYCLE.with(|current| current.borrow().clone());
+    if let Some(handler) = maybe_handler
+      && let Err(error) = handler.call1(&JsValue::NULL, &event)
+    {
+      tracing::warn!(?error, "the core's worker did not hear the page lifecycle");
     }
   });
   // `freeze` and `resume` go to the document: the window hears them while they are captured.
@@ -623,13 +667,11 @@ pub fn watch_page_lifecycle() {
 /// the page goes into the back/forward cache (the overlay's reload link navigates); it ends now.
 /// Takes nothing that may be borrowed while the page panicked.
 pub(crate) fn end_after_panic() {
-  let maybe_link = CURRENT
-    .try_with(|current| current.try_borrow().ok().and_then(|weak| weak.upgrade()))
+  let maybe_worker = CURRENT_WORKER
+    .try_with(|current| current.try_borrow().ok().and_then(|worker| worker.clone()))
     .ok()
     .flatten();
-  if let Some(link) = maybe_link
-    && let Ok(worker) = link.worker.try_borrow()
-  {
+  if let Some(worker) = maybe_worker {
     worker.terminate();
   }
 }
