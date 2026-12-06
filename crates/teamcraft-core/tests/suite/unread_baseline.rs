@@ -88,12 +88,15 @@ mod sqlcipher {
   /// Today's decodes on the SQLCipher store, measured at release 1.0.50 on [`Shape::TEST`]. Later
   /// steps lower these bounds. Step 4 keeps the import's additions out of the feed on write: no
   /// event is decoded to lay a feed out, so the previews decode the rows they show (300 × 8).
+  /// Step 5 keeps each conversation's summary on write: the chat list and the snapshot read it
+  /// and decode nothing (before: 1,548 and 5,970), the "new messages" line takes its first unread
+  /// row from it and decodes that row alone (before: 256).
   const TODAY: Decoded = Decoded {
-    chat_list_first: 1_548,
+    chat_list_first: 0,
     chat_list_next: 0,
     chat_previews: 2_400,
-    snapshot: 5_970,
-    first_unread: 256,
+    snapshot: 0,
+    first_unread: 1,
     // Step 2 (#2606): mark read takes the newest row from the feed index, decoding none.
     mark_read: 0,
   };

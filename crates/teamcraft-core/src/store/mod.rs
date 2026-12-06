@@ -133,7 +133,10 @@ pub use lock::StoreLock;
 pub use log_purger::{DEFAULT_MAX_PURGE_DELAY, LogPurgeLimits};
 pub use memory::MemoryStore;
 pub use overlay::OverlayStore;
-pub use row_flags::{ClassifySlice, RowClassifier, RowFlags, RulesRevision, UnreadStart, UnreadTally};
+pub use row_flags::{
+  ClassifySlice, CountedUnread, KeptActivity, RowClassifier, RowFlags, RulesRevision, UnreadStart,
+  UnreadSummary, UnreadTally,
+};
 pub use sealed::SealedStoreLimits;
 #[cfg(all(feature = "sealed-sqlite", not(target_arch = "wasm32")))]
 pub use sealed_sqlite::{SealedSqliteStore, SqliteRecords};
@@ -1312,6 +1315,38 @@ pub trait LocalStore {
   ) -> Result<Option<MessageOrder>, StoreError> {
     row_flags::decoded_first_unread(self, conversation, start, classifier)
   }
+  /// Whether flags or summaries the store holds were decided under other rules than `revision`,
+  /// so [`Self::set_row_classifier`] with it would write (forget them). A read: a process that
+  /// must not write when it opens hands the store the rules only when this is false. The default
+  /// (no flags) says so.
+  fn row_rules_differ(&self, revision: RulesRevision) -> Result<bool, StoreError> {
+    let _ = revision;
+    Ok(true)
+  }
+  /// Whether the store keeps each conversation's [`UnreadSummary`] in the write group of the rows
+  /// and the read position that change it (docs/unread-model.md §4.4): the one switch between
+  /// reading the summary and counting rows on read (`crate::entry_tally`, the sealed store's path
+  /// until it goes, §9). The default keeps none.
+  fn keeps_summary(&self) -> bool {
+    false
+  }
+  /// `conversation`'s kept summary; `None` for a store that keeps none or a conversation it holds
+  /// no row of.
+  fn unread_summary(&self, conversation: ConversationId) -> Result<Option<UnreadSummary>, StoreError> {
+    let _ = conversation;
+    Ok(None)
+  }
+  /// A conversation whose summary isn't decided under the current classifier, or whose activity
+  /// isn't known; `None` once there is none.
+  fn next_unsummarized(&self) -> Result<Option<ConversationId>, StoreError> {
+    Ok(None)
+  }
+  /// Decides `conversation`'s summary again from the row flags (and from decoded rows where the
+  /// flags don't cover its range yet) and its stored read position (docs/unread-model.md §4.7).
+  fn rebuild_summary(&self, conversation: ConversationId) -> Result<(), StoreError> {
+    let _ = conversation;
+    Ok(())
+  }
   /// Tells the store the import account of the verified workspace policy (e2ee.md §4.10), so it
   /// keeps with every row whether the account's additions hide it (`crate::imported::ImportRole`,
   /// docs/unread-model.md §5 step 4). Another account than the one it decided its rows for makes
@@ -1969,6 +2004,26 @@ macro_rules! forward_local_store {
         classifier: &dyn RowClassifier,
       ) -> Result<Option<MessageOrder>, StoreError> {
         (**self).first_unread(conversation, start, classifier)
+      }
+
+      fn row_rules_differ(&self, revision: RulesRevision) -> Result<bool, StoreError> {
+        (**self).row_rules_differ(revision)
+      }
+
+      fn keeps_summary(&self) -> bool {
+        (**self).keeps_summary()
+      }
+
+      fn unread_summary(&self, conversation: ConversationId) -> Result<Option<UnreadSummary>, StoreError> {
+        (**self).unread_summary(conversation)
+      }
+
+      fn next_unsummarized(&self) -> Result<Option<ConversationId>, StoreError> {
+        (**self).next_unsummarized()
+      }
+
+      fn rebuild_summary(&self, conversation: ConversationId) -> Result<(), StoreError> {
+        (**self).rebuild_summary(conversation)
       }
 
       fn set_import_account(&self, maybe_importer: Option<UserId>) -> Result<bool, StoreError> {

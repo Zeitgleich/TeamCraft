@@ -1,7 +1,7 @@
 //! What the move to SQLCipher leaves behind comes back (store plan S3, `store::sealed_move`): a
 //! sealed store with a built search index and kept chat-list tallies is moved; on the new store a
-//! search finds the same messages and the chat list shows the same counts, the index and the
-//! tallies built again from the copied messages.
+//! search finds the same messages and the chat list shows the same counts, the index built again
+//! from the copied messages and the counts read from the summary SQLCipher keeps (no tallies).
 #![cfg(all(feature = "ui", feature = "sqlcipher", feature = "sealed-sqlite"))]
 #![allow(clippy::unwrap_used)]
 
@@ -73,9 +73,10 @@ async fn the_search_index_and_the_tallies_come_back_after_the_move() {
     format!("{:?}", backend.whole_list_pass().into_listed()),
     listed_before
   );
+  // SQLCipher keeps each conversation's summary instead (docs/unread-model.md step 5).
   assert!(
-    !moved.list(Table::EntryTallies).unwrap().is_empty(),
-    "the tallies were kept again"
+    moved.list(Table::EntryTallies).unwrap().is_empty(),
+    "no tallies on a store that keeps the summary"
   );
 }
 

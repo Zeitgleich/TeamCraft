@@ -35,8 +35,9 @@ use super::message_cache::MessageCache;
 use super::view_revisions::{ViewRevisions, ViewScope, view_scope};
 use super::{
   Attached, AttachedRange, AttachmentRef, ClassifySlice, FeedSide, FeedVersion, LocalStore, MessageContent,
-  MessageEdge, MessageFilter, MessageOrder, MessageSlot, ReadThrough, RowClassifier, StoreError,
-  StoredMessage, Table, UnreadStart, UnreadTally, UserLink, WordProbe, WriteTally, Written,
+  MessageEdge, MessageFilter, MessageOrder, MessageSlot, ReadThrough, RowClassifier, RulesRevision,
+  StoreError, StoredMessage, Table, UnreadStart, UnreadSummary, UnreadTally, UserLink, WordProbe, WriteTally,
+  Written,
 };
 use crate::records::draft_reply_key;
 
@@ -981,6 +982,33 @@ impl<S: LocalStore> LocalStore for TrackedStore<S> {
     classifier: &dyn RowClassifier,
   ) -> Result<Option<MessageOrder>, StoreError> {
     self.inner.first_unread(conversation, start, classifier)
+  }
+
+  fn row_rules_differ(&self, revision: RulesRevision) -> Result<bool, StoreError> {
+    self.inner.row_rules_differ(revision)
+  }
+
+  fn keeps_summary(&self) -> bool {
+    self.inner.keeps_summary()
+  }
+
+  // The summary is part of no record the cache keeps: written with the rows and read positions
+  // it follows, which tell their readers themselves.
+  fn unread_summary(&self, conversation: ConversationId) -> Result<Option<UnreadSummary>, StoreError> {
+    self.inner.unread_summary(conversation)
+  }
+
+  fn next_unsummarized(&self) -> Result<Option<ConversationId>, StoreError> {
+    self.inner.next_unsummarized()
+  }
+
+  /// The counts a conversation's entry shows may change: its readers look again.
+  fn rebuild_summary(&self, conversation: ConversationId) -> Result<(), StoreError> {
+    self.grouped(|| {
+      self.inner.rebuild_summary(conversation)?;
+      self.note(Change::Conversation(conversation));
+      Ok(())
+    })
   }
 
   /// Another account than before may show or hide rows of any conversation: nothing derived from

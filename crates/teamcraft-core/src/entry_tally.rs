@@ -1112,7 +1112,9 @@ mod tests {
   const IMPORTER: i64 = 9;
   const FIRST_ROWS: i64 = 6;
 
-  /// One test on both stores that keep a version.
+  /// One test on both stores that keep a version. On SQLCipher the counts come from the kept
+  /// summary (docs/unread-model.md step 5, [`LocalStore::keeps_summary`]): the same counts, read
+  /// without a whole pass, a tally or a count ahead ([`Fixture::passes`], [`Fixture::ahead`]).
   macro_rules! on_each_store {
     ($($name:ident),+ $(,)?) => {
       mod on_each_store {
@@ -1133,6 +1135,27 @@ mod tests {
     };
   }
 
+  /// One test of the kept tally itself, which only the sealed store uses (S8 deletes it).
+  macro_rules! on_the_sealed_store {
+    ($($name:ident),+ $(,)?) => {
+      mod on_the_sealed_store {
+        use super::*;
+        $(#[test]
+        fn $name() {
+          let (store, _dir) = sealed_store();
+          super::$name(Fixture::new(store));
+        })+
+      }
+    };
+  }
+
+  on_the_sealed_store!(
+    a_lost_tally_is_counted_again,
+    a_damaged_tally_is_counted_again,
+    a_tally_older_than_the_new_rows_catches_up,
+    a_tally_from_before_a_rewrite_is_not_believed,
+  );
+
   on_each_store!(
     nothing_changed_reads_no_row,
     a_new_message_is_added_to_the_tally,
@@ -1148,10 +1171,6 @@ mod tests {
     older_history_is_counted_in,
     a_pending_message_counts_but_is_not_kept,
     deleting_all_messages_starts_over,
-    a_lost_tally_is_counted_again,
-    a_damaged_tally_is_counted_again,
-    a_tally_older_than_the_new_rows_catches_up,
-    a_tally_from_before_a_rewrite_is_not_believed,
     counted_ahead_the_count_reads_no_whole_feed,
     older_history_is_counted_ahead,
     a_few_new_rows_are_not_counted_ahead,
@@ -1329,7 +1348,7 @@ mod tests {
 
   // Issue #2437: what a count would read in one go is read a few rows at a time ahead of it.
   fn counted_ahead_the_count_reads_no_whole_feed<S: LocalStore>(mut fixture: Fixture<S>) {
-    assert_eq!(fixture.count_ahead(), 2, "six rows, three a step");
+    assert_eq!(fixture.count_ahead(), fixture.ahead(2), "six rows, three a step");
     assert_eq!(fixture.check(), 0);
     assert_eq!(fixture.counts().messages, FIRST_ROWS as usize);
   }
@@ -1337,7 +1356,7 @@ mod tests {
   fn older_history_is_counted_ahead<S: LocalStore>(mut fixture: Fixture<S>) {
     fixture.check();
     fixture.write(&text(0, PEER, "older, loaded later"));
-    assert!(fixture.count_ahead() > 0);
+    assert_eq!(fixture.count_ahead() > 0, fixture.counts_ahead());
     assert_eq!(fixture.check(), 0);
     assert_eq!(fixture.counts().messages, FIRST_ROWS as usize + 1);
   }
@@ -1355,7 +1374,12 @@ mod tests {
         fixture.write(&text(0, PEER, "older, came in between two steps"));
       }
     });
-    assert!(steps > 2, "started again after the older row: {steps}");
+    if fixture.counts_ahead() {
+      assert!(steps > 2, "started again after the older row: {steps}");
+    } else {
+      assert_eq!(steps, 0, "the summary needs no count ahead");
+      fixture.write(&text(0, PEER, "older, came in between two steps"));
+    }
     assert_eq!(fixture.check(), 0);
     assert_eq!(fixture.counts().messages, FIRST_ROWS as usize + 1);
   }
@@ -1363,7 +1387,11 @@ mod tests {
   fn a_new_read_position_is_counted_ahead<S: LocalStore>(mut fixture: Fixture<S>) {
     fixture.check();
     fixture.set_last_read(Some(1));
-    assert!(fixture.count_ahead() > 0, "five unread rows to decide again");
+    assert_eq!(
+      fixture.count_ahead() > 0,
+      fixture.counts_ahead(),
+      "five unread rows to decide again"
+    );
     assert_eq!(fixture.check(), 0);
     fixture.set_last_read(Some(4));
     assert_eq!(fixture.count_ahead(), 0, "two unread rows: the count reads them");
@@ -1377,7 +1405,11 @@ mod tests {
   }
 
   fn nothing_changed_reads_no_row<S: LocalStore>(mut fixture: Fixture<S>) {
-    assert_eq!(fixture.check(), 1, "the first read counts every row");
+    assert_eq!(
+      fixture.check(),
+      fixture.passes(1),
+      "the first read counts every row"
+    );
     assert_eq!(fixture.check(), 0);
     fixture.reopen();
     assert_eq!(fixture.check(), 0, "a restart keeps the tally");
@@ -1429,7 +1461,7 @@ mod tests {
     let mut deleted = text(FIRST_ROWS, PEER, "");
     deleted.content = MessageContent::Deleted;
     fixture.write(&deleted);
-    assert_eq!(fixture.check(), 1);
+    assert_eq!(fixture.check(), fixture.passes(1));
     let after = fixture.counts();
     assert_eq!(after.messages, before.messages - 1);
     assert_eq!(after.maybe_last_activity, Some(sent_at(FIRST_ROWS - 1)));
@@ -1440,7 +1472,7 @@ mod tests {
   fn a_removed_message_leaves_the_counts<S: LocalStore>(mut fixture: Fixture<S>) {
     let before = fixture.counts();
     fixture.remove(FIRST_ROWS);
-    assert_eq!(fixture.check(), 1);
+    assert_eq!(fixture.check(), fixture.passes(1));
     assert_eq!(fixture.counts().messages, before.messages - 1);
     assert_eq!(fixture.check(), 0);
   }
@@ -1459,7 +1491,7 @@ mod tests {
     assert_eq!(waiting.unread.messages, before.unread.messages + 1);
     assert_eq!(waiting.unread.mentions, before.unread.mentions);
     fixture.write(&text(100, PEER, "readable, @alice"));
-    assert_eq!(fixture.check(), 1);
+    assert_eq!(fixture.check(), fixture.passes(1));
     assert_eq!(fixture.counts().messages, waiting.messages);
     assert_eq!(fixture.counts().unread.messages, waiting.unread.messages);
     assert_eq!(fixture.counts().unread.mentions, waiting.unread.mentions + 1);
@@ -1468,7 +1500,11 @@ mod tests {
 
   fn imported_history_counts_as_read_and_its_additions_stay_hidden<S: LocalStore>(mut fixture: Fixture<S>) {
     fixture.set_importer();
-    assert_eq!(fixture.check(), 1, "another import account decides anew");
+    assert_eq!(
+      fixture.check(),
+      fixture.passes(1),
+      "another import account decides anew"
+    );
     let before = fixture.counts();
     // After newer messages, the imported rows carry their older origin time.
     fixture.write(&imported(100));
@@ -1537,7 +1573,7 @@ mod tests {
   fn older_history_is_counted_in<S: LocalStore>(mut fixture: Fixture<S>) {
     let before = fixture.counts();
     fixture.write(&text(0, PEER, "older, loaded later"));
-    assert_eq!(fixture.check(), 1);
+    assert_eq!(fixture.check(), fixture.passes(1));
     assert_eq!(fixture.counts().messages, before.messages + 1);
     assert_eq!(fixture.check(), 0);
   }
@@ -1575,10 +1611,13 @@ mod tests {
   fn deleting_all_messages_starts_over<S: LocalStore>(mut fixture: Fixture<S>) {
     fixture.check();
     fixture.remove_all();
-    assert_eq!(fixture.check(), 1);
+    assert_eq!(fixture.check(), fixture.passes(1));
     assert_eq!(fixture.counts().messages, 0);
     assert_eq!(fixture.counts().maybe_last_activity, None);
-    fixture.write(&text(1, PEER, "the same place as before"));
+    // What a sync writes after the wipe: the same message (client ID and text) again. A client ID
+    // never carries other text without an edit, which the mention memo relies on
+    // (`unread_rule::MentionMemo`; a placeholder's decryption is never kept in it).
+    fixture.write(&text(1, PEER, "ping @alice"));
     assert_eq!(fixture.check(), 0);
     assert_eq!(fixture.counts().messages, 1);
   }
@@ -1589,7 +1628,7 @@ mod tests {
       .store
       .delete(Table::EntryTallies, &conversation().to_string())
       .unwrap();
-    assert_eq!(fixture.check(), 1);
+    assert_eq!(fixture.check(), fixture.passes(1));
     assert_eq!(fixture.check(), 0, "and kept again");
   }
 
@@ -1599,7 +1638,7 @@ mod tests {
       .store
       .put(Table::EntryTallies, &conversation().to_string(), b"not a tally")
       .unwrap();
-    assert_eq!(fixture.check(), 1);
+    assert_eq!(fixture.check(), fixture.passes(1));
     assert_eq!(fixture.check(), 0);
   }
 
@@ -1623,7 +1662,7 @@ mod tests {
     fixture.write(&text(100, PEER, "keeps the number of rows the same"));
     fixture.check();
     fixture.restore_tally(&tally);
-    assert_eq!(fixture.check(), 1);
+    assert_eq!(fixture.check(), fixture.passes(1));
     fixture.write(&edited(5, "@alice edited after the tally"));
     fixture.check();
     let edited_tally = fixture.tally_bytes();
@@ -2294,6 +2333,22 @@ mod tests {
       }
       fixture.maybe_mark = None;
       fixture
+    }
+
+    /// `passes` whole passes where the store counts through the tally, none where it keeps the
+    /// summary.
+    fn passes(&self, passes: usize) -> usize {
+      if self.store.keeps_summary() { 0 } else { passes }
+    }
+
+    /// Whether the store counts ahead: not where it keeps the summary, which needs no count.
+    fn counts_ahead(&self) -> bool {
+      !self.store.keeps_summary()
+    }
+
+    /// `steps` steps of a count ahead where the store counts ahead ([`Self::counts_ahead`]).
+    fn ahead(&self, steps: usize) -> usize {
+      if self.counts_ahead() { steps } else { 0 }
     }
 
     /// Reads the counts and compares them with the mirror's. Returns the whole passes it took.

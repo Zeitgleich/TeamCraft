@@ -497,14 +497,38 @@ row-flags job, which decides a conversation's events in one go. The UI's `FeedLa
 index's length; the derive from the events stays as the path of the sealed store (until S8 deletes
 it) and of a conversation not decided yet: one switch, `LocalStore::feed_hides_imports`.
 
+Step 5 as built (5a): the summary is columns of S1's `conversation_summary` (layout v11:
+`unread`, `mentions`, the first unread row, `last_activity`, and what they hold for:
+`counted_by`, the rules revision, 0 for "not decided", and `counted_from`, the read position's
+start). SQLCipher keeps them in the transaction of every message write (from what the row was and
+is, O(1); the first unread row sought again by one index seek when the write took it), of every
+read-state write (`put` of `ReadStates` counts the range from the new start again from
+`messages_counting`, decoding only rows the flags don't cover yet: O(rows still unread) from the
+covering index rather than §4.4's "subtract the rows passed", which needs no second code path for
+the same answer) and of a wipe; a conversation's first message decides its
+summary at once. A process that must not write when it opens (the iOS notification extension)
+gets the rules in memory when the store holds nothing decided under others
+(`row_flags::install_without_writing`), so its rows keep the summaries decided. New rules, a write
+without rules and an update leave summaries undecided; the
+row-flags job decides them after the flags and the import's rows (`LocalStore::rebuild_summary`,
+same 40 ms slices). The newest activity is unknown after a write took the newest row (or the
+import's decision changed which rows show) until the job looks again. Readers use one switch,
+`LocalStore::keeps_summary`: on SQLCipher the chat list, the snapshot's counts and `first_unread`
+read the summary where it holds for the user's rules and read position without a mark, and
+otherwise count from the index (`UnreadRules::unread_tally`); they never run `entry_tally`. A mark
+is always counted (one range count from the mark). The sealed store keeps `entry_tally.rs`, the
+kept tallies, `UnreadScan`, the count ahead and `live_unread` until **S8 deletes them with it**;
+`LaneStore` now forwards the row-flag and summary calls, so the phones' lanes use them too. Step
+5b (#2610, one write group per gateway event) follows on its own.
+
 Order: 1 first (numbers before and after), then 2, 3a. Steps 3b–5 build on SQL columns and need
 store PR S1 (§9); the phones get them with S3 (iOS S4), the web with S6, and until then those
 platforms keep the derived counts (a short, deliberate window: §9, "Risks"). 6 and 7 can run in
 parallel after 5, 8 after 7, 9–11 after 5. Steps 3b and 5 are the big ones; step 5 removes most of
 the code (about 2,700 lines of `entry_tally.rs` and the count parts of `ui_backend.rs`).
 
-Approved, merging on green CI: step 1 (#2605), step 2 (#2606), step 3a (#2616), S1 (#2614).
-Running: step 3b.
+Merged: steps 1 (#2605), 2 (#2606), 3a (#2616), 3b (#2620), 4 (#2622), S1 (#2614), S2 (#2619).
+Running: step 5.
 
 Docs updated per step: notifications.md ("Unread and mention counts", "Where the counts show"),
 performance.md ("Clients"), robustness-audit.md, e2ee.md only if the server learns more (it does
@@ -638,16 +662,16 @@ the newest rows from the end of the order index and pages by anchor instead of `
 
 ### Plan
 
-| PR | What                                                                                                                                                       | Depends on         |
-|----|------------------------------------------------------------------------------------------------------------------------------------------------------------|--------------------|
-| S1 | `SqlCipherStore`: feed length kept on write (in Rust), newest rows from the end, paging by anchor, ranks from the nearer end; `store_bench` in the repo    | –                  |
-| S2 | `SqlCipherStore` parity for the phones: reader connections, the notification extension's open, the commit stamp, the log purge thread                      | S1                 |
-| S3 | Android: SQLCipher with vendored OpenSSL; one-shot, resumable copy from the sealed store on first open, with progress; phone run of every entry path       | S2                 |
-| S4 | iOS: SQLCipher (CommonCrypto) with a plaintext header and the salt in the shared Keychain (#2528); device test                                             | S2                 |
-| S5 | Unread steps 3b–5 on SQL columns (§5)                                                                                                                      | S1 (S3 for phones) |
-| S6 | Web: SQLite-WASM with encryption in the core worker, behind a worker-only split; browser benchmark against the OPFS record log first; copy; budgets raised | S1                 |
-| S7 | Guests: decide their store (in-page SQLite, `MemoryStore`, or the sealed store for guests only)                                                            | S6                 |
-| S8 | Delete the sealed store (sealed store, catalog, index, record log, IndexedDB backend; about 6,200 lines)                                                   | S3, S4, S6, S7     |
+| PR | What                                                                                                                                                                                                                     | Depends on         |
+|----|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|--------------------|
+| S1 | `SqlCipherStore`: feed length kept on write (in Rust), newest rows from the end, paging by anchor, ranks from the nearer end; `store_bench` in the repo                                                                  | –                  |
+| S2 | `SqlCipherStore` parity for the phones: reader connections, the notification extension's open, the commit stamp, the log purge thread                                                                                    | S1                 |
+| S3 | Android: SQLCipher with vendored OpenSSL; one-shot, resumable copy from the sealed store on first open, with progress; phone run of every entry path                                                                     | S2                 |
+| S4 | iOS: SQLCipher (CommonCrypto) with a plaintext header and the salt in the shared Keychain (#2528); device test                                                                                                           | S2                 |
+| S5 | Unread steps 3b–5 on SQL columns (§5)                                                                                                                                                                                    | S1 (S3 for phones) |
+| S6 | Web: SQLite-WASM with encryption in the core worker, behind a worker-only split; browser benchmark against the OPFS record log first; copy; budgets raised                                                               | S1                 |
+| S7 | Guests: decide their store (in-page SQLite, `MemoryStore`, or the sealed store for guests only)                                                                                                                          | S6                 |
+| S8 | Delete the sealed store (sealed store, catalog, index, record log, IndexedDB backend; about 6,200 lines) and its count-on-read path (`entry_tally.rs`, `UnreadScan`, count ahead, `live_unread`, `EntryTallies`; step 5) | S3, S4, S6, S7     |
 
 S4 as built: iOS runs `SqlCipherStore` (CommonCrypto) through the same `store_kind` and
 `sealed_move` as Android; the ffi's `sealed-store` test feature became `ios-store`. The salt is not
