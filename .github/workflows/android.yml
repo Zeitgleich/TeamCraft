@@ -90,7 +90,10 @@ jobs:
             ${{ runner.temp }}/android/gradle/caches/modules-2
             ${{ runner.temp }}/android/gradle/wrapper/dists
             ${{ runner.temp }}/android/target
-          key: android-${{ hashFiles('Cargo.lock', 'apps/android/gradle/**', 'apps/android/**/*.gradle.kts', 'apps/android/docker/Dockerfile') }}
+          # The ffi's manifest too: a feature switch there (SQLCipher with OpenSSL built from source,
+          # about 100 s per ABI) leaves Cargo.lock as it was, and the target directory would never be
+          # saved with it.
+          key: android-${{ hashFiles('Cargo.lock', 'crates/teamcraft-ffi/Cargo.toml', 'apps/android/gradle/**', 'apps/android/**/*.gradle.kts', 'apps/android/docker/Dockerfile') }}
           # No fallback to another key: a cache from another toolchain (NDK, Gradle, Cargo.lock)
           # carries CMake caches that point at the old NDK path and break the native builds.
       - name: Rust core, Kotlin bindings, app and unit tests

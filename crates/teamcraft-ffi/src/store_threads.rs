@@ -165,6 +165,39 @@ impl StoreHold {
   }
 }
 
+/// Tests: waits, when dropped, until the threads given [`Self::hold`] let go of the store, as the
+/// app's handle does. A test process that exits while one still closes its SQLCipher connection
+/// crashes in SQLCipher's torn-down global state (#1980). Declare it after what it waits for (a
+/// struct field below it): it is dropped after them.
+#[cfg(test)]
+pub(crate) struct WaitForStore {
+  threads: StoreThreads,
+}
+
+#[cfg(test)]
+impl WaitForStore {
+  pub(crate) fn new() -> Self {
+    Self {
+      threads: StoreThreads::new(),
+    }
+  }
+
+  pub(crate) fn hold(&self) -> StoreHold {
+    self.threads.hold()
+  }
+}
+
+#[cfg(test)]
+impl Drop for WaitForStore {
+  fn drop(&mut self) {
+    assert_ne!(
+      self.threads.wait_until_closed(Duration::from_secs(30)),
+      StoreClose::TimedOut,
+      "a thread kept the store after the test"
+    );
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use std::sync::mpsc;

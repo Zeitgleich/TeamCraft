@@ -38,8 +38,7 @@ use teamcraft_core::runner::{ClientJob, RunnerCommand, RunnerHandle, RunnerSetti
 use teamcraft_core::search_index::DEFAULT_STEP_MESSAGES;
 use teamcraft_core::search_index_thread::SearchIndexThread;
 use teamcraft_core::store::{
-  CommitJournal, DEFAULT_MESSAGE_CACHE_BYTES, LaneStore, LocalStore as _, OverlayStore, SealedSqliteStore,
-  SealedStoreLimits, StaticKeySource, TrackedStore,
+  DEFAULT_MESSAGE_CACHE_BYTES, LaneStore, LocalStore as _, OverlayStore, StaticKeySource, TrackedStore,
 };
 use teamcraft_core::ui_backend::{CoreChatBackend, CoreCommand, EntryNeed, FeedAnchor};
 use teamcraft_core::{
@@ -68,6 +67,7 @@ use crate::push_lane::{
 };
 use crate::reads::{ReadLanes, ReadQueue};
 use crate::server_pool::ServerPool;
+use crate::store_kind::{self, Backend, Commits, Limits, READ_LANE_LIMITS, SEGMENT_PLAN_LIMITS};
 use crate::store_threads::StoreHold;
 use crate::types::{
   AccountState, AppConfig, DirectPeer, LinkPlatform, LinkRequestItem, Presence, PushNotification,
@@ -81,20 +81,6 @@ use crate::{AccessToken, EventListener, TokenProvider};
 /// Wrong short codes allowed before a link approval is dropped.
 const MAX_APPROVAL_MISSES: u8 = 3;
 const DOWNLOADS_DIR: &str = "downloads";
-/// The caches of the open chat's read connection: it reads a few conversations' pages, not the
-/// whole chat list, so half the default (docs/performance.md, "Local store").
-/// The segment prefetch's connection: it reads each message once, so small caches do.
-const SEGMENT_PLAN_LIMITS: SealedStoreLimits = SealedStoreLimits {
-  max_entry_bytes: 1024 * 1024,
-  max_message_bytes: 1024 * 1024,
-  max_index_node_bytes: 512 * 1024,
-};
-
-pub(crate) const READ_LANE_LIMITS: SealedStoreLimits = SealedStoreLimits {
-  max_entry_bytes: 4 * 1024 * 1024,
-  max_message_bytes: 2 * 1024 * 1024,
-  max_index_node_bytes: 1024 * 1024,
-};
 
 /// Stack of the engine and read threads. They run the deepest calls (creating keys, MLS commits,
 /// the sync loop); Rust's 2 MiB default overflowed on a phone in a debug build (#1504). Only
@@ -174,7 +160,7 @@ where
 }
 
 pub(crate) type Api = HttpServerApi<ForeignTokens>;
-pub(crate) type Store = TrackedStore<LaneStore<SealedSqliteStore>>;
+pub(crate) type Store = TrackedStore<LaneStore<Backend>>;
 pub(crate) type CoreClient = Client<Api, Store>;
 
 pub(crate) struct Engine {
@@ -712,20 +698,8 @@ fn reporting_panics<T>(open: impl FnOnce() -> Result<T, OpenError>) -> Result<T,
 /// first: a new database must never find the old one's log, and a failure leaves the database
 /// where it was.
 pub(crate) fn set_store_aside(path: &Path, now_ms: i64) -> Result<(), TeamCraftError> {
-  for extension in ["db-wal", "db-shm", "db"] {
-    let file = path.with_extension(extension);
-    let aside = path.with_extension(format!("{extension}.unreadable-{now_ms}"));
-    match std::fs::rename(&file, &aside) {
-      Ok(()) => tracing::warn!(file = extension, "set the unreadable local database aside"),
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
-      Err(error) => {
-        return Err(TeamCraftError::Storage(format!(
-          "could not set the local database aside: {error}"
-        )));
-      },
-    }
-  }
-  Ok(())
+  teamcraft_core::store::set_database_aside(path, now_ms)
+    .map_err(|error| TeamCraftError::Storage(format!("could not set the local database aside: {error}")))
 }
 
 /// Deletes plaintext folders (decrypted downloads, staged uploads); a missing one is fine.
@@ -769,9 +743,14 @@ impl EngineStart {
     })
   }
 
-  /// The account's sealed database.
+  /// The account's database (`store_kind`).
   pub(crate) fn store_path(&self) -> PathBuf {
-    self.data_dir.join(format!("{}.teamcraft.db", self.account))
+    store_kind::store_path(&self.data_dir, &self.account)
+  }
+
+  /// Every file of the account's database that is set aside when it can't be read.
+  pub(crate) fn store_paths_to_set_aside(&self) -> Vec<PathBuf> {
+    store_kind::store_paths_to_set_aside(&self.data_dir, &self.account)
   }
 
   /// Where the account's plaintext files lie: decrypted downloads and staged uploads, each per
@@ -821,31 +800,30 @@ impl Engine {
     let EngineStart {
       server_url,
       maybe_push_gateway_url,
+      data_dir,
+      account,
       key,
       tokens,
       maybe_device_key,
       listener,
       signals,
       is_memory_constrained,
-      ..
     } = start;
     let key_source_key = key.duplicate();
     let key_source = StaticKeySource::new(key);
-    let (store, cached_bytes) = if is_memory_constrained {
-      // Never the catalog's build: a first push after an update would run it under the limit.
-      let limits = SealedStoreLimits::minimal();
-      (
-        SealedSqliteStore::open_without_building(&path, &key_source, limits),
-        0,
-      )
+    // Android's store from before SQLCipher moves first (store_kind), before anything reads.
+    let prepared = store_kind::prepare_store(&data_dir, &account, &key_source, is_memory_constrained)
+      .map_err(|error| open_error(error.into()))?;
+    let cached_bytes = if is_memory_constrained {
+      0
     } else {
-      (SealedSqliteStore::open(&path, &key_source), MESSAGE_CACHE_BYTES)
+      MESSAGE_CACHE_BYTES
     };
-    let store = Arc::new(store.map_err(|error| open_error(error.into()))?);
-    let journal = CommitJournal::new();
-    if !is_memory_constrained {
-      store.publish_commits(Arc::clone(&journal));
-    }
+    let store = store_kind::open_writer(&path, &key_source, is_memory_constrained)
+      .map_err(|error| open_error(error.into()))?;
+    store_kind::after_open(prepared, &data_dir, &account);
+    let store = Arc::new(store);
+    let commits = store_kind::publish_commits(&store, !is_memory_constrained);
     // The apps keep drafts of conversations, which go with them (#1161).
     let engine_store = TrackedStore::with_message_cache(LaneStore::writer(Arc::clone(&store)), cached_bytes)
       .with_conversation_purges();
@@ -861,7 +839,7 @@ impl Engine {
       writer: Arc::clone(&store),
       path,
       key: key_source_key,
-      journal,
+      commits,
       is_memory_constrained,
     };
     let read_lanes = lanes.read_lanes();
@@ -2423,10 +2401,11 @@ async fn run_offline_tolerant(client: &mut CoreClient, command: CoreCommand) -> 
 /// writer as before.
 pub(crate) struct LaneOpener {
   engine: Store,
-  writer: Arc<SealedSqliteStore>,
+  writer: Arc<Backend>,
   path: PathBuf,
   key: SymmetricKey,
-  journal: Arc<CommitJournal>,
+  /// How the writer's commits reach the readers.
+  commits: Commits,
   is_memory_constrained: bool,
 }
 
@@ -2435,7 +2414,7 @@ impl LaneOpener {
   /// engine's groups of writes.
   fn read_lanes(&self) -> ReadLanes {
     ReadLanes {
-      main: self.open(SealedStoreLimits::default(), LaneWrites::Refused),
+      main: self.open(store_kind::main_read_limits(), LaneWrites::Refused),
       query: self.open(READ_LANE_LIMITS, LaneWrites::Refused),
       // No read connection: an action reads inside its group, which goes to the writer anyway.
       // A view of its own, so its groups never send the main read thread's reads to the writer.
@@ -2447,12 +2426,12 @@ impl LaneOpener {
 
   /// A view that reads through a new connection and, unless `writes` refuses it, writes through the
   /// writer's.
-  fn open(&self, limits: SealedStoreLimits, writes: LaneWrites) -> Store {
+  fn open(&self, limits: Limits, writes: LaneWrites) -> Store {
     if self.is_memory_constrained {
       return self.engine.clone();
     }
     let key_source = StaticKeySource::new(self.key.duplicate());
-    match SealedSqliteStore::open_reader(&self.path, &key_source, limits, Arc::clone(&self.journal)) {
+    match store_kind::open_reader(&self.path, &key_source, limits, &self.commits) {
       Ok(reader) => {
         let (writer, reader) = (Arc::clone(&self.writer), Arc::new(reader));
         self.engine.sharing(match writes {
@@ -2949,6 +2928,7 @@ mod tests {
     use teamcraft_crypto::backup::Argon2Settings;
 
     use super::*;
+    use crate::store_threads::WaitForStore;
 
     const UNREACHABLE_SERVER: &str = "http://127.0.0.1:9";
     const KEY: [u8; 32] = [7; 32];
@@ -2966,7 +2946,7 @@ mod tests {
         {
           // The store as 1.0.50 left it: the position in the conversation's record only.
           let key_source = StaticKeySource::new(SymmetricKey::from_slice(&KEY).unwrap());
-          let old = SealedSqliteStore::open(&start.store_path(), &key_source).unwrap();
+          let old = crate::store_kind::Backend::open(&start.store_path(), &key_source).unwrap();
           old.delete(Table::SyncState, "read_states_filled").unwrap();
           let record = serde_json::json!({
             "id": conversation,
@@ -3396,7 +3376,7 @@ mod tests {
     }
 
     /// An engine as a restarted app has it: the device enrolled earlier, the account in the store.
-    async fn enrolled_engine(directory: &TestDir, listener: Listener) -> Engine {
+    async fn enrolled_engine(directory: &TestDir, listener: Listener) -> TestEngine {
       enrolled_engine_with(directory, listener, Arc::new(Token)).await
     }
 
@@ -3405,7 +3385,7 @@ mod tests {
       directory: &TestDir,
       listener: Listener,
       tokens: Arc<dyn TokenProvider>,
-    ) -> Engine {
+    ) -> TestEngine {
       let start = enrolled_start(directory, listener, tokens).await;
       let mut engine = opened_store(start);
       engine.open_client().map_err(|_| "client did not open").unwrap();
@@ -3436,7 +3416,7 @@ mod tests {
       };
       let start = EngineStart::new(config, tokens, None, Arc::new(listener), signals).unwrap();
       let key_source = StaticKeySource::new(SymmetricKey::from_slice(&KEY).unwrap());
-      let store = SealedSqliteStore::open(&start.store_path(), &key_source).unwrap();
+      let store = crate::store_kind::Backend::open(&start.store_path(), &key_source).unwrap();
       let client = PendingEnrollment::new()
         .complete(
           FakeServer::new().add_user("Alice"),
@@ -3462,13 +3442,20 @@ mod tests {
     }
 
     /// A running engine on an enrolled store, and a push of a message the store doesn't have.
-    async fn spawned_engine_with_push(directory: &TestDir) -> (EngineThreads, Vec<u8>) {
+    async fn spawned_engine_with_push(directory: &TestDir) -> (TestThreads, Vec<u8>) {
       let start = enrolled_start(directory, Listener::default(), Arc::new(Token)).await;
       let payload = sealed_message_push(&opened_store(start.duplicate()));
-      let threads = spawn(&start, Box::new(|_, _, _| {}), StoreHold::detached())
+      let store = WaitForStore::new();
+      let threads = spawn(&start, Box::new(|_, _, _| {}), store.hold())
         .map_err(|_| "engine did not open")
         .unwrap();
-      (threads, payload)
+      (
+        TestThreads {
+          threads,
+          _store: store,
+        },
+        payload,
+      )
     }
 
     /// Holds the engine with a job that runs until the returned sender goes, like a long backlog
@@ -3488,11 +3475,52 @@ mod tests {
       release
     }
 
-    fn opened_store(start: EngineStart) -> Engine {
+    fn opened_store(start: EngineStart) -> TestEngine {
       let (jobs, _queue) = mpsc::unbounded_channel::<Job>();
-      Engine::open(start, jobs.downgrade(), &StoreHold::detached())
+      let store = WaitForStore::new();
+      let engine = Engine::open(start, jobs.downgrade(), &store.hold())
         .map_err(|_| "engine did not open")
-        .unwrap()
+        .unwrap();
+      TestEngine {
+        engine,
+        _store: store,
+      }
+    }
+
+    /// An engine whose threads have let go of the store once it is dropped (#1980).
+    struct TestEngine {
+      engine: Engine,
+      // Below the engine: dropped after it.
+      _store: WaitForStore,
+    }
+
+    impl std::ops::Deref for TestEngine {
+      type Target = Engine;
+
+      fn deref(&self) -> &Engine {
+        &self.engine
+      }
+    }
+
+    impl std::ops::DerefMut for TestEngine {
+      fn deref_mut(&mut self) -> &mut Engine {
+        &mut self.engine
+      }
+    }
+
+    /// Spawned engine threads that have let go of the store once dropped (#1980).
+    struct TestThreads {
+      threads: EngineThreads,
+      // Below the threads' queues: dropped after them.
+      _store: WaitForStore,
+    }
+
+    impl std::ops::Deref for TestThreads {
+      type Target = EngineThreads;
+
+      fn deref(&self) -> &EngineThreads {
+        &self.threads
+      }
     }
 
     fn running_task(engine: &Engine) -> tokio::task::Id {

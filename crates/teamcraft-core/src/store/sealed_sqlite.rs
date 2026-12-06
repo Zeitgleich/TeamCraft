@@ -160,6 +160,35 @@ impl SealedStore<SqliteRecords> {
     SealedStore::open_backend_without_building(backend, &key_source.database_key()?, limits)
   }
 
+  /// Opens the store at `path` to move it to SQLCipher (`super::sealed_move`): its layout is
+  /// brought up to date as [`Self::open`] does, but the catalog is never built, since the move
+  /// walks the records themselves. Creates no database.
+  #[cfg(feature = "sqlcipher")]
+  pub(crate) fn open_to_move(path: &Path, key_source: &impl DatabaseKeySource) -> Result<Self, StoreError> {
+    let connection = Connection::open_with_flags(
+      path,
+      OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(database_error)?;
+    let backend = Self::backend_of(connection, Purging::Runs(path))?;
+    SealedStore::open_backend_without_building(
+      backend,
+      &key_source.database_key()?,
+      SealedStoreLimits::minimal(),
+    )
+  }
+
+  /// How many records the database holds: entries, messages and the catalog's nodes.
+  #[cfg(feature = "sqlcipher")]
+  pub(crate) fn record_count(&self) -> Result<u64, StoreError> {
+    let inner = self.backend().lock();
+    let count: i64 = inner
+      .connection
+      .query_row("SELECT count(*) FROM sealed_records", [], |row| row.get(0))
+      .map_err(database_error)?;
+    Ok(u64::try_from(count).unwrap_or(0))
+  }
+
   fn check_layout_is_left_to_app(path: &Path) -> Result<(), StoreError> {
     let connection = Connection::open_with_flags(
       path,

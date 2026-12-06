@@ -17,8 +17,8 @@ default = ["sqlcipher"]
 # Encrypted local database (SQLCipher) on native targets. Links the system libcrypto.
 # `hooks`: as for `sealed-sqlite`, the writer hands its checkpoints to the log purge.
 sqlcipher = ["dep:rusqlite", "rusqlite/bundled-sqlcipher", "rusqlite/hooks"]
-# Plain SQLite with records sealed by teamcraft-crypto (e2ee.md §9.1): for Android, whose NDK has
-# no libcrypto for SQLCipher.
+# Plain SQLite with records sealed by teamcraft-crypto (e2ee.md §9.1): for iOS until it moves to
+# SQLCipher, and for Android to move its old store (`store::sealed_move`, with `sqlcipher`).
 # `hooks`: the writer hands its checkpoints to the log purge's connection (`store::log_purger`).
 sealed-sqlite = ["dep:rusqlite", "rusqlite/bundled", "rusqlite/hooks"]
 # Adapter implementing the UI's backend traits (crates/teamcraft-client-api).
@@ -125,9 +125,10 @@ rustls-platform-verifier = "0.7.1"
 # extra features on iOS and the app's shared keychain group covers it anyway).
 keyring = "4"
 
-# Windows has no system libcrypto for SQLCipher: OpenSSL is built from source (needs Perl and NASM at
-# build time, see apps/desktop/packaging/windows/README.md).
-[target.'cfg(windows)'.dependencies]
+# Windows and Android have no system libcrypto for SQLCipher: OpenSSL is built from source (Windows
+# needs Perl and NASM at build time, see apps/desktop/packaging/windows/README.md; Android builds it
+# with the NDK's clang and the build image's Perl, docs/unread-model.md §9, store plan S3).
+[target.'cfg(any(windows, target_os = "android"))'.dependencies]
 rusqlite = { version = "0.39", optional = true, features = ["bundled-sqlcipher-vendored-openssl"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
@@ -247,18 +248,24 @@ peak_alloc = "0.3.0"
 # Reads the data export's archives back in the tests (src/export, tests/suite/data_export.rs), as a
 # reader that isn't ours; already in the tree through the desktop updater, without compression.
 zip = { version = "9.2.2", default-features = false }
-# A SQLite VFS whose syncs are slow, as on a phone (tests/suite/slow_disk, issue #1680): its `Vfs`
-# trait is safe, the FFI glue a VFS needs is `unsafe`, which the workspace forbids in our own code.
-sqlite-plugin = "0.11.0"
 
 # The desktop build's zbus features, so the keystore tests see the same Secret Service backend: with
 # `tokio`, zbus' blocking API nests a tokio runtime (store/key_source.rs). Already in the tree
 # through keyring.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-# Evicts the store's files from the page cache before a cold run of `tests/suite/store_bench.rs`
-# (`fadvise`); already in the tree through tempfile and others.
-rustix = { version = "1.1.5", default-features = false, features = ["std", "fs"] }
 zbus = { version = "5.13", default-features = false, features = ["tokio"] }
+
+# Evicts the store's files from the page cache before a cold run of `tests/suite/store_bench.rs`
+# and `sealed_move_bench.rs` (`fadvise`), also on a phone; already in the tree.
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dev-dependencies]
+rustix = { version = "1.1.5", default-features = false, features = ["std", "fs"] }
+
+# A SQLite VFS whose syncs are slow, as on a phone (tests/suite/slow_disk, issue #1680): its `Vfs`
+# trait is safe, the FFI glue a VFS needs is `unsafe`, which the workspace forbids in our own code.
+# Not on Android: its bindgen needs libclang, which the build image lacks, and the suite's phone
+# runs are the benchmarks.
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dev-dependencies]
+sqlite-plugin = "0.11.0"
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 # Store and crypto round trips in headless Chromium (tests/web.rs).

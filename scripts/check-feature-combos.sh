@@ -36,6 +36,8 @@ combos=(
   "teamcraft-core|all|--features ui,avif"
   # The other crates, each with the feature sets its own Cargo.toml picks for its dependencies.
   "teamcraft-ffi|all|"
+  # The ffi on the sealed store, as iOS runs it until store plan S4 (tests only).
+  "teamcraft-ffi|all|--features sealed-store"
   "teamcraft-ui|all|"
   # The server's integration tests need the `integration` feature (and skip without a database).
   "teamcraft-server|lib|"
