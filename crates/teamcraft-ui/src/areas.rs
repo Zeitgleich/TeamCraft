@@ -534,6 +534,42 @@ pub(crate) fn run_core(
   Ok(Box::pin(crate::web_core::run_core(start)))
 }
 
+/// A probe of the encrypted SQLite store (docs/unread-model.md §9, store plan S6): opens the
+/// account's store next to the sealed one and closes it again, and answers how long the open took.
+/// In the core's worker on OPFS; in the page (a meeting guest's core, S7) in memory, mirrored to
+/// IndexedDB. Everything that touches SQLite is in this module of its own, so neither the page nor a
+/// guest's lobby downloads SQLite before its core starts. Feature `web-sqlite` until the switch.
+#[cfg(all(target_arch = "wasm32", feature = "web-sqlite"))]
+#[wasm_split(sql_store, wasm_split_path = ::leptos::wasm_split, fallible)]
+pub(crate) fn probe_sql_store(
+  name: String,
+  key: teamcraft_crypto::secret::SymmetricKey,
+  is_worker: bool,
+) -> Result<SqlStoreProbe, SplitLoaderError> {
+  use teamcraft_core::store::{
+    SqlCipherLimits, open_sql_store, open_sql_store_in_page, release_sql_store_files,
+  };
+  Ok(Box::pin(async move {
+    let started_ms = js_sys::Date::now();
+    let opened = if is_worker {
+      open_sql_store(&name, &key, SqlCipherLimits::default()).await
+    } else {
+      open_sql_store_in_page(&name, &key, SqlCipherLimits::default()).await
+    };
+    let store = opened.map_err(|error| error.to_string())?;
+    let open_ms = js_sys::Date::now() - started_ms;
+    drop(store);
+    if is_worker {
+      release_sql_store_files(&name).map_err(|error| error.to_string())?;
+    }
+    Ok(open_ms)
+  }))
+}
+
+/// What [`probe_sql_store`] answers: the open's milliseconds, or why it failed.
+#[cfg(all(target_arch = "wasm32", feature = "web-sqlite"))]
+pub(crate) type SqlStoreProbe = Pin<Box<dyn Future<Output = Result<f64, String>>>>;
+
 /// The member-only rounds of the core's upkeep (`Upkeep::run_member_rounds`: signing roles, the
 /// roster and channels' role logs, removing leavers), with the signed-in app: a meeting guest's page
 /// never runs them, so it doesn't download them either (docs/performance.md, "Web bundle size").

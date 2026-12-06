@@ -32,6 +32,8 @@ use std::time::{Duration, Instant};
 
 use rusqlite::hooks::Wal;
 use rusqlite::{Connection, OpenFlags};
+#[cfg(all(feature = "web-sqlite", target_arch = "wasm32"))]
+use teamcraft_web_sqlite::rusqlite;
 
 use super::StoreError;
 use super::closing_connection::ClosingConnection;

@@ -18,7 +18,8 @@ use zeroize::Zeroizing;
 
 use crate::aead::{self, NONCE_LEN, TAG_LEN};
 use crate::domain::{
-  self, LOCAL_STORE_LOOKUP, LOCAL_STORE_LOOKUP_KEY, LOCAL_STORE_RECORD, MEDIA_CACHE_ROOT_KEY,
+  self, LOCAL_STORE_LOOKUP, LOCAL_STORE_LOOKUP_KEY, LOCAL_STORE_RECORD, LOCAL_STORE_SQL_KEY,
+  MEDIA_CACHE_ROOT_KEY,
 };
 use crate::secret::{SYMMETRIC_KEY_LEN, SecretBytes, SymmetricKey};
 
@@ -59,6 +60,15 @@ impl LocalStoreKeys {
   pub fn derive_media_cache(database_key: &SymmetricKey) -> Self {
     let hkdf = Hkdf::<Sha256>::new(None, database_key.expose_secret());
     Self::derive(&expand(&hkdf, MEDIA_CACHE_ROOT_KEY.as_bytes()))
+  }
+
+  /// The key of the browser's encrypted SQLite database (e2ee.md §9.1, store plan S6):
+  /// `HKDF(database key, "local store sql key")`. SQLite3 Multiple Ciphers takes it as a raw key
+  /// (no passphrase derivation). Apart from the sealed records' keys, because the copy from the
+  /// sealed store keeps both under the same database key for a while.
+  pub fn derive_sql_database_key(database_key: &SymmetricKey) -> SymmetricKey {
+    let hkdf = Hkdf::<Sha256>::new(None, database_key.expose_secret());
+    expand(&hkdf, LOCAL_STORE_SQL_KEY.as_bytes())
   }
 
   /// The pseudorandom ID under which `name` in `namespace` is stored.
@@ -148,6 +158,22 @@ mod tests {
       "the store's record key doesn't open it"
     );
     assert_eq!(media.open(&id, &sealed).unwrap().expose_secret(), b"picture");
+  }
+
+  #[test]
+  fn sql_key_is_apart_from_the_database_key_and_stable() {
+    let database_key = SymmetricKey::from_bytes([1; SYMMETRIC_KEY_LEN]);
+    let sql = LocalStoreKeys::derive_sql_database_key(&database_key);
+    assert_ne!(sql.expose_secret(), database_key.expose_secret());
+    assert_eq!(
+      sql.expose_secret(),
+      LocalStoreKeys::derive_sql_database_key(&database_key).expose_secret()
+    );
+    let other = SymmetricKey::from_bytes([2; SYMMETRIC_KEY_LEN]);
+    assert_ne!(
+      sql.expose_secret(),
+      LocalStoreKeys::derive_sql_database_key(&other).expose_secret()
+    );
   }
 
   #[test]

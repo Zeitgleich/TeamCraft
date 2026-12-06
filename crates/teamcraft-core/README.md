@@ -248,5 +248,13 @@ The open of a large store on IndexedDB and on OPFS (docs/performance.md, "Web st
 measured by the ignored `bench_open_indexeddb` and `bench_open_opfs` of `tests/web_opfs.rs`, each
 run alone (`--test web_opfs -- --include-ignored bench_open_opfs`).
 
+`tests/web_sqlite.rs` is the encrypted SQLite store on OPFS (feature `web-sqlite`, store plan S6 in
+docs/unread-model.md §9). Its SQLite is C compiled for wasm32, which needs `clang` with the wasm32
+target (not in the image above): build on a host that has it and run the binary in the image, e.g.
+with `CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER` set to a script that starts
+`wasm-bindgen-test-runner` in the container. The ignored `bench_web_stores` measures it against the
+sealed store on OPFS and in IndexedDB (`--release --test web_sqlite -- --include-ignored
+--nocapture bench_web_stores`).
+
 `webdriver.json` passes `--no-sandbox` to Chromium for the container. CI runs these files in the
 `browser-tests` job of `.github/workflows/ci.yml` (nextest skips them: they only compile for wasm32).

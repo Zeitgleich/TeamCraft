@@ -6,9 +6,12 @@
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod browser;
-#[cfg(all(
-  any(feature = "sqlcipher", feature = "sealed-sqlite"),
-  not(target_arch = "wasm32")
+#[cfg(any(
+  all(
+    any(feature = "sqlcipher", feature = "sealed-sqlite"),
+    not(target_arch = "wasm32")
+  ),
+  all(feature = "web-sqlite", target_arch = "wasm32")
 ))]
 mod closing_connection;
 mod commit_journal;
@@ -22,16 +25,22 @@ mod decoded_rows;
 mod fixtures;
 mod footprint;
 mod key_source;
-#[cfg(all(
-  any(feature = "sqlcipher", feature = "sealed-sqlite"),
-  not(target_arch = "wasm32")
+#[cfg(any(
+  all(
+    any(feature = "sqlcipher", feature = "sealed-sqlite"),
+    not(target_arch = "wasm32")
+  ),
+  all(feature = "web-sqlite", target_arch = "wasm32")
 ))]
 mod lane;
 #[cfg(not(target_arch = "wasm32"))]
 mod lock;
-#[cfg(all(
-  any(feature = "sqlcipher", feature = "sealed-sqlite"),
-  not(target_arch = "wasm32")
+#[cfg(any(
+  all(
+    any(feature = "sqlcipher", feature = "sealed-sqlite"),
+    not(target_arch = "wasm32")
+  ),
+  all(feature = "web-sqlite", target_arch = "wasm32")
 ))]
 mod log_purger;
 mod lru;
@@ -50,21 +59,33 @@ pub mod sealed_move;
 mod sealed_sqlite;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
 mod secret_vault;
-#[cfg(all(
-  any(feature = "sqlcipher", feature = "sealed-sqlite"),
-  not(target_arch = "wasm32")
+#[cfg(any(
+  all(
+    any(feature = "sqlcipher", feature = "sealed-sqlite"),
+    not(target_arch = "wasm32")
+  ),
+  all(feature = "web-sqlite", target_arch = "wasm32")
 ))]
 mod sql_group;
-#[cfg(all(feature = "sqlcipher", not(target_arch = "wasm32")))]
+#[cfg(any(
+  all(feature = "sqlcipher", not(target_arch = "wasm32")),
+  all(feature = "web-sqlite", target_arch = "wasm32")
+))]
 mod sqlite;
-#[cfg(all(
-  any(feature = "sqlcipher", feature = "sealed-sqlite"),
-  not(target_arch = "wasm32")
+#[cfg(any(
+  all(
+    any(feature = "sqlcipher", feature = "sealed-sqlite"),
+    not(target_arch = "wasm32")
+  ),
+  all(feature = "web-sqlite", target_arch = "wasm32")
 ))]
 mod sqlite_log;
-#[cfg(all(
-  any(feature = "sqlcipher", feature = "sealed-sqlite"),
-  not(target_arch = "wasm32")
+#[cfg(any(
+  all(
+    any(feature = "sqlcipher", feature = "sealed-sqlite"),
+    not(target_arch = "wasm32")
+  ),
+  all(feature = "web-sqlite", target_arch = "wasm32")
 ))]
 mod sqlite_wipe;
 mod tracked;
@@ -80,22 +101,32 @@ pub use browser::{
   browser_database_key_without_upgrade, browser_dpop_prover, browser_dpop_prover_or_new, own_sound_delete,
   own_sound_get, own_sound_put, set_idb_failure_hook, vault_delete, vault_get, vault_put,
 };
+#[cfg(all(feature = "web-sqlite", target_arch = "wasm32"))]
+pub use browser::{
+  delete_sql_store, delete_sql_store_in_page, open_sql_store, open_sql_store_in_page, release_sql_store_files,
+};
 pub use commit_journal::{CommitJournal, CommitStamp};
 pub use decoded_rows::decoded_rows;
 pub(crate) use decoded_rows::note_decoded;
 pub use key_source::{DatabaseKeySource, KeySourceError, StaticKeySource};
 #[cfg(not(target_arch = "wasm32"))]
 pub use key_source::{KeystoreThreadError, run_outside_runtime};
-#[cfg(all(
-  any(feature = "sqlcipher", feature = "sealed-sqlite"),
-  not(target_arch = "wasm32")
+#[cfg(any(
+  all(
+    any(feature = "sqlcipher", feature = "sealed-sqlite"),
+    not(target_arch = "wasm32")
+  ),
+  all(feature = "web-sqlite", target_arch = "wasm32")
 ))]
 pub use lane::{LaneConnection, LaneStore};
 #[cfg(not(target_arch = "wasm32"))]
 pub use lock::StoreLock;
-#[cfg(all(
-  any(feature = "sqlcipher", feature = "sealed-sqlite"),
-  not(target_arch = "wasm32")
+#[cfg(any(
+  all(
+    any(feature = "sqlcipher", feature = "sealed-sqlite"),
+    not(target_arch = "wasm32")
+  ),
+  all(feature = "web-sqlite", target_arch = "wasm32")
 ))]
 pub use log_purger::{DEFAULT_MAX_PURGE_DELAY, LogPurgeLimits};
 pub use memory::MemoryStore;
@@ -106,7 +137,10 @@ pub use sealed::SealedStoreLimits;
 pub use sealed_sqlite::{SealedSqliteStore, SqliteRecords};
 #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
 pub use secret_vault::{Keystore, OsKeystore, SecretVault, SessionNote, TokenKind};
-#[cfg(all(feature = "sqlcipher", not(target_arch = "wasm32")))]
+#[cfg(any(
+  all(feature = "sqlcipher", not(target_arch = "wasm32")),
+  all(feature = "web-sqlite", target_arch = "wasm32")
+))]
 pub use sqlite::{SqlCipherLimits, SqlCipherStore};
 pub use tracked::{DEFAULT_MESSAGE_CACHE_BYTES, RemovedRendition, StoreChanges, TrackedStore};
 pub use view_revisions::{ViewMovesSince, ViewRevision, ViewRevisions};

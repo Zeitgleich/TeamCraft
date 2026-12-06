@@ -17,6 +17,11 @@ workspace = true
 # `TEAMCRAFT_WEB_FEATURES=demo trunk serve` (scripts/build-app.sh builds the app), then `?backend=mock`. Never part of a shipped build: release builds refuse it (src/lib.rs) and the
 # release workflows check the bundle for demo data (scripts/check-no-demo-data.py).
 demo = []
+# The encrypted SQLite store in the core's worker (docs/unread-model.md §9, store plan S6): its open
+# in a split module of its own (`areas::open_sql_store`), and a probe that opens it next to the
+# sealed store and logs the time. For measuring the bundle and the store until the switch; never
+# part of a shipped build yet.
+web-sqlite = ["teamcraft-core/web-sqlite"]
 
 [dependencies]
 teamcraft-proto.workspace = true

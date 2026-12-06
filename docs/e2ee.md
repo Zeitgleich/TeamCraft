@@ -8591,6 +8591,48 @@ reads one when it is asked for. Only the backend under the sealed store changes
 - **What is left** (#2363): streamed videos from such a page (until then they download whole),
   and the service worker asking the owning tab's worker instead of copying the files.
 
+**Encrypted SQLite on OPFS (store plan S6, docs/unread-model.md §9; built and measured, not
+used by the app yet):** the desktop's `SqlCipherStore` also runs in the core's dedicated worker, on
+SQLite3 Multiple Ciphers compiled to wasm (`sqlite-wasm-rs`) and the OPFS `sahpool` VFS
+(`store/browser/sql_store.rs`, Cargo feature `web-sqlite`). It replaces the sealed records and
+their catalog once the web switches; until then the web app opens it only in a measurement build.
+
+- **Key:** the database key of point 5 (IndexedDB, wrapped by the non-extractable key), from which
+  HKDF-SHA256 derives the SQLite key (`LocalStoreKeys::derive_sql_database_key`, info
+  `"TeamCraft-v1 local store sql key"`), so the SQLite file and the sealed records of the same
+  account never share a key while both exist (the copy). It goes to SQLite as a raw key
+  (`PRAGMA key = "x'…'"`, no passphrase derivation) inside wasm; it never passes through
+  JavaScript, a log or a URL.
+- **Cipher:** ChaCha20-Poly1305 per page (`PRAGMA cipher = 'chacha20'`, set explicitly so a change
+  of the library's default never changes the format): every page, the first one included, is
+  encrypted and authenticated; a page altered or moved fails to open, a wrong key fails the open
+  (`WrongKey`). Freed pages are zeroed (`secure_delete`). The journal is a write-ahead log as
+  natively, held exclusively by the one connection (`locking_mode = EXCLUSIVE`, set before the
+  key: the browser's VFSs have no shared memory). The worker has no thread for the log purge of
+  §4.3.1, so the connection truncates the log itself (`wal_checkpoint(TRUNCATE)`): at once on
+  `purge_freed` (or when the open group of writes ends), at most every 30 s for
+  `purge_freed_soon`, and when the store is closed.
+- **In the page** (a meeting guest's core, whose page has no sync access handles): the same store
+  in memory, mirrored to IndexedDB page by page (`relaxed-idb` VFS, database
+  `teamcraft-sql-page-<database name>`): the same encrypted pages, written to IndexedDB after
+  each commit (`synchronous = OFF`, so a crash of the tab can lose the last commits). Not safe
+  yet for groups that write MLS state, keys or the outbox, whose loss the sync doesn't repair:
+  those need a durable flush before the guests' switch (S7). A store
+  only in memory (`open_in_memory`) is not keyed in the browser: SQLite3 Multiple Ciphers refuses
+  keys for memory databases, and its pages never leave the wasm memory.
+- **Files:** one pool per store, `teamcraft-sql/<database name>/.opaque`: a few files with random
+  names, each a 4 KiB header that names the file it holds (`/store.db`, its journal) in plaintext,
+  then the encrypted pages. Without the key they show the database's size, which pages a commit
+  rewrote and when (the log's frames until a purge); less than the record log, which shows the
+  size and grouping of each record.
+- **One owner:** the pool holds a sync access handle on each of its files for the worker's life,
+  which locks them as the record log's handles do: another worker's open fails with `InUse`, and
+  §9.4's Web Lock decides first which tab's worker that is. A handover ends the worker, which
+  closes the handles (or, without ending it, `release_sql_store_files`).
+- **Not yet:** the copy from the sealed store, the switch, the service worker's read of the store
+  for push previews (it has no sync access handles; it would read the files through `getFile()`
+  like the record log's copy), and the guests' switch (S7).
+
 **Sign-in tokens across reloads:** the web client keeps its OIDC tokens (access and refresh token)
 in a separate IndexedDB database, `teamcraft-session`, sealed with AES-256-GCM under a
 non-extractable Web Crypto key in the same way as the database key; nothing token-like is written
