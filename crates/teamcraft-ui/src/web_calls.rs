@@ -404,6 +404,7 @@ impl WebCallHost {
     let result = self.call_module(action).await;
     if is_leave {
       // Left, or not: the next snapshot says whether the call is still there.
+      // async-ok: a Cell the call host owns, not a signal.
       self.presence.set(self.presence.get().after_leave_done());
     }
     result
