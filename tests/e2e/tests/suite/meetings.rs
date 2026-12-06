@@ -265,10 +265,25 @@ async fn a_scheduled_meeting_invites_by_mail_and_an_external_guest_joins_through
     .and_then(|rest| rest.split(|c: char| c == '#' || c.is_whitespace()).next())
     .unwrap_or_else(|| panic!("no meeting link in the mail:\n{}", mail.text))
     .to_owned();
-  assert!(
-    !mail.text.contains(&format!("/meeting/{meeting_id}")),
-    "the meeting ID is no public handle: {}",
+  // The join link carries the link token, never the meeting's ID. The ID is in the mail too, as
+  // "Meeting options" (docs/meetings.md, #2543), which opens the meeting for its members only:
+  // it is no handle a guest can join with.
+  assert_ne!(
+    link_token, meeting_id,
+    "the join link names the meeting ID: {}",
     mail.text
+  );
+  let by_id = stack
+    .request_with(
+      None,
+      Method::POST,
+      "/meetings/join",
+      Some(json!({"link_token": meeting_id, "display_name": "Mallory"})),
+    )
+    .await;
+  assert!(
+    !by_id.status.is_success(),
+    "the meeting ID let a guest in: {by_id:?}"
   );
 
   // The internal invitee sees the meeting in her list and can answer.
