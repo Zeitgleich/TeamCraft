@@ -6684,6 +6684,178 @@ mod tests {
     }
   }
 
+  /// The desktop's message notifications after the user sent a message: the shown page still
+  /// holds the sent row under its stand-in ID when the core already reports the server's time for
+  /// it. The reply that follows notifies in a DM as it does in a channel.
+  mod notifier_look {
+    use teamcraft_client_api::snapshot_changes::ConversationChange;
+    use teamcraft_proto::ClientMessageId;
+
+    use super::refresh_plan::backend;
+    use super::*;
+    use crate::hybrid::Hybrid;
+    use crate::model::ConversationKind;
+    use crate::notifier::{Decision, Found, Notifier, PolicyInput, decide};
+    use crate::prefs::NotificationPrefs;
+
+    #[test]
+    fn a_reply_to_a_message_just_sent_notifies_in_direct_messages_as_in_channels() {
+      let prefs = NotificationPrefs::default();
+      for kind in [
+        ConversationKind::Direct,
+        ConversationKind::Group,
+        ConversationKind::Public,
+      ] {
+        let (me, found) = reply_after_own_message(kind);
+
+        let from_others: Vec<&Found> = found.iter().filter(|item| item.message.author != me.id).collect();
+        assert_eq!(from_others.len(), 1, "{kind:?}: the reply is found");
+        let reply = from_others[0];
+        assert_eq!(reply.message.body, "reply", "{kind:?}");
+        assert_eq!(
+          decide(&policy_input(&prefs, &me, reply)),
+          Decision::Notify,
+          "{kind:?}"
+        );
+        assert!(
+          found.iter().all(|item| !is_pending(item.message.id)),
+          "{kind:?}: a row still on its way is nothing to notify"
+        );
+      }
+    }
+
+    /// The first conversation of `kind` in the desktop's sequence, the notifier looking after each
+    /// step: the user sends a message (its row shows at once, the core counts it, the server takes
+    /// it, the shown page is read again), then somebody else replies. Returns who the user is and
+    /// what the last look found.
+    fn reply_after_own_message(kind: ConversationKind) -> (User, Vec<Found>) {
+      let chat = backend();
+      let me = chat.me();
+      let maybe_conversation = chat
+        .mirror
+        .borrow()
+        .snapshot
+        .conversations
+        .iter()
+        .find(|conversation| conversation.kind == kind)
+        .cloned();
+      let conversation = maybe_conversation.expect("the mock has a conversation of each kind");
+      let other = chat
+        .users()
+        .into_iter()
+        .map(|user| user.id)
+        .find(|id| *id != me.id)
+        .expect("the mock has other people");
+      count_only(&chat, conversation.id);
+      let hybrid = Hybrid::over_chat(Rc::new(chat.clone()));
+      let notifier = Notifier::default();
+      let mut rows = vec![
+        row(conversation.id, 1, other, "earlier"),
+        row(conversation.id, 2, other, "before"),
+      ];
+      show(&chat, conversation.id, &rows);
+      core_changed(&chat, &conversation, 2, 1_000);
+      assert!(
+        notifier.collect(&hybrid).is_empty(),
+        "the first look only records the state"
+      );
+
+      let stand_in = Message {
+        id: pending_message_id(ClientMessageId::from_bytes([9; 16])),
+        ..row(conversation.id, 0, me.id, "mine")
+      };
+      let is_shown_at_once = chat
+        .mirror
+        .borrow_mut()
+        .feed_entry(conversation.id)
+        .push_pending(stand_in);
+      assert!(is_shown_at_once);
+      // The core's outbox row, at the device's time.
+      core_changed(&chat, &conversation, 3, 2_000);
+      notifier.collect(&hybrid);
+      // The server took it: the core has its time, the shown page isn't read again yet.
+      core_changed(&chat, &conversation, 3, 2_500);
+      notifier.collect(&hybrid);
+      rows.push(row(conversation.id, 3, me.id, "mine"));
+      show(&chat, conversation.id, &rows);
+      notifier.collect(&hybrid);
+
+      rows.push(row(conversation.id, 4, other, "reply"));
+      core_changed(&chat, &conversation, 4, 3_000);
+      show(&chat, conversation.id, &rows);
+      (me, notifier.collect(&hybrid))
+    }
+
+    /// Only `conversation` has messages: the notifier reads no other one (natively nothing loads).
+    fn count_only(chat: &RemoteChat, conversation: ConversationId) {
+      for entry in &mut chat.mirror.borrow_mut().snapshot.message_counts {
+        if entry.0 != conversation {
+          entry.1 = 0;
+        }
+      }
+    }
+
+    /// The core's change to `conversation`'s count and newest message, as the shell reports it.
+    fn core_changed(
+      chat: &RemoteChat,
+      conversation: &Conversation,
+      message_count: usize,
+      last_activity: TimestampMs,
+    ) {
+      chat.plan_refresh(
+        SnapshotChanges {
+          conversations: vec![ConversationChange {
+            conversation: conversation.clone(),
+            message_count,
+            maybe_last_activity: Some(last_activity),
+          }],
+          ..SnapshotChanges::default()
+        },
+        0.0,
+      );
+    }
+
+    /// The open conversation's page as the core answered it; the message list reads it.
+    fn show(chat: &RemoteChat, conversation: ConversationId, rows: &[Message]) {
+      let mut mirror = chat.mirror.borrow_mut();
+      let feed = mirror.feed_entry(conversation);
+      feed.apply(MessageWindow {
+        conversation,
+        start: 0,
+        total: rows.len(),
+        undecrypted: 0,
+        messages: rows.to_vec(),
+      });
+      feed.is_used = true;
+    }
+
+    fn row(conversation: ConversationId, id: u64, author: UserId, body: &str) -> Message {
+      Message {
+        id: id_from_raw(id),
+        conversation,
+        author,
+        ..window(1, &[body]).messages.remove(0)
+      }
+    }
+
+    fn policy_input<'a>(prefs: &'a NotificationPrefs, me: &'a User, found: &'a Found) -> PolicyInput<'a> {
+      PolicyInput {
+        prefs,
+        me,
+        conversation: &found.conversation,
+        sender: found.message.author,
+        body: &found.message.body,
+        kind: found.kind,
+        now: 0,
+        is_viewing: false,
+        is_urgent: false,
+        mentions_me: found.message.mentions_me,
+        utc_offset_minutes: 0,
+        maybe_dnd_until: None,
+      }
+    }
+  }
+
   fn draft(body: &str) -> ChatAnswer {
     ChatAnswer::Draft {
       maybe_body: Some(body.to_owned()),

@@ -320,8 +320,9 @@ impl Notifier {
       .is_some_and(|message| message.maybe_placeholder.is_none());
     // Placeholders of messages not readable yet notify nothing and aren't counted as seen: one
     // that fills in later and is newer than everything seen notifies then, with its text, while
-    // older history that fills in on a newly linked device stays quiet (issue #888).
-    let window = readable(rows);
+    // older history that fills in on a newly linked device stays quiet (issue #888). Rows still
+    // on their way to the server are left out the same way.
+    let window = sent(readable(rows));
     let Some(newest) = window.last().map(|message| message.id) else {
       // Still loading, or nothing readable yet; try again on the next change.
       return;
@@ -476,8 +477,6 @@ fn new_replies(thread: Vec<Message>, previous: usize) -> Vec<Message> {
     .collect()
 }
 
-/// The messages this device can read: a placeholder (issue #888) has no text to show and may turn
-/// out to be a reaction or an edit.
 /// Whether a conversation's newest message is still the one of its last settled look. A backend
 /// that doesn't know when that was sent is always looked at.
 fn is_unmoved(
@@ -487,10 +486,24 @@ fn is_unmoved(
   matches!((maybe_settled, maybe_last_activity), (Some(settled), Some(now)) if settled == now)
 }
 
+/// The messages this device can read: a placeholder (issue #888) has no text to show and may turn
+/// out to be a reaction or an edit.
 fn readable(messages: Vec<Message>) -> Vec<Message> {
   messages
     .into_iter()
     .filter(|message| message.maybe_placeholder.is_none())
+    .collect()
+}
+
+/// The messages the server has taken. One the user sent from here shows under a stand-in ID until
+/// then ([`crate::model::pending_message_id`]) that sorts after every server ID: taken as the
+/// newest seen, it would hide the replies after it. The desktop's mirror can still hold the
+/// stand-in when the core already reports the server's time, and that look settles the
+/// conversation. The user's own message notifies nothing anyway.
+fn sent(messages: Vec<Message>) -> Vec<Message> {
+  messages
+    .into_iter()
+    .filter(|message| !is_pending(message.id))
     .collect()
 }
 
