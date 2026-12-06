@@ -17,8 +17,8 @@ use teamcraft_core::api::{HttpGateway, HttpServerApi, StaticToken};
 use teamcraft_core::attestation::{AttestationError, write_identity_attribute};
 use teamcraft_core::client::{LinkWait, OutgoingFile};
 use teamcraft_core::clock::{Clock, SystemClock};
-use teamcraft_core::read_state;
 use teamcraft_core::store::{LocalStore, MemoryStore, MessageContent, MessageFilter};
+use teamcraft_core::thread_read;
 use teamcraft_core::workspace::RosterRole;
 use teamcraft_core::{Client, ClientSettings, EnrollmentOptions, EnrollmentSecret, PendingEnrollment};
 use teamcraft_crypto::backup::Argon2Settings;
@@ -244,7 +244,7 @@ async fn thread_updates_and_new_devices_follow_server_events() {
     &mut alice,
     &mut alice_gateway,
     |_| {
-      read_state::threads(alice_store.as_ref())
+      thread_read::followed(alice_store.as_ref())
         .unwrap()
         .iter()
         .any(|thread| thread.conversation_id == channel && thread.reply_count >= 1)

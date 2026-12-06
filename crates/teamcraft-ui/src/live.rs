@@ -1007,6 +1007,7 @@ mod tests {
       unread_count: unread,
       mention_count: 1,
       maybe_last_reply: None,
+      maybe_last_read: None,
     }
   }
 

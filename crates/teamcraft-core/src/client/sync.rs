@@ -19,9 +19,9 @@ use super::workspace_admin::StoredRoster;
 use crate::api::{ApiError, ServerApi};
 use crate::clock::{Clock, SystemClock};
 use crate::error::CoreError;
+use crate::records;
 use crate::signed_deletion::space_deletion_channels;
 use crate::store::{LocalStore, Table};
-use crate::{read_state, records};
 
 /// Conversations whose content an earlier sync skipped, retried by the upkeep and the next full
 /// sync.
@@ -376,8 +376,9 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     Ok(self.marked_for_resync(part)?.contains(&conversation))
   }
 
-  /// Followed threads and unread counts (after `thread_update` and on fresh sessions). The threads'
-  /// last replies are decrypted into the message store like any message.
+  /// Followed threads and unread counts, once per connection (fresh sessions and resumes): a
+  /// `thread_update` carries its thread's counts, so it reads neither again (docs/unread-model.md
+  /// §5 step 9). The threads' last replies are decrypted into the message store like any message.
   pub async fn refresh_read_state(&mut self) -> Result<(), CoreError> {
     let (threads, unread) = match self.read_ahead.read_state.take() {
       Some(answers) => answers,
@@ -393,7 +394,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     {
       self.receive_message(reply)?;
     }
-    read_state::save_threads(&self.store, &threads)?;
+    crate::thread_read::replace_all(&self.store, &threads)?;
     // Zero for every conversation the server doesn't list: those this device keeps a read position
     // of (one small record each, not the conversation records).
     let known: Vec<ConversationId> = self

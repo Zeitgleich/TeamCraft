@@ -400,8 +400,144 @@ mod gateway {
     send_in(&app, &s.bob, &s.channel, &s.bob_device, 2, Some(&root), &[]).await;
 
     let seen = thread_updates(&ws::events(&mut alice_socket, Duration::from_millis(500)).await);
-    assert_eq!(seen, [(s.channel.clone(), root.clone())]);
+    assert_eq!(seen.len(), 1);
+    assert_eq!((&seen[0].0, &seen[0].1), (&s.channel, &root));
     assert!(thread_updates(&ws::events(&mut carol_socket, Duration::from_millis(300)).await).is_empty());
+    app.stop().await;
+  }
+
+  /// docs/unread-model.md §5 step 9: each update carries the user's counts, so a client keeps
+  /// them instead of reading `GET /threads` and `GET /unread` again. Every follower hears of a new
+  /// reply, not only who started following.
+  #[tokio::test]
+  async fn every_follower_gets_their_counts_with_each_reply() {
+    let app = app!();
+    let s = scene(&app).await;
+    let root = send(&app, &s.alice, &s.channel, &s.alice_device, 1).await;
+    send_in(&app, &s.bob, &s.channel, &s.bob_device, 2, Some(&root), &[]).await;
+    let mut alice_socket = ws::connect(&app, &s.alice, &s.alice_device).await;
+    let mut bob_socket = ws::connect(&app, &s.bob, &s.bob_device).await;
+    ws::events(&mut alice_socket, Duration::from_millis(300)).await;
+    ws::events(&mut bob_socket, Duration::from_millis(100)).await;
+
+    // Alice already follows: before step 9 this reply told her nothing.
+    let second = send_in(
+      &app,
+      &s.bob,
+      &s.channel,
+      &s.bob_device,
+      3,
+      Some(&root),
+      &[&s.alice_id],
+    )
+    .await;
+
+    let alice_seen = thread_updates(&ws::events(&mut alice_socket, Duration::from_millis(500)).await);
+    assert_eq!(alice_seen.len(), 1);
+    let state = &alice_seen[0].2;
+    assert_eq!(state["follow"], "following");
+    assert_eq!(state["follow_reason"], "started");
+    assert_eq!(
+      (
+        state["reply_count"].as_u64(),
+        state["unread_count"].as_u64(),
+        state["mention_count"].as_u64()
+      ),
+      (Some(2), Some(2), Some(1))
+    );
+    assert_eq!(state["last_reply_id"], second.as_str());
+    assert!(state.get("last_read_message_id").is_none(), "{state}");
+
+    // The sender's own reply is read for them.
+    let bob_seen = thread_updates(&ws::events(&mut bob_socket, Duration::from_millis(300)).await);
+    assert_eq!(bob_seen.len(), 1);
+    assert_eq!(bob_seen[0].2["unread_count"], 0);
+    assert_eq!(bob_seen[0].2["last_read_message_id"], second.as_str());
+    app.stop().await;
+  }
+
+  /// A withdrawal reply (`deletes`) counts by the rules of `GET /unread` (unread-model.md step 10):
+  /// neither it nor the reply it withdrew raises a follower's count.
+  #[tokio::test]
+  async fn a_withdrawal_reply_does_not_raise_a_followers_count() {
+    let app = app!();
+    let s = scene(&app).await;
+    let root = send(&app, &s.alice, &s.channel, &s.alice_device, 1).await;
+    send_in(&app, &s.bob, &s.channel, &s.bob_device, 2, Some(&root), &[]).await;
+    send_in(&app, &s.bob, &s.channel, &s.bob_device, 3, Some(&root), &[]).await;
+    let mut alice_socket = ws::connect(&app, &s.alice, &s.alice_device).await;
+    ws::events(&mut alice_socket, Duration::from_millis(300)).await;
+
+    let mut withdrawal = message_body(4, &s.bob_device);
+    withdrawal["thread_id"] = json!(root);
+    withdrawal["deletes"] = json!(client_id(3));
+    let reply = app
+      .post(
+        &s.bob,
+        &format!("/conversations/{}/messages", s.channel),
+        withdrawal,
+      )
+      .await;
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
+
+    let seen = thread_updates(&ws::events(&mut alice_socket, Duration::from_millis(500)).await);
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].2["unread_count"], 1, "{}", seen[0].2);
+    let listed = threads(&app, &s.alice, "?unread_only=true").await;
+    assert_eq!(listed.body["threads"][0]["unread_count"], 1, "{}", listed.body);
+    assert_eq!(unread(&app, &s.alice).await.body["unread_thread_count"], 1);
+    app.stop().await;
+  }
+
+  #[tokio::test]
+  async fn a_thread_read_tells_the_readers_devices_their_new_counts() {
+    let app = app!();
+    let s = scene(&app).await;
+    let root = send(&app, &s.alice, &s.channel, &s.alice_device, 1).await;
+    let first = send_in(&app, &s.bob, &s.channel, &s.bob_device, 2, Some(&root), &[]).await;
+    let second = send_in(&app, &s.bob, &s.channel, &s.bob_device, 3, Some(&root), &[]).await;
+    let mut alice_socket = ws::connect(&app, &s.alice, &s.alice_device).await;
+    ws::events(&mut alice_socket, Duration::from_millis(300)).await;
+
+    let path = format!("/conversations/{}/threads/{root}/read", s.channel);
+    let read = app.put(&s.alice, &path, json!({"message_id": first})).await;
+    assert_eq!(read.status, StatusCode::NO_CONTENT, "{}", read.body);
+    let seen = thread_updates(&ws::events(&mut alice_socket, Duration::from_millis(500)).await);
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].2["unread_count"], 1);
+    assert_eq!(seen[0].2["last_read_message_id"], first.as_str());
+    assert_eq!(seen[0].2["last_reply_id"], second.as_str());
+
+    // The list says the same, read position included.
+    let listed = threads(&app, &s.alice, "").await;
+    assert_eq!(listed.body["threads"][0]["last_read_message_id"], first.as_str());
+    assert_eq!(listed.body["threads"][0]["unread_count"], 1);
+    app.stop().await;
+  }
+
+  #[tokio::test]
+  async fn an_unfollow_says_so() {
+    let app = app!();
+    let s = scene(&app).await;
+    let root = send(&app, &s.alice, &s.channel, &s.alice_device, 1).await;
+    send_in(&app, &s.bob, &s.channel, &s.bob_device, 2, Some(&root), &[]).await;
+    let mut alice_socket = ws::connect(&app, &s.alice, &s.alice_device).await;
+    ws::events(&mut alice_socket, Duration::from_millis(300)).await;
+
+    let unfollow = app
+      .delete(
+        &s.alice,
+        &format!("/conversations/{}/threads/{root}/follow", s.channel),
+      )
+      .await;
+    assert_eq!(unfollow.status, StatusCode::NO_CONTENT);
+    let seen = thread_updates(&ws::events(&mut alice_socket, Duration::from_millis(500)).await);
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].2, json!({"follow": "unfollowed"}));
+
+    // An unfollowed thread's later replies don't reach her.
+    send_in(&app, &s.bob, &s.channel, &s.bob_device, 3, Some(&root), &[]).await;
+    assert!(thread_updates(&ws::events(&mut alice_socket, Duration::from_millis(300)).await).is_empty());
     app.stop().await;
   }
 }
@@ -418,7 +554,8 @@ async fn unread(app: &TestApp, user: &TestUser) -> Reply {
   reply
 }
 
-fn thread_updates(events: &[teamcraft_proto::GatewayEvent]) -> Vec<(String, String)> {
+/// The `thread_update`s among `events`: conversation, thread and the state they carry.
+fn thread_updates(events: &[teamcraft_proto::GatewayEvent]) -> Vec<(String, String, Value)> {
   events
     .iter()
     .map(|event| serde_json::to_value(event).unwrap())
@@ -427,6 +564,7 @@ fn thread_updates(events: &[teamcraft_proto::GatewayEvent]) -> Vec<(String, Stri
       (
         json["conversation_id"].as_str().unwrap().to_owned(),
         json["thread_id"].as_str().unwrap().to_owned(),
+        json["state"].clone(),
       )
     })
     .collect()
