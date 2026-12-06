@@ -86,3 +86,5 @@ default-features = false
 
 [dev-dependencies.wasm-bindgen-test]
 version = "0.3.54"
+
+[workspace]

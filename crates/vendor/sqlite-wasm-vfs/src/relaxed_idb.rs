@@ -154,6 +154,9 @@ struct IdbPageFile {
     blocks: HashMap<usize, Uint8Array>,
     tx_blocks: HashSet<usize>,
     sync_notified: bool,
+    /// TeamCraft patch: a sync that failed had to delete blocks past the end of the file; the
+    /// next sync deletes them even if nothing else changed.
+    is_trim_pending: bool,
 }
 
 impl VfsFile for IdbPageFile {
@@ -293,6 +296,7 @@ async fn preload_db_impl(
                     blocks: HashMap::from([(offset, data)]),
                     tx_blocks: HashSet::new(),
                     sync_notified: false,
+                    is_trim_pending: false,
                 }));
             }
         }
@@ -429,6 +433,7 @@ impl RelaxedIdb {
                 blocks,
                 tx_blocks,
                 sync_notified: false,
+                is_trim_pending: false,
             }),
         );
 
@@ -473,6 +478,11 @@ impl RelaxedIdb {
         self.name2file.borrow().contains_key(file)
     }
 
+    /// TeamCraft patch: a sync behind everything queued before it.
+    fn flush(&self, file: &str) -> Result<WaitCommit> {
+        self.send_task_with_notify(IdbCommitOp::Sync(file.into()))
+    }
+
     async fn delete_db_impl(&self, file: &str) -> Result<()> {
         let transaction = self
             .idb
@@ -488,54 +498,70 @@ impl RelaxedIdb {
         Ok(())
     }
 
-    // already drop
-    #[allow(clippy::await_holding_refcell_ref)]
+    /// Writes the blocks changed since the last sync to IndexedDB, in one transaction.
+    ///
+    /// TeamCraft patch: if the transaction fails, the blocks it carried are marked changed again
+    /// (and a pending truncation kept), so the next sync writes them. Upstream drops them: the
+    /// mirror then silently lacks a commit that SQLite counts as done.
     async fn sync_db_impl(&self, file: &str) -> Result<()> {
+        let Some((tx_blocks, is_trimmed)) = self.take_changes(file) else {
+            return Ok(());
+        };
+        let written = self.write_changes(file, &tx_blocks).await;
+        if written.is_err() {
+            if let Some(IdbFile::Main(idb_blocks)) = self.name2file.borrow_mut().get_mut(file) {
+                idb_blocks.tx_blocks.extend(tx_blocks);
+                idb_blocks.is_trim_pending |= is_trimmed;
+            }
+        }
+        written
+    }
+
+    /// The blocks changed since the last sync and whether the file shrank, or `None` with nothing
+    /// to write. Blocks past the end of the file leave memory here.
+    fn take_changes(&self, file: &str) -> Option<(HashSet<usize>, bool)> {
         let mut name2file = self.name2file.borrow_mut();
-        let Some(idb_file) = name2file.get_mut(file) else {
-            return Ok(());
+        let IdbFile::Main(idb_blocks) = name2file.get_mut(file)? else {
+            return None;
         };
-
-        let IdbFile::Main(idb_blocks) = idb_file else {
-            return Ok(());
-        };
-
         idb_blocks.sync_notified = false;
-
-        let file_size = idb_blocks.file_size;
         let mut truncated_offset = idb_blocks.file_size;
         while idb_blocks.blocks.remove(&truncated_offset).is_some() {
             truncated_offset += idb_blocks.block_size;
         }
-
+        let is_trimmed =
+            std::mem::take(&mut idb_blocks.is_trim_pending) || truncated_offset != idb_blocks.file_size;
         let tx_blocks = std::mem::take(&mut idb_blocks.tx_blocks);
-        if tx_blocks.is_empty() && file_size == truncated_offset {
-            // no need to put or delete
-            return Ok(());
+        if tx_blocks.is_empty() && !is_trimmed {
+            return None;
         }
+        Some((tx_blocks, is_trimmed))
+    }
 
+    /// Puts the current content of `tx_blocks` and deletes what lies past the end of the file, in
+    /// one transaction, and waits for it to commit.
+    async fn write_changes(&self, file: &str, tx_blocks: &HashSet<usize>) -> Result<()> {
         let path = JsValue::from(file);
-
         let transaction = self
             .idb
             .transaction("blocks")
             .with_mode(TransactionMode::Readwrite)
             .build()?;
-
         let store = transaction.object_store("blocks")?;
-
-        for offset in tx_blocks {
-            if let Some(buffer) = idb_blocks.blocks.get(&offset) {
-                store.put(&set_block(&path, offset, buffer)).build()?;
+        {
+            let name2file = self.name2file.borrow();
+            // Deleted meanwhile: nothing to keep.
+            let Some(IdbFile::Main(idb_blocks)) = name2file.get(file) else {
+                return Ok(());
+            };
+            for offset in tx_blocks {
+                if let Some(buffer) = idb_blocks.blocks.get(offset) {
+                    store.put(&set_block(&path, *offset, buffer)).build()?;
+                }
             }
+            store.delete(key_range(file, idb_blocks.file_size)).build()?;
         }
-        store.delete(key_range(file, file_size)).build()?;
-
-        // The `RefMut` from `name2file` is explicitly dropped here to avoid holding the borrow across an `.await` point.
-        drop(name2file);
-
         transaction.commit().await?;
-
         Ok(())
     }
 
@@ -888,6 +914,18 @@ impl RelaxedIdbUtil {
     /// Delete all database, make sure that all database is closed.
     pub fn clear_all(&self) -> Result<WaitCommit> {
         self.pool.clear_all()
+    }
+
+    /// Waits until everything SQLite committed to `filename` so far is in IndexedDB (TeamCraft
+    /// patch).
+    ///
+    /// The mirror writes changed blocks after each commit through one queue, in order. This puts a
+    /// sync of `filename` at the end of that queue: when it resolves, every sync queued before it
+    /// ran, and anything they failed to write was written by this one (a failed sync marks its
+    /// blocks changed again). `Ok` means the file in IndexedDB holds every commit made before the
+    /// call; an error means it may not, and the next flush tries again.
+    pub fn flush(&self, filename: &str) -> Result<WaitCommit> {
+        self.pool.flush(filename)
     }
 
     /// Does the database exists.

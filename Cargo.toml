@@ -121,6 +121,9 @@ figment = { version = "0.10", features = ["toml", "env"] }
 # wasm_split_cli_support 0.2.5 with splits whose downloads chunk merging never grows, so the web
 # budgets' modules (a guest's meeting, the signed-in app) don't take in code of other areas.
 # See crates/vendor/wasm_split_cli_support/VENDORED.md.
+# sqlite-wasm-vfs 0.2.0 with a durable flush on the page's IndexedDB mirror (`relaxed-idb`), so a
+# guest's MLS state and outbox are on disk before a request uses them (store plan S7). See
+# crates/vendor/sqlite-wasm-vfs/VENDORED.md.
 [patch.crates-io]
 davey = { path = "crates/vendor/davey" }
 openmls_memory_storage = { path = "crates/vendor/openmls_memory_storage" }
@@ -128,6 +131,7 @@ wtransport = { path = "crates/vendor/wtransport" }
 tract-nnef = { path = "crates/vendor/tract-nnef" }
 wasm_split_cli_support = { path = "crates/vendor/wasm_split_cli_support" }
 wry = { path = "crates/vendor/wry" }
+sqlite-wasm-vfs = { path = "crates/vendor/sqlite-wasm-vfs" }
 
 # Keep target/ small: several worktrees build in parallel on one disk. Line tables are enough
 # for backtraces; dependencies carry no debug info.
