@@ -84,7 +84,14 @@ async fn a_video_streams_from_the_core_in_the_worker() {
         .send_files(channel, None, "clips", vec![clip("a.webm"), clip("b.webm")])
         .await
         .unwrap();
-      // A new page of the channel, the one before goes into the back/forward cache (see above).
+      // A new page of the channel while the worker writes the clips' message: the one before goes
+      // into the back/forward cache (see above).
+      let origin: f64 = page
+        .evaluate("performance.timeOrigin")
+        .await
+        .unwrap()
+        .into_value()
+        .unwrap();
       page
         .evaluate(format!(
           "setTimeout(() => {{ location.href = '/c/{channel}'; }}, 50)"
@@ -93,8 +100,26 @@ async fn a_video_streams_from_the_core_in_the_worker() {
         .unwrap();
       wait_until(
         &page,
+        "the channel's page loads",
+        &format!("performance.timeOrigin !== {origin} && !!document.body"),
+      )
+      .await;
+      // The new page may not know the just-joined channel yet and show another one: after 3 s it
+      // is told again through the router, every 3 s, until the tiles show.
+      wait_until(
+        &page,
         "both clips show as tiles",
-        "document.querySelectorAll('.media-tile [data-media-key]').length === 2",
+        &format!(
+          "(() => {{ \
+             if (document.querySelectorAll('.media-tile [data-media-key]').length === 2) return true; \
+             if (!window.e2eNavigatedAt) window.e2eNavigatedAt = Date.now(); \
+             if (Date.now() - window.e2eNavigatedAt > 3000) {{ \
+               window.e2eNavigatedAt = Date.now(); \
+               history.pushState(null, '', '/c/{channel}'); \
+               dispatchEvent(new PopStateEvent('popstate')); \
+             }} \
+             return false; }})()"
+        ),
       )
       .await;
       let is_on_opfs: bool = page.evaluate(STORE_ON_OPFS).await.unwrap().into_value().unwrap();
