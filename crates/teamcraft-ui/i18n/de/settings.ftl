@@ -283,6 +283,8 @@ security-compare = Vergleichen
 ## Einrichtung der Schlüssel
 notif-preview = Nachrichtentext in Desktop-Benachrichtigungen zeigen
 notif-preview-hint = Aus: Benachrichtigungen nennen nur, wer wo geschrieben hat.
+notif-count-muted = Stummgeschaltete Unterhaltungen mitzählen
+notif-count-muted-hint = Aus: Stummgeschaltete Unterhaltungen zählen nur mit ihren Erwähnungen im App-Badge und in den Summen.
 notif-calls-meetings = Anrufe und Besprechungen
 notif-ringtone = Klingelton für eingehende Anrufe abspielen
 notif-ringtone-volume = Lautstärke des Klingeltons

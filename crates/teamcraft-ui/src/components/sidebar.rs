@@ -25,8 +25,8 @@ use crate::model::{Conversation, ConversationId, ConversationKind, PresenceStatu
 use crate::prefs::DmSort;
 use crate::reactive::{items_by_key, keyed_item};
 use crate::sections::{
-  GroupedSidebar, RowBadgeTone, Section, SectionKind, SidebarOptions, SpaceGroup, badge_count, build_grouped,
-  build_sections_by, move_favorite, row_badge,
+  GroupedSidebar, RowBadgeTone, Section, SectionKind, SidebarOptions, SpaceGroup, build_grouped,
+  build_sections_by, move_favorite,
 };
 use crate::settings::{load_json, store_json};
 use crate::state::{AppState, MainView, Overlay, use_app_state};
@@ -114,7 +114,7 @@ pub fn Sidebar() -> impl IntoView {
   let entries = EntriesDisclosure::new();
   let listed = Memo::new(move |_| {
     let needle = query.get().trim().to_lowercase();
-    let list = state.with_mutes(conversations.get());
+    let list = conversations.get();
     if needle.is_empty() {
       list
     } else {
@@ -132,29 +132,35 @@ pub fn Sidebar() -> impl IntoView {
     Signal::derive(move || !has_favorites.get() && query.with(|query| query.trim().is_empty()));
   let sections = Memo::new(move |_| {
     let sort = state.favorites_sort();
-    state.with_favorites_order(sort, |favorites| {
-      build_sections_by(
-        &listed.get(),
-        &SidebarOptions {
-          lists_archived: is_guest(state),
-          ..state.settings.sidebar_options(state.held_unread.get())
-        },
-        favorites,
-      )
+    let held = state.held_unread.get();
+    state.settings.prefs.with(|prefs| {
+      state.with_favorites_order(sort, |favorites| {
+        build_sections_by(
+          &listed.get(),
+          &SidebarOptions {
+            lists_archived: is_guest(state),
+            ..state.settings.sidebar_options(held, &prefs.notifications)
+          },
+          favorites,
+        )
+      })
     })
   });
   let grouped = Memo::new(move |_| {
     let sort = state.favorites_sort();
-    state.with_favorites_order(sort, |favorites| {
-      build_grouped(
-        &spaces.get(),
-        &listed.get(),
-        &SidebarOptions {
-          lists_archived: is_guest(state),
-          ..state.settings.sidebar_options(state.held_unread.get())
-        },
-        favorites,
-      )
+    let held = state.held_unread.get();
+    state.settings.prefs.with(|prefs| {
+      state.with_favorites_order(sort, |favorites| {
+        build_grouped(
+          &spaces.get(),
+          &listed.get(),
+          &SidebarOptions {
+            lists_archived: is_guest(state),
+            ..state.settings.sidebar_options(held, &prefs.notifications)
+          },
+          favorites,
+        )
+      })
     })
   });
   view! {
@@ -247,7 +253,7 @@ pub fn hold_unread_while_open(state: AppState) {
       MainView::Conversation(id) => untrack(|| {
         state
           .read(|backend| backend.conversation(id))
-          .filter(|conversation| conversation.unread_count > 0 && !conversation.is_muted)
+          .filter(|conversation| state.row_attention(conversation).is_unread)
           .map(|conversation| conversation.id)
       }),
       _ => None,
@@ -602,8 +608,7 @@ fn SpaceGroupSection(
   });
   let space_id = space.to_string();
   let is_collapsed = move || collapsed.with(|set| set.contains(&space));
-  let mentions =
-    Memo::new(move |_| conversations.with(|list| list.iter().map(|conv| conv.mention_count).sum::<u32>()));
+  let mentions = Memo::new(move |_| conversations.with(|list| state.list_attention(list)).loud);
   let list_id = format!("sb-space-{space_id}");
   let phase = RwSignal::new(SectionPhase::Still);
   let space_menu = EntryMenuTrigger::new(MenuEntry::Space(space));
@@ -754,25 +759,14 @@ fn SidebarSection(
 ) -> impl IntoView {
   let i18n = use_i18n();
   let is_collapsed = move || collapsed.with(|set| set.contains(&kind));
+  let state = use_app_state();
   // Hidden mentions and unread DMs stay red (like every other badge); plain unread messages in
   // channels that aren't muted are quiet.
-  let mentions_hidden = Memo::new(move |_| conversations.with(|list| badge_count(list)));
-  let unread_hidden = Memo::new(move |_| {
-    conversations.with(|list| {
-      list
-        .iter()
-        .filter(|conv| {
-          !conv.is_muted && !matches!(conv.kind, ConversationKind::Direct | ConversationKind::Group)
-        })
-        .map(|conv| conv.unread_count.saturating_sub(conv.mention_count))
-        .sum::<u32>()
-    })
-  });
+  let hidden = Memo::new(move |_| conversations.with(|list| state.list_attention(list)));
   let list_id = format!("sb-{}", kind.slug());
   // Only a click animates the rows, not a re-render with new counts.
   let phase = RwSignal::new(SectionPhase::Still);
 
-  let state = use_app_state();
   let is_drop_target = RwSignal::new(false);
   // A channel dragged from another section onto Favorites becomes one (#299); reordering inside
   // Favorites is FavoriteItems' own drag and carries no conversation.
@@ -826,11 +820,11 @@ fn SidebarSection(
           <Icon name=IconName::ChevronDown class="chevron" />
           <span>{move || i18n.t(kind.title_key())}</span>
           {move || {
-            let mentions = mentions_hidden.get();
+            let mentions = hidden.get().loud;
             (is_collapsed() && mentions > 0).then(|| view! { <span class="badge-count">{mentions}</span> })
           }}
           {move || {
-            let unread = unread_hidden.get();
+            let unread = hidden.get().quiet;
             (is_collapsed() && unread > 0).then(|| view! { <span class="badge-count is-quiet">{unread}</span> })
           }}
         </button>
@@ -1008,11 +1002,12 @@ pub fn SidebarItem(
   // A conversation keeps its id and kind.
   let (id, kind) = conversation.with_untracked(|conv| (conv.id, conv.kind));
   let is_current = move || state.view.get() == MainView::Conversation(id);
-  let is_muted = Memo::new(move |_| conversation.with(|conv| conv.is_muted));
-  let is_unread = Memo::new(move |_| conversation.with(|conv| conv.unread_count > 0 && !conv.is_muted));
-  let mentions = Memo::new(move |_| conversation.with(|conv| conv.mention_count));
-  let unread = Memo::new(move |_| conversation.with(|conv| conv.unread_count));
-  let badge = Memo::new(move |_| row_badge(unread.get(), mentions.get(), is_muted.get()));
+  let attention = Memo::new(move |_| conversation.with(|conv| state.row_attention(conv)));
+  let is_muted = Memo::new(move |_| attention.get().is_muted);
+  let is_unread = Memo::new(move |_| attention.get().is_unread);
+  let mentions = Memo::new(move |_| attention.get().mentions);
+  let unread = Memo::new(move |_| attention.get().unread);
+  let badge = Memo::new(move |_| attention.get().maybe_badge);
   let badge_count = Signal::derive(move || badge.get().map_or(0, |badge| badge.count));
   let badge_tone = Signal::derive(move || match badge.get().map(|badge| badge.tone) {
     Some(RowBadgeTone::Quiet) => BadgeTone::Unread,

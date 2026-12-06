@@ -9,6 +9,7 @@ use leptos::prelude::*;
 
 use crate::activity_place::ActivityFilter;
 use crate::admin::AdminSection;
+use crate::attention_totals::AttentionCache;
 use crate::audio_player::AudioPlayer;
 use crate::backend::Backend;
 use crate::calls::{CallRequest, CallState};
@@ -22,8 +23,8 @@ use crate::prefs::{DmSort, ListGrouping, SidebarLayout, SidebarSort};
 use crate::reactive::get_if_observed;
 use crate::route::{HistoryReach, Route};
 use crate::sections::{
-  FavoritesOrder, HomeFilter, ListOptions, apply_favorite_order, build_direct, build_list, build_sections_by,
-  is_listed_in_chats,
+  FavoritesOrder, HomeFilter, ListOptions, apply_favorite_order, attention_input, build_direct, build_list,
+  build_sections_by, is_listed_in_chats, row_attention,
 };
 use crate::security::DeviceApproval;
 use crate::settings::{LastOpenPlace, Settings, last_open, remember_last_open};
@@ -33,6 +34,7 @@ use crate::viewport::{CompactDepth, CompactPane, Layout, current_layout};
 use teamcraft_client_api::actions::{NewChannel, NewSpace, PermalinkTarget};
 use teamcraft_client_api::failure::{CallFailure, FailureKind};
 use teamcraft_client_api::files_query::{FileKind, FileScope};
+use teamcraft_core::attention::{AttentionTotals, ListAttention, RowAttention};
 use teamcraft_proto::{CanvasPageId, MeetingId, Role};
 
 /// How many of the newest messages are searched for the first unread one.
@@ -373,6 +375,9 @@ pub enum RouteOutcome {
 #[derive(Clone, Copy)]
 pub struct AppState {
   backend: StoredValue<Rc<dyn Backend>, LocalStorage>,
+  /// The totals of every listed conversation by the core's attention rule, kept per changed
+  /// conversation ([`AppState::attention_totals`]).
+  attention: StoredValue<AttentionCache, LocalStorage>,
   /// Bumped after every backend mutation; reading data through [`AppState::read`] subscribes to it.
   revision: RwSignal<u64>,
   pub space: RwSignal<SpaceId>,
@@ -563,6 +568,7 @@ impl AppState {
     let (space, rail, view) = start_position(start);
     Self {
       backend: StoredValue::new_local(backend),
+      attention: StoredValue::new_local(AttentionCache::default()),
       revision: RwSignal::new(0),
       space: RwSignal::new(space),
       rail: RwSignal::new(rail),
@@ -1010,17 +1016,26 @@ impl AppState {
   /// or name), without the display limit.
   pub fn direct_list(&self) -> Vec<Conversation> {
     let sort = self.settings.prefs.with(|prefs| prefs.sidebar.dm_sort);
-    build_direct(self.direct_entries(), sort, 0, "", HomeFilter::All)
+    let list = self.settings.prefs.with(|prefs| {
+      build_direct(
+        self.direct_entries(),
+        sort,
+        0,
+        "",
+        HomeFilter::All,
+        &prefs.notifications,
+      )
+    });
+    list
       .sections
       .into_iter()
       .flat_map(|section| section.conversations)
       .collect()
   }
 
-  /// DMs and group DMs (without the ones being left, mutes applied), each with the time of its
-  /// newest message.
+  /// DMs and group DMs (without the ones being left), each with the time of its newest message.
   pub fn direct_entries(&self) -> Vec<(Conversation, Option<TimestampMs>)> {
-    let list = self.with_mutes(self.sidebar_list(self.read(|backend| backend.direct_conversations())));
+    let list = self.sidebar_list(self.read(|backend| backend.direct_conversations()));
     self.read(|backend| {
       list
         .into_iter()
@@ -1069,7 +1084,7 @@ impl AppState {
   /// (#1152), each with the time of its newest message. Opening one of those switches to its
   /// space, as opening it from the space does ([`Self::open_conversation`]).
   pub fn chats_entries(&self) -> Vec<(Conversation, Option<TimestampMs>)> {
-    let channels = self.with_mutes(self.sidebar_list(self.read(|backend| backend.favorite_channels())));
+    let channels = self.sidebar_list(self.read(|backend| backend.favorite_channels()));
     let mut entries = self.direct_entries();
     self.read(|backend| {
       entries.extend(channels.into_iter().map(|conversation| {
@@ -1091,7 +1106,7 @@ impl AppState {
   /// What the list layout lists, each with the time of its newest message. Opening a channel still
   /// moves the rail to its space; the shell shows the same list for Chats and a space.
   pub fn list_entries(&self) -> Vec<(Conversation, Option<TimestampMs>)> {
-    let list = self.with_mutes(self.sidebar_list(self.read(|backend| backend.listed_conversations())));
+    let list = self.sidebar_list(self.read(|backend| backend.listed_conversations()));
     self.read(|backend| {
       list
         .into_iter()
@@ -1118,16 +1133,21 @@ impl AppState {
       .prefs
       .with(|prefs| (prefs.sidebar.dm_sort, prefs.sidebar.shows_unreads_section));
     let maybe_space_order = self.list_space_order();
-    let options = ListOptions {
-      sort,
-      show_unreads_group,
-      maybe_held_open: self.held_unread.get_untracked(),
-      filter: "",
-      chip: HomeFilter::All,
-      max_rows: 0,
-      maybe_space_order: maybe_space_order.as_deref(),
-    };
-    build_list(self.list_entries(), &options)
+    let entries = self.list_entries();
+    let list = self.settings.prefs.with(|prefs| {
+      let options = ListOptions {
+        sort,
+        show_unreads_group,
+        maybe_held_open: self.held_unread.get_untracked(),
+        filter: "",
+        chip: HomeFilter::All,
+        max_rows: 0,
+        maybe_space_order: maybe_space_order.as_deref(),
+        notifications: &prefs.notifications,
+      };
+      build_list(entries, &options)
+    });
+    list
       .sections
       .into_iter()
       .flat_map(|section| section.conversations)
@@ -1402,11 +1422,7 @@ impl AppState {
     let list: Vec<(ConversationId, bool)> = self
       .navigable_conversations()
       .into_iter()
-      .map(|conversation| {
-        let is_unread =
-          conversation.mention_count > 0 || (conversation.unread_count > 0 && !conversation.is_muted);
-        (conversation.id, is_unread)
-      })
+      .map(|conversation| (conversation.id, self.row_attention(&conversation).is_unread))
       .collect();
     if let Some(target) = next_unread(&list, self.current_conversation_id(), step) {
       self.open_conversation(target);
@@ -1814,18 +1830,39 @@ impl AppState {
     list
   }
 
-  /// Conversations with the notification settings applied: one muted there (or through its space)
-  /// looks muted in the lists too.
-  pub fn with_mutes(&self, mut list: Vec<Conversation>) -> Vec<Conversation> {
+  /// What `conversation`'s row shows, by the core's rule and the user's notification choices
+  /// (docs/unread-model.md §4.5). Tracks the preferences.
+  pub fn row_attention(&self, conversation: &Conversation) -> RowAttention {
+    self
+      .settings
+      .prefs
+      .with(|prefs| row_attention(conversation, &prefs.notifications))
+  }
+
+  /// The loud and quiet numbers of a list (a collapsed sidebar section), by the core's rule.
+  pub fn list_attention(&self, list: &[Conversation]) -> ListAttention {
     self.settings.prefs.with(|prefs| {
-      for conversation in &mut list {
-        let maybe_space = conversation.maybe_space.map(|space| space.to_string());
-        conversation.is_muted |= prefs
-          .notifications
-          .is_muted_in(&conversation.id.to_string(), maybe_space.as_deref());
-      }
-    });
-    list
+      let inputs: Vec<_> = list
+        .iter()
+        .map(|conversation| attention_input(conversation, &prefs.notifications))
+        .collect();
+      ListAttention::of(&inputs, &prefs.notifications.attention_policy())
+    })
+  }
+
+  /// The totals of the rail, the bottom bar, the app badge and the tab title, kept per changed
+  /// conversation: a change reads only the conversations it touched (the backend tells which,
+  /// [`crate::backend::ChatBackend::conversation_changes`]); a changed notification choice decides every row
+  /// again from what is held. Tracks the backend and the preferences.
+  pub fn attention_totals(&self) -> AttentionTotals {
+    self.settings.prefs.with(|prefs| {
+      self.read(|backend| {
+        self
+          .attention
+          .try_update_value(|cache| cache.refresh(backend, &prefs.notifications))
+          .unwrap_or_default()
+      })
+    })
   }
 
   /// Closes `toast` after `duration` of countdown, which pauses while held; `on_end` runs when it
@@ -2273,7 +2310,6 @@ impl AppState {
       .settings
       .prefs
       .with(|prefs| prefs.sidebar.is_grouped_by_space);
-    let options = self.settings.sidebar_options(self.held_unread.get_untracked());
     let all = self.sidebar_list(if is_grouped {
       self.read(|backend| {
         backend
@@ -2286,8 +2322,12 @@ impl AppState {
       self.space_list(space)
     });
     let sort = self.favorites_sort();
-    self
-      .with_favorites_order(sort, |favorites| build_sections_by(&all, &options, favorites))
+    let held = self.held_unread.get_untracked();
+    let sections = self.settings.prefs.with(|prefs| {
+      let options = self.settings.sidebar_options(held, &prefs.notifications);
+      self.with_favorites_order(sort, |favorites| build_sections_by(&all, &options, favorites))
+    });
+    sections
       .into_iter()
       .flat_map(|section| section.conversations)
       .collect()
@@ -2797,7 +2837,6 @@ mod tests {
   /// #701: a space lists the DMs with its people too, and no total counts them twice.
   mod space_direct_messages {
     use super::*;
-    use crate::sections::{RailBadge, badge_count};
 
     #[test]
     fn the_space_lists_its_channels_then_the_dms_with_its_people() {
@@ -2844,27 +2883,17 @@ mod tests {
     }
 
     #[test]
-    fn the_space_lists_unread_dms_and_the_total_counts_them_once() {
+    fn the_space_lists_unread_dms_and_the_totals_count_them_once() {
       let state = test_state();
       let (space, _) = first_channel(&state);
-      let channels = RailBadge::of(&state.read(|backend| backend.space_conversations(space)));
-      let listed = RailBadge::of(&state.space_list(space));
-      assert!(listed.count > channels.count);
-      let (everything, direct) = state.read(|backend| {
-        let mut all: Vec<Conversation> = backend
-          .spaces()
-          .into_iter()
-          .flat_map(|space| backend.space_conversations(space.id))
-          .collect();
-        let direct = backend.direct_conversations();
-        all.extend(direct.clone());
-        (all, direct)
-      });
-      // Each DM once in the total, however many spaces show it.
-      let ids: std::collections::HashSet<ConversationId> =
-        everything.iter().map(|conversation| conversation.id).collect();
-      assert_eq!(ids.len(), everything.len());
-      assert!(badge_count(&everything) >= badge_count(&direct));
+      let channels = state.read(|backend| backend.space_conversations(space));
+      let listed = state.space_list(space);
+      assert!(state.list_attention(&listed).loud > state.list_attention(&channels).loud);
+      let totals = state.attention_totals();
+      let direct = state.read(|backend| backend.direct_conversations());
+      // Each DM once in the totals, however many spaces show it.
+      assert_eq!(totals.chats, state.list_attention(&direct).loud);
+      assert!(totals.everywhere() >= totals.chats);
     }
   }
 

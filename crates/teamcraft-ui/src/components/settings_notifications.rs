@@ -80,6 +80,14 @@ pub fn NotificationsSection() -> impl IntoView {
         value=Signal::derive(move || notes.get().show_preview)
         on_change=Callback::new(move |value: bool| edit(Box::new(move |n| n.show_preview = value)))
       />
+      <SwitchRow
+        label="notif-count-muted"
+        hint="notif-count-muted-hint"
+        value=Signal::derive(move || notes.get().counts_muted_conversations)
+        on_change=Callback::new(move |value: bool| {
+          edit(Box::new(move |n| n.counts_muted_conversations = value))
+        })
+      />
     </SettingsCard>
     <MessageSoundCard is_off=is_off />
     <SettingsCard heading="notif-mentions">

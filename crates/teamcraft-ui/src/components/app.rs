@@ -57,7 +57,6 @@ use crate::navigation::Step;
 use crate::notify_sync::NotificationSync;
 use crate::prefs::{CallPrefs, Zoom};
 use crate::reactive::{OwnerLiveness, use_interval};
-use crate::sections::app_badge_count;
 use crate::settings::{Settings, Theme};
 use crate::share_into::{ShareInbox, ShareNotice};
 use crate::state::{AppState, MainView, Overlay, RailEntry, SidePanel, ToastAction, ToastTone};
@@ -1027,7 +1026,7 @@ fn menu_bar_labels(i18n: crate::i18n::I18n, name: &str) -> serde_json::Value {
 /// The tab's title carries the unread count (the app badge's) and the open conversation.
 fn sync_title(state: AppState) {
   Effect::new(move |_| {
-    let unread = app_badge(state);
+    let unread = state.attention_totals().tab_title;
     let maybe_name = state.current_conversation_id().and_then(|id| {
       state
         .read(|backend| backend.conversation(id))
@@ -1043,7 +1042,7 @@ fn sync_title(state: AppState) {
 /// The browser tab's icon gets a red dot while the tray would show a count.
 fn sync_favicon(state: AppState) {
   Effect::new(move |previous: Option<bool>| {
-    let has_unread = app_badge(state) > 0;
+    let has_unread = state.attention_totals().tab_title > 0;
     if previous != Some(has_unread) {
       crate::brand::show_unread_in_favicon(has_unread);
     }
@@ -1051,21 +1050,10 @@ fn sync_favicon(state: AppState) {
   });
 }
 
-/// The app's badge (tray, dock, taskbar, the tab's dot): the conversations the lists show, counted
-/// by the user's notification settings (#1995). Tracked, so new messages, reads and a changed
-/// setting update it.
+/// The app's badge (tray, dock, taskbar): the core's one rule, in messages (docs/unread-model.md
+/// §4.5). Tracked, so new messages, reads and a changed setting update it.
 fn app_badge(state: AppState) -> u32 {
-  state.settings.prefs.with(|prefs| {
-    state.read(|backend| {
-      let mut list: Vec<_> = backend
-        .spaces()
-        .into_iter()
-        .flat_map(|space| backend.space_conversations(space.id))
-        .collect();
-      list.extend(backend.direct_conversations());
-      app_badge_count(&list, &prefs.notifications)
-    })
-  })
+  state.attention_totals().app_badge
 }
 
 /// A download the webview started by itself (the shell saves it in the downloads folder, #719)

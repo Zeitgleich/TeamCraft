@@ -12,6 +12,7 @@ use teamcraft_client_api::color_theme::ColorTheme;
 use teamcraft_client_api::files_query::{FileSort, StarredFile};
 use teamcraft_client_api::font::UiFont;
 use teamcraft_client_api::message_sound::{MessageSound, OwnSoundLimits};
+use teamcraft_core::attention::{AttentionLevel, AttentionPolicy, LevelChoice};
 use teamcraft_proto::{ChannelMentions, DndWindow, Weekday};
 
 use crate::attention::DEFAULT_ATTENTION_INPUT_SECS;
@@ -230,6 +231,9 @@ pub struct NotificationPrefs {
   pub channel_mentions_notify: bool,
   /// Show the message text in desktop notifications (off: only who wrote where).
   pub show_preview: bool,
+  /// "Count muted conversations": the app badge and the totals count a muted conversation like
+  /// any other; off, only its mentions (docs/unread-model.md §7, decision 8).
+  pub counts_muted_conversations: bool,
   /// Ask before @channel in conversations with more members than this (0 = never ask).
   pub confirm_channel_over: u32,
   pub keywords: Vec<String>,
@@ -291,6 +295,7 @@ impl Default for NotificationPrefs {
       first_name_is_mention: true,
       channel_mentions_notify: true,
       show_preview: true,
+      counts_muted_conversations: false,
       confirm_channel_over: 10,
       keywords: Vec::new(),
       highlight_keywords: Vec::new(),
@@ -409,10 +414,47 @@ impl NotificationPrefs {
     self.conversation(id).maybe_level.unwrap_or(self.desktop)
   }
 
+  /// What applies to every conversation's attention (docs/unread-model.md §4.5).
+  pub fn attention_policy(&self) -> AttentionPolicy {
+    AttentionPolicy {
+      default_level: self.desktop.into(),
+      counts_muted_conversations: self.counts_muted_conversations,
+    }
+  }
+
+  /// A conversation's own notification choice, for its attention.
+  pub fn conversation_choice(&self, id: &str) -> LevelChoice {
+    self.conversation(id).into()
+  }
+
+  /// A space's notification choice, for the attention of its channels.
+  pub fn space_choice(&self, id: &str) -> LevelChoice {
+    self.space(id).into()
+  }
+
   /// Whether the conversation looks muted in the sidebar.
   pub fn is_muted(&self, id: &str) -> bool {
     let entry = self.conversation(id);
     entry.mute != MuteFor::Off || entry.maybe_level == Some(NotifyLevel::Nothing)
+  }
+}
+
+impl From<NotifyLevel> for AttentionLevel {
+  fn from(level: NotifyLevel) -> Self {
+    match level {
+      NotifyLevel::All => Self::All,
+      NotifyLevel::Mentions => Self::Mentions,
+      NotifyLevel::Nothing => Self::Nothing,
+    }
+  }
+}
+
+impl From<ConversationNotify> for LevelChoice {
+  fn from(notify: ConversationNotify) -> Self {
+    Self {
+      maybe_level: notify.maybe_level.map(AttentionLevel::from),
+      is_muted: notify.mute != MuteFor::Off,
+    }
   }
 }
 
