@@ -563,6 +563,20 @@ pub(crate) fn open_sql_store(
   }))
 }
 
+/// Deletes the account's SQL store (its pool on OPFS), in the `sql_store` split: unregistering the
+/// pool's VFS calls into SQLite, which the app's main module must not reach (#2633).
+#[cfg(target_arch = "wasm32")]
+#[wasm_split(sql_store, wasm_split_path = ::leptos::wasm_split, fallible)]
+pub(crate) fn delete_sql_store(name: String) -> Result<SqlStoreDelete, SplitLoaderError> {
+  Ok(Box::pin(async move {
+    teamcraft_core::store::delete_sql_store(&name).await
+  }))
+}
+
+/// What [`delete_sql_store`] answers.
+#[cfg(target_arch = "wasm32")]
+pub(crate) type SqlStoreDelete = Pin<Box<dyn Future<Output = Result<(), teamcraft_core::store::StoreError>>>>;
+
 /// What [`open_sql_store`] answers: the store, or why it didn't open.
 #[cfg(target_arch = "wasm32")]
 pub(crate) type SqlStoreOpen =

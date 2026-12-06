@@ -12,9 +12,18 @@ use std::ops::Deref;
 use std::cell::Cell;
 
 use super::BrowserStore;
-#[cfg(feature = "web-sqlite")]
-use crate::store::SqlCipherStore;
 use crate::store::{LocalStore, StoreError};
+#[cfg(feature = "web-sqlite")]
+use crate::store::{SqlCipherStore, WriteHealth};
+
+/// What the web core calls on the SQL store, through a trait object ([`SqlWebStore`]).
+#[cfg(feature = "web-sqlite")]
+trait SqlHandle {
+  fn local(&self) -> &(dyn LocalStore + 'static);
+  fn write_health(&self) -> WriteHealth;
+  fn forget_lost_writes(&self);
+  fn purge_freed_soon(&self);
+}
 
 /// Room the origin's storage must have left for a lost group of writes not to count as a full quota:
 /// a group of a catch-up writes a few MiB.
@@ -37,9 +46,14 @@ pub enum WebStore {
 /// The SQL store as the web core holds it: SQLite answers a write at once, so what the sealed
 /// store's queue keeps (writes waiting for room) is only whether a group was lost, and whether the
 /// origin's quota was why.
+///
+/// The store is held behind [`SqlHandle`], a trait object made in the `sql_store` split
+/// (`teamcraft-ui` `areas::open_sql_store`): the app's main module, which a guest loads before
+/// the lobby and the desktop page compiles, then holds no direct call into SQLite, only calls
+/// through the object's table, and the splitter leaves SQLite in the split (#2633).
 #[cfg(feature = "web-sqlite")]
 pub struct SqlWebStore {
-  store: SqlCipherStore,
+  store: Box<dyn SqlHandle>,
   /// The last lost group found the origin's storage full: the owner pauses its sync (#1201).
   is_quota_full: Cell<bool>,
 }
@@ -54,7 +68,7 @@ impl WebStore {
   #[cfg(feature = "web-sqlite")]
   pub fn sql(store: SqlCipherStore) -> Self {
     Self::Sql(SqlWebStore {
-      store,
+      store: Box::new(store),
       is_quota_full: Cell::new(false),
     })
   }
@@ -122,18 +136,32 @@ impl Deref for WebStore {
     match self {
       Self::Sealed(store) => store,
       #[cfg(feature = "web-sqlite")]
-      Self::Sql(store) => &store.store,
+      Self::Sql(store) => store.store.local(),
     }
   }
 }
 
 #[cfg(feature = "web-sqlite")]
-impl SqlWebStore {
-  /// The store itself.
-  pub fn store(&self) -> &SqlCipherStore {
-    &self.store
+impl SqlHandle for SqlCipherStore {
+  fn local(&self) -> &(dyn LocalStore + 'static) {
+    self
   }
 
+  fn write_health(&self) -> WriteHealth {
+    SqlCipherStore::write_health(self)
+  }
+
+  fn forget_lost_writes(&self) {
+    SqlCipherStore::forget_lost_writes(self);
+  }
+
+  fn purge_freed_soon(&self) {
+    LocalStore::purge_freed_soon(self);
+  }
+}
+
+#[cfg(feature = "web-sqlite")]
+impl SqlWebStore {
   /// A lost group is reported once: as [`StoreError::QuotaExceeded`] for as long as the origin's
   /// storage stays full (the sync pauses meanwhile), else as the failed group it was. Once there is
   /// room again it is forgotten: what it held comes back with the sync.

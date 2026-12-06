@@ -3856,32 +3856,33 @@ the chunks that load later. The limit:
 
 | Limit                                | Value        | Above it                         |
 |--------------------------------------|--------------|----------------------------------|
-| A guest in a meeting: gzip -9 total  | 7,420,000 B  | fails; warns from 95 % (7.05 MB) |
-| Signed-in first visit: gzip -9 total | 6,690,000 B  | fails; warns from 95 % (6.36 MB) |
+| A guest in a meeting: gzip -9 total  | 6,930,000 B  | fails; warns from 95 % (6.58 MB) |
+| Signed-in first visit: gzip -9 total | 6,630,000 B  | fails; warns from 95 % (6.30 MB) |
 | The call module: gzip -9             | 2,100,000 B  | fails                            |
-| Desktop page's start: uncompressed   | 12,610,000 B | fails                            |
+| Desktop page's start: uncompressed   | 11,900,000 B | fails                            |
 
-On 2026-12-06 (store plan S6, docs/unread-model.md §9) a member's core in the worker runs on the
-encrypted SQLite store, and the budgets went up by what that measured (the user's decision to raise
-them for it), plus about 1 %. Local `trunk build --release`, gzip -9, against main the same day:
+On 2026-12-06 (store plan S6, docs/unread-model.md §9, #2636) a member's core in the worker runs on
+the encrypted SQLite store, and the budgets went up by what that measured (the user's decision to
+raise them for it). Local `trunk build --release`, gzip -9 bytes, against main a4c6de34:
 
-| gzip -9 (desktop: uncompressed)       | main     | S6 switch | Delta     |
-|---------------------------------------|----------|-----------|-----------|
-| App (main module)                     | 0.71 MB  | 1.11 MB   | +0.40 MB  |
-| Signed-in app (pack)                  | 3.82 MB  | 3.85 MB   | +0.03 MB  |
-| Browser core (`engine`)               | 1.00 MB  | 1.03 MB   | +0.03 MB  |
-| SQL store (`sql_store`, at the start) | –        | 0.15 MB   | +0.15 MB  |
-| Service worker                        | 0.41 MB  | 0.41 MB   | 0         |
-| **Signed-in first visit**             | 6.02 MB  | 6.62 MB   | +0.60 MB  |
-| **A guest's meeting**                 | 6.89 MB  | 7.34 MB   | +0.46 MB  |
-| **Desktop page's start**              | 11.57 MB | 12.48 MB  | +0.91 MB  |
-| Push code with SQLite (on demand)     | –        | 0.97 MB   | not in either visit |
+| gzip -9 (desktop: uncompressed)       | main       | S6 switch  | Delta     |
+|---------------------------------------|------------|------------|-----------|
+| App (main module)                     | 714,813    | 717,068    | +2 kB     |
+| Signed-in app (pack)                  | 3,816,970  | 3,856,100  | +39 kB    |
+| Browser core (`engine`)               | 1,002,064  | 992,689    | -9 kB     |
+| SQL store (`sql_store`, at the start) | –          | 563,948    | +564 kB   |
+| Service worker                        | 405,686    | 408,877    | +3 kB     |
+| **Signed-in first visit**             | 6,015,583  | 6,614,732  | +599 kB   |
+| **A guest's meeting**                 | 6,886,233  | 6,923,978  | +38 kB    |
+| **Desktop page's start**              | 11,573,112 | 11,684,034 | +111 kB   |
+| Push code with SQLite (on demand)     | –          | 0.97 MB    | in neither visit |
 
-Most of SQLite (C) stays in the app's main module, as #2631 found for the vendored splitter: a
-guest downloads it before the lobby and the desktop page compiles it, neither of which opens the
-browser's store; fixing the splitter takes both back. The service worker every visitor installs
-has no SQLite: the push code with SQLite (`teamcraft-push-sql`) loads only for a member whose
-store moved, prefetched once the page says so (docs/e2ee.md §9.1).
+SQLite stays in the `sql_store` split (#2633): the web core reaches the SQL store only through a
+trait object made in that split, and deletes it there, so the app's main module holds no direct call
+into SQLite; a guest and the desktop page don't load it. The service worker every visitor installs
+has no SQLite: the push code with SQLite (`teamcraft-push-sql`) loads only for a member whose store
+moved, prefetched once the page says so (docs/e2ee.md §9.1). Part of the pack's +39 kB is main's own
+growth since a4c6de34.
 
 On 2026-11-27 (#1462) both budgets went down by 70 kB, from 6.95 and 6.10 MB: the service worker
 makes its proofs without the `url` crate (below).

@@ -63,8 +63,8 @@ use teamcraft_core::push_preview::{PushSession, save_push_session};
 use teamcraft_core::push_text::{MINUTES_PLACEHOLDER, NAME_PLACEHOLDER, NotificationLabels};
 use teamcraft_core::records;
 use teamcraft_core::store::{
-  BrowserStore, DEFAULT_MESSAGE_CACHE_BYTES, LocalStore as _, StoreError, TrackedStore, WebStore,
-  browser_database_key, delete_web_store, has_sql_store_files, has_worker_store_files,
+  BrowserStore, DEFAULT_MESSAGE_CACHE_BYTES, LocalStore as _, OpfsStore, StoreError, TrackedStore, WebStore,
+  browser_database_key, has_sql_store_files, has_worker_store_files,
 };
 use teamcraft_core::transfers::Transfers;
 use teamcraft_core::typing::TypingAnnouncer;
@@ -741,7 +741,7 @@ pub async fn delete_stale_guest_store() {
   let Some(user) = load_string(GUEST_STORE_KEY) else {
     return;
   };
-  match delete_web_store(&format!("teamcraft-{user}")).await {
+  match delete_store(&format!("teamcraft-{user}")).await {
     Ok(()) => store_string(GUEST_STORE_KEY, ""),
     Err(error) => tracing::debug!(%error, "could not delete an earlier guest device's database"),
   }
@@ -2848,7 +2848,7 @@ impl Core {
     // Dropping the last handle closes the database, so it can be deleted.
     self.store = None;
     let name = store_name(self.user);
-    delete_web_store(&name).await.map_err(|error| error.to_string())?;
+    delete_store(&name).await.map_err(|error| error.to_string())?;
     tracing::warn!("deleted the unreadable local database");
     self.open().await;
     notify_changed();
@@ -3319,7 +3319,7 @@ impl Core {
     self.backend = None;
     // Dropping the last handle closes the database, so it can be deleted.
     self.store = None;
-    delete_web_store(&format!("teamcraft-{}", self.user))
+    delete_store(&format!("teamcraft-{}", self.user))
       .await
       .map_err(|error| error.to_string())?;
     store_string(GUEST_STORE_KEY, "");
@@ -5242,6 +5242,23 @@ fn notification_labels(locale: crate::i18n::Locale) -> NotificationLabels {
     maybe_mentioned_in_notes: with_name("notify-mentioned-in-notes"),
     maybe_mentioned_in_notes_unnamed: translate("notify-mentioned-in-notes-unnamed"),
   }
+}
+
+/// Deletes the account's store wherever it is: its SQL store (in the `sql_store` split, which only
+/// an account with a SQL pool loads, never a guest), the record log and the IndexedDB database
+/// (records and the key's wrapping). Every store of it must be closed.
+async fn delete_store(name: &str) -> Result<(), StoreError> {
+  if has_sql_store_files(name).await? {
+    match crate::areas::delete_sql_store(name.to_owned()).await {
+      Ok(deleting) => deleting.await?,
+      Err(error) => {
+        return Err(StoreError::Database(format!(
+          "the store's module didn't load: {error}"
+        )));
+      },
+    }
+  }
+  OpfsStore::delete(name).await
 }
 
 /// Asks the service worker to fetch the push code with SQLite now, once the account's store moved
