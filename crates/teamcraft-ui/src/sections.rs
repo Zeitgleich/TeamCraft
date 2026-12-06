@@ -6,10 +6,11 @@ use std::collections::{HashMap, HashSet};
 use teamcraft_client_api::activity::{ActivityItem, ActivityKind};
 
 use crate::model::{Conversation, ConversationId, ConversationKind, SidebarCategory, SpaceId, TimestampMs};
-use crate::prefs::{DmSort, NotificationPrefs, NotifyLevel, SidebarSort};
+use crate::prefs::{DmSort, NotificationPrefs, SidebarSort};
 
-// The rule lives in core, shared with the mobile apps (#897).
-pub use teamcraft_core::row_badge::{RowBadge, RowBadgeTone, row_badge};
+// The rules live in core, shared with the mobile apps (#897, docs/unread-model.md §4.5).
+use teamcraft_core::attention::{AttentionInput, AttentionKind, RowAttention};
+pub use teamcraft_core::row_badge::{RowBadge, RowBadgeTone};
 
 /// Sidebar sections of a space in display order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -71,7 +72,7 @@ pub struct Section {
 
 /// How the sidebar of a space groups and orders its channels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SidebarOptions {
+pub struct SidebarOptions<'a> {
   pub show_unreads_group: bool,
   pub sort: SidebarSort,
   /// The conversation that was unread when the user opened it: it stays in the "Unreads" section
@@ -80,15 +81,18 @@ pub struct SidebarOptions {
   /// Lists archived channels in a section of their own, for guests. Everybody else finds them in
   /// the channel browser.
   pub lists_archived: bool,
+  /// The user's notification choices: what is unread follows them ([`row_attention`]).
+  pub notifications: &'a NotificationPrefs,
 }
 
-impl SidebarOptions {
-  pub fn plain(show_unreads_group: bool) -> Self {
+impl<'a> SidebarOptions<'a> {
+  pub fn plain(show_unreads_group: bool, notifications: &'a NotificationPrefs) -> Self {
     Self {
       show_unreads_group,
       sort: SidebarSort::Default,
       maybe_held_open: None,
       lists_archived: false,
+      notifications,
     }
   }
 }
@@ -145,7 +149,7 @@ pub fn build_sections_by(
       !conversation.is_archived || options.lists_archived || options.maybe_held_open == Some(conversation.id)
     })
   {
-    let is_unread = conversation.unread_count > 0 && !conversation.is_muted;
+    let is_unread = row_attention(conversation, options.notifications).is_unread;
     let is_held_open = options.maybe_held_open == Some(conversation.id);
     let kind = if conversation.kind.is_direct_like() {
       SectionKind::DirectMessages
@@ -270,12 +274,10 @@ impl HomeFilter {
     }
   }
 
-  pub fn matches(self, conversation: &Conversation) -> bool {
+  pub fn matches(self, conversation: &Conversation, notifications: &NotificationPrefs) -> bool {
     match self {
       Self::All => true,
-      Self::Unread => {
-        conversation.mention_count > 0 || (conversation.unread_count > 0 && !conversation.is_muted)
-      },
+      Self::Unread => row_attention(conversation, notifications).is_unread,
       Self::People => conversation.kind == ConversationKind::Direct,
       Self::Groups => conversation.kind == ConversationKind::Group,
       Self::Channels => !conversation.kind.is_direct_like(),
@@ -301,6 +303,7 @@ pub fn build_direct(
   limit: usize,
   filter: &str,
   chip: HomeFilter,
+  notifications: &NotificationPrefs,
 ) -> DirectList {
   let list = matching_in_order(
     conversations
@@ -310,6 +313,7 @@ pub fn build_direct(
     sort,
     filter,
     chip,
+    notifications,
   );
   let (notes, list): (Vec<_>, Vec<_>) = list
     .into_iter()
@@ -324,10 +328,9 @@ pub fn build_direct(
   let mut hidden_count = 0;
   let is_filtering = !filter.trim().is_empty() || chip != HomeFilter::All;
   let rest = if limit > 0 && !is_filtering && rest.len() > limit {
-    let (keep, cut): (Vec<_>, Vec<_>) = rest
-      .into_iter()
-      .enumerate()
-      .partition(|(index, conversation)| *index < limit || conversation.unread_count > 0);
+    let (keep, cut): (Vec<_>, Vec<_>) = rest.into_iter().enumerate().partition(|(index, conversation)| {
+      *index < limit || row_attention(conversation, notifications).is_unread
+    });
     hidden_count = cut.len();
     keep.into_iter().map(|(_, conversation)| conversation).collect()
   } else {
@@ -364,6 +367,8 @@ pub struct ListOptions<'a> {
   /// Grouped by space (#1345): the spaces in the order of their groups. `None` keeps direct
   /// messages and channels together.
   pub maybe_space_order: Option<&'a [SpaceId]>,
+  /// The user's notification choices: what is unread follows them ([`row_attention`]).
+  pub notifications: &'a NotificationPrefs,
 }
 
 /// The one list of the list layout (#1151), for direct messages and the channels of all spaces: the
@@ -379,7 +384,13 @@ pub fn build_list(
   conversations: Vec<(Conversation, Option<TimestampMs>)>,
   options: &ListOptions,
 ) -> DirectList {
-  let list = matching_in_order(conversations, options.sort, options.filter, options.chip);
+  let list = matching_in_order(
+    conversations,
+    options.sort,
+    options.filter,
+    options.chip,
+    options.notifications,
+  );
   let total = list.len();
   let mut kinds = vec![
     DirectSectionKind::Notes,
@@ -404,8 +415,8 @@ pub fn build_list(
     }
   }
   for conversation in list {
-    let is_waiting =
-      HomeFilter::Unread.matches(&conversation) || options.maybe_held_open == Some(conversation.id);
+    let is_waiting = HomeFilter::Unread.matches(&conversation, options.notifications)
+      || options.maybe_held_open == Some(conversation.id);
     let kind = if conversation.is_notes_to_self {
       DirectSectionKind::Notes
     } else if conversation.has_only_deactivated_others {
@@ -456,6 +467,7 @@ fn matching_in_order(
   sort: DmSort,
   filter: &str,
   chip: HomeFilter,
+  notifications: &NotificationPrefs,
 ) -> Vec<Conversation> {
   let needle = filter.trim().to_lowercase();
   let mut seen = HashSet::new();
@@ -463,7 +475,7 @@ fn matching_in_order(
     .into_iter()
     // Each conversation is one row, however often a caller hands it over (issue #643).
     .filter(|(conversation, _)| seen.insert(conversation.id))
-    .filter(|(conversation, _)| chip.matches(conversation))
+    .filter(|(conversation, _)| chip.matches(conversation, notifications))
     .filter(|(conversation, _)| needle.is_empty() || conversation.name.to_lowercase().contains(&needle))
     .collect();
   sort_conversations(list, sort)
@@ -486,33 +498,6 @@ pub fn sort_conversations(
   list.into_iter().map(|(conversation, _)| conversation).collect()
 }
 
-/// What a space's rail entry counts for its conversations (#955): the sum of the red numbers their
-/// sidebar rows show ([`row_badge`]), so a muted conversation adds only its mentions. The mentions
-/// are counted apart for the accessible name.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct RailBadge {
-  pub count: u32,
-  pub mention_count: u32,
-}
-
-impl RailBadge {
-  pub fn of(conversations: &[Conversation]) -> Self {
-    conversations.iter().fold(Self::default(), |sum, conversation| {
-      let red = row_badge(
-        conversation.unread_count,
-        conversation.mention_count,
-        conversation.is_muted,
-      )
-      .filter(|badge| badge.tone == RowBadgeTone::Red)
-      .map_or(0, |badge| badge.count);
-      Self {
-        count: sum.count.saturating_add(red),
-        mention_count: sum.mention_count.saturating_add(conversation.mention_count),
-      }
-    })
-  }
-}
-
 /// Whether an unread activity item is addressed to the user: a mention, or anything in a direct or
 /// group conversation. `is_direct` tells whether a conversation is one.
 pub fn has_urgent_activity(items: &[ActivityItem], is_direct: impl Fn(ConversationId) -> bool) -> bool {
@@ -522,61 +507,32 @@ pub fn has_urgent_activity(items: &[ActivityItem], is_direct: impl Fn(Conversati
     .any(|item| item.kind == ActivityKind::Mention || is_direct(item.conversation))
 }
 
-/// The rail's and the bottom bar's count: mentions everywhere plus unread direct and group
-/// messages, as people know it from other chat apps. Muted conversations count only mentions. The
-/// app's badge follows the notification settings instead ([`app_badge_count`]).
-pub fn badge_count(conversations: &[Conversation]) -> u32 {
-  conversations
-    .iter()
-    // No list row to clear it from.
-    .filter(|conversation| !conversation.is_archived)
-    .map(|conversation| {
-      let is_direct = matches!(
-        conversation.kind,
-        ConversationKind::Direct | ConversationKind::Group
-      );
-      if is_direct && !conversation.is_muted {
-        conversation.unread_count.max(conversation.mention_count)
-      } else {
-        conversation.mention_count
-      }
-    })
-    .sum()
+/// What a conversation's row shows by the core's one rule (docs/unread-model.md §4.5): the merged
+/// mute, the integration rule, the number, the tone and whether it is unread.
+pub fn row_attention(conversation: &Conversation, notifications: &NotificationPrefs) -> RowAttention {
+  RowAttention::of(&attention_input(conversation, notifications))
 }
 
-/// The number on the app's badge (dock, taskbar, tray, the browser tab's dot): what the user's
-/// notification settings let through, as the desktop notifications decide it (#1995). A
-/// conversation at "all messages" counts every unread message; DMs and group DMs always do (they
-/// notify at "mentions" too); anything else counts its mentions. Muted conversations count only
-/// mentions, and integration channels too, which notify only for mentions (`notifier::decide`).
-pub fn app_badge_count(conversations: &[Conversation], prefs: &NotificationPrefs) -> u32 {
-  conversations
-    .iter()
-    // No list row to clear it from.
-    .filter(|conversation| !conversation.is_archived)
-    .map(|conversation| {
-      if counts_every_unread(conversation, prefs) {
-        conversation.unread_count.max(conversation.mention_count)
-      } else {
-        conversation.mention_count
-      }
-    })
-    .sum()
-}
-
-/// Whether every unread message of `conversation` counts on the app's badge, not only mentions.
-fn counts_every_unread(conversation: &Conversation, prefs: &NotificationPrefs) -> bool {
-  let id = conversation.id.to_string();
-  let maybe_space = conversation.maybe_space.map(|space| space.to_string());
-  if conversation.is_muted || prefs.is_muted_in(&id, maybe_space.as_deref()) {
-    return false;
-  }
-  match conversation.kind {
-    ConversationKind::Direct | ConversationKind::Group => true,
-    ConversationKind::Integration => false,
-    ConversationKind::Public | ConversationKind::Private => {
-      prefs.effective_level_in(&id, maybe_space.as_deref()) == NotifyLevel::All
+/// What the core's attention rule reads of `conversation`: its counts, the server's mute and the
+/// choices of the user's preferences, which may be ahead of the server's (a mute just set).
+pub fn attention_input(conversation: &Conversation, notifications: &NotificationPrefs) -> AttentionInput {
+  let maybe_space = conversation.maybe_space;
+  AttentionInput {
+    id: conversation.id,
+    maybe_space,
+    kind: match conversation.kind {
+      ConversationKind::Direct | ConversationKind::Group => AttentionKind::Direct,
+      ConversationKind::Integration => AttentionKind::Integration,
+      ConversationKind::Public | ConversationKind::Private => AttentionKind::Channel,
     },
+    unread: conversation.unread_count,
+    mentions: conversation.mention_count,
+    is_archived: conversation.is_archived,
+    is_muted_by_server: conversation.is_muted,
+    own: notifications.conversation_choice(&conversation.id.to_string()),
+    space: maybe_space
+      .map(|space| notifications.space_choice(&space.to_string()))
+      .unwrap_or_default(),
   }
 }
 
@@ -663,8 +619,16 @@ pub fn build_grouped(
 
 #[cfg(test)]
 mod tests {
+  use std::sync::LazyLock;
+
+  use teamcraft_core::attention::{AttentionLedger, ListAttention, SpaceAttention};
+
   use super::*;
   use crate::model::UserId;
+  use crate::prefs::NotifyLevel;
+
+  /// The default notification choices, for the builders.
+  static NOTIFY: LazyLock<NotificationPrefs> = LazyLock::new(NotificationPrefs::default);
 
   #[test]
   fn badge_counts_mentions_and_unread_direct_messages() {
@@ -883,7 +847,7 @@ mod tests {
       ];
       let held = SidebarOptions {
         maybe_held_open: Some(id_from_raw::<ConversationId>(1)),
-        ..SidebarOptions::plain(true)
+        ..SidebarOptions::plain(true, &NOTIFY)
       };
 
       let sections = build_sections(&list, &held);
@@ -904,7 +868,7 @@ mod tests {
       ];
       let held = SidebarOptions {
         maybe_held_open: Some(id_from_raw::<ConversationId>(1)),
-        ..SidebarOptions::plain(false)
+        ..SidebarOptions::plain(false, &NOTIFY)
       };
 
       let sections = build_sections(&list, &held);
@@ -931,7 +895,7 @@ mod tests {
       direct(3, 2, None).0,
       conversation(4, SidebarCategory::Integrations, 0, false),
     ];
-    let sections = build_sections(&list, &SidebarOptions::plain(true));
+    let sections = build_sections(&list, &SidebarOptions::plain(true, &NOTIFY));
     let kinds: Vec<SectionKind> = sections.iter().map(|section| section.kind).collect();
     assert_eq!(
       kinds,
@@ -961,7 +925,7 @@ mod tests {
     let list = vec![direct(7, 4, None).0, starred, direct(6, 0, None).0];
     let options = SidebarOptions {
       sort: SidebarSort::Alphabetical,
-      ..SidebarOptions::plain(true)
+      ..SidebarOptions::plain(true, &NOTIFY)
     };
     let sections = build_sections(&list, &options);
     assert_eq!(sections.len(), 1);
@@ -983,6 +947,7 @@ mod tests {
       sort: SidebarSort::Alphabetical,
       maybe_held_open: None,
       lists_archived: false,
+      notifications: &NOTIFY,
     };
     let names: Vec<String> = build_sections(&list, &options)[0]
       .conversations
@@ -1040,7 +1005,7 @@ mod tests {
       };
       let options = SidebarOptions {
         sort: SidebarSort::Alphabetical,
-        ..SidebarOptions::plain(false)
+        ..SidebarOptions::plain(false, &NOTIFY)
       };
       let order = |sort| FavoritesOrder { sort, recency: &at };
       let sections = build_sections_by(&list, &options, &order(DmSort::Recent));
@@ -1053,7 +1018,7 @@ mod tests {
     #[test]
     fn the_default_is_the_order_the_list_came_in() {
       let list = vec![favorite(2, "bob"), favorite(1, "amy")];
-      let sections = build_sections(&list, &SidebarOptions::plain(false));
+      let sections = build_sections(&list, &SidebarOptions::plain(false, &NOTIFY));
       assert_eq!(favorites_of(&sections), [2, 1]);
     }
 
@@ -1065,7 +1030,7 @@ mod tests {
         sort: DmSort::Recent,
         recency: &at,
       };
-      let grouped = build_grouped(&[], &list, &SidebarOptions::plain(false), &favorites);
+      let grouped = build_grouped(&[], &list, &SidebarOptions::plain(false, &NOTIFY), &favorites);
       assert_eq!(favorites_of(&grouped.top), [2, 1]);
     }
 
@@ -1114,14 +1079,14 @@ mod tests {
     #[test]
     fn they_leave_the_lists_unless_they_are_open() {
       let all = [archived(1)];
-      assert!(build_sections(&all, &SidebarOptions::plain(true)).is_empty());
+      assert!(build_sections(&all, &SidebarOptions::plain(true, &NOTIFY)).is_empty());
       assert!(
         !is_listed_in_chats(&all[0]),
         "not under Chats either, even when starred"
       );
       let open = SidebarOptions {
         maybe_held_open: Some(all[0].id),
-        ..SidebarOptions::plain(true)
+        ..SidebarOptions::plain(true, &NOTIFY)
       };
       assert_eq!(
         build_sections(&all, &open).len(),
@@ -1135,7 +1100,7 @@ mod tests {
       let all = [archived(1)];
       let guest = SidebarOptions {
         lists_archived: true,
-        ..SidebarOptions::plain(true)
+        ..SidebarOptions::plain(true, &NOTIFY)
       };
       let sections = build_sections(&all, &guest);
       assert_eq!(sections.len(), 1);
@@ -1160,7 +1125,7 @@ mod tests {
     }
 
     fn listed(entries: Vec<(Conversation, Option<TimestampMs>)>) -> DirectList {
-      build_direct(entries, DmSort::Recent, 0, "", HomeFilter::All)
+      build_direct(entries, DmSort::Recent, 0, "", HomeFilter::All, &NOTIFY)
     }
 
     fn ids(list: &DirectList, kind: DirectSectionKind) -> Vec<u64> {
@@ -1215,7 +1180,7 @@ mod tests {
         })
         .collect();
       assert_eq!(badge_count(&direct), 0);
-      assert_eq!(RailBadge::of(&[channel]).count, 4);
+      assert_eq!(rail_badge(&[channel]).count, 4);
     }
 
     #[test]
@@ -1223,7 +1188,7 @@ mod tests {
       let mut channel = starred(2, 7);
       channel.unread_count = 1;
       let entries = vec![(channel, None)];
-      let with = |chip| build_direct(entries.clone(), DmSort::Recent, 0, "", chip);
+      let with = |chip| build_direct(entries.clone(), DmSort::Recent, 0, "", chip, &NOTIFY);
       assert!(with(HomeFilter::People).sections.is_empty());
       assert!(with(HomeFilter::Groups).sections.is_empty());
       assert_eq!(
@@ -1236,7 +1201,14 @@ mod tests {
     fn the_text_filter_finds_a_starred_channel_by_name() {
       let mut channel = starred(2, 7);
       channel.name = "Launch".into();
-      let list = build_direct(vec![(channel, None)], DmSort::Recent, 0, "laun", HomeFilter::All);
+      let list = build_direct(
+        vec![(channel, None)],
+        DmSort::Recent,
+        0,
+        "laun",
+        HomeFilter::All,
+        &NOTIFY,
+      );
       assert_eq!(ids(&list, DirectSectionKind::Favorites), vec![2]);
     }
   }
@@ -1260,6 +1232,7 @@ mod tests {
         chip: HomeFilter::All,
         max_rows: 0,
         maybe_space_order: None,
+        notifications: &NOTIFY,
       }
     }
 
@@ -1640,7 +1613,7 @@ mod tests {
       notes.0.is_notes_to_self = true;
       let mut conversations = sample();
       conversations.push(notes);
-      let list = build_direct(conversations, DmSort::Recent, 0, "", HomeFilter::All);
+      let list = build_direct(conversations, DmSort::Recent, 0, "", HomeFilter::All, &NOTIFY);
       assert_eq!(list.sections[0].kind, DirectSectionKind::Notes);
       assert_eq!(names(&list)[0], ["Zoe"]);
     }
@@ -1656,7 +1629,7 @@ mod tests {
       orphan.0.member_ids = vec![me()];
       let mut conversations = sample();
       conversations.extend([notes, orphan]);
-      let list = build_direct(conversations, DmSort::Recent, 0, "", HomeFilter::All);
+      let list = build_direct(conversations, DmSort::Recent, 0, "", HomeFilter::All, &NOTIFY);
       assert_eq!(names(&list)[0], ["Zoe"]);
       assert!(names(&list)[1].contains(&"Former colleague"));
     }
@@ -1670,7 +1643,7 @@ mod tests {
       old.0.has_only_deactivated_others = true;
       let mut conversations = sample();
       conversations.push(old);
-      let list = build_direct(conversations, DmSort::Recent, 1, "", HomeFilter::All);
+      let list = build_direct(conversations, DmSort::Recent, 1, "", HomeFilter::All, &NOTIFY);
       let last = list.sections.last().expect("sections");
       assert_eq!(last.kind, DirectSectionKind::Deactivated);
       assert_eq!(names(&list).last().expect("names"), &["Amy (old)"]);
@@ -1682,7 +1655,14 @@ mod tests {
           .all(|c| !c.has_only_deactivated_others)
       }));
       // Searching still finds it, so its history stays reachable.
-      let found = build_direct(sample_with_old(), DmSort::Recent, 0, "old", HomeFilter::All);
+      let found = build_direct(
+        sample_with_old(),
+        DmSort::Recent,
+        0,
+        "old",
+        HomeFilter::All,
+        &NOTIFY,
+      );
       assert_eq!(names(&found), [vec!["Amy (old)"]]);
     }
 
@@ -1692,7 +1672,7 @@ mod tests {
       notes.0.is_notes_to_self = true;
       let mut conversations = sample();
       conversations.extend([notes.clone(), notes]);
-      let list = build_direct(conversations, DmSort::Recent, 0, "", HomeFilter::All);
+      let list = build_direct(conversations, DmSort::Recent, 0, "", HomeFilter::All, &NOTIFY);
       assert_eq!(list.sections[0].conversations.len(), 1);
       let rows: Vec<_> = list
         .sections
@@ -1705,7 +1685,7 @@ mod tests {
 
     #[test]
     fn newest_first_without_channels() {
-      let list = build_direct(sample(), DmSort::Recent, 0, "", HomeFilter::All);
+      let list = build_direct(sample(), DmSort::Recent, 0, "", HomeFilter::All, &NOTIFY);
       assert_eq!(names(&list), [vec!["zed", "Amy, bob", "Amy", "bob"]]);
       assert_eq!(list.hidden_count, 0);
     }
@@ -1714,7 +1694,14 @@ mod tests {
     fn alphabetical_with_favorites_first() {
       let mut conversations = sample();
       conversations[1].0.is_favorite = true;
-      let list = build_direct(conversations, DmSort::Alphabetical, 0, "", HomeFilter::All);
+      let list = build_direct(
+        conversations,
+        DmSort::Alphabetical,
+        0,
+        "",
+        HomeFilter::All,
+        &NOTIFY,
+      );
       assert_eq!(names(&list), [vec!["zed"], vec!["Amy", "Amy, bob", "bob"]]);
       assert_eq!(list.sections[0].kind, DirectSectionKind::Favorites);
     }
@@ -1723,7 +1710,7 @@ mod tests {
     fn the_limit_keeps_unread_ones() {
       let mut conversations = sample();
       conversations[2].0.unread_count = 1;
-      let list = build_direct(conversations, DmSort::Recent, 1, "", HomeFilter::All);
+      let list = build_direct(conversations, DmSort::Recent, 1, "", HomeFilter::All, &NOTIFY);
       assert_eq!(names(&list), [vec!["zed", "bob"]]);
       assert_eq!(list.hidden_count, 2);
     }
@@ -1734,25 +1721,39 @@ mod tests {
       conversations[2].0.unread_count = 1;
       conversations[0].0.unread_count = 3;
       conversations[0].0.is_muted = true;
-      let unread = build_direct(conversations.clone(), DmSort::Recent, 1, "", HomeFilter::Unread);
+      let unread = build_direct(
+        conversations.clone(),
+        DmSort::Recent,
+        1,
+        "",
+        HomeFilter::Unread,
+        &NOTIFY,
+      );
       assert_eq!(
         names(&unread),
         [vec!["bob"]],
         "muted without a mention isn't unread; no limit"
       );
-      let people = build_direct(conversations.clone(), DmSort::Recent, 0, "", HomeFilter::People);
+      let people = build_direct(
+        conversations.clone(),
+        DmSort::Recent,
+        0,
+        "",
+        HomeFilter::People,
+        &NOTIFY,
+      );
       assert_eq!(names(&people), [vec!["zed", "Amy", "bob"]]);
-      let groups = build_direct(conversations, DmSort::Recent, 0, "", HomeFilter::Groups);
+      let groups = build_direct(conversations, DmSort::Recent, 0, "", HomeFilter::Groups, &NOTIFY);
       assert_eq!(names(&groups), [vec!["Amy, bob"]]);
     }
 
     #[test]
     fn filtering_ignores_case_and_the_limit() {
-      let list = build_direct(sample(), DmSort::Recent, 1, " AMY ", HomeFilter::All);
+      let list = build_direct(sample(), DmSort::Recent, 1, " AMY ", HomeFilter::All, &NOTIFY);
       assert_eq!(names(&list), [vec!["Amy, bob", "Amy"]]);
       assert_eq!(list.hidden_count, 0);
       assert!(
-        build_direct(sample(), DmSort::Recent, 0, "nobody", HomeFilter::All)
+        build_direct(sample(), DmSort::Recent, 0, "nobody", HomeFilter::All, &NOTIFY)
           .sections
           .is_empty()
       );
@@ -1766,25 +1767,28 @@ mod tests {
     let general = conversation(2, SidebarCategory::Channels, 3, false);
     let read = conversation(3, SidebarCategory::Channels, 0, false);
     assert_eq!(
-      RailBadge::of(&[engineering, general, read]),
-      RailBadge {
+      rail_badge(&[engineering, general, read]),
+      SpaceAttention {
         count: 15,
         mention_count: 2
       }
     );
-    assert_eq!(RailBadge::of(&[]), RailBadge::default());
+    assert_eq!(rail_badge(&[]), SpaceAttention::default());
   }
 
   #[test]
   fn a_space_badge_counts_only_the_mentions_of_muted_conversations() {
     let mut muted = conversation(1, SidebarCategory::Channels, 40, false);
     muted.is_muted = true;
-    assert_eq!(RailBadge::of(std::slice::from_ref(&muted)), RailBadge::default());
+    assert_eq!(
+      rail_badge(std::slice::from_ref(&muted)),
+      SpaceAttention::default()
+    );
     muted.mention_count = 1;
     let unread = conversation(2, SidebarCategory::Channels, 2, false);
     assert_eq!(
-      RailBadge::of(&[muted, unread]),
-      RailBadge {
+      rail_badge(&[muted, unread]),
+      SpaceAttention {
         count: 3,
         mention_count: 1
       }
@@ -1795,14 +1799,14 @@ mod tests {
   fn a_mention_counts_although_the_unread_count_lags_behind() {
     let mut lagging = conversation(1, SidebarCategory::Channels, 0, false);
     lagging.mention_count = 2;
-    assert_eq!(RailBadge::of(&[lagging]).count, 2);
+    assert_eq!(rail_badge(&[lagging]).count, 2);
   }
 
   #[test]
   fn a_space_badge_saturates_instead_of_overflowing() {
     let huge = conversation(1, SidebarCategory::Channels, u32::MAX, false);
     let more = conversation(2, SidebarCategory::Channels, 5, false);
-    assert_eq!(RailBadge::of(&[huge, more]).count, u32::MAX);
+    assert_eq!(rail_badge(&[huge, more]).count, u32::MAX);
   }
 
   #[test]
@@ -1827,7 +1831,7 @@ mod tests {
     let grouped = build_grouped(
       &spaces,
       &list,
-      &SidebarOptions::plain(true),
+      &SidebarOptions::plain(true, &NOTIFY),
       &FavoritesOrder::default(),
     );
 
@@ -1846,7 +1850,7 @@ mod tests {
   fn unreads_group_can_be_disabled() {
     let list = vec![conversation(1, SidebarCategory::Channels, 3, false)];
     assert_eq!(
-      build_sections(&list, &SidebarOptions::plain(false))[0].kind,
+      build_sections(&list, &SidebarOptions::plain(false, &NOTIFY))[0].kind,
       SectionKind::Channels
     );
   }
@@ -1887,5 +1891,39 @@ mod tests {
       has_only_deactivated_others: false,
       maybe_image_version: None,
     }
+  }
+
+  /// The app badge of `list` by the core's ledger, as the UI keeps it (docs/unread-model.md §4.5).
+  fn app_badge_count(list: &[Conversation], prefs: &NotificationPrefs) -> u32 {
+    let mut ledger = AttentionLedger::new(prefs.attention_policy());
+    for conversation in list {
+      ledger.update(attention_input(conversation, prefs));
+    }
+    ledger.totals().app_badge
+  }
+
+  /// Chats' rule over `list`: mentions plus unread DMs that aren't muted.
+  fn badge_count(list: &[Conversation]) -> u32 {
+    let inputs: Vec<_> = list
+      .iter()
+      .map(|conversation| attention_input(conversation, &NOTIFY))
+      .collect();
+    ListAttention::of(&inputs, &NOTIFY.attention_policy()).loud
+  }
+
+  /// A space's rail entry with `list` as its channels.
+  fn rail_badge(list: &[Conversation]) -> SpaceAttention {
+    let space = id_from_raw::<SpaceId>(99);
+    let mut ledger = AttentionLedger::new(NOTIFY.attention_policy());
+    for conversation in list {
+      ledger.update(attention_input(
+        &Conversation {
+          maybe_space: Some(space),
+          ..conversation.clone()
+        },
+        &NOTIFY,
+      ));
+    }
+    ledger.totals().space(space)
   }
 }

@@ -112,14 +112,21 @@ gateway) still polls, every 5 minutes while the page is visible.
 
 ### Where the counts show
 
-DMs and group DMs live outside spaces (their `space_id` is null), so no space counts them:
+DMs and group DMs live outside spaces (their `space_id` is null), so no space counts them. One core
+module decides every number below (`teamcraft_core::attention`, docs/unread-model.md §4.5): a row's
+number, tone and "is unread" (`RowAttention::of`), and the totals, kept in memory and updated per
+changed conversation (`AttentionLedger`). Mute is the server's membership merged with the user's
+preferences (a mute just set counts at once); archived conversations count nowhere. The setting
+**Count muted conversations** (Settings › Notifications, synced, default off) counts a muted
+conversation on the totals like any other; off, only its mentions. The apps read the same totals
+(`attention_totals()`, `summaries_since(revision)`) from step 8 of the migration on.
 
 | Place                                | Counts                                                                                     |
 |--------------------------------------|--------------------------------------------------------------------------------------------|
-| Space rail entry of a space          | Unread messages of the space's channels, red, up to "99+"; muted ones count only mentions  |
+| Space rail entry of a space          | Unread messages of the space's channels, red, up to "99+"; muted ones count only mentions, archived ones nothing |
 | Chats (top of the rail)              | Unread messages of all DMs and group DMs plus mentions; muted ones count only mentions     |
 | "Unreads" group of a space's sidebar | That space's channels only                                                                 |
-| App badge (dock, taskbar, tray)      | What the notification settings let through (`app_badge_count`, #1995): every unread message of a conversation at "all messages", unread DMs and group DMs at any level, mentions elsewhere; muted and integration channels only mentions. On macOS also next to the menu bar icon, up to "99+" |
+| App badge (dock, taskbar, tray)      | What the notification settings let through (`AttentionTotals::app_badge`, #1995): every unread message of a conversation at "all messages", unread DMs and group DMs at any level, mentions elsewhere; muted and integration channels only mentions. On macOS also next to the menu bar icon, up to "99+" |
 | Mobile chat list tabs                | "Spaces": mentions (a dot for other unread messages); "Direct messages": as the rail entry |
 | Other accounts (desktop, #214)       | Account menu and the account button: the other accounts' mentions, a dot for other unread  |
 

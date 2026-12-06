@@ -10,6 +10,7 @@
 
 mod app_changes;
 mod app_link;
+mod attention;
 mod beside_engine;
 mod blocking;
 mod bridge;
@@ -1346,6 +1347,19 @@ impl TeamCraft {
   /// teamcraft-client-api: users, spaces, conversations with unread counts, message counts, keys).
   pub async fn snapshot(&self) -> Result<String, TeamCraftError> {
     self.read(|reads| reads.snapshot_json()).await
+  }
+
+  /// The app badge, Chats and each space's rail entry by the one rule of desktop and web
+  /// (docs/unread-model.md §4.5), in messages. Kept per changed conversation: no pass over every
+  /// conversation besides the first read.
+  pub async fn attention_totals(&self) -> Result<attention::AttentionTotals, TeamCraftError> {
+    self.read(|reads| reads.attention_totals()).await
+  }
+
+  /// What the rows of the conversations whose attention changed after `revision` show (0: every
+  /// row), and the revision to ask from next.
+  pub async fn summaries_since(&self, revision: u64) -> Result<attention::AttentionRows, TeamCraftError> {
+    self.read(move |reads| reads.attention_since(revision)).await
   }
 
   /// `len` messages of a conversation's feed from `start` on, oldest first, as JSON

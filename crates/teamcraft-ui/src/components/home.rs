@@ -28,7 +28,9 @@ use crate::i18n::use_i18n;
 use crate::model::{Conversation, ConversationKind, Space, SpaceId, User, UserId};
 use crate::prefs::{DmSort, ListGrouping};
 use crate::reactive::{items_by_key, keyed_item};
-use crate::sections::{DirectList, DirectSectionKind, HomeFilter, ListOptions, build_direct, build_list};
+use crate::sections::{
+  DirectList, DirectSectionKind, HomeFilter, ListOptions, RowBadgeTone, build_direct, build_list,
+};
 use crate::state::{MainView, Overlay, use_app_state};
 
 /// Display limits offered for the list ("0" shows all).
@@ -60,22 +62,33 @@ pub fn HomeSidebar(#[prop(optional)] is_list: bool) -> impl IntoView {
       .with(|prefs| (prefs.sidebar.dm_sort, prefs.sidebar.dm_limit as usize));
     if is_list {
       let maybe_space_order = state.list_space_order();
-      let options = ListOptions {
-        sort,
-        show_unreads_group: state
-          .settings
-          .prefs
-          .with(|prefs| prefs.sidebar.shows_unreads_section),
-        maybe_held_open: state.held_unread.get(),
-        filter: &query.get(),
-        chip: chip.get(),
-        max_rows: list_pages.get() * LIST_PAGE_ROWS,
-        maybe_space_order: maybe_space_order.as_deref(),
-      };
-      return build_list(state.list_entries(), &options);
+      let entries = state.list_entries();
+      return state.settings.prefs.with(|prefs| {
+        let options = ListOptions {
+          sort,
+          show_unreads_group: prefs.sidebar.shows_unreads_section,
+          maybe_held_open: state.held_unread.get(),
+          filter: &query.get(),
+          chip: chip.get(),
+          max_rows: list_pages.get() * LIST_PAGE_ROWS,
+          maybe_space_order: maybe_space_order.as_deref(),
+          notifications: &prefs.notifications,
+        };
+        build_list(entries, &options)
+      });
     }
     let limit = if show_all.get() { 0 } else { limit };
-    build_direct(state.chats_entries(), sort, limit, &query.get(), chip.get())
+    let entries = state.chats_entries();
+    state.settings.prefs.with(|prefs| {
+      build_direct(
+        entries,
+        sort,
+        limit,
+        &query.get(),
+        chip.get(),
+        &prefs.notifications,
+      )
+    })
   });
   // Notes to self are there from the start; they alone don't make the list less empty.
   let has_others = Memo::new(move |_| {
@@ -508,18 +521,17 @@ fn DirectItem(#[prop(into)] conversation: Signal<Conversation>) -> impl IntoView
   let (id, kind, is_notes, member_ids) =
     conversation.with_untracked(|conv| (conv.id, conv.kind, conv.is_notes_to_self, conv.member_ids.clone()));
   let is_current = move || state.view.get() == MainView::Conversation(id);
-  let is_muted = Memo::new(move |_| conversation.with(|conv| conv.is_muted));
-  let is_unread = Memo::new(move |_| conversation.with(|conv| conv.unread_count > 0 && !conv.is_muted));
+  let attention = Memo::new(move |_| conversation.with(|conv| state.row_attention(conv)));
+  let is_muted = Memo::new(move |_| attention.get().is_muted);
+  let is_unread = Memo::new(move |_| attention.get().is_unread);
   let has_draft = draft_marker(conversation, id);
-  // DMs are addressed to the user, so every unread message counts (muted ones only mentions).
+  // The row's red number: every unread message of a DM, a muted one's mentions only.
   let count = Memo::new(move |_| {
-    conversation.with(|conv| {
-      if conv.is_muted {
-        conv.mention_count
-      } else {
-        conv.unread_count.max(conv.mention_count)
-      }
-    })
+    attention
+      .get()
+      .maybe_badge
+      .filter(|badge| badge.tone == RowBadgeTone::Red)
+      .map_or(0, |badge| badge.count)
   });
   let me = state.me().id;
   let maybe_other = (kind == ConversationKind::Direct)

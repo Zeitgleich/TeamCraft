@@ -77,6 +77,9 @@ pub struct LiveState {
   /// Counts and threads come from the core's snapshot, not from REST.
   is_core_fed: bool,
   unread: HashMap<ConversationId, (u32, u32)>,
+  /// Moves whenever `unread` or `is_loaded` does: the counts laid over every conversation's entry
+  /// changed ([`LiveServer::counts_revision`]).
+  counts_revision: u64,
   threads: Vec<ThreadWire>,
   presence: HashMap<UserId, UserPresence>,
   receipts: HashMap<ConversationId, Vec<(UserId, MessageId)>>,
@@ -408,8 +411,17 @@ impl LiveServer {
 
   /// Marks the conversation read in the local counts right away; the server confirms on refresh.
   pub fn clear_unread(&self, conversation: ConversationId) {
-    self.state.borrow_mut().unread.insert(conversation, (0, 0));
+    {
+      let mut state = self.state.borrow_mut();
+      state.unread.insert(conversation, (0, 0));
+      state.counts_revision += 1;
+    }
     self.changed();
+  }
+
+  /// Moves whenever the server's counts laid over the conversations' entries change.
+  pub fn counts_revision(&self) -> u64 {
+    self.state.borrow().counts_revision
   }
 
   /// Reports how far the thread was read; the server resets the thread's unread counters.
@@ -543,10 +555,14 @@ impl LiveState {
     let mut is_changed = false;
     if fetched.is_rest && !self.is_loaded {
       self.is_loaded = true;
+      self.counts_revision += 1;
       is_changed = true;
     }
-    if let Some(unread) = fetched.maybe_unread {
-      is_changed |= replace_if_changed(&mut self.unread, unread);
+    if let Some(unread) = fetched.maybe_unread
+      && replace_if_changed(&mut self.unread, unread)
+    {
+      self.counts_revision += 1;
+      is_changed = true;
     }
     if let Some(threads) = fetched.maybe_threads {
       is_changed |= replace_if_changed(&mut self.threads, threads);
@@ -576,8 +592,12 @@ impl LiveState {
     let maybe_last_marks = self.maybe_last_marks.replace(live.marks);
     self.is_core_fed = true;
     if let Some(unread) = &live.maybe_unread {
+      let unread = unread_map(unread);
+      if !self.is_loaded || self.unread != unread {
+        self.counts_revision += 1;
+      }
       self.is_loaded = true;
-      self.unread = unread_map(unread);
+      self.unread = unread;
     }
     self.threads = live.threads;
     // The core announces everyone it knows after each connection; a reader that fell behind the

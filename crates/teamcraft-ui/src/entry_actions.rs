@@ -50,10 +50,7 @@ impl ConversationMenu {
   pub fn of(state: AppState, conversation: ConversationId, maybe_origin: Option<&str>) -> Option<Self> {
     let found = state.read(|backend| backend.conversation(conversation))?;
     let roles = state.read(|backend| backend.channel_roles(conversation));
-    let is_muted = state
-      .with_mutes(vec![found.clone()])
-      .first()
-      .is_some_and(|conversation| conversation.is_muted);
+    let is_muted = state.row_attention(&found).is_muted;
     Some(Self {
       has_unread: found.unread_count > 0 || found.mention_count > 0,
       is_muted,

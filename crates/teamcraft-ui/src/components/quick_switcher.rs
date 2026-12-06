@@ -533,7 +533,7 @@ fn SwitcherRow(item: SwitcherItem, index: usize, selected: RwSignal<usize>) -> i
         view! { <Icon name=icon /> }.into_any(),
         conversation.name.clone(),
         context,
-        conversation.unread_count > 0,
+        state.row_attention(conversation).is_unread,
       )
     },
     SwitcherItem::Space(space) => (
