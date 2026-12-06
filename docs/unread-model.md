@@ -578,7 +578,8 @@ Step 9 as built: the server's `thread_update` carries the user's standing in the
 newest reply and the thread read position, or `unfollowed`; `Unknown` for a form a client doesn't
 know). Every follower gets it with each reply (before, only who started following), and the user's
 devices when they follow, unfollow or read; one query counts the thread once and each follower's
-unread replies by an index range (`Database::thread_standings`, index `threads_followed_thread_idx`).
+unread replies by an index range (`Database::thread_standings`, index `threads_followed_thread_idx`),
+for a reply in a task of its own after the reply is stored, so the sender's send doesn't wait on it.
 `GET /threads` lists the read position too. The server learns nothing new: it counted the threads
 and kept the positions before. On the device each followed thread is one record in `Table::Threads`
 (`teamcraft_core::thread_read::FollowedThread`): the server's counts and a `ThreadReadState` (the

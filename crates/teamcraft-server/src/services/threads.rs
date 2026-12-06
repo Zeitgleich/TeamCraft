@@ -12,8 +12,8 @@ use crate::auth::AuthenticatedUser;
 use crate::error::ApiError;
 use crate::state::AppState;
 
-/// Applies the automatic follow rules for a stored reply and tells the devices of every follower
-/// (their counts changed) and of whoever started following their new counts.
+/// Applies the automatic follow rules for a stored reply, then tells the devices of every follower
+/// (their counts changed) and of whoever started following their new counts, in a task of its own.
 pub async fn record_reply(
   state: &AppState,
   root: &StoredMessage,
@@ -32,14 +32,13 @@ pub async fn record_reply(
       follows_mentions_by_default: state.policy.get().threads.auto_follows_mentioned_threads,
     })
     .await?;
-  announce(
-    state,
-    reply.conversation_id,
-    thread,
-    &changed,
-    Announce::WithFollowers,
-  )
-  .await;
+  // Off the reply's path: a thread with many followers must not delay the sender's send. The
+  // order against other updates doesn't matter, clients keep the newest counts.
+  let state = state.clone();
+  let conversation = reply.conversation_id;
+  tokio::spawn(async move {
+    announce(&state, conversation, thread, &changed, Announce::WithFollowers).await;
+  });
   Ok(())
 }
 
