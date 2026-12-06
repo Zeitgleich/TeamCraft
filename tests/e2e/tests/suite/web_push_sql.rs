@@ -1,11 +1,12 @@
-//! Pushes for a member whose store moved to the encrypted SQLite store (store plan S6): the service
+//! Pushes for a member whose store is the encrypted SQLite store (store plans S6 and S7): the service
 //! worker installs without SQLite and reads such a store with its push code with SQLite, a file of
 //! the release it loads only for that account. Through the worker's `push_store_probe`, which picks
 //! and loads the code as a push does and opens the store with it:
 //!
-//! - before the move the sealed records are read, by the plain push code;
-//! - after the move the store's copy is read, the code fetched on demand by a worker that never had
-//!   it, and ready at once once the page asked for it (`push_store_moved`); the times are printed;
+//! - with the core in the page, the copy of the page's IndexedDB mirror is read;
+//! - the core in its worker moves the store from the mirror into its pool on OPFS (one home), and
+//!   the pool's copy is read, the code fetched on demand by a worker that never had it, and ready at
+//!   once once the page asked for it (`push_store_moved`); the times are printed;
 //! - without the code (gone from the server) it doesn't load, and a push takes the generic
 //!   notification (headless Chrome grants no notifications to show it here).
 
@@ -28,7 +29,7 @@ const PUSH_SQL_WASM: &str = "teamcraft-push-sql_bg.wasm";
 const WAIT: Duration = Duration::from_secs(60);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn pushes_read_the_store_where_it_is() {
+async fn pushes_read_the_store_where_it_lives() {
   let Some(built) = web_dir() else {
     let is_required = std::env::var("E2E_REQUIRED").is_ok_and(|value| value == "1");
     assert!(!is_required, "no web build: run tests/e2e/web/build.sh");
@@ -55,22 +56,25 @@ async fn pushes_read_the_store_where_it_is() {
   let web_ref = &web;
   browser
     .screenshot_on_failure("push-sql", |page| async move {
-      // Before the move: the core in the page, the sealed records.
+      // The core in the page: the store in the page's IndexedDB mirror.
       sign_in_and_unlock_with(&page, WEB_ORIGIN, "carol", CoreAt::Page).await;
-      let before = probe(&page).await;
+      let in_page = probe(&page).await;
       assert_eq!(
-        (before.kind.as_str(), before.ready),
-        ("sealed", true),
-        "{before:?}"
+        (in_page.kind.as_str(), in_page.ready),
+        ("sql", true),
+        "{in_page:?}"
       );
+      assert!(has_page_store(&page).await, "the mirror holds the store");
 
-      // The core in its worker: the store moves to SQLite on its start.
+      // The core in its worker: the store moves from the mirror into the pool on its start, and the
+      // app opens on it without setting the device up again.
       page
         .evaluate("localStorage.setItem('teamcraft.coreWorker', '1'); location.reload()")
         .await
         .unwrap();
       wait_for_text(&page, "Activity").await;
       wait_until_moved(&page).await;
+      assert!(!has_page_store(&page).await, "the mirror was emptied");
 
       // A worker that never had the push code with SQLite fetches it within the push.
       stop_service_workers(&page).await;
@@ -182,6 +186,30 @@ async fn wait_until_moved(page: &Page) {
     );
     tokio::time::sleep(Duration::from_millis(200)).await;
   }
+}
+
+/// Whether the page's IndexedDB mirror of a store holds pages (`sql_mirror`).
+async fn has_page_store(page: &Page) -> bool {
+  let script = "(async () => {
+    const mirrors = (await indexedDB.databases()).filter((database) =>
+      database.name.startsWith('teamcraft-sql-page-'));
+    for (const mirror of mirrors) {
+      const db = await new Promise((resolve, reject) => {
+        const open = indexedDB.open(mirror.name);
+        open.onerror = () => reject(open.error);
+        open.onsuccess = () => resolve(open.result);
+      });
+      const count = await new Promise((resolve, reject) => {
+        const request = db.transaction('blocks').objectStore('blocks').count();
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => resolve(request.result);
+      });
+      db.close();
+      if (count > 0) return true;
+    }
+    return false;
+  })()";
+  page.evaluate(script).await.unwrap().into_value().unwrap()
 }
 
 /// Ends every service worker: the next message starts a fresh one, which has no code loaded.

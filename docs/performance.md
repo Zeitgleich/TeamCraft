@@ -3861,21 +3861,48 @@ in the VFS (upstream or a vendored copy) is the follow-up; per message it is abo
 The move from the sealed records on the first start (`bench_move_large_workspace`, 30,000 messages):
 from the record log 1.4 / 1.8 s, from IndexedDB 3.2 / 1.8 s.
 
-**Page members.** Members whose core runs in the page stay on the sealed IndexedDB store; since S7
-the page path has its durable flush (below). The page path (`relaxed-idb`: the whole database read from IndexedDB at open, held in
-memory) against it, opened in a page that never had the database (`bench_page_members`,
-`tests/web_sqlite_page.rs`, a raw copy of the database opened):
+**Page members (store plan S7, 2026-12-06).** A member whose core runs in the page (the default
+while the worker is opt-in, #2407) runs on the SQL store in the page: the whole database read from
+IndexedDB at the open and held in memory as the mirror's pages, plus SQLite's page cache (2 MiB).
+Opened in a page that never had the database (`bench_page_members`, `tests/web_sqlite_page.rs`, a
+raw copy of the database opened; release builds, AMD Ryzen 9 5900X, Linux, headless Chromium 156 and
+Firefox 160; two runs each, the machine busy with builds beside them):
 
-| Member's store, Chromium / Firefox | Open from IndexedDB | Held in memory |
-|------------------------------------|---------------------|----------------|
-| Page path, 30,000 messages         | 103 / 44 ms         | 15.9 MiB       |
-| Sealed IndexedDB, 30,000 messages  | 404 / 188 ms        | 31.4 MiB       |
-| Page path, 100,000 messages        | 304 / 133 ms        | 52.6 MiB       |
-| Sealed IndexedDB, 100,000 messages | 1,086 / 610 ms      | 84.9 MiB       |
+| Member's store                     | Open from IndexedDB, Chromium | Firefox        | Held in memory | A push's copy, Chromium / Firefox |
+|------------------------------------|-------------------------------|----------------|----------------|-----------------------------------|
+| Page path, 30,000 messages         | 233 · 112 ms                  | 44 · 44 ms     | 15.9 MiB       | 120 / 57 ms                       |
+| Sealed IndexedDB, 30,000 messages  | 989 · 421 ms                  | 221 · 225 ms   | 31.4 MiB       | –                                 |
+| Page path, 100,000 messages        | 317 · 321 ms                  | 143 · 143 ms   | 52.6 MiB       | 342 / 164 ms                      |
+| Sealed IndexedDB, 100,000 messages | 1,419 · 1,169 ms              | 644 · 1,064 ms | 84.9 MiB       | –                                 |
+| Page path, 300,000 messages        | 912 · 939 ms                  | 447 · 480 ms   | 157.4 MiB      | 1,087 / 505 ms                    |
 
-A 100,000-message store opens well under the 1.5 s reload budget on the page path and holds less
-than the sealed store does, so page members can follow on it now that the flush exists, without waiting
-for the worker to become the default (#2407).
+- **Against the budgets** (robustness.md: reload until the channel list ≤ 1.5 s, ≤ 350 MiB above
+  the browser with 300 channels and 100,000 messages): at the budget's size the store's open takes
+  about 0.3 s in Chromium and 0.15 s in Firefox, a quarter of the sealed store's, and holds 53 MiB
+  where the sealed store held 85 MiB. The rest of the reload (the app from the service worker's
+  cache, the first render) is the nightly `perf.rs`'s to measure; it now reports the SQL store's
+  open as `store_read_ms`.
+- **A bigger store** grows linearly: about 0.53 MiB and 3 ms (Chromium) / 1.5 ms (Firefox) of open
+  per 1,000 messages. At 300,000 messages the open is under a second and the database 157 MiB; at
+  about 500,000 the open passes 1.5 s in Chromium and the database alone takes 265 MiB, beyond what
+  the memory budget leaves the app. Nothing evicts on the page path: what bounds it is the
+  instance's retention. Such a member belongs in the worker, whose store is on OPFS and reads pages
+  when asked (the S6 table above: the start doesn't grow with the store): opt-in today, the default
+  once #2407 is fixed, and the move from the page into the worker is built (below).
+- **A push** reads the mirror's pages into the service worker's memory once per push (the pool's
+  copy did the same since S6): 0.3 / 0.2 s at 100,000 messages.
+
+The member's first start after the update moves the sealed IndexedDB store into the page store
+(`bench_page_member_move`): 30,000 messages 2.8 s in Chromium, 2.1 s in Firefox; 100,000 messages
+14.5 s and 8.2 s, behind the "Updating your local data" screen with its progress. It runs on the
+page's thread in batches of 8,192 records with a yield between them: in Chromium 15 long tasks,
+3.8 s of the 14.5 s, the longest 1.3 s (the indexes built again at the end); the rest waits on
+IndexedDB. Once.
+
+A member who turns the worker on moves the page store into OPFS on the worker's first start
+(`bench_move_page_store_to_worker`, `tests/web_store_move.rs`): 100,000 messages in 3.3 s in Chromium,
+1.5 s in Firefox (a byte copy of the encrypted database, flushed and opened before the mirror is
+emptied).
 
 **Guests in the page (store plan S7).** A meeting guest's core runs on the SQL store in the page, on
 the IndexedDB mirror. A guest's store is small (a meeting chat): #2631 measured a guest-sized store
@@ -3929,10 +3956,22 @@ the chunks that load later. The limit:
 
 | Limit                                | Value        | Above it                         |
 |--------------------------------------|--------------|----------------------------------|
-| A guest in a meeting: gzip -9 total  | 7,515,000 B  | fails; warns from 95 % (7.14 MB) |
-| Signed-in first visit: gzip -9 total | 6,650,000 B  | fails; warns from 95 % (6.32 MB) |
+| A guest in a meeting: gzip -9 total  | 8,000,000 B  | fails; warns from 95 % (7.60 MB) |
+| Signed-in first visit: gzip -9 total | 7,000,000 B  | fails; warns from 95 % (6.65 MB) |
 | The call module: gzip -9             | 2,100,000 B  | fails                            |
 | Desktop page's start: uncompressed   | 11,900,000 B | fails                            |
+
+On 2026-12-06 (store plan S7 for members, #2669) a member's core in the page moved to the same store
+in the page. CI's Web size job on the branch merged with main 75dbea4f3, gzip -9 against main: the
+browser core **-14.8 kB** (the sealed store's open left the core every page loads), the `sql_store`
+module **+12.0 kB** (the members' move into the page, the move from the page into the worker, the
+mirror's reader for it and for a push), the signed-in app **+4.7 kB** (the member's store probe,
+which only a member's page asks, in its module rather than the app), the app **-1.4 kB**, the service
+worker 0 (the plain push code doesn't look for the mirror; `sw.js` routes). A guest's meeting
+**7,521,348 B** (main 7,519,456 B, +1.9 kB, all after the lobby), the signed-in first visit
+**6,655,050 B** (main 6,654,613 B, +0.4 kB). Both budgets went to about 5 kB above, rounded up to
+5 kB: 7,530,000 and 6,665,000 B, then, by the user's rule of the same day (budgets move in round
+half-megabyte steps above the measured size), to 8,000,000 and 7,000,000 B.
 
 On 2026-12-06 (store plan S7) a meeting guest's core moved to the encrypted SQLite store in the
 page, and a guest's visit counts the `sql_store` module, which the lobby loads after it shows. CI's
@@ -3941,6 +3980,10 @@ Web size job on the branch (main e8c8f8388, with #2646, and S7): a guest's meeti
 6,631,029 B; +17.6 kB: the page's store code is in the same `sql_store` module a member's worker
 loads). Both budgets went to those numbers, rounded up to 5 kB: 7,515,000 and 6,650,000 B (the user's
 decision: one store on the web for members and guests, a raise accepted).
+Then #2664 (docs/unread-model.md step 11: the sliced snapshot read, in the core every client runs)
+and #2662, both measured on a base without S7, took main to 7,517,993 B and 6,652,989 B, over
+budgets that had left under 1 kB. Both budgets went to 7,525,000 and 6,660,000 B: about 5 kB above
+main, so a change measured on an older base doesn't turn main red at once.
 Local release builds of main and the branch (e2e container, `trunk build --release`), gzip -9 bytes:
 
 | gzip -9                                   | main       | S7         | Delta   |

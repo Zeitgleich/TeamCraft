@@ -525,6 +525,9 @@ impl OpfsSAHPool {
                 .map_err(OpfsSAHError::Write)?;
             }
 
+            // TeamCraft patch: on disk before the caller lets go of the source.
+            FileSystemSyncAccessHandle::flush(sah).map_err(OpfsSAHError::Flush)?;
+
             Ok(())
         })?
     }

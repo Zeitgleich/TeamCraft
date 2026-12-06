@@ -249,8 +249,9 @@ measured by the ignored `bench_open_indexeddb` and `bench_open_opfs` of `tests/w
 run alone (`--test web_opfs -- --include-ignored bench_open_opfs`).
 
 `tests/web_sqlite.rs` is the encrypted SQLite store on OPFS (feature `web-sqlite`, store plan S6 in
-docs/unread-model.md §9), `tests/web_sqlite_page.rs` its page path, and `tests/web_store_move.rs`
-a member's move from the sealed records to it (with `test-hooks`). Their SQLite is C compiled for
+docs/unread-model.md §9), `tests/web_sqlite_page.rs` its page path (a member's default, a guest's
+always), and `tests/web_store_move.rs` a member's move from the sealed records to it and from the
+page's mirror into the worker's pool (with `test-hooks`). Their SQLite is C compiled for
 wasm32, which needs `clang` (the image above and the CI image have it):
 
 ```sh

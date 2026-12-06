@@ -1,5 +1,6 @@
-//! The persistent browser store (e2ee.md §9): encrypted records in IndexedDB, or on OPFS in a
-//! dedicated worker (issue #2266).
+//! The persistent browser store (e2ee.md §9): the encrypted SQLite store on OPFS in the core's
+//! dedicated worker or in the page on an IndexedDB mirror; the sealed records (IndexedDB, or OPFS
+//! in a worker, issue #2266) it moves from.
 
 mod browser_key;
 mod browser_store;
@@ -12,6 +13,7 @@ pub(crate) mod picked;
 mod service_worker;
 #[cfg(feature = "web-sqlite")]
 mod sql_copy;
+mod sql_mirror;
 #[cfg(feature = "web-sqlite")]
 mod sql_store;
 #[cfg(feature = "web-sqlite")]
@@ -31,12 +33,13 @@ pub use service_worker::{OpfsCopy, PushStore, ServiceWorkerRecords, ServiceWorke
 pub use sql_copy::open_encrypted_in_memory_for_tests;
 #[cfg(feature = "web-sqlite")]
 pub use sql_copy::{SqlCopy, open_sql_store_copy};
+pub use sql_mirror::has_page_sql_store;
 #[cfg(all(feature = "web-sqlite", feature = "test-hooks"))]
 pub use sql_store::open_sql_store_without_cipher_shim;
 #[cfg(feature = "web-sqlite")]
 pub use sql_store::{
-  delete_sql_store, delete_sql_store_in_page, flush_sql_store_in_page, open_sql_store,
-  open_sql_store_in_page, release_sql_store_files,
+  delete_sql_store, delete_sql_store_in_page, flush_sql_store_in_page, forget_sql_store_in_page,
+  open_sql_store, open_sql_store_in_page, release_sql_store_files,
 };
 #[cfg(feature = "web-sqlite")]
 pub use store_move::{SqlOpening, SqlPlace, open_moved_sql_store};
@@ -45,4 +48,4 @@ pub use vault::{VaultValue, vault_delete, vault_get, vault_put};
 pub use web_store::SqlWebStore;
 #[cfg(all(feature = "web-sqlite", feature = "test-hooks"))]
 pub use web_store::set_storage_room_for_tests;
-pub use web_store::{WebStore, delete_web_store, has_worker_store_files};
+pub use web_store::{StoreHome, WebStore, delete_web_store, has_worker_store_files, store_home};

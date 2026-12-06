@@ -305,6 +305,36 @@ async fn a_captive_portal_keeps_queued_messages_pending() {
   assert_eq!(alice.client.flush_outbox().await.unwrap().sent, 1);
 }
 
+/// #2654: a resumed session's replay comes after the connect. Until its last event is handled the
+/// client says it is replaying, so hosts don't call it caught up before what the device missed (a
+/// channel it was added to) is stored.
+#[tokio::test]
+async fn a_resumed_session_is_replaying_until_its_last_missed_event() {
+  let server = FakeServer::new();
+  let mut alice = Peer::enroll(&server, "Alice").await;
+  let mut bob = Peer::enroll(&server, "Bob").await;
+  let space = alice.space().await;
+  settle(&mut [&mut alice, &mut bob]).await;
+  assert!(!bob.client.is_replaying());
+
+  server.drop_gateways(bob.client.user_id());
+  let channel = alice.client.create_channel(space, "while away").await.unwrap();
+  alice
+    .client
+    .add_member(channel, bob.client.user_id())
+    .await
+    .unwrap();
+  alice.client.send_text(channel, None, "hello").await.unwrap();
+  let (gateway, outcome) = bob.client.connect_gateway().await.unwrap();
+  assert_eq!(outcome, GatewayOutcome::Resumed);
+  assert!(bob.client.is_replaying(), "the missed events are still to come");
+  assert!(bob.texts(channel).is_empty());
+  bob.gateway = gateway;
+  settle(&mut [&mut alice, &mut bob]).await;
+  assert!(!bob.client.is_replaying());
+  assert_eq!(bob.texts(channel), vec!["hello"]);
+}
+
 #[tokio::test]
 async fn gateway_resumes_and_falls_back_to_full_sync() {
   let server = FakeServer::new();

@@ -1,11 +1,12 @@
-//! The store the web core runs on: the encrypted SQLite store for a member's core in its worker
-//! (store plan S6) and a meeting guest's core in the page (S7, on the IndexedDB mirror), moved from
-//! the sealed records by `store_move`; the sealed records ([`BrowserStore`]) for a member whose core
-//! runs in the page. One type, so the core and everything
-//! that takes its client is written once; it reads and writes as a [`LocalStore`](crate::store::LocalStore) through either.
+//! The store the web core runs on: the encrypted SQLite store, in a member's core's worker (store
+//! plan S6, on OPFS) or in the page (a member's or a meeting guest's core, S7, on the IndexedDB
+//! mirror), moved from the sealed records by `store_move`. The sealed records ([`BrowserStore`])
+//! are only read by the move until S8 deletes them. One type, so the core and everything that takes
+//! its client is written once; it reads and writes as a [`LocalStore`](crate::store::LocalStore).
 //!
 //! What only the web core asks of its store (flushing before a request that changes server state,
-//! the page going away, the "unsaved changes" signal of e2ee.md §9.4) is here, per store.
+//! the page going away, the "unsaved changes" signal of e2ee.md §9.4) is here, per store, and where
+//! a member's store lives ([`store_home`]).
 
 #[cfg(feature = "web-sqlite")]
 use std::cell::Cell;
@@ -33,11 +34,30 @@ trait SqlHandle {
   fn is_in_page(&self) -> bool;
 }
 
-/// A meeting guest's SQL store in the page: the store and the name of its IndexedDB mirror.
+/// A SQL store in the page (a member's or a meeting guest's core): the store and its IndexedDB
+/// mirror.
 #[cfg(feature = "web-sqlite")]
 struct PageSqlStore {
   store: SqlCipherStore,
-  name: String,
+  /// Declared after the store: it drops once the store closed.
+  mirror: PageMirror,
+}
+
+/// The name of a page store's mirror. When the core lets go of the store, the mirror forgets its
+/// copy in memory, so this page reads IndexedDB again if it owns the store later: another tab may
+/// write it meanwhile (`forget_sql_store_in_page`).
+#[cfg(feature = "web-sqlite")]
+struct PageMirror(String);
+
+/// Where a member's store lives: in one place at a time (e2ee.md §9.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StoreHome {
+  /// On OPFS (the SQL store's pool, or an older version's record log): only the core's worker opens
+  /// it.
+  Worker,
+  /// In the page's IndexedDB mirror, or nowhere yet: the core opens it in the page, and a core in the
+  /// worker moves it into its pool first.
+  Page,
 }
 
 /// Room the origin's storage must have left for a lost group of writes not to count as a full quota:
@@ -88,14 +108,14 @@ impl WebStore {
     })
   }
 
-  /// The SQL store opened in the page as `name` (a meeting guest's core, on the IndexedDB
-  /// mirror): its [`Self::flush`] waits for the mirror.
+  /// The SQL store opened in the page as `name` (on the IndexedDB mirror): its [`Self::flush`] waits
+  /// for the mirror, and dropping it makes the mirror forget its copy in memory ([`PageMirror`]).
   #[cfg(feature = "web-sqlite")]
   pub fn sql_in_page(store: SqlCipherStore, name: &str) -> Self {
     Self::Sql(SqlWebStore {
       store: Box::new(PageSqlStore {
         store,
-        name: name.to_owned(),
+        mirror: PageMirror(name.to_owned()),
       }),
       is_quota_full: Cell::new(false),
     })
@@ -204,11 +224,18 @@ impl SqlHandle for PageSqlStore {
   }
 
   fn mirrored(&self) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + '_>> {
-    Box::pin(super::flush_sql_store_in_page(&self.name))
+    Box::pin(super::flush_sql_store_in_page(&self.mirror.0))
   }
 
   fn is_in_page(&self) -> bool {
     true
+  }
+}
+
+#[cfg(feature = "web-sqlite")]
+impl Drop for PageMirror {
+  fn drop(&mut self) {
+    super::forget_sql_store_in_page(&self.0);
   }
 }
 
@@ -264,9 +291,23 @@ pub async fn delete_web_store(name: &str) -> Result<(), StoreError> {
   super::OpfsStore::delete(name).await
 }
 
-/// Whether the store `name` left the page for the core's worker: OPFS holds its record log's files
-/// or its SQL store's pool. Only a worker opens it then; IndexedDB's records were emptied. Looks at
-/// names only: the worker of the page before may still hold the files (#2397).
+/// Where the member's store `name` lives. The page's mirror comes first: while it holds the
+/// database, a move into the worker's pool hasn't finished (the move empties the mirror last, and
+/// is made again from it). Else OPFS's files (the SQL store's pool, or an older record log) make it
+/// the worker's. Opens nothing that isn't there.
+pub async fn store_home(name: &str) -> Result<StoreHome, StoreError> {
+  if super::has_page_sql_store(name).await? {
+    return Ok(StoreHome::Page);
+  }
+  if has_worker_store_files(name).await? {
+    return Ok(StoreHome::Worker);
+  }
+  Ok(StoreHome::Page)
+}
+
+/// Whether OPFS holds files of the store `name`: its record log's or its SQL store's pool. Looks at
+/// names only: the worker of the page before may still hold the files (#2397). Where the store
+/// lives is [`store_home`]'s answer.
 pub async fn has_worker_store_files(name: &str) -> Result<bool, StoreError> {
   if super::has_sql_store_files(name).await? {
     return Ok(true);

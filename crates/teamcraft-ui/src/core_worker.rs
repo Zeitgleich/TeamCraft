@@ -22,8 +22,10 @@
 //! whole for now (the rest of #2363).
 //!
 //! **Which core.** The worker runs for a member who turned it on (`teamcraft.coreWorker = "1"`),
-//! and always once the store has moved: OPFS holds its log, IndexedDB's records were emptied, and
-//! only a worker can read it again. Never for guests.
+//! and always once the store lives on OPFS (its SQL store's pool, or an older record log): only a
+//! worker can read it. Never for guests. A worker that finds the store in the page's IndexedDB
+//! mirror (the core ran in the page) moves it into OPFS first (e2ee.md §9.1, "One home"). It isn't
+//! the default yet (#2407); once it is, every member's store moves the same way.
 //!
 //! **The back/forward cache** (#2407). A navigation that keeps the page in the history may put it
 //! into the browser's back/forward cache, which freezes the page and its worker, possibly between
@@ -196,7 +198,7 @@ pub(crate) fn is_worker() -> bool {
 }
 
 /// Whether the core should run in a worker: when the user turned it on (#2397; not the default
-/// while Chrome crashes ending a worker that writes to OPFS).
+/// yet, #2407).
 pub(crate) fn is_wanted() -> bool {
   load_string(SWITCH_KEY).as_deref() == Some("1")
 }

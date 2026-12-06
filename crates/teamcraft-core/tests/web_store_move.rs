@@ -1,6 +1,7 @@
 //! The member's store moving from the sealed records to the encrypted SQLite store on the first
 //! start in the core's worker (docs/unread-model.md §9, store plan S6; `store::browser::store_move`),
-//! in a dedicated worker like the member core's. Run like `tests/web_sqlite.rs`:
+//! and from the page's IndexedDB mirror into the worker's pool (one home, e2ee.md §9.1), in a
+//! dedicated worker like the member core's. Run like `tests/web_sqlite.rs`:
 //!
 //! `cargo test --target wasm32-unknown-unknown -p teamcraft-core --no-default-features
 //! --features web-sqlite,ui,test-hooks --test web_store_move`
@@ -29,9 +30,11 @@ use common::large_workspace::{Seeded, Shape};
 use rand_core::{OsRng, RngCore};
 use teamcraft_core::store::{
   DEFAULT_MESSAGE_CACHE_BYTES, IndexedDbStore, LocalStore, MessageContent, MessageFilter, OpfsStore,
-  SqlCipherLimits, SqlCipherStore, SqlOpening, SqlPlace, StoreError, StoredMessage, Table, TrackedStore,
-  WebStore, delete_sql_store, delete_web_store, has_sql_store_files, has_worker_store_files,
-  open_moved_sql_store, open_push_store, release_sql_store_files, set_storage_room_for_tests, write_group,
+  PushStore, SqlCipherLimits, SqlCipherStore, SqlOpening, SqlPlace, StoreError, StoreHome, StoredMessage,
+  Table, TrackedStore, WebStore, delete_sql_store, delete_web_store, flush_sql_store_in_page,
+  forget_sql_store_in_page, has_page_sql_store, has_sql_store_files, has_worker_store_files,
+  open_moved_sql_store, open_push_store, open_sql_store, open_sql_store_in_page, release_sql_store_files,
+  set_storage_room_for_tests, store_home, write_group,
 };
 use teamcraft_crypto::secret::SymmetricKey;
 use teamcraft_proto::{ClientMessageId, ConversationId, Id, Snowflake, UserId};
@@ -47,6 +50,14 @@ const CONVERSATIONS: [i64; 3] = [11, 12, 13];
 /// Messages per conversation: with the entries and the catalog's nodes more records than one
 /// batch of the copy holds in the browser (8,192), so a move takes several batches.
 const MESSAGES_EACH: u32 = 3_500;
+/// What [`fill_page_store`] writes besides messages.
+const PAGE_ENTRIES: [(Table, &str, &[u8]); 3] = [
+  (Table::MlsStorage, "group-epoch", b"the group's state"),
+  (Table::ContentKeys, "conversation-11", b"the conversation's key"),
+  (Table::Outbox, "send-1", b"the message to send"),
+];
+/// Messages [`fill_page_store`] writes, more than a few pages' worth.
+const PAGE_MESSAGES: u32 = 2_000;
 /// The web-sized large workspace of the store benchmarks (`tests/web_sqlite.rs`).
 const WEB_SHAPE: Shape = Shape {
   conversations: 300,
@@ -116,6 +127,89 @@ async fn indexed_db_records_move_and_the_key_stays() {
   assert!(has_worker_store_files(&name).await.unwrap());
   delete_web_store(&name).await.unwrap();
   assert!(!has_sql_store_files(&name).await.unwrap());
+}
+
+/// A member who ran the core in the page turns the worker on (or, once #2407 is fixed, every member
+/// starts in it): the store moves from the page's IndexedDB mirror into the worker's pool, the same
+/// encrypted pages, every table as it was, and lives there from then on.
+#[wasm_bindgen_test]
+async fn a_page_store_moves_into_the_worker() {
+  let name = database_name();
+  let key = SymmetricKey::generate(&mut OsRng);
+  assert_eq!(store_home(&name).await.unwrap(), StoreHome::Page, "nowhere yet");
+  let page = open_sql_store_in_page(&name, &key, SqlCipherLimits::default())
+    .await
+    .unwrap();
+  fill_page_store(&page);
+  let_page_go(page, &name).await;
+  assert_eq!(store_home(&name).await.unwrap(), StoreHome::Page);
+
+  let (moved, opening) = open_plain(&name, &key).await;
+
+  assert_eq!(opening, SqlOpening::Opened);
+  assert_page_store(&moved);
+  assert!(
+    !has_page_sql_store(&name).await.unwrap(),
+    "the mirror was emptied"
+  );
+  close(moved, &name);
+  assert_eq!(store_home(&name).await.unwrap(), StoreHome::Worker);
+  let (again, opening) = open_plain(&name, &key).await;
+  assert_eq!(opening, SqlOpening::Opened);
+  assert_page_store(&again);
+  close(again, &name);
+  delete_web_store(&name).await.unwrap();
+}
+
+/// While the page's mirror holds the store it is the store: a move cut short (the pool written, the
+/// mirror not emptied yet), or a pool left from an earlier try, is written over from the mirror at
+/// the next start.
+#[wasm_bindgen_test]
+async fn the_page_store_wins_over_a_pool_until_its_move_finished() {
+  let name = database_name();
+  let key = SymmetricKey::generate(&mut OsRng);
+  let pool = open_sql_store(&name, &key, SqlCipherLimits::default())
+    .await
+    .unwrap();
+  pool.put(Table::Users, "pool", b"an earlier try").unwrap();
+  close(pool, &name);
+  let page = open_sql_store_in_page(&name, &key, SqlCipherLimits::default())
+    .await
+    .unwrap();
+  fill_page_store(&page);
+  let_page_go(page, &name).await;
+  assert_eq!(store_home(&name).await.unwrap(), StoreHome::Page);
+
+  let (moved, _) = open_plain(&name, &key).await;
+
+  assert_page_store(&moved);
+  assert_eq!(moved.get(Table::Users, "pool").unwrap(), None);
+  close(moved, &name);
+  delete_web_store(&name).await.unwrap();
+}
+
+/// A push reads a copy of the store where it lives (e2ee.md §9.1, "Push previews"): the page's
+/// mirror while the core runs in the page, the worker's pool once the store moved there.
+#[wasm_bindgen_test]
+async fn a_push_reads_the_store_where_it_lives() {
+  let name = database_name();
+  let key = SymmetricKey::generate(&mut OsRng);
+  let page = open_sql_store_in_page(&name, &key, SqlCipherLimits::default())
+    .await
+    .unwrap();
+  fill_page_store(&page);
+  let_page_go(page, &name).await;
+
+  let from_page = open_push_store(&name, &key).await.unwrap();
+  assert_push_reads_page_store(&from_page);
+  drop(from_page);
+
+  let (moved, _) = open_plain(&name, &key).await;
+  close(moved, &name);
+  let from_pool = open_push_store(&name, &key).await.unwrap();
+  assert_push_reads_page_store(&from_pool);
+  drop(from_pool);
+  delete_web_store(&name).await.unwrap();
 }
 
 #[wasm_bindgen_test]
@@ -433,6 +527,37 @@ mod quota {
   }
 }
 
+/// A member's store moving from the page's mirror into the worker's pool (the member turns the
+/// worker on; every member once it is the default, #2407): 100,000 messages, built in the page path
+/// here in the worker (IndexedDB is there too), then moved by the worker's open.
+#[wasm_bindgen_test]
+#[ignore = "benchmark; run alone in release with --include-ignored --nocapture"]
+async fn bench_move_page_store_to_worker() {
+  let name = database_name();
+  let key = SymmetricKey::generate(&mut OsRng);
+  let shape = Shape {
+    conversations: 300,
+    messages: 100_000,
+  };
+  let store = Arc::new(
+    open_sql_store_in_page(&name, &key, SqlCipherLimits::default())
+      .await
+      .unwrap(),
+  );
+  let seeded = Seeded::build(shape, Arc::clone(&store)).await;
+  let_page_go(Arc::into_inner(store).unwrap(), &name).await;
+  let started = Instant::now();
+
+  let (moved, opening) = open_plain(&name, &key).await;
+
+  let move_ms = started.elapsed().as_secs_f64() * 1000.0;
+  assert_eq!(opening, SqlOpening::Opened);
+  console_log!("BENCH move from the page to the worker, 100,000 messages: {move_ms:.0} ms");
+  assert!(moved.feed_len(seeded.longest).unwrap() > 0);
+  close(moved, &name);
+  delete_web_store(&name).await.unwrap();
+}
+
 #[wasm_bindgen_test]
 #[ignore = "benchmark; run alone in release with --include-ignored --nocapture"]
 async fn bench_move_large_workspace() {
@@ -521,6 +646,48 @@ async fn open_plain(name: &str, key: &SymmetricKey) -> (SqlCipherStore, SqlOpeni
 fn close(store: SqlCipherStore, name: &str) {
   drop(store);
   release_sql_store_files(name).unwrap();
+}
+
+/// What a page store holds in these tests: local-only state (MLS state, a key, the outbox) and a
+/// conversation's messages.
+fn fill_page_store(store: &impl LocalStore) {
+  write_group(store, || -> Result<(), StoreError> {
+    for (table, key, value) in PAGE_ENTRIES {
+      store.put(table, key, value)?;
+    }
+    for n in 0..PAGE_MESSAGES {
+      store.upsert_message(&message(CONVERSATIONS[0], n))?;
+    }
+    Ok(())
+  })
+  .unwrap();
+}
+
+fn assert_page_store(store: &impl LocalStore) {
+  for (table, key, value) in PAGE_ENTRIES {
+    assert_eq!(
+      store.get(table, key).unwrap().as_deref(),
+      Some(value),
+      "{table:?}"
+    );
+  }
+  let messages = store.messages(id(CONVERSATIONS[0]), MessageFilter::All).unwrap();
+  assert_eq!(messages.len(), PAGE_MESSAGES as usize);
+}
+
+fn assert_push_reads_page_store(push: &PushStore) {
+  let PushStore::Sql(copy) = push else {
+    panic!("the push read the sealed records");
+  };
+  assert_page_store(copy.store());
+}
+
+/// The page's core lets go of its store (`Core::close`): closed, flushed to IndexedDB, forgotten in
+/// memory.
+async fn let_page_go(store: SqlCipherStore, name: &str) {
+  drop(store);
+  flush_sql_store_in_page(name).await.unwrap();
+  forget_sql_store_in_page(name);
 }
 
 /// One entry in every table (the MLS state, the outbox and the pending actions among them), and

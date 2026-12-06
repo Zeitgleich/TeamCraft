@@ -230,10 +230,10 @@ pub(crate) fn is_data_clone_error(error: &JsValue) -> bool {
 /// declared after their closures, so it runs first also when the waiting future is dropped (it lost
 /// a `select`, its task went): an event that fires later then finds no handler, not a dropped
 /// closure ("closure invoked recursively or after being dropped", GlitchTip TEAMCRAFT-1I).
-struct OnDrop<F: FnOnce()>(Option<F>);
+pub(crate) struct OnDrop<F: FnOnce()>(Option<F>);
 
 impl<F: FnOnce()> OnDrop<F> {
-  fn new(run: F) -> Self {
+  pub(crate) fn new(run: F) -> Self {
     Self(Some(run))
   }
 }
@@ -278,7 +278,7 @@ fn upgrade(request: &IdbOpenDbRequest) {
 }
 
 /// `indexedDB` of the window or worker.
-fn factory() -> Result<IdbFactory, StoreError> {
+pub(crate) fn factory() -> Result<IdbFactory, StoreError> {
   let value = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("indexedDB"))
     .map_err(|error| js_error("lookup", &error))?;
   value

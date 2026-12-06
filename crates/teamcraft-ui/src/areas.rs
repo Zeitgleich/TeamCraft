@@ -534,11 +534,12 @@ pub(crate) fn run_core(
   Ok(Box::pin(crate::web_core::run_core(start)))
 }
 
-/// The encrypted SQLite store (docs/unread-model.md §9): a member's in the core's worker (store
-/// plan S6), a meeting guest's in the page (S7), moved from the sealed records on the first start:
-/// `on_progress` hears the move and may stop it. Everything that opens SQLite is in this module of
-/// its own, so the app's main module never reaches SQLite: a guest loads it only after the lobby
-/// shows ([`prefetch_sql_store`]), the desktop page never.
+/// The encrypted SQLite store (docs/unread-model.md §9): in the core's worker on OPFS (store plan
+/// S6) or in the page on its IndexedDB mirror (S7: a member's core by default, a meeting guest's
+/// always), moved from the sealed records on the first start (and a worker's from the page's
+/// mirror): `on_progress` hears the move and may stop it. Everything that opens SQLite is in this
+/// module of its own, so the app's main module never reaches SQLite: a guest loads it only after
+/// the lobby shows ([`prefetch_sql_store`]), the desktop page never.
 #[cfg(target_arch = "wasm32")]
 #[wasm_split(sql_store, wasm_split_path = ::leptos::wasm_split, fallible)]
 pub(crate) fn open_sql_store(
@@ -611,6 +612,34 @@ pub(crate) fn member_rounds(
 ) -> Result<MemberRoundsRun<'_>, SplitLoaderError> {
   Ok(Box::pin(turn.upkeep.run_member_rounds(turn.client)))
 }
+
+/// Where a member's store lives (`store::store_home`), in the signed-in app's module: only a member's
+/// page asks (whether the page or its worker runs the core), so a meeting guest's lobby doesn't
+/// download the IndexedDB probe it takes.
+#[cfg(target_arch = "wasm32")]
+#[wasm_split(session, wasm_split_path = ::leptos::wasm_split, fallible)]
+pub(crate) fn store_home(
+  name: String,
+) -> Result<StoreProbe<teamcraft_core::store::StoreHome>, SplitLoaderError> {
+  Ok(Box::pin(
+    async move { teamcraft_core::store::store_home(&name).await },
+  ))
+}
+
+/// Whether the page's IndexedDB mirror holds a member's store (`store::has_page_sql_store`), in the
+/// signed-in app's module like [`store_home`]: the page asks the service worker to fetch its push
+/// code with SQLite then.
+#[cfg(target_arch = "wasm32")]
+#[wasm_split(session, wasm_split_path = ::leptos::wasm_split, fallible)]
+pub(crate) fn has_page_sql_store(name: String) -> Result<StoreProbe<bool>, SplitLoaderError> {
+  Ok(Box::pin(async move {
+    teamcraft_core::store::has_page_sql_store(&name).await
+  }))
+}
+
+/// What [`store_home`] and [`has_page_sql_store`] answer.
+#[cfg(target_arch = "wasm32")]
+pub(crate) type StoreProbe<T> = Pin<Box<dyn Future<Output = Result<T, teamcraft_core::store::StoreError>>>>;
 
 /// The upkeep's calendar round (`Upkeep::run_calendar_round`, docs/calendar.md §11), in the
 /// calendars' engine module: a member's page loads it after its start, a meeting guest's never.

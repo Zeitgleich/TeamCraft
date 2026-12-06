@@ -409,9 +409,11 @@ async fn a_second_tab_takes_over_and_the_first_takes_it_back() {
   rig.finish().await;
 }
 
-/// e2ee.md §9.4: when the browser refuses writes for lack of space, the user is told that data is not
-/// saved, and the warning goes away once the writes went through. Chrome's DevTools quota override
-/// does not reach IndexedDB reliably, so the page's `put` refuses like a full disk does.
+/// e2ee.md §9.1, §9.4: when the browser refuses writes for lack of space, the user is told that data
+/// is not saved, and the warning goes away once the writes went through. Chrome's DevTools quota
+/// override does not reach IndexedDB reliably, so the page's `put` refuses like a full disk does,
+/// and the origin's estimate says it is full: the page's SQL store asks it why its IndexedDB mirror
+/// couldn't write (a refused write alone isn't a full quota).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_full_quota_is_shown_and_recovers() {
   let Some(rig) = Rig::start().await else { return };
@@ -423,8 +425,10 @@ async fn a_full_quota_is_shown_and_recovers() {
       page
         .evaluate(
           "(() => { const put = IDBObjectStore.prototype.put; window.__teamcraftPut = put; \
+           const estimate = StorageManager.prototype.estimate; window.__teamcraftEstimate = estimate; \
            IDBObjectStore.prototype.put = function () { \
-             throw new DOMException('The quota has been exceeded.', 'QuotaExceededError'); }; })()",
+             throw new DOMException('The quota has been exceeded.', 'QuotaExceededError'); }; \
+           StorageManager.prototype.estimate = () => Promise.resolve({ quota: 1e9, usage: 1e9 }); })()",
         )
         .await
         .unwrap();
@@ -434,7 +438,10 @@ async fn a_full_quota_is_shown_and_recovers() {
 
       // Space is free again: the kept writes go through on the next flush.
       page
-        .evaluate("IDBObjectStore.prototype.put = window.__teamcraftPut")
+        .evaluate(
+          "IDBObjectStore.prototype.put = window.__teamcraftPut; \
+           StorageManager.prototype.estimate = window.__teamcraftEstimate",
+        )
         .await
         .unwrap();
       wait_for_text_gone(&page, "no storage space left").await;

@@ -43,6 +43,7 @@ const COMMANDS: &[&str] = &[
   "core_retry_keychain",
   "core_status",
   "core_connection",
+  "core_caught_up",
   "core_recent_log",
   "core_network_changed",
   "core_enroll",

@@ -672,7 +672,11 @@ impl<A: ServerApi + 'static, S: LocalStore + 'static> SyncRunner<A, S> {
   /// Answers the [`RunnerCommand::CatchUp`] requests once a connection is up and caught up, with no
   /// backlog left to read now (one waiting for its retry doesn't hold the answer up).
   fn answer_caught_up(&mut self) {
-    if self.caught_up.is_empty() || !self.connection.is_connected() || self.client.is_backlog_due() {
+    if self.caught_up.is_empty()
+      || !self.connection.is_connected()
+      || self.client.is_replaying()
+      || self.client.is_backlog_due()
+    {
       return;
     }
     for caught_up in self.caught_up.drain(..) {
