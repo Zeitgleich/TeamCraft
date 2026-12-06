@@ -78,7 +78,12 @@ except ImportError:  # Optional: gzip is the budget, brotli is informational.
 # the `url` crate.
 # Raised by 10 kB to 6.89 MB on 2026-12-06 (#2610): core code every client runs, a guest's too, applies
 # the received messages in one group of writes each (+0.5 kB over 6.88 MB).
-DEFAULT_GUEST_BUDGET_BYTES = 6_890_000
+# Raised to 6,906,000 B on 2026-12-06 (store plan S6, #2636): CI measured 6,905,655 B, 25 kB over main.
+# None of SQLite, the move or the push code with SQLite reaches a guest (the splitter's dump of the
+# guest's modules); what does is the web core choosing its store at runtime: every client call into
+# the store branches between the sealed and the SQL arm, and a few kB of the member's helpers
+# (deleting the store, the SQL pool check, the push prefetch) sit in the web core a guest runs.
+DEFAULT_GUEST_BUDGET_BYTES = 6_906_000
 # The split modules a guest loads once let into a meeting (teamcraft-ui `areas.rs`), and the
 # browser's core, which every browser page that starts a core loads (#2384).
 ENGINE_MODULE = "engine"
