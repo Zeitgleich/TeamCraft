@@ -974,6 +974,9 @@ pub struct CoreChatBackend<S> {
   pub(crate) search: RefCell<crate::ui_search::UiSearchState>,
   /// What every entry of a chat list slice reads alike, while one runs ([`Self::with_pass_memo`]).
   pass_memo: RefCell<Option<PassMemo>>,
+  /// The server's counts of every conversation, while a chat list slice or a full snapshot read
+  /// runs ([`Self::with_count_hints`]).
+  count_hints: RefCell<Option<Rc<crate::count_hint::KnownHints>>>,
 }
 
 /// How much of a conversation an entry carries.
@@ -1079,6 +1082,7 @@ impl<S: LocalStore> CoreChatBackend<S> {
       #[cfg(not(target_arch = "wasm32"))]
       search: RefCell::new(Default::default()),
       pass_memo: RefCell::new(None),
+      count_hints: RefCell::new(None),
     }
   }
 
@@ -1182,6 +1186,28 @@ impl<S: LocalStore> CoreChatBackend<S> {
       maybe_outer: self.pass_memo.replace(Some(memo)),
     };
     run()
+  }
+
+  /// Runs `run` with `hints` answering for the server's counts instead of a lookup per entry. Only
+  /// for reads within one look at the store, as [`Self::with_pass_memo`].
+  pub(crate) fn with_count_hints<T>(
+    &self,
+    maybe_hints: Option<Rc<crate::count_hint::KnownHints>>,
+    run: impl FnOnce() -> T,
+  ) -> T {
+    let maybe_outer = self.count_hints.replace(maybe_hints);
+    let result = run();
+    self.count_hints.replace(maybe_outer);
+    result
+  }
+
+  /// The server's counts of every conversation from the store now, for
+  /// [`Self::with_count_hints`]; none when they don't read (each entry then looks its own up).
+  pub(crate) fn read_count_hints(&self) -> Option<Rc<crate::count_hint::KnownHints>> {
+    crate::count_hint::KnownHints::read(&self.store)
+      .inspect_err(|error| tracing::warn!(%error, "could not read the server's counts at once"))
+      .ok()
+      .map(Rc::new)
   }
 
   /// What every entry of a chat list slice reads alike, from the store now ([`PassMemo`]).
@@ -1530,7 +1556,10 @@ impl<S: LocalStore> CoreChatBackend<S> {
     preferences: &MentionPreferences,
     local: UnreadCounts,
   ) -> UnreadCounts {
-    let boundary = UnreadBoundary::new(maybe_mark, self.read_state(conversation).effective());
+    // A "mark unread" is the device's own boundary, which the server doesn't know.
+    if maybe_mark.is_some() {
+      return local;
+    }
     let to_usize = |count: u32| usize::try_from(count).unwrap_or(usize::MAX);
     let local_tally = UnreadTally {
       rows: to_usize(local.messages),
@@ -1547,10 +1576,12 @@ impl<S: LocalStore> CoreChatBackend<S> {
     // The sealed store counts a range only by decoding the whole conversation (until S8 deletes it).
     let maybe_count_after: Option<&dyn Fn(MessageId) -> Result<UnreadTally, CoreError>> =
       self.store.keeps_summary().then_some(&count_after);
+    let maybe_known = self.count_hints.borrow().clone();
     let shown = crate::count_hint::shown_tally(
       &self.store,
+      maybe_known.as_deref(),
       conversation,
-      boundary.start(),
+      || UnreadBoundary::new(None, self.read_state(conversation).effective()).start(),
       local_tally,
       maybe_count_after,
     );

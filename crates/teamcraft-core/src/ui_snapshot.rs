@@ -501,6 +501,9 @@ struct FullRead {
   conversations: BTreeMap<ConversationId, Revised<ConversationChange>>,
   mute_ends: BTreeMap<ConversationId, i64>,
   me: User,
+  /// The server's counts of every conversation, read once for the whole read (a conversation's
+  /// hint changed meanwhile reaches the cache as a change of it).
+  maybe_hints: Option<std::rc::Rc<crate::count_hint::KnownHints>>,
 }
 
 impl FullRead {
@@ -525,6 +528,7 @@ impl FullRead {
       conversations: BTreeMap::new(),
       mute_ends: BTreeMap::new(),
       me: backend.me(),
+      maybe_hints: backend.read_count_hints(),
     }
   }
 
@@ -541,7 +545,9 @@ impl FullRead {
     if let Some(end) = backend.mute_end(&response) {
       self.mute_ends.insert(response.id, end);
     }
-    let part = part_of(backend, &response, &self.shared);
+    let part = backend.with_count_hints(self.maybe_hints.clone(), || {
+      part_of(backend, &response, &self.shared)
+    });
     self
       .conversations
       .insert(response.id, Revised::new(part, self.revision));

@@ -43,6 +43,18 @@ const LEGACY_UNREAD_KEY: &str = "state";
 /// The [`Table::SyncState`] record that says [`fill_once`] ran.
 const FILLED_KEY: &str = "count_hints_filled";
 
+/// Every conversation's record, the sync mark and the holes, read at once for a chat list's slice
+/// or a full snapshot read: a lookup per entry cost the chat list a quarter of its time
+/// (docs/performance.md, "The server's counts as a hint"). Taken for one look at the store: it
+/// doesn't follow writes, which reach the reader as changes of their conversations.
+#[cfg(feature = "ui")]
+#[derive(Debug, Default)]
+pub(crate) struct KnownHints {
+  bases: BTreeMap<ConversationId, CountBasis>,
+  is_syncing: bool,
+  gaps: BTreeMap<ConversationId, history_gaps::GapsRecord>,
+}
+
 /// What this device keeps of a conversation for its counts besides its rows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CountBasis {
@@ -84,29 +96,36 @@ pub fn is_server_read(store: &impl LocalStore, conversation: ConversationId) -> 
   )
 }
 
-/// The counts to show of `conversation`, from `local`, what the device counts from `start` (the
-/// unread boundary's, `crate::unread_rule::UnreadBoundary::start`):
+/// The counts to show of `conversation`, from `local`, what the device counts from `start_of()` (the
+/// unread boundary's start, `crate::unread_rule::UnreadBoundary::start`):
 /// `local` where the conversation is complete, else the hint plus the local rows after it (see the
 /// module docs), which `count_after` counts (the counting rows after a message, by the same rules
 /// as `local`). Without it (a store that counts a range only by decoding the conversation, the
 /// sealed store until S8) the rows after the hint aren't counted: the hint or the local count,
 /// whichever is more.
+/// `maybe_known` answers what it holds instead of the store.
 #[cfg(feature = "ui")]
 pub(crate) fn shown_tally(
   store: &impl LocalStore,
+  maybe_known: Option<&KnownHints>,
   conversation: ConversationId,
-  start: UnreadStart,
+  start_of: impl FnOnce() -> UnreadStart,
   local: UnreadTally,
   maybe_count_after: Option<&dyn Fn(MessageId) -> Result<UnreadTally, CoreError>>,
 ) -> Result<UnreadTally, CoreError> {
-  if matches!(start, UnreadStart::From(_)) {
-    return Ok(local);
-  }
-  let basis = basis(store, conversation)?;
+  let basis = match maybe_known {
+    Some(known) => known.bases.get(&conversation).copied().unwrap_or_default(),
+    None => basis(store, conversation)?,
+  };
   let Some(hint) = basis.maybe_hint else {
     return Ok(local);
   };
-  if is_complete(store, conversation, basis, start)? {
+  // Asked only now: most conversations have no hint, and the read position is a lookup.
+  let start = start_of();
+  if matches!(start, UnreadStart::From(_)) {
+    return Ok(local);
+  }
+  if is_complete(store, maybe_known, conversation, basis, start)? {
     return Ok(local);
   }
   let after = match hint.maybe_counted_through {
@@ -136,14 +155,26 @@ fn combined(hint: ServerHint, after: UnreadTally, local: UnreadTally) -> UnreadT
 #[cfg(feature = "ui")]
 fn is_complete(
   store: &impl LocalStore,
+  maybe_known: Option<&KnownHints>,
   conversation: ConversationId,
   basis: CountBasis,
   start: UnreadStart,
 ) -> Result<bool, CoreError> {
-  if !basis.is_caught_up || store.get(Table::CountHints, SYNCING_KEY)?.is_some() {
+  if !basis.is_caught_up {
     return Ok(false);
   }
-  let Some(record) = history_gaps::read_record(store, conversation)? else {
+  let is_syncing = match maybe_known {
+    Some(known) => known.is_syncing,
+    None => store.get(Table::CountHints, SYNCING_KEY)?.is_some(),
+  };
+  if is_syncing {
+    return Ok(false);
+  }
+  let maybe_record = match maybe_known {
+    Some(known) => known.gaps.get(&conversation).cloned(),
+    None => history_gaps::read_record(store, conversation)?,
+  };
+  let Some(record) = maybe_record else {
     return Ok(true);
   };
   let maybe_read = match start {
@@ -161,6 +192,27 @@ fn is_complete(
         _ => false,
       }),
   )
+}
+
+#[cfg(feature = "ui")]
+impl KnownHints {
+  /// Everything from the store now: two scans of small records.
+  pub(crate) fn read(store: &impl LocalStore) -> Result<Self, CoreError> {
+    let mut known = Self::default();
+    for (key, bytes) in store.list(Table::CountHints)? {
+      match key.parse::<ConversationId>() {
+        Ok(conversation) => {
+          // One that doesn't decode reads as none, as a lookup of it would fail the same way.
+          if let Ok(basis) = records::decode(&bytes) {
+            known.bases.insert(conversation, basis);
+          }
+        },
+        Err(_) => known.is_syncing |= key == SYNCING_KEY,
+      }
+    }
+    known.gaps = history_gaps::read_all_records(store)?;
+    Ok(known)
+  }
 }
 
 /// Keeps the server's counts of `GET /unread`: the listed conversations' counts, and zero for
@@ -418,7 +470,7 @@ mod tests {
       hint(&store, 30, 0, Some(3));
       let local = tally(2, 0);
       let boundary = UnreadBoundary::new(Some(sid(2)), Some(sid(3)));
-      let shown = shown_tally(&store, conversation(), boundary.start(), local, None).unwrap();
+      let shown = shown_tally(&store, None, conversation(), || boundary.start(), local, None).unwrap();
       assert_eq!(shown, local);
     }
 
@@ -427,7 +479,15 @@ mod tests {
       let store = store_with_rows(4..=6);
       hint(&store, 2, 0, Some(3));
       let boundary = UnreadBoundary::new(None, Some(sid(1)));
-      let shown = shown_tally(&store, conversation(), boundary.start(), tally(3, 0), None).unwrap();
+      let shown = shown_tally(
+        &store,
+        None,
+        conversation(),
+        || boundary.start(),
+        tally(3, 0),
+        None,
+      )
+      .unwrap();
       assert_eq!(shown.rows, 3);
     }
 
@@ -438,7 +498,15 @@ mod tests {
       store.upsert_message(&text(1, PEER, "time to deploy")).unwrap();
       hint(&store, 3, 0, Some(1));
       let boundary = UnreadBoundary::new(None, None);
-      let shown = shown_tally(&store, conversation(), boundary.start(), tally(1, 1), None).unwrap();
+      let shown = shown_tally(
+        &store,
+        None,
+        conversation(),
+        || boundary.start(),
+        tally(1, 1),
+        None,
+      )
+      .unwrap();
       assert_eq!(shown, tally(3, 1));
     }
 
@@ -469,8 +537,9 @@ mod tests {
       };
       let shown = shown_tally(
         &store,
+        None,
         conversation(),
-        boundary.start(),
+        || boundary.start(),
         local,
         Some(&count_after),
       )
@@ -588,7 +657,30 @@ mod tests {
     let count_after = |through: MessageId| {
       rules.unread_tally(store, conversation(), UnreadBoundary::new(None, Some(through)))
     };
-    shown_tally(store, conversation(), boundary.start(), local, Some(&count_after)).unwrap()
+    let looked_up = shown_tally(
+      store,
+      None,
+      conversation(),
+      || boundary.start(),
+      local,
+      Some(&count_after),
+    )
+    .unwrap();
+    let known = KnownHints::read(store).unwrap();
+    let from_memory = shown_tally(
+      store,
+      Some(&known),
+      conversation(),
+      || boundary.start(),
+      local,
+      Some(&count_after),
+    )
+    .unwrap();
+    assert_eq!(
+      from_memory, looked_up,
+      "the hints read at once answer like a lookup"
+    );
+    looked_up
   }
 
   fn store_with_rows(rows: impl IntoIterator<Item = i64>) -> MemoryStore {
