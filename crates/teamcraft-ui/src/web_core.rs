@@ -63,8 +63,8 @@ use teamcraft_core::push_preview::{PushSession, save_push_session};
 use teamcraft_core::push_text::{MINUTES_PLACEHOLDER, NAME_PLACEHOLDER, NotificationLabels};
 use teamcraft_core::records;
 use teamcraft_core::store::{
-  BrowserStore, DEFAULT_MESSAGE_CACHE_BYTES, LocalStore as _, OpfsStore, StoreError, TrackedStore, WebStore,
-  browser_database_key, has_sql_store_files, has_worker_store_files,
+  BrowserStore, DEFAULT_MESSAGE_CACHE_BYTES, LocalStore as _, OpfsStore, SqlPlace, StoreError, TrackedStore,
+  WebStore, browser_database_key, delete_sql_store_in_page, has_sql_store_files, has_worker_store_files,
 };
 use teamcraft_core::transfers::Transfers;
 use teamcraft_core::typing::TypingAnnouncer;
@@ -3322,7 +3322,9 @@ impl Core {
     delete_store(&format!("teamcraft-{}", self.user))
       .await
       .map_err(|error| error.to_string())?;
-    store_string(GUEST_STORE_KEY, "");
+    // The key named by `GUEST_STORE_KEY` stays: the store's pages and the key that encrypted them
+    // went, but the page's IndexedDB mirror keeps its (now empty) database open while this page
+    // lives, so the next guest page deletes that database.
     notify_changed();
     Ok(())
   }
@@ -4696,27 +4698,33 @@ fn is_page_visible() -> bool {
     .is_none_or(|document| document.visibility_state() == web_sys::VisibilityState::Visible)
 }
 
-/// Opens the account's store: in the core's worker the encrypted SQLite store (moved from the
-/// sealed records the first time, `areas::open_sql_store`), in the page the sealed store on
-/// IndexedDB (guests, and members whose core runs there: the page's SQLite mirror needs a durable
-/// flush for MLS state first, store plan S7). The worker of a tab that handed over may still be
-/// letting go of the files: a refused open is tried again for a moment.
+/// Opens the account's store, the encrypted SQLite store (moved from the sealed records the first
+/// time, `areas::open_sql_store`): a member's in the core's worker, a meeting guest's in the page on
+/// its IndexedDB mirror (store plan S7; its flush is the write barrier's, `Core::api`). A member
+/// whose core runs in the page stays on the sealed store on IndexedDB for now. The worker of a tab
+/// that handed over may still be letting go of the files: a refused open is tried again for a
+/// moment.
 async fn open_store(
   name: &str,
   key: &teamcraft_crypto::secret::SymmetricKey,
   on_progress: impl FnMut(u8) -> ControlFlow<()> + 'static,
 ) -> Result<WebStore, StoreError> {
-  if !core_worker::is_worker() {
-    return BrowserStore::open_indexed_db_reporting(name, key, on_progress)
-      .await
-      .map(WebStore::sealed);
-  }
+  let place = match (core_worker::is_worker(), is_member_page()) {
+    (true, _) => SqlPlace::Worker,
+    (false, false) => SqlPlace::Page,
+    (false, true) => {
+      return BrowserStore::open_indexed_db_reporting(name, key, on_progress)
+        .await
+        .map(WebStore::sealed);
+    },
+  };
   let progress: Rc<RefCell<dyn FnMut(u8) -> ControlFlow<()>>> = Rc::new(RefCell::new(on_progress));
   let mut attempts = 0;
   loop {
     attempts += 1;
     let reporting = Rc::clone(&progress);
     let opened = match crate::areas::open_sql_store(
+      place,
       name.to_owned(),
       key.duplicate(),
       Box::new(move |percent| (reporting.borrow_mut())(percent)),
@@ -4730,10 +4738,15 @@ async fn open_store(
     };
     match opened {
       Ok(store) => {
-        tracing::info!("opened the local store in the core's worker");
+        tracing::info!(?place, "opened the local store");
         return Ok(store);
       },
-      Err(StoreError::InUse) if attempts < OPFS_OPEN_ATTEMPTS && (progress.borrow_mut())(0).is_continue() => {
+      // Only a worker's files are held by another worker; the page's mirror has no lock.
+      Err(StoreError::InUse)
+        if place == SqlPlace::Worker
+          && attempts < OPFS_OPEN_ATTEMPTS
+          && (progress.borrow_mut())(0).is_continue() =>
+      {
         platform::sleep(OPFS_OPEN_RETRY).await;
       },
       Err(error) => return Err(error),
@@ -5244,9 +5257,10 @@ fn notification_labels(locale: crate::i18n::Locale) -> NotificationLabels {
   }
 }
 
-/// Deletes the account's store wherever it is: its SQL store (in the `sql_store` split, which only
-/// an account with a SQL pool loads, never a guest), the record log and the IndexedDB database
-/// (records and the key's wrapping). Every store of it must be closed.
+/// Deletes the account's store wherever it is: its SQL store on OPFS (in the `sql_store` split, which
+/// only an account with a SQL pool loads), a guest's SQL store in the page (its IndexedDB mirror;
+/// no SQLite needed), the record log and the IndexedDB database (records and the key's wrapping).
+/// Every store of it must be closed.
 async fn delete_store(name: &str) -> Result<(), StoreError> {
   if has_sql_store_files(name).await? {
     match crate::areas::delete_sql_store(name.to_owned()).await {
@@ -5258,6 +5272,7 @@ async fn delete_store(name: &str) -> Result<(), StoreError> {
       },
     }
   }
+  delete_sql_store_in_page(name).await?;
   OpfsStore::delete(name).await
 }
 

@@ -14,13 +14,18 @@
 //!   e2ee.md §9.1), through `LocalStoreKeys::derive_sql_database_key` so the SQLite file and the
 //!   sealed records never share a key while both exist. Nothing of it passes through JavaScript:
 //!   the key reaches SQLite as a `PRAGMA` inside wasm.
-//! - **In the page** (a meeting guest's core, S7): no sync access handles there, so
+//! - **In the page** (a meeting guest's core, store plan S7): no sync access handles there, so
 //!   [`open_sql_store_in_page`] keeps the database in memory and mirrors its pages to IndexedDB
 //!   (`relaxed-idb` VFS): it loads the whole file when it opens and writes changed pages in the
-//!   background after each commit (`synchronous = OFF`), so a crash of the tab can lose the last
-//!   commits, and two tabs are not kept apart by a lock (the Web Lock of e2ee.md §9.4 is).
-//! - **Used** by a member's core in its worker (`store_move` moves the sealed records in on the
-//!   first start); the page and guests stay on the sealed store until S7.
+//!   background after each commit (`synchronous = OFF`). [`flush_sql_store_in_page`] waits until
+//!   every commit so far is in IndexedDB: the web core's write barrier calls it before a request
+//!   that changes server state, so MLS state, keys and the outbox are on disk before the server
+//!   sees what they led to; a crash of the tab loses at most the commits after the last flush,
+//!   which the sync fetches again. Two tabs are not kept apart by a lock here (the Web Lock of
+//!   e2ee.md §9.4 is).
+//! - **Used** by a member's core in its worker and by a meeting guest's core in the page
+//!   (`store_move` moves the sealed records in on the first start); a member whose core runs in the
+//!   page stays on the sealed store for now.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -31,7 +36,7 @@ use teamcraft_crypto::secret::SymmetricKey;
 use teamcraft_web_sqlite::rusqlite::{Connection, OpenFlags};
 use teamcraft_web_sqlite::sqlite_wasm_rs::WasmOsCallback;
 use teamcraft_web_sqlite::sqlite_wasm_vfs::relaxed_idb::{
-  self, Preload, RelaxedIdbCfgBuilder, RelaxedIdbUtil,
+  self, Preload, RelaxedIdbCfgBuilder, RelaxedIdbError, RelaxedIdbUtil,
 };
 use teamcraft_web_sqlite::sqlite_wasm_vfs::sahpool::{
   OpfsSAHError, OpfsSAHPoolCfgBuilder, OpfsSAHPoolUtil, install,
@@ -51,9 +56,11 @@ const DATABASE_FILE: &str = "/store.db";
 /// (in memory with `SQLITE_TEMP_STORE=2`, so mostly unused). The pool grows when it needs more.
 const POOL_FILES: u32 = 4;
 /// The page's journal: as on OPFS, but `relaxed-idb` refuses any `synchronous` but `OFF` (it
-/// writes to IndexedDB after the commit, not during it).
-const PAGE_PRAGMAS: &str =
-  "PRAGMA locking_mode = EXCLUSIVE; PRAGMA journal_mode = TRUNCATE; PRAGMA synchronous = OFF;";
+/// writes to IndexedDB after the commit, not during it). The journal is in memory, so the mirror
+/// must only ever see whole commits: without `cache_spill`, SQLite writes a group's pages to the
+/// database file only at its commit, never while the group is open (a group spans `await`s, and the
+/// mirror's queue may run in between).
+const PAGE_PRAGMAS: &str = "PRAGMA locking_mode = EXCLUSIVE; PRAGMA journal_mode = TRUNCATE; PRAGMA synchronous = OFF; PRAGMA cache_spill = OFF;";
 /// `DOMException.name` of a sync access handle another worker holds.
 const LOCKED: &str = "NoModificationAllowedError";
 /// `DOMException.name` of a file or directory that doesn't exist.
@@ -121,7 +128,7 @@ pub async fn open_sql_store_in_page(
   mirror
     .preload_db(vec![DATABASE_FILE.to_owned()])
     .await
-    .map_err(|error| StoreError::Database(format!("IndexedDB mirror: {error}")))?;
+    .map_err(mirror_error)?;
   let connection = Connection::open_with_flags_and_vfs(
     DATABASE_FILE,
     OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -132,14 +139,34 @@ pub async fn open_sql_store_in_page(
   SqlCipherStore::open_on(connection, &key, limits, PAGE_PRAGMAS)
 }
 
-/// Deletes the page's store `name` (closed first) from its IndexedDB mirror.
-pub async fn delete_sql_store_in_page(name: &str) -> Result<(), StoreError> {
-  let mirror = mirror_of(name).await?;
+/// Waits until every commit of the page's store `name` so far is in its IndexedDB mirror. A store
+/// this page never opened has nothing to write. Fails while IndexedDB refuses the writes; what
+/// they held stays marked changed, and the next flush (or commit) writes it again.
+pub async fn flush_sql_store_in_page(name: &str) -> Result<(), StoreError> {
+  let Some(mirror) = MIRRORS.with(|mirrors| mirrors.borrow().get(name).cloned()) else {
+    return Ok(());
+  };
   mirror
-    .delete_db(DATABASE_FILE)
-    .map_err(|error| StoreError::Database(format!("IndexedDB mirror: {error}")))?
+    .flush(DATABASE_FILE)
+    .map_err(mirror_error)?
     .await
-    .map_err(|error| StoreError::Database(format!("IndexedDB mirror: {error}")))
+    .map_err(mirror_error)
+}
+
+/// Deletes the page's store `name` (closed first): its pages, in the mirror this page installed,
+/// else its IndexedDB database. Needs no SQLite (the app's main module calls it): the mirror's own
+/// connection to the database stays open for the page's life, so in that page only its pages go;
+/// the empty database goes with the next page's delete. Another page holding the database is
+/// [`StoreError::InUse`] after a moment.
+pub async fn delete_sql_store_in_page(name: &str) -> Result<(), StoreError> {
+  if let Some(mirror) = MIRRORS.with(|mirrors| mirrors.borrow().get(name).cloned()) {
+    return mirror
+      .delete_db(DATABASE_FILE)
+      .map_err(mirror_error)?
+      .await
+      .map_err(mirror_error);
+  }
+  super::idb::delete_database(&mirror_vfs_name(name)).await
 }
 
 /// The IndexedDB mirror of the store `name`, installed on first use in this page. Nothing is
@@ -154,10 +181,27 @@ async fn mirror_of(name: &str) -> Result<Rc<RelaxedIdbUtil>, StoreError> {
     .build();
   let mirror = relaxed_idb::install::<WasmOsCallback>(&config, false)
     .await
-    .map_err(|error| StoreError::Database(format!("IndexedDB mirror: {error}")))?;
+    .map_err(mirror_error)?;
   let mirror = Rc::new(mirror);
   MIRRORS.with(|mirrors| mirrors.borrow_mut().insert(name.to_owned(), Rc::clone(&mirror)));
   Ok(mirror)
+}
+
+/// Deletes the database of the page's store `name` in its mirror, which this page installed: a copy
+/// the move found wrong (`store_move`). The store must be closed.
+pub(super) async fn delete_sql_database_in_page(name: &str) -> Result<(), StoreError> {
+  match MIRRORS.with(|mirrors| mirrors.borrow().get(name).cloned()) {
+    Some(mirror) => mirror
+      .delete_db(DATABASE_FILE)
+      .map_err(mirror_error)?
+      .await
+      .map_err(mirror_error),
+    None => Ok(()),
+  }
+}
+
+fn mirror_error(error: RelaxedIdbError) -> StoreError {
+  StoreError::Database(format!("IndexedDB mirror: {error}"))
 }
 
 /// The mirror's VFS, and the name of its IndexedDB database.

@@ -218,9 +218,10 @@ class BudgetTest(unittest.TestCase):
         self.assertNotIn("split-engine", lazy)
         self.assertNotIn("chunk-1", lazy)
 
-    def test_the_sql_store_counts_in_a_members_visit_only(self):
-        """The member's worker loads the SQL store module at every first start (store plan S6): the
-        signed-in visit counts it, without the chunks the core already brings; a guest's doesn't."""
+    def test_the_sql_store_counts_in_both_visits_after_the_lobby(self):
+        """A member's worker loads the SQL store module at every first start (store plan S6), a
+        guest's page while the lobby shows (S7): both visits count it, without the chunks the core
+        already brings, and the part before the lobby doesn't."""
         with tempfile.TemporaryDirectory() as tmp:
             dist = dist_with(tmp, app_bytes=600, service_worker_bytes=300)
             files = {
@@ -244,12 +245,16 @@ class BudgetTest(unittest.TestCase):
             }, {"__chunk_1": "teamcraft-ui-chunk-1-0123abcd.wasm"}))
             sql_store = len(gzip.compress((dist / "teamcraft-ui-split-sql_store-0123abcd.wasm").read_bytes(), 9))
             self.assertEqual(check.measure(dist)["sql_store"]["gzip_bytes"], sql_store)
-            guest_without = check.guest_visit_bytes(dist)
+            lobby = check.gzip_total(check.guest_lobby_files(dist))
+            guest_before = check.guest_visit_bytes(dist)
             (dist / "teamcraft-ui-split-sql_store-0123abcd.wasm").write_bytes(os.urandom(5000))
-            self.assertEqual(check.guest_visit_bytes(dist), guest_without)
+            grown = len(gzip.compress((dist / "teamcraft-ui-split-sql_store-0123abcd.wasm").read_bytes(), 9))
+            self.assertEqual(check.guest_visit_bytes(dist), guest_before - sql_store + grown)
+            self.assertEqual(check.gzip_total(check.guest_lobby_files(dist)), lobby)
             code, out, err = run(str(dist), "--budget-bytes", "100000", "--guest-budget-bytes", "100000")
         self.assertEqual(code, 0, err)
         self.assertIn("| SQL store ", out)
+        self.assertIn("before the lobby (app, service worker, texts)", out)
         self.assertNotIn("split-sql_store", out.split("Loaded when first used")[1])
 
     def test_the_desktop_start_counts_the_app_and_the_pack_uncompressed(self):

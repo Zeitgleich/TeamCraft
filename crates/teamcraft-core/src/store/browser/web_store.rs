@@ -1,6 +1,7 @@
-//! The store the web core runs on: the sealed records ([`BrowserStore`]) for a core in the page
-//! (guests, and members whose core runs there until S7), and the encrypted SQLite store for a
-//! member's core in its worker (store plan S6, `store_move`). One type, so the core and everything
+//! The store the web core runs on: the encrypted SQLite store for a member's core in its worker
+//! (store plan S6) and a meeting guest's core in the page (S7, on the IndexedDB mirror), moved from
+//! the sealed records by `store_move`; the sealed records ([`BrowserStore`]) for a member whose core
+//! runs in the page. One type, so the core and everything
 //! that takes its client is written once; it reads and writes as a [`LocalStore`](crate::store::LocalStore) through either.
 //!
 //! What only the web core asks of its store (flushing before a request that changes server state,
@@ -8,6 +9,10 @@
 
 #[cfg(feature = "web-sqlite")]
 use std::cell::Cell;
+#[cfg(feature = "web-sqlite")]
+use std::future::Future;
+#[cfg(feature = "web-sqlite")]
+use std::pin::Pin;
 
 use super::BrowserStore;
 use crate::store::StoreError;
@@ -21,6 +26,18 @@ trait SqlHandle {
   fn write_health(&self) -> WriteHealth;
   fn forget_lost_writes(&self);
   fn purge_freed_soon(&self);
+  /// Resolves once every commit so far is on disk: at once on OPFS, after the IndexedDB mirror's
+  /// queue in the page.
+  fn mirrored(&self) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + '_>>;
+  /// Whether the store runs in the page, on the IndexedDB mirror.
+  fn is_in_page(&self) -> bool;
+}
+
+/// A meeting guest's SQL store in the page: the store and the name of its IndexedDB mirror.
+#[cfg(feature = "web-sqlite")]
+struct PageSqlStore {
+  store: SqlCipherStore,
+  name: String,
 }
 
 /// Room the origin's storage must have left for a lost group of writes not to count as a full quota:
@@ -36,7 +53,7 @@ const MIN_ROOM_BYTES: u64 = 16 * 1024 * 1024;
 pub enum WebStore {
   /// The sealed records, in IndexedDB or on OPFS.
   Sealed(BrowserStore),
-  /// The encrypted SQLite store in the member core's worker.
+  /// The encrypted SQLite store: in the member core's worker, or in a guest's page.
   #[cfg(feature = "web-sqlite")]
   Sql(SqlWebStore),
 }
@@ -71,6 +88,19 @@ impl WebStore {
     })
   }
 
+  /// The SQL store opened in the page as `name` (a meeting guest's core, on the IndexedDB
+  /// mirror): its [`Self::flush`] waits for the mirror.
+  #[cfg(feature = "web-sqlite")]
+  pub fn sql_in_page(store: SqlCipherStore, name: &str) -> Self {
+    Self::Sql(SqlWebStore {
+      store: Box::new(PageSqlStore {
+        store,
+        name: name.to_owned(),
+      }),
+      is_quota_full: Cell::new(false),
+    })
+  }
+
   /// Whether this is the encrypted SQLite store.
   pub fn is_sql(&self) -> bool {
     !matches!(self, Self::Sealed(_))
@@ -81,13 +111,14 @@ impl WebStore {
     match self {
       Self::Sealed(store) => store.is_on_opfs(),
       #[cfg(feature = "web-sqlite")]
-      Self::Sql(_) => true,
+      Self::Sql(store) => !store.store.is_in_page(),
     }
   }
 
   /// Makes everything written so far durable; fails with the reason while writes are unsaved.
-  /// The sealed store writes what waits; the SQL store wrote every commit already, and reports a
-  /// group it lost: [`StoreError::QuotaExceeded`] while the origin's storage is full.
+  /// The sealed store writes what waits; the SQL store on OPFS wrote every commit already, in the
+  /// page it waits for the IndexedDB mirror; either reports a group it lost or couldn't mirror:
+  /// [`StoreError::QuotaExceeded`] while the origin's storage is full.
   pub async fn flush(&self) -> Result<(), StoreError> {
     match self {
       Self::Sealed(store) => store.flush().await,
@@ -144,6 +175,41 @@ impl SqlHandle for SqlCipherStore {
   fn purge_freed_soon(&self) {
     LocalStore::purge_freed_soon(self);
   }
+
+  fn mirrored(&self) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + '_>> {
+    Box::pin(std::future::ready(Ok(())))
+  }
+
+  fn is_in_page(&self) -> bool {
+    false
+  }
+}
+
+#[cfg(feature = "web-sqlite")]
+impl SqlHandle for PageSqlStore {
+  fn local(&self) -> &(dyn LocalStore + 'static) {
+    &self.store
+  }
+
+  fn write_health(&self) -> WriteHealth {
+    self.store.write_health()
+  }
+
+  fn forget_lost_writes(&self) {
+    self.store.forget_lost_writes();
+  }
+
+  fn purge_freed_soon(&self) {
+    LocalStore::purge_freed_soon(&self.store);
+  }
+
+  fn mirrored(&self) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + '_>> {
+    Box::pin(super::flush_sql_store_in_page(&self.name))
+  }
+
+  fn is_in_page(&self) -> bool {
+    true
+  }
 }
 
 #[cfg(feature = "web-sqlite")]
@@ -153,21 +219,28 @@ impl SqlWebStore {
     self.store.local()
   }
 
-  /// A lost group is reported once: as [`StoreError::QuotaExceeded`] for as long as the origin's
-  /// storage stays full (the sync pauses meanwhile), else as the failed group it was. Once there is
-  /// room again it is forgotten: what it held comes back with the sync.
+  /// A lost or unmirrored group is reported once: as [`StoreError::QuotaExceeded`] for as long as
+  /// the origin's storage stays full (the sync pauses meanwhile), else as the failure it was. Once
+  /// there is room again a lost group is forgotten: what it held comes back with the sync. Pages the
+  /// mirror couldn't write stay marked changed and go with the next flush.
   async fn flush(&self) -> Result<(), StoreError> {
-    if !self.store.write_health().has_lost {
+    let mirrored = self.store.mirrored().await;
+    if mirrored.is_ok() && !self.store.write_health().has_lost {
       self.is_quota_full.set(false);
       return Ok(());
     }
     if storage_room().await.is_some_and(|room| room < MIN_ROOM_BYTES) {
       if !self.is_quota_full.replace(true) {
-        tracing::warn!("the origin's storage is full; a group of local writes was lost");
+        tracing::warn!("the origin's storage is full; local writes were not saved");
       }
       return Err(StoreError::QuotaExceeded);
     }
     let was_full = self.is_quota_full.replace(false);
+    if let Err(error) = mirrored {
+      return Err(StoreError::GroupFailed(format!(
+        "local writes are not in IndexedDB yet: {error}"
+      )));
+    }
     self.store.forget_lost_writes();
     if was_full {
       tracing::info!("the origin's storage has room again");
@@ -179,11 +252,15 @@ impl SqlWebStore {
   }
 }
 
-/// Deletes the store `name` wherever it is: its SQL store's pool, the record log, and the IndexedDB
-/// database (records and the key's wrapping). Every store of it must be closed.
+/// Deletes the store `name` wherever it is: its SQL store's pool, the page's mirror, the record
+/// log, and the IndexedDB database (records and the key's wrapping). Every store of it must be
+/// closed.
 pub async fn delete_web_store(name: &str) -> Result<(), StoreError> {
   #[cfg(feature = "web-sqlite")]
-  super::delete_sql_store(name).await?;
+  {
+    super::delete_sql_store(name).await?;
+    super::delete_sql_store_in_page(name).await?;
+  }
   super::OpfsStore::delete(name).await
 }
 

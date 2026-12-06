@@ -29,9 +29,9 @@ use common::large_workspace::{Seeded, Shape};
 use rand_core::{OsRng, RngCore};
 use teamcraft_core::store::{
   DEFAULT_MESSAGE_CACHE_BYTES, IndexedDbStore, LocalStore, MessageContent, MessageFilter, OpfsStore,
-  SqlCipherLimits, SqlCipherStore, SqlOpening, StoreError, StoredMessage, Table, TrackedStore, WebStore,
-  delete_sql_store, delete_web_store, has_sql_store_files, has_worker_store_files, open_moved_sql_store,
-  open_push_store, release_sql_store_files, set_storage_room_for_tests, write_group,
+  SqlCipherLimits, SqlCipherStore, SqlOpening, SqlPlace, StoreError, StoredMessage, Table, TrackedStore,
+  WebStore, delete_sql_store, delete_web_store, has_sql_store_files, has_worker_store_files,
+  open_moved_sql_store, open_push_store, release_sql_store_files, set_storage_room_for_tests, write_group,
 };
 use teamcraft_crypto::secret::SymmetricKey;
 use teamcraft_proto::{ClientMessageId, ConversationId, Id, Snowflake, UserId};
@@ -63,10 +63,16 @@ async fn a_record_log_moves_and_goes() {
   drop(store);
   let mut percents = Vec::new();
 
-  let (moved, opening) = open_moved_sql_store(&name, &key, SqlCipherLimits::default(), |percent| {
-    percents.push(percent);
-    ControlFlow::Continue(())
-  })
+  let (moved, opening) = open_moved_sql_store(
+    SqlPlace::Worker,
+    &name,
+    &key,
+    SqlCipherLimits::default(),
+    |percent| {
+      percents.push(percent);
+      ControlFlow::Continue(())
+    },
+  )
   .await
   .unwrap();
 
@@ -135,13 +141,19 @@ async fn a_stopped_move_goes_on_where_it_stopped() {
   drop(store);
 
   // A handover to another tab while the copy runs: it stops after its first batch.
-  let stopped = open_moved_sql_store(&name, &key, SqlCipherLimits::default(), |percent| {
-    if percent > 0 {
-      ControlFlow::Break(())
-    } else {
-      ControlFlow::Continue(())
-    }
-  })
+  let stopped = open_moved_sql_store(
+    SqlPlace::Worker,
+    &name,
+    &key,
+    SqlCipherLimits::default(),
+    |percent| {
+      if percent > 0 {
+        ControlFlow::Break(())
+      } else {
+        ControlFlow::Continue(())
+      }
+    },
+  )
   .await;
   assert!(matches!(stopped, Err(StoreError::InUse)), "{stopped:?}");
   release_sql_store_files(&name).unwrap();
@@ -150,10 +162,16 @@ async fn a_stopped_move_goes_on_where_it_stopped() {
     "the sealed records stay"
   );
   let mut first_percent = None;
-  let (moved, opening) = open_moved_sql_store(&name, &key, SqlCipherLimits::default(), |percent| {
-    first_percent.get_or_insert(percent);
-    ControlFlow::Continue(())
-  })
+  let (moved, opening) = open_moved_sql_store(
+    SqlPlace::Worker,
+    &name,
+    &key,
+    SqlCipherLimits::default(),
+    |percent| {
+      first_percent.get_or_insert(percent);
+      ControlFlow::Continue(())
+    },
+  )
   .await
   .unwrap();
 
@@ -174,9 +192,13 @@ async fn a_wrong_key_keeps_the_sealed_records_and_no_copy() {
   drop(store);
   let wrong = SymmetricKey::generate(&mut OsRng);
 
-  let refused = open_moved_sql_store(&name, &wrong, SqlCipherLimits::default(), |_| {
-    ControlFlow::Continue(())
-  })
+  let refused = open_moved_sql_store(
+    SqlPlace::Worker,
+    &name,
+    &wrong,
+    SqlCipherLimits::default(),
+    |_| ControlFlow::Continue(()),
+  )
   .await;
 
   assert!(matches!(refused, Err(StoreError::WrongKey)), "{refused:?}");
@@ -226,7 +248,7 @@ async fn a_pool_another_worker_holds_is_in_use() {
   // Another tab's worker holding the files, as its pool does.
   let held = hold_pool_files(&name).await;
 
-  let refused = open_moved_sql_store(&name, &key, SqlCipherLimits::default(), |_| {
+  let refused = open_moved_sql_store(SqlPlace::Worker, &name, &key, SqlCipherLimits::default(), |_| {
     ControlFlow::Continue(())
   })
   .await;
@@ -272,13 +294,19 @@ mod service_worker {
     fill(&store);
     store.flush().unwrap();
     drop(store);
-    let stopped = open_moved_sql_store(&name, &key, SqlCipherLimits::default(), |percent| {
-      if percent > 0 {
-        ControlFlow::Break(())
-      } else {
-        ControlFlow::Continue(())
-      }
-    })
+    let stopped = open_moved_sql_store(
+      SqlPlace::Worker,
+      &name,
+      &key,
+      SqlCipherLimits::default(),
+      |percent| {
+        if percent > 0 {
+          ControlFlow::Break(())
+        } else {
+          ControlFlow::Continue(())
+        }
+      },
+    )
     .await;
     assert!(matches!(stopped, Err(StoreError::InUse)), "{stopped:?}");
     release_sql_store_files(&name).unwrap();
@@ -483,7 +511,7 @@ fn release_handles(handles: &js_sys::Array) {
 
 /// [`open_moved_sql_store`] without watching the progress.
 async fn open_plain(name: &str, key: &SymmetricKey) -> (SqlCipherStore, SqlOpening) {
-  open_moved_sql_store(name, key, SqlCipherLimits::default(), |_| {
+  open_moved_sql_store(SqlPlace::Worker, name, key, SqlCipherLimits::default(), |_| {
     ControlFlow::Continue(())
   })
   .await
