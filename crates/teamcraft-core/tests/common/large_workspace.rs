@@ -221,6 +221,9 @@ impl<S: FixtureStore> LargeWorkspace<S> {
     // As the client tells the store when it opens, before a sync writes anything
     // (`row_flags::install`): the store keeps the import's additions out of its feed on write.
     store.set_import_account(Some(self.importer)).unwrap();
+    // And the unread rules: every row written from here on carries its flags, and each
+    // conversation's summary is kept on write (docs/unread-model.md §4.4).
+    teamcraft_core::row_flags::install(store);
     for index in 0..self.shape.conversations {
       let conversation = conversation_id(index);
       let rows = self.shape.rows_of(index);

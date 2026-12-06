@@ -51,6 +51,40 @@ pub struct UnreadTally {
   pub mentions: usize,
 }
 
+/// What a store keeps of a conversation's unread state on write ([`LocalStore::unread_summary`],
+/// docs/unread-model.md §4.3 `ConversationSummary`): read in O(1) instead of counting rows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UnreadSummary {
+  /// The counts, if they are decided: `None` until the store's job decided them (an upgrade, other
+  /// rules, a conversation written without rules).
+  pub maybe_counted: Option<CountedUnread>,
+  pub activity: KeptActivity,
+}
+
+/// A conversation's unread counts as the store keeps them: under which rules and from which start
+/// they hold ([`Self::holds`]); a reader under other rules or another start counts instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CountedUnread {
+  pub revision: RulesRevision,
+  /// [`UnreadStart::lowest`] of the start they were counted from.
+  pub lowest: i64,
+  pub tally: UnreadTally,
+  /// The first counting row from the start on.
+  pub maybe_first: Option<MessageOrder>,
+}
+
+/// The newest `sent_at` among a conversation's readable feed rows, as the store keeps it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum KeptActivity {
+  /// Not known: a write removed the newest row, or the store hasn't looked yet.
+  #[default]
+  Unknown,
+  /// The feed holds no readable row.
+  None,
+  /// Milliseconds since the epoch, as the rows' `sent_at_ms`.
+  At(i64),
+}
+
 /// What a slice of classifying a conversation's rows left ([`LocalStore::classify_rows`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClassifySlice {
@@ -70,6 +104,11 @@ impl RulesRevision {
   pub fn get(self) -> i64 {
     self.0
   }
+
+  /// The revision a store kept as [`Self::get`]; `None` for 0, "not decided".
+  pub(crate) fn from_kept(raw: i64) -> Option<Self> {
+    (raw != 0).then_some(Self(raw))
+  }
 }
 
 impl UnreadStart {
@@ -87,6 +126,13 @@ impl UnreadStart {
     message
       .maybe_server_id
       .is_some_and(|id| id.snowflake().get() >= self.lowest())
+  }
+}
+
+impl CountedUnread {
+  /// Whether these counts are the ones of `start` under the rules of `revision`.
+  pub fn holds(&self, revision: RulesRevision, start: UnreadStart) -> bool {
+    self.revision == revision && self.lowest == start.lowest()
   }
 }
 

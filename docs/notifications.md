@@ -70,6 +70,16 @@ messages" line and every scan:
 - Whether a counting row mentions the user is the one mention rule ("Mention rules on the
   device"), so a keyword or `@here` mention shows in the red count where it notifies.
 
+On the SQLCipher store (desktop, Android) the counts are kept, not counted on read
+([unread-model.md](unread-model.md) §4.3, step 5): each conversation's summary (unread rows,
+mentions, the first unread row, the newest activity) is written in the same transaction as the
+message or the read position that changes it, and the chat list, the snapshot and the "new
+messages" line read it in O(1). A summary holds for one read position and one revision of the
+rules; while it doesn't (an update, a changed keyword or display name, a "mark unread"), the count
+comes from the store's index of counting rows, which decodes only rows not decided yet, by the same
+rule. A background job, in 40 ms slices, decides the summaries again. iOS and the web keep counting
+on read until they move to SQLCipher (unread-model.md §9).
+
 Clients keep the counts current from gateway events instead of polling `GET /unread` (issue #183):
 
 - A new top-level `message_create` from someone else raises the conversation's unread count by one, and

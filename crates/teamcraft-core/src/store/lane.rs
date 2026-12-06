@@ -13,8 +13,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use teamcraft_proto::{ClientMessageId, ConversationId, MessageId, ThreadId, UserId};
 
 use super::{
-  Attached, AttachedRange, FeedSide, FeedVersion, LocalStore, MessageEdge, MessageFilter, MessageOrder,
-  MessageSlot, ReadThrough, StoreError, StoredMessage, Table, UserLink, WordProbe, WriteTally, Written,
+  Attached, AttachedRange, ClassifySlice, FeedSide, FeedVersion, LocalStore, MessageEdge, MessageFilter,
+  MessageOrder, MessageSlot, ReadThrough, RowClassifier, StoreError, StoredMessage, Table, UnreadStart,
+  UnreadSummary, UnreadTally, UserLink, WordProbe, WriteTally, Written,
 };
 use crate::push_preview::ShownMessage;
 
@@ -280,6 +281,70 @@ impl<S: LaneConnection> LocalStore for LaneStore<S> {
 
   fn indexes_feed(&self) -> bool {
     self.reading().indexes_feed()
+  }
+
+  fn keeps_row_flags(&self) -> bool {
+    self.writer.keeps_row_flags()
+  }
+
+  /// The writer decides the rows it writes by the rules, and a reader counts by them where the
+  /// flags don't cover a range.
+  fn set_row_classifier(&self, classifier: Arc<dyn RowClassifier>) -> Result<(), StoreError> {
+    if let Some(reader) = &self.maybe_reader {
+      reader.set_row_classifier(Arc::clone(&classifier))?;
+    }
+    if self.is_read_only {
+      return Ok(());
+    }
+    self.write(|writer| writer.set_row_classifier(classifier))
+  }
+
+  fn next_unclassified(&self) -> Result<Option<ConversationId>, StoreError> {
+    self.reading().next_unclassified()
+  }
+
+  fn classify_rows(
+    &self,
+    conversation: ConversationId,
+    start: UnreadStart,
+    maybe_resume: Option<MessageOrder>,
+    max_rows: usize,
+  ) -> Result<ClassifySlice, StoreError> {
+    self.write(|writer| writer.classify_rows(conversation, start, maybe_resume, max_rows))
+  }
+
+  fn unread_tally(
+    &self,
+    conversation: ConversationId,
+    start: UnreadStart,
+    classifier: &dyn RowClassifier,
+  ) -> Result<UnreadTally, StoreError> {
+    self.reading().unread_tally(conversation, start, classifier)
+  }
+
+  fn first_unread(
+    &self,
+    conversation: ConversationId,
+    start: UnreadStart,
+    classifier: &dyn RowClassifier,
+  ) -> Result<Option<MessageOrder>, StoreError> {
+    self.reading().first_unread(conversation, start, classifier)
+  }
+
+  fn keeps_summary(&self) -> bool {
+    self.writer.keeps_summary()
+  }
+
+  fn unread_summary(&self, conversation: ConversationId) -> Result<Option<UnreadSummary>, StoreError> {
+    self.reading().unread_summary(conversation)
+  }
+
+  fn next_unsummarized(&self) -> Result<Option<ConversationId>, StoreError> {
+    self.reading().next_unsummarized()
+  }
+
+  fn rebuild_summary(&self, conversation: ConversationId) -> Result<(), StoreError> {
+    self.write(|writer| writer.rebuild_summary(conversation))
   }
 
   fn set_import_account(&self, maybe_importer: Option<UserId>) -> Result<bool, StoreError> {
