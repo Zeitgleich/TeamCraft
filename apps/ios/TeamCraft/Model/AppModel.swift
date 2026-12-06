@@ -287,6 +287,15 @@ final class AppModel {
   /// Admins' requests to join channels the user owns, oldest first (issue #799); read on every
   /// change (`AppModel+JoinRequests`).
   var joinRequests: [JoinRequestItem] = []
+  /// The core's totals for the tab bar and the icon badge (docs/unread-model.md §4.5); `nil` before
+  /// the first read.
+  var attentionTotals: AttentionTotals?
+  /// Every conversation's row as the core last reported it, by conversation ID (the widget's rows).
+  @ObservationIgnored private(set) var attentionRows: [String: AttentionRow] = [:]
+  /// Where the rows stand (`summariesSince`), and the core they were read from.
+  @ObservationIgnored private var attentionRevision: UInt64 = 0
+  @ObservationIgnored private var maybeAttentionCore: ObjectIdentifier?
+  @ObservationIgnored private var maybeAttentionRead: Task<Void, Never>?
   var expiringGuests: [ExpiringGuest] = []
   /// Requests (`JoinRequests.key`) and channels (ID) whose action runs: their buttons wait.
   var pendingJoinKeys: Set<String> = []
@@ -1605,19 +1614,47 @@ final class AppModel {
     armLinkExpiry()
   }
 
-  /// Removes notifications of conversations the core reports fully read and sets the badge from the
-  /// local unread state (while the app is open; in the background the wake-ups carry the badge).
+  /// While the app is open: the core's attention after a change ([readAttention]). In the
+  /// background the push path sets the badge (the core counts it there, docs/unread-model.md §4.6).
   func reconcileNotifications() async {
     guard case .ready = phase, UIApplication.shared.applicationState != .background else { return }
-    let all = await conversations()
-    let read = Set(all.filter { $0.unreadCount == 0 && $0.mentionCount == 0 }.map(\.id))
-    await DeliveredNotifications.removeRead(conversations: read)
-    let summaries = all.map {
-      UnreadSummary(
-        isDirectMessage: $0.kind == .direct || $0.kind == .group, unreadCount: $0.unreadCount,
-        mentionCount: $0.mentionCount)
+    await readAttention()
+  }
+
+  /// Reads what changed of the core's attention (docs/unread-model.md §4.5), one read at a time:
+  /// the rows that changed since the last read, never a pass over the chat list. Notifications of
+  /// conversations read now go, and the icon badge takes the core's count.
+  func readAttention() async {
+    let previous = maybeAttentionRead
+    let read = Task { [weak self] in
+      await previous?.value
+      await self?.readAttentionNow()
     }
-    await DeliveredNotifications.setBadge(UInt32(BadgeCount.local(summaries)))
+    maybeAttentionRead = read
+    await read.value
+  }
+
+  private func readAttentionNow() async {
+    guard case .ready = phase, let core = try? await core() else { return }
+    if maybeAttentionCore != ObjectIdentifier(core) {
+      // Another account's core: its revisions start over.
+      maybeAttentionCore = ObjectIdentifier(core)
+      attentionRevision = 0
+      attentionRows = [:]
+    }
+    // A failed read keeps what is shown; the next change reads again.
+    guard let totals = try? await core.attentionTotals(),
+      let changed = try? await core.summariesSince(revision: attentionRevision)
+    else { return }
+    attentionRevision = changed.revision
+    var read = Set<String>()
+    for row in changed.rows {
+      if row.maybeBadge == nil { read.insert(row.conversationId) }
+      attentionRows[row.conversationId] = row
+    }
+    if attentionTotals != totals { attentionTotals = totals }
+    await DeliveredNotifications.removeRead(conversations: read)
+    await DeliveredNotifications.setBadge(totals.appBadge)
   }
 
   /// Shows a push the app opened itself in the foreground, by the same rules as the extension (the
@@ -2073,6 +2110,10 @@ final class AppModel {
     container.pruneUploads(olderThan: 0)
     homeWidget.clear()
     shareTargetsUpdater.clear()
+    attentionTotals = nil
+    attentionRows = [:]
+    attentionRevision = 0
+    maybeAttentionCore = nil
     // What waits to be shared doesn't outlive the session on this device either.
     ShareInbox.shared()?.wipe()
     waitingShare = nil

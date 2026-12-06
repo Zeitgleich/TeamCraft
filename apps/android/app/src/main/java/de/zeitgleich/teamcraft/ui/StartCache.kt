@@ -51,7 +51,11 @@ data class StartCache(
   }
 }
 
-/** The fields of a [ConversationItem] the lists use; what is left out takes its default. */
+/**
+ * The fields of a [ConversationItem] the lists use; what is left out takes its default. No counts:
+ * they are the core's (docs/unread-model.md §4.5), and a kept copy showed numbers already read
+ * until the core answered; the first read brings them.
+ */
 @Serializable
 data class CachedConversation(
   val id: String,
@@ -60,8 +64,6 @@ data class CachedConversation(
   val kind: String,
   val name: String,
   val topic: String = "",
-  val unreadCount: Int = 0,
-  val mentionCount: Int = 0,
   val isFavorite: Boolean = false,
   val isMuted: Boolean = false,
   val canPost: Boolean = true,
@@ -85,8 +87,8 @@ data class CachedConversation(
       kind = maybeKind,
       name = name,
       topic = topic,
-      unreadCount = unreadCount.toUInt(),
-      mentionCount = mentionCount.toUInt(),
+      unreadCount = 0u,
+      mentionCount = 0u,
       isFavorite = isFavorite,
       isMuted = isMuted,
       canPost = canPost,
@@ -113,8 +115,6 @@ data class CachedConversation(
       kind = item.kind.name,
       name = item.name,
       topic = item.topic,
-      unreadCount = item.unreadCount.toInt(),
-      mentionCount = item.mentionCount.toInt(),
       isFavorite = item.isFavorite,
       isMuted = item.isMuted,
       canPost = item.canPost,

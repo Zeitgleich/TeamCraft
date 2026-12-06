@@ -37,6 +37,7 @@ import de.zeitgleich.teamcraft.crash.CrashReports
 import de.zeitgleich.teamcraft.crash.CrashSdks
 import de.zeitgleich.teamcraft.crash.Perf
 import de.zeitgleich.teamcraft.core.ActivityReports
+import de.zeitgleich.teamcraft.core.Attention
 import de.zeitgleich.teamcraft.core.CoreRepository
 import de.zeitgleich.teamcraft.core.NetworkTrust
 import de.zeitgleich.teamcraft.core.OutboxWork
@@ -133,7 +134,9 @@ class AppGraph(context: Context) {
   val push = PushManager(context, core, pushHandler, mentionPrefs, notificationContent, carProjection, managedConfig, network.isOnline, scope)
   val placeholderWatcher = PlaceholderWatcher(core, notifier, pushHandler, scope, endDueHolds = { push.endHolds() })
   val segmentPrefetch = SegmentPrefetch(context)
-  val readWatcher = ReadWatcher(core, notifier, scope)
+  /** The core's badge totals and rows (docs/unread-model.md §4.5): tab bar, widget, read watcher. */
+  val attention = Attention(core, scope)
+  val readWatcher = ReadWatcher(attention, notifier, scope)
   /** Admins asking to join a channel the user owns: notified while the app runs (#799). */
   val joinRequestNotifier = JoinRequestNotifier(context, notificationContent)
   val joinRequestWatcher = JoinRequestWatcher(core, joinRequestNotifier, scope)
@@ -146,7 +149,7 @@ class AppGraph(context: Context) {
   val calendarReminders = CalendarReminders(context, core, notificationContent, scope)
   /** The home screen widget's unread conversations, sealed (#2076). */
   val widgetSnapshots = WidgetSnapshotStore(context.filesDir)
-  val homeWidgets = HomeWidgets(context, core, notificationContent, widgetSnapshots, scope)
+  val homeWidgets = HomeWidgets(context, core, attention, notificationContent, widgetSnapshots, scope)
   /** The sync loop should run but couldn't be started; the banner says so (issue #1142). */
   val isSyncStartFailing = MutableStateFlow(false)
   /** The connection banner's grace period, shared by every screen (issue #700). */
@@ -195,6 +198,7 @@ class TeamCraftApplication : Application(), Configuration.Provider {
     // The first use starts WorkManager (its database), which needn't hold up the first frame.
     graph.scope.launch(Dispatchers.IO) { graph.segmentPrefetch.schedule() }
     graph.carProjection.start { graph.scope.launch { graph.push.endHolds(isForced = true) } }
+    graph.attention.start(pushes = graph.pushHandler.handledCount)
     graph.readWatcher.start()
     graph.settingsSync.start()
     graph.placeholderWatcher.start()

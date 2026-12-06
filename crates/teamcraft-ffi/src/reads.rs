@@ -1156,6 +1156,39 @@ impl Reads {
     Ok(kept.items)
   }
 
+  /// The entries of the conversations named in `ids`, as the chat list shows them, in that order:
+  /// what a screen or the widget needs of a few conversations, without a pass over all of them.
+  /// IDs that aren't a conversation this device lists are left out.
+  pub(crate) fn conversation_items(&self, ids: &[String]) -> Result<Vec<ConversationItem>, TeamCraftError> {
+    let backend = self.backend()?;
+    let me = backend.me();
+    let items = ids
+      .iter()
+      .filter_map(|id| parse_id::<ConversationId>(id).ok())
+      .filter_map(|id| backend.conversation(id))
+      .map(|conversation| {
+        let maybe_peer = direct_peer(backend, &conversation, me.id);
+        let maybe_space = conversation
+          .maybe_space
+          .and_then(|space| backend.space_record(space));
+        let maybe_space_image_version = maybe_space
+          .as_ref()
+          .and_then(|space| space.maybe_image.as_ref())
+          .map(|image| image.version.clone());
+        ConversationItem {
+          maybe_space_image_version,
+          ..ConversationItem::from_view(
+            conversation,
+            maybe_space.map(|space| space.name),
+            maybe_peer,
+            me.is_guest,
+          )
+        }
+      })
+      .collect();
+    Ok(items)
+  }
+
   /// The chat list in one go, for reads that need it whole (the share sheet's targets). Neither
   /// kept nor the app's list: the start's state stays as it is.
   pub(crate) fn conversations(&self) -> Result<Vec<ConversationItem>, TeamCraftError> {
@@ -2083,6 +2116,7 @@ mod tests {
         maybe_name: None,
         is_direct: false,
         maybe_message: None,
+        pending: Vec::new(),
       };
       records::put_json(&files.engine, Table::Account, &key, &notified).unwrap();
       files

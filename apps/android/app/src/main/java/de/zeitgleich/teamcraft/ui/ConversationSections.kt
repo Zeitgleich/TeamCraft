@@ -1,6 +1,7 @@
 package de.zeitgleich.teamcraft.ui
 
 import de.zeitgleich.teamcraft.ui.theme.FavoritesSort
+import uniffi.teamcraft_ffi.AttentionTotals
 import uniffi.teamcraft_ffi.ConversationItem
 import uniffi.teamcraft_ffi.ConversationKind
 import uniffi.teamcraft_ffi.RecentActivityCandidate
@@ -59,13 +60,15 @@ enum class ChatTab { Home, Direct, Activity, Calendar }
  * across DMs and channels), the most recent first.
  */
 fun activityConversations(conversations: List<ConversationItem>, lastActivity: Map<String, Long> = emptyMap()): List<ConversationItem> =
-  conversations
-    .filter { HomeFilter.Unread.matches(it) }
-    .sortedWith(
-      compareByDescending<ConversationItem> { it.mentionCount }
-        .thenByDescending { lastActivity[it.id] ?: Long.MIN_VALUE }
-        .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name },
-    )
+  unreadOrder(conversations.filter { HomeFilter.Unread.matches(it) }, lastActivity)
+
+/** Unread conversations as the Activity tab and the widget order them: mentions, then the newest message. */
+fun unreadOrder(conversations: List<ConversationItem>, lastActivity: Map<String, Long> = emptyMap()): List<ConversationItem> =
+  conversations.sortedWith(
+    compareByDescending<ConversationItem> { it.mentionCount }
+      .thenByDescending { lastActivity[it.id] ?: Long.MIN_VALUE }
+      .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name },
+  )
 
 /** The filter chips of Home (as in Element): one at a time, `All` is none selected. */
 enum class HomeFilter {
@@ -404,19 +407,26 @@ fun spaceDirectMessages(
     .sortedWith(compareByDescending<ConversationItem> { lastActivity[it.id] ?: Long.MIN_VALUE }.then(byName))
 }
 
-/** What a tab shows next to its name: mentions, unread messages, or nothing. */
-data class TabBadge(val mentions: Int, val unread: Int)
+/**
+ * What a tab shows next to its name: a number, a dot for something new that the number leaves out,
+ * or nothing.
+ */
+data class TabBadge(val count: Int, val hasNew: Boolean = false)
 
 /**
- * The badge of a tab: mentions everywhere; unread messages count in DMs (they are addressed to the
- * user), in channels only as "something new". Muted conversations count only mentions.
+ * A tab's badge from the core's totals (docs/unread-model.md §4.5), which count as desktop and web
+ * do: Home lists the channels of the spaces (their mentions, and a dot for other new messages) or,
+ * in the list layout, everything (Chats' rule over every conversation); DMs count every unread
+ * message of a DM that isn't muted and every mention outside spaces; Activity counts the mentions
+ * and the requests that wait for a decision. `null` totals (not read yet): no badges.
  */
-fun tabBadge(conversations: List<ConversationItem>): TabBadge {
-  // An archived channel has no list row to clear it from.
-  val listed = conversations.filterNot { it.isArchived }
-  val audible = listed.filterNot { it.isMuted }
-  return TabBadge(
-    mentions = listed.sumOf { it.mentionCount.toInt() },
-    unread = audible.sumOf { it.unreadCount.toInt() },
-  )
+fun tabBadge(tab: ChatTab, maybeTotals: AttentionTotals?, isList: Boolean, joinRequestCount: Int): TabBadge {
+  val totals = maybeTotals ?: return TabBadge(count = if (tab == ChatTab.Activity) joinRequestCount else 0)
+  return when (tab) {
+    ChatTab.Home -> TabBadge(if (isList) totals.everywhere.toInt() else totals.spaceMentions.toInt(), hasNew = totals.quiet > 0u)
+    ChatTab.Direct -> TabBadge(totals.chats.toInt())
+    // A request waits for a decision like a mention waits for an answer.
+    ChatTab.Activity -> TabBadge(totals.mentions.toInt() + joinRequestCount)
+    ChatTab.Calendar -> TabBadge(0)
+  }
 }

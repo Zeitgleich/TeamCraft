@@ -711,9 +711,10 @@ fun ThreadScreen(
 /**
  * What the user may do in the conversation, read again whenever the conversation changed (#2533):
  * a role or scheme change on the server reaches the screen without reopening it (issue #758). It
- * starts from the chat list already shown, and takes the list's read of the change
- * ([MainViewModel.conversations]) instead of a pass of its own, which kept opening a chat waiting
- * behind it (#1466). The screen redraws only when the rights differ.
+ * starts from the chat list already shown, then reads this one conversation's entry
+ * ([MainViewModel.conversationItem]), never a pass over all of them (docs/unread-model.md §4.8),
+ * which kept opening a chat waiting behind it (#1466). The screen redraws only when the rights
+ * differ; an entry that can't be read keeps them.
  */
 @Composable
 private fun rememberRights(viewModel: MainViewModel, conversationId: String): ConversationRights {
@@ -723,7 +724,7 @@ private fun rememberRights(viewModel: MainViewModel, conversationId: String): Co
     mutableStateOf(ConversationRights.of(maybeListed))
   }
   LaunchedEffect(changes) {
-    changes.collect { rights = ConversationRights.of(viewModel.conversations().firstOrNull { it.id == conversationId }) }
+    changes.collect { viewModel.conversationItem(conversationId)?.let { rights = ConversationRights.of(it) } }
   }
   return rights
 }

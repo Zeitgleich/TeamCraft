@@ -710,7 +710,7 @@ struct ConversationListView: View {
     HStack(alignment: .center, spacing: 10) {
       FloatingTabBar(
         items: ChatTab.barItems(isList: isList), selected: shownTab,
-        mark: { $0.mark(conversations, isList: isList, joinRequests: model.joinRequests.count) }
+        mark: { $0.mark(model.attentionTotals, isList: isList, joinRequests: model.joinRequests.count) }
       ) { item in
         tab = item
       }

@@ -66,6 +66,9 @@
   <string name="mention_title">Mentions on this device</string>
   <string name="mention_first_name">My first name counts as a mention</string>
   <string name="mention_channel">Notify me for @channel, @here and @all</string>
+  <string name="badge_title">Badge</string>
+  <string name="badge_count_muted">Count muted conversations</string>
+  <string name="badge_count_muted_hint">Off: muted conversations add only their mentions to the app badge and the totals.</string>
   <string name="mention_keywords">Keywords</string>
   <string name="mention_keywords_hint">Comma-separated. Messages with these words count as mentions when they reach this phone.</string>
   <string name="mention_confirm_over">Confirm @channel above this many members</string>

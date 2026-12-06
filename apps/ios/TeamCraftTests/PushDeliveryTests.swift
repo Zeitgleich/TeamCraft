@@ -265,17 +265,7 @@ final class NotificationMatcherTests: XCTestCase {
   }
 }
 
-final class BadgeAndClockTests: XCTestCase {
-  func testTheBadgeCountsConversationsWithMentionsOrUnreadDirectMessages() {
-    let conversations = [
-      UnreadSummary(isDirectMessage: true, unreadCount: 2, mentionCount: 0),
-      UnreadSummary(isDirectMessage: false, unreadCount: 9, mentionCount: 0),
-      UnreadSummary(isDirectMessage: false, unreadCount: 3, mentionCount: 1),
-      UnreadSummary(isDirectMessage: true, unreadCount: 0, mentionCount: 0),
-    ]
-    XCTAssertEqual(BadgeCount.local(conversations), 2)
-  }
-
+final class ClockTests: XCTestCase {
   func testTheOffsetFollowsDaylightSavingTime() throws {
     let berlin = try XCTUnwrap(TimeZone(identifier: "Europe/Berlin"))
     // 2026-01-15 and 2026-07-15, noon UTC.

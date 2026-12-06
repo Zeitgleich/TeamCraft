@@ -18,6 +18,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
@@ -25,6 +26,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import de.zeitgleich.teamcraft.R
+import de.zeitgleich.teamcraft.notifications.BadgePrefs
 import de.zeitgleich.teamcraft.notifications.MentionPrefs
 import de.zeitgleich.teamcraft.search.SegmentPrefetch
 import de.zeitgleich.teamcraft.ui.MainViewModel
@@ -32,6 +34,24 @@ import de.zeitgleich.teamcraft.ui.forms.confirmOverCount
 import de.zeitgleich.teamcraft.ui.forms.fieldError
 import de.zeitgleich.teamcraft.ui.forms.supportingText
 import uniffi.teamcraft_ffi.MentionSettings
+
+/** What the app badge counts (docs/unread-model.md §7.8), as on desktop and web; follows the account. */
+@Composable
+fun BadgeSettingsGroup() {
+  val prefs = BadgePrefs.prefs(LocalContext.current)
+  val countsMuted by prefs.countsMutedConversations.collectAsState()
+  SettingsGroup(R.string.badge_title) {
+    row { shapes ->
+      SettingsSwitchRow(
+        shapes,
+        stringResource(R.string.badge_count_muted),
+        countsMuted,
+        maybeSummary = stringResource(R.string.badge_count_muted_hint),
+        onChange = prefs::setCountsMutedConversations,
+      )
+    }
+  }
+}
 
 /** Mentions decided on this device, as on desktop: keywords, first name, `@channel`. */
 @Composable

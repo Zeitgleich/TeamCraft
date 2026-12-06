@@ -312,9 +312,10 @@ private struct SettingsEntry: View {
   }
 }
 
-/// Push, do not disturb, the mention rules and the diagnostics.
+/// Push, the badge, do not disturb, the mention rules and the diagnostics.
 private struct NotificationsSettingsPage: View {
   @Environment(AppModel.self) private var model
+  @AppStorage(AppSettingsStores.countsMutedKey) private var countsMuted = false
   let account: Account
 
   var body: some View {
@@ -328,6 +329,13 @@ private struct NotificationsSettingsPage: View {
           }
         case .unknown: Button("push_enable") { Task { await model.enablePush() } }
         }
+      }
+      Section {
+        Toggle("badge_count_muted", isOn: $countsMuted)
+      } header: {
+        Text("badge_title")
+      } footer: {
+        Text("badge_count_muted_hint")
       }
       Section {
         NavigationLink("notification_content_title") { NotificationContentView() }

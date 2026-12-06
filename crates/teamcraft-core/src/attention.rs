@@ -24,6 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use teamcraft_proto::{ConversationId, SpaceId};
 
+use crate::notified::PendingCounts;
 use crate::row_badge::{RowBadge, RowBadgeTone, row_badge};
 
 /// The synced setting "Count muted conversations" (notifications.md, "Badges").
@@ -117,6 +118,11 @@ pub struct AttentionTotals {
   pub app_badge: u32,
   /// The "(N)" in the browser tab's title and its dot: the app badge's number.
   pub tab_title: u32,
+  /// Mentions in every listed conversation, muted ones too: the phones' Activity tab.
+  pub mentions: u32,
+  /// Plain unread messages of channels that aren't muted: the "something new" dot of a list whose
+  /// number counts only mentions (the phones' Home tab).
+  pub quiet: u32,
 }
 
 /// A space's rail entry: the sum of the red numbers its channels' rows show, and the mentions in
@@ -177,6 +183,8 @@ struct Part {
 struct Sums {
   app: u64,
   chats: u64,
+  mentions: u64,
+  quiet: u64,
   per_space: BTreeMap<SpaceId, (u64, u64)>,
 }
 
@@ -416,7 +424,32 @@ impl AttentionLedger {
       chats: clamp(self.sums.chats),
       app_badge,
       tab_title: app_badge,
+      mentions: clamp(self.sums.mentions),
+      quiet: clamp(self.sums.quiet),
     }
+  }
+
+  /// The app badge with messages the device was told of but doesn't hold yet (a push's,
+  /// docs/unread-model.md §4.6), each counted by the rule as if it were stored: O(pending). A
+  /// conversation the ledger doesn't know yet (new to the device) counts them as a DM would; the
+  /// server pushes it only where it notifies.
+  pub fn app_badge_with(&self, pending: impl IntoIterator<Item = (ConversationId, PendingCounts)>) -> u32 {
+    let mut sum = self.sums.app;
+    for (conversation, extra) in pending {
+      match self.entries.get(&conversation) {
+        Some(entry) => {
+          let input = AttentionInput {
+            unread: entry.input.unread.saturating_add(extra.messages),
+            mentions: entry.input.mentions.saturating_add(extra.mentions),
+            ..entry.input
+          };
+          let part = Part::of(&input, &RowAttention::of(&input), &self.policy);
+          sum = sum - u64::from(entry.part.app) + u64::from(part.app);
+        },
+        None => sum += u64::from(extra.messages.max(extra.mentions)),
+      }
+    }
+    clamp(sum)
   }
 
   /// What the ledger holds of every conversation, to carry it over to another ledger.
@@ -451,6 +484,8 @@ impl AttentionLedger {
 
   fn add(&mut self, part: &Part) {
     self.sums.app += u64::from(part.app);
+    self.sums.mentions += u64::from(part.mentions);
+    self.sums.quiet += u64::from(part.quiet);
     match part.maybe_space {
       None => self.sums.chats += u64::from(part.loud),
       Some(space) => {
@@ -463,6 +498,8 @@ impl AttentionLedger {
 
   fn take(&mut self, part: &Part) {
     self.sums.app -= u64::from(part.app);
+    self.sums.mentions -= u64::from(part.mentions);
+    self.sums.quiet -= u64::from(part.quiet);
     match part.maybe_space {
       None => self.sums.chats -= u64::from(part.loud),
       Some(space) => {
@@ -624,6 +661,68 @@ mod tests {
           mention_count: 1 + 2 + 1
         }
       );
+    }
+
+    /// The phones write the setting through their synced settings; it must be the key read here.
+    #[cfg(feature = "ui")]
+    #[test]
+    fn the_phones_write_the_key_read_here() {
+      assert_eq!(
+        COUNTS_MUTED_SETTING_KEY,
+        teamcraft_client_api::mobile_settings::KEY_COUNTS_MUTED_CONVERSATIONS
+      );
+    }
+
+    #[test]
+    fn pushed_messages_count_by_the_rule_as_if_stored() {
+      let mut ledger = AttentionLedger::new(AttentionPolicy::default());
+      ledger.update(input_of(1, AttentionKind::Direct, 2, 0));
+      ledger.update(AttentionInput {
+        own: muted(),
+        ..spaced(2, AttentionKind::Channel, 0, 0)
+      });
+      ledger.update(AttentionInput {
+        own: level(AttentionLevel::Mentions),
+        ..spaced(3, AttentionKind::Channel, 0, 0)
+      });
+      let pending = |messages, mentions| PendingCounts { messages, mentions };
+      assert_eq!(ledger.app_badge_with([]), 2);
+      let badge = ledger.app_badge_with([
+        // A DM counts every message.
+        (id(1), pending(3, 0)),
+        // A muted channel only its mentions.
+        (id(2), pending(5, 1)),
+        // A channel at "mentions" only its mentions.
+        (id(3), pending(4, 2)),
+        // A conversation new to the device, as a DM.
+        (id(9), pending(2, 0)),
+      ]);
+      assert_eq!(badge, 2 + 3 + 1 + 2 + 2);
+      // Nothing is kept: the next read starts from the stored counts again.
+      assert_eq!(ledger.totals().app_badge, 2);
+    }
+
+    #[test]
+    fn mentions_and_quiet_messages_follow_the_listed_rows() {
+      let mut ledger = AttentionLedger::new(AttentionPolicy::default());
+      ledger.update(input_of(1, AttentionKind::Direct, 3, 1));
+      ledger.update(spaced(2, AttentionKind::Channel, 4, 1));
+      ledger.update(AttentionInput {
+        own: muted(),
+        ..spaced(3, AttentionKind::Channel, 9, 2)
+      });
+      ledger.update(spaced(4, AttentionKind::Integration, 50, 1));
+      ledger.update(AttentionInput {
+        is_archived: true,
+        ..input_of(5, AttentionKind::Channel, 8, 8)
+      });
+      let totals = ledger.totals();
+      // Muted rows keep their mentions; archived ones count nothing.
+      assert_eq!(totals.mentions, 1 + 1 + 2 + 1);
+      // Channels that aren't muted, without their mentions; an integration's lines are quiet.
+      assert_eq!(totals.quiet, 4 - 1);
+      ledger.remove(id(2));
+      assert_eq!((ledger.totals().mentions, ledger.totals().quiet), (4, 0));
     }
 
     #[test]

@@ -34,9 +34,12 @@ pub const KEY_CALL_DIRECT_CONNECTIONS: &str = "calls.direct_connections";
 pub const KEY_COLOR_THEME: &str = "display.color_theme";
 pub const KEY_FONT: &str = "display.font";
 pub const KEY_FAVORITE_ORDER: &str = "favorite_order";
+/// "Count muted conversations" (docs/unread-model.md §7.8): the badge counts a muted conversation
+/// like any other. Read by the core's attention rule on every client.
+pub const KEY_COUNTS_MUTED_CONVERSATIONS: &str = "notifications.counts_muted_conversations";
 
 /// Every account key the mobile apps read and write, in the order of [`MobileSettings`].
-pub const MOBILE_KEYS: [&str; 14] = [
+pub const MOBILE_KEYS: [&str; 15] = [
   KEY_LIST_LAYOUT,
   KEY_LIST_GROUPING,
   KEY_FAVORITES_SORT,
@@ -51,6 +54,7 @@ pub const MOBILE_KEYS: [&str; 14] = [
   KEY_COLOR_THEME,
   KEY_FONT,
   KEY_FAVORITE_ORDER,
+  KEY_COUNTS_MUTED_CONVERSATIONS,
 ];
 
 /// Lists that say what a person watches for or which conversations they use: an upload carries
@@ -81,6 +85,8 @@ pub struct MobileSettings {
   /// The favorites in the order the person dragged them into (#2057), as on desktop and web; empty
   /// until they did. Favorites not in it follow the section's sort.
   pub favorite_order: Vec<ConversationId>,
+  /// "Count muted conversations": off, a muted conversation adds only its mentions to the badge.
+  pub counts_muted_conversations: bool,
 }
 
 /// How the conversations are listed. Wire values as `teamcraft-ui` `SidebarLayout`.
@@ -161,6 +167,7 @@ impl Default for MobileSettings {
       color_theme: ColorTheme::Brand,
       font: UiFont::System,
       favorite_order: Vec::new(),
+      counts_muted_conversations: false,
     }
   }
 }
@@ -237,6 +244,7 @@ impl SyncedValues for MobileSettings {
       KEY_COLOR_THEME => serde_json::to_value(&self.color_theme).ok()?,
       KEY_FONT => serde_json::to_value(&self.font).ok()?,
       KEY_FAVORITE_ORDER => serde_json::to_value(&self.favorite_order).ok()?,
+      KEY_COUNTS_MUTED_CONVERSATIONS => json!(self.counts_muted_conversations),
       _ => return None,
     };
     Some(value)
@@ -275,6 +283,7 @@ impl SyncedValues for MobileSettings {
         is_known && assign(&mut self.font, value)
       },
       KEY_FAVORITE_ORDER => assign(&mut self.favorite_order, value),
+      KEY_COUNTS_MUTED_CONVERSATIONS => assign(&mut self.counts_muted_conversations, value),
       _ => false,
     }
   }
@@ -325,6 +334,7 @@ mod tests {
         color_theme: "preset:pine".parse().unwrap(),
         font: UiFont::Lexend,
         favorite_order: vec![conversation(7), conversation(3)],
+        counts_muted_conversations: true,
       };
       let read = |key| settings.read(key).unwrap();
       assert_eq!(read(KEY_LIST_LAYOUT), json!("list"));
@@ -338,6 +348,7 @@ mod tests {
       assert_eq!(read(KEY_CALL_DIRECT_CONNECTIONS), json!(false));
       assert_eq!(read(KEY_COLOR_THEME), json!("preset:pine"));
       assert_eq!(read(KEY_FONT), json!("lexend"));
+      assert_eq!(read(KEY_COUNTS_MUTED_CONVERSATIONS), json!(true));
       assert_eq!(
         read(KEY_FAVORITE_ORDER),
         serde_json::to_value(vec![conversation(7), conversation(3)]).unwrap()
@@ -354,6 +365,7 @@ mod tests {
         color_theme: "custom:#1b2233,#2f66e0,#2eb67d,#d1453b".parse().unwrap(),
         font: UiFont::Inter,
         favorite_order: vec![conversation(2), conversation(1)],
+        counts_muted_conversations: true,
         ..MobileSettings::default()
       };
       let mut copy = MobileSettings::default();

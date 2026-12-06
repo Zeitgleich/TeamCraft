@@ -100,6 +100,7 @@ import de.zeitgleich.teamcraft.server.isServerAllowed
 import de.zeitgleich.teamcraft.server.serverEntryErrorText
 import de.zeitgleich.teamcraft.server.transportErrorText
 import uniffi.teamcraft_ffi.AccountState
+import uniffi.teamcraft_ffi.AttentionTotals
 import uniffi.teamcraft_ffi.AddPeopleOutcome
 import uniffi.teamcraft_ffi.ChannelAnchorMarksItem
 import uniffi.teamcraft_ffi.CanvasBlockItem
@@ -215,6 +216,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
    * once instead of loading it again; the list refreshes it on every change while it is shown.
    */
   val chatList: StateFlow<ChatListState> = chatListState
+
+  /** The core's totals for the tab bar (docs/unread-model.md §4.5), read while the app shows. */
+  val attentionTotals: StateFlow<AttentionTotals?> = graph.attention.totals
 
   private val typingPlacesState = MutableStateFlow<List<TypingPlace>>(emptyList())
   private val typingNamesState = MutableStateFlow<Map<String, List<String>>>(emptyMap())
@@ -759,6 +763,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
   /** The conversations as of the newest change, shared with every other screen that asks ([CoreRepository.conversations]). */
   suspend fun conversations(): List<ConversationItem> = runCatching { graph.core.conversations() }.getOrNull() ?: emptyList()
+
+  /** One conversation's entry as the chat list shows it, without a pass over all of them; `null` if not listed. */
+  suspend fun conversationItem(conversationId: String): ConversationItem? =
+    runCatching { graph.core.core().conversationItems(listOf(conversationId)).firstOrNull() }.getOrNull()
 
   /**
    * Where a share can go (notes first, then by last activity); `null` when it can't be read or

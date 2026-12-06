@@ -4,6 +4,7 @@
 //! them costs what changed since the last read, not a pass over every conversation.
 
 use teamcraft_core::attention::{AttentionTotals as TotalsRule, RowAttention};
+use teamcraft_core::notified;
 use teamcraft_proto::ConversationId;
 
 use crate::error::TeamCraftError;
@@ -19,6 +20,15 @@ pub struct AttentionTotals {
   pub app_badge: u32,
   /// Chats: mentions outside spaces plus unread DMs and group DMs that aren't muted.
   pub chats: u32,
+  /// Chats' rule over every conversation: the list layout's Home, which lists the channels too.
+  pub everywhere: u32,
+  /// The mentions in the spaces' channels: Home's number where it lists the spaces.
+  pub space_mentions: u32,
+  /// Mentions in every listed conversation, muted ones too: the Activity tab.
+  pub mentions: u32,
+  /// Plain unread messages of channels that aren't muted: the "something new" dot next to a
+  /// number that counts only mentions.
+  pub quiet: u32,
   /// The spaces with something to count.
   pub spaces: Vec<SpaceAttention>,
 }
@@ -63,6 +73,18 @@ impl Reads {
     )))
   }
 
+  /// The app icon badge after a push (docs/unread-model.md §4.6): the device's own count, with the
+  /// messages pushes announced that the store doesn't hold yet counted as if it did (the preview
+  /// never stores them; the sync does). `None` while nothing could be counted: the badge stays.
+  pub(crate) fn push_badge(&mut self) -> Result<Option<u32>, TeamCraftError> {
+    let security = self.security_snapshot()?;
+    let pending = notified::pending_counts(&self.store)?;
+    let changes = self.store.take_changes();
+    let account = self.account_mut()?;
+    let (backend, snapshots) = account.parts();
+    Ok(snapshots.attention_app_badge_with(backend, changes, || Some(security), pending))
+  }
+
   pub(crate) fn attention_since(&mut self, revision: u64) -> Result<AttentionRows, TeamCraftError> {
     let security = self.security_snapshot()?;
     let changes = self.store.take_changes();
@@ -82,6 +104,10 @@ impl From<TotalsRule> for AttentionTotals {
       revision: totals.revision,
       app_badge: totals.app_badge,
       chats: totals.chats,
+      everywhere: totals.everywhere(),
+      space_mentions: totals.all_spaces().mention_count,
+      mentions: totals.mentions,
+      quiet: totals.quiet,
       spaces: totals
         .per_space
         .into_iter()

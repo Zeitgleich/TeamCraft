@@ -858,6 +858,13 @@ impl TeamCraft {
     self.read_queue()?.conversations().await
   }
 
+  /// The entries of the conversations named in `ids`, in that order, as [`Self::conversations`]
+  /// shows them: for a screen that needs one conversation's rights, or the widget's few rows,
+  /// without a pass over every conversation (docs/unread-model.md §4.8). Unknown IDs are left out.
+  pub async fn conversation_items(&self, ids: Vec<String>) -> Result<Vec<ConversationItem>, TeamCraftError> {
+    self.read(move |reads| reads.conversation_items(&ids)).await
+  }
+
   /// Where a share from another app can go: the conversations the user may post in, their notes
   /// first, then by last activity (issue #829).
   pub async fn share_targets(&self) -> Result<Vec<ConversationItem>, TeamCraftError> {
@@ -1180,7 +1187,7 @@ impl TeamCraft {
     payload: Vec<u8>,
     utc_offset_minutes: i16,
   ) -> Result<PushNotification, TeamCraftError> {
-    self
+    let notification = self
       .call(move |engine| {
         Box::pin(engine.notification_for_push(
           payload,
@@ -1189,7 +1196,8 @@ impl TeamCraft {
           PushReader::Extension,
         ))
       })
-      .await
+      .await?;
+    Ok(self.with_device_badge(notification).await)
   }
 
   /// [`Self::notification_preview_for_push`] that also shows the message after key changes and in a
@@ -1204,7 +1212,7 @@ impl TeamCraft {
     payload: Vec<u8>,
     utc_offset_minutes: i16,
   ) -> Result<PushNotification, TeamCraftError> {
-    self
+    let notification = self
       .call(move |engine| {
         Box::pin(engine.notification_for_push(
           payload,
@@ -1213,7 +1221,8 @@ impl TeamCraft {
           PushReader::ProbingExtension,
         ))
       })
-      .await
+      .await?;
+    Ok(self.with_device_badge(notification).await)
   }
 
   /// [`Self::notification_for_push`] again for a wake-up whose first try could not read the
@@ -2676,9 +2685,25 @@ impl TeamCraft {
   ) -> Result<PushNotification, TeamCraftError> {
     let threads = self.threads()?;
     let lane = threads.push_lane.upgrade().ok_or(TeamCraftError::EngineStopped)?;
-    lane
+    let notification = lane
       .notification(threads.push_jobs, payload, utc_offset_minutes, opening)
-      .await
+      .await?;
+    Ok(self.with_device_badge(notification).await)
+  }
+
+  /// `notification` with the app icon badge the device counts (docs/unread-model.md §4.6), once
+  /// the push's records are stored: the server's count ignores mutes kept only in the encrypted
+  /// account data. When the device can't count (store not open, not enrolled), the badge stays as
+  /// it was (`None`).
+  async fn with_device_badge(&self, mut notification: PushNotification) -> PushNotification {
+    notification.maybe_badge = match self.read(|reads| reads.push_badge()).await {
+      Ok(maybe_badge) => maybe_badge,
+      Err(error) => {
+        tracing::debug!(%error, "push badge not counted");
+        None
+      },
+    };
+    notification
   }
 
   /// Runs `job` on the read thread: what the local store holds, without waiting for the engine.

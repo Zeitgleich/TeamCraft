@@ -57,7 +57,7 @@ import de.zeitgleich.teamcraft.ui.TabBadge
 import de.zeitgleich.teamcraft.ui.isDirect
 import de.zeitgleich.teamcraft.ui.tabBadge
 import de.zeitgleich.teamcraft.ui.theme.LocalTeamCraftColors
-import uniffi.teamcraft_ffi.ConversationItem
+import uniffi.teamcraft_ffi.AttentionTotals
 
 /** Width of a tab that shows only its icon; also the touch target. */
 private val ITEM_SIZE = 48.dp
@@ -96,7 +96,7 @@ fun floatingTabBarClearance(): Dp =
 fun FloatingTabBar(
   selected: ChatTab,
   isList: Boolean,
-  conversations: List<ConversationItem>,
+  totals: AttentionTotals?,
   joinRequestCount: Int,
   onSelect: (ChatTab) -> Unit,
   modifier: Modifier = Modifier,
@@ -109,7 +109,6 @@ fun FloatingTabBar(
   // selected tab keeps its highlight but shows its icon only.
   val needed = labelWidths.values.max() + (ITEM_SIZE + 4.dp) * (tabs.size - 1) + TOOLBAR_CHROME
   val showsLabel = needed <= LocalWindowInfo.current.containerDpSize.width
-  val (direct, channels) = conversations.partition { it.isDirect }
   // The pill keeps one width whichever tab is selected, so it never wanders sideways (it is
   // centred): it is laid out for the longest label, the selected tab is as wide as its own label,
   // and the rest goes to the icon-only tabs as air around their icons. Selected and other tabs
@@ -125,18 +124,9 @@ fun FloatingTabBar(
   HorizontalFloatingToolbar(expanded = true, modifier = modifier, colors = colors, expandedShadowElevation = BAR_SHADOW) {
     Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
       for (tab in tabs) {
-        val badge = when (tab) {
-          // Channels count as "something new" there too; a number is for what is addressed to the user.
-          ChatTab.Home -> if (isList) TabBadge(maxOf(tabBadge(conversations).mentions, tabBadge(direct).unread), tabBadge(channels).unread) else tabBadge(channels)
-          ChatTab.Direct -> tabBadge(direct)
-          // A request waits for a decision like a mention waits for an answer.
-          ChatTab.Activity -> TabBadge(mentions = tabBadge(conversations).mentions + joinRequestCount, unread = 0)
-          ChatTab.Calendar -> TabBadge(mentions = 0, unread = 0)
-        }
-        // Channels and Activity count only mentions; DMs count every unread message.
-        val countsUnread = tab == ChatTab.Direct || (isList && tab == ChatTab.Home)
+        val badge = tabBadge(tab, totals, isList, joinRequestCount)
         val isSelected = tab == selected
-        TabItem(tab, badge, countsUnread, isSelected, if (isSelected) selectedWidth else otherWidth, showsLabel) {
+        TabItem(tab, badge, isSelected, if (isSelected) selectedWidth else otherWidth, showsLabel) {
           if (tab != selected) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
           onSelect(tab)
         }
@@ -164,7 +154,6 @@ private fun rememberSelectedItemWidths(tabs: List<ChatTab>): Map<ChatTab, Dp> {
 private fun TabItem(
   tab: ChatTab,
   badge: TabBadge,
-  countsUnread: Boolean,
   isSelected: Boolean,
   targetWidth: Dp,
   showsLabel: Boolean,
@@ -190,10 +179,10 @@ private fun TabItem(
   )
   val labelAlpha by animateFloatAsState(if (isSelected && showsLabel) 1f else 0f, motion.fastEffectsSpec(), label = "tab label")
   val label = stringResource(tabLabel(tab))
-  val count = if (countsUnread) maxOf(badge.mentions, badge.unread) else badge.mentions
+  val count = badge.count
   val description = when {
     count > 0 -> pluralStringResource(R.plurals.chat_tab_unread, count, label, count)
-    badge.unread > 0 -> stringResource(R.string.chat_tab_new, label)
+    badge.hasNew -> stringResource(R.string.chat_tab_new, label)
     else -> label
   }
   Row(
@@ -215,7 +204,7 @@ private fun TabItem(
             contentColor = LocalTeamCraftColors.current.chromeText,
             modifier = Modifier.popOnChange(count, popsOnEnter = true),
           ) { Text(count.toString()) }
-          badge.unread > 0 -> Badge(containerColor = MaterialTheme.colorScheme.outline, modifier = Modifier.popOnChange(Unit, popsOnEnter = true))
+          badge.hasNew -> Badge(containerColor = MaterialTheme.colorScheme.outline, modifier = Modifier.popOnChange(Unit, popsOnEnter = true))
         }
       },
     ) { Icon(tabIcon(tab), contentDescription = null, tint = content, modifier = Modifier.size(ICON_SIZE)) }
