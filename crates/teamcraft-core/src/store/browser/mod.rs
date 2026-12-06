@@ -27,6 +27,8 @@ pub use indexed_db::{IndexedDbRecords, IndexedDbStore};
 pub use opfs::{OpfsOpening, OpfsRecords, OpfsStore, has_sql_store_files};
 pub use own_sound::{own_sound_delete, own_sound_get, own_sound_put};
 pub use service_worker::{OpfsCopy, PushStore, ServiceWorkerRecords, ServiceWorkerStore, open_push_store};
+#[cfg(all(feature = "web-sqlite", feature = "test-hooks"))]
+pub use sql_copy::open_encrypted_in_memory_for_tests;
 #[cfg(feature = "web-sqlite")]
 pub use sql_copy::{SqlCopy, open_sql_store_copy};
 #[cfg(all(feature = "web-sqlite", feature = "test-hooks"))]

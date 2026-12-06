@@ -132,6 +132,19 @@ impl SqlCopy {
     Ok(store)
   }
 
+  /// [`Self::open_copied`] without `query_only`, for the write benchmark.
+  #[cfg(feature = "test-hooks")]
+  fn open_copied_writable(database: &str, database_key: &SymmetricKey) -> Result<SqlCipherStore, StoreError> {
+    let connection = Connection::open_with_flags_and_vfs(
+      database,
+      OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+      format!("multipleciphers-{MEMORY_VFS}").as_str(),
+    )
+    .map_err(|error| StoreError::Database(error.to_string()))?;
+    let key = StaticKeySource::new(LocalStoreKeys::derive_sql_database_key(database_key));
+    SqlCipherStore::open_on(connection, &key, SqlCipherLimits::default(), LOG_PRAGMAS)
+  }
+
   /// The store, to read.
   pub fn store(&self) -> &SqlCipherStore {
     &self.store
@@ -143,6 +156,17 @@ impl Drop for MemoryFiles {
     self.memory.delete_db(&format!("{}-wal", self.database));
     self.memory.delete_db(&self.database);
   }
+}
+
+/// Tests: an encrypted store in the memory VFS (keyed as on OPFS, no file under it), to tell the
+/// cipher's cost from OPFS's in a benchmark. Its files stay in the memory VFS until the worker ends.
+#[cfg(feature = "test-hooks")]
+pub fn open_encrypted_in_memory_for_tests(database_key: &SymmetricKey) -> Result<SqlCipherStore, StoreError> {
+  let memory = MemVfsUtil::<WasmOsCallback>::new();
+  let number = NEXT_COPY.with(|next| next.replace(next.get() + 1));
+  let database = format!("/bench-{number}.db");
+  let _ = &memory;
+  SqlCopy::open_copied_writable(&database, database_key)
 }
 
 /// The pool directory of the store `name`, if there is one. Creates nothing.
