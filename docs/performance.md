@@ -3890,7 +3890,8 @@ On 2026-12-06 (store plan S6, #2636) a guest's budget went to 6,906,000 B: CI me
 25 kB over main. A dump of the splitter's output modules (which functions land in the app, `guest`,
 `calls`, `engine` and their chunks) shows none of SQLite, the move or the push code with SQLite in
 a guest's download. What reaches it is the web core choosing its store at runtime (`WebStore`: every
-client call into the store branches between the sealed and the SQL arm; forwarding by `match`
+client call into the store branches between the sealed and the SQL arm, until S8 deletes the sealed
+store; forwarding by `match`
 instead of `dyn LocalStore`, whose vtable kept every sealed-store method, took it from 38 to 25 kB)
 and a few kB of the member's helpers in the web core a guest runs too.
 
