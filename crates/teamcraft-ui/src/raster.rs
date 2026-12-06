@@ -9,6 +9,9 @@
 //!   no scripts and loads nothing), drawn into a canvas, and only the resulting PNG is shown.
 //! - the pictures of notifications (#543): a cached avatar or space picture cut to its shape, and
 //!   the generated initials tile, small and square.
+//!
+//! Raster pictures are scaled in [`crate::picture_worker`], off the page's thread, where the browser
+//! can (#2659); SVG and the rest are drawn on the page.
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -17,6 +20,7 @@ use futures_util::lock::Mutex;
 
 use teamcraft_client_api::os_notify::PictureShape;
 use teamcraft_client_api::picture_edit::CropFrame;
+use teamcraft_core::thumbnail::{JPEG_STEPS, MAX_THUMBNAIL_BYTES};
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
@@ -24,6 +28,7 @@ use wasm_bindgen_futures::JsFuture;
 use crate::media_formats::{
   MAX_HEIF_CONVERT_BYTES, displayable_type, is_heif, is_svg, jpeg_name, media_type_for,
 };
+use crate::picture_worker::{self, ScaleError, Step};
 
 /// Largest SVG the browser is asked to draw; a bigger one shows as a file.
 pub const MAX_SVG_BYTES: u32 = 4 * 1024 * 1024;
@@ -79,34 +84,106 @@ pub async fn rasterize(
     true => "image/svg+xml",
     false => displayable_type(media_type)?,
   };
-  let source = source_url(bytes, source_type)?;
+  let source = blob_of(bytes, source_type)?;
+  // An SVG is decoded by the page's document; a raster picture in the worker where it can be.
+  if !is_vector {
+    let steps = [Step {
+      max_side,
+      quality: JPEG_QUALITY,
+    }];
+    match picture_worker::scaled(&source, encoding, &steps, None, DECODE_TIMEOUT).await {
+      Ok(blob) => return Some(blob),
+      Err(ScaleError::TimedOut) => return None,
+      Err(ScaleError::Unavailable | ScaleError::Undecodable) => {},
+    }
+  }
+  drawn_on_page(&source, max_side, is_vector, encoding, JPEG_QUALITY).await
+}
+
+/// The thumbnail bytes of a picture: PNG for SVG, which may be transparent; JPEG otherwise, as the
+/// core makes its own (the first of [`JPEG_STEPS`] within [`MAX_THUMBNAIL_BYTES`]), so the message
+/// carries it and the core doesn't decode the picture again (#2659). `None` once `is_wanted` says
+/// the file left the composer while it waited, or where the browser can't decode it. One at a time:
+/// a drop of 22 camera photos decoded at once held a gigabyte of pixels (#2526).
+pub async fn app_thumbnail(
+  bytes: &[u8],
+  media_type: &str,
+  max_side: u32,
+  is_wanted: impl Fn() -> bool,
+) -> Option<Vec<u8>> {
+  let turn = THUMBNAIL_TURN.with(Rc::clone);
+  let _turn = turn.lock().await;
+  // Sent or removed meanwhile: the core makes the message's thumbnail itself.
+  if !is_wanted() {
+    return None;
+  }
+  let bytes = js_sys::Uint8Array::from(bytes);
+  let blob = match is_svg(media_type) {
+    true => rasterize(&bytes, media_type, max_side, Encoding::Png).await?,
+    false => thumbnail_jpeg(&bytes, media_type, max_side).await?,
+  };
+  let buffer = JsFuture::from(blob.array_buffer()).await.ok()?;
+  Some(js_sys::Uint8Array::new(&buffer).to_vec())
+}
+
+/// A photo's thumbnail in the worker, through the core's steps; drawn on the page where the worker
+/// can't, in one step.
+async fn thumbnail_jpeg(
+  bytes: &js_sys::Uint8Array,
+  media_type: &str,
+  max_side: u32,
+) -> Option<web_sys::Blob> {
+  let source = blob_of(bytes, displayable_type(media_type)?)?;
+  let steps = thumbnail_steps(max_side);
+  let worker = picture_worker::scaled(
+    &source,
+    Encoding::Jpeg,
+    &steps,
+    Some(MAX_THUMBNAIL_BYTES),
+    DECODE_TIMEOUT,
+  );
+  match worker.await {
+    Ok(blob) => Some(blob),
+    Err(ScaleError::TimedOut) => None,
+    Err(ScaleError::Unavailable | ScaleError::Undecodable) => {
+      let quality = steps.first().map_or(JPEG_QUALITY, |step| step.quality);
+      drawn_on_page(&source, max_side, false, Encoding::Jpeg, quality).await
+    },
+  }
+}
+
+/// The core's sizes and qualities of a thumbnail ([`JPEG_STEPS`]), none longer than `max_side`.
+fn thumbnail_steps(max_side: u32) -> Vec<Step> {
+  JPEG_STEPS
+    .iter()
+    .map(|&(side, percent)| Step {
+      max_side: side.min(max_side),
+      quality: f64::from(percent) / 100.0,
+    })
+    .collect()
+}
+
+/// The picture decoded by an off-page `<img>` and drawn into a canvas on the page's thread.
+async fn drawn_on_page(
+  source: &web_sys::Blob,
+  max_side: u32,
+  is_vector: bool,
+  encoding: Encoding,
+  jpeg_quality: f64,
+) -> Option<web_sys::Blob> {
+  let url = web_sys::Url::create_object_url_with_blob(source).ok()?;
   let image = web_sys::HtmlImageElement::new().ok()?;
-  image.set_src(&source);
+  image.set_src(&url);
   let is_decoded = decode_within(&image, DECODE_TIMEOUT).await;
   let canvas = is_decoded.then(|| draw(&image, max_side, is_vector)).flatten();
   // The decoded picture is in the canvas; the source goes now.
-  drop(web_sys::Url::revoke_object_url(&source));
+  drop(web_sys::Url::revoke_object_url(&url));
   image.set_src("");
-  JsFuture::from(to_blob(&canvas?, encoding)?)
+  JsFuture::from(to_blob_with_quality(&canvas?, encoding, jpeg_quality)?)
     .await
     .ok()?
     .dyn_into()
     .ok()
-}
-
-/// The thumbnail bytes of a picture the client core can't decode (PNG for SVG, which may be
-/// transparent; JPEG otherwise), or `None`. One at a time: a drop of 22 camera photos decoded at once
-/// held a gigabyte of pixels (#2526).
-pub async fn app_thumbnail(bytes: &[u8], media_type: &str, max_side: u32) -> Option<Vec<u8>> {
-  let turn = THUMBNAIL_TURN.with(Rc::clone);
-  let _turn = turn.lock().await;
-  let encoding = match is_svg(media_type) {
-    true => Encoding::Png,
-    false => Encoding::Jpeg,
-  };
-  let blob = rasterize(&js_sys::Uint8Array::from(bytes), media_type, max_side, encoding).await?;
-  let buffer = JsFuture::from(blob.array_buffer()).await.ok()?;
-  Some(js_sys::Uint8Array::new(&buffer).to_vec())
 }
 
 /// A picked HEIC or HEIF photo as a JPEG file, decoded by the webview (#1588): Safari and the macOS
@@ -479,11 +556,15 @@ fn event_within(target: &web_sys::EventTarget, name: &str, timeout: Duration) ->
 
 /// A temporary URL of the source bytes for the off-page `<img>`. SVG keeps its type only here.
 fn source_url(bytes: &js_sys::Uint8Array, media_type: &str) -> Option<String> {
+  web_sys::Url::create_object_url_with_blob(&blob_of(bytes, media_type)?).ok()
+}
+
+/// The source bytes as a blob of `media_type`.
+fn blob_of(bytes: &js_sys::Uint8Array, media_type: &str) -> Option<web_sys::Blob> {
   let parts = js_sys::Array::of1(bytes);
   let options = web_sys::BlobPropertyBag::new();
   options.set_type(media_type);
-  let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &options).ok()?;
-  web_sys::Url::create_object_url_with_blob(&blob).ok()
+  web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &options).ok()
 }
 
 /// Waits for the `<img>` to decode, at most `timeout`. An SVG without a size of its own decodes with
@@ -600,6 +681,25 @@ mod tests {
     assert_eq!(centered_square(300, 200), Some((50, 0, 200)));
     assert_eq!(centered_square(200, 301), Some((0, 50, 200)));
     assert_eq!(centered_square(0, 10), None);
+  }
+
+  #[test]
+  fn thumbnails_go_through_the_cores_steps() {
+    let steps = thumbnail_steps(640);
+    assert_eq!(steps.len(), JPEG_STEPS.len());
+    assert_eq!(
+      steps[0],
+      Step {
+        max_side: 640,
+        quality: 0.8
+      },
+      "the core's first step: the app's thumbnail is the one it would make"
+    );
+    assert_eq!(steps.last().map(|step| step.max_side), Some(320));
+    assert!(
+      thumbnail_steps(400).iter().all(|step| step.max_side <= 400),
+      "no step is larger than asked for"
+    );
   }
 
   #[test]

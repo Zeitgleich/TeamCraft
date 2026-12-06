@@ -1560,9 +1560,18 @@ pub fn Composer(
               Some(_) => raster::audio_duration_ms(&file).await,
               None => maybe_poster.as_ref().and_then(|poster| poster.maybe_duration_ms),
             };
+            // Only while its chip is in the composer: a photo sent meanwhile goes without it.
+            let thumbnail_id = draft_id.clone();
+            let is_wanted = move || {
+              attachments
+                .try_with_untracked(|list| list.iter().any(|file| file.draft_id == thumbnail_id))
+                .unwrap_or(false)
+            };
             let maybe_thumbnail = match (&maybe_bytes, wants_thumbnail) {
               _ if maybe_poster.is_some() => maybe_poster.map(|poster| poster.jpeg),
-              (Some(bytes), true) => raster::app_thumbnail(bytes, &media_type, APP_THUMBNAIL_SIDE).await,
+              (Some(bytes), true) => {
+                raster::app_thumbnail(bytes, &media_type, APP_THUMBNAIL_SIDE, is_wanted).await
+              },
               _ => None,
             };
             let maybe_preview_url = chip_preview_url(&file, &media_type, maybe_thumbnail.as_deref());
