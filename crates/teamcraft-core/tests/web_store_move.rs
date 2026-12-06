@@ -1,0 +1,501 @@
+//! The member's store moving from the sealed records to the encrypted SQLite store on the first
+//! start in the core's worker (docs/unread-model.md §9, store plan S6; `store::browser::store_move`),
+//! in a dedicated worker like the member core's. Run like `tests/web_sqlite.rs`:
+//!
+//! `cargo test --target wasm32-unknown-unknown -p teamcraft-core --no-default-features
+//! --features web-sqlite,ui,test-hooks --test web_store_move`
+//!
+//! `bench_move_large_workspace` (ignored) moves the web-sized large workspace (30,000 messages) and
+//! reports the time: run it alone, in a release build, with `--include-ignored --nocapture`.
+#![cfg(all(
+  target_arch = "wasm32",
+  feature = "web-sqlite",
+  feature = "ui",
+  feature = "test-hooks"
+))]
+// Test helpers outside `#[test]` functions panic on failure like the tests themselves.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+  clippy::arc_with_non_send_sync,
+  reason = "the large-workspace fixture takes the store as an Arc, as natively; the browser's stores stay on one thread"
+)]
+
+mod common;
+
+use std::ops::ControlFlow;
+use std::sync::Arc;
+
+use common::large_workspace::{Seeded, Shape};
+use rand_core::{OsRng, RngCore};
+use teamcraft_core::store::{
+  DEFAULT_MESSAGE_CACHE_BYTES, IndexedDbStore, LocalStore, MessageContent, MessageFilter, OpfsStore,
+  SqlCipherLimits, SqlCipherStore, SqlOpening, StoreError, StoredMessage, Table, TrackedStore, WebStore,
+  delete_sql_store, delete_web_store, has_sql_store_files, has_worker_store_files, open_moved_sql_store,
+  release_sql_store_files, set_storage_room_for_tests, write_group,
+};
+use teamcraft_crypto::secret::SymmetricKey;
+use teamcraft_proto::{ClientMessageId, ConversationId, Id, Snowflake, UserId};
+use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen_futures::JsFuture;
+use wasm_bindgen_test::{console_log, wasm_bindgen_test, wasm_bindgen_test_configure};
+use web_time::Instant;
+
+wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+/// Conversations of the stores [`fill`] writes.
+const CONVERSATIONS: [i64; 3] = [11, 12, 13];
+/// Messages per conversation: with the entries and the catalog's nodes more records than one
+/// batch of the copy holds in the browser (8,192), so a move takes several batches.
+const MESSAGES_EACH: u32 = 3_500;
+/// The web-sized large workspace of the store benchmarks (`tests/web_sqlite.rs`).
+const WEB_SHAPE: Shape = Shape {
+  conversations: 300,
+  messages: 30_000,
+};
+
+#[wasm_bindgen_test]
+async fn a_record_log_moves_and_goes() {
+  let name = database_name();
+  let key = SymmetricKey::generate(&mut OsRng);
+  let store = OpfsStore::open(&name, &key).await.unwrap().0;
+  fill(&store);
+  store.flush().unwrap();
+  drop(store);
+  let mut percents = Vec::new();
+
+  let (moved, opening) = open_moved_sql_store(&name, &key, SqlCipherLimits::default(), |percent| {
+    percents.push(percent);
+    ControlFlow::Continue(())
+  })
+  .await
+  .unwrap();
+
+  let SqlOpening::Moved(report) = opening else {
+    panic!("not moved: {opening:?}");
+  };
+  assert_eq!(report.messages, total_messages());
+  assert_eq!(report.unopened, 0);
+  assert!(percents.windows(2).all(|pair| pair[0] <= pair[1]), "{percents:?}");
+  assert_eq!(percents.last(), Some(&95));
+  assert_filled(&moved);
+  assert!(!OpfsStore::has_log(&name).await.unwrap(), "the record log went");
+  close(moved, &name);
+  let (again, opening) = open_plain(&name, &key).await;
+  assert_eq!(opening, SqlOpening::Opened);
+  assert_filled(&again);
+  close(again, &name);
+  delete_web_store(&name).await.unwrap();
+}
+
+#[wasm_bindgen_test]
+async fn indexed_db_records_move_and_the_key_stays() {
+  let name = database_name();
+  let key = SymmetricKey::generate(&mut OsRng);
+  let store = IndexedDbStore::open(&name, &key).await.unwrap();
+  fill(&store);
+  store.flush().await.unwrap();
+  drop(store);
+
+  let (moved, opening) = open_plain(&name, &key).await;
+
+  assert!(matches!(opening, SqlOpening::Moved(_)), "{opening:?}");
+  assert_filled(&moved);
+  close(moved, &name);
+  let emptied = IndexedDbStore::open(&name, &key).await.unwrap();
+  assert!(
+    emptied.list(Table::Users).unwrap().is_empty(),
+    "IndexedDB's records went"
+  );
+  drop(emptied);
+  assert!(has_worker_store_files(&name).await.unwrap());
+  delete_web_store(&name).await.unwrap();
+  assert!(!has_sql_store_files(&name).await.unwrap());
+}
+
+#[wasm_bindgen_test]
+async fn a_new_member_opens_an_empty_store() {
+  let name = database_name();
+  let key = SymmetricKey::generate(&mut OsRng);
+
+  let (store, opening) = open_plain(&name, &key).await;
+
+  assert_eq!(opening, SqlOpening::Opened);
+  assert!(store.list(Table::Users).unwrap().is_empty());
+  close(store, &name);
+  delete_web_store(&name).await.unwrap();
+}
+
+#[wasm_bindgen_test]
+async fn a_stopped_move_goes_on_where_it_stopped() {
+  let name = database_name();
+  let key = SymmetricKey::generate(&mut OsRng);
+  let store = OpfsStore::open(&name, &key).await.unwrap().0;
+  fill(&store);
+  store.flush().unwrap();
+  drop(store);
+
+  // A handover to another tab while the copy runs: it stops after its first batch.
+  let stopped = open_moved_sql_store(&name, &key, SqlCipherLimits::default(), |percent| {
+    if percent > 0 {
+      ControlFlow::Break(())
+    } else {
+      ControlFlow::Continue(())
+    }
+  })
+  .await;
+  assert!(matches!(stopped, Err(StoreError::InUse)), "{stopped:?}");
+  release_sql_store_files(&name).unwrap();
+  assert!(
+    OpfsStore::has_log(&name).await.unwrap(),
+    "the sealed records stay"
+  );
+  let mut first_percent = None;
+  let (moved, opening) = open_moved_sql_store(&name, &key, SqlCipherLimits::default(), |percent| {
+    first_percent.get_or_insert(percent);
+    ControlFlow::Continue(())
+  })
+  .await
+  .unwrap();
+
+  assert!(matches!(opening, SqlOpening::Moved(_)), "{opening:?}");
+  assert!(first_percent.unwrap() > 0, "went on after the first batch");
+  assert_filled(&moved);
+  close(moved, &name);
+  delete_web_store(&name).await.unwrap();
+}
+
+#[wasm_bindgen_test]
+async fn a_wrong_key_keeps_the_sealed_records_and_no_copy() {
+  let name = database_name();
+  let key = SymmetricKey::generate(&mut OsRng);
+  let store = OpfsStore::open(&name, &key).await.unwrap().0;
+  fill(&store);
+  store.flush().unwrap();
+  drop(store);
+  let wrong = SymmetricKey::generate(&mut OsRng);
+
+  let refused = open_moved_sql_store(&name, &wrong, SqlCipherLimits::default(), |_| {
+    ControlFlow::Continue(())
+  })
+  .await;
+
+  assert!(matches!(refused, Err(StoreError::WrongKey)), "{refused:?}");
+  release_sql_store_files(&name).unwrap();
+  assert!(OpfsStore::has_log(&name).await.unwrap());
+  // The copy under the wrong key was dropped: the right key starts the move afresh.
+  let (moved, opening) = open_plain(&name, &key).await;
+  assert!(matches!(opening, SqlOpening::Moved(_)), "{opening:?}");
+  assert_filled(&moved);
+  close(moved, &name);
+  delete_web_store(&name).await.unwrap();
+}
+
+#[wasm_bindgen_test]
+async fn a_moved_store_removes_sealed_records_left_over() {
+  let name = database_name();
+  let key = SymmetricKey::generate(&mut OsRng);
+  let (moved, _) = open_plain(&name, &key).await;
+  moved.put(Table::Users, "1", b"one").unwrap();
+  close(moved, &name);
+  // Sealed records written after the move (an old version's tab).
+  let sealed = IndexedDbStore::open(&name, &key).await.unwrap();
+  sealed.put(Table::Users, "2", b"two").unwrap();
+  sealed.flush().await.unwrap();
+  drop(sealed);
+
+  let (store, opening) = open_plain(&name, &key).await;
+
+  assert_eq!(opening, SqlOpening::Opened);
+  assert_eq!(
+    store.list(Table::Users).unwrap(),
+    vec![("1".to_owned(), b"one".to_vec())]
+  );
+  close(store, &name);
+  let sealed = IndexedDbStore::open(&name, &key).await.unwrap();
+  assert!(sealed.list(Table::Users).unwrap().is_empty());
+  drop(sealed);
+  delete_web_store(&name).await.unwrap();
+}
+
+#[wasm_bindgen_test]
+async fn a_pool_another_worker_holds_is_in_use() {
+  let name = database_name();
+  let key = SymmetricKey::generate(&mut OsRng);
+  let (store, _) = open_plain(&name, &key).await;
+  close(store, &name);
+  // Another tab's worker holding the files, as its pool does.
+  let held = hold_pool_files(&name).await;
+
+  let refused = open_moved_sql_store(&name, &key, SqlCipherLimits::default(), |_| {
+    ControlFlow::Continue(())
+  })
+  .await;
+
+  assert!(matches!(refused, Err(StoreError::InUse)), "{refused:?}");
+  release_handles(&held);
+  delete_sql_store(&name).await.unwrap();
+}
+
+mod quota {
+  use super::*;
+
+  #[wasm_bindgen_test]
+  async fn a_group_lost_to_a_full_quota_is_reported_until_there_is_room() {
+    let name = database_name();
+    let key = SymmetricKey::generate(&mut OsRng);
+    let (store, _) = open_plain(&name, &key).await;
+    let store = WebStore::sql(store);
+
+    store.begin_writes().unwrap();
+    store.put(Table::Users, "1", b"one").unwrap();
+    // As SQLite does when the pool's write is refused: the group rolls back whole.
+    store.fail_writes();
+    assert!(store.end_writes().is_err());
+    set_storage_room_for_tests(Some(1024));
+    let full = store.flush().await;
+    let stays_full = store.flush().await;
+    set_storage_room_for_tests(Some(1 << 30));
+    let room_again = store.flush().await;
+    set_storage_room_for_tests(None);
+
+    assert!(matches!(full, Err(StoreError::QuotaExceeded)), "{full:?}");
+    assert!(
+      matches!(stays_full, Err(StoreError::QuotaExceeded)),
+      "{stays_full:?}"
+    );
+    assert!(room_again.is_ok(), "{room_again:?}");
+    assert!(!store.is_backlogged());
+    assert!(
+      store.get(Table::Users, "1").unwrap().is_none(),
+      "the lost group left nothing"
+    );
+    drop(store);
+    release_sql_store_files(&name).unwrap();
+    delete_sql_store(&name).await.unwrap();
+  }
+
+  #[wasm_bindgen_test]
+  async fn a_full_quota_pauses_the_sync() {
+    let name = database_name();
+    let key = SymmetricKey::generate(&mut OsRng);
+    let (store, _) = open_plain(&name, &key).await;
+    let store = WebStore::sql(store);
+    let revision = store.write_revision();
+    store.put(Table::Users, "1", b"one").unwrap();
+    assert_ne!(store.write_revision(), revision, "a commit moves the revision");
+
+    store.begin_writes().unwrap();
+    store.put(Table::Users, "2", b"two").unwrap();
+    store.fail_writes();
+    assert!(store.end_writes().is_err());
+    set_storage_room_for_tests(Some(0));
+    assert!(store.flush().await.is_err());
+    let is_paused = store.is_backlogged();
+    // A later group that commits (a read marker, room freed elsewhere) ends it.
+    set_storage_room_for_tests(None);
+    store.put(Table::Users, "3", b"three").unwrap();
+    let flushed = store.flush().await;
+
+    assert!(is_paused);
+    assert!(flushed.is_ok(), "{flushed:?}");
+    assert!(!store.is_backlogged());
+    drop(store);
+    release_sql_store_files(&name).unwrap();
+    delete_sql_store(&name).await.unwrap();
+  }
+
+  #[wasm_bindgen_test]
+  async fn a_lost_group_with_room_is_reported_once() {
+    let name = database_name();
+    let key = SymmetricKey::generate(&mut OsRng);
+    let (store, _) = open_plain(&name, &key).await;
+    let store = WebStore::sql(store);
+
+    store.begin_writes().unwrap();
+    store.put(Table::Users, "1", b"one").unwrap();
+    store.fail_writes();
+    assert!(store.end_writes().is_err());
+    set_storage_room_for_tests(Some(1 << 30));
+    let first = store.flush().await;
+    let second = store.flush().await;
+    set_storage_room_for_tests(None);
+
+    assert!(matches!(first, Err(StoreError::GroupFailed(_))), "{first:?}");
+    assert!(second.is_ok(), "{second:?}");
+    drop(store);
+    release_sql_store_files(&name).unwrap();
+    delete_sql_store(&name).await.unwrap();
+  }
+}
+
+#[wasm_bindgen_test]
+#[ignore = "benchmark; run alone in release with --include-ignored --nocapture"]
+async fn bench_move_large_workspace() {
+  for kind in ["record log", "IndexedDB"] {
+    let name = database_name();
+    let key = SymmetricKey::generate(&mut OsRng);
+    let started = Instant::now();
+    let seeded = if kind == "record log" {
+      let store = Arc::new(OpfsStore::open(&name, &key).await.unwrap().0);
+      let seeded = Seeded::build(WEB_SHAPE, Arc::clone(&store)).await;
+      let store = Arc::into_inner(store).unwrap();
+      store.flush().unwrap();
+      store.checkpoint().unwrap();
+      seeded
+    } else {
+      let store = Arc::new(IndexedDbStore::open(&name, &key).await.unwrap());
+      let seeded = Seeded::build(WEB_SHAPE, Arc::clone(&store)).await;
+      Arc::into_inner(store).unwrap().flush().await.unwrap();
+      seeded
+    };
+    console_log!(
+      "BENCH move from {kind}: built in {:.0} ms",
+      started.elapsed().as_secs_f64() * 1000.0
+    );
+    let started = Instant::now();
+
+    let (moved, opening) = open_plain(&name, &key).await;
+
+    let move_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let SqlOpening::Moved(report) = opening else {
+      panic!("not moved: {opening:?}");
+    };
+    console_log!(
+      "BENCH move from {kind}: {move_ms:.0} ms, {} entries, {} messages, {} left behind",
+      report.entries,
+      report.messages,
+      report.derived
+    );
+    let longest = seeded.longest;
+    assert!(moved.feed_len(longest).unwrap() >= usize::try_from(WEB_SHAPE.rows_of(0)).unwrap());
+    let tracked = Arc::new(TrackedStore::with_message_cache(
+      std::rc::Rc::new(moved),
+      DEFAULT_MESSAGE_CACHE_BYTES,
+    ));
+    let listed = seeded.backend(&tracked).whole_list_pass().into_listed();
+    assert_eq!(listed.len(), seeded.conversations.len());
+    drop(tracked);
+    release_sql_store_files(&name).unwrap();
+    delete_web_store(&name).await.unwrap();
+  }
+}
+
+/// Takes a sync access handle on every file of the store's pool, as another worker's pool would.
+async fn hold_pool_files(name: &str) -> js_sys::Array {
+  let hold = js_sys::Function::new_with_args(
+    "path",
+    "return (async () => { let dir = await navigator.storage.getDirectory(); \
+     for (const part of path.split('/')) dir = await dir.getDirectoryHandle(part); \
+     const handles = []; for await (const [, handle] of dir.entries()) { \
+     if (handle.kind === 'file') handles.push(await handle.createSyncAccessHandle()); } \
+     return handles; })();",
+  );
+  let path = format!("teamcraft-sql/{name}/.opaque");
+  let promise: js_sys::Promise = hold.call1(&JsValue::NULL, &path.into()).unwrap().into();
+  JsFuture::from(promise).await.unwrap().unchecked_into()
+}
+
+/// Closes the handles [`hold_pool_files`] took.
+fn release_handles(handles: &js_sys::Array) {
+  for handle in handles.iter() {
+    handle
+      .unchecked_into::<web_sys::FileSystemSyncAccessHandle>()
+      .close();
+  }
+}
+
+/// [`open_moved_sql_store`] without watching the progress.
+async fn open_plain(name: &str, key: &SymmetricKey) -> (SqlCipherStore, SqlOpening) {
+  open_moved_sql_store(name, key, SqlCipherLimits::default(), |_| {
+    ControlFlow::Continue(())
+  })
+  .await
+  .unwrap()
+}
+
+fn close(store: SqlCipherStore, name: &str) {
+  drop(store);
+  release_sql_store_files(name).unwrap();
+}
+
+/// One entry in every table (the MLS state, the outbox and the pending actions among them), and
+/// [`MESSAGES_EACH`] messages in each of [`CONVERSATIONS`], in groups as the sync writes them.
+fn fill(store: &impl LocalStore) {
+  write_group(store, || -> Result<(), StoreError> {
+    for (index, table) in Table::ALL.into_iter().enumerate() {
+      store.put(
+        table,
+        &format!("key-{index}"),
+        format!("value of {}", table.name()).as_bytes(),
+      )?;
+    }
+    Ok(())
+  })
+  .unwrap();
+  for conversation in CONVERSATIONS {
+    for first in (0..MESSAGES_EACH).step_by(500) {
+      write_group(store, || -> Result<(), StoreError> {
+        for n in first..first + 500 {
+          store.upsert_message(&message(conversation, n))?;
+        }
+        Ok(())
+      })
+      .unwrap();
+    }
+  }
+}
+
+/// The store holds what [`fill`] wrote, but for the tables built again after a move.
+fn assert_filled(store: &SqlCipherStore) {
+  let derived = [Table::SearchIndex, Table::SearchQueue, Table::EntryTallies];
+  for (index, table) in Table::ALL.into_iter().enumerate() {
+    let expected = if derived.contains(&table) {
+      Vec::new()
+    } else {
+      vec![(
+        format!("key-{index}"),
+        format!("value of {}", table.name()).into_bytes(),
+      )]
+    };
+    assert_eq!(store.list(table).unwrap(), expected, "{}", table.name());
+  }
+  for conversation in CONVERSATIONS {
+    let conversation: ConversationId = id(conversation);
+    let messages = store.messages(conversation, MessageFilter::All).unwrap();
+    assert_eq!(messages.len(), MESSAGES_EACH as usize, "{conversation}");
+    assert_eq!(store.feed_len(conversation).unwrap(), MESSAGES_EACH as usize);
+  }
+}
+
+fn total_messages() -> u64 {
+  CONVERSATIONS.len() as u64 * u64::from(MESSAGES_EACH)
+}
+
+fn message(conversation: i64, n: u32) -> StoredMessage {
+  let mut client = [0u8; 16];
+  client[..4].copy_from_slice(&n.to_be_bytes());
+  StoredMessage {
+    conversation_id: id(conversation),
+    client_message_id: ClientMessageId::from_bytes(client),
+    maybe_server_id: Some(id(1_000_000 + i64::from(n))),
+    sender_user_id: id::<UserId>(5),
+    maybe_thread_id: None,
+    sent_at_ms: 1_700_000_000_000 + i64::from(n),
+    content: MessageContent::text(format!("message {n} of {conversation}"), Vec::new()),
+    is_edited: false,
+    edits: Vec::new(),
+    maybe_edit_id: None,
+    is_pinned: false,
+    maybe_verified_commit: None,
+    maybe_server_change: None,
+    maybe_unreadable: None,
+  }
+}
+
+fn id<T: Id>(raw: i64) -> T {
+  T::from_snowflake(Snowflake::new(raw).unwrap())
+}
+
+fn database_name() -> String {
+  format!("teamcraft-test-{}", OsRng.next_u64())
+}

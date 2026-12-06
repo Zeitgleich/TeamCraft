@@ -1,32 +1,16 @@
-//! The one-shot move of a sealed store ([`SealedSqliteStore`], e2ee.md §9.1) to SQLCipher
-//! ([`SqlCipherStore`]), for an app that ran on the sealed store until now (docs/unread-model.md
-//! §9, store plan S3: Android).
+//! Android's and iOS's move (store plan S3, S4): the sealed SQLite file `<account>.teamcraft.db`
+//! is copied ([`super::SealedCopy`]) into `<target>.tmp`, which is then synced and renamed to
+//! `target`.
 //!
-//! What the store holds can't all be fetched again: the device's keys, the MLS state, the outbox
-//! and the pending actions are only here. So the records are copied into a new file, checked, and
-//! only then put in place; the sealed file goes once the new one has opened.
-//!
-//! 1. The sealed store's records are walked in ID order, a batch of [`MOVE_BATCH`] at a time, as
-//!    its catalog build walks them: every entry is `put` and every message `upsert`ed into
-//!    `<target>.tmp`. The catalog's own nodes and the tables the app builds again
-//!    ([`DERIVED_TABLES`]: the search index, its queue, the kept sidebar counts) stay behind.
-//! 2. Each batch is one transaction of the copy, together with how far the walk got and how many
-//!    entries of each table and messages of each conversation it copied: a process killed at any
-//!    point goes on after the last batch that committed, and nothing is copied twice or missed.
-//! 3. At the end the counts are checked against the copy, the bookkeeping goes, the log is written
-//!    back into the file, the file is synced and renamed to `target`.
-//! 4. The caller opens `target` like any store and then removes the sealed files
+//! 1. The copy is written beside the target, never at it: a target that exists is a finished move.
+//! 2. At the end the copy's log must be empty (written back into the file), the file is synced,
+//!    renamed and the folder synced.
+//! 3. The caller opens `target` like any store and then removes the sealed files
 //!    ([`remove_sealed_store`]); until then they stay, so a copy that fails leaves the old store as
 //!    it was.
 //!
 //! Both files are keyed by the same database key: SQLCipher takes it as its raw key, the sealed
 //! store derives its record keys from it.
-//!
-//! The caller can pause a move ([`MoveProgress`]'s answer): the batch under way commits what it
-//! copied so far and the move returns [`SealedMoveError::Paused`], letting go of every file; the
-//! next call goes on from there. iOS needs it: a suspended app holding a lock in the shared
-//! container is killed (#2528), and a large move takes longer than the background time it gets.
-//! Only the copying pauses; the finish (indexes, check, rename) runs to its end once begun.
 //!
 //! One move per store at a time: a file lock is held for the whole move, so a second open of the
 //! same store (another thread whose caller gave up waiting, another process) waits and then finds
@@ -34,204 +18,25 @@
 //! ([`move_lock_beside`]), or, on iOS, in the app's private container, since the lock file is no
 //! SQLite database and a suspended app holding it in the shared container is killed (#2528).
 //!
-//! Records that don't open with the key (damaged) are counted, not copied; the sealed store is then
-//! set aside (`….unreadable-<ms>`) instead of deleted, so nothing that might be recovered goes.
+//! Damaged records: the sealed store is set aside (`….unreadable-<ms>`) instead of deleted.
 //!
 //! The sealed store's own content is never changed by a move, but opening it runs its layout steps
 //! and its log purge, as any open of it did.
-//!
-//! Keep this module until every install has moved (store plan S8 deletes the sealed store): an
-//! app that skips versions still finds its sealed store here.
 
-use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use crate::clock::{Clock as _, SystemClock};
 
-use rusqlite::{OptionalExtension, params};
-use teamcraft_crypto::local_store::{LOOKUP_ID_LEN, LookupId};
-use teamcraft_proto::Id as _;
-
-use super::sealed::{CATALOG_BATCH, OpenedRecord};
 use super::{
-  DatabaseKeySource, LocalStore, SealedSqliteStore, SqlCipherLimits, SqlCipherStore, StoreError, Table,
-  set_database_aside, write_group,
+  COPY_LIMITS, CopyStep, LOG_WRITE_BACK_WAIT, MoveLimits, MoveOutcome, MoveProgress, MoveReport, SealedCopy,
+  SealedMoveError,
+};
+use crate::store::{
+  DatabaseKeySource, LocalStore as _, SealedSqliteStore, SqlCipherStore, set_database_aside,
 };
 
-/// Records read (and decrypted) at a time: as many as a catalog build decrypts per batch, a few MiB
-/// on a phone.
-pub const MOVE_BATCH: usize = CATALOG_BATCH;
-/// The bookkeeping of a move under way, in the copy itself so it commits with each batch.
-const MOVE_TABLES: &str = "
-  CREATE TABLE IF NOT EXISTS sealed_move (
-    id INTEGER PRIMARY KEY CHECK (id = 0),
-    after BLOB NOT NULL,
-    derived INTEGER NOT NULL,
-    unopened INTEGER NOT NULL
-  );
-  CREATE TABLE IF NOT EXISTS sealed_move_indexes (
-    name TEXT PRIMARY KEY,
-    sql TEXT NOT NULL
-  );
-  CREATE TABLE IF NOT EXISTS sealed_move_counts (
-    kind INTEGER NOT NULL,
-    name TEXT NOT NULL,
-    count INTEGER NOT NULL,
-    PRIMARY KEY (kind, name)
-  );
-";
-/// The tables the move leaves behind: an explicit list of what the app builds again from the copied
-/// records on the new store's first open. Every other table, also one added later, is copied; the
-/// count check covers every copied table and counts these as walked.
-pub const DERIVED_TABLES: [Table; 3] = [
-  // The local search index's files: with no manifest the indexer starts over and queues every
-  // conversation (`search_index.rs`, `start_over`); until it caught up, a search reads the queued
-  // conversations' messages themselves, so it finds what it found before. The bulk of a store
-  // after the messages, and as costly to copy as to build again.
-  Table::SearchIndex,
-  // What waits to be indexed: subsumed by the start-over, which queues every conversation.
-  Table::SearchQueue,
-  // The chat list's kept counts per conversation: a missing one is counted again from the messages
-  // on the next pass (`entry_tally.rs`), and kept again then.
-  Table::EntryTallies,
-];
-/// The copy's page cache while it is written: records come in the sealed store's ID order, which
-/// is random, so each insert lands on other pages of the primary keys (the secondary indexes are
-/// set aside, [`set_indexes_aside`]). With SQLite's default 2 MB every insert decrypted pages again:
-/// 100,000 messages took 15 s instead of 7 s on a desktop. Taken only while it is used, and only
-/// for the move.
-const COPY_LIMITS: SqlCipherLimits = SqlCipherLimits {
-  max_page_cache_bytes: 64 * 1024 * 1024,
-};
-/// Where the progress stands once every record is copied, and while the move finishes.
-const COPIED_PERCENT: u8 = 90;
-const FINISHING_PERCENT: u8 = 95;
-/// Records copied per transaction, read in chunks of [`MOVE_BATCH`]. Each commit writes (and
-/// encrypts) every page it dirtied once; records come in random order, so a commit dirties pages
-/// all over the primary keys, and committing every 4,096 records wrote the same pages 8 times as
-/// often: 300,000 messages took 67 s cold on a 2017 phone (OnePlus 5T).
-pub const RECORDS_PER_COMMIT: usize = 32_768;
-/// Commits between write-backs of the copy's log: at most about 64,000 records in it.
-const COMMITS_PER_LOG_WRITE_BACK: usize = 2;
-/// How long the end of a move waits for the copy's log to be written back into its file: a few
-/// syncs of a phone's flash.
-const LOG_WRITE_BACK_WAIT: Duration = Duration::from_secs(10);
-const DROP_MOVE_TABLES: &str = "DROP TABLE IF EXISTS sealed_move; DROP TABLE IF EXISTS sealed_move_counts; DROP TABLE IF EXISTS sealed_move_indexes;";
-/// The copy's tables whose secondary indexes are set aside while it is written (see
-/// [`set_indexes_aside`]).
-const INDEXED_TABLES: &str = "'messages', 'message_mentions'";
-
-/// What [`move_sealed_store`] found and did.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MoveOutcome {
-  /// No sealed store: a new install, or one that never opened a store.
-  NoSealedStore,
-  /// The SQLCipher store is there already; a sealed one beside it is left over.
-  AlreadyMoved,
-  Moved(MoveReport),
-  /// Tests: stopped as if the process was killed. Never leads to a new store.
-  #[cfg(test)]
-  Stopped,
-}
-
-/// What a move copied.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct MoveReport {
-  pub entries: u64,
-  pub messages: u64,
-  /// The catalog's nodes, which the SQLCipher store doesn't need.
-  pub derived: u64,
-  /// Records that didn't open with the key (damaged): the sealed store couldn't read them either.
-  pub unopened: u64,
-}
-
-/// How far a move is: records walked of all the sealed store holds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MoveProgress {
-  pub done_records: u64,
-  pub total_records: u64,
-  pub stage: MoveStage,
-}
-
-/// What a move is doing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MoveStage {
-  /// Copying the records.
-  Copying,
-  /// Every record copied: building the indexes again, checking the copy, writing back its log
-  /// (about a quarter of the copying's time on a large store).
-  Finishing,
-}
-
-/// Why a move stopped. The sealed store is never changed by one; a copy that was checked and
-/// failed is deleted, so the next try starts over.
-#[derive(Debug, thiserror::Error)]
-pub enum SealedMoveError {
-  #[error(transparent)]
-  Store(#[from] StoreError),
-  #[error("moving the local store: {0}")]
-  Io(#[from] std::io::Error),
-  /// The copy holds another number of records than the sealed store had: a bug, never ignored.
-  #[error("the copy of the local store holds {copied} of {what}, the sealed store {expected}")]
-  Mismatch {
-    what: String,
-    expected: u64,
-    copied: u64,
-  },
-  /// The copy's log wasn't written back into its file in time; the next try goes on.
-  #[error("the log of the local store's copy wasn't written back")]
-  LogNotWrittenBack,
-  /// The closed copy still had a log beside it, which the rename would leave behind.
-  #[error("the copy of the local store kept a log beside it")]
-  LogLeftBeside,
-  /// The caller paused it: what was copied stays, the next try goes on from there.
-  #[error("the move of the local store was paused")]
-  Paused,
-}
-
-/// How a move walks the records; tests stop it early, as a kill would.
-#[derive(Clone, Copy, Debug)]
-struct MoveLimits {
-  /// Records per commit ([`RECORDS_PER_COMMIT`]).
-  batch: usize,
-  /// Stop after this many batches, as if the process was killed then.
-  #[cfg(test)]
-  maybe_batches: Option<usize>,
-  /// Panic inside this batch's transaction, after its first record, as a kill in the middle would.
-  #[cfg(test)]
-  maybe_panic_in_batch: Option<usize>,
-}
-
-/// What one count of the bookkeeping counts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Tally {
-  /// A table's entries, by [`Table::name`].
-  Table = 0,
-  /// A conversation's messages, by the conversation's snowflake.
-  Conversation = 1,
-}
-
-/// How far the walk got, as the copy's bookkeeping holds it.
-#[derive(Debug, Default)]
-struct MoveState {
-  maybe_after: Option<LookupId>,
-  counts: BTreeMap<(Tally, String), u64>,
-  derived: u64,
-  unopened: u64,
-}
-
-/// What one batch copied.
-#[derive(Debug, Default)]
-struct BatchTally {
-  counts: BTreeMap<(Tally, String), u64>,
-  derived: u64,
-  unopened: u64,
-}
-
-/// Held for a whole move of the store at a target; a second mover waits for it.
 struct MoveLock {
   _file: File,
 }
@@ -246,33 +51,6 @@ impl MoveLock {
       .open(lock)?;
     file.lock()?;
     Ok(Self { _file: file })
-  }
-}
-
-impl Default for MoveLimits {
-  fn default() -> Self {
-    Self {
-      batch: RECORDS_PER_COMMIT,
-      #[cfg(test)]
-      maybe_batches: None,
-      #[cfg(test)]
-      maybe_panic_in_batch: None,
-    }
-  }
-}
-
-impl MoveProgress {
-  /// Whole percent done, 0 to 100: copying is the first 90, finishing the rest, so the bar doesn't
-  /// stand at 100 while the indexes are built.
-  pub fn percent(&self) -> u8 {
-    match self.stage {
-      MoveStage::Finishing => FINISHING_PERCENT,
-      MoveStage::Copying if self.total_records == 0 => COPIED_PERCENT,
-      MoveStage::Copying => {
-        let done = self.done_records.min(self.total_records) * u64::from(COPIED_PERCENT) / self.total_records;
-        u8::try_from(done).unwrap_or(COPIED_PERCENT)
-      },
-    }
   }
 }
 
@@ -320,12 +98,9 @@ fn move_with(
     #[cfg(test)]
     Ok(CopyEnd::Stopped) => return Ok(MoveOutcome::Stopped),
     Err(error) => {
-      // A copy found wrong starts over next time; one only interrupted (no room, an I/O error) goes
-      // on from its last batch.
-      if matches!(
-        error,
-        SealedMoveError::Mismatch { .. } | SealedMoveError::Store(StoreError::WrongKey)
-      ) {
+      // A copy found wrong starts over next time; one only interrupted (no room, an I/O error, a
+      // pause) goes on from its last batch.
+      if error.drops_the_copy() {
         remove_database_files(&temporary)?;
       }
       return Err(error);
@@ -397,160 +172,22 @@ fn copy(
 ) -> Result<CopyEnd, SealedMoveError> {
   let source = SealedSqliteStore::open_to_move(sealed, key_source)?;
   let copy = open_copy(temporary, key_source)?;
-  copy.write_sql(|connection| connection.execute_batch(MOVE_TABLES).map(|()| 0))?;
-  set_indexes_aside(&copy)?;
-  let total_records = source.record_count()?;
-  let mut state = MoveState::read(&copy)?;
-  if state.maybe_after.is_some() {
-    tracing::info!(
-      done = state.done(),
-      total = total_records,
-      "going on with the move of the local store"
-    );
+  let mut run = SealedCopy::begin(&source, &copy, limits, progress)?;
+  let mut step = run.step(progress)?;
+  while step == CopyStep::Copied {
+    step = run.step(progress)?;
   }
-  let mut is_paused = progress(MoveProgress {
-    done_records: state.done(),
-    total_records,
-    stage: MoveStage::Copying,
-  })
-  .is_break();
-  for batch_number in 0usize.. {
-    if is_paused {
-      return Err(SealedMoveError::Paused);
-    }
-    #[cfg(test)]
-    if limits.maybe_batches == Some(batch_number) {
-      return Ok(CopyEnd::Stopped);
-    }
-    let is_first = state.maybe_after.is_none();
-    let mut maybe_cursor = state.maybe_after;
-    let mut tally = BatchTally::default();
-    #[cfg(test)]
-    let panics = limits.maybe_panic_in_batch == Some(batch_number);
-    let done_before = state.done();
-    write_group(&copy, || {
-      let mut read = 0;
-      // Read in chunks: a commit's records never all sit in memory at once. A pause ends the batch
-      // after the chunk under way: what it copied commits.
-      while read < limits.batch && !is_paused {
-        let chunk =
-          source.opened_records_after(maybe_cursor.as_ref(), (limits.batch - read).min(MOVE_BATCH))?;
-        let Some((last, _)) = chunk.last() else {
-          break;
-        };
-        maybe_cursor = Some(*last);
-        read += chunk.len();
-        for (_, record) in chunk {
-          tally.copy(&copy, record)?;
-          #[cfg(test)]
-          assert!(!panics, "killed in the middle of a batch");
-        }
-        is_paused = progress(MoveProgress {
-          done_records: done_before + tally.done(),
-          total_records,
-          stage: MoveStage::Copying,
-        })
-        .is_break();
-      }
-      // Not one record opened, from the start: the key is wrong (as the catalog build decides).
-      if is_first && tally.counts.is_empty() && tally.derived == 0 && tally.unopened > 0 {
-        return Err(StoreError::WrongKey);
-      }
-      match maybe_cursor {
-        Some(last) if read > 0 => tally.save(&copy, &last),
-        _ => Ok(()),
-      }
-    })?;
-    let Some(last) = maybe_cursor.filter(|_| tally.done() > 0) else {
-      if is_paused {
-        return Err(SealedMoveError::Paused);
-      }
-      break;
-    };
-    // The log is written back every few commits: the disk needs room for the copy, not for it
-    // twice, and a write-back after every commit cost more than the commit on a large copy. Not
-    // when pausing: it can take seconds, and the next try's purge does it.
-    if !is_paused && batch_number % COMMITS_PER_LOG_WRITE_BACK == COMMITS_PER_LOG_WRITE_BACK - 1 {
-      copy.purge_freed()?;
-      copy.wait_for_purge(LOG_WRITE_BACK_WAIT);
-    }
-    state.add(last, tally);
-    is_paused |= progress(MoveProgress {
-      done_records: state.done(),
-      total_records,
-      stage: MoveStage::Copying,
-    })
-    .is_break();
+  #[cfg(test)]
+  if step == CopyStep::Stopped {
+    return Ok(CopyEnd::Stopped);
   }
-  // The last chance to pause: the finish runs to its end.
-  if progress(MoveProgress {
-    done_records: state.done(),
-    total_records,
-    stage: MoveStage::Finishing,
-  })
-  .is_break()
-  {
-    return Err(SealedMoveError::Paused);
-  }
-  restore_indexes(&copy)?;
-  // The walk saw every record the sealed store holds (it doesn't change during the move), and the
-  // copy holds every one it copied.
-  check_count(
-    "records of the sealed store walked".into(),
-    total_records,
-    state.done(),
-  )?;
-  state.verify(&copy)?;
-  copy.write_sql(|connection| connection.execute_batch(DROP_MOVE_TABLES).map(|()| 0))?;
-  // The store's own purge writes the log back and truncates it: a checkpoint of ours beside it
-  // would find its connection busy (seen on a phone).
-  copy.purge_freed()?;
+  let report = run.finish(progress)?;
   let is_written_back = copy.wait_for_purge(LOG_WRITE_BACK_WAIT);
   drop(copy);
   if !is_written_back {
     return Err(SealedMoveError::LogNotWrittenBack);
   }
-  Ok(CopyEnd::Copied(state.report()))
-}
-
-/// Sets the secondary indexes of the message tables aside while the copy is written: records come
-/// in the sealed store's ID order, which is random, so every insert dirtied pages all over each
-/// index, and a batch took longer the larger the copy grew (300,000 messages: 0.1 s to 0.3 s per
-/// batch of 4,096 on a desktop). Their definitions are kept in the copy's bookkeeping, in the same
-/// transaction as the drop, so a move that resumes finds them; [`restore_indexes`] builds them
-/// again in one sorted pass. The primary keys stay: every write looks rows up by them.
-fn set_indexes_aside(copy: &SqlCipherStore) -> Result<(), StoreError> {
-  copy.write_sql(|connection| {
-    let indexes: Vec<(String, String)> = connection
-      .prepare(&format!(
-        "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL AND tbl_name IN ({INDEXED_TABLES})"
-      ))?
-      .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-      .collect::<Result<_, _>>()?;
-    let mut written = 0;
-    for (name, sql) in indexes {
-      written += connection.execute(
-        "INSERT INTO sealed_move_indexes (name, sql) VALUES (?1, ?2) ON CONFLICT (name) DO NOTHING",
-        params![name, sql],
-      )?;
-      connection.execute_batch(&format!("DROP INDEX \"{}\";", name.replace('"', "\"\"")))?;
-    }
-    Ok(written)
-  })
-}
-
-/// Builds the indexes [`set_indexes_aside`] set aside again, from their kept definitions.
-fn restore_indexes(copy: &SqlCipherStore) -> Result<(), StoreError> {
-  copy.write_sql(|connection| {
-    let definitions: Vec<String> = connection
-      .prepare("SELECT sql FROM sealed_move_indexes ORDER BY name")?
-      .query_map([], |row| row.get(0))?
-      .collect::<Result<_, _>>()?;
-    for sql in &definitions {
-      connection.execute_batch(sql)?;
-    }
-    connection.execute("DELETE FROM sealed_move_indexes", [])
-  })
+  Ok(CopyEnd::Copied(report))
 }
 
 /// The copy at `temporary`, created or as an interrupted move left it. One that doesn't open (its
@@ -631,201 +268,21 @@ fn side_file(path: &Path, suffix: &str) -> PathBuf {
   PathBuf::from(name)
 }
 
-impl MoveState {
-  /// The bookkeeping of the copy; empty for a new one.
-  fn read(copy: &SqlCipherStore) -> Result<Self, StoreError> {
-    copy.read_sql(|connection| {
-      let maybe_head: Option<(Vec<u8>, i64, i64)> = connection
-        .query_row(
-          "SELECT after, derived, unopened FROM sealed_move WHERE id = 0",
-          [],
-          |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .optional()?;
-      let Some((after, derived, unopened)) = maybe_head else {
-        return Ok(Self::default());
-      };
-      let mut statement = connection.prepare("SELECT kind, name, count FROM sealed_move_counts")?;
-      let counts = statement
-        .query_map([], |row| {
-          let kind = if row.get::<_, i64>(0)? == Tally::Table as i64 {
-            Tally::Table
-          } else {
-            Tally::Conversation
-          };
-          Ok(((kind, row.get::<_, String>(1)?), count_of(row.get(2)?)))
-        })?
-        .collect::<Result<BTreeMap<_, _>, _>>()?;
-      // A cursor that isn't a lookup ID can't come from here; starting over is safe (copying is
-      // idempotent) and the check at the end still counts.
-      let maybe_after = <[u8; LOOKUP_ID_LEN]>::try_from(after.as_slice())
-        .ok()
-        .map(LookupId);
-      Ok(Self {
-        maybe_after,
-        counts: if maybe_after.is_some() {
-          counts
-        } else {
-          BTreeMap::new()
-        },
-        derived: count_of(derived),
-        unopened: count_of(unopened),
-      })
-    })
-  }
-
-  fn add(&mut self, last: LookupId, tally: BatchTally) {
-    self.maybe_after = Some(last);
-    for (name, count) in tally.counts {
-      *self.counts.entry(name).or_default() += count;
-    }
-    self.derived += tally.derived;
-    self.unopened += tally.unopened;
-  }
-
-  fn done(&self) -> u64 {
-    self.counts.values().sum::<u64>() + self.derived + self.unopened
-  }
-
-  fn report(&self) -> MoveReport {
-    let sum_of = |kind: Tally| -> u64 {
-      self
-        .counts
-        .iter()
-        .filter(|((counted, _), _)| *counted == kind)
-        .map(|(_, count)| count)
-        .sum()
-    };
-    MoveReport {
-      entries: sum_of(Tally::Table),
-      messages: sum_of(Tally::Conversation),
-      derived: self.derived,
-      unopened: self.unopened,
-    }
-  }
-
-  /// Every table and conversation of the copy holds as many rows as were copied into it, and no
-  /// other rows are there.
-  fn verify(&self, copy: &SqlCipherStore) -> Result<(), SealedMoveError> {
-    for ((kind, name), expected) in &self.counts {
-      let copied = copy.read_sql(|connection| match kind {
-        Tally::Table => {
-          connection.query_row("SELECT count(*) FROM kv WHERE tbl = ?1", params![name], |row| {
-            row.get::<_, i64>(0)
-          })
-        },
-        Tally::Conversation => connection.query_row(
-          "SELECT count(*) FROM messages WHERE conversation_id = ?1",
-          params![name.parse::<i64>().unwrap_or(-1)],
-          |row| row.get::<_, i64>(0),
-        ),
-      })?;
-      check_count(
-        match kind {
-          Tally::Table => format!("table {name}"),
-          Tally::Conversation => format!("conversation {name}"),
-        },
-        *expected,
-        count_of(copied),
-      )?;
-    }
-    let report = self.report();
-    let (entries, messages) = copy.read_sql(|connection| {
-      Ok((
-        connection.query_row("SELECT count(*) FROM kv", [], |row| row.get::<_, i64>(0))?,
-        connection.query_row("SELECT count(*) FROM messages", [], |row| row.get::<_, i64>(0))?,
-      ))
-    })?;
-    check_count("all entries".into(), report.entries, count_of(entries))?;
-    check_count("all messages".into(), report.messages, count_of(messages))
-  }
-}
-
-impl BatchTally {
-  /// Records the batch walked so far.
-  fn done(&self) -> u64 {
-    self.counts.values().sum::<u64>() + self.derived + self.unopened
-  }
-
-  /// Copies one record into `copy`, counting it.
-  fn copy(&mut self, copy: &SqlCipherStore, record: OpenedRecord) -> Result<(), StoreError> {
-    match record {
-      OpenedRecord::Entry { table, key, value } => match Table::from_name(&table) {
-        Some(known) if !DERIVED_TABLES.contains(&known) => {
-          copy.put(known, &key, &value)?;
-          *self.counts.entry((Tally::Table, table)).or_default() += 1;
-        },
-        // Rebuilt after the move, or the catalog's nodes (unknown to SQLCipher).
-        Some(_) | None => self.derived += 1,
-      },
-      OpenedRecord::Message(message) => {
-        copy.upsert_message(&message)?;
-        let conversation = message.conversation_id.snowflake().get().to_string();
-        *self
-          .counts
-          .entry((Tally::Conversation, conversation))
-          .or_default() += 1;
-      },
-      OpenedRecord::Unopened => self.unopened += 1,
-    }
-    Ok(())
-  }
-
-  /// Notes in the copy's bookkeeping that the batch up to `last` is copied, in the batch's group.
-  fn save(&self, copy: &SqlCipherStore, last: &LookupId) -> Result<(), StoreError> {
-    copy.write_sql(|connection| {
-      let mut written = connection.execute(
-        "INSERT INTO sealed_move (id, after, derived, unopened) VALUES (0, ?1, ?2, ?3)
-         ON CONFLICT (id) DO UPDATE SET
-           after = excluded.after,
-           derived = derived + excluded.derived,
-           unopened = unopened + excluded.unopened",
-        params![
-          last.0.as_slice(),
-          sql_count(self.derived),
-          sql_count(self.unopened)
-        ],
-      )?;
-      let mut statement = connection.prepare_cached(
-        "INSERT INTO sealed_move_counts (kind, name, count) VALUES (?1, ?2, ?3)
-         ON CONFLICT (kind, name) DO UPDATE SET count = count + excluded.count",
-      )?;
-      for ((kind, name), count) in &self.counts {
-        written += statement.execute(params![*kind as i64, name, sql_count(*count)])?;
-      }
-      Ok(written)
-    })
-  }
-}
-
-fn check_count(what: String, expected: u64, copied: u64) -> Result<(), SealedMoveError> {
-  if expected == copied {
-    Ok(())
-  } else {
-    Err(SealedMoveError::Mismatch {
-      what,
-      expected,
-      copied,
-    })
-  }
-}
-
-fn count_of(count: i64) -> u64 {
-  u64::try_from(count).unwrap_or(0)
-}
-
-fn sql_count(count: u64) -> i64 {
-  i64::try_from(count).unwrap_or(i64::MAX)
-}
-
 #[cfg(test)]
 mod tests {
   use teamcraft_crypto::secret::SymmetricKey;
   use teamcraft_proto::{ClientMessageId, ConversationId, MessageId, Snowflake, UserId};
 
-  use super::super::fixtures;
-  use super::super::{MessageContent, MessageFilter, StaticKeySource, StoredMessage};
+  use rusqlite::params;
+
+  use super::super::{
+    COPIED_PERCENT, DERIVED_TABLES, FINISHING_PERCENT, MoveStage, is_copy_unfinished, is_store_empty,
+  };
   use super::*;
+  use crate::store::fixtures;
+  use crate::store::{
+    MessageContent, MessageFilter, StaticKeySource, StoreError, StoredMessage, Table, write_group,
+  };
 
   const KEY: [u8; 32] = [3; 32];
   /// Conversations of the store [`fill`] writes, and messages in each.
@@ -1135,6 +592,39 @@ mod tests {
         );
         assert_same(&place);
       }
+    }
+
+    #[test]
+    fn an_interrupted_copy_is_marked_unfinished_and_a_finished_one_is_not() {
+      let place = Place::new("marked");
+      fill(&place);
+      move_with(
+        &place.sealed,
+        &place.target,
+        &move_lock_beside(&place.target),
+        &key(),
+        &mut |_| ControlFlow::Continue(()),
+        limited(2, None),
+      )
+      .unwrap();
+      let stopped = SqlCipherStore::open(&temporary_path(&place.target), &key()).unwrap();
+      assert!(is_copy_unfinished(&stopped).unwrap());
+      assert!(!is_store_empty(&stopped).unwrap());
+      drop(stopped);
+
+      move_sealed_store(
+        &place.sealed,
+        &place.target,
+        &move_lock_beside(&place.target),
+        &key(),
+        &mut |_| ControlFlow::Continue(()),
+      )
+      .unwrap();
+
+      let moved = SqlCipherStore::open(&place.target, &key()).unwrap();
+      assert!(!is_copy_unfinished(&moved).unwrap());
+      let empty = SqlCipherStore::open_in_memory(&key()).unwrap();
+      assert!(is_store_empty(&empty).unwrap());
     }
 
     #[test]

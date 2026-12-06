@@ -391,6 +391,12 @@ jobs:
         run: >
           cargo test --target wasm32-unknown-unknown -p teamcraft-core --features service-worker,test-support
           --test web --test web_service_worker --test web_opfs
+      # The encrypted SQLite store and the member's move to it (store plan S6, docs/unread-model.md
+      # §9): SQLite3 Multiple Ciphers compiled for wasm32 with the image's clang.
+      - name: Browser tests (SQLite store)
+        run: >
+          cargo test --target wasm32-unknown-unknown -p teamcraft-core --no-default-features
+          --features web-sqlite,ui,test-hooks --test web_sqlite --test web_sqlite_page --test web_store_move
       # The browser's call recorder (#2114): WebCodecs and the origin private file system.
       - name: Browser tests (call recording)
         run: >

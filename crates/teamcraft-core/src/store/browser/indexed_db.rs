@@ -313,6 +313,23 @@ fn next_build_step(records: usize, took_ms: f64) -> usize {
 }
 
 impl RecordBackend for IndexedDbRecords {
+  /// The records read at open; a move opens the store without writing, so none are queued.
+  fn record_count(&self) -> Result<u64, StoreError> {
+    if !self.inner.writes.borrow().has_queued() {
+      return Ok(self.inner.records.borrow().len() as u64);
+    }
+    let mut count = 0u64;
+    let mut maybe_after = None;
+    loop {
+      let batch = self.records_after(maybe_after.as_ref(), 4096)?;
+      let Some((last, _)) = batch.last() else {
+        return Ok(count);
+      };
+      maybe_after = Some(*last);
+      count += batch.len() as u64;
+    }
+  }
+
   /// No tantivy in the browser: its search reads the word index (issue #1833).
   fn indexes_words(&self) -> bool {
     true

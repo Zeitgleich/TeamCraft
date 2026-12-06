@@ -94,3 +94,4 @@ mod web_single_image;
 mod web_split;
 #[cfg(feature = "browser")]
 mod web_video_stream;
+mod web_worker_navigation;

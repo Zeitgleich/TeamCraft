@@ -53,7 +53,10 @@ mod row_flags;
 pub mod sealed;
 mod sealed_catalog;
 mod sealed_index;
-#[cfg(all(feature = "sqlcipher", feature = "sealed-sqlite", not(target_arch = "wasm32")))]
+#[cfg(any(
+  all(feature = "sqlcipher", feature = "sealed-sqlite", not(target_arch = "wasm32")),
+  all(feature = "web-sqlite", target_arch = "wasm32")
+))]
 pub mod sealed_move;
 #[cfg(all(feature = "sealed-sqlite", not(target_arch = "wasm32")))]
 mod sealed_sqlite;
@@ -94,19 +97,21 @@ mod word_filter;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod write_queue;
 
-#[cfg(all(feature = "web-sqlite", feature = "test-hooks", target_arch = "wasm32"))]
-pub use browser::open_sql_store_without_cipher_shim;
 #[cfg(target_arch = "wasm32")]
 pub use browser::{
   BrowserRecords, BrowserStore, IdbFailureHook, IndexedDbRecords, IndexedDbStore, OpfsCopy, OpfsOpening,
-  OpfsRecords, OpfsStore, ServiceWorkerRecords, ServiceWorkerStore, VaultValue, browser_database_key,
-  browser_database_key_without_upgrade, browser_dpop_prover, browser_dpop_prover_or_new, own_sound_delete,
-  own_sound_get, own_sound_put, set_idb_failure_hook, vault_delete, vault_get, vault_put,
+  OpfsRecords, OpfsStore, ServiceWorkerRecords, ServiceWorkerStore, VaultValue, WebStore,
+  browser_database_key, browser_database_key_without_upgrade, browser_dpop_prover,
+  browser_dpop_prover_or_new, delete_web_store, has_worker_store_files, own_sound_delete, own_sound_get,
+  own_sound_put, set_idb_failure_hook, vault_delete, vault_get, vault_put,
 };
 #[cfg(all(feature = "web-sqlite", target_arch = "wasm32"))]
 pub use browser::{
-  delete_sql_store, delete_sql_store_in_page, open_sql_store, open_sql_store_in_page, release_sql_store_files,
+  SqlOpening, SqlWebStore, delete_sql_store, delete_sql_store_in_page, has_sql_store_files,
+  open_moved_sql_store, open_sql_store, open_sql_store_in_page, release_sql_store_files,
 };
+#[cfg(all(feature = "web-sqlite", feature = "test-hooks", target_arch = "wasm32"))]
+pub use browser::{open_sql_store_without_cipher_shim, set_storage_room_for_tests};
 pub use commit_journal::{CommitJournal, CommitStamp};
 pub use decoded_rows::decoded_rows;
 pub(crate) use decoded_rows::note_decoded;
@@ -142,6 +147,8 @@ pub use sealed::SealedStoreLimits;
 pub use sealed_sqlite::{SealedSqliteStore, SqliteRecords};
 #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
 pub use secret_vault::{Keystore, OsKeystore, SecretVault, SessionNote, TokenKind};
+#[cfg(all(feature = "web-sqlite", target_arch = "wasm32"))]
+pub use sqlite::WriteHealth;
 #[cfg(any(
   all(feature = "sqlcipher", not(target_arch = "wasm32")),
   all(feature = "web-sqlite", target_arch = "wasm32")
@@ -1807,10 +1814,12 @@ where
   }
 }
 
-/// A store shared between the engine and readers (UI adapters, tests).
+/// A store shared between the engine and readers (UI adapters, tests): a pointer to one, or (with
+/// its generics in brackets) any type that dereferences to one.
 macro_rules! forward_local_store {
-  ($pointer:ty) => {
-    impl<T: LocalStore + ?Sized> LocalStore for $pointer {
+  // First: a pointer type would fail to parse a bracket, which ends the macro instead of trying on.
+  ([$($generics:tt)*] $target:ty) => {
+    impl<$($generics)*> LocalStore for $target {
       fn get(&self, table: Table, key: &str) -> Result<Option<Vec<u8>>, StoreError> {
         (**self).get(table, key)
       }
@@ -2192,12 +2201,18 @@ macro_rules! forward_local_store {
       }
     }
   };
+  ($pointer:ty) => {
+    forward_local_store!([T: LocalStore + ?Sized] $pointer);
+  };
 }
 
 forward_local_store!(&T);
 forward_local_store!(std::sync::Arc<T>);
 // Single-threaded sharing in the browser, where the IndexedDB store is neither `Send` nor `Sync`.
 forward_local_store!(std::rc::Rc<T>);
+// The web core's store, on either kind (`browser::WebStore`).
+#[cfg(target_arch = "wasm32")]
+forward_local_store!([] browser::WebStore);
 
 impl MessageMeta {
   pub fn is_plain(&self) -> bool {

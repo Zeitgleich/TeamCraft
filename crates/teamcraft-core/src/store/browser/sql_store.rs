@@ -19,8 +19,8 @@
 //!   (`relaxed-idb` VFS): it loads the whole file when it opens and writes changed pages in the
 //!   background after each commit (`synchronous = OFF`), so a crash of the tab can lose the last
 //!   commits, and two tabs are not kept apart by a lock (the Web Lock of e2ee.md §9.4 is).
-//! - **Not yet** (later S6 PRs): the app doesn't open it, nothing is copied from the sealed store,
-//!   and the service worker can't read it.
+//! - **Used** by a member's core in its worker (`store_move` moves the sealed records in on the
+//!   first start); the page and guests stay on the sealed store until S7.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -175,6 +175,15 @@ pub fn release_sql_store_files(name: &str) -> Result<(), StoreError> {
   }
 }
 
+/// Deletes the database of the store `name` in its pool, which this worker installed: a copy the
+/// move found wrong (`store_move`). The store must be closed; the pool stays.
+pub(super) fn delete_sql_database(name: &str) -> Result<(), StoreError> {
+  match POOLS.with(|pools| pools.borrow().get(name).cloned()) {
+    Some(pool) => pool.delete_db(DATABASE_FILE).map(|_| ()).map_err(pool_error),
+    None => Ok(()),
+  }
+}
+
 /// Deletes the store `name`: its database and its pool's files. The store must be closed, and no
 /// other worker may hold it ([`StoreError::InUse`]). The database key in IndexedDB stays: the
 /// sealed store of the same name uses it until the switch.
@@ -201,6 +210,28 @@ pub async fn delete_sql_store(name: &str) -> Result<(), StoreError> {
       Some(LOCKED) => Err(StoreError::InUse),
       _ => Err(opfs_error("delete sql store", &error)),
     },
+  }
+}
+
+/// Whether OPFS holds a pool of the store `name` (moved to SQLite, or moving): from the page too,
+/// creating nothing and opening no file, since a worker may hold them (#2397).
+pub async fn has_sql_store_files(name: &str) -> Result<bool, StoreError> {
+  let root = match storage_root().await {
+    Ok(root) => root,
+    Err(error) => {
+      tracing::debug!(%error, "no origin private file system");
+      return Ok(false);
+    },
+  };
+  let pools = match JsFuture::from(root.get_directory_handle(POOLS_DIRECTORY)).await {
+    Ok(handle) => web_sys::FileSystemDirectoryHandle::from(handle),
+    Err(error) if dom_name(&error).as_deref() == Some(NOT_FOUND) => return Ok(false),
+    Err(error) => return Err(opfs_error("sql pools", &error)),
+  };
+  match JsFuture::from(pools.get_directory_handle(name)).await {
+    Ok(_) => Ok(true),
+    Err(error) if dom_name(&error).as_deref() == Some(NOT_FOUND) => Ok(false),
+    Err(error) => Err(opfs_error("sql pool", &error)),
   }
 }
 

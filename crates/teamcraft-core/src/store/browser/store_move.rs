@@ -1,0 +1,251 @@
+//! The member's store in the core's worker, moved to the encrypted SQLite store on its first start
+//! after the update (docs/unread-model.md §9, store plan S6; e2ee.md §9.1): the sealed records on
+//! OPFS (the record log) or in IndexedDB (a member who ran in the page) are copied into the SQL
+//! store ([`crate::store::sealed_move`], the copy Android's move runs too), checked, and only
+//! removed once the SQL store opened.
+//!
+//! The browser's pool has no rename, so the copy is written into the store's own database and its
+//! bookkeeping marks it unfinished ([`is_copy_unfinished`]): the bookkeeping goes in the copy's last
+//! transaction, after every count was checked. What an open finds:
+//!
+//! | SQL store                       | Sealed records | Means                                  | Does                     |
+//! |---------------------------------|----------------|----------------------------------------|--------------------------|
+//! | bookkeeping                     | there          | a copy was interrupted                 | goes on with it          |
+//! | bookkeeping                     | gone           | the source went away mid-copy          | unreadable (§9.5)        |
+//! | no bookkeeping, empty           | there          | killed before the copy's first commit  | copies                   |
+//! | no bookkeeping, empty           | none           | a new member                           | opens                    |
+//! | no bookkeeping, holds data      | either         | moved (sealed records are a leftover)  | removes them, opens      |
+//!
+//! The copy yields to the worker's other messages between its batches and tells the page how far
+//! it got (the "updating your local data" screen); a handover to another tab stops it
+//! ([`StoreError::InUse`]), and that tab's worker goes on where it stopped.
+
+use std::ops::ControlFlow;
+
+use teamcraft_crypto::secret::SymmetricKey;
+
+use super::BrowserRecords;
+use super::idb::{self, OpenMode, RECORDS};
+use super::indexed_db::IndexedDbRecords;
+use super::opfs::{OpfsRecords, remove_record_log};
+use super::service_worker::has_log;
+use super::sql_store::{delete_sql_database, open_sql_store};
+use crate::store::sealed::SealedStore;
+use crate::store::sealed_move::{
+  COPY_LIMITS, CopyStep, MoveLimits, MoveProgress, MoveReport, SealedCopy, SealedMoveError,
+  is_copy_unfinished, is_store_empty,
+};
+use crate::store::{SealedStoreLimits, SqlCipherLimits, SqlCipherStore, StoreError};
+
+/// Marks a store whose move found sealed records that didn't open (damaged): those stay where they
+/// are for whoever looks, as natively they are set aside, and are never removed as a leftover.
+const KEPT_TABLE: &str = "CREATE TABLE IF NOT EXISTS sealed_kept (id INTEGER PRIMARY KEY CHECK (id = 0), unopened INTEGER NOT NULL);";
+
+/// How the member's store opened in the worker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SqlOpening {
+  /// It was there, or new.
+  Opened,
+  /// Moved from the sealed records now (or a move interrupted before was finished).
+  Moved(MoveReport),
+}
+
+/// Where the sealed records of a store are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SealedSource {
+  /// The record log on OPFS (a member who ran the worker before).
+  RecordLog,
+  /// IndexedDB's records (a member who ran in the page).
+  IndexedDb,
+  None,
+}
+
+/// Opens the member's SQL store `name` in the core's worker, moving the sealed records into it the
+/// first time. `on_progress` hears the move's percent and may stop it ([`StoreError::InUse`]).
+pub async fn open_moved_sql_store(
+  name: &str,
+  database_key: &SymmetricKey,
+  limits: SqlCipherLimits,
+  mut on_progress: impl FnMut(u8) -> ControlFlow<()>,
+) -> Result<(SqlCipherStore, SqlOpening), StoreError> {
+  let store = open_sql_store(name, database_key, limits).await?;
+  let is_unfinished = is_copy_unfinished(&store)?;
+  if !is_unfinished && !is_store_empty(&store)? {
+    remove_leftover(name, &store).await;
+    return Ok((store, SqlOpening::Opened));
+  }
+  let source = find_sealed(name).await?;
+  match (is_unfinished, source) {
+    (false, SealedSource::None) => return Ok((store, SqlOpening::Opened)),
+    (true, SealedSource::None) => {
+      tracing::error!("the local store's move lost its sealed records");
+      return Err(StoreError::Corrupt(
+        "the move of the local store lost its source".into(),
+      ));
+    },
+    _ => {},
+  }
+  // The copy runs with a page cache of its own; the store opens again with the caller's limits.
+  drop(store);
+  let report = move_into(name, database_key, source, &mut on_progress).await?;
+  let store = open_sql_store(name, database_key, limits).await?;
+  if report.unopened == 0 {
+    remove_sealed(name).await;
+  }
+  tracing::info!(
+    entries = report.entries,
+    messages = report.messages,
+    derived = report.derived,
+    unopened = report.unopened,
+    "moved the local store to SQLite"
+  );
+  Ok((store, SqlOpening::Moved(report)))
+}
+
+/// Copies the sealed records at `source` into the SQL store `name`, going on with a copy begun
+/// before. A copy found wrong is deleted, so the next start copies again; the sealed records never
+/// change.
+async fn move_into(
+  name: &str,
+  database_key: &SymmetricKey,
+  source: SealedSource,
+  on_progress: &mut impl FnMut(u8) -> ControlFlow<()>,
+) -> Result<MoveReport, StoreError> {
+  let sealed = open_source(name, database_key, source).await?;
+  let copy = open_sql_store(name, database_key, COPY_LIMITS).await?;
+  let started_ms = js_sys::Date::now();
+  let copied = copy_all(&sealed, &copy, on_progress).await;
+  drop(copy);
+  drop(sealed);
+  match copied {
+    Ok(report) => {
+      tracing::info!(
+        move_ms = js_sys::Date::now() - started_ms,
+        "copied the sealed local store"
+      );
+      Ok(report)
+    },
+    Err(error) => {
+      if error.drops_the_copy() {
+        tracing::warn!(%error, "the copy of the local store is dropped; the next start copies again");
+        delete_sql_database(name)?;
+      }
+      Err(match error {
+        SealedMoveError::Store(error) => error,
+        // Another tab takes the store over: its worker goes on where this one stopped.
+        SealedMoveError::Paused => StoreError::InUse,
+        other => StoreError::Database(other.to_string()),
+      })
+    },
+  }
+}
+
+/// The copy's batches, with a yield between them: the worker's thread is the core's, so the page's
+/// messages get in, and a handover stops the copy where it is.
+async fn copy_all(
+  sealed: &SealedStore<BrowserRecords>,
+  copy: &SqlCipherStore,
+  on_progress: &mut impl FnMut(u8) -> ControlFlow<()>,
+) -> Result<MoveReport, SealedMoveError> {
+  let mut progress = |progress: MoveProgress| on_progress(progress.percent());
+  let mut run = SealedCopy::begin(sealed, copy, MoveLimits::default(), &mut progress)?;
+  loop {
+    let step = run.step(&mut progress)?;
+    crate::platform::sleep(std::time::Duration::ZERO).await;
+    if step == CopyStep::Walked {
+      break;
+    }
+  }
+  let unopened = run.unopened();
+  if unopened > 0 {
+    tracing::warn!(unopened, "records of the local store didn't open; keeping them");
+    copy.write_sql(|connection| {
+      connection.execute_batch(KEPT_TABLE)?;
+      connection.execute(
+        "INSERT OR REPLACE INTO sealed_kept (id, unopened) VALUES (0, ?1)",
+        [i64::try_from(unopened).unwrap_or(i64::MAX)],
+      )
+    })?;
+  }
+  run.finish(&mut progress)
+}
+
+/// Where the sealed records of `name` are. A record log on OPFS wins: once it exists, IndexedDB's
+/// records are stale or gone (e2ee.md §9.1). Looking creates nothing.
+async fn find_sealed(name: &str) -> Result<SealedSource, StoreError> {
+  if has_log(name).await? {
+    return Ok(SealedSource::RecordLog);
+  }
+  if indexed_db_record_count(name).await? > 0 {
+    return Ok(SealedSource::IndexedDb);
+  }
+  Ok(SealedSource::None)
+}
+
+/// The sealed store at `source`, opened to be copied: no catalog build, the smallest caches (the
+/// copy reads every record once).
+async fn open_source(
+  name: &str,
+  database_key: &SymmetricKey,
+  source: SealedSource,
+) -> Result<SealedStore<BrowserRecords>, StoreError> {
+  let records = match source {
+    SealedSource::RecordLog => BrowserRecords::Opfs(OpfsRecords::open(name).await?.0),
+    SealedSource::IndexedDb | SealedSource::None => {
+      BrowserRecords::IndexedDb(IndexedDbRecords::read(name, OpenMode::Upgrade).await?)
+    },
+  };
+  SealedStore::open_backend_without_building(records, database_key, SealedStoreLimits::minimal())
+}
+
+/// How many records IndexedDB's record store of `name` holds; the database is the one that wraps
+/// the database key, so it exists anyway.
+async fn indexed_db_record_count(name: &str) -> Result<u64, StoreError> {
+  let database = idb::open_database_with(name, OpenMode::Upgrade).await?;
+  let counted = idb::count(&database, RECORDS).await;
+  database.close();
+  counted
+}
+
+/// Removes the sealed records a moved store left behind, unless its move kept them (damaged ones).
+async fn remove_leftover(name: &str, store: &SqlCipherStore) {
+  let is_kept = store.read_sql(|connection| {
+    connection.query_row(
+      "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sealed_kept')",
+      [],
+      |row| row.get::<_, bool>(0),
+    )
+  });
+  match is_kept {
+    Ok(false) => remove_sealed(name).await,
+    Ok(true) => {},
+    Err(error) => tracing::debug!(%error, "could not tell whether the old local store is kept"),
+  }
+}
+
+/// Removes the sealed records of `name`: the record log's directory and IndexedDB's records. The
+/// IndexedDB database stays: it wraps the database key the SQL store's key comes from. Failing is
+/// harmless but for the space; the next start tries again.
+async fn remove_sealed(name: &str) {
+  match find_sealed(name).await {
+    Ok(SealedSource::None) => return,
+    Ok(_) => {},
+    Err(error) => {
+      tracing::warn!(%error, "could not look for the local store's old format");
+      return;
+    },
+  }
+  if let Err(error) = remove_record_log(name).await {
+    tracing::warn!(%error, "could not remove the local store's old record log");
+  }
+  let cleared = async {
+    let database = idb::open_database_with(name, OpenMode::Upgrade).await?;
+    let cleared = idb::clear(&database, RECORDS).await;
+    database.close();
+    cleared
+  };
+  match cleared.await {
+    Ok(()) => tracing::info!("removed the local store's old format"),
+    Err(error) => tracing::warn!(%error, "could not remove the local store's old IndexedDB records"),
+  }
+}

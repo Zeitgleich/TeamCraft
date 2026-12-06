@@ -218,6 +218,40 @@ class BudgetTest(unittest.TestCase):
         self.assertNotIn("split-engine", lazy)
         self.assertNotIn("chunk-1", lazy)
 
+    def test_the_sql_store_counts_in_a_members_visit_only(self):
+        """The member's worker loads the SQL store module at every first start (store plan S6): the
+        signed-in visit counts it, without the chunks the core already brings; a guest's doesn't."""
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = dist_with(tmp, app_bytes=600, service_worker_bytes=300)
+            files = {
+                "teamcraft-ui-split-guest-0123abcd.wasm": 200,
+                "teamcraft-ui-split-calls-0123abcd.wasm": 200,
+                "teamcraft-ui-split-engine-0123abcd.wasm": 900,
+                "teamcraft-ui-split-sql_store-0123abcd.wasm": 800,
+                "teamcraft-ui-split-session-0123abcd.wasm": 300,
+                "teamcraft-ui-chunk-1-0123abcd.wasm": 400,
+                "teamcraft-ui-session-0123abcd.pack": 700,
+            }
+            for name, size in files.items():
+                (dist / name).write_bytes(os.urandom(size))
+            (dist / "init.js").write_text(SESSION_INIT)
+            (dist / "teamcraft-ui-split-0123abcd.js").write_text(split_loader({
+                "guest": ["teamcraft-ui-split-guest-0123abcd.wasm"],
+                "calls": ["teamcraft-ui-split-calls-0123abcd.wasm"],
+                "engine": ["teamcraft-ui-split-engine-0123abcd.wasm", "__chunk_1"],
+                "sql_store": ["teamcraft-ui-split-sql_store-0123abcd.wasm", "__chunk_1"],
+                "session": ["teamcraft-ui-split-session-0123abcd.wasm"],
+            }, {"__chunk_1": "teamcraft-ui-chunk-1-0123abcd.wasm"}))
+            sql_store = len(gzip.compress((dist / "teamcraft-ui-split-sql_store-0123abcd.wasm").read_bytes(), 9))
+            self.assertEqual(check.measure(dist)["sql_store"]["gzip_bytes"], sql_store)
+            guest_without = check.guest_visit_bytes(dist)
+            (dist / "teamcraft-ui-split-sql_store-0123abcd.wasm").write_bytes(os.urandom(5000))
+            self.assertEqual(check.guest_visit_bytes(dist), guest_without)
+            code, out, err = run(str(dist), "--budget-bytes", "100000", "--guest-budget-bytes", "100000")
+        self.assertEqual(code, 0, err)
+        self.assertIn("| SQL store ", out)
+        self.assertNotIn("split-sql_store", out.split("Loaded when first used")[1])
+
     def test_the_desktop_start_counts_the_app_and_the_pack_uncompressed(self):
         """Not the browser's core, the service worker or the texts: the desktop page compiles the
         app and the signed-in app's pack at its start (#2384)."""

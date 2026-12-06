@@ -8578,10 +8578,11 @@ reads one when it is asked for. Only the backend under the sealed store changes
   failures, and the "store was set up" mark in `localStorage`. Nothing decrypted crosses besides
   what the page's UI reads today (snapshots, messages, a file's bytes for the viewer).
 - **Which core runs where.** For a member, the worker runs when the user turned it on
-  (`localStorage` `teamcraft.coreWorker = "1"`, #2397): the store moves to OPFS on the first start
-  in the worker, with its progress on the catalog-build screen. It always runs when the store
-  already moved (OPFS holds log files of it: `OpfsStore::has_log_files`, which only looks for the
-  files, since the worker of the page before may still hold them). It isn't the default yet:
+  (`localStorage` `teamcraft.coreWorker = "1"`, #2397): the store moves to the encrypted SQLite
+  store on OPFS on the first start in the worker (below), with its progress on the catalog-build
+  screen. It always runs when the store already moved (OPFS holds its SQL store's pool or an older
+  version's record log: `has_worker_store_files`, which only looks for the names, since the worker
+  of the page before may still hold the files). It isn't the default yet:
   Chrome's renderer crashes when it ends a worker in the middle of a write through an OPFS sync
   access handle, which a reload or a navigation of the tab does (docs/robustness-audit.md). The
   move is one way: IndexedDB's records are emptied, so a moved store is never opened in the page
@@ -8594,11 +8595,12 @@ reads one when it is asked for. Only the backend under the sealed store changes
 - **What is left** (#2363): streamed videos from such a page (until then they download whole),
   and the service worker asking the owning tab's worker instead of copying the files.
 
-**Encrypted SQLite on OPFS (store plan S6, docs/unread-model.md §9; built and measured, not
-used by the app yet):** the desktop's `SqlCipherStore` also runs in the core's dedicated worker, on
+**Encrypted SQLite on OPFS (store plan S6, docs/unread-model.md §9; used by a member's core in
+its worker):** the desktop's `SqlCipherStore` also runs in the core's dedicated worker, on
 SQLite3 Multiple Ciphers compiled to wasm (`sqlite-wasm-rs`) and the OPFS `sahpool` VFS
-(`store/browser/sql_store.rs`, Cargo feature `web-sqlite`). It replaces the sealed records and
-their catalog once the web switches; until then the web app opens it only in a measurement build.
+(`store/browser/sql_store.rs`, Cargo feature `web-sqlite`, on in the web app). A member's core in
+the worker runs on it; the sealed records and their catalog stay for a core in the page (guests,
+and members whose core runs there) until S7, and go with S8.
 
 - **Key:** the database key of point 5 (IndexedDB, wrapped by the non-extractable key), from which
   HKDF-SHA256 derives the SQLite key (`LocalStoreKeys::derive_sql_database_key`, info
@@ -8646,9 +8648,41 @@ their catalog once the web switches; until then the web app opens it only in a m
   which locks them as the record log's handles do: another worker's open fails with `InUse`, and
   §9.4's Web Lock decides first which tab's worker that is. A handover ends the worker, which
   closes the handles (or, without ending it, `release_sql_store_files`).
-- **Not yet:** the copy from the sealed store, the switch, the service worker's read of the store
-  for push previews (it has no sync access handles; it would read the files through `getFile()`
-  like the record log's copy), and the guests' switch (S7).
+- **The move (`store/browser/store_move.rs`):** on a member's first start in the worker after the
+  update, the sealed records (the record log on OPFS, or IndexedDB's records for a member whose
+  core ran in the page) are copied into the SQL store by the same copy Android's move runs
+  (`store::sealed_move`, §9.2): walked in ID order, opened with the sealed store's keys, written
+  with `put` and `upsert_message`, 8,192 records per transaction together with how far the walk
+  got and the counts per table and conversation, the derived tables left behind and built again,
+  every count checked at the end. The browser's pool has no rename, so the copy is written into
+  the store's own database and its bookkeeping (`sealed_move`) marks it unfinished until the last
+  transaction drops it; an open that finds the bookkeeping goes on with the copy, one that finds a
+  store with data and no bookkeeping takes it as moved. Only then, and only after the SQL store
+  opened again, the sealed records go: the record log's directory and IndexedDB's records, never
+  the IndexedDB database, which wraps the database key (point 5) the SQL key is derived from. A
+  copy found wrong (counts, or a key that opens no sealed record) is deleted and the sealed records
+  kept; records that don't open are counted and the sealed records then kept (`sealed_kept`) for
+  whoever looks, as natively they are set aside. Between batches the worker yields and the page
+  shows the progress ("Updating your local data"); a handover to another tab stops the copy and
+  that tab's worker goes on where it stopped. While both exist the two stores are keyed apart
+  (the sealed records under the database key's HKDF lookup and record keys, the SQL file under
+  `derive_sql_database_key`); what the copy adds for someone holding the files without the key is
+  nothing either store doesn't show alone.
+- **Where it doesn't run (yet):** a core in the page has no sync access handles (Safari 17 and 18
+  per the OS policy, private modes of some browsers, a member who keeps the core in the page,
+  `teamcraft.coreWorker = "0"`, and the default while the worker is opt-in, #2407). Its store
+  stays the sealed one on IndexedDB until S7: the page's SQLite mirror (`relaxed-idb`) writes after
+  the commit, and a durable flush for groups that carry MLS state, keys or the outbox has to exist
+  first. A store that moved to SQLite is only opened by a worker again (its pool on OPFS says so,
+  as the record log's files did): if the worker can't start, the start fails and the user tries
+  again.
+- **Writes that fail:** SQLite answers a write at once: a group the pool can't write (quota) rolls
+  back whole and its caller gets the error, nothing is retried, and the sync fetches again what it
+  held. The store notes the loss; the web core's flush then asks the browser for the origin's room
+  (`navigator.storage.estimate()`): with less than 16 MiB left it reports `QuotaExceeded` (the
+  "changes not saved on this device" banner of §9.4) and pauses the sync until a group commits again
+  or there is room; otherwise it reports the failed group once.
+- **Not yet:** the guests' switch (S7).
 
 **Sign-in tokens across reloads:** the web client keeps its OIDC tokens (access and refresh token)
 in a separate IndexedDB database, `teamcraft-session`, sealed with AES-256-GCM under a
@@ -9073,6 +9107,10 @@ gateway frames and runs no connect, catch-up or upkeep; the server keeps what it
 connection catches up) until a batch went through. The user still reads and writes meanwhile, and the
 storage banner stays up (#1201). A newer version of the app that upgrades the database (`versionchange`) gets
 it: the old page closes its connection, stops writing and asks for a reload.
+The member's encrypted SQLite store in the worker (§9.1, store plan S6) keeps nothing in memory
+for later: a group it can't write rolls back whole and fails for its caller, as natively; the flush
+reports it (`QuotaExceeded` while the origin has less than 16 MiB of room, which pauses the sync as
+above), and the sync fetches again what the group held.
 
 **Journal (native).** Both SQLite stores write ahead (`journal_mode = WAL`) with
 `synchronous = NORMAL`: a commit appends its pages to the log (encrypted with the database key by

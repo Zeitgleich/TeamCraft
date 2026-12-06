@@ -28,8 +28,7 @@ use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{
   FileSystemDirectoryHandle, FileSystemFileHandle, FileSystemGetDirectoryOptions, FileSystemGetFileOptions,
-  FileSystemReadWriteOptions, FileSystemRemoveOptions, FileSystemSyncAccessHandle, IdbTransactionMode,
-  WorkerGlobalScope,
+  FileSystemReadWriteOptions, FileSystemRemoveOptions, FileSystemSyncAccessHandle, WorkerGlobalScope,
 };
 
 use super::idb::{self, OpenMode, RECORDS};
@@ -166,6 +165,11 @@ pub(super) async fn build_catalog_yielding<B: RecordBackend>(
 }
 
 impl RecordBackend for OpfsRecords {
+  /// From the log's index, in memory.
+  fn record_count(&self) -> Result<u64, StoreError> {
+    Ok(self.log.borrow().sizes().0 as u64)
+  }
+
   /// No tantivy in the browser: its search reads the word index (issue #1833).
   fn indexes_words(&self) -> bool {
     true
@@ -372,18 +376,23 @@ async fn migrate(
 
 /// Empties IndexedDB's records of the store, if it holds any.
 async fn clear_records(database: &web_sys::IdbDatabase) -> Result<(), StoreError> {
-  let transaction = database
-    .transaction_with_str_and_mode(RECORDS, IdbTransactionMode::Readwrite)
-    .map_err(|error| idb::js_error("clear", &error))?;
-  let records = transaction
-    .object_store(RECORDS)
-    .map_err(|error| idb::js_error("clear", &error))?;
-  let count = records.count().map_err(|error| idb::js_error("clear", &error))?;
-  let count = idb::request_result(&count).await?.as_f64().unwrap_or(0.0);
-  if count > 0.0 {
-    records.clear().map_err(|error| idb::js_error("clear", &error))?;
+  idb::clear(database, RECORDS).await
+}
+
+/// Removes the record log of the store `name` (its directory), nothing in IndexedDB: once the
+/// store moved to SQLite (`store_move`), whose key IndexedDB still wraps. The log must be closed.
+pub(super) async fn remove_record_log(name: &str) -> Result<(), StoreError> {
+  let Some(stores) = existing_stores_directory().await? else {
+    return Ok(());
+  };
+  let options = FileSystemRemoveOptions::new();
+  options.set_recursive(true);
+  match JsFuture::from(stores.remove_entry_with_options(name, &options)).await {
+    Ok(_) => Ok(()),
+    Err(error) if dom_name(&error).as_deref() == Some(NOT_FOUND) => Ok(()),
+    Err(error) if dom_name(&error).as_deref() == Some(LOCKED) => Err(StoreError::InUse),
+    Err(error) => Err(opfs_error("remove log", &error)),
   }
-  idb::transaction_done(&transaction).await
 }
 
 /// The directory of the store `name`, created if missing.

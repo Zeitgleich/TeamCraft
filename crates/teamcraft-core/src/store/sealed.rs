@@ -189,6 +189,21 @@ pub trait RecordBackend {
     limit: usize,
   ) -> Result<Vec<(LookupId, Vec<u8>)>, StoreError>;
 
+  /// How many records the backend holds: entries, messages and the catalog's nodes (the move to
+  /// SQLCipher checks it walked them all). The default walks them; backends that know it say so.
+  fn record_count(&self) -> Result<u64, StoreError> {
+    let mut count = 0u64;
+    let mut maybe_after = None;
+    loop {
+      let batch = self.records_after(maybe_after.as_ref(), CATALOG_BATCH)?;
+      let Some((last, _)) = batch.last() else {
+        return Ok(count);
+      };
+      maybe_after = Some(*last);
+      count += batch.len() as u64;
+    }
+  }
+
   /// Whether the catalog keeps an index of word prefixes for search ([`LocalStore::word_candidates`],
   /// issue #1833): only where no tantivy index does that job, the browser.
   fn indexes_words(&self) -> bool {
@@ -302,7 +317,10 @@ enum ShownRecord {
 }
 
 /// A record as the move to SQLCipher reads it ([`SealedStore::opened_records_after`]).
-#[cfg(all(feature = "sqlcipher", feature = "sealed-sqlite", not(target_arch = "wasm32")))]
+#[cfg(any(
+  all(feature = "sqlcipher", feature = "sealed-sqlite", not(target_arch = "wasm32")),
+  all(feature = "web-sqlite", target_arch = "wasm32")
+))]
 pub(crate) enum OpenedRecord {
   /// An entry of a table, or of the catalog (`_catalog`, which isn't a [`Table`]).
   Entry {
@@ -1603,9 +1621,17 @@ impl<B: RecordBackend> SealedStore<B> {
     Ok(())
   }
 
+  /// How many records the backend holds ([`RecordBackend::record_count`]).
+  pub(crate) fn record_count(&self) -> Result<u64, StoreError> {
+    self.backend.record_count()
+  }
+
   /// Up to `limit` records after `maybe_after` in ID order, each opened, with nothing cached: the
   /// move to SQLCipher walks the records once, as the catalog build does, without the catalog.
-  #[cfg(all(feature = "sqlcipher", feature = "sealed-sqlite", not(target_arch = "wasm32")))]
+  #[cfg(any(
+    all(feature = "sqlcipher", feature = "sealed-sqlite", not(target_arch = "wasm32")),
+    all(feature = "web-sqlite", target_arch = "wasm32")
+  ))]
   pub(crate) fn opened_records_after(
     &self,
     maybe_after: Option<&LookupId>,

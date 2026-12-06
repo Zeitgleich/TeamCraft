@@ -249,12 +249,22 @@ measured by the ignored `bench_open_indexeddb` and `bench_open_opfs` of `tests/w
 run alone (`--test web_opfs -- --include-ignored bench_open_opfs`).
 
 `tests/web_sqlite.rs` is the encrypted SQLite store on OPFS (feature `web-sqlite`, store plan S6 in
-docs/unread-model.md §9). Its SQLite is C compiled for wasm32, which needs `clang` with the wasm32
-target (not in the image above): build on a host that has it and run the binary in the image, e.g.
-with `CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER` set to a script that starts
-`wasm-bindgen-test-runner` in the container. The ignored `bench_web_stores` measures it against the
-sealed store on OPFS and in IndexedDB (`--release --test web_sqlite -- --include-ignored
---nocapture bench_web_stores`).
+docs/unread-model.md §9), `tests/web_sqlite_page.rs` its page path, and `tests/web_store_move.rs`
+a member's move from the sealed records to it (with `test-hooks`). Their SQLite is C compiled for
+wasm32, which needs `clang` (the image above and the CI image have it):
+
+```sh
+docker run --rm -v "$PWD":/src:ro -v teamcraft-wasm-target:/target -e CARGO_TARGET_DIR=/target -w /src \
+  teamcraft-wasm-test:local cargo test --target wasm32-unknown-unknown -p teamcraft-core \
+  --no-default-features --features web-sqlite,ui,test-hooks --test web_sqlite --test web_sqlite_page \
+  --test web_store_move
+```
+
+In Firefox: on the host with `GECKODRIVER` pointing at geckodriver and
+`CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner`. The ignored `bench_web_stores`
+measures the SQL store against the sealed store on OPFS and in IndexedDB (`--release --test
+web_sqlite -- --include-ignored --nocapture bench_web_stores`), `bench_move_large_workspace` the
+move of the same workspace.
 
 `webdriver.json` passes `--no-sandbox` to Chromium for the container. CI runs these files in the
 `browser-tests` job of `.github/workflows/ci.yml` (nextest skips them: they only compile for wasm32).
