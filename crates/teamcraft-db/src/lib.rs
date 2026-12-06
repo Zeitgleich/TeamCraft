@@ -196,7 +196,10 @@ pub use sticker_packs::{
 pub use storage_cleanup::StorageCleanup;
 pub use sync_heads::ConversationHeadRow;
 pub use system_event::{NewSystemEvent, StoredSystemEvent};
-pub use thread::{ConversationUnreadRow, FollowedThread, ThreadActivity, ThreadQuery, ThreadUnreadTotals};
+pub use thread::{
+  ConversationUnreadRow, FollowedThread, ThreadActivity, ThreadQuery, ThreadStanding, ThreadStandingCounts,
+  ThreadUnreadTotals,
+};
 pub use urgent::{Acknowledgement, DueReminder};
 pub use user::{
   OidcIdentity, OidcUserRow, PresencePreference, ProvisionedAccount, SyncedUser, User, UserSearch,

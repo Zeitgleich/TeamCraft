@@ -974,7 +974,11 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         Ok(())
       },
       GatewayEvent::DeviceAdd { user_id, device_id } => self.queue_device_addition(user_id, device_id),
-      GatewayEvent::ThreadUpdate { .. } => self.refresh_read_state().await,
+      GatewayEvent::ThreadUpdate {
+        conversation_id,
+        thread_id,
+        state,
+      } => crate::thread_read::apply_update(&self.store, conversation_id, thread_id, &state),
       GatewayEvent::NotificationSettingsUpdate => self.refresh_notification_settings().await,
       GatewayEvent::UnreadUpdate {
         conversation_id,
