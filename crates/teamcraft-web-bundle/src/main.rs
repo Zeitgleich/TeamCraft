@@ -62,6 +62,12 @@ const ENGINE_MODULE: &str = "engine";
 /// shares with one of these into a chunk they import. Merging never grows what these download
 /// (crates/vendor/wasm_split_cli_support/VENDORED.md).
 const ISOLATED_SPLITS: &[&str] = &["calls", ENGINE_MODULE, "guest", SESSION_MODULE];
+/// Exports no JavaScript calls: rustc exports every `#[no_mangle] extern "C"` function of the app,
+/// and sqlite-wasm-rs has those for SQLite's libc and OS hooks (`web-sqlite`). As roots of the main
+/// module, `sqlite3_os_init` kept all of SQLite there (it reaches `sqlite3_initialize`), although
+/// only the `sql_store` split calls into it. Not rooted, they go where their callers are
+/// (crates/vendor/wasm_split_cli_support/VENDORED.md).
+const INTERNAL_EXPORTS: &[&str] = &["rust_sqlite_wasm_*", "sqlite3_os_init", "sqlite3_os_end"];
 
 fn main() -> Result<()> {
   tracing_subscriber::fmt().with_target(false).without_time().init();
@@ -269,6 +275,7 @@ fn split(input: &[u8], work: &Path, names: &Names) -> Result<Vec<Chunk>> {
   options.main_module = &main_module;
   options.target.web();
   options.isolated_splits = ISOLATED_SPLITS;
+  options.internal_exports = INTERNAL_EXPORTS;
   let split = wasm_split_cli_support::transform(options).map_err(|error| anyhow::anyhow!("{error:?}"))?;
   let mut chunks = Vec::new();
   for path in split.split_modules {

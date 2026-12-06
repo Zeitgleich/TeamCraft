@@ -6,7 +6,8 @@
 | Version      | 0.2.5, upstream commit `9c05e983e903ce16650ec3180d1d6c77c4c94666`                      |
 | License      | MIT OR Apache-2.0 (the package ships no license files; `Cargo.toml` names them)        |
 | Used by      | `teamcraft-web-bundle` (splits the web app's wasm), via `[patch.crates-io]`            |
-| Why vendored | Splits whose downloads chunk merging never grows (the web budgets' modules)            |
+| Why vendored | Splits whose downloads chunk merging never grows (the web budgets' modules); exports    |
+|              | that root nothing (SQLite's libc hooks, `web-sqlite`)                                   |
 
 ## Why
 
@@ -27,17 +28,31 @@ crates/vendor/wasm_split_cli_support` shows every change since.
    need it (`merge::may_merge`). Empty, nothing changes. `teamcraft-web-bundle` names `calls`,
    `engine`, `guest` and `session` (what the web budgets count).
 2. `compute_split_modules` and `merge_chunks` take the isolated splits (by name, then by index).
-3. `Cargo.toml`: an empty `[workspace]` table, so the copy builds and tests on its own (our
+3. `Options::internal_exports` (and `--internal-export` in the CLI): exported functions that
+   nothing outside the module calls. rustc exports every `#[no_mangle] extern "C"` function of a
+   binary; sqlite-wasm-rs has those for SQLite's libc and OS hooks, and `sqlite3_os_init` reaches
+   `sqlite3_initialize`, so as a root of the main module it kept all of SQLite there (373 kB gzip)
+   although only the `sql_store` split calls it. These functions are no roots
+   (`get_main_module_roots`, `get_internal_export_funcs`; a function also exported under another
+   name stays one) and keep their export only in the main module (`emit.rs`). Empty, nothing
+   changes. `teamcraft-web-bundle` names sqlite-wasm-rs's shims. Test:
+   `tests/internal_exports_end_to_end.rs`.
+4. `Cargo.toml`: an empty `[workspace]` table, so the copy builds and tests on its own (our
    workspace excludes `crates/vendor`).
-4. Added this file.
+5. Added this file.
 
 ## Upstream
 
-Not proposed yet. Upstream would rather take a load chance per split (1 for one that always
+Change 3: an issue with a minimal repro is drafted for upstream (the PR that added it says where); link it here once filed. Upstream
+could also tell such exports apart itself (no wasm-bindgen export, not a split export), but only the
+caller knows that no host code calls them, hence an option.
+
+Change 1: not proposed yet. Upstream would rather take a load chance per split (1 for one that always
 loads) in `BernoulliCost`; that alone would still merge two always-loaded splits' chunks (a guest's
 core and a member's app), which this rule doesn't.
 
 ## Updating
 
-Re-apply change 1 to a new version (`merge_groups`' target filter), or drop this directory and the
-`[patch.crates-io]` entry once upstream can keep a split's downloads.
+Re-apply changes 1 and 3 to a new version (`merge_groups`' target filter; the main roots and the
+export filter), or drop this directory and the `[patch.crates-io]` entry once upstream can keep a
+split's downloads and leave internal exports unrooted.

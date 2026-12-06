@@ -163,6 +163,15 @@ pub struct Options<'a> {
     ///
     /// Default: none.
     pub isolated_splits: &'a [&'a str],
+    /// Exported functions that nothing outside the wasm module calls (TeamCraft): rustc exports
+    /// every `#[no_mangle] extern "C"` function of a binary, e.g. the libc shims a C library
+    /// links against. Rooted in the main module, such an export keeps everything it reaches
+    /// there, a whole C library behind its init hook, although only a split module calls it.
+    /// These are not roots: they go where their callers are, and stay exported only when they
+    /// end up in the main module. An entry ending in `*` names a prefix.
+    ///
+    /// Default: none.
+    pub internal_exports: &'a [&'a str],
     /// Enables explicit tests for assumptions we make about the input wasm file during integration testing.
     #[doc(hidden)]
     pub strict_tests: bool,
@@ -187,7 +196,18 @@ impl<'wasm> Options<'wasm> {
                 .is_some_and(|v| !v.is_empty()),
             cost_model: None,
             isolated_splits: &[],
+            internal_exports: &[],
             strict_tests: false,
         }
     }
+}
+
+/// Whether `name` matches one of `patterns`: exactly, or by prefix for an entry ending in `*`.
+pub(crate) fn matches_name(patterns: &[&str], name: &str) -> bool {
+    patterns
+        .iter()
+        .any(|pattern| match pattern.strip_suffix('*') {
+            Some(prefix) => name.starts_with(prefix),
+            None => name == *pattern,
+        })
 }
