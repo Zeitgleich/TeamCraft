@@ -8579,31 +8579,28 @@ reads one when it is asked for. Only the backend under the sealed store changes
   flushes), the request for persistent storage, the service worker's messages, background
   failures, and the "store was set up" mark in `localStorage`. Nothing decrypted crosses besides
   what the page's UI reads today (snapshots, messages, a file's bytes for the viewer).
-- **Which core runs where.** For a member, the worker runs when the user turned it on
-  (`localStorage` `teamcraft.coreWorker = "1"`, #2397): the store moves to the encrypted SQLite
-  store on OPFS on the first start in the worker (below), with its progress on the catalog-build
-  screen. It always runs when the store already moved (OPFS holds its SQL store's pool or an older
-  version's record log: `has_worker_store_files`, which only looks for the names, since the worker
-  of the page before may still hold the files). It isn't the default yet:
-  Chrome's renderer crashes when it ends a worker in the middle of a write through an OPFS sync
-  access handle, which a reload or a navigation of the tab does (docs/robustness-audit.md). The
-  move is one way: IndexedDB's records are emptied, so a moved store is never opened in the page
-  again; if its worker can't start, the start fails and the user tries again. A store that hasn't moved falls
-  back to the page when the worker can't start (no module workers, no sync access handles). Guests
-  always run the core in the page, on the encrypted SQLite store's IndexedDB mirror (below, store
-  plan S7).
+- **Which core runs where.** A member's core runs in the page by default, on the encrypted SQLite
+  store's IndexedDB mirror (below). The worker runs when the user turned it on (`localStorage`
+  `teamcraft.coreWorker = "1"`, #2397), and always when the store lives on OPFS (its SQL store's
+  pool or an older version's record log: `store_home`, below, "One home"). It isn't the default
+  yet: Chrome's renderer crashes when it ends a worker in the middle of a write through an OPFS sync
+  access handle, which a reload or a navigation of the tab does (docs/robustness-audit.md). A store
+  on OPFS is never opened in the page (it can't be): if its worker can't start, the start fails and
+  the user tries again. A store that lives in the page falls back to the page when the worker can't
+  start (no module workers, no sync access handles). Guests always run the core in the page, on the
+  same mirror (store plan S7).
 - **Calls** from a page whose core is in the worker: the page runs the call, the worker keeps the
   device key and signs the call key binding (§8, "Where the device key is"), forwards the
   gateway's call events and answers the join, devices, probe tickets and background pictures.
 - **What is left** (#2363): streamed videos from such a page (until then they download whole),
   and the service worker asking the owning tab's worker instead of copying the files.
 
-**Encrypted SQLite on OPFS and in the page (store plans S6 and S7, docs/unread-model.md §9; used
-by a member's core in its worker and a meeting guest's core in the page):** the desktop's
-`SqlCipherStore` also runs in the core's dedicated worker, on SQLite3 Multiple Ciphers compiled to
-wasm (`sqlite-wasm-rs`) and the OPFS `sahpool` VFS (`store/browser/sql_store.rs`, Cargo feature
-`web-sqlite`, on in the web app), and in a guest's page on an IndexedDB mirror (below). The sealed
-records and their catalog stay for a member whose core runs in the page, and go with S8.
+**Encrypted SQLite on OPFS and in the page (store plans S6 and S7, docs/unread-model.md §9; the
+store of every web core):** the desktop's `SqlCipherStore` also runs in the core's dedicated
+worker, on SQLite3 Multiple Ciphers compiled to wasm (`sqlite-wasm-rs`) and the OPFS `sahpool` VFS
+(`store/browser/sql_store.rs`, Cargo feature `web-sqlite`, on in the web app), and in the page (a
+member's core by default, a guest's always) on an IndexedDB mirror (below). The sealed records and
+their catalog are only read by the move now, and go with S8.
 
 - **Key:** the database key of point 5 (IndexedDB, wrapped by the non-extractable key), from which
   HKDF-SHA256 derives the SQLite key (`LocalStoreKeys::derive_sql_database_key`, info
@@ -8634,7 +8631,7 @@ records and their catalog stay for a member whose core runs in the page, and go 
   §4.3.1, so the connection truncates the log itself (`wal_checkpoint(TRUNCATE)`): at once on
   `purge_freed` (or when the open group of writes ends), at most every 30 s for
   `purge_freed_soon`, and when the store is closed.
-- **In the page** (a meeting guest's core, whose page has no sync access handles; S7): the same
+- **In the page** (a member's or a meeting guest's core, whose page has no sync access handles; S7): the same
   store in memory, mirrored to IndexedDB page by page (`relaxed-idb` VFS, vendored in
   `crates/vendor/sqlite-wasm-vfs`, database `teamcraft-sql-page-<database name>`, one object store
   `blocks` keyed by file name and offset): the same encrypted pages, read whole at the open and
@@ -8656,10 +8653,16 @@ records and their catalog stay for a member whose core runs in the page, and go 
     dies before it doesn't (`tests/web_sqlite_page.rs`); a guest's page crashed right after its
     device was set up keeps the device on reload (e2e `web_guest_store`).
   - **One owner:** the mirror has no lock; two pages writing it would lose each other's pages.
-    §9.4's Web Lock decides: a second tab of the same guest follows the first and never opens the
-    store, and takes it over once the first is gone (e2e `web_guest_store`). Two SQLite instances writing pages into one mirror would tear the database, so a guest
-    page without Web Locks refuses to open the store (the guest sees the setup failure); every
-    supported browser has them.
+    §9.4's Web Lock decides: a second tab of the same account (member or guest) follows the first
+    and never opens the store, and takes it over once the first is gone (e2e `web_guest_store`).
+    Two SQLite instances writing pages into one mirror would tear the database, so a page without
+    Web Locks refuses to open the store (the start fails); every supported browser has them.
+  - **Letting go:** a core that stops (handed over, signed out) flushes the mirror, closes the
+    store and only then lets go of the lock (`Core::close`), so no write of its own reaches
+    IndexedDB after another tab read it; and its mirror forgets its copy in memory (`forget_db`,
+    a vendored patch), so if this page owns the store again later it reads what the other tab wrote
+    instead of opening its own older copy and writing its pages over the other tab's. What a flush
+    that timed out didn't write is lost as in a crash of the tab (the sync fetches it again).
   - **Durability:** the mirror's transactions use IndexedDB's default durability, which Chromium
     and Firefox treat as relaxed: a tab or browser crash keeps what a flush waited for, an OS crash
     or power loss can lose the last flushes, MLS state among them (messages the sync fetches
@@ -8677,10 +8680,10 @@ records and their catalog stay for a member whose core runs in the page, and go 
   which locks them as the record log's handles do: another worker's open fails with `InUse`, and
   §9.4's Web Lock decides first which tab's worker that is. A handover ends the worker, which
   closes the handles (or, without ending it, `release_sql_store_files`).
-- **The move (`store/browser/store_move.rs`):** on a member's first start in the worker after the
-  update, the sealed records (the record log on OPFS, or IndexedDB's records for a member whose
-  core ran in the page), and on a guest's first start in the page after it (a guest who reloads
-  during a meeting keeps the device), IndexedDB's records, are copied into the SQL store by the same copy Android's move runs
+- **The move (`store/browser/store_move.rs`):** on a member's first start after the update (in the
+  worker: the record log on OPFS, or IndexedDB's records; in the page: IndexedDB's records), and on
+  a guest's first start in the page after it (a guest who reloads during a meeting keeps the
+  device), the sealed records are copied into the SQL store by the same copy Android's move runs
   (`store::sealed_move`, §9.2): walked in ID order, opened with the sealed store's keys, written
   with `put` and `upsert_message`, 8,192 records per transaction together with how far the walk
   got and the counts per table and conversation, the derived tables left behind and built again,
@@ -8698,13 +8701,24 @@ records and their catalog stay for a member whose core runs in the page, and go 
   (the sealed records under the database key's HKDF lookup and record keys, the SQL file under
   `derive_sql_database_key`); what the copy adds for someone holding the files without the key is
   nothing either store doesn't show alone.
-- **Where it doesn't run (yet):** a member whose core runs in the page (Safari 17 and 18 per the
-  OS policy, private modes of some browsers, a member who keeps the core in the page,
-  `teamcraft.coreWorker = "0"`, and the default while the worker is opt-in, #2407) stays on the
-  sealed store on IndexedDB; the page path with its durable flush is what such members can follow
-  on. A member's store that moved to SQLite is only opened by a worker again (its pool on OPFS says
-  so, as the record log's files did): if the worker can't start, the start fails and the user tries
-  again.
+- **One home:** a member's SQL store lives in one place, the page's mirror or the worker's pool,
+  never both (`store_home`, asked at every start before any store opens, looking at names and
+  counts only). The mirror comes first: while it holds the database (pages in its object store),
+  the store lives there. Else OPFS's files (the pool, or an older record log) make it the worker's.
+  A core in the worker that finds the store in the mirror (the member turned the worker on; every
+  member once the worker is the default, #2407) moves it into its pool before it opens it: the
+  database's encrypted pages read in one IndexedDB transaction (whole commits only), written over
+  whatever the pool held (its database and log; a log of an earlier try is never applied), the file
+  flushed to OPFS, the store opened with its key, and only then the mirror's pages deleted, in one
+  transaction. Until then the mirror is the store, so a move cut short is made again from it,
+  never from the pool; a move from the sealed records the page left unfinished goes on in the pool
+  (its bookkeeping is in the database). The copy is the same bytes under the same key (the cipher
+  binds a page to its number, not to the file it is in): nothing is decrypted, and nobody
+  without the key learns more than either place shows. The way back (pool to page, for a member who
+  turns the worker off) isn't built: a store on OPFS stays the worker's, as since S6. Safari 17 and
+  18 (OS policy), private modes and members who keep the core in the page run on the mirror;
+  every supported browser has the IndexedDB database list the start asks (`indexedDB.databases()`),
+  and an open that would create a database aborts its upgrade.
 - **Writes that fail:** SQLite answers a write at once: a group the pool can't write (quota) rolls
   back whole and its caller gets the error, nothing is retried, and the sync fetches again what it
   held. The store notes the loss; the web core's flush then asks the browser for the origin's room
@@ -8712,11 +8726,15 @@ records and their catalog stay for a member whose core runs in the page, and go 
   "changes not saved on this device" banner of §9.4) and pauses the sync until a group commits again
   or there is room; otherwise it reports the failed group once.
 - **Push previews (the service worker):** the worker has no sync access handles either. For an
-  account whose store moved it reads a copy: every file of the pool taken with `getFile()` (no
-  lock) before any is read, the database and its log by the names their headers give, then the
-  bytes into SQLite's memory VFS, keyed with the same derived key, opened with `query_only`. A file
-  that changed after it was taken fails to read and the copy is taken again, so a copy is the
-  database and log of one moment (a commit appended between takes is a prefix SQLite reads as one).
+  account whose store moved it reads a copy from where the store lives (the mirror first, as
+  `store_home` does). From the mirror: the database's pages in one read-only transaction, which
+  holds whole commits only, since the mirror writes a commit's pages in one; a page missing in
+  between is a corrupt copy, and the push shows the generic notification. From the pool: every file
+  taken with `getFile()` (no lock) before any is read, the database and its log by the names their
+  headers give. Either goes as bytes into SQLite's memory VFS, keyed with the same derived key,
+  opened with `query_only`; no key or plaintext leaves wasm. A pool file that changed after it was
+  taken fails to read and the copy is taken again, so a copy is the database and log of one moment
+  (a commit appended between takes is a prefix SQLite reads as one).
   The copy never writes back; it lives in the worker's memory for the push. A copy that still holds
   the move's bookkeeping isn't the store yet: the sealed records are read. The service worker every
   visitor installs carries no SQLite: the push code with SQLite is a module of its own
@@ -8724,12 +8742,17 @@ records and their catalog stay for a member whose core runs in the page, and go 
   release marked `on_demand`, so it is fetched and checked against the signed hash only for such an
   account: when a page says the store moved (`push_store_moved`), or within the push otherwise. If
   it can't be loaded, the push shows the generic notification (logged once), as for a store that
-  doesn't open; the plain push code refuses a moved store instead of reading the emptied sealed one.
-- **Deleting** a guest's store ("Leave the meeting", or a later guest page cleaning up after one
-  closed without leaving): the page that has the mirror open deletes its pages (the mirror keeps its
-  connection to the database for the page's life), and the database key's IndexedDB database goes
-  as before, so what is left can't be opened; the next guest page deletes the empty database.
-- **Not yet:** members whose core runs in the page; S8 deletes the sealed store.
+  doesn't open. `sw.js` takes the push code with SQLite when OPFS holds the pool or the origin
+  lists the mirror's database (`indexedDB.databases()`; where it can't list them, too: that code
+  reads the sealed records as well); the plain push code refuses a pool instead of reading the
+  emptied sealed records, and doesn't look for the mirror again (the probe stays out of the service
+  worker every visitor installs).
+- **Deleting** a page store (a guest's "Leave the meeting", or a later guest page cleaning up after
+  one closed without leaving; a member's sign-out or reset): the page that has the mirror open
+  deletes its pages (the mirror keeps its connection to the database for the page's life), and the
+  database key's IndexedDB database goes as before, so what is left can't be opened; the next page
+  deletes the empty database.
+- **Not yet:** the way back from the pool to the page (above); S8 deletes the sealed store.
 
 **Sign-in tokens across reloads:** the web client keeps its OIDC tokens (access and refresh token)
 in a separate IndexedDB database, `teamcraft-session`, sealed with AES-256-GCM under a

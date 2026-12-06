@@ -14,18 +14,20 @@
 //!   e2ee.md §9.1), through `LocalStoreKeys::derive_sql_database_key` so the SQLite file and the
 //!   sealed records never share a key while both exist. Nothing of it passes through JavaScript:
 //!   the key reaches SQLite as a `PRAGMA` inside wasm.
-//! - **In the page** (a meeting guest's core, store plan S7): no sync access handles there, so
-//!   [`open_sql_store_in_page`] keeps the database in memory and mirrors its pages to IndexedDB
+//! - **In the page** (a member's or a meeting guest's core, store plan S7): no sync access handles
+//!   there, so [`open_sql_store_in_page`] keeps the database in memory and mirrors its pages to IndexedDB
 //!   (`relaxed-idb` VFS): it loads the whole file when it opens and writes changed pages in the
 //!   background after each commit (`synchronous = OFF`). [`flush_sql_store_in_page`] waits until
 //!   every commit so far is in IndexedDB: the web core's write barrier calls it before a request
 //!   that changes server state, so MLS state, keys and the outbox are on disk before the server
 //!   sees what they led to; a crash of the tab loses at most the commits after the last flush,
 //!   which the sync fetches again. Two tabs are not kept apart by a lock here (the Web Lock of
-//!   e2ee.md §9.4 is).
-//! - **Used** by a member's core in its worker and by a meeting guest's core in the page
-//!   (`store_move` moves the sealed records in on the first start); a member whose core runs in the
-//!   page stays on the sealed store for now.
+//!   e2ee.md §9.4 is); a page that stops using the store forgets its copy in memory
+//!   ([`forget_sql_store_in_page`]), so it reads IndexedDB again if it owns the store later.
+//! - **One home:** a member's store is either in the worker's pool or in the page's mirror, never
+//!   both (`store_home`); a core in the worker moves a store the mirror holds into its pool
+//!   ([`import_into_pool`], `store_move`). `store_move` moves the sealed records in on the first
+//!   start.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -45,6 +47,7 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::FileSystemRemoveOptions;
 
 use super::opfs::{dom_name, opfs_error, storage_root};
+use super::sql_mirror::mirror_database_name;
 use crate::store::sqlite_log::LOG_PRAGMAS;
 use crate::store::{SqlCipherLimits, SqlCipherStore, StaticKeySource, StoreError};
 
@@ -52,6 +55,8 @@ use crate::store::{SqlCipherLimits, SqlCipherStore, StaticKeySource, StoreError}
 const POOLS_DIRECTORY: &str = "teamcraft-sql";
 /// The database's file name inside its pool.
 const DATABASE_FILE: &str = "/store.db";
+/// Its write-ahead log in the pool (`sqlite_log`).
+const JOURNAL_FILE: &str = "/store.db-wal";
 /// Files a pool keeps ready: the database, its journal, and room for SQLite's own temporary files
 /// (in memory with `SQLITE_TEMP_STORE=2`, so mostly unused). The pool grows when it needs more.
 const POOL_FILES: u32 = 4;
@@ -153,6 +158,20 @@ pub async fn flush_sql_store_in_page(name: &str) -> Result<(), StoreError> {
     .map_err(mirror_error)
 }
 
+/// The page stops using its store `name` (closed and flushed first): the mirror forgets its copy in
+/// memory, IndexedDB untouched, so a later open in this page reads IndexedDB again. Another tab may
+/// own the store meanwhile (e2ee.md §9.4) and write it; this page's older copy must never be opened
+/// again and its pages written over that tab's. What the flush didn't get to IndexedDB is gone, as
+/// in a crash of the tab. A store this page never opened has nothing to forget.
+pub fn forget_sql_store_in_page(name: &str) {
+  let Some(mirror) = MIRRORS.with(|mirrors| mirrors.borrow().get(name).cloned()) else {
+    return;
+  };
+  if mirror.forget_db(DATABASE_FILE) {
+    tracing::warn!("local writes not yet in IndexedDB were dropped when the page let go of its store");
+  }
+}
+
 /// Deletes the page's store `name` (closed first): its pages, in the mirror this page installed,
 /// else its IndexedDB database. Needs no SQLite (the app's main module calls it): the mirror's own
 /// connection to the database stays open for the page's life, so in that page only its pages go;
@@ -204,9 +223,9 @@ fn mirror_error(error: RelaxedIdbError) -> StoreError {
   StoreError::Database(format!("IndexedDB mirror: {error}"))
 }
 
-/// The mirror's VFS, and the name of its IndexedDB database.
+/// The mirror's VFS, named as its IndexedDB database.
 fn mirror_vfs_name(name: &str) -> String {
-  format!("teamcraft-sql-page-{name}")
+  mirror_database_name(name)
 }
 
 /// Closes the file handles of the store `name`'s pool, as ending the worker would, so another
@@ -217,6 +236,23 @@ pub fn release_sql_store_files(name: &str) -> Result<(), StoreError> {
     Some(pool) if !pool.is_paused() => pool.pause_vfs().map_err(pool_error),
     _ => Ok(()),
   }
+}
+
+/// Writes `database`, a whole database file as the page's mirror holds it, as the store `name`'s
+/// database in this worker's pool, replacing what the pool held (its database and journal: a journal
+/// of an earlier try must never be applied to it). The store must be closed. On disk when this
+/// returns: the import flushes the file.
+pub(super) async fn import_into_pool(name: &str, database: &[u8]) -> Result<(), StoreError> {
+  let pool = pool_of(name).await?;
+  if pool.is_paused() {
+    pool.unpause_vfs().await.map_err(pool_error)?;
+  }
+  for file in [JOURNAL_FILE, DATABASE_FILE] {
+    pool.delete_db(file).map_err(pool_error)?;
+  }
+  pool
+    .import_db_unchecked(DATABASE_FILE, database)
+    .map_err(pool_error)
 }
 
 /// Deletes the database of the store `name` in its pool, which this worker installed: a copy the

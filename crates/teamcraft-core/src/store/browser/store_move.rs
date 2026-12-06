@@ -2,9 +2,13 @@
 //! (docs/unread-model.md §9, store plans S6 and S7; e2ee.md §9.1): the sealed records on OPFS (the
 //! record log) or in IndexedDB (a member who ran in the page, a meeting guest) are copied into the
 //! SQL store ([`crate::store::sealed_move`], the copy Android's move runs too), checked, and only
-//! removed once the SQL store opened again. A member's core runs in its worker ([`SqlPlace::Worker`]),
-//! a guest's in the page ([`SqlPlace::Page`]): a guest who reloads the page during a meeting after
-//! an update keeps the device, so the guest's sealed store moves too.
+//! removed once the SQL store opened again. The core runs in a member's worker
+//! ([`SqlPlace::Worker`]) or in the page ([`SqlPlace::Page`], a member's by default, a guest's
+//! always): a guest who reloads the page during a meeting after an update keeps the device, so the
+//! guest's sealed store moves too.
+//!
+//! A member's SQL store lives in one place (`store_home`): a core in the worker that finds it in the
+//! page's mirror moves it into its pool first ([`move_from_page`]), as the same encrypted bytes.
 //!
 //! Neither the browser's pool nor the page's mirror has a rename, so the copy is written into the
 //! store's own database and its bookkeeping marks it unfinished ([`is_copy_unfinished`]): the
@@ -32,9 +36,10 @@ use super::idb::{self, OpenMode, RECORDS};
 use super::indexed_db::IndexedDbRecords;
 use super::opfs::{OpfsRecords, remove_record_log};
 use super::service_worker::has_log;
+use super::sql_mirror::{clear_page_sql_store, read_page_sql_database};
 use super::sql_store::{
-  delete_sql_database, delete_sql_database_in_page, flush_sql_store_in_page, open_sql_store,
-  open_sql_store_in_page,
+  delete_sql_database, delete_sql_database_in_page, flush_sql_store_in_page, import_into_pool,
+  open_sql_store, open_sql_store_in_page,
 };
 use crate::store::sealed::SealedStore;
 use crate::store::sealed_move::{
@@ -52,7 +57,8 @@ const KEPT_TABLE: &str = "CREATE TABLE IF NOT EXISTS sealed_kept (id INTEGER PRI
 pub enum SqlPlace {
   /// A member core's dedicated worker: the files on OPFS (`sahpool`).
   Worker,
-  /// The page (a meeting guest's core): in memory, mirrored to IndexedDB (`relaxed-idb`).
+  /// The page (a member's core by default, a meeting guest's always): in memory, mirrored to
+  /// IndexedDB (`relaxed-idb`).
   Page,
 }
 
@@ -84,6 +90,9 @@ pub async fn open_moved_sql_store(
   limits: SqlCipherLimits,
   mut on_progress: impl FnMut(u8) -> ControlFlow<()>,
 ) -> Result<(SqlCipherStore, SqlOpening), StoreError> {
+  if place == SqlPlace::Worker {
+    move_from_page(name, database_key).await?;
+  }
   let store = place.open(name, database_key, limits).await?;
   let is_unfinished = is_copy_unfinished(&store)?;
   if !is_unfinished && !is_store_empty(&store)? {
@@ -118,6 +127,29 @@ pub async fn open_moved_sql_store(
     "moved the local store to SQLite"
   );
   Ok((store, SqlOpening::Moved(report)))
+}
+
+/// Moves a store the page's mirror holds (the member ran the core in the page) into this worker's
+/// pool: the same encrypted pages under the same key, so a byte copy of the database, written over
+/// whatever the pool held, flushed to OPFS and opened before the mirror is emptied. Until the mirror
+/// is empty it is the store (`store_home`), and a move cut short is made again from it. What the
+/// page's move from the sealed records left unfinished goes on in the pool (its bookkeeping is in
+/// the database).
+async fn move_from_page(name: &str, database_key: &SymmetricKey) -> Result<(), StoreError> {
+  let Some(database) = read_page_sql_database(name).await? else {
+    return Ok(());
+  };
+  let started_ms = js_sys::Date::now();
+  import_into_pool(name, &database).await?;
+  // The key opens it and its schema reads, as the store's next open needs.
+  drop(open_sql_store(name, database_key, COPY_LIMITS).await?);
+  clear_page_sql_store(name).await?;
+  tracing::info!(
+    bytes = database.len(),
+    move_ms = js_sys::Date::now() - started_ms,
+    "moved the local store from the page into the worker"
+  );
+  Ok(())
 }
 
 /// Copies the sealed records at `source` into the SQL store `name`, going on with a copy begun

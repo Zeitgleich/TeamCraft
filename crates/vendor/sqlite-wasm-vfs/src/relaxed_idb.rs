@@ -483,6 +483,15 @@ impl RelaxedIdb {
         self.send_task_with_notify(IdbCommitOp::Sync(file.into()))
     }
 
+    /// TeamCraft patch: drops `file` from memory, IndexedDB untouched; whether it held changes
+    /// not written yet.
+    fn forget_db(&self, file: &str) -> bool {
+        match self.name2file.borrow_mut().remove(file) {
+            Some(IdbFile::Main(file)) => !file.tx_blocks.is_empty() || file.is_trim_pending,
+            Some(IdbFile::Temp(_)) | None => false,
+        }
+    }
+
     async fn delete_db_impl(&self, file: &str) -> Result<()> {
         let transaction = self
             .idb
@@ -926,6 +935,17 @@ impl RelaxedIdbUtil {
     /// call; an error means it may not, and the next flush tries again.
     pub fn flush(&self, filename: &str) -> Result<WaitCommit> {
         self.pool.flush(filename)
+    }
+
+    /// Drops `filename` from memory without touching IndexedDB, so the next `preload_db` reads it
+    /// from IndexedDB again (TeamCraft patch). Returns whether changes not written yet were dropped.
+    ///
+    /// For a page that stops using a database another page may write next: `preload_db` skips a
+    /// file it holds already, so without this the page would open its own, older copy again later
+    /// and write its pages over the other page's. The database must be closed; a sync still queued
+    /// for it then writes nothing, and one already writing was made before this call.
+    pub fn forget_db(&self, filename: &str) -> bool {
+        self.pool.forget_db(filename)
     }
 
     /// Does the database exists.

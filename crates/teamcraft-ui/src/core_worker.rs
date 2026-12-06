@@ -22,10 +22,12 @@
 //! whole for now (the rest of #2363).
 //!
 //! **Which core.** The worker runs for a member who turned it on (`teamcraft.coreWorker = "1"`),
-//! and always once the store has moved: OPFS holds its log, IndexedDB's records were emptied, and
-//! only a worker can read it again. Never for guests. It isn't the default yet: Chrome's renderer
-//! crashes when it ends a worker that is writing through an OPFS sync access handle, which a reload
-//! or a navigation does (#2397, docs/robustness-audit.md); the default once Chrome is fixed (#2407).
+//! and always once the store lives on OPFS (its SQL store's pool, or an older record log): only a
+//! worker can read it. Never for guests. A worker that finds the store in the page's IndexedDB
+//! mirror (the core ran in the page) moves it into OPFS first (e2ee.md §9.1, "One home"). It isn't
+//! the default yet: Chrome's renderer crashes when it ends a worker that is writing through an OPFS
+//! sync access handle, which a reload or a navigation does (#2397, docs/robustness-audit.md); the
+//! default once Chrome is fixed (#2407), when every member's store moves the same way.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;

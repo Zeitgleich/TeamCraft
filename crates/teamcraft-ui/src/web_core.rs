@@ -63,8 +63,8 @@ use teamcraft_core::push_preview::{PushSession, save_push_session};
 use teamcraft_core::push_text::{MINUTES_PLACEHOLDER, NAME_PLACEHOLDER, NotificationLabels};
 use teamcraft_core::records;
 use teamcraft_core::store::{
-  BrowserStore, DEFAULT_MESSAGE_CACHE_BYTES, LocalStore as _, OpfsStore, SqlPlace, StoreError, TrackedStore,
-  WebStore, browser_database_key, delete_sql_store_in_page, has_sql_store_files, has_worker_store_files,
+  DEFAULT_MESSAGE_CACHE_BYTES, LocalStore as _, OpfsStore, SqlPlace, StoreError, StoreHome, TrackedStore,
+  WebStore, browser_database_key, delete_sql_store_in_page, has_sql_store_files,
 };
 use teamcraft_core::transfers::Transfers;
 use teamcraft_core::typing::TypingAnnouncer;
@@ -1504,38 +1504,34 @@ async fn start(user: UserId) -> Result<CoreStatus, String> {
         start_owning(user, lock).await?;
         became_active(user);
       },
-      // No Web Locks, so no worker either (it needs the lock's holder): a store that moved can't
-      // be opened here, and IndexedDB's emptied copy must never be taken for it.
-      Ownership::Unsupported if has_moved(user).await => {
-        return Err("the local data is in a store this browser can't open without Web Locks".to_owned());
-      },
-      // A guest's store is the page's SQLite mirror: two tabs writing it would tear the database,
-      // and only the Web Lock keeps them apart (e2ee.md §9.1). Every supported browser has it.
-      Ownership::Unsupported if !is_member_page() => {
-        return Err("this browser has no Web Locks, which the guest's local store needs".to_owned());
-      },
+      // The store is SQLite in the page's mirror or the worker's pool: two tabs writing the mirror
+      // would tear the database, and the worker needs the lock's holder; only the Web Lock keeps
+      // tabs apart (e2ee.md §9.1, §9.4). Every supported browser has it.
       Ownership::Unsupported => {
-        note_browser_unsupported();
-        start_owner(user, None).await?;
+        return Err("this browser has no Web Locks, which the local store needs".to_owned());
       },
       Ownership::Taken => start_where_taken(user).await?,
     }
   }
-  match current_link() {
+  let status = match current_link() {
     Some(link) => {
       let status = link.call("core_start", Value::Null).await?;
-      // The worker opened the store, moving it to SQLite the first time.
-      prefetch_sql_push(store_name(user));
-      serde_json::from_value(status).map_err(|error| error.to_string())
+      serde_json::from_value(status).map_err(|error| error.to_string())?
     },
-    None => ask(Request::Status).await,
+    None => ask(Request::Status).await?,
+  };
+  // The core opened the store, moving it to SQLite the first time.
+  if runs_here() || current_link().is_some() {
+    prefetch_sql_push(store_name(user));
   }
+  Ok(status)
 }
 
 /// Runs the core of the tab that holds the store's lock: in a worker on OPFS (`core_worker`) for a
-/// member who turned it on (#2397) or whose store moved, unless the worker can't start; else in
-/// this page on IndexedDB. A store that moved is never opened from IndexedDB again (its records
-/// there were emptied): if its worker can't start, the start fails and the user tries again.
+/// member who turned it on (#2397) or whose store lives there, unless the worker can't start; else in
+/// this page on the IndexedDB mirror. A store on OPFS is never opened in the page (it can't): if its
+/// worker can't start, the start fails and the user tries again. A worker that finds the store in
+/// the page's mirror moves it into OPFS (e2ee.md §9.1, "One home").
 async fn start_owning(user: UserId, lock: OwnerLock) -> Result<(), String> {
   let has_moved = has_moved(user).await;
   if !has_moved && !(is_member_page() && core_worker::is_wanted()) {
@@ -1554,16 +1550,22 @@ async fn start_owning(user: UserId, lock: OwnerLock) -> Result<(), String> {
   }
 }
 
-/// Whether a member's store moved to OPFS (`core_worker`): then only a worker opens it.
+/// Whether a member's store lives on OPFS (`core_worker`, `store_home`): then only a worker opens it.
 async fn has_moved(user: UserId) -> bool {
   if !is_member_page() {
     return false;
   }
   // The files alone, not their content: the worker of the page before may still hold them (#2397).
-  match has_worker_store_files(&store_name(user)).await {
-    Ok(has_moved) => has_moved,
+  let home = match crate::areas::store_home(store_name(user)).await {
+    Ok(probe) => probe.await,
+    Err(error) => Err(StoreError::Database(format!(
+      "the signed-in app's module didn't load: {error}"
+    ))),
+  };
+  match home {
+    Ok(home) => home == StoreHome::Worker,
     Err(error) => {
-      // Nothing says it didn't move: only the worker may open it.
+      // Nothing says it isn't there: only the worker may open it.
       tracing::warn!(%error, "could not tell where the local store is; opening it in a worker");
       true
     },
@@ -2342,8 +2344,9 @@ enum Wake {
 }
 
 struct Core {
-  /// Held while the core runs; other tabs of the account follow this one (e2ee.md §9.4).
-  _maybe_lock: Option<OwnerLock>,
+  /// Held while the core runs; other tabs of the account follow this one (e2ee.md §9.4). Let go
+  /// only after the store closed ([`Core::close`]).
+  maybe_lock: Option<OwnerLock>,
   server_url: String,
   user: UserId,
   tokens: WebTokens,
@@ -2462,7 +2465,7 @@ impl Core {
     let mut connection = ConnectionSupervisor::new(ConnectionSettings::default(), status);
     connection.set_observer(Box::new(|_| notify_changed()));
     Self {
-      _maybe_lock: maybe_lock,
+      maybe_lock,
       server_url,
       user,
       tokens,
@@ -2506,9 +2509,37 @@ impl Core {
   }
 
   async fn run(mut self, mut requests: mpsc::UnboundedReceiver<Request>) {
+    self.serve(&mut requests).await;
+    self.close().await;
+  }
+
+  /// The core stops (signed out, replaced, handed over): its store's last writes go to disk, the
+  /// store closes, and only then the lock goes, to the tab that opens the store next. A page store's
+  /// mirror forgets its copy in memory as the store closes (`WebStore::sql_in_page`): with the lock
+  /// gone, another tab may write the store, and this page reads IndexedDB again if it owns it later.
+  async fn close(mut self) {
+    let maybe_lock = self.maybe_lock.take();
+    if let Some(store) = self.store.as_ref() {
+      let flushed = select(
+        Box::pin(store.inner().flush()),
+        Box::pin(platform::sleep(HANDOVER_FLUSH_TIMEOUT)),
+      )
+      .await;
+      match flushed {
+        Either::Left((Ok(()), _)) => {},
+        Either::Left((Err(error), _)) => tracing::warn!(%error, "local data not saved as the core stopped"),
+        Either::Right(_) => tracing::warn!("local data not saved in time as the core stopped"),
+      }
+    }
+    // The core's handles to the store; a task still holding one keeps it open.
+    drop(self);
+    drop(maybe_lock);
+  }
+
+  async fn serve(&mut self, requests: &mut mpsc::UnboundedReceiver<Request>) {
     self.open().await;
     loop {
-      self.connect(&mut requests).await;
+      self.connect(requests).await;
       while let Some(request) = self.deferred.pop_front() {
         self.handle(request).await;
       }
@@ -2518,12 +2549,12 @@ impl Core {
       }
       // Messages answered meanwhile (also during a connect) go out now; then the next file.
       if self.has_queued_sends.take() {
-        self.send_queued(&mut requests).await;
+        self.send_queued(requests).await;
       }
-      self.start_upload(&mut requests).await;
+      self.start_upload(requests).await;
       self.start_downloads().await;
-      self.export_step(&mut requests).await;
-      match self.next_wake(&mut requests).await {
+      self.export_step(requests).await;
+      match self.next_wake(requests).await {
         Wake::Request(None) => return,
         // A large file must not hold up the loop while it downloads.
         Wake::Request(Some(Request::Attachment {
@@ -2540,7 +2571,7 @@ impl Core {
           self.answer_caught_up();
         },
         Wake::Linked(result) => self.on_linked(result).await,
-        Wake::Uploaded(sent) => self.on_uploaded(sent, &mut requests).await,
+        Wake::Uploaded(sent) => self.on_uploaded(sent, requests).await,
         Wake::Downloaded(finished) => {
           if let Some(client) = self.client.as_mut()
             && Downloads::finish(client, finished)
@@ -2550,7 +2581,7 @@ impl Core {
         },
         Wake::Tick => {
           self.on_tick().await;
-          self.load_background_history(&mut requests).await;
+          self.load_background_history(requests).await;
         },
       }
       self.report_progress();
@@ -4737,24 +4768,19 @@ fn is_page_visible() -> bool {
 }
 
 /// Opens the account's store, the encrypted SQLite store (moved from the sealed records the first
-/// time, `areas::open_sql_store`): a member's in the core's worker, a meeting guest's in the page on
-/// its IndexedDB mirror (store plan S7; its flush is the write barrier's, `Core::api`). A member
-/// whose core runs in the page stays on the sealed store on IndexedDB for now. The worker of a tab
-/// that handed over may still be letting go of the files: a refused open is tried again for a
-/// moment.
+/// time, `areas::open_sql_store`): in the core's worker on OPFS (a member who turned it on, or whose
+/// store lives there), else in the page on its IndexedDB mirror (a member's core by default, a
+/// meeting guest's always; store plan S7; its flush is the write barrier's, `Core::api`). The worker
+/// of a tab that handed over may still be letting go of the files: a refused open is tried again for
+/// a moment.
 async fn open_store(
   name: &str,
   key: &teamcraft_crypto::secret::SymmetricKey,
   on_progress: impl FnMut(u8) -> ControlFlow<()> + 'static,
 ) -> Result<WebStore, StoreError> {
-  let place = match (core_worker::is_worker(), is_member_page()) {
-    (true, _) => SqlPlace::Worker,
-    (false, false) => SqlPlace::Page,
-    (false, true) => {
-      return BrowserStore::open_indexed_db_reporting(name, key, on_progress)
-        .await
-        .map(WebStore::sealed);
-    },
+  let place = match core_worker::is_worker() {
+    true => SqlPlace::Worker,
+    false => SqlPlace::Page,
   };
   let progress: Rc<RefCell<dyn FnMut(u8) -> ControlFlow<()>>> = Rc::new(RefCell::new(on_progress));
   let mut attempts = 0;
@@ -5296,8 +5322,8 @@ fn notification_labels(locale: crate::i18n::Locale) -> NotificationLabels {
 }
 
 /// Deletes the account's store wherever it is: its SQL store on OPFS (in the `sql_store` split, which
-/// only an account with a SQL pool loads), a guest's SQL store in the page (its IndexedDB mirror;
-/// no SQLite needed), the record log and the IndexedDB database (records and the key's wrapping).
+/// only an account with a SQL pool loads), its SQL store in the page (its IndexedDB mirror; no
+/// SQLite needed), the record log and the IndexedDB database (records and the key's wrapping).
 /// Every store of it must be closed.
 async fn delete_store(name: &str) -> Result<(), StoreError> {
   if has_sql_store_files(name).await? {
@@ -5314,12 +5340,26 @@ async fn delete_store(name: &str) -> Result<(), StoreError> {
   OpfsStore::delete(name).await
 }
 
-/// Asks the service worker to fetch the push code with SQLite now, once the account's store moved
-/// there (store plan S6), so the first push finds it ready instead of fetching it then. Nothing to
-/// do while the store is the sealed one.
+/// Asks the service worker to fetch the push code with SQLite now, once a member's store moved
+/// there (the worker's pool or the page's mirror, store plans S6 and S7), so the first push finds it
+/// ready instead of fetching it then. Nothing to do while the store is the sealed one, nor for a
+/// meeting guest (no pushes).
 fn prefetch_sql_push(name: String) {
+  if !is_member_page() {
+    return;
+  }
   wasm_bindgen_futures::spawn_local(async move {
-    match has_sql_store_files(&name).await {
+    let is_sql = match has_sql_store_files(&name).await {
+      Ok(true) => Ok(true),
+      Ok(false) => match crate::areas::has_page_sql_store(name.clone()).await {
+        Ok(probe) => probe.await,
+        Err(error) => Err(StoreError::Database(format!(
+          "the signed-in app's module didn't load: {error}"
+        ))),
+      },
+      Err(error) => Err(error),
+    };
+    match is_sql {
       Ok(true) => {},
       Ok(false) => return,
       Err(error) => {

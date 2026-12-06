@@ -1,10 +1,14 @@
-//! A read-only copy of a member's SQL store (`sql_store`, store plan S6) for the service worker's
-//! push previews (e2ee.md §7, §9.1): the service worker has no sync access handles, so it reads the
-//! pool's files through `getFile()`, which takes no lock, into SQLite's memory VFS and opens the
-//! database there. The copy never writes back: whatever SQLite does to it stays in this worker's
-//! memory, and the connection refuses writes (`query_only`, [`StoreError::ReadOnly`]).
+//! A read-only copy of a member's SQL store (`sql_store`, store plans S6 and S7) for the service
+//! worker's push previews (e2ee.md §7, §9.1), from where the store lives (`store_home`): the page's
+//! IndexedDB mirror, read in one transaction (`sql_mirror`), or the worker's pool on OPFS, whose
+//! files the service worker reads through `getFile()`, which takes no lock (it has no sync access
+//! handles). Either goes into SQLite's memory VFS and is opened there. The copy never writes back:
+//! whatever SQLite does to it stays in this worker's memory, and the connection refuses writes
+//! (`query_only`, [`StoreError::ReadOnly`]).
 //!
-//! The owner may write while the copy is taken. Each file is taken (`getFile()`) before any is
+//! The owner may write while the copy is taken. The mirror writes a commit's pages in one
+//! transaction, so the one that reads them sees whole commits. In the pool each file is taken
+//! (`getFile()`) before any is
 //! read: a `File` from OPFS fails to read once its file changed, so a copy whose reads all succeed
 //! is the database and its log as they were at one moment, give or take a commit appended to the
 //! log in between, which SQLite reads as the prefix it is. A failed read takes the copy again.
@@ -23,6 +27,7 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::{Blob, FileSystemDirectoryHandle, FileSystemFileHandle};
 
 use super::opfs::{dom_name, opfs_error, storage_root};
+use super::sql_mirror::read_page_sql_database;
 use crate::store::sealed_move::is_copy_unfinished;
 use crate::store::sqlite_log::LOG_PRAGMAS;
 use crate::store::{SqlCipherLimits, SqlCipherStore, StaticKeySource, StoreError};
@@ -60,17 +65,27 @@ thread_local! {
 }
 
 /// The SQL store `name` as the service worker reads it, keyed by the browser's database key of
-/// that name. `None` when there is no SQL store of it, or its move isn't finished: the sealed
-/// records are the store then.
+/// that name: the page's mirror while it holds the database (the store lives there, or its move into
+/// the worker's pool hasn't finished), else the pool. `None` when there is no SQL store of it, or
+/// its move from the sealed records isn't finished: the sealed records are the store then.
 pub async fn open_sql_store_copy(
   name: &str,
   database_key: &SymmetricKey,
 ) -> Result<Option<SqlCopy>, StoreError> {
-  let Some(pool) = pool_directory(name).await? else {
-    return Ok(None);
-  };
-  let Some(files) = copy_files(&pool).await? else {
-    return Ok(None);
+  let files = match read_page_sql_database(name).await? {
+    Some(database) => CopiedFiles {
+      database,
+      maybe_log: None,
+    },
+    None => {
+      let Some(pool) = pool_directory(name).await? else {
+        return Ok(None);
+      };
+      let Some(files) = copy_files(&pool).await? else {
+        return Ok(None);
+      };
+      files
+    },
   };
   let copy = SqlCopy::open(files, database_key)?;
   if is_copy_unfinished(&copy.store)? {
