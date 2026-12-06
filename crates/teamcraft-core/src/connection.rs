@@ -144,6 +144,9 @@ pub struct ConnectionSupervisor<G> {
   /// Work ran without a connection since the last tick ([`Self::keep_alive`]): a long gap until
   /// this tick was the work, not a sleep.
   has_worked_since_tick: bool,
+  /// The wall clock leapt forward while connected ([`Self::follow_clock`]): the next tick checks the
+  /// connection with a probe, as after a wake-up.
+  is_wake_probe_due: bool,
   /// A fingerprint of the token the server refused, so it isn't offered again and again (each
   /// refusal counts against the address on the server).
   maybe_refused_token: Option<u64>,
@@ -250,6 +253,7 @@ impl<G: GatewayConnection> ConnectionSupervisor<G> {
       maybe_last_tick_ms: None,
       maybe_last_seen_ms: None,
       has_worked_since_tick: false,
+      is_wake_probe_due: false,
       maybe_refused_token: None,
       held: HeldFrames::default(),
       jitter: Jitter::new(OsRng.next_u64()),
@@ -477,10 +481,12 @@ impl<G: GatewayConnection> ConnectionSupervisor<G> {
   /// seconds and at [`Self::next_deadline_ms`].
   pub async fn on_tick(&mut self, now_ms: i64) {
     self.note_kept_alive(now_ms);
-    let has_slept = !std::mem::take(&mut self.has_worked_since_tick)
-      && self
-        .maybe_last_tick_ms
-        .is_some_and(|last| now_ms.saturating_sub(last) >= millis(self.settings.wake_gap));
+    let has_leapt = std::mem::take(&mut self.is_wake_probe_due);
+    let has_worked = std::mem::take(&mut self.has_worked_since_tick);
+    let is_tick_late = self
+      .maybe_last_tick_ms
+      .is_some_and(|last| now_ms.saturating_sub(last) >= millis(self.settings.wake_gap));
+    let has_slept = has_leapt || (!has_worked && is_tick_late);
     self.maybe_last_tick_ms = Some(now_ms);
     if has_slept {
       tracing::info!("woke up after a pause, checking the gateway");
@@ -720,18 +726,31 @@ impl<G: GatewayConnection> ConnectionSupervisor<G> {
     });
   }
 
-  /// Notices a wall clock set back since the last call and moves the timers with it. Every entry
-  /// point calls it before it stores a time, so the timers never mix times from before and after
-  /// a jump.
+  /// Notices a wall clock set back, or leaping forward while connected, since the last call and
+  /// moves the timers with it. Every entry point calls it before it stores a time, so the timers
+  /// never mix times from before and after a jump.
+  ///
+  /// Forward, the gap may be a clock set ahead (NTP after a dead battery) or a sleep: either way the
+  /// connection is checked with a probe (on the next tick), never dropped because its timers read
+  /// the gap as silence (#2660). A connection that died meanwhile fails the probe within its
+  /// timeout. Without a connection the gap stays: the reconnect is due at once then.
   fn follow_clock(&mut self, now_ms: i64) {
-    if let Some(last) = self.maybe_last_seen_ms
-      && last.saturating_sub(now_ms) >= CLOCK_JUMP_BACK_MS
-    {
-      tracing::info!(
-        back_ms = last - now_ms,
-        "the clock went back; keeping the gateway's pace"
-      );
-      self.shift_timers(now_ms.saturating_sub(last));
+    if let Some(last) = self.maybe_last_seen_ms {
+      if last.saturating_sub(now_ms) >= CLOCK_JUMP_BACK_MS {
+        tracing::info!(
+          back_ms = last - now_ms,
+          "the clock went back; keeping the gateway's pace"
+        );
+        self.shift_timers(now_ms.saturating_sub(last));
+      } else if self.maybe_gateway.is_some() && now_ms.saturating_sub(last) >= millis(self.settings.wake_gap)
+      {
+        tracing::info!(
+          forward_ms = now_ms - last,
+          "the clock leapt forward; checking the gateway"
+        );
+        self.shift_timers(now_ms.saturating_sub(last));
+        self.is_wake_probe_due = true;
+      }
     }
     self.maybe_last_seen_ms = Some(now_ms);
   }
