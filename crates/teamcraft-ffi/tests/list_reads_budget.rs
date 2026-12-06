@@ -12,7 +12,8 @@
 //! (default 300), `TEAMCRAFT_STORM_SECS` how long (default 20), `TEAMCRAFT_STORM_MESSAGES`
 //! messages per conversation (default 400), `TEAMCRAFT_STORM_BIG_CHATS` channels (default 3) with
 //! `TEAMCRAFT_STORM_BIG_MESSAGES` (default 90,000) instead, like an imported history. The sync loop finds no server.
-
+// Seeds and reads the SQLCipher store's file: not in the `sealed-store` test build.
+#![cfg(not(feature = "sealed-store"))]
 #![allow(clippy::print_stderr, reason = "the numbers are what this test is for")]
 #![allow(clippy::unwrap_used)]
 
@@ -24,8 +25,8 @@ use teamcraft_core::api::fake::FakeServer;
 use teamcraft_core::clock::SystemClock;
 use teamcraft_core::records;
 use teamcraft_core::store::{
-  CommitJournal, LaneStore, LocalStore, MessageContent, SealedSqliteStore, SealedStoreLimits,
-  StaticKeySource, StoredMessage, Table, TrackedStore, Unreadable, read_together, write_group,
+  LaneStore, LocalStore, MessageContent, SqlCipherLimits, SqlCipherStore, StaticKeySource, StoredMessage,
+  Table, TrackedStore, Unreadable, read_together, write_group,
 };
 use teamcraft_core::ui_backend::CoreChatBackend;
 use teamcraft_core::{ClientSettings, EnrollmentOptions, EnrollmentSecret, PendingEnrollment};
@@ -134,14 +135,14 @@ async fn measure_a_list_pass_after_each_kind_of_sync_write() {
   let seeded = Instant::now();
   let me = seed(&directory).await;
   eprintln!("seeded {CONVERSATIONS} conversations in {:?}", seeded.elapsed());
-  let sealed = Arc::new(
-    SealedSqliteStore::open(
+  let opened = Arc::new(
+    SqlCipherStore::open(
       &store_path(&directory),
       &StaticKeySource::new(SymmetricKey::from_bytes(KEY)),
     )
     .unwrap(),
   );
-  let store = TrackedStore::new(sealed);
+  let store = TrackedStore::new(opened);
   let backend = CoreChatBackend::new(store.clone(), me, Box::new(SystemClock));
   let pass = |label: &str| {
     let started = Instant::now();
@@ -220,7 +221,7 @@ fn write(store: &Store, writes: impl FnOnce(&Store) -> Result<(), teamcraft_core
   write_group(store, || writes(store)).unwrap();
 }
 
-type Store = TrackedStore<Arc<SealedSqliteStore>>;
+type Store = TrackedStore<Arc<SqlCipherStore>>;
 
 /// The start of issue #1466: the app comes back after a while, the list's counts of its last run
 /// kept, and a catch-up starts at once. It decrypts messages that waited for their keys, loads
@@ -362,16 +363,10 @@ async fn measure_a_list_pass_on_a_read_connection_after_the_writers_commit() {
   std::fs::create_dir_all(&directory).unwrap();
   let me = seed(&directory).await;
   let key_source = StaticKeySource::new(SymmetricKey::from_bytes(KEY));
-  let journal = CommitJournal::new();
-  let writer = Arc::new(SealedSqliteStore::open(&store_path(&directory), &key_source).unwrap());
-  writer.publish_commits(Arc::clone(&journal));
-  let reader = SealedSqliteStore::open_reader(
-    &store_path(&directory),
-    &key_source,
-    SealedStoreLimits::default(),
-    journal,
-  )
-  .unwrap();
+  let writer = Arc::new(SqlCipherStore::open(&store_path(&directory), &key_source).unwrap());
+  writer.publish_commits();
+  let reader =
+    SqlCipherStore::open_reader(&store_path(&directory), &key_source, SqlCipherLimits::default()).unwrap();
   let engine = TrackedStore::new(LaneStore::writer(Arc::clone(&writer)));
   let lane = engine.sharing(LaneStore::reader(Arc::clone(&writer), Arc::new(reader)));
   let backend = CoreChatBackend::new(lane.clone(), me, Box::new(SystemClock));
@@ -524,7 +519,7 @@ impl CatchUp {
 
 fn open_store(directory: &std::path::Path) -> Store {
   TrackedStore::new(Arc::new(
-    SealedSqliteStore::open(
+    SqlCipherStore::open(
       &store_path(directory),
       &StaticKeySource::new(SymmetricKey::from_bytes(KEY)),
     )
@@ -554,8 +549,7 @@ impl Sync {
   ) -> std::thread::JoinHandle<i64> {
     let path = store_path(directory);
     std::thread::spawn(move || {
-      let store =
-        SealedSqliteStore::open(&path, &StaticKeySource::new(SymmetricKey::from_bytes(KEY))).unwrap();
+      let store = SqlCipherStore::open(&path, &StaticKeySource::new(SymmetricKey::from_bytes(KEY))).unwrap();
       // After every seeded history, the longest included.
       let mut next = SYNCED_FROM;
       let mut written = 0;
@@ -675,7 +669,7 @@ impl Storm {
 
 /// Seeds the store and answers the account's user.
 async fn seed(directory: &std::path::Path) -> UserId {
-  let store = SealedSqliteStore::open(
+  let store = SqlCipherStore::open(
     &store_path(directory),
     &StaticKeySource::new(SymmetricKey::from_bytes(KEY)),
   )
@@ -916,7 +910,7 @@ fn ms(duration: Duration) -> f64 {
 }
 
 fn store_path(directory: &std::path::Path) -> std::path::PathBuf {
-  directory.join(format!("{ACCOUNT}.teamcraft.db"))
+  directory.join(format!("{ACCOUNT}.sqlcipher.db"))
 }
 
 fn config(directory: &std::path::Path) -> AppConfig {

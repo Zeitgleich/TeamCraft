@@ -44,6 +44,8 @@ mod row_flags;
 pub mod sealed;
 mod sealed_catalog;
 mod sealed_index;
+#[cfg(all(feature = "sqlcipher", feature = "sealed-sqlite", not(target_arch = "wasm32")))]
+pub mod sealed_move;
 #[cfg(all(feature = "sealed-sqlite", not(target_arch = "wasm32")))]
 mod sealed_sqlite;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
@@ -1586,6 +1588,25 @@ pub trait LocalStore {
     let _ = table;
     Vec::new()
   }
+}
+
+/// Renames a SQLite database and its log and shared memory beside themselves
+/// (`….unreadable-<now_ms>`), never deleting them; missing files are fine. The log goes first: a
+/// database must never find another one's log under its name (issue #414).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn set_database_aside(path: &std::path::Path, now_ms: i64) -> Result<(), std::io::Error> {
+  for side in ["-wal", "-shm", ""] {
+    let mut file = path.as_os_str().to_owned();
+    file.push(side);
+    let mut aside = file.clone();
+    aside.push(format!(".unreadable-{now_ms}"));
+    match std::fs::rename(&file, &aside) {
+      Ok(()) => tracing::warn!(file = side, "set a local database aside"),
+      Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+      Err(error) => return Err(error),
+    }
+  }
+  Ok(())
 }
 
 /// Counts of [`LocalStore::write_tally`].

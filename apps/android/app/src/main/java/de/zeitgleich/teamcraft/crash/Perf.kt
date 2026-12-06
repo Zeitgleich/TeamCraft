@@ -1,5 +1,7 @@
 package de.zeitgleich.teamcraft.crash
 
+import android.util.Log
+import de.zeitgleich.teamcraft.BuildConfig
 import uniffi.teamcraft_ffi.ConnectionState
 import uniffi.teamcraft_ffi.PerfMeasure
 import uniffi.teamcraft_ffi.perfMeasureName
@@ -17,6 +19,8 @@ object Perf {
   /** Measures that may run side by side at most; a further one drops the oldest. */
   private const val MAX_PENDING = 16
   private const val NO_KEY = ""
+  /** Debug builds log the start's length here too, whatever the trace rate (phone runs). */
+  private const val DEBUG_TAG = "TeamCraftPerf"
 
   @Volatile private var sdk: CrashSdk = NoCrashSdk
   private val pending = LinkedHashMap<Pair<PerfMeasure, String>, PerfHandle>()
@@ -26,6 +30,10 @@ object Perf {
   private var isStartFrameDrawn = false
   /** The chat list's outcome when it came before the first frame: the start ends with that frame. */
   private var maybeStartOutcome: StartOutcome? = null
+  /** Debug builds: when the running start began, until its chat list showed (0: none runs). */
+  private var debugStartAtMs = 0L
+  /** Debug builds: when each running measure began, whatever the trace rate. */
+  private val debugBegun = HashMap<Pair<PerfMeasure, String>, Long>()
 
   /** The crash SDK of this build, set once at start. */
   fun install(crashSdk: CrashSdk) {
@@ -35,6 +43,7 @@ object Perf {
   @Synchronized
   fun begin(measure: PerfMeasure, key: String = NO_KEY, startedAtMs: Long = System.currentTimeMillis()) {
     pending.remove(measure to key)?.cancel()
+    if (BuildConfig.DEBUG && debugBegun.size < MAX_PENDING) debugBegun[measure to key] = startedAtMs
     // Nothing to start while the SDK is off: no call into the core, whose native library the main
     // thread would otherwise wait for when this is the start's first call into it.
     if (!sdk.isRunning) return
@@ -56,11 +65,15 @@ object Perf {
 
   @Synchronized
   fun end(measure: PerfMeasure, key: String = NO_KEY, isOk: Boolean = true) {
+    debugBegun.remove(measure to key)?.let { begunAtMs ->
+      Log.i(DEBUG_TAG, "${measure.name.lowercase()} ${System.currentTimeMillis() - begunAtMs} ms ok=$isOk")
+    }
     pending.remove(measure to key)?.finish(isOk)
   }
 
   @Synchronized
   fun cancel(measure: PerfMeasure, key: String = NO_KEY) {
+    debugBegun.remove(measure to key)
     pending.remove(measure to key)?.cancel()
   }
 
@@ -73,6 +86,7 @@ object Perf {
   @Synchronized
   fun beginStart(startedAtMs: Long, createdAtMs: Long, isCold: Boolean, entry: String, activities: Int) {
     startCreatedAtMs = createdAtMs
+    debugStartAtMs = startedAtMs
     isStartFrameDrawn = false
     maybeStartOutcome = null
     begin(PerfMeasure.START_TO_CHANNEL_LIST, NO_KEY, startedAtMs)
@@ -101,7 +115,23 @@ object Perf {
   }
 
   /** The chat list shows rows read from the core: the start is done once a frame shows them. */
-  fun chatListShown() = startOutcome(StartOutcome.SHOWN)
+  fun chatListShown() {
+    logStartInDebug()
+    startOutcome(StartOutcome.SHOWN)
+  }
+
+  /** Debug builds: how long the start took until the core's rows showed, in logcat. */
+  @Synchronized
+  private fun logStartInDebug() {
+    if (!BuildConfig.DEBUG || debugStartAtMs == 0L) return
+    Log.i(DEBUG_TAG, "start.channel_list ${System.currentTimeMillis() - debugStartAtMs} ms")
+    debugStartAtMs = 0L
+  }
+
+  /** Debug builds: how long a read of the chat list from the core took, in logcat. */
+  fun chatListReadInDebug(elapsedMs: Long) {
+    if (BuildConfig.DEBUG) Log.i(DEBUG_TAG, "chat_list_read $elapsedMs ms")
+  }
 
   /** The chat list couldn't be read from the core. */
   fun chatListFailed() = startOutcome(StartOutcome.FAILED)

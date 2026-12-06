@@ -77,7 +77,7 @@ fn generate_fixtures() {
 }
 
 /// What a fixture holds: an account, sync cursors, an MLS snapshot, a sent and a pending message.
-fn fill(store: &impl LocalStore) {
+pub(super) fn fill(store: &impl LocalStore) {
   let user_id: UserId = id(USER);
   let identity = IdentityKeyPair::generate(&mut OsRng);
   let device = DeviceKeyPair::generate(convert::user(user_id), convert::device(id(DEVICE)), &mut OsRng);
@@ -138,7 +138,7 @@ fn fill(store: &impl LocalStore) {
 }
 
 /// Everything [`fill`] wrote reads back.
-fn check(store: &impl LocalStore, name: &str) {
+pub(super) fn check(store: &impl LocalStore, name: &str) {
   let account = records::load_account(store)
     .unwrap()
     .unwrap_or_else(|| panic!("{name}: no account"));
@@ -198,7 +198,7 @@ fn check(store: &impl LocalStore, name: &str) {
   );
 }
 
-fn fixture_files() -> Vec<PathBuf> {
+pub(super) fn fixture_files() -> Vec<PathBuf> {
   let mut files: Vec<PathBuf> = std::fs::read_dir(fixture_dir())
     .unwrap()
     .map(|entry| entry.unwrap().path())
@@ -212,7 +212,7 @@ fn fixture_dir() -> PathBuf {
   Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/store")
 }
 
-fn scratch_dir() -> PathBuf {
+pub(super) fn scratch_dir() -> PathBuf {
   let directory = std::env::temp_dir().join(format!(
     "teamcraft-fixtures-{}",
     rand_core::RngCore::next_u64(&mut OsRng)
@@ -221,7 +221,7 @@ fn scratch_dir() -> PathBuf {
   directory
 }
 
-fn key() -> StaticKeySource {
+pub(super) fn key() -> StaticKeySource {
   StaticKeySource::new(SymmetricKey::from_bytes(FIXTURE_KEY))
 }
 

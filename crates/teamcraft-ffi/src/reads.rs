@@ -1666,7 +1666,10 @@ mod tests {
   use std::sync::atomic::{AtomicUsize, Ordering};
 
   use teamcraft_client_api::model::{Placeholder, SystemEvent, id_from_raw};
-  use teamcraft_core::store::{LaneStore, SealedSqliteStore, StaticKeySource, TrackedStore};
+  use teamcraft_core::store::{LaneStore, StaticKeySource, TrackedStore};
+
+  use crate::store_kind::{self, Backend as AppStore};
+  use crate::store_threads::WaitForStore;
   use teamcraft_crypto::secret::SymmetricKey;
 
   use super::*;
@@ -1873,7 +1876,7 @@ mod tests {
 
   /// Issue #1583: each read thread on a read connection of its own.
   mod lanes {
-    use teamcraft_core::store::{CommitJournal, LocalStore as _, SealedStoreLimits, Table};
+    use teamcraft_core::store::{LocalStore as _, Table};
 
     use super::*;
 
@@ -2311,6 +2314,8 @@ mod tests {
       engine: Store,
       queue: ReadQueue,
       directory: std::path::PathBuf,
+      // Below the store and the queue: dropped after them, it waits for their threads (#1980).
+      _store: WaitForStore,
     }
 
     impl FileLanes {
@@ -2323,21 +2328,16 @@ mod tests {
         std::fs::create_dir_all(&directory).unwrap();
         let path = directory.join("store.db");
         let key_source = StaticKeySource::new(SymmetricKey::from_bytes([7; 32]));
-        let journal = CommitJournal::new();
-        let writer = Arc::new(SealedSqliteStore::open(&path, &key_source).unwrap());
-        writer.publish_commits(Arc::clone(&journal));
+        let writer = Arc::new(AppStore::open(&path, &key_source).unwrap());
+        let commits = store_kind::publish_commits(&writer, true);
         let engine = TrackedStore::new(LaneStore::writer(Arc::clone(&writer)));
         let lane = || {
-          let reader = SealedSqliteStore::open_reader(
-            &path,
-            &key_source,
-            SealedStoreLimits::default(),
-            Arc::clone(&journal),
-          )
-          .unwrap();
+          let reader =
+            store_kind::open_reader(&path, &key_source, store_kind::main_read_limits(), &commits).unwrap();
           engine.sharing(LaneStore::read_only(Arc::clone(&writer), Arc::new(reader)))
         };
         let (jobs, _) = tokio_mpsc::unbounded_channel::<Job>();
+        let store = WaitForStore::new();
         let queue = ReadQueue::start(
           ReadLanes {
             main: lane(),
@@ -2348,13 +2348,14 @@ mod tests {
           listener,
           CatchUpFocus::default(),
           jobs.downgrade(),
-          &StoreHold::detached(),
+          &store.hold(),
         )
         .unwrap();
         Self {
           engine,
           queue,
           directory,
+          _store: store,
         }
       }
 
@@ -2445,10 +2446,11 @@ mod tests {
   }
 
   /// A read queue whose thread waits until the sender is used: what is queued meanwhile waits.
-  fn held_queue() -> (ReadQueue, mpsc::Sender<()>) {
+  fn held_queue() -> (HeldQueue, mpsc::Sender<()>) {
     let key_source = StaticKeySource::new(SymmetricKey::from_bytes([7; 32]));
+    let store_wait = WaitForStore::new();
     let store = TrackedStore::new(LaneStore::writer(Arc::new(
-      SealedSqliteStore::open_in_memory(&key_source).unwrap(),
+      AppStore::open_in_memory(&key_source).unwrap(),
     )));
     let (engine, _) = tokio_mpsc::unbounded_channel::<Job>();
     let queue = ReadQueue::start(
@@ -2461,14 +2463,35 @@ mod tests {
       Arc::new(Quiet),
       CatchUpFocus::default(),
       engine.downgrade(),
-      &StoreHold::detached(),
+      &store_wait.hold(),
     )
     .unwrap();
     let (release, released) = mpsc::channel();
     queue.post(move |_| {
       let _ = released.recv();
     });
-    (queue, release)
+    (
+      HeldQueue {
+        queue,
+        _store: store_wait,
+      },
+      release,
+    )
+  }
+
+  /// A read queue whose threads have let go of the store once it is dropped (#1980).
+  struct HeldQueue {
+    queue: ReadQueue,
+    // Below the queue: dropped after it.
+    _store: WaitForStore,
+  }
+
+  impl std::ops::Deref for HeldQueue {
+    type Target = ReadQueue;
+
+    fn deref(&self) -> &ReadQueue {
+      &self.queue
+    }
   }
 
   /// The chat list's read in #1466's flood (each a separate pass, as before sharing).

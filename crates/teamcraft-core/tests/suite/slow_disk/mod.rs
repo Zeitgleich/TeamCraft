@@ -12,7 +12,7 @@
 //!
 //! Follow-ups add their scenarios here: a purge on a connection of its own (#1684), short groups of
 //! writes (#1681), the user map (#1682), the signed-in start (#1758).
-#![cfg(feature = "sealed-sqlite")]
+#![cfg(all(feature = "sealed-sqlite", not(target_os = "android")))]
 #![allow(clippy::unwrap_used, reason = "test helpers: a failure fails the test")]
 
 mod catch_up;

@@ -407,6 +407,16 @@ fn id<T: Id>(raw: i64) -> T {
   T::from_snowflake(Snowflake::new(raw).unwrap())
 }
 
+/// The clock the workspace's backends run on.
+pub fn fixture_clock() -> Box<dyn teamcraft_core::clock::Clock> {
+  clock()
+}
+
+/// The key every large workspace's store is encrypted with.
+pub fn fixture_key_source() -> StaticKeySource {
+  key_source()
+}
+
 fn key_source() -> StaticKeySource {
   StaticKeySource::new(SymmetricKey::from_bytes(KEY))
 }

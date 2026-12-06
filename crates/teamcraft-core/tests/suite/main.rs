@@ -94,6 +94,8 @@ mod role_signing;
 mod row_flags;
 mod runner;
 mod scheduled;
+mod sealed_move;
+mod sealed_move_bench;
 mod search;
 mod send_state;
 mod sending;

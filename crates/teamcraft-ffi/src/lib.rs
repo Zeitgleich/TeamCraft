@@ -64,6 +64,7 @@ mod space_deletion;
 mod stall_watch;
 mod status_presets;
 mod stickers;
+mod store_kind;
 mod store_threads;
 mod strict_channel;
 mod text_preview;
@@ -140,6 +141,7 @@ pub use settings_sync::{
 pub use space_deletion::{
   ChannelRenamer, ChannelRenamerRole, SpaceDeletionChannel, SpaceDeletionHistoryNote, SpaceDeletionPreview,
 };
+pub use store_kind::{StoreMoveListener, StoreMoveState, set_store_move_listener};
 use teamcraft_client_api::remote::ChatAction;
 use teamcraft_core::api::proxy::SystemProxy;
 use teamcraft_core::call_group_wait::{CallGroupWait, CallGroupWaitSettings};
@@ -2513,7 +2515,10 @@ impl TeamCraft {
         "the local data is readable; nothing to reset".into(),
       ));
     };
-    engine::set_store_aside(&unreadable.start.store_path(), SystemClock.now_ms())?;
+    let now_ms = SystemClock.now_ms();
+    for path in unreadable.start.store_paths_to_set_aside() {
+      engine::set_store_aside(&path, now_ms)?;
+    }
     let spawned = engine::spawn(&unreadable.start, self.late_problem(), self.store_threads.hold());
     let threads = spawned.map_err(|error| match error {
       // A new, empty store that doesn't open: no room or no permission, not the old data.
@@ -2811,7 +2816,9 @@ fn late_problem(recovery: Arc<Mutex<Option<StoreRecovery>>>) -> engine::LateProb
 
 #[cfg(test)]
 mod tests {
-  use teamcraft_core::store::{LocalStore as _, SealedSqliteStore, StaticKeySource, Table};
+  use teamcraft_core::store::{LocalStore as _, StaticKeySource, Table};
+
+  use crate::store_kind::Backend as AppStore;
   use teamcraft_crypto::secret::SymmetricKey;
 
   use super::*;
@@ -2903,10 +2910,17 @@ mod tests {
       // Kept as it was, beside the new database (its log, if any, goes along: engine tests).
       let kept = directory.files_containing(".unreadable-");
       assert_eq!(kept.len(), 1, "{kept:?}");
+      let store_name = directory
+        .store()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
       assert!(
         kept[0]
           .to_string_lossy()
-          .contains("alice.teamcraft.db.unreadable-")
+          .contains(&format!("{store_name}.unreadable-")),
+        "{kept:?}"
       );
       assert_eq!(std::fs::read(&kept[0]).unwrap(), b"not a database");
       assert!(directory.store().exists());
@@ -2921,7 +2935,7 @@ mod tests {
     #[tokio::test]
     async fn a_store_its_key_does_not_open_is_damaged() {
       let directory = TestDir::new("wrong-key");
-      let store = SealedSqliteStore::open(
+      let store = AppStore::open(
         &directory.store(),
         &StaticKeySource::new(SymmetricKey::from_bytes([1; 32])),
       )
@@ -3117,6 +3131,136 @@ mod tests {
 
   /// Issue #415: reading the account state drops the key pair of a setup given up on, but not
   /// while a link runs on this device.
+  /// Store plan S3 (docs/unread-model.md §9): the store an earlier Android version left moves to
+  /// SQLCipher when the app opens it, once.
+  #[cfg(not(any(target_os = "ios", feature = "sealed-store")))]
+  mod store_move {
+    use std::sync::Mutex as StdMutex;
+
+    use tokio::sync::Mutex as AsyncMutex;
+
+    use teamcraft_core::api::fake::FakeServer;
+    use teamcraft_core::store::SealedSqliteStore;
+    use teamcraft_core::{ClientSettings, EnrollmentOptions, EnrollmentSecret, PendingEnrollment};
+    use teamcraft_crypto::backup::Argon2Settings;
+    use teamcraft_crypto::secret::SecretBytes;
+
+    use super::*;
+
+    /// The move's listener is the process's: tests that move run one at a time.
+    pub(super) static MOVES: AsyncMutex<()> = AsyncMutex::const_new(());
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_old_store_moves_once_and_its_file_goes() {
+      let _moves = MOVES.lock().await;
+      let directory = TestDir::new("move-once");
+      enroll_sealed(&directory).await;
+      let told = Arc::new(Told::default());
+      set_store_move_listener(Some(told.clone()));
+
+      let core = open(&directory, KEY).unwrap();
+
+      assert!(matches!(
+        core.account_state().await.unwrap(),
+        AccountState::Ready { .. }
+      ));
+      assert!(directory.store().exists());
+      assert!(
+        !directory.old_store().exists(),
+        "removed once the new store opened"
+      );
+      let seen = told.take();
+      assert_eq!(
+        seen.first(),
+        Some(&StoreMoveState::Moving { percent: 0 }),
+        "{seen:?}"
+      );
+      assert_eq!(
+        &seen[seen.len() - 2..],
+        &[StoreMoveState::Moving { percent: 95 }, StoreMoveState::Done],
+        "{seen:?}"
+      );
+      drop(core);
+      let reopened = open(&directory, KEY).unwrap();
+      assert!(matches!(
+        reopened.account_state().await.unwrap(),
+        AccountState::Ready { .. }
+      ));
+      assert!(told.take().is_empty(), "nothing moves the second time");
+      set_store_move_listener(None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_old_store_its_key_does_not_open_stays_until_set_aside() {
+      let _moves = MOVES.lock().await;
+      let directory = TestDir::new("move-wrong-key");
+      enroll_sealed(&directory).await;
+      let before = std::fs::read(directory.old_store()).unwrap();
+
+      let core = open(&directory, [2; 32]).unwrap();
+
+      assert_eq!(
+        core.account_state().await.unwrap(),
+        AccountState::StoreUnreadable {
+          problem: StoreProblem::Damaged
+        }
+      );
+      assert_eq!(std::fs::read(directory.old_store()).unwrap(), before);
+      assert!(!directory.store().exists());
+      core.clone().reset_store().await.unwrap();
+      assert!(core.mention_settings().await.is_ok());
+      let kept = directory.files_containing(".unreadable-");
+      assert_eq!(kept.len(), 1, "{kept:?}");
+      assert_eq!(std::fs::read(&kept[0]).unwrap(), before);
+      assert!(!directory.old_store().exists());
+    }
+
+    /// The move's progress as the app heard it.
+    #[derive(Default)]
+    struct Told(StdMutex<Vec<StoreMoveState>>);
+
+    impl Told {
+      fn take(&self) -> Vec<StoreMoveState> {
+        std::mem::take(&mut *self.0.lock().unwrap())
+      }
+    }
+
+    impl StoreMoveListener for Told {
+      fn on_store_move(&self, state: StoreMoveState) {
+        self.0.lock().unwrap().push(state);
+      }
+    }
+
+    /// An account enrolled on the sealed store, as the Android app left it before SQLCipher.
+    async fn enroll_sealed(directory: &TestDir) {
+      let store = SealedSqliteStore::open(
+        &directory.old_store(),
+        &StaticKeySource::new(SymmetricKey::from_bytes(KEY)),
+      )
+      .unwrap();
+      let client = PendingEnrollment::new()
+        .complete(
+          FakeServer::new().add_user("Alice"),
+          Arc::new(store),
+          Box::new(SystemClock),
+          ClientSettings::default(),
+          EnrollmentOptions {
+            device_name: "phone".into(),
+            secret: EnrollmentSecret::Passphrase(SecretBytes::new(b"passphrase".to_vec())),
+            argon2: Argon2Settings {
+              memory_kib: 1024,
+              iterations: 1,
+              parallelism: 1,
+            },
+            maybe_attestation: None,
+          },
+        )
+        .await
+        .unwrap();
+      drop(client);
+    }
+  }
+
   mod abandoned_setup {
     use teamcraft_core::records::{self, PendingDevice};
     use teamcraft_crypto::identity::DeviceKeyPair;
@@ -3127,7 +3271,7 @@ mod tests {
     #[tokio::test]
     async fn is_dropped_when_the_state_is_read_unless_a_link_runs() {
       let directory = TestDir::new("abandoned");
-      let store = SealedSqliteStore::open(
+      let store = AppStore::open(
         &directory.store(),
         &StaticKeySource::new(SymmetricKey::from_bytes(KEY)),
       )
@@ -3165,7 +3309,7 @@ mod tests {
     }
 
     fn has_pending_device(directory: &TestDir) -> bool {
-      let store = SealedSqliteStore::open(
+      let store = AppStore::open(
         &directory.store(),
         &StaticKeySource::new(SymmetricKey::from_bytes(KEY)),
       )
@@ -3512,16 +3656,18 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn the_notification_extension_leaves_an_old_store_to_the_app() {
       const FIXTURE_KEY: [u8; 32] = [0x5a; 32];
+      #[cfg(not(any(target_os = "ios", feature = "sealed-store")))]
+      let _moves = super::store_move::MOVES.lock().await;
       let directory = TestDir::new("old-layout");
       std::fs::copy(
         concat!(
           env!("CARGO_MANIFEST_DIR"),
           "/../teamcraft-core/tests/fixtures/store/v1.0.2-sealed.db"
         ),
-        directory.store(),
+        directory.old_store(),
       )
       .unwrap();
-      let before = std::fs::read(directory.store()).unwrap();
+      let before = std::fs::read(directory.old_store()).unwrap();
       let extension = AppConfig {
         is_memory_constrained: true,
         ..config(&directory, FIXTURE_KEY.to_vec())
@@ -3530,7 +3676,7 @@ mod tests {
       let refused = TeamCraft::open_blocking(extension, Arc::new(NoTokens), Arc::new(Quiet));
 
       assert!(matches!(refused, Err(TeamCraftError::Storage(_))));
-      assert_eq!(std::fs::read(directory.store()).unwrap(), before);
+      assert_eq!(std::fs::read(directory.old_store()).unwrap(), before);
       let app = TeamCraft::open_blocking(
         config(&directory, FIXTURE_KEY.to_vec()),
         Arc::new(NoTokens),
@@ -3587,7 +3733,7 @@ mod tests {
     }
 
     async fn enroll(directory: &TestDir) {
-      let store = SealedSqliteStore::open(
+      let store = AppStore::open(
         &directory.store(),
         &StaticKeySource::new(SymmetricKey::from_bytes(KEY)),
       )
@@ -3616,7 +3762,7 @@ mod tests {
 
     /// A conversation whose history announces one published search segment this device lacks.
     fn announce_segment(directory: &TestDir) {
-      let store = SealedSqliteStore::open(
+      let store = AppStore::open(
         &directory.store(),
         &StaticKeySource::new(SymmetricKey::from_bytes(KEY)),
       )
@@ -3659,7 +3805,7 @@ mod tests {
     fn put_direct_message(directory: &TestDir, index: i64, name: &str) {
       use teamcraft_proto::{Id as _, Snowflake};
 
-      let store = SealedSqliteStore::open(
+      let store = AppStore::open(
         &directory.store(),
         &StaticKeySource::new(SymmetricKey::from_bytes(KEY)),
       )
@@ -3689,7 +3835,7 @@ mod tests {
 
     /// The chat list a pass kept, as the store holds it now.
     fn kept_chat_list(directory: &TestDir) -> Option<Vec<u8>> {
-      let store = SealedSqliteStore::open(
+      let store = AppStore::open(
         &directory.store(),
         &StaticKeySource::new(SymmetricKey::from_bytes(KEY)),
       )
@@ -3703,7 +3849,7 @@ mod tests {
 
     /// A sync state that doesn't decode: only the client reads it.
     fn damage_sync_state(directory: &TestDir) {
-      let store = SealedSqliteStore::open(
+      let store = AppStore::open(
         &directory.store(),
         &StaticKeySource::new(SymmetricKey::from_bytes(KEY)),
       )
@@ -3839,7 +3985,14 @@ mod tests {
       &self.0
     }
 
+    /// The account's store, as the app runs on it.
     fn store(&self) -> PathBuf {
+      crate::store_kind::store_path(&self.0, ACCOUNT)
+    }
+
+    /// The store a released version left: on Android the sealed store, moved to SQLCipher when
+    /// the app opens it; on iOS the store itself.
+    fn old_store(&self) -> PathBuf {
       self.0.join(format!("{ACCOUNT}.teamcraft.db"))
     }
 

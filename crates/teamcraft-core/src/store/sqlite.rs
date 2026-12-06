@@ -497,6 +497,26 @@ impl SqlCipherStore {
     }
   }
 
+  /// Runs `statements` as a write of this connection: inside the open group of writes, if there is
+  /// one. For the move from the sealed store (`super::sealed_move`), whose bookkeeping must commit
+  /// with the records it copied.
+  #[cfg(feature = "sealed-sqlite")]
+  pub(crate) fn write_sql(
+    &self,
+    statements: impl FnOnce(&Connection) -> rusqlite::Result<usize>,
+  ) -> Result<(), StoreError> {
+    self.write(statements)
+  }
+
+  /// Runs `query` on this connection, as a read.
+  #[cfg(feature = "sealed-sqlite")]
+  pub(crate) fn read_sql<T>(
+    &self,
+    query: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+  ) -> Result<T, StoreError> {
+    query(&self.lock().connection).map_err(database_error)
+  }
+
   fn check_layout_is_left_to_app(path: &Path, unlock: &Unlock) -> Result<(), StoreError> {
     let connection = Connection::open_with_flags(
       path,
