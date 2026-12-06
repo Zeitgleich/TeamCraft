@@ -28,7 +28,7 @@ use crate::media_formats::media_type_for;
 use crate::model::{ConversationId, TimestampMs};
 use crate::reactive::SetIfAlive;
 use crate::settings::{load_string, store_string};
-use crate::shell_drop::{self, ShellFile};
+use crate::shell_drop::{self, PageFile, ShellFile};
 use crate::state::{AppState, Overlay, use_app_state};
 
 /// The shell's event when files wait to be shared (`apps/desktop/src/shared_files.rs`).
@@ -107,7 +107,7 @@ struct IncomingShare {
 pub struct PickedShare {
   conversation: ConversationId,
   pub text: String,
-  pub files: Vec<web_sys::File>,
+  pub files: Vec<PageFile>,
   pub in_shell: Vec<ShellFile>,
 }
 
@@ -240,7 +240,7 @@ impl ShareInbox {
     let Some(share) = self.maybe_waiting.try_get_untracked().flatten() else {
       return Ok(());
     };
-    let mut files = share.files;
+    let mut files: Vec<PageFile> = share.files.into_iter().map(PageFile::from).collect();
     let mut in_shell = Vec::new();
     let maybe_limit = state.try_read(|backend| backend.max_upload_bytes()).flatten();
     for file in share.in_shell {
@@ -250,7 +250,10 @@ impl ShareInbox {
         state.show_error(text, "a shared file is larger than the upload limit".to_owned());
       } else if file.is_read_whole() {
         match shell_drop::read(&file).await {
-          Ok(file) => files.push(file),
+          Ok(read) => files.push(PageFile {
+            file: read,
+            maybe_in_shell: Some(file),
+          }),
           Err(error) => {
             tracing::warn!(%error, "could not read a shared file");
             self.maybe_failure.set_if_alive(Some("share-into-read-failed"));

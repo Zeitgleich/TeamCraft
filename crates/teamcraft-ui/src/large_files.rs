@@ -16,9 +16,11 @@
 //! upload records (#2526).
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use futures_util::FutureExt;
 use futures_util::future::{LocalBoxFuture, Shared};
+use futures_util::lock::Mutex;
 use teamcraft_client_api::actions::FileSource;
 use wasm_bindgen_futures::JsFuture;
 
@@ -29,6 +31,13 @@ use crate::shell_drop::ShellFile;
 pub const READ_WHOLE_MAX_BYTES: u64 = 8 * 1024 * 1024;
 /// Chunk of a file staged in the desktop app; below the shell's limit per request.
 const STAGE_CHUNK_BYTES: u64 = 8 * 1024 * 1024;
+
+thread_local! {
+  /// Held while one chunk is read and sent to the shell: chunks go one at a time. A drop of 22
+  /// photos staged them all at once, 35 MB of raw requests together, and held the window for over a
+  /// second (#2659).
+  static STAGE_TURN: Rc<Mutex<()>> = Rc::new(Mutex::new(()));
+}
 
 /// A file too large to read into memory.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -160,6 +169,8 @@ async fn stage(file: &web_sys::File) -> Result<String, String> {
   let mut maybe_path = None;
   while offset < size_bytes || maybe_path.is_none() {
     let end = (offset + STAGE_CHUNK_BYTES).min(size_bytes);
+    let turn = STAGE_TURN.with(Rc::clone);
+    let _turn = turn.lock().await;
     // Invariant: file sizes are far below 2^53, so the offsets are exact as f64.
     let slice = file
       .slice_with_f64_and_f64(offset as f64, end as f64)

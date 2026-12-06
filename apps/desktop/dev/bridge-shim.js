@@ -4,6 +4,8 @@
 (() => {
   const base = window.TEAMCRAFT_BRIDGE || 'http://127.0.0.1:8099';
   const post = async (cmd, args) => {
+    // A raw body of JSON text (`core_action`, #2659) goes on as the JSON it holds.
+    if (args instanceof Uint8Array) args = JSON.parse(new TextDecoder().decode(args));
     // text/plain keeps the request "simple", so the browser sends no CORS preflight.
     const response = await fetch(`${base}/invoke`, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ cmd, args: args || {} }) });
     const answer = await response.json();

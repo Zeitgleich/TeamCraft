@@ -17,7 +17,8 @@ pub const FILES_DROPPED_EVENT: &str = "files-dropped";
 /// A drop the shell read for the page.
 #[derive(Default)]
 pub struct ShellDrop {
-  pub files: Vec<web_sys::File>,
+  /// Files read into the page, which the shell still has on disk.
+  pub files: Vec<PageFile>,
   /// Files too large to read, which stay with the shell.
   pub in_shell: Vec<ShellFile>,
   /// Names of files above the limit, left out.
@@ -44,6 +45,25 @@ pub struct ShellFile {
   pub size_bytes: u64,
 }
 
+/// A file to attach that the page holds, and the shell's file it was read from, if any (a drop or a
+/// share on Linux): the shell stages that one from disk when the message is sent, so its bytes don't
+/// go back through the bridge. 22 dropped photos sent back as 35 MB of raw requests held the window
+/// for over a second (#2659).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PageFile {
+  pub file: web_sys::File,
+  pub maybe_in_shell: Option<ShellFile>,
+}
+
+impl From<web_sys::File> for PageFile {
+  fn from(file: web_sys::File) -> Self {
+    Self {
+      file,
+      maybe_in_shell: None,
+    }
+  }
+}
+
 impl ShellFile {
   /// Small enough to read into memory, for the composer's thumbnails.
   pub fn is_read_whole(&self) -> bool {
@@ -65,7 +85,11 @@ pub async fn take(maybe_max_size_bytes: Option<u64>) -> Result<ShellDrop, String
     if maybe_max_size_bytes.is_some_and(|limit| file.size_bytes > limit) {
       taken.too_large.push(file.name);
     } else if file.is_read_whole() {
-      taken.files.push(read(&file).await?);
+      let read = read(&file).await?;
+      taken.files.push(PageFile {
+        file: read,
+        maybe_in_shell: Some(file),
+      });
     } else {
       taken.in_shell.push(file);
     }

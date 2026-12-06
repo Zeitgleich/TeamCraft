@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::FilePath;
 use teamcraft_client_api::data_export::{DataExportRequest, DataExportStatus};
@@ -143,6 +143,12 @@ impl CoreHost {
 
 #[derive(Debug, Serialize)]
 pub struct CommandError(String);
+
+/// The arguments of [`core_action`].
+#[derive(Deserialize)]
+struct ActionArgs {
+  action: ChatAction,
+}
 
 impl From<String> for CommandError {
   fn from(message: String) -> Self {
@@ -392,8 +398,15 @@ pub async fn core_thread(
   Ok(host.current()?.thread(conversation, thread).await?)
 }
 
+/// Runs a client-api `ChatAction`, sent as `{ "action": … }`: JSON text in a raw body from the
+/// webview (an album's thumbnails are megabytes, which as a JSON argument the webview parsed into
+/// JavaScript objects and wrote back to text, #2659), or a JSON argument.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn core_action(host: State<'_, CoreHost>, action: ChatAction) -> Result<(), CommandError> {
+pub async fn core_action(
+  host: State<'_, CoreHost>,
+  request: tauri::ipc::Request<'_>,
+) -> Result<(), CommandError> {
+  let action = action_of(request.body())?;
   let action = match action {
     // A picture of the user's own: re-encoded here (decoded, scaled to Full HD, JPEG without
     // metadata such as the photo's location) before it is encrypted and uploaded.
@@ -424,10 +437,30 @@ pub async fn core_action(host: State<'_, CoreHost>, action: ChatAction) -> Resul
   Ok(host.current()?.action(action).await?)
 }
 
-/// Search, saved items, files, message extras and the other reads of client-api's `ChatQuery`.
+/// The action of [`core_action`]'s body, raw JSON text or a JSON argument.
+fn action_of(body: &tauri::ipc::InvokeBody) -> Result<ChatAction, CommandError> {
+  let args: Result<ActionArgs, _> = match body {
+    tauri::ipc::InvokeBody::Raw(bytes) => serde_json::from_slice(bytes),
+    tauri::ipc::InvokeBody::Json(value) => ActionArgs::deserialize(value),
+  };
+  args
+    .map(|args| args.action)
+    .map_err(|error| CommandError(format!("unreadable action: {error}")))
+}
+
+/// Search, saved items, files, message extras and the other reads of client-api's `ChatQuery`. The
+/// answer goes as JSON text in a raw body, which the webview reads in its wasm: an album's message
+/// extras or a draft's files carry their thumbnails, megabytes of numbers that the webview parsed
+/// into JavaScript objects and wrote back to text on every read, holding the window for a second
+/// while 22 photos went up (#2659).
 #[tauri::command(rename_all = "snake_case")]
-pub async fn core_query(host: State<'_, CoreHost>, query: ChatQuery) -> Result<ChatAnswer, CommandError> {
-  Ok(host.current()?.query(query).await?)
+pub async fn core_query(
+  host: State<'_, CoreHost>,
+  query: ChatQuery,
+) -> Result<tauri::ipc::Response, CommandError> {
+  let answer: ChatAnswer = host.current()?.query(query).await?;
+  let json = serde_json::to_vec(&answer).map_err(|error| CommandError(error.to_string()))?;
+  Ok(tauri::ipc::Response::new(json))
 }
 
 /// One file of a message, decrypted, as raw bytes (no JSON) for the image viewer. The bytes stay in
@@ -749,6 +782,18 @@ mod tests {
   use crate::auth::{DesktopConfig, MemoryStore};
 
   const TOKEN: &str = "local-token-a";
+
+  /// The webview sends an action as JSON text in a raw body (#2659); the dev bridge and the e2e
+  /// harness send it as a JSON argument. Both read alike; anything else is refused.
+  #[test]
+  fn an_action_reads_alike_from_raw_text_and_from_json() {
+    let json = serde_json::json!({ "action": { "action": "mark_read", "conversation": "42" } });
+    let from_raw = action_of(&tauri::ipc::InvokeBody::Raw(json.to_string().into_bytes())).unwrap();
+    let from_json = action_of(&tauri::ipc::InvokeBody::Json(json)).unwrap();
+    assert_eq!(from_raw, from_json);
+    assert!(matches!(from_raw, ChatAction::MarkRead { .. }));
+    assert!(action_of(&tauri::ipc::InvokeBody::Raw(b"not json".to_vec())).is_err());
+  }
 
   /// The save dialog's answer: a cancel does nothing; a dialog that never answered, or a place that
   /// isn't a local file, is an error the UI shows (#807).
