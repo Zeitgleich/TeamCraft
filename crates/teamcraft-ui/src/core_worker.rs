@@ -207,7 +207,7 @@ impl WorkerLink {
       .and_then(|url| url.as_string())
       .ok_or_else(|| StartFailure::Unsupported("the page doesn't name its bindings".to_owned()))?;
     let worker = new_worker()?;
-    let (started, is_started) = oneshot::channel();
+    let (started, mut is_started) = oneshot::channel();
     let link = Rc::new_cyclic(|weak: &Weak<Self>| {
       let weak_for_errors = weak.clone();
       let weak = weak.clone();
@@ -241,12 +241,18 @@ impl WorkerLink {
     link.listen(&link.worker.borrow());
     link.boot().map_err(StartFailure::Failed)?;
     CURRENT.with(|current| *current.borrow_mut() = Rc::downgrade(&link));
-    let timeout = Box::pin(platform::sleep(START_TIMEOUT));
-    match select(is_started, timeout).await {
-      Either::Left((Ok(Ok(())), _)) => Ok(link),
-      Either::Left((Ok(Err(failure)), _)) => Err(failure),
-      Either::Left((Err(_), _)) => Err(StartFailure::Failed("the worker went away".to_owned())),
-      Either::Right(_) => Err(StartFailure::Failed("no answer".to_owned())),
+    loop {
+      let suspensions = link.suspensions.get();
+      let timeout = Box::pin(platform::sleep(START_TIMEOUT));
+      match select(&mut is_started, timeout).await {
+        Either::Left((Ok(Ok(())), _)) => return Ok(link),
+        Either::Left((Ok(Err(failure)), _)) => return Err(failure),
+        Either::Left((Err(_), _)) => return Err(StartFailure::Failed("the worker went away".to_owned())),
+        // The page was away meanwhile: the worker that took over gets its time from now.
+        // async-ok: a cell of the link, not a signal.
+        Either::Right(_) if link.suspensions.get() != suspensions => {},
+        Either::Right(_) => return Err(StartFailure::Failed("no answer".to_owned())),
+      }
     }
   }
 
