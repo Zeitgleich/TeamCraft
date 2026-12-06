@@ -23,6 +23,7 @@ pub mod compliance_archive;
 #[cfg(all(feature = "ui", not(target_arch = "wasm32")))]
 pub mod composer_preview;
 pub mod connection;
+pub mod count_hint;
 pub mod custom_emoji;
 pub mod device_activity;
 pub mod downloads;

@@ -168,31 +168,34 @@ impl<S: LocalStore> CoreChatBackend<S> {
     let started_ms = self.now_ms();
     pass.slices += 1;
     let memo = self.read_pass_memo();
+    let maybe_hints = self.read_count_hints();
     self.with_pass_memo(memo, || {
-      let mut built = 0;
-      while let Some(response) = pass.remaining.pop_front() {
-        // A count that would read many rows reads a few between slices instead (issue #2477).
-        let mark = pass.account.unread_mark(response.id);
-        while !self.advance_unread_scan(&response, mark, pass.users.get(&self.me_id()), &pass.preferences) {
-          if is_over(started_ms, self.now_ms(), pass.limit.max_ms) {
-            pass.remaining.push_front(response);
-            return;
+      self.with_count_hints(maybe_hints, || {
+        let mut built = 0;
+        while let Some(response) = pass.remaining.pop_front() {
+          // A count that would read many rows reads a few between slices instead (issue #2477).
+          let mark = pass.account.unread_mark(response.id);
+          while !self.advance_unread_scan(&response, mark, pass.users.get(&self.me_id()), &pass.preferences) {
+            if is_over(started_ms, self.now_ms(), pass.limit.max_ms) {
+              pass.remaining.push_front(response);
+              return;
+            }
+          }
+          self.add_people_of(&response, &mut pass.users);
+          let entry = self.listed_conversation(
+            &response,
+            &pass.users,
+            &pass.preferences,
+            &pass.account,
+            EntryDetail::List,
+          );
+          pass.listed.push(entry);
+          built += 1;
+          if built >= pass.limit.max_entries || is_over(started_ms, self.now_ms(), pass.limit.max_ms) {
+            break;
           }
         }
-        self.add_people_of(&response, &mut pass.users);
-        let entry = self.listed_conversation(
-          &response,
-          &pass.users,
-          &pass.preferences,
-          &pass.account,
-          EntryDetail::List,
-        );
-        pass.listed.push(entry);
-        built += 1;
-        if built >= pass.limit.max_entries || is_over(started_ms, self.now_ms(), pass.limit.max_ms) {
-          break;
-        }
-      }
+      })
     });
     self.flush_entry_tallies();
   }

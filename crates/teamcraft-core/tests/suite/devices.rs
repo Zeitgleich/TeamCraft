@@ -119,32 +119,32 @@ mod read_state_events {
       decrypted.content,
       teamcraft_core::store::MessageContent::Text { ref body, .. } if body == "reply"
     ));
-    assert!(read_state::unread(alice.store.as_ref()).unwrap().is_some());
   }
 
   #[tokio::test]
-  async fn counts_follow_new_messages_and_unread_updates_and_resync_on_reconnect() {
+  async fn the_hint_follows_unread_updates_and_resyncs_on_reconnect_but_never_counts_up() {
     let clock = Arc::new(ManualClock::new(1_800_000_000_000));
     let server = FakeServer::new();
     let mut alice = enroll(&server, "Alice", &clock).await;
     let mut bob = enroll(&server, "Bob", &clock).await;
     let channel = channel_of(&mut [&mut alice, &mut bob]).await;
     let bob_id = bob.client.user_id();
-    // Whatever setting up the channel left unread (the fake keeps no read positions).
-    let (before, _) = counts(&bob, channel).expect("loaded by the full sync");
+    server.set_unread(bob_id, unread_of(channel, 3, 0));
+    bob.client.refresh_read_state().await.unwrap();
+    assert_eq!(
+      counts(&bob, channel),
+      Some((3, 0)),
+      "GET /unread is kept as the hint"
+    );
 
     alice.client.send_text(channel, None, "one").await.unwrap();
     alice.client.send_text(channel, None, "two").await.unwrap();
     settle(&mut [&mut alice, &mut bob]).await;
+    // docs/unread-model.md §4.6: the rows count on the device; the server's number stays its own.
     assert_eq!(
       counts(&bob, channel),
-      Some((before + 2, 0)),
-      "counted from message_create"
-    );
-    assert_eq!(
-      counts(&alice, channel),
-      Some((0, 0)),
-      "own messages are not unread"
+      Some((3, 0)),
+      "a message_create leaves the server's count as it was"
     );
 
     server.publish_event(
@@ -156,10 +156,15 @@ mod read_state_events {
       },
     );
     settle(&mut [&mut bob]).await;
-    assert_eq!(counts(&bob, channel), Some((5, 1)), "the server's word wins");
+    assert_eq!(
+      counts(&bob, channel),
+      Some((5, 1)),
+      "the server's new word is kept"
+    );
 
-    // A dropped connection resumes; the counts are read once anyway (the fake reports nothing
-    // unread), and the mark tells the UI to read its part again.
+    // A dropped connection resumes; the counts are read once anyway (the server now reports
+    // nothing unread), and the mark tells the UI to read its part again.
+    server.set_unread(bob_id, unread_of(channel, 0, 0));
     let connections = read_state::marks(bob.store.as_ref()).unwrap().connections;
     server.drop_gateways(bob_id);
     let (gateway, outcome) = bob.client.connect_gateway().await.unwrap();
@@ -210,7 +215,7 @@ mod read_state_events {
     assert_eq!(
       counts(&bob, channel),
       Some((7, 1)),
-      "the replayed message_create events are not counted on top of the server's count"
+      "the replayed message_create events don't count up the server's count"
     );
     assert_eq!(
       read_state::marks(bob.store.as_ref()).unwrap().connections,
@@ -622,13 +627,29 @@ async fn a_linked_device_inherits_pins_and_the_workspace_root() {
   );
 }
 
-/// Unread and mention counts of the conversation as the core stores them; `None` before any sync.
+/// `GET /unread` listing `conversation` with these counts (nothing when they are zero).
+fn unread_of(conversation: ConversationId, unread_count: u32, mention_count: u32) -> UnreadResponse {
+  UnreadResponse {
+    conversations: (unread_count > 0)
+      .then_some(ConversationUnread {
+        conversation_id: conversation,
+        unread_count,
+        mention_count,
+      })
+      .into_iter()
+      .collect(),
+    unread_thread_count: 0,
+    thread_mention_count: 0,
+    maybe_max_counted: Some(1000),
+    maybe_counted_through: None,
+  }
+}
+
+/// The server's unread and mention counts of the conversation as the core keeps them (the hint,
+/// docs/unread-model.md §4.6); `None` before any sync.
 fn counts(peer: &Peer, conversation: ConversationId) -> Option<(u32, u32)> {
-  read_state::unread(peer.store.as_ref()).unwrap().map(|unread| {
-    unread
-      .conversations
-      .iter()
-      .find(|entry| entry.conversation_id == conversation)
-      .map_or((0, 0), |entry| (entry.unread_count, entry.mention_count))
-  })
+  teamcraft_core::count_hint::basis(peer.store.as_ref(), conversation)
+    .unwrap()
+    .maybe_hint
+    .map(|hint| (hint.unread, hint.mentions))
 }

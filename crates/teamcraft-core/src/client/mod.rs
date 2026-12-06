@@ -51,7 +51,7 @@ pub use gateway::EventTimer;
 mod group_health;
 mod groups;
 mod guest;
-mod heads;
+pub(crate) mod heads;
 pub(crate) mod history_gaps;
 pub mod import;
 mod imported_history;
@@ -905,6 +905,13 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     {
       // Nothing is lost: the stored records stay, and the next start tries again.
       tracing::warn!(%error, "could not move the read positions to their own records");
+    }
+    // A store from before the server's counts became a hint (docs/unread-model.md §5 step 6).
+    if !settings.leaves_mls_upkeep_to_app
+      && let Err(error) = crate::count_hint::fill_once(&store)
+    {
+      // Until the next start or full sync, conversations show the server's number.
+      tracing::warn!(%error, "could not mark the caught-up conversations for the counts");
     }
     // The unread counts' rules go to the store before the catch-up writes anything, so its rows
     // carry flags (docs/unread-model.md §4.3); not in a process that must not write when it opens.
