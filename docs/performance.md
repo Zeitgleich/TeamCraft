@@ -3479,10 +3479,24 @@ workspace fixture (`tests/suite/unread_baseline.rs`, 300 conversations, 6,000 me
 | "New messages" line      | 256             | 1     |
 | Mark read                | 0               | 0     |
 
-The previews decode the rows they show. What a write costs on top (`store_bench`, release, the
-large workspace, median of 3, warm):
+The previews decode the rows they show. `store_bench` (release, SQLCipher, the large workspace:
+300 conversations, 100,000 messages; cold runs within 1 ms of warm):
 
-STORE_BENCH_TABLE
+| Step (warm, median of 3, two runs each) | main            | This change   |
+|------------------------------------------|-----------------|---------------|
+| App start (open, chat list, newest 50)   | 39.0–39.6 ms    | 10.9 ms       |
+| Chat list (whole list pass)              | 37.6–37.9 ms    | 9.7 ms        |
+| Chat previews (8 rows each)              | 41.9–42.6 ms    | 40.8–41.0 ms  |
+| Snapshot (desktop, web)                  | 200–341 ms      | 29.3–30.0 ms  |
+| Snapshot, records decoded                | 46,632          | 0             |
+| Write 1,000 messages, groups of 50       | 46.0–56.3 ms    | 28.2–28.3 ms  |
+| Catch-up page (edge, write 50, show 50)  | 3.0–3.6 ms      | 2.2–2.3 ms    |
+| Database after the build                 | 53.5 MB         | 56.6 MB       |
+
+Writes are not slower: the summary costs a lookup and an update of one small row per message,
+which main's run spends elsewhere (its spread is wide). The database is about 6 % larger after the
+build because main's fixture wrote rows without flags; the summary columns add a few bytes per
+conversation.
 
 ### Read connections and a lane for the open chat (issues #1476, #1583)
 
