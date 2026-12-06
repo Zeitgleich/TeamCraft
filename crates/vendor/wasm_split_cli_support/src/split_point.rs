@@ -171,7 +171,11 @@ fn print_deps(module_name: &str, module: &InputModule, reachable: &HashSet<DepNo
     trace!("SPLIT: ============== {module_name}  : total size: {total_size}");
 }
 
-fn get_main_module_roots(module: &InputModule, split_points: &[SplitPoint]) -> HashSet<DepNode> {
+fn get_main_module_roots(
+    module: &InputModule,
+    split_points: &[SplitPoint],
+    internal_exports: &HashSet<InputFuncId>,
+) -> HashSet<DepNode> {
     let mut roots: HashSet<DepNode> = HashSet::new();
     if let Some(id) = module.start {
         roots.insert(DepNode::Function(id));
@@ -196,6 +200,12 @@ fn get_main_module_roots(module: &InputModule, split_points: &[SplitPoint]) -> H
     roots.insert(module.main_memory());
     for wasmparser::Export { index, kind, .. } in module.exports.iter() {
         roots.insert(match kind {
+            // An internal export roots nothing; its callers decide where it goes (TeamCraft).
+            wasmparser::ExternalKind::Func | wasmparser::ExternalKind::FuncExact
+                if internal_exports.contains(&(*index as usize)) =>
+            {
+                continue
+            }
             wasmparser::ExternalKind::Func | wasmparser::ExternalKind::FuncExact => {
                 DepNode::Function(*index as usize)
             }
@@ -225,6 +235,31 @@ fn get_main_module_roots(module: &InputModule, split_points: &[SplitPoint]) -> H
         roots.remove(&DepNode::Function(split_point.import_func));
     }
     roots
+}
+
+/// The functions exported only under names of `Options::internal_exports` (TeamCraft). A function
+/// that is also exported under another name stays a root.
+fn get_internal_export_funcs(
+    module: &InputModule,
+    internal_exports: &[&str],
+) -> HashSet<InputFuncId> {
+    let mut internal = HashSet::new();
+    let mut external = HashSet::new();
+    for export in &module.exports {
+        if !matches!(
+            export.kind,
+            wasmparser::ExternalKind::Func | wasmparser::ExternalKind::FuncExact
+        ) {
+            continue;
+        }
+        let func_id = export.index as InputFuncId;
+        if crate::options::matches_name(internal_exports, export.name) {
+            internal.insert(func_id);
+        } else {
+            external.insert(func_id);
+        }
+    }
+    &internal - &external
 }
 
 fn wbg_rooting_funs(_dep_graph: &DepGraph, module: &InputModule) -> HashSet<DepNode> {
@@ -359,6 +394,8 @@ pub struct SplitProgramInfo {
     pub split_points: Vec<SplitPoint>,
     pub split_names: Vec<String>,
     pub split_point_exports: HashSet<InputFuncId>,
+    /// The functions of `Options::internal_exports`: exported only from the main module.
+    pub internal_exports: HashSet<InputFuncId>,
 
     pub shared_deps: HashSet<DepNode>,
     pub symbol_output_module: HashMap<DepNode, usize>,
@@ -485,6 +522,7 @@ pub fn compute_split_modules(
     split_points: Vec<SplitPoint>,
     cost_model: &CostModel,
     isolated_splits: &[&str],
+    internal_exports: &[&str],
 ) -> Result<SplitProgramInfo> {
     let split_span = perf_span!("compute splits", module_count = field::Empty);
     let _perf_span = split_span.enter();
@@ -513,11 +551,15 @@ pub fn compute_split_modules(
     // these symbols will be moved to a separate module.
     let perf_span = perf_span!("explore module", module = "<main>");
     let perf_span = perf_span.enter();
-    let main_roots = get_main_module_roots(module, &split_points);
+    let internal_export_funcs = get_internal_export_funcs(module, internal_exports);
+    let main_roots = get_main_module_roots(module, &split_points, &internal_export_funcs);
     graph_analysis.explore(main_roots, SplitModuleIdentifier::Main);
     perf_span.exit();
 
-    let mut program_info = SplitProgramInfo::default();
+    let mut program_info = SplitProgramInfo {
+        internal_exports: internal_export_funcs,
+        ..SplitProgramInfo::default()
+    };
     for (module_index, (module_name, entry_points)) in split_points_by_module.iter().enumerate() {
         let perf_span = perf_span!("explore module", module = module_name);
         let _perf_span = perf_span.enter();
