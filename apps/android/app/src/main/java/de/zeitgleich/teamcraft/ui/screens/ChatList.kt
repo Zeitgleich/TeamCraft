@@ -161,7 +161,6 @@ import de.zeitgleich.teamcraft.ui.SpacePicture
 import de.zeitgleich.teamcraft.ui.FavoriteOrder
 import de.zeitgleich.teamcraft.ui.Section
 import de.zeitgleich.teamcraft.ui.sortFavorites
-import de.zeitgleich.teamcraft.ui.TabBadge
 import de.zeitgleich.teamcraft.ui.activityConversations
 import de.zeitgleich.teamcraft.ui.theme.Spacing
 import de.zeitgleich.teamcraft.ui.theme.darkStatusBarBackdrop
@@ -196,7 +195,6 @@ import de.zeitgleich.teamcraft.ui.recentActivitySection
 import de.zeitgleich.teamcraft.ui.visibleRows
 import de.zeitgleich.teamcraft.core.ScheduledOverview
 import de.zeitgleich.teamcraft.ui.listName
-import de.zeitgleich.teamcraft.ui.tabBadge
 import de.zeitgleich.teamcraft.ui.toggled
 import de.zeitgleich.teamcraft.ui.selectionActions
 import de.zeitgleich.teamcraft.ui.UserAvatar
@@ -204,6 +202,7 @@ import de.zeitgleich.teamcraft.ui.avatarColor
 import de.zeitgleich.teamcraft.ui.conversationAvatarColor
 import de.zeitgleich.teamcraft.ui.isWithBot
 import de.zeitgleich.teamcraft.ui.theme.LocalTeamCraftColors
+import uniffi.teamcraft_ffi.AttentionTotals
 import uniffi.teamcraft_ffi.FirstSyncItem
 import uniffi.teamcraft_ffi.ConversationItem
 import uniffi.teamcraft_ffi.JoinRequestItem
@@ -349,7 +348,9 @@ fun ChatListScreen(
     val count = viewModel.takeSuspectDeletions()
     if (count > 0u) snackbars.showSnackbar(suspectDeletionsText.format(count.toInt()))
   }
+  val attentionTotals by viewModel.attentionTotals.collectAsState()
   MainScaffold(
+    attentionTotals = attentionTotals,
     brand = MainBrand(maybeBrand?.displayName ?: stringResource(R.string.app_name), maybeLogo),
     accountUserId = accountUserId,
     accountName = accountName,
@@ -549,6 +550,8 @@ internal class SpaceHeader(val space: HomeSpace, val hasNewElsewhere: Boolean, v
 @Composable
 internal fun MainScaffold(
   brand: MainBrand,
+  /** The core's totals for the tab badges (docs/unread-model.md §4.5); `null` before the first read. */
+  attentionTotals: AttentionTotals? = null,
   accountUserId: String,
   accountName: String,
   layout: ChatListLayout = ChatListLayout.Spaces,
@@ -701,7 +704,7 @@ internal fun MainScaffold(
         FloatingTabBar(
           selected = shownTab,
           isList = isList,
-          conversations = maybeConversations.orEmpty(),
+          totals = attentionTotals,
           joinRequestCount = joinRequestCount,
           onSelect = onTab,
           modifier = Modifier.align(Alignment.BottomCenter).then(barModifier).semantics { traversalIndex = 2f },

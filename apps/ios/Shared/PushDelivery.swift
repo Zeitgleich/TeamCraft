@@ -226,21 +226,6 @@ enum NotificationMatcher {
   }
 }
 
-/// What one conversation adds to the app icon badge.
-struct UnreadSummary: Equatable {
-  let isDirectMessage: Bool
-  let unreadCount: UInt32
-  let mentionCount: UInt32
-}
-
-/// The badge from local state, the same rule as the server's (conversations with unread mentions or
-/// unread DMs); followed threads are only in the server's count, which the wake-ups carry.
-enum BadgeCount {
-  static func local(_ conversations: [UnreadSummary]) -> Int {
-    conversations.filter { $0.mentionCount > 0 || ($0.isDirectMessage && $0.unreadCount > 0) }.count
-  }
-}
-
 /// The device's offset from UTC, which the core's DND check needs.
 enum PushClock {
   static func utcOffsetMinutes(timeZone: TimeZone = .current, at date: Date = Date()) -> Int16 {

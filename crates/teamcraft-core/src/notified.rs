@@ -6,9 +6,13 @@
 //! backlog). The preview only reads the store and never stores the message itself (only the sync
 //! does, in order, so its cursors stay right), so the notification's view is kept here, one record
 //! per conversation, until the store has caught up past it.
+//!
+//! The record also lists the messages pushes announced that the store doesn't hold yet: the app
+//! icon badge counts them as if they were stored (docs/unread-model.md §4.6), so a badge set from a
+//! push the device couldn't store yet (the preview never stores) still counts every new message.
 
 use serde::{Deserialize, Serialize};
-use teamcraft_proto::{ConversationId, MessageId, PushKind, ThreadId, UserId};
+use teamcraft_proto::{ConversationId, MessageId, PushKind, PushWakeUp, ThreadId, UserId};
 
 use crate::error::CoreError;
 use crate::push_preview::{PreviewContent, PreviewGap, PushPreview};
@@ -16,6 +20,9 @@ use crate::records;
 use crate::store::{LocalStore, MessageEdge, Table};
 
 const NOTIFIED_RECORD_PREFIX: &str = "notified/";
+/// How many announced messages a conversation's record lists: more than any badge needs between
+/// two syncs, and a bound on the record.
+const MAX_PENDING_MESSAGES: usize = 64;
 
 /// What the newest notification of a conversation showed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,6 +33,26 @@ pub struct NotifiedConversation {
   pub is_direct: bool,
   /// The notified message, while the store doesn't have it yet.
   pub maybe_message: Option<NotifiedMessage>,
+  /// The messages pushes announced, oldest first, the newest [`MAX_PENDING_MESSAGES`]. Those the
+  /// store holds or that were read elsewhere no longer count ([`pending_counts`]).
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub pending: Vec<PendingMessage>,
+}
+
+/// A message a push announced, for the badge until the store holds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingMessage {
+  pub message_id: MessageId,
+  /// The server pushed it as a mention.
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub is_mention: bool,
+}
+
+/// What a conversation's pushes announced that the store doesn't hold yet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PendingCounts {
+  pub messages: u32,
+  pub mentions: u32,
 }
 
 /// The message a notification showed, as far as it could be read.
@@ -82,6 +109,19 @@ pub fn remember(store: &impl LocalStore, preview: &PushPreview) -> Result<(), Co
   if maybe_kept_message.is_some_and(|kept| kept.message_id >= message_id) {
     return Ok(());
   }
+  let mut pending = maybe_kept
+    .as_ref()
+    .map(|kept| kept.pending.clone())
+    .unwrap_or_default();
+  // A thread's replies count in the thread, not in the conversation (docs/unread-model.md §7.6).
+  if wake_up.maybe_thread_id.is_none() {
+    pending.push(PendingMessage {
+      message_id,
+      is_mention: wake_up.kind == PushKind::Mention,
+    });
+    let excess = pending.len().saturating_sub(MAX_PENDING_MESSAGES);
+    pending.drain(..excess);
+  }
   let notified = NotifiedConversation {
     conversation_id: wake_up.conversation_id,
     // A retry without the name keeps the one an earlier notification knew.
@@ -98,8 +138,62 @@ pub fn remember(store: &impl LocalStore, preview: &PushPreview) -> Result<(), Co
       content,
       maybe_thread_id: wake_up.maybe_thread_id,
     }),
+    pending,
   };
   records::put_json(store, Table::Account, &key, &notified)
+}
+
+/// A `dismiss` says the conversation was read elsewhere up to its message: the messages pushes
+/// announced up to there no longer count. A thread's dismiss leaves them: they are the
+/// conversation's own.
+pub fn note_read_elsewhere(store: &impl LocalStore, wake_up: &PushWakeUp) -> Result<(), CoreError> {
+  let (PushKind::Dismiss, Some(read_through), None) =
+    (&wake_up.kind, wake_up.maybe_message_id, wake_up.maybe_thread_id)
+  else {
+    return Ok(());
+  };
+  let key = record_key(wake_up.conversation_id);
+  let Some(mut notified) = records::get_json::<NotifiedConversation>(store, Table::Account, &key)? else {
+    return Ok(());
+  };
+  let before = notified.pending.len();
+  notified
+    .pending
+    .retain(|pending| pending.message_id > read_through);
+  if notified.pending.len() == before {
+    return Ok(());
+  }
+  records::put_json(store, Table::Account, &key, &notified)
+}
+
+/// Per conversation, the messages pushes announced that the store doesn't hold yet and that
+/// weren't read elsewhere: what the badge adds to the device's own count. Reads one record per
+/// conversation with a notification kept, and its newest stored message; writes nothing.
+pub fn pending_counts(store: &impl LocalStore) -> Result<Vec<(ConversationId, PendingCounts)>, CoreError> {
+  let mut counts = Vec::new();
+  for (_, bytes) in store.list_prefix(Table::Account, NOTIFIED_RECORD_PREFIX)? {
+    let Ok(notified) = serde_json::from_slice::<NotifiedConversation>(&bytes) else {
+      continue;
+    };
+    if notified.pending.is_empty() {
+      continue;
+    }
+    let maybe_newest = store.edge_server_id(notified.conversation_id, MessageEdge::Newest)?;
+    let held = |pending: &&PendingMessage| maybe_newest.is_some_and(|newest| newest >= pending.message_id);
+    let not_held: Vec<&PendingMessage> = notified.pending.iter().filter(|pending| !held(pending)).collect();
+    if not_held.is_empty() {
+      continue;
+    }
+    counts.push((
+      notified.conversation_id,
+      PendingCounts {
+        messages: u32::try_from(not_held.len()).unwrap_or(u32::MAX),
+        mentions: u32::try_from(not_held.iter().filter(|pending| pending.is_mention).count())
+          .unwrap_or(u32::MAX),
+      },
+    ));
+  }
+  Ok(counts)
 }
 
 /// What the newest notification showed of `conversation`, for opening it before the sync brought
@@ -324,6 +418,117 @@ mod tests {
     assert_eq!(notified.maybe_message.unwrap().message_id, message_id(5));
     drop((app, extension));
     std::fs::remove_dir_all(&directory).unwrap();
+  }
+
+  mod pending {
+    use super::*;
+
+    #[test]
+    fn announced_messages_count_until_the_store_holds_them() {
+      let store = MemoryStore::new();
+      remember(&store, &preview(5, "one")).unwrap();
+      remember(&store, &mention(6)).unwrap();
+      // A retry of the same message counts once.
+      remember(&store, &preview(6, "again")).unwrap();
+      assert_eq!(
+        counts(&store),
+        Some(PendingCounts {
+          messages: 2,
+          mentions: 1
+        })
+      );
+
+      // The sync stored the first: only the second is left to add.
+      store_conversation(&store);
+      store.upsert_message(&stored_message(5)).unwrap();
+      assert_eq!(
+        counts(&store),
+        Some(PendingCounts {
+          messages: 1,
+          mentions: 1
+        })
+      );
+      store.upsert_message(&stored_message(6)).unwrap();
+      assert_eq!(counts(&store), None);
+    }
+
+    #[test]
+    fn read_elsewhere_ends_what_it_covers() {
+      let store = MemoryStore::new();
+      for message in [5, 6, 7] {
+        remember(&store, &preview(message, "hi")).unwrap();
+      }
+      note_read_elsewhere(&store, &dismiss(6, None)).unwrap();
+      assert_eq!(
+        counts(&store),
+        Some(PendingCounts {
+          messages: 1,
+          mentions: 0
+        })
+      );
+      // A thread's dismiss leaves the conversation's own messages.
+      note_read_elsewhere(&store, &dismiss(7, Some(9))).unwrap();
+      assert_eq!(
+        counts(&store),
+        Some(PendingCounts {
+          messages: 1,
+          mentions: 0
+        })
+      );
+      note_read_elsewhere(&store, &dismiss(7, None)).unwrap();
+      assert_eq!(counts(&store), None);
+    }
+
+    #[test]
+    fn thread_replies_and_hidden_changes_add_nothing() {
+      let store = MemoryStore::new();
+      let mut reply = preview(5, "in a thread");
+      reply.wake_up.maybe_thread_id = Some(ThreadId::from_snowflake(Snowflake::new(9).unwrap()));
+      remember(&store, &reply).unwrap();
+      let mut reaction = preview(6, "");
+      reaction.maybe_gap = Some(PreviewGap::Hidden);
+      remember(&store, &reaction).unwrap();
+      assert_eq!(counts(&store), None);
+    }
+
+    #[test]
+    fn the_list_is_bounded() {
+      let store = MemoryStore::new();
+      let total = MAX_PENDING_MESSAGES as i64 + 10;
+      for message in 1..=total {
+        remember(&store, &preview(message, "hi")).unwrap();
+      }
+      assert_eq!(
+        counts(&store),
+        Some(PendingCounts {
+          messages: MAX_PENDING_MESSAGES as u32,
+          mentions: 0
+        })
+      );
+    }
+
+    fn counts(store: &MemoryStore) -> Option<PendingCounts> {
+      let all = pending_counts(store).unwrap();
+      assert!(all.len() <= 1);
+      all.first().map(|(id, counts)| {
+        assert_eq!(*id, conversation());
+        *counts
+      })
+    }
+
+    fn mention(message: i64) -> PushPreview {
+      let mut preview = preview(message, "@me");
+      preview.wake_up.kind = PushKind::Mention;
+      preview
+    }
+
+    fn dismiss(read_through: i64, maybe_thread: Option<i64>) -> PushWakeUp {
+      PushWakeUp {
+        kind: PushKind::Dismiss,
+        maybe_thread_id: maybe_thread.map(|raw| ThreadId::from_snowflake(Snowflake::new(raw).unwrap())),
+        ..preview(read_through, "").wake_up
+      }
+    }
   }
 
   fn preview(message: i64, text: &str) -> PushPreview {

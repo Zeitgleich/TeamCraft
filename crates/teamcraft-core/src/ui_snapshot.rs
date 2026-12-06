@@ -257,6 +257,24 @@ impl SnapshotCache {
   }
 
   #[cfg(not(target_arch = "wasm32"))]
+  /// The app badge after taking `changes`, with the messages pushes announced that the store
+  /// doesn't hold yet (docs/unread-model.md §4.6, [`crate::notified::pending_counts`]); `None`
+  /// while nothing could be read.
+  pub fn attention_app_badge_with<S: LocalStore>(
+    &mut self,
+    backend: &CoreChatBackend<S>,
+    changes: StoreChanges,
+    security: impl FnOnce() -> Option<SecuritySnapshot>,
+    pending: Vec<(ConversationId, crate::notified::PendingCounts)>,
+  ) -> Option<u32> {
+    self.refresh(backend, changes, security);
+    self
+      .maybe_parts
+      .as_ref()
+      .map(|parts| parts.attention.app_badge_with(pending))
+  }
+
+  #[cfg(not(target_arch = "wasm32"))]
   /// The rows whose attention changed after `revision` (0: all) after taking `changes`, with the
   /// revision to ask from next.
   pub fn attention_since<S: LocalStore>(

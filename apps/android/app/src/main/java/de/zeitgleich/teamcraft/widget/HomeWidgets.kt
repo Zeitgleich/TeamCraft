@@ -20,30 +20,32 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import de.zeitgleich.teamcraft.R
+import de.zeitgleich.teamcraft.core.Attention
 import de.zeitgleich.teamcraft.core.ChatClient
 import de.zeitgleich.teamcraft.core.CoreRepository
 import de.zeitgleich.teamcraft.notifications.NotificationContentPrefs
 import de.zeitgleich.teamcraft.security.AppLockPrefs
 import de.zeitgleich.teamcraft.ui.PreviewContent
 import de.zeitgleich.teamcraft.ui.PreviewSender
-import de.zeitgleich.teamcraft.ui.activityConversations
+import de.zeitgleich.teamcraft.ui.unreadOrder
 import de.zeitgleich.teamcraft.ui.chatPreview
 import de.zeitgleich.teamcraft.ui.listName
 import uniffi.teamcraft_ffi.AccountState
 import uniffi.teamcraft_ffi.ConversationItem
 import uniffi.teamcraft_ffi.ConversationKind
 import uniffi.teamcraft_ffi.NotificationContent
-import uniffi.teamcraft_ffi.rowBadge
 
 /**
- * Keeps the home screen widget (issue #2076) up to date from the core's own change events: a push
- * that wakes the app, the live sync while it is open, reading a conversation, a changed setting. No
+ * Keeps the home screen widget (issue #2076) up to date from the core's attention rows
+ * (docs/unread-model.md §4.5), which [Attention] reads in the foreground and once per push: no
+ * pass over the chat list and nothing read on a change while the app is in the background. No
  * timer and no request of its own: when nothing changes, nothing runs. Without a widget on the
  * home screen it does nothing at all.
  */
 class HomeWidgets(
   private val context: Context,
   private val core: CoreRepository,
+  private val attention: Attention,
   private val contentPrefs: NotificationContentPrefs,
   private val store: WidgetSnapshotStore,
   private val scope: CoroutineScope,
@@ -62,8 +64,8 @@ class HomeWidgets(
   fun start() {
     scope.launch {
       merge(
-        // The first value is the store opening, not a change; the next ones are.
-        core.storeChanges.any.drop(1).map {},
+        // The first value is the empty map before the first read, not a change; the next ones are.
+        attention.rows.drop(1).map {},
         contentPrefs.content.drop(1).map {},
         previewWanted.drop(1).map {},
         requests,
@@ -118,8 +120,14 @@ class HomeWidgets(
       // Not even the store is read: the lock hides everything.
       widgetSnapshot(privacy, emptyList())
     } else {
-      // Signed out or the store not readable: what is shown stays (sign-out clears it).
-      val conversations = runCatching { core.conversations() }.getOrNull() ?: return
+      // The core's unread rows, named by their entries (only these are read). Signed out or the
+      // store not readable: what is shown stays (sign-out clears it).
+      val unreadIds = attention.rows.value.values.filter { it.isUnread }.map { it.conversationId }
+      val conversations = if (unreadIds.isEmpty()) {
+        emptyList()
+      } else {
+        runCatching { core.core().conversationItems(unreadIds) }.getOrNull() ?: return
+      }
       // widgetSnapshot drops the previews unless they may show.
       widgetSnapshot(privacy, rows(conversations, isReadingNewest = privacy != WidgetPrivacy.COUNT_ONLY))
     }
@@ -151,12 +159,13 @@ class HomeWidgets(
   }
 
   /**
-   * The unread conversations in the chat list's "Unread" order (mentions, then the newest message),
-   * named as the list names them. With [isReadingNewest] the newest messages are read for the
-   * order and the preview line; [widgetSnapshot] keeps the line only where previews may show.
+   * The unread conversations (`conversations`, the core's unread rows) in the chat list's "Unread" order
+   * (mentions, then the newest message), named as the list names them. With [isReadingNewest] the
+   * newest messages are read for the order and the preview line; [widgetSnapshot] keeps the line
+   * only where previews may show.
    */
   private suspend fun rows(conversations: List<ConversationItem>, isReadingNewest: Boolean): List<WidgetRow> {
-    val unread = activityConversations(conversations)
+    val unread = unreadOrder(conversations)
     if (unread.isEmpty() || !isReadingNewest) return unread.map { row(it, maybePreview = null) }
     val wanted = unread.take(WIDGET_MAX_ROWS)
     val chat = ChatClient(core = { core.core() })
@@ -166,7 +175,7 @@ class HomeWidgets(
     val deletedName = context.getString(R.string.user_deleted_name)
     val newest = maybeRead?.messages.orEmpty().associateBy { it.conversation }
     val lastActivity = newest.mapValues { (_, message) -> message.sentAt }
-    return activityConversations(wanted, lastActivity).map { conversation ->
+    return unreadOrder(wanted, lastActivity).map { conversation ->
       val maybeText = newest[conversation.id]?.let { message ->
         val preview = chatPreview(message, maybeMyId.orEmpty(), message.authorName(authors, deletedName), conversation.isOneToOne())
         previewLine(preview.sender, preview.content)
@@ -178,7 +187,7 @@ class HomeWidgets(
   private fun row(conversation: ConversationItem, maybePreview: String?): WidgetRow = WidgetRow(
     conversationId = conversation.id,
     name = conversation.listName(context.getString(R.string.notes_title)),
-    countLabel = rowBadge(conversation.unreadCount, conversation.mentionCount, conversation.isMuted)?.label.orEmpty(),
+    countLabel = attention.rows.value[conversation.id]?.maybeBadge?.label.orEmpty(),
     maybePreview = maybePreview,
   )
 

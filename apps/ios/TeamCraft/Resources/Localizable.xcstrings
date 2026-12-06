@@ -1,6 +1,54 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "badge_count_muted": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Count muted conversations"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stummgeschaltete Unterhaltungen mitzählen"
+          }
+        }
+      }
+    },
+    "badge_count_muted_hint": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Off: muted conversations add only their mentions to the app badge and the totals."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aus: Stummgeschaltete Unterhaltungen zählen nur mit ihren Erwähnungen im App-Badge und in den Summen."
+          }
+        }
+      }
+    },
+    "badge_title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Badge"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Badge"
+          }
+        }
+      }
+    },
     "live_badge": {
       "localizations": {
         "en": {

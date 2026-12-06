@@ -148,19 +148,19 @@ enum ChatTab: Hashable, CaseIterable {
     }
   }
 
-  /// What the bar shows on the item: a number for what is addressed to the user (mentions, DMs,
-  /// requests to join), `hasNew` (a dot) for new channel messages. Channels and Activity count only
-  /// mentions; Chats every unread DM, and in the list layout the channels' mentions too. Meetings
-  /// has no mark.
-  func mark(_ conversations: [ConversationItem], isList: Bool, joinRequests: Int) -> (count: Int, hasNew: Bool) {
-    let direct = TabBadge(conversations.filter(\.isDirect))
-    let channels = TabBadge(conversations.filter { !$0.isDirect })
+  /// What the bar shows on the item, from the core's totals (docs/unread-model.md §4.5), which count
+  /// as desktop and web do: a number for what is addressed to the user (mentions, DMs, requests to
+  /// join), `hasNew` (a dot) for new channel messages. Channels counts the spaces' mentions; Chats
+  /// every unread DM and the mentions outside spaces, in the list layout everywhere; Activity the
+  /// mentions and the requests. Meetings has no mark. No totals yet: only the requests.
+  func mark(_ maybeTotals: AttentionTotals?, isList: Bool, joinRequests: Int) -> (count: Int, hasNew: Bool) {
+    guard let totals = maybeTotals else { return (shown(isList: isList) == .activity ? joinRequests : 0, false) }
     switch shown(isList: isList) {
-    case .chats where isList: return (max(direct.mentions + channels.mentions, direct.unread), channels.unread > 0)
-    case .chats: return (max(direct.mentions, direct.unread), false)
-    case .channels: return (channels.mentions, channels.unread > 0)
+    case .chats where isList: return (Int(totals.everywhere), totals.quiet > 0)
+    case .chats: return (Int(totals.chats), false)
+    case .channels: return (Int(totals.spaceMentions), totals.quiet > 0)
     case .meetings, .calendar: return (0, false)
-    case .activity: return (direct.mentions + channels.mentions + joinRequests, false)
+    case .activity: return (Int(totals.mentions) + joinRequests, false)
     }
   }
 }
@@ -334,8 +334,12 @@ func homeSections(
 /// The Activity tab: every conversation with a mention, or unread and not muted, mentions first,
 /// then the most recent. Same as Android.
 func activityConversations(_ conversations: [ConversationItem], lastActivity: [String: Date] = [:]) -> [ConversationItem] {
+  unreadOrder(conversations.filter { HomeFilter.unread.matches($0) }, lastActivity: lastActivity)
+}
+
+/// Unread conversations as Activity and the widget order them: mentions, then the newest message.
+func unreadOrder(_ conversations: [ConversationItem], lastActivity: [String: Date] = [:]) -> [ConversationItem] {
   conversations
-    .filter { HomeFilter.unread.matches($0) }
     .sorted { lhs, rhs in
       if lhs.mentionCount != rhs.mentionCount { return lhs.mentionCount > rhs.mentionCount }
       let left = lastActivity[lhs.id] ?? .distantPast
@@ -530,22 +534,3 @@ func withEmptySpaces(_ sections: [ConversationSection], spaces: [HomeSpace]) -> 
   return head + merged + tail
 }
 
-/// What a tab shows next to its name: mentions everywhere; unread messages count in DMs (they are
-/// addressed to the user), in channels only as "something new". Muted conversations count only
-/// mentions.
-struct TabBadge: Equatable {
-  let mentions: Int
-  let unread: Int
-
-  init(mentions: Int, unread: Int) {
-    self.mentions = mentions
-    self.unread = unread
-  }
-
-  init(_ conversations: [ConversationItem]) {
-    // An archived channel has no list row to clear it from.
-    let listed = conversations.filter { !$0.isArchived }
-    mentions = listed.reduce(0) { $0 + Int($1.mentionCount) }
-    unread = listed.filter { !$0.isMuted }.reduce(0) { $0 + Int($1.unreadCount) }
-  }
-}

@@ -37,6 +37,10 @@ pub struct SyncedAppSettings {
   pub font: String,
   /// The favorites in the order the person chose (#2057): conversation IDs, as on desktop and web.
   pub favorite_order: Vec<String>,
+  /// "Count muted conversations" (docs/unread-model.md §7.8): the badge counts a muted
+  /// conversation like any other. Defaulted, so settings the apps build without it stay as they were.
+  #[uniffi(default = false)]
+  pub counts_muted_conversations: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -171,6 +175,7 @@ impl From<SyncedAppSettings> for MobileSettings {
         .iter()
         .filter_map(|id| id.parse().ok())
         .collect(),
+      counts_muted_conversations: app.counts_muted_conversations,
     }
   }
 }
@@ -209,6 +214,7 @@ impl From<MobileSettings> for SyncedAppSettings {
       color_theme: settings.color_theme.to_string(),
       font: settings.font.to_string(),
       favorite_order: settings.favorite_order.iter().map(ToString::to_string).collect(),
+      counts_muted_conversations: settings.counts_muted_conversations,
     }
   }
 }

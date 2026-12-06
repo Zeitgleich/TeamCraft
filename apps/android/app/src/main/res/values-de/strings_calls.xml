@@ -66,6 +66,9 @@
   <string name="mention_title">Erwähnungen auf diesem Gerät</string>
   <string name="mention_first_name">Mein Vorname zählt als Erwähnung</string>
   <string name="mention_channel">Bei @channel, @here und @all benachrichtigen</string>
+  <string name="badge_title">Badge</string>
+  <string name="badge_count_muted">Stummgeschaltete Unterhaltungen mitzählen</string>
+  <string name="badge_count_muted_hint">Aus: Stummgeschaltete Unterhaltungen zählen nur mit ihren Erwähnungen im App-Badge und in den Summen.</string>
   <string name="mention_keywords">Stichwörter</string>
   <string name="mention_keywords_hint">Durch Kommas getrennt. Nachrichten mit diesen Wörtern zählen als Erwähnung, wenn sie dieses Telefon erreichen.</string>
   <string name="mention_confirm_over">@channel ab so vielen Mitgliedern bestätigen</string>
