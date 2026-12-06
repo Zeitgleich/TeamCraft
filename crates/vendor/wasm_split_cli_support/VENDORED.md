@@ -43,7 +43,7 @@ crates/vendor/wasm_split_cli_support` shows every change since.
 
 ## Upstream
 
-Change 3: proposed upstream as an issue with a minimal repro (link in the PR that added it). Upstream
+Change 3: an issue with a minimal repro is drafted for upstream (the PR that added it says where); link it here once filed. Upstream
 could also tell such exports apart itself (no wasm-bindgen export, not a split export), but only the
 caller knows that no host code calls them, hence an option.
 
