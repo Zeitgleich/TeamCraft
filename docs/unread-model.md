@@ -518,8 +518,18 @@ read the summary where it holds for the user's rules and read position without a
 otherwise count from the index (`UnreadRules::unread_tally`); they never run `entry_tally`. A mark
 is always counted (one range count from the mark). The sealed store keeps `entry_tally.rs`, the
 kept tallies, `UnreadScan`, the count ahead and `live_unread` until **S8 deletes them with it**;
-`LaneStore` now forwards the row-flag and summary calls, so the phones' lanes use them too. Step
-5b (#2610, one write group per gateway event) follows on its own.
+`LaneStore` now forwards the row-flag and summary calls, so the phones' lanes use them too.
+
+Step 5b as built (#2610): a received message is one group of writes, its unread note
+(`read_state::note_new_message`), the message with its flags and the summary, the content head
+and the gateway cursor (`Client::receive_live_messages`); the received messages waiting on the
+connection right behind it share the group (`client::batch_ready`, up to 64 frames; the group ends
+after 50 ms, or after 16 ms when a read waits at the store, or at the resume replay's last event so
+its resync comes before what was sent live). A crash leaves all or nothing of each group, cursor
+included, so the resumed session sends the events again and nothing is counted twice. Per received
+message on SQLCipher: 5 commits and 62 KiB of log before, 1 commit and 46 KiB live, 0.03 commits
+and 2.4 KiB in a burst (performance.md). Step 6 deletes the unread note from
+`Client::receive_live_message`, where it is the first write.
 
 Order: 1 first (numbers before and after), then 2, 3a. Steps 3b–5 build on SQL columns and need
 store PR S1 (§9); the phones get them with S3 (iOS S4), the web with S6, and until then those
@@ -527,8 +537,8 @@ platforms keep the derived counts (a short, deliberate window: §9, "Risks"). 6 
 parallel after 5, 8 after 7, 9–11 after 5. Steps 3b and 5 are the big ones; step 5 removes most of
 the code (about 2,700 lines of `entry_tally.rs` and the count parts of `ui_backend.rs`).
 
-Merged: steps 1 (#2605), 2 (#2606), 3a (#2616), 3b (#2620), 4 (#2622), S1 (#2614), S2 (#2619).
-Running: step 5.
+Merged: steps 1 (#2605), 2 (#2606), 3a (#2616), 3b (#2620), 4 (#2622), 5a (#2630), S1 (#2614),
+S2 (#2619). Running: steps 5b, 7.
 
 Docs updated per step: notifications.md ("Unread and mention counts", "Where the counts show"),
 performance.md ("Clients"), robustness-audit.md, e2ee.md only if the server learns more (it does

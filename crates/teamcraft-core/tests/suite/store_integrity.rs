@@ -120,6 +120,70 @@ mod kill_points {
     panic!("processing never finished within {MAX_KILL_POINTS} writes");
   }
 
+  /// Issue #2610: each received message is one group of writes with its unread note and the
+  /// session's cursor. A crash on any write of a burst leaves every message with its count and the
+  /// cursor past it, or none of them; the resumed session's replay then stores each message once.
+  #[tokio::test]
+  async fn a_crash_on_any_write_of_received_messages_keeps_count_and_cursor_with_them() {
+    for kill_point in 0..MAX_KILL_POINTS {
+      let server = FakeServer::new();
+      let mut alice = Peer::enroll(&server, "Alice").await;
+      let (mut bob, mut bob_gateway, store) = enroll_on_kill_point_store(&server, "Bob").await;
+      let channel = alice
+        .client
+        .create_channel(alice.space().await, "general")
+        .await
+        .unwrap();
+      alice.client.add_member(channel, bob.user_id()).await.unwrap();
+      pump_until_quiet(&mut bob, &mut bob_gateway, &mut alice).await;
+      let before = Received::of(&store.durable(), channel);
+
+      // Three messages wait on Bob's connection; his device applies them and dies on one write.
+      for n in 0..BURST {
+        alice
+          .client
+          .send_text(channel, None, &format!("burst {n}"))
+          .await
+          .unwrap();
+      }
+      store.crash_after(kill_point);
+      let processed = bob.pump(&mut bob_gateway).await;
+      let has_crashed = store.has_crashed();
+      if !has_crashed {
+        processed.unwrap();
+      }
+
+      let after = Received::of(&store.durable(), channel);
+      let stored = after.messages - before.messages;
+      assert_eq!(
+        after.unread - before.unread,
+        stored,
+        "kill point {kill_point}: the unread count left its messages"
+      );
+      assert_eq!(
+        after.last_seq - before.last_seq,
+        stored,
+        "kill point {kill_point}: the cursor left its messages"
+      );
+      let mut reopened = reopen(&bob, store.durable());
+      let (mut gateway, _) = reopened.connect_gateway().await.unwrap();
+      pump_until_quiet(&mut reopened, &mut gateway, &mut alice).await;
+      for n in 0..BURST {
+        let text = format!("burst {n}");
+        let copies = texts(&store.durable(), channel)
+          .iter()
+          .filter(|stored| **stored == text)
+          .count();
+        assert_eq!(copies, 1, "kill point {kill_point}: {text} stored {copies} times");
+      }
+      if !has_crashed {
+        assert_eq!(stored, BURST);
+        return;
+      }
+    }
+    panic!("processing never finished within {MAX_KILL_POINTS} writes");
+  }
+
   /// Issue #811: a crash on any write while a member's device processes an admin's addition
   /// leaves exactly one "joined as a workspace admin" line once the commit is processed again.
   #[tokio::test]
@@ -543,6 +607,39 @@ async fn concurrent_edits_from_two_devices_converge() {
       peer.name,
       stored.content
     );
+  }
+}
+
+/// Messages of a burst ([`kill_points::a_crash_on_any_write_of_received_messages_keeps_count_and_cursor_with_them`]).
+const BURST: u64 = 3;
+
+/// What reached the disk of a conversation's received messages: how many are stored, the unread
+/// count noted for them, and the gateway session's cursor.
+struct Received {
+  messages: u64,
+  unread: u64,
+  last_seq: u64,
+}
+
+impl Received {
+  fn of(store: &MemoryStore, conversation: ConversationId) -> Self {
+    let unread = teamcraft_core::read_state::unread(store)
+      .unwrap()
+      .and_then(|unread| {
+        unread
+          .conversations
+          .into_iter()
+          .find(|entry| entry.conversation_id == conversation)
+      })
+      .map_or(0, |entry| u64::from(entry.unread_count));
+    Self {
+      messages: texts(store, conversation).len() as u64,
+      unread,
+      last_seq: records::load_sync_state(store)
+        .unwrap()
+        .maybe_gateway_session
+        .map_or(0, |session| session.last_seq),
+    }
   }
 }
 

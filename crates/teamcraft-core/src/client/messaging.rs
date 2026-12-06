@@ -744,7 +744,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   /// Whether a group of received messages begun at `began_ms` ends after the message at hand: for a
   /// read waiting at the store, once the group had a turn long enough for the page to make progress
   /// and short enough for the read not to notice; or when the client's turn at the UI's thread is up.
-  fn is_group_turn_over(&self, began_ms: i64) -> bool {
+  pub(super) fn is_group_turn_over(&self, began_ms: i64) -> bool {
     let has_had_its_turn = self.now_ms().saturating_sub(began_ms) >= GROUP_TURN_MS;
     (has_had_its_turn && self.store.is_awaited()) || self.is_thread_turn_over()
   }

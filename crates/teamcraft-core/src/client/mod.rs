@@ -208,7 +208,7 @@ pub use first_sync::{FirstSyncProgress, FirstSyncStage, HistoryBackfill, first_s
 pub(crate) use gateway::send_within;
 pub use gateway::{
   DEFAULT_HANDSHAKE_TIMEOUT, GATEWAY_SEND_TIMEOUT, GatewayOutcome, GatewayStart, GatewayTiming, HeldFrames,
-  HeldLimits, HoldFrames, KeptAlive, keep_alive,
+  HeldLimits, HoldFrames, KeptAlive, MAX_BATCHED_FRAMES, batch_ready, is_received_message, keep_alive,
 };
 pub use group_health::{
   RemovalStatus, all_group_leftovers, group_leftovers, is_queue_refused, pending_removals,

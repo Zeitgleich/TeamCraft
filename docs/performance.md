@@ -3498,6 +3498,27 @@ which main's run spends elsewhere (its spread is wide). The database is about 6 
 build because main's fixture wrote rows without flags; the summary columns add a few bytes per
 conversation.
 
+#### One group of writes per received message (issue #2610, step 5b)
+
+A received message used to be five commits: the unread note, the message (two), the content head
+and the gateway cursor, each appending the pages it touched to the log and handing the store's
+write lock to the read lanes. Now the message, everything it changes (its row flags and the
+conversation's summary among them) and the cursor are one group of writes, and the received
+messages waiting on the connection right behind it share a group, up to 64 frames and 50 ms
+(`client::gateway::MAX_BATCHED_FRAMES`, `MAX_RECEIVED_GROUP_MS`; a read waiting at the store ends
+it after 16 ms). `tests/suite/received_writes.rs` (SQLCipher, the apps' tracked store with its
+message cache, unread rules handed over; 40 messages each way), the store's write-ahead log
+counted from its hook (`SqlCipherStore::log_volume`, a frame being a 4 KiB page and 24 bytes):
+
+| Received                          | Before: commits | Log      | After: commits | Log      |
+|-----------------------------------|-----------------|----------|----------------|----------|
+| Live, one at a time, per message  | 5.00            | 61.7 KiB | 1.00           | 45.6 KiB |
+| Burst (40 waiting), per message   | 5.00            | 62.3 KiB | 0.03           | 2.4 KiB  |
+
+What is left of a live message is the pages one commit touches: the message's row and its
+indexes, the summary's row and the records it updates (the server's unread counts, the sync state,
+the content head), each a whole page in the log.
+
 ### Read connections and a lane for the open chat (issues #1476, #1583)
 
 Each read thread reads through a SQLite connection of its own; the open chat's reads (`query`,
