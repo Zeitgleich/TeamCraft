@@ -1279,6 +1279,14 @@ pub trait LocalStore {
   ) -> Result<Option<MessageOrder>, StoreError> {
     row_flags::decoded_first_unread(self, conversation, start, classifier)
   }
+  /// Whether flags or summaries the store holds were decided under other rules than `revision`,
+  /// so [`Self::set_row_classifier`] with it would write (forget them). A read: a process that
+  /// must not write when it opens hands the store the rules only when this is false. The default
+  /// (no flags) says so.
+  fn row_rules_differ(&self, revision: RulesRevision) -> Result<bool, StoreError> {
+    let _ = revision;
+    Ok(true)
+  }
   /// Whether the store keeps each conversation's [`UnreadSummary`] in the write group of the rows
   /// and the read position that change it (docs/unread-model.md §4.4): the one switch between
   /// reading the summary and counting rows on read (`crate::entry_tally`, the sealed store's path
@@ -1960,6 +1968,10 @@ macro_rules! forward_local_store {
         classifier: &dyn RowClassifier,
       ) -> Result<Option<MessageOrder>, StoreError> {
         (**self).first_unread(conversation, start, classifier)
+      }
+
+      fn row_rules_differ(&self, revision: RulesRevision) -> Result<bool, StoreError> {
+        (**self).row_rules_differ(revision)
       }
 
       fn keeps_summary(&self) -> bool {

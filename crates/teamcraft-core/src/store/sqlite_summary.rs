@@ -256,6 +256,23 @@ pub(super) fn forget_other_rules(
     .execute(params![revision.get()])
 }
 
+/// Whether a conversation's flags or summary are decided under other rules than `revision`: then
+/// handing the store `revision` forgets them, which is a write.
+pub(super) fn decided_under_other_rules(
+  connection: &Connection,
+  revision: RulesRevision,
+) -> rusqlite::Result<bool> {
+  let other_feeds = connection
+    .prepare_cached("SELECT 1 FROM classified_feeds WHERE revision != ?1 LIMIT 1")?
+    .exists(params![revision.get()])?;
+  if other_feeds {
+    return Ok(true);
+  }
+  connection
+    .prepare_cached("SELECT 1 FROM conversation_summary WHERE counted_by NOT IN (0, ?1) LIMIT 1")?
+    .exists(params![revision.get()])
+}
+
 /// The rows the feed shows changed beside the messages written (the import's additions): the
 /// newest activity of `maybe_conversation` (`None`: of all) is looked up again.
 pub(super) fn forget_activity(
@@ -440,20 +457,26 @@ fn read_row(connection: &Connection, conversation: ConversationId) -> rusqlite::
       let maybe_first_client: Option<Vec<u8>> = row.get(5)?;
       let maybe_activity: Option<i64> = row.get(6)?;
       let is_activity_known: bool = row.get(7)?;
+      let maybe_first = match maybe_first_value.zip(maybe_first_client) {
+        Some((value, client)) => match <[u8; 16]>::try_from(client) {
+          Ok(client_message_id) => Some(Some(MessageOrder {
+            group: 0,
+            value,
+            client_message_id,
+          })),
+          // A first row that doesn't read: the counts don't hold, the job decides them again.
+          Err(_) => None,
+        },
+        None => Some(None),
+      };
       Ok(SummaryRow {
-        counted_by: row.get(0)?,
+        counted_by: if maybe_first.is_some() { row.get(0)? } else { 0 },
         counted_from: row.get(1)?,
         tally: UnreadTally {
           rows: usize::try_from(row.get::<_, i64>(2)?).unwrap_or(0),
           mentions: usize::try_from(row.get::<_, i64>(3)?).unwrap_or(0),
         },
-        maybe_first: maybe_first_value
-          .zip(maybe_first_client)
-          .map(|(value, client)| MessageOrder {
-            group: 0,
-            value,
-            client_message_id: client.try_into().unwrap_or([0; 16]),
-          }),
+        maybe_first: maybe_first.flatten(),
         activity: match (is_activity_known, maybe_activity) {
           (false, _) => KeptActivity::Unknown,
           (true, None) => KeptActivity::None,

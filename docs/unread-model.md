@@ -502,9 +502,14 @@ Step 5 as built (5a): the summary is columns of S1's `conversation_summary` (lay
 `counted_by`, the rules revision, 0 for "not decided", and `counted_from`, the read position's
 start). SQLCipher keeps them in the transaction of every message write (from what the row was and
 is, O(1); the first unread row sought again by one index seek when the write took it), of every
-read-state write (`put` of `ReadStates` counts the range again from `messages_counting`, decoding
-only rows the flags don't cover yet) and of a wipe; a conversation's first message decides its
-summary at once. New rules, a write without rules and an update leave summaries undecided; the
+read-state write (`put` of `ReadStates` counts the range from the new start again from
+`messages_counting`, decoding only rows the flags don't cover yet: O(rows still unread) from the
+covering index rather than §4.4's "subtract the rows passed", which needs no second code path for
+the same answer) and of a wipe; a conversation's first message decides its
+summary at once. A process that must not write when it opens (the iOS notification extension)
+gets the rules in memory when the store holds nothing decided under others
+(`row_flags::install_without_writing`), so its rows keep the summaries decided. New rules, a write
+without rules and an update leave summaries undecided; the
 row-flags job decides them after the flags and the import's rows (`LocalStore::rebuild_summary`,
 same 40 ms slices). The newest activity is unknown after a write took the newest row (or the
 import's decision changed which rows show) until the job looks again. Readers use one switch,

@@ -92,6 +92,32 @@ pub fn install(store: &impl LocalStore) {
   }
 }
 
+/// [`install`] for a process that must not write when it opens (the iOS notification extension,
+/// #1198): the store gets the rules in memory only when it holds nothing decided under other
+/// rules, so handing them writes nothing; then the rows this process writes carry flags and the
+/// summaries stay decided. Otherwise nothing, as before: its writes leave the counts to the app's
+/// job. The import account is the app's to tell.
+pub fn install_without_writing(store: &impl LocalStore) {
+  if !store.keeps_row_flags() {
+    return;
+  }
+  let Some(rules) = UnreadRules::from_store(store) else {
+    return;
+  };
+  if let Err(error) = hand_over_if_current(store, Arc::new(rules)) {
+    tracing::warn!(%error, "unread row rules not handed to the store");
+  }
+}
+
+/// Hands `rules` to the store if that writes nothing; whether it did.
+fn hand_over_if_current(store: &impl LocalStore, rules: Arc<UnreadRules>) -> Result<bool, CoreError> {
+  if store.row_rules_differ(rules.revision())? {
+    return Ok(false);
+  }
+  store.set_row_classifier(rules)?;
+  Ok(true)
+}
+
 impl UnreadRules {
   pub fn new(mention: MentionRule, maybe_importer: Option<UserId>) -> Self {
     // A hash of a fixed algorithm over a fixed encoding: the same revision in every build, so a
@@ -494,6 +520,52 @@ mod tests {
       }
       drop(store);
       std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    /// A process that must not write when it opens (the iOS notification extension) gets the rules
+    /// the app handed the store, without a write, and its rows keep the summary decided; rules the
+    /// store doesn't hold yet are left to the app.
+    #[test]
+    fn a_process_that_must_not_write_keeps_the_summary_decided() {
+      let directory = std::env::temp_dir().join(format!(
+        "teamcraft-summary-{}",
+        rand_core::RngCore::next_u64(&mut OsRng)
+      ));
+      std::fs::create_dir_all(&directory).unwrap();
+      let path = directory.join("store.db");
+      let key = SymmetricKey::generate(&mut OsRng);
+      let conversation: ConversationId = id(10);
+      {
+        let app = SqlCipherStore::open(&path, &StaticKeySource::new(key.duplicate())).unwrap();
+        app.set_row_classifier(Arc::new(rules())).unwrap();
+        app.upsert_message(&text(1, PEER, "hello")).unwrap();
+      }
+      let extension = SqlCipherStore::open(&path, &StaticKeySource::new(key)).unwrap();
+      let other = Arc::new(UnreadRules::new(
+        rule_with(&["release".to_owned()]),
+        Some(id(IMPORTER)),
+      ));
+      let before = extension.last_commit();
+      assert!(
+        !hand_over_if_current(&extension, other).unwrap(),
+        "other rules would write"
+      );
+      assert!(hand_over_if_current(&extension, Arc::new(rules())).unwrap());
+      assert_eq!(extension.last_commit(), before, "handed over without a write");
+      extension.upsert_message(&text(2, PEER, "the deploy")).unwrap();
+      assert_eq!(
+        tally(&extension, conversation),
+        UnreadTally { rows: 2, mentions: 1 }
+      );
+      drop(extension);
+      std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    /// A rules hash of 0 is no revision: the store keeps 0 for "not decided".
+    #[test]
+    fn no_rules_are_revision_zero() {
+      assert_eq!(RulesRevision::from_hash(0).get(), 1);
+      assert_eq!(RulesRevision::from_hash(1).get(), 1);
     }
 
     fn tally(store: &SqlCipherStore, conversation: ConversationId) -> UnreadTally {

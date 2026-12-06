@@ -908,8 +908,11 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     }
     // The unread counts' rules go to the store before the catch-up writes anything, so its rows
     // carry flags (docs/unread-model.md §4.3); not in a process that must not write when it opens.
+    // That process gets them only where handing them over writes nothing.
     #[cfg(feature = "ui")]
-    if !settings.leaves_mls_upkeep_to_app {
+    if settings.leaves_mls_upkeep_to_app {
+      crate::row_flags::install_without_writing(&store);
+    } else {
       crate::row_flags::install(&store);
     }
     let sync = records::load_sync_state(&store)?;

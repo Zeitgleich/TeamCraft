@@ -35,8 +35,9 @@ use super::message_cache::MessageCache;
 use super::view_revisions::{ViewRevisions, ViewScope, view_scope};
 use super::{
   Attached, AttachedRange, AttachmentRef, ClassifySlice, FeedSide, FeedVersion, LocalStore, MessageContent,
-  MessageEdge, MessageFilter, MessageOrder, MessageSlot, ReadThrough, RowClassifier, StoreError,
-  StoredMessage, Table, UnreadStart, UnreadSummary, UnreadTally, UserLink, WordProbe, WriteTally, Written,
+  MessageEdge, MessageFilter, MessageOrder, MessageSlot, ReadThrough, RowClassifier, RulesRevision,
+  StoreError, StoredMessage, Table, UnreadStart, UnreadSummary, UnreadTally, UserLink, WordProbe, WriteTally,
+  Written,
 };
 use crate::records::draft_reply_key;
 
@@ -981,6 +982,10 @@ impl<S: LocalStore> LocalStore for TrackedStore<S> {
     classifier: &dyn RowClassifier,
   ) -> Result<Option<MessageOrder>, StoreError> {
     self.inner.first_unread(conversation, start, classifier)
+  }
+
+  fn row_rules_differ(&self, revision: RulesRevision) -> Result<bool, StoreError> {
+    self.inner.row_rules_differ(revision)
   }
 
   fn keeps_summary(&self) -> bool {

@@ -14,8 +14,8 @@ use teamcraft_proto::{ClientMessageId, ConversationId, MessageId, ThreadId, User
 
 use super::{
   Attached, AttachedRange, ClassifySlice, FeedSide, FeedVersion, LocalStore, MessageEdge, MessageFilter,
-  MessageOrder, MessageSlot, ReadThrough, RowClassifier, StoreError, StoredMessage, Table, UnreadStart,
-  UnreadSummary, UnreadTally, UserLink, WordProbe, WriteTally, Written,
+  MessageOrder, MessageSlot, ReadThrough, RowClassifier, RulesRevision, StoreError, StoredMessage, Table,
+  UnreadStart, UnreadSummary, UnreadTally, UserLink, WordProbe, WriteTally, Written,
 };
 use crate::push_preview::ShownMessage;
 
@@ -329,6 +329,11 @@ impl<S: LaneConnection> LocalStore for LaneStore<S> {
     classifier: &dyn RowClassifier,
   ) -> Result<Option<MessageOrder>, StoreError> {
     self.reading().first_unread(conversation, start, classifier)
+  }
+
+  /// The writer's: it is the one that would write.
+  fn row_rules_differ(&self, revision: RulesRevision) -> Result<bool, StoreError> {
+    self.writer.row_rules_differ(revision)
   }
 
   fn keeps_summary(&self) -> bool {

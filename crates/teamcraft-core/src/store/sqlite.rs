@@ -37,7 +37,8 @@ use super::sqlite_wipe::wipe_free_pages;
 use super::{
   Attached, AttachedRange, ClassifySlice, CommitStamp, DatabaseKeySource, FeedChange, FeedSide, FeedVersion,
   LocalStore, MessageEdge, MessageFilter, MessageOrder, MessageSlot, ReadThrough, RowClassifier, RowFlags,
-  StoreError, StoredMessage, Table, UnreadStart, UnreadSummary, UnreadTally, UserLink, WriteTally,
+  RulesRevision, StoreError, StoredMessage, Table, UnreadStart, UnreadSummary, UnreadTally, UserLink,
+  WriteTally,
 };
 use crate::imported::{ImportAdditions, ImportRole};
 use crate::read_position::ReadState;
@@ -1554,8 +1555,10 @@ impl LocalStore for SqlCipherStore {
     let is_same = self
       .classifier()
       .is_some_and(|current| current.revision() == revision);
-    // A connection that only reads keeps the rules for its counts and writes nothing.
-    if !is_same && !self.is_reader {
+    // A connection that only reads keeps the rules for its counts and writes nothing; nor does a
+    // store all of whose decisions are under these rules (a process that must not write when it
+    // opens, #1198, can be handed them).
+    if !is_same && !self.is_reader && self.row_rules_differ(revision)? {
       self.write(|connection| {
         summary::forget_other_rules(connection, revision)?;
         connection.execute(
@@ -1569,6 +1572,11 @@ impl LocalStore for SqlCipherStore {
       .write()
       .unwrap_or_else(PoisonError::into_inner) = Some(classifier);
     Ok(())
+  }
+
+  /// Two lookups, no write: a decided feed or a decided summary under another revision.
+  fn row_rules_differ(&self, revision: RulesRevision) -> Result<bool, StoreError> {
+    summary::decided_under_other_rules(&self.lock().connection, revision).map_err(database_error)
   }
 
   /// The newest conversation with feed rows and no decided flags; those without feed rows have no
@@ -4096,6 +4104,81 @@ mod tests {
 
     /// How the app wires them (`teamcraft-ffi` `LaneOpener`): the engine's tracked store on the
     /// writer, a read lane sharing its notes on a reader.
+    /// The phones open the store as lanes (`TrackedStore` over `LaneStore`, a reader beside the
+    /// writer). Every row-flag and summary call reaches the store through them: a call left to the
+    /// trait's default answers "no flags" and the counts silently decode (step 3b did, until step
+    /// 5). Each call here is checked against what the default would answer.
+    #[test]
+    fn the_lanes_reach_the_row_flags_and_the_summary() {
+      let lanes = Lanes::open();
+      let lane = TrackedStore::new(LaneStore::reader(Arc::clone(&lanes.writer), lanes.reader()));
+      let conversation = id(7);
+      assert!(lane.keeps_row_flags(), "default: false");
+      assert!(lane.keeps_summary(), "default: false");
+      // Written before the rules: nothing decided.
+      lane
+        .upsert_message(&message(conversation, 1, Some(10), None, 1))
+        .unwrap();
+      let rules = super::row_flags::keyword("deploy", 1);
+      assert!(!lane.row_rules_differ(rules.revision()).unwrap(), "default: true");
+      lane.set_row_classifier(rules.clone()).unwrap();
+      assert_eq!(
+        lane.next_unclassified().unwrap(),
+        Some(conversation),
+        "default: none"
+      );
+      assert_eq!(
+        lane
+          .classify_rows(conversation, UnreadStart::Everything, None, 10)
+          .unwrap(),
+        ClassifySlice::Done
+      );
+      assert_eq!(lane.next_unclassified().unwrap(), None);
+      assert_eq!(
+        lane.next_unsummarized().unwrap(),
+        Some(conversation),
+        "default: none"
+      );
+      lane.rebuild_summary(conversation).unwrap();
+      assert_eq!(lane.next_unsummarized().unwrap(), None);
+      // Written under the rules through the lane: flagged, and the summary follows.
+      let row = message(conversation, 2, Some(11), None, 2);
+      lane.upsert_message(&row).unwrap();
+      assert_eq!(
+        lanes.writer.flags_of(conversation, row.client_message_id).1,
+        rules.revision().get()
+      );
+      let summary = lane.unread_summary(conversation).unwrap().expect("default: none");
+      let counted = summary.maybe_counted.expect("decided");
+      assert!(counted.holds(rules.revision(), UnreadStart::Everything));
+      assert_eq!(counted.tally.rows, 2);
+      assert_eq!(
+        counted.maybe_first,
+        Some(message(conversation, 1, Some(10), None, 1).order())
+      );
+      let before = crate::store::decoded_rows();
+      assert_eq!(
+        lane
+          .unread_tally(conversation, UnreadStart::Everything, rules.as_ref())
+          .unwrap()
+          .rows,
+        2
+      );
+      assert_eq!(
+        lane
+          .first_unread(conversation, UnreadStart::Everything, rules.as_ref())
+          .unwrap(),
+        counted.maybe_first
+      );
+      assert_eq!(
+        crate::store::decoded_rows() - before,
+        0,
+        "from the index: the default decodes"
+      );
+      drop(lane);
+      lanes.finish();
+    }
+
     #[test]
     fn a_read_lane_sees_what_the_engine_committed() {
       let lanes = Lanes::open();
@@ -4448,7 +4531,7 @@ mod tests {
     use crate::store::{MessageContent, RulesRevision, decoded_rows};
 
     /// A text counts; it mentions the user when it holds the keyword.
-    struct Keyword {
+    pub(super) struct Keyword {
       word: &'static str,
       revision: i64,
     }
@@ -4764,7 +4847,7 @@ mod tests {
       }
     }
 
-    fn keyword(word: &'static str, revision: i64) -> Arc<Keyword> {
+    pub(super) fn keyword(word: &'static str, revision: i64) -> Arc<Keyword> {
       Arc::new(Keyword { word, revision })
     }
 
