@@ -30,8 +30,9 @@ use std::time::{Duration, Instant};
 use teamcraft_core::row_flags::UnreadRules;
 use teamcraft_core::store::{
   FeedSide, LocalStore, MessageEdge, MessageFilter, MessageOrder, SealedSqliteStore, SqlCipherStore,
-  StoreError, decoded_rows, write_group,
+  StoreChanges, StoreError, decoded_rows, write_group,
 };
+use teamcraft_core::ui_snapshot::SnapshotCache;
 use teamcraft_proto::{ConversationId, MessageId};
 
 use crate::common::large_workspace::{FixtureStore, LargeWorkspace, Shape};
@@ -39,6 +40,9 @@ use crate::common::large_workspace::{FixtureStore, LargeWorkspace, Shape};
 /// Rows of the feed window the apps open a conversation with, and of a page the sync writes
 /// (`ClientSettings::history_page_size`).
 const PAGE_ROWS: usize = 50;
+/// Rows of a conversation's feed the apps' chat list previews read (`teamcraft-ffi`'s
+/// `PREVIEW_ROWS`).
+const PREVIEW_ROWS: usize = 8;
 /// Messages written by the write step, in pages of [`PAGE_ROWS`].
 const WRITTEN_MESSAGES: i64 = 1_000;
 
@@ -92,6 +96,30 @@ async fn bench<S: FixtureStore>(name: &str) {
     let started = Instant::now();
     let listed = backend.whole_list_pass().into_listed().len();
     assert_eq!(listed, workspace.conversations.len());
+    started.elapsed()
+  });
+
+  report.both("chat previews (newest 8 of every conversation)", runs, || {
+    let store = workspace.open();
+    let backend = workspace.backend(&store);
+    let started = Instant::now();
+    for conversation in &workspace.conversations {
+      assert!(
+        !backend
+          .feed_tail(*conversation, None, PREVIEW_ROWS)
+          .messages
+          .is_empty()
+      );
+    }
+    started.elapsed()
+  });
+
+  report.both("snapshot (desktop, web)", runs, || {
+    let store = workspace.open();
+    let backend = workspace.backend(&store);
+    let started = Instant::now();
+    let snapshot = SnapshotCache::new(1).snapshot(&backend, StoreChanges::default(), || None);
+    assert!(!snapshot.conversations.is_empty());
     started.elapsed()
   });
 

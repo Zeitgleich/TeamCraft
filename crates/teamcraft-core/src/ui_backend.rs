@@ -68,10 +68,11 @@ use crate::notify_rules::{MentionPreferences, load_mention_preferences, mention_
 use crate::people_names::shown_name;
 use crate::read_position::ReadState;
 use crate::records::{self, Draft};
+use crate::row_flags::UnreadRules;
 use crate::store::{
-  BookmarkItem, CallLine, CallLineState, ConversationEvent, FeedVersion, LocalStore, MessageContent,
-  MessageEdge, MessageFilter, MessageMeta, MessageOrder, MessageSlot, StoreError, StoredMessage, Table,
-  Unreadable, read_together, try_write_group, write_group,
+  BookmarkItem, CallLine, CallLineState, ConversationEvent, FeedVersion, KeptActivity, LocalStore,
+  MessageContent, MessageEdge, MessageFilter, MessageMeta, MessageOrder, MessageSlot, RowClassifier as _,
+  StoreError, StoredMessage, Table, Unreadable, read_together, try_write_group, write_group,
 };
 use crate::unread_rule::{MentionMemo, RowClass, RowRules, UnreadBoundary};
 
@@ -1511,6 +1512,9 @@ impl<S: LocalStore> CoreChatBackend<S> {
     need: EntryNeed,
   ) -> EntryCounts {
     let _step = crate::timing::step("entry_counts");
+    if self.store.keeps_summary() {
+      return self.kept_entry_counts(response, maybe_mark, maybe_me, preferences, need);
+    }
     let conversation = response.id;
     let result = self.with_entry_pass(
       response,
@@ -1578,6 +1582,50 @@ impl<S: LocalStore> CoreChatBackend<S> {
     })
   }
 
+  /// [`Self::entry_counts`] of a store that keeps each conversation's summary on write
+  /// ([`LocalStore::keeps_summary`], docs/unread-model.md §4.3): O(1) where it holds under the
+  /// user's rules and read position; else (a mark, rules or a summary the store's job hasn't
+  /// decided yet) counted from the counting rows' index, decoding only rows the flags don't cover
+  /// yet, with the same rules. Nothing is kept: the store keeps it.
+  fn kept_entry_counts(
+    &self,
+    response: &ConversationResponse,
+    maybe_mark: Option<MessageId>,
+    maybe_me: Option<&UserSummary>,
+    preferences: &MentionPreferences,
+    need: EntryNeed,
+  ) -> EntryCounts {
+    let conversation = response.id;
+    let rules = UnreadRules::new(mention_rule(self.me, maybe_me, preferences), self.importer());
+    let boundary = UnreadBoundary::new(maybe_mark, self.read_state(conversation).effective());
+    let summary = self
+      .read(self.store.unread_summary(conversation).map_err(CoreError::from))
+      .unwrap_or_default();
+    let maybe_kept = summary
+      .maybe_counted
+      .filter(|counted| maybe_mark.is_none() && counted.holds(rules.revision(), boundary.start()));
+    let tally = match maybe_kept {
+      Some(counted) => counted.tally,
+      None => self.read(rules.unread_tally(&self.store, conversation, boundary)),
+    };
+    let mut counts = EntryCounts {
+      unread: UnreadCounts {
+        messages: u32::try_from(tally.rows).unwrap_or(u32::MAX),
+        mentions: u32::try_from(tally.mentions).unwrap_or(u32::MAX),
+      },
+      ..EntryCounts::default()
+    };
+    if need == EntryNeed::Everything {
+      counts.messages = self.message_count(conversation);
+      counts.maybe_last_activity = match summary.activity {
+        KeptActivity::At(at) => Some(at),
+        KeptActivity::None => None,
+        KeptActivity::Unknown => self.last_activity(conversation),
+      };
+    }
+    counts
+  }
+
   /// Reads the next few rows of `response`'s unread counts where [`Self::entry_counts`] would read
   /// hundreds or thousands of them in one go ([`EntryNeed::Unread`], issue #2477): older history
   /// came into a busy channel, and its kept tally no longer holds. True once the counts read few
@@ -1591,6 +1639,10 @@ impl<S: LocalStore> CoreChatBackend<S> {
     maybe_me: Option<&UserSummary>,
     preferences: &MentionPreferences,
   ) -> bool {
+    // A store that keeps the summary counts no rows to step through.
+    if self.store.keeps_summary() {
+      return true;
+    }
     let conversation = response.id;
     let maybe_stepped = self.unread_scans.borrow_mut().remove(&conversation);
     let mut stepped = match maybe_stepped {
@@ -1781,7 +1833,7 @@ impl<S: LocalStore> CoreChatBackend<S> {
     maybe_me: Option<&UserSummary>,
     preferences: &MentionPreferences,
   ) -> Option<EntryTally> {
-    if self.entry_need != EntryNeed::Everything {
+    if self.entry_need != EntryNeed::Everything || self.store.keeps_summary() {
       return None;
     }
     self.with_entry_pass(response, maybe_mark, maybe_me, preferences, |_, maybe_inputs| {
@@ -2192,6 +2244,9 @@ impl<S: LocalStore> CoreChatBackend<S> {
     let maybe_mark = self
       .read(crate::client::stored_account_data(&self.store))
       .unread_mark(response.id);
+    if self.store.keeps_summary() {
+      return self.kept_first_unread(response.id, maybe_mark);
+    }
     let is_unread = self.unread_check(response, maybe_mark);
     if !self.store.indexes_feed() {
       return self
@@ -2208,6 +2263,32 @@ impl<S: LocalStore> CoreChatBackend<S> {
         &is_unread,
       )
       .map_err(CoreError::from),
+    )
+  }
+
+  /// [`Self::first_unread_message`] of a store that keeps the summary: its first unread row where
+  /// it holds, else one seek in the counting rows' index (the marked row when it is the user's own).
+  fn kept_first_unread(
+    &self,
+    conversation: ConversationId,
+    maybe_mark: Option<MessageId>,
+  ) -> Option<StoredMessage> {
+    let rules = UnreadRules::new(self.mention_rule(), self.importer());
+    let boundary = UnreadBoundary::new(maybe_mark, self.read_state(conversation).effective());
+    let maybe_kept = self
+      .read(self.store.unread_summary(conversation).map_err(CoreError::from))
+      .and_then(|summary| summary.maybe_counted)
+      .filter(|counted| maybe_mark.is_none() && counted.holds(rules.revision(), boundary.start()));
+    let maybe_order = match maybe_kept {
+      Some(counted) => counted.maybe_first,
+      None => self.read(rules.first_unread(&self.store, conversation, boundary)),
+    };
+    let order = maybe_order?;
+    self.read(
+      self
+        .store
+        .message(conversation, ClientMessageId::from_bytes(order.client_message_id))
+        .map_err(CoreError::from),
     )
   }
 

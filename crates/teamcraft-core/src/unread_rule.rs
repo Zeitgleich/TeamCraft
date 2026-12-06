@@ -194,7 +194,7 @@ pub(crate) mod tests {
   };
 
   pub(crate) const ME: i64 = 1;
-  const PEER: i64 = 2;
+  pub(crate) const PEER: i64 = 2;
   pub(crate) const IMPORTER: i64 = 9;
 
   /// docs/unread-model.md §4.2: one row of every kind, and what it is to the counts.
@@ -368,6 +368,12 @@ pub(crate) mod tests {
 
   pub(crate) fn rule() -> MentionRule {
     MentionRule::new(id(ME), &mention_rules(&KEYWORDS))
+  }
+
+  /// [`rule`] with `keywords` instead of its own: other rules, another revision.
+  #[cfg(all(feature = "sqlcipher", not(target_arch = "wasm32")))]
+  pub(crate) fn rule_with(keywords: &[String]) -> MentionRule {
+    MentionRule::new(id(ME), &mention_rules(keywords))
   }
 
   static KEYWORDS: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| vec!["deploy".to_owned()]);
@@ -634,7 +640,7 @@ pub(crate) mod tests {
     row
   }
 
-  fn placeholder(n: i64) -> StoredMessage {
+  pub(crate) fn placeholder(n: i64) -> StoredMessage {
     let mut row = text(n, PEER, "");
     row.content = MessageContent::Unknown;
     row.maybe_unreadable = Some(Unreadable::Waiting { since_ms: 1 });

@@ -148,16 +148,37 @@ pub struct Seeded {
   api: FakeServerApi,
 }
 
+/// When the store is handed the unread rules ([`LargeWorkspace::build`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rules {
+  /// Before the workspace is written, as the app does.
+  First,
+  /// Never while it is written: a store from before the row flags.
+  #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+  Later,
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 impl<S: FixtureStore> LargeWorkspace<S> {
-  /// Enrolls the user against a fake server and writes the workspace into a new store.
+  /// Enrolls the user against a fake server and writes the workspace into a new store, the unread
+  /// rules handed to it first, as the app does when its client opens.
   pub async fn build(shape: Shape, name: &str) -> Self {
+    Self::build_with(shape, name, Rules::First).await
+  }
+
+  /// [`Self::build`] as a version before the row flags wrote it (1.0.50): rows without flags, no
+  /// summary decided, all left to the job after an update (docs/unread-model.md §4.7).
+  pub async fn build_before_rules(shape: Shape, name: &str) -> Self {
+    Self::build_with(shape, name, Rules::Later).await
+  }
+
+  async fn build_with(shape: Shape, name: &str, rules: Rules) -> Self {
     let directory =
       std::env::temp_dir().join(format!("teamcraft-large-workspace-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&directory);
     std::fs::create_dir_all(&directory).unwrap();
     let store = Arc::new(S::open_at(&directory.join("store.db")));
-    let seeded = Seeded::build(shape, store).await;
+    let seeded = Seeded::build_with(shape, store, rules).await;
     Self {
       seeded,
       directory,
@@ -194,8 +215,13 @@ impl<S: FixtureStore> Deref for LargeWorkspace<S> {
 }
 
 impl Seeded {
-  /// Enrolls the user against a fake server and writes the workspace into `store`.
+  /// Enrolls the user against a fake server and writes the workspace into `store`, the unread
+  /// rules handed to it first, as the app does when its client opens.
   pub async fn build<S: LocalStore + 'static>(shape: Shape, store: Arc<S>) -> Self {
+    Self::build_with(shape, store, Rules::First).await
+  }
+
+  async fn build_with<S: LocalStore + 'static>(shape: Shape, store: Arc<S>, rules: Rules) -> Self {
     let server = FakeServer::new();
     let api = server.add_user("Alice");
     let client = PendingEnrollment::new()
@@ -221,7 +247,7 @@ impl Seeded {
       server,
       api,
     };
-    seeded.seed(store.as_ref());
+    seeded.seed(store.as_ref(), rules);
     seeded
   }
 
@@ -256,13 +282,18 @@ impl Seeded {
     .unwrap()
   }
 
-  fn seed(&mut self, store: &impl LocalStore) {
+  fn seed(&mut self, store: &impl LocalStore, rules: Rules) {
     let mut state = WorkspaceState::default();
     state.policy.import.maybe_importer = Some(self.importer);
     records::put_json(store, Table::Workspace, WORKSPACE_KEY, &state).unwrap();
     // As the client tells the store when it opens, before a sync writes anything
     // (`row_flags::install`): the store keeps the import's additions out of its feed on write.
     store.set_import_account(Some(self.importer)).unwrap();
+    // And the unread rules: every row written from here on carries its flags, and each
+    // conversation's summary is kept on write (docs/unread-model.md §4.4).
+    if rules == Rules::First {
+      teamcraft_core::row_flags::install(store);
+    }
     for index in 0..self.shape.conversations {
       let conversation = conversation_id(index);
       let rows = self.shape.rows_of(index);

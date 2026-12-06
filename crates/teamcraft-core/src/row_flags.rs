@@ -92,6 +92,32 @@ pub fn install(store: &impl LocalStore) {
   }
 }
 
+/// [`install`] for a process that must not write when it opens (the iOS notification extension,
+/// #1198): the store gets the rules in memory only when it holds nothing decided under other
+/// rules, so handing them writes nothing; then the rows this process writes carry flags and the
+/// summaries stay decided. Otherwise nothing, as before: its writes leave the counts to the app's
+/// job. The import account is the app's to tell.
+pub fn install_without_writing(store: &impl LocalStore) {
+  if !store.keeps_row_flags() {
+    return;
+  }
+  let Some(rules) = UnreadRules::from_store(store) else {
+    return;
+  };
+  if let Err(error) = hand_over_if_current(store, Arc::new(rules)) {
+    tracing::warn!(%error, "unread row rules not handed to the store");
+  }
+}
+
+/// Hands `rules` to the store if that writes nothing; whether it did.
+fn hand_over_if_current(store: &impl LocalStore, rules: Arc<UnreadRules>) -> Result<bool, CoreError> {
+  if store.row_rules_differ(rules.revision())? {
+    return Ok(false);
+  }
+  store.set_row_classifier(rules)?;
+  Ok(true)
+}
+
 impl UnreadRules {
   pub fn new(mention: MentionRule, maybe_importer: Option<UserId>) -> Self {
     // A hash of a fixed algorithm over a fixed encoding: the same revision in every build, so a
@@ -222,7 +248,9 @@ impl RowFlagsJob {
   ///
   /// The import's additions (docs/unread-model.md §5 step 4) are decided with what the slice has
   /// left: the counts decode until their rows carry flags, a feed not decided yet is laid out as
-  /// before, so the counts go first.
+  /// before, so the counts go first. The conversations' summaries (§4.7) come last: built from
+  /// the flags, they read no row once those are decided, and the import's decisions change their
+  /// activity.
   pub fn step(&mut self, store: &impl LocalStore, limit: RowFlagsSlice) -> Result<bool, CoreError> {
     let started = Instant::now();
     self.is_backlog = false;
@@ -236,7 +264,13 @@ impl RowFlagsJob {
     } else {
       decide_import_rows(store, left)?
     };
-    self.is_backlog = is_flags_backlog || is_import_backlog;
+    let left = limit.max_duration.saturating_sub(started.elapsed());
+    let is_summary_backlog = if is_flags_backlog || is_import_backlog || left.is_zero() {
+      store.next_unsummarized()?.is_some()
+    } else {
+      rebuild_summaries(store, left)?
+    };
+    self.is_backlog = is_flags_backlog || is_import_backlog || is_summary_backlog;
     Ok(self.is_backlog)
   }
 
@@ -308,6 +342,27 @@ fn decide_import_rows(store: &impl LocalStore, max_duration: Duration) -> Result
   Ok(false)
 }
 
+/// Decides the summaries that wait (docs/unread-model.md §4.7: an upgrade, new rules, a
+/// conversation written without them, an activity a write took away), one conversation per call
+/// into the store, until none waits or `max_duration` is up: whether some still wait. Nothing for
+/// a store that keeps none.
+fn rebuild_summaries(store: &impl LocalStore, max_duration: Duration) -> Result<bool, CoreError> {
+  let started = Instant::now();
+  let mut maybe_last = None;
+  while let Some(conversation) = store.next_unsummarized()? {
+    // One that stays undecided (a connection that only reads) is left to the writer.
+    if maybe_last == Some(conversation) {
+      return Ok(false);
+    }
+    store.rebuild_summary(conversation)?;
+    maybe_last = Some(conversation);
+    if started.elapsed() >= max_duration {
+      return Ok(store.next_unsummarized()?.is_some());
+    }
+  }
+  Ok(false)
+}
+
 /// Of two starts, the one whose range is the shorter.
 fn later(first: UnreadStart, second: UnreadStart) -> UnreadStart {
   if second.lowest() > first.lowest() {
@@ -327,6 +382,407 @@ mod tests {
   use super::*;
   use crate::store::{EditRecord, MessageContent, SqlCipherStore, StaticKeySource, Table};
   use crate::unread_rule::tests::{IMPORTER, ME, every_kind_of_row, id, rule, text};
+
+  /// docs/unread-model.md §5 step 5: the summary kept on write against a full recount.
+  mod summary {
+    use teamcraft_proto::MessageId;
+
+    use super::*;
+    use crate::read_position::ReadState;
+    use crate::store::{KeptActivity, MessageContent, MessageFilter, StoreError};
+    use crate::unread_rule::tests::{PEER, placeholder, rule_with};
+
+    /// Messages of the model: server IDs from 1 to this, written in any order (a backlog, a gap
+    /// repaired) and again (decrypted, edited, tombstoned).
+    const MESSAGES: u64 = 60;
+
+    /// Random writes (others' and own messages in any order, placeholders and their decryption,
+    /// edits, deletes and tombstones), read positions moving (this device, another device,
+    /// part-way, to the newest), marks set and cleared, new rules and slices of the job. After
+    /// every step a summary that holds equals a full recount by the classifier, and what a reader
+    /// takes (the summary, or a count where it doesn't hold) equals it too. Once the job is done,
+    /// the summary holds.
+    #[test]
+    fn the_summary_equals_a_recount_after_every_step() {
+      for seed in 1..=16 {
+        run_model(seed, 300);
+      }
+    }
+
+    /// A conversation's first message decides its summary at once: nothing before it to count.
+    #[test]
+    fn a_conversation_s_first_message_decides_its_summary() {
+      let store = store();
+      let rules = Arc::new(rules());
+      store
+        .set_row_classifier(Arc::clone(&rules) as Arc<dyn RowClassifier>)
+        .unwrap();
+      store.upsert_message(&text(3, PEER, "the deploy")).unwrap();
+      let summary = store.unread_summary(id(10)).unwrap().unwrap();
+      let counted = summary.maybe_counted.unwrap();
+      assert_eq!(counted.revision, rules.revision());
+      assert_eq!(counted.tally, UnreadTally { rows: 1, mentions: 1 });
+      assert_eq!(counted.maybe_first, Some(text(3, PEER, "").order()));
+      assert_eq!(summary.activity, KeptActivity::At(3_000));
+    }
+
+    /// §4.4: a backlog page before the read position changes nothing of the counts, and reads no
+    /// row to find that out.
+    #[test]
+    fn a_backlog_before_the_read_position_leaves_the_counts() {
+      let store = store();
+      let conversation: ConversationId = id(10);
+      store.set_row_classifier(Arc::new(rules())).unwrap();
+      for n in 40..=50 {
+        store.upsert_message(&text(n, PEER, "hello")).unwrap();
+      }
+      read_through(&store, conversation, 45);
+      let before = store.unread_summary(conversation).unwrap();
+      let decoded = crate::store::decoded_rows();
+      for n in (1..40).rev() {
+        store.upsert_message(&text(n, PEER, "older")).unwrap();
+      }
+      assert_eq!(crate::store::decoded_rows() - decoded, 0);
+      let after = store.unread_summary(conversation).unwrap();
+      assert_eq!(after, before);
+      assert_eq!(after.unwrap().maybe_counted.unwrap().tally.rows, 5);
+    }
+
+    /// New rules: no summary holds until the job decided it under them; meanwhile a reader counts.
+    #[test]
+    fn new_rules_wait_for_the_job() {
+      let store = store();
+      let conversation: ConversationId = id(10);
+      store.set_row_classifier(Arc::new(rules())).unwrap();
+      store.upsert_message(&text(1, PEER, "the release")).unwrap();
+      let other = Arc::new(UnreadRules::new(
+        rule_with(&["release".to_owned()]),
+        Some(id(IMPORTER)),
+      ));
+      store
+        .set_row_classifier(Arc::clone(&other) as Arc<dyn RowClassifier>)
+        .unwrap();
+      assert_eq!(store.next_unsummarized().unwrap(), Some(conversation));
+      assert!(
+        store
+          .unread_summary(conversation)
+          .unwrap()
+          .unwrap()
+          .maybe_counted
+          .is_none()
+      );
+      let mut job = RowFlagsJob::default();
+      while job.step_with(&store, Arc::clone(&other), rows(64)).unwrap() {}
+      assert!(!rebuild_summaries(&store, Duration::MAX).unwrap());
+      let counted = store
+        .unread_summary(conversation)
+        .unwrap()
+        .unwrap()
+        .maybe_counted
+        .unwrap();
+      assert_eq!(counted.revision, other.revision());
+      assert_eq!(counted.tally, UnreadTally { rows: 1, mentions: 1 });
+    }
+
+    /// A crash in the middle of a received event's group of writes (issue #2610) leaves all of it
+    /// or none, the sync's cursor included: the event comes again and counts once, also when it
+    /// comes twice.
+    #[test]
+    fn a_crash_mid_group_leaves_all_or_nothing_and_a_replay_counts_once() {
+      let directory = std::env::temp_dir().join(format!(
+        "teamcraft-summary-{}",
+        rand_core::RngCore::next_u64(&mut OsRng)
+      ));
+      std::fs::create_dir_all(&directory).unwrap();
+      let path = directory.join("store.db");
+      let key = SymmetricKey::generate(&mut OsRng);
+      let conversation: ConversationId = id(10);
+      {
+        let store = SqlCipherStore::open(&path, &StaticKeySource::new(key.duplicate())).unwrap();
+        store.set_row_classifier(Arc::new(rules())).unwrap();
+        store.upsert_message(&text(1, PEER, "hello")).unwrap();
+        store.begin_writes().unwrap();
+        store.upsert_message(&text(2, PEER, "the deploy")).unwrap();
+        store.put(Table::SyncState, "cursor", b"2").unwrap();
+        // The app dies here: the group never ends.
+      }
+      let store = SqlCipherStore::open(&path, &StaticKeySource::new(key)).unwrap();
+      store.set_row_classifier(Arc::new(rules())).unwrap();
+      assert_eq!(store.get(Table::SyncState, "cursor").unwrap(), None);
+      assert_eq!(tally(&store, conversation), UnreadTally { rows: 1, mentions: 0 });
+      for _ in 0..2 {
+        crate::store::write_group(&store, || -> Result<(), StoreError> {
+          store.upsert_message(&text(2, PEER, "the deploy"))?;
+          store.put(Table::SyncState, "cursor", b"2")
+        })
+        .unwrap();
+        assert_eq!(tally(&store, conversation), UnreadTally { rows: 2, mentions: 1 });
+      }
+      drop(store);
+      std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    /// A process that must not write when it opens (the iOS notification extension) gets the rules
+    /// the app handed the store, without a write, and its rows keep the summary decided; rules the
+    /// store doesn't hold yet are left to the app.
+    #[test]
+    fn a_process_that_must_not_write_keeps_the_summary_decided() {
+      let directory = std::env::temp_dir().join(format!(
+        "teamcraft-summary-{}",
+        rand_core::RngCore::next_u64(&mut OsRng)
+      ));
+      std::fs::create_dir_all(&directory).unwrap();
+      let path = directory.join("store.db");
+      let key = SymmetricKey::generate(&mut OsRng);
+      let conversation: ConversationId = id(10);
+      {
+        let app = SqlCipherStore::open(&path, &StaticKeySource::new(key.duplicate())).unwrap();
+        app.set_row_classifier(Arc::new(rules())).unwrap();
+        app.upsert_message(&text(1, PEER, "hello")).unwrap();
+      }
+      let extension = SqlCipherStore::open(&path, &StaticKeySource::new(key)).unwrap();
+      let other = Arc::new(UnreadRules::new(
+        rule_with(&["release".to_owned()]),
+        Some(id(IMPORTER)),
+      ));
+      let before = extension.last_commit();
+      assert!(
+        !hand_over_if_current(&extension, other).unwrap(),
+        "other rules would write"
+      );
+      assert!(hand_over_if_current(&extension, Arc::new(rules())).unwrap());
+      assert_eq!(extension.last_commit(), before, "handed over without a write");
+      extension.upsert_message(&text(2, PEER, "the deploy")).unwrap();
+      assert_eq!(
+        tally(&extension, conversation),
+        UnreadTally { rows: 2, mentions: 1 }
+      );
+      drop(extension);
+      std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    /// A rules hash of 0 is no revision: the store keeps 0 for "not decided".
+    #[test]
+    fn no_rules_are_revision_zero() {
+      assert_eq!(RulesRevision::from_hash(0).get(), 1);
+      assert_eq!(RulesRevision::from_hash(1).get(), 1);
+    }
+
+    fn tally(store: &SqlCipherStore, conversation: ConversationId) -> UnreadTally {
+      store
+        .unread_summary(conversation)
+        .unwrap()
+        .unwrap()
+        .maybe_counted
+        .unwrap()
+        .tally
+    }
+
+    fn run_model(seed: u64, steps: usize) {
+      let store = store();
+      let conversation: ConversationId = id(10);
+      let all_rules = [
+        Arc::new(rules()),
+        Arc::new(UnreadRules::new(
+          rule_with(&["release".to_owned()]),
+          Some(id(IMPORTER)),
+        )),
+      ];
+      let mut current = 0;
+      store
+        .set_row_classifier(Arc::clone(&all_rules[0]) as Arc<dyn RowClassifier>)
+        .unwrap();
+      let mut random = Random(seed);
+      let mut job = RowFlagsJob::default();
+      let mut read = ReadState::default();
+      let mut maybe_mark: Option<MessageId> = None;
+      for step in 0..steps {
+        let n = i64::try_from(1 + random.below(MESSAGES)).unwrap();
+        let what = random.below(13);
+        match what {
+          0..=2 => store.upsert_message(&text(n, PEER, body(&mut random))).unwrap(),
+          // An own message: sent, the read position moves to it (as the core does).
+          3 => {
+            store.upsert_message(&text(n, ME, "mine")).unwrap();
+            if random.below(2) == 0 {
+              read.maybe_local = read.maybe_local.max(text(n, ME, "").maybe_server_id);
+              put_read(&store, conversation, &read);
+            }
+          },
+          4 => store.upsert_message(&placeholder(n)).unwrap(),
+          // Decrypted, or edited: the same message written again.
+          5 => store.upsert_message(&text(n, PEER, body(&mut random))).unwrap(),
+          6 => {
+            let mut row = text(n, PEER, body(&mut random));
+            row.is_edited = true;
+            store.upsert_message(&row).unwrap();
+          },
+          7 => store
+            .delete_message(conversation, text(n, PEER, "").client_message_id)
+            .unwrap(),
+          8 => {
+            let mut row = text(n, PEER, "");
+            row.content = MessageContent::Deleted;
+            store.upsert_message(&row).unwrap();
+          },
+          // The read position moves: this device's, or another's through the server; part-way or
+          // to the newest.
+          9 => {
+            let to = if random.below(3) == 0 { MESSAGES as i64 } else { n };
+            let position = text(to, PEER, "").maybe_server_id;
+            if random.below(2) == 0 {
+              read.maybe_server = read.maybe_server.max(position);
+            } else {
+              read.maybe_local = read.maybe_local.max(position);
+            }
+            put_read(&store, conversation, &read);
+          },
+          10 => {
+            maybe_mark = match maybe_mark {
+              Some(_) => None,
+              None => text(n, PEER, "").maybe_server_id,
+            };
+          },
+          11 => {
+            current = 1 - current;
+            store
+              .set_row_classifier(Arc::clone(&all_rules[current]) as Arc<dyn RowClassifier>)
+              .unwrap();
+          },
+          _ => {
+            let max_rows = usize::try_from(1 + random.below(8)).unwrap();
+            job
+              .step_with(&store, Arc::clone(&all_rules[current]), rows(max_rows))
+              .unwrap();
+            if !job.is_backlog() {
+              rebuild_summaries(&store, Duration::MAX).unwrap();
+            }
+          },
+        }
+        let context = format!("seed {seed}, step {step}, operation {what}");
+        check(
+          &store,
+          conversation,
+          &all_rules[current],
+          &read,
+          maybe_mark,
+          &context,
+        );
+      }
+      while job
+        .step_with(&store, Arc::clone(&all_rules[current]), rows(64))
+        .unwrap()
+      {}
+      rebuild_summaries(&store, Duration::MAX).unwrap();
+      let summary = store.unread_summary(conversation).unwrap().unwrap();
+      let counted = summary.maybe_counted.expect("decided once the job is done");
+      assert_eq!(counted.revision, all_rules[current].revision(), "seed {seed}");
+      assert_ne!(summary.activity, KeptActivity::Unknown, "seed {seed}");
+      check(
+        &store,
+        conversation,
+        &all_rules[current],
+        &read,
+        None,
+        &format!("seed {seed}, done"),
+      );
+    }
+
+    fn check(
+      store: &SqlCipherStore,
+      conversation: ConversationId,
+      rules: &UnreadRules,
+      read: &ReadState,
+      maybe_mark: Option<MessageId>,
+      context: &str,
+    ) {
+      let unmarked = UnreadBoundary::new(None, read.effective());
+      let summary = store.unread_summary(conversation).unwrap().unwrap_or_default();
+      if let Some(counted) = summary
+        .maybe_counted
+        .filter(|counted| counted.revision == rules.revision())
+      {
+        assert_eq!(counted.lowest, unmarked.start().lowest(), "{context}: start");
+        assert_eq!(
+          (counted.tally, counted.maybe_first),
+          recount(store, conversation, rules, unmarked),
+          "{context}: kept counts"
+        );
+      }
+      let boundary = UnreadBoundary::new(maybe_mark, read.effective());
+      let taken = match summary
+        .maybe_counted
+        .filter(|counted| maybe_mark.is_none() && counted.holds(rules.revision(), boundary.start()))
+      {
+        Some(counted) => counted.tally,
+        None => rules.unread_tally(store, conversation, boundary).unwrap(),
+      };
+      assert_eq!(
+        taken,
+        recount(store, conversation, rules, boundary).0,
+        "{context}: taken"
+      );
+      if summary.activity != KeptActivity::Unknown {
+        assert_eq!(
+          summary.activity,
+          newest_activity(store, conversation),
+          "{context}: activity"
+        );
+      }
+    }
+
+    /// The unread rows by decoding every message, as the reader's rule decides them.
+    fn recount(
+      store: &SqlCipherStore,
+      conversation: ConversationId,
+      rules: &UnreadRules,
+      boundary: UnreadBoundary,
+    ) -> (UnreadTally, Option<MessageOrder>) {
+      let mut tally = UnreadTally::default();
+      let mut maybe_first = None;
+      for message in store.messages(conversation, MessageFilter::TopLevel).unwrap() {
+        let class = rules.class_of(&message);
+        if message.is_feed_row() && boundary.is_unread(&message, class) {
+          tally.rows += 1;
+          tally.mentions += usize::from(class.mentions_me());
+          maybe_first = maybe_first.or(Some(message.order()));
+        }
+      }
+      (tally, maybe_first)
+    }
+
+    fn newest_activity(store: &SqlCipherStore, conversation: ConversationId) -> KeptActivity {
+      let rows = store
+        .feed_rows(conversation, 0, store.feed_len(conversation).unwrap())
+        .unwrap();
+      rows
+        .iter()
+        .filter(|message| message.maybe_unreadable.is_none())
+        .map(|message| message.sent_at_ms)
+        .max()
+        .map_or(KeptActivity::None, KeptActivity::At)
+    }
+
+    fn put_read(store: &SqlCipherStore, conversation: ConversationId, read: &ReadState) {
+      crate::records::put_json(store, Table::ReadStates, &conversation.to_string(), read).unwrap();
+    }
+
+    fn body(random: &mut Random) -> &'static str {
+      ["hello", "the deploy", "the release", "@here look", "plain"][usize::try_from(random.below(5)).unwrap()]
+    }
+
+    /// A small deterministic generator (xorshift): the same seed, the same steps.
+    struct Random(u64);
+
+    impl Random {
+      fn below(&mut self, bound: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % bound
+      }
+    }
+  }
 
   /// docs/unread-model.md §4.2 through the store: every kind of row, written as a sync writes it,
   /// carries the flags of its class; the placeholder written again decrypted is decided again.
