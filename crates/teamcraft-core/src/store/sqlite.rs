@@ -97,11 +97,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     kind: MigrationKind::Layout(migrate_to_v10),
   },
 ];
-/// How a message record spells the media type of a picture or a video (`AttachmentRef`, compact JSON):
-/// the bytes [`SqlCipherStore::attached_messages`] looks for.
 /// Bytes at the start of a [`FileHeader::Plaintext`] database left unencrypted: SQLite's header up
 /// to the fields iOS reads to know a SQLite file (SQLCipher's recommended value; e2ee.md §9.2).
 pub const PLAINTEXT_HEADER_BYTES: usize = 32;
+/// How a message record spells the media type of a picture or a video (`AttachmentRef`, compact JSON):
+/// the bytes [`SqlCipherStore::attached_messages`] looks for.
 const MEDIA_IMAGE_MARKER: &[u8] = br#""media_type":"image/"#;
 const MEDIA_VIDEO_MARKER: &[u8] = br#""media_type":"video/"#;
 /// How a message record spells any attachment (`AttachmentRef`, compact JSON).
@@ -500,6 +500,16 @@ impl SqlCipherStore {
     if let Some(purge) = &self.maybe_purge {
       purge.set_limits(limits);
     }
+  }
+
+  /// The crypto library SQLCipher was built on (`PRAGMA cipher_provider`): `commoncrypto` on Apple
+  /// platforms, `openssl` elsewhere. The iOS app checks it once at the open (e2ee.md §9.2).
+  pub fn cipher_provider(&self) -> Result<String, StoreError> {
+    self
+      .lock()
+      .connection
+      .query_row("PRAGMA cipher_provider", [], |row| row.get(0))
+      .map_err(database_error)
   }
 
   /// Runs `statements` as a write of this connection: inside the open group of writes, if there is
@@ -3227,6 +3237,21 @@ mod tests {
       assert_eq!(extension.get(Table::Users, "1").unwrap(), Some(b"one".to_vec()));
       drop(extension);
       std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    /// The iOS app checks `commoncrypto` at the open; this build (Linux) is on OpenSSL.
+    #[test]
+    fn the_store_tells_its_crypto_provider() {
+      let store = SqlCipherStore::open_in_memory(&StaticKeySource::with_plaintext_header(
+        SymmetricKey::from_bytes([9; 32]),
+      ))
+      .unwrap();
+      let expected = if cfg!(target_vendor = "apple") {
+        "commoncrypto"
+      } else {
+        "openssl"
+      };
+      assert_eq!(store.cipher_provider().unwrap(), expected);
     }
   }
 

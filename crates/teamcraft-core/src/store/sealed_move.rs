@@ -28,9 +28,11 @@
 //! container is killed (#2528), and a large move takes longer than the background time it gets.
 //! Only the copying pauses; the finish (indexes, check, rename) runs to its end once begun.
 //!
-//! One move per store at a time: a file lock beside the target (`<target>.move-lock`) is held for
-//! the whole move, so a second open of the same store (another thread whose caller gave up waiting,
-//! another process) waits and then finds the store moved.
+//! One move per store at a time: a file lock is held for the whole move, so a second open of the
+//! same store (another thread whose caller gave up waiting, another process) waits and then finds
+//! the store moved. The caller says where the lock lives: beside the target
+//! ([`move_lock_beside`]), or, on iOS, in the app's private container, since the lock file is no
+//! SQLite database and a suspended app holding it in the shared container is killed (#2528).
 //!
 //! Records that don't open with the key (damaged) are counted, not copied; the sealed store is then
 //! set aside (`….unreadable-<ms>`) instead of deleted, so nothing that might be recovered goes.
@@ -235,13 +237,13 @@ struct MoveLock {
 }
 
 impl MoveLock {
-  /// Waits until no other move of the store at `target` runs, in this process or another.
-  fn acquire(target: &Path) -> Result<Self, std::io::Error> {
+  /// Waits until no other move holding the lock at `lock` runs, in this process or another.
+  fn acquire(lock: &Path) -> Result<Self, std::io::Error> {
     let file = OpenOptions::new()
       .create(true)
       .truncate(false)
       .write(true)
-      .open(side_file(target, ".move-lock"))?;
+      .open(lock)?;
     file.lock()?;
     Ok(Self { _file: file })
   }
@@ -280,13 +282,16 @@ impl MoveProgress {
 /// with [`remove_sealed_store`] once `target` opened.
 ///
 /// `progress` answering [`ControlFlow::Break`] pauses the copy ([`SealedMoveError::Paused`]).
+/// `lock` is the file every move of this store locks ([`move_lock_beside`] where the store's folder
+/// may hold it).
 pub fn move_sealed_store(
   sealed: &Path,
   target: &Path,
+  lock: &Path,
   key_source: &impl DatabaseKeySource,
   progress: &mut dyn FnMut(MoveProgress) -> ControlFlow<()>,
 ) -> Result<MoveOutcome, SealedMoveError> {
-  move_with(sealed, target, key_source, progress, MoveLimits::default())
+  move_with(sealed, target, lock, key_source, progress, MoveLimits::default())
 }
 
 /// [`move_sealed_store`] within `limits`. A file system that can't tell whether a file is there
@@ -294,11 +299,12 @@ pub fn move_sealed_store(
 fn move_with(
   sealed: &Path,
   target: &Path,
+  lock: &Path,
   key_source: &impl DatabaseKeySource,
   progress: &mut dyn FnMut(MoveProgress) -> ControlFlow<()>,
   limits: MoveLimits,
 ) -> Result<MoveOutcome, SealedMoveError> {
-  let _moving = MoveLock::acquire(target)?;
+  let _moving = MoveLock::acquire(lock)?;
   if target.try_exists()? {
     return Ok(MoveOutcome::AlreadyMoved);
   }
@@ -344,10 +350,16 @@ fn move_with(
   Ok(MoveOutcome::Moved(report))
 }
 
-/// Removes the lock file of the moves to `target` ([`MoveLock`]), once the store at `target`
-/// opened: no move of it runs any more.
-pub fn remove_move_lock(target: &Path) -> Result<(), std::io::Error> {
-  remove_if_present(&side_file(target, ".move-lock"))
+/// The move lock of the store at `target` beside it (`<target>.move-lock`), for a folder that may
+/// hold a file that isn't a database while the app is suspended (not iOS's shared container).
+pub fn move_lock_beside(target: &Path) -> PathBuf {
+  side_file(target, ".move-lock")
+}
+
+/// Removes the move lock at `lock` ([`MoveLock`]), once the store it guarded opened: no move of
+/// it runs any more.
+pub fn remove_move_lock(lock: &Path) -> Result<(), std::io::Error> {
+  remove_if_present(lock)
 }
 
 /// Removes the sealed store's files (database, log, shared memory), once its SQLCipher successor
@@ -828,10 +840,16 @@ mod tests {
     fill(&place);
     let mut seen = Vec::new();
 
-    let outcome = move_sealed_store(&place.sealed, &place.target, &key(), &mut |progress| {
-      seen.push(progress);
-      ControlFlow::Continue(())
-    })
+    let outcome = move_sealed_store(
+      &place.sealed,
+      &place.target,
+      &move_lock_beside(&place.target),
+      &key(),
+      &mut |progress| {
+        seen.push(progress);
+        ControlFlow::Continue(())
+      },
+    )
     .unwrap();
 
     let MoveOutcome::Moved(report) = outcome else {
@@ -872,9 +890,13 @@ mod tests {
       std::fs::copy(&fixture, &sealed).unwrap();
       let target = directory.join("moved.db");
 
-      let outcome = move_sealed_store(&sealed, &target, &fixtures::key(), &mut |_| {
-        ControlFlow::Continue(())
-      })
+      let outcome = move_sealed_store(
+        &sealed,
+        &target,
+        &move_lock_beside(&target),
+        &fixtures::key(),
+        &mut |_| ControlFlow::Continue(()),
+      )
       .unwrap();
 
       assert!(matches!(outcome, MoveOutcome::Moved(_)), "{name}: {outcome:?}");
@@ -887,22 +909,38 @@ mod tests {
   fn a_second_open_moves_nothing() {
     let place = Place::new("twice");
     fill(&place);
-    move_sealed_store(&place.sealed, &place.target, &key(), &mut |_| {
-      ControlFlow::Continue(())
-    })
+    move_sealed_store(
+      &place.sealed,
+      &place.target,
+      &move_lock_beside(&place.target),
+      &key(),
+      &mut |_| ControlFlow::Continue(()),
+    )
     .unwrap();
     let mut was_told = false;
 
-    let again = move_sealed_store(&place.sealed, &place.target, &key(), &mut |_| {
-      was_told = true;
-      ControlFlow::Continue(())
-    })
+    let again = move_sealed_store(
+      &place.sealed,
+      &place.target,
+      &move_lock_beside(&place.target),
+      &key(),
+      &mut |_| {
+        was_told = true;
+        ControlFlow::Continue(())
+      },
+    )
     .unwrap();
     assert!(remove_sealed_store(&place.sealed).unwrap());
-    let after_removal = move_sealed_store(&place.sealed, &place.target, &key(), &mut |_| {
-      was_told = true;
-      ControlFlow::Continue(())
-    })
+    let after_removal = move_sealed_store(
+      &place.sealed,
+      &place.target,
+      &move_lock_beside(&place.target),
+      &key(),
+      &mut |_| {
+        was_told = true;
+        ControlFlow::Continue(())
+      },
+    )
     .unwrap();
 
     assert_eq!(again, MoveOutcome::AlreadyMoved);
@@ -921,9 +959,13 @@ mod tests {
       let movers: Vec<_> = (0..2)
         .map(|_| {
           scope.spawn(|| {
-            move_sealed_store(&place.sealed, &place.target, &key(), &mut |_| {
-              ControlFlow::Continue(())
-            })
+            move_sealed_store(
+              &place.sealed,
+              &place.target,
+              &move_lock_beside(&place.target),
+              &key(),
+              &mut |_| ControlFlow::Continue(()),
+            )
             .unwrap()
           })
         })
@@ -949,9 +991,13 @@ mod tests {
     fill(&place);
     damage_one_record(&place.sealed);
 
-    let outcome = move_sealed_store(&place.sealed, &place.target, &key(), &mut |_| {
-      ControlFlow::Continue(())
-    })
+    let outcome = move_sealed_store(
+      &place.sealed,
+      &place.target,
+      &move_lock_beside(&place.target),
+      &key(),
+      &mut |_| ControlFlow::Continue(()),
+    )
     .unwrap();
 
     let MoveOutcome::Moved(report) = outcome else {
@@ -972,9 +1018,13 @@ mod tests {
   fn the_search_index_starts_over_on_the_moved_store() {
     let place = Place::new("search");
     fill(&place);
-    move_sealed_store(&place.sealed, &place.target, &key(), &mut |_| {
-      ControlFlow::Continue(())
-    })
+    move_sealed_store(
+      &place.sealed,
+      &place.target,
+      &move_lock_beside(&place.target),
+      &key(),
+      &mut |_| ControlFlow::Continue(()),
+    )
     .unwrap();
     let moved = SqlCipherStore::open(&place.target, &key()).unwrap();
     // The conversations the indexer queues are the listed ones.
@@ -1004,9 +1054,13 @@ mod tests {
   fn a_new_install_has_nothing_to_move() {
     let place = Place::new("new");
 
-    let outcome = move_sealed_store(&place.sealed, &place.target, &key(), &mut |_| {
-      ControlFlow::Continue(())
-    })
+    let outcome = move_sealed_store(
+      &place.sealed,
+      &place.target,
+      &move_lock_beside(&place.target),
+      &key(),
+      &mut |_| ControlFlow::Continue(()),
+    )
     .unwrap();
 
     assert_eq!(outcome, MoveOutcome::NoSealedStore);
@@ -1020,9 +1074,13 @@ mod tests {
     let before = std::fs::read(&place.sealed).unwrap();
     let wrong = StaticKeySource::new(SymmetricKey::from_bytes([4; 32]));
 
-    let refused = move_sealed_store(&place.sealed, &place.target, &wrong, &mut |_| {
-      ControlFlow::Continue(())
-    });
+    let refused = move_sealed_store(
+      &place.sealed,
+      &place.target,
+      &move_lock_beside(&place.target),
+      &wrong,
+      &mut |_| ControlFlow::Continue(()),
+    );
 
     assert!(
       matches!(refused, Err(SealedMoveError::Store(StoreError::WrongKey))),
@@ -1046,6 +1104,7 @@ mod tests {
         let outcome = move_with(
           &place.sealed,
           &place.target,
+          &move_lock_beside(&place.target),
           &key(),
           &mut |_| ControlFlow::Continue(()),
           stopped,
@@ -1057,6 +1116,7 @@ mod tests {
         let resumed = move_with(
           &place.sealed,
           &place.target,
+          &move_lock_beside(&place.target),
           &key(),
           &mut |progress| {
             first_progress.get_or_insert(progress);
@@ -1087,6 +1147,7 @@ mod tests {
           move_with(
             &place.sealed,
             &place.target,
+            &move_lock_beside(&place.target),
             &key(),
             &mut |_| ControlFlow::Continue(()),
             limited(usize::MAX, Some(kill_in)),
@@ -1097,6 +1158,7 @@ mod tests {
         let resumed = move_with(
           &place.sealed,
           &place.target,
+          &move_lock_beside(&place.target),
           &key(),
           &mut |progress| {
             first_progress.get_or_insert(progress);
@@ -1130,9 +1192,13 @@ mod tests {
       .unwrap();
       assert!(matches!(copied, CopyEnd::Copied(_)));
 
-      let resumed = move_sealed_store(&place.sealed, &place.target, &key(), &mut |_| {
-        ControlFlow::Continue(())
-      })
+      let resumed = move_sealed_store(
+        &place.sealed,
+        &place.target,
+        &move_lock_beside(&place.target),
+        &key(),
+        &mut |_| ControlFlow::Continue(()),
+      )
       .unwrap();
 
       assert!(matches!(resumed, MoveOutcome::Moved(_)), "{resumed:?}");
@@ -1147,6 +1213,7 @@ mod tests {
       move_with(
         &place.sealed,
         &place.target,
+        &move_lock_beside(&place.target),
         &key(),
         &mut |_| ControlFlow::Continue(()),
         limited(3, None),
@@ -1171,6 +1238,7 @@ mod tests {
       let refused = move_with(
         &place.sealed,
         &place.target,
+        &move_lock_beside(&place.target),
         &key(),
         &mut |_| ControlFlow::Continue(()),
         limited_batch(),
@@ -1184,9 +1252,13 @@ mod tests {
       assert!(!temporary_path(&place.target).exists());
       assert_eq!(std::fs::read(&place.sealed).unwrap(), before);
       // The next open starts over and succeeds.
-      let again = move_sealed_store(&place.sealed, &place.target, &key(), &mut |_| {
-        ControlFlow::Continue(())
-      })
+      let again = move_sealed_store(
+        &place.sealed,
+        &place.target,
+        &move_lock_beside(&place.target),
+        &key(),
+        &mut |_| ControlFlow::Continue(()),
+      )
       .unwrap();
       assert!(matches!(again, MoveOutcome::Moved(_)), "{again:?}");
       assert_same(&place);
@@ -1201,6 +1273,7 @@ mod tests {
       let paused = move_with(
         &place.sealed,
         &place.target,
+        &move_lock_beside(&place.target),
         &key(),
         &mut |progress| {
           if progress.done_records > 0 {
@@ -1222,6 +1295,7 @@ mod tests {
       let resumed = move_with(
         &place.sealed,
         &place.target,
+        &move_lock_beside(&place.target),
         &key(),
         &mut |progress| {
           first_progress.get_or_insert(progress);
@@ -1244,16 +1318,24 @@ mod tests {
       fill(&place);
       let before = std::fs::read(&place.sealed).unwrap();
 
-      let paused = move_sealed_store(&place.sealed, &place.target, &key(), &mut |_| {
-        ControlFlow::Break(())
-      });
+      let paused = move_sealed_store(
+        &place.sealed,
+        &place.target,
+        &move_lock_beside(&place.target),
+        &key(),
+        &mut |_| ControlFlow::Break(()),
+      );
 
       assert!(matches!(paused, Err(SealedMoveError::Paused)), "{paused:?}");
       assert!(!place.target.exists());
       assert_eq!(std::fs::read(&place.sealed).unwrap(), before);
-      let resumed = move_sealed_store(&place.sealed, &place.target, &key(), &mut |_| {
-        ControlFlow::Continue(())
-      })
+      let resumed = move_sealed_store(
+        &place.sealed,
+        &place.target,
+        &move_lock_beside(&place.target),
+        &key(),
+        &mut |_| ControlFlow::Continue(()),
+      )
       .unwrap();
       assert!(matches!(resumed, MoveOutcome::Moved(_)), "{resumed:?}");
       assert_same(&place);
@@ -1264,19 +1346,29 @@ mod tests {
       let place = Place::new("paused-at-finish");
       fill(&place);
 
-      let paused = move_sealed_store(&place.sealed, &place.target, &key(), &mut |progress| {
-        if progress.stage == MoveStage::Finishing {
-          ControlFlow::Break(())
-        } else {
-          ControlFlow::Continue(())
-        }
-      });
+      let paused = move_sealed_store(
+        &place.sealed,
+        &place.target,
+        &move_lock_beside(&place.target),
+        &key(),
+        &mut |progress| {
+          if progress.stage == MoveStage::Finishing {
+            ControlFlow::Break(())
+          } else {
+            ControlFlow::Continue(())
+          }
+        },
+      );
 
       assert!(matches!(paused, Err(SealedMoveError::Paused)), "{paused:?}");
       assert!(!place.target.exists());
-      let resumed = move_sealed_store(&place.sealed, &place.target, &key(), &mut |_| {
-        ControlFlow::Continue(())
-      })
+      let resumed = move_sealed_store(
+        &place.sealed,
+        &place.target,
+        &move_lock_beside(&place.target),
+        &key(),
+        &mut |_| ControlFlow::Continue(()),
+      )
       .unwrap();
       assert!(matches!(resumed, MoveOutcome::Moved(_)), "{resumed:?}");
       assert_same(&place);

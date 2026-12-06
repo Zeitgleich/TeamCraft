@@ -12,6 +12,19 @@ final class StoreMoves {
 
   private(set) var shown: StoreMoveState?
 
+  /// Tells the core the space for the app's important data before the store opens, so a move that
+  /// can't fit says "Not enough storage" before it starts. The file system's own free space leaves
+  /// out what iOS frees on demand; this counts it. Call it off the main thread.
+  nonisolated static func reportFreeStorage() {
+    let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+    guard
+      let values = try? home.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]),
+      let freeBytes = values.volumeAvailableCapacityForImportantUsage,
+      freeBytes >= 0
+    else { return }
+    setFreeStorageBytes(freeBytes: UInt64(freeBytes))
+  }
+
   func show(_ state: StoreMoveState) {
     if case .done = state {
       shown = nil

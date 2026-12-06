@@ -1891,6 +1891,8 @@ final class AppModel {
     let changes = ChangeCoalescer { [weak self] in self?.storeDidChange() }
     let listener = ClosureEventListener { changes.signal() }
     let opening = Task.detached(priority: .userInitiated) {
+      // Off the main thread: asking for the space iOS can free may take a moment.
+      StoreMoves.reportFreeStorage()
       do {
         return Result<TeamCraft, Error>.success(
           try await factory.open(account: account, createKey: createsKey, runsUpkeep: true, listener: listener))

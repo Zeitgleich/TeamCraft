@@ -141,7 +141,9 @@ pub use settings_sync::{
 pub use space_deletion::{
   ChannelRenamer, ChannelRenamerRole, SpaceDeletionChannel, SpaceDeletionHistoryNote, SpaceDeletionPreview,
 };
-pub use store_kind::{StoreMoveListener, StoreMoveState, set_store_move_listener, set_store_moves_paused};
+pub use store_kind::{
+  StoreMoveListener, StoreMoveState, set_free_storage_bytes, set_store_move_listener, set_store_moves_paused,
+};
 use teamcraft_client_api::remote::ChatAction;
 use teamcraft_core::api::proxy::SystemProxy;
 use teamcraft_core::call_group_wait::{CallGroupWait, CallGroupWaitSettings};
@@ -3149,6 +3151,26 @@ mod tests {
     /// The move's listener is the process's: tests that move run one at a time.
     pub(super) static MOVES: AsyncMutex<()> = AsyncMutex::const_new(());
 
+    /// Notes, at each step of a move, whether the lock file is at `lock` and whether one is
+    /// beside the store.
+    struct LockSeen {
+      lock: PathBuf,
+      beside: PathBuf,
+      held: StdMutex<Vec<(bool, bool)>>,
+    }
+
+    impl StoreMoveListener for LockSeen {
+      fn on_store_move(&self, state: StoreMoveState) {
+        if matches!(state, StoreMoveState::Moving { .. }) {
+          self
+            .held
+            .lock()
+            .unwrap()
+            .push((self.lock.exists(), self.beside.exists()));
+        }
+      }
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn an_old_store_moves_once_and_its_file_goes() {
       let _moves = MOVES.lock().await;
@@ -3229,6 +3251,36 @@ mod tests {
         raw.starts_with(b"SQLite format 3\0"),
         cfg!(any(target_os = "ios", feature = "ios-store"))
       );
+    }
+
+    /// #2528: on iOS the move lock is no file in the shared container beside the store (it is no
+    /// database, and a suspended app holding it there is killed), but in the app's own; the move
+    /// holds it there and the open removes it. Android keeps it beside the store.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_move_lock_lives_in_the_apps_own_container_on_ios() {
+      let _moves = MOVES.lock().await;
+      let directory = TestDir::new("move-lock");
+      let lock = crate::store_kind::move_lock_path(directory.path(), ACCOUNT).unwrap();
+      let is_ios = cfg!(any(target_os = "ios", feature = "ios-store"));
+      assert_eq!(!lock.starts_with(directory.path()), is_ios, "{lock:?}");
+      enroll_sealed(&directory).await;
+      let seen = Arc::new(LockSeen {
+        lock: lock.clone(),
+        beside: teamcraft_core::store::sealed_move::move_lock_beside(&directory.store()),
+        held: StdMutex::new(Vec::new()),
+      });
+      set_store_move_listener(Some(seen.clone()));
+
+      drop(open(&directory, KEY).unwrap());
+      set_store_move_listener(None);
+
+      let held = std::mem::take(&mut *seen.held.lock().unwrap());
+      assert!(!held.is_empty());
+      assert!(
+        held.iter().all(|&(at_lock, beside)| at_lock && beside != is_ios),
+        "{held:?}"
+      );
+      assert!(!lock.exists(), "removed once the store opened");
     }
 
     /// The iOS app pauses moves in the background (#2528): a store that still has to move doesn't
@@ -4068,6 +4120,10 @@ mod tests {
   impl Drop for TestDir {
     fn drop(&mut self) {
       let _ = std::fs::remove_dir_all(&self.0);
+      // The iOS store's stand-in for the app's own container (`store_kind::move_lock_path`).
+      let mut private = self.0.as_os_str().to_owned();
+      private.push(".private");
+      let _ = std::fs::remove_dir_all(PathBuf::from(private));
     }
   }
 }

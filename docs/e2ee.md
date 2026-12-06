@@ -8706,7 +8706,11 @@ crypto provider and the first 32 bytes of the file.
   for the foreground, and the extension shows the generic notification (below).
 - *Crypto.* libsqlite3-sys builds SQLCipher on CommonCrypto on Apple targets
   (`SQLCIPHER_CRYPTO_CC`, Security.framework), as SQLCipher's own Apple builds do: no OpenSSL in the
-  app. Pages are AES-256-CBC with an HMAC-SHA512 each, as on Android.
+  app. Pages are AES-256-CBC with an HMAC-SHA512 each, as on Android. libsqlite3-sys takes OpenSSL
+  instead when it finds one in the build's environment (`OPENSSL_DIR`, `OPENSSL_LIB_DIR` and
+  `OPENSSL_INCLUDE_DIR`, plain or prefixed with the target), so `build-xcframework.sh` unsets them.
+  Every open logs `PRAGMA cipher_provider` and flags one that isn't `commoncrypto` (a debug assertion,
+  a warning in release builds).
 - *Plaintext header (#2528).* iOS kills an app that is suspended while it holds a lock on a file in
   the shared App Group container (0xdead10cc), unless it sees a SQLite database there. A SQLCipher
   file starts with its random salt and looks like random bytes. So the iOS store sets
@@ -8731,18 +8735,23 @@ crypto provider and the first 32 bytes of the file.
   unreadable. Each key is random per server and account, so each store has its own salt; a store
   set aside and created again under the same key gets the same salt, which is safe for the same
   reason reusing the key is (a random IV per page write).
-- *The move.* As on Android (above), with the sealed store at the same name. iOS gives an app in the
-  background seconds, not the minute a large move takes on an old phone, and a move holds its file
-  lock and the copy's: the app pauses moves whenever it isn't in the foreground, also at a launch
+- *The move.* As on Android (above), with the sealed store at the same name. The move's lock file is
+  no database, so on iOS it lives in the app's own container (`Library/Caches`), not in the shared
+  one beside the store: holding it there can't get a suspended app killed. The extension never
+  takes it (it never moves). iOS gives an app in the
+  background seconds, not the minute a large move takes on an old phone, and a move holds its lock
+  and the copy: the app pauses moves whenever it isn't in the foreground, also at a launch
   into the background (`set_store_moves_paused`). A move under way stops after the chunk of 4,096
   records it is copying, commits what it copied and lets go of every file; the next start in the
   foreground goes on from there. Only the finish (indexes, check, rename) runs to its end once begun,
   within the background time the app asks for when it leaves the foreground. The notification
   extension never moves the store: while a move is due or under way its open fails before it
   touches a file, and the push shows the generic text, keeping the sealed payload so the app in the
-  foreground can open it. The free-space check is left out on iOS (the file system's free space
-  doesn't count what iOS frees on demand); a move that finds the disk full keeps its copy and asks
-  the user to free the room (`StoreMoveState::NeedsSpace`).
+  foreground can open it. The free-space check uses the space the app reports before each open
+  (`volumeAvailableCapacityForImportantUsage`, which counts what iOS frees on demand; the file
+  system's own free space doesn't), so a move that can't fit asks the user to free the room before it
+  starts (`StoreMoveState::NeedsSpace`). A move that still finds the disk full keeps its copy and asks
+  the same.
 
 Plaintext outside the sealed store, and how long it lives:
 

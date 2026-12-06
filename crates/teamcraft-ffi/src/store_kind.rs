@@ -10,7 +10,7 @@
 
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use teamcraft_core::store::sealed_move::{self, MoveOutcome, MoveProgress, SealedMoveError};
@@ -21,6 +21,15 @@ use teamcraft_crypto::secret::SymmetricKey;
 pub(crate) const STORE_FILE_SUFFIX: &str = "sqlcipher.db";
 /// Room for the copy's log between two write-backs (16 batches of 4,096 records).
 const MOVE_LOG_BYTES: u64 = 64 * 1024 * 1024;
+/// [`REPORTED_FREE_BYTES`] before the app reported any.
+const FREE_BYTES_NOT_REPORTED: u64 = u64::MAX;
+/// The crypto library SQLCipher is built on here (`PRAGMA cipher_provider`): CommonCrypto on Apple
+/// platforms (no OpenSSL in the app, e2ee.md §9.2), OpenSSL elsewhere.
+const CRYPTO_PROVIDER: &str = if cfg!(target_vendor = "apple") {
+  "commoncrypto"
+} else {
+  "openssl"
+};
 
 pub(crate) type Backend = SqlCipherStore;
 pub(crate) type Limits = SqlCipherLimits;
@@ -39,6 +48,8 @@ pub(crate) const SEGMENT_PLAN_LIMITS: Limits = SqlCipherLimits {
 static MOVE_LISTENER: Mutex<Option<Arc<dyn StoreMoveListener>>> = Mutex::new(None);
 /// Set while the app asks moves to wait ([`set_store_moves_paused`]).
 static MOVES_PAUSED: AtomicBool = AtomicBool::new(false);
+/// The free space the iOS app last reported ([`set_free_storage_bytes`]).
+static REPORTED_FREE_BYTES: AtomicU64 = AtomicU64::new(FREE_BYTES_NOT_REPORTED);
 
 /// Told how the move of the local store to its new format gets on (once after the update that
 /// brought SQLCipher). Called on the thread that opens the store, a few times a second at most:
@@ -101,6 +112,15 @@ pub fn set_store_moves_paused(is_paused: bool) {
   tracing::info!(is_paused, "store moves paused");
 }
 
+/// Tells the free space for the app's important data (iOS: `volumeAvailableCapacityForImportantUsage`,
+/// which counts what iOS frees on demand), so a move that can't fit is refused before it fills the
+/// disk ([`StoreMoveState::NeedsSpace`]). The iOS app reports it before the store opens. Android
+/// reads the file system itself; elsewhere ignored.
+#[uniffi::export]
+pub fn set_free_storage_bytes(free_bytes: u64) {
+  REPORTED_FREE_BYTES.store(free_bytes, Ordering::Relaxed);
+}
+
 /// The key source of the account's store: on iOS with SQLite's header in plaintext (e2ee.md §9.2,
 /// #2528), so iOS knows the file as a database; its salt is derived from the key
 /// (`teamcraft_crypto::local_store::sqlcipher_file_salt`). Android keeps SQLCipher's own header.
@@ -158,6 +178,7 @@ pub(crate) fn prepare_store(
     return Ok(Prepared { is_moved: false });
   }
   check_room(data_dir, &sealed, &target)?;
+  let lock = move_lock_path(data_dir, account)?;
   let mut maybe_last_percent = None;
   let mut progress = |progress: MoveProgress| {
     let percent = progress.percent();
@@ -171,7 +192,7 @@ pub(crate) fn prepare_store(
       ControlFlow::Continue(())
     }
   };
-  let outcome = sealed_move::move_sealed_store(&sealed, &target, key_source, &mut progress);
+  let outcome = sealed_move::move_sealed_store(&sealed, &target, &lock, key_source, &mut progress);
   if maybe_last_percent.is_some() {
     tell_move(StoreMoveState::Done);
   }
@@ -194,6 +215,44 @@ pub(crate) fn prepare_store(
     // The sealed store stays as it was; the next open tries again.
     Err(error) => Err(StoreError::Database(error.to_string())),
   }
+}
+
+/// Where the moves of the account's store take their lock ([`sealed_move::move_sealed_store`]). On
+/// iOS in the app's own container, not beside the store: the lock file is no database, and a
+/// suspended app holding a lock on it in the shared App Group container is killed (#2528), e.g.
+/// when its background time runs out during a move's finish. The notification extension shares only
+/// that container, but never moves (it refuses while a move is due), so it needs no lock.
+/// Elsewhere beside the store.
+pub(crate) fn move_lock_path(data_dir: &Path, account: &str) -> Result<PathBuf, StoreError> {
+  let target = store_path(data_dir, account);
+  let Some(folder) = private_folder(data_dir)? else {
+    return Ok(sealed_move::move_lock_beside(&target));
+  };
+  std::fs::create_dir_all(&folder)
+    .map_err(|error| StoreError::Database(format!("creating the folder of the move lock: {error}")))?;
+  Ok(folder.join(format!("{account}.{STORE_FILE_SUFFIX}.move-lock")))
+}
+
+/// The app's own container on iOS: `Library/Caches` under `HOME`, which iOS sets to the app's
+/// sandbox (`NSHomeDirectory()`), never to the App Group container.
+#[cfg(target_os = "ios")]
+fn private_folder(_data_dir: &Path) -> Result<Option<PathBuf>, StoreError> {
+  let home = std::env::var_os("HOME")
+    .ok_or_else(|| StoreError::Database("no private folder for the local store's move lock".into()))?;
+  Ok(Some(PathBuf::from(home).join("Library").join("Caches")))
+}
+
+/// Tests of the iOS store (`ios-store`): a folder beside the data folder stands for the app's own
+/// container.
+#[cfg(all(feature = "ios-store", not(target_os = "ios")))]
+fn private_folder(data_dir: &Path) -> Result<Option<PathBuf>, StoreError> {
+  Ok(Some(side_file(data_dir, ".private")))
+}
+
+/// Android: the store's folder is the app's own.
+#[cfg(not(any(target_os = "ios", feature = "ios-store")))]
+fn private_folder(_data_dir: &Path) -> Result<Option<PathBuf>, StoreError> {
+  Ok(None)
 }
 
 /// Whether the store at `target` still has to come from the sealed store: a move begun, or one
@@ -263,9 +322,8 @@ fn is_disk_full(error: &SealedMoveError) -> bool {
 }
 
 /// Free space for the app in `folder`'s file system; `None` where it can't be read (the move
-/// then finds out by trying). Not on iOS: the file system's free space leaves out what iOS frees on
-/// demand (caches, purgeable files), so it would refuse moves that fit; a move that finds the disk
-/// full stops, keeps its copy and asks for room ([`StoreMoveState::NeedsSpace`]).
+/// then finds out by trying; one that finds the disk full stops, keeps its copy and asks for room,
+/// [`StoreMoveState::NeedsSpace`]).
 #[cfg(any(target_os = "android", target_os = "linux"))]
 fn free_bytes(folder: &Path) -> Option<u64> {
   match rustix::fs::statvfs(folder) {
@@ -277,9 +335,14 @@ fn free_bytes(folder: &Path) -> Option<u64> {
   }
 }
 
+/// iOS: what the app reported ([`set_free_storage_bytes`]). The file system's own free space
+/// leaves out what iOS frees on demand (caches, purgeable files) and would refuse moves that fit.
 #[cfg(not(any(target_os = "android", target_os = "linux")))]
 fn free_bytes(_folder: &Path) -> Option<u64> {
-  None
+  match REPORTED_FREE_BYTES.load(Ordering::Relaxed) {
+    FREE_BYTES_NOT_REPORTED => None,
+    free_bytes => Some(free_bytes),
+  }
 }
 
 /// SQLite's file beside the database at `path`.
@@ -295,10 +358,27 @@ pub(crate) fn open_writer(
   key_source: &StaticKeySource,
   is_memory_constrained: bool,
 ) -> Result<Backend, StoreError> {
-  if is_memory_constrained {
+  let store = if is_memory_constrained {
     SqlCipherStore::open_without_building(path, key_source, SqlCipherLimits::minimal())
   } else {
     SqlCipherStore::open(path, key_source)
+  }?;
+  check_crypto_provider(&store);
+  Ok(store)
+}
+
+/// Logs the crypto library SQLCipher runs on, once per open, and flags one that isn't
+/// [`CRYPTO_PROVIDER`]: a build that picked up an OpenSSL from its environment (e2ee.md §9.2).
+fn check_crypto_provider(store: &Backend) {
+  match store.cipher_provider() {
+    Ok(provider) if provider == CRYPTO_PROVIDER => {
+      tracing::info!(%provider, "local store crypto provider");
+    },
+    Ok(provider) => {
+      tracing::warn!(%provider, expected = CRYPTO_PROVIDER, "local store on an unexpected crypto provider");
+      debug_assert!(false, "SQLCipher runs on {provider}, not {CRYPTO_PROVIDER}");
+    },
+    Err(error) => tracing::warn!(%error, "could not read the local store's crypto provider"),
   }
 }
 
@@ -310,8 +390,13 @@ pub(crate) fn after_open(prepared: Prepared, data_dir: &Path, account: &str) {
   if !prepared.is_moved {
     return;
   }
-  if let Err(error) = sealed_move::remove_move_lock(&store_path(data_dir, account)) {
-    tracing::debug!(%error, "could not remove the local store's move lock");
+  match move_lock_path(data_dir, account) {
+    Ok(lock) => {
+      if let Err(error) = sealed_move::remove_move_lock(&lock) {
+        tracing::debug!(%error, "could not remove the local store's move lock");
+      }
+    },
+    Err(error) => tracing::debug!(%error, "no move lock to remove"),
   }
   match sealed_move::remove_sealed_store(&sealed_store_path(data_dir, account)) {
     Ok(true) => tracing::info!("removed the local store's old format"),
