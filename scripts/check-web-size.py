@@ -85,7 +85,10 @@ except ImportError:  # Optional: gzip is the budget, brotli is informational.
 # the store branches between the sealed and the SQL arm (until S8 deletes the sealed store), and a
 # few kB of the member's helpers (deleting the store, the SQL pool check, the push prefetch) sit in
 # the web core a guest runs.
-DEFAULT_GUEST_BUDGET_BYTES = 6_910_000
+# Raised to 6,920,000 B on 2026-12-06: #2636 was measured on a base without #2639 (step 6, the
+# server's counts as a hint: count_hint in the core every client runs, a guest's too); main with
+# both measured 6,918,629 B.
+DEFAULT_GUEST_BUDGET_BYTES = 6_920_000
 # The split modules a guest loads once let into a meeting (teamcraft-ui `areas.rs`), and the
 # browser's core, which every browser page that starts a core loads (#2384).
 ENGINE_MODULE = "engine"

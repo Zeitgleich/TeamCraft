@@ -3880,7 +3880,7 @@ the chunks that load later. The limit:
 
 | Limit                                | Value        | Above it                         |
 |--------------------------------------|--------------|----------------------------------|
-| A guest in a meeting: gzip -9 total  | 6,910,000 B  | fails; warns from 95 % (6.56 MB) |
+| A guest in a meeting: gzip -9 total  | 6,920,000 B  | fails; warns from 95 % (6.57 MB) |
 | Signed-in first visit: gzip -9 total | 6,630,000 B  | fails; warns from 95 % (6.30 MB) |
 | The call module: gzip -9             | 2,100,000 B  | fails                            |
 | Desktop page's start: uncompressed   | 11,900,000 B | fails                            |
@@ -3897,6 +3897,10 @@ client call into the store branches between the sealed and the SQL arm, until S8
 store; forwarding by `match`
 instead of `dyn LocalStore`, whose vtable kept every sealed-store method, took it from 38 to 25 kB)
 and a few kB of the member's helpers in the web core a guest runs too.
+
+The same day the guest's budget went to 6,920,000 B: #2636 was measured on a base without #2639
+(step 6, the server's counts as a hint, code in the core every client runs), and main with both
+measured 6,918,629 B.
 
 On 2026-12-06 (store plan S6, docs/unread-model.md §9, #2636) a member's core in the worker runs on
 the encrypted SQLite store, and the signed-in budget went up by what that measured (the user's
