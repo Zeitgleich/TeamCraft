@@ -102,7 +102,7 @@ jobs:
         include: ${{ fromJSON(needs.plan.outputs.arm == 'true' && '[{"arch":"x86_64","runner":"ubuntu-latest"},{"arch":"aarch64","runner":"ubuntu-24.04-arm"}]' || '[{"arch":"x86_64","runner":"ubuntu-latest"}]') }}
     runs-on: ${{ matrix.runner }}
     container:
-      image: ghcr.io/zeitgleich/teamcraft-ci@sha256:24fe71e069885c93b38cc6997f8005fb06b94e501dde7a07ce39c04c46d03e40
+      image: ghcr.io/zeitgleich/teamcraft-ci@sha256:065092712bf01e934b94f6aca5b84a0c0ec8deb970995df36a06fd555b4572bf
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -154,7 +154,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     container:
-      image: ghcr.io/zeitgleich/teamcraft-ci@sha256:24fe71e069885c93b38cc6997f8005fb06b94e501dde7a07ce39c04c46d03e40
+      image: ghcr.io/zeitgleich/teamcraft-ci@sha256:065092712bf01e934b94f6aca5b84a0c0ec8deb970995df36a06fd555b4572bf
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -202,7 +202,7 @@ jobs:
         include: ${{ fromJSON(needs.plan.outputs.arm == 'true' && '[{"arch":"x86_64","runner":"ubuntu-latest"},{"arch":"aarch64","runner":"ubuntu-24.04-arm"}]' || '[{"arch":"x86_64","runner":"ubuntu-latest"}]') }}
     runs-on: ${{ matrix.runner }}
     container:
-      image: ghcr.io/zeitgleich/teamcraft-ci@sha256:24fe71e069885c93b38cc6997f8005fb06b94e501dde7a07ce39c04c46d03e40
+      image: ghcr.io/zeitgleich/teamcraft-ci@sha256:065092712bf01e934b94f6aca5b84a0c0ec8deb970995df36a06fd555b4572bf
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -352,7 +352,7 @@ jobs:
     if: needs.plan.outputs.run_ci == 'true'
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/zeitgleich/teamcraft-ci@sha256:24fe71e069885c93b38cc6997f8005fb06b94e501dde7a07ce39c04c46d03e40
+      image: ghcr.io/zeitgleich/teamcraft-ci@sha256:065092712bf01e934b94f6aca5b84a0c0ec8deb970995df36a06fd555b4572bf
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -410,7 +410,7 @@ jobs:
     if: needs.plan.outputs.run_ci == 'true'
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/zeitgleich/teamcraft-ci@sha256:24fe71e069885c93b38cc6997f8005fb06b94e501dde7a07ce39c04c46d03e40
+      image: ghcr.io/zeitgleich/teamcraft-ci@sha256:065092712bf01e934b94f6aca5b84a0c0ec8deb970995df36a06fd555b4572bf
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -647,7 +647,7 @@ jobs:
     if: needs.plan.outputs.run_ci == 'true'
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/zeitgleich/teamcraft-ci@sha256:24fe71e069885c93b38cc6997f8005fb06b94e501dde7a07ce39c04c46d03e40
+      image: ghcr.io/zeitgleich/teamcraft-ci@sha256:065092712bf01e934b94f6aca5b84a0c0ec8deb970995df36a06fd555b4572bf
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
