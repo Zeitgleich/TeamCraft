@@ -46,6 +46,7 @@ pub mod text_preview;
 // worker reads pictures for its notifications.
 /// Anonymous polls' ballots and boxes (issue #2121).
 pub mod anonymous_poll;
+pub mod attention;
 pub mod group_mentions;
 #[cfg(any(feature = "ui", feature = "service-worker"))]
 pub mod media_cache;

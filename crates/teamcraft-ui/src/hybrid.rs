@@ -52,6 +52,7 @@ use crate::remote_calls::RemoteCalls;
 use crate::search::{ParsedQuery, SavedSearch, SearchHit, SearchResults};
 use crate::security::KeyChange;
 use crate::settings::{load_string, store_string};
+use teamcraft_client_api::conversation_changes::ConversationChanges;
 use teamcraft_client_api::custom_status::shown_status;
 use teamcraft_client_api::receipts::{ReadIndicator, is_delivered, is_read_by_all};
 use teamcraft_client_api::remote::CallAction;
@@ -210,6 +211,12 @@ impl<C: ChatBackend> Hybrid<C> {
 }
 
 impl<C: ChatBackend + 'static> ChatBackend for Hybrid<C> {
+  /// The chat's own: the counts are the core's (docs/unread-model.md §4.6), so a change of the
+  /// server's counts reaches the UI as a change of the conversations whose hint moved.
+  fn conversation_changes(&self, since: u64) -> ConversationChanges {
+    self.chat.conversation_changes(since)
+  }
+
   fn set_change_notifier(&self, notify: Rc<dyn Fn()>) {
     if let Some(calls) = &self.maybe_calls {
       calls.set_change_notifier(notify.clone());

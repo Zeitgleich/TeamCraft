@@ -144,6 +144,7 @@ synced_prefs! {
   "notifications.first_name_is_mention" => notifications.first_name_is_mention,
   "notifications.channel_mentions_notify" => notifications.channel_mentions_notify,
   "notifications.show_preview" => notifications.show_preview,
+  "notifications.counts_muted_conversations" => notifications.counts_muted_conversations,
   "notifications.confirm_channel_over" => notifications.confirm_channel_over,
   "notifications.keywords" => notifications.keywords,
   "notifications.highlight_keywords" => notifications.highlight_keywords,

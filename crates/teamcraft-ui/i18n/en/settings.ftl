@@ -283,6 +283,8 @@ security-compare = Compare
 ## First-run key setup
 notif-preview = Show message text in desktop notifications
 notif-preview-hint = Off: notifications only say who wrote and where.
+notif-count-muted = Count muted conversations
+notif-count-muted-hint = Off: muted conversations add only their mentions to the app badge and the totals.
 notif-calls-meetings = Calls and meetings
 notif-ringtone = Play a ringtone for incoming calls
 notif-ringtone-volume = Ringtone volume

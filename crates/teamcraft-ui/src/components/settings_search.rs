@@ -34,6 +34,7 @@ const ENTRIES: &[(SettingsTab, &str)] = &[
   (SettingsTab::Notifications, "notif-test"),
   (SettingsTab::Notifications, "notif-desktop"),
   (SettingsTab::Notifications, "notif-preview"),
+  (SettingsTab::Notifications, "notif-count-muted"),
   (SettingsTab::Notifications, "notif-message-sound"),
   (SettingsTab::Notifications, "notif-first-name"),
   (SettingsTab::Notifications, "notif-channel-mentions"),

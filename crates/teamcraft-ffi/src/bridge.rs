@@ -197,7 +197,7 @@ impl Reads {
     )
   }
 
-  fn security_snapshot(&self) -> Result<SecuritySnapshot, TeamCraftError> {
+  pub(crate) fn security_snapshot(&self) -> Result<SecuritySnapshot, TeamCraftError> {
     let my_fingerprint = self.identity_fingerprint()?;
     let fingerprint = |key: [u8; 32]| IdentityPublicKey::from_bytes(key).fingerprint().to_string();
     let contacts = records::pinned_identities(&self.store)?

@@ -11,8 +11,9 @@ use crate::components::space_tile::SpaceTileContent;
 use crate::entry_actions::MenuEntry;
 use crate::i18n::use_i18n;
 use crate::model::{ConversationKind, Space, SpaceId};
-use crate::sections::{RailBadge, badge_count, has_urgent_activity};
+use crate::sections::has_urgent_activity;
 use crate::state::{AppState, Overlay, RailEntry, use_app_state};
+use teamcraft_core::attention::SpaceAttention;
 
 /// The largest count a space tile's badge shows; more reads "99+", so the badge keeps its size.
 const RAIL_BADGE_CAP: u32 = 99;
@@ -120,15 +121,12 @@ fn ChatsButton() -> impl IntoView {
   let state = use_app_state();
   let i18n = use_i18n();
   let count = Memo::new(move |_| {
-    let is_list = state.is_list_layout();
-    let list = state.with_mutes(state.read(|backend| {
-      if is_list {
-        backend.listed_conversations()
-      } else {
-        backend.direct_conversations()
-      }
-    }));
-    badge_count(&list)
+    let totals = state.attention_totals();
+    if state.is_list_layout() {
+      totals.everywhere()
+    } else {
+      totals.chats
+    }
   });
   let is_current = Signal::derive(move || match state.rail.get() {
     RailEntry::Chats => true,
@@ -272,16 +270,7 @@ pub fn activity_tone(state: AppState) -> Signal<BadgeTone> {
 fn AllSpacesButton() -> impl IntoView {
   let state = use_app_state();
   let i18n = use_i18n();
-  let badge = Memo::new(move |_| {
-    let list = state.read(|backend| {
-      backend
-        .spaces()
-        .into_iter()
-        .flat_map(|space| backend.space_conversations(space.id))
-        .collect::<Vec<_>>()
-    });
-    RailBadge::of(&state.with_mutes(list))
-  });
+  let badge = Memo::new(move |_| state.attention_totals().all_spaces());
   let is_current = move || state.rail.get() == RailEntry::Space;
   view! {
     <li>
@@ -303,7 +292,7 @@ fn AllSpacesButton() -> impl IntoView {
 /// The space's unread messages as a number in a red bubble on the tile's corner, up to "99+"
 /// (#955), so a busy space stands out from a quiet one.
 #[component]
-fn RailBadgeView(badge: Memo<RailBadge>) -> impl IntoView {
+fn RailBadgeView(badge: Memo<SpaceAttention>) -> impl IntoView {
   view! {
     <CountBadge
       count=Signal::derive(move || badge.get().count)
@@ -317,8 +306,8 @@ fn RailBadgeView(badge: Memo<RailBadge>) -> impl IntoView {
 /// them (#701). A DM shows in every space, so counting it there put the same number on every tile
 /// (#1600); Chats counts it, and the app's badge counts each conversation once. It reads through
 /// `state`, so a memo of it follows every new or read message.
-fn space_badge(state: AppState, space: SpaceId) -> RailBadge {
-  RailBadge::of(&state.with_mutes(state.read(|backend| backend.space_conversations(space))))
+fn space_badge(state: AppState, space: SpaceId) -> SpaceAttention {
+  state.attention_totals().space(space)
 }
 
 #[component]
@@ -401,7 +390,7 @@ mod tests {
     let before = (space_badge(state, open), space_badge(state, other));
     assert_eq!(
       before.1,
-      RailBadge {
+      SpaceAttention {
         count: 5,
         mention_count: 1
       },
@@ -423,7 +412,7 @@ mod tests {
     state.backend_changed();
     assert_eq!(
       badge.get(),
-      RailBadge {
+      SpaceAttention {
         count: 6,
         mention_count: 1
       }
@@ -432,7 +421,7 @@ mod tests {
     state.write(|backend| backend.mark_read(channel(state, other, "planning")));
     assert_eq!(
       badge.get(),
-      RailBadge {
+      SpaceAttention {
         count: 1,
         mention_count: 0
       }
@@ -454,7 +443,7 @@ mod tests {
     });
     assert_eq!(
       space_badge(state, other),
-      RailBadge {
+      SpaceAttention {
         count: 1,
         mention_count: 1
       }
@@ -472,9 +461,11 @@ mod tests {
       .settings
       .prefs
       .update(|prefs| prefs.sidebar.shows_space_dms = true);
-    let dms =
-      RailBadge::of(&state.with_mutes(state.read(|backend| backend.space_direct_conversations(other))));
-    assert!(dms.count > 0, "the demo has an unread DM the space lists");
+    let dms = state.read(|backend| backend.space_direct_conversations(other));
+    assert!(
+      dms.iter().any(|dm| state.row_attention(dm).is_loud()),
+      "the demo has an unread DM the space lists"
+    );
     assert_eq!((space_badge(state, open), space_badge(state, other)), before);
   }
 
@@ -503,7 +494,7 @@ mod tests {
     assert_eq!(space_badge(state, open), before.0);
     assert_eq!(
       space_badge(state, other),
-      RailBadge {
+      SpaceAttention {
         count: before.1.count + 1,
         mention_count: before.1.mention_count + 1
       }

@@ -553,6 +553,26 @@ REST read of `/unread` and the 5-minute poll; the UI without a core (`RestChat`,
 the in-page core) shows no counts. The desktop's other accounts keep their raw server numbers
 (notifications.md).
 
+Step 7 as built: `teamcraft_core::attention` holds the rule. `RowAttention::of(AttentionInput)`
+reads a conversation's counts, the server's mute and its own and its space's choice (`LevelChoice`);
+`AttentionPolicy` holds what applies to all (the default level, "Count muted conversations").
+`AttentionLedger` keeps each conversation's part of `AttentionTotals { per_space, chats, app_badge,
+tab_title }` and takes a changed conversation in O(1); a changed policy decides every held row
+again without a read; `rows_since(revision)` answers what changed. Two hosts feed it, with the same
+rule: the UI (`AppState::attention_totals`, `attention_totals.rs`) from the conversations the
+backend says changed (`ChatBackend::conversation_changes`, a bounded `ChangeLog` in the desktop and
+web mirror) and its own preferences, which may be ahead of the server's (a mute just set); and
+the core's `SnapshotCache` for the FFI (`attention_totals()`, `summaries_since(revision)`) from
+membership, space records and the synced settings. The core's entries carry the rule's mute and
+shown unread, so the apps keep the integration rule until step 8. Activity keeps its own rule
+(`ActivityFeed::badge_count`, entries rather than messages) and is not part of the totals. Step 6
+(#2639) ended the server-count overlay of `Hybrid` and with it the ledger's read of every listed
+conversation when the server's counts changed: a hint moves only its own conversation. Deleted: `badge_count`,
+`app_badge_count`, `RailBadge`, `unread_hidden`, the `home.rs` row rule, the UI's "is unread"
+predicates, `AppState::with_mutes`, `shown_unread_messages`. Changed numbers: archived channels no
+longer add to a space's rail entry; a muted conversation with a mention counts as unread in the
+lists (the one predicate), as it already did for "jump to next unread" and the Unread chip.
+
 Order: 1 first (numbers before and after), then 2, 3a. Steps 3b–5 build on SQL columns and need
 store PR S1 (§9); the phones get them with S3 (iOS S4), the web with S6, and until then those
 platforms keep the derived counts (a short, deliberate window: §9, "Risks"). 6 and 7 can run in
@@ -560,7 +580,7 @@ parallel after 5, 8 after 7, 9–11 after 5. Steps 3b and 5 are the big ones; st
 the code (about 2,700 lines of `entry_tally.rs` and the count parts of `ui_backend.rs`).
 
 Merged: steps 1 (#2605), 2 (#2606), 3a (#2616), 3b (#2620), 4 (#2622), 5a (#2630), 5b (#2635),
-S1 (#2614), S2 (#2619). Running: steps 6 (#2639), 7.
+7 (#2634), S1 (#2614), S2 (#2619). Running: step 6 (#2639).
 
 Docs updated per step: notifications.md ("Unread and mention counts", "Where the counts show"),
 performance.md ("Clients"), robustness-audit.md, e2ee.md only if the server learns more (it does

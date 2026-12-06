@@ -54,6 +54,13 @@ pub trait ChatBackend {
   /// that something changed and views should re-read. Backends whose reads are instant ignore it.
   fn set_change_notifier(&self, _notify: std::rc::Rc<dyn Fn()>) {}
 
+  /// Which conversations' entries may differ since `since`, a mark an earlier answer gave (0:
+  /// nothing read yet), so the UI's totals follow a change at its own cost. Backends that don't
+  /// keep track say every conversation may have.
+  fn conversation_changes(&self, _since: u64) -> crate::conversation_changes::ConversationChanges {
+    crate::conversation_changes::ConversationChanges::everything(0)
+  }
+
   /// The announcement banner to show above the app, unless this user dismissed it.
   fn current_announcement(&self) -> Option<AnnouncementResponse> {
     None
