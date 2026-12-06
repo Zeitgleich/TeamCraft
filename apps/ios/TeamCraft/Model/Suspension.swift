@@ -46,6 +46,16 @@ struct SuspensionGate: Equatable {
     isStoreSuspended = true
   }
 
+  /// `TeamCraft.suspend` returned: the store is closed now, whatever happened while it closed.
+  /// The foreground may have come back meanwhile and "opened" a store that was still open (the
+  /// core's resume does nothing then) and marked it resumed; the suspension closed it after that,
+  /// and every read failed with `EngineStopped` until the app was killed, since nothing opened it
+  /// again. Returns whether the caller opens it again at once: in the foreground it does.
+  mutating func suspendEnded(isInBackground: Bool) -> Bool {
+    isStoreSuspended = true
+    return !isInBackground
+  }
+
   mutating func storeResumed() {
     isStoreSuspended = false
   }

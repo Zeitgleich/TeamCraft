@@ -2329,6 +2329,26 @@ final class AppModel {
     // blocking-ok: on a detached task, off the main thread.
     let suspended = await Task.detached { core.suspend() }.value
     Self.syncLog.info("store closed for the suspension: \(String(describing: suspended), privacy: .public)")
+    // The foreground may have come while it closed: its resume found the store still open and
+    // did nothing, then the suspension closed it. The store is closed now, so it opens again
+    // here; otherwise every screen read nothing until the app was killed.
+    if suspension.suspendEnded(isInBackground: isInBackground) {
+      Self.syncLog.notice("the foreground came while the store closed; opening it again")
+      await reopenAfterLateSuspension()
+    }
+  }
+
+  /// The store closed after the foreground came back (`prepareForSuspension`): the foreground's
+  /// start found it still open, so syncing started on the engine the suspension then closed, or
+  /// failed. Opens the store again, starts syncing on the new engine and lets every screen read
+  /// again, as the foreground does.
+  private func reopenAfterLateSuspension() async {
+    await resumeStoreAhead()
+    guard !suspension.isStoreSuspended, case .ready = phase else { return }
+    // The closed engine took its sync loop with it; the lock went with `dropProcessLock`.
+    isSyncing = false
+    storeDidChange(isFromOtherProcess: true)
+    await startSyncing()
   }
 
   /// A call ended: in the background nothing needs the store any more (#2179).
