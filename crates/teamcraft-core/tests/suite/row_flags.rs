@@ -15,9 +15,13 @@ use teamcraft_proto::{ConversationId, MessageId};
 
 use crate::common::large_workspace::{LargeWorkspace, Shape};
 
+/// Rows a summary's newest activity is looked up in at a time, from the feed's end (the store's
+/// `sqlite_summary::ACTIVITY_ROWS`).
+const ACTIVITY_ROWS: usize = 16;
+
 #[tokio::test]
 async fn range_counts_from_flags_equal_a_recount() {
-  let workspace = LargeWorkspace::<SqlCipherStore>::build(Shape::TEST, "row-flags").await;
+  let workspace = LargeWorkspace::<SqlCipherStore>::build_before_rules(Shape::TEST, "row-flags").await;
   let store = workspace.open();
   let rules = UnreadRules::from_store(&store).unwrap();
   let waiting: u64 = workspace
@@ -26,12 +30,19 @@ async fn range_counts_from_flags_equal_a_recount() {
     .map(|conversation| feed_rows_unread(&store, *conversation, read_boundary(&store, *conversation)))
     .sum();
 
+  // And the summaries (step 5): each conversation's newest activity, from the newest rows of its
+  // feed (at most a slice of `ACTIVITY_ROWS`), once.
+  let newest: u64 = workspace
+    .conversations
+    .iter()
+    .map(|conversation| u64::try_from(store.feed_len(*conversation).unwrap().min(ACTIVITY_ROWS)).unwrap())
+    .sum();
   let before = decoded_rows();
   run_job(&store);
   assert_eq!(
     decoded_rows() - before,
-    waiting,
-    "each row after a read position decoded once, none before"
+    waiting + newest,
+    "each row after a read position decoded once, none before, and the newest rows once"
   );
   assert_eq!(store.next_unclassified().unwrap(), None);
 

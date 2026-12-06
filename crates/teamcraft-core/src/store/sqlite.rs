@@ -3973,6 +3973,9 @@ mod tests {
     let path = directory.join("store.db");
     let key = || StaticKeySource::new(SymmetricKey::from_bytes([5; 32]));
     let store = SqlCipherStore::open(&path, &key()).unwrap();
+    // The purge an open runs first: on a busy machine it could run after the write below and
+    // truncate the log this test copies.
+    assert!(store.wait_for_purge(Duration::from_secs(10)));
     store.put(Table::MlsStorage, "state", &[7; 4096]).unwrap();
     let crashed = scratch_dir();
     let crashed_path = crashed.join("store.db");

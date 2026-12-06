@@ -371,6 +371,7 @@ pub(crate) mod tests {
   }
 
   /// [`rule`] with `keywords` instead of its own: other rules, another revision.
+  #[cfg(all(feature = "sqlcipher", not(target_arch = "wasm32")))]
   pub(crate) fn rule_with(keywords: &[String]) -> MentionRule {
     MentionRule::new(id(ME), &mention_rules(keywords))
   }
