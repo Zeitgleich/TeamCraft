@@ -2072,7 +2072,7 @@ mod tests {
     /// Issue #2225: opening a conversation from its notification asks what the notification
     /// showed. Once the store caught up, the record goes, and that write waited on the main read
     /// thread for the engine's group of writes and the log purge (7 s on 1.0.41), with every read
-    /// behind it. Now the read only reads; the actions' thread drops the record afterwards.
+    /// behind it. Now the read only reads; the cache thread drops the record afterwards (#2595).
     #[tokio::test]
     async fn a_caught_up_notification_is_dropped_by_the_actions_thread_not_the_read() {
       let files = FileLanes::open();
@@ -2117,9 +2117,8 @@ mod tests {
 
       release.send(()).unwrap();
       catch_up.join().unwrap();
-      // Queued after the record's drop on the actions' thread: it ran once this answers. No engine
-      // here to take what the action hands on, so it fails after its local half.
-      assert!(files.queue.act(|_| Ok(())).await.is_err());
+      // The drop is a cache write (#2595): it ran once the cache thread answers.
+      files.caches_written();
       assert_eq!(files.engine.get(Table::Account, &key).unwrap(), None);
       files.finish();
     }
