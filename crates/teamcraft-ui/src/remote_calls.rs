@@ -296,6 +296,11 @@ impl RemoteCalls {
   }
 
   fn enqueue(&self, queued: QueuedAction) {
+    // The page's other tabs hear of a hang-up now, not when its turn in the queue comes.
+    #[cfg(target_arch = "wasm32")]
+    if let CallLink::Page(host) = &self.link {
+      host.note_requested(&queued.action);
+    }
     let ends_wait = ends_group_wait(&queued.action);
     self.queue.borrow_mut().push_back(queued);
     // Leaving or joining anew doesn't wait behind a join that waits for the encryption group: that
