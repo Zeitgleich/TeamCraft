@@ -4705,6 +4705,8 @@ async fn open_store(
   mut on_progress: impl FnMut(u8) -> ControlFlow<()>,
 ) -> Result<BrowserStore, StoreError> {
   if !core_worker::is_worker() {
+    #[cfg(feature = "web-sqlite")]
+    probe_sql_store(name, key).await;
     return BrowserStore::open_indexed_db_reporting(name, key, on_progress).await;
   }
   let mut attempts = 0;
@@ -4713,6 +4715,8 @@ async fn open_store(
     match BrowserStore::open_opfs_reporting(name, key, &mut on_progress).await {
       Ok((store, opening)) => {
         tracing::info!(?opening, "opened the local store in the core's worker");
+        #[cfg(feature = "web-sqlite")]
+        probe_sql_store(name, key).await;
         return Ok(store);
       },
       Err(StoreError::InUse) if attempts < OPFS_OPEN_ATTEMPTS && on_progress(0).is_continue() => {
@@ -4720,6 +4724,25 @@ async fn open_store(
       },
       Err(error) => return Err(error),
     }
+  }
+}
+
+/// Opens the encrypted SQLite store of the account next to the sealed one and closes it again,
+/// and logs how long that took (store plan S6, feature `web-sqlite`): nothing is copied into it
+/// yet. All of it runs in the `sql_store` split module (`areas::probe_sql_store`).
+#[cfg(feature = "web-sqlite")]
+async fn probe_sql_store(name: &str, key: &teamcraft_crypto::secret::SymmetricKey) {
+  let probe =
+    match crate::areas::probe_sql_store(name.to_owned(), key.duplicate(), core_worker::is_worker()).await {
+      Ok(probe) => probe,
+      Err(error) => {
+        tracing::warn!(%error, "the SQL store's module didn't load");
+        return;
+      },
+    };
+  match probe.await {
+    Ok(open_ms) => tracing::info!(open_ms, "opened the SQL store (probe)"),
+    Err(error) => tracing::warn!(%error, "could not open the SQL store (probe)"),
   }
 }
 

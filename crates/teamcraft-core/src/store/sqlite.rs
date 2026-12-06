@@ -23,6 +23,8 @@ use rusqlite::types::Value;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params, params_from_iter};
 use teamcraft_crypto::local_store::sqlcipher_file_salt;
 use teamcraft_proto::{ClientMessageId, ConversationId, Id, MessageId, ThreadId, UserId};
+#[cfg(all(feature = "web-sqlite", target_arch = "wasm32"))]
+use teamcraft_web_sqlite::rusqlite;
 use zeroize::Zeroizing;
 
 use super::closing_connection::ClosingConnection;
@@ -33,6 +35,8 @@ use super::sql_group::{
   sqlite_error as database_error,
 };
 use super::sqlite_log::LOG_PRAGMAS;
+#[cfg(target_arch = "wasm32")]
+use super::sqlite_log::{PURGE_INTERVAL, checkpoint_truncate_now};
 use super::sqlite_wipe::wipe_free_pages;
 use super::{
   Attached, AttachedRange, ClassifySlice, CommitStamp, DatabaseKeySource, FeedChange, FeedSide, FeedVersion,
@@ -263,6 +267,7 @@ const RANK_PROBE_ROWS: usize = 64;
 
 /// The layout this version writes.
 #[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 const SCHEMA_VERSION: i64 = super::sql_group::latest_version(MIGRATIONS);
 
 /// The tables of version 1.
@@ -383,6 +388,22 @@ struct Inner {
   is_publishing: bool,
   /// This connection's mark on the commits it numbers ([`CommitStamp::writer`]).
   writer: u64,
+  /// The browser's purge of the write-ahead log, on this connection ([`InlinePurge`]).
+  #[cfg(target_arch = "wasm32")]
+  purge: InlinePurge,
+}
+
+/// The browser's purge of the write-ahead log (docs/e2ee.md §4.3.1): the worker has no thread for
+/// `log_purger`, and its connection holds the file alone, so a truncating checkpoint runs on it
+/// directly, between groups of writes. [`LocalStore::purge_freed`] runs at once (or when the open
+/// group ends), [`LocalStore::purge_freed_soon`] at the end of a group at most every
+/// [`PURGE_INTERVAL`], and whatever is due when the store is dropped.
+#[cfg(target_arch = "wasm32")]
+#[derive(Default)]
+struct InlinePurge {
+  is_due_now: bool,
+  is_due_soon: bool,
+  maybe_last: Option<web_time::Instant>,
 }
 
 /// How a connection takes part in the purge of the write-ahead log.
@@ -394,6 +415,18 @@ enum Purging<'a> {
   /// A connection that only reads: reports its transactions to the writer's purge.
   Reports(&'a Path),
 }
+
+/// What every connection runs before its key. Natively nothing: SQLCipher has one cipher. In the
+/// browser, SQLite3 Multiple Ciphers has several: ChaCha20-Poly1305 (its default, named so a change
+/// of the default never changes the file format), fast in wasm without AES instructions,
+/// authenticated per page; the raw key syntax below skips its passphrase derivation as SQLCipher's
+/// does. And the exclusive lock first: the key's check is the first read, and a write-ahead log left
+/// from before can only be opened without shared memory (which the browser's VFSs lack) once the
+/// connection holds the file exclusively (`sqlite_log::LOG_PRAGMAS`).
+#[cfg(not(target_arch = "wasm32"))]
+const BEFORE_KEY_PRAGMAS: &str = "";
+#[cfg(target_arch = "wasm32")]
+const BEFORE_KEY_PRAGMAS: &str = "PRAGMA locking_mode = EXCLUSIVE; PRAGMA cipher = 'chacha20'; ";
 
 /// The `PRAGMA key` of the database key, which every connection to the file runs first, with the
 /// plaintext header where the key source asks for it.
@@ -417,7 +450,7 @@ impl SqlCipherStore {
     let _step = crate::timing::step("sqlite_initialize");
     let unlock = Unlock::new(key_source)?;
     let connection = Connection::open(path).map_err(database_error)?;
-    Self::set_up(&connection, &unlock, limits)?;
+    Self::set_up(&connection, &unlock, limits, LOG_PRAGMAS)?;
     Self::lay_out(&connection)?;
     Self::on(connection, Purging::Runs(path), &unlock, false)
   }
@@ -441,7 +474,7 @@ impl SqlCipherStore {
       OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_URI,
     )
     .map_err(database_error)?;
-    Self::set_up(&connection, &unlock, limits)?;
+    Self::set_up(&connection, &unlock, limits, LOG_PRAGMAS)?;
     Self::on(connection, Purging::Runs(path), &unlock, false)
   }
 
@@ -463,7 +496,7 @@ impl SqlCipherStore {
       OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_URI,
     )
     .map_err(database_error)?;
-    Self::set_up(&connection, &unlock, limits)?;
+    Self::set_up(&connection, &unlock, limits, LOG_PRAGMAS)?;
     check_layout_left_to_app(&connection, MIGRATIONS)?;
     connection
       .execute_batch("PRAGMA query_only = ON;")
@@ -471,11 +504,36 @@ impl SqlCipherStore {
     Self::on(connection, Purging::Reports(path), &unlock, true)
   }
 
-  /// An encrypted database that lives only in memory, for tests.
-  pub fn open_in_memory(key_source: &impl DatabaseKeySource) -> Result<Self, StoreError> {
+  /// Opens (or creates) the store on `connection`, which the platform opened on a VFS of its own:
+  /// the browser's OPFS pool or IndexedDB mirror (`browser::sql_store`, store plan S6). The writing
+  /// connection, with the VFS's `journal` settings and no log purge.
+  #[cfg(target_arch = "wasm32")]
+  pub(crate) fn open_on(
+    connection: Connection,
+    key_source: &impl DatabaseKeySource,
+    limits: SqlCipherLimits,
+    journal: &str,
+  ) -> Result<Self, StoreError> {
+    let _step = crate::timing::step("sqlite_initialize");
     let unlock = Unlock::new(key_source)?;
+    Self::set_up(&connection, &unlock, limits, journal)?;
+    Self::lay_out(&connection)?;
+    Self::on(connection, Purging::None, &unlock, false)
+  }
+
+  /// An encrypted database that lives only in memory, for tests. In the browser it is not keyed:
+  /// SQLite3 Multiple Ciphers refuses a key for a database in memory, whose pages never reach a
+  /// disk there (only the wasm memory, which holds the decrypted rows anyway).
+  pub fn open_in_memory(key_source: &impl DatabaseKeySource) -> Result<Self, StoreError> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let unlock = Unlock::new(key_source)?;
+    #[cfg(target_arch = "wasm32")]
+    let unlock = {
+      let _ = key_source;
+      Unlock::unkeyed()
+    };
     let connection = Connection::open_in_memory().map_err(database_error)?;
-    Self::set_up(&connection, &unlock, SqlCipherLimits::default())?;
+    Self::set_up(&connection, &unlock, SqlCipherLimits::default(), LOG_PRAGMAS)?;
     Self::lay_out(&connection)?;
     Self::on(connection, Purging::None, &unlock, false)
   }
@@ -544,7 +602,12 @@ impl SqlCipherStore {
   }
 
   /// Keys the connection, then the settings every connection of the store shares.
-  fn set_up(connection: &Connection, unlock: &Unlock, limits: SqlCipherLimits) -> Result<(), StoreError> {
+  fn set_up(
+    connection: &Connection,
+    unlock: &Unlock,
+    limits: SqlCipherLimits,
+    journal: &str,
+  ) -> Result<(), StoreError> {
     unlock.apply(connection)?;
     // Freed pages are zeroed (before encryption), so an old copy of a rewritten or deleted record
     // doesn't stay readable to whoever later gets the key (issue #391). The write-ahead log holds
@@ -552,7 +615,7 @@ impl SqlCipherStore {
     let cache_kib = (limits.max_page_cache_bytes / 1024).max(1);
     connection
       .execute_batch(&format!(
-        "{LOG_PRAGMAS} PRAGMA secure_delete = ON; PRAGMA cache_size = -{cache_kib};"
+        "{journal} PRAGMA secure_delete = ON; PRAGMA cache_size = -{cache_kib};"
       ))
       .map_err(database_error)?;
     connection.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
@@ -578,6 +641,12 @@ impl SqlCipherStore {
     let maybe_known_stamp = stamp_of(&connection);
     let mut group = WriteGroup::default();
     group.watch_other_connections(&connection)?;
+    // The browser has no threads for the purge, and its journal keeps no log (`sqlite_log`).
+    let purging = if cfg!(target_arch = "wasm32") {
+      Purging::None
+    } else {
+      purging
+    };
     let (maybe_purge, maybe_purger) = match purging {
       Purging::None => (None, None),
       Purging::Runs(path) => {
@@ -608,6 +677,8 @@ impl SqlCipherStore {
         maybe_known_stamp,
         is_publishing: false,
         writer: OsRng.next_u64(),
+        #[cfg(target_arch = "wasm32")]
+        purge: InlinePurge::default(),
       }),
       group_ended: Condvar::new(),
       is_reader,
@@ -806,6 +877,10 @@ impl SqlCipherStore {
     if let Some(purger) = &self.maybe_purger {
       purger.after_commit();
     }
+    #[cfg(target_arch = "wasm32")]
+    if !inner.group.is_open() {
+      Self::purge_if_due(inner);
+    }
     if let Some(stamp) = maybe_staged {
       inner.maybe_known_stamp = Some(stamp);
       inner.commit = stamp.sequence;
@@ -946,12 +1021,30 @@ impl Unlock {
     };
     // Raw key syntax: SQLCipher uses the 256 bits directly instead of deriving them from a passphrase.
     Ok(Self {
-      pragma: Zeroizing::new(format!("PRAGMA key = \"x'{}'\";{header}", hex.as_str())),
+      pragma: Zeroizing::new(format!(
+        "{BEFORE_KEY_PRAGMAS}PRAGMA key = \"x'{}'\";{header}",
+        hex.as_str()
+      )),
     })
   }
 
+  /// No key: a database in the browser's memory ([`SqlCipherStore::open_in_memory`]).
+  #[cfg(target_arch = "wasm32")]
+  fn unkeyed() -> Self {
+    Self {
+      pragma: Zeroizing::new(String::new()),
+    }
+  }
+
   fn apply(&self, connection: &Connection) -> Result<(), StoreError> {
-    connection.execute_batch(&self.pragma).map_err(database_error)?;
+    // Never the error's text: rusqlite's error for a statement it couldn't prepare quotes the SQL,
+    // which here holds the key (`SqlInputError`); its code says enough.
+    connection.execute_batch(&self.pragma).map_err(|error| {
+      StoreError::Database(format!(
+        "keying the local store failed ({:?})",
+        error.sqlite_error_code()
+      ))
+    })?;
     // The key is only checked on first access; a wrong one shows up as "not a database".
     connection
       .query_row("SELECT count(*) FROM sqlite_master", [], |row| {
@@ -2177,6 +2270,8 @@ impl LocalStore for SqlCipherStore {
     if let Some(purge) = &self.maybe_purge {
       purge.request_now();
     }
+    #[cfg(target_arch = "wasm32")]
+    self.purge_inline(true);
     Ok(())
   }
 
@@ -2184,6 +2279,8 @@ impl LocalStore for SqlCipherStore {
     if let Some(purge) = &self.maybe_purge {
       purge.request_soon();
     }
+    #[cfg(target_arch = "wasm32")]
+    self.purge_inline(false);
   }
 
   fn wait_for_purge(&self, max_wait: Duration) -> bool {
@@ -2311,6 +2408,7 @@ impl LocalStore for SqlCipherStore {
 }
 
 #[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 impl SqlCipherStore {
   /// A row's flags and the revision that decided them (0: none).
   pub(crate) fn flags_of(
@@ -2351,6 +2449,52 @@ impl Drop for SqlCipherStore {
       purge.transaction_ended(ticket);
     }
     drop(self.maybe_purger.take());
+    #[cfg(target_arch = "wasm32")]
+    {
+      let mut inner = self.lock();
+      if !inner.group.is_open() {
+        inner.purge.is_due_now |= inner.purge.is_due_soon;
+        Self::purge_if_due(&mut inner);
+      }
+    }
+  }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl SqlCipherStore {
+  /// Asks for the browser's purge ([`InlinePurge`]): now, or with the next groups.
+  fn purge_inline(&self, is_now: bool) {
+    let mut inner = self.lock();
+    if is_now {
+      inner.purge.is_due_now = true;
+    } else {
+      inner.purge.is_due_soon = true;
+    }
+    if !inner.group.is_open() {
+      Self::purge_if_due(&mut inner);
+    }
+  }
+
+  /// Truncates the log if a purge is due, outside a group of writes. A failed or incomplete one
+  /// stays due and runs again after the next commit.
+  fn purge_if_due(inner: &mut Inner) {
+    let is_interval_over = inner
+      .purge
+      .maybe_last
+      .is_none_or(|last| last.elapsed() >= PURGE_INTERVAL);
+    if !(inner.purge.is_due_now || (inner.purge.is_due_soon && is_interval_over)) {
+      return;
+    }
+    match checkpoint_truncate_now(&inner.connection) {
+      Ok(true) => {
+        inner.purge = InlinePurge {
+          maybe_last: Some(web_time::Instant::now()),
+          ..InlinePurge::default()
+        };
+      },
+      Ok(false) => tracing::debug!("the local store's log purge didn't finish; it stays due"),
+      Err(error) => tracing::warn!(%error, "could not purge the local store's log; it stays due"),
+    }
   }
 }
 
@@ -3101,7 +3245,9 @@ fn prefix_end(prefix: &str) -> Option<String> {
   None
 }
 
+// The tests are the native store's (files, threads); the browser's are tests/web_sqlite*.rs.
 #[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 mod tests {
   use rand_core::OsRng;
   use teamcraft_crypto::secret::SymmetricKey;
@@ -3117,6 +3263,29 @@ mod tests {
     assert_eq!(prefix_end("a\u{10FFFF}").as_deref(), Some("b"));
     assert_eq!(prefix_end(""), None);
     assert_eq!(prefix_end("\u{10FFFF}"), None);
+  }
+
+  /// A failed keying statement reports its error code, never its SQL: rusqlite's error for a
+  /// statement it couldn't prepare quotes the whole batch, which holds the key.
+  #[test]
+  fn a_keying_error_never_carries_the_key() {
+    let key = SymmetricKey::generate(&mut OsRng);
+    let hex: String = key
+      .expose_secret()
+      .iter()
+      .map(|byte| format!("{byte:02x}"))
+      .collect();
+    let mut unlock = Unlock::new(&StaticKeySource::new(key)).unwrap();
+    // A statement SQLite can't prepare after the key, as a VFS without encryption fails the key.
+    unlock.pragma.push_str(" PRAGMA (;");
+    let connection = Connection::open_in_memory().unwrap();
+    let error = unlock.apply(&connection).unwrap_err().to_string();
+    assert!(
+      error.starts_with("database error: keying the local store failed"),
+      "{error}"
+    );
+    assert!(!error.contains(&hex), "the key in the error");
+    assert!(!error.contains("PRAGMA key"), "the keying statement in the error");
   }
 
   #[test]

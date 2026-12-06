@@ -21,6 +21,11 @@ sqlcipher = ["dep:rusqlite", "rusqlite/bundled-sqlcipher", "rusqlite/hooks"]
 # SQLCipher, and for Android to move its old store (`store::sealed_move`, with `sqlcipher`).
 # `hooks`: the writer hands its checkpoints to the log purge's connection (`store::log_purger`).
 sealed-sqlite = ["dep:rusqlite", "rusqlite/bundled", "rusqlite/hooks"]
+# The encrypted SQLite store (`SqlCipherStore`) in the browser (docs/unread-model.md §9, store plan
+# S6): SQLite3 Multiple Ciphers compiled to wasm, on the OPFS `sahpool` VFS, in the member core's
+# dedicated worker. Only has an effect on wasm32 (natively `sqlcipher` is that store). Not in the
+# shipped web bundle yet: the web app doesn't open it until the switch (S6's later PRs).
+web-sqlite = ["dep:teamcraft-web-sqlite", "dep:web-time"]
 # Adapter implementing the UI's backend traits (crates/teamcraft-client-api).
 ui = ["dep:teamcraft-client-api", "dep:crc32fast", "dep:jiff"]
 # The Web Push service worker's entry points (`handlePush`, `handleNotificationClick`), exported
@@ -139,6 +144,12 @@ wasm-bindgen-futures = "0.4.56"
 js-sys = "0.3.83"
 # Torn-write checks of the OPFS record log (src/store/record_log.rs); already in the tree through flate2.
 crc32fast = "1.5.0"
+# Feature `web-sqlite`: rusqlite on SQLite3 Multiple Ciphers compiled to wasm, and the OPFS and
+# IndexedDB VFSs (re-exported by a crate of ours, whose Cargo.toml says why).
+teamcraft-web-sqlite = { path = "../teamcraft-web-sqlite", optional = true }
+# Feature `web-sqlite`: `Instant` in the browser (std's panics on wasm32) for the SQL store's
+# timings; already in the tree through the UI stack.
+web-time = { version = "1.1.0", optional = true }
 web-sys = { version = "0.3.83", features = [
   "AesGcmParams",
   "AesKeyGenParams",
