@@ -8,6 +8,9 @@
 //! [`Shape::TEST`] keeps the same structure at a size an ordinary test run builds in seconds.
 #![allow(clippy::unwrap_used, dead_code)]
 
+#[cfg(not(target_arch = "wasm32"))]
+use std::ops::Deref;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -15,12 +18,15 @@ use teamcraft_core::api::fake::{FakeServer, FakeServerApi};
 use teamcraft_core::imported::{ImportSource, ImportedAuthor, ImportedOrigin};
 use teamcraft_core::records;
 use teamcraft_core::store::{
-  ConversationEvent, DEFAULT_MESSAGE_CACHE_BYTES, LocalStore, MessageContent, MessageMeta, StaticKeySource,
-  StoreError, StoredMessage, Table, TrackedStore, write_group,
+  ConversationEvent, LocalStore, MessageContent, MessageMeta, StoreError, StoredMessage, Table, TrackedStore,
+  write_group,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use teamcraft_core::store::{DEFAULT_MESSAGE_CACHE_BYTES, StaticKeySource};
 use teamcraft_core::ui_backend::CoreChatBackend;
 use teamcraft_core::workspace::WorkspaceState;
 use teamcraft_core::{Client, ClientSettings, PendingEnrollment};
+#[cfg(not(target_arch = "wasm32"))]
 use teamcraft_crypto::secret::SymmetricKey;
 use teamcraft_proto::{
   ChannelModeration, ClientMessageId, ConversationId, ConversationResponse, HistoryPolicy, Id, MessageId,
@@ -30,6 +36,7 @@ use teamcraft_proto::{
 use super::{clock, options, settings};
 
 /// The key of every fixture store.
+#[cfg(not(target_arch = "wasm32"))]
 const KEY: [u8; 32] = [0x2c; 32];
 /// Rows written per group of writes while seeding.
 const SEED_GROUP: i64 = 1_000;
@@ -91,19 +98,20 @@ impl Shape {
 }
 
 /// The store kinds the apps run on.
+#[cfg(not(target_arch = "wasm32"))]
 pub trait FixtureStore: LocalStore + Sized + 'static {
   /// Opens (or creates) the store at `path`.
   fn open_at(path: &Path) -> Self;
 }
 
-#[cfg(feature = "sealed-sqlite")]
+#[cfg(all(feature = "sealed-sqlite", not(target_arch = "wasm32")))]
 impl FixtureStore for teamcraft_core::store::SealedSqliteStore {
   fn open_at(path: &Path) -> Self {
     Self::open(path, &key_source()).unwrap()
   }
 }
 
-#[cfg(feature = "sqlcipher")]
+#[cfg(all(feature = "sqlcipher", not(target_arch = "wasm32")))]
 impl FixtureStore for teamcraft_core::store::SqlCipherStore {
   fn open_at(path: &Path) -> Self {
     Self::open(path, &key_source()).unwrap()
@@ -111,11 +119,21 @@ impl FixtureStore for teamcraft_core::store::SqlCipherStore {
 }
 
 /// The store as the apps read it: tracked, with the message cache.
+#[cfg(not(target_arch = "wasm32"))]
 pub type AppStore<S> = Arc<TrackedStore<S>>;
 
 /// A large workspace on disk. Each [`Self::open`] opens the store anew, as an app start does, so
 /// what one measurement cached in memory never helps the next. The directory goes when it drops.
+#[cfg(not(target_arch = "wasm32"))]
 pub struct LargeWorkspace<S: FixtureStore> {
+  seeded: Seeded,
+  directory: PathBuf,
+  _store: std::marker::PhantomData<S>,
+}
+
+/// The workspace written into a store: who is who, and which conversation is which. Works on any
+/// store, also one the caller opened (the browser's, whose opens are async).
+pub struct Seeded {
   pub shape: Shape,
   pub me: UserId,
   pub importer: UserId,
@@ -128,10 +146,9 @@ pub struct LargeWorkspace<S: FixtureStore> {
   pub longest: ConversationId,
   server: FakeServer,
   api: FakeServerApi,
-  directory: PathBuf,
-  _store: std::marker::PhantomData<S>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl<S: FixtureStore> LargeWorkspace<S> {
   /// Enrolls the user against a fake server and writes the workspace into a new store.
   pub async fn build(shape: Shape, name: &str) -> Self {
@@ -139,36 +156,13 @@ impl<S: FixtureStore> LargeWorkspace<S> {
       std::env::temp_dir().join(format!("teamcraft-large-workspace-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&directory);
     std::fs::create_dir_all(&directory).unwrap();
-    let server = FakeServer::new();
-    let api = server.add_user("Alice");
     let store = Arc::new(S::open_at(&directory.join("store.db")));
-    let client = PendingEnrollment::new()
-      .complete(
-        api.clone(),
-        store.clone(),
-        clock(),
-        settings(),
-        options(super::PASSPHRASE),
-      )
-      .await
-      .unwrap();
-    let me = client.user_id();
-    drop(client);
-    let importer: UserId = id(90);
-    let mut workspace = Self {
-      shape,
-      me,
-      importer,
-      conversations: Vec::new(),
-      never_read: Vec::new(),
-      longest: conversation_id(0),
-      server,
-      api,
+    let seeded = Seeded::build(shape, store).await;
+    Self {
+      seeded,
       directory,
       _store: std::marker::PhantomData,
-    };
-    workspace.seed(store.as_ref());
-    workspace
+    }
   }
 
   /// The store, opened anew: nothing of an earlier open is cached.
@@ -188,6 +182,48 @@ impl<S: FixtureStore> LargeWorkspace<S> {
   pub fn database_path(&self) -> PathBuf {
     self.directory.join("store.db")
   }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<S: FixtureStore> Deref for LargeWorkspace<S> {
+  type Target = Seeded;
+
+  fn deref(&self) -> &Seeded {
+    &self.seeded
+  }
+}
+
+impl Seeded {
+  /// Enrolls the user against a fake server and writes the workspace into `store`.
+  pub async fn build<S: LocalStore + 'static>(shape: Shape, store: Arc<S>) -> Self {
+    let server = FakeServer::new();
+    let api = server.add_user("Alice");
+    let client = PendingEnrollment::new()
+      .complete(
+        api.clone(),
+        store.clone(),
+        clock(),
+        settings(),
+        options(super::PASSPHRASE),
+      )
+      .await
+      .unwrap();
+    let me = client.user_id();
+    drop(client);
+    let importer: UserId = id(90);
+    let mut seeded = Self {
+      shape,
+      me,
+      importer,
+      conversations: Vec::new(),
+      never_read: Vec::new(),
+      longest: conversation_id(0),
+      server,
+      api,
+    };
+    seeded.seed(store.as_ref());
+    seeded
+  }
 
   /// A row after the seeded history of conversation `index` (`n` at or past its seeded rows), as a
   /// sync would write it next.
@@ -197,12 +233,18 @@ impl<S: FixtureStore> LargeWorkspace<S> {
   }
 
   /// The UI adapter over `store`, as the apps create it.
-  pub fn backend(&self, store: &AppStore<S>) -> CoreChatBackend<AppStore<S>> {
+  pub fn backend<S: LocalStore + 'static>(
+    &self,
+    store: &Arc<TrackedStore<S>>,
+  ) -> CoreChatBackend<Arc<TrackedStore<S>>> {
     CoreChatBackend::new(store.clone(), self.me, clock())
   }
 
   /// The client of the enrolled device over `store`, for commands (mark read).
-  pub fn client(&self, store: &AppStore<S>) -> Client<FakeServerApi, AppStore<S>> {
+  pub fn client<S: LocalStore + 'static>(
+    &self,
+    store: &Arc<TrackedStore<S>>,
+  ) -> Client<FakeServerApi, Arc<TrackedStore<S>>> {
     // Invariant: the workspace enrolled this store when it was built, so the account is there.
     Client::open(
       self.api.clone(),
@@ -214,7 +256,7 @@ impl<S: FixtureStore> LargeWorkspace<S> {
     .unwrap()
   }
 
-  fn seed(&mut self, store: &S) {
+  fn seed(&mut self, store: &impl LocalStore) {
     let mut state = WorkspaceState::default();
     state.policy.import.maybe_importer = Some(self.importer);
     records::put_json(store, Table::Workspace, WORKSPACE_KEY, &state).unwrap();
@@ -306,6 +348,7 @@ impl<S: FixtureStore> LargeWorkspace<S> {
   }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl<S: FixtureStore> Drop for LargeWorkspace<S> {
   fn drop(&mut self) {
     // A leftover directory only costs disk space in the temporary directory.
@@ -413,10 +456,12 @@ pub fn fixture_clock() -> Box<dyn teamcraft_core::clock::Clock> {
 }
 
 /// The key every large workspace's store is encrypted with.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn fixture_key_source() -> StaticKeySource {
   key_source()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn key_source() -> StaticKeySource {
   StaticKeySource::new(SymmetricKey::from_bytes(KEY))
 }

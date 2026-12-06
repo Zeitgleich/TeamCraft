@@ -1,9 +1,16 @@
 //! What the SQLite stores share: groups of writes as one transaction
 //! ([`super::LocalStore::begin_writes`]), numbered layout migrations, and error mapping.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant;
+
+#[cfg(target_arch = "wasm32")]
+use web_time::Instant;
 
 use rusqlite::{Connection, ErrorCode};
+#[cfg(all(feature = "web-sqlite", target_arch = "wasm32"))]
+use teamcraft_web_sqlite::rusqlite;
 
 use super::{GroupSite, StoreError, WriteTally};
 

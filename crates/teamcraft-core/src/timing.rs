@@ -75,9 +75,12 @@ impl Mark {
 
   /// A group of writes waits while the overdue purge of the write-ahead log holds writes back
   /// (`log_purger`): seconds at worst, and invisible in the reports before (issue #2225).
-  #[cfg(all(
-    any(feature = "sqlcipher", feature = "sealed-sqlite"),
-    not(target_arch = "wasm32")
+  #[cfg(any(
+    all(
+      any(feature = "sqlcipher", feature = "sealed-sqlite"),
+      not(target_arch = "wasm32")
+    ),
+    all(feature = "web-sqlite", target_arch = "wasm32")
   ))]
   pub(crate) fn purge_hold() -> Option<Self> {
     Self::from_span(tracing::trace_span!("store.lock_wait", name = "purge_hold"))

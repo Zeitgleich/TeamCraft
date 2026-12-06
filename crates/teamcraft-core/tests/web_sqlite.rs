@@ -1,0 +1,770 @@
+//! The encrypted SQLite store in the browser (docs/unread-model.md §9, store plan S6), in a
+//! dedicated worker like the member core's: SQLite3 Multiple Ciphers on the OPFS `sahpool` VFS.
+//! Run like `tests/web_opfs.rs` (crate README, "Browser tests") with the feature on:
+//!
+//! `cargo test --target wasm32-unknown-unknown -p teamcraft-core --no-default-features
+//! --features web-sqlite,ui --test web_sqlite`
+//!
+//! `bench_web_stores` (ignored) measures the SQL store against today's web stores, the sealed
+//! records on OPFS (the core's worker) and in IndexedDB (the page), on a web-sized shape of the
+//! large workspace: run it alone, in a release build, with `--include-ignored --nocapture`.
+#![cfg(all(target_arch = "wasm32", feature = "web-sqlite", feature = "ui"))]
+// Test helpers outside `#[test]` functions panic on failure like the tests themselves.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+  clippy::arc_with_non_send_sync,
+  reason = "the large-workspace fixture takes the store as an Arc, as natively; the browser's stores stay on one thread"
+)]
+
+mod common;
+
+use std::rc::Rc;
+use std::sync::Arc;
+
+use common::large_workspace::{Seeded, Shape};
+use rand_core::{OsRng, RngCore};
+use teamcraft_core::row_flags::UnreadRules;
+use teamcraft_core::store::{
+  DEFAULT_MESSAGE_CACHE_BYTES, FeedSide, IndexedDbStore, LocalStore, MessageContent, MessageFilter,
+  MessageOrder, OpfsStore, SqlCipherLimits, SqlCipherStore, StoreError, StoredMessage, Table, TrackedStore,
+  delete_sql_store, open_sql_store, release_sql_store_files, write_group,
+};
+use teamcraft_crypto::secret::SymmetricKey;
+use teamcraft_proto::{ClientMessageId, ConversationId, Id, Snowflake, UserId};
+use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen_futures::JsFuture;
+use wasm_bindgen_test::{console_log, wasm_bindgen_test, wasm_bindgen_test_configure};
+use web_time::Instant;
+
+wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+/// Rows of the feed window the apps open a conversation with, and of a page the sync writes.
+const PAGE_ROWS: usize = 50;
+/// Messages written by the write step, in pages of [`PAGE_ROWS`].
+const WRITTEN_MESSAGES: i64 = 1_000;
+/// How often each step is measured; the median is reported.
+const RUNS: usize = 3;
+/// The web-sized shape of the large workspace: the same 300 conversations and structure as
+/// [`Shape::LARGE`], a third of its messages (the longest conversation 9,000 rows). The IndexedDB
+/// store holds every record's ciphertext in memory, and the whole run fits a test's time.
+const WEB_SHAPE: Shape = Shape {
+  conversations: 300,
+  messages: 30_000,
+};
+/// SQLite's page size in the browser build (`sqlite-wasm-rs`: `SQLITE_DEFAULT_PAGE_SIZE=8192`).
+const PAGE_BYTES: u64 = 8192;
+/// Records the tamper tests write: several pages of them.
+const TAMPER_RECORDS: usize = 200;
+/// A JavaScript helper: the pool file that holds the database (its header names `/store.db`).
+const DATABASE_FILE_JS: &str = "const databaseFile = async (path) => { let dir = await navigator.storage.getDirectory(); \
+  for (const part of path.split('/')) dir = await dir.getDirectoryHandle(part); \
+  const wanted = new TextEncoder().encode('/store.db\\0'); \
+  for await (const [, handle] of dir.entries()) { if (handle.kind !== 'file') continue; \
+  const head = new Uint8Array(await (await handle.getFile()).slice(0, wanted.length).arrayBuffer()); \
+  if (head.every((byte, at) => byte === wanted[at])) return handle; } throw new Error('no database file'); };";
+/// What the encryption test looks for in the files.
+const MARKER: &str = "a plaintext marker that must never reach the disk";
+
+#[wasm_bindgen_test]
+async fn store_survives_reopening() {
+  let name = database_name();
+  let key = SymmetricKey::generate(&mut OsRng);
+  let store = open(&name, &key).await;
+  store.put(Table::Users, "1", b"one").unwrap();
+  store.put(Table::Users, "2", b"two").unwrap();
+  store.delete(Table::Users, "2").unwrap();
+  store.upsert_message(&message(7, 1, "hello")).unwrap();
+  store.upsert_message(&message(7, 2, "world")).unwrap();
+  store.upsert_message(&message(8, 3, "elsewhere")).unwrap();
+  store.delete_messages(id(8)).unwrap();
+  close(store, &name);
+
+  let reopened = open(&name, &key).await;
+  assert_eq!(
+    reopened.list(Table::Users).unwrap(),
+    vec![("1".to_string(), b"one".to_vec())]
+  );
+  assert_eq!(bodies(&reopened, 7), ["hello", "world"]);
+  assert!(reopened.messages(id(8), MessageFilter::All).unwrap().is_empty());
+  close(reopened, &name);
+  delete_sql_store(&name).await.unwrap();
+}
+
+#[wasm_bindgen_test]
+async fn another_key_cannot_open_the_store() {
+  let name = database_name();
+  let store = open(&name, &SymmetricKey::generate(&mut OsRng)).await;
+  store.put(Table::Account, "account", b"secret").unwrap();
+  close(store, &name);
+
+  let result = open_sql_store(
+    &name,
+    &SymmetricKey::generate(&mut OsRng),
+    SqlCipherLimits::default(),
+  )
+  .await;
+  assert!(matches!(result, Err(StoreError::WrongKey)), "{result:?}");
+  release_sql_store_files(&name).unwrap();
+  delete_sql_store(&name).await.unwrap();
+}
+
+/// Nothing readable reaches OPFS: neither a value nor SQLite's own header (the cipher encrypts
+/// every page, the first one included).
+#[wasm_bindgen_test]
+async fn the_files_hold_no_plaintext() {
+  let name = database_name();
+  let store = open(&name, &SymmetricKey::generate(&mut OsRng)).await;
+  store.put(Table::Users, "marker", MARKER.as_bytes()).unwrap();
+  store.upsert_message(&message(7, 1, MARKER)).unwrap();
+  close(store, &name);
+
+  let bytes = pool_bytes(&name).await;
+  assert!(bytes.len() > 4096, "the pool holds the database");
+  assert!(!contains(&bytes, MARKER.as_bytes()), "a value in plaintext");
+  assert!(
+    !contains(&bytes, b"SQLite format 3"),
+    "an unencrypted database header"
+  );
+  delete_sql_store(&name).await.unwrap();
+}
+
+/// Keying through the bare VFS (no SQLite3 Multiple Ciphers shim) fails, and the error never
+/// carries the key or the keying statement (rusqlite quotes the SQL of a statement it couldn't
+/// prepare).
+#[cfg(feature = "test-hooks")]
+#[wasm_bindgen_test]
+async fn a_keying_error_never_carries_the_key() {
+  let name = database_name();
+  let key = SymmetricKey::generate(&mut OsRng);
+  let error = teamcraft_core::store::open_sql_store_without_cipher_shim(&name, &key)
+    .await
+    .unwrap_err()
+    .to_string();
+  let sql_key = teamcraft_crypto::local_store::LocalStoreKeys::derive_sql_database_key(&key);
+  assert!(error.contains("keying the local store failed"), "{error}");
+  assert!(
+    !error.contains(&hex(sql_key.expose_secret())),
+    "the SQL key in the error"
+  );
+  assert!(
+    !error.contains(&hex(key.expose_secret())),
+    "the database key in the error"
+  );
+  assert!(!error.contains("PRAGMA key"), "the keying statement in the error");
+  release_sql_store_files(&name).unwrap();
+  delete_sql_store(&name).await.unwrap();
+}
+
+/// A byte changed inside an encrypted page fails its tag (ChaCha20-Poly1305 per page): the read is
+/// `Corrupt`, never other data.
+#[wasm_bindgen_test]
+async fn a_changed_page_fails_to_read() {
+  let name = database_name();
+  let key = SymmetricKey::generate(&mut OsRng);
+  fill_and_close(&name, &key).await;
+  let pages = database_pages(&name).await;
+  tamper(&name, "flip", pages - 1, 0).await;
+
+  let result = read_back(&name, &key).await;
+  assert!(matches!(result, Err(StoreError::Corrupt(_))), "{result:?}");
+  delete_sql_store(&name).await.unwrap();
+}
+
+/// Two pages swapped fail too: each page's one-time key is derived with its page number, so a
+/// page moved to another place doesn't open there.
+#[wasm_bindgen_test]
+async fn swapped_pages_fail_to_read() {
+  let name = database_name();
+  let key = SymmetricKey::generate(&mut OsRng);
+  fill_and_close(&name, &key).await;
+  let pages = database_pages(&name).await;
+  tamper(&name, "swap", pages - 2, pages - 1).await;
+
+  let result = read_back(&name, &key).await;
+  assert!(matches!(result, Err(StoreError::Corrupt(_))), "{result:?}");
+  delete_sql_store(&name).await.unwrap();
+}
+
+/// One owner (e2ee.md §9.4): while the store is open, its pool holds every file of it with a sync
+/// access handle, which no other worker gets (the error the next owner's worker would see, and
+/// that the open reports as `InUse`); released, they are free.
+#[wasm_bindgen_test]
+async fn the_pool_holds_its_files_until_released() {
+  let name = database_name();
+  let key = SymmetricKey::generate(&mut OsRng);
+  let store = open(&name, &key).await;
+  store.put(Table::Users, "1", b"one").unwrap();
+  let refused = lock_pool_files(&name).await;
+  assert!(
+    refused
+      .iter()
+      .all(|outcome| outcome.as_ref().err().map(String::as_str) == Some("NoModificationAllowedError")),
+    "{refused:?}"
+  );
+  close(store, &name);
+  let taken = lock_pool_files(&name).await;
+  assert!(taken.iter().all(Result::is_ok), "{taken:?}");
+
+  let reopened = open(&name, &key).await;
+  drop(reopened);
+  release_sql_store_files(&name).unwrap();
+  delete_sql_store(&name).await.unwrap();
+}
+
+/// docs/e2ee.md §4.3.1 in the browser: the worker has no purge thread, so `purge_freed` truncates
+/// the write-ahead log on the store's own connection; afterwards only the database file holds
+/// pages, no log with old versions of them.
+#[wasm_bindgen_test]
+async fn purging_truncates_the_log() {
+  let name = database_name();
+  let store = open(&name, &SymmetricKey::generate(&mut OsRng)).await;
+  for client in 1..=50 {
+    store.upsert_message(&message(7, client, MARKER)).unwrap();
+  }
+  store.delete_messages(id(7)).unwrap();
+  let before = pool_file_sizes(&name).await;
+  store.purge_freed().unwrap();
+  let after = pool_file_sizes(&name).await;
+  let holding = |sizes: &[f64]| sizes.iter().filter(|size| **size > 4096.0).count();
+  assert!(holding(&before) >= 2, "a log next to the database: {before:?}");
+  assert_eq!(holding(&after), 1, "only the database: {after:?}");
+  close(store, &name);
+  delete_sql_store(&name).await.unwrap();
+}
+
+#[wasm_bindgen_test]
+async fn deleting_removes_the_pool() {
+  let name = database_name();
+  let key = SymmetricKey::generate(&mut OsRng);
+  let store = open(&name, &key).await;
+  store.put(Table::Users, "1", b"one").unwrap();
+  drop(store);
+  delete_sql_store(&name).await.unwrap();
+  assert!(pool_bytes(&name).await.is_empty());
+}
+
+/// The SQL store against today's web stores, through the same `LocalStore` API and the UI's
+/// reads (docs/unread-model.md §9). Opens are in this worker: the first one installs the pool or
+/// opens the files for the first time; later ones open them again after closing (a handover's or
+/// a new worker's open, but with the wasm compiled and the browser's caches warm).
+#[wasm_bindgen_test]
+#[ignore = "benchmark; run alone in release with --include-ignored --nocapture"]
+async fn bench_web_stores() {
+  console_log!("BENCH shape={WEB_SHAPE:?} runs={RUNS}");
+  bench::<SqlCipherStore>().await;
+  bench::<OpfsStore>().await;
+  bench::<IndexedDbStore>().await;
+}
+
+/// A web store kind: how it opens, closes and how much it holds.
+trait WebStore: LocalStore + Sized + 'static {
+  const NAME: &'static str;
+
+  async fn open(name: &str, key: &SymmetricKey) -> Self;
+
+  /// Writes out what is pending and closes the store, so the next open starts from the files.
+  async fn close(self, name: &str);
+
+  /// The bytes the store keeps in the browser's storage.
+  async fn bytes(name: &str) -> f64;
+
+  /// Deletes the closed store.
+  async fn delete_store(name: &str);
+}
+
+impl WebStore for SqlCipherStore {
+  const NAME: &'static str = "sqlite-wasm";
+
+  async fn open(name: &str, key: &SymmetricKey) -> Self {
+    open_sql_store(name, key, SqlCipherLimits::default())
+      .await
+      .unwrap()
+  }
+
+  async fn close(self, name: &str) {
+    drop(self);
+    release_sql_store_files(name).unwrap();
+  }
+
+  async fn bytes(name: &str) -> f64 {
+    pool_bytes(name).await.len() as f64
+  }
+
+  async fn delete_store(name: &str) {
+    delete_sql_store(name).await.unwrap();
+  }
+}
+
+impl WebStore for OpfsStore {
+  const NAME: &'static str = "sealed-opfs";
+
+  async fn open(name: &str, key: &SymmetricKey) -> Self {
+    OpfsStore::open(name, key).await.unwrap().0
+  }
+
+  async fn close(self, _name: &str) {
+    self.flush().unwrap();
+    // What the app does when its page is hidden: the next open reads the index, not the log.
+    self.checkpoint().unwrap();
+  }
+
+  async fn bytes(name: &str) -> f64 {
+    directory_bytes(&format!("teamcraft-stores/{name}")).await
+  }
+
+  async fn delete_store(name: &str) {
+    OpfsStore::delete(name).await.unwrap();
+  }
+}
+
+impl WebStore for IndexedDbStore {
+  const NAME: &'static str = "sealed-indexeddb";
+
+  async fn open(name: &str, key: &SymmetricKey) -> Self {
+    IndexedDbStore::open(name, key).await.unwrap()
+  }
+
+  async fn close(self, _name: &str) {
+    self.flush().await.unwrap();
+  }
+
+  async fn bytes(name: &str) -> f64 {
+    indexed_db_record_bytes(name).await
+  }
+
+  async fn delete_store(name: &str) {
+    // Removes the IndexedDB database with the (absent) OPFS log.
+    OpfsStore::delete(name).await.unwrap();
+  }
+}
+
+async fn bench<S: WebStore>() {
+  let name = database_name();
+  let key = SymmetricKey::generate(&mut OsRng);
+  let label = S::NAME;
+  let started = Instant::now();
+  let store = Arc::new(S::open(&name, &key).await);
+  let seeded = Seeded::build(WEB_SHAPE, Arc::clone(&store)).await;
+  close_shared(store, &name).await;
+  let build_ms = millis(started);
+  let bytes = S::bytes(&name).await;
+  console_log!("BENCH {label} build={build_ms:.0} ms size={:.1} MiB", mib(bytes));
+  let longest = seeded.longest;
+  let mid_anchor = {
+    let store = S::open(&name, &key).await;
+    let len = store.feed_len(longest).unwrap();
+    let order: MessageOrder = store.feed_rows(longest, len / 2, 1).unwrap()[0].order();
+    store.close(&name).await;
+    order
+  };
+  let mut report = Report::new(label);
+
+  // The first open of this kind in the worker was the build's; this is the first one of the files
+  // the build left.
+  let first = {
+    let started = Instant::now();
+    let (store, raw) = open_tracked::<S>(&name, &key).await;
+    let backend = seeded.backend(&store);
+    assert_eq!(
+      backend.whole_list_pass().into_listed().len(),
+      seeded.conversations.len()
+    );
+    assert_eq!(
+      backend.feed_tail(longest, None, PAGE_ROWS).messages.len(),
+      PAGE_ROWS
+    );
+    let elapsed = millis(started);
+    drop(backend);
+    close_tracked(store, raw, &name).await;
+    elapsed
+  };
+  report.single("app start, first open (open, chat list, newest 50)", first);
+
+  let mut runs = Vec::new();
+  for _ in 0..RUNS {
+    let started = Instant::now();
+    let (store, raw) = open_tracked::<S>(&name, &key).await;
+    let backend = seeded.backend(&store);
+    assert_eq!(
+      backend.whole_list_pass().into_listed().len(),
+      seeded.conversations.len()
+    );
+    assert_eq!(
+      backend.feed_tail(longest, None, PAGE_ROWS).messages.len(),
+      PAGE_ROWS
+    );
+    runs.push(millis(started));
+    drop(backend);
+    close_tracked(store, raw, &name).await;
+  }
+  report.median("app start, reopen (open, chat list, newest 50)", runs);
+
+  let mut runs = Vec::new();
+  for _ in 0..RUNS {
+    let started = Instant::now();
+    let store = S::open(&name, &key).await;
+    runs.push(millis(started));
+    store.close(&name).await;
+  }
+  report.median("open", runs);
+
+  let mut runs = Vec::new();
+  for _ in 0..RUNS {
+    let (store, raw) = open_tracked::<S>(&name, &key).await;
+    let backend = seeded.backend(&store);
+    let started = Instant::now();
+    assert_eq!(
+      backend.whole_list_pass().into_listed().len(),
+      seeded.conversations.len()
+    );
+    runs.push(millis(started));
+    drop(backend);
+    close_tracked(store, raw, &name).await;
+  }
+  report.median("chat list (whole list pass)", runs);
+
+  let mut runs = Vec::new();
+  for _ in 0..RUNS {
+    let store = S::open(&name, &key).await;
+    let started = Instant::now();
+    let len = store.feed_len(longest).unwrap();
+    let rows = store.feed_rows(longest, len - PAGE_ROWS, PAGE_ROWS).unwrap();
+    assert_eq!(rows.len(), PAGE_ROWS);
+    runs.push(millis(started));
+    store.close(&name).await;
+  }
+  report.median("newest 50 rows (store)", runs);
+
+  let mut runs = Vec::new();
+  for _ in 0..RUNS {
+    let store = S::open(&name, &key).await;
+    let started = Instant::now();
+    let rows = store
+      .feed_rows_beside(longest, mid_anchor, FeedSide::Before, PAGE_ROWS)
+      .unwrap();
+    assert_eq!(rows.len(), PAGE_ROWS);
+    runs.push(millis(started));
+    store.close(&name).await;
+  }
+  report.median("50 rows before an anchor, mid-history", runs);
+
+  let mut runs = Vec::new();
+  for _ in 0..RUNS {
+    let store = S::open(&name, &key).await;
+    let started = Instant::now();
+    let messages = store.messages(longest, MessageFilter::TopLevel).unwrap();
+    assert!(i64::try_from(messages.len()).unwrap() >= WEB_SHAPE.rows_of(0));
+    runs.push(millis(started));
+    store.close(&name).await;
+  }
+  report.median("whole conversation (longest, top level)", runs);
+
+  let mut runs = Vec::new();
+  let mut next_row = WEB_SHAPE.rows_of(0);
+  for _ in 0..RUNS {
+    let store = S::open(&name, &key).await;
+    if let Some(rules) = UnreadRules::from_store(&store) {
+      store.set_row_classifier(Arc::new(rules)).unwrap();
+    }
+    let first = next_row;
+    next_row += WRITTEN_MESSAGES;
+    let started = Instant::now();
+    for page_start in (first..first + WRITTEN_MESSAGES).step_by(PAGE_ROWS) {
+      write_group(&store, || {
+        for n in page_start..page_start + i64::try_from(PAGE_ROWS).unwrap() {
+          store.upsert_message(&seeded.later_row(0, n))?;
+        }
+        Ok::<_, StoreError>(())
+      })
+      .unwrap();
+    }
+    // Written means on the disk: the sealed stores write in the background until they flush.
+    store.close(&name).await;
+    runs.push(millis(started));
+  }
+  report.median("write 1,000 messages, groups of 50, until stored", runs);
+
+  let after = S::bytes(&name).await;
+  console_log!("BENCH {label} size after writes={:.1} MiB", mib(after));
+  report.print(bytes);
+  S::delete_store(&name).await;
+}
+
+/// Closes a store that the enrollment's client shared.
+async fn close_shared<S: WebStore>(store: Arc<S>, name: &str) {
+  let store = Arc::into_inner(store).expect("only the bench holds the store");
+  store.close(name).await;
+}
+
+/// The store as the apps read it: tracked, with the message cache; and the store itself, to close.
+async fn open_tracked<S: WebStore>(name: &str, key: &SymmetricKey) -> (Arc<TrackedStore<Rc<S>>>, Rc<S>) {
+  let raw = Rc::new(S::open(name, key).await);
+  let tracked = Arc::new(TrackedStore::with_message_cache(
+    Rc::clone(&raw),
+    DEFAULT_MESSAGE_CACHE_BYTES,
+  ));
+  (tracked, raw)
+}
+
+async fn close_tracked<S: WebStore>(store: Arc<TrackedStore<Rc<S>>>, raw: Rc<S>, name: &str) {
+  drop(store);
+  let raw = Rc::into_inner(raw).expect("only the bench holds the store");
+  raw.close(name).await;
+}
+
+/// The steps measured, printed as a table at the end.
+struct Report {
+  label: &'static str,
+  steps: Vec<(&'static str, f64)>,
+}
+
+impl Report {
+  fn new(label: &'static str) -> Self {
+    Self {
+      label,
+      steps: Vec::new(),
+    }
+  }
+
+  fn single(&mut self, step: &'static str, millis: f64) {
+    self.steps.push((step, millis));
+  }
+
+  fn median(&mut self, step: &'static str, mut runs: Vec<f64>) {
+    runs.sort_by(f64::total_cmp);
+    self.steps.push((step, runs[runs.len() / 2]));
+  }
+
+  fn print(&self, bytes: f64) {
+    for (step, millis) in &self.steps {
+      console_log!("BENCH {} | {step} | {millis:.1} ms", self.label);
+    }
+    console_log!("BENCH {} | store size | {:.1} MiB", self.label, mib(bytes));
+  }
+}
+
+async fn open(name: &str, key: &SymmetricKey) -> SqlCipherStore {
+  open_sql_store(name, key, SqlCipherLimits::default())
+    .await
+    .unwrap()
+}
+
+fn close(store: SqlCipherStore, name: &str) {
+  drop(store);
+  release_sql_store_files(name).unwrap();
+}
+
+/// Records over several pages, written back from the log into the database file, and closed.
+async fn fill_and_close(name: &str, key: &SymmetricKey) {
+  let store = open(name, key).await;
+  for n in 0..TAMPER_RECORDS {
+    store.put(Table::Users, &format!("{n:04}"), &[7; 512]).unwrap();
+  }
+  store.purge_freed().unwrap();
+  close(store, name);
+}
+
+/// Opens the store again and reads every record of the tampered table.
+async fn read_back(name: &str, key: &SymmetricKey) -> Result<usize, StoreError> {
+  let opened = open_sql_store(name, key, SqlCipherLimits::default()).await;
+  let result = opened.and_then(|store| {
+    let read = store.list(Table::Users).map(|records| records.len());
+    drop(store);
+    read
+  });
+  release_sql_store_files(name).unwrap();
+  result
+}
+
+/// The database file's pages (after its 4 KiB pool header), of [`PAGE_BYTES`] each.
+async fn database_pages(name: &str) -> u32 {
+  let bytes = database_file_bytes(name).await;
+  assert_eq!(bytes % PAGE_BYTES, 0, "whole pages: {bytes}");
+  let pages = u32::try_from(bytes / PAGE_BYTES).unwrap();
+  assert!(pages >= 4, "several pages: {pages}");
+  pages
+}
+
+async fn database_file_bytes(name: &str) -> u64 {
+  let size = js_sys::Function::new_with_args(
+    "path",
+    &format!(
+      "{DATABASE_FILE_JS} return (async () => {{ const file = await databaseFile(path); \
+     return (await file.getFile()).size - 4096; }})();"
+    ),
+  );
+  let path = format!("teamcraft-sql/{name}/.opaque");
+  let promise: js_sys::Promise = size.call1(&JsValue::NULL, &path.into()).unwrap().into();
+  JsFuture::from(promise).await.unwrap().as_f64().unwrap() as u64
+}
+
+/// Changes the database file in place: `flip` inverts one byte in the middle of page `first`
+/// (counted from 0); `swap` exchanges pages `first` and `second`.
+async fn tamper(name: &str, mode: &str, first: u32, second: u32) {
+  let tamper = js_sys::Function::new_with_args(
+    "path, mode, first, second, pageBytes",
+    &format!(
+      "{DATABASE_FILE_JS} return (async () => {{ const file = await databaseFile(path); \
+     const access = await file.createSyncAccessHandle(); \
+     const at = (page) => 4096 + page * pageBytes; \
+     if (mode === 'flip') {{ const byte = new Uint8Array(1); const offset = at(first) + pageBytes / 2; \
+       access.read(byte, {{ at: offset }}); byte[0] ^= 0xff; access.write(byte, {{ at: offset }}); }} \
+     else {{ const a = new Uint8Array(pageBytes); const b = new Uint8Array(pageBytes); \
+       access.read(a, {{ at: at(first) }}); access.read(b, {{ at: at(second) }}); \
+       access.write(b, {{ at: at(first) }}); access.write(a, {{ at: at(second) }}); }} \
+     access.flush(); access.close(); }})();"
+    ),
+  );
+  let path = format!("teamcraft-sql/{name}/.opaque");
+  let arguments = js_sys::Array::of5(
+    &path.into(),
+    &mode.into(),
+    &first.into(),
+    &second.into(),
+    &JsValue::from_f64(PAGE_BYTES as f64),
+  );
+  let promise: js_sys::Promise = tamper.apply(&JsValue::NULL, &arguments).unwrap().into();
+  JsFuture::from(promise).await.unwrap();
+}
+
+#[cfg(feature = "test-hooks")]
+fn hex(bytes: &[u8]) -> String {
+  bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Every byte of the store's pool files (released first), in directory order; empty without them.
+async fn pool_bytes(name: &str) -> Vec<u8> {
+  let read = js_sys::Function::new_with_args(
+    "path",
+    "return (async () => { let dir = await navigator.storage.getDirectory(); \
+     try { for (const part of path.split('/')) dir = await dir.getDirectoryHandle(part); } \
+     catch (error) { if (error.name === 'NotFoundError') return new Uint8Array(0); throw error; } \
+     const parts = []; for await (const [, handle] of dir.entries()) { \
+     if (handle.kind === 'file') parts.push(new Uint8Array(await (await handle.getFile()).arrayBuffer())); } \
+     const total = parts.reduce((sum, part) => sum + part.length, 0); \
+     const all = new Uint8Array(total); let at = 0; for (const part of parts) { all.set(part, at); at += part.length; } \
+     return all; })();",
+  );
+  let path = format!("teamcraft-sql/{name}/.opaque");
+  let promise: js_sys::Promise = read.call1(&JsValue::NULL, &path.into()).unwrap().into();
+  js_sys::Uint8Array::new(&JsFuture::from(promise).await.unwrap()).to_vec()
+}
+
+/// The size of each file of the store's pool (a 4 KiB header each, then what it holds).
+async fn pool_file_sizes(name: &str) -> Vec<f64> {
+  let sizes = js_sys::Function::new_with_args(
+    "path",
+    "return (async () => { let dir = await navigator.storage.getDirectory(); \
+     for (const part of path.split('/')) dir = await dir.getDirectoryHandle(part); \
+     const sizes = []; for await (const [, handle] of dir.entries()) { \
+     if (handle.kind === 'file') sizes.push((await handle.getFile()).size); } return sizes; })();",
+  );
+  let path = format!("teamcraft-sql/{name}/.opaque");
+  let promise: js_sys::Promise = sizes.call1(&JsValue::NULL, &path.into()).unwrap().into();
+  let sizes: js_sys::Array = JsFuture::from(promise).await.unwrap().unchecked_into();
+  sizes.iter().map(|size| size.as_f64().unwrap()).collect()
+}
+
+/// Tries a sync access handle on every file of the store's pool (closing each one it gets): the
+/// error name per file, or `Ok`.
+async fn lock_pool_files(name: &str) -> Vec<Result<(), String>> {
+  let lock = js_sys::Function::new_with_args(
+    "path",
+    "return (async () => { let dir = await navigator.storage.getDirectory(); \
+     for (const part of path.split('/')) dir = await dir.getDirectoryHandle(part); \
+     const outcomes = []; for await (const [, handle] of dir.entries()) { \
+     if (handle.kind !== 'file') continue; \
+     try { const access = await handle.createSyncAccessHandle(); access.close(); outcomes.push(''); } \
+     catch (error) { outcomes.push(error.name); } } return outcomes; })();",
+  );
+  let path = format!("teamcraft-sql/{name}/.opaque");
+  let promise: js_sys::Promise = lock.call1(&JsValue::NULL, &path.into()).unwrap().into();
+  let outcomes: js_sys::Array = JsFuture::from(promise).await.unwrap().unchecked_into();
+  outcomes
+    .iter()
+    .map(|outcome| {
+      let outcome = outcome.as_string().unwrap();
+      if outcome.is_empty() { Ok(()) } else { Err(outcome) }
+    })
+    .collect()
+}
+
+/// The size of every file below an OPFS directory.
+async fn directory_bytes(path: &str) -> f64 {
+  let size = js_sys::Function::new_with_args(
+    "path",
+    "return (async () => { let dir = await navigator.storage.getDirectory(); \
+     for (const part of path.split('/')) dir = await dir.getDirectoryHandle(part); \
+     let total = 0; const walk = async (at) => { for await (const [, handle] of at.entries()) { \
+     if (handle.kind === 'file') total += (await handle.getFile()).size; else await walk(handle); } }; \
+     await walk(dir); return total; })();",
+  );
+  let promise: js_sys::Promise = size.call1(&JsValue::NULL, &path.into()).unwrap().into();
+  JsFuture::from(promise).await.unwrap().as_f64().unwrap()
+}
+
+/// The bytes of the IndexedDB store's records (their ciphertext; the browser's own files around
+/// them are not visible to a page).
+async fn indexed_db_record_bytes(name: &str) -> f64 {
+  let count = js_sys::Function::new_with_args(
+    "name",
+    "return new Promise((resolve, reject) => { const open = indexedDB.open(name); \
+     open.onerror = () => reject(open.error); open.onsuccess = () => { const db = open.result; \
+     const all = db.transaction('records').objectStore('records').getAll(); \
+     all.onerror = () => reject(all.error); all.onsuccess = () => { db.close(); \
+     resolve(all.result.reduce((sum, value) => sum + value.byteLength, 0)); }; }; });",
+  );
+  let promise: js_sys::Promise = count.call1(&JsValue::NULL, &name.into()).unwrap().into();
+  JsFuture::from(promise).await.unwrap().as_f64().unwrap()
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+  haystack.windows(needle.len()).any(|window| window == needle)
+}
+
+fn millis(started: Instant) -> f64 {
+  started.elapsed().as_secs_f64() * 1000.0
+}
+
+fn mib(bytes: f64) -> f64 {
+  bytes / (1024.0 * 1024.0)
+}
+
+fn bodies(store: &impl LocalStore, conversation: i64) -> Vec<String> {
+  store
+    .messages(id(conversation), MessageFilter::TopLevel)
+    .unwrap()
+    .into_iter()
+    .map(|message| match message.content {
+      MessageContent::Text { body, .. } => body,
+      other => panic!("not a text: {other:?}"),
+    })
+    .collect()
+}
+
+fn message(conversation: i64, client: u8, text: &str) -> StoredMessage {
+  StoredMessage {
+    conversation_id: id::<ConversationId>(conversation),
+    client_message_id: ClientMessageId::from_bytes([client; 16]),
+    maybe_server_id: None,
+    sender_user_id: id::<UserId>(1),
+    maybe_thread_id: None,
+    sent_at_ms: 1_700_000_000_000 + i64::from(client),
+    content: MessageContent::text(text, Vec::new()),
+    is_edited: false,
+    edits: Vec::new(),
+    maybe_edit_id: None,
+    is_pinned: false,
+    maybe_verified_commit: None,
+    maybe_server_change: None,
+    maybe_unreadable: None,
+  }
+}
+
+fn id<T: Id>(raw: i64) -> T {
+  T::from_snowflake(Snowflake::new(raw).unwrap())
+}
+
+fn database_name() -> String {
+  format!("teamcraft-test-{}", OsRng.next_u64())
+}

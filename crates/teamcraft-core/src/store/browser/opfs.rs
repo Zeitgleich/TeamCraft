@@ -437,7 +437,7 @@ async fn existing_directory(
 }
 
 /// The origin's private file system: from a worker of any kind or the page.
-async fn storage_root() -> Result<FileSystemDirectoryHandle, StoreError> {
+pub(super) async fn storage_root() -> Result<FileSystemDirectoryHandle, StoreError> {
   let global = js_sys::global();
   let storage = if let Some(scope) = global.dyn_ref::<WorkerGlobalScope>() {
     scope.navigator().storage()
