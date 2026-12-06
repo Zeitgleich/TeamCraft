@@ -17,14 +17,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::common::{Peer, TestClient, TokioClock, link_device_with_store, settings, settle};
+use teamcraft_client_api::backend::ChatBackend as _;
 use teamcraft_core::api::fake::FakeServer;
 use teamcraft_core::client::is_catching_up;
 use teamcraft_core::connection::{ConnectionState, ConnectionStatus, NetworkChanges};
-use teamcraft_core::read_state;
 use teamcraft_core::records::{Draft, enqueue_message};
 use teamcraft_core::runner::{RunnerCommand, RunnerSettings, SyncRunner};
 use teamcraft_core::store::{LocalStore, MemoryStore, MessageContent, MessageFilter, StoredMessage};
-use teamcraft_core::ui_backend::CoreCommand;
+use teamcraft_core::ui_backend::{CoreChatBackend, CoreCommand};
 use teamcraft_proto::{ClientMessageId, ConversationId, Id, MessageId, Snowflake, UserId};
 use tokio::time::Instant;
 
@@ -781,16 +781,15 @@ impl Phone {
     }
   }
 
-  /// The unread count the phone shows for `conversation`.
+  /// The unread count the phone's chat list shows for `conversation`.
   fn unread(&self, conversation: ConversationId) -> u32 {
-    read_state::unread(self.store.as_ref())
-      .unwrap()
-      .and_then(|unread| {
-        unread
-          .conversations
-          .into_iter()
-          .find(|entry| entry.conversation_id == conversation)
-      })
+    let backend = CoreChatBackend::new(
+      self.store.clone(),
+      self.client().user_id(),
+      Box::new(TokioClock::new().0),
+    );
+    backend
+      .conversation(conversation)
       .map_or(0, |entry| entry.unread_count)
   }
 }

@@ -243,6 +243,10 @@ pub enum Table {
   /// The read position of each conversation, keyed by conversation (`crate::read_position`,
   /// docs/unread-model.md §4.3): the server's, this device's and how far its derived lines were read.
   ReadStates,
+  /// What the server counts of each conversation, keyed by conversation, and whether this device
+  /// holds the conversation up to its head (`crate::count_hint`, docs/unread-model.md §4.6): the
+  /// hint that stands in for rows the device does not hold.
+  CountHints,
   /// The local search index's files in chunks and its manifest (`crate::search_index`, issue #154):
   /// derived from the messages, and built again from them when it is lost.
   SearchIndex,
@@ -2515,7 +2519,7 @@ pub fn pick_attached(
 
 impl Table {
   /// Every table; a new variant goes here too (stores that load by name skip unknown tables).
-  pub const ALL: [Self; 44] = [
+  pub const ALL: [Self; 45] = [
     Self::Account,
     Self::Spaces,
     Self::Conversations,
@@ -2554,6 +2558,7 @@ impl Table {
     Self::Downloads,
     Self::EntryTallies,
     Self::ReadStates,
+    Self::CountHints,
     Self::SearchIndex,
     Self::SearchQueue,
     Self::BallotBoxes,
@@ -2608,6 +2613,7 @@ impl Table {
       Self::Downloads => "downloads",
       Self::EntryTallies => "entry_tallies",
       Self::ReadStates => "read_states",
+      Self::CountHints => "count_hints",
       Self::SearchIndex => "search_index",
       Self::SearchQueue => "search_queue",
       Self::BallotBoxes => "ballot_boxes",

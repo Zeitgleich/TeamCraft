@@ -1,4 +1,4 @@
-//! Read state the server reports: followed threads, unread counts, other members' read receipts
+//! Read state the server reports: followed threads, other members' read receipts
 //! and acknowledgements of urgent messages. The sync engine writes it from gateway events; UIs read
 //! it with the functions here.
 
@@ -9,15 +9,14 @@ use teamcraft_proto::live::{
   AnnouncedPresence, LiveDelivered, LiveMarks, LiveMeetingNoticeDismissal, LiveReceipt, RevisedPresence,
 };
 use teamcraft_proto::{
-  AdminJoinRequestResponse, ConversationId, ConversationUnread, ExpiringGuestResponse, MessageId,
-  MessageResponse, ThreadId, ThreadSummary, UnreadResponse, UserId, UserPresence,
+  AdminJoinRequestResponse, ConversationId, ExpiringGuestResponse, MessageId, ThreadId, ThreadSummary,
+  UserId, UserPresence,
 };
 
 use crate::error::CoreError;
 use crate::records;
 use crate::store::{LocalStore, Table};
 
-pub(crate) const UNREAD_KEY: &str = "state";
 const MARKS_KEY: &str = "marks";
 /// The open admin join requests the server last listed (admin.md §2.4), next to the counts.
 const ADMIN_JOIN_REQUESTS_KEY: &str = "admin_join_requests";
@@ -32,9 +31,6 @@ const MAX_MEETING_NOTICE_DISMISSALS: usize = 16;
 /// in [`Table::AnnouncedPresence`]. Before 1.0.2 it held the whole log; that form reads as a head
 /// with an empty log.
 pub(crate) const ANNOUNCED_PRESENCE_KEY: &str = "announced";
-/// What servers before 1.0.1 cap counts at (`limits.max_unread_counted` default); newer servers
-/// say it in `GET /unread`.
-const DEFAULT_MAX_UNREAD_COUNTED: u32 = 1000;
 
 /// Followed threads, most recently active first. Last replies are decrypted into the message store
 /// separately; `maybe_last_reply` here keeps only the ciphertext the server sent.
@@ -42,11 +38,6 @@ pub fn threads(store: &impl LocalStore) -> Result<Vec<ThreadSummary>, CoreError>
   let mut threads: Vec<ThreadSummary> = records::list_json(store, Table::Threads)?;
   threads.sort_by_key(|thread| std::cmp::Reverse(thread.maybe_last_reply.as_ref().map(|reply| reply.id)));
   Ok(threads)
-}
-
-/// Unread and mention counts as last reported by the server.
-pub fn unread(store: &impl LocalStore) -> Result<Option<UnreadResponse>, CoreError> {
-  records::get_json(store, Table::Unread, UNREAD_KEY)
 }
 
 /// The open requests of admins to join a private channel as the server last listed them: the
@@ -283,95 +274,6 @@ pub(crate) fn save_threads(store: &impl LocalStore, threads: &[ThreadSummary]) -
     )?;
   }
   Ok(())
-}
-
-pub(crate) fn save_unread(store: &impl LocalStore, unread: &UnreadResponse) -> Result<(), CoreError> {
-  records::put_json(store, Table::Unread, UNREAD_KEY, unread)
-}
-
-/// Takes the server's counts of one conversation (`unread_update`). Before the first full answer
-/// there is nothing to amend; the next sync brings everything.
-pub(crate) fn note_unread(
-  store: &impl LocalStore,
-  conversation: ConversationId,
-  unread_count: u32,
-  mention_count: u32,
-) -> Result<(), CoreError> {
-  let Some(mut unread) = unread(store)? else {
-    return Ok(());
-  };
-  unread
-    .conversations
-    .retain(|entry| entry.conversation_id != conversation);
-  if unread_count > 0 || mention_count > 0 {
-    unread.conversations.push(ConversationUnread {
-      conversation_id: conversation,
-      unread_count,
-      mention_count,
-    });
-  }
-  save_unread(store, &unread)
-}
-
-/// Counts a new top-level message of someone else, as the server does (threads.rs counts replies),
-/// up to the server's cap. Only for messages that arrive live: history that sync loads was counted
-/// by the server already, and so was a message this device stored before (a duplicate delivery) or
-/// one the last `GET /unread` covered (`counted_through`).
-///
-/// This is the server's count, not the device's: a mention here is the sender's explicit list only,
-/// as the server counts it, not the one mention rule (`crate::unread_rule`). It stays as it is until
-/// the server's counts become a hint (docs/unread-model.md §5, step 6), which removes it.
-pub(crate) fn note_new_message(
-  store: &impl LocalStore,
-  message: &MessageResponse,
-  me: UserId,
-) -> Result<(), CoreError> {
-  if message.sender_user_id == me || message.maybe_thread_id.is_some() {
-    return Ok(());
-  }
-  let Some(mut unread) = unread(store)? else {
-    return Ok(());
-  };
-  // Issue #259: events that queued while `GET /unread` was answered are in its counts already.
-  if unread
-    .maybe_counted_through
-    .is_some_and(|counted_through| message.id <= counted_through)
-  {
-    return Ok(());
-  }
-  let is_known = store
-    .message(message.conversation_id, message.client_message_id)?
-    .is_some_and(|stored| stored.maybe_server_id.is_some());
-  if is_known {
-    return Ok(());
-  }
-  let max_counted = unread.maybe_max_counted.unwrap_or(DEFAULT_MAX_UNREAD_COUNTED);
-  let mention = u32::from(message.mentioned_user_ids.contains(&me));
-  match unread
-    .conversations
-    .iter_mut()
-    .find(|entry| entry.conversation_id == message.conversation_id)
-  {
-    Some(entry) => {
-      // Mentions are counted among the counted messages (proto `ConversationUnread`).
-      if entry.unread_count >= max_counted {
-        return Ok(());
-      }
-      entry.unread_count += 1;
-      // The server's counts can be anything: an overflow would panic in debug builds.
-      entry.mention_count = entry
-        .mention_count
-        .saturating_add(mention)
-        .min(entry.unread_count);
-    },
-    None if max_counted == 0 => return Ok(()),
-    None => unread.conversations.push(ConversationUnread {
-      conversation_id: message.conversation_id,
-      unread_count: 1,
-      mention_count: mention,
-    }),
-  }
-  save_unread(store, &unread)
 }
 
 /// Keeps a person's presence for the UI under the next revision: one record per person, so an
@@ -699,125 +601,6 @@ mod tests {
         maybe_status: None,
         maybe_last_seen: None,
       }
-    }
-  }
-
-  mod new_messages {
-    use super::*;
-
-    #[test]
-    fn counting_stops_at_the_servers_cap() {
-      let store = MemoryStore::new();
-      save_unread(&store, &unread_of(&[(1, 2, 2)], Some(3))).unwrap();
-      for seq in 0..3 {
-        note_new_message(&store, &message(1, 9, seq, true), id(5)).unwrap();
-      }
-      assert_eq!(
-        counts(&store, 1),
-        (3, 3),
-        "mentions are among the counted messages"
-      );
-    }
-
-    #[test]
-    fn servers_without_a_cap_get_the_default_one() {
-      let store = MemoryStore::new();
-      save_unread(&store, &unread_of(&[(1, DEFAULT_MAX_UNREAD_COUNTED, 0)], None)).unwrap();
-      note_new_message(&store, &message(1, 9, 0, false), id(5)).unwrap();
-      assert_eq!(counts(&store, 1), (DEFAULT_MAX_UNREAD_COUNTED, 0));
-    }
-
-    #[test]
-    fn own_messages_and_known_messages_are_not_counted() {
-      let store = MemoryStore::new();
-      save_unread(&store, &unread_of(&[], Some(1000))).unwrap();
-      note_new_message(&store, &message(1, 5, 0, false), id(5)).unwrap();
-      assert_eq!(counts(&store, 1), (0, 0), "own message");
-      let delivered = message(1, 9, 1, false);
-      note_new_message(&store, &delivered, id(5)).unwrap();
-      store
-        .upsert_message(&crate::store::StoredMessage {
-          conversation_id: delivered.conversation_id,
-          client_message_id: delivered.client_message_id,
-          maybe_server_id: Some(delivered.id),
-          sender_user_id: delivered.sender_user_id,
-          maybe_thread_id: None,
-          sent_at_ms: 0,
-          content: crate::store::MessageContent::text("hi", Vec::new()),
-          is_edited: false,
-          edits: Vec::new(),
-          maybe_edit_id: None,
-          is_pinned: false,
-          maybe_verified_commit: None,
-          maybe_server_change: None,
-          maybe_unreadable: None,
-        })
-        .unwrap();
-      note_new_message(&store, &delivered, id(5)).unwrap();
-      assert_eq!(counts(&store, 1), (1, 0), "a duplicate delivery counts once");
-    }
-
-    #[test]
-    fn messages_the_last_answer_counted_are_not_counted_again() {
-      let store = MemoryStore::new();
-      let mut unread = unread_of(&[(1, 2, 0)], Some(1000));
-      // Messages 100 and 101 were in the answer; their events were queued while it was on its way.
-      unread.maybe_counted_through = Some(id(101));
-      save_unread(&store, &unread).unwrap();
-      for seq in 0..3 {
-        note_new_message(&store, &message(1, 9, seq, false), id(5)).unwrap();
-      }
-      assert_eq!(counts(&store, 1), (3, 0), "only message 102 is new");
-    }
-
-    #[test]
-    fn a_huge_mention_count_from_the_server_does_not_overflow() {
-      let store = MemoryStore::new();
-      save_unread(&store, &unread_of(&[(1, 5, u32::MAX)], Some(1000))).unwrap();
-      note_new_message(&store, &message(1, 9, 0, true), id(5)).unwrap();
-      assert_eq!(counts(&store, 1), (6, 6));
-    }
-
-    fn message(conversation: i64, sender: i64, seq: u8, is_mention: bool) -> MessageResponse {
-      MessageResponse {
-        id: id(100 + i64::from(seq)),
-        client_message_id: teamcraft_proto::ClientMessageId::from_bytes([seq; 16]),
-        conversation_id: id(conversation),
-        sender_user_id: id(sender),
-        sender_device_id: id(1),
-        maybe_thread_id: None,
-        mentioned_user_ids: if is_mention { vec![id(5)] } else { Vec::new() },
-        is_urgent: false,
-        content_key_id: teamcraft_proto::Base64Bytes::new(Vec::new()),
-        ciphertext: teamcraft_proto::Base64Bytes::new(Vec::new()),
-      }
-    }
-
-    fn unread_of(counts: &[(i64, u32, u32)], maybe_max_counted: Option<u32>) -> UnreadResponse {
-      UnreadResponse {
-        conversations: counts
-          .iter()
-          .map(|(conversation, unread_count, mention_count)| ConversationUnread {
-            conversation_id: id(*conversation),
-            unread_count: *unread_count,
-            mention_count: *mention_count,
-          })
-          .collect(),
-        unread_thread_count: 0,
-        thread_mention_count: 0,
-        maybe_max_counted,
-        maybe_counted_through: None,
-      }
-    }
-
-    fn counts(store: &MemoryStore, conversation: i64) -> (u32, u32) {
-      unread(store)
-        .unwrap()
-        .unwrap()
-        .conversations
-        .iter()
-        .find(|entry| entry.conversation_id == id(conversation))
-        .map_or((0, 0), |entry| (entry.unread_count, entry.mention_count))
     }
   }
 

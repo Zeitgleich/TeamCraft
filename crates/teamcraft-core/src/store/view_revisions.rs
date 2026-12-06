@@ -212,12 +212,9 @@ pub(crate) fn view_scope(table: Table, key: &str) -> ViewScope {
     | Table::RemovedSenders
     | Table::BallotBoxes
     | Table::ReadStates
+    | Table::CountHints
     | Table::Undecrypted => leading_conversation(key),
     Table::SyncState if UNSEEN_SYNC_RECORDS.contains(&key) => ViewScope::Unseen,
-    // The server's unread counts of every conversation, amended with each message: only the
-    // sidebar's counts read them (the live snapshot), never a conversation's own screen. A busy
-    // channel rewrites it with every message.
-    Table::Unread if key == crate::read_state::UNREAD_KEY => ViewScope::Unseen,
     Table::SyncState | Table::Account => CONVERSATION_RECORD_PREFIXES
       .iter()
       .find_map(|prefix| key.strip_prefix(prefix))
@@ -312,7 +309,6 @@ mod tests {
       (Table::SearchQueue, "8/0011"),
       (Table::EntryTallies, "8"),
       (Table::SyncState, crate::records::SYNC_KEY),
-      (Table::Unread, crate::read_state::UNREAD_KEY),
     ] {
       revisions.publish([view_scope(table, key)]);
     }

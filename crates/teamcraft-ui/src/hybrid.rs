@@ -8,7 +8,6 @@
 //! Whatever is missing answers empty: there is no demo data here (it only exists in development
 //! builds with the `demo` feature).
 
-use leptos::prelude::{Get, GetUntracked, RwSignal, Set};
 use std::rc::Rc;
 use teamcraft_client_api::calls::{
   CallEndReason, CallMoveOffer, CallStatusSounds, CallsUnavailableReason, OrgBackgroundRule,
@@ -44,12 +43,11 @@ use crate::calls::{
 };
 use crate::clock::now_ms;
 use crate::i18n::translate_current;
-use crate::live::{LiveScope, LiveServer, REST_ONLY_POLL_INTERVAL_MS, thread_summary, with_local_expiry};
+use crate::live::{LiveScope, LiveServer, thread_summary, with_local_expiry};
 use crate::model::{
   Conversation, ConversationId, ConversationKind, CustomStatus, DeviceId, Message, MessageId, PresenceStatus,
   Space, SpaceId, ThreadId, ThreadSummary, TimestampMs, UnseenReactions, User, UserId, as_log_line,
 };
-use crate::reactive::{use_interval_while, use_page_visible};
 use crate::remote_calls::RemoteCalls;
 use crate::search::{ParsedQuery, SavedSearch, SearchHit, SearchResults};
 use crate::security::KeyChange;
@@ -132,13 +130,6 @@ fn named_if_deleted(mut user: User) -> User {
 }
 
 impl<C: ChatBackend> Hybrid<C> {
-  fn with_counts(&self, conversation: Conversation) -> Conversation {
-    match &self.maybe_live {
-      Some(live) => live.with_counts(conversation),
-      None => conversation,
-    }
-  }
-
   /// The server knows who is online and what status they set; the chat only knows the roster. A
   /// status shows only while the workspace allows statuses and until it ended.
   /// The ticks of the user's messages from the server's live receipts, which this UI follows as
@@ -243,17 +234,14 @@ impl<C: ChatBackend + 'static> ChatBackend for Hybrid<C> {
     if let Some(admin) = &self.maybe_admin {
       admin.set_change_notifier(notify.clone());
     }
-    // The core's snapshot carries the counters it keeps from gateway events; it says when the
-    // rest must be read again (after a reconnect). Applied before the UI re-reads. The first
-    // snapshot is taken before deciding about the poll, so a chat with a core never starts it.
+    // The core's snapshot carries what it keeps from gateway events; it says when the rest must be
+    // read again (after a reconnect). Applied before the UI re-reads. The unread counts are the
+    // core's own (docs/unread-model.md §4.6): nothing is polled for them.
     live.observe(self.chat.live_snapshot());
     if let Some(admin) = &self.maybe_admin {
       // Once at the start: an alert raised while the admin was away shows in the badges.
       admin.queue_health_count();
     }
-    // No core, so no gateway: polling is the only way to see new counts. Stops for good once a
-    // snapshot shows a core (a shell that reports its live state only later).
-    let is_rest_only = RwSignal::new(!live.is_core_fed());
     let observer = live.clone();
     // Weak: the chat keeps this notifier, which must not keep the chat alive after sign-out.
     let chat = Rc::downgrade(&self.chat);
@@ -268,20 +256,9 @@ impl<C: ChatBackend + 'static> ChatBackend for Hybrid<C> {
           admin.health_changed();
         }
       }
-      if is_rest_only.try_get_untracked() == Some(true) && observer.is_core_fed() {
-        is_rest_only.set(false);
-      }
       notify();
     }));
     live.queue_refresh();
-    // Paused while the page is hidden.
-    let is_visible = use_page_visible();
-    let poller = live.clone();
-    use_interval_while(
-      REST_ONLY_POLL_INTERVAL_MS,
-      move || is_rest_only.get() && is_visible.get(),
-      move || poller.queue_refresh(),
-    );
   }
 
   fn meetings_revision(&self) -> u64 {
@@ -323,28 +300,15 @@ impl<C: ChatBackend + 'static> ChatBackend for Hybrid<C> {
   }
 
   fn space_conversations(&self, space: SpaceId) -> Vec<Conversation> {
-    self
-      .chat
-      .space_conversations(space)
-      .into_iter()
-      .map(|conversation| self.with_counts(conversation))
-      .collect()
+    self.chat.space_conversations(space)
   }
 
   fn direct_conversations(&self) -> Vec<Conversation> {
-    self
-      .chat
-      .direct_conversations()
-      .into_iter()
-      .map(|conversation| self.with_counts(conversation))
-      .collect()
+    self.chat.direct_conversations()
   }
 
   fn conversation(&self, id: ConversationId) -> Option<Conversation> {
-    self
-      .chat
-      .conversation(id)
-      .map(|conversation| self.with_counts(conversation))
+    self.chat.conversation(id)
   }
 
   fn message_count(&self, conversation: ConversationId) -> usize {
@@ -438,9 +402,6 @@ impl<C: ChatBackend + 'static> ChatBackend for Hybrid<C> {
   }
 
   fn mark_read(&self, conversation: ConversationId) {
-    if let Some(live) = &self.maybe_live {
-      live.clear_unread(conversation);
-    }
     self.chat.mark_read(conversation);
   }
 

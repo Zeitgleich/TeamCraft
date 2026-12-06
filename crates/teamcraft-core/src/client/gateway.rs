@@ -428,8 +428,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   /// After a resumed connection, once the missed events were replayed: counters are read once, so a
   /// count that drifted (an event lost before this device stored it) is repaired on every connect
   /// instead of by a timer (issue #183). Not before the replay has drained: `GET /unread` already
-  /// counts the replayed messages, which [`read_state::note_new_message`] would count again. One
-  /// request each for threads and counts. A failed read doesn't fail the connection: the events
+  /// counts the replayed messages, and its `counted_through` must lie after them. One request each
+  /// for threads and counts. A failed read doesn't fail the connection: the events
   /// keep the counts current, the next connect retries.
   async fn resync_live_state(&mut self) -> Result<(), CoreError> {
     if let Err(error) = self.refresh_read_state().await {
@@ -680,12 +680,11 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     Ok(())
   }
 
-  /// A message received live: its unread note, the message itself and the delivery tick it earns.
-  /// Synchronous, so it runs inside a group of writes.
+  /// A message received live: the message itself, whose row moves the conversation's counts
+  /// (docs/unread-model.md §4.6: the server's counts are a hint, never counted up here), and the
+  /// delivery tick it earns. Synchronous, so it runs inside a group of writes.
   pub(super) fn receive_live_message(&mut self, message: MessageResponse) -> Result<(), CoreError> {
     self.clear_typing(message.conversation_id, message.sender_user_id);
-    // The server's count (docs/unread-model.md step 6 removes it).
-    read_state::note_new_message(&self.store, &message, self.account.user_id)?;
     let conversation = message.conversation_id;
     self.receive_message(message)?;
     self.note_delivered(conversation)
@@ -981,7 +980,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         conversation_id,
         unread_count,
         mention_count,
-      } => read_state::note_unread(&self.store, conversation_id, unread_count, mention_count),
+      } => crate::count_hint::note_server_counts(&self.store, conversation_id, unread_count, mention_count),
       GatewayEvent::AttachmentLimitUpdate { max_attachment_bytes } => {
         self.store_attachment_limit(Some(max_attachment_bytes))
       },

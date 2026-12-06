@@ -621,7 +621,7 @@ pub(crate) fn read_record(
   records::get_json(store, Table::SyncState, &record_key(conversation))
 }
 
-fn write_record(
+pub(crate) fn write_record(
   store: &impl LocalStore,
   conversation: ConversationId,
   record: &GapsRecord,

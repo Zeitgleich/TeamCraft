@@ -3516,8 +3516,11 @@ counted from its hook (`SqlCipherStore::log_volume`, a frame being a 4 KiB page 
 | Burst (40 waiting), per message   | 5.00            | 62.3 KiB | 0.03           | 2.4 KiB  |
 
 What is left of a live message is the pages one commit touches: the message's row and its
-indexes, the summary's row and the records it updates (the server's unread counts, the sync state,
-the content head), each a whole page in the log.
+indexes, the summary's row and the records it updates (the sync state, the content head), each a
+whole page in the log. Since step 6 the server's unread counts are no longer counted up per
+message (they are a hint, unread-model.md §4.6), which takes their record's page out of the group:
+41.5 KiB of log per live message (from 45.6 KiB), 2.3 KiB in a burst (from 2.4 KiB), one commit
+each.
 
 ### Read connections and a lane for the open chat (issues #1476, #1583)
 

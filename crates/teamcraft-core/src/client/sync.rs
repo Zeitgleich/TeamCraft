@@ -394,7 +394,15 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       self.receive_message(reply)?;
     }
     read_state::save_threads(&self.store, &threads)?;
-    read_state::save_unread(&self.store, &unread?)
+    // Zero for every conversation the server doesn't list: those this device keeps a read position
+    // of (one small record each, not the conversation records).
+    let known: Vec<ConversationId> = self
+      .store
+      .list(Table::ReadStates)?
+      .into_iter()
+      .filter_map(|(key, _)| key.parse().ok())
+      .collect();
+    crate::count_hint::save_server_counts(&self.store, &unread?, known)
   }
 
   /// Checks the key packages on the server once [`ClientSettings::key_package_check_interval`]

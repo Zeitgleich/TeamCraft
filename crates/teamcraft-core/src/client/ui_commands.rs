@@ -37,9 +37,11 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     maybe_notified: Option<MessageId>,
   ) -> Result<(), CoreError> {
     self.update_account_data(|data, now| data.clear_unread_mark(conversation, now))?;
-    // The badge clears now; the server's `unread_update` confirms it.
-    crate::read_state::note_unread(&self.store, conversation, 0, 0)?;
-    match read_position::mark_read_here(&self.store, conversation, maybe_notified)? {
+    let maybe_position = read_position::mark_read_here(&self.store, conversation, maybe_notified)?;
+    // The badge clears now, also where the server's count stood in for rows not held; the server's
+    // `unread_update` confirms it.
+    crate::count_hint::note_read_here(&self.store, conversation, maybe_position)?;
+    match maybe_position {
       // Queued: offline, it reaches the server (and the other devices) once back.
       Some(message) => {
         self

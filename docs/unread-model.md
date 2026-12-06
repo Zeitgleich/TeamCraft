@@ -531,14 +531,36 @@ message on SQLCipher: 5 commits and 62 KiB of log before, 1 commit and 46 KiB li
 and 2.4 KiB in a burst (performance.md). Step 6 deletes the unread note from
 `Client::receive_live_message`, where it is the first write.
 
+Step 6 as built: the server's counts are one record per conversation in `Table::CountHints`
+(`count_hint::CountBasis`: the hint, `unread`, `mentions`, `counted_through`, and whether the last
+full sync caught the conversation up), written by `GET /unread` (zero for every conversation it
+doesn't list, so "the server says read" stays known for the activity), by `unread_update` (it
+covers the rows held) and by a mark read here (zero before the server confirms). Not a column of
+the SQL summary: the hint changes with server events, the summary with rows and positions, and a
+hint written into the read state would count the range again on every `GET /unread`. "Complete"
+is read at the reader, O(1): the record's caught-up flag (set by `finish_heads` for the followed
+conversations, cleared by `stop_following`), no full sync under way (`begin_heads` writes one
+`syncing` mark, so a fresh session after an expired resume window shows hints until its sync ends,
+also on an older server without heads), and no hole of `history_gaps` after the read position.
+`CoreChatBackend::entry_counts` is the one place that combines them: the local count where complete
+or under a mark, else `max(local, hint + rows after counted_through)` for both numbers. On the
+sealed store (the web until S6) the rows after the hint aren't counted (that would decode the
+conversation): it shows `max(local, hint)`, one switch on `keeps_summary` that **S8 deletes**.
+Deleted: `read_state::note_new_message` (with it the double count of a message applied in part and
+received again), the `UnreadResponse` record in `Table::Unread` (removed once by the first `GET
+/unread`), `LiveSnapshot.maybe_unread`, the UI's `apply_counts` / `with_counts` / `clear_unread`, its
+REST read of `/unread` and the 5-minute poll; the UI without a core (`RestChat`, a browser without
+the in-page core) shows no counts. The desktop's other accounts keep their raw server numbers
+(notifications.md).
+
 Order: 1 first (numbers before and after), then 2, 3a. Steps 3b–5 build on SQL columns and need
 store PR S1 (§9); the phones get them with S3 (iOS S4), the web with S6, and until then those
 platforms keep the derived counts (a short, deliberate window: §9, "Risks"). 6 and 7 can run in
 parallel after 5, 8 after 7, 9–11 after 5. Steps 3b and 5 are the big ones; step 5 removes most of
 the code (about 2,700 lines of `entry_tally.rs` and the count parts of `ui_backend.rs`).
 
-Merged: steps 1 (#2605), 2 (#2606), 3a (#2616), 3b (#2620), 4 (#2622), 5a (#2630), S1 (#2614),
-S2 (#2619). Running: steps 5b, 7.
+Merged: steps 1 (#2605), 2 (#2606), 3a (#2616), 3b (#2620), 4 (#2622), 5a (#2630), 5b (#2635),
+S1 (#2614), S2 (#2619). Running: steps 6, 7.
 
 Docs updated per step: notifications.md ("Unread and mention counts", "Where the counts show"),
 performance.md ("Clients"), robustness-audit.md, e2ee.md only if the server learns more (it does
