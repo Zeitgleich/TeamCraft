@@ -13,14 +13,15 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_channel::mpsc;
+use futures_util::FutureExt as _;
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use teamcraft_proto::{GatewayClientMessage, GatewayServerMessage};
 
 use crate::api::{ApiError, GatewayConnection, Interception, ServerApi};
 use crate::client::{
-  Client, GATEWAY_SEND_TIMEOUT, GatewayOutcome, GatewayTiming, HeldFrames, HeldLimits, keep_alive,
-  send_within,
+  Client, GATEWAY_SEND_TIMEOUT, GatewayOutcome, GatewayTiming, HeldFrames, HeldLimits, batch_ready,
+  is_received_message, keep_alive, send_within,
 };
 use crate::error::CoreError;
 use crate::retry::{Jitter, RetryPolicy, core_retry_after};
@@ -408,6 +409,27 @@ impl<G: GatewayConnection> ConnectionSupervisor<G> {
     }
   }
 
+  /// `frame` and the received messages waiting right behind it, held or on the connection
+  /// ([`batch_ready`]); the first frame that is no received message stays first in line.
+  fn ready_behind(&mut self, frame: GatewayServerMessage) -> Vec<GatewayServerMessage> {
+    let Self {
+      held, maybe_gateway, ..
+    } = self;
+    batch_ready(frame, || {
+      if !held.is_empty() {
+        return held.pop_received();
+      }
+      let ready = maybe_gateway.as_mut()?.receive().now_or_never()?;
+      match ready {
+        Some(Ok(frame)) if is_received_message(&frame) => Some(frame),
+        other => {
+          held.hold_first(other);
+          None
+        },
+      }
+    })
+  }
+
   /// Applies what [`Self::receive`] returned; `true` if it may have changed what the UI shows.
   /// `false` for a heartbeat answer (it only proves the connection is alive; reporting it as a
   /// change made the apps re-read everything every 25 s while idle) and when the connection is
@@ -432,8 +454,10 @@ impl<G: GatewayConnection> ConnectionSupervisor<G> {
         if is_heartbeat_ack && let Some(sent) = self.maybe_timed_heartbeat_ms.take() {
           self.note_round_trip(now.saturating_sub(sent));
         }
+        // Received messages waiting behind it go in the same group of writes (issue #2610).
+        let frames = self.ready_behind(frame);
         // An event can start a long catch-up (a welcome, a membership change).
-        let handled = self.keep_alive(now, client.handle_frame(frame)).await;
+        let handled = self.keep_alive(now, client.handle_frames(frames)).await;
         self.note_kept_alive(client.now_ms());
         handled.map(|()| !is_heartbeat_ack)
       },

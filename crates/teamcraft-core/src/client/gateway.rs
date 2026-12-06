@@ -11,7 +11,7 @@ use futures_util::FutureExt;
 use futures_util::future::{Either, select};
 use teamcraft_proto::{
   ConversationId, DeviceActivity, ErrorBody, ErrorCode, GATEWAY_PATH, GatewayClientMessage, GatewayEvent,
-  GatewayServerMessage, MlsMessageKind, UserPresence,
+  GatewayServerMessage, MessageResponse, MlsMessageKind, UserPresence,
 };
 use tracing::Instrument as _;
 
@@ -47,6 +47,17 @@ const LIKELY_RESUMABLE_MS: i64 = 60_000;
 const RESUME_SLACK_MS: i64 = 45_000;
 /// The guest list is read at most this often for gateway events.
 const EXPIRING_GUESTS_MIN_REFRESH_MS: i64 = 5_000;
+/// The longest a group of received messages stays open ([`Client::handle_frames`], issue #2610):
+/// the read lanes wait for the store's write lock no longer than one of the engine's turns (#2594).
+/// A read waiting at the store, or the client's turn at the UI's thread, ends it sooner.
+const MAX_RECEIVED_GROUP_MS: i64 = 50;
+/// [`GatewayEvent::kind`] of a received message.
+const RECEIVED_KIND: &str = "message_create";
+
+/// Most frames a caller hands [`Client::handle_frames`] at once: received messages waiting on the
+/// connection right behind the frame at hand ([`is_received_message`]). Bounds what one call holds
+/// in memory and how long the caller's other work waits.
+pub const MAX_BATCHED_FRAMES: usize = 64;
 
 /// How long each step of the handshake (socket and `hello`, the answer to `resume` or `identify`)
 /// may take when the caller doesn't say: a server that accepts the socket and then stays silent must
@@ -520,21 +531,36 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     }
   }
 
-  /// Applies every frame that is already waiting on the connection, without blocking. Returns
-  /// how many frames were handled; `Err(Gateway)` if the connection closed.
+  /// Applies every frame that is already waiting on the connection, without blocking, received
+  /// messages in groups ([`Self::handle_frames`]). Returns how many frames were handled;
+  /// `Err(Gateway)` if the connection closed.
   pub async fn pump(&mut self, connection: &mut A::Gateway) -> Result<usize, CoreError> {
     let mut handled = 0;
+    let mut maybe_next = None;
     loop {
-      let Some(next) = connection.receive().now_or_never() else {
-        return Ok(handled);
-      };
-      match next {
-        Some(frame) => {
-          self.handle_frame(frame?).await?;
-          handled += 1;
+      let next = match maybe_next.take() {
+        Some(next) => next,
+        None => match connection.receive().now_or_never() {
+          Some(next) => next,
+          None => return Ok(handled),
         },
+      };
+      let frame = match next {
+        Some(frame) => frame?,
         None => return Err(CoreError::Gateway("connection closed".into())),
-      }
+      };
+      let frames = batch_ready(frame, || {
+        let ready = connection.receive().now_or_never()?;
+        match ready {
+          Some(Ok(frame)) if is_received_message(&frame) => Some(frame),
+          other => {
+            maybe_next = Some(other);
+            None
+          },
+        }
+      });
+      handled += frames.len();
+      self.handle_frames(frames).await?;
     }
   }
 
@@ -546,7 +572,141 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
 
   /// Applies one frame from the server.
   pub async fn handle_frame(&mut self, frame: GatewayServerMessage) -> Result<(), CoreError> {
+    self.handle_frames(vec![frame]).await
+  }
+
+  /// Applies `frames` from the server, in their order (issue #2610). Each received message is one
+  /// group of writes with everything it changes, its unread note, its row and the conversation's
+  /// summary, the content head and the session's cursor: after a crash the store holds all of it or
+  /// none, and the event comes again on the resumed session. Consecutive received messages share a
+  /// group, up to [`MAX_RECEIVED_GROUP_MS`]. Callers hand over the messages waiting behind the
+  /// frame at hand ([`batch_ready`]).
+  pub async fn handle_frames(&mut self, frames: Vec<GatewayServerMessage>) -> Result<(), CoreError> {
     self.maybe_last_heard_ms = Some(self.now_ms());
+    let mut received = Vec::new();
+    for frame in frames {
+      match frame {
+        GatewayServerMessage::Event {
+          seq,
+          event: GatewayEvent::MessageCreate { message },
+        } => received.push((seq, message)),
+        other => {
+          self.receive_live_messages(std::mem::take(&mut received)).await?;
+          self.handle_other_frame(other).await?;
+        },
+      }
+    }
+    self.receive_live_messages(received).await?;
+    self.refresh_stale_expiring_guests().await;
+    self.refresh_stale_user_groups().await;
+    Ok(())
+  }
+
+  /// `messages`, received on the gateway in this order, in groups of writes
+  /// ([`Self::handle_frames`]). A group ends at the replay's last event, so the resync after it
+  /// ([`Self::note_replayed_event`]) comes before what was sent live.
+  async fn receive_live_messages(&mut self, messages: Vec<(u64, MessageResponse)>) -> Result<(), CoreError> {
+    let mut messages = messages.into_iter().peekable();
+    while messages.peek().is_some() {
+      let applied = self.receive_live_group(&mut messages)?;
+      self.apply_pending_changes().await?;
+      for _ in 0..applied {
+        self.note_replayed_event().await?;
+      }
+      if messages.peek().is_some() {
+        self.hand_back_thread().await;
+      }
+    }
+    Ok(())
+  }
+
+  /// One group of [`Self::receive_live_messages`]: the messages it took. The cursor is kept with
+  /// the messages applied, also when one fails (the error ends the connection; the failed event
+  /// comes again on the next).
+  fn receive_live_group(
+    &mut self,
+    messages: &mut std::iter::Peekable<std::vec::IntoIter<(u64, MessageResponse)>>,
+  ) -> Result<usize, CoreError> {
+    let max_messages = self
+      .maybe_replay_left
+      .map_or(usize::MAX, |left| usize::try_from(left).unwrap_or(usize::MAX))
+      .max(1);
+    self.atomically(|client| {
+      let began_ms = client.now_ms();
+      let mut applied = 0;
+      let mut outcome = Ok(());
+      while applied < max_messages
+        && let Some((seq, message)) = messages.next()
+      {
+        outcome = client.receive_live_event(seq, message);
+        if outcome.is_err() {
+          break;
+        }
+        applied += 1;
+        if client.is_received_group_over(began_ms) {
+          break;
+        }
+      }
+      client.persist_sync()?;
+      outcome.map(|()| applied)
+    })
+  }
+
+  /// One received message of a group: applied, timed and traced as an event, the session's cursor
+  /// moved past it (kept by the group).
+  fn receive_live_event(&mut self, seq: u64, message: MessageResponse) -> Result<(), CoreError> {
+    // Tracing (docs/tracing.md): each event received and applied, named by its kind.
+    let span = tracing::trace_span!(
+      "gateway.event",
+      kind = RECEIVED_KIND,
+      error = tracing::field::Empty
+    );
+    let _entered = span.enter();
+    let started_ms = self.now_ms();
+    let conversation = message.conversation_id;
+    let entry = LiveEntry::Message(message.id);
+    let applied = self
+      .receive_live_message(message)
+      .and_then(|()| self.note_live_entry(conversation, entry));
+    let ended_ms = self.now_ms();
+    if let Some(timer) = &mut self.maybe_event_timer {
+      timer(RECEIVED_KIND, started_ms, ended_ms);
+    }
+    if applied.is_err() {
+      span.record("error", "apply");
+    }
+    applied?;
+    self.note_event_seq(seq);
+    Ok(())
+  }
+
+  /// A message received live: its unread note, the message itself and the delivery tick it earns.
+  /// Synchronous, so it runs inside a group of writes.
+  pub(super) fn receive_live_message(&mut self, message: MessageResponse) -> Result<(), CoreError> {
+    self.clear_typing(message.conversation_id, message.sender_user_id);
+    // The server's count (docs/unread-model.md step 6 removes it).
+    read_state::note_new_message(&self.store, &message, self.account.user_id)?;
+    let conversation = message.conversation_id;
+    self.receive_message(message)?;
+    self.note_delivered(conversation)
+  }
+
+  /// Whether a group of received messages begun at `began_ms` ends after the message at hand.
+  fn is_received_group_over(&self, began_ms: i64) -> bool {
+    self.is_group_turn_over(began_ms) || self.now_ms().saturating_sub(began_ms) >= MAX_RECEIVED_GROUP_MS
+  }
+
+  /// The session's cursor past event `seq`, heard now; kept by the next [`Self::persist_sync`].
+  fn note_event_seq(&mut self, seq: u64) {
+    let now = self.now_ms();
+    if let Some(session) = &mut self.sync.maybe_gateway_session {
+      session.last_seq = session.last_seq.max(seq);
+      session.maybe_heard_at_ms = Some(now);
+    }
+  }
+
+  /// A frame other than a received message.
+  async fn handle_other_frame(&mut self, frame: GatewayServerMessage) -> Result<(), CoreError> {
     match frame {
       GatewayServerMessage::Event { seq, event } => {
         // Tracing (docs/tracing.md): each event received and applied, named by its kind.
@@ -574,8 +734,6 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       GatewayServerMessage::Error { error } => return Err(CoreError::Gateway(error.message)),
       _ => {},
     }
-    self.refresh_stale_expiring_guests().await;
-    self.refresh_stale_user_groups().await;
     Ok(())
   }
 
@@ -587,11 +745,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       self.note_live_entry(conversation, entry)?;
     }
     self.apply_pending_changes().await?;
-    let now = self.now_ms();
-    if let Some(session) = &mut self.sync.maybe_gateway_session {
-      session.last_seq = session.last_seq.max(seq);
-      session.maybe_heard_at_ms = Some(now);
-    }
+    self.note_event_seq(seq);
     self.persist_sync()?;
     self.note_replayed_event().await
   }
@@ -655,12 +809,9 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
 
   pub(super) async fn handle_event(&mut self, event: GatewayEvent) -> Result<(), CoreError> {
     match event {
+      // Live messages take `receive_live_messages`; this is the catch-up's way (`live_catch_up`).
       GatewayEvent::MessageCreate { message } => {
-        self.clear_typing(message.conversation_id, message.sender_user_id);
-        read_state::note_new_message(&self.store, &message, self.account.user_id)?;
-        let conversation = message.conversation_id;
-        self.receive_message(message)?;
-        self.note_delivered(conversation)
+        self.atomically(|client| client.receive_live_message(message))
       },
       GatewayEvent::MlsMessage { message } => {
         if message.kind == MlsMessageKind::Welcome {
@@ -991,6 +1142,36 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
 
 /// The conversation entry an event brings, which moves the conversation's remembered head once
 /// applied (issue #778).
+/// `first` and the received messages waiting right behind it (`next_ready`, which answers `None`
+/// at the first frame that is none, or once nothing waits), up to [`MAX_BATCHED_FRAMES`]: what a
+/// caller hands [`Client::handle_frames`].
+pub fn batch_ready(
+  first: GatewayServerMessage,
+  mut next_ready: impl FnMut() -> Option<GatewayServerMessage>,
+) -> Vec<GatewayServerMessage> {
+  let mut frames = vec![first];
+  if !is_received_message(&frames[0]) {
+    return frames;
+  }
+  while frames.len() < MAX_BATCHED_FRAMES
+    && let Some(frame) = next_ready()
+  {
+    frames.push(frame);
+  }
+  frames
+}
+
+/// Whether `frame` is a message received live, which [`Client::handle_frames`] applies in groups.
+pub fn is_received_message(frame: &GatewayServerMessage) -> bool {
+  matches!(
+    frame,
+    GatewayServerMessage::Event {
+      event: GatewayEvent::MessageCreate { .. },
+      ..
+    }
+  )
+}
+
 fn live_entry(event: &GatewayEvent) -> Option<(ConversationId, LiveEntry)> {
   match event {
     GatewayEvent::MessageCreate { message } => {
@@ -1033,6 +1214,27 @@ impl HeldFrames {
 
   pub fn is_empty(&self) -> bool {
     self.frames.is_empty()
+  }
+
+  /// The next received message held ([`is_received_message`]), taken; `None` when the oldest held
+  /// frame is another one, or none is held.
+  pub fn pop_received(&mut self) -> Option<GatewayServerMessage> {
+    if !matches!(self.frames.front(), Some(Some(Ok(frame))) if is_received_message(frame)) {
+      return None;
+    }
+    match self.pop() {
+      Some(Some(Ok(frame))) => Some(frame),
+      _ => None,
+    }
+  }
+
+  /// `maybe_frame`, taken off the connection and not applied yet, held before every other frame.
+  pub fn hold_first(&mut self, maybe_frame: Option<Result<GatewayServerMessage, ApiError>>) {
+    if !matches!(maybe_frame, Some(Ok(_))) {
+      // The connection ended: nothing more is read into the held frames.
+      self.is_closed = true;
+    }
+    self.frames.push_front(maybe_frame);
   }
 
   /// The oldest held frame, left held.
@@ -1371,5 +1573,93 @@ mod tests {
     held.pop();
     held.pop();
     assert!(held.is_reading(limits));
+  }
+
+  mod received_in_groups {
+    use teamcraft_proto::{Base64Bytes, ClientMessageId, DeviceId, Id, Snowflake};
+
+    use super::*;
+
+    #[test]
+    fn the_messages_waiting_behind_one_come_with_it() {
+      let mut waiting = vec![received(3), received(2)];
+      let frames = batch_ready(received(1), || waiting.pop());
+      assert_eq!(seqs(&frames), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn another_frame_comes_alone() {
+      let frames = batch_ready(GatewayServerMessage::SessionInvalid, || Some(received(2)));
+      assert_eq!(frames.len(), 1);
+    }
+
+    #[test]
+    fn a_batch_is_bounded() {
+      let mut next = 1;
+      let frames = batch_ready(received(0), || {
+        next += 1;
+        Some(received(next))
+      });
+      assert_eq!(frames.len(), MAX_BATCHED_FRAMES);
+    }
+
+    #[test]
+    fn held_messages_are_taken_up_to_the_first_other_frame() {
+      let mut held = HeldFrames::default();
+      held.hold(Some(Ok(received(1))));
+      held.hold(Some(Ok(GatewayServerMessage::SessionInvalid)));
+      held.hold(Some(Ok(received(2))));
+      assert!(held.pop_received().is_some());
+      assert!(held.pop_received().is_none(), "another frame is next");
+      assert!(matches!(
+        held.pop(),
+        Some(Some(Ok(GatewayServerMessage::SessionInvalid)))
+      ));
+    }
+
+    #[test]
+    fn a_frame_put_back_comes_first_and_a_close_stops_reading() {
+      let mut held = HeldFrames::default();
+      held.hold(Some(Ok(received(2))));
+      held.hold_first(Some(Ok(received(1))));
+      assert_eq!(seqs(&[held.pop_received().unwrap()]), vec![1]);
+      held.hold_first(None);
+      assert!(!held.is_reading(HeldLimits::default()));
+      assert!(matches!(held.pop(), Some(None)));
+    }
+
+    fn seqs(frames: &[GatewayServerMessage]) -> Vec<u64> {
+      frames
+        .iter()
+        .filter_map(|frame| match frame {
+          GatewayServerMessage::Event { seq, .. } => Some(*seq),
+          _ => None,
+        })
+        .collect()
+    }
+
+    fn received(seq: u64) -> GatewayServerMessage {
+      GatewayServerMessage::Event {
+        seq,
+        event: GatewayEvent::MessageCreate {
+          message: MessageResponse {
+            id: id(10),
+            client_message_id: ClientMessageId::from_bytes([1; 16]),
+            conversation_id: id(20),
+            sender_user_id: id(30),
+            sender_device_id: id::<DeviceId>(40),
+            maybe_thread_id: None,
+            mentioned_user_ids: Vec::new(),
+            is_urgent: false,
+            content_key_id: Base64Bytes::new(Vec::new()),
+            ciphertext: Base64Bytes::new(Vec::new()),
+          },
+        },
+      }
+    }
+
+    fn id<T: Id>(value: i64) -> T {
+      T::from_snowflake(Snowflake::new(value).unwrap())
+    }
   }
 }

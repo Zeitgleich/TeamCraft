@@ -76,11 +76,9 @@ except ImportError:  # Optional: gzip is the budget, brotli is informational.
 # every start (about 12 MiB of its memory). A guest loads the same code in more files: 6.88 MB, plus
 # about 1 %. Lowered by 70 kB to 6.88 MB on 2026-11-27 (#1462): the service worker's proofs without
 # the `url` crate.
-# Raised by 50 kB to 6.93 MB on 2026-12-06 (store plan S6, the user's decision to raise the budgets
-# for the member's encrypted SQLite store): a guest's visit measured 38 kB more with the switch
-# (#2636), SQLite itself staying in the `sql_store` split a guest never loads (#2633); the other
-# 12 kB cover local builds measuring a few kB above CI's.
-DEFAULT_GUEST_BUDGET_BYTES = 6_930_000
+# Raised by 10 kB to 6.89 MB on 2026-12-06 (#2610): core code every client runs, a guest's too, applies
+# the received messages in one group of writes each (+0.5 kB over 6.88 MB).
+DEFAULT_GUEST_BUDGET_BYTES = 6_890_000
 # The split modules a guest loads once let into a meeting (teamcraft-ui `areas.rs`), and the
 # browser's core, which every browser page that starts a core loads (#2384).
 ENGINE_MODULE = "engine"
