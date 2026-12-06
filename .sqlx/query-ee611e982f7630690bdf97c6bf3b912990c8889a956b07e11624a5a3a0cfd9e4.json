@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, user_id, device_id, kind, conversation_id, message_id, sender_id, is_urgent,\n                thread_id, call_id, badge, sent_at_ms, attempts, meeting_id, meeting_starts_at_ms,\n                (EXTRACT(EPOCH FROM (expires_at - now())) * 1000)::bigint AS \"remaining_ms!\"\n         FROM push_retries\n         WHERE is_user_endpoint = $1 AND next_attempt_at <= now() AND expires_at > now()\n           AND NOT EXISTS (SELECT 1 FROM conversations c\n                           WHERE c.id = push_retries.conversation_id AND c.deleted_at IS NOT NULL)\n         ORDER BY next_attempt_at\n         LIMIT 1\n         FOR UPDATE SKIP LOCKED",
+  "query": "SELECT id, user_id, device_id, kind, conversation_id, message_id, sender_id, is_urgent,\n                thread_id, call_id, sent_at_ms, attempts, meeting_id, meeting_starts_at_ms,\n                (EXTRACT(EPOCH FROM (expires_at - now())) * 1000)::bigint AS \"remaining_ms!\"\n         FROM push_retries\n         WHERE is_user_endpoint = $1 AND next_attempt_at <= now() AND expires_at > now()\n           AND NOT EXISTS (SELECT 1 FROM conversations c\n                           WHERE c.id = push_retries.conversation_id AND c.deleted_at IS NOT NULL)\n         ORDER BY next_attempt_at\n         LIMIT 1\n         FOR UPDATE SKIP LOCKED",
   "describe": {
     "columns": [
       {
@@ -115,17 +115,6 @@
       },
       {
         "ordinal": 10,
-        "name": "badge",
-        "type_info": "Int4",
-        "origin": {
-          "Table": {
-            "table": "push_retries",
-            "name": "badge"
-          }
-        }
-      },
-      {
-        "ordinal": 11,
         "name": "sent_at_ms",
         "type_info": "Int8",
         "origin": {
@@ -136,7 +125,7 @@
         }
       },
       {
-        "ordinal": 12,
+        "ordinal": 11,
         "name": "attempts",
         "type_info": "Int4",
         "origin": {
@@ -147,7 +136,7 @@
         }
       },
       {
-        "ordinal": 13,
+        "ordinal": 12,
         "name": "meeting_id",
         "type_info": "Int8",
         "origin": {
@@ -158,7 +147,7 @@
         }
       },
       {
-        "ordinal": 14,
+        "ordinal": 13,
         "name": "meeting_starts_at_ms",
         "type_info": "Int8",
         "origin": {
@@ -169,7 +158,7 @@
         }
       },
       {
-        "ordinal": 15,
+        "ordinal": 14,
         "name": "remaining_ms!",
         "type_info": "Int8",
         "origin": "Expression"
@@ -192,12 +181,11 @@
       true,
       true,
       true,
-      true,
       false,
       true,
       true,
       null
     ]
   },
-  "hash": "1175904b6e65ef6a1de6e5a522d99b5ea905ebb6c86c92f9bf14de1e51675cb4"
+  "hash": "ee611e982f7630690bdf97c6bf3b912990c8889a956b07e11624a5a3a0cfd9e4"
 }

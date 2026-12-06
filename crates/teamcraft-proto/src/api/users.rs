@@ -363,10 +363,6 @@ pub struct PushWakeUp {
   /// The ringing call (`call`), or the call whose ring ended (`dismiss`).
   #[serde(rename = "call_id", default, skip_serializing_if = "Option::is_none")]
   pub maybe_call_id: Option<crate::CallId>,
-  /// What the app icon badge should show: conversations with unread mentions or DMs plus followed
-  /// threads with unread mentions. Absent when the server did not count.
-  #[serde(rename = "badge", default, skip_serializing_if = "Option::is_none")]
-  pub maybe_badge: Option<u32>,
   /// When the server sent the wake-up; the diagnostics show the delay, the apps order by it.
   #[serde(rename = "sent_at", default, skip_serializing_if = "Option::is_none")]
   pub maybe_sent_at: Option<UnixMillis>,
@@ -418,7 +414,6 @@ impl PushWakeUp {
       is_urgent,
       maybe_thread_id: None,
       maybe_call_id: None,
-      maybe_badge: None,
       maybe_sent_at: None,
       maybe_meeting: None,
       maybe_message: None,
@@ -493,9 +488,23 @@ mod tests {
     }
 
     #[test]
+    fn a_wake_up_carries_no_badge_and_one_with_a_badge_still_reads() {
+      // The device counts the icon badge (unread-model.md §4.6, step 10): a wake-up names none,
+      // and one from a server before that still opens on a newer device.
+      let json = serde_json::to_string(&message_wake_up()).unwrap();
+      assert!(!json.contains("badge"), "{json}");
+      assert_eq!(
+        serde_json::from_str::<PushWakeUp>(
+          r#"{"kind":"message","conversation_id":"3","message_id":"4","sender_id":"5","is_urgent":false,"badge":3}"#
+        )
+        .unwrap(),
+        message_wake_up()
+      );
+    }
+
+    #[test]
     fn without_message_drops_only_the_message() {
       let wake_up = PushWakeUp {
-        maybe_badge: Some(2),
         maybe_message: Some(PushedMessage {
           client_message_id: crate::ClientMessageId::from_bytes([1; 16]),
           sender_device_id: DeviceId::from_snowflake(Snowflake::new(9).unwrap()),
@@ -506,7 +515,6 @@ mod tests {
       };
       let stripped = wake_up.without_message();
       assert_eq!(stripped.maybe_message, None);
-      assert_eq!(stripped.maybe_badge, Some(2));
     }
 
     fn message_wake_up() -> PushWakeUp {

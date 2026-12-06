@@ -91,6 +91,62 @@ async fn a_late_older_read_position_never_moves_the_position_back() {
   app.stop().await;
 }
 
+/// A read position at or behind the stored one changes no count, so the reader's devices hear
+/// nothing (unread-model.md step 10): neither new counts nor a conversation update.
+#[tokio::test]
+async fn a_read_position_that_does_not_move_sends_nothing() {
+  let app = app!();
+  let (alice, bob) = (owner(), member("bob"));
+  let alice_device = register_device(&app, &alice).await;
+  let bob_device = register_device(&app, &bob).await;
+  let bob_id = user_id(&app, &bob).await;
+  let dm = app.post(&alice, "/dms", json!({"user_id": bob_id})).await.id();
+  let first = send(&app, &alice, &dm, &alice_device, 1).await;
+  let last = send(&app, &alice, &dm, &alice_device, 2).await;
+  mark_read(&app, &bob, &dm, &last).await;
+  let mut bob_socket = ws::connect(&app, &bob, &bob_device).await;
+  ws::events(&mut bob_socket, QUIET).await;
+
+  mark_read(&app, &bob, &dm, &last).await;
+  mark_read(&app, &bob, &dm, &first).await;
+  let told: Vec<Value> = ws::events(&mut bob_socket, QUIET)
+    .await
+    .iter()
+    .map(|event| serde_json::to_value(event).unwrap())
+    .filter(|json| json["type"] == "unread_update" || json["type"] == "conversation_update")
+    .collect();
+  assert!(told.is_empty(), "{told:?}");
+  app.stop().await;
+}
+
+/// A withdrawal (`deletes`) is a control row: neither it nor the message it withdrew is unread.
+/// Reactions and edits are ciphertext like any message, so the server's number still counts them
+/// (docs/unread-model.md §4.6); the devices don't.
+#[tokio::test]
+async fn a_withdrawal_and_what_it_withdrew_are_not_unread() {
+  let app = app!();
+  let (alice, bob) = (owner(), member("bob"));
+  let alice_device = register_device(&app, &alice).await;
+  let bob_id = user_id(&app, &bob).await;
+  let dm = app.post(&alice, "/dms", json!({"user_id": bob_id})).await.id();
+  send(&app, &alice, &dm, &alice_device, 1).await;
+  send(&app, &alice, &dm, &alice_device, 2).await;
+  let mut withdrawal = message_body(3, &alice_device);
+  withdrawal["deletes"] = json!(client_id(1));
+  let reply = app
+    .post(&alice, &format!("/conversations/{dm}/messages"), withdrawal)
+    .await;
+  assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
+
+  let unread = app.get(&bob, "/unread").await;
+  assert_eq!(unread.status, StatusCode::OK, "{}", unread.body);
+  assert_eq!(
+    unread.body["conversations"],
+    json!([{"conversation_id": dm, "unread_count": 1, "mention_count": 0}])
+  );
+  app.stop().await;
+}
+
 async fn mark_read(app: &TestApp, user: &TestUser, conversation: &str, message: &str) {
   let reply = app
     .put(

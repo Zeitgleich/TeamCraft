@@ -456,6 +456,39 @@ mod gateway {
     app.stop().await;
   }
 
+  /// A withdrawal reply (`deletes`) counts by the rules of `GET /unread` (unread-model.md step 10):
+  /// neither it nor the reply it withdrew raises a follower's count.
+  #[tokio::test]
+  async fn a_withdrawal_reply_does_not_raise_a_followers_count() {
+    let app = app!();
+    let s = scene(&app).await;
+    let root = send(&app, &s.alice, &s.channel, &s.alice_device, 1).await;
+    send_in(&app, &s.bob, &s.channel, &s.bob_device, 2, Some(&root), &[]).await;
+    send_in(&app, &s.bob, &s.channel, &s.bob_device, 3, Some(&root), &[]).await;
+    let mut alice_socket = ws::connect(&app, &s.alice, &s.alice_device).await;
+    ws::events(&mut alice_socket, Duration::from_millis(300)).await;
+
+    let mut withdrawal = message_body(4, &s.bob_device);
+    withdrawal["thread_id"] = json!(root);
+    withdrawal["deletes"] = json!(client_id(3));
+    let reply = app
+      .post(
+        &s.bob,
+        &format!("/conversations/{}/messages", s.channel),
+        withdrawal,
+      )
+      .await;
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
+
+    let seen = thread_updates(&ws::events(&mut alice_socket, Duration::from_millis(500)).await);
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].2["unread_count"], 1, "{}", seen[0].2);
+    let listed = threads(&app, &s.alice, "?unread_only=true").await;
+    assert_eq!(listed.body["threads"][0]["unread_count"], 1, "{}", listed.body);
+    assert_eq!(unread(&app, &s.alice).await.body["unread_thread_count"], 1);
+    app.stop().await;
+  }
+
   #[tokio::test]
   async fn a_thread_read_tells_the_readers_devices_their_new_counts() {
     let app = app!();

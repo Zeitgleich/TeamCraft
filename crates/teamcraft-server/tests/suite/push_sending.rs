@@ -185,8 +185,6 @@ mod routing {
     // Everything the user should see goes out at high priority (notifications.md, "Priority").
     assert_eq!(push.urgency, Urgency::High);
     assert!(push.wake_up.maybe_sent_at.is_some());
-    // A channel message that doesn't mention carol is not part of the badge.
-    assert_eq!(push.wake_up.maybe_badge, Some(0));
     app.stop().await;
   }
 
@@ -2062,18 +2060,13 @@ mod read_elsewhere {
   use super::*;
 
   #[tokio::test]
-  async fn reading_the_conversation_withdraws_the_phones_notification_with_the_new_badge() {
+  async fn reading_the_conversation_withdraws_the_phones_notification() {
     let recorder = Recorder::default();
     let Some(app) = start(&recorder).await else { return };
     let s = scene(&app).await;
     let message = mention_carol(&app, &s, 1).await;
     let first = recorder.wait_for(1).await;
     assert_eq!(kinds(&first), vec![PushKind::Mention]);
-    assert_eq!(
-      first[0].wake_up.maybe_badge,
-      Some(1),
-      "one conversation with an unread mention"
-    );
 
     let read = app
       .put(
@@ -2090,7 +2083,6 @@ mod read_elsewhere {
     assert_eq!(dismiss.wake_up.conversation_id.to_string(), s.channel);
     assert_eq!(dismiss.wake_up.maybe_message_id.unwrap().to_string(), message);
     assert_eq!(dismiss.wake_up.maybe_thread_id, None);
-    assert_eq!(dismiss.wake_up.maybe_badge, Some(0));
     // Withdrawals are silent: they never need to wake a dozing phone.
     assert_eq!(dismiss.urgency, Urgency::Normal);
 

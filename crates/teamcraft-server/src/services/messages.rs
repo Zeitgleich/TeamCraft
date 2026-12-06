@@ -109,6 +109,7 @@ pub async fn send_message(
       maybe_thread_id: request.maybe_thread_id,
       mentioned_user_ids: &mentioned,
       is_urgent: request.is_urgent,
+      is_withdrawal: request.maybe_deletes.is_some(),
       content_key_id: request.content_key_id.as_slice(),
       ciphertext: request.ciphertext.as_slice(),
     })

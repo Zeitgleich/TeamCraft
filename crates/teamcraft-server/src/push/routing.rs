@@ -280,7 +280,6 @@ async fn push_to_recipient(
   };
   let wake_up = PushWakeUp {
     maybe_thread_id: event.maybe_thread,
-    maybe_badge: badge(state, recipient.user, &recipient.devices).await,
     maybe_sent_at: Some(now_millis()),
     maybe_meeting: None,
     maybe_message: event.maybe_pushed.clone(),
@@ -367,7 +366,6 @@ pub async fn notify_ring(
       is_urgent: false,
       maybe_thread_id: None,
       maybe_call_id: Some(call),
-      maybe_badge: None,
       maybe_sent_at: Some(now_millis()),
       maybe_meeting: None,
       maybe_message: None,
@@ -425,7 +423,6 @@ pub async fn notify_meeting(
     is_urgent: false,
     maybe_thread_id: None,
     maybe_call_id: None,
-    maybe_badge: None,
     maybe_sent_at: Some(now_millis()),
     maybe_meeting: Some(notice.meeting),
     maybe_message: None,
@@ -503,7 +500,6 @@ pub async fn end_ring(state: AppState, call: CallId) {
       is_urgent: false,
       maybe_thread_id: None,
       maybe_call_id: Some(call),
-      maybe_badge: None,
       maybe_sent_at: Some(now_millis()),
       maybe_meeting: None,
       maybe_message: None,
@@ -527,7 +523,6 @@ pub async fn end_ring_for(state: AppState, call: CallId, user: UserId) {
     is_urgent: false,
     maybe_thread_id: None,
     maybe_call_id: Some(call),
-    maybe_badge: None,
     maybe_sent_at: Some(now_millis()),
     maybe_meeting: None,
     maybe_message: None,
@@ -557,7 +552,6 @@ pub async fn dismiss_meeting(state: AppState, user: UserId, meeting: PushMeeting
     is_urgent: false,
     maybe_thread_id: None,
     maybe_call_id: None,
-    maybe_badge: None,
     maybe_sent_at: Some(now_millis()),
     maybe_meeting: Some(meeting),
     maybe_message: None,
@@ -599,13 +593,6 @@ pub async fn dismiss_read(
     return;
   };
   let devices: HashSet<DeviceId> = devices.into_iter().collect();
-  let maybe_badge = match state.database.push_badge_count(user).await {
-    Ok(count) => Some(count),
-    Err(error) => {
-      warn!(%error, "counting the badge failed");
-      None
-    },
-  };
   let wake_up = PushWakeUp {
     kind: PushKind::Dismiss,
     conversation_id: conversation,
@@ -614,7 +601,6 @@ pub async fn dismiss_read(
     is_urgent: false,
     maybe_thread_id: maybe_thread,
     maybe_call_id: None,
-    maybe_badge,
     maybe_sent_at: Some(now_millis()),
     maybe_meeting: None,
     maybe_message: None,
@@ -659,7 +645,6 @@ pub fn wake_to_seal(state: AppState, user: UserId, conversation: ConversationId)
       is_urgent: false,
       maybe_thread_id: None,
       maybe_call_id: None,
-      maybe_badge: None,
       maybe_sent_at: Some(now_millis()),
       maybe_meeting: None,
       maybe_message: None,
@@ -715,7 +700,6 @@ fn wake_to_sync(state: &AppState, recipient: &PushRecipientRow) {
       is_urgent: false,
       maybe_thread_id: None,
       maybe_call_id: None,
-      maybe_badge: None,
       maybe_sent_at: Some(now_millis()),
       maybe_meeting: None,
       maybe_message: None,
@@ -751,7 +735,6 @@ pub async fn send_test(
     is_urgent: false,
     maybe_thread_id: None,
     maybe_call_id: None,
-    maybe_badge: None,
     maybe_sent_at: Some(sent_at),
     maybe_meeting: None,
     maybe_message: None,
@@ -894,20 +877,6 @@ async fn send_dismissal(state: &AppState, user: UserId, devices: &HashSet<Device
     if devices.contains(&row.device) && can_dismiss(&row.provider) && !is_reached_live(state, user, &row) {
       delivery::spawn(state.clone(), user, row, wake_up.clone());
     }
-  }
-}
-
-/// The badge for the user's phones; absent without a phone or when counting fails.
-async fn badge(state: &AppState, user: UserId, devices: &[PushDeviceRow]) -> Option<u32> {
-  if !devices.iter().any(|device| is_mobile(&device.provider)) {
-    return None;
-  }
-  match state.database.push_badge_count(user).await {
-    Ok(count) => Some(count),
-    Err(error) => {
-      warn!(%error, "counting the badge failed");
-      None
-    },
   }
 }
 

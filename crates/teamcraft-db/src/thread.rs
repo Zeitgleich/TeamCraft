@@ -227,8 +227,10 @@ impl Database {
                 COUNT(m.id) AS "reply_count!",
                 MAX(m.id) AS "last_reply!",
                 COUNT(m.id) FILTER (WHERE m.id > COALESCE(tf.last_read_message_id, 0) AND NOT m.is_imported
+                                      AND NOT m.is_withdrawal AND m.deleted_at IS NULL
                                       AND m.sender_user_id <> tf.user_id) AS "unread!",
                 COUNT(m.id) FILTER (WHERE m.id > COALESCE(tf.last_read_message_id, 0) AND NOT m.is_imported
+                                      AND NOT m.is_withdrawal AND m.deleted_at IS NULL
                                       AND m.sender_user_id <> tf.user_id
                                       AND tf.user_id = ANY(m.mentioned_user_ids)) AS "mentions!"
          FROM threads_followed tf
@@ -238,6 +240,7 @@ impl Database {
          GROUP BY tf.conversation_id, tf.thread_id, tf.reason, tf.last_read_message_id
          HAVING ($2::bigint IS NULL OR MAX(m.id) < $2)
             AND (NOT $3 OR COUNT(m.id) FILTER (WHERE m.id > COALESCE(tf.last_read_message_id, 0) AND NOT m.is_imported
+                                                 AND NOT m.is_withdrawal AND m.deleted_at IS NULL
                                                  AND m.sender_user_id <> tf.user_id) > 0)
          ORDER BY MAX(m.id) DESC
          LIMIT $4"#,
@@ -292,6 +295,7 @@ impl Database {
            FROM messages m
            WHERE m.conversation_id = tf.conversation_id AND m.thread_id = tf.thread_id
              AND m.id > COALESCE(tf.last_read_message_id, 0) AND NOT m.is_imported
+             AND NOT m.is_withdrawal AND m.deleted_at IS NULL
              AND m.sender_user_id <> tf.user_id
          ) counted
          WHERE tf.conversation_id = $1 AND tf.thread_id = $2
@@ -331,8 +335,11 @@ impl Database {
     Ok(standings)
   }
 
-  /// Unread top-level messages per conversation (only those with something unread). Messages from
-  /// before the user joined and the user's own messages don't count. At most `max_counted` of the
+  /// Unread top-level messages per conversation (only those with something unread), by what the
+  /// server can see of docs/unread-model.md §4.2: messages from before the user joined, the user's
+  /// own messages, imported history and withdrawals (a `deletes` row, and a message withdrawn under a
+  /// legal hold) don't count. Reactions, edits, votes and pins are ciphertext like any message, so
+  /// they do: the devices' own counts leave them out (§4.6). At most `max_counted` of the
   /// newest unread messages of a conversation are looked at, so the answer is `max_counted` for "that
   /// many or more" and the cost no longer depends on how long the user has not read a huge channel;
   /// mentions are counted among those messages.
@@ -355,6 +362,7 @@ impl Database {
              WHERE m.conversation_id = ms.conversation_id AND m.thread_id IS NULL
                AND m.sender_user_id <> ms.user_id
                AND m.id > COALESCE(ms.last_read_message_id, 0) AND NOT m.is_imported
+               AND NOT m.is_withdrawal AND m.deleted_at IS NULL
                AND m.id >= tc_snowflake_floor(ms.joined_at)
              ORDER BY m.id DESC
              LIMIT $2
@@ -401,6 +409,7 @@ impl Database {
              WHERE m.conversation_id = ms.conversation_id AND m.thread_id IS NULL
                AND m.sender_user_id <> ms.user_id
                AND m.id > COALESCE(ms.last_read_message_id, 0) AND NOT m.is_imported
+               AND NOT m.is_withdrawal AND m.deleted_at IS NULL
                AND m.id >= tc_snowflake_floor(ms.joined_at)
              ORDER BY m.id DESC
              LIMIT $3
@@ -431,6 +440,7 @@ impl Database {
            JOIN messages m ON m.conversation_id = tf.conversation_id AND m.thread_id = tf.thread_id
            WHERE tf.user_id = $1 AND tf.state = 'following'
              AND m.id > COALESCE(tf.last_read_message_id, 0) AND NOT m.is_imported AND m.sender_user_id <> tf.user_id
+             AND NOT m.is_withdrawal AND m.deleted_at IS NULL
            GROUP BY tf.conversation_id, tf.thread_id
          ) t"#,
       to_db(user),

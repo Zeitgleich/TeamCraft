@@ -38,7 +38,7 @@ pub fn seal_wakeup(push_key: &[u8], wake_up: &PushWakeUp) -> Result<Vec<u8>, Pus
   }
   let plaintext = to_json(&wake_up.clone().without_message())?;
   match crypto::seal_wakeup_padded(&key, &plaintext, VISIBLE_WAKEUP_BYTES, &mut OsRng) {
-    // Invariant in practice: IDs, badge and times take a few hundred bytes. Should a future field
+    // Invariant in practice: IDs and times take a few hundred bytes. Should a future field
     // outgrow the size, the wake-up still goes out, only its length then tells it apart.
     Err(PushCryptoError::TooLarge) => crypto::seal_wakeup(&key, &plaintext, &mut OsRng),
     sealed => sealed,
@@ -110,7 +110,6 @@ mod tests {
       is_urgent: true,
       maybe_thread_id: None,
       maybe_call_id: None,
-      maybe_badge: None,
       maybe_sent_at: None,
       maybe_meeting: None,
       maybe_message: None,
@@ -189,6 +188,22 @@ mod tests {
     }
 
     #[test]
+    fn no_wake_up_tells_a_badge() {
+      // The device counts the icon badge (docs/unread-model.md §4.6): the sealed plaintext names none.
+      for kind in [PushKind::Mention, PushKind::Dismiss] {
+        let wake_up = PushWakeUp {
+          kind,
+          ..message_wake_up(None)
+        };
+        let sealed = seal_wakeup(&KEY, &wake_up).unwrap();
+        let key = SymmetricKey::from_slice(&KEY).unwrap();
+        let plaintext = crypto::open_wakeup(&key, &sealed).unwrap();
+        let text = String::from_utf8_lossy(plaintext.expose_secret()).into_owned();
+        assert!(!text.contains("badge"), "{text}");
+      }
+    }
+
+    #[test]
     fn the_copy_limit_is_never_below_what_fits() {
       assert!(largest_fitting_ciphertext() <= MAX_PUSHED_CIPHERTEXT_BYTES);
     }
@@ -207,7 +222,6 @@ mod tests {
     fn message_wake_up(maybe_ciphertext_len: Option<usize>) -> PushWakeUp {
       let id = |raw| Snowflake::new(raw).unwrap();
       PushWakeUp {
-        maybe_badge: Some(12),
         maybe_sent_at: Some(teamcraft_proto::UnixMillis(1_700_000_000_000)),
         maybe_message: maybe_ciphertext_len.map(|len| PushedMessage {
           client_message_id: ClientMessageId::from_bytes([3; 16]),
