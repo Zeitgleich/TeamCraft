@@ -3498,6 +3498,28 @@ which main's run spends elsewhere (its spread is wide). The database is about 6 
 build because main's fixture wrote rows without flags; the summary columns add a few bytes per
 conversation.
 
+#### The snapshot a slice at a time (docs/unread-model.md step 11)
+
+The snapshot read every entry and every person in one job: on a phone up to 1.9 s on the main read
+lane at a cold start (#2477), with the chat list and the other reads waiting behind it, and since
+step 8 the first totals read of every process. It now reads them a slice at a time
+(`SnapshotCache::advance`, at most 40 ms or the web's half frame): what every entry shares first,
+then the entries (a conversation a view opens ahead of the rest), then the people's views, with the
+apps' other reads and the web page's work in between. `store_bench` (release, SQLCipher, the large
+workspace: 300 conversations, 100,000 messages; 20 runs, p95 in brackets):
+
+| Step (cold, median)                           | main               | This change        |
+|-----------------------------------------------|--------------------|--------------------|
+| Snapshot, whole (desktop; the sum of slices)  | 32.3 ms (33.4 ms)  | 30.6 ms (31.4 ms)  |
+| Longest job on the lane, 40 ms slices (apps)  | 32.3 ms (33.4 ms)  | 29.0 ms (29.5 ms)  |
+| Longest job on the lane, 8 ms slices (web)    | 32.3 ms (33.4 ms)  | 8.0 ms (8.1 ms)    |
+| Records decoded                               | 0                  | 0                  |
+
+On a desktop the whole read fits one 40 ms slice; a phone, several times slower, reads it in
+several, each within the slice. A slice ends after the entry
+under way, so it overshoots by one entry at most. Not measured on the phone: `store_bench` runs on
+Linux only (its cold runs evict with `fadvise`).
+
 #### One group of writes per received message (issue #2610, step 5b)
 
 A received message used to be five commits: the unread note, the message (two), the content head

@@ -63,7 +63,7 @@ use teamcraft_core::store::ViewRevisions;
 use teamcraft_core::store::{Table, read_together, write_group};
 use teamcraft_core::transfers::Transfers;
 use teamcraft_core::ui_backend::{CoreChatBackend, CountedTallies, EntryNeed};
-use teamcraft_core::ui_snapshot::SnapshotCache;
+use teamcraft_core::ui_snapshot::{SnapshotCache, SnapshotRead};
 use teamcraft_core::{CanvasPresenceState, TypingState};
 use teamcraft_proto::{ConversationId, SpaceId, ThreadId, UserId};
 use tokio::sync::{mpsc as tokio_mpsc, oneshot};
@@ -1278,6 +1278,31 @@ impl Reads {
     }))
   }
 
+  /// One slice of a read that answers from the snapshot (`answer`: the snapshot, the totals, the
+  /// rows, the push badge): while the snapshot reads every entry (the first read of a process, or
+  /// after everything changed) a slice of that read, which hands the thread back to the reads that
+  /// queued meanwhile; once it is done, the answer. The conversation the app opened last (the
+  /// catch-up's focus: a deep link, a notification) is read ahead of the rest. Takes the store's
+  /// changes: `answer` passes none.
+  pub(crate) fn snapshot_slice<R, F>(&mut self, answer: F) -> Slice<R>
+  where
+    R: Send + 'static,
+    F: FnOnce(&mut Reads) -> Result<R, TeamCraftError> + Send + 'static,
+  {
+    let changes = self.store.take_changes();
+    let maybe_first = self.catch_up_focus.get();
+    let account = match self.account_mut() {
+      Ok(account) => account,
+      Err(error) => return Slice::Done(Err(error)),
+    };
+    let limit = account.slice_limit;
+    let (backend, snapshots) = account.parts();
+    match snapshots.advance(backend, changes, maybe_first, limit) {
+      SnapshotRead::More => Slice::More(Box::new(move |reads: &mut Reads| reads.snapshot_slice(answer))),
+      SnapshotRead::Ready => Slice::Done(answer(self)),
+    }
+  }
+
   pub(crate) fn send_message(
     &self,
     conversation_id: String,
@@ -2230,7 +2255,10 @@ mod tests {
       wrote_nothing("join_requests", queue.read(|reads| reads.join_requests()).await);
       wrote_nothing("join_request_alerts", queue.join_request_alerts().await);
       wrote_nothing("conversations", queue.conversations().await);
-      wrote_nothing("snapshot_json", queue.read(|reads| reads.snapshot_json()).await);
+      wrote_nothing(
+        "snapshot_json",
+        queue.read_sliced(|reads| reads.snapshot_json()).await,
+      );
       // A device that never had a request keeps no record of one.
       assert_eq!(
         files
@@ -2238,6 +2266,31 @@ mod tests {
           .get(Table::SyncState, crate::join_requests::ALERTS_KEY)
           .unwrap(),
         None
+      );
+      files.finish();
+    }
+
+    /// docs/unread-model.md §5 step 11: the snapshot's first read of every entry hands the main
+    /// read thread back between its slices, so a read queued behind it (the chat list, a
+    /// conversation a notification opened) runs before the snapshot is done.
+    #[tokio::test]
+    async fn a_read_runs_between_the_snapshot_s_slices() {
+      let files = FileLanes::open();
+      files
+        .queue
+        .know_account(parse_id("7").unwrap(), "fingerprint".into());
+      let snapshot = files.queue.read_sliced(|reads| reads.snapshot_json());
+      let between = files.queue.read(|reads| {
+        let account = reads.account_mut()?;
+        Ok(account.snapshots.is_reading())
+      });
+
+      let (snapshot, was_reading) = tokio::join!(snapshot, between);
+
+      assert!(snapshot.is_ok());
+      assert!(
+        was_reading.unwrap(),
+        "the read ran while the snapshot was under way"
       );
       files.finish();
     }

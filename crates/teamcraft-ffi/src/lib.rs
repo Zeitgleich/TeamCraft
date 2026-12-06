@@ -1355,20 +1355,29 @@ impl TeamCraft {
   /// Everything the conversation list and headers show, as JSON (`ChatSnapshot` of
   /// teamcraft-client-api: users, spaces, conversations with unread counts, message counts, keys).
   pub async fn snapshot(&self) -> Result<String, TeamCraftError> {
-    self.read(|reads| reads.snapshot_json()).await
+    self
+      .read_queue()?
+      .read_sliced(|reads| reads.snapshot_json())
+      .await
   }
 
   /// The app badge, Chats and each space's rail entry by the one rule of desktop and web
   /// (docs/unread-model.md §4.5), in messages. Kept per changed conversation: no pass over every
   /// conversation besides the first read.
   pub async fn attention_totals(&self) -> Result<attention::AttentionTotals, TeamCraftError> {
-    self.read(|reads| reads.attention_totals()).await
+    self
+      .read_queue()?
+      .read_sliced(|reads| reads.attention_totals())
+      .await
   }
 
   /// What the rows of the conversations whose attention changed after `revision` show (0: every
   /// row), and the revision to ask from next.
   pub async fn summaries_since(&self, revision: u64) -> Result<attention::AttentionRows, TeamCraftError> {
-    self.read(move |reads| reads.attention_since(revision)).await
+    self
+      .read_queue()?
+      .read_sliced(move |reads| reads.attention_since(revision))
+      .await
   }
 
   /// `len` messages of a conversation's feed from `start` on, oldest first, as JSON
@@ -2696,7 +2705,11 @@ impl TeamCraft {
   /// account data. When the device can't count (store not open, not enrolled), the badge stays as
   /// it was (`None`).
   async fn with_device_badge(&self, mut notification: PushNotification) -> PushNotification {
-    notification.maybe_badge = match self.read(|reads| reads.push_badge()).await {
+    let badge = match self.read_queue() {
+      Ok(queue) => queue.read_sliced(|reads| reads.push_badge()).await,
+      Err(error) => Err(error),
+    };
+    notification.maybe_badge = match badge {
       Ok(maybe_badge) => maybe_badge,
       Err(error) => {
         tracing::debug!(%error, "push badge not counted");

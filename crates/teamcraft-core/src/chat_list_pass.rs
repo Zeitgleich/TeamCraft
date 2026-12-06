@@ -229,7 +229,7 @@ fn is_direct(conversation: &ConversationResponse) -> bool {
 }
 
 /// Whether a slice that started at `started_ms` ran its time. A clock that went back ends it too.
-fn is_over(started_ms: TimestampMs, now_ms: TimestampMs, max_ms: i64) -> bool {
+pub(crate) fn is_over(started_ms: TimestampMs, now_ms: TimestampMs, max_ms: i64) -> bool {
   let elapsed = now_ms.saturating_sub(started_ms);
   elapsed >= max_ms || elapsed < 0
 }
