@@ -3877,7 +3877,7 @@ the chunks that load later. The limit:
 
 | Limit                                | Value        | Above it                         |
 |--------------------------------------|--------------|----------------------------------|
-| A guest in a meeting: gzip -9 total  | 6,906,000 B  | fails; warns from 95 % (6.56 MB) |
+| A guest in a meeting: gzip -9 total  | 6,910,000 B  | fails; warns from 95 % (6.56 MB) |
 | Signed-in first visit: gzip -9 total | 6,630,000 B  | fails; warns from 95 % (6.30 MB) |
 | The call module: gzip -9             | 2,100,000 B  | fails                            |
 | Desktop page's start: uncompressed   | 11,900,000 B | fails                            |
@@ -3886,8 +3886,8 @@ On 2026-12-06 (#2610) a guest's budget went up by 10 kB to 6.89 MB: the core eve
 applies received messages in one group of writes each, which took a guest's visit to 6,880,508 B,
 0.5 kB over 6.88 MB.
 
-On 2026-12-06 (store plan S6, #2636) a guest's budget went to 6,906,000 B: CI measured 6,905,655 B,
-25 kB over main. A dump of the splitter's output modules (which functions land in the app, `guest`,
+On 2026-12-06 (store plan S6, #2636) a guest's budget went to 6,910,000 B: CI measured 6,909,696 B on
+main with #2634, 25 kB of it this change. A dump of the splitter's output modules (which functions land in the app, `guest`,
 `calls`, `engine` and their chunks) shows none of SQLite, the move or the push code with SQLite in
 a guest's download. What reaches it is the web core choosing its store at runtime (`WebStore`: every
 client call into the store branches between the sealed and the SQL arm, until S8 deletes the sealed
