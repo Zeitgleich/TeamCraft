@@ -743,7 +743,7 @@ the newest rows from the end of the order index and pages by anchor instead of `
 | S4 | iOS: SQLCipher (CommonCrypto) with a plaintext header and the salt in the shared Keychain (#2528); device test                                                                                                           | S2                 |
 | S5 | Unread steps 3b–5 on SQL columns (§5)                                                                                                                                                                                    | S1 (S3 for phones) |
 | S6 | Web: SQLite-WASM with encryption in the core worker, behind a worker-only split; browser benchmark against the OPFS record log first; copy; budgets raised                                                               | S1                 |
-| S7 | Guests: decide their store (in-page SQLite, `MemoryStore`, or the sealed store for guests only)                                                                                                                          | S6                 |
+| S7 | Guests: the SQL store in the page on the IndexedDB mirror, with a durable flush; their sealed store moves in                                                                                                             | S6                 |
 | S8 | Delete the sealed store (sealed store, catalog, index, record log, IndexedDB backend; about 6,200 lines) and its count-on-read path (`entry_tally.rs`, `UnreadScan`, count ahead, `live_unread`, `EntryTallies`; step 5) | S3, S4, S6, S7     |
 
 S4 as built: iOS runs `SqlCipherStore` (CommonCrypto) through the same `store_kind` and
@@ -772,6 +772,19 @@ stay sealed until S7 or #2407. The service worker installs without SQLite; for a
 moved it loads the push code with SQLite (`teamcraft-push-sql`, a signed `on_demand` file of the
 release), prefetched once the page says the store moved, and reads a copy of the pool's files in
 memory. The CI image has clang for wasm32.
+
+S7 as built (2026-12-06): a meeting guest's core opens the encrypted SQLite store in the page, on
+its IndexedDB mirror (`relaxed-idb`), through the `sql_store` split, which the guest's lobby loads
+after its device check; nothing before the lobby grew. The vendored `sqlite-wasm-vfs`
+(`crates/vendor/sqlite-wasm-vfs`) has the durable flush upstream lacks (`flush`, and a failed
+IndexedDB write marked changed again instead of dropped); the web core's write barrier waits for it
+before every request that changes server state, so MLS state, keys and the outbox are in IndexedDB
+before the server hears of them (0.3 ms after a small group). `cache_spill = OFF` keeps an open
+group out of the mirror. Guests resume across a reload, so the sealed IndexedDB store moves in on
+the first start (`store_move`'s `SqlPlace::Page`), flushed before the sealed records go. Two tabs
+of a guest: §9.4's Web Lock, tested end to end with a crash and a takeover (`web_guest_store`).
+Members whose core runs in the page stay sealed; the page path is ready for them. Numbers:
+docs/performance.md, "Guests in the page".
 
 ### Risks
 

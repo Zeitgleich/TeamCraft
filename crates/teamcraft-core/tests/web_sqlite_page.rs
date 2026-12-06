@@ -252,6 +252,53 @@ async fn another_page_deletes_the_mirrors_database() {
   delete_sql_store_in_page(&name).await.unwrap();
 }
 
+/// What the write barrier adds to a request in a guest's page: a flush after a small group (a
+/// send: the message and its outbox entry; an MLS commit's state) and after a catch-up's group of
+/// 50 messages, on a guest-sized store. Medians of 20.
+#[wasm_bindgen_test]
+#[ignore = "benchmark; run alone in release with --include-ignored --nocapture"]
+async fn bench_page_flush() {
+  let name = database_name();
+  let key = SymmetricKey::generate(&mut OsRng);
+  let store = Arc::new(WebStore::sql_in_page(
+    open_sql_store_in_page(&name, &key, SqlCipherLimits::default())
+      .await
+      .unwrap(),
+    &name,
+  ));
+  Seeded::build(GUEST_SHAPE, Arc::clone(&store)).await;
+  store.flush().await.unwrap();
+  let mut small = Vec::new();
+  let mut catch_up = Vec::new();
+  for round in 0..20_u8 {
+    write_durable_group(store.as_ref());
+    let started = Instant::now();
+    store.flush().await.unwrap();
+    small.push(millis(started));
+    write_group(store.as_ref(), || -> Result<(), StoreError> {
+      for n in 0..50_u8 {
+        store.upsert_message(&message(
+          9,
+          n.wrapping_add(round.wrapping_mul(50)),
+          "a message of a catch-up",
+        ))?;
+      }
+      Ok(())
+    })
+    .unwrap();
+    let started = Instant::now();
+    store.flush().await.unwrap();
+    catch_up.push(millis(started));
+  }
+  console_log!(
+    "BENCH page flush: small group {:.1} ms, 50 messages {:.1} ms (medians of 20)",
+    median(small),
+    median(catch_up)
+  );
+  drop(store);
+  delete_sql_store_in_page(&name).await.unwrap();
+}
+
 /// A guest-sized store in the page: the SQL store on its IndexedDB mirror and in memory, against
 /// the sealed IndexedDB store.
 #[wasm_bindgen_test]

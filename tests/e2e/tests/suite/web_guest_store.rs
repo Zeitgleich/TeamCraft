@@ -30,8 +30,10 @@ const STORE_OPENED: &str = "opened the local store";
 const WAITING: &str = "Waiting for someone to let you in";
 /// The guest page's text for a device it lost (`guest-setup-failed`).
 const SETUP_FAILED: &str = "could not set up encryption for this meeting";
-/// Guests per run of the measurement.
+/// Guests per run of the measurement and way of knocking.
 const MEASURED_VISITS: usize = 5;
+/// How long a measured guest who doesn't knock at once stays in the lobby first.
+const THINK_TIME: Duration = Duration::from_secs(3);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_guests_device_survives_a_crash_and_a_second_tab_follows() {
@@ -104,7 +106,9 @@ async fn a_guests_device_survives_a_crash_and_a_second_tab_follows() {
 }
 
 /// A guest's first visit, each in a browser that never saw the app: from opening the link until the
-/// lobby shows (`#guest-name`), and from "Join now" until the server lists the guest's device.
+/// lobby shows (`#guest-name`), and from "Join now" until the server lists the guest's device, for
+/// a guest who knocks at once and for one who knocks after [`THINK_TIME`] (setting up the camera,
+/// typing the name), by which the lobby's prefetched modules have loaded.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "measurement; run alone against the web builds to compare"]
 async fn measure_guest_time_to_lobby() {
@@ -112,27 +116,38 @@ async fn measure_guest_time_to_lobby() {
     return;
   };
   let mut lobby_ms = Vec::new();
-  let mut device_ms = Vec::new();
-  for visit in 0..MEASURED_VISITS {
+  let mut at_once_ms = Vec::new();
+  let mut later_ms = Vec::new();
+  for visit in 0..2 * MEASURED_VISITS {
     let browser = BrowserSession::launch().await.unwrap();
     let page = browser.page.clone();
     pin_english(&page, &env.stack.base_url).await;
     let opened = Instant::now();
     page.goto(env.lobby.link.clone()).await.unwrap();
     wait_for_element(&page, "#guest-name").await;
-    lobby_ms.push(opened.elapsed().as_secs_f64() * 1000.0);
+    lobby_ms.push(millis(opened));
+    let is_at_once = visit % 2 == 0;
+    if !is_at_once {
+      tokio::time::sleep(THINK_TIME).await;
+    }
     type_until_kept(&page, "#guest-name", &format!("Guest {visit}")).await;
     let knocked = Instant::now();
     click_text(&page, "Join now").await;
     env.lobby.wait_for_devices(&env.stack, visit + 1).await;
-    device_ms.push(knocked.elapsed().as_secs_f64() * 1000.0);
+    if is_at_once {
+      at_once_ms.push(millis(knocked));
+    } else {
+      later_ms.push(millis(knocked));
+    }
     browser.close().await;
   }
   eprintln!(
-    "MEASURE guest first visit ({MEASURED_VISITS} runs): lobby shows {:.0} ms (median, {lobby_ms:.0?}), \
-     knock to device ready {:.0} ms (median, {device_ms:.0?})",
+    "MEASURE guest first visit: lobby shows {:.0} ms (median of {}, {lobby_ms:.0?}); knock to device \
+     ready, at once {:.0} ms ({at_once_ms:.0?}), after {THINK_TIME:?} {:.0} ms ({later_ms:.0?})",
     median(&lobby_ms),
-    median(&device_ms)
+    lobby_ms.len(),
+    median(&at_once_ms),
+    median(&later_ms)
   );
   env.stack.stop().await;
 }
@@ -271,6 +286,10 @@ fn expect_store_opened_in_the_page(console: &Arc<Mutex<Vec<String>>>) {
 
 fn logged(console: &Arc<Mutex<Vec<String>>>, needle: &str) -> bool {
   console.lock().unwrap().iter().any(|line| line.contains(needle))
+}
+
+fn millis(since: Instant) -> f64 {
+  since.elapsed().as_secs_f64() * 1000.0
 }
 
 fn median(runs: &[f64]) -> f64 {
