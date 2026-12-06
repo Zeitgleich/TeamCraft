@@ -89,7 +89,7 @@ mod read_state_events {
   use super::*;
 
   #[tokio::test]
-  async fn thread_updates_store_the_followed_threads_with_decrypted_replies() {
+  async fn thread_updates_store_the_followed_threads_and_their_replies_decrypt() {
     let clock = Arc::new(ManualClock::new(1_800_000_000_000));
     let server = FakeServer::new();
     let mut alice = enroll(&server, "Alice", &clock).await;
@@ -106,14 +106,19 @@ mod read_state_events {
       .unwrap();
     settle(&mut [&mut alice, &mut bob]).await;
 
-    let threads = read_state::threads(alice.store.as_ref()).unwrap();
+    let threads = teamcraft_core::thread_read::followed(alice.store.as_ref()).unwrap();
     assert_eq!(threads.len(), 1);
     assert_eq!(threads[0].reply_count, 1);
-    let reply = threads[0].maybe_last_reply.as_ref().unwrap();
+    let reply = threads[0].maybe_last_reply_id.unwrap();
     let decrypted = alice
       .store
-      .message(channel, reply.client_message_id)
+      .messages(
+        channel,
+        teamcraft_core::store::MessageFilter::Thread(threads[0].thread_id),
+      )
       .unwrap()
+      .into_iter()
+      .find(|stored| stored.maybe_server_id == Some(reply))
       .unwrap();
     assert!(matches!(
       decrypted.content,

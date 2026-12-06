@@ -1548,6 +1548,12 @@ impl<C: ChatBackend + 'static> ChatBackend for Hybrid<C> {
   }
 
   fn mark_thread_read(&self, conversation: ConversationId, thread: ThreadId) {
+    // With a core the read goes through it: its thread record clears at once and the position
+    // is queued (also offline), as for conversations (docs/unread-model.md §5 step 9).
+    if self.maybe_live.as_ref().is_none_or(LiveServer::is_core_fed) {
+      self.chat.mark_thread_read(conversation, thread);
+      return;
+    }
     let (Some(live), Some(latest)) = (
       &self.maybe_live,
       self

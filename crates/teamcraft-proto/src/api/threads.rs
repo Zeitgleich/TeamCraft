@@ -33,6 +33,52 @@ pub struct ThreadSummary {
   /// The newest reply (ciphertext), for the preview.
   #[serde(rename = "last_reply", default, skip_serializing_if = "Option::is_none")]
   pub maybe_last_reply: Option<MessageResponse>,
+  /// The user's thread read position: the newest reply they read on any device. Absent while they
+  /// read none (they follow from before the first reply) and from servers before 1.0.51.
+  #[serde(
+    rename = "last_read_message_id",
+    default,
+    skip_serializing_if = "Option::is_none"
+  )]
+  pub maybe_last_read: Option<MessageId>,
+}
+
+/// Where a user stands in one thread after a change, as `thread_update` carries it
+/// (docs/unread-model.md §4.2, "Thread unread"): the client keeps it instead of reading every
+/// followed thread and `GET /unread` again.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "follow", rename_all = "snake_case")]
+pub enum ThreadFollowState {
+  /// The user follows the thread; its counts relative to their read position.
+  Following(ThreadCounts),
+  /// The user doesn't follow the thread (unfollowed it, or left the conversation).
+  Unfollowed,
+  /// A state this version does not know (or a server that sends none): the client keeps what it
+  /// has until its next read of the threads.
+  #[default]
+  #[serde(other)]
+  Unknown,
+}
+
+/// A followed thread's counts for one user, as [`ThreadSummary`] has them without the preview.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ThreadCounts {
+  pub follow_reason: ThreadFollowReason,
+  pub reply_count: u32,
+  /// Replies by others after the user's thread read position.
+  pub unread_count: u32,
+  /// Unread replies that mention the user.
+  pub mention_count: u32,
+  /// The newest reply, by anyone.
+  #[serde(rename = "last_reply_id", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_last_reply_id: Option<MessageId>,
+  /// The user's thread read position, as in [`ThreadSummary::maybe_last_read`].
+  #[serde(
+    rename = "last_read_message_id",
+    default,
+    skip_serializing_if = "Option::is_none"
+  )]
+  pub maybe_last_read: Option<MessageId>,
 }
 
 /// Query of `GET /api/v1/threads`: followed threads, most recently active first.

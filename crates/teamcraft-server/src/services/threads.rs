@@ -1,9 +1,9 @@
 //! Followed threads, the threads inbox and unread counts (PLAN.md §3).
 
-use teamcraft_db::{StoredMessage, ThreadActivity, ThreadQuery};
+use teamcraft_db::{StoredMessage, ThreadActivity, ThreadQuery, ThreadStanding};
 use teamcraft_proto::{
   ConversationId, ConversationUnread, GatewayEvent, Id, ListThreadsQuery, ListThreadsResponse, MessageId,
-  SetThreadReadRequest, ThreadId, ThreadSummary, UnreadResponse, UserId,
+  SetThreadReadRequest, ThreadCounts, ThreadFollowState, ThreadId, ThreadSummary, UnreadResponse, UserId,
 };
 
 use super::access::load_conversation;
@@ -12,7 +12,8 @@ use crate::auth::AuthenticatedUser;
 use crate::error::ApiError;
 use crate::state::AppState;
 
-/// Applies the automatic follow rules for a stored reply and tells the affected users' devices.
+/// Applies the automatic follow rules for a stored reply and tells the devices of every follower
+/// (their counts changed) and of whoever started following their new counts.
 pub async fn record_reply(
   state: &AppState,
   root: &StoredMessage,
@@ -31,7 +32,14 @@ pub async fn record_reply(
       follows_mentions_by_default: state.policy.get().threads.auto_follows_mentioned_threads,
     })
     .await?;
-  announce(state, reply.conversation_id, thread, changed);
+  announce(
+    state,
+    reply.conversation_id,
+    thread,
+    &changed,
+    Announce::WithFollowers,
+  )
+  .await;
   Ok(())
 }
 
@@ -47,7 +55,14 @@ pub async fn follow_thread(
     .database
     .set_thread_follow(caller.user.id, conversation, thread, true)
     .await?;
-  announce(state, conversation, thread, vec![caller.user.id]);
+  announce(
+    state,
+    conversation,
+    thread,
+    &[caller.user.id],
+    Announce::OnlyThese,
+  )
+  .await;
   Ok(())
 }
 
@@ -63,7 +78,14 @@ pub async fn unfollow_thread(
     .database
     .set_thread_follow(caller.user.id, conversation, thread, false)
     .await?;
-  announce(state, conversation, thread, vec![caller.user.id]);
+  announce(
+    state,
+    conversation,
+    thread,
+    &[caller.user.id],
+    Announce::OnlyThese,
+  )
+  .await;
   Ok(())
 }
 
@@ -89,7 +111,14 @@ pub async fn set_thread_read(
   {
     return Err(ApiError::Conflict("the thread is not followed".into()));
   }
-  announce(state, conversation, thread, vec![caller.user.id]);
+  announce(
+    state,
+    conversation,
+    thread,
+    &[caller.user.id],
+    Announce::OnlyThese,
+  )
+  .await;
   tokio::spawn(crate::push::routing::dismiss_read(
     state.clone(),
     caller.user.id,
@@ -141,6 +170,7 @@ pub async fn list_threads(
       unread_count: row.unread_count,
       mention_count: row.mention_count,
       maybe_last_reply,
+      maybe_last_read: row.maybe_last_read,
     });
   }
   Ok(ListThreadsResponse { threads, has_more })
@@ -216,12 +246,58 @@ async fn require_thread(
   Ok(())
 }
 
-fn announce(state: &AppState, conversation: ConversationId, thread: ThreadId, users: Vec<UserId>) {
-  state.hub.publish(
-    users,
-    &GatewayEvent::ThreadUpdate {
-      conversation_id: conversation,
-      thread_id: thread,
+/// Who [`announce`] tells besides the users it names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Announce {
+  OnlyThese,
+  /// Also every follower of the thread: a new reply changes all their counts.
+  WithFollowers,
+}
+
+/// Sends each user's devices their standing in the thread (docs/unread-model.md §5 step 9), so
+/// they keep the counts instead of reading every followed thread and `GET /unread` again. The
+/// change it reports is already stored: a failed count is logged, and the devices' next read of
+/// the threads (every connect) repairs what they missed.
+async fn announce(
+  state: &AppState,
+  conversation: ConversationId,
+  thread: ThreadId,
+  users: &[UserId],
+  whom: Announce,
+) {
+  let standings = match state
+    .database
+    .thread_standings(conversation, thread, users, whom == Announce::WithFollowers)
+    .await
+  {
+    Ok(standings) => standings,
+    Err(error) => {
+      tracing::warn!(%error, conversation_id = %conversation, thread_id = %thread, "could not count the thread for its followers");
+      return;
     },
-  );
+  };
+  for standing in standings {
+    state.hub.publish(
+      [standing.user],
+      &GatewayEvent::ThreadUpdate {
+        conversation_id: conversation,
+        thread_id: thread,
+        state: follow_state(standing),
+      },
+    );
+  }
+}
+
+fn follow_state(standing: ThreadStanding) -> ThreadFollowState {
+  match standing.maybe_counts {
+    Some(counts) => ThreadFollowState::Following(ThreadCounts {
+      follow_reason: counts.reason.into(),
+      reply_count: counts.reply_count,
+      unread_count: counts.unread_count,
+      mention_count: counts.mention_count,
+      maybe_last_reply_id: counts.maybe_last_reply,
+      maybe_last_read: counts.maybe_last_read,
+    }),
+    None => ThreadFollowState::Unfollowed,
+  }
 }

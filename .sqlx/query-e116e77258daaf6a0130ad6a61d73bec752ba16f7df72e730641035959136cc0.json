@@ -1,0 +1,95 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT tf.user_id, tf.state, tf.reason, tf.last_read_message_id,\n                totals.reply_count AS \"reply_count!\", totals.last_reply,\n                counted.unread AS \"unread!\", counted.mentions AS \"mentions!\"\n         FROM threads_followed tf\n         JOIN memberships ms ON ms.conversation_id = tf.conversation_id AND ms.user_id = tf.user_id\n         CROSS JOIN (\n           SELECT COUNT(*) AS reply_count, MAX(m.id) AS last_reply\n           FROM messages m WHERE m.conversation_id = $1 AND m.thread_id = $2\n         ) totals\n         CROSS JOIN LATERAL (\n           SELECT COUNT(*) AS unread,\n                  COUNT(*) FILTER (WHERE tf.user_id = ANY(m.mentioned_user_ids)) AS mentions\n           FROM messages m\n           WHERE m.conversation_id = tf.conversation_id AND m.thread_id = tf.thread_id\n             AND m.id > COALESCE(tf.last_read_message_id, 0) AND NOT m.is_imported\n             AND m.sender_user_id <> tf.user_id\n         ) counted\n         WHERE tf.conversation_id = $1 AND tf.thread_id = $2\n           AND (tf.user_id = ANY($3) OR ($4 AND tf.state = 'following'))",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "threads_followed",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "state",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "threads_followed",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "reason",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "threads_followed",
+            "name": "reason"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "last_read_message_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "threads_followed",
+            "name": "last_read_message_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "reply_count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "last_reply",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "unread!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "mentions!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8Array",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "e116e77258daaf6a0130ad6a61d73bec752ba16f7df72e730641035959136cc0"
+}
