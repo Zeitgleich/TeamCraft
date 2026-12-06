@@ -51,7 +51,7 @@ docker compose -f docker-compose.dev.yml up -d
 
 | Service  | Image                      | Address                                       |
 |----------|----------------------------|-----------------------------------------------|
-| Postgres | `postgres:18.6-alpine3.24` | `127.0.0.1:5432`                              |
+| Postgres | `postgres:19.0-alpine3.24` | `127.0.0.1:5432`                              |
 | Keycloak | `keycloak/keycloak:26.8.1` | `http://127.0.0.1:8080`                       |
 | Garage   | `dxflrs/garage:v2.4.1`     | S3 `http://127.0.0.1:3900`, admin API `:3903` |
 
@@ -97,6 +97,45 @@ deactivated by the sync. `./dev/verify-realm.py` checks the identity key attesta
 tokens work with the account API (audience `account`), a user can write the profile attribute `tc_identity_key`
 (visible to admins, not editable by the service account) and gets it back as an ID token claim
 (`./dev/dev-token.py alice id`).
+
+**Postgres.** The container's settings (`max_connections`, `shm_size`, the image) are fixed when it is
+created. After a change in `docker-compose.dev.yml`, `docker compose -f docker-compose.dev.yml up -d postgres`
+recreates it and keeps the data, with one exception: a new Postgres major version. The image keeps its data
+in `/var/lib/postgresql/<major>/docker` and refuses to start on the data of another major version (exit 1,
+"there appears to be PostgreSQL data in: /var/lib/postgresql/18/docker"). The stack is one for all
+checkouts and worktrees (project `teamcraft-dev`, volume `teamcraft-dev_postgres-data`), so recreate it once,
+when no test or dev server is running. The `teamcraft` database holds the dev server's data only; the
+databases of the tests are throwaway.
+
+```sh
+# Keep the dev server's data: dump it, replace the container and the volume, restore it.
+docker compose -f docker-compose.dev.yml exec -T postgres pg_dump -U teamcraft -Fc teamcraft > teamcraft-dev.dump
+docker compose -f docker-compose.dev.yml rm -sf postgres
+docker volume rm teamcraft-dev_postgres-data
+docker compose -f docker-compose.dev.yml up -d postgres
+# wait until `docker compose -f docker-compose.dev.yml exec postgres pg_isready` answers, then:
+docker compose -f docker-compose.dev.yml exec -T postgres pg_restore -U teamcraft -d teamcraft --no-owner < teamcraft-dev.dump
+```
+
+Without the dump and the last command the dev server starts on an empty database and migrates it. Check the
+result: `docker compose -f docker-compose.dev.yml exec postgres df -h /dev/shm` shows 512 MB, and
+`... exec postgres psql -U teamcraft -d teamcraft -Atc 'select version()'` the new version. Keycloak and
+Garage are not touched. Settings made by hand with `ALTER SYSTEM` live in the volume and are gone with it.
+
+**Shared memory.** Docker gives a container 64 MB of `/dev/shm`, and since Postgres 15 the statistics of every
+database live in dynamic shared memory there. Hundreds of test databases fill it, and queries fail with
+"could not resize shared memory segment ... No space left on device". So the service sets `shm_size: 512mb`,
+and the integration tests clean up after themselves: each test drops its database at the end
+(`teamcraft_db::testing`), and the first test of a run also drops the databases a killed run left behind
+(`tc_test_t<creation time>_...`, older than 6 hours and without a connection). If the error comes back,
+look at what is there and drop the old ones (this also drops the databases of tests that are running now, so stop them first):
+
+```sh
+docker compose -f docker-compose.dev.yml exec -T postgres psql -U teamcraft -d postgres -Atc "select count(*), pg_size_pretty(sum(pg_database_size(datname))) from pg_database where datname like 'tc\_test\_%'"
+for db in $(docker compose -f docker-compose.dev.yml exec -T postgres psql -U teamcraft -d postgres -Atc "select datname from pg_database where datname like 'tc\_test\_%'"); do
+  docker compose -f docker-compose.dev.yml exec -T postgres psql -U teamcraft -d postgres -qc "drop database \"$db\" with (force)"
+done
+```
 
 ### 2. Run the server
 

@@ -11,6 +11,12 @@ services:
     image: postgres:19.0-alpine3.24
     # Parallel test servers each hold a pool of connections.
     command: ["postgres", "-c", "max_connections=400"]
+    # Docker gives a container 64 MB of /dev/shm. Postgres keeps the cumulative statistics of every
+    # database, and the shared state of parallel queries, in dynamic shared memory there; with the
+    # many throwaway databases of the integration tests that fills up, and queries then fail with
+    # "could not resize shared memory segment ... No space left on device". Only what is used is
+    # allocated.
+    shm_size: 512mb
     environment:
       POSTGRES_USER: teamcraft
       POSTGRES_PASSWORD: teamcraft-dev-only
