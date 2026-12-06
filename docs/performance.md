@@ -3956,22 +3956,21 @@ the chunks that load later. The limit:
 
 | Limit                                | Value        | Above it                         |
 |--------------------------------------|--------------|----------------------------------|
-| A guest in a meeting: gzip -9 total  | 7,525,000 B  | fails; warns from 95 % (7.15 MB) |
-| Signed-in first visit: gzip -9 total | 6,660,000 B  | fails; warns from 95 % (6.33 MB) |
+| A guest in a meeting: gzip -9 total  | 7,530,000 B  | fails; warns from 95 % (7.15 MB) |
+| Signed-in first visit: gzip -9 total | 6,665,000 B  | fails; warns from 95 % (6.33 MB) |
 | The call module: gzip -9             | 2,100,000 B  | fails                            |
 | Desktop page's start: uncompressed   | 11,900,000 B | fails                            |
 
-On 2026-12-06 (store plan S7 for members) a member's core in the page moved to the same store in the
-page. CI's Web size job on the branch (main 2eb82ffd2, which was already 3 kB over both budgets after
-#2664), gzip -9 against main: the browser core **-14.7 kB** (the sealed store's open left the core
-every page loads), the `sql_store` module **+12.2 kB** (the members' move into the page, the move
-from the page into the worker, the mirror's reader for it and for a push), the signed-in app
-**+5.1 kB** (the member's store probe, which only a member's page asks, in its module rather than
-the app; with a chunk of IndexedDB helpers it shares with `sql_store`), the app **+0.3 kB** (the
-split calls), the service worker 0 (the plain push code doesn't look for the mirror; `sw.js`
-routes). A guest's meeting **7,522,072 B** (main 7,517,993 B, +4.1 kB, after the lobby but for the
-0.3 kB), the signed-in first visit **6,655,906 B** (main 6,652,989 B, +2.9 kB). Both budgets went to
-CI's numbers plus about 5 kB: 7,527,000 and 6,661,000 B.
+On 2026-12-06 (store plan S7 for members, #2669) a member's core in the page moved to the same store
+in the page. CI's Web size job on the branch merged with main 75dbea4f3, gzip -9 against main: the
+browser core **-14.8 kB** (the sealed store's open left the core every page loads), the `sql_store`
+module **+12.0 kB** (the members' move into the page, the move from the page into the worker, the
+mirror's reader for it and for a push), the signed-in app **+4.7 kB** (the member's store probe,
+which only a member's page asks, in its module rather than the app), the app **-1.4 kB**, the service
+worker 0 (the plain push code doesn't look for the mirror; `sw.js` routes). A guest's meeting
+**7,521,348 B** (main 7,519,456 B, +1.9 kB, all after the lobby), the signed-in first visit
+**6,655,050 B** (main 6,654,613 B, +0.4 kB). Both budgets went to about 5 kB above, rounded up to
+5 kB: 7,530,000 and 6,665,000 B.
 
 On 2026-12-06 (store plan S7) a meeting guest's core moved to the encrypted SQLite store in the
 page, and a guest's visit counts the `sql_store` module, which the lobby loads after it shows. CI's
