@@ -354,6 +354,10 @@ type Store = TrackedStore<Arc<SqlCipherStore>>;
 #[allow(clippy::large_enum_variant)]
 enum Request {
   Status(oneshot::Sender<CoreStatus>),
+  /// Answers once the gateway connection is up and the catch-up its connect ran is done (at once
+  /// while connected): the shell follows a link to a conversation the stored lists lack only then
+  /// (`history.rs`). A dropped receiver costs nothing.
+  CatchUp(oneshot::Sender<()>),
   Enroll(EnrollRequest, oneshot::Sender<Result<(), String>>),
   Snapshot(oneshot::Sender<Result<ChatSnapshot, String>>),
   SnapshotChanges(
@@ -590,6 +594,12 @@ impl CoreRuntime {
   /// Reconnects at once instead of after the backoff: the network changed or the computer woke up.
   pub fn network_changed(&self) {
     drop(self.requests.send(Request::NetworkChanged));
+  }
+
+  /// Waits until the gateway connection is up and its connect's catch-up is done; `false` when the
+  /// core thread is gone. Whoever asks bounds the wait.
+  pub async fn caught_up(&self) -> bool {
+    self.ask(Request::CatchUp).await.is_some()
   }
 
   /// Where the core stands; `Stopped` when its thread is gone (it panicked or was shut down).
@@ -1091,6 +1101,8 @@ struct Core {
   media: MediaSlot,
   /// "Export my data" (issue #211): the export running beside the loop, or how the last one ended.
   export: ExportSlot,
+  /// Told once the connection is up and its connect's catch-up done ([`Request::CatchUp`]).
+  caught_up: Vec<oneshot::Sender<()>>,
 }
 
 /// Why the client could not be opened.
@@ -1202,6 +1214,7 @@ impl Core {
       downloads: Downloads::default(),
       media,
       export: ExportSlot::default(),
+      caught_up: Vec::new(),
     }
   }
 
@@ -1212,6 +1225,7 @@ impl Core {
       if on_heap(|| self.connect(&mut requests)).await == Flow::Stop {
         break;
       }
+      self.answer_caught_up();
       if std::mem::take(&mut self.has_queued_sends)
         && on_heap(|| self.send_queued(&mut requests)).await == Flow::Stop
       {
@@ -1595,6 +1609,10 @@ impl Core {
 
   async fn handle(&mut self, request: Request) {
     match request {
+      Request::CatchUp(reply) => {
+        self.caught_up.push(reply);
+        self.answer_caught_up();
+      },
       Request::Status(reply) => {
         // Asked for the status (the UI starting the core): try at once, the token may be there now.
         if self.maybe_open_retry.is_some() {
@@ -2938,6 +2956,18 @@ impl Core {
       self.handle(request).await;
     }
     if is_closed { Flow::Stop } else { Flow::Go }
+  }
+
+  /// Answers the [`Request::CatchUp`] requests while connected: requests that came during a
+  /// connect wait for its end, so its catch-up is done (the core's runner does the same).
+  fn answer_caught_up(&mut self) {
+    if self.caught_up.is_empty() || !self.connection.is_connected() {
+      return;
+    }
+    for caught_up in self.caught_up.drain(..) {
+      // The asker may have given up meanwhile; nothing to tell it then.
+      let _ = caught_up.send(());
+    }
   }
 
   /// How long until the connection needs the loop (`None`: it doesn't, or there is no client yet).
