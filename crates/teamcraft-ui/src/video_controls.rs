@@ -28,6 +28,11 @@ pub const STALL_TIMEOUT: Duration = Duration::from_secs(8);
 /// at half speed moves four seconds in [`STALL_TIMEOUT`]; one stuck after its first frame moves a
 /// hundredth of a second.
 pub const MIN_PROGRESS_SECONDS: f64 = 0.5;
+/// How much buffered ahead of the position counts as the next part being at hand, besides what
+/// `readyState` says: WebKitGTK may report `HAVE_CURRENT_DATA` with all of a stuck file buffered.
+pub const MIN_BUFFERED_AHEAD_SECONDS: f64 = 1.0;
+/// A buffered stretch ending this close to the duration reaches the end of the video.
+const END_EPSILON_SECONDS: f64 = 0.1;
 /// [`STALL_TIMEOUT`] for a video that streams (#200): its bytes still come over the network, a
 /// read of a range at a time, so on a slow link the length or the first frame take longer.
 pub const STREAMED_STALL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -61,9 +66,9 @@ pub struct PlaybackState {
   /// `readyState` reached `HAVE_CURRENT_DATA`. Not proof of a picture: WebKitGTK gets there
   /// without a video decoder too.
   pub has_frame: bool,
-  /// `readyState` reached `HAVE_FUTURE_DATA`: what comes next is at hand, so a clock that doesn't
-  /// move isn't waiting for the network.
-  pub has_future_data: bool,
+  /// What comes next is at hand ([`has_data_ahead`]), so a clock that doesn't move isn't waiting
+  /// for the network.
+  pub has_data_ahead: bool,
   /// The picture's size is known (`videoWidth` above zero).
   pub has_picture: bool,
   pub is_paused: bool,
@@ -185,6 +190,15 @@ pub fn buffered_until(ranges: &[(f64, f64)], at: f64) -> f64 {
     .map_or(at, |(_, end)| *end)
 }
 
+/// Whether what comes after `at` is at hand: the webview says so (`readyState` reached
+/// `HAVE_FUTURE_DATA`), or the buffered `ranges` reach [`MIN_BUFFERED_AHEAD_SECONDS`] ahead or to
+/// the end of the video (`duration`, NaN while unknown).
+pub fn has_data_ahead(has_future_data: bool, ranges: &[(f64, f64)], at: f64, duration: f64) -> bool {
+  let buffered_end = buffered_until(ranges, at);
+  let reaches_end = duration.is_finite() && buffered_end >= duration - END_EPSILON_SECONDS;
+  has_future_data || buffered_end - at >= MIN_BUFFERED_AHEAD_SECONDS || reaches_end
+}
+
 /// Whole seconds as the player shows them ("0:07", "12:34", "1:02:03"); an unknown duration shows
 /// as "0:00".
 pub fn format_seconds(seconds: f64) -> String {
@@ -233,7 +247,7 @@ impl StallCheck {
         let has_moved = (state.current_seconds - from_seconds).abs() >= MIN_PROGRESS_SECONDS;
         // Sound alone moves the clock: without a picture it still doesn't play. A stream waiting
         // for its bytes (nothing ahead at hand) is slow, not unplayable.
-        let is_stuck = !has_moved && (state.has_future_data || !state.has_frame);
+        let is_stuck = !has_moved && (state.has_data_ahead || !state.has_frame);
         match !state.is_hidden && (state.lacks_picture() || is_stuck) {
           true => StallVerdict::Stalled,
           false => StallVerdict::Playing,
@@ -464,9 +478,31 @@ mod tests {
     }
 
     #[test]
+    fn a_clock_stuck_with_the_rest_buffered_is_stalled_whatever_the_ready_state() {
+      // WebKitGTK without an audio output: the whole file buffered, `HAVE_CURRENT_DATA`.
+      assert!(has_data_ahead(false, &[(0.0, 3.03)], 1.88, 3.03));
+      assert!(
+        has_data_ahead(false, &[(0.0, 2.95)], 2.9, 2.95),
+        "the rest of the file"
+      );
+      assert!(has_data_ahead(true, &[], 1.0, f64::NAN), "the webview says so");
+      assert!(
+        !has_data_ahead(false, &[(0.0, 12.3)], 12.0, 60.0),
+        "a stream waiting for bytes"
+      );
+      assert!(!has_data_ahead(false, &[], 0.0, f64::NAN));
+      let stuck = PlaybackState {
+        has_data_ahead: has_data_ahead(false, &[(0.0, 3.03)], 1.88, 3.03),
+        current_seconds: 1.88,
+        ..playing()
+      };
+      assert_eq!(from(1.88).verdict(stuck), StallVerdict::Stalled);
+    }
+
+    #[test]
     fn a_stream_waiting_for_its_bytes_is_slow_not_unplayable() {
       let buffering = PlaybackState {
-        has_future_data: false,
+        has_data_ahead: false,
         current_seconds: 12.0,
         ..playing()
       };
@@ -518,7 +554,7 @@ mod tests {
       PlaybackState {
         has_metadata: false,
         has_frame: false,
-        has_future_data: false,
+        has_data_ahead: false,
         has_picture: false,
         is_paused: true,
         is_ended: false,
@@ -533,7 +569,7 @@ mod tests {
       PlaybackState {
         is_paused: false,
         has_frame: true,
-        has_future_data: true,
+        has_data_ahead: true,
         ..loaded()
       }
     }

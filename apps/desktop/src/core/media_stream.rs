@@ -215,6 +215,7 @@ async fn answer<R: StreamReader>(
   else {
     return status_only(StatusCode::RANGE_NOT_SATISFIABLE);
   };
+  tracing::debug!(start, ?maybe_end, method = %request.method(), "a streamed video's range");
   let first = match reader.read(token.clone(), start).await {
     Ok(first) => first,
     Err(ReadError::Unavailable) => {
@@ -317,6 +318,7 @@ where
   };
   futures_util::stream::unfold(state, |mut state| async move {
     if state.at > state.last {
+      tracing::debug!(last = state.last, "a streamed video's range was sent");
       return None;
     }
     let part = match state.maybe_first.take() {
@@ -330,6 +332,11 @@ where
       },
     };
     if part.bytes.is_empty() || part.start != state.at {
+      tracing::warn!(
+        at = state.at,
+        start = part.start,
+        "a streamed video's read came back elsewhere"
+      );
       return None;
     }
     // Invariant: a read is at most a few MiB, far below `usize::MAX`.

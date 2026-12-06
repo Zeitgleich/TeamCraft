@@ -75,7 +75,7 @@ def encode(path):
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
         "-f", "lavfi", "-i", f"testsrc2=size=1280x720:rate=30000/1001:duration={DURATION_SECONDS}",
         "-itsoffset", "0.03",
-        "-f", "lavfi", "-i", f"sine=frequency=440:sample_rate=48000:duration={DURATION_SECONDS}",
+        "-f", "lavfi", "-i", f"anullsrc=channel_layout=stereo:sample_rate=48000:duration={DURATION_SECONDS}",
         "-map", "1:a", "-map", "0:v",
         "-vf", "select='not(eq(mod(n\\,9)\\,4))'", "-fps_mode", "vfr",
         "-c:v", "libx264", "-profile:v", "high", "-bf", "0", "-pix_fmt", "yuvj420p", "-g", "30",

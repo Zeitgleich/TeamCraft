@@ -20,8 +20,8 @@ use crate::media_source;
 use crate::reactive::SetIfAlive;
 use crate::video_controls::{
   PlaybackState, PlayerCommand, STALL_TIMEOUT, STREAMED_STALL_TIMEOUT, StallCheck, StallVerdict,
-  buffered_until, format_seconds, format_speed, next_speed, percent_of, scrubber_time, seek_target,
-  tenth_target, volume_target,
+  buffered_until, format_seconds, format_speed, has_data_ahead, next_speed, percent_of, scrubber_time,
+  seek_target, tenth_target, volume_target,
 };
 
 /// The volume unmuting goes back to when the volume was turned all the way down.
@@ -391,10 +391,7 @@ impl Timeline {
       return;
     }
     let current = video.current_time();
-    let ranges = video.buffered();
-    let spans: Vec<(f64, f64)> = (0..ranges.length())
-      .filter_map(|index| Some((ranges.start(index).ok()?, ranges.end(index).ok()?)))
-      .collect();
+    let spans = buffered_spans(video);
     // A media event can still come in after the player went (a removed video pauses).
     self.current.set_if_alive(current);
     self.duration.set_if_alive(video.duration());
@@ -573,17 +570,31 @@ fn clear_timer(slot: StoredValue<Option<TimeoutHandle>>) {
 /// What the stall checks look at.
 fn playback_state(video: &web_sys::HtmlVideoElement) -> PlaybackState {
   let ready_state = video.ready_state();
+  let current_seconds = video.current_time();
   PlaybackState {
     has_metadata: ready_state >= HAVE_METADATA,
     has_frame: ready_state >= HAVE_CURRENT_DATA,
-    has_future_data: ready_state >= HAVE_FUTURE_DATA,
+    has_data_ahead: has_data_ahead(
+      ready_state >= HAVE_FUTURE_DATA,
+      &buffered_spans(video),
+      current_seconds,
+      video.duration(),
+    ),
     has_picture: video.video_width() > 0,
     is_paused: video.paused(),
     is_ended: video.ended(),
     is_seeking: video.seeking(),
     is_hidden: document().hidden(),
-    current_seconds: video.current_time(),
+    current_seconds,
   }
+}
+
+/// The element's buffered stretches as `(start, end)` seconds.
+fn buffered_spans(video: &web_sys::HtmlVideoElement) -> Vec<(f64, f64)> {
+  let ranges = video.buffered();
+  (0..ranges.length())
+    .filter_map(|index| Some((ranges.start(index).ok()?, ranges.end(index).ok()?)))
+    .collect()
 }
 
 impl Controls {

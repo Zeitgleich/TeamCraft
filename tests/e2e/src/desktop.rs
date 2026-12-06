@@ -4,7 +4,8 @@
 //! Nothing of the user's session is used: every run has its own session bus with its own keyring
 //! (`gnome-keyring-daemon`, where the app keeps the key of its secrets file), its own home and XDG
 //! directories, and a tray watcher on that bus, so closing the window hides it to the tray as on a
-//! desktop with a tray icon. The system browser the sign-in opens is a script that writes the
+//! desktop with a tray icon. Only a session started with [`DesktopSession::start_with_sound`] plays
+//! media into a sound server (CI's null output, or the host's). The system browser the sign-in opens is a script that writes the
 //! address down; [`DesktopSession::sign_in_at_keycloak`] fills in Keycloak's form from there.
 //!
 //! Needs a debug build of `teamcraft-desktop` with the web client embedded (`E2E_DESKTOP_BIN`, see
@@ -35,6 +36,10 @@ pub const BINARY_VARIABLE: &str = "E2E_DESKTOP_BIN";
 /// (`kwin_wayland --virtual`), where WebKit paints on the GPU; never the user's own session's. An
 /// absolute path: the app gets an `XDG_RUNTIME_DIR` of its own.
 const WAYLAND_VARIABLE: &str = "E2E_DESKTOP_WAYLAND_DISPLAY";
+/// A PulseAudio server (`unix:<socket>`) the app plays media into, for sessions started with
+/// [`DesktopSession::start_with_sound`]; without it the host's own (`$XDG_RUNTIME_DIR/pulse/native`,
+/// PipeWire's too). WebKitGTK stalls some videos without an audio output (desktop_video.rs).
+const PULSE_VARIABLE: &str = "E2E_DESKTOP_PULSE_SERVER";
 /// The app's identifier: its config directory below `XDG_CONFIG_HOME`.
 const APP_IDENTIFIER: &str = "de.zeitgleich.teamcraft";
 const KEYRING_PASSWORD: &str = "e2e";
@@ -53,6 +58,8 @@ pub struct DesktopSession {
   /// Owns the tray watcher's name on the bus.
   _tray_watcher: zbus::Connection,
   binary: PathBuf,
+  /// The sound server the app plays media into; `None`: ALSA's null device only.
+  maybe_pulse_server: Option<String>,
 }
 
 /// A running desktop app. Killed on drop (its WebKit processes follow it).
@@ -98,15 +105,32 @@ impl TrayWatcher {
 impl DesktopSession {
   /// `None` (a skip message) without [`BINARY_VARIABLE`], unless `E2E_DESKTOP_REQUIRED=1`.
   pub async fn start(name: &str) -> Option<Self> {
-    let is_required = std::env::var("E2E_DESKTOP_REQUIRED").is_ok_and(|value| value == "1");
+    Self::start_or_skip(name, None).await
+  }
+
+  /// Like [`Self::start`], with a sound server for media playback ([`PULSE_VARIABLE`]); `None`
+  /// (a skip message) without one, unless `E2E_DESKTOP_REQUIRED=1`. Calls still get the null device.
+  pub async fn start_with_sound(name: &str) -> Option<Self> {
+    let Some(server) = pulse_server() else {
+      assert!(
+        !is_required(),
+        "no sound server: start one or set {PULSE_VARIABLE}"
+      );
+      eprintln!("skipping: no sound server ({PULSE_VARIABLE}, tests/e2e/README.md)");
+      return None;
+    };
+    Self::start_or_skip(name, Some(server)).await
+  }
+
+  async fn start_or_skip(name: &str, maybe_pulse_server: Option<String>) -> Option<Self> {
     let Some(binary) = std::env::var_os(BINARY_VARIABLE).map(PathBuf::from) else {
-      assert!(!is_required, "{BINARY_VARIABLE} names no desktop binary");
+      assert!(!is_required(), "{BINARY_VARIABLE} names no desktop binary");
       eprintln!("skipping: no desktop binary ({BINARY_VARIABLE}, tests/e2e/README.md)");
       return None;
     };
-    match Self::start_with(name, binary).await {
+    match Self::start_with(name, binary, maybe_pulse_server).await {
       Ok(session) => Some(session),
-      Err(error) if !is_required => {
+      Err(error) if !is_required() => {
         eprintln!("skipping: no desktop session: {error:#}");
         None
       },
@@ -114,7 +138,11 @@ impl DesktopSession {
     }
   }
 
-  async fn start_with(name: &str, binary: PathBuf) -> anyhow::Result<Self> {
+  async fn start_with(
+    name: &str,
+    binary: PathBuf,
+    maybe_pulse_server: Option<String>,
+  ) -> anyhow::Result<Self> {
     let dir = std::env::temp_dir().join(format!("teamcraft-e2e-desktop-{name}-{}", std::process::id()));
     drop(std::fs::remove_dir_all(&dir));
     for sub in ["home", "config", "data", "cache", "state", "run", "bin"] {
@@ -122,8 +150,8 @@ impl DesktopSession {
     }
     set_private(&dir.join("run"))?;
     write_fake_browser(&dir)?;
-    // No sound server in this session: calls get ALSA's null device for microphone and speakers,
-    // never the machine's own.
+    // Calls get ALSA's null device for microphone and speakers, never the machine's own; media
+    // playback gets a sound server only in a session started with one (`start_with_sound`).
     std::fs::write(dir.join("home/.asoundrc"), NULL_AUDIO)?;
     let bus_path = dir.join("run").join("bus");
     let bus_address = format!("unix:path={}", bus_path.display());
@@ -165,6 +193,7 @@ impl DesktopSession {
       _daemons: vec![bus, keyring],
       _tray_watcher: tray_watcher,
       binary,
+      maybe_pulse_server,
     })
   }
 
@@ -197,6 +226,9 @@ impl DesktopSession {
       .map(|(key, value)| (key.to_owned(), value.to_owned())),
     );
     envs.extend(display_env());
+    if let Some(server) = &self.maybe_pulse_server {
+      envs.push(("PULSE_SERVER".to_owned(), server.clone()));
+    }
     let path = std::env::var("PATH").unwrap_or_default();
     envs.push((
       "PATH".to_owned(),
@@ -632,6 +664,22 @@ fn display_env() -> Vec<(String, String)> {
     ("WAYLAND_DISPLAY".to_owned(), wayland_display),
     ("XDG_SESSION_TYPE".to_owned(), session_type.to_owned()),
   ]
+}
+
+/// Whether a missing desktop, session or sound server fails the test instead of skipping it.
+fn is_required() -> bool {
+  std::env::var("E2E_DESKTOP_REQUIRED").is_ok_and(|value| value == "1")
+}
+
+/// The sound server [`PULSE_VARIABLE`] names, or the host's PulseAudio socket if there is one.
+fn pulse_server() -> Option<String> {
+  if let Ok(server) = std::env::var(PULSE_VARIABLE)
+    && !server.is_empty()
+  {
+    return Some(server);
+  }
+  let socket = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join("pulse/native");
+  socket.exists().then(|| format!("unix:{}", socket.display()))
 }
 
 fn session_env(dir: &Path, bus_address: &str) -> Vec<(String, String)> {

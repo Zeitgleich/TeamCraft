@@ -31,6 +31,9 @@ const PLAYER_SCRIPT: &str = "(scope => {
     time: video ? video.currentTime : null,
     ended: video ? video.ended : null,
     ready: video ? video.readyState : null,
+    paused: video ? video.paused : null,
+    buffered: video ? [...Array(video.buffered.length).keys()].map(i => [video.buffered.start(i), video.buffered.end(i)]) : null,
+    error: video && video.error ? video.error.code : null,
     unplayable: !!document.querySelector('.lightbox-unplayable'),
   };
 })";
@@ -40,7 +43,8 @@ async fn a_phone_video_plays_in_its_row_and_in_the_lightbox() {
   let Some(video) = phone_video() else {
     return;
   };
-  let Some(session) = DesktopSession::start("video").await else {
+  // WebKitGTK stalls this video without an audio output, from any source: a sound server it is.
+  let Some(session) = DesktopSession::start_with_sound("video").await else {
     return;
   };
   let Some(stack) = Stack::builder().start().await else {
