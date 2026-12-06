@@ -3,6 +3,8 @@
 //! still sit in them.
 
 use rusqlite::Connection;
+#[cfg(all(feature = "web-sqlite", target_arch = "wasm32"))]
+use teamcraft_web_sqlite::rusqlite;
 
 use super::StoreError;
 use super::sql_group::sqlite_error;

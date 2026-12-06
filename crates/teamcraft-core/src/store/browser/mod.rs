@@ -10,6 +10,8 @@ mod opfs;
 mod own_sound;
 pub(crate) mod picked;
 mod service_worker;
+#[cfg(feature = "web-sqlite")]
+mod sql_store;
 mod vault;
 
 pub use browser_key::{browser_database_key, browser_database_key_without_upgrade};
@@ -20,4 +22,10 @@ pub use indexed_db::{IndexedDbRecords, IndexedDbStore};
 pub use opfs::{OpfsOpening, OpfsRecords, OpfsStore};
 pub use own_sound::{own_sound_delete, own_sound_get, own_sound_put};
 pub use service_worker::{OpfsCopy, ServiceWorkerRecords, ServiceWorkerStore};
+#[cfg(all(feature = "web-sqlite", feature = "test-hooks"))]
+pub use sql_store::open_sql_store_without_cipher_shim;
+#[cfg(feature = "web-sqlite")]
+pub use sql_store::{
+  delete_sql_store, delete_sql_store_in_page, open_sql_store, open_sql_store_in_page, release_sql_store_files,
+};
 pub use vault::{VaultValue, vault_delete, vault_get, vault_put};

@@ -16,6 +16,8 @@ use std::ops::Deref;
 use std::sync::{Condvar, Mutex, PoisonError};
 
 use rusqlite::Connection;
+#[cfg(all(feature = "web-sqlite", target_arch = "wasm32"))]
+use teamcraft_web_sqlite::rusqlite;
 
 /// Whether a connection of this process is closing now. One turn for every database of the
 /// process: closes are rare and short (a checkpoint of what is left in the log).

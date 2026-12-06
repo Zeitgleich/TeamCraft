@@ -15,6 +15,8 @@
 
 use rusqlite::{Connection, OptionalExtension, params};
 use teamcraft_proto::{ConversationId, Id};
+#[cfg(all(feature = "web-sqlite", target_arch = "wasm32"))]
+use teamcraft_web_sqlite::rusqlite;
 
 use super::{
   FEED_ORDER_DESC, decided_from, decode_message, decoded_first_counting, decoded_range_tally, first_flagged,

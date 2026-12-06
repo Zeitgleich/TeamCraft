@@ -106,7 +106,10 @@ impl RulesRevision {
   }
 
   /// The revision a store kept as [`Self::get`]; `None` for 0, "not decided".
-  #[cfg(all(feature = "sqlcipher", not(target_arch = "wasm32")))]
+  #[cfg(any(
+    all(feature = "sqlcipher", not(target_arch = "wasm32")),
+    all(feature = "web-sqlite", target_arch = "wasm32")
+  ))]
   pub(crate) fn from_kept(raw: i64) -> Option<Self> {
     (raw != 0).then_some(Self(raw))
   }
