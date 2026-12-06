@@ -256,16 +256,41 @@ async fn waking_up_from_sleep_replaces_the_connection_at_once() {
   rig
     .drive(|rig| async move {
       rig.wait_for(is_connected, Duration::from_secs(5)).await;
-      // A night in standby: the wall clock jumps, the connection died meanwhile.
+      // A night in standby: the wall clock jumps, the connection died meanwhile. The probe after
+      // the leap finds it dead and a new one follows without a backoff (#2660: the leap itself
+      // no longer counts as silence, so the replacement is the probe's).
       rig.server.freeze_gateways(rig.user);
       rig.jump.forward(Duration::from_secs(8 * 60 * 60));
       let started = Instant::now();
-      rig.wait_for(is_offline, Duration::from_secs(10)).await;
+      rig.wait_for_new_connection(2, Duration::from_secs(10)).await;
       rig.wait_for(is_connected, Duration::from_secs(5)).await;
       assert!(
         started.elapsed() < Duration::from_secs(10),
         "took {:?}",
         started.elapsed()
+      );
+    })
+    .await;
+}
+
+/// #2660: the wall clock jumps two hours forward (NTP after a dead battery) while the connection
+/// works. That looks like a wake-up, worth a quick check, never the loss of a connection that
+/// answers: no timer may read the jump as two hours of silence.
+#[tokio::test(start_paused = true)]
+async fn a_clock_set_forward_keeps_a_working_connection() {
+  let rig = Rig::start("Olivia").await;
+  rig
+    .drive(|rig| async move {
+      rig.wait_for(is_connected, Duration::from_secs(5)).await;
+      for _ in 0..5 {
+        rig.jump.forward(Duration::from_secs(2 * 60 * 60));
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        assert_eq!(rig.status.get(), ConnectionState::Connected);
+      }
+      assert_eq!(
+        rig.server.gateway_connect_count(),
+        1,
+        "the jumps cost the connection"
       );
     })
     .await;

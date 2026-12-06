@@ -3956,8 +3956,8 @@ the chunks that load later. The limit:
 
 | Limit                                | Value        | Above it                         |
 |--------------------------------------|--------------|----------------------------------|
-| A guest in a meeting: gzip -9 total  | 7,527,000 B  | fails; warns from 95 % (7.15 MB) |
-| Signed-in first visit: gzip -9 total | 6,661,000 B  | fails; warns from 95 % (6.33 MB) |
+| A guest in a meeting: gzip -9 total  | 7,525,000 B  | fails; warns from 95 % (7.15 MB) |
+| Signed-in first visit: gzip -9 total | 6,660,000 B  | fails; warns from 95 % (6.33 MB) |
 | The call module: gzip -9             | 2,100,000 B  | fails                            |
 | Desktop page's start: uncompressed   | 11,900,000 B | fails                            |
 
@@ -3980,6 +3980,10 @@ Web size job on the branch (main e8c8f8388, with #2646, and S7): a guest's meeti
 6,631,029 B; +17.6 kB: the page's store code is in the same `sql_store` module a member's worker
 loads). Both budgets went to those numbers, rounded up to 5 kB: 7,515,000 and 6,650,000 B (the user's
 decision: one store on the web for members and guests, a raise accepted).
+Then #2664 (docs/unread-model.md step 11: the sliced snapshot read, in the core every client runs)
+and #2662, both measured on a base without S7, took main to 7,517,993 B and 6,652,989 B, over
+budgets that had left under 1 kB. Both budgets went to 7,525,000 and 6,660,000 B: about 5 kB above
+main, so a change measured on an older base doesn't turn main red at once.
 Local release builds of main and the branch (e2e container, `trunk build --release`), gzip -9 bytes:
 
 | gzip -9                                   | main       | S7         | Delta   |

@@ -19,9 +19,12 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use leptos::prelude::*;
+use leptos::task::spawn_local;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::JsValue;
 use wasm_bindgen::closure::Closure;
+
+use teamcraft_client_api::remote::CORE_CHANGED_EVENT;
 
 use crate::app_links::AppLinks;
 use crate::auth::tauri;
@@ -73,6 +76,9 @@ pub fn start(state: AppState, i18n: I18n) {
   let maybe_user = tauri::is_available()
     .then(|| untrack(|| state.me().id))
     .filter(|user| crate::model::raw_id(*user) != 0);
+  if tauri::has_core() {
+    follow_catch_up(state);
+  }
   // Following a URL reads and sets state outside any reactive scope, like an event handler does.
   untrack(|| match maybe_user {
     Some(user) if current_path() == "/" => restore_last_place(state, bar, user),
@@ -120,6 +126,37 @@ pub fn start(state: AppState, i18n: I18n) {
       }
     });
   }
+}
+
+/// Until the core's gateway connection caught up, a URL naming a conversation the device doesn't
+/// hold yet is waited for: a cached start shows the stored lists before the server's (#778), and a
+/// channel the user was added to meanwhile arrives with the catch-up. The core answers once that
+/// is done; ROUTE_WAIT bounds the wait meanwhile (offline, another tab's core).
+fn follow_catch_up(state: AppState) {
+  state.await_catch_up();
+  let is_asking = Rc::new(Cell::new(false));
+  let ask = move || {
+    if !state.is_awaiting_catch_up() || is_asking.replace(true) {
+      return;
+    }
+    let is_asking = is_asking.clone();
+    spawn_local(async move {
+      match crate::remote_backend::caught_up().await {
+        Ok(()) => {
+          // The lists catch up with the core first: its change events reach them after a delay.
+          crate::remote_backend::refresh_now().await;
+          untrack(|| state.caught_up());
+        },
+        // The core isn't running yet (or stopped): asked again when it next tells of a change.
+        Err(error) => {
+          tracing::debug!(%error, "the catch-up is asked for again later");
+          is_asking.set(false); // async-ok: a Cell, not a signal
+        },
+      }
+    });
+  };
+  ask();
+  tauri::listen(CORE_CHANGED_EVENT, ask);
 }
 
 /// One step back or forward, as the browser's own buttons do.

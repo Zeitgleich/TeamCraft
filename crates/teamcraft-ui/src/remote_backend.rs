@@ -112,6 +112,23 @@ pub async fn connection_state() -> Result<CoreConnection, String> {
   call("core_connection", &json!({})).await
 }
 
+/// Answers once the core's gateway connection is up and the catch-up of its connect is done (the
+/// conversations the user was added to meanwhile are in the lists then). Never answers while
+/// offline: the caller bounds the wait.
+pub async fn caught_up() -> Result<(), String> {
+  call("core_caught_up", &json!({})).await
+}
+
+/// Reads the core's changes now instead of after the usual delay, and applies them: what the core
+/// had when it answered [`caught_up`] is in the lists once this returns.
+pub async fn refresh_now() {
+  // async-ok: a thread-local, not a signal.
+  let maybe_target = CORE_EVENTS.with(|route| route.borrow().target());
+  if let Some(target) = maybe_target {
+    target.refresh().await;
+  }
+}
+
 /// The network came back or the page became visible again: the core checks its connection now.
 pub async fn network_changed() -> Result<(), String> {
   call("core_network_changed", &json!({})).await

@@ -474,6 +474,10 @@ pub struct AppState {
   linked_message: RwSignal<Option<PermalinkTarget>>,
   /// A route that names something which hasn't loaded yet.
   pub pending_route: RwSignal<Option<Route>>,
+  /// Whether the lists on screen are the server's of this session (its gateway connection caught
+  /// up once), not only what a cached start read from the device (#778): until then a route
+  /// naming something the device doesn't hold yet is waited for, not refused.
+  is_caught_up: StoredValue<bool>,
   /// The route being followed is the place the desktop app reopens (#721): if it is gone, the app
   /// starts as usual without a notice.
   is_restoring: StoredValue<bool>,
@@ -619,6 +623,8 @@ impl AppState {
       settings_page: RwSignal::new(SettingsPage::Section(SettingsTab::DEFAULT)),
       linked_message: RwSignal::new(None),
       pending_route: RwSignal::new(None),
+      // Shells with a core say otherwise at start (`history.rs`), until it caught up.
+      is_caught_up: StoredValue::new(true),
       is_restoring: StoredValue::new(false),
       restored_reading: StoredValue::new(None),
       maybe_meeting_link: RwSignal::new(None),
@@ -2642,9 +2648,36 @@ impl AppState {
     self.read(|backend| backend.conversation(id)).is_some()
   }
 
-  /// Whether any spaces or DMs have arrived: from then on, a missing ID is not just late.
+  /// Whether any spaces or DMs have arrived from the server: from then on, a missing ID is not just
+  /// late. Stored lists of a cached start don't count: a conversation the user was added to while
+  /// the app was closed arrives with the catch-up.
   fn has_loaded_data(&self) -> bool {
-    self.read(|backend| !backend.spaces().is_empty() || !backend.direct_conversations().is_empty())
+    self.is_caught_up.get_value()
+      && self.read(|backend| !backend.spaces().is_empty() || !backend.direct_conversations().is_empty())
+  }
+
+  /// The app runs on a core whose gateway connection hasn't caught up yet (`history.rs`).
+  pub fn await_catch_up(&self) {
+    self.is_caught_up.set_value(false);
+  }
+
+  /// Whether a route waits for the core's catch-up ([`Self::await_catch_up`]); `false` once the
+  /// shell is gone.
+  pub fn is_awaiting_catch_up(&self) -> bool {
+    self.is_caught_up.try_get_value() == Some(false)
+  }
+
+  /// The core's gateway connection caught up: a route still waiting is
+  /// followed again, now against the server's lists.
+  pub fn caught_up(&self) {
+    // Called from a core event, possibly after the shell is gone.
+    if !self.is_awaiting_catch_up() {
+      return;
+    }
+    self.is_caught_up.set_value(true);
+    if let Some(route) = self.pending_route.get_untracked() {
+      self.follow_route(route);
+    }
   }
 }
 
@@ -3095,6 +3128,27 @@ mod tests {
           "loaded data: nothing to wait for"
         );
       }
+    }
+
+    /// A cached start (#778) shows the stored lists before the core caught up: a conversation
+    /// they lack may be one the user was added to meanwhile, so it is waited for until then.
+    #[test]
+    fn an_unknown_id_waits_for_the_catch_up_of_a_cached_start() {
+      let state = test_state();
+      let unknown: ConversationId = id_from_raw(999_999_999);
+      let route = Route::Conversation(unknown);
+      state.await_catch_up();
+      assert_eq!(state.follow_route(route), RouteOutcome::Waiting);
+      assert_eq!(state.pending_route.get(), Some(route));
+      assert_eq!(state.unavailable_routes.get(), 0);
+      state.caught_up();
+      assert_eq!(
+        state.pending_route.get(),
+        None,
+        "followed again after the catch-up"
+      );
+      assert_eq!(state.unavailable_routes.get(), 1, "still unknown: the notice");
+      assert!(!state.is_awaiting_catch_up());
     }
 
     #[test]
