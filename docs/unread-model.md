@@ -856,6 +856,21 @@ of a guest: §9.4's Web Lock, tested end to end with a crash and a takeover (`we
 Members whose core runs in the page stay sealed; the page path is ready for them. Numbers:
 docs/performance.md, "Guests in the page".
 
+S7 for members as built (2026-12-06): a member's core in the page (the default while the worker
+is opt-in, #2407) runs on the same SQL store in the page; its sealed IndexedDB store moves in on the
+first start (`store_move`, `SqlPlace::Page`). Nothing but the move reads the sealed store any more;
+S8 deletes it. A member's store lives in one place (`store_home`, e2ee.md §9.1 "One home"): the
+page's mirror while it holds the database, else OPFS's files make it the worker's. A core in the
+worker that finds the store in the mirror moves it into its pool (the same encrypted bytes,
+flushed and opened before the mirror is emptied; a move cut short is made again from the mirror);
+the way back isn't built (a store on OPFS stays the worker's, as since S6). A core that stops
+flushes, closes the store and only then lets go of the Web Lock, and the page's mirror forgets its
+copy in memory (`forget_db`, vendored), so a tab that owns the store again reads what another tab
+wrote instead of writing its older pages over them (it did for guests too). The service worker
+reads the mirror's pages in one transaction for a push, the push code with SQLite loaded for such a
+member too. A page without Web Locks refuses to start (members and guests). Numbers:
+docs/performance.md, "Page members".
+
 ### Risks
 
 - **Local-only state** (MLS state, key bag, outbox, pending actions) moves by copy into a new file,
@@ -870,7 +885,8 @@ docs/performance.md, "Guests in the page".
 - **The web's worker (#2407).** Only a core in the dedicated worker has the OPFS sync access handles
   the SQL store runs on, and the worker is opt-in while Chrome's renderer crashes when a navigation
   ends a worker in the middle of an OPFS write. So members who keep the core in the page (the
-  default) stay on the sealed IndexedDB store; where they go next depends on the page path's
-  numbers (the whole database in memory, read from IndexedDB at open) and S7's durable flush, or on
-  the worker becoming the default once Chrome is fixed.
+  default) run on the page path: the whole database in memory, read from IndexedDB at open
+  (docs/performance.md, "Page members", for what that costs as the store grows). Once Chrome is
+  fixed and the worker is the default, every member's store moves into OPFS by the same move the
+  opt-in takes now.
 

@@ -100,16 +100,17 @@ mod write_queue;
 #[cfg(target_arch = "wasm32")]
 pub use browser::{
   BrowserRecords, BrowserStore, IdbFailureHook, IndexedDbRecords, IndexedDbStore, OpfsCopy, OpfsOpening,
-  OpfsRecords, OpfsStore, PushStore, ServiceWorkerRecords, ServiceWorkerStore, VaultValue, WebStore,
-  browser_database_key, browser_database_key_without_upgrade, browser_dpop_prover,
-  browser_dpop_prover_or_new, delete_web_store, has_sql_store_files, has_worker_store_files, open_push_store,
-  own_sound_delete, own_sound_get, own_sound_put, set_idb_failure_hook, vault_delete, vault_get, vault_put,
+  OpfsRecords, OpfsStore, PushStore, ServiceWorkerRecords, ServiceWorkerStore, StoreHome, VaultValue,
+  WebStore, browser_database_key, browser_database_key_without_upgrade, browser_dpop_prover,
+  browser_dpop_prover_or_new, delete_web_store, has_page_sql_store, has_sql_store_files,
+  has_worker_store_files, open_push_store, own_sound_delete, own_sound_get, own_sound_put,
+  set_idb_failure_hook, store_home, vault_delete, vault_get, vault_put,
 };
 #[cfg(all(feature = "web-sqlite", target_arch = "wasm32"))]
 pub use browser::{
   SqlCopy, SqlOpening, SqlPlace, SqlWebStore, delete_sql_store, delete_sql_store_in_page,
-  flush_sql_store_in_page, open_moved_sql_store, open_sql_store, open_sql_store_copy, open_sql_store_in_page,
-  release_sql_store_files,
+  flush_sql_store_in_page, forget_sql_store_in_page, open_moved_sql_store, open_sql_store,
+  open_sql_store_copy, open_sql_store_in_page, release_sql_store_files,
 };
 #[cfg(all(feature = "web-sqlite", feature = "test-hooks", target_arch = "wasm32"))]
 pub use browser::{

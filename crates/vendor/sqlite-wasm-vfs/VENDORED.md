@@ -38,7 +38,15 @@ shows every change since.
      `Ok` from a flush therefore means everything committed before the call is in IndexedDB.
    - `sync_db_impl` split into `take_changes` and `write_changes`; the borrow of the file map is
      no longer held up to the `await` (it was dropped by hand before).
-3. Added `VENDORED.md`.
+3. `src/relaxed_idb.rs`: `RelaxedIdbUtil::forget_db(filename)` drops a file from memory without
+   touching IndexedDB, so the next `preload_db` reads it again (`preload_db` skips files it holds).
+   A page that stops using its store forgets it: another tab may own and write the store next, and
+   the page must never open its older copy again and write its pages over the other tab's (members
+   in the page, unread-model.md §9).
+4. `src/sahpool.rs`: `import_db` / `import_db_unchecked` flush the file's handle after writing, so
+   the import is on disk before the caller removes its source (a member's store moved from the
+   page's mirror into the worker's pool).
+5. Added `VENDORED.md`.
 
 The tests are in `teamcraft-core` (`tests/web_sqlite_page.rs`, the browser): what a flush waited
 for is in IndexedDB, what a page loses without one isn't.

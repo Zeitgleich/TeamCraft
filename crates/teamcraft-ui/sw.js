@@ -23,10 +23,11 @@
 // notification) is built by trunk; scripts/finish-sw.sh inlines its JS glue at the end of this file and
 // names its wasm file in PUSH_WASM. The wasm is a file of the signed release, so it is only ever read
 // from the verified cache. A build without the glue shows a generic notification.
-// A member whose store moved to the encrypted SQLite store (store plan S6) needs the push code with
-// SQLite (teamcraft-push-sql, PUSH_SQL_WASM, glue as `wasm_bindgen_sql`): a file of the release that
-// only such an account loads (`on_demand`), prefetched when a page says the store moved, fetched
-// and checked within the push otherwise. Only if that fails the push is the generic notification.
+// A member whose store moved to the encrypted SQLite store (store plans S6 and S7: the worker's pool
+// on OPFS or the page's IndexedDB mirror) needs the push code with SQLite (teamcraft-push-sql,
+// PUSH_SQL_WASM, glue as `wasm_bindgen_sql`): a file of the release that only such an account loads
+// (`on_demand`), prefetched when a page says the store moved, fetched and checked within the push
+// otherwise. Only if that fails the push is the generic notification.
 //
 // Limit: the browser fetches this file itself on update checks, outside the worker's control, so a
 // server that replaces sw.js defeats the check. See e2ee.md §9.3 for what it does and does not give.
@@ -62,6 +63,8 @@ const PUSH_WASM = '__PUSH_WASM__';
 const PUSH_SQL_WASM = '__PUSH_SQL_WASM__';
 // The OPFS directory of the SQL stores' pools (teamcraft-core `store::browser::sql_store`).
 const SQL_POOLS_DIRECTORY = 'teamcraft-sql';
+// The IndexedDB database of a store's mirror in the page, before the store's name (`sql_mirror`).
+const PAGE_MIRROR_PREFIX = 'teamcraft-sql-page-';
 
 // Sharing into the installed app (#208). The manifest declares this as a share target
 // (share_target in the web manifest, brand.rs), so the share sheet posts here; so can a form on
@@ -759,9 +762,21 @@ async function prefetchPushSql() {
   await loadPushSql();
 }
 
-// Whether the account's store moved to SQLite: OPFS holds its pool. Opens no file (the core's
-// worker holds them).
+// Whether the account's store moved to SQLite: OPFS holds its pool (the core's worker), or the
+// page's IndexedDB mirror is there (the core in the page). Opens no file (the core's worker holds
+// them) and no database. Where the browser can't list its databases: yes, since the push code with
+// SQLite reads the sealed records too.
 async function hasSqlStore(name) {
+  return (await hasSqlPool(name)) || (await hasPageMirror(name));
+}
+
+async function hasPageMirror(name) {
+  if (typeof indexedDB.databases !== 'function') return true;
+  const databases = await indexedDB.databases();
+  return databases.some((database) => database.name === PAGE_MIRROR_PREFIX + name);
+}
+
+async function hasSqlPool(name) {
   try {
     const root = await navigator.storage.getDirectory();
     const pools = await root.getDirectoryHandle(SQL_POOLS_DIRECTORY);

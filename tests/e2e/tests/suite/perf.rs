@@ -113,8 +113,8 @@ const LONG_TASK_RECORDER: &str = "window.__longTasks = [0, 0, 0];
 /// can. Hex, for the harness to derive the lookup ID of the catalog's state.
 const READ_DATABASE_KEY: &str = "(async () => {
   const databases = await indexedDB.databases();
-  const { name } = databases.find(database => database.name.startsWith('teamcraft-')
-    && !database.name.startsWith('teamcraft-media'));
+  // The account's store: `teamcraft-<user id>`, not the page store's mirror or the other databases.
+  const { name } = databases.find(database => /^teamcraft-[0-9]+$/.test(database.name));
   const database = await new Promise((resolve, reject) => {
     const request = indexedDB.open(name);
     request.onsuccess = () => resolve(request.result);
@@ -267,7 +267,8 @@ struct Report {
   /// Main-thread tasks over 50 ms from the reload until the channel list shows: reading the store.
   reload_long_task_count: f64,
   reload_longest_task_ms: f64,
-  /// What the store's own `opened the local store` line says of the reload; -1 without one.
+  /// How long the store's open took at the reload: the SQL store's `open_ms` (the page's mirror read
+  /// whole, or the worker's pool), else the sealed store's `read_ms`; -1 without either.
   store_read_ms: f64,
   store_records: f64,
   store_sealed_mib: f64,
@@ -1016,7 +1017,20 @@ async fn measure(page: &Page, seeded: &Seeded, profile: &str, scale: Scale) -> R
     .find(|(_, line)| line.contains("opened the local store"))
     .map(|(_, line)| line.clone())
     .unwrap_or_default();
-  report.store_read_ms = field_of(&store_line, "read_ms").unwrap_or(-1.0);
+  // The SQL store's open (the page's mirror read whole, or the worker's pool), else the sealed one's.
+  let sql_line = catch_up_log
+    .lock()
+    .unwrap()
+    .get(lines_before_reload..)
+    .unwrap_or_default()
+    .iter()
+    .rev()
+    .find(|(_, line)| line.contains("opened the SQL store"))
+    .map(|(_, line)| line.clone())
+    .unwrap_or_default();
+  report.store_read_ms = field_of(&sql_line, "open_ms")
+    .or_else(|| field_of(&store_line, "read_ms"))
+    .unwrap_or(-1.0);
   report.store_records = field_of(&store_line, "records").unwrap_or(-1.0);
   report.store_sealed_mib = field_of(&store_line, "sealed_mib").unwrap_or(-1.0);
   report.wasm_memory_mib_after_store_read = field_of(&store_line, "wasm_mib").unwrap_or(-1.0);

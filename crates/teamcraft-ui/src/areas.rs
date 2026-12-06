@@ -534,11 +534,12 @@ pub(crate) fn run_core(
   Ok(Box::pin(crate::web_core::run_core(start)))
 }
 
-/// The encrypted SQLite store (docs/unread-model.md §9): a member's in the core's worker (store
-/// plan S6), a meeting guest's in the page (S7), moved from the sealed records on the first start:
-/// `on_progress` hears the move and may stop it. Everything that opens SQLite is in this module of
-/// its own, so the app's main module never reaches SQLite: a guest loads it only after the lobby
-/// shows ([`prefetch_sql_store`]), the desktop page never.
+/// The encrypted SQLite store (docs/unread-model.md §9): in the core's worker on OPFS (store plan
+/// S6) or in the page on its IndexedDB mirror (S7: a member's core by default, a meeting guest's
+/// always), moved from the sealed records on the first start (and a worker's from the page's
+/// mirror): `on_progress` hears the move and may stop it. Everything that opens SQLite is in this
+/// module of its own, so the app's main module never reaches SQLite: a guest loads it only after
+/// the lobby shows ([`prefetch_sql_store`]), the desktop page never.
 #[cfg(target_arch = "wasm32")]
 #[wasm_split(sql_store, wasm_split_path = ::leptos::wasm_split, fallible)]
 pub(crate) fn open_sql_store(

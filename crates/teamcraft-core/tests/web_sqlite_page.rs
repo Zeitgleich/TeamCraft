@@ -1,6 +1,6 @@
-//! The encrypted SQLite store in the page (store plan S7, a meeting guest's core): no OPFS sync
-//! access handles there, so the store runs in memory, or in memory mirrored to IndexedDB
-//! (`relaxed-idb`). Run like `tests/web_sqlite.rs`; `bench_page_stores` (ignored) times a guest-sized
+//! The encrypted SQLite store in the page (store plan S7: a member's core by default, a meeting
+//! guest's always): no OPFS sync access handles there, so the store runs in memory, or in memory
+//! mirrored to IndexedDB (`relaxed-idb`). Run like `tests/web_sqlite.rs`; `bench_page_stores` (ignored) times a guest-sized
 //! store against the sealed IndexedDB store guests used before S7.
 //!
 //! A test can't kill and reload the page, so "the page dies" is a snapshot of the mirror's IndexedDB
@@ -24,8 +24,9 @@ use common::large_workspace::{Seeded, Shape};
 use rand_core::{OsRng, RngCore};
 use teamcraft_core::store::{
   IndexedDbStore, LocalStore, MessageContent, MessageFilter, OpfsStore, SqlCipherLimits, SqlCipherStore,
-  SqlOpening, SqlPlace, StaticKeySource, StoreError, StoredMessage, Table, WebStore,
-  delete_sql_store_in_page, open_moved_sql_store, open_sql_store_in_page, write_group,
+  SqlOpening, SqlPlace, StaticKeySource, StoreError, StoreHome, StoredMessage, Table, WebStore,
+  delete_sql_store_in_page, flush_sql_store_in_page, has_page_sql_store, open_moved_sql_store,
+  open_sql_store_in_page, store_home, write_group,
 };
 use teamcraft_crypto::secret::SymmetricKey;
 use teamcraft_proto::{ClientMessageId, ConversationId, Id, Snowflake, UserId};
@@ -165,10 +166,78 @@ async fn without_a_flush_the_last_group_is_not_there_yet() {
   delete_sql_store_in_page(&name).await.unwrap();
 }
 
-/// A guest whose page reloads after an update keeps the device: the sealed IndexedDB store moves
-/// into the page's SQL store, is on disk before the sealed records go, and opens as moved after.
+/// A tab lets go of the store (handed over, `Core::close`) and owns it again later: it opens what
+/// IndexedDB holds, which another tab wrote meanwhile (e2ee.md §9.4), not its own older copy in
+/// memory, whose pages it would otherwise write over the other tab's.
 #[wasm_bindgen_test]
-async fn a_guests_sealed_store_moves_into_the_page_store() {
+async fn a_page_that_owns_the_store_again_reads_what_another_tab_wrote() {
+  let name = database_name();
+  let key = SymmetricKey::generate(&mut OsRng);
+  let store = WebStore::sql_in_page(
+    open_sql_store_in_page(&name, &key, SqlCipherLimits::default())
+      .await
+      .unwrap(),
+    &name,
+  );
+  store.put(Table::Users, "first", b"this tab").unwrap();
+  store.flush().await.unwrap();
+  drop(store);
+
+  // The other tab: the store as IndexedDB holds it, opened in a page of its own (here: a copy under
+  // another name), written, flushed, and its pages back where this tab's mirror reads them.
+  let mirror = open_indexed_db(&mirror_database(&name)).await;
+  let other = database_name();
+  restore_indexed_db(&mirror_database(&other), snapshot_now(&mirror)).await;
+  close_indexed_db(&mirror);
+  let other_tab = open_sql_store_in_page(&other, &key, SqlCipherLimits::default())
+    .await
+    .unwrap();
+  other_tab.put(Table::Users, "second", b"the other tab").unwrap();
+  for n in 0..500 {
+    other_tab
+      .upsert_message(&message(7, (n % 250) as u8, "a message the other tab synced"))
+      .unwrap();
+  }
+  drop(other_tab);
+  flush_sql_store_in_page(&other).await.unwrap();
+  let written = open_indexed_db(&mirror_database(&other)).await;
+  restore_indexed_db(&mirror_database(&name), snapshot_now(&written)).await;
+  close_indexed_db(&written);
+
+  let again = open_sql_store_in_page(&name, &key, SqlCipherLimits::default())
+    .await
+    .unwrap();
+
+  assert_eq!(
+    again.get(Table::Users, "second").unwrap().as_deref(),
+    Some(&b"the other tab"[..])
+  );
+  assert_eq!(
+    again.get(Table::Users, "first").unwrap().as_deref(),
+    Some(&b"this tab"[..])
+  );
+  drop(again);
+  delete_sql_store_in_page(&name).await.unwrap();
+  delete_sql_store_in_page(&other).await.unwrap();
+}
+
+/// Asking where a store lives opens no IndexedDB database that isn't there: the mirror would find
+/// one at its version without its object store.
+#[wasm_bindgen_test]
+async fn looking_for_the_page_store_creates_nothing() {
+  let name = database_name();
+
+  assert!(!has_page_sql_store(&name).await.unwrap());
+  assert_eq!(store_home(&name).await.unwrap(), StoreHome::Page);
+
+  assert!(!database_exists(&mirror_database(&name)).await);
+}
+
+/// A member's (or a guest's) store the page ran on before: the sealed IndexedDB store moves into
+/// the page's SQL store, is on disk before the sealed records go, and opens as moved after. A guest
+/// whose page reloads after an update keeps the device this way.
+#[wasm_bindgen_test]
+async fn a_sealed_store_moves_into_the_page_store() {
   let name = database_name();
   let key = SymmetricKey::generate(&mut OsRng);
   let sealed = IndexedDbStore::open(&name, &key).await.unwrap();
@@ -359,19 +428,22 @@ async fn bench_page_stores() {
   OpfsStore::delete(&name).await.unwrap();
 }
 
-/// A member's store in the page (the next step for members whose core can't run in the worker): the
-/// page path against today's sealed IndexedDB store at a member's sizes, opened by a page that never
-/// had it in memory. The test runner can't load a second page on the same origin, so each store's
+/// A member's store in the page (a member's core runs there by default): the page path against the
+/// sealed IndexedDB store members used before, at a member's sizes, opened by a page that never had
+/// it in memory. The test runner can't load a second page on the same origin, so each store's
 /// IndexedDB database is copied, as it is, into one this page never opened, and that copy is opened:
 /// the whole open reads from IndexedDB, as a fresh page's would. What each holds in memory is the
-/// database (the page path) or every record's ciphertext (the sealed store). docs/performance.md,
+/// database (the page path, in the mirror's pages) or every record's ciphertext (the sealed store);
+/// the wasm memory is printed beside it (SQLite's page cache and the Rust heap). The first start
+/// after the update moves the sealed store in (`bench_page_member_move`). docs/performance.md,
 /// "Page members", has the numbers.
 mod page_members {
   use super::*;
 
-  const SIZES: [i64; 2] = [30_000, 100_000];
-  /// How long the mirror gets to write its pages to IndexedDB after the build: it writes after the
-  /// commit, with no flush to wait for (the reason for S7's durable flush).
+  /// The page path's sizes; the sealed store only up to [`SEALED_UP_TO`] (it goes with S8).
+  const SIZES: [i64; 3] = [30_000, 100_000, 300_000];
+  const SEALED_UP_TO: i64 = 100_000;
+  /// How long the mirror gets to write its pages to IndexedDB after the build.
   const MIRROR_SETTLE_MS: i32 = 15_000;
 
   #[wasm_bindgen_test]
@@ -391,21 +463,31 @@ mod page_members {
       );
       Seeded::build(shape, Arc::clone(&store)).await;
       drop(store);
+      flush_sql_store_in_page(&built).await.unwrap();
       sleep_ms(MIRROR_SETTLE_MS).await;
       let fresh = database_name();
       copy_database(&mirror_database(&built), &mirror_database(&fresh)).await;
+      delete_sql_store_in_page(&built).await.unwrap();
       let held = indexed_db_bytes(&mirror_database(&fresh)).await.len();
+      let wasm_before = wasm_mib();
       let started = Instant::now();
       let store = open_sql_store_in_page(&fresh, &key, SqlCipherLimits::default())
         .await
         .unwrap();
-      let listed = store.list(Table::Conversations).unwrap().len();
       let open_ms = millis(started);
+      let listed = store.list(Table::Conversations).unwrap().len();
+      let start_ms = millis(started);
       assert!(listed >= 300, "{listed} conversations");
       report("sqlite-relaxed-idb", messages, open_ms, held);
+      console_log!(
+        "BENCH page member sqlite-relaxed-idb {messages}: open and chat list {start_ms:.0} ms, wasm memory {wasm_before:.1} -> {:.1} MiB",
+        wasm_mib()
+      );
       drop(store);
-      delete_sql_store_in_page(&built).await.unwrap();
       delete_sql_store_in_page(&fresh).await.unwrap();
+      if messages > SEALED_UP_TO {
+        continue;
+      }
 
       let sealed = database_name();
       let store = Arc::new(IndexedDbStore::open(&sealed, &key).await.unwrap());
@@ -421,6 +503,48 @@ mod page_members {
       drop(store);
       OpfsStore::delete(&sealed).await.unwrap();
     }
+  }
+
+  /// A member's first start in the page after the update: the sealed IndexedDB store moves into the
+  /// page's SQL store (`store_move`, `SqlPlace::Page`), flushed before the sealed records go.
+  #[wasm_bindgen_test]
+  #[ignore = "benchmark; run alone in release with --include-ignored --nocapture"]
+  async fn bench_page_member_move() {
+    let key = SymmetricKey::generate(&mut OsRng);
+    for messages in [30_000, SEALED_UP_TO] {
+      let shape = Shape {
+        conversations: 300,
+        messages,
+      };
+      let name = database_name();
+      let store = Arc::new(IndexedDbStore::open(&name, &key).await.unwrap());
+      Seeded::build(shape, Arc::clone(&store)).await;
+      Arc::into_inner(store).unwrap().flush().await.unwrap();
+      let wasm_before = wasm_mib();
+      let started = Instant::now();
+      let (moved, opening) =
+        open_moved_sql_store(SqlPlace::Page, &name, &key, SqlCipherLimits::default(), |_| {
+          ControlFlow::Continue(())
+        })
+        .await
+        .unwrap();
+      let move_ms = millis(started);
+      assert!(matches!(opening, SqlOpening::Moved(_)), "{opening:?}");
+      console_log!(
+        "BENCH page member move {messages}: {move_ms:.0} ms, wasm memory {wasm_before:.1} -> {:.1} MiB",
+        wasm_mib()
+      );
+      drop(moved);
+      delete_sql_store_in_page(&name).await.unwrap();
+      OpfsStore::delete(&name).await.unwrap();
+    }
+  }
+
+  /// The page's wasm memory: SQLite's page cache, the Rust heap and what the move holds.
+  fn wasm_mib() -> f64 {
+    let memory: js_sys::WebAssembly::Memory = wasm_bindgen::memory().unchecked_into();
+    let buffer: js_sys::ArrayBuffer = memory.buffer().unchecked_into();
+    f64::from(buffer.byte_length()) / (1024.0 * 1024.0)
   }
 
   fn report(kind: &str, messages: i64, open_ms: f64, held_bytes: usize) {

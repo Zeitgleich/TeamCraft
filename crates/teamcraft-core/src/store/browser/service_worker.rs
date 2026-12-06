@@ -63,16 +63,16 @@ pub enum PushStore {
   Sql(super::SqlCopy),
 }
 
-/// Opens the store `name` for a push. A store that moved to SQLite and a build without SQLite is
-/// [`StoreError::Database`]: its sealed records are gone, and the worker shows the generic
-/// notification (the app shows the message once opened).
+/// Opens the store `name` for a push. A store that moved to SQLite (the worker's pool or the page's
+/// mirror) and a build without SQLite is [`StoreError::Database`]: its sealed records are gone, and
+/// the worker shows the generic notification (the app shows the message once opened).
 pub async fn open_push_store(name: &str, database_key: &SymmetricKey) -> Result<PushStore, StoreError> {
   #[cfg(feature = "web-sqlite")]
   if let Some(copy) = super::open_sql_store_copy(name, database_key).await? {
     return Ok(PushStore::Sql(copy));
   }
   #[cfg(not(feature = "web-sqlite"))]
-  if super::has_sql_store_files(name).await? {
+  if super::has_sql_store_files(name).await? || super::has_page_sql_store(name).await? {
     return Err(StoreError::Database(
       "the local store moved to SQLite; this worker can't read it".into(),
     ));
