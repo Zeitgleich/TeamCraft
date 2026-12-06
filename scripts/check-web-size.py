@@ -97,7 +97,11 @@ except ImportError:  # Optional: gzip is the budget, brotli is informational.
 # SQLite store in the page, in the `sql_store` module after the lobby (the user's decision: one store
 # on the web, a raise accepted); before the lobby it grew by 1.6 kB (docs/performance.md, "Web bundle
 # size").
-DEFAULT_GUEST_BUDGET_BYTES = 7_515_000
+# Raised to 7,525,000 B on 2026-12-06: main measured 7,517,993 B after #2664 (docs/unread-model.md
+# step 11, the sliced snapshot read in the core every client runs, a guest's too) and #2662, which
+# were measured on a base without S7. A budget rounded up from a measurement can leave under 1 kB,
+# so the next change measured on an older base turned main red; this one keeps about 5 kB above main.
+DEFAULT_GUEST_BUDGET_BYTES = 7_525_000
 # The split modules a guest loads once let into a meeting (teamcraft-ui `areas.rs`), and the
 # browser's core, which every browser page that starts a core loads (#2384).
 ENGINE_MODULE = "engine"
@@ -136,7 +140,9 @@ SPLIT_MODULE = re.compile(
 # Raised to 6,650,000 B on 2026-12-06 (store plan S7): CI measured 6,648,662 B (main with #2646:
 # 6,631,029 B); the `sql_store` module carries the page's store too (the IndexedDB mirror, the move
 # in the page), +17.6 kB.
-DEFAULT_BUDGET_BYTES = 6_650_000
+# Raised to 6,660,000 B on 2026-12-06, with the guest's budget above: main measured 6,652,989 B after
+# #2664 (step 11) and #2662; about 5 kB above main.
+DEFAULT_BUDGET_BYTES = 6_660_000
 # The call module's gzip -9 size, decimal megabytes: 0.86 MB with the effects' compositors (#439),
 # plus about 15 %; raised to 1.1 MB when the call problem reports (#1762) took it to 1.02 MB. The
 # segmentation is a module of its own that only loads when an effect starts.
