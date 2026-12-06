@@ -265,6 +265,28 @@ mod scheduling {
 mod visibility {
   use super::*;
 
+  /// An instance without meetings lists none instead of answering "unavailable": the apps'
+  /// calendar read the 503 as an outage and asked again every minute, also hidden in the tray.
+  #[tokio::test]
+  async fn an_instance_without_meetings_lists_none() {
+    let Some(app) = TestApp::start().await else {
+      return;
+    };
+    let alice = owner();
+    let listed = app.get(&alice, "/meetings").await;
+    assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
+    assert_eq!(listed.body["meetings"], json!([]), "{}", listed.body);
+    assert!(listed.body["server_now"].is_i64(), "{}", listed.body);
+    // Scheduling still says why it can't.
+    let refused = schedule(&app, &alice, json!([])).await;
+    assert_eq!(
+      refused.status,
+      StatusCode::SERVICE_UNAVAILABLE,
+      "{}",
+      refused.body
+    );
+  }
+
   #[tokio::test]
   async fn organizer_and_invitees_see_the_meeting_and_hear_about_changes() {
     let (app, _) = app!();
