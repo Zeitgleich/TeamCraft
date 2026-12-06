@@ -46,22 +46,25 @@ pub struct ThreadSummary {
 /// Where a user stands in one thread after a change, as `thread_update` carries it
 /// (docs/unread-model.md §4.2, "Thread unread"): the client keeps it instead of reading every
 /// followed thread and `GET /unread` again.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(tag = "follow", rename_all = "snake_case")]
+///
+/// On the wire one flat object, `{"follow": "following", "follow_reason": …, "reply_count": …}` or
+/// `{"follow": "unfollowed"}` ([`ThreadFollowWire`]): a plain struct decodes with less code in the
+/// web bundle than a tagged enum inside the tagged gateway event.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "ThreadFollowWire", into = "ThreadFollowWire")]
 pub enum ThreadFollowState {
   /// The user follows the thread; its counts relative to their read position.
   Following(ThreadCounts),
   /// The user doesn't follow the thread (unfollowed it, or left the conversation).
   Unfollowed,
-  /// A state this version does not know (or a server that sends none): the client keeps what it
-  /// has until its next read of the threads.
+  /// A state this version does not know (or a server that sends none, or a `following` without
+  /// its counts): the client keeps what it has until its next read of the threads.
   #[default]
-  #[serde(other)]
   Unknown,
 }
 
 /// A followed thread's counts for one user, as [`ThreadSummary`] has them without the preview.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThreadCounts {
   pub follow_reason: ThreadFollowReason,
   pub reply_count: u32,
@@ -70,15 +73,84 @@ pub struct ThreadCounts {
   /// Unread replies that mention the user.
   pub mention_count: u32,
   /// The newest reply, by anyone.
-  #[serde(rename = "last_reply_id", default, skip_serializing_if = "Option::is_none")]
   pub maybe_last_reply_id: Option<MessageId>,
   /// The user's thread read position, as in [`ThreadSummary::maybe_last_read`].
-  #[serde(
-    rename = "last_read_message_id",
-    default,
-    skip_serializing_if = "Option::is_none"
-  )]
   pub maybe_last_read: Option<MessageId>,
+}
+
+wire_enum! {
+  /// [`ThreadFollowState`]'s tag on the wire.
+  enum ThreadFollowTag {
+    Following => "following",
+    Unfollowed => "unfollowed",
+  }
+}
+
+/// [`ThreadFollowState`] as it travels: every field optional, the tag says which apply.
+#[derive(Default, Serialize, Deserialize)]
+struct ThreadFollowWire {
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  follow: Option<ThreadFollowTag>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  follow_reason: Option<ThreadFollowReason>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  reply_count: Option<u32>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  unread_count: Option<u32>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  mention_count: Option<u32>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  last_reply_id: Option<MessageId>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  last_read_message_id: Option<MessageId>,
+}
+
+impl From<ThreadFollowWire> for ThreadFollowState {
+  fn from(wire: ThreadFollowWire) -> Self {
+    match wire.follow {
+      Some(ThreadFollowTag::Following) => match (
+        wire.follow_reason,
+        wire.reply_count,
+        wire.unread_count,
+        wire.mention_count,
+      ) {
+        (Some(follow_reason), Some(reply_count), Some(unread_count), Some(mention_count)) => {
+          Self::Following(ThreadCounts {
+            follow_reason,
+            reply_count,
+            unread_count,
+            mention_count,
+            maybe_last_reply_id: wire.last_reply_id,
+            maybe_last_read: wire.last_read_message_id,
+          })
+        },
+        _ => Self::Unknown,
+      },
+      Some(ThreadFollowTag::Unfollowed) => Self::Unfollowed,
+      Some(ThreadFollowTag::Unknown(_)) | None => Self::Unknown,
+    }
+  }
+}
+
+impl From<ThreadFollowState> for ThreadFollowWire {
+  fn from(state: ThreadFollowState) -> Self {
+    match state {
+      ThreadFollowState::Following(counts) => Self {
+        follow: Some(ThreadFollowTag::Following),
+        follow_reason: Some(counts.follow_reason),
+        reply_count: Some(counts.reply_count),
+        unread_count: Some(counts.unread_count),
+        mention_count: Some(counts.mention_count),
+        last_reply_id: counts.maybe_last_reply_id,
+        last_read_message_id: counts.maybe_last_read,
+      },
+      ThreadFollowState::Unfollowed => Self {
+        follow: Some(ThreadFollowTag::Unfollowed),
+        ..Self::default()
+      },
+      ThreadFollowState::Unknown => Self::default(),
+    }
+  }
 }
 
 /// Query of `GET /api/v1/threads`: followed threads, most recently active first.

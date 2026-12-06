@@ -1008,6 +1008,7 @@ mod tests {
       for json in [
         r#"{"type":"thread_update","conversation_id":"7","thread_id":"8","state":{"follow":"muted","level":3}}"#,
         r#"{"type":"thread_update","conversation_id":"7","thread_id":"8"}"#,
+        r#"{"type":"thread_update","conversation_id":"7","thread_id":"8","state":{"follow":"following"}}"#,
       ] {
         let parsed: GatewayEvent = serde_json::from_str(json).unwrap();
         assert!(
