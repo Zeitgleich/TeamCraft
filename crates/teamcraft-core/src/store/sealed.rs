@@ -1622,6 +1622,10 @@ impl<B: RecordBackend> SealedStore<B> {
   }
 
   /// How many records the backend holds ([`RecordBackend::record_count`]).
+  #[cfg(any(
+    all(feature = "sqlcipher", feature = "sealed-sqlite", not(target_arch = "wasm32")),
+    all(feature = "web-sqlite", target_arch = "wasm32")
+  ))]
   pub(crate) fn record_count(&self) -> Result<u64, StoreError> {
     self.backend.record_count()
   }

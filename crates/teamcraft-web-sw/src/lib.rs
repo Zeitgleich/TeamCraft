@@ -9,4 +9,5 @@
 
 pub use teamcraft_core::web_push::{
   handle_notification_click, handle_notification_close, handle_push, handle_subscription_change,
+  push_store_kind,
 };

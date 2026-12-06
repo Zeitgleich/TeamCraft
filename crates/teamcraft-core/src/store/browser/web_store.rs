@@ -172,7 +172,6 @@ pub async fn delete_web_store(name: &str) -> Result<(), StoreError> {
 /// or its SQL store's pool. Only a worker opens it then; IndexedDB's records were emptied. Looks at
 /// names only: the worker of the page before may still hold the files (#2397).
 pub async fn has_worker_store_files(name: &str) -> Result<bool, StoreError> {
-  #[cfg(feature = "web-sqlite")]
   if super::has_sql_store_files(name).await? {
     return Ok(true);
   }

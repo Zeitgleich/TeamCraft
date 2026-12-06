@@ -50,6 +50,57 @@ pub struct OpfsCopy {
   log: RefCell<RecordLog<CopiedFile>>,
 }
 
+/// The store a push reads in the service worker: once the member's store moved to SQLite (store
+/// plan S6), a copy of it, which only the service worker's SQLite module (feature `web-sqlite`) can
+/// open; else the sealed records.
+#[allow(
+  clippy::large_enum_variant,
+  reason = "one store per push, held for its handling"
+)]
+pub enum PushStore {
+  Sealed(ServiceWorkerStore),
+  #[cfg(feature = "web-sqlite")]
+  Sql(super::SqlCopy),
+}
+
+/// Opens the store `name` for a push. A store that moved to SQLite and a build without SQLite is
+/// [`StoreError::Database`]: its sealed records are gone, and the worker shows the generic
+/// notification (the app shows the message once opened).
+pub async fn open_push_store(name: &str, database_key: &SymmetricKey) -> Result<PushStore, StoreError> {
+  #[cfg(feature = "web-sqlite")]
+  if let Some(copy) = super::open_sql_store_copy(name, database_key).await? {
+    return Ok(PushStore::Sql(copy));
+  }
+  #[cfg(not(feature = "web-sqlite"))]
+  if super::has_sql_store_files(name).await? {
+    return Err(StoreError::Database(
+      "the local store moved to SQLite; this worker can't read it".into(),
+    ));
+  }
+  Ok(PushStore::Sealed(
+    ServiceWorkerStore::open_for_service_worker(name, database_key).await?,
+  ))
+}
+
+impl PushStore {
+  /// Whether the push reads the SQL store's copy.
+  pub fn is_sql(&self) -> bool {
+    !matches!(self, Self::Sealed(_))
+  }
+}
+
+impl std::ops::Deref for PushStore {
+  type Target = dyn crate::store::LocalStore;
+
+  fn deref(&self) -> &Self::Target {
+    match self {
+      Self::Sealed(store) => store,
+      #[cfg(feature = "web-sqlite")]
+      Self::Sql(copy) => copy.store(),
+    }
+  }
+}
+
 impl SealedStore<ServiceWorkerRecords> {
   /// Opens the store `name` with `database_key` for the service worker, a reader beside the page
   /// that owns it: never upgrading IndexedDB or building the catalog, and never writing OPFS.

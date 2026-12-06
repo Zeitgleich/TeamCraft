@@ -213,28 +213,6 @@ pub async fn delete_sql_store(name: &str) -> Result<(), StoreError> {
   }
 }
 
-/// Whether OPFS holds a pool of the store `name` (moved to SQLite, or moving): from the page too,
-/// creating nothing and opening no file, since a worker may hold them (#2397).
-pub async fn has_sql_store_files(name: &str) -> Result<bool, StoreError> {
-  let root = match storage_root().await {
-    Ok(root) => root,
-    Err(error) => {
-      tracing::debug!(%error, "no origin private file system");
-      return Ok(false);
-    },
-  };
-  let pools = match JsFuture::from(root.get_directory_handle(POOLS_DIRECTORY)).await {
-    Ok(handle) => web_sys::FileSystemDirectoryHandle::from(handle),
-    Err(error) if dom_name(&error).as_deref() == Some(NOT_FOUND) => return Ok(false),
-    Err(error) => return Err(opfs_error("sql pools", &error)),
-  };
-  match JsFuture::from(pools.get_directory_handle(name)).await {
-    Ok(_) => Ok(true),
-    Err(error) if dom_name(&error).as_deref() == Some(NOT_FOUND) => Ok(false),
-    Err(error) => Err(opfs_error("sql pool", &error)),
-  }
-}
-
 /// The pool of the store `name`, installed on first use in this worker.
 async fn pool_of(name: &str) -> Result<Rc<OpfsSAHPoolUtil>, StoreError> {
   if let Some(pool) = POOLS.with(|pools| pools.borrow().get(name).cloned()) {

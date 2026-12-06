@@ -31,7 +31,7 @@ use teamcraft_core::store::{
   DEFAULT_MESSAGE_CACHE_BYTES, IndexedDbStore, LocalStore, MessageContent, MessageFilter, OpfsStore,
   SqlCipherLimits, SqlCipherStore, SqlOpening, StoreError, StoredMessage, Table, TrackedStore, WebStore,
   delete_sql_store, delete_web_store, has_sql_store_files, has_worker_store_files, open_moved_sql_store,
-  release_sql_store_files, set_storage_room_for_tests, write_group,
+  open_push_store, release_sql_store_files, set_storage_room_for_tests, write_group,
 };
 use teamcraft_crypto::secret::SymmetricKey;
 use teamcraft_proto::{ClientMessageId, ConversationId, Id, Snowflake, UserId};
@@ -234,6 +234,83 @@ async fn a_pool_another_worker_holds_is_in_use() {
   assert!(matches!(refused, Err(StoreError::InUse)), "{refused:?}");
   release_handles(&held);
   delete_sql_store(&name).await.unwrap();
+}
+
+mod service_worker {
+  use super::*;
+
+  #[wasm_bindgen_test]
+  async fn reads_a_copy_of_the_sql_store_while_the_worker_holds_it() {
+    let name = database_name();
+    let key = SymmetricKey::generate(&mut OsRng);
+    let (store, _) = open_plain(&name, &key).await;
+    store.put(Table::Users, "1", b"one").unwrap();
+    store.upsert_message(&message(11, 1)).unwrap();
+    // Not written back: the newest commits are in the log only.
+    store.put(Table::Users, "2", b"two").unwrap();
+
+    let pushed = open_push_store(&name, &key).await.unwrap();
+
+    assert!(pushed.is_sql());
+    assert_eq!(pushed.get(Table::Users, "2").unwrap(), Some(b"two".to_vec()));
+    assert_eq!(pushed.messages(id(11), MessageFilter::All).unwrap().len(), 1);
+    assert!(
+      pushed.put(Table::Users, "3", b"three").is_err(),
+      "the copy never writes"
+    );
+    drop(pushed);
+    assert_eq!(store.get(Table::Users, "3").unwrap(), None);
+    close(store, &name);
+    delete_web_store(&name).await.unwrap();
+  }
+
+  #[wasm_bindgen_test]
+  async fn a_store_still_moving_is_read_from_its_sealed_records() {
+    let name = database_name();
+    let key = SymmetricKey::generate(&mut OsRng);
+    let store = OpfsStore::open(&name, &key).await.unwrap().0;
+    fill(&store);
+    store.flush().unwrap();
+    drop(store);
+    let stopped = open_moved_sql_store(&name, &key, SqlCipherLimits::default(), |percent| {
+      if percent > 0 {
+        ControlFlow::Break(())
+      } else {
+        ControlFlow::Continue(())
+      }
+    })
+    .await;
+    assert!(matches!(stopped, Err(StoreError::InUse)), "{stopped:?}");
+    release_sql_store_files(&name).unwrap();
+
+    let pushed = open_push_store(&name, &key).await.unwrap();
+
+    assert!(!pushed.is_sql());
+    let first = Table::ALL[0];
+    assert_eq!(
+      pushed.get(first, "key-0").unwrap(),
+      Some(format!("value of {}", first.name()).into_bytes())
+    );
+    drop(pushed);
+    delete_web_store(&name).await.unwrap();
+  }
+
+  #[wasm_bindgen_test]
+  async fn a_member_who_never_moved_is_read_from_the_sealed_records() {
+    let name = database_name();
+    let key = SymmetricKey::generate(&mut OsRng);
+    let store = IndexedDbStore::open(&name, &key).await.unwrap();
+    store.put(Table::Users, "1", b"one").unwrap();
+    store.flush().await.unwrap();
+    drop(store);
+
+    let pushed = open_push_store(&name, &key).await.unwrap();
+
+    assert!(!pushed.is_sql());
+    assert_eq!(pushed.get(Table::Users, "1").unwrap(), Some(b"one".to_vec()));
+    drop(pushed);
+    delete_web_store(&name).await.unwrap();
+  }
 }
 
 mod quota {

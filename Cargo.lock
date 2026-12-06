@@ -11872,6 +11872,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "teamcraft-push-sql"
+version = "1.0.50"
+dependencies = [
+ "teamcraft-core",
+]
+
+[[package]]
 name = "teamcraft-recorder"
 version = "1.0.50"
 dependencies = [

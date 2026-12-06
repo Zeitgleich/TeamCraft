@@ -38,6 +38,8 @@ use crate::store::record_log::{LogFile, LogFileError, LogLimits, Opened, RecordL
 use crate::store::sealed::{BuildStep, RecordBackend, SealedStore};
 use crate::store::{SealedStoreLimits, StoreError};
 
+/// The directory of the SQL stores' pools (`sql_store`, store plan S6).
+const SQL_POOLS_DIRECTORY: &str = "teamcraft-sql";
 /// The directory in the origin's private file system holding one directory per store.
 const STORES_DIRECTORY: &str = "teamcraft-stores";
 pub(super) const SLOT_FILES: [&str; 2] = ["records-0.log", "records-1.log"];
@@ -381,6 +383,7 @@ async fn clear_records(database: &web_sys::IdbDatabase) -> Result<(), StoreError
 
 /// Removes the record log of the store `name` (its directory), nothing in IndexedDB: once the
 /// store moved to SQLite (`store_move`), whose key IndexedDB still wraps. The log must be closed.
+#[cfg(feature = "web-sqlite")]
 pub(super) async fn remove_record_log(name: &str) -> Result<(), StoreError> {
   let Some(stores) = existing_stores_directory().await? else {
     return Ok(());
@@ -504,4 +507,26 @@ pub(super) fn dom_name(error: &JsValue) -> Option<String> {
   error
     .dyn_ref::<web_sys::DomException>()
     .map(web_sys::DomException::name)
+}
+
+/// Whether OPFS holds a pool of the store `name` (moved to SQLite, or moving): from the page too,
+/// creating nothing and opening no file, since a worker may hold them (#2397).
+pub async fn has_sql_store_files(name: &str) -> Result<bool, StoreError> {
+  let root = match storage_root().await {
+    Ok(root) => root,
+    Err(error) => {
+      tracing::debug!(%error, "no origin private file system");
+      return Ok(false);
+    },
+  };
+  let pools = match JsFuture::from(root.get_directory_handle(SQL_POOLS_DIRECTORY)).await {
+    Ok(handle) => web_sys::FileSystemDirectoryHandle::from(handle),
+    Err(error) if dom_name(&error).as_deref() == Some(NOT_FOUND) => return Ok(false),
+    Err(error) => return Err(opfs_error("sql pools", &error)),
+  };
+  match JsFuture::from(pools.get_directory_handle(name)).await {
+    Ok(_) => Ok(true),
+    Err(error) if dom_name(&error).as_deref() == Some(NOT_FOUND) => Ok(false),
+    Err(error) => Err(opfs_error("sql pool", &error)),
+  }
 }

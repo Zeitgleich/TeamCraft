@@ -61,8 +61,10 @@ entry_points = "".join(open(os.path.join(dist, name), encoding="utf-8").read() f
 # module loads them, when the first background effect starts; a photo background's picture
 # (add-background-photos.sh) when the photo is picked. The picker's thumbnails stay as they are.
 # The voice decoder with FEC (#2140), when a voice packet first goes missing in a call.
+# The push code with SQLite (store plan S6): only for a member whose store moved, which the worker
+# fetches when the page says so or within a push.
 on_demand_prefixes = ("teamcraft-segmentation-worker-", "teamcraft-web-segmentation-",
-                      "teamcraft-voice-worker-", "teamcraft-web-voice-")
+                      "teamcraft-voice-worker-", "teamcraft-web-voice-", "teamcraft-push-sql")
 def is_font(path):
     return path.startswith("fonts/")
 def is_photo(path):

@@ -8682,6 +8682,20 @@ and members whose core runs there) until S7, and go with S8.
   (`navigator.storage.estimate()`): with less than 16 MiB left it reports `QuotaExceeded` (the
   "changes not saved on this device" banner of §9.4) and pauses the sync until a group commits again
   or there is room; otherwise it reports the failed group once.
+- **Push previews (the service worker):** the worker has no sync access handles either. For an
+  account whose store moved it reads a copy: every file of the pool taken with `getFile()` (no
+  lock) before any is read, the database and its log by the names their headers give, then the
+  bytes into SQLite's memory VFS, keyed with the same derived key, opened with `query_only`. A file
+  that changed after it was taken fails to read and the copy is taken again, so a copy is the
+  database and log of one moment (a commit appended between takes is a prefix SQLite reads as one).
+  The copy never writes back; it lives in the worker's memory for the push. A copy that still holds
+  the move's bookkeeping isn't the store yet: the sealed records are read. The service worker every
+  visitor installs carries no SQLite: the push code with SQLite is a module of its own
+  (`teamcraft-push-sql`, its glue inlined into `sw.js` like the first's), a file of the signed
+  release marked `on_demand`, so it is fetched and checked against the signed hash only for such an
+  account: when a page says the store moved (`push_store_moved`), or within the push otherwise. If
+  it can't be loaded, the push shows the generic notification (logged once), as for a store that
+  doesn't open; the plain push code refuses a moved store instead of reading the emptied sealed one.
 - **Not yet:** the guests' switch (S7).
 
 **Sign-in tokens across reloads:** the web client keeps its OIDC tokens (access and refresh token)
@@ -8978,7 +8992,8 @@ everything (§9.1). Signing the releases narrows this to what the operator contr
   version's verified file list and only then stores and serves it. Files only some people use are
   also listed in `on_demand` (the background effects' segmentation worker and model and the photo
   backgrounds' full pictures, #439; the voice decoder's worker and module, #2140; the interface
-  fonts, #1494; and the files in the signed-in
+  fonts, #1494; the push code with SQLite, which the service worker itself fetches for an account
+  whose store moved, §9.1; and the files in the signed-in
   app's pack, below): the
   worker skips them in the background fetch. A server that edits `lazy` or `on_demand` only
   changes when a file is downloaded, never what runs. A chunk that doesn't match its hash isn't

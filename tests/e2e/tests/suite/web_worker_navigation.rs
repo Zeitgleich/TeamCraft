@@ -6,7 +6,7 @@
 //!
 //! `scripts/e2e.sh --prebuilt-web -- web_worker_navigation --ignored --nocapture`
 //!
-//! Prints `NAVIGATION crashed=<bool> loads=<n>` per run; `E2E_NAVIGATIONS` loads per run (20).
+//! Prints `NAVIGATION crashed=<bool> stuck=<bool> loads=<n>` per run; `E2E_NAVIGATIONS` loads per run (20).
 
 use std::time::Duration;
 
@@ -67,7 +67,14 @@ async fn the_worker_survives_loads_while_it_writes() {
   let mut crashes = page.event_listener::<EventTargetCrashed>().await.unwrap();
   let mut loads = 0;
   let mut has_crashed = false;
+  let mut is_stuck = false;
   for load in 0..navigations {
+    let origin: f64 = page
+      .evaluate("performance.timeOrigin")
+      .await
+      .unwrap()
+      .into_value()
+      .unwrap();
     for message in 0..BURST {
       alice
         .client
@@ -86,25 +93,26 @@ async fn the_worker_survives_loads_while_it_writes() {
         has_crashed = true;
         break;
       },
-      is_loaded = loaded(&page, load) => {
+      is_loaded = loaded(&page, origin) => {
         if !is_loaded {
           eprintln!("load {load} didn't finish in time");
-          has_crashed = true;
+          is_stuck = true;
           break;
         }
         loads += 1;
       },
     }
   }
-  println!("NAVIGATION crashed={has_crashed} loads={loads}");
+  println!("NAVIGATION crashed={has_crashed} stuck={is_stuck} loads={loads}");
   browser.close().await;
   stack.stop().await;
 }
 
-/// Whether the page loaded as `?load=<load>` and shows the app again within [`LOAD_WAIT`].
-async fn loaded(page: &Page, load: usize) -> bool {
+/// Whether a new page (another `performance.timeOrigin` than `before`) shows the app within
+/// [`LOAD_WAIT`].
+async fn loaded(page: &Page, before: f64) -> bool {
   let check = format!(
-    "location.search === '?load={load}' && document.body && document.body.innerText.includes('Activity')"
+    "performance.timeOrigin !== {before} && !!document.body && document.body.innerText.includes('Activity')"
   );
   let deadline = tokio::time::Instant::now() + LOAD_WAIT;
   while tokio::time::Instant::now() < deadline {

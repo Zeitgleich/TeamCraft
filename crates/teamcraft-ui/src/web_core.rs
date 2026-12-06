@@ -64,7 +64,7 @@ use teamcraft_core::push_text::{MINUTES_PLACEHOLDER, NAME_PLACEHOLDER, Notificat
 use teamcraft_core::records;
 use teamcraft_core::store::{
   BrowserStore, DEFAULT_MESSAGE_CACHE_BYTES, LocalStore as _, StoreError, TrackedStore, WebStore,
-  browser_database_key, delete_web_store, has_worker_store_files,
+  browser_database_key, delete_web_store, has_sql_store_files, has_worker_store_files,
 };
 use teamcraft_core::transfers::Transfers;
 use teamcraft_core::typing::TypingAnnouncer;
@@ -1518,6 +1518,8 @@ async fn start(user: UserId) -> Result<CoreStatus, String> {
   match current_link() {
     Some(link) => {
       let status = link.call("core_start", Value::Null).await?;
+      // The worker opened the store, moving it to SQLite the first time.
+      prefetch_sql_push(store_name(user));
       serde_json::from_value(status).map_err(|error| error.to_string())
     },
     None => ask(Request::Status).await,
@@ -5242,23 +5244,45 @@ fn notification_labels(locale: crate::i18n::Locale) -> NotificationLabels {
   }
 }
 
+/// Asks the service worker to fetch the push code with SQLite now, once the account's store moved
+/// there (store plan S6), so the first push finds it ready instead of fetching it then. Nothing to
+/// do while the store is the sealed one.
+fn prefetch_sql_push(name: String) {
+  wasm_bindgen_futures::spawn_local(async move {
+    match has_sql_store_files(&name).await {
+      Ok(true) => {},
+      Ok(false) => return,
+      Err(error) => {
+        tracing::debug!(%error, "could not tell whether the local store moved to SQLite");
+        return;
+      },
+    }
+    let Some(worker) = active_service_worker().await else {
+      return;
+    };
+    let message = js_sys::Object::new();
+    if js_sys::Reflect::set(&message, &"type".into(), &"push_store_moved".into()).is_ok() {
+      drop(worker.post_message(&message));
+    }
+  });
+}
+
+/// The active service worker of this page's registration, once it is ready.
+async fn active_service_worker() -> Option<web_sys::ServiceWorker> {
+  let container = crate::service_worker::container()?;
+  let ready = container.ready().ok()?;
+  let registration = wasm_bindgen_futures::JsFuture::from(ready).await.ok()?;
+  let registration: web_sys::ServiceWorkerRegistration = registration.unchecked_into();
+  registration.active()
+}
+
 /// Tells the service worker which database holds this account's keys, so it can open pushes, and
 /// the notification texts in the user's language. It cannot ask the page later (no page may be
 /// open), so it keeps both in its own cache.
 fn announce_database(name: &str) {
   let name = name.to_owned();
   wasm_bindgen_futures::spawn_local(async move {
-    let Some(container) = crate::service_worker::container() else {
-      return;
-    };
-    let Ok(ready) = container.ready() else {
-      return;
-    };
-    let Ok(registration) = wasm_bindgen_futures::JsFuture::from(ready).await else {
-      return;
-    };
-    let registration: web_sys::ServiceWorkerRegistration = registration.unchecked_into();
-    let Some(worker) = registration.active() else {
+    let Some(worker) = active_service_worker().await else {
       return;
     };
     let message = js_sys::Object::new();

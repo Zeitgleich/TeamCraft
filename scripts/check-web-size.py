@@ -76,7 +76,11 @@ except ImportError:  # Optional: gzip is the budget, brotli is informational.
 # every start (about 12 MiB of its memory). A guest loads the same code in more files: 6.88 MB, plus
 # about 1 %. Lowered by 70 kB to 6.88 MB on 2026-11-27 (#1462): the service worker's proofs without
 # the `url` crate.
-DEFAULT_GUEST_BUDGET_BYTES = 6_880_000
+# Raised to 7.42 MB on 2026-12-06 (store plan S6, the user's decision to raise the budgets for the
+# member's encrypted SQLite store): 7.34 MB measured, plus about 1 %. SQLite's C lands in the app's
+# main module (the vendored splitter keeps it there, #2631), so a guest downloads it before the
+# lobby until that is fixed; the service worker's own wasm stays without it.
+DEFAULT_GUEST_BUDGET_BYTES = 7_420_000
 # The split modules a guest loads once let into a meeting (teamcraft-ui `areas.rs`), and the
 # browser's core, which every browser page that starts a core loads (#2384).
 ENGINE_MODULE = "engine"
@@ -106,7 +110,9 @@ SPLIT_MODULE = re.compile(
 # Raised to 6.10 MB on 2026-11-26 (#2384), with the guest's budget above: 6.03 MB after the browser's
 # core moved into a module of its own, plus about 1 %. Lowered by 70 kB to 6.03 MB on 2026-11-27
 # (#1462), with the guest's budget above.
-DEFAULT_BUDGET_BYTES = 6_030_000
+# Raised to 6.69 MB on 2026-12-06 (store plan S6), with the guest's budget above: 6.62 MB measured
+# (the SQL store's module 0.15 MB, SQLite in the app 0.40 MB), plus about 1 %.
+DEFAULT_BUDGET_BYTES = 6_690_000
 # The call module's gzip -9 size, decimal megabytes: 0.86 MB with the effects' compositors (#439),
 # plus about 15 %; raised to 1.1 MB when the call problem reports (#1762) took it to 1.02 MB. The
 # segmentation is a module of its own that only loads when an effect starts.
@@ -117,7 +123,10 @@ CALL_MODULE = "teamcraft-web-calls-*_bg.wasm"
 # What the desktop app's page compiles at its start, uncompressed: the app and the signed-in app's
 # pack. 13.62 MB before the browser's core moved out of the app (#2384, 2026-11-26), 11.32 MB
 # after (11.52 MB on main the same day), plus about 5 %.
-DEFAULT_DESKTOP_START_BUDGET_BYTES = 11_900_000
+# Raised to 12.61 MB on 2026-12-06 (store plan S6): SQLite in the app's main module, 12.48 MB
+# measured, plus about 1 %; back down once the splitter moves it out (the desktop page never opens
+# the browser's store).
+DEFAULT_DESKTOP_START_BUDGET_BYTES = 12_610_000
 # Lazy files that only load on demand (marked in the list): the background effects' segmentation
 # (#439) and the voice decoder with FEC (#2140), which the call module starts when a voice packet
 # first goes missing.

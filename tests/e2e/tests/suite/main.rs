@@ -85,6 +85,8 @@ mod web_mobile;
 #[cfg(feature = "browser")]
 mod web_new_device;
 #[cfg(feature = "browser")]
+mod web_push_sql;
+#[cfg(feature = "browser")]
 mod web_render_stability;
 #[cfg(feature = "browser")]
 mod web_scroll_older;
@@ -94,4 +96,5 @@ mod web_single_image;
 mod web_split;
 #[cfg(feature = "browser")]
 mod web_video_stream;
+#[cfg(feature = "browser")]
 mod web_worker_navigation;

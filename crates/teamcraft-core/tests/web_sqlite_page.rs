@@ -140,6 +140,125 @@ async fn bench_page_stores() {
   OpfsStore::delete(&name).await.unwrap();
 }
 
+/// A member's store in the page (the next step for members whose core can't run in the worker): the
+/// page path against today's sealed IndexedDB store at a member's sizes, opened by a page that never
+/// had it in memory. Two runs of the test runner on one browser profile and one address (the same
+/// origin): `bench_page_member_build` writes the stores, then each `bench_page_member_open_*` runs
+/// alone in a fresh page and reports the open and the wasm memory it took. docs/performance.md,
+/// "Page members", has the commands.
+mod page_members {
+  use super::*;
+
+  const SIZES: [i64; 2] = [30_000, 100_000];
+  /// How long the mirror gets to write its pages to IndexedDB after the build: it writes after the
+  /// commit, with no flush to wait for (the reason for S7's durable flush).
+  const MIRROR_SETTLE_MS: i32 = 20_000;
+
+  #[wasm_bindgen_test]
+  #[ignore = "benchmark, first of two runs on one profile; see the module"]
+  async fn bench_page_member_build() {
+    let key = SymmetricKey::from_bytes(BENCH_KEY);
+    for messages in SIZES {
+      let shape = Shape {
+        conversations: 300,
+        messages,
+      };
+      let name = format!("teamcraft-page-bench-sql-{messages}");
+      let started = Instant::now();
+      let store = Arc::new(
+        open_sql_store_in_page(&name, &key, SqlCipherLimits::default())
+          .await
+          .unwrap(),
+      );
+      Seeded::build(shape, Arc::clone(&store)).await;
+      drop(store);
+      console_log!(
+        "BENCH page member build sqlite-relaxed-idb {messages}: {:.0} ms",
+        millis(started)
+      );
+      let name = format!("teamcraft-page-bench-sealed-{messages}");
+      let started = Instant::now();
+      let store = Arc::new(IndexedDbStore::open(&name, &key).await.unwrap());
+      Seeded::build(shape, Arc::clone(&store)).await;
+      Arc::into_inner(store).unwrap().flush().await.unwrap();
+      console_log!(
+        "BENCH page member build sealed-indexeddb {messages}: {:.0} ms",
+        millis(started)
+      );
+    }
+    sleep_ms(MIRROR_SETTLE_MS).await;
+  }
+
+  #[wasm_bindgen_test]
+  #[ignore = "benchmark, second run on the build's profile; see the module"]
+  async fn bench_page_member_open_sql_30k() {
+    open_sql(30_000).await;
+  }
+
+  #[wasm_bindgen_test]
+  #[ignore = "benchmark, second run on the build's profile; see the module"]
+  async fn bench_page_member_open_sql_100k() {
+    open_sql(100_000).await;
+  }
+
+  #[wasm_bindgen_test]
+  #[ignore = "benchmark, second run on the build's profile; see the module"]
+  async fn bench_page_member_open_sealed_30k() {
+    open_sealed(30_000).await;
+  }
+
+  #[wasm_bindgen_test]
+  #[ignore = "benchmark, second run on the build's profile; see the module"]
+  async fn bench_page_member_open_sealed_100k() {
+    open_sealed(100_000).await;
+  }
+
+  /// The same key in both runs: the stores are keyed by it, not by the browser's key.
+  const BENCH_KEY: [u8; 32] = [9; 32];
+
+  async fn open_sql(messages: i64) {
+    let key = SymmetricKey::from_bytes(BENCH_KEY);
+    let before = wasm_bytes();
+    let started = Instant::now();
+    let store = open_sql_store_in_page(
+      &format!("teamcraft-page-bench-sql-{messages}"),
+      &key,
+      SqlCipherLimits::default(),
+    )
+    .await
+    .unwrap();
+    let listed = store.list(Table::Conversations).unwrap().len();
+    let open_ms = millis(started);
+    assert!(listed >= 300, "the build's store: {listed} conversations");
+    report("sqlite-relaxed-idb", messages, open_ms, before);
+  }
+
+  async fn open_sealed(messages: i64) {
+    let key = SymmetricKey::from_bytes(BENCH_KEY);
+    let before = wasm_bytes();
+    let started = Instant::now();
+    let store = IndexedDbStore::open(&format!("teamcraft-page-bench-sealed-{messages}"), &key)
+      .await
+      .unwrap();
+    let listed = store.list(Table::Conversations).unwrap().len();
+    let open_ms = millis(started);
+    assert!(listed >= 300, "the build's store: {listed} conversations");
+    report("sealed-indexeddb", messages, open_ms, before);
+  }
+
+  fn report(kind: &str, messages: i64, open_ms: f64, before: usize) {
+    let held = wasm_bytes().saturating_sub(before);
+    console_log!(
+      "BENCH page member open {kind} {messages}: {open_ms:.0} ms, wasm memory +{:.1} MiB",
+      held as f64 / (1024.0 * 1024.0)
+    );
+  }
+
+  fn wasm_bytes() -> usize {
+    core::arch::wasm32::memory_size(0) * 65_536
+  }
+}
+
 /// Every value of every object store of an IndexedDB database, concatenated (byte arrays only).
 async fn indexed_db_bytes(database: &str) -> Vec<u8> {
   let read = js_sys::Function::new_with_args(

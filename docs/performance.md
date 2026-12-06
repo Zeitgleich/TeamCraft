@@ -3814,10 +3814,32 @@ the chunks that load later. The limit:
 
 | Limit                                | Value        | Above it                         |
 |--------------------------------------|--------------|----------------------------------|
-| A guest in a meeting: gzip -9 total  | 6,880,000 B  | fails; warns from 95 % (6.54 MB) |
-| Signed-in first visit: gzip -9 total | 6,030,000 B  | fails; warns from 95 % (5.73 MB) |
+| A guest in a meeting: gzip -9 total  | 7,420,000 B  | fails; warns from 95 % (7.05 MB) |
+| Signed-in first visit: gzip -9 total | 6,690,000 B  | fails; warns from 95 % (6.36 MB) |
 | The call module: gzip -9             | 2,100,000 B  | fails                            |
-| Desktop page's start: uncompressed   | 11,900,000 B | fails                            |
+| Desktop page's start: uncompressed   | 12,610,000 B | fails                            |
+
+On 2026-12-06 (store plan S6, docs/unread-model.md §9) a member's core in the worker runs on the
+encrypted SQLite store, and the budgets went up by what that measured (the user's decision to raise
+them for it), plus about 1 %. Local `trunk build --release`, gzip -9, against main the same day:
+
+| gzip -9 (desktop: uncompressed)       | main     | S6 switch | Delta     |
+|---------------------------------------|----------|-----------|-----------|
+| App (main module)                     | 0.71 MB  | 1.11 MB   | +0.40 MB  |
+| Signed-in app (pack)                  | 3.82 MB  | 3.85 MB   | +0.03 MB  |
+| Browser core (`engine`)               | 1.00 MB  | 1.03 MB   | +0.03 MB  |
+| SQL store (`sql_store`, at the start) | –        | 0.15 MB   | +0.15 MB  |
+| Service worker                        | 0.41 MB  | 0.41 MB   | 0         |
+| **Signed-in first visit**             | 6.02 MB  | 6.62 MB   | +0.60 MB  |
+| **A guest's meeting**                 | 6.89 MB  | 7.34 MB   | +0.46 MB  |
+| **Desktop page's start**              | 11.57 MB | 12.48 MB  | +0.91 MB  |
+| Push code with SQLite (on demand)     | –        | 0.97 MB   | not in either visit |
+
+Most of SQLite (C) stays in the app's main module, as #2631 found for the vendored splitter: a
+guest downloads it before the lobby and the desktop page compiles it, neither of which opens the
+browser's store; fixing the splitter takes both back. The service worker every visitor installs
+has no SQLite: the push code with SQLite (`teamcraft-push-sql`) loads only for a member whose
+store moved, prefetched once the page says so (docs/e2ee.md §9.1).
 
 On 2026-11-27 (#1462) both budgets went down by 70 kB, from 6.95 and 6.10 MB: the service worker
 makes its proofs without the `url` crate (below).

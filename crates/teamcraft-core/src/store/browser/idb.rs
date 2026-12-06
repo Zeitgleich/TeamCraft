@@ -50,6 +50,7 @@ pub(crate) enum OpenMode {
 }
 
 /// How many values the object store `store` of `database` holds.
+#[cfg(feature = "web-sqlite")]
 pub(crate) async fn count(database: &IdbDatabase, store: &str) -> Result<u64, StoreError> {
   let transaction = database
     .transaction_with_str(store)
