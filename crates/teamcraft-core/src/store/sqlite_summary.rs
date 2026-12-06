@@ -70,11 +70,10 @@ pub(super) enum Before {
   /// There was none.
   Nothing,
   /// Its record doesn't decode: it counted nowhere. Whether the feed showed it.
-  Undecodable {
-    was_shown: bool,
-  },
+  Undecodable { was_shown: bool },
   Decoded {
-    message: StoredMessage,
+    /// Boxed: the other variants are a flag.
+    message: Box<StoredMessage>,
     was_shown: bool,
   },
 }

@@ -3462,6 +3462,28 @@ read, so every message is unread. What a read costs since a tally was written:
 A tally is checked against a version the store writes in the group of the messages, so it is never
 updated by hand and can't drift; one written before a crash means counting the difference.
 
+### Unread counts kept on write (docs/unread-model.md step 5)
+
+On the SQLCipher store each conversation's summary (unread rows, mentions, the first unread row,
+the newest activity) is written with the message or the read position that changes it, so the
+chat list, the snapshot and the "new messages" line read one small row per conversation instead of
+counting (`crates/teamcraft-core/src/store/sqlite_summary.rs`). Records decoded on the large
+workspace fixture (`tests/suite/unread_baseline.rs`, 300 conversations, 6,000 messages):
+
+| Path                     | Before (step 4) | After |
+|--------------------------|-----------------|-------|
+| Chat list, first start   | 1,548           | 0     |
+| Chat list, next start    | 0               | 0     |
+| Previews (8 rows each)   | 2,400           | 2,400 |
+| Snapshot (desktop, web)  | 5,970           | 0     |
+| "New messages" line      | 256             | 1     |
+| Mark read                | 0               | 0     |
+
+The previews decode the rows they show. What a write costs on top (`store_bench`, release, the
+large workspace, median of 3, warm):
+
+STORE_BENCH_TABLE
+
 ### Read connections and a lane for the open chat (issues #1476, #1583)
 
 Each read thread reads through a SQLite connection of its own; the open chat's reads (`query`,

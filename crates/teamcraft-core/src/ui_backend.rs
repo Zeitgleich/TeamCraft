@@ -70,11 +70,10 @@ use crate::read_position::ReadState;
 use crate::records::{self, Draft};
 use crate::row_flags::UnreadRules;
 use crate::store::{
-  BookmarkItem, CallLine, CallLineState, ConversationEvent, FeedVersion, LocalStore, MessageContent,
-  MessageEdge, MessageFilter, MessageMeta, MessageOrder, MessageSlot, StoreError, StoredMessage, Table,
-  Unreadable, read_together, try_write_group, write_group,
+  BookmarkItem, CallLine, CallLineState, ConversationEvent, FeedVersion, KeptActivity, LocalStore,
+  MessageContent, MessageEdge, MessageFilter, MessageMeta, MessageOrder, MessageSlot, RowClassifier as _,
+  StoreError, StoredMessage, Table, Unreadable, read_together, try_write_group, write_group,
 };
-use crate::store::{KeptActivity, RowClassifier as _};
 use crate::unread_rule::{MentionMemo, RowClass, RowRules, UnreadBoundary};
 
 /// Rows read at a time when a list's anchor is looked for by its time ([`FeedAnchor`]).

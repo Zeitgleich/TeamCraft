@@ -2820,7 +2820,7 @@ fn note_feed_change(
     Ok(earlier) => (
       FeedChange::of(&earlier, maybe_new),
       Before::Decoded {
-        message: earlier,
+        message: Box::new(earlier),
         was_shown: was_feed_row,
       },
     ),
