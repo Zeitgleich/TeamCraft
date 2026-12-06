@@ -47,14 +47,16 @@ use crate::components::message_actions::{copy_to_clipboard, reply_to_file};
 use crate::components::progress_ring::{LoadPhase, LoadRing, ProgressRing};
 use crate::components::sheet::PopoverBackdrop;
 use crate::components::sliding_indicator::SlidingIndicator;
+use crate::components::video_player::has_network_error;
 use crate::i18n::{I18n, use_i18n};
-use crate::lightbox::{MediaKey, MediaKind};
+use crate::lightbox::{MediaKey, MediaKind, VideoFailure};
 use crate::local_previews;
 use crate::media_cache::{self, INLINE_RENDITION_SIDE, Rendition};
 use crate::media_formats::animation_label;
 use crate::media_layout::{
   EmbedImage, MAX_INLINE_VIDEO_BYTES, fit_picture, format_duration, inline_size, loads_inline, thumbnail_size,
 };
+use crate::media_stream::{self, VideoSource};
 use crate::model::{ConversationId, MessageId};
 use crate::object_url::{FetchError, ObjectUrl};
 use crate::picture_retries::{PictureRetries, use_picture_retries};
@@ -936,7 +938,9 @@ struct InlinePlayback {
   is_inline: bool,
   /// The player is on screen, loading or playing.
   is_playing: RwSignal<bool>,
-  url: RwSignal<Option<Rc<ObjectUrl>>, LocalStorage>,
+  /// What it plays from. A file stays for the next play (the media cache holds it anyway); a
+  /// stream closes when the player goes.
+  source: RwSignal<Option<VideoSource>, LocalStorage>,
 }
 
 impl InlinePlayback {
@@ -954,39 +958,47 @@ impl InlinePlayback {
       media_type: StoredValue::new(media_type),
       is_inline,
       is_playing: RwSignal::new(false),
-      url: RwSignal::new_local(None),
+      source: RwSignal::new_local(None),
     };
     // Another video started, or the lightbox opened: this one makes room.
     Effect::new(move |_| {
       if state.active_inline_video.get() != Some(key) {
-        playback.is_playing.set(false);
+        playback.leave();
       }
     });
     playback
   }
 
-  /// Loads the decrypted file (the cache the lightbox shares) and plays it in the row.
+  /// Opens the video (a stream, or the decrypted file the lightbox shares) and plays it in the
+  /// row. One that already failed to play here opens the lightbox, which says so, instead.
   fn start(self) {
     let Self {
       state,
       conversation,
       key,
       is_playing,
-      url,
+      source,
       ..
     } = self;
+    if media_cache::is_unplayable(key) {
+      self.stop();
+      state.overlay.set(Overlay::Lightbox(conversation, key));
+      return;
+    }
     // One thing plays at a time: an audio attachment pauses for the video.
     state.audio.pause();
     state.active_inline_video.set(Some(key));
     is_playing.set(true);
-    if url.with_untracked(Option::is_some) {
+    if source.with_untracked(Option::is_some) {
       return;
     }
     let media_type = self.media_type.get_value();
     spawn_local(async move {
       let is_wanted = move || is_playing.try_get_untracked().unwrap_or(false);
-      match media_cache::load(conversation, key, &media_type, Rendition::Full, None, is_wanted).await {
-        Ok(Some(loaded)) => drop(url.try_set(Some(loaded))),
+      match media_stream::open_video(conversation, key, &media_type, is_wanted).await {
+        // Gone or stopped while it opened: a stream closes again at once.
+        Ok(Some(_)) if !is_wanted() => {},
+        Ok(Some(opened)) => drop(source.try_set(Some(opened))),
         Ok(None) => {},
         Err(error) => {
           tracing::debug!(%error, conversation_id = %conversation, "inline video not loaded");
@@ -1000,9 +1012,20 @@ impl InlinePlayback {
   }
 
   fn stop(self) {
-    self.is_playing.set(false);
+    self.leave();
     if self.state.active_inline_video.get_untracked() == Some(self.key) {
       self.state.active_inline_video.set(None);
+    }
+  }
+
+  /// The player goes; a stream closes with it.
+  fn leave(self) {
+    self.is_playing.set(false);
+    if self
+      .source
+      .with_untracked(|source| source.as_ref().is_some_and(VideoSource::is_streamed))
+    {
+      self.source.set(None);
     }
   }
 }
@@ -1013,20 +1036,29 @@ fn InlineVideo(playback: InlinePlayback, label: String, on_expand: Callback<()>)
   let i18n = use_i18n();
   let video = NodeRef::<html::Video>::new();
   pause_when_hidden(video);
-  // The webview can't play it (a codec it lacks, #804): the lightbox explains at once, without
-  // trying again.
+  // The webview can't play it (a codec it lacks, a file it stops on, #804): the lightbox explains
+  // at once, and nothing tries again. A stream that lost the network isn't given up on: the
+  // lightbox offers to try again.
   let on_unplayable = Callback::new(move |()| {
-    media_cache::mark_unplayable(playback.key);
+    let is_streamed = playback
+      .source
+      .with_untracked(|source| source.as_ref().is_some_and(VideoSource::is_streamed));
+    if VideoFailure::of(is_streamed, has_network_error(video)) == VideoFailure::Unplayable {
+      media_cache::mark_unplayable(playback.key);
+    }
     on_expand.run(());
   });
   view! {
     <div class="media-video">
-      {move || match playback.url.get() {
-        Some(url) => {
+      {move || match playback.source.get() {
+        Some(source) => {
           // The player's code loads with its first use (areas.rs).
-          let src = url.as_str().to_owned();
+          let src = source.as_str().to_owned();
+          let is_streamed = source.is_streamed();
           let label = label.clone();
-          lazy_area(Place::Pane, move || areas::inline_video_player(src.clone(), video, label.clone(), on_unplayable))
+          lazy_area(Place::Pane, move || {
+            areas::inline_video_player(src.clone(), is_streamed, video, label.clone(), on_unplayable)
+          })
         },
         None => view! { <span class="spinner" role="status" aria-label=move || i18n.t("loader-loading")></span> }.into_any(),
       }}

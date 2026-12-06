@@ -47,13 +47,13 @@ use crate::components::modal::Modal;
 use crate::components::pending_button::PendingButton;
 use crate::components::progress_ring::{LoadPhase, LoadRing, ProgressRing};
 use crate::components::thread_panel::ThreadPanel;
-use crate::components::video_player::{VideoPlayer, run_player_command};
+use crate::components::video_player::{VideoPlayer, has_network_error, run_player_command};
 use crate::feedback::{ActionFailure, FailureKind, PendingAction};
 use crate::i18n::use_i18n;
 use crate::lightbox::{
   Arrival, Command, Direction, Gesture, LightboxScope, MediaKey, MediaKind, MediaPages, ModifierStyle,
-  Picture, Point, Pointers, Release, Size, Viewport, album_len, file_on_screen, fitted_layout,
-  images_in_scope, lists, neighbor, player_command_for_video, position, wheel_zoom_factor,
+  Picture, Point, Pointers, Release, Size, VideoFailure, VideoStart, Viewport, album_len, file_on_screen,
+  fitted_layout, images_in_scope, lists, neighbor, player_command_for_video, position, wheel_zoom_factor,
 };
 use crate::media_cache::{self, Rendition};
 use crate::media_source;
@@ -604,13 +604,29 @@ fn load_current(inputs: LoadInputs) {
     );
     let size_bytes = current_file.with_untracked(|file| file.as_ref().map_or(0, |file| file.size_bytes));
     let is_video = kind.get_untracked() == Some(MediaKind::Video);
-    // Seen before in this session (inline or in the lightbox): shown at once.
-    if let Some(url) = media_cache::cached(key, Rendition::Full) {
-      full.set(loaded(key, is_video, url));
-      return;
-    }
-    if is_video && media_cache::is_unplayable(key) {
-      full.set(FullMedia::Unplayable);
+    let maybe_cached = media_cache::cached(key, Rendition::Full);
+    if is_video {
+      // A video that failed before says so at once; one this webview plays only from a stream
+      // streams even when the row left its file in the cache.
+      let start = VideoStart::choose(
+        media_cache::is_unplayable(key),
+        maybe_cached.is_some(),
+        media_stream::is_preferred_for_videos(),
+      );
+      match (start, maybe_cached) {
+        (VideoStart::Unplayable, _) => {
+          full.set(FullMedia::Unplayable);
+          return;
+        },
+        (VideoStart::Cached, Some(url)) => {
+          full.set(FullMedia::Ready(url));
+          return;
+        },
+        _ => {},
+      }
+    } else if let Some(url) = maybe_cached {
+      // Seen before in this session (inline or in the lightbox): shown at once.
+      full.set(FullMedia::Ready(url));
       return;
     }
     if !is_video && size_bytes > MAX_VIEWER_BYTES {
@@ -658,17 +674,6 @@ fn load_current(inputs: LoadInputs) {
     drop(full.try_set(FullMedia::Loading));
     drop(thumbnail.try_set(None));
   });
-}
-
-/// `MediaError.MEDIA_ERR_NETWORK`: the bytes stopped coming, the file itself may be fine.
-const MEDIA_ERR_NETWORK: u16 = 2;
-
-/// Whether the video stopped because its bytes didn't arrive.
-fn has_network_error(video: NodeRef<html::Video>) -> bool {
-  video
-    .get_untracked()
-    .and_then(|video| video.error())
-    .is_some_and(|error| error.code() == MEDIA_ERR_NETWORK)
 }
 
 /// The `blob:` URL of a loaded file; empty for anything else.
@@ -926,16 +931,16 @@ fn Stage(
                     motion.shown();
                   })
                   on_unplayable=Callback::new(move |()| {
-                    // A stream that lost the network can play once it is back: tried again, not
-                    // marked as unplayable.
-                    if is_streamed && has_network_error(video) {
-                      drop(full.try_set(FullMedia::Failed));
-                      return;
+                    match VideoFailure::of(is_streamed, has_network_error(video)) {
+                      // It can play once the network is back: tried again, not given up on.
+                      VideoFailure::Retry => drop(full.try_set(FullMedia::Failed)),
+                      VideoFailure::Unplayable => {
+                        if let Some(key) = key {
+                          media_cache::mark_unplayable(key);
+                        }
+                        drop(full.try_set(FullMedia::Unplayable));
+                      },
                     }
-                    if let Some(key) = key {
-                      media_cache::mark_unplayable(key);
-                    }
-                    drop(full.try_set(FullMedia::Unplayable));
                   })
                 />
               }
