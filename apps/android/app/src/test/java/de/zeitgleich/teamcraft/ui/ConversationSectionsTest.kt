@@ -3,6 +3,7 @@ package de.zeitgleich.teamcraft.ui
 import de.zeitgleich.teamcraft.ui.theme.FavoritesSort
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import uniffi.teamcraft_ffi.AttentionTotals
 import uniffi.teamcraft_ffi.ConversationItem
 import uniffi.teamcraft_ffi.ConversationKind
 
@@ -50,7 +51,6 @@ class ConversationSectionsTest {
     val archived = item("1", "old", ConversationKind.PUBLIC, space = "Project A", isFavorite = true).copy(isArchived = true)
     assertEquals(emptyList<Section>(), channelSections(listOf(archived)))
     assertEquals(listOf(SectionTitle.Archived), channelSections(listOf(archived), listsArchived = true).map { it.title })
-    assertEquals(TabBadge(mentions = 0, unread = 0), tabBadge(listOf(archived.copy(mentionCount = 2u, unreadCount = 3u))))
   }
 
   @Test
@@ -153,15 +153,28 @@ class ConversationSectionsTest {
     assertEquals(emptyList<Section>(), directSections(listOf(starred, item("3", "general", ConversationKind.PUBLIC, space = "Project A"))))
   }
 
+  /** The tabs show the core's totals (docs/unread-model.md §4.5); the app sums nothing. */
   @Test
-  fun theHomeTabCountsOnlyDirectMessagesSoAStarredChannelIsNotCountedTwice() {
-    val all = listOf(
-      item("1", "Amy", ConversationKind.DIRECT, unread = 1u),
-      item("2", "release", ConversationKind.PUBLIC, space = "Project A", isFavorite = true, unread = 4u),
+  fun theTabsShowTheCoreTotals() {
+    // A DM with 3 unread, a channel with 5 plain unread messages, one with 2 mentions.
+    val totals = AttentionTotals(
+      revision = 1uL,
+      appBadge = 5u,
+      chats = 3u,
+      everywhere = 5u,
+      spaceMentions = 2u,
+      mentions = 2u,
+      quiet = 5u,
+      spaces = emptyList(),
     )
-    val (direct, channels) = all.partition { it.isDirect }
-    assertEquals(TabBadge(mentions = 0, unread = 1), tabBadge(direct))
-    assertEquals(TabBadge(mentions = 0, unread = 4), tabBadge(channels))
+    assertEquals(TabBadge(2, hasNew = true), tabBadge(ChatTab.Home, totals, isList = false, joinRequestCount = 1))
+    assertEquals(TabBadge(5, hasNew = true), tabBadge(ChatTab.Home, totals, isList = true, joinRequestCount = 1))
+    assertEquals(TabBadge(3), tabBadge(ChatTab.Direct, totals, isList = false, joinRequestCount = 1))
+    assertEquals(TabBadge(3), tabBadge(ChatTab.Activity, totals, isList = false, joinRequestCount = 1))
+    assertEquals(TabBadge(0), tabBadge(ChatTab.Calendar, totals, isList = false, joinRequestCount = 1))
+    // Before the first read only the requests count.
+    assertEquals(TabBadge(0), tabBadge(ChatTab.Direct, null, isList = false, joinRequestCount = 1))
+    assertEquals(TabBadge(1), tabBadge(ChatTab.Activity, null, isList = false, joinRequestCount = 1))
   }
 
   @Test
@@ -188,17 +201,6 @@ class ConversationSectionsTest {
   fun emptySectionsAreLeftOut() {
     assertEquals(emptyList<Section>(), channelSections(emptyList()))
     assertEquals(emptyList<Section>(), channelSections(listOf(item("1", "Carol", ConversationKind.GROUP))))
-  }
-
-  @Test
-  fun badgesSkipMutedUnreadButCountMentions() {
-    val badge = tabBadge(
-      listOf(
-        item("1", "Amy", ConversationKind.DIRECT, unread = 2u),
-        item("2", "Bob", ConversationKind.DIRECT, unread = 5u, mentions = 1u, isMuted = true),
-      ),
-    )
-    assertEquals(TabBadge(mentions = 1, unread = 2), badge)
   }
 
   @Test
