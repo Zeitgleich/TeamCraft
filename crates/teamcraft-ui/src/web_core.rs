@@ -947,6 +947,7 @@ async fn serve(command: &str, args: Value) -> Result<Value, String> {
   match command {
     "core_status" => to_value(ask(Request::Status).await?),
     "core_connection" => to_value(connection_state()?),
+    "core_caught_up" => to_value(ask(Request::CatchUp).await?),
     "core_network_changed" => {
       // Calls run in this tab too and hear the same signal (as on desktop); never in the worker.
       if !core_worker::is_worker() {
@@ -2199,6 +2200,10 @@ fn notify_local() {
 
 enum Request {
   Status(oneshot::Sender<CoreStatus>),
+  /// Answers once the gateway connection is up and the catch-up its connect ran is done (at once
+  /// while connected): the shell follows a link to a conversation the stored lists lack only then
+  /// (`history.rs`). A dropped receiver costs nothing.
+  CatchUp(oneshot::Sender<()>),
   StoreHealth(oneshot::Sender<StoreHealth>),
   /// Waits until IndexedDB has everything written so far (before another tab takes over).
   Flush(oneshot::Sender<Result<(), String>>),
@@ -2411,6 +2416,8 @@ struct Core {
   export: WebExportSlot,
   /// Pacing of the pages read in the background ([`Self::load_background_history`]).
   background: BackgroundPacing,
+  /// Told once the connection is up and its connect's catch-up done ([`Request::CatchUp`]).
+  caught_up: Vec<oneshot::Sender<()>>,
 }
 
 /// When the next page read in the background is due, and what the UI was told of them: after a
@@ -2494,6 +2501,7 @@ impl Core {
       downloads: Downloads::default(),
       export: WebExportSlot::default(),
       background: BackgroundPacing::default(),
+      caught_up: Vec::new(),
     }
   }
 
@@ -2504,6 +2512,7 @@ impl Core {
       while let Some(request) = self.deferred.pop_front() {
         self.handle(request).await;
       }
+      self.answer_caught_up();
       if self.is_closed {
         return;
       }
@@ -2957,6 +2966,10 @@ impl Core {
 
   async fn handle(&mut self, request: Request) {
     match request {
+      Request::CatchUp(reply) => {
+        self.caught_up.push(reply);
+        self.answer_caught_up();
+      },
       Request::Status(reply) => {
         if self.status == CoreStatus::NotStarted && !self.tokens.is_waiting() {
           self.open().await;
@@ -4315,6 +4328,18 @@ impl Core {
       self.has_queued_sends.set(true);
       self.is_upload_due = true;
       notify_changed();
+    }
+  }
+
+  /// Answers the [`Request::CatchUp`] requests while connected: requests that came during a
+  /// connect wait for its end, so its catch-up is done (the core's runner does the same).
+  fn answer_caught_up(&mut self) {
+    if self.caught_up.is_empty() || !self.connection.is_connected() {
+      return;
+    }
+    for caught_up in self.caught_up.drain(..) {
+      // The asker may have given up meanwhile; nothing to tell it then.
+      let _ = caught_up.send(());
     }
   }
 

@@ -224,6 +224,19 @@ pub fn core_connection(host: State<'_, CoreHost>) -> Result<CoreConnection, Comm
   Ok(host.current()?.connection_state().into())
 }
 
+/// Answers once the gateway connection is up and caught up (`history.rs` waits for it before it
+/// calls a link to an unknown conversation unavailable). Never answers while offline: the UI
+/// bounds the wait.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn core_caught_up(host: State<'_, CoreHost>) -> Result<(), CommandError> {
+  let runtime = host.current()?;
+  if runtime.caught_up().await {
+    Ok(())
+  } else {
+    Err(CommandError::from("the core has stopped".to_owned()))
+  }
+}
+
 /// The shell's recent log lines (core and calls), oldest first and redacted, for "Report a
 /// problem" (docs/bug-reports.md). Answered without the core: the log is the process's.
 #[tauri::command(rename_all = "snake_case")]
