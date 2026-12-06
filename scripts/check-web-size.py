@@ -107,7 +107,9 @@ except ImportError:  # Optional: gzip is the budget, brotli is informational.
 # the members' move into the page, the move into the worker and the mirror's reader went into the
 # `sql_store` module (+12.0 kB) a guest loads after the lobby. Before the lobby -1.4 kB: the member's
 # store probe runs in the signed-in app's module.
-DEFAULT_GUEST_BUDGET_BYTES = 7_530_000
+# Raised to 8,000,000 B on 2026-12-06: the user's rule 2026-12-06: budgets move in round
+# half-megabyte steps above the measured size; CI measured 7,521,348 B / 6,655,050 B.
+DEFAULT_GUEST_BUDGET_BYTES = 8_000_000
 # The split modules a guest loads once let into a meeting (teamcraft-ui `areas.rs`), and the
 # browser's core, which every browser page that starts a core loads (#2384).
 ENGINE_MODULE = "engine"
@@ -151,7 +153,9 @@ SPLIT_MODULE = re.compile(
 # Raised to 6,665,000 B on 2026-12-06 (store plan S7 for members, #2669), with the guest's budget
 # above: CI measured 6,655,050 B (main 75dbea4f3: 6,654,613 B), +0.4 kB, plus about 5 kB rounded up
 # to 5 kB; the signed-in app's module carries the member's store probe (+4.7 kB).
-DEFAULT_BUDGET_BYTES = 6_665_000
+# Raised to 7,000,000 B on 2026-12-06: the user's rule 2026-12-06: budgets move in round
+# half-megabyte steps above the measured size; CI measured 7,521,348 B / 6,655,050 B.
+DEFAULT_BUDGET_BYTES = 7_000_000
 # The call module's gzip -9 size, decimal megabytes: 0.86 MB with the effects' compositors (#439),
 # plus about 15 %; raised to 1.1 MB when the call problem reports (#1762) took it to 1.02 MB. The
 # segmentation is a module of its own that only loads when an effect starts.

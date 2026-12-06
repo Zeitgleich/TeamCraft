@@ -3956,8 +3956,8 @@ the chunks that load later. The limit:
 
 | Limit                                | Value        | Above it                         |
 |--------------------------------------|--------------|----------------------------------|
-| A guest in a meeting: gzip -9 total  | 7,530,000 B  | fails; warns from 95 % (7.15 MB) |
-| Signed-in first visit: gzip -9 total | 6,665,000 B  | fails; warns from 95 % (6.33 MB) |
+| A guest in a meeting: gzip -9 total  | 8,000,000 B  | fails; warns from 95 % (7.60 MB) |
+| Signed-in first visit: gzip -9 total | 7,000,000 B  | fails; warns from 95 % (6.65 MB) |
 | The call module: gzip -9             | 2,100,000 B  | fails                            |
 | Desktop page's start: uncompressed   | 11,900,000 B | fails                            |
 
@@ -3970,7 +3970,8 @@ which only a member's page asks, in its module rather than the app), the app **-
 worker 0 (the plain push code doesn't look for the mirror; `sw.js` routes). A guest's meeting
 **7,521,348 B** (main 7,519,456 B, +1.9 kB, all after the lobby), the signed-in first visit
 **6,655,050 B** (main 6,654,613 B, +0.4 kB). Both budgets went to about 5 kB above, rounded up to
-5 kB: 7,530,000 and 6,665,000 B.
+5 kB: 7,530,000 and 6,665,000 B, then, by the user's rule of the same day (budgets move in round
+half-megabyte steps above the measured size), to 8,000,000 and 7,000,000 B.
 
 On 2026-12-06 (store plan S7) a meeting guest's core moved to the encrypted SQLite store in the
 page, and a guest's visit counts the `sql_store` module, which the lobby loads after it shows. CI's
