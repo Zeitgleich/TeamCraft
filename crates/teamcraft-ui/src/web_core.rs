@@ -64,8 +64,7 @@ use teamcraft_core::push_text::{MINUTES_PLACEHOLDER, NAME_PLACEHOLDER, Notificat
 use teamcraft_core::records;
 use teamcraft_core::store::{
   DEFAULT_MESSAGE_CACHE_BYTES, LocalStore as _, OpfsStore, SqlPlace, StoreError, StoreHome, TrackedStore,
-  WebStore, browser_database_key, delete_sql_store_in_page, has_page_sql_store, has_sql_store_files,
-  store_home,
+  WebStore, browser_database_key, delete_sql_store_in_page, has_sql_store_files,
 };
 use teamcraft_core::transfers::Transfers;
 use teamcraft_core::typing::TypingAnnouncer;
@@ -1556,7 +1555,13 @@ async fn has_moved(user: UserId) -> bool {
     return false;
   }
   // The files alone, not their content: the worker of the page before may still hold them (#2397).
-  match store_home(&store_name(user)).await {
+  let home = match crate::areas::store_home(store_name(user)).await {
+    Ok(probe) => probe.await,
+    Err(error) => Err(StoreError::Database(format!(
+      "the signed-in app's module didn't load: {error}"
+    ))),
+  };
+  match home {
     Ok(home) => home == StoreHome::Worker,
     Err(error) => {
       // Nothing says it isn't there: only the worker may open it.
@@ -5313,7 +5318,12 @@ fn prefetch_sql_push(name: String) {
   wasm_bindgen_futures::spawn_local(async move {
     let is_sql = match has_sql_store_files(&name).await {
       Ok(true) => Ok(true),
-      Ok(false) => has_page_sql_store(&name).await,
+      Ok(false) => match crate::areas::has_page_sql_store(name.clone()).await {
+        Ok(probe) => probe.await,
+        Err(error) => Err(StoreError::Database(format!(
+          "the signed-in app's module didn't load: {error}"
+        ))),
+      },
       Err(error) => Err(error),
     };
     match is_sql {

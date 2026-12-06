@@ -72,7 +72,7 @@ pub async fn open_push_store(name: &str, database_key: &SymmetricKey) -> Result<
     return Ok(PushStore::Sql(copy));
   }
   #[cfg(not(feature = "web-sqlite"))]
-  if super::has_sql_store_files(name).await? || super::has_page_sql_store(name).await? {
+  if super::has_sql_store_files(name).await? || super::sql_mirror::has_page_sql_database(name).await? {
     return Err(StoreError::Database(
       "the local store moved to SQLite; this worker can't read it".into(),
     ));
