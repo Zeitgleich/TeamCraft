@@ -285,7 +285,7 @@ object MessageNotificationSpecs {
       title = title,
       text = text,
       lines = names.take(MAX_SUMMARY_LINES),
-      number = maybeBadge ?: conversations.size,
+      number = maybeBadge ?: messageCount,
       publicTitle = if (names.isEmpty()) labels.appName else title,
       publicText = text,
     )

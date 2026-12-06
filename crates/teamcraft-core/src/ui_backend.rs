@@ -1254,7 +1254,7 @@ impl<S: LocalStore> CoreChatBackend<S> {
   }
 
   /// A space's record, as stored.
-  fn space_record(&self, space: SpaceId) -> Option<SpaceResponse> {
+  pub fn space_record(&self, space: SpaceId) -> Option<SpaceResponse> {
     if let Some(memo) = self.pass_memo.borrow().as_ref() {
       return memo.spaces.get(&space).cloned();
     }

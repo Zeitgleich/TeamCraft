@@ -202,7 +202,8 @@ final class AppSettingsStores: SettingsSyncStores {
       callDirectConnections: CallDirectSetting.stored(in: defaults),
       colorTheme: ColorThemeSetting.stored(in: defaults),
       font: defaults.string(forKey: Self.fontKey) ?? Self.defaultFont,
-      favoriteOrder: FavoriteOrder.ids(defaults.string(forKey: FavoriteOrder.key) ?? "")
+      favoriteOrder: FavoriteOrder.ids(defaults.string(forKey: FavoriteOrder.key) ?? ""),
+      countsMutedConversations: defaults.bool(forKey: Self.countsMutedKey)
     )
   }
 
@@ -241,6 +242,9 @@ final class AppSettingsStores: SettingsSyncStores {
     if settings.favoriteOrder != before.favoriteOrder {
       defaults.set(FavoriteOrder.raw(settings.favoriteOrder), forKey: FavoriteOrder.key)
     }
+    if settings.countsMutedConversations != before.countsMutedConversations {
+      defaults.set(settings.countsMutedConversations, forKey: Self.countsMutedKey)
+    }
     if settings.firstNameIsMention != before.firstNameIsMention
       || settings.channelMentionsNotify != before.channelMentionsNotify
       || settings.keywords != before.keywords
@@ -254,6 +258,9 @@ final class AppSettingsStores: SettingsSyncStores {
   }
 
   static let shareTypingKey = "share_typing"
+  /// "Count muted conversations" (docs/unread-model.md §7.8): the core reads it from the account
+  /// and counts the badge by it; off when nothing is stored.
+  static let countsMutedKey = "badge_counts_muted_conversations"
 
   /// Ask before `@channel`, and before group mentions, in conversations with more than this many
   /// people (`0` never asks): the value last synced, or the record's default.

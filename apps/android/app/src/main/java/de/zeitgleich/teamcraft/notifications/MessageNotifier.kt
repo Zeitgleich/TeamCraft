@@ -377,9 +377,23 @@ class MessageNotifier(
   }
 
   /**
+   * The core's app badge (docs/unread-model.md §4.5) as the summary notification's number, which
+   * launchers show: read in the app, it follows without a push.
+   */
+  fun updateBadge(badge: Int) {
+    synchronized(lock) {
+      val shown = shown()
+      if (shown.maybeBadge == badge) return
+      update(shown.copy(maybeBadge = badge))
+      postSummary()
+    }
+  }
+
+  /**
    * Read on another device (a `dismiss` wake-up): removes the thread's or the conversation's lines
    * up to the read message; the notification goes when nothing is left.
    */
+
   fun removeRead(conversationId: String, maybeThreadId: String?, maybeUpToMessageId: String?, maybeBadge: UInt?) {
     synchronized(lock) {
       val shown = shown()

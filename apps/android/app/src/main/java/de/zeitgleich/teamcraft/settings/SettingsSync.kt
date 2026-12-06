@@ -12,6 +12,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import de.zeitgleich.teamcraft.calls.CallSoundPrefs
 import de.zeitgleich.teamcraft.core.CoreRepository
+import de.zeitgleich.teamcraft.notifications.BadgePrefs
 import de.zeitgleich.teamcraft.notifications.MentionPrefs
 import de.zeitgleich.teamcraft.ui.AnimatedImagesMode
 import de.zeitgleich.teamcraft.ui.ComposerPrefs
@@ -114,6 +115,7 @@ class SettingsSync(
       colorTheme = appearance.colorThemeValue.value,
       font = appearance.fontValue.value,
       favoriteOrder = FavoriteOrder.of(appContext).order.value,
+      countsMutedConversations = BadgePrefs.prefs(appContext).countsMutedConversations.value,
     )
   }
 
@@ -169,6 +171,9 @@ class SettingsSync(
     if (settings.colorTheme != before.colorTheme) appearance.setColorTheme(settings.colorTheme)
     if (settings.font != before.font) appearance.setFont(settings.font)
     if (settings.favoriteOrder != before.favoriteOrder) FavoriteOrder.of(appContext).set(settings.favoriteOrder)
+    if (settings.countsMutedConversations != before.countsMutedConversations) {
+      BadgePrefs.prefs(appContext).setCountsMutedConversations(settings.countsMutedConversations)
+    }
   }
 
   private companion object {

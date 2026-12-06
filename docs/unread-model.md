@@ -573,6 +573,27 @@ predicates, `AppState::with_mutes`, `shown_unread_messages`. Changed numbers: ar
 longer add to a space's rail entry; a muted conversation with a mention counts as unread in the
 lists (the one predicate), as it already did for "jump to next unread" and the Unread chip.
 
+Step 8 as built: the apps count nothing. Android's `Attention` (core package) and iOS's
+`AppModel.readAttention` read `attention_totals()` and `summaries_since(revision)`: in the foreground
+at the store's paced changes, and on Android once per handled push; never `conversations()`. The
+tab bars take the totals (`AttentionTotals` gained `everywhere`, `space_mentions`, `mentions` and
+`quiet`, the core's sums of the Activity tab and the "something new" dot); the widgets list the
+rows that are unread and read only those entries (`conversation_items(ids)`, also the Android
+conversation screen's rights); the read watchers dismiss rows whose number went. Deleted: Kotlin
+`tabBadge`/`TabBadge` sums, Swift `TabBadge`, `BadgeCount.local`, `UnreadSummary`, the watcher's
+count map, `StartCache`'s counts, the widgets' `activityConversations` over the chat list. The push
+path's badge is the core's (`TeamCraft::with_device_badge` on every push entry): the app badge plus
+the messages pushes announced that the store doesn't hold yet (`notified::pending_counts`, counted by
+the rule as if stored, `AttentionLedger::app_badge_with`), since the preview never stores a message;
+a `dismiss` drops those read elsewhere, and on Android also refreshes the read position on the
+engine when the sync doesn't run. A push the core can't count leaves the badge (`None`). The setting
+"Count muted conversations" is in both apps (`MobileSettings::counts_muted_conversations`, key
+`notifications.counts_muted_conversations`). Known gaps: the first totals read of a process is the
+snapshot's full read (step 11 slices it), also in a push-woken process; on iOS a `dismiss` can't move
+the read position in the extension, so messages the store holds stay on the badge until the app
+syncs; other `conversations()` callers (calls, share, bubbles, the Android `HomeFilter.Unread` chip)
+are not counts and stay.
+
 Order: 1 first (numbers before and after), then 2, 3a. Steps 3b–5 build on SQL columns and need
 store PR S1 (§9); the phones get them with S3 (iOS S4), the web with S6, and until then those
 platforms keep the derived counts (a short, deliberate window: §9, "Risks"). 6 and 7 can run in
@@ -580,7 +601,7 @@ parallel after 5, 8 after 7, 9–11 after 5. Steps 3b and 5 are the big ones; st
 the code (about 2,700 lines of `entry_tally.rs` and the count parts of `ui_backend.rs`).
 
 Merged: steps 1 (#2605), 2 (#2606), 3a (#2616), 3b (#2620), 4 (#2622), 5a (#2630), 5b (#2635),
-7 (#2634), S1 (#2614), S2 (#2619). Running: step 6 (#2639).
+7 (#2634), S1 (#2614), S2 (#2619). Running: steps 6 (#2639), 8 (#2641).
 
 Docs updated per step: notifications.md ("Unread and mention counts", "Where the counts show"),
 performance.md ("Clients"), robustness-audit.md, e2ee.md only if the server learns more (it does

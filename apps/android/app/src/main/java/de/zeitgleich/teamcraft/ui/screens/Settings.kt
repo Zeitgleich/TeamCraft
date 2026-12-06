@@ -297,6 +297,7 @@ private fun NotificationsPage(viewModel: MainViewModel, onDnd: () -> Unit, onDia
     row { shapes -> SettingsLinkRow(shapes, stringResource(R.string.diagnostics_title), onClick = onDiagnostics) }
   }
   NotificationContentGroup(viewModel)
+  BadgeSettingsGroup()
   MentionSettingsGroup(viewModel)
 }
 

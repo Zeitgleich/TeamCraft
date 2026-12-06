@@ -142,15 +142,13 @@ final class ChatModelTests: XCTestCase {
     XCTAssertEqual(ChatTab.meetings.opening(channel, isList: true), .chats)
   }
 
-  /// #1786: what each bar item counts.
-  func testTheBarMarksCountWhatIsAddressedToTheUser() {
-    let list = [
-      item("1", "Amy", kind: .direct, unread: 3),
-      item("2", "general", space: "Team A", unread: 5),
-      item("3", "release", space: "Team A", unread: 1, mentions: 2),
-    ]
-    func mark(_ tab: ChatTab, isList: Bool = false) -> [Int] {
-      let result = tab.mark(list, isList: isList, joinRequests: 1)
+  /// #1786: what each bar item shows of the core's totals (docs/unread-model.md §4.5).
+  func testTheBarMarksShowTheCoreTotals() {
+    // A DM with 3 unread, a channel with 5 plain unread, one with 2 mentions.
+    let totals = AttentionTotals(
+      revision: 1, appBadge: 5, chats: 3, everywhere: 5, spaceMentions: 2, mentions: 2, quiet: 5, spaces: [])
+    func mark(_ tab: ChatTab, isList: Bool = false, totals maybeTotals: AttentionTotals? = totals) -> [Int] {
+      let result = tab.mark(maybeTotals, isList: isList, joinRequests: 1)
       return [result.count, result.hasNew ? 1 : 0]
     }
     XCTAssertEqual(mark(.chats), [3, 0])
@@ -158,7 +156,10 @@ final class ChatModelTests: XCTestCase {
     XCTAssertEqual(mark(.meetings), [0, 0])
     XCTAssertEqual(mark(.calendar), [0, 0])
     XCTAssertEqual(mark(.activity), [3, 0])
-    XCTAssertEqual(mark(.chats, isList: true), [3, 1])
+    XCTAssertEqual(mark(.chats, isList: true), [5, 1])
+    // Before the first read only the requests count.
+    XCTAssertEqual(mark(.chats, totals: nil), [0, 0])
+    XCTAssertEqual(mark(.activity, totals: nil), [1, 0])
   }
 
   /// #1488: Home has the DMs with something new, then the favorites, then each space; the DMs tab
@@ -411,14 +412,6 @@ final class ChatModelTests: XCTestCase {
     XCTAssertTrue(channelSections([]).isEmpty)
     XCTAssertTrue(directSections([]).isEmpty)
     XCTAssertTrue(channelSections([item("1", "Sam", kind: .group)]).isEmpty)
-  }
-
-  func testTabBadgeSkipsMutedUnreadButCountsMentions() {
-    let badge = TabBadge([
-      item("1", "Sam", kind: .direct, unread: 2),
-      item("2", "Kim", kind: .direct, unread: 5, mentions: 1, muted: true),
-    ])
-    XCTAssertEqual(badge, TabBadge(mentions: 1, unread: 2))
   }
 
   func testPollActionsSerializeToTheCoreSchema() throws {

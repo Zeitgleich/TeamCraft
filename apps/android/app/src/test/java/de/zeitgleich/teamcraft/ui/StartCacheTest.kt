@@ -39,6 +39,13 @@ class StartCacheTest {
   }
 
   @Test
+  fun countsAreNotKept() {
+    // The core's numbers come with its first read; a kept copy would show what was read since.
+    val counted = CHANNEL.copy(unreadCount = 3u, mentionCount = 1u)
+    assertEquals(CHANNEL, CachedConversation.of(counted).item())
+  }
+
+  @Test
   fun everyPreviewShapeSurvives() {
     val entries = listOf(
       ChatPreview(PreviewSender.None, PreviewContent.Event, 1L),
@@ -57,8 +64,8 @@ class StartCacheTest {
       kind = ConversationKind.PRIVATE,
       name = "general",
       topic = "",
-      unreadCount = 3u,
-      mentionCount = 1u,
+      unreadCount = 0u,
+      mentionCount = 0u,
       isFavorite = true,
       isMuted = false,
       canPost = true,

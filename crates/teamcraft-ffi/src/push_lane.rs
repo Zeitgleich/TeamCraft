@@ -22,7 +22,7 @@ use teamcraft_core::notified;
 use teamcraft_core::notify_rules::stored_mention_rule;
 use teamcraft_core::push_guard;
 use teamcraft_core::push_preview::{PushPreview, is_read, push_preview};
-use teamcraft_proto::PushWakeUp;
+use teamcraft_proto::{PushKind, PushWakeUp};
 use tokio::sync::mpsc;
 
 use crate::engine::{
@@ -363,6 +363,10 @@ pub(crate) fn record_push(
   if let Err(error) = notified::remember(store, preview) {
     tracing::debug!(%error, "notified message not kept");
   }
+  // docs/unread-model.md §4.6: what was read elsewhere leaves the badge.
+  if let Err(error) = notified::note_read_elsewhere(store, &preview.wake_up) {
+    tracing::debug!(%error, "read elsewhere not noted");
+  }
   Ok(is_duplicate)
 }
 
@@ -455,9 +459,16 @@ impl PushEnginePart {
     if is_sync_running || opening == PushOpening::StoreOnly {
       return None;
     }
+    // A conversation read elsewhere: its read position moves the device's count, so the badge set
+    // from it drops too (docs/unread-model.md §4.6). Not a thread's: its counts are the server's.
+    let is_read_elsewhere = opening == PushOpening::Received
+      && preview.wake_up.kind == PushKind::Dismiss
+      && preview.wake_up.maybe_call_id.is_none()
+      && preview.wake_up.maybe_thread_id.is_none()
+      && !access.is_missing();
     let part = Self {
       catches_up: PushReader::App.catches_up(preview.needs_catch_up(), true) && !access.is_missing(),
-      refreshes_read_position: opening.refreshes_read_position(PushReader::App, true),
+      refreshes_read_position: opening.refreshes_read_position(PushReader::App, true) || is_read_elsewhere,
     };
     (part.catches_up || part.refreshes_read_position).then_some(part)
   }

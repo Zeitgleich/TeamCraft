@@ -2,8 +2,10 @@ import Foundation
 import WidgetKit
 
 /// Keeps the home screen widget (issue #2076) up to date from the store's own changes: the live sync
-/// while the app is open, a background sync push, reading a conversation, a changed setting. No
-/// timer: when nothing changes, nothing runs. Without a widget on the home screen it does nothing.
+/// while the app is open, a background sync push, reading a conversation, a changed setting. Its rows
+/// are the core's unread rows (docs/unread-model.md §4.5), read for what changed, never a pass over
+/// the chat list. No timer: when nothing changes, nothing runs. Without a widget on the home screen
+/// it does nothing.
 ///
 /// A message notification the extension shows doesn't move it: the extension only reads a copy in
 /// memory (docs/e2ee.md §7.2), so the store learns of the message when the app syncs next.
@@ -71,25 +73,27 @@ final class HomeWidgetUpdater {
       isAppLockOn: false, isPreviewWanted: isPreviewWanted)
   }
 
-  /// The unread conversations in the Activity order (mentions, then the newest message), named as
-  /// the list names them. With `isReadingNewest` the newest messages are read for the order and the
-  /// preview line; `HomeWidget.snapshot` keeps the line only where previews may show.
+  /// The core's unread conversations in the Activity order (mentions, then the newest message),
+  /// named as the list names them; only their entries are read. With `isReadingNewest` the newest
+  /// messages are read for the order and the preview line; `HomeWidget.snapshot` keeps the line only
+  /// where previews may show.
   private func rows(_ model: AppModel, myId: String, isReadingNewest: Bool) async -> [WidgetRow] {
-    let unread = activityConversations(await model.conversations())
+    await model.readAttention()
+    let rows = model.attentionRows
+    let ids = rows.values.filter(\.isUnread).map(\.conversationId)
+    let items = ids.isEmpty ? [] : ((try? await model.core().conversationItems(ids: ids)) ?? [])
+    let unread = unreadOrder(items)
+    func row(_ conversation: ConversationItem, maybePreview: String?) -> WidgetRow {
+      WidgetRow(
+        conversationId: conversation.id, name: conversation.listName,
+        countLabel: rows[conversation.id]?.maybeBadge?.label ?? "", maybePreview: maybePreview)
+    }
     guard isReadingNewest, !unread.isEmpty else { return unread.map { row($0, maybePreview: nil) } }
     let wanted = Array(unread.prefix(HomeWidget.maxRows))
     let previews = await model.chatPreviews(wanted, myId: myId)
-    let ordered = activityConversations(wanted, lastActivity: previews.mapValues(\.sentDate))
+    let ordered = unreadOrder(wanted, lastActivity: previews.mapValues(\.sentDate))
     return ordered.map { row($0, maybePreview: previews[$0.id].flatMap(Self.previewLine)) }
       + unread.dropFirst(HomeWidget.maxRows).map { row($0, maybePreview: nil) }
-  }
-
-  private func row(_ conversation: ConversationItem, maybePreview: String?) -> WidgetRow {
-    let badge = rowBadge(
-      unreadCount: conversation.unreadCount, mentionCount: conversation.mentionCount, isMuted: conversation.isMuted)
-    return WidgetRow(
-      conversationId: conversation.id, name: conversation.listName, countLabel: badge?.label ?? "",
-      maybePreview: maybePreview)
   }
 
   /// The chat list's second line; events, deleted and unreadable messages show none here.

@@ -417,7 +417,7 @@ private fun ReadyNavigation(
       }
       BackHandler(enabled = mainTab == ChatTab.Calendar) { mainTab = ChatTab.Home }
       if (mainTab == ChatTab.Calendar) {
-        val chatList by viewModel.chatList.collectAsState()
+        val attentionTotals by viewModel.attentionTotals.collectAsState()
         val layout by remember { AppearancePrefs.prefs(context).chatListLayout }.collectAsState()
         CalendarScreen(
           viewModel = viewModel,
@@ -425,7 +425,7 @@ private fun ReadyNavigation(
             FloatingTabBar(
               selected = ChatTab.Calendar,
               isList = layout == ChatListLayout.List,
-              conversations = chatList.maybeConversations.orEmpty(),
+              totals = attentionTotals,
               joinRequestCount = 0,
               onSelect = { mainTab = it },
               modifier = modifier,
