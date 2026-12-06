@@ -3789,6 +3789,48 @@ with the CPU slowed down like the catch-up, and checks that no task of it holds 
 second. The structural answer is the core in a worker (#2363), which
 takes all of this off the page.
 
+### The member's store in the browser: SQLite in the worker, and the page path (store plan S6)
+
+Since S6 a member's core in its dedicated worker runs on the encrypted SQLite store (OPFS `sahpool`,
+docs/unread-model.md §9). Measured on main with the unread summary of #2630, the web-sized large
+workspace (300 conversations, 30,000 messages), release builds, medians of 3, AMD Ryzen 9 5900X,
+Linux; headless Chromium 156 (`dev/wasm-test`) and Firefox 160 (`bench_web_stores`,
+`tests/web_sqlite.rs`):
+
+| Step, milliseconds, Chromium / Firefox     | SQLite, worker | Record log, worker | Sealed IndexedDB, page |
+|--------------------------------------------|----------------|--------------------|------------------------|
+| App start, reopen (open, chat list, 50)    | 14 / 45        | 47 / 81            | 419 / 237              |
+| Chat list (whole list pass)                | 10 / 43        | 32 / 64            | 33 / 45                |
+| Whole conversation (9,000 rows)            | 25 / 41        | 86 / 227           | 76 / 105               |
+| Write 1,000 messages, groups of 50, stored | 109 / 107      | 79 / 58            | 97 / 103               |
+| Store size                                 | 15.9 MiB       | 41.5 MiB           | 31.4 MiB               |
+
+Writes are the one step behind the record log. `bench_sql_write_cost` splits them (1,000 messages
+committed, Firefox / Chromium): the SQL work alone in memory 19 / 16 ms, with the cipher in memory
+44 / 34 ms, on OPFS 115 / 115 ms. So most of it is `sahpool` writing each frame of the log through
+the sync access handle, a frame header and a page per call, where the record log writes whole
+groups. 16 KiB pages (half the frames) didn't help (109 / 178 ms). Batching the frames of a commit
+in the VFS (upstream or a vendored copy) is the follow-up; per message it is about 0.1 ms.
+
+The move from the sealed records on the first start (`bench_move_large_workspace`, 30,000 messages):
+from the record log 1.4 / 1.8 s, from IndexedDB 3.2 / 1.8 s.
+
+**Page members.** Members whose core runs in the page stay on the sealed IndexedDB store until S7's
+durable flush. The page path (`relaxed-idb`: the whole database read from IndexedDB at open, held in
+memory) against it, opened in a page that never had the database (`bench_page_members`,
+`tests/web_sqlite_page.rs`, a raw copy of the database opened):
+
+| Member's store, Chromium / Firefox | Open from IndexedDB | Held in memory |
+|------------------------------------|---------------------|----------------|
+| Page path, 30,000 messages         | 103 / 44 ms         | 15.9 MiB       |
+| Sealed IndexedDB, 30,000 messages  | 404 / 188 ms        | 31.4 MiB       |
+| Page path, 100,000 messages        | 304 / 133 ms        | 52.6 MiB       |
+| Sealed IndexedDB, 100,000 messages | 1,086 / 610 ms      | 84.9 MiB       |
+
+A 100,000-message store opens well under the 1.5 s reload budget on the page path and holds less
+than the sealed store does, so page members can follow on it once the flush exists, without waiting
+for the worker to become the default (#2407).
+
 ### Web bundle size
 
 Two budgets, both on the **compressed** wasm (issue #910's follow-up, 2026-10-31). The strict one
