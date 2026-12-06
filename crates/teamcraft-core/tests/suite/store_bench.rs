@@ -29,6 +29,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use teamcraft_core::chat_list_pass::SliceLimit;
+use teamcraft_core::clock::SystemClock;
 use teamcraft_core::count_hint::{CountBasis, ServerHint};
 use teamcraft_core::records::put_json;
 use teamcraft_core::row_flags::UnreadRules;
@@ -36,7 +38,8 @@ use teamcraft_core::store::{
   FeedSide, LocalStore, MessageEdge, MessageFilter, MessageOrder, SealedSqliteStore, SqlCipherStore,
   StoreChanges, StoreError, Table, decoded_rows, write_group,
 };
-use teamcraft_core::ui_snapshot::SnapshotCache;
+use teamcraft_core::ui_backend::CoreChatBackend;
+use teamcraft_core::ui_snapshot::{SnapshotCache, SnapshotRead};
 use teamcraft_proto::{ConversationId, Id, MessageId, Snowflake};
 
 use crate::common::large_workspace::{FixtureStore, LargeWorkspace, Shape};
@@ -127,6 +130,32 @@ async fn bench<S: FixtureStore>(name: &str) {
     assert!(!snapshot.conversations.is_empty());
     started.elapsed()
   });
+
+  // The slices end by time: the backend runs on the system's clock, as in the apps. On a desktop the
+  // apps' 40 ms slice holds about all of it, so the web's half frame shows how it divides.
+  for (label, slice_ms) in [
+    ("snapshot: longest slice of 40 ms (apps)", 40),
+    ("snapshot: longest slice of 8 ms (web)", 8),
+  ] {
+    report.both(label, runs, || {
+      let store = workspace.open();
+      let backend = CoreChatBackend::new(store.clone(), workspace.me, Box::new(SystemClock));
+      let mut cache = SnapshotCache::new(1);
+      let limit = SliceLimit {
+        max_ms: slice_ms,
+        max_entries: usize::MAX,
+      };
+      let mut longest = Duration::ZERO;
+      loop {
+        let started = Instant::now();
+        let read = cache.advance(&backend, StoreChanges::default(), None, limit);
+        longest = longest.max(started.elapsed());
+        if read == SnapshotRead::Ready {
+          return longest;
+        }
+      }
+    });
+  }
 
   report.both("UI feed_tail, newest 50", runs, || {
     let store = workspace.open();

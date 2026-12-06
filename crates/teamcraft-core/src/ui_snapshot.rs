@@ -663,11 +663,10 @@ impl Parts {
 }
 
 /// A read of every conversation's entry, a slice at a time ([`SnapshotCache::advance`]): when it
-/// begins, what every entry shares (the spaces, the conversations' records, their order, the
-/// server's counts); then the entries in the order they are listed, a conversation a view opens
-/// ahead of the rest ([`Self::read_first`]); then the people. Each entry reads its stored summary
-/// ([`CoreChatBackend::entry_counts`], docs/unread-model.md §4.3) and the people it names, not
-/// the whole users table.
+/// begins, what every entry shares (the spaces, the conversations' and people's records, their
+/// order, the server's counts); then the entries in the order they are listed, a conversation a
+/// view opens ahead of the rest ([`Self::read_first`]); then the people's views. Each entry reads
+/// its stored summary ([`CoreChatBackend::entry_counts`], docs/unread-model.md §4.3).
 struct FullRead {
   shared: Shared,
   spaces: Vec<Space>,
@@ -680,8 +679,8 @@ struct FullRead {
   /// The server's counts of every conversation, read once when the read begins (a conversation's
   /// hint changed meanwhile reaches the cache as a change of it).
   maybe_hints: Option<std::rc::Rc<crate::count_hint::KnownHints>>,
-  /// Every person (the list of people, pickers, mentions) still to view, read in one go once the
-  /// entries are (`None` until then); each view reads the person's presence and status.
+  /// Every person (the list of people, pickers, mentions) still to view once the entries are read
+  /// (`None` until then); each view reads the person's presence and status.
   maybe_people: Option<VecDeque<UserSummary>>,
   people: BTreeMap<UserId, User>,
   /// Conversations whose messages were written before the read began: it shows their entries, and
@@ -696,7 +695,9 @@ struct FullRead {
 impl FullRead {
   fn begin<S: LocalStore>(backend: &CoreChatBackend<S>, feeds_before: BTreeSet<ConversationId>) -> Self {
     let _step = crate::timing::step("snapshot_read_begin");
-    let shared = Shared::read(backend, BTreeMap::new()).with_me(backend);
+    // Every person's record, one read of their table: the entries name them (DMs, mentions); the
+    // people's views (presence, status) follow a slice at a time once the entries are read.
+    let shared = Shared::read(backend, backend.summaries());
     let spaces = backend.spaces();
     let responses = backend.conversations_raw();
     let order = order_of(&spaces, &responses);
@@ -767,10 +768,9 @@ impl FullRead {
         if built > 0 && limit != SliceLimit::WHOLE {
           return true;
         }
-        // Every person's record: one read of their table.
         self
           .maybe_people
-          .insert(backend.summaries().into_values().collect())
+          .insert(self.shared.users.values().cloned().collect())
       },
     };
     while let Some(summary) = people.pop_front() {
@@ -815,12 +815,11 @@ impl FullRead {
     true
   }
 
-  /// Reads `response`'s entry, with the people it names.
+  /// Reads `response`'s entry.
   fn read_entry<S: LocalStore>(&mut self, backend: &CoreChatBackend<S>, response: &ConversationResponse) {
     if let Some(end) = backend.mute_end(response) {
       self.mute_ends.insert(response.id, end);
     }
-    backend.add_people_of(response, &mut self.shared.users);
     let part = backend.with_count_hints(self.maybe_hints.clone(), || {
       part_of(backend, response, &self.shared)
     });

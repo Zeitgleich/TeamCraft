@@ -2270,6 +2270,31 @@ mod tests {
       files.finish();
     }
 
+    /// docs/unread-model.md §5 step 11: the snapshot's first read of every entry hands the main
+    /// read thread back between its slices, so a read queued behind it (the chat list, a
+    /// conversation a notification opened) runs before the snapshot is done.
+    #[tokio::test]
+    async fn a_read_runs_between_the_snapshot_s_slices() {
+      let files = FileLanes::open();
+      files
+        .queue
+        .know_account(parse_id("7").unwrap(), "fingerprint".into());
+      let snapshot = files.queue.read_sliced(|reads| reads.snapshot_json());
+      let between = files.queue.read(|reads| {
+        let account = reads.account_mut()?;
+        Ok(account.snapshots.is_reading())
+      });
+
+      let (snapshot, was_reading) = tokio::join!(snapshot, between);
+
+      assert!(snapshot.is_ok());
+      assert!(
+        was_reading.unwrap(),
+        "the read ran while the snapshot was under way"
+      );
+      files.finish();
+    }
+
     /// Issue #2391: the join request notifications this device remembers change on the actions'
     /// thread, not the read thread the app asks on; the next call finds nothing new.
     #[cfg(debug_assertions)]

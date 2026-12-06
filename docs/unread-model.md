@@ -641,6 +641,30 @@ receipt keep their own deduplication). The push gateway's contract is unchanged:
 travelled inside the sealed wake-up. Pushes for quiet rows stay as they were: the server can't tell
 them either, and the device decides what to show.
 
+Step 11 as built: `SnapshotCache` keeps its read of every entry (the first read of a process, and
+after everything changed) as a `FullRead` that goes on over calls, and `SnapshotCache::advance`
+reads one slice of it: the first slice what every entry shares (the spaces, the conversations'
+records, their order, the server's counts), then the entries in the order the lists show them, at
+most 40 ms or a slice's count at a time (`chat_list_pass::SliceLimit`, as the chat list), then the
+people: their table in one read, their views (presence, status) a slice at a time. Each entry reads
+its summary and the people it names (a DM's), no longer the whole users table. A conversation a
+view opens (the catch-up's focus: a deep link, a notification, an open chat) is read in the next
+slice, ahead of the rest. The apps' `snapshot`, `attention_totals`, `summaries_since` and the push
+badge are sliced reads on the main read lane (`Reads::snapshot_slice`): the reads queued meanwhile
+run between two slices. The web's `changes_since_sliced` hands the page back between them; the
+desktop's core thread and the tests read in one go, through the same slices. What the store writes
+between two slices is taken by the next one: an entry read before its write is read again once the
+read is done, and the feeds written before it began are noted for the readers. A change of everything
+during a read doesn't begin it again: the read ends, the host answers from it, and the next ask reads
+again, so changes that keep coming can't hold an answer back. A restart begins the read again;
+nothing of it is kept. The apps' `former_users` come from the snapshot's people instead of a second
+read of the users table per call. Deleted: the unsliced `Parts::read`, the web's own loop over the
+entries. Left as they are: the counting rule every entry shares with the chat list
+(`CoreChatBackend::entry_counts`: the summary, or one range count from the counting rows' index
+under a mark, for rows after the server's hint, or while the row-flags job hasn't decided the
+summary), and the sealed store's count ahead and kept tallies in the read's slices, behind the one
+switch `LocalStore::keeps_summary`, until **S8 deletes them**.
+
 Order: 1 first (numbers before and after), then 2, 3a. Steps 3b–5 build on SQL columns and need
 store PR S1 (§9); the phones get them with S3 (iOS S4), the web with S6, and until then those
 platforms keep the derived counts (a short, deliberate window: §9, "Risks"). 6 and 7 can run in

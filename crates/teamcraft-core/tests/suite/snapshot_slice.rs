@@ -65,7 +65,9 @@ async fn a_write_between_two_slices_shows_in_the_answer() {
     // Once the longest's entry is read: a sync writes a new message into it.
     if !is_written && cache.is_reading() && !cache.is_entry_pending(longest) {
       // The next row after the seeded ones is the user's own; the one after it the peer's.
-      let row = fixture.workspace.later_row(0, fixture.workspace.shape.rows_of(0) + 1);
+      let row = fixture
+        .workspace
+        .later_row(0, fixture.workspace.shape.rows_of(0) + 1);
       write_group(fixture.store.as_ref(), || fixture.store.upsert_message(&row)).unwrap();
       is_written = true;
     }

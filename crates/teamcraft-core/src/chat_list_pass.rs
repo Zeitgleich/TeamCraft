@@ -202,11 +202,7 @@ impl<S: LocalStore> CoreChatBackend<S> {
 
   /// Reads the people a direct message's entry names (participants and members) that `users`
   /// doesn't hold yet. A channel's entry names nobody.
-  pub(crate) fn add_people_of(
-    &self,
-    response: &ConversationResponse,
-    users: &mut BTreeMap<UserId, UserSummary>,
-  ) {
+  fn add_people_of(&self, response: &ConversationResponse, users: &mut BTreeMap<UserId, UserSummary>) {
     if !is_direct(response) {
       return;
     }
