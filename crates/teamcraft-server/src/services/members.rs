@@ -367,19 +367,23 @@ pub async fn set_read_position(
   {
     return Err(ApiError::InvalidRequest("unknown message".into()));
   }
-  state
+  let has_moved = state
     .database
     .set_read_position(id, caller.user.id, request.message_id)
     .await?;
-  // Other devices of the same user update their unread markers.
-  state.hub.publish(
-    [caller.user.id],
-    &GatewayEvent::ConversationUpdate { conversation_id: id },
-  );
-  // The position is stored; a failed count must not fail the request (nor skip the push dismissal
-  // and the read receipt below). The devices' next resync repairs the badge.
-  if let Err(error) = threads::publish_unread(state, caller.user.id, id).await {
-    warn!(conversation_id = %id, %error, "could not send the new unread counts");
+  // A position at or behind the stored one (a retry, another device read further, a lagging
+  // client) changes no count: the devices are told only when it moved (unread-model.md step 10).
+  if has_moved {
+    // Other devices of the same user update their unread markers.
+    state.hub.publish(
+      [caller.user.id],
+      &GatewayEvent::ConversationUpdate { conversation_id: id },
+    );
+    // The position is stored; a failed count must not fail the request (nor skip the push dismissal
+    // and the read receipt below). The devices' next resync repairs the counts.
+    if let Err(error) = threads::publish_unread(state, caller.user.id, id).await {
+      warn!(conversation_id = %id, %error, "could not send the new unread counts");
+    }
   }
   // Phones that show a notification for what was just read remove it.
   tokio::spawn(crate::push::routing::dismiss_read(

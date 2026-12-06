@@ -30,6 +30,8 @@ pub struct NewMessage<'a> {
   pub maybe_thread_id: Option<ThreadId>,
   pub mentioned_user_ids: &'a [UserId],
   pub is_urgent: bool,
+  /// The row withdraws an earlier message (`deletes`): a control row the unread counts leave out.
+  pub is_withdrawal: bool,
   pub content_key_id: &'a [u8],
   pub ciphertext: &'a [u8],
 }
@@ -222,8 +224,8 @@ pub(crate) async fn store_message_in(
   }
   sqlx::query!(
     r#"INSERT INTO messages (id, conversation_id, thread_id, sender_device_id, sender_user_id, content_key_id,
-                             mentioned_user_ids, ciphertext, client_message_id, is_urgent)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)"#,
+                             mentioned_user_ids, ciphertext, client_message_id, is_urgent, is_withdrawal)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)"#,
     to_db(new.id),
     to_db(new.conversation_id),
     new.maybe_thread_id.map(to_db),
@@ -234,6 +236,7 @@ pub(crate) async fn store_message_in(
     new.ciphertext,
     new.client_message_id.as_bytes().as_slice(),
     new.is_urgent,
+    new.is_withdrawal,
   )
   .execute(&mut **tx)
   .await?;

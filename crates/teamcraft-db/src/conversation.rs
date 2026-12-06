@@ -639,23 +639,24 @@ impl Database {
     Ok(count)
   }
 
-  /// Moves the read position forward (never back).
+  /// Moves the read position forward to `message` (never back). `false` when it already was there
+  /// or further, or the user is no member: nothing changed, so nobody needs to be told.
   pub async fn set_read_position(
     &self,
     conversation: ConversationId,
     user: UserId,
     message: MessageId,
-  ) -> Result<(), DbError> {
-    sqlx::query!(
-      r#"UPDATE memberships SET last_read_message_id = GREATEST(COALESCE(last_read_message_id, 0), $3)
-         WHERE conversation_id = $1 AND user_id = $2"#,
+  ) -> Result<bool, DbError> {
+    let result = sqlx::query!(
+      r#"UPDATE memberships SET last_read_message_id = $3
+         WHERE conversation_id = $1 AND user_id = $2 AND COALESCE(last_read_message_id, 0) < $3"#,
       to_db(conversation),
       to_db(user),
       to_db(message),
     )
     .execute(self.pool())
     .await?;
-    Ok(())
+    Ok(result.rows_affected() == 1)
   }
 
   /// Moves the member's delivered position forward to `message` (never back). `false` when it

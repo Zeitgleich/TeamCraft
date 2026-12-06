@@ -1163,7 +1163,8 @@ none of the user's devices processed (or that only a device not updated yet know
 messages too, so nobody can change or delete someone else's message. A delete also names the withdrawn
 message to the server (`deletes`, its client message ID), which then removes that message's ciphertext,
 or keeps it marked and hidden while a legal hold keeps the conversation (data-export.md §4.2); only the
-sender's own message counts. A device that left a conversation
+sender's own message counts. The server keeps that the row was such a withdrawal (`is_withdrawal`),
+which it learned from the request, so its unread counts leave it out (docs/unread-model.md §4.6). A device that left a conversation
 (removed, or its user removed) can't add messages dated after it left and before it was added
 back, if it was (five minutes of slack for clocks). Messages from before signatures existed are refused unless the client setting
 `accept_unsigned_messages` allows them.
@@ -7010,8 +7011,9 @@ Details:
   - *Urgent breaks DND* (opt-in): with the option on, an urgent message reaches the user during DND, by
     default only in DMs and group DMs (`urgent_scope: direct`), so not everybody in a big channel can
     wake them; `everywhere` widens it. People on the allow list break through anyway.
-- A forged `dismiss` (the server knows the push key) can only remove notifications and set the badge;
-  it never shows anything.
+- A forged `dismiss` (the server knows the push key) can only remove notifications; it never shows
+  anything. The icon badge is the device's own count (docs/unread-model.md §4.6), so no wake-up can
+  set it.
 - The push key is chosen when the device first registers with a push service and kept while it
   stays with that service: the apps register their token again on every start and whenever the
   service hands it out again (a UnifiedPush distributor re-sends its endpoint after reconnecting),
@@ -7024,7 +7026,7 @@ Details:
   `scheduled_seal` (above), `sync` (catch up in the background, silent, names nothing; above) and `test`
   (diagnostics), and `meeting_reminder` and `meeting_start` (a planned meeting's time, docs/meetings.md
   "Starting"; alerts like a message, and a gateway is told `message`). Besides conversation, message,
-  sender, thread, call and meeting IDs the sealed wake-up carries the badge count, the send time,
+  sender, thread, call and meeting IDs the sealed wake-up carries the send time,
   a meeting's start and, when it fits, the message's own end-to-end encrypted ciphertext (§7.3); all of
   it is inside the ciphertext. What push services
   and a gateway additionally learn is the push type and priority: that a push was a silent withdrawal

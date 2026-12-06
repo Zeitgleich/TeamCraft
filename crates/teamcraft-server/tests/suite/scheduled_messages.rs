@@ -321,6 +321,7 @@ mod racing {
           maybe_thread_id: None,
           mentioned_user_ids: &[],
           is_urgent: false,
+          is_withdrawal: false,
           content_key_id: &claimed[0].content_key_id,
           ciphertext: &claimed[0].ciphertext,
         },
