@@ -98,6 +98,7 @@ impl BrowserSession {
     let handler = tokio::spawn(async move { while handler.next().await.is_some() {} });
     let page = browser.new_page("about:blank").await.expect("opening a page");
     let_workers_start(&page).await;
+    throttle_cpu(&page).await;
     Some(Self {
       browser,
       page,
@@ -134,6 +135,7 @@ impl BrowserSession {
   pub async fn new_page(&self, url: &str) -> Page {
     let page = self.browser.new_page(url).await.expect("opening a page");
     let_workers_start(&page).await;
+    throttle_cpu(&page).await;
     prefer_mouse(&page).await;
     page
   }
@@ -149,6 +151,77 @@ impl BrowserSession {
     let _ = self.browser.wait().await;
     self.handler.abort();
     let _ = std::fs::remove_dir_all(&self.profile);
+  }
+}
+
+/// What a page wrote to its console, kept for the report of a failing test: printed when the test
+/// panics (the guard is dropped while unwinding), dropped silently otherwise. The tab hand-over
+/// tests (#2649) race between two pages, and what each tab logged is the only trace of the order.
+pub struct ConsoleReport {
+  label: String,
+  lines: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl ConsoleReport {
+  /// Starts collecting the console of `page`, named `label` in the report.
+  pub async fn attach(page: &Page, label: &str) -> Self {
+    use chromiumoxide::cdp::js_protocol::runtime::{EventConsoleApiCalled, EventExceptionThrown};
+
+    let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let mut calls = page
+      .event_listener::<EventConsoleApiCalled>()
+      .await
+      .expect("listening to the console");
+    let mut exceptions = page
+      .event_listener::<EventExceptionThrown>()
+      .await
+      .expect("listening to page errors");
+    let sink = lines.clone();
+    tokio::spawn(async move {
+      while let Some(event) = calls.next().await {
+        let text: Vec<String> = event
+          .args
+          .iter()
+          .map(|arg| {
+            arg.value.as_ref().map_or_else(
+              || arg.description.clone().unwrap_or_default(),
+              |value| value.to_string(),
+            )
+          })
+          .collect();
+        sink.lock().unwrap().push(format!(
+          "{:.0} {:?}: {}",
+          *event.timestamp.inner(),
+          event.r#type,
+          text.join(" ")
+        ));
+      }
+    });
+    let sink = lines.clone();
+    tokio::spawn(async move {
+      while let Some(event) = exceptions.next().await {
+        sink.lock().unwrap().push(format!(
+          "{:.0} exception: {}",
+          *event.timestamp.inner(),
+          event.exception_details.text
+        ));
+      }
+    });
+    Self {
+      label: label.to_owned(),
+      lines,
+    }
+  }
+}
+
+impl Drop for ConsoleReport {
+  fn drop(&mut self) {
+    if !std::thread::panicking() {
+      return;
+    }
+    for line in self.lines.lock().unwrap().iter() {
+      eprintln!("console of {}: {line}", self.label);
+    }
   }
 }
 
@@ -258,6 +331,23 @@ async fn let_workers_start(page: &Page) {
     .execute(params)
     .await
     .expect("letting the page's workers start");
+}
+
+/// `E2E_CPU_THROTTLE=<rate>` (e.g. 4) slows every page's main thread down by that factor, as a
+/// loaded CI runner does: races between tabs show up in a few runs instead of a few nights.
+async fn throttle_cpu(page: &Page) {
+  use chromiumoxide::cdp::browser_protocol::emulation::SetCpuThrottlingRateParams;
+  let Some(rate) = std::env::var("E2E_CPU_THROTTLE")
+    .ok()
+    .and_then(|value| value.parse::<f64>().ok())
+    .filter(|rate| *rate > 1.0)
+  else {
+    return;
+  };
+  page
+    .execute(SetCpuThrottlingRateParams::new(rate))
+    .await
+    .expect("throttling the page's CPU");
 }
 
 /// A headless browser has no mouse and, on a machine with a touch screen, reports a coarse primary
