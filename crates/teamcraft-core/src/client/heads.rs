@@ -41,6 +41,13 @@ const SEEN_HEADS_KEY: &str = "seen_heads";
 /// whole workspace's heads.
 const LIVE_HEAD_PREFIX: &str = "live_head/";
 
+/// The conversations the last full sync left followed, as stored (`count_hint::fill_once`, the
+/// upgrade of a store from before the count hints).
+pub(crate) fn stored_followed(store: &impl LocalStore) -> Result<BTreeSet<ConversationId>, CoreError> {
+  let seen: SeenHeads = records::get_json(store, Table::SyncState, SEEN_HEADS_KEY)?.unwrap_or_default();
+  Ok(seen.followed)
+}
+
 /// The heads of the sync in progress and what this device caught up to before.
 #[derive(Debug, Default)]
 pub(super) struct HeadsInSync {
@@ -109,6 +116,9 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     self.maybe_heads = None;
     // What the sync reads decides what is followed after it; meanwhile events move no head.
     self.live_heads = LiveHeads::Paused;
+    // Until it ends, no conversation's own count is taken for complete: this device may have
+    // missed events (docs/unread-model.md §4.6).
+    crate::count_hint::begin_sync(&self.store)?;
     let response = match read {
       Ok(response) => response,
       Err(error) if error.is_transient() || error.is_sign_in_required() => return Err(error.into()),
@@ -145,6 +155,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   /// the upkeep) note nothing, their heads weren't read before them.
   pub(super) fn finish_heads(&mut self) -> Result<(), CoreError> {
     let Some(mut heads) = self.maybe_heads.take() else {
+      // No heads (an older server): nothing is known to be caught up, so the mark of the sync
+      // stays and the server's counts stand (docs/unread-model.md §4.6).
       return Ok(());
     };
     let fresh_spaces = &heads.fresh_spaces;
@@ -163,6 +175,11 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       .collect();
     heads.seen.followed = following.keys().copied().collect();
     records::put_json(&self.store, Table::SyncState, SEEN_HEADS_KEY, &heads.seen)?;
+    crate::count_hint::finish_sync(
+      &self.store,
+      heads.seen.conversations.keys().copied(),
+      &heads.seen.followed,
+    )?;
     // The heads just kept include what the events moved; a record left by a crash in between is
     // merged again next time, and the newer head wins.
     for (key, _) in self.store.list_prefix(Table::SyncState, LIVE_HEAD_PREFIX)? {
@@ -206,6 +223,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     }
     // The record of the followed set still names it until the next full sync, which then finds no
     // local history or group and reads the conversation anyway.
+    crate::count_hint::stop_following(&self.store, conversation)?;
     self
       .store
       .delete(Table::SyncState, &live_head_key(conversation))?;

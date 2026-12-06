@@ -39,7 +39,6 @@ pub struct ConversationReads {
 
 impl<S: LocalStore> CoreChatBackend<S> {
   pub(crate) fn ui_activity(&self) -> ActivityFeed {
-    let unread = self.read(read_state::unread(self.store_ref()));
     let mut threads: HashMap<ConversationId, HashMap<ThreadId, u32>> = HashMap::new();
     for thread in self.read(read_state::threads(self.store_ref())) {
       threads
@@ -59,12 +58,7 @@ impl<S: LocalStore> CoreChatBackend<S> {
         maybe_last_read: read_states
           .get(&conversation)
           .and_then(crate::read_position::ReadState::effective),
-        is_caught_up: unread.as_ref().is_some_and(|unread| {
-          unread
-            .conversations
-            .iter()
-            .all(|entry| entry.conversation_id != conversation)
-        }),
+        is_caught_up: self.read(crate::count_hint::is_server_read(self.store_ref(), conversation)),
         thread_unread: threads.remove(&conversation).unwrap_or_default(),
       };
       // The entries follow from the messages and the read state alone: a conversation neither

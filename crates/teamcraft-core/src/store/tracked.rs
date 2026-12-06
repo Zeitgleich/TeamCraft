@@ -629,6 +629,7 @@ impl<S: LocalStore> TrackedStore<S> {
     if table == Table::Conversations {
       self.inner.delete(Table::EntryTallies, key)?;
       self.inner.delete(Table::ReadStates, key)?;
+      self.inner.delete(Table::CountHints, key)?;
       if let Ok(conversation) = key.parse::<ConversationId>() {
         self
           .inner
@@ -1311,6 +1312,8 @@ fn classify(table: Table, key: &str) -> Change {
     Table::BallotBoxes => conversation_of(key),
     // A read position moves that conversation's counts and its "new messages" line.
     Table::ReadStates => conversation_of(key),
+    // A conversation's hint moves its counts; the mark of a full sync under way moves every count.
+    Table::CountHints => key.parse().map_or(Change::Everything, Change::Conversation),
     Table::PinnedIdentities => Change::Security,
     // The "catching up" marks and the unseen reactions; the rest are sync cursors.
     Table::SyncState => key

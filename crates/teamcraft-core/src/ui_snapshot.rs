@@ -273,6 +273,16 @@ impl SnapshotCache {
     )
   }
 
+  #[cfg(not(target_arch = "wasm32"))]
+  /// How many rows the totals' ledger decided: what a change cost, for the tests that it is what
+  /// the change touched.
+  pub fn attention_evaluations(&self) -> u64 {
+    self
+      .maybe_parts
+      .as_ref()
+      .map_or(0, |parts| parts.attention.evaluations())
+  }
+
   /// Whether taking `changes` reads every conversation's entry: the first time, or everything
   /// changed.
   fn needs_full_read(&self, changes: &StoreChanges) -> bool {
@@ -553,6 +563,9 @@ struct FullRead {
   conversations: BTreeMap<ConversationId, Revised<ConversationChange>>,
   mute_ends: BTreeMap<ConversationId, i64>,
   me: User,
+  /// The server's counts of every conversation, read once for the whole read (a conversation's
+  /// hint changed meanwhile reaches the cache as a change of it).
+  maybe_hints: Option<std::rc::Rc<crate::count_hint::KnownHints>>,
   #[cfg(not(target_arch = "wasm32"))]
   attention: AttentionLedger,
 }
@@ -579,6 +592,7 @@ impl FullRead {
       conversations: BTreeMap::new(),
       mute_ends: BTreeMap::new(),
       me: backend.me(),
+      maybe_hints: backend.read_count_hints(),
       #[cfg(not(target_arch = "wasm32"))]
       attention: AttentionLedger::new(backend.attention_policy()),
     }
@@ -597,7 +611,9 @@ impl FullRead {
     if let Some(end) = backend.mute_end(&response) {
       self.mute_ends.insert(response.id, end);
     }
-    let part = part_of(backend, &response, &self.shared);
+    let part = backend.with_count_hints(self.maybe_hints.clone(), || {
+      part_of(backend, &response, &self.shared)
+    });
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(input) = attention_input(backend, &response, &part, &self.spaces) {
       self.attention.update(input);
@@ -822,7 +838,6 @@ fn live_since<S: LocalStore>(
 ) -> LiveSnapshot {
   let store = backend.store_ref();
   LiveSnapshot {
-    maybe_unread: backend.read(crate::read_state::unread(store)),
     threads: backend.read(crate::read_state::threads(store)),
     presence: backend.read(index.since(store, presence)),
     receipts: backend.read(crate::read_state::all_read_receipts(store)),

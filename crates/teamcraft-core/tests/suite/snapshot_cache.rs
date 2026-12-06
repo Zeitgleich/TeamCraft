@@ -18,7 +18,9 @@ use teamcraft_core::store::{MemoryStore, TrackedStore};
 use teamcraft_core::ui_backend::{CoreChatBackend, CoreCommand};
 use teamcraft_core::ui_snapshot::SnapshotCache;
 use teamcraft_core::{Client, LinkOffer, PendingEnrollment};
-use teamcraft_proto::{ClientMessageId, ConversationId, DeviceLinkPlatform};
+use teamcraft_proto::{
+  ClientMessageId, ConversationId, ConversationUnread, DeviceLinkPlatform, GatewayEvent, UnreadResponse,
+};
 
 type Store = TrackedStore<Arc<MemoryStore>>;
 
@@ -230,6 +232,51 @@ mod changes_without_a_new_message {
     carol.held.apply(changes);
     (alice, carol, channels, target)
   }
+}
+
+/// docs/unread-model.md §4.5, §4.6: the server's counts are a hint per conversation, so a
+/// `GET /unread` answer or an `unread_update` re-decides the totals' rows of the conversations it
+/// changed and nothing of the others.
+#[tokio::test]
+async fn the_server_s_counts_re_decide_only_the_conversations_they_touch() {
+  let (_alice, mut carol, [first, second]) = workspace().await;
+  let me = carol.client.user_id();
+  carol
+    .api
+    .server()
+    .set_unread(me, unread_of(&[(first, 1), (second, 1)]));
+  carol.client.refresh_read_state().await.unwrap();
+  carol.attention();
+  let before = carol.cache.attention_evaluations();
+
+  carol
+    .api
+    .server()
+    .set_unread(me, unread_of(&[(first, 4), (second, 1)]));
+  carol.client.refresh_read_state().await.unwrap();
+  carol.attention();
+  assert_eq!(
+    carol.cache.attention_evaluations() - before,
+    1,
+    "GET /unread changed the first channel's hint alone"
+  );
+
+  let before = carol.cache.attention_evaluations();
+  carol.api.server().publish_event(
+    &[me],
+    &GatewayEvent::UnreadUpdate {
+      conversation_id: second,
+      unread_count: 2,
+      mention_count: 0,
+    },
+  );
+  carol.client.pump(&mut carol.gateway).await.unwrap();
+  carol.attention();
+  assert_eq!(
+    carol.cache.attention_evaluations() - before,
+    1,
+    "unread_update changed the second channel's hint alone"
+  );
 }
 
 #[tokio::test]
@@ -468,6 +515,13 @@ impl Reader {
       .reply_count as usize
   }
 
+  /// The totals as the apps read them, after the store's changes.
+  fn attention(&mut self) {
+    self
+      .cache
+      .attention_totals(&self.backend, self.store.take_changes(), security);
+  }
+
   fn changes(&mut self) -> teamcraft_client_api::snapshot_changes::SnapshotChanges {
     let changes = self.cache.changes_since(
       &self.backend,
@@ -499,4 +553,23 @@ impl Reader {
 
 fn security() -> Option<SecuritySnapshot> {
   Some(SecuritySnapshot::default())
+}
+
+/// A `GET /unread` answer counting these conversations' unread messages.
+fn unread_of(counts: &[(ConversationId, u32)]) -> UnreadResponse {
+  UnreadResponse {
+    conversations: counts
+      .iter()
+      .filter(|(_, unread_count)| *unread_count > 0)
+      .map(|(conversation, unread_count)| ConversationUnread {
+        conversation_id: *conversation,
+        unread_count: *unread_count,
+        mention_count: 0,
+      })
+      .collect(),
+    unread_thread_count: 0,
+    thread_mention_count: 0,
+    maybe_max_counted: None,
+    maybe_counted_through: None,
+  }
 }

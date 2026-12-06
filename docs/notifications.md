@@ -80,21 +80,32 @@ comes from the store's index of counting rows, which decodes only rows not decid
 rule. A background job, in 40 ms slices, decides the summaries again. iOS and the web keep counting
 on read until they move to SQLCipher (unread-model.md §9).
 
-Clients keep the counts current from gateway events instead of polling `GET /unread` (issue #183):
+The server's counts are a hint, not the count ([unread-model.md](unread-model.md) §4.6): the
+device shows what it counts wherever it holds every row from the read position to the
+conversation's head (`teamcraft_core::count_hint`). Where it doesn't (a push before the sync, a long
+absence whose resume window expired, a busy channel a catch-up read only the newest page of, a
+notification ahead of the sync, #2079), the server's count stands in for the rows it lacks: the
+unread count is the server's count plus the device's counting rows newer than what the server
+counted (`counted_through`), and never less than what the device counts itself, so a keyword or
+`@here` mention the server can't see still shows. Nothing is downloaded to complete a count; the
+conversation is complete again once the sync or the reader filled what is missing. A "mark unread"
+is the device's own and always counted there. The server counts by other rules (events and
+reactions count there until unread-model.md step 10), so a complete conversation may show less
+than the server's number.
 
-- A new top-level `message_create` from someone else raises the conversation's unread count by one, and
-  its mention count when `mentioned_user_ids` contains the user (counted like the server counts). The
-  client stops at the cap `GET /unread` reports (`max_counted`, `limits.max_unread_counted`), and a
-  message it already stored (a duplicate delivery) is not counted again. `GET /unread` also names an
-  ID taken after the counts were read (`counted_through`): events of messages up to it queued while
-  the answer was on its way and are already in the counts, so only higher IDs are counted.
+- A new `message_create` never counts up the server's number: its row counts on the device in the
+  same group of writes as the message (unread-model.md §4.4), so a message applied in part and received again
+  counts once.
 - Moving the read position, on any device, sends `unread_update` with the conversation's new counts to
-  the user's devices.
+  the user's devices; it replaces that conversation's hint, which then covers the rows held.
 - `thread_update` makes the client read `GET /threads` and `GET /unread` again.
-- After every gateway connection (resumed or new) the client reads the counts once, so a count that
-  drifted is repaired on reconnect, not by a timer. After a resume it reads them only once the replay
-  (`resumed.replayed` events) has been applied: `GET /unread` already counts the replayed messages,
-  which would otherwise be counted twice.
+- After every gateway connection (resumed or new) the client reads the counts once. After a resume
+  it reads them only once the replay (`resumed.replayed` events) has been applied, so
+  `counted_through` lies after the replayed messages. A fresh session's full sync marks every
+  conversation not complete until it caught it up: events may have been lost meanwhile.
+- The desktop's other accounts (#214) run no core: their badges are the raw server numbers of
+  `GET /unread` (mentions as a number, anything else a dot), counted by the server's rules, mutes
+  included.
 - Presence announced by `presence_update` reaches the UI through a bounded log (the newest 5,000
   people by default, one record per person) with a revision per entry; the UI is sent only the
   entries newer than the revision it has (issue #259). After every connection the core reads the
@@ -107,8 +118,8 @@ Clients keep the counts current from gateway events instead of polling `GET /unr
 
 The client core keeps all of this in its store and hands it to the UI with its snapshot; the UI asks
 only for what changed since its last read (`core_snapshot_changes`, issue #246), so a counter or
-presence change sends the live state and nothing of the workspace. Only a UI without a core (no
-gateway) still polls, every 5 minutes while the page is visible.
+presence change sends the live state and nothing of the workspace. The unread counts are the
+core's alone; the UI lays no server numbers over them and polls nothing.
 
 ### Where the counts show
 

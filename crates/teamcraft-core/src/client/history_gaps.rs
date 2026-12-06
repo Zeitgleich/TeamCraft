@@ -612,6 +612,19 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   }
 }
 
+/// Every conversation's record, by conversation.
+#[cfg(feature = "ui")]
+pub(crate) fn read_all_records(
+  store: &impl LocalStore,
+) -> Result<std::collections::BTreeMap<ConversationId, GapsRecord>, CoreError> {
+  Ok(
+    records::list_json_with_prefix::<GapsRecord>(store, Table::SyncState, RECORD_PREFIX)?
+      .into_iter()
+      .filter_map(|(key, record)| Some((key.strip_prefix(RECORD_PREFIX)?.parse().ok()?, record)))
+      .collect(),
+  )
+}
+
 /// The record of `conversation`.
 #[cfg_attr(not(feature = "ui"), allow(dead_code))]
 pub(crate) fn read_record(
@@ -621,7 +634,7 @@ pub(crate) fn read_record(
   records::get_json(store, Table::SyncState, &record_key(conversation))
 }
 
-fn write_record(
+pub(crate) fn write_record(
   store: &impl LocalStore,
   conversation: ConversationId,
   record: &GapsRecord,

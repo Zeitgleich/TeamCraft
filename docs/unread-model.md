@@ -531,6 +531,28 @@ message on SQLCipher: 5 commits and 62 KiB of log before, 1 commit and 46 KiB li
 and 2.4 KiB in a burst (performance.md). Step 6 deletes the unread note from
 `Client::receive_live_message`, where it is the first write.
 
+Step 6 as built (#2639): the server's counts are one record per conversation in `Table::CountHints`
+(`count_hint::CountBasis`: the hint, `unread`, `mentions`, `counted_through`, and whether the last
+full sync caught the conversation up), written by `GET /unread` (zero for every conversation it
+doesn't list, so "the server says read" stays known for the activity), by `unread_update` (it
+covers the rows held) and by a mark read here (zero before the server confirms). Not a column of
+the SQL summary: the hint changes with server events, the summary with rows and positions, and a
+hint written into the read state would count the range again on every `GET /unread`. "Complete"
+is read at the reader, O(1): the record's caught-up flag (set by `finish_heads` for the followed
+conversations, cleared by `stop_following`), no full sync under way (`begin_heads` writes one
+`syncing` mark, so a fresh session after an expired resume window shows hints until its sync ends,
+also on an older server without heads), and no hole of `history_gaps` after the read position.
+`CoreChatBackend::entry_counts` is the one place that combines them: the local count where complete
+or under a mark, else `max(local, hint + rows after counted_through)` for both numbers. On the
+sealed store (the web until S6) the rows after the hint aren't counted (that would decode the
+conversation): it shows `max(local, hint)`, one switch on `keeps_summary` that **S8 deletes**.
+Deleted: `read_state::note_new_message` (with it the double count of a message applied in part and
+received again), the `UnreadResponse` record in `Table::Unread` (removed once by the first `GET
+/unread`), `LiveSnapshot.maybe_unread`, the UI's `apply_counts` / `with_counts` / `clear_unread`, its
+REST read of `/unread` and the 5-minute poll; the UI without a core (`RestChat`, a browser without
+the in-page core) shows no counts. The desktop's other accounts keep their raw server numbers
+(notifications.md).
+
 Step 7 as built: `teamcraft_core::attention` holds the rule. `RowAttention::of(AttentionInput)`
 reads a conversation's counts, the server's mute and its own and its space's choice (`LevelChoice`);
 `AttentionPolicy` holds what applies to all (the default level, "Count muted conversations").
@@ -543,9 +565,9 @@ web mirror) and its own preferences, which may be ahead of the server's (a mute 
 the core's `SnapshotCache` for the FFI (`attention_totals()`, `summaries_since(revision)`) from
 membership, space records and the synced settings. The core's entries carry the rule's mute and
 shown unread, so the apps keep the integration rule until step 8. Activity keeps its own rule
-(`ActivityFeed::badge_count`, entries rather than messages) and is not part of the totals. Until
-step 6 ends the server-count overlay of `Hybrid`, a change of the server's counts makes the UI's
-ledger read every listed conversation again (in memory, no store read). Deleted: `badge_count`,
+(`ActivityFeed::badge_count`, entries rather than messages) and is not part of the totals. Step 6
+(#2639) ended the server-count overlay of `Hybrid` and with it the ledger's read of every listed
+conversation when the server's counts changed: a hint moves only its own conversation. Deleted: `badge_count`,
 `app_badge_count`, `RailBadge`, `unread_hidden`, the `home.rs` row rule, the UI's "is unread"
 predicates, `AppState::with_mutes`, `shown_unread_messages`. Changed numbers: archived channels no
 longer add to a space's rail entry; a muted conversation with a mention counts as unread in the
@@ -557,8 +579,8 @@ platforms keep the derived counts (a short, deliberate window: §9, "Risks"). 6 
 parallel after 5, 8 after 7, 9–11 after 5. Steps 3b and 5 are the big ones; step 5 removes most of
 the code (about 2,700 lines of `entry_tally.rs` and the count parts of `ui_backend.rs`).
 
-Merged: steps 1 (#2605), 2 (#2606), 3a (#2616), 3b (#2620), 4 (#2622), 5a (#2630), S1 (#2614),
-S2 (#2619). Running: steps 5b, 7.
+Merged: steps 1 (#2605), 2 (#2606), 3a (#2616), 3b (#2620), 4 (#2622), 5a (#2630), 5b (#2635),
+7 (#2634), S1 (#2614), S2 (#2619). Running: step 6 (#2639).
 
 Docs updated per step: notifications.md ("Unread and mention counts", "Where the counts show"),
 performance.md ("Clients"), robustness-audit.md, e2ee.md only if the server learns more (it does

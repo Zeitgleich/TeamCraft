@@ -75,7 +75,7 @@ use crate::row_flags::UnreadRules;
 use crate::store::{
   BookmarkItem, CallLine, CallLineState, ConversationEvent, FeedVersion, KeptActivity, LocalStore,
   MessageContent, MessageEdge, MessageFilter, MessageMeta, MessageOrder, MessageSlot, RowClassifier as _,
-  StoreError, StoredMessage, Table, Unreadable, read_together, try_write_group, write_group,
+  StoreError, StoredMessage, Table, UnreadTally, Unreadable, read_together, try_write_group, write_group,
 };
 use crate::unread_rule::{MentionMemo, RowClass, RowRules, UnreadBoundary};
 
@@ -977,6 +977,9 @@ pub struct CoreChatBackend<S> {
   pub(crate) search: RefCell<crate::ui_search::UiSearchState>,
   /// What every entry of a chat list slice reads alike, while one runs ([`Self::with_pass_memo`]).
   pass_memo: RefCell<Option<PassMemo>>,
+  /// The server's counts of every conversation, while a chat list slice or a full snapshot read
+  /// runs ([`Self::with_count_hints`]).
+  count_hints: RefCell<Option<Rc<crate::count_hint::KnownHints>>>,
 }
 
 /// How much of a conversation an entry carries.
@@ -1082,6 +1085,7 @@ impl<S: LocalStore> CoreChatBackend<S> {
       #[cfg(not(target_arch = "wasm32"))]
       search: RefCell::new(Default::default()),
       pass_memo: RefCell::new(None),
+      count_hints: RefCell::new(None),
     }
   }
 
@@ -1185,6 +1189,28 @@ impl<S: LocalStore> CoreChatBackend<S> {
       maybe_outer: self.pass_memo.replace(Some(memo)),
     };
     run()
+  }
+
+  /// Runs `run` with `hints` answering for the server's counts instead of a lookup per entry. Only
+  /// for reads within one look at the store, as [`Self::with_pass_memo`].
+  pub(crate) fn with_count_hints<T>(
+    &self,
+    maybe_hints: Option<Rc<crate::count_hint::KnownHints>>,
+    run: impl FnOnce() -> T,
+  ) -> T {
+    let maybe_outer = self.count_hints.replace(maybe_hints);
+    let result = run();
+    self.count_hints.replace(maybe_outer);
+    result
+  }
+
+  /// The server's counts of every conversation from the store now, for
+  /// [`Self::with_count_hints`]; none when they don't read (each entry then looks its own up).
+  pub(crate) fn read_count_hints(&self) -> Option<Rc<crate::count_hint::KnownHints>> {
+    crate::count_hint::KnownHints::read(&self.store)
+      .inspect_err(|error| tracing::warn!(%error, "could not read the server's counts at once"))
+      .ok()
+      .map(Rc::new)
   }
 
   /// What every entry of a chat list slice reads alike, from the store now ([`PassMemo`]).
@@ -1309,9 +1335,9 @@ impl<S: LocalStore> CoreChatBackend<S> {
   /// unread mark the user set clears, with the [`ChatBackend::mark_read`] the host runs once the
   /// client is free.
   pub fn show_read_now(&self, conversation: ConversationId) {
-    let cleared = crate::read_state::note_unread(&self.store, conversation, 0, 0)
-      .and_then(|()| crate::read_position::mark_read_here(&self.store, conversation, None));
-    self.read(cleared.map(|_| ()));
+    let cleared = crate::read_position::mark_read_here(&self.store, conversation, None)
+      .and_then(|through| crate::count_hint::note_read_here(&self.store, conversation, through));
+    self.read(cleared);
   }
 
   pub(crate) fn command(&self, command: CoreCommand) {
@@ -1506,6 +1532,9 @@ impl<S: LocalStore> CoreChatBackend<S> {
   /// cover ([`crate::entry_tally`]). Run on every change of the conversation, so it neither copies
   /// messages nor decides a message's mention twice (a log channel can hold thousands unread, issue
   /// #1000). Callers [`Self::flush_entry_tallies`] when done.
+  ///
+  /// Where the device doesn't hold the conversation up to its head, the server's count stands in
+  /// for the rows it lacks ([`crate::count_hint`], docs/unread-model.md §4.6).
   pub(crate) fn entry_counts(
     &self,
     response: &ConversationResponse,
@@ -1515,6 +1544,71 @@ impl<S: LocalStore> CoreChatBackend<S> {
     need: EntryNeed,
   ) -> EntryCounts {
     let _step = crate::timing::step("entry_counts");
+    let mut counts = self.local_entry_counts(response, maybe_mark, maybe_me, preferences, need);
+    counts.unread = self.hinted_unread(response.id, maybe_mark, maybe_me, preferences, counts.unread);
+    counts
+  }
+
+  /// `local`, the device's own counts of `conversation`, or the server's hint for what it doesn't
+  /// hold ([`crate::count_hint::shown_tally`]).
+  fn hinted_unread(
+    &self,
+    conversation: ConversationId,
+    maybe_mark: Option<MessageId>,
+    maybe_me: Option<&UserSummary>,
+    preferences: &MentionPreferences,
+    local: UnreadCounts,
+  ) -> UnreadCounts {
+    // A "mark unread" is the device's own boundary, which the server doesn't know.
+    if maybe_mark.is_some() {
+      return local;
+    }
+    let to_usize = |count: u32| usize::try_from(count).unwrap_or(usize::MAX);
+    let local_tally = UnreadTally {
+      rows: to_usize(local.messages),
+      mentions: to_usize(local.mentions),
+    };
+    let count_after = |through: MessageId| {
+      let rules = UnreadRules::new(mention_rule(self.me, maybe_me, preferences), self.importer());
+      rules.unread_tally(
+        &self.store,
+        conversation,
+        UnreadBoundary::new(None, Some(through)),
+      )
+    };
+    // The sealed store counts a range only by decoding the whole conversation (until S8 deletes it).
+    let maybe_count_after: Option<&dyn Fn(MessageId) -> Result<UnreadTally, CoreError>> =
+      self.store.keeps_summary().then_some(&count_after);
+    let maybe_known = self.count_hints.borrow().clone();
+    let shown = crate::count_hint::shown_tally(
+      &self.store,
+      maybe_known.as_deref(),
+      conversation,
+      || UnreadBoundary::new(None, self.read_state(conversation).effective()).start(),
+      local_tally,
+      maybe_count_after,
+    );
+    match shown {
+      Ok(tally) => UnreadCounts {
+        messages: u32::try_from(tally.rows).unwrap_or(u32::MAX),
+        mentions: u32::try_from(tally.mentions).unwrap_or(u32::MAX),
+      },
+      Err(error) => {
+        tracing::error!(%error, "local store read failed");
+        local
+      },
+    }
+  }
+
+  /// [`Self::entry_counts`] of what the device holds alone.
+  fn local_entry_counts(
+    &self,
+    response: &ConversationResponse,
+    maybe_mark: Option<MessageId>,
+    maybe_me: Option<&UserSummary>,
+    preferences: &MentionPreferences,
+    need: EntryNeed,
+  ) -> EntryCounts {
     if self.store.keeps_summary() {
       return self.kept_entry_counts(response, maybe_mark, maybe_me, preferences, need);
     }
@@ -4384,7 +4478,6 @@ impl<S: LocalStore> ChatBackend for CoreChatBackend<S> {
   fn live_snapshot(&self) -> Option<LiveSnapshot> {
     // Each part is one record, except the receipts (one per member of each DM).
     Some(LiveSnapshot {
-      maybe_unread: self.read(crate::read_state::unread(&self.store)),
       threads: self.read(crate::read_state::threads(&self.store)),
       presence: self.read(crate::read_state::announced_presence(&self.store)),
       receipts: self.read(crate::read_state::all_read_receipts(&self.store)),

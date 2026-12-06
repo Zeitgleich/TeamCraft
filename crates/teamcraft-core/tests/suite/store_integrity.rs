@@ -14,7 +14,8 @@ use openmls_traits::OpenMlsProvider as _;
 use teamcraft_core::api::ServerApi;
 use teamcraft_core::api::fake::{FakeGateway, FakeServer, FakeServerApi};
 use teamcraft_core::store::{
-  ConversationEvent, LocalStore, MemoryStore, MessageContent, MessageFilter, StoreError, StoredMessage, Table,
+  ConversationEvent, LocalStore, MemoryStore, MessageContent, MessageFilter, StoreError, StoredMessage,
+  Table, UnreadStart,
 };
 use teamcraft_core::workspace::RosterRole;
 use teamcraft_core::{Client, GroupAccess, LinkOffer, PendingEnrollment};
@@ -120,9 +121,10 @@ mod kill_points {
     panic!("processing never finished within {MAX_KILL_POINTS} writes");
   }
 
-  /// Issue #2610: each received message is one group of writes with its unread note and the
-  /// session's cursor. A crash on any write of a burst leaves every message with its count and the
-  /// cursor past it, or none of them; the resumed session's replay then stores each message once.
+  /// Issue #2610: each received message is one group of writes with its row, the row's counts and
+  /// the session's cursor. A crash on any write of a burst leaves every message with its count and
+  /// the cursor past it, or none of them; the resumed session's replay then stores and counts each
+  /// message once, and the server's count (the hint, step 6) never moves with a message.
   #[tokio::test]
   async fn a_crash_on_any_write_of_received_messages_keeps_count_and_cursor_with_them() {
     for kill_point in 0..MAX_KILL_POINTS {
@@ -160,6 +162,12 @@ mod kill_points {
         stored,
         "kill point {kill_point}: the unread count left its messages"
       );
+      // docs/unread-model.md §4.6: a received message never moves the server's count, so a
+      // message applied in part and received again can't count twice.
+      assert_eq!(
+        after.maybe_hint, before.maybe_hint,
+        "kill point {kill_point}: a received message moved the server's count"
+      );
       assert_eq!(
         after.last_seq - before.last_seq,
         stored,
@@ -168,6 +176,12 @@ mod kill_points {
       let mut reopened = reopen(&bob, store.durable());
       let (mut gateway, _) = reopened.connect_gateway().await.unwrap();
       pump_until_quiet(&mut reopened, &mut gateway, &mut alice).await;
+      let replayed = Received::of(&store.durable(), channel);
+      assert_eq!(
+        replayed.unread - before.unread,
+        BURST,
+        "kill point {kill_point}: the replay counted a message twice or not at all"
+      );
       for n in 0..BURST {
         let text = format!("burst {n}");
         let copies = texts(&store.durable(), channel)
@@ -614,27 +628,31 @@ async fn concurrent_edits_from_two_devices_converge() {
 const BURST: u64 = 3;
 
 /// What reached the disk of a conversation's received messages: how many are stored, the unread
-/// count noted for them, and the gateway session's cursor.
+/// count of them, the server's count kept as the hint, and the gateway session's cursor.
 struct Received {
   messages: u64,
   unread: u64,
+  maybe_hint: Option<teamcraft_core::count_hint::ServerHint>,
   last_seq: u64,
 }
 
 impl Received {
   fn of(store: &MemoryStore, conversation: ConversationId) -> Self {
-    let unread = teamcraft_core::read_state::unread(store)
+    let rules = teamcraft_core::row_flags::UnreadRules::from_store(store).unwrap();
+    let start = match teamcraft_core::read_position::read_state(store, conversation)
       .unwrap()
-      .and_then(|unread| {
-        unread
-          .conversations
-          .into_iter()
-          .find(|entry| entry.conversation_id == conversation)
-      })
-      .map_or(0, |entry| u64::from(entry.unread_count));
+      .effective()
+    {
+      Some(read) => UnreadStart::After(read),
+      None => UnreadStart::Everything,
+    };
+    let unread = store.unread_tally(conversation, start, &rules).unwrap().rows as u64;
     Self {
       messages: texts(store, conversation).len() as u64,
       unread,
+      maybe_hint: teamcraft_core::count_hint::basis(store, conversation)
+        .unwrap()
+        .maybe_hint,
       last_seq: records::load_sync_state(store)
         .unwrap()
         .maybe_gateway_session

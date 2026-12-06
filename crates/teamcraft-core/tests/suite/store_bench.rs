@@ -7,7 +7,9 @@
 //! --ignored --nocapture --test-threads 1 store_bench`
 //!
 //! `BENCH_SHAPE=test|large` (default large) picks the workspace, `BENCH_RUNS` (default 3) how often
-//! each step is measured; the median is reported. Every run opens the store anew, as an app start
+//! each step is measured; the median is reported. `BENCH_HINTS=complete|tenth` gives every
+//! conversation the server's counts as a hint (docs/unread-model.md §4.6), every one caught up or
+//! every tenth not, so the chat list combines the hint with rows; without it there is none. Every run opens the store anew, as an app start
 //! does, so no run profits from an earlier one's caches. Each step runs warm (the operating
 //! system's page cache holds the files) and cold (the store's files evicted from it before each run
 //! with `fadvise(DONTNEED)` after a sync), as an app start after the system dropped its pages.
@@ -27,13 +29,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use teamcraft_core::count_hint::{CountBasis, ServerHint};
+use teamcraft_core::records::put_json;
 use teamcraft_core::row_flags::UnreadRules;
 use teamcraft_core::store::{
   FeedSide, LocalStore, MessageEdge, MessageFilter, MessageOrder, SealedSqliteStore, SqlCipherStore,
-  StoreChanges, StoreError, decoded_rows, write_group,
+  StoreChanges, StoreError, Table, decoded_rows, write_group,
 };
 use teamcraft_core::ui_snapshot::SnapshotCache;
-use teamcraft_proto::{ConversationId, MessageId};
+use teamcraft_proto::{ConversationId, Id, MessageId, Snowflake};
 
 use crate::common::large_workspace::{FixtureStore, LargeWorkspace, Shape};
 
@@ -69,6 +73,7 @@ async fn bench<S: FixtureStore>(name: &str) {
     build.as_millis(),
     database_bytes(&workspace) / 1024
   );
+  put_hints(&workspace);
   let longest = workspace.longest;
   let mid_anchor = mid_anchor(&workspace, longest);
   let mut report = Report::new(name, &workspace);
@@ -219,6 +224,36 @@ async fn bench<S: FixtureStore>(name: &str) {
     database_bytes(&workspace) / 1024
   );
   report.print();
+}
+
+/// The server's counts as a hint for every conversation, as `GET /unread` leaves them, by
+/// `BENCH_HINTS`: every conversation caught up (`complete`) or every tenth not (`tenth`), with the
+/// hint counted through its newest row but one, so those count a range from the index.
+fn put_hints<S: FixtureStore>(workspace: &LargeWorkspace<S>) {
+  let every_incomplete = match std::env::var("BENCH_HINTS").as_deref() {
+    Ok("complete") => usize::MAX,
+    Ok("tenth") => 10,
+    _ => return,
+  };
+  let store = workspace.open_raw();
+  write_group(&store, || {
+    for (index, conversation) in workspace.conversations.iter().enumerate() {
+      let maybe_newest = newest_server_id(&store, *conversation);
+      let basis = CountBasis {
+        maybe_hint: Some(ServerHint {
+          unread: 3,
+          mentions: 1,
+          maybe_counted_through: maybe_newest
+            .map(|newest| MessageId::from_snowflake(Snowflake::new(newest.snowflake().get() - 1).unwrap())),
+        }),
+        is_caught_up: index % every_incomplete != every_incomplete - 1,
+      };
+      put_json(&store, Table::CountHints, &conversation.to_string(), &basis).unwrap();
+    }
+    Ok::<_, StoreError>(())
+  })
+  .unwrap();
+  eprintln!("BENCH hints: every {every_incomplete}th conversation not caught up");
 }
 
 /// The order of the row in the middle of the longest conversation's feed: where a list that

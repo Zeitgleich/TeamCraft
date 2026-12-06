@@ -1,5 +1,5 @@
-//! Server-side state that lives next to the end-to-end encrypted chat: unread and mention counts,
-//! followed threads, presence with custom status, and read receipts.
+//! Server-side state that lives next to the end-to-end encrypted chat: followed threads, presence
+//! with custom status, and read receipts. Unread counts are the core's (docs/unread-model.md §4.6).
 //!
 //! None of this is message content, so the server owns it. With a client core (desktop, and the
 //! browser with its in-page core) the core keeps it current from gateway events and hands it over
@@ -23,23 +23,20 @@ use teamcraft_client_api::receipts::seen_by;
 use teamcraft_proto::{
   AnnouncementId, AnnouncementResponse, BridgeAddressResponse, CallId, CustomStatus as CustomStatusWire,
   DeclineCallRequest, ErrorCode, GetAnnouncementResponse, ListPresenceResponse, ListThreadsResponse,
-  PresenceState, ReadReceiptsResponse, ThreadSummary as ThreadWire, UnreadResponse, UserPresence,
+  PresenceState, ReadReceiptsResponse, ThreadSummary as ThreadWire, UserPresence,
 };
 
 use crate::auth::{ApiMethod, Authenticator};
 use crate::clock::{end_of_local_day, end_of_local_week};
 use crate::feedback::{ActionTicket, FailureKind, report_failure};
 use crate::model::{
-  Conversation, ConversationId, CustomStatus, Message, MessageId, PresenceStatus, StatusExpiry,
+  ConversationId, CustomStatus, Message, MessageId, PresenceStatus, StatusExpiry,
   ThreadSummary as ThreadView, TimestampMs, UserId,
 };
 use crate::rest::RestClient;
 
 /// Wait before a refresh that a change triggered, so a burst of sync steps costs one request round.
 const REFRESH_DELAY: Duration = Duration::from_millis(400);
-/// Only without a client core, which has no gateway to hear changes on: every 5 minutes, and only
-/// while the page is visible, the counters are read again so a badge doesn't stay stale forever.
-pub const REST_ONLY_POLL_INTERVAL_MS: u64 = 300_000;
 /// The presence endpoint takes a comma separated ID list; keep the URL short.
 const PRESENCE_BATCH: usize = 50;
 /// A decline that didn't reach the server is sent again after 1, 2, 4 and 8 s: within the ring's
@@ -73,13 +70,8 @@ type ReceiptsAnswer = (Vec<(UserId, MessageId)>, Option<MessageId>);
 /// The last answers of the server. Empty until the first refresh finishes.
 #[derive(Debug, Default)]
 pub struct LiveState {
-  is_loaded: bool,
-  /// Counts and threads come from the core's snapshot, not from REST.
+  /// Threads come from the core's snapshot, not from REST.
   is_core_fed: bool,
-  unread: HashMap<ConversationId, (u32, u32)>,
-  /// Moves whenever `unread` or `is_loaded` does: the counts laid over every conversation's entry
-  /// changed ([`LiveServer::counts_revision`]).
-  counts_revision: u64,
   threads: Vec<ThreadWire>,
   presence: HashMap<UserId, UserPresence>,
   receipts: HashMap<ConversationId, Vec<(UserId, MessageId)>>,
@@ -120,9 +112,6 @@ pub struct LiveFollowUp {
 /// One refresh's answers from the server; `None` parts were not asked for or failed.
 #[derive(Debug, Default)]
 struct Fetched {
-  /// Counts and threads came over REST (no core).
-  is_rest: bool,
-  maybe_unread: Option<HashMap<ConversationId, (u32, u32)>>,
   maybe_threads: Option<Vec<ThreadWire>>,
   presence: Vec<UserPresence>,
   receipts: HashMap<ConversationId, Vec<(UserId, MessageId)>>,
@@ -146,7 +135,7 @@ impl LiveServer {
     *self.notify.borrow_mut() = Some(notify);
   }
 
-  /// Whether counts and threads come from a client core's snapshot (then nothing needs polling).
+  /// Whether threads come from a client core's snapshot.
   pub fn is_core_fed(&self) -> bool {
     self.state.borrow().is_core_fed
   }
@@ -195,12 +184,11 @@ impl LiveServer {
       state.bridge_urls_asked.clear();
       (state.is_core_fed, state.maybe_receipts_shown)
     };
-    let (unread, threads, presence) = if is_core_fed {
-      (None, None, Vec::new())
+    let (threads, presence) = if is_core_fed {
+      (None, Vec::new())
     } else {
       let scope = (self.scope)();
       (
-        self.get::<UnreadResponse>("/api/v1/unread").await,
         self
           .get::<ListThreadsResponse>(&format!("/api/v1/threads?limit={THREAD_PAGE}"))
           .await,
@@ -218,8 +206,6 @@ impl LiveServer {
       }
     }
     let fetched = Fetched {
-      is_rest: !is_core_fed,
-      maybe_unread: unread.map(|unread| unread_map(&unread)),
       maybe_threads: threads.map(|threads| threads.threads),
       presence,
       receipts,
@@ -357,12 +343,6 @@ impl LiveServer {
     send_decline(RestClient::new(self.auth.clone()), conversation, call, 0);
   }
 
-  /// Unread and mention counts of the conversation, once the server has answered.
-  pub fn with_counts(&self, conversation: Conversation) -> Conversation {
-    let state = self.state.borrow();
-    apply_counts(conversation, &state.unread, state.is_loaded)
-  }
-
   pub fn thread_entries(&self) -> Vec<ThreadWire> {
     self.state.borrow().threads.clone()
   }
@@ -407,21 +387,6 @@ impl LiveServer {
       let live = self.clone();
       spawn_local(async move { live.refresh_receipts(conversation).await });
     }
-  }
-
-  /// Marks the conversation read in the local counts right away; the server confirms on refresh.
-  pub fn clear_unread(&self, conversation: ConversationId) {
-    {
-      let mut state = self.state.borrow_mut();
-      state.unread.insert(conversation, (0, 0));
-      state.counts_revision += 1;
-    }
-    self.changed();
-  }
-
-  /// Moves whenever the server's counts laid over the conversations' entries change.
-  pub fn counts_revision(&self) -> u64 {
-    self.state.borrow().counts_revision
   }
 
   /// Reports how far the thread was read; the server resets the thread's unread counters.
@@ -545,7 +510,7 @@ impl LiveServer {
 }
 
 impl LiveState {
-  /// Lays the core's snapshot over the state: counts and threads are the core's, presence and
+  /// Lays the core's snapshot over the state: threads are the core's, presence and
   /// receipts only where they changed since the last snapshot (a REST answer read after an older
   /// event must not be undone by it). Proportional to what changed, not to everything the core
   /// keeps: presence by revision, receipts skipped when unchanged.
@@ -553,17 +518,6 @@ impl LiveState {
   /// the UI shows changed.
   fn merge(&mut self, fetched: Fetched) -> bool {
     let mut is_changed = false;
-    if fetched.is_rest && !self.is_loaded {
-      self.is_loaded = true;
-      self.counts_revision += 1;
-      is_changed = true;
-    }
-    if let Some(unread) = fetched.maybe_unread
-      && replace_if_changed(&mut self.unread, unread)
-    {
-      self.counts_revision += 1;
-      is_changed = true;
-    }
     if let Some(threads) = fetched.maybe_threads {
       is_changed |= replace_if_changed(&mut self.threads, threads);
     }
@@ -591,14 +545,6 @@ impl LiveState {
   pub fn apply_snapshot(&mut self, live: LiveSnapshot) -> LiveFollowUp {
     let maybe_last_marks = self.maybe_last_marks.replace(live.marks);
     self.is_core_fed = true;
-    if let Some(unread) = &live.maybe_unread {
-      let unread = unread_map(unread);
-      if !self.is_loaded || self.unread != unread {
-        self.counts_revision += 1;
-      }
-      self.is_loaded = true;
-      self.unread = unread;
-    }
     self.threads = live.threads;
     // The core announces everyone it knows after each connection; a reader that fell behind the
     // log's bound keeps the older presence of the people dropped meanwhile until their next
@@ -664,29 +610,6 @@ fn follow_up(maybe_last: Option<LiveMarks>, marks: LiveMarks) -> LiveFollowUp {
       needs_health: marks.health_alerts != last.health_alerts || marks.connections != last.connections,
     },
   }
-}
-
-fn unread_map(unread: &UnreadResponse) -> HashMap<ConversationId, (u32, u32)> {
-  unread
-    .conversations
-    .iter()
-    .map(|entry| (entry.conversation_id, (entry.unread_count, entry.mention_count)))
-    .collect()
-}
-
-/// Replaces the locally derived counts with the server's, once it has answered. A conversation the
-/// server does not list has nothing unread.
-pub fn apply_counts(
-  mut conversation: Conversation,
-  unread: &HashMap<ConversationId, (u32, u32)>,
-  is_loaded: bool,
-) -> Conversation {
-  if is_loaded {
-    let (unread_count, mention_count) = unread.get(&conversation.id).copied().unwrap_or((0, 0));
-    conversation.unread_count = unread_count;
-    conversation.mention_count = mention_count;
-  }
-  conversation
 }
 
 /// A thread inbox row from the server's counters and the decrypted thread (root first). `None`
@@ -786,7 +709,7 @@ fn decline_outcome(kind: &FailureKind, attempt: u32) -> DeclineOutcome {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::model::{ConversationKind, SidebarCategory, id_from_raw};
+  use crate::model::id_from_raw;
   use teamcraft_client_api::live::LiveReceipt;
 
   const NOW: TimestampMs = 1_792_540_800_000;
@@ -822,24 +745,16 @@ mod tests {
     #[test]
     fn the_same_answers_again_change_nothing() {
       let mut state = LiveState::default();
-      assert!(state.merge(fetched(Some(&[(7, 3, 1)]))));
-      assert!(!state.merge(fetched(Some(&[(7, 3, 1)]))));
-    }
-
-    #[test]
-    fn a_new_count_is_a_change() {
-      let mut state = LiveState::default();
-      state.merge(fetched(Some(&[(7, 3, 1)])));
-      assert!(state.merge(fetched(Some(&[(7, 4, 1)]))));
-      assert_eq!(state.unread.get(&id_from_raw(7)), Some(&(4, 1)));
+      assert!(state.merge(fetched(Some(vec![thread_wire(3, 1)]))));
+      assert!(!state.merge(fetched(Some(vec![thread_wire(3, 1)]))));
     }
 
     #[test]
     fn a_failed_part_keeps_the_previous_answer_and_is_no_change() {
       let mut state = LiveState::default();
-      state.merge(fetched(Some(&[(7, 3, 1)])));
+      state.merge(fetched(Some(vec![thread_wire(3, 1)])));
       assert!(!state.merge(fetched(None)));
-      assert_eq!(state.unread.get(&id_from_raw(7)), Some(&(3, 1)));
+      assert_eq!(state.threads, vec![thread_wire(3, 1)]);
     }
 
     #[test]
@@ -855,117 +770,54 @@ mod tests {
       assert!(!state.merge(with_receipt()));
     }
 
-    fn fetched(maybe_unread: Option<&[(u64, u32, u32)]>) -> Fetched {
+    fn fetched(maybe_threads: Option<Vec<ThreadWire>>) -> Fetched {
       Fetched {
-        is_rest: true,
-        maybe_unread: maybe_unread.map(|rows| {
-          rows
-            .iter()
-            .map(|(id, unread, mentions)| (id_from_raw(*id), (*unread, *mentions)))
-            .collect()
-        }),
+        maybe_threads,
         ..Fetched::default()
       }
     }
-  }
-
-  #[test]
-  fn counts_come_from_the_server_once_loaded() {
-    let id: ConversationId = id_from_raw(7);
-    let unread = HashMap::from([(id, (3, 1))]);
-    assert_eq!(apply_counts(conversation(id), &unread, true).unread_count, 3);
-    assert_eq!(apply_counts(conversation(id), &unread, true).mention_count, 1);
-  }
-
-  #[test]
-  fn counts_stay_local_before_the_first_answer() {
-    let id: ConversationId = id_from_raw(7);
-    let result = apply_counts(conversation(id), &HashMap::new(), false);
-    assert_eq!(result.unread_count, 9);
-  }
-
-  #[test]
-  fn unlisted_conversations_have_nothing_unread() {
-    let id: ConversationId = id_from_raw(7);
-    let result = apply_counts(conversation(id), &HashMap::new(), true);
-    assert_eq!((result.unread_count, result.mention_count), (0, 0));
   }
 
   mod core_snapshot {
     use super::*;
 
     #[test]
-    fn counts_come_from_the_snapshot_without_asking_the_server() {
-      let id: ConversationId = id_from_raw(7);
-      let mut state = LiveState::default();
-      state.apply_snapshot(live(Some(&[(7, 4, 2)]), LiveMarks::default()));
-      assert!(state.is_core_fed);
-      let counted = apply_counts(conversation(id), &state.unread, state.is_loaded);
-      assert_eq!((counted.unread_count, counted.mention_count), (4, 2));
-
-      // An `unread_update` (mark read on another device) reached the core: the badge follows.
-      state.apply_snapshot(live(Some(&[]), LiveMarks::default()));
-      let counted = apply_counts(conversation(id), &state.unread, state.is_loaded);
-      assert_eq!((counted.unread_count, counted.mention_count), (0, 0));
-    }
-
-    #[test]
-    fn counts_stay_local_until_the_core_has_synced() {
-      let mut state = LiveState::default();
-      state.apply_snapshot(live(None, LiveMarks::default()));
-      assert!(!state.is_loaded);
-    }
-
-    #[test]
     fn a_new_gateway_connection_asks_for_one_resync() {
       let mut state = LiveState::default();
       let first = LiveMarks::default();
-      assert_eq!(
-        state.apply_snapshot(live(Some(&[]), first)),
-        LiveFollowUp::default()
-      );
-      assert_eq!(
-        state.apply_snapshot(live(Some(&[]), first)),
-        LiveFollowUp::default()
-      );
+      assert_eq!(state.apply_snapshot(live(first)), LiveFollowUp::default());
+      assert_eq!(state.apply_snapshot(live(first)), LiveFollowUp::default());
       let reconnected = LiveMarks {
         connections: 1,
         ..first
       };
       assert_eq!(
-        state.apply_snapshot(live(Some(&[]), reconnected)),
+        state.apply_snapshot(live(reconnected)),
         LiveFollowUp {
           needs_resync: true,
           needs_announcement: false,
           needs_health: true,
         }
       );
-      assert_eq!(
-        state.apply_snapshot(live(Some(&[]), reconnected)),
-        LiveFollowUp::default()
-      );
+      assert_eq!(state.apply_snapshot(live(reconnected)), LiveFollowUp::default());
       let announced = LiveMarks {
         announcements: 1,
         ..reconnected
       };
-      assert!(
-        state
-          .apply_snapshot(live(Some(&[]), announced))
-          .needs_announcement
-      );
+      assert!(state.apply_snapshot(live(announced)).needs_announcement);
     }
 
     #[test]
     fn a_health_alert_asks_for_one_read_of_the_health_and_nothing_else() {
       let mut state = LiveState::default();
       let first = LiveMarks::default();
-      state.apply_snapshot(live(Some(&[]), first));
+      state.apply_snapshot(live(first));
       let alerted = LiveMarks {
         health_alerts: 1,
         ..first
       };
       assert_eq!(
-        state.apply_snapshot(live(Some(&[]), alerted)),
+        state.apply_snapshot(live(alerted)),
         LiveFollowUp {
           needs_health: true,
           ..LiveFollowUp::default()
@@ -977,7 +829,7 @@ mod tests {
     fn delivered_only_moves_forward_from_snapshots_and_answers() {
       let conversation: ConversationId = id_from_raw(7);
       let mut state = LiveState::default();
-      let mut snapshot = live(Some(&[]), LiveMarks::default());
+      let mut snapshot = live(LiveMarks::default());
       snapshot.delivered = vec![LiveDelivered {
         conversation,
         message: id_from_raw(9),
@@ -1002,7 +854,7 @@ mod tests {
     fn only_presence_that_changed_overrides_the_rest_answer() {
       let user: UserId = id_from_raw(3);
       let mut state = LiveState::default();
-      let mut snapshot = live(Some(&[]), LiveMarks::default());
+      let mut snapshot = live(LiveMarks::default());
       snapshot.presence.note(presence(user, PresenceState::Away), 10);
       state.apply_snapshot(snapshot.clone());
       // A REST resync answered later with a newer state; the same old event must not undo it.
@@ -1020,7 +872,7 @@ mod tests {
     #[test]
     fn announcements_dropped_before_the_ui_saw_them_ask_the_server_nothing() {
       let mut state = LiveState::default();
-      let mut snapshot = live(Some(&[]), LiveMarks::default());
+      let mut snapshot = live(LiveMarks::default());
       state.apply_snapshot(snapshot.clone());
       for user in 1..=4 {
         snapshot
@@ -1037,7 +889,7 @@ mod tests {
       let (dm, reader): (ConversationId, UserId) = (id_from_raw(5), id_from_raw(3));
       let mut state = LiveState::default();
       state.receipts.insert(dm, vec![(reader, id_from_raw(30))]);
-      let mut snapshot = live(Some(&[]), LiveMarks::default());
+      let mut snapshot = live(LiveMarks::default());
       snapshot.receipts = vec![LiveReceipt {
         conversation: dm,
         user: reader,
@@ -1047,24 +899,8 @@ mod tests {
       assert_eq!(state.receipts[&dm], vec![(reader, id_from_raw(30))]);
     }
 
-    fn live(maybe_counts: Option<&[(u64, u32, u32)]>, marks: LiveMarks) -> LiveSnapshot {
+    fn live(marks: LiveMarks) -> LiveSnapshot {
       LiveSnapshot {
-        maybe_unread: maybe_counts.map(|counts| UnreadResponse {
-          conversations: counts
-            .iter()
-            .map(
-              |(id, unread_count, mention_count)| teamcraft_proto::ConversationUnread {
-                conversation_id: id_from_raw(*id),
-                unread_count: *unread_count,
-                mention_count: *mention_count,
-              },
-            )
-            .collect(),
-          unread_thread_count: 0,
-          thread_mention_count: 0,
-          maybe_max_counted: None,
-          maybe_counted_through: None,
-        }),
         marks,
         ..LiveSnapshot::default()
       }
@@ -1194,33 +1030,6 @@ mod tests {
       custom_emoji: Vec::new(),
       mentions_me: false,
       maybe_poll: None,
-    }
-  }
-
-  fn conversation(id: ConversationId) -> Conversation {
-    Conversation {
-      maybe_draft_preview: None,
-      maybe_inactivity: None,
-      id,
-      maybe_space: None,
-      kind: ConversationKind::Public,
-      category: SidebarCategory::Channels,
-      name: "x".into(),
-      topic: String::new(),
-      member_ids: Vec::new(),
-      unread_count: 9,
-      mention_count: 0,
-      is_favorite: false,
-      is_muted: false,
-      can_post: true,
-      bookmarks: Vec::new(),
-      is_catching_up: false,
-      is_notes_to_self: false,
-      is_archived: false,
-      is_imported: false,
-      maybe_permissions: None,
-      has_only_deactivated_others: false,
-      maybe_image_version: None,
     }
   }
 }
