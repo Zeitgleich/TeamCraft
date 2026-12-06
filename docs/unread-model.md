@@ -605,12 +605,12 @@ are not counts and stay.
 
 Step 10 as built: the server learns nothing new (decided with the orchestrator, option "B"). A row
 that withdraws a message (`deletes` of the send request) is stored with `is_withdrawal` (migration
-0139; the server learned it from the request before, the column keeps it), and the counts of `GET
+0140; the server learned it from the request before, the column keeps it), and the counts of `GET
 /unread`, `unread_update` and the followed threads leave out withdrawals and messages withdrawn under
 a legal hold (`deleted_at`). Reactions, edits, votes and pins still count there, as they must without
 a server-visible bit: what a user may see is in notifications.md. The push badge is gone:
 `PushWakeUp.maybe_badge`, `Database::push_badge_count` and the retry queue's `badge` column (migration
-0138); the FFI's `PushNotification.maybe_badge` stays, filled only by `with_device_badge`. A wake-up
+0139); the FFI's `PushNotification.maybe_badge` stays, filled only by `with_device_badge`. A wake-up
 from an older server that still names a badge is read without it; an older app reads one without a
 badge as "no badge" and leaves its icon as it was. `set_read_position` reports whether the position
 moved; only then go `conversation_update` and `unread_update` (the push dismissal and the read
