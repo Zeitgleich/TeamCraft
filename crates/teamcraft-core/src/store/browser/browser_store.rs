@@ -148,6 +148,13 @@ impl RecordBackend for BrowserRecords {
     }
   }
 
+  fn record_count(&self) -> Result<u64, StoreError> {
+    match self {
+      Self::IndexedDb(records) => records.record_count(),
+      Self::Opfs(records) => records.record_count(),
+    }
+  }
+
   fn indexes_words(&self) -> bool {
     match self {
       Self::IndexedDb(records) => records.indexes_words(),

@@ -119,6 +119,7 @@ fn subscription_json(subscription: &web_sys::PushSubscription) -> Result<String,
 #[cfg(feature = "service-worker")]
 pub use service_worker::{
   handle_notification_click, handle_notification_close, handle_push, handle_subscription_change,
+  push_store_kind,
 };
 
 #[cfg(feature = "service-worker")]
@@ -143,7 +144,7 @@ mod service_worker {
   use crate::push_preview::{PushPreview, PushSession, push_preview, push_session};
   use crate::push_subscription::{subscription_change, subscription_change_from};
   use crate::push_text::{NotificationLabels, notification_text};
-  use crate::store::{ServiceWorkerStore, browser_database_key_without_upgrade, browser_dpop_prover};
+  use crate::store::{browser_database_key_without_upgrade, browser_dpop_prover, open_push_store};
 
   /// Key of the conversation ID in a notification's `data`.
   const CONVERSATION_FIELD: &str = "conversation_id";
@@ -354,7 +355,7 @@ mod service_worker {
       starts_at: UnixMillis(starts_at),
     };
     let key = browser_database_key_without_upgrade(database_name).await?;
-    let store = ServiceWorkerStore::open_for_service_worker(database_name, &key).await?;
+    let store = open_push_store(database_name, &key).await?;
     let session = push_session(&store, SystemClock.now_ms())?
       .ok_or_else(|| CoreError::Browser("no valid push session".into()))?;
     session_api(session)
@@ -371,7 +372,7 @@ mod service_worker {
     let message_id: MessageId = message.parse().map_err(|_| unreadable())?;
     // Never upgrades the database: only the page that owns the store does (e2ee.md §9.4).
     let key = browser_database_key_without_upgrade(database_name).await?;
-    let store = ServiceWorkerStore::open_for_service_worker(database_name, &key).await?;
+    let store = open_push_store(database_name, &key).await?;
     let session = push_session(&store, SystemClock.now_ms())?
       .ok_or_else(|| CoreError::Browser("no valid push session".into()))?;
     let api = session_api(session).await;
@@ -379,6 +380,20 @@ mod service_worker {
       .set_read_position(conversation, &SetReadPositionRequest { message_id })
       .await?;
     Ok(())
+  }
+
+  /// Which store a push of the account would read: `"sql"` (a copy of the member's SQLite store,
+  /// store plan S6) or `"sealed"`, opening it as a push does. For the service worker's
+  /// `push_store_probe` (tests, diagnostics); reads nothing else.
+  #[wasm_bindgen(js_name = pushStoreKind)]
+  pub async fn push_store_kind(database_name: String) -> Result<String, JsValue> {
+    let key = browser_database_key_without_upgrade(&database_name)
+      .await
+      .map_err(|error| core_error(error.into()))?;
+    let store = open_push_store(&database_name, &key)
+      .await
+      .map_err(|error| core_error(error.into()))?;
+    Ok(if store.is_sql() { "sql" } else { "sealed" }.to_owned())
   }
 
   /// The service worker's `pushsubscriptionchange` handler, after it subscribed again where the
@@ -416,7 +431,7 @@ mod service_worker {
   ) -> Result<bool, CoreError> {
     // Never upgrades the database: only the page that owns the store does (e2ee.md §9.4).
     let key = browser_database_key_without_upgrade(database_name).await?;
-    let store = ServiceWorkerStore::open_for_service_worker(database_name, &key).await?;
+    let store = open_push_store(database_name, &key).await?;
     let Some(change) = subscription_change(&store, token)? else {
       return Ok(false);
     };
@@ -478,7 +493,7 @@ mod service_worker {
   async fn preview(database_name: &str, payload: &[u8]) -> Result<OpenedPush, CoreError> {
     // Never upgrades the database: only the page that owns the store does (e2ee.md §9.4).
     let key = browser_database_key_without_upgrade(database_name).await?;
-    let store = ServiceWorkerStore::open_for_service_worker(database_name, &key).await?;
+    let store = open_push_store(database_name, &key).await?;
     let maybe_api = match push_session(&store, SystemClock.now_ms())? {
       Some(session) => Some(session_api(session).await),
       None => None,

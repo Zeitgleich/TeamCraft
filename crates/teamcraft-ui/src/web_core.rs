@@ -63,8 +63,8 @@ use teamcraft_core::push_preview::{PushSession, save_push_session};
 use teamcraft_core::push_text::{MINUTES_PLACEHOLDER, NAME_PLACEHOLDER, NotificationLabels};
 use teamcraft_core::records;
 use teamcraft_core::store::{
-  BrowserStore, DEFAULT_MESSAGE_CACHE_BYTES, LocalStore as _, OpfsStore, StoreError, TrackedStore,
-  browser_database_key,
+  BrowserStore, DEFAULT_MESSAGE_CACHE_BYTES, LocalStore as _, OpfsStore, StoreError, TrackedStore, WebStore,
+  browser_database_key, has_sql_store_files, has_worker_store_files,
 };
 use teamcraft_core::transfers::Transfers;
 use teamcraft_core::typing::TypingAnnouncer;
@@ -166,11 +166,11 @@ const OPFS_OPEN_RETRY: Duration = Duration::from_millis(300);
 
 type Api = HttpServerApi<WebTokens>;
 /// Notes what each write changes, so the UI's snapshot is rebuilt per conversation (issue #246).
-pub(crate) type Store = TrackedStore<Rc<BrowserStore>>;
+pub(crate) type Store = TrackedStore<Rc<WebStore>>;
 /// The page's client, for the split modules that run parts of it (`areas.rs`, #1413).
 pub(crate) type WebClient = Client<Api, Store>;
 type Listener = Rc<RefCell<dyn FnMut()>>;
-/// A wait for the store to have written everything ([`BrowserStore::flush`]).
+/// A wait for the store to have written everything ([`WebStore::flush`]).
 type Flush = Pin<Box<dyn Future<Output = Result<(), StoreError>>>>;
 
 thread_local! {
@@ -196,7 +196,7 @@ thread_local! {
 /// What the page lifecycle listener saves when the page is hidden, frozen or closed.
 enum Lifecycle {
   /// The store of the core in this page (or, in the worker, of the worker's core).
-  Store(std::rc::Weak<BrowserStore>),
+  Store(std::rc::Weak<WebStore>),
   /// The worker running this tab's core: it is told to save.
   Worker(std::rc::Weak<WorkerLink>),
 }
@@ -741,7 +741,7 @@ pub async fn delete_stale_guest_store() {
   let Some(user) = load_string(GUEST_STORE_KEY) else {
     return;
   };
-  match OpfsStore::delete(&format!("teamcraft-{user}")).await {
+  match delete_store(&format!("teamcraft-{user}")).await {
     Ok(()) => store_string(GUEST_STORE_KEY, ""),
     Err(error) => tracing::debug!(%error, "could not delete an earlier guest device's database"),
   }
@@ -1518,6 +1518,8 @@ async fn start(user: UserId) -> Result<CoreStatus, String> {
   match current_link() {
     Some(link) => {
       let status = link.call("core_start", Value::Null).await?;
+      // The worker opened the store, moving it to SQLite the first time.
+      prefetch_sql_push(store_name(user));
       serde_json::from_value(status).map_err(|error| error.to_string())
     },
     None => ask(Request::Status).await,
@@ -1552,7 +1554,7 @@ async fn has_moved(user: UserId) -> bool {
     return false;
   }
   // The files alone, not their content: the worker of the page before may still hold them (#2397).
-  match OpfsStore::has_log_files(&store_name(user)).await {
+  match has_worker_store_files(&store_name(user)).await {
     Ok(has_moved) => has_moved,
     Err(error) => {
       // Nothing says it didn't move: only the worker may open it.
@@ -2583,7 +2585,7 @@ impl Core {
   ///
   /// Writes that fail are kept in memory until they go through, never dropped (the disk must stay a
   /// prefix of the writes) or refused. With the quota full they pile up, one per record the sync
-  /// writes: once too many wait ([`BrowserStore::is_backlogged`]) the sync pauses, and goes on
+  /// writes: once too many wait ([`WebStore::is_backlogged`]) the sync pauses, and goes on
   /// when a batch went through (issue #1201). Meanwhile the user still reads what is stored and can
   /// write; the storage banner stays up. The server keeps what the sync didn't fetch: the connection,
   /// which nothing reads while paused, runs out of heartbeat answers and is dropped; the next one
@@ -2742,7 +2744,7 @@ impl Core {
         let user = self.user;
         let started_ms = now_ms();
         start_timing::start(Part::StoreRead);
-        let opened = open_store(&name, &key, |percent| {
+        let opened = open_store(&name, &key, move |percent| {
           // Handed over or signed out meanwhile: whoever opens the store next goes on from here, and the
           // lock this core holds is what that tab waits for.
           if !is_owner_of(user) {
@@ -2846,9 +2848,7 @@ impl Core {
     // Dropping the last handle closes the database, so it can be deleted.
     self.store = None;
     let name = store_name(self.user);
-    OpfsStore::delete(&name)
-      .await
-      .map_err(|error| error.to_string())?;
+    delete_store(&name).await.map_err(|error| error.to_string())?;
     tracing::warn!("deleted the unreadable local database");
     self.open().await;
     notify_changed();
@@ -3319,7 +3319,7 @@ impl Core {
     self.backend = None;
     // Dropping the last handle closes the database, so it can be deleted.
     self.store = None;
-    OpfsStore::delete(&format!("teamcraft-{}", self.user))
+    delete_store(&format!("teamcraft-{}", self.user))
       .await
       .map_err(|error| error.to_string())?;
     store_string(GUEST_STORE_KEY, "");
@@ -4696,53 +4696,48 @@ fn is_page_visible() -> bool {
     .is_none_or(|document| document.visibility_state() == web_sys::VisibilityState::Visible)
 }
 
-/// Opens the account's store: on OPFS in the core's worker (moved from IndexedDB the first time),
-/// on IndexedDB in the page. The worker of a tab that handed over may still be letting go of the
-/// files: a refused open is tried again for a moment.
+/// Opens the account's store: in the core's worker the encrypted SQLite store (moved from the
+/// sealed records the first time, `areas::open_sql_store`), in the page the sealed store on
+/// IndexedDB (guests, and members whose core runs there: the page's SQLite mirror needs a durable
+/// flush for MLS state first, store plan S7). The worker of a tab that handed over may still be
+/// letting go of the files: a refused open is tried again for a moment.
 async fn open_store(
   name: &str,
   key: &teamcraft_crypto::secret::SymmetricKey,
-  mut on_progress: impl FnMut(u8) -> ControlFlow<()>,
-) -> Result<BrowserStore, StoreError> {
+  on_progress: impl FnMut(u8) -> ControlFlow<()> + 'static,
+) -> Result<WebStore, StoreError> {
   if !core_worker::is_worker() {
-    #[cfg(feature = "web-sqlite")]
-    probe_sql_store(name, key).await;
-    return BrowserStore::open_indexed_db_reporting(name, key, on_progress).await;
+    return BrowserStore::open_indexed_db_reporting(name, key, on_progress)
+      .await
+      .map(WebStore::sealed);
   }
+  let progress: Rc<RefCell<dyn FnMut(u8) -> ControlFlow<()>>> = Rc::new(RefCell::new(on_progress));
   let mut attempts = 0;
   loop {
     attempts += 1;
-    match BrowserStore::open_opfs_reporting(name, key, &mut on_progress).await {
-      Ok((store, opening)) => {
-        tracing::info!(?opening, "opened the local store in the core's worker");
-        #[cfg(feature = "web-sqlite")]
-        probe_sql_store(name, key).await;
+    let reporting = Rc::clone(&progress);
+    let opened = match crate::areas::open_sql_store(
+      name.to_owned(),
+      key.duplicate(),
+      Box::new(move |percent| (reporting.borrow_mut())(percent)),
+    )
+    .await
+    {
+      Ok(open) => open.await,
+      Err(error) => Err(StoreError::Database(format!(
+        "the store's module didn't load: {error}"
+      ))),
+    };
+    match opened {
+      Ok(store) => {
+        tracing::info!("opened the local store in the core's worker");
         return Ok(store);
       },
-      Err(StoreError::InUse) if attempts < OPFS_OPEN_ATTEMPTS && on_progress(0).is_continue() => {
+      Err(StoreError::InUse) if attempts < OPFS_OPEN_ATTEMPTS && (progress.borrow_mut())(0).is_continue() => {
         platform::sleep(OPFS_OPEN_RETRY).await;
       },
       Err(error) => return Err(error),
     }
-  }
-}
-
-/// Opens the encrypted SQLite store of the account next to the sealed one and closes it again,
-/// and logs how long that took (store plan S6, feature `web-sqlite`): nothing is copied into it
-/// yet. All of it runs in the `sql_store` split module (`areas::probe_sql_store`).
-#[cfg(feature = "web-sqlite")]
-async fn probe_sql_store(name: &str, key: &teamcraft_crypto::secret::SymmetricKey) {
-  let probe =
-    match crate::areas::probe_sql_store(name.to_owned(), key.duplicate(), core_worker::is_worker()).await {
-      Ok(probe) => probe,
-      Err(error) => {
-        tracing::warn!(%error, "the SQL store's module didn't load");
-        return;
-      },
-    };
-  match probe.await {
-    Ok(open_ms) => tracing::info!(open_ms, "opened the SQL store (probe)"),
-    Err(error) => tracing::warn!(%error, "could not open the SQL store (probe)"),
   }
 }
 
@@ -5249,23 +5244,62 @@ fn notification_labels(locale: crate::i18n::Locale) -> NotificationLabels {
   }
 }
 
+/// Deletes the account's store wherever it is: its SQL store (in the `sql_store` split, which only
+/// an account with a SQL pool loads, never a guest), the record log and the IndexedDB database
+/// (records and the key's wrapping). Every store of it must be closed.
+async fn delete_store(name: &str) -> Result<(), StoreError> {
+  if has_sql_store_files(name).await? {
+    match crate::areas::delete_sql_store(name.to_owned()).await {
+      Ok(deleting) => deleting.await?,
+      Err(error) => {
+        return Err(StoreError::Database(format!(
+          "the store's module didn't load: {error}"
+        )));
+      },
+    }
+  }
+  OpfsStore::delete(name).await
+}
+
+/// Asks the service worker to fetch the push code with SQLite now, once the account's store moved
+/// there (store plan S6), so the first push finds it ready instead of fetching it then. Nothing to
+/// do while the store is the sealed one.
+fn prefetch_sql_push(name: String) {
+  wasm_bindgen_futures::spawn_local(async move {
+    match has_sql_store_files(&name).await {
+      Ok(true) => {},
+      Ok(false) => return,
+      Err(error) => {
+        tracing::debug!(%error, "could not tell whether the local store moved to SQLite");
+        return;
+      },
+    }
+    let Some(worker) = active_service_worker().await else {
+      return;
+    };
+    let message = js_sys::Object::new();
+    if js_sys::Reflect::set(&message, &"type".into(), &"push_store_moved".into()).is_ok() {
+      drop(worker.post_message(&message));
+    }
+  });
+}
+
+/// The active service worker of this page's registration, once it is ready.
+async fn active_service_worker() -> Option<web_sys::ServiceWorker> {
+  let container = crate::service_worker::container()?;
+  let ready = container.ready().ok()?;
+  let registration = wasm_bindgen_futures::JsFuture::from(ready).await.ok()?;
+  let registration: web_sys::ServiceWorkerRegistration = registration.unchecked_into();
+  registration.active()
+}
+
 /// Tells the service worker which database holds this account's keys, so it can open pushes, and
 /// the notification texts in the user's language. It cannot ask the page later (no page may be
 /// open), so it keeps both in its own cache.
 fn announce_database(name: &str) {
   let name = name.to_owned();
   wasm_bindgen_futures::spawn_local(async move {
-    let Some(container) = crate::service_worker::container() else {
-      return;
-    };
-    let Ok(ready) = container.ready() else {
-      return;
-    };
-    let Ok(registration) = wasm_bindgen_futures::JsFuture::from(ready).await else {
-      return;
-    };
-    let registration: web_sys::ServiceWorkerRegistration = registration.unchecked_into();
-    let Some(worker) = registration.active() else {
+    let Some(worker) = active_service_worker().await else {
       return;
     };
     let message = js_sys::Object::new();

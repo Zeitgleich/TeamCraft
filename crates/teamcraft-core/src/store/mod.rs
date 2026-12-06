@@ -53,7 +53,10 @@ mod row_flags;
 pub mod sealed;
 mod sealed_catalog;
 mod sealed_index;
-#[cfg(all(feature = "sqlcipher", feature = "sealed-sqlite", not(target_arch = "wasm32")))]
+#[cfg(any(
+  all(feature = "sqlcipher", feature = "sealed-sqlite", not(target_arch = "wasm32")),
+  all(feature = "web-sqlite", target_arch = "wasm32")
+))]
 pub mod sealed_move;
 #[cfg(all(feature = "sealed-sqlite", not(target_arch = "wasm32")))]
 mod sealed_sqlite;
@@ -94,18 +97,22 @@ mod word_filter;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod write_queue;
 
-#[cfg(all(feature = "web-sqlite", feature = "test-hooks", target_arch = "wasm32"))]
-pub use browser::open_sql_store_without_cipher_shim;
 #[cfg(target_arch = "wasm32")]
 pub use browser::{
   BrowserRecords, BrowserStore, IdbFailureHook, IndexedDbRecords, IndexedDbStore, OpfsCopy, OpfsOpening,
-  OpfsRecords, OpfsStore, ServiceWorkerRecords, ServiceWorkerStore, VaultValue, browser_database_key,
-  browser_database_key_without_upgrade, browser_dpop_prover, browser_dpop_prover_or_new, own_sound_delete,
-  own_sound_get, own_sound_put, set_idb_failure_hook, vault_delete, vault_get, vault_put,
+  OpfsRecords, OpfsStore, PushStore, ServiceWorkerRecords, ServiceWorkerStore, VaultValue, WebStore,
+  browser_database_key, browser_database_key_without_upgrade, browser_dpop_prover,
+  browser_dpop_prover_or_new, delete_web_store, has_sql_store_files, has_worker_store_files, open_push_store,
+  own_sound_delete, own_sound_get, own_sound_put, set_idb_failure_hook, vault_delete, vault_get, vault_put,
 };
 #[cfg(all(feature = "web-sqlite", target_arch = "wasm32"))]
 pub use browser::{
-  delete_sql_store, delete_sql_store_in_page, open_sql_store, open_sql_store_in_page, release_sql_store_files,
+  SqlCopy, SqlOpening, SqlWebStore, delete_sql_store, delete_sql_store_in_page, open_moved_sql_store,
+  open_sql_store, open_sql_store_copy, open_sql_store_in_page, release_sql_store_files,
+};
+#[cfg(all(feature = "web-sqlite", feature = "test-hooks", target_arch = "wasm32"))]
+pub use browser::{
+  open_encrypted_in_memory_for_tests, open_sql_store_without_cipher_shim, set_storage_room_for_tests,
 };
 pub use commit_journal::{CommitJournal, CommitStamp};
 pub use decoded_rows::decoded_rows;
@@ -144,6 +151,8 @@ pub use sealed::SealedStoreLimits;
 pub use sealed_sqlite::{SealedSqliteStore, SqliteRecords};
 #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
 pub use secret_vault::{Keystore, OsKeystore, SecretVault, SessionNote, TokenKind};
+#[cfg(all(feature = "web-sqlite", target_arch = "wasm32"))]
+pub use sqlite::WriteHealth;
 #[cfg(any(
   all(feature = "sqlcipher", not(target_arch = "wasm32")),
   all(feature = "web-sqlite", target_arch = "wasm32")
@@ -1813,32 +1822,75 @@ where
   }
 }
 
-/// A store shared between the engine and readers (UI adapters, tests).
+/// [`forward_local_store`]'s dispatch for a pointer: the store it points to.
+macro_rules! via_deref {
+  ($this:ident, $store:ident => $call:expr) => {{
+    let $store = &**$this;
+    $call
+  }};
+}
+
+/// [`forward_local_store`]'s dispatch for the web core's store: the sealed one directly, the SQL one
+/// through the trait object the `sql_store` split made (`browser::SqlWebStore`).
+#[cfg(target_arch = "wasm32")]
+macro_rules! via_web_store {
+  ($this:ident, $store:ident => $call:expr) => {
+    match $this {
+      browser::WebStore::Sealed($store) => $call,
+      #[cfg(feature = "web-sqlite")]
+      browser::WebStore::Sql(sql) => {
+        let $store = sql.local();
+        $call
+      },
+    }
+  };
+}
+
+/// [`forward_local_store`]'s dispatch for the service worker's store of a push.
+#[cfg(target_arch = "wasm32")]
+macro_rules! via_push_store {
+  ($this:ident, $store:ident => $call:expr) => {
+    match $this {
+      browser::PushStore::Sealed($store) => $call,
+      #[cfg(feature = "web-sqlite")]
+      browser::PushStore::Sql(copy) => {
+        let $store = copy.store();
+        $call
+      },
+    }
+  };
+}
+
+/// A store shared between the engine and readers (UI adapters, tests): a pointer to one (each call
+/// goes to `**self`), or a type that says how to reach its store per call (`$via!(self, store =>
+/// call)`). Dispatching by `match` instead of through `dyn LocalStore` keeps a store's trait methods
+/// that nothing calls out of the browser's bundle: a vtable keeps all of them.
 macro_rules! forward_local_store {
-  ($pointer:ty) => {
-    impl<T: LocalStore + ?Sized> LocalStore for $pointer {
+  // First: a pointer type would fail to parse a bracket, which ends the macro instead of trying on.
+  ([$($generics:tt)*] $target:ty, $via:ident) => {
+    impl<$($generics)*> LocalStore for $target {
       fn get(&self, table: Table, key: &str) -> Result<Option<Vec<u8>>, StoreError> {
-        (**self).get(table, key)
+        $via!(self, store => store.get(table, key))
       }
 
       fn put(&self, table: Table, key: &str, value: &[u8]) -> Result<(), StoreError> {
-        (**self).put(table, key, value)
+        $via!(self, store => store.put(table, key, value))
       }
 
       fn delete(&self, table: Table, key: &str) -> Result<(), StoreError> {
-        (**self).delete(table, key)
+        $via!(self, store => store.delete(table, key))
       }
 
       fn list(&self, table: Table) -> Result<Vec<(String, Vec<u8>)>, StoreError> {
-        (**self).list(table)
+        $via!(self, store => store.list(table))
       }
 
       fn list_prefix(&self, table: Table, prefix: &str) -> Result<Vec<(String, Vec<u8>)>, StoreError> {
-        (**self).list_prefix(table, prefix)
+        $via!(self, store => store.list_prefix(table, prefix))
       }
 
       fn upsert_message(&self, message: &StoredMessage) -> Result<(), StoreError> {
-        (**self).upsert_message(message)
+        $via!(self, store => store.upsert_message(message))
       }
 
       fn message(
@@ -1846,7 +1898,7 @@ macro_rules! forward_local_store {
         conversation: ConversationId,
         client_message_id: ClientMessageId,
       ) -> Result<Option<StoredMessage>, StoreError> {
-        (**self).message(conversation, client_message_id)
+        $via!(self, store => store.message(conversation, client_message_id))
       }
 
       fn message_by_server_id(
@@ -1854,7 +1906,7 @@ macro_rules! forward_local_store {
         conversation: ConversationId,
         server_id: MessageId,
       ) -> Result<Option<StoredMessage>, StoreError> {
-        (**self).message_by_server_id(conversation, server_id)
+        $via!(self, store => store.message_by_server_id(conversation, server_id))
       }
 
       fn shown_message_by_server_id(
@@ -1862,15 +1914,15 @@ macro_rules! forward_local_store {
         conversation: ConversationId,
         server_id: MessageId,
       ) -> Result<Option<ShownMessage>, StoreError> {
-        (**self).shown_message_by_server_id(conversation, server_id)
+        $via!(self, store => store.shown_message_by_server_id(conversation, server_id))
       }
 
       fn message_revision(&self, conversation: ConversationId) -> Option<u64> {
-        (**self).message_revision(conversation)
+        $via!(self, store => store.message_revision(conversation))
       }
 
       fn note_shown_change(&self) {
-        (**self).note_shown_change();
+        $via!(self, store => store.note_shown_change());
       }
 
       fn messages_at(
@@ -1878,7 +1930,7 @@ macro_rules! forward_local_store {
         conversation: ConversationId,
         slot: MessageSlot,
       ) -> Result<Vec<StoredMessage>, StoreError> {
-        (**self).messages_at(conversation, slot)
+        $via!(self, store => store.messages_at(conversation, slot))
       }
 
       fn visit_messages(
@@ -1887,7 +1939,7 @@ macro_rules! forward_local_store {
         filter: MessageFilter,
         visit: &mut dyn FnMut(&StoredMessage),
       ) -> Result<(), StoreError> {
-        (**self).visit_messages(conversation, filter, visit)
+        $via!(self, store => store.visit_messages(conversation, filter, visit))
       }
 
       fn with_all_messages(
@@ -1895,7 +1947,7 @@ macro_rules! forward_local_store {
         conversation: ConversationId,
         read: &mut dyn FnMut(&[StoredMessage]),
       ) -> Result<(), StoreError> {
-        (**self).with_all_messages(conversation, read)
+        $via!(self, store => store.with_all_messages(conversation, read))
       }
 
       fn edge_server_id(
@@ -1903,11 +1955,11 @@ macro_rules! forward_local_store {
         conversation: ConversationId,
         edge: MessageEdge,
       ) -> Result<Option<MessageId>, StoreError> {
-        (**self).edge_server_id(conversation, edge)
+        $via!(self, store => store.edge_server_id(conversation, edge))
       }
 
       fn read_through(&self, conversation: ConversationId) -> Result<ReadThrough, StoreError> {
-        (**self).read_through(conversation)
+        $via!(self, store => store.read_through(conversation))
       }
 
       fn messages(
@@ -1915,7 +1967,7 @@ macro_rules! forward_local_store {
         conversation: ConversationId,
         filter: MessageFilter,
       ) -> Result<Vec<StoredMessage>, StoreError> {
-        (**self).messages(conversation, filter)
+        $via!(self, store => store.messages(conversation, filter))
       }
 
       fn attached_messages(
@@ -1925,63 +1977,63 @@ macro_rules! forward_local_store {
         range: AttachedRange,
         limit: usize,
       ) -> Result<Vec<StoredMessage>, StoreError> {
-        (**self).attached_messages(conversation, kind, range, limit)
+        $via!(self, store => store.attached_messages(conversation, kind, range, limit))
       }
 
       fn attachments_cursor(&self) -> Option<u64> {
-        (**self).attachments_cursor()
+        $via!(self, store => store.attachments_cursor())
       }
 
       fn indexes_feed(&self) -> bool {
-        (**self).indexes_feed()
+        $via!(self, store => store.indexes_feed())
       }
 
       fn feed_version(&self, conversation: ConversationId) -> Result<Option<FeedVersion>, StoreError> {
-        (**self).feed_version(conversation)
+        $via!(self, store => store.feed_version(conversation))
       }
 
       fn written_cursor(&self) -> Option<u64> {
-        (**self).written_cursor()
+        $via!(self, store => store.written_cursor())
       }
 
       fn is_awaited(&self) -> bool {
-        (**self).is_awaited()
+        $via!(self, store => store.is_awaited())
       }
 
       fn snapshot_commit(&self) -> Option<u64> {
-        (**self).snapshot_commit()
+        $via!(self, store => store.snapshot_commit())
       }
 
       fn last_commit(&self) -> Option<u64> {
-        (**self).last_commit()
+        $via!(self, store => store.last_commit())
       }
 
       fn renew_snapshot(&self) {
-        (**self).renew_snapshot();
+        $via!(self, store => store.renew_snapshot());
       }
 
       fn begin_reads(&self) -> Result<(), StoreError> {
-        (**self).begin_reads()
+        $via!(self, store => store.begin_reads())
       }
 
       fn end_reads(&self) {
-        (**self).end_reads()
+        $via!(self, store => store.end_reads())
       }
 
       fn written_since(&self, conversation: ConversationId, cursor: u64) -> Option<Vec<Written>> {
-        (**self).written_since(conversation, cursor)
+        $via!(self, store => store.written_since(conversation, cursor))
       }
 
       fn keeps_row_flags(&self) -> bool {
-        (**self).keeps_row_flags()
+        $via!(self, store => store.keeps_row_flags())
       }
 
       fn set_row_classifier(&self, classifier: std::sync::Arc<dyn RowClassifier>) -> Result<(), StoreError> {
-        (**self).set_row_classifier(classifier)
+        $via!(self, store => store.set_row_classifier(classifier))
       }
 
       fn next_unclassified(&self) -> Result<Option<ConversationId>, StoreError> {
-        (**self).next_unclassified()
+        $via!(self, store => store.next_unclassified())
       }
 
       fn classify_rows(
@@ -1991,7 +2043,7 @@ macro_rules! forward_local_store {
         maybe_resume: Option<MessageOrder>,
         max_rows: usize,
       ) -> Result<ClassifySlice, StoreError> {
-        (**self).classify_rows(conversation, start, maybe_resume, max_rows)
+        $via!(self, store => store.classify_rows(conversation, start, maybe_resume, max_rows))
       }
 
       fn unread_tally(
@@ -2000,7 +2052,7 @@ macro_rules! forward_local_store {
         start: UnreadStart,
         classifier: &dyn RowClassifier,
       ) -> Result<UnreadTally, StoreError> {
-        (**self).unread_tally(conversation, start, classifier)
+        $via!(self, store => store.unread_tally(conversation, start, classifier))
       }
 
       fn first_unread(
@@ -2009,39 +2061,39 @@ macro_rules! forward_local_store {
         start: UnreadStart,
         classifier: &dyn RowClassifier,
       ) -> Result<Option<MessageOrder>, StoreError> {
-        (**self).first_unread(conversation, start, classifier)
+        $via!(self, store => store.first_unread(conversation, start, classifier))
       }
 
       fn row_rules_differ(&self, revision: RulesRevision) -> Result<bool, StoreError> {
-        (**self).row_rules_differ(revision)
+        $via!(self, store => store.row_rules_differ(revision))
       }
 
       fn keeps_summary(&self) -> bool {
-        (**self).keeps_summary()
+        $via!(self, store => store.keeps_summary())
       }
 
       fn unread_summary(&self, conversation: ConversationId) -> Result<Option<UnreadSummary>, StoreError> {
-        (**self).unread_summary(conversation)
+        $via!(self, store => store.unread_summary(conversation))
       }
 
       fn next_unsummarized(&self) -> Result<Option<ConversationId>, StoreError> {
-        (**self).next_unsummarized()
+        $via!(self, store => store.next_unsummarized())
       }
 
       fn rebuild_summary(&self, conversation: ConversationId) -> Result<(), StoreError> {
-        (**self).rebuild_summary(conversation)
+        $via!(self, store => store.rebuild_summary(conversation))
       }
 
       fn set_import_account(&self, maybe_importer: Option<UserId>) -> Result<bool, StoreError> {
-        (**self).set_import_account(maybe_importer)
+        $via!(self, store => store.set_import_account(maybe_importer))
       }
 
       fn next_import_undecided(&self) -> Result<Option<ConversationId>, StoreError> {
-        (**self).next_import_undecided()
+        $via!(self, store => store.next_import_undecided())
       }
 
       fn decide_import_rows(&self, conversation: ConversationId) -> Result<(), StoreError> {
-        (**self).decide_import_rows(conversation)
+        $via!(self, store => store.decide_import_rows(conversation))
       }
 
       fn feed_hides_imports(
@@ -2049,15 +2101,15 @@ macro_rules! forward_local_store {
         conversation: ConversationId,
         maybe_importer: Option<UserId>,
       ) -> Result<bool, StoreError> {
-        (**self).feed_hides_imports(conversation, maybe_importer)
+        $via!(self, store => store.feed_hides_imports(conversation, maybe_importer))
       }
 
       fn import_hidden_rows(&self, conversation: ConversationId) -> Result<Vec<ClientMessageId>, StoreError> {
-        (**self).import_hidden_rows(conversation)
+        $via!(self, store => store.import_hidden_rows(conversation))
       }
 
       fn feed_len(&self, conversation: ConversationId) -> Result<usize, StoreError> {
-        (**self).feed_len(conversation)
+        $via!(self, store => store.feed_len(conversation))
       }
 
       fn feed_rows(
@@ -2066,7 +2118,7 @@ macro_rules! forward_local_store {
         start: usize,
         len: usize,
       ) -> Result<Vec<StoredMessage>, StoreError> {
-        (**self).feed_rows(conversation, start, len)
+        $via!(self, store => store.feed_rows(conversation, start, len))
       }
 
       fn feed_ranks(
@@ -2074,7 +2126,7 @@ macro_rules! forward_local_store {
         conversation: ConversationId,
         orders: &[MessageOrder],
       ) -> Result<Vec<usize>, StoreError> {
-        (**self).feed_ranks(conversation, orders)
+        $via!(self, store => store.feed_ranks(conversation, orders))
       }
 
       fn feed_rows_beside(
@@ -2084,11 +2136,11 @@ macro_rules! forward_local_store {
         side: FeedSide,
         len: usize,
       ) -> Result<Vec<StoredMessage>, StoreError> {
-        (**self).feed_rows_beside(conversation, anchor, side, len)
+        $via!(self, store => store.feed_rows_beside(conversation, anchor, side, len))
       }
 
       fn event_messages(&self, conversation: ConversationId) -> Result<Vec<StoredMessage>, StoreError> {
-        (**self).event_messages(conversation)
+        $via!(self, store => store.event_messages(conversation))
       }
 
       fn newest_event(
@@ -2096,11 +2148,11 @@ macro_rules! forward_local_store {
         conversation: ConversationId,
         is_wanted: &dyn Fn(&StoredMessage) -> bool,
       ) -> Result<Option<StoredMessage>, StoreError> {
-        (**self).newest_event(conversation, is_wanted)
+        $via!(self, store => store.newest_event(conversation, is_wanted))
       }
 
       fn pinned_messages(&self, conversation: ConversationId) -> Result<Vec<StoredMessage>, StoreError> {
-        (**self).pinned_messages(conversation)
+        $via!(self, store => store.pinned_messages(conversation))
       }
 
       fn controls_from(
@@ -2108,7 +2160,7 @@ macro_rules! forward_local_store {
         conversation: ConversationId,
         from: MessageId,
       ) -> Result<Vec<StoredMessage>, StoreError> {
-        (**self).controls_from(conversation, from)
+        $via!(self, store => store.controls_from(conversation, from))
       }
 
       fn user_messages(
@@ -2118,7 +2170,7 @@ macro_rules! forward_local_store {
         link: UserLink,
         limit: usize,
       ) -> Result<Vec<StoredMessage>, StoreError> {
-        (**self).user_messages(conversation, user, link, limit)
+        $via!(self, store => store.user_messages(conversation, user, link, limit))
       }
 
       fn word_candidates(
@@ -2126,7 +2178,7 @@ macro_rules! forward_local_store {
         conversation: ConversationId,
         probe: &WordProbe,
       ) -> Result<Option<Vec<StoredMessage>>, StoreError> {
-        (**self).word_candidates(conversation, probe)
+        $via!(self, store => store.word_candidates(conversation, probe))
       }
 
       fn reactions_to(
@@ -2134,7 +2186,7 @@ macro_rules! forward_local_store {
         conversation: ConversationId,
         targets: &[ClientMessageId],
       ) -> Result<Vec<StoredMessage>, StoreError> {
-        (**self).reactions_to(conversation, targets)
+        $via!(self, store => store.reactions_to(conversation, targets))
       }
 
       fn reply_counts(
@@ -2142,11 +2194,11 @@ macro_rules! forward_local_store {
         conversation: ConversationId,
         threads: &[ThreadId],
       ) -> Result<Vec<usize>, StoreError> {
-        (**self).reply_counts(conversation, threads)
+        $via!(self, store => store.reply_counts(conversation, threads))
       }
 
       fn delete_messages(&self, conversation: ConversationId) -> Result<(), StoreError> {
-        (**self).delete_messages(conversation)
+        $via!(self, store => store.delete_messages(conversation))
       }
 
       fn delete_message(
@@ -2154,49 +2206,52 @@ macro_rules! forward_local_store {
         conversation: ConversationId,
         client_message_id: ClientMessageId,
       ) -> Result<(), StoreError> {
-        (**self).delete_message(conversation, client_message_id)
+        $via!(self, store => store.delete_message(conversation, client_message_id))
       }
 
       fn purge_freed(&self) -> Result<(), StoreError> {
-        (**self).purge_freed()
+        $via!(self, store => store.purge_freed())
       }
 
       fn purge_freed_soon(&self) {
-        (**self).purge_freed_soon()
+        $via!(self, store => store.purge_freed_soon())
       }
 
       fn wait_for_purge(&self, max_wait: std::time::Duration) -> bool {
-        (**self).wait_for_purge(max_wait)
+        $via!(self, store => store.wait_for_purge(max_wait))
       }
 
       fn begin_writes(&self) -> Result<(), StoreError> {
-        (**self).begin_writes()
+        $via!(self, store => store.begin_writes())
       }
 
       fn try_begin_writes(&self) -> Result<bool, StoreError> {
-        (**self).try_begin_writes()
+        $via!(self, store => store.try_begin_writes())
       }
 
       fn end_writes(&self) -> Result<(), StoreError> {
-        (**self).end_writes()
+        $via!(self, store => store.end_writes())
       }
 
       fn fail_writes(&self) {
-        (**self).fail_writes()
+        $via!(self, store => store.fail_writes())
       }
 
       fn write_soon(&self) {
-        (**self).write_soon()
+        $via!(self, store => store.write_soon())
       }
 
       fn write_tally(&self) -> Option<WriteTally> {
-        (**self).write_tally()
+        $via!(self, store => store.write_tally())
       }
 
       fn lost_deletes(&self, table: Table) -> Vec<String> {
-        (**self).lost_deletes(table)
+        $via!(self, store => store.lost_deletes(table))
       }
     }
+  };
+  ($pointer:ty) => {
+    forward_local_store!([T: LocalStore + ?Sized] $pointer, via_deref);
   };
 }
 
@@ -2204,6 +2259,11 @@ forward_local_store!(&T);
 forward_local_store!(std::sync::Arc<T>);
 // Single-threaded sharing in the browser, where the IndexedDB store is neither `Send` nor `Sync`.
 forward_local_store!(std::rc::Rc<T>);
+// The web core's store, on either kind (`browser::WebStore`), and the service worker's.
+#[cfg(target_arch = "wasm32")]
+forward_local_store!([] browser::WebStore, via_web_store);
+#[cfg(target_arch = "wasm32")]
+forward_local_store!([] browser::PushStore, via_push_store);
 
 impl MessageMeta {
   pub fn is_plain(&self) -> bool {

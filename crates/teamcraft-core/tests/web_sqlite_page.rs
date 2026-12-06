@@ -140,6 +140,134 @@ async fn bench_page_stores() {
   OpfsStore::delete(&name).await.unwrap();
 }
 
+/// A member's store in the page (the next step for members whose core can't run in the worker): the
+/// page path against today's sealed IndexedDB store at a member's sizes, opened by a page that never
+/// had it in memory. The test runner can't load a second page on the same origin, so each store's
+/// IndexedDB database is copied, as it is, into one this page never opened, and that copy is opened:
+/// the whole open reads from IndexedDB, as a fresh page's would. What each holds in memory is the
+/// database (the page path) or every record's ciphertext (the sealed store). docs/performance.md,
+/// "Page members", has the numbers.
+mod page_members {
+  use super::*;
+
+  const SIZES: [i64; 2] = [30_000, 100_000];
+  /// How long the mirror gets to write its pages to IndexedDB after the build: it writes after the
+  /// commit, with no flush to wait for (the reason for S7's durable flush).
+  const MIRROR_SETTLE_MS: i32 = 15_000;
+
+  #[wasm_bindgen_test]
+  #[ignore = "benchmark; run alone in release with --include-ignored --nocapture"]
+  async fn bench_page_members() {
+    let key = SymmetricKey::generate(&mut OsRng);
+    for messages in SIZES {
+      let shape = Shape {
+        conversations: 300,
+        messages,
+      };
+      let built = database_name();
+      let store = Arc::new(
+        open_sql_store_in_page(&built, &key, SqlCipherLimits::default())
+          .await
+          .unwrap(),
+      );
+      Seeded::build(shape, Arc::clone(&store)).await;
+      drop(store);
+      sleep_ms(MIRROR_SETTLE_MS).await;
+      let fresh = database_name();
+      copy_database(&mirror_database(&built), &mirror_database(&fresh)).await;
+      let held = indexed_db_bytes(&mirror_database(&fresh)).await.len();
+      let started = Instant::now();
+      let store = open_sql_store_in_page(&fresh, &key, SqlCipherLimits::default())
+        .await
+        .unwrap();
+      let listed = store.list(Table::Conversations).unwrap().len();
+      let open_ms = millis(started);
+      assert!(listed >= 300, "{listed} conversations");
+      report("sqlite-relaxed-idb", messages, open_ms, held);
+      drop(store);
+      delete_sql_store_in_page(&built).await.unwrap();
+      delete_sql_store_in_page(&fresh).await.unwrap();
+
+      let sealed = database_name();
+      let store = Arc::new(IndexedDbStore::open(&sealed, &key).await.unwrap());
+      Seeded::build(shape, Arc::clone(&store)).await;
+      Arc::into_inner(store).unwrap().flush().await.unwrap();
+      let held = indexed_db_record_bytes(&sealed).await;
+      let started = Instant::now();
+      let store = IndexedDbStore::open(&sealed, &key).await.unwrap();
+      let listed = store.list(Table::Conversations).unwrap().len();
+      let open_ms = millis(started);
+      assert!(listed >= 300, "{listed} conversations");
+      report("sealed-indexeddb", messages, open_ms, held);
+      drop(store);
+      OpfsStore::delete(&sealed).await.unwrap();
+    }
+  }
+
+  fn report(kind: &str, messages: i64, open_ms: f64, held_bytes: usize) {
+    console_log!(
+      "BENCH page member {kind} {messages}: open from IndexedDB {open_ms:.0} ms, held in memory {:.1} MiB",
+      held_bytes as f64 / (1024.0 * 1024.0)
+    );
+  }
+
+  /// The IndexedDB database of the page store `name` (`relaxed-idb`'s, named after its VFS).
+  fn mirror_database(name: &str) -> String {
+    format!("teamcraft-sql-page-{name}")
+  }
+
+  /// Copies the IndexedDB database `from` into a new one, `to`: the same version, object stores and
+  /// records.
+  async fn copy_database(from: &str, to: &str) {
+    let copy = js_sys::Function::new_with_args(
+      "from, to",
+      "return (async () => { \
+       const open = (name, version, upgrade) => new Promise((resolve, reject) => { \
+         const request = version ? indexedDB.open(name, version) : indexedDB.open(name); \
+         request.onerror = () => reject(request.error); \
+         if (upgrade) request.onupgradeneeded = () => upgrade(request.result); \
+         request.onsuccess = () => resolve(request.result); }); \
+       const done = (request) => new Promise((resolve, reject) => { \
+         request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); }); \
+       const source = await open(from); \
+       const stores = [...source.objectStoreNames].map((name) => { \
+         const store = source.transaction(name).objectStore(name); \
+         return { name, keyPath: store.keyPath, autoIncrement: store.autoIncrement, \
+           indexes: [...store.indexNames].map((index) => { const found = store.index(index); \
+             return { name: index, keyPath: found.keyPath, unique: found.unique, multiEntry: found.multiEntry }; }) }; }); \
+       const target = await open(to, source.version, (db) => { for (const store of stores) { \
+         const created = db.createObjectStore(store.name, { keyPath: store.keyPath, autoIncrement: store.autoIncrement }); \
+         for (const index of store.indexes) created.createIndex(index.name, index.keyPath, { unique: index.unique, multiEntry: index.multiEntry }); } }); \
+       for (const store of stores) { \
+         const reading = source.transaction(store.name).objectStore(store.name); \
+         const [keys, values] = [await done(reading.getAllKeys()), await done(reading.getAll())]; \
+         const writing = target.transaction(store.name, 'readwrite'); const into = writing.objectStore(store.name); \
+         values.forEach((value, at) => store.keyPath === null ? into.put(value, keys[at]) : into.put(value)); \
+         await new Promise((resolve, reject) => { writing.oncomplete = resolve; writing.onerror = () => reject(writing.error); }); } \
+       source.close(); target.close(); })();",
+    );
+    let promise: js_sys::Promise = copy
+      .call2(&JsValue::NULL, &from.into(), &to.into())
+      .unwrap()
+      .into();
+    JsFuture::from(promise).await.unwrap();
+  }
+
+  /// The bytes of the sealed store's records: what it reads into memory at open.
+  async fn indexed_db_record_bytes(name: &str) -> usize {
+    let count = js_sys::Function::new_with_args(
+      "name",
+      "return new Promise((resolve, reject) => { const open = indexedDB.open(name); \
+       open.onerror = () => reject(open.error); open.onsuccess = () => { const db = open.result; \
+       const all = db.transaction('records').objectStore('records').getAll(); \
+       all.onerror = () => reject(all.error); all.onsuccess = () => { db.close(); \
+       resolve(all.result.reduce((sum, value) => sum + value.byteLength, 0)); }; }; });",
+    );
+    let promise: js_sys::Promise = count.call1(&JsValue::NULL, &name.into()).unwrap().into();
+    JsFuture::from(promise).await.unwrap().as_f64().unwrap() as usize
+  }
+}
+
 /// Every value of every object store of an IndexedDB database, concatenated (byte arrays only).
 async fn indexed_db_bytes(database: &str) -> Vec<u8> {
   let read = js_sys::Function::new_with_args(

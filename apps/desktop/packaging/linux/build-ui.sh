@@ -20,6 +20,8 @@ docker run --rm \
     trap 'chown -R $(id -u):$(id -g) /cache /src/crates/teamcraft-ui/dist 2>/dev/null || true' EXIT
     export PATH=/cache/cargo/bin:\$PATH
     rustup target add wasm32-unknown-unknown
+    # The web client's SQLite is C, compiled for wasm32 (the member's encrypted store).
+    command -v clang >/dev/null || { apt-get update && apt-get install -y --no-install-recommends clang; }
     command -v trunk >/dev/null || cargo install --locked trunk@${TRUNK_VERSION}
     # Size settings: the web-release profile (Cargo.toml), selected by index.html.
     trunk build --release

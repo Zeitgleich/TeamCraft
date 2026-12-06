@@ -102,7 +102,7 @@ jobs:
         include: ${{ fromJSON(needs.plan.outputs.arm == 'true' && '[{"arch":"x86_64","runner":"ubuntu-latest"},{"arch":"aarch64","runner":"ubuntu-24.04-arm"}]' || '[{"arch":"x86_64","runner":"ubuntu-latest"}]') }}
     runs-on: ${{ matrix.runner }}
     container:
-      image: ghcr.io/zeitgleich/teamcraft-ci@sha256:24fe71e069885c93b38cc6997f8005fb06b94e501dde7a07ce39c04c46d03e40
+      image: ghcr.io/zeitgleich/teamcraft-ci@sha256:065092712bf01e934b94f6aca5b84a0c0ec8deb970995df36a06fd555b4572bf
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -154,7 +154,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     container:
-      image: ghcr.io/zeitgleich/teamcraft-ci@sha256:24fe71e069885c93b38cc6997f8005fb06b94e501dde7a07ce39c04c46d03e40
+      image: ghcr.io/zeitgleich/teamcraft-ci@sha256:065092712bf01e934b94f6aca5b84a0c0ec8deb970995df36a06fd555b4572bf
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -202,7 +202,7 @@ jobs:
         include: ${{ fromJSON(needs.plan.outputs.arm == 'true' && '[{"arch":"x86_64","runner":"ubuntu-latest"},{"arch":"aarch64","runner":"ubuntu-24.04-arm"}]' || '[{"arch":"x86_64","runner":"ubuntu-latest"}]') }}
     runs-on: ${{ matrix.runner }}
     container:
-      image: ghcr.io/zeitgleich/teamcraft-ci@sha256:24fe71e069885c93b38cc6997f8005fb06b94e501dde7a07ce39c04c46d03e40
+      image: ghcr.io/zeitgleich/teamcraft-ci@sha256:065092712bf01e934b94f6aca5b84a0c0ec8deb970995df36a06fd555b4572bf
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -352,7 +352,7 @@ jobs:
     if: needs.plan.outputs.run_ci == 'true'
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/zeitgleich/teamcraft-ci@sha256:24fe71e069885c93b38cc6997f8005fb06b94e501dde7a07ce39c04c46d03e40
+      image: ghcr.io/zeitgleich/teamcraft-ci@sha256:065092712bf01e934b94f6aca5b84a0c0ec8deb970995df36a06fd555b4572bf
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -391,6 +391,12 @@ jobs:
         run: >
           cargo test --target wasm32-unknown-unknown -p teamcraft-core --features service-worker,test-support
           --test web --test web_service_worker --test web_opfs
+      # The encrypted SQLite store and the member's move to it (store plan S6, docs/unread-model.md
+      # §9): SQLite3 Multiple Ciphers compiled for wasm32 with the image's clang.
+      - name: Browser tests (SQLite store)
+        run: >
+          cargo test --target wasm32-unknown-unknown -p teamcraft-core --no-default-features
+          --features web-sqlite,ui,test-hooks --test web_sqlite --test web_sqlite_page --test web_store_move
       # The browser's call recorder (#2114): WebCodecs and the origin private file system.
       - name: Browser tests (call recording)
         run: >
@@ -404,7 +410,7 @@ jobs:
     if: needs.plan.outputs.run_ci == 'true'
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/zeitgleich/teamcraft-ci@sha256:24fe71e069885c93b38cc6997f8005fb06b94e501dde7a07ce39c04c46d03e40
+      image: ghcr.io/zeitgleich/teamcraft-ci@sha256:065092712bf01e934b94f6aca5b84a0c0ec8deb970995df36a06fd555b4572bf
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -642,7 +648,7 @@ jobs:
     if: needs.plan.outputs.run_ci == 'true'
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/zeitgleich/teamcraft-ci@sha256:24fe71e069885c93b38cc6997f8005fb06b94e501dde7a07ce39c04c46d03e40
+      image: ghcr.io/zeitgleich/teamcraft-ci@sha256:065092712bf01e934b94f6aca5b84a0c0ec8deb970995df36a06fd555b4572bf
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}

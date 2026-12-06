@@ -3813,6 +3813,48 @@ with the CPU slowed down like the catch-up, and checks that no task of it holds 
 second. The structural answer is the core in a worker (#2363), which
 takes all of this off the page.
 
+### The member's store in the browser: SQLite in the worker, and the page path (store plan S6)
+
+Since S6 a member's core in its dedicated worker runs on the encrypted SQLite store (OPFS `sahpool`,
+docs/unread-model.md §9). Measured on main with the unread summary of #2630, the web-sized large
+workspace (300 conversations, 30,000 messages), release builds, medians of 3, AMD Ryzen 9 5900X,
+Linux; headless Chromium 156 (`dev/wasm-test`) and Firefox 160 (`bench_web_stores`,
+`tests/web_sqlite.rs`):
+
+| Step, milliseconds, Chromium / Firefox     | SQLite, worker | Record log, worker | Sealed IndexedDB, page |
+|--------------------------------------------|----------------|--------------------|------------------------|
+| App start, reopen (open, chat list, 50)    | 14 / 45        | 47 / 81            | 419 / 237              |
+| Chat list (whole list pass)                | 10 / 43        | 32 / 64            | 33 / 45                |
+| Whole conversation (9,000 rows)            | 25 / 41        | 86 / 227           | 76 / 105               |
+| Write 1,000 messages, groups of 50, stored | 109 / 107      | 79 / 58            | 97 / 103               |
+| Store size                                 | 15.9 MiB       | 41.5 MiB           | 31.4 MiB               |
+
+Writes are the one step behind the record log. `bench_sql_write_cost` splits them (1,000 messages
+committed, Firefox / Chromium): the SQL work alone in memory 19 / 16 ms, with the cipher in memory
+44 / 34 ms, on OPFS 115 / 115 ms. So most of it is `sahpool` writing each frame of the log through
+the sync access handle, a frame header and a page per call, where the record log writes whole
+groups. 16 KiB pages (half the frames) didn't help (109 / 178 ms). Batching the frames of a commit
+in the VFS (upstream or a vendored copy) is the follow-up; per message it is about 0.1 ms.
+
+The move from the sealed records on the first start (`bench_move_large_workspace`, 30,000 messages):
+from the record log 1.4 / 1.8 s, from IndexedDB 3.2 / 1.8 s.
+
+**Page members.** Members whose core runs in the page stay on the sealed IndexedDB store until S7's
+durable flush. The page path (`relaxed-idb`: the whole database read from IndexedDB at open, held in
+memory) against it, opened in a page that never had the database (`bench_page_members`,
+`tests/web_sqlite_page.rs`, a raw copy of the database opened):
+
+| Member's store, Chromium / Firefox | Open from IndexedDB | Held in memory |
+|------------------------------------|---------------------|----------------|
+| Page path, 30,000 messages         | 103 / 44 ms         | 15.9 MiB       |
+| Sealed IndexedDB, 30,000 messages  | 404 / 188 ms        | 31.4 MiB       |
+| Page path, 100,000 messages        | 304 / 133 ms        | 52.6 MiB       |
+| Sealed IndexedDB, 100,000 messages | 1,086 / 610 ms      | 84.9 MiB       |
+
+A 100,000-message store opens well under the 1.5 s reload budget on the page path and holds less
+than the sealed store does, so page members can follow on it once the flush exists, without waiting
+for the worker to become the default (#2407).
+
 ### Web bundle size
 
 Two budgets, both on the **compressed** wasm (issue #910's follow-up, 2026-10-31). The strict one
@@ -3838,14 +3880,46 @@ the chunks that load later. The limit:
 
 | Limit                                | Value        | Above it                         |
 |--------------------------------------|--------------|----------------------------------|
-| A guest in a meeting: gzip -9 total  | 6,890,000 B  | fails; warns from 95 % (6.55 MB) |
-| Signed-in first visit: gzip -9 total | 6,030,000 B  | fails; warns from 95 % (5.73 MB) |
+| A guest in a meeting: gzip -9 total  | 6,910,000 B  | fails; warns from 95 % (6.56 MB) |
+| Signed-in first visit: gzip -9 total | 6,630,000 B  | fails; warns from 95 % (6.30 MB) |
 | The call module: gzip -9             | 2,100,000 B  | fails                            |
 | Desktop page's start: uncompressed   | 11,900,000 B | fails                            |
 
 On 2026-12-06 (#2610) a guest's budget went up by 10 kB to 6.89 MB: the core every client runs
 applies received messages in one group of writes each, which took a guest's visit to 6,880,508 B,
 0.5 kB over 6.88 MB.
+
+On 2026-12-06 (store plan S6, #2636) a guest's budget went to 6,910,000 B: CI measured 6,909,696 B on
+main with #2634, 25 kB of it this change. A dump of the splitter's output modules (which functions land in the app, `guest`,
+`calls`, `engine` and their chunks) shows none of SQLite, the move or the push code with SQLite in
+a guest's download. What reaches it is the web core choosing its store at runtime (`WebStore`: every
+client call into the store branches between the sealed and the SQL arm, until S8 deletes the sealed
+store; forwarding by `match`
+instead of `dyn LocalStore`, whose vtable kept every sealed-store method, took it from 38 to 25 kB)
+and a few kB of the member's helpers in the web core a guest runs too.
+
+On 2026-12-06 (store plan S6, docs/unread-model.md §9, #2636) a member's core in the worker runs on
+the encrypted SQLite store, and the signed-in budget went up by what that measured (the user's
+decision to raise it for the `sql_store` module). Local `trunk build --release`, gzip -9 bytes, against main a4c6de34:
+
+| gzip -9 (desktop: uncompressed)       | main       | S6 switch  | Delta     |
+|---------------------------------------|------------|------------|-----------|
+| App (main module)                     | 714,813    | 717,068    | +2 kB     |
+| Signed-in app (pack)                  | 3,816,970  | 3,856,100  | +39 kB    |
+| Browser core (`engine`)               | 1,002,064  | 992,689    | -9 kB     |
+| SQL store (`sql_store`, at the start) | –          | 563,948    | +564 kB   |
+| Service worker                        | 405,686    | 408,877    | +3 kB     |
+| **Signed-in first visit**             | 6,015,583  | 6,614,732  | +599 kB   |
+| **A guest's meeting**                 | 6,886,233  | 6,923,978  | +38 kB    |
+| **Desktop page's start**              | 11,573,112 | 11,684,034 | +111 kB   |
+| Push code with SQLite (on demand)     | –          | 0.97 MB    | in neither visit |
+
+SQLite stays in the `sql_store` split (#2633): the web core reaches the SQL store only through a
+trait object made in that split, and deletes it there, so the app's main module holds no direct call
+into SQLite; a guest and the desktop page don't load it. The service worker every visitor installs
+has no SQLite: the push code with SQLite (`teamcraft-push-sql`) loads only for a member whose store
+moved, prefetched once the page says so (docs/e2ee.md §9.1). Part of the pack's +39 kB is main's own
+growth since a4c6de34.
 
 On 2026-11-27 (#1462) both budgets went down by 70 kB, from 6.95 and 6.10 MB: the service worker
 makes its proofs without the `url` crate (below).

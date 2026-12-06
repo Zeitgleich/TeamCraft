@@ -44,7 +44,7 @@ jobs:
     name: Web demo build
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/zeitgleich/teamcraft-ci@sha256:24fe71e069885c93b38cc6997f8005fb06b94e501dde7a07ce39c04c46d03e40
+      image: ghcr.io/zeitgleich/teamcraft-ci@sha256:065092712bf01e934b94f6aca5b84a0c0ec8deb970995df36a06fd555b4572bf
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -59,6 +59,11 @@ jobs:
         working-directory: crates/teamcraft-ui
         env:
           TEAMCRAFT_WEB_FEATURES: demo
+          # Trunk builds the app and its workers (calls, the service worker, the push code with
+          # SQLite) at once; with debug info and every core each, a debug build ran out of the
+          # runner's memory (rustc killed). Nothing here is debugged.
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_BUILD_JOBS: "2"
         run: trunk build --dist ../../web-demo
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

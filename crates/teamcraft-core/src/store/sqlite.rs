@@ -406,6 +406,9 @@ struct Inner {
   /// The browser's purge of the write-ahead log, on this connection ([`InlinePurge`]).
   #[cfg(target_arch = "wasm32")]
   purge: InlinePurge,
+  /// The browser: what the writes came to ([`SqlCipherStore::write_health`]).
+  #[cfg(target_arch = "wasm32")]
+  health: WriteHealth,
 }
 
 /// The browser's purge of the write-ahead log (docs/e2ee.md §4.3.1): the worker has no thread for
@@ -419,6 +422,16 @@ struct InlinePurge {
   is_due_now: bool,
   is_due_soon: bool,
   maybe_last: Option<web_time::Instant>,
+}
+
+/// What this connection's writes came to, for the browser's "unsaved changes" signal (e2ee.md §9.4):
+/// its commits so far, and whether the last outermost group (or write) was lost since. A lost
+/// group is rolled back whole; nothing retries it, the sync fetches again what it held.
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WriteHealth {
+  pub commits: u32,
+  pub has_lost: bool,
 }
 
 /// How a connection takes part in the purge of the write-ahead log.
@@ -588,7 +601,10 @@ impl SqlCipherStore {
   /// Runs `statements` as a write of this connection: inside the open group of writes, if there is
   /// one. For the move from the sealed store (`super::sealed_move`), whose bookkeeping must commit
   /// with the records it copied.
-  #[cfg(feature = "sealed-sqlite")]
+  #[cfg(any(
+    all(feature = "sealed-sqlite", not(target_arch = "wasm32")),
+    all(feature = "web-sqlite", target_arch = "wasm32")
+  ))]
   pub(crate) fn write_sql(
     &self,
     statements: impl FnOnce(&Connection) -> rusqlite::Result<usize>,
@@ -597,7 +613,10 @@ impl SqlCipherStore {
   }
 
   /// Runs `query` on this connection, as a read.
-  #[cfg(feature = "sealed-sqlite")]
+  #[cfg(any(
+    all(feature = "sealed-sqlite", not(target_arch = "wasm32")),
+    all(feature = "web-sqlite", target_arch = "wasm32")
+  ))]
   pub(crate) fn read_sql<T>(
     &self,
     query: impl FnOnce(&Connection) -> rusqlite::Result<T>,
@@ -694,6 +713,8 @@ impl SqlCipherStore {
         writer: OsRng.next_u64(),
         #[cfg(target_arch = "wasm32")]
         purge: InlinePurge::default(),
+        #[cfg(target_arch = "wasm32")]
+        health: WriteHealth::default(),
       }),
       group_ended: Condvar::new(),
       is_reader,
@@ -828,6 +849,10 @@ impl SqlCipherStore {
       },
     };
     let ended = inner.group.end(&inner.connection);
+    #[cfg(target_arch = "wasm32")]
+    if result.is_err() || ended.is_err() {
+      inner.health.has_lost = true;
+    }
     match (result, ended) {
       (Err(error), _) => Err(database_error(error)),
       (Ok(_), Err(error)) => Err(error),
@@ -909,6 +934,10 @@ impl SqlCipherStore {
     }
     #[cfg(target_arch = "wasm32")]
     if !inner.group.is_open() {
+      inner.health = WriteHealth {
+        commits: inner.health.commits.wrapping_add(1),
+        has_lost: false,
+      };
       Self::purge_if_due(inner);
     }
     if let Some(stamp) = maybe_staged {
@@ -2458,6 +2487,11 @@ impl LocalStore for SqlCipherStore {
     }
     if ended.is_ok() {
       self.after_commit(inner, maybe_staged);
+    } else {
+      #[cfg(target_arch = "wasm32")]
+      {
+        inner.health.has_lost = true;
+      }
     }
     self.note_transaction(inner);
     self.release(guard);
@@ -2538,6 +2572,18 @@ impl Drop for SqlCipherStore {
 
 #[cfg(target_arch = "wasm32")]
 impl SqlCipherStore {
+  /// What this connection's writes came to: commits so far, and whether a group was lost since the
+  /// last commit (the browser's "unsaved changes" signal, `browser::WebStore::flush`).
+  pub fn write_health(&self) -> WriteHealth {
+    self.lock().health
+  }
+
+  /// Forgets a lost group (the reason it was lost went away): the next look is healthy until the
+  /// next loss.
+  pub fn forget_lost_writes(&self) {
+    self.lock().health.has_lost = false;
+  }
+
   /// Asks for the browser's purge ([`InlinePurge`]): now, or with the next groups.
   fn purge_inline(&self, is_now: bool) {
     let mut inner = self.lock();

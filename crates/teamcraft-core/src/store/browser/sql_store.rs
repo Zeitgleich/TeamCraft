@@ -19,8 +19,8 @@
 //!   (`relaxed-idb` VFS): it loads the whole file when it opens and writes changed pages in the
 //!   background after each commit (`synchronous = OFF`), so a crash of the tab can lose the last
 //!   commits, and two tabs are not kept apart by a lock (the Web Lock of e2ee.md §9.4 is).
-//! - **Not yet** (later S6 PRs): the app doesn't open it, nothing is copied from the sealed store,
-//!   and the service worker can't read it.
+//! - **Used** by a member's core in its worker (`store_move` moves the sealed records in on the
+//!   first start); the page and guests stay on the sealed store until S7.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -172,6 +172,15 @@ pub fn release_sql_store_files(name: &str) -> Result<(), StoreError> {
   match POOLS.with(|pools| pools.borrow().get(name).cloned()) {
     Some(pool) if !pool.is_paused() => pool.pause_vfs().map_err(pool_error),
     _ => Ok(()),
+  }
+}
+
+/// Deletes the database of the store `name` in its pool, which this worker installed: a copy the
+/// move found wrong (`store_move`). The store must be closed; the pool stays.
+pub(super) fn delete_sql_database(name: &str) -> Result<(), StoreError> {
+  match POOLS.with(|pools| pools.borrow().get(name).cloned()) {
+    Some(pool) => pool.delete_db(DATABASE_FILE).map(|_| ()).map_err(pool_error),
+    None => Ok(()),
   }
 }
 

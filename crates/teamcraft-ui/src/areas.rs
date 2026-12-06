@@ -534,41 +534,53 @@ pub(crate) fn run_core(
   Ok(Box::pin(crate::web_core::run_core(start)))
 }
 
-/// A probe of the encrypted SQLite store (docs/unread-model.md §9, store plan S6): opens the
-/// account's store next to the sealed one and closes it again, and answers how long the open took.
-/// In the core's worker on OPFS; in the page (a meeting guest's core, S7) in memory, mirrored to
-/// IndexedDB. Everything that touches SQLite is in this module of its own, so neither the page nor a
-/// guest's lobby downloads SQLite before its core starts. Feature `web-sqlite` until the switch.
-#[cfg(all(target_arch = "wasm32", feature = "web-sqlite"))]
+/// The member's encrypted SQLite store in the core's worker (docs/unread-model.md §9, store plan
+/// S6), moved from the sealed records on the first start: `on_progress` hears the move and may stop
+/// it. Everything that opens SQLite is in this module of its own, so a guest's page, which never
+/// runs a core in a worker, doesn't load it.
+#[cfg(target_arch = "wasm32")]
 #[wasm_split(sql_store, wasm_split_path = ::leptos::wasm_split, fallible)]
-pub(crate) fn probe_sql_store(
+pub(crate) fn open_sql_store(
   name: String,
   key: teamcraft_crypto::secret::SymmetricKey,
-  is_worker: bool,
-) -> Result<SqlStoreProbe, SplitLoaderError> {
-  use teamcraft_core::store::{
-    SqlCipherLimits, open_sql_store, open_sql_store_in_page, release_sql_store_files,
-  };
+  on_progress: Box<dyn FnMut(u8) -> std::ops::ControlFlow<()>>,
+) -> Result<SqlStoreOpen, SplitLoaderError> {
+  use teamcraft_core::store::{SqlCipherLimits, SqlOpening, WebStore, open_moved_sql_store};
   Ok(Box::pin(async move {
     let started_ms = js_sys::Date::now();
-    let opened = if is_worker {
-      open_sql_store(&name, &key, SqlCipherLimits::default()).await
-    } else {
-      open_sql_store_in_page(&name, &key, SqlCipherLimits::default()).await
-    };
-    let store = opened.map_err(|error| error.to_string())?;
-    let open_ms = js_sys::Date::now() - started_ms;
-    drop(store);
-    if is_worker {
-      release_sql_store_files(&name).map_err(|error| error.to_string())?;
+    let (store, opening) = open_moved_sql_store(&name, &key, SqlCipherLimits::default(), on_progress).await?;
+    match opening {
+      SqlOpening::Opened => {
+        tracing::info!(open_ms = js_sys::Date::now() - started_ms, "opened the SQL store")
+      },
+      SqlOpening::Moved(report) => tracing::info!(
+        open_ms = js_sys::Date::now() - started_ms,
+        messages = report.messages,
+        "moved the local store to the SQL store"
+      ),
     }
-    Ok(open_ms)
+    Ok(WebStore::sql(store))
   }))
 }
 
-/// What [`probe_sql_store`] answers: the open's milliseconds, or why it failed.
-#[cfg(all(target_arch = "wasm32", feature = "web-sqlite"))]
-pub(crate) type SqlStoreProbe = Pin<Box<dyn Future<Output = Result<f64, String>>>>;
+/// Deletes the account's SQL store (its pool on OPFS), in the `sql_store` split: unregistering the
+/// pool's VFS calls into SQLite, which the app's main module must not reach (#2633).
+#[cfg(target_arch = "wasm32")]
+#[wasm_split(sql_store, wasm_split_path = ::leptos::wasm_split, fallible)]
+pub(crate) fn delete_sql_store(name: String) -> Result<SqlStoreDelete, SplitLoaderError> {
+  Ok(Box::pin(async move {
+    teamcraft_core::store::delete_sql_store(&name).await
+  }))
+}
+
+/// What [`delete_sql_store`] answers.
+#[cfg(target_arch = "wasm32")]
+pub(crate) type SqlStoreDelete = Pin<Box<dyn Future<Output = Result<(), teamcraft_core::store::StoreError>>>>;
+
+/// What [`open_sql_store`] answers: the store, or why it didn't open.
+#[cfg(target_arch = "wasm32")]
+pub(crate) type SqlStoreOpen =
+  Pin<Box<dyn Future<Output = Result<teamcraft_core::store::WebStore, teamcraft_core::store::StoreError>>>>;
 
 /// The member-only rounds of the core's upkeep (`Upkeep::run_member_rounds`: signing roles, the
 /// roster and channels' role logs, removing leavers), with the signed-in app: a meeting guest's page

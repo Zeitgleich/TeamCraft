@@ -10,7 +10,9 @@ split loader `teamcraft-ui-split-*.js`, and the call module (`teamcraft-web-call
 that. The signed-in budget (`--budget-bytes`) is a looser ceiling against big regressions and
 counts the compressed wasm a signed-in user's first visit transfers: the app (`teamcraft-ui-*_bg.wasm`), the signed-in app's pack, the
 one file with its chunks that `init.js` fetches next to it (#334, #1465; a guest's meeting link skips it), the browser's core
-(`engine`, #2384: the files of it that aren't in the pack) and the service worker
+(`engine`, #2384: the files of it that aren't in the pack), the member's encrypted SQLite store
+(`sql_store`, store plan S6: its worker opens the store at every start; files the pack or the core
+already bring count once) and the service worker
 (`teamcraft-web-sw*_bg.wasm`, installed on the first visit too). Both count the UI's texts in one
 language (`i18n/<language>-<hash>.ftl`, #1437): the app carries none and fetches the language it starts in
 next to it; the larger language counts. The administration console's and the calendar's texts
@@ -76,11 +78,21 @@ except ImportError:  # Optional: gzip is the budget, brotli is informational.
 # the `url` crate.
 # Raised by 10 kB to 6.89 MB on 2026-12-06 (#2610): core code every client runs, a guest's too, applies
 # the received messages in one group of writes each (+0.5 kB over 6.88 MB).
-DEFAULT_GUEST_BUDGET_BYTES = 6_890_000
+# Raised to 6,910,000 B on 2026-12-06 (store plan S6, #2636): CI measured 6,909,696 B on main with
+# #2634 (step 7, +2.5 kB), 25 kB of it this change.
+# None of SQLite, the move or the push code with SQLite reaches a guest (the splitter's dump of the
+# guest's modules); what does is the web core choosing its store at runtime: every client call into
+# the store branches between the sealed and the SQL arm (until S8 deletes the sealed store), and a
+# few kB of the member's helpers (deleting the store, the SQL pool check, the push prefetch) sit in
+# the web core a guest runs.
+DEFAULT_GUEST_BUDGET_BYTES = 6_910_000
 # The split modules a guest loads once let into a meeting (teamcraft-ui `areas.rs`), and the
 # browser's core, which every browser page that starts a core loads (#2384).
 ENGINE_MODULE = "engine"
 GUEST_MODULES = ("guest", "calls", ENGINE_MODULE)
+# The member's encrypted SQLite store (docs/unread-model.md §9, store plan S6): the core's worker
+# loads it as it opens the store, at every member's first start; a guest's page never does.
+SQL_STORE_MODULE = "sql_store"
 SPLIT_LOADER = "teamcraft-ui-split-*.js"
 # In the split loader: the shared chunks, and each module's own file with the chunks it imports.
 # (`fetchPart` where the file is in the signed-in app's pack, `fetch` otherwise.)
@@ -103,7 +115,9 @@ SPLIT_MODULE = re.compile(
 # Raised to 6.10 MB on 2026-11-26 (#2384), with the guest's budget above: 6.03 MB after the browser's
 # core moved into a module of its own, plus about 1 %. Lowered by 70 kB to 6.03 MB on 2026-11-27
 # (#1462), with the guest's budget above.
-DEFAULT_BUDGET_BYTES = 6_030_000
+# Raised by 600 kB to 6.63 MB on 2026-12-06 (store plan S6), with the guest's budget above: a
+# member's worker loads the SQL store's module (`sql_store`, 564 kB) at every first start (#2636).
+DEFAULT_BUDGET_BYTES = 6_630_000
 # The call module's gzip -9 size, decimal megabytes: 0.86 MB with the effects' compositors (#439),
 # plus about 15 %; raised to 1.1 MB when the call problem reports (#1762) took it to 1.02 MB. The
 # segmentation is a module of its own that only loads when an effect starts.
@@ -135,7 +149,7 @@ ADMIN_TRANSLATIONS = re.compile(r"-(admin|calendar)-[0-9a-f]+\.ftl$")
 # The signed-in app's chunks: the one file `init.js` fetches next to the app (teamcraft-web-bundle).
 SESSION_PACK = re.compile(r"const sessionPack = '/([^'/]+)'")
 SESSION_MODULE = "session"
-LABELS = {"app": "app", "session": "signed-in app", "engine": "browser core",
+LABELS = {"app": "app", "session": "signed-in app", "engine": "browser core", "sql_store": "SQL store",
           "service_worker": "service worker", "translations": "texts (1 lang)"}
 
 
@@ -162,7 +176,8 @@ def main(argv=None):
     if sizes is None:
         return 2
     maybe_baseline = load_baseline(args.baseline)
-    lazy = measure_lazy(args.dist, session_files(args.dist) + packed_files(args.dist) + engine_files(args.dist))
+    lazy = measure_lazy(args.dist, session_files(args.dist) + packed_files(args.dist) + engine_files(args.dist)
+                        + sql_store_files(args.dist))
     guest_bytes = guest_visit_bytes(args.dist)
     if guest_bytes is None:
         return 2
@@ -213,6 +228,13 @@ def measure(dist):
                   file=sys.stderr)
             return None
         sizes["engine"] = sizes_of(engine)
+    sql_store = sql_store_files(dist)
+    if sql_store:
+        missing = [path.name for path in sql_store if not path.is_file()]
+        if missing:
+            print(f"error: the SQL store needs files that aren't there: {', '.join(missing)}", file=sys.stderr)
+            return None
+        sizes["sql_store"] = sizes_of(sql_store)
     maybe_texts = start_language_file(dist)
     if maybe_texts is not None:
         sizes["translations"] = sizes_of([maybe_texts])
@@ -273,6 +295,17 @@ def engine_files(dist):
     modules = split_modules(loaders[0].read_text(encoding="utf-8"))
     packed = set(modules.get(SESSION_MODULE, []))
     return [dist / name for name in modules.get(ENGINE_MODULE, []) if name not in packed]
+
+
+def sql_store_files(dist):
+    """The member's SQL store module with the shared chunks it imports, without what the app, the
+    signed-in app's pack or the browser's core already bring."""
+    loaders = sorted(dist.glob(SPLIT_LOADER))
+    if not loaders:
+        return []
+    modules = split_modules(loaders[0].read_text(encoding="utf-8"))
+    counted = set(modules.get(SESSION_MODULE, [])) | set(modules.get(ENGINE_MODULE, []))
+    return [dist / name for name in modules.get(SQL_STORE_MODULE, []) if name not in counted]
 
 
 def desktop_start_bytes(sizes):

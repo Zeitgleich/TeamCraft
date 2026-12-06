@@ -2,6 +2,11 @@
 # Same Rust as dev/wasm-test/Dockerfile; trunk downloads the wasm-bindgen version of Cargo.lock itself.
 FROM docker.io/library/rust:1.100.0-trixie
 
+# clang: the web client's SQLite (C, compiled for wasm32: the member's encrypted store).
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends clang \
+  && rm -rf /var/lib/apt/lists/*
+
 # The image's Rust is what rust-toolchain.toml's "stable" means today; use it instead of downloading.
 ENV RUSTUP_TOOLCHAIN=1.99.1
 RUN rustup target add wasm32-unknown-unknown

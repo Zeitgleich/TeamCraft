@@ -49,6 +49,37 @@ pub(crate) enum OpenMode {
   AsIs,
 }
 
+/// How many values the object store `store` of `database` holds.
+#[cfg(feature = "web-sqlite")]
+pub(crate) async fn count(database: &IdbDatabase, store: &str) -> Result<u64, StoreError> {
+  let transaction = database
+    .transaction_with_str(store)
+    .map_err(|error| js_error("count", &error))?;
+  let request = transaction
+    .object_store(store)
+    .and_then(|values| values.count())
+    .map_err(|error| js_error("count", &error))?;
+  let count = request_result(&request).await?.as_f64().unwrap_or(0.0);
+  // Counts are whole numbers far below 2^53.
+  Ok(count as u64)
+}
+
+/// Empties the object store `store` of `database`; one already empty isn't written.
+pub(crate) async fn clear(database: &IdbDatabase, store: &str) -> Result<(), StoreError> {
+  let transaction = database
+    .transaction_with_str_and_mode(store, web_sys::IdbTransactionMode::Readwrite)
+    .map_err(|error| js_error("clear", &error))?;
+  let values = transaction
+    .object_store(store)
+    .map_err(|error| js_error("clear", &error))?;
+  let count = values.count().map_err(|error| js_error("clear", &error))?;
+  let count = request_result(&count).await?.as_f64().unwrap_or(0.0);
+  if count > 0.0 {
+    values.clear().map_err(|error| js_error("clear", &error))?;
+  }
+  transaction_done(&transaction).await
+}
+
 /// Opens (and on first use creates) the database `name`, upgrading it to this version.
 pub(crate) async fn open_database(name: &str) -> Result<IdbDatabase, StoreError> {
   open_database_with(name, OpenMode::Upgrade).await

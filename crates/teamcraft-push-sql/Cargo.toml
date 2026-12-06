@@ -1,0 +1,24 @@
+[package]
+publish = false
+name = "teamcraft-push-sql"
+description = "The service worker's push code with SQLite: reads a member's encrypted SQLite store for push previews"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# No-op: Trunk passes `--features` to every crate of the page (see teamcraft-web-sw).
+demo = []
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# `web-sqlite`: the member's SQL store (docs/unread-model.md §9, store plan S6). Its C needs clang
+# with the wasm32 target to build.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+teamcraft-core = { path = "../teamcraft-core", default-features = false, features = ["service-worker", "web-sqlite"] }

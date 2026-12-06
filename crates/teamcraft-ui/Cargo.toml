@@ -17,11 +17,6 @@ workspace = true
 # `TEAMCRAFT_WEB_FEATURES=demo trunk serve` (scripts/build-app.sh builds the app), then `?backend=mock`. Never part of a shipped build: release builds refuse it (src/lib.rs) and the
 # release workflows check the bundle for demo data (scripts/check-no-demo-data.py).
 demo = []
-# The encrypted SQLite store in the core's worker (docs/unread-model.md §9, store plan S6): its open
-# in a split module of its own (`areas::open_sql_store`), and a probe that opens it next to the
-# sealed store and logs the time. For measuring the bundle and the store until the switch; never
-# part of a shipped build yet.
-web-sqlite = ["teamcraft-core/web-sqlite"]
 
 [dependencies]
 teamcraft-proto.workspace = true
@@ -96,7 +91,9 @@ tracing-web = "0.1"
 
 # The browser build runs the client core in the page (src/web_core.rs): same engine as the desktop app.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-teamcraft-core = { path = "../teamcraft-core", default-features = false, features = ["ui"] }
+# `web-sqlite`: a member's core in its worker runs on the encrypted SQLite store (docs/unread-model.md
+# §9, store plan S6); its C needs clang with the wasm32 target to build.
+teamcraft-core = { path = "../teamcraft-core", default-features = false, features = ["ui", "web-sqlite"] }
 # Signs and verifies call key bindings for the call module (web_calls); the call engine itself is
 # in that module, which the page loads only for a call. `web-api`: the WebCodecs bindings with
 # which the desktop webview decodes the shell's call video (shell_video). `message-sounds`: the

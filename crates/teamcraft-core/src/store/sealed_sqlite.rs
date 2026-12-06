@@ -178,17 +178,6 @@ impl SealedStore<SqliteRecords> {
     )
   }
 
-  /// How many records the database holds: entries, messages and the catalog's nodes.
-  #[cfg(feature = "sqlcipher")]
-  pub(crate) fn record_count(&self) -> Result<u64, StoreError> {
-    let inner = self.backend().lock();
-    let count: i64 = inner
-      .connection
-      .query_row("SELECT count(*) FROM sealed_records", [], |row| row.get(0))
-      .map_err(database_error)?;
-    Ok(u64::try_from(count).unwrap_or(0))
-  }
-
   fn check_layout_is_left_to_app(path: &Path) -> Result<(), StoreError> {
     let connection = Connection::open_with_flags(
       path,
@@ -324,6 +313,15 @@ impl super::lane::LaneConnection for SealedStore<SqliteRecords> {
 }
 
 impl RecordBackend for SqliteRecords {
+  fn record_count(&self) -> Result<u64, StoreError> {
+    let inner = self.lock();
+    let count: i64 = inner
+      .connection
+      .query_row("SELECT count(*) FROM sealed_records", [], |row| row.get(0))
+      .map_err(database_error)?;
+    Ok(u64::try_from(count).unwrap_or(0))
+  }
+
   fn put_record(&self, id: &LookupId, sealed: &[u8]) -> Result<(), StoreError> {
     self.write(|connection| {
       connection.execute(

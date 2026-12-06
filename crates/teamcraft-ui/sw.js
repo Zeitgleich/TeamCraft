@@ -23,6 +23,10 @@
 // notification) is built by trunk; scripts/finish-sw.sh inlines its JS glue at the end of this file and
 // names its wasm file in PUSH_WASM. The wasm is a file of the signed release, so it is only ever read
 // from the verified cache. A build without the glue shows a generic notification.
+// A member whose store moved to the encrypted SQLite store (store plan S6) needs the push code with
+// SQLite (teamcraft-push-sql, PUSH_SQL_WASM, glue as `wasm_bindgen_sql`): a file of the release that
+// only such an account loads (`on_demand`), prefetched when a page says the store moved, fetched
+// and checked within the push otherwise. Only if that fails the push is the generic notification.
 //
 // Limit: the browser fetches this file itself on update checks, outside the worker's control, so a
 // server that replaces sw.js defeats the check. See e2ee.md §9.3 for what it does and does not give.
@@ -55,6 +59,9 @@ const PUSH_CONFIG_CACHE = 'teamcraft-push-config';
 const BRAND_THEME_CACHE = 'teamcraft-brand-theme';
 const BRAND_THEME_PATH = '/api/v1/brand/theme.css';
 const PUSH_WASM = '__PUSH_WASM__';
+const PUSH_SQL_WASM = '__PUSH_SQL_WASM__';
+// The OPFS directory of the SQL stores' pools (teamcraft-core `store::browser::sql_store`).
+const SQL_POOLS_DIRECTORY = 'teamcraft-sql';
 
 // Sharing into the installed app (#208). The manifest declares this as a share target
 // (share_target in the web manifest, brand.rs), so the share sheet posts here; so can a form on
@@ -141,6 +148,30 @@ self.addEventListener('message', (event) => {
     );
   } else if (data.type === 'push_database' && typeof data.name === 'string') {
     event.waitUntil(rememberDatabase(data.name, typeof data.labels === 'string' ? data.labels : ''));
+  } else if (data.type === 'push_store_probe') {
+    // Which store a push would read and whether its code loads, as a push would (tests, diagnostics):
+    // answers { type: 'push_store', kind, ready, reason, ms }.
+    const started = Date.now();
+    event.waitUntil(
+      (async () => {
+        const name = await databaseName();
+        const code = name ? await pushCodeFor(name) : null;
+        if (!code) throw new Error('no push code for this account');
+        return code.pushStoreKind(name);
+      })()
+        .then((kind) => event.source.postMessage({ type: 'push_store', kind, ready: true, reason: '', ms: Date.now() - started }))
+        .catch((error) =>
+          event.source.postMessage({ type: 'push_store', kind: '', ready: false, reason: reasonOf(error), ms: Date.now() - started }),
+        ),
+    );
+  } else if (data.type === 'push_store_moved') {
+    // The account's store moved to SQLite: the push code that reads it is fetched now, so the first
+    // push finds it ready. Answers { type: 'push_sql', ready, reason } (tests, diagnostics).
+    event.waitUntil(
+      prefetchPushSql()
+        .then(() => event.source.postMessage({ type: 'push_sql', ready: true, reason: '' }))
+        .catch((error) => event.source.postMessage({ type: 'push_sql', ready: false, reason: reasonOf(error) })),
+    );
   }
 });
 
@@ -685,6 +716,86 @@ function loadPush() {
   return pushReady;
 }
 
+let pushSqlReady = null;
+// The push code with SQLite failed for a push: logged once per worker, the pushes say "new message".
+let hasReportedPushSqlFailure = false;
+
+function hasPushSqlCode() {
+  return !PUSH_SQL_WASM.startsWith('__') && typeof wasm_bindgen_sql === 'function';
+}
+
+// The push code with SQLite, from the verified release; fetched and checked against the signed hash
+// when this worker's cache doesn't hold it yet (evicted, or a push before the prefetch).
+function loadPushSql() {
+  if (!pushSqlReady) {
+    pushSqlReady = (async () => {
+      const bytes = await pushSqlBytes();
+      await wasm_bindgen_sql({ module_or_path: bytes });
+    })().catch((error) => {
+      pushSqlReady = null;
+      throw error;
+    });
+  }
+  return pushSqlReady;
+}
+
+async function pushSqlBytes() {
+  await restored;
+  if (!IS_PINNED) {
+    const response = await fetch('/' + PUSH_SQL_WASM);
+    if (!response.ok) throw new Error(`the push code with SQLite didn't load (${response.status})`);
+    return response.arrayBuffer();
+  }
+  if (status.state !== 'verified') throw new Error('no verified release');
+  const cache = await caches.open(CACHE_PREFIX + status.version);
+  const response = (await cache.match('/' + PUSH_SQL_WASM)) || (await fetchLazyFile(cache, '/' + PUSH_SQL_WASM));
+  if (!response) throw new Error('the push code with SQLite is not part of the verified release');
+  return response.arrayBuffer();
+}
+
+// Puts the push code with SQLite into the verified cache (and this worker), ahead of the first push.
+async function prefetchPushSql() {
+  if (!hasPushSqlCode()) throw new Error('this build has no push code with SQLite');
+  await loadPushSql();
+}
+
+// Whether the account's store moved to SQLite: OPFS holds its pool. Opens no file (the core's
+// worker holds them).
+async function hasSqlStore(name) {
+  try {
+    const root = await navigator.storage.getDirectory();
+    const pools = await root.getDirectoryHandle(SQL_POOLS_DIRECTORY);
+    await pools.getDirectoryHandle(name);
+    return true;
+  } catch (error) {
+    if (error && error.name === 'NotFoundError') return false;
+    // OPFS unavailable here: no store can be there.
+    if (error && (error.name === 'SecurityError' || error instanceof TypeError)) return false;
+    throw error;
+  }
+}
+
+// The push code for the account's store: with SQLite once it moved there, else the plain one. Null
+// when the build has none that can read it.
+async function pushCodeFor(name) {
+  if (await hasSqlStore(name)) {
+    if (!hasPushSqlCode()) return null;
+    try {
+      await loadPushSql();
+    } catch (error) {
+      if (!hasReportedPushSqlFailure) {
+        hasReportedPushSqlFailure = true;
+        console.warn('the push code with SQLite did not load; pushes show a generic notification', error);
+      }
+      throw error;
+    }
+    return wasm_bindgen_sql;
+  }
+  if (!hasPushCode()) return null;
+  await loadPush();
+  return wasm_bindgen;
+}
+
 // The page also leaves the notification texts in the user's language (JSON, `NotificationLabels` in
 // teamcraft-core): this worker has no translations, and no page may be open when a push arrives.
 async function rememberDatabase(name, labels) {
@@ -719,18 +830,16 @@ self.addEventListener('push', (event) => {
 });
 
 async function showPush(event) {
-  if (hasPushCode()) {
-    try {
-      const name = await databaseName();
-      if (name) {
-        await loadPush();
-        const payload = event.data ? new Uint8Array(await event.data.arrayBuffer()) : new Uint8Array();
-        await wasm_bindgen.handlePush(name, payload, await notificationLabels());
-        return;
-      }
-    } catch (error) {
-      console.warn('push could not be opened', error);
+  try {
+    const name = await databaseName();
+    const code = name ? await pushCodeFor(name) : null;
+    if (code) {
+      const payload = event.data ? new Uint8Array(await event.data.arrayBuffer()) : new Uint8Array();
+      await code.handlePush(name, payload, await notificationLabels());
+      return;
     }
+  } catch (error) {
+    console.warn('push could not be opened', error);
   }
   // Browsers require a notification for every push; it says at least that a message came.
   await self.registration.showNotification('TeamCraft', {
@@ -760,10 +869,10 @@ async function renewSubscription(event) {
   }
   try {
     const name = await databaseName();
-    if (name && hasPushCode()) {
-      await loadPush();
+    const code = name ? await pushCodeFor(name) : null;
+    if (code) {
       const old = event.oldSubscription ? JSON.stringify(event.oldSubscription.toJSON()) : null;
-      await wasm_bindgen.handleSubscriptionChange(name, old);
+      await code.handleSubscriptionChange(name, old);
     }
   } catch (error) {
     console.warn('renewed push subscription not sent to the server', error);
@@ -784,24 +893,25 @@ self.addEventListener('notificationclose', (event) => {
 });
 
 async function closeNotification(event) {
-  if (!hasPushCode()) return;
   try {
-    await loadPush();
-    await wasm_bindgen.handleNotificationClose(event, await databaseName());
+    const name = await databaseName();
+    const code = name ? await pushCodeFor(name) : null;
+    if (code) await code.handleNotificationClose(event, name);
   } catch (error) {
     console.warn('notification close not handled by the push code', error);
   }
 }
 
 async function clickNotification(event) {
-  if (hasPushCode()) {
-    try {
-      await loadPush();
-      await wasm_bindgen.handleNotificationClick(event, await databaseName());
+  try {
+    const name = await databaseName();
+    const code = name ? await pushCodeFor(name) : hasPushCode() ? (await loadPush(), wasm_bindgen) : null;
+    if (code) {
+      await code.handleNotificationClick(event, name);
       return;
-    } catch (error) {
-      console.warn('notification click not handled by the push code', error);
     }
+  } catch (error) {
+    console.warn('notification click not handled by the push code', error);
   }
   event.notification.close();
   const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
@@ -811,5 +921,7 @@ async function clickNotification(event) {
 }
 
 // ---- Generated glue --------------------------------------------------------------------------------
-// scripts/finish-sw.sh puts the wasm-bindgen glue of teamcraft-web-sw here.
+// scripts/finish-sw.sh puts the wasm-bindgen glue of teamcraft-web-sw here, and that of
+// teamcraft-push-sql as `wasm_bindgen_sql`.
 //__PUSH_GLUE__
+//__PUSH_SQL_GLUE__

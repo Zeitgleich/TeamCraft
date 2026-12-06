@@ -256,6 +256,61 @@ async fn bench_web_stores() {
   bench::<IndexedDbStore>().await;
 }
 
+/// Where the SQL store's write time goes: the same writes as `bench_web_stores` on the store in
+/// memory (no file, no encryption: the browser's memory database is unkeyed) and on OPFS.
+#[cfg(feature = "test-hooks")]
+#[wasm_bindgen_test]
+#[ignore = "benchmark; run alone in release with --include-ignored --nocapture"]
+async fn bench_sql_write_cost() {
+  let name = database_name();
+  let key = SymmetricKey::generate(&mut OsRng);
+  let store = Arc::new(open(&name, &key).await);
+  let seeded = Seeded::build(WEB_SHAPE, Arc::clone(&store)).await;
+  let opfs = Arc::into_inner(store).unwrap();
+  // The same workspace in memory: unkeyed (SQL work only), and keyed in the memory VFS (plus the
+  // cipher), so the writes find the same rows around them.
+  let source = || teamcraft_core::store::StaticKeySource::new(key.duplicate());
+  let memory = Arc::new(SqlCipherStore::open_in_memory(&source()).unwrap());
+  let _ = Seeded::build(WEB_SHAPE, Arc::clone(&memory)).await;
+  let memory = Arc::into_inner(memory).unwrap();
+  let encrypted = Arc::new(teamcraft_core::store::open_encrypted_in_memory_for_tests(&key).unwrap());
+  let _ = Seeded::build(WEB_SHAPE, Arc::clone(&encrypted)).await;
+  let encrypted = Arc::into_inner(encrypted).unwrap();
+  for (label, store) in [
+    ("opfs", &opfs),
+    ("memory, encrypted", &encrypted),
+    ("memory", &memory),
+  ] {
+    if let Some(rules) = UnreadRules::from_store(store) {
+      store.set_row_classifier(Arc::new(rules)).unwrap();
+    }
+    let mut runs = Vec::new();
+    for run in 0..RUNS {
+      let first = WEB_SHAPE.rows_of(0) + i64::try_from(run).unwrap() * WRITTEN_MESSAGES;
+      let started = Instant::now();
+      for page_start in (first..first + WRITTEN_MESSAGES).step_by(PAGE_ROWS) {
+        write_group(store, || {
+          for n in page_start..page_start + i64::try_from(PAGE_ROWS).unwrap() {
+            store.upsert_message(&seeded.later_row(0, n))?;
+          }
+          Ok::<_, StoreError>(())
+        })
+        .unwrap();
+      }
+      runs.push(millis(started));
+    }
+    runs.sort_by(f64::total_cmp);
+    console_log!(
+      "BENCH sql writes {label}: 1,000 messages in groups of 50, committed {:.1} ms",
+      runs[runs.len() / 2]
+    );
+  }
+  drop(memory);
+  drop(encrypted);
+  close(opfs, &name);
+  delete_sql_store(&name).await.unwrap();
+}
+
 /// A web store kind: how it opens, closes and how much it holds.
 trait WebStore: LocalStore + Sized + 'static {
   const NAME: &'static str;
@@ -460,6 +515,7 @@ async fn bench<S: WebStore>() {
   report.median("whole conversation (longest, top level)", runs);
 
   let mut runs = Vec::new();
+  let mut committed = Vec::new();
   let mut next_row = WEB_SHAPE.rows_of(0);
   for _ in 0..RUNS {
     let store = S::open(&name, &key).await;
@@ -478,11 +534,16 @@ async fn bench<S: WebStore>() {
       })
       .unwrap();
     }
+    committed.push(millis(started));
     // Written means on the disk: the sealed stores write in the background until they flush.
     store.close(&name).await;
     runs.push(millis(started));
   }
   report.median("write 1,000 messages, groups of 50, until stored", runs);
+  report.median(
+    "write 1,000 messages, groups of 50, committed (before the close)",
+    committed,
+  );
 
   let after = S::bytes(&name).await;
   console_log!("BENCH {label} size after writes={:.1} MiB", mib(after));

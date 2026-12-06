@@ -742,6 +742,16 @@ reaches `sqlite3_initialize`). The vendored splitter leaves exports nothing outs
 373 kB, and the `sql_store` split holds SQLite (476 kB gzip). Numbers: docs/performance.md,
 "SQLite out of the app".
 
+S6 as built (second PR): a member's core in the worker moves the sealed records (the OPFS record
+log, or IndexedDB's records) into the SQL store on its first start, with the copy Android's move
+runs (`store::sealed_move`, now a stepper over any sealed store; `store::browser::store_move` for
+the browser, which has no rename: the copy's bookkeeping marks it unfinished). The web core's store
+is `WebStore`, the sealed store in the page and the SQL store in the worker; members in the page
+stay sealed until S7 or #2407. The service worker installs without SQLite; for a member whose store
+moved it loads the push code with SQLite (`teamcraft-push-sql`, a signed `on_demand` file of the
+release), prefetched once the page says the store moved, and reads a copy of the pool's files in
+memory. The CI image has clang for wasm32.
+
 ### Risks
 
 - **Local-only state** (MLS state, key bag, outbox, pending actions) moves by copy into a new file,
@@ -753,4 +763,10 @@ reaches `sqlite3_initialize`). The vendored splitter leaves exports nothing outs
 - **Web unmeasured** in a browser: S6 measures first and can still stop.
 - **A temporary second path:** until a platform moves, it keeps the derived counts while the moved
   ones read the summary. The phones move before step 5 lands to keep that window short.
+- **The web's worker (#2407).** Only a core in the dedicated worker has the OPFS sync access handles
+  the SQL store runs on, and the worker is opt-in while Chrome's renderer crashes when a navigation
+  ends a worker in the middle of an OPFS write. So members who keep the core in the page (the
+  default) stay on the sealed IndexedDB store; where they go next depends on the page path's
+  numbers (the whole database in memory, read from IndexedDB at open) and S7's durable flush, or on
+  the worker becoming the default once Chrome is fixed.
 
