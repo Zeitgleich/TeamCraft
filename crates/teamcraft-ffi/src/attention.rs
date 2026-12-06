@@ -5,10 +5,10 @@
 
 use teamcraft_core::attention::{AttentionTotals as TotalsRule, RowAttention};
 use teamcraft_core::notified;
+use teamcraft_core::store::StoreChanges;
 use teamcraft_proto::ConversationId;
 
-use crate::error::TeamCraftError;
-use crate::reads::Reads;
+use crate::reads::{Reads, Slice};
 use crate::row_badge::RowBadge;
 
 /// The numbers outside the rows: the app badge, Chats and each space's rail entry, in messages.
@@ -60,40 +60,46 @@ pub struct AttentionRow {
   pub is_muted: bool,
 }
 
+// Each answers once the snapshot read every entry, a slice at a time ([`Reads::snapshot_slice`],
+// which took the store's changes): the first read of a process (a start, a push) reads them all.
 impl Reads {
-  pub(crate) fn attention_totals(&mut self) -> Result<AttentionTotals, TeamCraftError> {
-    let security = self.security_snapshot()?;
-    let changes = self.store.take_changes();
-    let account = self.account_mut()?;
-    let (backend, snapshots) = account.parts();
-    Ok(AttentionTotals::from(snapshots.attention_totals(
-      backend,
-      changes,
-      || Some(security),
-    )))
+  pub(crate) fn attention_totals(&mut self) -> Slice<AttentionTotals> {
+    self.snapshot_slice(|reads| {
+      let security = reads.security_snapshot()?;
+      let account = reads.account_mut()?;
+      let (backend, snapshots) = account.parts();
+      Ok(AttentionTotals::from(snapshots.attention_totals(
+        backend,
+        StoreChanges::default(),
+        || Some(security),
+      )))
+    })
   }
 
   /// The app icon badge after a push (docs/unread-model.md §4.6): the device's own count, with the
   /// messages pushes announced that the store doesn't hold yet counted as if it did (the preview
   /// never stores them; the sync does). `None` while nothing could be counted: the badge stays.
-  pub(crate) fn push_badge(&mut self) -> Result<Option<u32>, TeamCraftError> {
-    let security = self.security_snapshot()?;
-    let pending = notified::pending_counts(&self.store)?;
-    let changes = self.store.take_changes();
-    let account = self.account_mut()?;
-    let (backend, snapshots) = account.parts();
-    Ok(snapshots.attention_app_badge_with(backend, changes, || Some(security), pending))
+  pub(crate) fn push_badge(&mut self) -> Slice<Option<u32>> {
+    self.snapshot_slice(|reads| {
+      let security = reads.security_snapshot()?;
+      let pending = notified::pending_counts(&reads.store)?;
+      let account = reads.account_mut()?;
+      let (backend, snapshots) = account.parts();
+      Ok(snapshots.attention_app_badge_with(backend, StoreChanges::default(), || Some(security), pending))
+    })
   }
 
-  pub(crate) fn attention_since(&mut self, revision: u64) -> Result<AttentionRows, TeamCraftError> {
-    let security = self.security_snapshot()?;
-    let changes = self.store.take_changes();
-    let account = self.account_mut()?;
-    let (backend, snapshots) = account.parts();
-    let (next, rows) = snapshots.attention_since(backend, changes, || Some(security), revision);
-    Ok(AttentionRows {
-      revision: next,
-      rows: rows.into_iter().map(AttentionRow::from).collect(),
+  pub(crate) fn attention_since(&mut self, revision: u64) -> Slice<AttentionRows> {
+    self.snapshot_slice(move |reads| {
+      let security = reads.security_snapshot()?;
+      let account = reads.account_mut()?;
+      let (backend, snapshots) = account.parts();
+      let (next, rows) =
+        snapshots.attention_since(backend, StoreChanges::default(), || Some(security), revision);
+      Ok(AttentionRows {
+        revision: next,
+        rows: rows.into_iter().map(AttentionRow::from).collect(),
+      })
     })
   }
 }

@@ -202,7 +202,11 @@ impl<S: LocalStore> CoreChatBackend<S> {
 
   /// Reads the people a direct message's entry names (participants and members) that `users`
   /// doesn't hold yet. A channel's entry names nobody.
-  fn add_people_of(&self, response: &ConversationResponse, users: &mut BTreeMap<UserId, UserSummary>) {
+  pub(crate) fn add_people_of(
+    &self,
+    response: &ConversationResponse,
+    users: &mut BTreeMap<UserId, UserSummary>,
+  ) {
     if !is_direct(response) {
       return;
     }
@@ -229,7 +233,7 @@ fn is_direct(conversation: &ConversationResponse) -> bool {
 }
 
 /// Whether a slice that started at `started_ms` ran its time. A clock that went back ends it too.
-fn is_over(started_ms: TimestampMs, now_ms: TimestampMs, max_ms: i64) -> bool {
+pub(crate) fn is_over(started_ms: TimestampMs, now_ms: TimestampMs, max_ms: i64) -> bool {
   let elapsed = now_ms.saturating_sub(started_ms);
   elapsed >= max_ms || elapsed < 0
 }

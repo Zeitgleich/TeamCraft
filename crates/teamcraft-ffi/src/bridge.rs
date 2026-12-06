@@ -11,7 +11,7 @@ use teamcraft_client_api::remote::{
 use teamcraft_core::api::ServerApi as _;
 use teamcraft_core::client::OrgRecoveryAttempt;
 use teamcraft_core::records;
-use teamcraft_core::store::LocalStore;
+use teamcraft_core::store::{LocalStore, StoreChanges};
 use teamcraft_core::ui_backend::{CoreChatBackend, FeedAnchor, FeedTail};
 use teamcraft_crypto::identity::IdentityPublicKey;
 use teamcraft_proto::{
@@ -20,7 +20,7 @@ use teamcraft_proto::{
 
 use crate::engine::{Api, Engine, feed_anchor, older_len, parse_id};
 use crate::error::TeamCraftError;
-use crate::reads::Reads;
+use crate::reads::{Reads, Slice};
 use crate::types::{AccountState, OrgRecoveryStart};
 
 /// The [`ChatSnapshot`] as the apps read it. Its `users` are the people to offer in lists, pickers
@@ -35,14 +35,25 @@ struct AppSnapshot {
 }
 
 impl Reads {
-  pub(crate) fn snapshot_json(&mut self) -> Result<String, TeamCraftError> {
-    let security = self.security_snapshot()?;
-    let changes = self.store.take_changes();
-    let account = self.account_mut()?;
-    let (backend, snapshots) = account.parts();
-    to_json(&AppSnapshot {
-      snapshot: snapshots.snapshot(backend, changes, || Some(security)),
-      former_users: backend.former_users(),
+  /// The snapshot as JSON, a slice at a time while it reads every entry ([`Reads::snapshot_slice`]).
+  pub(crate) fn snapshot_json(&mut self) -> Slice<String> {
+    self.snapshot_slice(|reads| {
+      let security = reads.security_snapshot()?;
+      let account = reads.account_mut()?;
+      let (backend, snapshots) = account.parts();
+      // The changes are the slice's: `snapshot_slice` took them.
+      let snapshot = snapshots.snapshot(backend, StoreChanges::default(), || Some(security));
+      // From the people the snapshot holds: no read of every person's record per call.
+      let former_users = snapshot
+        .users
+        .iter()
+        .filter(|user| user.is_deactivated)
+        .cloned()
+        .collect();
+      to_json(&AppSnapshot {
+        snapshot,
+        former_users,
+      })
     })
   }
 

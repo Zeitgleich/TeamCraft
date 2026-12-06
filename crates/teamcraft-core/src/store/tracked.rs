@@ -179,6 +179,19 @@ pub struct StoreChanges {
   pub is_foreign: bool,
 }
 
+impl StoreChanges {
+  /// Adds what `later` changed: a reader that took both at once sees what each named.
+  pub fn absorb(&mut self, later: Self) {
+    self.conversations.extend(later.conversations);
+    self.users.extend(later.users);
+    self.announced.extend(later.announced);
+    self.is_live |= later.is_live;
+    self.is_security |= later.is_security;
+    self.is_everything |= later.is_everything;
+    self.is_foreign |= later.is_foreign;
+  }
+}
+
 /// What one write changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Change {
