@@ -858,6 +858,12 @@ Mark as read; for top-level messages in conversations the user may post in also 
 thread reply's answer belongs in the thread, so it has none). A reply is sent like a composer message
 (end-to-end encrypted, through the outbox) and marks the conversation read; `@channel` in a large
 conversation opens the conversation with the text as draft instead, for the usual confirmation.
+The watcher (`notifier::Notifier`) reports the messages after the newest one it saw in a
+conversation, and reads a conversation's newest rows again only when its newest message moved
+(#1708). A row the user sent that the server hasn't taken yet never counts as the newest seen: its
+stand-in ID sorts after every server ID, and on the desktop the shown page still holds it when the
+core already reports the server's time. Taken as seen, it hid the reply to a message just sent on
+the desktop (from v1.0.43, when the newest-moved check came in).
 In the browser, a push notification shown by the service worker (no tab open) has Mark as read for a
 top-level message: the worker sets the read position with the stored push session token, in the
 language the page last left next to the database name; with an expired session the click opens the
