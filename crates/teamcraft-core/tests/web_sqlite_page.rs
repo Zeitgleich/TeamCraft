@@ -26,7 +26,7 @@ use teamcraft_core::store::{
   IndexedDbStore, LocalStore, MessageContent, MessageFilter, OpfsStore, SqlCipherLimits, SqlCipherStore,
   SqlOpening, SqlPlace, StaticKeySource, StoreError, StoreHome, StoredMessage, Table, WebStore,
   delete_sql_store_in_page, flush_sql_store_in_page, has_page_sql_store, open_moved_sql_store,
-  open_sql_store_in_page, store_home, write_group,
+  open_push_store, open_sql_store_in_page, store_home, write_group,
 };
 use teamcraft_crypto::secret::SymmetricKey;
 use teamcraft_proto::{ClientMessageId, ConversationId, Id, Snowflake, UserId};
@@ -482,6 +482,13 @@ mod page_members {
         "BENCH page member sqlite-relaxed-idb {messages}: wasm memory {wasm_before:.1} -> {:.1} MiB (the build's high-water mark)",
         wasm_mib()
       );
+      // What a push in the service worker reads: a copy of the mirror, opened in memory.
+      let started = Instant::now();
+      let push = open_push_store(&fresh, &key).await.unwrap();
+      let push_ms = millis(started);
+      assert!(push.is_sql());
+      drop(push);
+      console_log!("BENCH page member sqlite-relaxed-idb {messages}: a push's copy {push_ms:.0} ms");
       drop(store);
       delete_sql_store_in_page(&fresh).await.unwrap();
       if messages > SEALED_UP_TO {
