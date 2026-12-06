@@ -12,8 +12,8 @@
 //! (default 300), `TEAMCRAFT_STORM_SECS` how long (default 20), `TEAMCRAFT_STORM_MESSAGES`
 //! messages per conversation (default 400), `TEAMCRAFT_STORM_BIG_CHATS` channels (default 3) with
 //! `TEAMCRAFT_STORM_BIG_MESSAGES` (default 90,000) instead, like an imported history. The sync loop finds no server.
-// Seeds and reads the SQLCipher store's file: not in the `sealed-store` test build.
-#![cfg(not(feature = "sealed-store"))]
+// Seeds and reads the store's file with SQLCipher's own header: not in the `ios-store` test build.
+#![cfg(not(feature = "ios-store"))]
 #![allow(clippy::print_stderr, reason = "the numbers are what this test is for")]
 #![allow(clippy::unwrap_used)]
 

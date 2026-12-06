@@ -28,6 +28,7 @@
   reason = "a measurement run by hand prints its numbers with --nocapture"
 )]
 
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,7 +37,7 @@ use std::time::Instant;
 use teamcraft_core::search::{SearchQuery, SearchService};
 use teamcraft_core::search_index::{DEFAULT_STEP_MESSAGES, SearchIndexer};
 use teamcraft_core::store::sealed_move::{
-  DERIVED_TABLES, MoveOutcome, move_sealed_store, remove_sealed_store, temporary_path,
+  DERIVED_TABLES, MoveOutcome, move_lock_beside, move_sealed_store, remove_sealed_store, temporary_path,
 };
 use teamcraft_core::store::{LocalStore, SealedSqliteStore, SqlCipherStore, Table};
 
@@ -97,9 +98,16 @@ async fn sealed_move_bench_run() {
       let peak = PeakDisk::watch(&target);
       let started = Instant::now();
       let mut last_progress = None;
-      let outcome = move_sealed_store(&sealed, &target, &fixture_key_source(), &mut |progress| {
-        last_progress = Some(progress);
-      })
+      let outcome = move_sealed_store(
+        &sealed,
+        &target,
+        &move_lock_beside(&target),
+        &fixture_key_source(),
+        &mut |progress| {
+          last_progress = Some(progress);
+          ControlFlow::Continue(())
+        },
+      )
       .unwrap();
       let took = started.elapsed();
       let peak_bytes = peak.stop();

@@ -38,7 +38,7 @@ use teamcraft_core::runner::{ClientJob, RunnerCommand, RunnerHandle, RunnerSetti
 use teamcraft_core::search_index::DEFAULT_STEP_MESSAGES;
 use teamcraft_core::search_index_thread::SearchIndexThread;
 use teamcraft_core::store::{
-  DEFAULT_MESSAGE_CACHE_BYTES, LaneStore, LocalStore as _, OverlayStore, StaticKeySource, TrackedStore,
+  DEFAULT_MESSAGE_CACHE_BYTES, LaneStore, LocalStore as _, OverlayStore, TrackedStore,
 };
 use teamcraft_core::ui_backend::{CoreChatBackend, CoreCommand, EntryNeed, FeedAnchor};
 use teamcraft_core::{
@@ -810,8 +810,8 @@ impl Engine {
       is_memory_constrained,
     } = start;
     let key_source_key = key.duplicate();
-    let key_source = StaticKeySource::new(key);
-    // Android's store from before SQLCipher moves first (store_kind), before anything reads.
+    let key_source = store_kind::key_source(key);
+    // The store from before SQLCipher moves first (store_kind), before anything reads.
     let prepared = store_kind::prepare_store(&data_dir, &account, &key_source, is_memory_constrained)
       .map_err(|error| open_error(error.into()))?;
     let cached_bytes = if is_memory_constrained {
@@ -2430,7 +2430,7 @@ impl LaneOpener {
     if self.is_memory_constrained {
       return self.engine.clone();
     }
-    let key_source = StaticKeySource::new(self.key.duplicate());
+    let key_source = store_kind::key_source(self.key.duplicate());
     match store_kind::open_reader(&self.path, &key_source, limits, &self.commits) {
       Ok(reader) => {
         let (writer, reader) = (Arc::clone(&self.writer), Arc::new(reader));
@@ -2945,7 +2945,7 @@ mod tests {
         let read = MessageId::from_snowflake(Snowflake::new(4_000).unwrap());
         {
           // The store as 1.0.50 left it: the position in the conversation's record only.
-          let key_source = StaticKeySource::new(SymmetricKey::from_slice(&KEY).unwrap());
+          let key_source = crate::store_kind::key_source(SymmetricKey::from_slice(&KEY).unwrap());
           let old = crate::store_kind::Backend::open(&start.store_path(), &key_source).unwrap();
           old.delete(Table::SyncState, "read_states_filled").unwrap();
           let record = serde_json::json!({
@@ -3415,7 +3415,7 @@ mod tests {
         command_failures: Default::default(),
       };
       let start = EngineStart::new(config, tokens, None, Arc::new(listener), signals).unwrap();
-      let key_source = StaticKeySource::new(SymmetricKey::from_slice(&KEY).unwrap());
+      let key_source = crate::store_kind::key_source(SymmetricKey::from_slice(&KEY).unwrap());
       let store = crate::store_kind::Backend::open(&start.store_path(), &key_source).unwrap();
       let client = PendingEnrollment::new()
         .complete(

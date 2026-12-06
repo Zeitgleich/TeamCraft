@@ -19,13 +19,15 @@ use zeroize::Zeroizing;
 use crate::aead::{self, NONCE_LEN, TAG_LEN};
 use crate::domain::{
   self, LOCAL_STORE_LOOKUP, LOCAL_STORE_LOOKUP_KEY, LOCAL_STORE_RECORD, LOCAL_STORE_SQL_KEY,
-  MEDIA_CACHE_ROOT_KEY,
+  MEDIA_CACHE_ROOT_KEY, SQLCIPHER_FILE_SALT,
 };
 use crate::secret::{SYMMETRIC_KEY_LEN, SecretBytes, SymmetricKey};
 
 const RECORD_VERSION: u8 = 1;
 /// Length of a lookup ID.
 pub const LOOKUP_ID_LEN: usize = 32;
+/// Length of SQLCipher's salt (its `FILE_HEADER_SZ`): the first 16 bytes of an encrypted database.
+pub const SQLCIPHER_SALT_LEN: usize = 16;
 
 /// The keys derived from a local database key.
 pub struct LocalStoreKeys {
@@ -120,6 +122,23 @@ impl LocalStoreKeys {
   }
 }
 
+/// SQLCipher's salt for a database keyed by `database_key` whose first 32 bytes stay a plaintext
+/// SQLite header (e2ee.md §9.2, the iOS store; #2528). SQLCipher otherwise keeps a random salt in
+/// those bytes; with the header in plaintext the salt must come from outside the file. Derived, not
+/// stored: `HKDF-SHA256(database key, "sqlcipher file salt")`, so it lives where the key lives (the
+/// shared Keychain) and can never be lost apart from it. Not secret in SQLCipher's design (it is
+/// plaintext in every other SQLCipher file); with a raw 256-bit key it only separates the page MAC
+/// key from the encryption key. Each account's key is random, so each store's salt is its own.
+pub fn sqlcipher_file_salt(database_key: &SymmetricKey) -> [u8; SQLCIPHER_SALT_LEN] {
+  let hkdf = Hkdf::<Sha256>::new(None, database_key.expose_secret());
+  let mut salt = [0u8; SQLCIPHER_SALT_LEN];
+  // Invariant: 16 bytes is far below HKDF-SHA256's 8160-byte output limit.
+  if hkdf.expand(SQLCIPHER_FILE_SALT.as_bytes(), &mut salt).is_err() {
+    unreachable!("HKDF output length is valid");
+  }
+  salt
+}
+
 impl std::fmt::Debug for LocalStoreKeys {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     f.write_str("LocalStoreKeys([redacted])")
@@ -145,6 +164,12 @@ mod tests {
 
   use super::*;
 
+  /// `sqlcipher_file_salt` of the key of 32 bytes `0x01` (HKDF-SHA256, computed apart from this
+  /// crate).
+  const SALT_OF_KEY_ONES: [u8; SQLCIPHER_SALT_LEN] = [
+    0x49, 0x56, 0xfe, 0x34, 0xf3, 0x15, 0x20, 0x23, 0x6c, 0xb0, 0xef, 0xdc, 0xac, 0x6d, 0xce, 0x5d,
+  ];
+
   #[test]
   fn media_cache_keys_are_apart_from_the_stores() {
     let database_key = SymmetricKey::from_bytes([1; SYMMETRIC_KEY_LEN]);
@@ -158,6 +183,25 @@ mod tests {
       "the store's record key doesn't open it"
     );
     assert_eq!(media.open(&id, &sealed).unwrap().expose_secret(), b"picture");
+  }
+
+  #[test]
+  fn the_sqlcipher_salt_is_fixed_per_key_and_apart_from_it() {
+    let key = SymmetricKey::from_bytes([1; SYMMETRIC_KEY_LEN]);
+    let salt = sqlcipher_file_salt(&key);
+
+    assert_eq!(
+      salt,
+      sqlcipher_file_salt(&SymmetricKey::from_bytes([1; SYMMETRIC_KEY_LEN]))
+    );
+    assert_ne!(
+      salt,
+      sqlcipher_file_salt(&SymmetricKey::from_bytes([2; SYMMETRIC_KEY_LEN]))
+    );
+    assert_ne!(salt[..], key.expose_secret()[..SQLCIPHER_SALT_LEN]);
+    // Known answer: the derivation (label, hash, length) never changes, or every iOS store
+    // stops opening.
+    assert_eq!(salt, SALT_OF_KEY_ONES);
   }
 
   #[test]

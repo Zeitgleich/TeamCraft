@@ -34556,6 +34556,54 @@
           }
         }
       }
+    },
+    "store_move_title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Updating local data"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lokale Daten werden aktualisiert"
+          }
+        }
+      }
+    },
+    "store_move_no_space_title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not enough storage to update local data"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zu wenig Speicher, um die lokalen Daten zu aktualisieren"
+          }
+        }
+      }
+    },
+    "store_move_no_space_body %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Free up %@ on this device, then open TeamCraft again."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gib %@ auf diesem Gerät frei und öffne TeamCraft dann erneut."
+          }
+        }
+      }
     }
   },
   "version": "1.0"

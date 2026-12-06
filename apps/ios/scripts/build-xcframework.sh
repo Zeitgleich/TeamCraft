@@ -42,6 +42,15 @@ if [ "${SIM_ARM64_ONLY}" = 1 ]; then SIM_TARGETS=(aarch64-apple-ios-sim); fi
 TARGETS=("${DEVICE_TARGET}")
 if [ "${SIMULATOR}" = 1 ]; then TARGETS+=("${SIM_TARGETS[@]}"); fi
 
+# SQLCipher on CommonCrypto (e2ee.md §9.2): libsqlite3-sys builds it on OpenSSL instead when it
+# finds an OpenSSL in the environment (a Homebrew one, say), plain or prefixed with the target.
+# The app checks the provider when the store opens.
+unset OPENSSL_DIR OPENSSL_LIB_DIR OPENSSL_INCLUDE_DIR
+for target in "${TARGETS[@]}"; do
+  prefix="$(echo "${target}" | tr '[:lower:]-' '[:upper:]_')"
+  unset "${prefix}_OPENSSL_DIR" "${prefix}_OPENSSL_LIB_DIR" "${prefix}_OPENSSL_INCLUDE_DIR"
+done
+
 cd "${REPO_DIR}"
 rustup target add "${TARGETS[@]}"
 if ! command -v cmake >/dev/null; then

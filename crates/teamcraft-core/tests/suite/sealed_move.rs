@@ -5,11 +5,12 @@
 #![cfg(all(feature = "ui", feature = "sqlcipher", feature = "sealed-sqlite"))]
 #![allow(clippy::unwrap_used)]
 
+use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use teamcraft_core::search::{SearchQuery, SearchService};
 use teamcraft_core::search_index::SearchIndexer;
-use teamcraft_core::store::sealed_move::{DERIVED_TABLES, MoveOutcome, move_sealed_store};
+use teamcraft_core::store::sealed_move::{DERIVED_TABLES, MoveOutcome, move_lock_beside, move_sealed_store};
 use teamcraft_core::store::{LocalStore, SealedSqliteStore, SqlCipherStore, Table, TrackedStore};
 use teamcraft_core::ui_backend::CoreChatBackend;
 
@@ -42,8 +43,9 @@ async fn the_search_index_and_the_tallies_come_back_after_the_move() {
   let outcome = move_sealed_store(
     &workspace.database_path(),
     &target,
+    &move_lock_beside(&target),
     &fixture_key_source(),
-    &mut |_| {},
+    &mut |_| ControlFlow::Continue(()),
   )
   .unwrap();
 

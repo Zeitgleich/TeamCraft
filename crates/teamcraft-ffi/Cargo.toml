@@ -19,15 +19,19 @@ crate-type = ["cdylib", "lib"]
 [features]
 # Tests against the dev stack (tests/dev_stack.rs; skipped without TEAMCRAFT_TEST_SERVER_URL).
 integration = []
-# Tests only: the engine on the sealed store, as iOS runs it until store plan S4 (store_kind.rs), so
-# CI runs the ffi's tests on both stores. No app turns it on.
-sealed-store = []
+# Tests only: the store as iOS runs it (store_kind.rs): SQLCipher with SQLite's header in plaintext
+# (#2528), so CI runs the ffi's tests on both apps' stores. No app turns it on.
+ios-store = []
 
 [dependencies]
-# Records sealed on plain SQLite (e2ee.md §9.1): iOS runs on it until it moves to SQLCipher (store
-# plan S4, docs/unread-model.md §9); Android moves its old store from it to SQLCipher once.
+# Records sealed on plain SQLite (e2ee.md §9.1): Android and iOS move their old store from it to
+# SQLCipher once (store plans S3, S4, docs/unread-model.md §9).
+# `sqlcipher`: the store (e2ee.md §9.2), on Android with OpenSSL built from source (teamcraft-core's
+# Cargo.toml). On iOS libsqlite3-sys builds SQLCipher on CommonCrypto (`SQLCIPHER_CRYPTO_CC`, linking
+# Security.framework), as SQLCipher's own Apple builds do: no OpenSSL in the app. Linux builds it
+# for the tests.
 # `avif`: AVIF thumbnails and pictures where the platform has no decoder (Android before 12, #2588).
-teamcraft-core = { path = "../teamcraft-core", default-features = false, features = ["ui", "sealed-sqlite", "avif"] }
+teamcraft-core = { path = "../teamcraft-core", default-features = false, features = ["ui", "sealed-sqlite", "sqlcipher", "avif"] }
 # Foreign async traits in UniFFI (the app's token requests with a proof).
 async-trait = "0.1.92"
 # The core's network-change stream, polled on the call thread (already in the tree via the core).
@@ -53,11 +57,6 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["r
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time", "macros"] }
 # Kotlin (and later Swift) bindings from proc-macros; Mozilla's generator, used by Firefox mobile.
 uniffi = "0.32.2"
-
-# The store everywhere but iOS (e2ee.md §9.2): SQLCipher, on Android with OpenSSL built from source
-# (teamcraft-core's Cargo.toml). Linux builds it for the tests.
-[target.'cfg(not(target_os = "ios"))'.dependencies]
-teamcraft-core = { path = "../teamcraft-core", default-features = false, features = ["sqlcipher"] }
 
 [target.'cfg(any(target_os = "android", target_os = "linux"))'.dependencies]
 # The thread's CPU time beside a slow job's wall time (issue #1634): a frozen process from real

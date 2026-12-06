@@ -110,7 +110,7 @@ pub use browser::{
 pub use commit_journal::{CommitJournal, CommitStamp};
 pub use decoded_rows::decoded_rows;
 pub(crate) use decoded_rows::note_decoded;
-pub use key_source::{DatabaseKeySource, KeySourceError, StaticKeySource};
+pub use key_source::{DatabaseKeySource, FileHeader, KeySourceError, StaticKeySource};
 #[cfg(not(target_arch = "wasm32"))]
 pub use key_source::{KeystoreThreadError, run_outside_runtime};
 #[cfg(any(

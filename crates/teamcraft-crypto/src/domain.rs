@@ -52,6 +52,9 @@ pub(crate) const LOCAL_STORE_LOOKUP: &str = "TeamCraft-v1 local store lookup";
 pub(crate) const LOCAL_STORE_RECORD: &str = "TeamCraft-v1 local store record";
 /// HKDF info of the persistent media cache's root key, derived from the local database key.
 pub(crate) const MEDIA_CACHE_ROOT_KEY: &str = "TeamCraft-v1 media cache root key";
+/// HKDF info of the SQLCipher salt kept outside the database file (e2ee.md §9.2: the iOS store's
+/// plaintext header), derived from the local database key.
+pub(crate) const SQLCIPHER_FILE_SALT: &str = "TeamCraft-v1 sqlcipher file salt";
 /// HKDF info of the browser's SQLite database key (store plan S6), derived from the local database
 /// key, so the encrypted SQLite file and the sealed records under the same database key never share
 /// a key while both exist.
@@ -148,7 +151,7 @@ pub(crate) fn labeled(label: &str, body: &[u8]) -> Vec<u8> {
 mod tests {
   use super::*;
 
-  const ALL_LABELS: [&str; 73] = [
+  const ALL_LABELS: [&str; 74] = [
     DEVICE_CERTIFICATE,
     IDENTITY_FINGERPRINT,
     MESSAGE_AAD,
@@ -186,6 +189,7 @@ mod tests {
     LOCAL_STORE_LOOKUP,
     LOCAL_STORE_RECORD,
     MEDIA_CACHE_ROOT_KEY,
+    SQLCIPHER_FILE_SALT,
     LOCAL_STORE_SQL_KEY,
     LOCAL_SECRETS_FILE,
     SEALED_STREAM_KEY_WRAP,
