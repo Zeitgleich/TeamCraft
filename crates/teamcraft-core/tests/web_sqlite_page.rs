@@ -1,7 +1,12 @@
 //! The encrypted SQLite store in the page (store plan S7, a meeting guest's core): no OPFS sync
 //! access handles there, so the store runs in memory, or in memory mirrored to IndexedDB
 //! (`relaxed-idb`). Run like `tests/web_sqlite.rs`; `bench_page_stores` (ignored) times a guest-sized
-//! store against the sealed IndexedDB store guests use today.
+//! store against the sealed IndexedDB store guests used before S7.
+//!
+//! A test can't kill and reload the page, so "the page dies" is a snapshot of the mirror's IndexedDB
+//! database, taken in a transaction made at that moment (IndexedDB runs transactions in the order
+//! they were made, so the snapshot holds nothing the mirror writes later), restored into a database
+//! this page never opened and opened from there, as a reloaded page would.
 #![cfg(all(target_arch = "wasm32", feature = "web-sqlite", feature = "ui"))]
 // Test helpers outside `#[test]` functions panic on failure like the tests themselves.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -12,13 +17,15 @@
 
 mod common;
 
+use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use common::large_workspace::{Seeded, Shape};
 use rand_core::{OsRng, RngCore};
 use teamcraft_core::store::{
   IndexedDbStore, LocalStore, MessageContent, MessageFilter, OpfsStore, SqlCipherLimits, SqlCipherStore,
-  StaticKeySource, StoredMessage, Table, delete_sql_store_in_page, open_sql_store_in_page,
+  SqlOpening, SqlPlace, StaticKeySource, StoreError, StoredMessage, Table, WebStore,
+  delete_sql_store_in_page, open_moved_sql_store, open_sql_store_in_page, write_group,
 };
 use teamcraft_crypto::secret::SymmetricKey;
 use teamcraft_proto::{ClientMessageId, ConversationId, Id, Snowflake, UserId};
@@ -77,6 +84,218 @@ async fn the_page_store_keeps_its_data_in_indexed_db_encrypted() {
     !contains(&mirrored, b"SQLite format 3"),
     "an unencrypted database header"
   );
+  delete_sql_store_in_page(&name).await.unwrap();
+}
+
+/// What a guest's core writes in one group before the server hears of it: the MLS state, a key
+/// and the outbox entry of a send.
+const DURABLE_GROUP: [(Table, &str, &[u8]); 3] = [
+  (Table::MlsStorage, "group-epoch", b"the epoch after the commit"),
+  (
+    Table::ContentKeys,
+    "conversation-7",
+    b"the conversation's new key",
+  ),
+  (Table::Outbox, "send-1", b"the message to send"),
+];
+
+/// The web core's write barrier flushes before every request that changes server state: once the
+/// flush returned, the group is in IndexedDB, and a page that dies then still has it on reload.
+#[wasm_bindgen_test]
+async fn a_flushed_group_is_there_after_the_page_dies() {
+  let name = database_name();
+  let key = SymmetricKey::generate(&mut OsRng);
+  let store = WebStore::sql_in_page(
+    open_sql_store_in_page(&name, &key, SqlCipherLimits::default())
+      .await
+      .unwrap(),
+    &name,
+  );
+  let mirror = open_indexed_db(&mirror_database(&name)).await;
+
+  write_durable_group(&store);
+  store.flush().await.unwrap();
+  let after_crash = snapshot_now(&mirror);
+
+  let reloaded = reload(&key, after_crash).await;
+  for (table, key, value) in DURABLE_GROUP {
+    assert_eq!(
+      reloaded.get(table, key).unwrap().as_deref(),
+      Some(value),
+      "{table:?}"
+    );
+  }
+  close_indexed_db(&mirror);
+  drop(store);
+  delete_sql_store_in_page(&name).await.unwrap();
+}
+
+/// Without the flush, the group that was just committed isn't in IndexedDB yet when the page dies
+/// at once (the mirror writes it after the commit): what the flush is for, and what the test above
+/// would catch if it didn't wait.
+#[wasm_bindgen_test]
+async fn without_a_flush_the_last_group_is_not_there_yet() {
+  let name = database_name();
+  let key = SymmetricKey::generate(&mut OsRng);
+  let store = WebStore::sql_in_page(
+    open_sql_store_in_page(&name, &key, SqlCipherLimits::default())
+      .await
+      .unwrap(),
+    &name,
+  );
+  let mirror = open_indexed_db(&mirror_database(&name)).await;
+  store.put(Table::Users, "before", b"flushed").unwrap();
+  store.flush().await.unwrap();
+
+  write_durable_group(&store);
+  let after_crash = snapshot_now(&mirror);
+
+  let reloaded = reload(&key, after_crash).await;
+  assert_eq!(
+    reloaded.get(Table::Users, "before").unwrap().as_deref(),
+    Some(&b"flushed"[..])
+  );
+  assert_eq!(reloaded.get(Table::MlsStorage, "group-epoch").unwrap(), None);
+  // The mirror goes on writing it: the next flush has it.
+  store.flush().await.unwrap();
+  let later = reload(&key, snapshot_now(&mirror)).await;
+  assert!(later.get(Table::MlsStorage, "group-epoch").unwrap().is_some());
+  close_indexed_db(&mirror);
+  drop(store);
+  delete_sql_store_in_page(&name).await.unwrap();
+}
+
+/// A guest whose page reloads after an update keeps the device: the sealed IndexedDB store moves
+/// into the page's SQL store, is on disk before the sealed records go, and opens as moved after.
+#[wasm_bindgen_test]
+async fn a_guests_sealed_store_moves_into_the_page_store() {
+  let name = database_name();
+  let key = SymmetricKey::generate(&mut OsRng);
+  let sealed = IndexedDbStore::open(&name, &key).await.unwrap();
+  write_durable_group(&sealed);
+  sealed
+    .upsert_message(&message(7, 1, "before the update"))
+    .unwrap();
+  sealed.flush().await.unwrap();
+  drop(sealed);
+
+  let (moved, opening) =
+    open_moved_sql_store(SqlPlace::Page, &name, &key, SqlCipherLimits::default(), |_| {
+      ControlFlow::Continue(())
+    })
+    .await
+    .unwrap();
+
+  let SqlOpening::Moved(report) = opening else {
+    panic!("not moved: {opening:?}");
+  };
+  assert_eq!(report.messages, 1);
+  for (table, key, value) in DURABLE_GROUP {
+    assert_eq!(
+      moved.get(table, key).unwrap().as_deref(),
+      Some(value),
+      "{table:?}"
+    );
+  }
+  assert_eq!(moved.messages(id(7), MessageFilter::All).unwrap().len(), 1);
+  let emptied = IndexedDbStore::open(&name, &key).await.unwrap();
+  assert!(
+    emptied.list(Table::Outbox).unwrap().is_empty(),
+    "the sealed records went"
+  );
+  drop(emptied);
+  let mirror = open_indexed_db(&mirror_database(&name)).await;
+  let on_disk = reload(&key, snapshot_now(&mirror)).await;
+  assert!(
+    on_disk.get(Table::Outbox, "send-1").unwrap().is_some(),
+    "the copy was in IndexedDB before the sealed records went"
+  );
+  close_indexed_db(&mirror);
+  drop(moved);
+  let (again, opening) =
+    open_moved_sql_store(SqlPlace::Page, &name, &key, SqlCipherLimits::default(), |_| {
+      ControlFlow::Continue(())
+    })
+    .await
+    .unwrap();
+  assert_eq!(opening, SqlOpening::Opened);
+  assert!(again.get(Table::Outbox, "send-1").unwrap().is_some());
+  drop(again);
+  delete_sql_store_in_page(&name).await.unwrap();
+  OpfsStore::delete(&name).await.unwrap();
+}
+
+/// A page that never opened the store deletes its IndexedDB database (a later guest page cleaning
+/// up after one closed without leaving).
+#[wasm_bindgen_test]
+async fn another_page_deletes_the_mirrors_database() {
+  let name = database_name();
+  let key = SymmetricKey::generate(&mut OsRng);
+  let store = WebStore::sql_in_page(
+    open_sql_store_in_page(&name, &key, SqlCipherLimits::default())
+      .await
+      .unwrap(),
+    &name,
+  );
+  store.put(Table::Users, "1", b"one").unwrap();
+  store.flush().await.unwrap();
+  let left_behind = database_name();
+  let mirror = open_indexed_db(&mirror_database(&name)).await;
+  restore_indexed_db(&mirror_database(&left_behind), snapshot_now(&mirror)).await;
+  close_indexed_db(&mirror);
+  assert!(database_exists(&mirror_database(&left_behind)).await);
+
+  delete_sql_store_in_page(&left_behind).await.unwrap();
+
+  assert!(!database_exists(&mirror_database(&left_behind)).await);
+  drop(store);
+  delete_sql_store_in_page(&name).await.unwrap();
+}
+
+/// What the write barrier adds to a request in a guest's page: a flush after a small group (a
+/// send: the message and its outbox entry; an MLS commit's state) and after a catch-up's group of
+/// 50 messages, on a guest-sized store. Medians of 20.
+#[wasm_bindgen_test]
+#[ignore = "benchmark; run alone in release with --include-ignored --nocapture"]
+async fn bench_page_flush() {
+  let name = database_name();
+  let key = SymmetricKey::generate(&mut OsRng);
+  let store = Arc::new(WebStore::sql_in_page(
+    open_sql_store_in_page(&name, &key, SqlCipherLimits::default())
+      .await
+      .unwrap(),
+    &name,
+  ));
+  Seeded::build(GUEST_SHAPE, Arc::clone(&store)).await;
+  store.flush().await.unwrap();
+  let mut small = Vec::new();
+  let mut catch_up = Vec::new();
+  for round in 0..20_u8 {
+    write_durable_group(store.as_ref());
+    let started = Instant::now();
+    store.flush().await.unwrap();
+    small.push(millis(started));
+    write_group(store.as_ref(), || -> Result<(), StoreError> {
+      for n in 0..50_u8 {
+        store.upsert_message(&message(
+          9,
+          n.wrapping_add(round.wrapping_mul(50)),
+          "a message of a catch-up",
+        ))?;
+      }
+      Ok(())
+    })
+    .unwrap();
+    let started = Instant::now();
+    store.flush().await.unwrap();
+    catch_up.push(millis(started));
+  }
+  console_log!(
+    "BENCH page flush: small group {:.1} ms, 50 messages {:.1} ms (medians of 20)",
+    median(small),
+    median(catch_up)
+  );
+  drop(store);
   delete_sql_store_in_page(&name).await.unwrap();
 }
 
@@ -211,11 +430,6 @@ mod page_members {
     );
   }
 
-  /// The IndexedDB database of the page store `name` (`relaxed-idb`'s, named after its VFS).
-  fn mirror_database(name: &str) -> String {
-    format!("teamcraft-sql-page-{name}")
-  }
-
   /// Copies the IndexedDB database `from` into a new one, `to`: the same version, object stores and
   /// records.
   async fn copy_database(from: &str, to: &str) {
@@ -266,6 +480,97 @@ mod page_members {
     let promise: js_sys::Promise = count.call1(&JsValue::NULL, &name.into()).unwrap().into();
     JsFuture::from(promise).await.unwrap().as_f64().unwrap() as usize
   }
+}
+
+/// The IndexedDB database of the page store `name` (`relaxed-idb`'s, named after its VFS).
+fn mirror_database(name: &str) -> String {
+  format!("teamcraft-sql-page-{name}")
+}
+
+/// [`DURABLE_GROUP`] in one group of writes.
+fn write_durable_group(store: &impl LocalStore) {
+  write_group(store, || -> Result<(), StoreError> {
+    for (table, key, value) in DURABLE_GROUP {
+      store.put(table, key, value)?;
+    }
+    Ok(())
+  })
+  .unwrap();
+}
+
+/// A page loading again after it died at `snapshot`: the mirror's database restored into one this
+/// page never opened, and the store opened from it.
+async fn reload(key: &SymmetricKey, snapshot: js_sys::Promise) -> SqlCipherStore {
+  let fresh = database_name();
+  restore_indexed_db(&mirror_database(&fresh), snapshot).await;
+  open_sql_store_in_page(&fresh, key, SqlCipherLimits::default())
+    .await
+    .unwrap()
+}
+
+/// Opens the IndexedDB database `name` (which exists), to take snapshots of it.
+async fn open_indexed_db(name: &str) -> JsValue {
+  let open = js_sys::Function::new_with_args(
+    "name",
+    "return new Promise((resolve, reject) => { const open = indexedDB.open(name); \
+     open.onerror = () => reject(open.error); open.onsuccess = () => resolve(open.result); });",
+  );
+  let promise: js_sys::Promise = open.call1(&JsValue::NULL, &name.into()).unwrap().into();
+  JsFuture::from(promise).await.unwrap()
+}
+
+fn close_indexed_db(database: &JsValue) {
+  database.unchecked_ref::<web_sys::IdbDatabase>().close();
+}
+
+/// Everything the open IndexedDB `database` holds now: the transaction is made before this
+/// returns, so writes queued after it (the mirror's) aren't in it.
+fn snapshot_now(database: &JsValue) -> js_sys::Promise {
+  let snapshot = js_sys::Function::new_with_args(
+    "db",
+    "const names = [...db.objectStoreNames]; const tx = db.transaction(names, 'readonly'); \
+     const done = (request) => new Promise((resolve, reject) => { \
+       request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); }); \
+     const stores = names.map((name) => { const store = tx.objectStore(name); \
+       return { name, keyPath: store.keyPath, autoIncrement: store.autoIncrement, \
+         keys: done(store.getAllKeys()), values: done(store.getAll()) }; }); \
+     return Promise.all(stores.map(async (store) => ({ ...store, keys: await store.keys, values: await store.values }))) \
+       .then((stores) => ({ version: db.version, stores }));",
+  );
+  snapshot.call1(&JsValue::NULL, database).unwrap().into()
+}
+
+/// Writes a [`snapshot_now`] into the new IndexedDB database `to`.
+async fn restore_indexed_db(to: &str, snapshot: js_sys::Promise) {
+  let snapshot = JsFuture::from(snapshot).await.unwrap();
+  let restore = js_sys::Function::new_with_args(
+    "to, snapshot",
+    "return new Promise((resolve, reject) => { const open = indexedDB.open(to, snapshot.version); \
+     open.onerror = () => reject(open.error); \
+     open.onupgradeneeded = () => { for (const store of snapshot.stores) open.result.createObjectStore(store.name, \
+       { keyPath: store.keyPath, autoIncrement: store.autoIncrement }); }; \
+     open.onsuccess = () => { const db = open.result; const names = snapshot.stores.map((store) => store.name); \
+       if (names.length === 0) { db.close(); resolve(); return; } \
+       const tx = db.transaction(names, 'readwrite'); \
+       for (const store of snapshot.stores) { const into = tx.objectStore(store.name); \
+         store.values.forEach((value, at) => store.keyPath === null ? into.put(value, store.keys[at]) : into.put(value)); } \
+       tx.oncomplete = () => { db.close(); resolve(); }; tx.onerror = () => reject(tx.error); }; });",
+  );
+  let promise: js_sys::Promise = restore
+    .call2(&JsValue::NULL, &to.into(), &snapshot)
+    .unwrap()
+    .into();
+  JsFuture::from(promise).await.unwrap();
+}
+
+/// Whether the browser lists an IndexedDB database `name`.
+async fn database_exists(name: &str) -> bool {
+  let list = js_sys::Function::new_with_args(
+    "name",
+    "return indexedDB.databases().then((all) => all.some((database) => database.name === name));",
+  );
+  let promise: js_sys::Promise = list.call1(&JsValue::NULL, &name.into()).unwrap().into();
+  JsFuture::from(promise).await.unwrap().as_bool().unwrap()
 }
 
 /// Every value of every object store of an IndexedDB database, concatenated (byte arrays only).

@@ -35,10 +35,11 @@ pub use sql_copy::{SqlCopy, open_sql_store_copy};
 pub use sql_store::open_sql_store_without_cipher_shim;
 #[cfg(feature = "web-sqlite")]
 pub use sql_store::{
-  delete_sql_store, delete_sql_store_in_page, open_sql_store, open_sql_store_in_page, release_sql_store_files,
+  delete_sql_store, delete_sql_store_in_page, flush_sql_store_in_page, open_sql_store,
+  open_sql_store_in_page, release_sql_store_files,
 };
 #[cfg(feature = "web-sqlite")]
-pub use store_move::{SqlOpening, open_moved_sql_store};
+pub use store_move::{SqlOpening, SqlPlace, open_moved_sql_store};
 pub use vault::{VaultValue, vault_delete, vault_get, vault_put};
 #[cfg(feature = "web-sqlite")]
 pub use web_store::SqlWebStore;

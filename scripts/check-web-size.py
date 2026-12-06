@@ -3,11 +3,12 @@
 
 The strict budget is a guest's (.claude/rules/robustness.md, "Download size"): somebody from
 outside who opens a meeting link, often once and in a browser that never saw the app, waits for
-the lobby (the app, `teamcraft-ui-*_bg.wasm`, and the service worker), then, once let in, the
-browser's core (`engine`) and the split modules of the meeting (`guest`, `calls`) with the shared
-chunks they import, read from the
-split loader `teamcraft-ui-split-*.js`, and the call module (`teamcraft-web-calls-*_bg.wasm`). `--guest-budget-bytes` limits
-that. The signed-in budget (`--budget-bytes`) is a looser ceiling against big regressions and
+the lobby (the app, `teamcraft-ui-*_bg.wasm`, and the service worker), then, while the lobby shows
+and once let in, the browser's core (`engine`), the guest's encrypted SQLite store (`sql_store`,
+store plan S7) and the split modules of the meeting (`guest`, `calls`) with the shared chunks they
+import, read from the split loader `teamcraft-ui-split-*.js`, and the call module
+(`teamcraft-web-calls-*_bg.wasm`). `--guest-budget-bytes` limits that; the part before the lobby is
+printed on its own. The signed-in budget (`--budget-bytes`) is a looser ceiling against big regressions and
 counts the compressed wasm a signed-in user's first visit transfers: the app (`teamcraft-ui-*_bg.wasm`), the signed-in app's pack, the
 one file with its chunks that `init.js` fetches next to it (#334, #1465; a guest's meeting link skips it), the browser's core
 (`engine`, #2384: the files of it that aren't in the pack), the member's encrypted SQLite store
@@ -80,10 +81,10 @@ except ImportError:  # Optional: gzip is the budget, brotli is informational.
 # the received messages in one group of writes each (+0.5 kB over 6.88 MB).
 # Raised to 6,910,000 B on 2026-12-06 (store plan S6, #2636): CI measured 6,909,696 B on main with
 # #2634 (step 7, +2.5 kB), 25 kB of it this change.
-# None of SQLite, the move or the push code with SQLite reaches a guest (the splitter's dump of the
-# guest's modules); what does is the web core choosing its store at runtime: every client call into
-# the store branches between the sealed and the SQL arm (until S8 deletes the sealed store), and a
-# few kB of the member's helpers (deleting the store, the SQL pool check, the push prefetch) sit in
+# None of SQLite, the move or the push code with SQLite reached a guest then (the splitter's dump of
+# the guest's modules); what did is the web core choosing its store at runtime: every client call
+# into the store branches between the sealed and the SQL arm (until S8 deletes the sealed store), and
+# a few kB of the member's helpers (deleting the store, the SQL pool check, the push prefetch) sit in
 # the web core a guest runs.
 # Raised to 6,920,000 B on 2026-12-06: #2636 was measured on a base without #2639 (step 6, the
 # server's counts as a hint: count_hint in the core every client runs, a guest's too); main with
@@ -91,14 +92,21 @@ except ImportError:  # Optional: gzip is the budget, brotli is informational.
 # Raised to 6,930,000 B on 2026-12-06 (docs/unread-model.md step 9, #2646): thread counts in
 # `thread_update` (the flat wire state, `thread_read` in the core every client runs, a guest's too);
 # CI measured 6,925,331 B.
-DEFAULT_GUEST_BUDGET_BYTES = 6_930_000
+# Raised to 7,515,000 B on 2026-12-06 (store plan S7): CI measured 7,514,091 B for the branch on main
+# with #2646 (6,925,331 B), +588,760 B this change: a guest's page now loads its store, the encrypted
+# SQLite store in the page, in the `sql_store` module after the lobby (the user's decision: one store
+# on the web, a raise accepted); before the lobby it grew by 1.6 kB (docs/performance.md, "Web bundle
+# size").
+DEFAULT_GUEST_BUDGET_BYTES = 7_515_000
 # The split modules a guest loads once let into a meeting (teamcraft-ui `areas.rs`), and the
 # browser's core, which every browser page that starts a core loads (#2384).
 ENGINE_MODULE = "engine"
 GUEST_MODULES = ("guest", "calls", ENGINE_MODULE)
-# The member's encrypted SQLite store (docs/unread-model.md §9, store plan S6): the core's worker
-# loads it as it opens the store, at every member's first start; a guest's page never does.
+# The encrypted SQLite store (docs/unread-model.md §9): a member's core's worker loads it as it
+# opens the store, at every member's first start (store plan S6); a guest's page while the lobby
+# shows, and opens the store with it at the knock (S7). A build without it counts without it.
 SQL_STORE_MODULE = "sql_store"
+GUEST_OPTIONAL_MODULES = (SQL_STORE_MODULE,)
 SPLIT_LOADER = "teamcraft-ui-split-*.js"
 # In the split loader: the shared chunks, and each module's own file with the chunks it imports.
 # (`fetchPart` where the file is in the signed-in app's pack, `fetch` otherwise.)
@@ -125,7 +133,10 @@ SPLIT_MODULE = re.compile(
 # member's worker loads the SQL store's module (`sql_store`, 564 kB) at every first start (#2636).
 # Raised to 6,635,000 B on 2026-12-06 (docs/unread-model.md step 9, #2646), with the guest's budget
 # above: thread counts in `thread_update`; CI measured 6,631,029 B.
-DEFAULT_BUDGET_BYTES = 6_635_000
+# Raised to 6,650,000 B on 2026-12-06 (store plan S7): CI measured 6,648,662 B (main with #2646:
+# 6,631,029 B); the `sql_store` module carries the page's store too (the IndexedDB mirror, the move
+# in the page), +17.6 kB.
+DEFAULT_BUDGET_BYTES = 6_650_000
 # The call module's gzip -9 size, decimal megabytes: 0.86 MB with the effects' compositors (#439),
 # plus about 15 %; raised to 1.1 MB when the call problem reports (#1762) took it to 1.02 MB. The
 # segmentation is a module of its own that only loads when an effect starts.
@@ -191,6 +202,8 @@ def main(argv=None):
         return 2
     desktop_start = desktop_start_bytes(sizes)
     report = render(sizes, maybe_baseline, args.budget_bytes, guest_bytes, args.guest_budget_bytes)
+    report += (f"\nOf a guest's meeting visit, before the lobby (app, service worker, texts): "
+               f"{mb(gzip_total(guest_lobby_files(args.dist)))} gzip -9.")
     report += (f"\nThe desktop app's page at its start (app and signed-in app, uncompressed): "
                f"{mb(desktop_start)}; budget {mb(args.desktop_start_budget_bytes)}, "
                f"headroom {mb(args.desktop_start_budget_bytes - desktop_start)}.")
@@ -370,16 +383,24 @@ def check_call_module(lazy, budget_bytes):
     return 0
 
 
-def guest_visit_bytes(dist):
-    """gzip -9 of what a guest's meeting link loads, each file once: the lobby (app, service
-    worker, the texts in one language), the meeting's split modules with their shared chunks, the call module. A build without
-    a split loader or call module counts without them; None (with an error) when the loader names a
-    file that isn't there or lacks a meeting module."""
+def guest_lobby_files(dist):
+    """What a guest's meeting link loads before the lobby shows: the app, the service worker and the
+    texts in one language."""
     files = {matches[0] for pattern in PARTS.values() if (matches := sorted(dist.glob(pattern)))}
-    files |= set(dist.glob(CALL_MODULE))
     maybe_texts = start_language_file(dist)
     if maybe_texts is not None:
         files.add(maybe_texts)
+    return files
+
+
+def guest_visit_bytes(dist):
+    """gzip -9 of what a guest's meeting link loads, each file once: the lobby (app, service
+    worker, the texts in one language), the guest's store and the meeting's split modules with
+    their shared chunks, the call module. A build without a split loader, call module or SQL store
+    module counts without them; None (with an error) when the loader names a file that isn't there
+    or lacks a meeting module."""
+    files = guest_lobby_files(dist)
+    files |= set(dist.glob(CALL_MODULE))
     loaders = sorted(dist.glob(SPLIT_LOADER))
     if loaders:
         modules = split_modules(loaders[0].read_text(encoding="utf-8"))
@@ -387,11 +408,17 @@ def guest_visit_bytes(dist):
         if missing_modules:
             print(f"error: the split loader has no module {', '.join(missing_modules)}", file=sys.stderr)
             return None
-        files |= {dist / name for module in GUEST_MODULES for name in modules[module]}
+        loaded = GUEST_MODULES + tuple(module for module in GUEST_OPTIONAL_MODULES if module in modules)
+        files |= {dist / name for module in loaded for name in modules[module]}
     missing = sorted(path.name for path in files if not path.is_file())
     if missing:
         print(f"error: a guest's meeting needs files that aren't there: {', '.join(missing)}", file=sys.stderr)
         return None
+    return gzip_total(files)
+
+
+def gzip_total(files):
+    """gzip -9 of each file, summed."""
     return sum(len(gzip.compress(path.read_bytes(), compresslevel=9)) for path in files)
 
 

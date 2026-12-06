@@ -534,33 +534,52 @@ pub(crate) fn run_core(
   Ok(Box::pin(crate::web_core::run_core(start)))
 }
 
-/// The member's encrypted SQLite store in the core's worker (docs/unread-model.md §9, store plan
-/// S6), moved from the sealed records on the first start: `on_progress` hears the move and may stop
-/// it. Everything that opens SQLite is in this module of its own, so a guest's page, which never
-/// runs a core in a worker, doesn't load it.
+/// The encrypted SQLite store (docs/unread-model.md §9): a member's in the core's worker (store
+/// plan S6), a meeting guest's in the page (S7), moved from the sealed records on the first start:
+/// `on_progress` hears the move and may stop it. Everything that opens SQLite is in this module of
+/// its own, so the app's main module never reaches SQLite: a guest loads it only after the lobby
+/// shows ([`prefetch_sql_store`]), the desktop page never.
 #[cfg(target_arch = "wasm32")]
 #[wasm_split(sql_store, wasm_split_path = ::leptos::wasm_split, fallible)]
 pub(crate) fn open_sql_store(
+  place: teamcraft_core::store::SqlPlace,
   name: String,
   key: teamcraft_crypto::secret::SymmetricKey,
   on_progress: Box<dyn FnMut(u8) -> std::ops::ControlFlow<()>>,
 ) -> Result<SqlStoreOpen, SplitLoaderError> {
-  use teamcraft_core::store::{SqlCipherLimits, SqlOpening, WebStore, open_moved_sql_store};
+  use teamcraft_core::store::{SqlCipherLimits, SqlOpening, SqlPlace, WebStore, open_moved_sql_store};
   Ok(Box::pin(async move {
     let started_ms = js_sys::Date::now();
-    let (store, opening) = open_moved_sql_store(&name, &key, SqlCipherLimits::default(), on_progress).await?;
+    let (store, opening) =
+      open_moved_sql_store(place, &name, &key, SqlCipherLimits::default(), on_progress).await?;
     match opening {
       SqlOpening::Opened => {
-        tracing::info!(open_ms = js_sys::Date::now() - started_ms, "opened the SQL store")
+        tracing::info!(
+          ?place,
+          open_ms = js_sys::Date::now() - started_ms,
+          "opened the SQL store"
+        )
       },
       SqlOpening::Moved(report) => tracing::info!(
+        ?place,
         open_ms = js_sys::Date::now() - started_ms,
         messages = report.messages,
         "moved the local store to the SQL store"
       ),
     }
-    Ok(WebStore::sql(store))
+    Ok(match place {
+      SqlPlace::Worker => WebStore::sql(store),
+      SqlPlace::Page => WebStore::sql_in_page(store, &name),
+    })
   }))
+}
+
+/// Loads the `sql_store` module ahead of the guest's knock, once the lobby shows and its device
+/// check loaded: the knock opens the store, and doesn't wait for the download then.
+#[cfg(target_arch = "wasm32")]
+#[wasm_split(sql_store, wasm_split_path = ::leptos::wasm_split, fallible)]
+pub(crate) fn prefetch_sql_store() -> Result<(), SplitLoaderError> {
+  Ok(())
 }
 
 /// Deletes the account's SQL store (its pool on OPFS), in the `sql_store` split: unregistering the
