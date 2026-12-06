@@ -44,12 +44,13 @@ async fn a_guests_device_survives_a_crash_and_a_second_tab_follows() {
   };
   let first = browser.page.clone();
   let first_console = console_log(&first).await;
-  let (lobby, origin) = (&env.lobby, env.stack.base_url.clone());
+  let (stack, lobby, origin) = (&env.stack, &env.lobby, env.stack.base_url.clone());
+  let first_console_ref = &first_console;
   browser
     .screenshot_on_failure("guest-store-crash", |page| async move {
       knock(&page, &origin, &lobby.link, "Gus").await;
-      let fingerprint = lobby.device_fingerprint(&env.stack).await;
-      expect_store_opened_in_the_page(&first_console);
+      let fingerprint = lobby.device_fingerprint(stack).await;
+      expect_store_opened_in_the_page(first_console_ref);
 
       // The device's keys were flushed before the server heard of the device: the page dies now
       // and the reloaded one still has them, so the guest keeps its place.
@@ -59,7 +60,7 @@ async fn a_guests_device_survives_a_crash_and_a_second_tab_follows() {
       page.goto(address).await.unwrap();
       wait_for_text(&page, WAITING).await;
       assert!(!body_text(&page).await.contains(SETUP_FAILED));
-      assert_eq!(lobby.device_fingerprint(&env.stack).await, fingerprint);
+      assert_eq!(lobby.device_fingerprint(stack).await, fingerprint);
     })
     .await;
 
