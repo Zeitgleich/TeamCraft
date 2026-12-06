@@ -19,7 +19,7 @@
 //! count only their mentions, archived ones nothing. "Count muted conversations" (decision 8,
 //! default off) counts a muted conversation like any other.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use teamcraft_proto::{ConversationId, SpaceId};
@@ -140,7 +140,7 @@ pub struct ListAttention {
 #[derive(Debug, Default)]
 pub struct AttentionLedger {
   policy: AttentionPolicy,
-  entries: HashMap<ConversationId, Entry>,
+  entries: BTreeMap<ConversationId, Entry>,
   /// Entries by the revision they last changed at, for [`Self::rows_since`].
   by_revision: BTreeMap<u64, ConversationId>,
   sums: Sums,
@@ -384,7 +384,7 @@ impl AttentionLedger {
 
   /// Keeps exactly `inputs`: the first read, or after a change of everything.
   pub fn replace_all(&mut self, inputs: impl IntoIterator<Item = AttentionInput>) {
-    let mut gone: std::collections::HashSet<ConversationId> = self.entries.keys().copied().collect();
+    let mut gone: BTreeSet<ConversationId> = self.entries.keys().copied().collect();
     for input in inputs {
       gone.remove(&input.id);
       self.update(input);

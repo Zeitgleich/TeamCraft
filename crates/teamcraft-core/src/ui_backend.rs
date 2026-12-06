@@ -50,10 +50,9 @@ use teamcraft_client_api::receipts::{ReadIndicator, seen_by};
 use teamcraft_client_api::scheduled::ScheduledOverview;
 
 use crate::account_data::AccountData;
-use crate::attention::{
-  AttentionInput, AttentionKind, AttentionLevel, AttentionPolicy, COUNTS_MUTED_SETTING_KEY,
-  DEFAULT_LEVEL_SETTING_KEY, LevelChoice, RowAttention,
-};
+use crate::attention::{AttentionInput, AttentionKind, AttentionLevel, LevelChoice, RowAttention};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::attention::{AttentionPolicy, COUNTS_MUTED_SETTING_KEY, DEFAULT_LEVEL_SETTING_KEY};
 use crate::client::history_gaps::{Gap, read_record as read_gaps_record};
 use crate::client::older_history::{is_failure_current, older_history_record};
 use crate::client::workspace_admin::{ChannelOptions, StoredRoster};
@@ -2207,7 +2206,9 @@ impl<S: LocalStore> CoreChatBackend<S> {
   }
 
   /// What applies to every conversation's attention: the synced default level and "Count muted
-  /// conversations" (docs/unread-model.md §4.5).
+  /// conversations" (docs/unread-model.md §4.5). Only the apps' and the shell's ledger read it
+  /// (`ui_snapshot`); a browser's page reads its own preferences.
+  #[cfg(not(target_arch = "wasm32"))]
   pub(crate) fn attention_policy(&self) -> AttentionPolicy {
     let settings = self
       .read(crate::client::stored_account_data(&self.store))

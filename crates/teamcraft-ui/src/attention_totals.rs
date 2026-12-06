@@ -2,7 +2,7 @@
 //! [`AttentionLedger`] fed with the conversations the backend says changed, so a new message or a
 //! read costs the conversations it touched, never a walk over every conversation.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use teamcraft_client_api::backend::ChatBackend;
 use teamcraft_core::attention::{AttentionLedger, AttentionTotals};
@@ -51,7 +51,7 @@ impl AttentionCache {
           .map(|conversation| attention_input(conversation, notifications)),
       ),
       Some(changed) if !changed.is_empty() => {
-        let spaces: HashSet<SpaceId> = backend.spaces().into_iter().map(|space| space.id).collect();
+        let spaces: BTreeSet<SpaceId> = backend.spaces().into_iter().map(|space| space.id).collect();
         for id in changed {
           match backend
             .conversation(id)
@@ -76,7 +76,7 @@ impl AttentionCache {
 
 /// Whether the totals count `conversation`: as [`ChatBackend::listed_conversations`] lists them,
 /// the DMs and group DMs and the channels of the user's spaces.
-fn is_counted(conversation: &Conversation, spaces: &HashSet<SpaceId>) -> bool {
+fn is_counted(conversation: &Conversation, spaces: &BTreeSet<SpaceId>) -> bool {
   conversation.kind.is_direct_like()
     || conversation
       .maybe_space

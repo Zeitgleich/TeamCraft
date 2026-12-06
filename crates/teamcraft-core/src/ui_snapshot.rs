@@ -22,6 +22,7 @@ use teamcraft_proto::{
 };
 
 use crate::account_data::AccountData;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::attention::{AttentionInput, AttentionLedger, AttentionTotals, RowAttention};
 use crate::client::{WRAPPED_KEYS_KEY, decode_wrapped_keys, stored_account_data};
 use crate::error::CoreError;
@@ -59,7 +60,10 @@ struct Parts {
   /// When muted conversations' mutes end by themselves: their entries change then without a
   /// write, so they are read again once the time has come.
   mute_ends: BTreeMap<ConversationId, i64>,
-  /// The totals of docs/unread-model.md §4.5, taken per entry read again.
+  /// The totals of docs/unread-model.md §4.5, taken per entry read again. For the apps (FFI) and
+  /// the desktop shell; a browser's page keeps its own (teamcraft-ui `attention_totals`), so the
+  /// browser's core, which a meeting guest downloads, doesn't carry it.
+  #[cfg(not(target_arch = "wasm32"))]
   attention: AttentionLedger,
 }
 
@@ -235,6 +239,7 @@ impl SnapshotCache {
     self.refresh_with(backend, changes, security, maybe_fresh);
   }
 
+  #[cfg(not(target_arch = "wasm32"))]
   /// The totals of docs/unread-model.md §4.5 after taking `changes`: O(changed) besides the first
   /// read, which is the snapshot's own.
   pub fn attention_totals<S: LocalStore>(
@@ -251,6 +256,7 @@ impl SnapshotCache {
       .unwrap_or_default()
   }
 
+  #[cfg(not(target_arch = "wasm32"))]
   /// The rows whose attention changed after `revision` (0: all) after taking `changes`, with the
   /// revision to ask from next.
   pub fn attention_since<S: LocalStore>(
@@ -364,8 +370,11 @@ impl Parts {
     is_changed |= self.order.set(fresh.order.value, revision);
     self.mute_ends = fresh.mute_ends;
     // Kept, not replaced: a reader of its rows goes on from its revision.
-    self.attention.set_policy(fresh.attention.policy());
-    self.attention.replace_all(fresh.attention.inputs());
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+      self.attention.set_policy(fresh.attention.policy());
+      self.attention.replace_all(fresh.attention.inputs());
+    }
     if is_live {
       self.live_at = revision;
       is_changed = true;
@@ -449,6 +458,7 @@ impl Parts {
         };
         let shared = shared.with_people_of(backend, &response);
         is_changed |= part.set(part_of(backend, &response, &shared), revision);
+        #[cfg(not(target_arch = "wasm32"))]
         match attention_input(backend, &response, &part.value, &self.spaces.value) {
           Some(input) => self.attention.update(input),
           None => self.attention.remove(conversation),
@@ -543,6 +553,7 @@ struct FullRead {
   conversations: BTreeMap<ConversationId, Revised<ConversationChange>>,
   mute_ends: BTreeMap<ConversationId, i64>,
   me: User,
+  #[cfg(not(target_arch = "wasm32"))]
   attention: AttentionLedger,
 }
 
@@ -568,6 +579,7 @@ impl FullRead {
       conversations: BTreeMap::new(),
       mute_ends: BTreeMap::new(),
       me: backend.me(),
+      #[cfg(not(target_arch = "wasm32"))]
       attention: AttentionLedger::new(backend.attention_policy()),
     }
   }
@@ -586,6 +598,7 @@ impl FullRead {
       self.mute_ends.insert(response.id, end);
     }
     let part = part_of(backend, &response, &self.shared);
+    #[cfg(not(target_arch = "wasm32"))]
     if let Some(input) = attention_input(backend, &response, &part, &self.spaces) {
       self.attention.update(input);
     }
@@ -614,6 +627,7 @@ impl FullRead {
       security: Revised::new(SecuritySnapshot::default(), revision),
       live_at: revision,
       mute_ends: self.mute_ends,
+      #[cfg(not(target_arch = "wasm32"))]
       attention: self.attention,
     }
   }
@@ -683,6 +697,7 @@ impl Shared {
   }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// What the totals read of a conversation's entry; `None` for one they don't count (a meeting
 /// chat, a channel of a space the user left): as the UI's lists, DMs and the spaces' channels.
 fn attention_input<S: LocalStore>(
