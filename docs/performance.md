@@ -3934,6 +3934,42 @@ with the CPU slowed down like the catch-up, and checks that no task of it holds 
 second. The structural answer is the core in a worker (#2363), which
 takes all of this off the page.
 
+**The UI and the core in one task (issue #2655).** From 2026-11-27 the nightly `perf.rs` failed
+on the catch-up's one-second bound now and then (856 to 1,708 ms on CI, 737 and 962 ms before; the
+bound sat at the edge rather than one commit crossing it far). A profile with the web build's names
+showed that the longest task wasn't one function: a run of wasm-bindgen's future queue in which the
+first render of the shell (the data gate opening on the sidebar, the channel view and its rows,
+about 600 ms at the test's 4× CPU slowdown), the core's answers to the reads that render made
+(`ui_activity` alone 260 ms, the open channel's rows) and the rendering of those answers ran back to
+back. The UI asks the core in the page through futures channels, which wake the other side on a
+microtask, in the same task; the core's slices only hand the thread back within its own work. The
+page's `ask` now hands the thread over before a request goes out and after its answer came, ahead
+of the core's own turns (`platform::yield_ahead`), so a read the user waits for doesn't queue behind
+a catch-up's slices. A core in a worker has these boundaries through `postMessage` already.
+
+Measured with `perf.rs` at the small scale (CPU slowed down 4×, release web builds, headless
+Google Chrome, one machine, 2026-12-13, runs of main and the change alternating). main is
+`5f1abad3f`; "First switch" is the first of the 20 switches during the catch-up, "Shown" when the
+open channel appeared after the reload:
+
+| Run    | Longest task | Long tasks, total | Over 100 ms | Older history, longest | Shown  | First switch |
+|--------|--------------|-------------------|-------------|------------------------|--------|--------------|
+| main-a | 768 ms       | 7.2 s             | 7           | 750 ms                 | 1.96 s | 952 ms       |
+| main-b | 779 ms       | 7.6 s             | 10          | 726 ms                 | 2.01 s | 635 ms       |
+| main-c | 784 ms       | 7.3 s             | 12          | 1,314 ms               | 2.57 s | 786 ms       |
+| main-d | 750 ms       | 7.2 s             | 9           | 750 ms                 | 1.93 s | 586 ms       |
+| fix-a  | 423 ms       | 5.1 s             | 6           | 408 ms                 | 1.70 s | 1,144 ms     |
+| fix-b  | 426 ms       | 5.4 s             | 16          | 1,005 ms               | 1.80 s | 1,321 ms     |
+| fix-c  | 416 ms       | 5.0 s             | 7           | 410 ms                 | 1.69 s | 1,279 ms     |
+| fix-d  | 383 ms       | 4.7 s             | 5           | 401 ms                 | 1.59 s | 1,267 ms     |
+
+The longest task of the catch-up halves, and so does the usual longest task while older history
+comes in (#2437); that one still has outliers on both sides (main-c, fix-b). The first switch takes
+longer: the channel shows about 0.3 s earlier, and the test's first click meets the rest of the
+start in tasks of their own, among them the UI's activity read that main did inside the one long
+task before a click could land. Shown plus first switch is about the same (main 2.5 to 3.4 s, the
+change 2.8 to 3.1 s); the switches after it don't change.
+
 ### The member's store in the browser: SQLite in the worker, and the page path (store plan S6)
 
 Since S6 a member's core in its dedicated worker runs on the encrypted SQLite store (OPFS `sahpool`,
