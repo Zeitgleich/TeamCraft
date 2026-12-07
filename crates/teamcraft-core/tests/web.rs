@@ -7,6 +7,7 @@
 
 mod common;
 
+use std::cell::RefCell;
 use std::ops::ControlFlow;
 use std::rc::Rc;
 use std::time::Duration;
@@ -22,7 +23,7 @@ use teamcraft_core::store::{
   browser_database_key, browser_database_key_without_upgrade, browser_dpop_prover,
   browser_dpop_prover_or_new, vault_delete, vault_get, vault_put,
 };
-use teamcraft_core::{PendingEnrollment, mls_storage};
+use teamcraft_core::{PendingEnrollment, mls_storage, platform};
 use teamcraft_crypto::dpop::{DpopExpectation, PublicOrigin, verify_proof};
 use teamcraft_crypto::local_store::LocalStoreKeys;
 use teamcraft_crypto::push::{open_wakeup, seal_wakeup};
@@ -573,6 +574,34 @@ fn push_wake_up_round_trips_in_wasm() {
     b"{\"kind\":\"message\"}"
   );
   assert!(open_wakeup(&SymmetricKey::generate(&mut OsRng), &sealed).is_err());
+}
+
+/// Issue #2655: the UI's hops to the core in the page don't queue behind a catch-up's slices.
+#[wasm_bindgen_test]
+async fn a_yield_ahead_goes_on_before_the_yields_that_waited_already() {
+  let order = Rc::new(RefCell::new(Vec::new()));
+  let turn = |name: &'static str, is_ahead: bool| {
+    let order = Rc::clone(&order);
+    async move {
+      if is_ahead {
+        platform::yield_ahead().await;
+      } else {
+        platform::yield_now().await;
+      }
+      order.borrow_mut().push(name);
+    }
+  };
+  // Polled in this order: the slices hand the thread back first.
+  futures_util::join!(
+    turn("first slice", false),
+    turn("second slice", false),
+    turn("first read", true),
+    turn("second read", true),
+  );
+  assert_eq!(
+    *order.borrow(),
+    ["first read", "second read", "first slice", "second slice"]
+  );
 }
 
 /// The text messages of a conversation; system events (a member joined) are left out.

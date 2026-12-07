@@ -2093,10 +2093,30 @@ fn send(request: Request) -> Result<(), String> {
   })
 }
 
+/// Asks this tab's core and waits for its answer, each side in a browser task of its own.
+///
+/// The request and the answer travel through futures channels, which wake their receiver in the
+/// same task (wasm-bindgen's queue runs on microtasks). Without the hand-overs, what the UI does
+/// before it asks, the core's answer and what the UI does with it ran as one task: on a return
+/// after an absence the first render of the shell, the core's reads for it (`ui_activity`, the
+/// open channel's rows) and their rendering held the page for 1.3 s at the perf test's CPU
+/// slowdown (issue #2655), though each part alone is well below that. The hand-overs go ahead of
+/// the core's own (`yield_ahead`): behind them, every read the user waits for queued after a slice
+/// of the catch-up, twice, and channel switches during a catch-up took up to 1.4 s at the 95th
+/// percentile. In the core's worker the requests come by `postMessage` and the answers leave by
+/// it, which are such boundaries already.
 async fn ask<T>(build: impl FnOnce(oneshot::Sender<T>) -> Request) -> Result<T, String> {
+  let is_beside_ui = !core_worker::is_worker();
   let (reply, answer) = oneshot::channel();
+  if is_beside_ui {
+    platform::yield_ahead().await;
+  }
   send(build(reply))?;
-  answer.await.map_err(|_| stopped())
+  let answer = answer.await.map_err(|_| stopped());
+  if is_beside_ui {
+    platform::yield_ahead().await;
+  }
+  answer
 }
 
 fn stopped() -> String {

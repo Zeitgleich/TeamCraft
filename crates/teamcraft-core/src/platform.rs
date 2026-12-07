@@ -18,6 +18,14 @@ pub async fn yield_now() {
   imp::yield_now().await;
 }
 
+/// [`yield_now`] that goes on ahead of the callers who handed the thread back before it: in the
+/// browser the events already waiting still run first, the next turns of work that yields in
+/// slices (a catch-up, a snapshot read) after it. For the UI's hops to the core in the page (issue
+/// #2655): a read the user waits for must not queue behind every slice of a catch-up.
+pub async fn yield_ahead() {
+  imp::yield_ahead().await;
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod imp {
   use std::time::Duration;
@@ -27,6 +35,10 @@ mod imp {
   }
 
   pub(super) async fn yield_now() {
+    tokio::task::yield_now().await;
+  }
+
+  pub(super) async fn yield_ahead() {
     tokio::task::yield_now().await;
   }
 }
@@ -89,13 +101,22 @@ mod imp {
   /// IndexedDB's events nor the UI's timers wait behind them. Without a channel (it can't fail in
   /// a window or worker), the timeout.
   pub(super) async fn yield_now() {
+    hand_over(Line::InOrder).await;
+  }
+
+  /// The next message wakes it, whoever posted that message.
+  pub(super) async fn yield_ahead() {
+    hand_over(Line::Ahead).await;
+  }
+
+  async fn hand_over(line: Line) {
     let (sender, turn) = oneshot::channel();
     let is_posted = YIELDS.with(|yields| {
       let mut yields = yields.borrow_mut();
       if yields.is_none() {
         *yields = ThreadYields::new();
       }
-      yields.as_ref().is_some_and(|yields| yields.post(sender))
+      yields.as_ref().is_some_and(|yields| yields.post(sender, line))
     });
     if is_posted {
       // A dropped sender (the channel went away) is a turn as well.
@@ -109,22 +130,36 @@ mod imp {
     static YIELDS: RefCell<Option<ThreadYields>> = const { RefCell::new(None) };
   }
 
-  /// The thread's channel for [`yield_now`]: each waiter posts one message and goes on when it
-  /// arrives, first come first served.
+  /// The thread's channel for [`yield_now`] and [`yield_ahead`]: each waiter posts one message, and
+  /// each message wakes one waiter, those ahead first, each line first come first served.
   struct ThreadYields {
     sending: MessagePort,
-    waiting: Rc<RefCell<VecDeque<oneshot::Sender<()>>>>,
+    waiting: Rc<RefCell<Waiting>>,
     _receiving: MessagePort,
     _on_message: Closure<dyn FnMut(MessageEvent)>,
+  }
+
+  /// The line a waiter joins.
+  #[derive(Clone, Copy)]
+  enum Line {
+    InOrder,
+    Ahead,
+  }
+
+  /// The waiters of [`ThreadYields`], one per message on its way.
+  #[derive(Default)]
+  struct Waiting {
+    ahead: VecDeque<oneshot::Sender<()>>,
+    in_order: VecDeque<oneshot::Sender<()>>,
   }
 
   impl ThreadYields {
     fn new() -> Option<Self> {
       let channel = MessageChannel::new().ok()?;
-      let waiting: Rc<RefCell<VecDeque<oneshot::Sender<()>>>> = Rc::default();
+      let waiting: Rc<RefCell<Waiting>> = Rc::default();
       let woken = Rc::clone(&waiting);
       let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |_: MessageEvent| {
-        let maybe_next = woken.borrow_mut().pop_front();
+        let maybe_next = woken.borrow_mut().next();
         if let Some(next) = maybe_next {
           // Its yield was dropped meanwhile: nobody to wake.
           let _ = next.send(());
@@ -140,13 +175,24 @@ mod imp {
       })
     }
 
-    /// Queues `sender` to be woken by the next message; false if the message can't be posted.
-    fn post(&self, sender: oneshot::Sender<()>) -> bool {
+    /// Queues `sender` in `line` and posts the message that wakes a waiter; false if it can't be
+    /// posted.
+    fn post(&self, sender: oneshot::Sender<()>, line: Line) -> bool {
       if self.sending.post_message(&JsValue::UNDEFINED).is_err() {
         return false;
       }
-      self.waiting.borrow_mut().push_back(sender);
+      let mut waiting = self.waiting.borrow_mut();
+      match line {
+        Line::InOrder => waiting.in_order.push_back(sender),
+        Line::Ahead => waiting.ahead.push_back(sender),
+      }
       true
+    }
+  }
+
+  impl Waiting {
+    fn next(&mut self) -> Option<oneshot::Sender<()>> {
+      self.ahead.pop_front().or_else(|| self.in_order.pop_front())
     }
   }
 

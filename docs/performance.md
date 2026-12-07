@@ -3835,6 +3835,39 @@ with the CPU slowed down like the catch-up, and checks that no task of it holds 
 second. The structural answer is the core in a worker (#2363), which
 takes all of this off the page.
 
+**The UI and the core in one task (issue #2655).** From 2026-11-27 the nightly `perf.rs` failed
+on the catch-up's one-second bound now and then (856 to 1,708 ms on CI, 737 and 962 ms before; the
+bound sat at the edge rather than one commit crossing it far). A profile with the web build's names
+showed that the longest task wasn't one function: a run of wasm-bindgen's future queue in which the
+first render of the shell (the data gate opening on the sidebar, the channel view and its rows,
+about 600 ms at the test's 4× CPU slowdown), the core's answers to the reads that render made
+(`ui_activity` alone 260 ms, the open channel's rows) and the rendering of those answers ran back to
+back. The UI asks the core in the page through futures channels, which wake the other side on a
+microtask, in the same task; the core's slices only hand the thread back within its own work. The
+page's `ask` now hands the thread over before a request goes out and after its answer came, ahead
+of the core's own turns (`platform::yield_ahead`), so a read the user waits for doesn't queue behind
+a catch-up's slices. A core in a worker has these boundaries through `postMessage` already.
+
+Measured with `perf.rs` at the small scale (CPU slowed down 4×, release web builds, headless
+Google Chrome, one machine, 2026-12-07; main-1 on a busy machine, the others on a quiet one).
+main is `2eb82ffd2`; v1 hands over in line with the core's slices (`yield_now`), v2 ahead of them:
+
+| Run    | Longest task | Long tasks, total | Over 100 ms | Switch during catch-up, p50 / p95 |
+|--------|--------------|-------------------|-------------|-----------------------------------|
+| main-1 | 1,342 ms     | 11.2 s            | 44          | 335 / 1,019 ms                    |
+| main-2 | 999 ms       | 7.2 s             | 9           | 213 / 696 ms                      |
+| main-3 | 993 ms       | 7.1 s             | 10          | 203 / 728 ms                      |
+| v1-1   | 543 ms       | 6.0 s             | 15          | 219 / 1,440 ms                    |
+| v1-2   | 528 ms       | 5.5 s             | 7           | 212 / 1,338 ms                    |
+| v2-1   | 497 ms       | 5.3 s             | 7           | 183 / 1,382 ms                    |
+| v2-2   | 505 ms       | 5.2 s             | 8           | 191 / 1,356 ms                    |
+| v2-3   | 511 ms       | 5.4 s             | 7           | 204 / 1,414 ms                    |
+
+Open: the slowest of the 20 switches (the p95) is slower with the hand-overs. The shell shows about
+0.5 s earlier, and the test's first click meets the rest of the start in tasks of their own, among
+them the UI's activity read (`ui_activity`, about 200 ms at this slowdown) that main did inside the
+one long task, before a click could land.
+
 ### The member's store in the browser: SQLite in the worker, and the page path (store plan S6)
 
 Since S6 a member's core in its dedicated worker runs on the encrypted SQLite store (OPFS `sahpool`,

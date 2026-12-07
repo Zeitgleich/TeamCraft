@@ -878,11 +878,18 @@ async fn come_back_to_many_conversations(
     .await
     .unwrap();
   come_back(page, &quiet[0].0).await;
+  let shown = started.elapsed();
   let mut times = Vec::with_capacity(BUSY_SWITCHES);
   for index in 0..BUSY_SWITCHES {
     let (name, last) = &quiet[index % quiet.len()];
     times.push(switch_within(page, name, last, Duration::from_secs(280)).await);
   }
+  // Which switch was slow: the first ones meet the rest of the start.
+  eprintln!(
+    "catch-up: channel shown after {:.2} s, switches in order (ms): {times:.0?}, done after {:.2} s",
+    shown.as_secs_f64(),
+    started.elapsed().as_secs_f64()
+  );
   times.sort_by(f64::total_cmp);
   report.catch_up_switch_ms_p50 = percentile(&times, 50);
   report.catch_up_switch_ms_p95 = percentile(&times, 95);
