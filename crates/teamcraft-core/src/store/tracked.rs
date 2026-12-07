@@ -22,7 +22,9 @@
 //! connection beside reading ones, issue #1476), the notes and the journal of a group of writes
 //! are published only once it committed, and a reader whose snapshot is older than what it takes
 //! takes a new one first ([`LocalStore::renew_snapshot`]): it never takes a note of a write its
-//! snapshot doesn't hold, and keeps nothing derived from a conversation the open group changes.
+//! snapshot doesn't hold, and keeps nothing derived from a conversation the open group changes,
+//! nor from one whose group is committing: until the notes are published no reader's snapshot is
+//! checked against that commit ([`CommitUnderWay`]).
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -89,6 +91,9 @@ pub struct TrackedStore<S> {
   /// The number of the newest commit whose notes were published: a reader's snapshot must hold it
   /// before the reader takes them.
   published: Arc<AtomicU64>,
+  /// The conversations of the groups whose commit is under way ([`CommitUnderWay`]), one entry per
+  /// group that wrote to it: a reader keeps nothing derived from them meanwhile.
+  committing: Arc<Mutex<Vec<ConversationId>>>,
   /// What each conversation's screen reads moved by the writes (issue #2533).
   views: ViewRevisions,
   /// [`WriteTally::foreign`] when [`Self::views`] last looked: another process's commit moves every
@@ -111,6 +116,29 @@ struct GroupNotes {
   conversations: BTreeSet<ConversationId>,
   /// What the writes move of the screens' numbers ([`ViewRevisions`]).
   views: Vec<ViewScope>,
+}
+
+/// A group of writes between its end and the publishing of its notes: the store commits it. The
+/// group is no longer open, and [`TrackedStore::published`] doesn't name its commit yet, so
+/// neither tells a reader that its snapshot misses the group's writes, whose revisions the message
+/// cache already counts. A reader that looked then kept what it derived from the old snapshot
+/// under the new revision, and showed the conversation without the messages just received until
+/// the next write to it. Dropped once the notes are published, or with a panic out of the commit.
+struct CommitUnderWay {
+  committing: Arc<Mutex<Vec<ConversationId>>>,
+  conversations: BTreeSet<ConversationId>,
+}
+
+impl Drop for CommitUnderWay {
+  fn drop(&mut self) {
+    // Invariant-free data: at worst a reader reads again what it could have kept.
+    let mut committing = self.committing.lock().unwrap_or_else(PoisonError::into_inner);
+    for conversation in &self.conversations {
+      if let Some(at) = committing.iter().position(|held| held == conversation) {
+        committing.swap_remove(at);
+      }
+    }
+  }
 }
 
 /// The newest writes of messages, by number: a reader that keeps its own number since asks what
@@ -292,6 +320,7 @@ impl<S: LocalStore> TrackedStore<S> {
       seen_foreign: Arc::default(),
       group: Arc::default(),
       published: Arc::default(),
+      committing: Arc::default(),
       views: ViewRevisions::default(),
       views_seen_foreign: Arc::default(),
     }
@@ -607,12 +636,40 @@ impl<S: LocalStore> TrackedStore<S> {
   }
 
   /// Whether a reader may keep what it derives from `conversation` now: no open group wrote to it,
-  /// and its snapshot holds every published commit.
+  /// none that did is committing, and its snapshot holds every published commit. Asked in this
+  /// order: a group goes from open to committing under the group's lock, and its commit is
+  /// published before it stops committing.
   fn may_keep(&self, conversation: ConversationId) -> bool {
     let Some(seen) = self.inner.snapshot_commit() else {
       return true;
     };
-    !self.group().conversations.contains(&conversation) && seen >= self.published.load(Ordering::SeqCst)
+    !self.group().conversations.contains(&conversation)
+      && !self.committing().contains(&conversation)
+      && seen >= self.published.load(Ordering::SeqCst)
+  }
+
+  /// The owner's group of writes ends one level. Once it ended: its notes, and the mark that its
+  /// commit is under way, set under the group's lock so a reader finds one of the two.
+  fn end_group(&self) -> Option<(GroupNotes, CommitUnderWay)> {
+    let mut group = self.group();
+    let notes = group.end()?;
+    self.committing().extend(notes.conversations.iter().copied());
+    let under_way = CommitUnderWay {
+      committing: Arc::clone(&self.committing),
+      conversations: notes.conversations.clone(),
+    };
+    Some((notes, under_way))
+  }
+
+  /// The open group moves `conversation`'s revision without writing a message: a reader keeps
+  /// nothing derived from it until the group's notes are published.
+  fn note_revision_moved(&self, conversation: ConversationId) {
+    if self.is_numbered {
+      let mut group = self.group();
+      if group.is_mine() {
+        group.conversations.insert(conversation);
+      }
+    }
   }
 
   /// The group of writes ends: its notes are published, after its commit's number.
@@ -740,6 +797,11 @@ impl<S: LocalStore> TrackedStore<S> {
   fn group(&self) -> std::sync::MutexGuard<'_, GroupNotes> {
     // Invariant-free data: at worst a note is published early or a reader reads again.
     self.group.lock().unwrap_or_else(PoisonError::into_inner)
+  }
+
+  fn committing(&self) -> std::sync::MutexGuard<'_, Vec<ConversationId>> {
+    // Invariant-free data: at worst a reader reads again what it could have kept.
+    self.committing.lock().unwrap_or_else(PoisonError::into_inner)
   }
 
   /// Whether a read for `filter` goes to the store's index rather than through the cache, when the
@@ -1044,6 +1106,7 @@ impl<S: LocalStore> LocalStore for TrackedStore<S> {
   fn decide_import_rows(&self, conversation: ConversationId) -> Result<(), StoreError> {
     self.grouped(|| {
       self.inner.decide_import_rows(conversation)?;
+      self.note_revision_moved(conversation);
       self.cache().remove_conversation(conversation);
       self.note(Change::Conversation(conversation));
       self.note_view(ViewScope::Conversation(conversation));
@@ -1229,7 +1292,8 @@ impl<S: LocalStore> LocalStore for TrackedStore<S> {
 
   fn end_writes(&self) -> Result<(), StoreError> {
     // Taken before the store's group ends: the next thread's group may begin right after it.
-    let maybe_notes = self.is_numbered.then(|| self.group().end()).flatten();
+    // From here until the notes are published the group's commit is under way.
+    let maybe_ended = self.is_numbered.then(|| self.end_group()).flatten();
     // The group may be rolled back: the cache may then hold writes the disk doesn't. That holds for
     // a panic out of the inner store too (its catalog flush rolls the group back and resumes the
     // panic), which skips everything after the call; the guard forgets the cache on the way out
@@ -1242,7 +1306,7 @@ impl<S: LocalStore> LocalStore for TrackedStore<S> {
     let ended = self.inner.end_writes();
     guard.is_armed = ended.is_err();
     // Published also after a rollback: a reader then reads again what didn't change.
-    if let Some(notes) = maybe_notes {
+    if let Some((notes, _under_way)) = maybe_ended {
       self.publish(notes);
     }
     ended
@@ -1872,6 +1936,194 @@ mod tests {
         .iter()
         .map(|message| message.client_message_id.as_bytes()[0])
         .collect()
+    }
+  }
+
+  /// A reader beside the writer over numbered commits, as the phones' read lanes are (issue
+  /// #1476): what a reader may keep while a group of writes is open, commits and is published.
+  mod numbered_commits {
+    use std::sync::atomic::AtomicU32;
+
+    use super::*;
+    use crate::store::tests::message;
+    use crate::store::write_group;
+
+    #[test]
+    fn a_reader_keeps_nothing_of_a_conversation_whose_group_commits() {
+      let writer = Numbered::writer();
+      let engine = TrackedStore::new(writer.clone());
+      let lane = engine.sharing(writer.reader());
+      let (written, other) = (id(7), id(8));
+      assert!(
+        lane.message_revision(written).is_some(),
+        "nothing was written yet"
+      );
+
+      // The group ended and its commit has no number yet: the reader's snapshot can't hold it.
+      let seen = Arc::new(Mutex::new(None));
+      writer.during_next_commit({
+        let (lane, seen) = (lane.clone(), Arc::clone(&seen));
+        move || {
+          *seen.lock().unwrap() = Some((lane.message_revision(written), lane.message_revision(other)));
+        }
+      });
+      write_group(&engine, || {
+        engine.upsert_message(&message(written, 1, Some(10), None, 1))
+      })
+      .unwrap();
+
+      let (during, other_during) = seen.lock().unwrap().take().expect("the commit ran");
+      assert_eq!(
+        during, None,
+        "kept under the new revision, the old snapshot's rows stood for the conversation"
+      );
+      assert!(
+        other_during.is_some(),
+        "a conversation the group didn't write to is kept"
+      );
+      // Published: the reader takes a new snapshot and keeps what it derives again.
+      assert!(lane.message_revision(written).is_some());
+      assert_eq!(lane.snapshot_commit(), engine.last_commit());
+    }
+
+    #[test]
+    fn a_reader_keeps_nothing_of_a_conversation_whose_rows_an_open_group_hides() {
+      let writer = Numbered::writer();
+      let engine = TrackedStore::new(writer.clone());
+      let lane = engine.sharing(writer.reader());
+      let conversation = id(7);
+      let before = lane.message_revision(conversation);
+      assert!(before.is_some());
+
+      write_group(&engine, || {
+        engine.decide_import_rows(conversation)?;
+        assert_eq!(lane.message_revision(conversation), None, "the group is open");
+        Ok::<_, StoreError>(())
+      })
+      .unwrap();
+
+      let after = lane.message_revision(conversation);
+      assert!(after.is_some() && after != before);
+    }
+
+    /// A store whose commits are numbered: the writer commits when its outermost group ends, a
+    /// reader holds the commit its snapshot was taken at. Both read the same rows: only what a
+    /// reader may keep is looked at here.
+    #[derive(Clone)]
+    struct Numbered {
+      rows: Arc<MemoryStore>,
+      committed: Arc<AtomicU64>,
+      /// The commit a reader's snapshot holds; `None` on the writer.
+      maybe_seen: Option<Arc<AtomicU64>>,
+      depth: Arc<AtomicU32>,
+      /// Runs once while the writer commits: after the group ended, before the commit is numbered.
+      during_commit: Arc<Mutex<Option<DuringCommit>>>,
+    }
+
+    type DuringCommit = Box<dyn FnOnce() + Send>;
+
+    impl Numbered {
+      fn writer() -> Self {
+        Self {
+          rows: Arc::default(),
+          committed: Arc::default(),
+          maybe_seen: None,
+          depth: Arc::default(),
+          during_commit: Arc::default(),
+        }
+      }
+
+      /// A reader of the same rows, its snapshot at the last commit.
+      fn reader(&self) -> Self {
+        Self {
+          maybe_seen: Some(Arc::new(AtomicU64::new(self.committed.load(Ordering::SeqCst)))),
+          ..self.clone()
+        }
+      }
+
+      fn during_next_commit(&self, run: impl FnOnce() + Send + 'static) {
+        *self.during_commit.lock().unwrap() = Some(Box::new(run));
+      }
+    }
+
+    impl LocalStore for Numbered {
+      fn get(&self, table: Table, key: &str) -> Result<Option<Vec<u8>>, StoreError> {
+        self.rows.get(table, key)
+      }
+
+      fn put(&self, table: Table, key: &str, value: &[u8]) -> Result<(), StoreError> {
+        self.rows.put(table, key, value)
+      }
+
+      fn delete(&self, table: Table, key: &str) -> Result<(), StoreError> {
+        self.rows.delete(table, key)
+      }
+
+      fn list(&self, table: Table) -> Result<Vec<(String, Vec<u8>)>, StoreError> {
+        self.rows.list(table)
+      }
+
+      fn upsert_message(&self, message: &StoredMessage) -> Result<(), StoreError> {
+        self.rows.upsert_message(message)
+      }
+
+      fn message(
+        &self,
+        conversation: ConversationId,
+        client_message_id: ClientMessageId,
+      ) -> Result<Option<StoredMessage>, StoreError> {
+        self.rows.message(conversation, client_message_id)
+      }
+
+      fn messages(
+        &self,
+        conversation: ConversationId,
+        filter: MessageFilter,
+      ) -> Result<Vec<StoredMessage>, StoreError> {
+        self.rows.messages(conversation, filter)
+      }
+
+      fn delete_messages(&self, conversation: ConversationId) -> Result<(), StoreError> {
+        self.rows.delete_messages(conversation)
+      }
+
+      fn delete_message(
+        &self,
+        conversation: ConversationId,
+        client_message_id: ClientMessageId,
+      ) -> Result<(), StoreError> {
+        self.rows.delete_message(conversation, client_message_id)
+      }
+
+      fn snapshot_commit(&self) -> Option<u64> {
+        self.maybe_seen.as_ref().map(|seen| seen.load(Ordering::SeqCst))
+      }
+
+      fn last_commit(&self) -> Option<u64> {
+        Some(self.committed.load(Ordering::SeqCst))
+      }
+
+      fn renew_snapshot(&self) {
+        if let Some(seen) = &self.maybe_seen {
+          seen.store(self.committed.load(Ordering::SeqCst), Ordering::SeqCst);
+        }
+      }
+
+      fn begin_writes(&self) -> Result<(), StoreError> {
+        self.depth.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+      }
+
+      fn end_writes(&self) -> Result<(), StoreError> {
+        if self.depth.fetch_sub(1, Ordering::SeqCst) == 1 {
+          let maybe_run = self.during_commit.lock().unwrap().take();
+          if let Some(run) = maybe_run {
+            run();
+          }
+          self.committed.fetch_add(1, Ordering::SeqCst);
+        }
+        Ok(())
+      }
     }
   }
 
