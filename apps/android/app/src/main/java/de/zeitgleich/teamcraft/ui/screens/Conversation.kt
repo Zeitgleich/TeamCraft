@@ -50,6 +50,9 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -75,6 +78,7 @@ import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -2048,48 +2052,66 @@ internal fun Composer(
       val adminsName = stringResource(R.string.group_mention_admins)
       val shownGroups = Mentions.groupSuggestions(maybeQuery, groups, adminsName)
       SuggestionCount(users.size + shownGroups.size)
-      users.forEach { user ->
-        SuggestionRow("@${user.username} · ${user.displayName}") {
-          composerPrefs.noteMention(user.username)
-          pick(Mentions.complete(text, user, caret))
+      if (users.isNotEmpty() || shownGroups.isNotEmpty()) {
+        ComposerPanel {
+          Column {
+            users.forEach { user ->
+              SuggestionRow("@${user.username} · ${user.displayName}") {
+                composerPrefs.noteMention(user.username)
+                pick(Mentions.complete(text, user, caret))
+              }
+            }
+            shownGroups.forEach { group ->
+              val notified = group.notifiedCount.coerceAtMost(Int.MAX_VALUE.toUInt()).toInt()
+              SuggestionRow(
+                "@${group.handle} · ${Mentions.shownName(group, adminsName)} · " +
+                  pluralStringResource(R.plurals.group_mention_people, notified, notified),
+              ) { pick(Mentions.complete(text, group.handle, caret)) }
+            }
+          }
         }
-      }
-      shownGroups.forEach { group ->
-        val notified = group.notifiedCount.coerceAtMost(Int.MAX_VALUE.toUInt()).toInt()
-        SuggestionRow(
-          "@${group.handle} · ${Mentions.shownName(group, adminsName)} · " +
-            pluralStringResource(R.plurals.group_mention_people, notified, notified),
-        ) { pick(Mentions.complete(text, group.handle, caret)) }
       }
     }
     if (reach.outsideCount > 0u) {
       val outside = reach.outsideCount.coerceAtMost(Int.MAX_VALUE.toUInt()).toInt()
-      Text(
-        pluralStringResource(R.plurals.group_mention_outside, outside, outside),
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-      )
+      ComposerPanel {
+        Text(
+          pluralStringResource(R.plurals.group_mention_outside, outside, outside),
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        )
+      }
     }
     ComposerLinkPreviewCard(linkPreviewRead.maybeValue ?: ComposerLinkPreview()) {
       viewModel.act(ChatActions.removeComposerLinkPreview(conversationId, maybeThread))
     }
     maybeReply?.let { reply ->
-      Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        reply.maybeImage?.let { image ->
-          Box(Modifier.padding(end = 8.dp).size(28.dp).clip(RoundedCornerShape(4.dp))) {
-            Thumbnail(image, ContentScale.Crop)
+      ComposerPanel {
+        // Marked like a quote in a bubble: the accent bar says what the message will answer.
+        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically) {
+          Box(
+            Modifier
+              .padding(start = 12.dp, top = 10.dp, bottom = 10.dp)
+              .width(3.dp)
+              .fillMaxHeight()
+              .background(MaterialTheme.colorScheme.primary),
+          )
+          reply.maybeImage?.let { image ->
+            Box(Modifier.padding(start = 8.dp).size(28.dp).clip(RoundedCornerShape(4.dp))) {
+              Thumbnail(image, ContentScale.Crop)
+            }
           }
-        }
-        Text(
-          stringResource(R.string.replying_to, reply.authorName.ifEmpty { reply.maybeAuthorId?.let { snapshot?.name(it) }.orEmpty() }) + ": " + reply.excerpt,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-          style = MaterialTheme.typography.bodySmall,
-          modifier = Modifier.weight(1f),
-        )
-        IconButton(onClick = { ReplyTarget.current.value = null }) {
-          Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.cancel))
+          Text(
+            stringResource(R.string.replying_to, reply.authorName.ifEmpty { reply.maybeAuthorId?.let { snapshot?.name(it) }.orEmpty() }) + ": " + reply.excerpt,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.weight(1f).padding(start = 8.dp),
+          )
+          IconButton(onClick = { ReplyTarget.current.value = null }) {
+            Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.cancel))
+          }
         }
       }
     }
@@ -2543,6 +2565,8 @@ private fun EmojiSuggestions(text: String, caret: Int, onPick: (String) -> Unit)
   // the first built-in chip as its anchor and the new ones land out of view on the left.
   val listState = rememberLazyListState()
   LaunchedEffect(maybeQuery, custom) { listState.scrollToItem(0) }
+  // Filled like the composer: messages run on behind it (#1966) and must not show through.
+  val chipColors = AssistChipDefaults.assistChipColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
   LazyRow(
     state = listState,
     modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
@@ -2556,15 +2580,32 @@ private fun EmojiSuggestions(text: String, caret: Int, onPick: (String) -> Unit)
           CustomEmojiPicture(item.sha256, name, Modifier.size(WORKSPACE_SUGGESTION_SIZE))
         },
         label = { Text(name) },
+        colors = chipColors,
       )
     }
     items(suggestions, key = { it.emoji }) { suggestion ->
       AssistChip(
         onClick = { onPick(suggestion.emoji) },
         label = { Text("${suggestion.emoji} :${suggestion.shortcode}:") },
+        colors = chipColors,
       )
     }
   }
+}
+
+/**
+ * A part of the composer above the field (the reply, the mention suggestions, a hint) on a surface
+ * of its own, like the field: the messages run on behind the floating composer (#1966) and its
+ * scrim is nearly clear up here, so text without one would sit on top of theirs.
+ */
+@Composable
+private fun ComposerPanel(content: @Composable () -> Unit) {
+  Surface(
+    shape = RoundedCornerShape(COMPOSER_PANEL_CORNER),
+    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
+    content = content,
+  )
 }
 
 /** One row of the mention suggestions: a 48 dp button (A11y #2285). */
@@ -2917,6 +2958,9 @@ private fun RunningCallBanner(viewModel: MainViewModel, conversationId: String, 
 
 /** The composer pill's corner radius: fully round at one line, a soft box when it grows. */
 private val COMPOSER_CORNER = 28.dp
+
+/** A panel above the composer pill (reply, suggestions): rounder than a card, less than the pill. */
+private val COMPOSER_PANEL_CORNER = 20.dp
 
 /** The round send button beside the composer pill. */
 private val SEND_BUTTON_SIZE = 48.dp
