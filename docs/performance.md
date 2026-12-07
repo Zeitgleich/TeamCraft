@@ -2948,20 +2948,24 @@ What held the page, found with WebKit's inspector (sampling profiler) and timing
 The same test (the drag starts once the helper is up and the page drew 3 s without a long frame) on
 `main` and on the branch:
 
-| Longest frame gap      | main    | Branch       |
-|------------------------|---------|--------------|
-| Drop until 22 pictures | 293 ms  | 1155-1934 ms |
-| Send until the album   | 2556 ms | 1125-1345 ms |
-| Send time              | 29.3 s  | 9.3-12.2 s   |
+| Measure (two cores, debug app)     | main    | Branch, JSON numbers | Branch, base64 |
+|------------------------------------|---------|----------------------|----------------|
+| Longest frame gap, drop            | 293 ms  | 1155-1934 ms         | 1139-1221 ms   |
+| Longest frame gap, send            | 2556 ms | 1125-1345 ms         | 1088-1419 ms   |
+| Frames over 100 ms during the send | 4       | 14-17                | 4-5            |
+| Send time                          | 29.3 s  | 9.3-12.2 s           | 9.1-11.2 s     |
 
 `main`'s drop phase ends 1.1 s after the drop, when its chips show the full files; its freezes fall
-into the send. On the branch the drop phase lasts until the 22 thumbnails are made (9 s), and one stall
-of 1.1-1.9 s right after the drop remains, with smaller ones per file: the page's JavaScript keeps
-running in it, but no frame is drawn. A plain WebKitGTK page running the same worker on the same 22
-photos draws throughout (longest gap 105 ms), and the shell's GTK main loop is not held; the cause is
-open (docs/robustness-audit.md, "Desktop drop: frames on two cores"). Also seen: about 6 s after the
-page starts it loads the update banner's module, and frames stop for 1.5-2 s on two cores (also on
-`main`); the test now waits until the page is quiet before it drags.
+into the send. On the branch the drop phase lasts until the 22 thumbnails are made (8 s). Thumbnails
+travel as base64 in the client JSON since (`teamcraft_proto::picture_bytes`; Android and iOS read
+both forms): the send's many smaller hitches went with it. Left is one stall of 1.1-1.4 s right after
+the drop and one during the send (bound 500 ms, `desktop_drop` still fails): the page's JavaScript
+keeps running in them, but no frame is drawn. A plain WebKitGTK page running the same worker on the
+same 22 photos draws throughout (longest gap 105 ms), the shell's GTK main loop is not held, and a
+CPU-only worker canvas changes nothing; the cause is open (docs/robustness-audit.md, "Desktop drop:
+frames on two cores"). Sending thumbnails by reference instead of in every answer is #2674. Also
+seen: about 6 s after the page starts it loads the update banner's module, and frames stop for
+1.5-2 s on two cores (also on `main`); the test waits until the page is quiet before it drags.
 
 ### Coming back and bad networks, end to end (issue #972)
 
