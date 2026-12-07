@@ -17,6 +17,11 @@ pub async fn core_link_start(host: State<'_, CoreHost>, device_name: String, not
 
 #[tauri::command]
 pub fn set_zoom(app: AppHandle, factor: f64) {}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn core_action(host: State<'_, CoreHost>, request: tauri::ipc::Request<'_>) -> Result<(), E> {
+  Ok(())
+}
 """
 
 
@@ -33,6 +38,13 @@ class CheckTauriArgsTest(unittest.TestCase):
         link = commands()["core_link_start"]
         self.assertEqual(link.params, {"device_name": False, "note": True})
         self.assertTrue(link.is_snake_case)
+
+    def test_a_command_that_reads_its_own_body_is_checked_only_by_name(self):
+        self.assertTrue(commands()["core_action"].reads_body)
+        self.assertEqual(commands()["core_action"].params, {})
+        source = 'async fn f() { call("core_action", &json!({ "action": action })).await }\n'
+        self.assertEqual(problems(source), [])
+        self.assertFalse(commands()["core_link_start"].reads_body)
 
     def test_a_command_without_rename_all_is_found(self):
         self.assertFalse(commands()["set_zoom"].is_snake_case)

@@ -28,6 +28,7 @@ mod log_level;
 mod motion;
 mod notetaker;
 mod permission;
+pub mod picture_bytes;
 mod poll;
 mod rendezvous;
 mod role;

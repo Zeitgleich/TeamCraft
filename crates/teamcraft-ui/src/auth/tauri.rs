@@ -954,14 +954,43 @@ pub async fn call<T: for<'de> Deserialize<'de>>(
   serde_json::from_value(answer).map_err(|error| format!("unreadable answer of {command}: {error}"))
 }
 
+/// [`call`] with the arguments as JSON text in a raw body, which the shell reads from the bytes. An
+/// action can carry megabytes of thumbnails (an album sent, a draft's files): as a JSON argument the
+/// webview parsed them into JavaScript objects and its bridge wrote them back to text, holding the
+/// window for a quarter of a second (#2659). In the browser it is [`call`].
+pub async fn call_with_raw_args<T: for<'de> Deserialize<'de>>(
+  command: &str,
+  args: &serde_json::Value,
+) -> Result<T, String> {
+  let answer = if is_available() {
+    let body = js_sys::Uint8Array::from(args.to_string().as_bytes());
+    json_answer(command, invoke(command, body.into()).await)?
+  } else {
+    call_web_core(command, args).await?
+  };
+  serde_json::from_value(answer).map_err(|error| format!("unreadable answer of {command}: {error}"))
+}
+
 /// A desktop command's answer as JSON.
 async fn call_shell(command: &str, args: &serde_json::Value) -> Result<serde_json::Value, String> {
   let js_args =
     js_sys::JSON::parse(&args.to_string()).map_err(|_| "could not encode the arguments".to_owned())?;
-  let answer = invoke(command, js_args).await.map_err(|error| match error {
+  json_answer(command, invoke(command, js_args).await)
+}
+
+/// The JSON of a command's answer, or its error as text. A command may answer JSON text as a raw
+/// body (`core_query`): it is read from the bytes, never parsed into JavaScript objects and written
+/// back to text, which for megabytes of thumbnails held the window (#2659).
+fn json_answer(command: &str, result: Result<JsValue, AuthError>) -> Result<serde_json::Value, String> {
+  let answer = result.map_err(|error| match error {
     AuthError::InvalidResponse(message) | AuthError::Denied(message) | AuthError::Network(message) => message,
     other => other.to_string(),
   })?;
+  if answer.is_instance_of::<js_sys::ArrayBuffer>() {
+    let bytes = js_sys::Uint8Array::new(&answer).to_vec();
+    return serde_json::from_slice(&bytes)
+      .map_err(|error| format!("unreadable answer of {command}: {error}"));
+  }
   // Commands without a result answer with `null`/undefined; `T` is then `()` or an `Option`.
   let text = js_sys::JSON::stringify(&answer)
     .ok()

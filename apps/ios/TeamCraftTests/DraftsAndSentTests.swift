@@ -64,6 +64,13 @@ final class DraftsAndSentTests: XCTestCase {
     XCTAssertEqual(draft?.fileCount, 2)
   }
 
+  func testADraftFilesThumbnailDecodesFromBase64() {
+    let answer = Wire.decode(
+      DraftFilesAnswer.self,
+      from: #"{"answer":"draft_files","files":[{"id":"a","file_name":"a.png","media_type":"image/png","size_bytes":3,"thumbnail":"Af8=","state":{"state":"ready"}}]}"#)
+    XCTAssertEqual(answer?.files.first?.thumbnailData, Data([1, 255]))
+  }
+
   func testTheDraftsFilesDecodeWithTheirState() {
     let answer = Wire.decode(
       DraftFilesAnswer.self,

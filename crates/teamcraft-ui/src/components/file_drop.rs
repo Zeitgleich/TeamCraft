@@ -10,7 +10,7 @@ use crate::auth::tauri;
 use crate::components::icons::{Icon, IconName};
 use crate::i18n::{I18n, use_i18n};
 use crate::reactive::SetIfAlive;
-use crate::shell_drop::{self, FILES_DROPPED_EVENT, ShellFile};
+use crate::shell_drop::{self, FILES_DROPPED_EVENT, PageFile, ShellFile};
 use crate::state::{AppState, use_app_state};
 
 thread_local! {
@@ -26,7 +26,7 @@ thread_local! {
 /// those the page has, and large ones that stay with the desktop shell.
 #[derive(Clone, Copy)]
 pub struct DroppedFiles(
-  pub RwSignal<Vec<web_sys::File>, LocalStorage>,
+  pub RwSignal<Vec<PageFile>, LocalStorage>,
   pub RwSignal<Vec<ShellFile>, LocalStorage>,
 );
 
@@ -128,7 +128,10 @@ impl FileDrop {
     match take_drop(&transfer, Some(self.dropped), self.state, self.i18n) {
       DropContent::Files(files) => {
         ev.prevent_default();
-        self.dropped.0.set(files);
+        self
+          .dropped
+          .0
+          .set(files.into_iter().map(PageFile::from).collect());
         true
       },
       DropContent::FromShell => {

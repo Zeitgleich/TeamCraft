@@ -52,7 +52,12 @@ pub struct DraftFileItem {
   /// Plain size of the file.
   pub size_bytes: u64,
   /// A small picture of it, where there is one.
-  #[serde(rename = "thumbnail", default, skip_serializing_if = "Option::is_none")]
+  #[serde(
+    rename = "thumbnail",
+    default,
+    with = "teamcraft_proto::picture_bytes",
+    skip_serializing_if = "Option::is_none"
+  )]
   pub maybe_thumbnail: Option<Vec<u8>>,
   pub state: DraftFileState,
 }
@@ -118,6 +123,19 @@ fn is_zero(count: &u32) -> bool {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  /// The UI's JSON carries the thumbnail as base64 (#2659); the array of numbers earlier builds wrote
+  /// still reads, so a UI and a core of different builds understand each other.
+  #[test]
+  fn a_draft_files_thumbnail_travels_as_base64_and_old_numbers_still_read() {
+    let old = r#"{"id":"a","file_name":"a.png","media_type":"image/png","size_bytes":3,"thumbnail":[1,255],"state":{"state":"ready"}}"#;
+    let new = r#"{"id":"a","file_name":"a.png","media_type":"image/png","size_bytes":3,"thumbnail":"Af8=","state":{"state":"ready"}}"#;
+    let from_old: DraftFileItem = serde_json::from_str(old).unwrap();
+    let from_new: DraftFileItem = serde_json::from_str(new).unwrap();
+    assert_eq!(from_old.maybe_thumbnail, Some(vec![1, 255]));
+    assert_eq!(from_old, from_new);
+    assert_eq!(serde_json::to_string(&from_old).unwrap(), new);
+  }
 
   #[test]
   fn the_notes_flag_is_new_for_older_data_and_left_out_when_false() {

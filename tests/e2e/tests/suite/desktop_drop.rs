@@ -31,11 +31,15 @@ const ATTACH_BUDGET: Duration = Duration::from_secs(2);
 const THUMBS_WAIT: Duration = Duration::from_secs(30);
 /// The longest the page may go without a frame while the drop is attached.
 const LONGEST_FRAME_GAP_MS: f64 = 500.0;
+/// How long the page draws without a long frame before the drag starts: the app loads parts of
+/// itself for seconds after it opens (the update banner's module stalled two-core runners for up to
+/// two seconds, before and after #2659), and those frames are not the drop's.
+const QUIET_BEFORE_DRAG: Duration = Duration::from_secs(3);
 /// From the send until the album is on the server, read by the other side.
 const SEND_BUDGET: Duration = Duration::from_secs(60);
 /// Watches the page's frames and its drop events. `window.__dropWatch` keeps the numbers.
 const WATCH_SCRIPT: &str = "(() => {
-  const watch = window.__dropWatch = { maxGap: 0, long: [], dropAt: null, lastOverAt: null };
+  const watch = window.__dropWatch = { maxGap: 0, long: [], dropAt: null, lastOverAt: null, since: performance.now() };
   addEventListener('drop', () => { watch.dropAt = performance.now(); }, true);
   addEventListener('dragover', () => { watch.lastOverAt = performance.now(); }, true);
   let last = performance.now();
@@ -93,7 +97,7 @@ async fn dropped_photos_go_out_as_an_album_without_a_freeze() {
   let composer = app.evaluate(COMPOSER_SCRIPT).await.unwrap();
   let (x, y) = (composer["x"].as_i64().unwrap(), composer["y"].as_i64().unwrap());
   let dragged = Instant::now();
-  let mut drag = drag_onto(&helper, x, y, &photos);
+  let mut drag = drag_onto(&mut app, &helper, x, y, &photos).await;
   let attached = wait_for_chips(&mut app, PHOTOS).await;
   let watch = app.evaluate("window.__dropWatch").await.unwrap();
   let dropped_at = watch["dropAt"]
@@ -171,7 +175,7 @@ async fn dropped_photos_go_out_as_an_album_without_a_freeze() {
   // The app closes while the next album goes up: after a restart it still arrives, once. (Closed
   // before the page handed the files to the core, in the seconds the copies take, the message is
   // lost: docs/robustness-audit.md, "Send while files are handed over".)
-  let mut drag = drag_onto(&helper, x, y, &photos);
+  let mut drag = drag_onto(&mut app, &helper, x, y, &photos).await;
   wait_for_thumbs(&mut app, PHOTOS).await;
   drop(drag.wait());
   click_send(&mut app).await;
@@ -280,14 +284,54 @@ fn make_photos(helper: &Path, directory: &Path) -> Vec<PathBuf> {
   photos
 }
 
-fn drag_onto(helper: &Path, x: i64, y: i64, files: &[PathBuf]) -> std::process::Child {
-  std::process::Command::new("python3")
+/// Starts the drag of `files` to (`x`, `y`) once the helper is up and the page has drawn
+/// [`QUIET_BEFORE_DRAG`] without a long frame; the page's frames are watched afresh from then on.
+async fn drag_onto(
+  app: &mut DesktopApp,
+  helper: &Path,
+  x: i64,
+  y: i64,
+  files: &[PathBuf],
+) -> std::process::Child {
+  let mut child = std::process::Command::new("python3")
     .arg(helper)
     .args(["drag", WINDOW_NAME, &x.to_string(), &y.to_string()])
     .args(files)
     .env("GDK_BACKEND", "x11")
+    .stdin(std::process::Stdio::piped())
+    .stdout(std::process::Stdio::piped())
     .spawn()
-    .unwrap()
+    .unwrap();
+  let stdout = child.stdout.take().unwrap();
+  let ready = tokio::task::spawn_blocking(move || {
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(stdout), &mut line).unwrap();
+    line
+  })
+  .await
+  .unwrap();
+  assert_eq!(ready.trim(), "ready", "the drag helper did not start");
+  wait_for_quiet_frames(app).await;
+  std::io::Write::write_all(child.stdin.as_mut().unwrap(), b"go\n").unwrap();
+  child
+}
+
+/// Waits until the page drew [`QUIET_BEFORE_DRAG`] without a long frame (at most 30 s), then
+/// watches its frames afresh.
+async fn wait_for_quiet_frames(app: &mut DesktopApp) {
+  let script = "(() => { const watch = window.__dropWatch; const last = watch.long.at(-1); \
+     return performance.now() - Math.max(watch.since, last ? last[0] + last[1] : 0); })()";
+  let deadline = Instant::now() + Duration::from_secs(30);
+  while Instant::now() < deadline {
+    let quiet_ms = app.evaluate(script).await.unwrap().as_f64().unwrap_or_default();
+    if quiet_ms >= QUIET_BEFORE_DRAG.as_millis() as f64 {
+      break;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+  }
+  let reset = "(() => { const watch = window.__dropWatch; watch.maxGap = 0; watch.long = []; \
+     watch.dropAt = null; watch.lastOverAt = null; return true; })()";
+  assert_eq!(app.evaluate(reset).await.unwrap(), json!(true));
 }
 
 /// Alice's space "Photos" with a channel "trip" Carol is in.

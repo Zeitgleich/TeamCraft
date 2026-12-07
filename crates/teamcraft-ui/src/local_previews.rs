@@ -1,12 +1,12 @@
-//! The sender's own pictures while they go up (issue #2269): the `blob:` URL of the file the user
-//! picked, shown in the message row from the frame of the send until the sent picture is there,
-//! instead of a small thumbnail.
+//! The sender's own pictures while they go up (issue #2269): the `blob:` URL of each chip's picture
+//! (the composer's thumbnail, 640 px, made off the page's thread: never the picked file itself,
+//! which WebKit decodes on the page's thread as it paints it, #2659), shown in the message row from
+//! the frame of the send until the sent picture is there, instead of the message's thumbnail.
 //!
 //! The composer hands over the URL of each file's chip as it sends ([`offer`]); the send binds it to
 //! the message and the file's place among the message's files ([`bind`]), which is how the row
-//! asks for it ([`url_of`]). A URL of a picked file references the file, it holds no copy of the
-//! bytes. At most [`MAX_LOCAL_PREVIEWS`] are kept; the oldest is revoked when a newer one comes, and
-//! a row without one shows the thumbnail as before.
+//! asks for it ([`url_of`]). At most [`MAX_LOCAL_PREVIEWS`] are kept; the oldest is revoked when a
+//! newer one comes, and a row without one shows the message's thumbnail as before.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;

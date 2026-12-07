@@ -78,7 +78,7 @@ pub fn paste_from_shell(kind: PasteKind, target: DroppedFiles, state: AppState, 
       }
     }
     match read_picture().await {
-      Ok(Some(picture)) => target.0.set_if_alive(vec![picture]),
+      Ok(Some(picture)) => target.0.set_if_alive(vec![picture.into()]),
       Ok(None) => {},
       Err(error) => state.show_error(i18n.t("paste-picture-failed"), error),
     }

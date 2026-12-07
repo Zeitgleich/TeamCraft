@@ -51,7 +51,7 @@ use teamcraft_proto::{
 };
 
 use crate::auth::Authenticator;
-use crate::auth::tauri::{call, listen, listen_text};
+use crate::auth::tauri::{call, call_with_raw_args, listen, listen_text};
 use crate::feedback::{ActionFailure, ActionTicket, report_background_failure, report_failure};
 use crate::perf::{PerfOperation, PerfStatus};
 use crate::route::Route;
@@ -238,9 +238,10 @@ async fn core_query(query: ChatQuery) -> Result<ChatAnswer, String> {
     .await
 }
 
-/// `core_action` for the desktop shell, in JSON (in the `shell` chunk).
+/// `core_action` for the desktop shell, in JSON text as a raw body (in the `shell` chunk): an album's
+/// thumbnails are megabytes (#2659).
 pub(crate) async fn shell_action(action: ChatAction) -> Result<(), String> {
-  call("core_action", &json!({ "action": action })).await
+  call_with_raw_args("core_action", &json!({ "action": action })).await
 }
 
 /// `core_query` for the desktop shell, in JSON (in the `shell` chunk).

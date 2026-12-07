@@ -22,6 +22,20 @@ final class FilesAndSearchTests: XCTestCase {
     XCTAssertEqual(extras.maybeLinkPreview?.maybeOpenableURL?.absoluteString, "https://example.com/a")
   }
 
+  /// The core sends picture bytes as base64 (#2659); an older core's arrays of numbers still read.
+  func testPicturesDecodeFromBase64AndFromOlderNumbers() throws {
+    let json = #"{"answer":"extras","extras":[{"message":"7","files":[{"conversation":"1","message":"7","file_id":"9","file_name":"a.jpg","media_type":"image/jpeg","size_bytes":2048,"maybe_thumbnail_png":"AQID","transfer":{"state":"remote"}}],"maybe_link_preview":{"url":"https://example.com/a","maybe_title":"Title","maybe_image":"BAU="},"is_pinned":false}]}"#
+    let answer = try XCTUnwrap(Wire.decode(ChatAnswer.self, from: json))
+    let extras = try XCTUnwrap(answer.extras?.first)
+    XCTAssertEqual(extras.files?.first?.maybeThumbnailData, Data([1, 2, 3]))
+    XCTAssertEqual(extras.maybeLinkPreview?.maybeImageData, Data([4, 5]))
+    let older = json.replacingOccurrences(of: #""AQID""#, with: "[1,2,3]")
+    XCTAssertEqual(
+      Wire.decode(ChatAnswer.self, from: older)?.extras?.first?.files?.first?.maybeThumbnailData, Data([1, 2, 3]))
+    let broken = json.replacingOccurrences(of: #""AQID""#, with: #""not base64!""#)
+    XCTAssertNil(Wire.decode(ChatAnswer.self, from: broken))
+  }
+
   func testOnlyWebLinksOpenFromAPreview() {
     let preview = LinkPreview(
       url: "javascript:alert(1)", maybeTitle: nil, maybeDescription: nil, maybeSiteName: nil, maybeImage: nil)

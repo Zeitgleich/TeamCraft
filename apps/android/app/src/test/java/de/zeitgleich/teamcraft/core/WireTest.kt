@@ -154,18 +154,21 @@ class WireTest {
   }
 
   @Test
-  fun thumbnailBytesDecodeFromTheirNumbersAndCompareByContent() {
+  fun thumbnailBytesDecodeFromBase64AndFromAnOlderCoresNumbersAndCompareByContent() {
     val file = """
       {"conversation":"7","message":"10","file_id":"3","file_name":"a.jpg","media_type":"image/jpeg","size_bytes":9,
-       "maybe_thumbnail_png":[255,216,0,127,128],"transfer":{"state":"remote"}}
+       "maybe_thumbnail_png":"/9gAf4A=","transfer":{"state":"remote"}}
     """
     val decoded = WireJson.decodeFromString(FileInfo.serializer(), file)
     val bytes = decoded.maybeThumbnail!!.bytes
     assertEquals(listOf(-1, -40, 0, 127, -128), bytes.map { it.toInt() })
     // A re-read of the same message is equal, so its row doesn't recompose.
     assertEquals(decoded, WireJson.decodeFromString(FileInfo.serializer(), file))
+    // An older core sent the bytes as an array of numbers (#2659).
+    val older = file.replace("\"/9gAf4A=\"", "[255,216,0,127,128]")
+    assertEquals(decoded, WireJson.decodeFromString(FileInfo.serializer(), older))
     assertEquals(
-      "[255,216,0,127,128]",
+      "\"/9gAf4A=\"",
       WireJson.encodeToString(ImageBytesSerializer, decoded.maybeThumbnail),
     )
   }

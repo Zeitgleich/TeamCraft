@@ -7,8 +7,10 @@
 The drag comes from a small GTK window that offers the files as GTK file managers do
 (`text/uri-list`, and the paths as `text/plain`); XTest presses the button on it, moves the pointer to
 the target in steps and lets go. Both run on the X display in `DISPLAY` (Xvnc in the test), so the
-drop reaches the app through XDND, as one from Dolphin or GNOME Files does. `drag` exits 0 once the
-drag started and ended, 1 when it didn't start.
+drop reaches the app through XDND, as one from Dolphin or GNOME Files does. `drag` prints `ready` once
+its window is up and starts the drag on a line on its standard input, so the test watches the app's
+frames from then on, not while Python and GTK start (#2659); it exits 0 once the drag started and
+ended, 1 when it didn't start.
 """
 
 import os
@@ -93,6 +95,8 @@ def drag(window_name, target_x, target_y, paths):
 
     def drive():
         time.sleep(1.0)
+        print("ready", flush=True)
+        sys.stdin.readline()
         x = display.Display()
         left, top = window_origin(x, window_name)
         end = left + target_x, top + target_y

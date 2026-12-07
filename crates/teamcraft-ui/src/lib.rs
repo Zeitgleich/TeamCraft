@@ -114,6 +114,7 @@ pub mod paste;
 pub mod perf;
 pub mod persisted_media;
 pub mod picture_retries;
+pub mod picture_worker;
 pub mod prefs;
 pub mod preview;
 pub mod profiles;

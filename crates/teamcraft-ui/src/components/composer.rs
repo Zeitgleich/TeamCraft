@@ -1,3 +1,6 @@
+use std::rc::Rc;
+use std::sync::Arc;
+
 use leptos::html;
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
@@ -43,7 +46,7 @@ use crate::i18n::use_i18n;
 use crate::keys::{is_enter, t_with_shortcuts};
 use crate::large_files::{self, Handover, Handovers, LargeFile};
 use crate::markdown;
-use crate::media_formats::{displayable_type, essence, is_svg, media_type_for, needs_app_thumbnail};
+use crate::media_formats::{displayable_type, essence, media_type_for, needs_app_thumbnail};
 use crate::media_layout::{APP_THUMBNAIL_SIDE, thumbnail_type};
 use crate::mention::{self, TriggerKind};
 use crate::model::{Conversation, ConversationId, ConversationKind, ThreadId};
@@ -56,7 +59,7 @@ use crate::raster;
 use crate::reactive::SetIfAlive;
 use crate::settings::SendMode;
 use crate::share_into::ShareInbox;
-use crate::shell_drop::ShellFile;
+use crate::shell_drop::{PageFile, ShellFile};
 use crate::slash::{self, Parsed};
 use crate::state::{AppState, Overlay, SidePanel, use_app_state};
 use crate::tab_handover::PERSIST_DRAFTS_EVENT;
@@ -101,6 +104,20 @@ struct PendingFile {
   draft_id: String,
   /// Where the core reads a large file from, once it was handed over for the draft.
   maybe_staged: Option<FileSource>,
+  /// The desktop shell's file this one was read from (a drop or a share on Linux), while the content
+  /// is still that file's: the shell stages it from disk (`shell_drop::PageFile`, #2659).
+  maybe_in_shell: Option<ShellFile>,
+}
+
+impl PendingFile {
+  /// The file as the core is handed it when its bytes don't go along ([`FileContent::large_file`]),
+  /// the shell's own copy where it has one.
+  fn large_file(&self) -> Option<LargeFile> {
+    match &self.maybe_in_shell {
+      Some(file) if large_files::stages_every_file() => Some(LargeFile::InShell(file.clone())),
+      _ => self.content.large_file(),
+    }
+  }
 }
 
 /// A small file is read into memory at once; a large one stays the browser's `File` until it is sent
@@ -108,7 +125,9 @@ struct PendingFile {
 /// still reaches the core as a staged copy, never as bytes in a message to the shell (#2526).
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum FileContent {
-  Read(Vec<u8>),
+  /// Shared: the composer's list of files is cloned on every change, and 22 dropped photos held
+  /// 35 MB that every chip's thumbnail copied again (#2659).
+  Read(Arc<[u8]>),
   Large(LargeFile),
   /// Still being read (its thumbnail, a HEIC photo as JPEG): the chip shows at once, so a send
   /// right away takes the file, as a large one (#2387).
@@ -132,6 +151,12 @@ impl FileContent {
 
 /// Largest picture read whole only for the chip's thumbnail; bigger ones go without.
 const MAX_THUMBNAIL_READ_BYTES: u64 = 32 * 1024 * 1024;
+
+thread_local! {
+  /// Held while an attached file is read and its thumbnail made: one file at a time, so a drop of
+  /// 22 photos doesn't copy 35 MB into the page at once (#2659). The chips show at once anyway.
+  static READ_TURN: Rc<futures_util::lock::Mutex<()>> = Rc::new(futures_util::lock::Mutex::new(()));
+}
 
 /// One line in the picker under the input.
 #[derive(Clone, Debug, PartialEq)]
@@ -494,9 +519,10 @@ pub fn Composer(
       .enumerate()
       .map(|(index, file)| {
         let is_editable = is_editable_picture(&file);
-        (index, file.name, file.maybe_preview_url, is_editable)
+        let is_picture = essence(&file.media_type).starts_with("image/");
+        (index, file.name, file.maybe_preview_url, is_editable, is_picture)
       })
-      .collect::<Vec<(usize, String, Option<String>, bool)>>()
+      .collect::<Vec<(usize, String, Option<String>, bool, bool)>>()
   };
   // Thumbnails of files that were removed free their object URL. Those of sent files were handed
   // to their message's row (`local_previews`), which frees them.
@@ -545,7 +571,7 @@ pub fn Composer(
       });
       return;
     }
-    let Some(picked) = file.content.large_file() else {
+    let Some(picked) = file.large_file() else {
       return;
     };
     let Some(handover) =
@@ -824,7 +850,7 @@ pub fn Composer(
     for file in local {
       if let Some(upload) = draft_upload(&file) {
         files.push(upload);
-      } else if let Some(picked) = file.content.large_file() {
+      } else if let Some(picked) = file.large_file() {
         let start = || large_files::hand_over(picked.clone());
         let handover = match handovers.try_update_value(|running| running.take(&file.draft_id, start)) {
           Some(handover) => handover,
@@ -1494,9 +1520,9 @@ pub fn Composer(
   };
 
   // Reads small files into memory; large ones stay `File`s until the send (`large_files`).
-  let add_files = move |files: Vec<web_sys::File>| {
+  let add_files = move |files: Vec<PageFile>| {
     let limit = state.read(|backend| backend.max_upload_bytes());
-    for file in files {
+    for PageFile { file, maybe_in_shell } in files {
       let size = file.size() as u64;
       if limit.is_some_and(|limit| size > limit) {
         upload_error.set(Some(i18n.t_with(
@@ -1516,21 +1542,23 @@ pub fn Composer(
       attachments.update(|list| {
         list.push(PendingFile {
           name: file.name(),
-          maybe_preview_url: chip_preview_url(&file, &media_type, None),
+          // The thumbnail made below shows once it is there.
+          maybe_preview_url: None,
           media_type,
           content: FileContent::Reading(file.clone()),
           maybe_thumbnail: None,
           maybe_duration_ms: None,
           draft_id: draft_id.clone(),
           maybe_staged: None,
+          maybe_in_shell: maybe_in_shell.clone(),
         });
       });
       leptos::task::spawn_local(async move {
         // A HEIC photo goes as JPEG where the webview decodes it (#1588), unless the JPEG is over
-        // the limit; otherwise as it is.
-        let file = match raster::heif_as_jpeg(&file).await {
-          Some(jpeg) if limit.is_none_or(|limit| jpeg.size() as u64 <= limit) => jpeg,
-          _ => file,
+        // the limit; otherwise as it is. The JPEG is no longer the shell's file.
+        let (file, maybe_in_shell) = match raster::heif_as_jpeg(&file).await {
+          Some(jpeg) if limit.is_none_or(|limit| jpeg.size() as u64 <= limit) => (jpeg, None),
+          _ => (file, maybe_in_shell),
         };
         let size = file.size() as u64;
         let media_type = media_type_for(&file.name(), &file.type_());
@@ -1541,6 +1569,16 @@ pub fn Composer(
           || displayable_type(&media_type).is_some_and(|shown| shown.starts_with("image/"));
         let is_large = size > large_files::READ_WHOLE_MAX_BYTES;
         let is_read = !is_large || (wants_thumbnail && size <= MAX_THUMBNAIL_READ_BYTES);
+        // async-ok: a thread-local mutex of this module, not a signal.
+        let turn = READ_TURN.with(Rc::clone);
+        let _turn = turn.lock().await;
+        // Sent or removed while it waited: it goes (or went) as the file it is.
+        let is_attached = attachments
+          .try_with_untracked(|list| list.iter().any(|waiting| waiting.draft_id == draft_id))
+          .unwrap_or(false);
+        if !is_attached {
+          return;
+        }
         let read = match is_read {
           true => JsFuture::from(file.array_buffer())
             .await
@@ -1560,14 +1598,23 @@ pub fn Composer(
               Some(_) => raster::audio_duration_ms(&file).await,
               None => maybe_poster.as_ref().and_then(|poster| poster.maybe_duration_ms),
             };
+            // Only while its chip is in the composer: a photo sent meanwhile goes without it.
+            let thumbnail_id = draft_id.clone();
+            let is_wanted = move || {
+              attachments
+                .try_with_untracked(|list| list.iter().any(|file| file.draft_id == thumbnail_id))
+                .unwrap_or(false)
+            };
             let maybe_thumbnail = match (&maybe_bytes, wants_thumbnail) {
               _ if maybe_poster.is_some() => maybe_poster.map(|poster| poster.jpeg),
-              (Some(bytes), true) => raster::app_thumbnail(bytes, &media_type, APP_THUMBNAIL_SIDE).await,
+              (Some(bytes), true) => {
+                raster::app_thumbnail(bytes, &media_type, APP_THUMBNAIL_SIDE, is_wanted).await
+              },
               _ => None,
             };
-            let maybe_preview_url = chip_preview_url(&file, &media_type, maybe_thumbnail.as_deref());
+            let maybe_preview_url = maybe_thumbnail.as_deref().and_then(chip_preview_url);
             let content = match (is_large, maybe_bytes) {
-              (false, Some(bytes)) => FileContent::Read(bytes),
+              (false, Some(bytes)) => FileContent::Read(bytes.into()),
               _ => FileContent::Large(LargeFile::Picked(file.clone())),
             };
             let read_id = draft_id.clone();
@@ -1580,6 +1627,7 @@ pub fn Composer(
               maybe_duration_ms,
               draft_id,
               maybe_staged: None,
+              maybe_in_shell,
             };
             match replace_read_file(attachments, read) {
               // Now it goes up with the draft (#1220), or is handed over for it.
@@ -1614,7 +1662,12 @@ pub fn Composer(
       return;
     };
     if let Some(files) = element.files() {
-      add_files((0..files.length()).filter_map(|i| files.item(i)).collect());
+      add_files(
+        (0..files.length())
+          .filter_map(|i| files.item(i))
+          .map(PageFile::from)
+          .collect(),
+      );
     }
     element.set_value("");
   };
@@ -1684,7 +1737,7 @@ pub fn Composer(
     // why not; they are never pasted in as text.
     match take_drop(&transfer, Some(drop_zone), state, i18n) {
       DropContent::Files(files) => {
-        add_files(files);
+        add_files(files.into_iter().map(PageFile::from).collect());
         focus_after_drop();
       },
       DropContent::FromShell | DropContent::Unreadable => {},
@@ -1722,7 +1775,7 @@ pub fn Composer(
       maybe_html.as_deref(),
     ) {
       PasteKind::Files => {
-        add_files(files);
+        add_files(files.into_iter().map(PageFile::from).collect());
         return;
       },
       kind @ (PasteKind::CopiedFiles | PasteKind::Picture) => {
@@ -1850,9 +1903,9 @@ pub fn Composer(
       >
         <Show when=move || !attachments.with(Vec::is_empty) || !other_files.with(Vec::is_empty) fallback=|| ()>
           <ul class="attachment-chips" aria-label=move || i18n.t("composer-attachments")>
-            <For each=attachment_list key=|(i, name, url, _)| (*i, name.clone(), url.clone()) let:item>
+            <For each=attachment_list key=|(i, name, url, ..)| (*i, name.clone(), url.clone()) let:item>
               {
-                let (index, name, maybe_preview_url, is_editable) = item;
+                let (index, name, maybe_preview_url, is_editable, is_picture) = item;
                 let edit_label = name.clone();
                 let leading = match (maybe_preview_url, is_editable) {
                   // A picture opens the editor (crop and rotate) from its thumbnail.
@@ -1868,6 +1921,8 @@ pub fn Composer(
                     </button>
                   }.into_any(),
                   (Some(url), false) => view! { <img class="chip-thumb" src=url alt="" /> }.into_any(),
+                  // A picture's thumbnail is still being made.
+                  (None, _) if is_picture => view! { <Icon name=IconName::Image /> }.into_any(),
                   (None, _) => view! { <Icon name=IconName::File /> }.into_any(),
                 };
                 view! {
@@ -1929,12 +1984,13 @@ pub fn Composer(
               if let Some(target) = list.get_mut(index) {
                 target.name = edited_name(&target.name, &media_type);
                 target.media_type = media_type.clone();
-                target.content = FileContent::Read(edited);
+                target.content = FileContent::Read(edited.into());
                 target.maybe_preview_url = maybe_url;
                 target.maybe_thumbnail = None;
                 // The edited picture replaces the one in the draft.
                 target.draft_id = new_draft_id();
                 target.maybe_staged = None;
+                target.maybe_in_shell = None;
               }
             });
             editing.set(None);
@@ -1942,7 +1998,7 @@ pub fn Composer(
           let on_cancel = Callback::new(move |()| editing.set(None));
           let media_type = file.media_type;
           Some(lazy_area(Place::Overlay, move || {
-            crate::areas::picture_editor(bytes.clone(), media_type.clone(), on_done, on_cancel)
+            crate::areas::picture_editor(bytes.to_vec(), media_type.clone(), on_done, on_cancel)
           }))
         }}
         {move || {
@@ -2468,23 +2524,14 @@ impl DraftSave {
   }
 }
 
-/// The chip's preview of a picked picture. An SVG shows its drawn thumbnail, never itself: a `blob:`
-/// URL of an SVG would run its scripts if opened in a tab (see `crate::raster`).
-fn chip_preview_url(
-  file: &web_sys::File,
-  media_type: &str,
-  maybe_thumbnail: Option<&[u8]>,
-) -> Option<String> {
-  if let Some(thumbnail) = maybe_thumbnail {
-    return blob_url(thumbnail, thumbnail_type(thumbnail));
-  }
-  // The blob URL of the picked file carries the file's own type: that one must be allowlisted.
-  let is_shown_as_is = essence(media_type).starts_with("image/")
-    && !is_svg(media_type)
-    && displayable_type(&file.type_()).is_some_and(|shown| shown.starts_with("image/"));
-  is_shown_as_is
-    .then(|| web_sys::Url::create_object_url_with_blob(file).ok())
-    .flatten()
+/// The chip's picture of a picked file: its thumbnail (`raster::app_thumbnail`, made off the page's
+/// thread), never the file itself. WebKit decodes an `<img>` of a 12-megapixel photo on the page's
+/// thread as it paints it: 22 dropped photos held the window for seconds as their chips appeared,
+/// and again in the album when they were sent, which shows the chips' pictures (`local_previews`,
+/// #2659). An SVG's thumbnail is drawn too: a `blob:` URL of an SVG would run its scripts if opened
+/// in a tab (see `crate::raster`).
+fn chip_preview_url(thumbnail: &[u8]) -> Option<String> {
+  blob_url(thumbnail, thumbnail_type(thumbnail))
 }
 
 fn focus_first_item(menu: NodeRef<html::Div>) {
@@ -2563,6 +2610,7 @@ fn pending_file_in_shell(file: ShellFile) -> PendingFile {
     maybe_duration_ms: None,
     draft_id: new_draft_id(),
     maybe_staged: None,
+    maybe_in_shell: None,
   }
 }
 
@@ -2637,8 +2685,8 @@ async fn send_after_handover(
 fn draft_upload(file: &PendingFile) -> Option<OutgoingFile> {
   let source = match (&file.content, &file.maybe_staged) {
     (FileContent::Read(_) | FileContent::Large(_), Some(staged)) => staged.clone(),
-    (FileContent::Read(bytes), None) if !large_files::stages_every_file() => {
-      FileSource::Bytes { bytes: bytes.clone() }
+    (FileContent::Read(bytes), None) if !large_files::stages_every_file() => FileSource::Bytes {
+      bytes: bytes.to_vec(),
     },
     (FileContent::Read(_) | FileContent::Large(_), None) | (FileContent::Reading(_), _) => return None,
   };
@@ -2842,12 +2890,13 @@ mod tests {
     PendingFile {
       name: name.into(),
       media_type: "text/plain".into(),
-      content: FileContent::Read(b"x".to_vec()),
+      content: FileContent::Read(Arc::from(&b"x"[..])),
       maybe_preview_url: None,
       maybe_thumbnail: None,
       maybe_duration_ms: None,
       draft_id: name.into(),
       maybe_staged: None,
+      maybe_in_shell: None,
     }
   }
 
