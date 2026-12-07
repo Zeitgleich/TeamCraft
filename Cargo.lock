@@ -11383,7 +11383,7 @@ dependencies = [
 
 [[package]]
 name = "teamcraft-bot-runtime"
-version = "1.0.50"
+version = "1.0.51"
 dependencies = [
  "base64 0.23.1",
  "rand_core 0.6.4",
@@ -11403,7 +11403,7 @@ dependencies = [
 
 [[package]]
 name = "teamcraft-bridge"
-version = "1.0.50"
+version = "1.0.51"
 dependencies = [
  "anyhow",
  "axum",
@@ -11431,7 +11431,7 @@ dependencies = [
 
 [[package]]
 name = "teamcraft-client-api"
-version = "1.0.50"
+version = "1.0.51"
 dependencies = [
  "base64 0.23.1",
  "emojis",
@@ -11458,7 +11458,7 @@ dependencies = [
 
 [[package]]
 name = "teamcraft-core"
-version = "1.0.50"
+version = "1.0.51"
 dependencies = [
  "base64 0.23.1",
  "bytemuck",
@@ -11516,7 +11516,7 @@ dependencies = [
 
 [[package]]
 name = "teamcraft-crypto"
-version = "1.0.50"
+version = "1.0.51"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -11553,7 +11553,7 @@ dependencies = [
 
 [[package]]
 name = "teamcraft-db"
-version = "1.0.50"
+version = "1.0.51"
 dependencies = [
  "sqlx",
  "teamcraft-proto",
@@ -11565,7 +11565,7 @@ dependencies = [
 
 [[package]]
 name = "teamcraft-desktop"
-version = "1.0.50"
+version = "1.0.51"
 dependencies = [
  "anyhow",
  "ashpd 0.13.13",
@@ -11629,7 +11629,7 @@ dependencies = [
 
 [[package]]
 name = "teamcraft-desktop-native"
-version = "1.0.50"
+version = "1.0.51"
 dependencies = [
  "block2",
  "jni-sys 0.4.1",
@@ -11650,7 +11650,7 @@ dependencies = [
 
 [[package]]
 name = "teamcraft-e2e"
-version = "1.0.50"
+version = "1.0.51"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -11676,7 +11676,7 @@ dependencies = [
 
 [[package]]
 name = "teamcraft-ffi"
-version = "1.0.50"
+version = "1.0.51"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -11704,7 +11704,7 @@ dependencies = [
 
 [[package]]
 name = "teamcraft-import"
-version = "1.0.50"
+version = "1.0.51"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -11730,7 +11730,7 @@ dependencies = [
 
 [[package]]
 name = "teamcraft-media"
-version = "1.0.50"
+version = "1.0.51"
 dependencies = [
  "anyhow",
  "ashpd 0.14.1",
@@ -11806,7 +11806,7 @@ dependencies = [
 
 [[package]]
 name = "teamcraft-net"
-version = "1.0.50"
+version = "1.0.51"
 dependencies = [
  "futures-util",
  "socket2",
@@ -11816,7 +11816,7 @@ dependencies = [
 
 [[package]]
 name = "teamcraft-notetaker"
-version = "1.0.50"
+version = "1.0.51"
 dependencies = [
  "anyhow",
  "axum",
@@ -11841,7 +11841,7 @@ dependencies = [
 
 [[package]]
 name = "teamcraft-ops"
-version = "1.0.50"
+version = "1.0.51"
 dependencies = [
  "axum",
  "fluent-bundle",
@@ -11856,7 +11856,7 @@ dependencies = [
 
 [[package]]
 name = "teamcraft-proto"
-version = "1.0.50"
+version = "1.0.51"
 dependencies = [
  "base64 0.23.1",
  "rand_core 0.6.4",
@@ -11871,14 +11871,14 @@ dependencies = [
 
 [[package]]
 name = "teamcraft-push-sql"
-version = "1.0.50"
+version = "1.0.51"
 dependencies = [
  "teamcraft-core",
 ]
 
 [[package]]
 name = "teamcraft-recorder"
-version = "1.0.50"
+version = "1.0.51"
 dependencies = [
  "anyhow",
  "figment",
@@ -11896,7 +11896,7 @@ dependencies = [
 
 [[package]]
 name = "teamcraft-server"
-version = "1.0.50"
+version = "1.0.51"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -11946,7 +11946,7 @@ dependencies = [
 
 [[package]]
 name = "teamcraft-sfu"
-version = "1.0.50"
+version = "1.0.51"
 dependencies = [
  "anyhow",
  "axum",
@@ -11975,7 +11975,7 @@ dependencies = [
 
 [[package]]
 name = "teamcraft-ui"
-version = "1.0.50"
+version = "1.0.51"
 dependencies = [
  "any_spawner",
  "base64 0.23.1",
@@ -12010,14 +12010,14 @@ dependencies = [
 
 [[package]]
 name = "teamcraft-uniffi-bindgen"
-version = "1.0.50"
+version = "1.0.51"
 dependencies = [
  "uniffi",
 ]
 
 [[package]]
 name = "teamcraft-web-bundle"
-version = "1.0.50"
+version = "1.0.51"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -12035,7 +12035,7 @@ dependencies = [
 
 [[package]]
 name = "teamcraft-web-calls"
-version = "1.0.50"
+version = "1.0.51"
 dependencies = [
  "console_error_panic_hook",
  "futures",
@@ -12055,7 +12055,7 @@ dependencies = [
 
 [[package]]
 name = "teamcraft-web-segmentation"
-version = "1.0.50"
+version = "1.0.51"
 dependencies = [
  "console_error_panic_hook",
  "js-sys",
@@ -12067,7 +12067,7 @@ dependencies = [
 
 [[package]]
 name = "teamcraft-web-sqlite"
-version = "1.0.50"
+version = "1.0.51"
 dependencies = [
  "rusqlite",
  "sqlite-wasm-rs",
@@ -12076,14 +12076,14 @@ dependencies = [
 
 [[package]]
 name = "teamcraft-web-sw"
-version = "1.0.50"
+version = "1.0.51"
 dependencies = [
  "teamcraft-core",
 ]
 
 [[package]]
 name = "teamcraft-web-voice"
-version = "1.0.50"
+version = "1.0.51"
 dependencies = [
  "console_error_panic_hook",
  "js-sys",
