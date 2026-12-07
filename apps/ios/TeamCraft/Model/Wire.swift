@@ -12,6 +12,24 @@ enum Wire {
   }
 }
 
+/// Picture bytes (thumbnails, link preview pictures) arrive as base64 (#2659): as an array of
+/// numbers an album's thumbnails were megabytes per read. An older core sent the array, which still
+/// reads. The synthesized decoders of the wire types call this overload for every optional
+/// `[UInt8]`, not the generic one.
+extension KeyedDecodingContainer {
+  func decodeIfPresent(_ type: [UInt8].Type, forKey key: Key) throws -> [UInt8]? {
+    guard contains(key), try !decodeNil(forKey: key) else { return nil }
+    if let base64 = try? decode(String.self, forKey: key) {
+      guard let data = Data(base64Encoded: base64) else {
+        throw DecodingError.dataCorruptedError(
+          forKey: key, in: self, debugDescription: "picture bytes are neither base64 nor numbers")
+      }
+      return [UInt8](data)
+    }
+    return try decode([UInt8].self, forKey: key)
+  }
+}
+
 /// Where a file stands: `remote`, `uploading`, `downloading`, `local`, `failed`, or for an own file
 /// that stopped going up `upload_stalled` (retried on "Try again") and `upload_failed` (for good).
 /// The motion part of a picture (#2181): a file of the message of its own, downloaded and saved by

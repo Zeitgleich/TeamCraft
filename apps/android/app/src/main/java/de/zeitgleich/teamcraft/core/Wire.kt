@@ -1,18 +1,24 @@
 package de.zeitgleich.teamcraft.core
 
-import kotlinx.serialization.ExperimentalSerializationApi
+import java.util.Base64
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.builtins.IntArraySerializer
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.descriptors.SerialDescriptor
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import de.zeitgleich.teamcraft.notifications.DndSchedule
 import de.zeitgleich.teamcraft.notifications.DndWindow
 
@@ -607,9 +613,10 @@ data class ComposerLinkPreview(
 }
 
 /**
- * Picture bytes, which the bridge sends as a JSON array of numbers. Decoded straight into a byte
- * array: a `List<Int>` boxed every byte of every thumbnail on each read of the feed (#315). Equal by
- * content, so an unchanged message doesn't recompose.
+ * Picture bytes (thumbnails, link preview pictures), which the bridge sends as base64 (#2659): as an
+ * array of numbers an album's thumbnails were megabytes per read. Arrays from an older core still
+ * decode. Decoded straight into a byte array: a `List<Int>` boxed every byte of every thumbnail on
+ * each read of the feed (#315). Equal by content, so an unchanged message doesn't recompose.
  */
 @Serializable(with = ImageBytesSerializer::class)
 class ImageBytes(val bytes: ByteArray) {
@@ -620,18 +627,20 @@ class ImageBytes(val bytes: ByteArray) {
   override fun hashCode(): Int = hash
 }
 
-@OptIn(ExperimentalSerializationApi::class)
 object ImageBytesSerializer : KSerializer<ImageBytes> {
-  private val numbers = IntArraySerializer()
-  override val descriptor: SerialDescriptor = SerialDescriptor("de.zeitgleich.teamcraft.ImageBytes", numbers.descriptor)
+  override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("de.zeitgleich.teamcraft.ImageBytes", PrimitiveKind.STRING)
 
   override fun deserialize(decoder: Decoder): ImageBytes {
-    val values = numbers.deserialize(decoder)
-    return ImageBytes(ByteArray(values.size) { values[it].toByte() })
+    val json = decoder as? JsonDecoder ?: return ImageBytes(Base64.getDecoder().decode(decoder.decodeString()))
+    return when (val element = json.decodeJsonElement()) {
+      is JsonArray -> ImageBytes(ByteArray(element.size) { element[it].jsonPrimitive.int.toByte() })
+      is JsonPrimitive -> ImageBytes(Base64.getDecoder().decode(element.content))
+      else -> throw SerializationException("picture bytes are base64 or an array of numbers")
+    }
   }
 
   override fun serialize(encoder: Encoder, value: ImageBytes) {
-    numbers.serialize(encoder, IntArray(value.bytes.size) { value.bytes[it].toInt() and 0xFF })
+    encoder.encodeString(Base64.getEncoder().encodeToString(value.bytes))
   }
 }
 
