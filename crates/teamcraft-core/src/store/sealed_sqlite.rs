@@ -55,7 +55,9 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
 ];
 /// How much of the database file reads map into memory instead of copying it.
 const MMAP_BYTES: u64 = 256 * 1024 * 1024;
-/// How long a write waits for another connection's lock (a checkpoint of the log runs into one).
+/// How long a write waits for another process's lock (the iOS notification extension's). The log
+/// purge's truncation in this process is waited for in the store, as long as its syncs take
+/// (`LogPurge::write_turn`, issue #2651).
 const BUSY_TIMEOUT: Duration = Duration::from_secs(1);
 /// The number of the last commit and the connection that made it ([`CommitStamp`], issue #1476).
 /// Outside the numbered layout: versions before ignore it, and a store without it (the iOS
@@ -279,6 +281,7 @@ impl SealedStore<SqliteRecords> {
         LogPurger::take_over_checkpoints(&connection)?;
         // Plain SQLite: the purge's connection needs no key.
         let purger = LogPurger::start(path, |_| Ok(()))?;
+        group.take_turns_with(Arc::clone(purger.purge()));
         (Some(Arc::clone(purger.purge())), Some(purger))
       },
       Purging::Reports(path) => {
@@ -846,6 +849,34 @@ mod tests {
     reader.execute_batch("COMMIT").unwrap();
     assert!(store.wait_for_purge(PURGE_WAIT), "it is tried again");
     drop(store);
+    std::fs::remove_dir_all(&directory).unwrap();
+  }
+
+  /// Issue #2651: the purge's truncation holds SQLite's write lock through its syncs, as long as
+  /// the disk takes. A write that begins meanwhile waits for it in the store instead of being
+  /// refused after SQLite's busy timeout. A reader of another process keeps the truncation in
+  /// SQLite with the lock held, as a slow sync does, until the test lets it go.
+  #[test]
+  fn a_write_waits_for_the_purges_truncation_however_long_it_holds_the_lock() {
+    let directory = scratch_dir();
+    let path = directory.join("store.db");
+    let store = Arc::new(open_purged(&path));
+    store.put(Table::MlsStorage, "state", &[1; 64]).unwrap();
+    let reader = pin_log(&path);
+    let purge = Arc::clone(store.backend().maybe_purge.as_ref().unwrap());
+    let held = purge.hold_next_truncation();
+    store.purge_freed().unwrap();
+    assert!(held.wait_until_held(PURGE_WAIT));
+
+    let writer = Arc::clone(&store);
+    let write = std::thread::spawn(move || writer.put(Table::MlsStorage, "state", &[2; 64]));
+    let is_waiting = purge.wait_for_waiting_write(PURGE_WAIT);
+    drop(held);
+    // Refused after SQLite's busy timeout (`database is locked`) if it waited for the lock there.
+    write.join().unwrap().unwrap();
+    assert!(is_waiting, "the write waits for the truncation in the store");
+    assert_eq!(store.get(Table::MlsStorage, "state").unwrap(), Some(vec![2; 64]));
+    drop((reader, purge, store));
     std::fs::remove_dir_all(&directory).unwrap();
   }
 

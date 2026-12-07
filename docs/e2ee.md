@@ -9276,7 +9276,10 @@ marker) runs on a thread of its own, so the reads don't wait while it waits for 
 kept for the next start) are written on the actions' thread (issue #1962). The notification
 extension opens no reader. The
 write-ahead log is purged on a connection of its own, which counts the connections' open transactions
-and truncates when they are idle (§4.3.1, issue #1684). A truncation moves SQLite's data version on
+and truncates when they are idle (§4.3.1, issue #1684). The truncation holds SQLite's write lock through
+its syncs, as long as the disk takes; the writer's groups of writes take turns with it in the store (one
+that begins meanwhile waits for it there, and no truncation begins while a group is open), so a slow
+sync never refuses a write with `database is locked` after SQLite's busy timeout (issue #2651). A truncation moves SQLite's data version on
 the other connections; the writer counts it as another process's commit (which drops its caches and
 makes the next MLS save write everything) only if the commit number moved too. The same connection
 takes over SQLite's automatic checkpoint (issue #1681): the writer turns it off, and a commit that

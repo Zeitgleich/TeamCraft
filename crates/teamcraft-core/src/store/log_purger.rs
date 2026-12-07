@@ -21,10 +21,16 @@
 //! The thread also takes over SQLite's automatic checkpoint (issue #1681): on the writer it ran
 //! inside the commit that crossed [`BACKFILL_PAGES`], two syncs under the writer's lock. The writer
 //! turns it off and asks for a passive checkpoint here instead, which waits for nobody.
+//!
+//! The truncation holds SQLite's write lock through its syncs, as long as the disk takes. The
+//! writing connection's groups of writes take turns with it here ([`LogPurge::write_turn`]) instead
+//! of waiting for that lock in SQLite, whose busy timeout would refuse a write with `database is
+//! locked` once a slow sync outlasted it (issue #2651).
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ffi::c_int;
+use std::fmt;
 use std::path::Path;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
@@ -109,11 +115,25 @@ pub(crate) struct LogPurge {
   schedule: Mutex<Schedule>,
   /// Raised whenever the schedule changes in a way a waiting thread may care about.
   changed: Condvar,
+  #[cfg(all(test, not(target_arch = "wasm32")))]
+  hold: truncation_hold::Hold,
 }
 
 /// An open transaction of one of the store's connections, from [`LogPurge::transaction_began`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Ticket(u64);
+
+/// A group of writes of the writing connection, from before it takes SQLite's write lock until it
+/// ended ([`LogPurge::write_turn`]): no truncation begins while one is held.
+pub(crate) struct WriteTurn {
+  purge: Arc<LogPurge>,
+}
+
+/// The purge's truncation of the log, from before it takes SQLite's write lock until it ended
+/// ([`LogPurge::begin_truncation`]): groups of writes wait for it.
+struct Truncation<'a> {
+  purge: &'a LogPurge,
+}
 
 /// The state of the purge, under [`LogPurge::schedule`].
 struct Schedule {
@@ -138,8 +158,17 @@ struct Schedule {
   has_tried_closing: bool,
   /// The log grew past [`BACKFILL_PAGES`] since the last checkpoint.
   is_backfill_due: bool,
+  /// Groups of writes of the writing connection that hold their [`WriteTurn`]: open, or about to
+  /// take SQLite's write lock. A truncation doesn't begin while there are any.
+  writes: u32,
+  /// The purge truncates the log, holding SQLite's write lock: groups of writes wait for it in
+  /// [`LogPurge::write_turn`].
+  is_truncating: bool,
   #[cfg(test)]
   backfills: u32,
+  /// Groups of writes waiting for a truncation now.
+  #[cfg(test)]
+  waiting_writes: u32,
 }
 
 /// When a due purge may run, and when it must.
@@ -195,7 +224,11 @@ impl LogPurger {
     let thread_purge = Arc::clone(&purge);
     let thread = thread::Builder::new()
       .name("store-log-purge".into())
-      .spawn(move || run(&thread_purge, &connection))
+      .spawn(move || {
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        truncation_hold::install(&thread_purge, &connection);
+        run(&thread_purge, &connection);
+      })
       .map_err(|error| StoreError::Database(format!("log purge thread: {error}")))?;
     register(path, &purge);
     Ok(Self {
@@ -283,6 +316,8 @@ impl LogPurge {
     Self {
       schedule: Mutex::new(Schedule::new(limits)),
       changed: Condvar::new(),
+      #[cfg(all(test, not(target_arch = "wasm32")))]
+      hold: truncation_hold::Hold::default(),
     }
   }
 
@@ -399,6 +434,49 @@ impl LogPurge {
     }
   }
 
+  /// Before the writing connection takes SQLite's write lock for a group of writes (`BEGIN
+  /// IMMEDIATE`): waits while the purge truncates the log, and keeps the next truncation from
+  /// beginning until the turn is dropped, once the group ended.
+  ///
+  /// The truncation holds SQLite's write lock through its syncs. Met in SQLite, that lock let a
+  /// write wait only the busy timeout and then refused it (`database is locked`), also when a slow
+  /// disk kept the truncation longer: an antivirus scan, a Windows runner's syncs (issue #2651).
+  /// Here the write waits as long as the truncation takes, which itself waits for nothing but the
+  /// disk: its connection never waits for a lock.
+  pub(crate) fn write_turn(self: &Arc<Self>) -> WriteTurn {
+    let mut schedule = self.lock();
+    if schedule.is_truncating {
+      let _waiting = crate::timing::Mark::purge_hold();
+      #[cfg(test)]
+      {
+        schedule.waiting_writes += 1;
+        self.changed.notify_all();
+      }
+      schedule = self
+        .changed
+        .wait_while(schedule, |schedule| schedule.is_truncating)
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+      #[cfg(test)]
+      {
+        schedule.waiting_writes -= 1;
+      }
+    }
+    schedule.writes += 1;
+    WriteTurn {
+      purge: Arc::clone(self),
+    }
+  }
+
+  /// Waits until a group of writes waits for a truncation, at most `max_wait`; whether one does.
+  #[cfg(test)]
+  pub(crate) fn wait_for_waiting_write(&self, max_wait: Duration) -> bool {
+    let (schedule, _) = self
+      .changed
+      .wait_timeout_while(self.lock(), max_wait, |schedule| schedule.waiting_writes == 0)
+      .unwrap_or_else(|poisoned| poisoned.into_inner());
+    schedule.waiting_writes > 0
+  }
+
   /// Whether [`Self::wait_before_writes`] would wait now.
   pub(crate) fn holds_writes(&self) -> bool {
     let schedule = self.lock();
@@ -414,8 +492,46 @@ impl LogPurge {
     !schedule.is_pending()
   }
 
+  /// Before the purge's truncation takes SQLite's write lock: `None` while a group of writes holds
+  /// its turn (the truncation couldn't take the lock either), else the truncation, which groups of
+  /// writes wait for until it is dropped.
+  fn begin_truncation(&self) -> Option<Truncation<'_>> {
+    let mut schedule = self.lock();
+    if schedule.writes > 0 {
+      return None;
+    }
+    schedule.is_truncating = true;
+    Some(Truncation { purge: self })
+  }
+
   fn lock(&self) -> MutexGuard<'_, Schedule> {
     lock_ignoring_poison(&self.schedule)
+  }
+}
+
+impl fmt::Debug for LogPurge {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("LogPurge").finish_non_exhaustive()
+  }
+}
+
+impl Drop for WriteTurn {
+  fn drop(&mut self) {
+    let mut schedule = self.purge.lock();
+    schedule.writes = schedule.writes.saturating_sub(1);
+  }
+}
+
+impl fmt::Debug for WriteTurn {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("WriteTurn").finish_non_exhaustive()
+  }
+}
+
+impl Drop for Truncation<'_> {
+  fn drop(&mut self) {
+    self.purge.lock().is_truncating = false;
+    self.purge.changed.notify_all();
   }
 }
 
@@ -436,8 +552,12 @@ impl Schedule {
       is_closing: false,
       has_tried_closing: false,
       is_backfill_due: false,
+      writes: 0,
+      is_truncating: false,
       #[cfg(test)]
       backfills: 0,
+      #[cfg(test)]
+      waiting_writes: 0,
     }
   }
 
@@ -611,7 +731,7 @@ fn run(purge: &LogPurge, connection: &Connection) {
         let started = Instant::now();
         schedule.begin_attempt(started);
         drop(schedule);
-        let outcome = purge_log(connection);
+        let outcome = purge_log(purge, connection);
         let mut schedule = purge.lock();
         schedule.end_attempt(&outcome, started);
         purge.changed.notify_all();
@@ -626,11 +746,20 @@ fn run(purge: &LogPurge, connection: &Connection) {
 /// writes waits for it in SQLite (the actions' thread, a sent message, for seconds on a phone's
 /// flash after half a minute of a busy channel). A passive checkpoint first writes back what the
 /// readers allow, beside the writes; the truncation then only has the rest left.
-fn purge_log(connection: &Connection) -> Result<bool, StoreError> {
+///
+/// The truncation takes its turn with the writing connection's groups of writes
+/// ([`LogPurge::write_turn`]): it doesn't begin while one holds its turn, and those that begin
+/// meanwhile wait for it in the store, not in SQLite (issue #2651).
+fn purge_log(purge: &LogPurge, connection: &Connection) -> Result<bool, StoreError> {
   if let Err(error) = connection.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(())) {
     // The truncation writes back everything itself; only slower.
     tracing::debug!(%error, "could not write the write-ahead log back before truncating it");
   }
+  // A group of writes holds SQLite's write lock, or is about to take it: the truncation couldn't
+  // take it either. Tried again once the group ended, as when another process writes.
+  let Some(_truncation) = purge.begin_truncation() else {
+    return Ok(false);
+  };
   let started = Instant::now();
   let outcome = checkpoint_truncate_now(connection);
   let held = started.elapsed();
@@ -677,6 +806,114 @@ fn register(path: &Path, purge: &Arc<LogPurge>) {
 fn lock_ignoring_poison<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
   // A poisoned lock only means another thread panicked; the schedule stays consistent.
   mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Keeps a truncation inside SQLite, holding the write lock, for as long as a test wants: as a
+/// slow disk keeps it through its syncs (issue #2651), but on cue. The purge's connection gets a
+/// busy handler, which SQLite calls while the truncation waits for a reader with the write lock
+/// held; it gives up at once, as the connection's zero busy timeout does, unless a test armed it.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod truncation_hold {
+  use std::cell::RefCell;
+  use std::sync::{Arc, Condvar, Mutex};
+  use std::time::Duration;
+
+  use rusqlite::Connection;
+
+  use super::{LogPurge, lock_ignoring_poison};
+
+  thread_local! {
+    /// The purge whose connection this thread runs.
+    static PURGE: RefCell<Option<Arc<LogPurge>>> = const { RefCell::new(None) };
+  }
+
+  /// The hold of one purge's next truncation.
+  #[derive(Default)]
+  pub(super) struct Hold {
+    state: Mutex<State>,
+    changed: Condvar,
+  }
+
+  #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+  enum State {
+    /// The busy handler gives up at once.
+    #[default]
+    Off,
+    /// The next truncation that waits for a reader holds until released.
+    Armed,
+    Holding,
+    Released,
+  }
+
+  /// A truncation held in SQLite, from [`LogPurge::hold_next_truncation`]; dropping it lets the
+  /// truncation go on: it gives up on the reader and ends.
+  pub(crate) struct HeldTruncation<'a> {
+    purge: &'a LogPurge,
+  }
+
+  /// On the purge's thread, before it runs.
+  pub(super) fn install(purge: &Arc<LogPurge>, connection: &Connection) {
+    PURGE.with(|slot| *slot.borrow_mut() = Some(Arc::clone(purge)));
+    // Deliberately ignored: without the handler the truncation never holds, and the test that
+    // armed it fails waiting for the hold.
+    let _ = connection.busy_handler(Some(hold_while_busy));
+  }
+
+  fn hold_while_busy(_count: i32) -> bool {
+    if let Some(purge) = PURGE.with(|slot| slot.borrow().clone()) {
+      purge.hold.hold();
+    }
+    false
+  }
+
+  impl Hold {
+    fn hold(&self) {
+      let mut state = lock_ignoring_poison(&self.state);
+      if *state != State::Armed {
+        return;
+      }
+      *state = State::Holding;
+      self.changed.notify_all();
+      let _released = self
+        .changed
+        .wait_while(state, |state| *state == State::Holding)
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    }
+
+    fn set(&self, state: State) {
+      *lock_ignoring_poison(&self.state) = state;
+      self.changed.notify_all();
+    }
+  }
+
+  impl LogPurge {
+    /// The next truncation that waits for a reader keeps SQLite's write lock until the returned
+    /// hold is dropped.
+    pub(crate) fn hold_next_truncation(&self) -> HeldTruncation<'_> {
+      self.hold.set(State::Armed);
+      HeldTruncation { purge: self }
+    }
+  }
+
+  impl HeldTruncation<'_> {
+    /// Waits until the truncation holds SQLite's write lock, at most `max_wait`; whether it does.
+    pub(crate) fn wait_until_held(&self, max_wait: Duration) -> bool {
+      let hold = &self.purge.hold;
+      let (state, _) = hold
+        .changed
+        .wait_timeout_while(lock_ignoring_poison(&hold.state), max_wait, |state| {
+          *state != State::Holding
+        })
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+      *state == State::Holding
+    }
+  }
+
+  impl Drop for HeldTruncation<'_> {
+    fn drop(&mut self) {
+      self.purge.hold.set(State::Released);
+    }
+  }
 }
 
 #[cfg(test)]
@@ -839,6 +1076,47 @@ mod tests {
       schedule.begin_attempt(now);
       schedule.end_attempt(&Ok(true), now);
       assert_eq!(schedule.next_step(now), Step::Wait(None));
+    }
+  }
+
+  /// Issue #2651: the truncation and the writing connection's groups of writes take turns in the
+  /// store, so a write never meets the truncation's lock in SQLite, whose busy timeout refused it.
+  mod write_turns {
+    use std::sync::mpsc;
+
+    use super::*;
+
+    #[test]
+    fn a_truncation_does_not_begin_while_a_group_of_writes_holds_its_turn() {
+      let purge = Arc::new(LogPurge::new(LIMITS));
+      let turn = purge.write_turn();
+      assert!(purge.begin_truncation().is_none());
+      drop(turn);
+      assert!(purge.begin_truncation().is_some());
+    }
+
+    #[test]
+    fn a_group_of_writes_waits_for_the_truncation_until_it_ends() {
+      let purge = Arc::new(LogPurge::new(LIMITS));
+      let truncation = purge.begin_truncation().unwrap();
+      let (began, has_begun) = mpsc::channel();
+      let writer = {
+        let purge = Arc::clone(&purge);
+        thread::spawn(move || {
+          let _turn = purge.write_turn();
+          began.send(()).unwrap();
+        })
+      };
+      // The waits only bound a test that would fail.
+      assert!(purge.wait_for_waiting_write(Duration::from_secs(60)));
+      assert!(has_begun.try_recv().is_err(), "not while the truncation runs");
+      drop(truncation);
+      has_begun.recv_timeout(Duration::from_secs(60)).unwrap();
+      writer.join().unwrap();
+      assert!(
+        purge.begin_truncation().is_some(),
+        "the group's turn ended with it"
+      );
     }
   }
 

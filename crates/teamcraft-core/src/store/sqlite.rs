@@ -210,8 +210,9 @@ const CONVERSATION_SUMMARY_V8: &str = "
 /// Prepared statements a connection keeps: more than the store's distinct ones, so a write's
 /// statements aren't parsed again because reads pushed them out (rusqlite keeps 16).
 const STATEMENT_CACHE: usize = 64;
-/// How long a statement waits for another connection's lock: the log purge's truncation, or a
-/// group of writes of another process (the iOS notification extension).
+/// How long a statement waits for another process's lock: a group of writes of the iOS
+/// notification extension, or of the app beside it. The log purge's truncation in this process is
+/// waited for in the store, as long as its syncs take (`LogPurge::write_turn`, issue #2651).
 const BUSY_TIMEOUT: Duration = Duration::from_secs(1);
 /// The number of the last commit and the connection that made it ([`CommitStamp`], issue #1476).
 /// Outside the numbered layout, as in the sealed store: versions before ignore it, and a store
@@ -687,6 +688,7 @@ impl SqlCipherStore {
         LogPurger::take_over_checkpoints(&connection)?;
         let unlock = unlock.clone();
         let purger = LogPurger::start(path, move |connection| unlock.apply(connection))?;
+        group.take_turns_with(Arc::clone(purger.purge()));
         (Some(Arc::clone(purger.purge())), Some(purger))
       },
       Purging::Reports(path) => {
@@ -4796,6 +4798,45 @@ mod tests {
       lanes.finish();
     }
 
+    /// Issue #2651: the purge's truncation holds SQLite's write lock through its syncs, as long as
+    /// the disk takes: seconds on a Windows runner, where the large workspace's enrollment and seed
+    /// failed with `database is locked`. A write that begins meanwhile waits for it in the store;
+    /// in SQLite it waited the busy timeout, a second, and was refused. A reader of another process
+    /// keeps the truncation in SQLite with the lock held, as a slow sync does, until the test lets
+    /// it go.
+    #[test]
+    fn a_write_waits_for_the_purges_truncation_however_long_it_holds_the_lock() {
+      let lanes = Lanes::open();
+      assert!(lanes.writer.wait_for_purge(Duration::from_secs(10)));
+      lanes.writer.put(Table::Users, "a", b"1").unwrap();
+      let other_process = lanes.other_connection();
+      other_process.execute_batch("BEGIN").unwrap();
+      other_process
+        .query_row("SELECT count(*) FROM kv", [], |row| row.get::<_, i64>(0))
+        .unwrap();
+      let purge = Arc::clone(lanes.writer.maybe_purge.as_ref().unwrap());
+      let held = purge.hold_next_truncation();
+      lanes.writer.purge_freed().unwrap();
+      // The waits only bound a test that would fail.
+      assert!(held.wait_until_held(Duration::from_secs(10)));
+      let probe = lanes.other_connection();
+      assert!(
+        probe.execute_batch("BEGIN IMMEDIATE").is_err(),
+        "the truncation holds SQLite's write lock"
+      );
+
+      let writer = Arc::clone(&lanes.writer);
+      let write = std::thread::spawn(move || writer.put(Table::Users, "b", b"2"));
+      let is_waiting = purge.wait_for_waiting_write(BUSY_TIMEOUT * 10);
+      drop(held);
+      // Refused after SQLite's busy timeout (`database is locked`) if it waited for the lock there.
+      write.join().unwrap().unwrap();
+      assert!(is_waiting, "the write waits for the truncation in the store");
+      assert_eq!(lanes.writer.get(Table::Users, "b").unwrap(), Some(b"2".to_vec()));
+      drop((probe, other_process));
+      lanes.finish();
+    }
+
     /// Another connection stays open (the extension's), so SQLite doesn't checkpoint the log when
     /// the store closes: only the purge's last try clears it.
     #[test]
@@ -4855,6 +4896,19 @@ mod tests {
 
       fn reader(&self) -> Arc<SqlCipherStore> {
         Arc::new(SqlCipherStore::open_reader(&self.path, &self.key, SqlCipherLimits::default()).unwrap())
+      }
+
+      /// A connection of "another process", which the purge doesn't know of and which never waits
+      /// for a lock.
+      fn other_connection(&self) -> Connection {
+        let connection = Connection::open(&self.path).unwrap();
+        self
+          .key
+          .database_key()
+          .map(|key| keyed(&connection, &key))
+          .unwrap();
+        connection.busy_timeout(Duration::ZERO).unwrap();
+        connection
       }
 
       fn finish(self) {
