@@ -67,6 +67,27 @@ pub enum MediaKind {
   Video,
 }
 
+/// Where a video starts from when the lightbox shows it (#804, #200).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VideoStart {
+  /// It already failed to play in this session: the lightbox says so at once, with no player.
+  Unplayable,
+  /// The decrypted file the session already has (it played in its row).
+  Cached,
+  /// A stream, or the whole file where no stream opens.
+  Open,
+}
+
+/// What a player that gave up on a video leaves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VideoFailure {
+  /// A stream lost the network: the file may be fine, so "try again", and nothing is remembered.
+  Retry,
+  /// The webview can't play it: remembered for the session, so every later try, in its row or
+  /// in the lightbox, settles on "can't be played here" without a player coming back.
+  Unplayable,
+}
+
 /// Which file the current slot is bringing in, and whether its full picture is on screen yet. Until it
 /// is, that file's own placeholder (its thumbnail or inline rendition) stays in front; then the two
 /// cross-fade. Keyed by the file, so a late `load` of a file paged away from changes nothing.
@@ -229,6 +250,29 @@ impl MediaKey {
     FileRef {
       message: self.message,
       file_id: self.attachment.to_string(),
+    }
+  }
+}
+
+impl VideoStart {
+  /// `is_unplayable`: it failed before in this session. `is_cached`: its decrypted file is at hand.
+  /// `is_streamed_only`: this webview plays videos reliably only from a stream.
+  pub fn choose(is_unplayable: bool, is_cached: bool, is_streamed_only: bool) -> Self {
+    match (is_unplayable, is_cached && !is_streamed_only) {
+      (true, _) => Self::Unplayable,
+      (false, true) => Self::Cached,
+      (false, false) => Self::Open,
+    }
+  }
+}
+
+impl VideoFailure {
+  /// A player gave up: on a stream whose bytes stopped coming (`has_network_error`), or on a video
+  /// the webview reported an error for, or that gave no sign of playing.
+  pub fn of(is_streamed: bool, has_network_error: bool) -> Self {
+    match is_streamed && has_network_error {
+      true => Self::Retry,
+      false => Self::Unplayable,
     }
   }
 }
@@ -1399,6 +1443,52 @@ mod tests {
       let album = images_in_scope(&files, LightboxScope::Album, key(2, 21));
       let names: Vec<&str> = album.iter().map(|file| file.file_name.as_str()).collect();
       assert_eq!(names, ["b1.png", "clip.webm", "b2.png", "b3.png"]);
+    }
+  }
+
+  /// A video that can't be played settles on one state (#804): no player comes back on its own.
+  mod video {
+    use super::*;
+
+    #[test]
+    fn a_video_that_failed_gets_no_player_again() {
+      let mut unplayable = false;
+      assert_eq!(VideoStart::choose(unplayable, true, false), VideoStart::Cached);
+      // The player in the row or in the lightbox gives up on it.
+      if VideoFailure::of(false, false) == VideoFailure::Unplayable {
+        unplayable = true;
+      }
+      // Every later start, in the row or the lightbox, from the cache or a stream, stays there.
+      for is_cached in [true, false] {
+        for is_streamed_only in [true, false] {
+          assert_eq!(
+            VideoStart::choose(unplayable, is_cached, is_streamed_only),
+            VideoStart::Unplayable,
+            "cached {is_cached}, streamed only {is_streamed_only}"
+          );
+        }
+      }
+    }
+
+    #[test]
+    fn a_stream_that_lost_the_network_is_tried_again_not_given_up() {
+      assert_eq!(VideoFailure::of(true, true), VideoFailure::Retry);
+      assert_eq!(
+        VideoFailure::of(true, false),
+        VideoFailure::Unplayable,
+        "a stream the webview can't decode"
+      );
+      assert_eq!(
+        VideoFailure::of(false, true),
+        VideoFailure::Unplayable,
+        "the whole file was in memory"
+      );
+    }
+
+    #[test]
+    fn where_only_a_stream_plays_the_cached_file_is_not_used() {
+      assert_eq!(VideoStart::choose(false, true, true), VideoStart::Open);
+      assert_eq!(VideoStart::choose(false, false, false), VideoStart::Open);
     }
   }
 

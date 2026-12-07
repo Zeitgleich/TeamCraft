@@ -1219,6 +1219,11 @@ the encrypted message (optional; older clients ignore it). The message shows the
 badge. A click plays the video in the row (one at a time, paused when scrolled out of view) when it is at most
 64 MiB, as the player gets the whole decrypted file as a `blob:` (`MAX_INLINE_VIDEO_BYTES`); bigger videos
 open in the lightbox. The desktop app's CSP allows `media-src 'self' blob:` for this, as the web client's does.
+In WebKitGTK (the Linux desktop app) the row plays the video from a stream instead (below), and so does
+the lightbox when the file is already in memory: WebKitGTK plays some valid MP4 files from a `blob:` only to
+their first frame and stops without an error (a phone's, with the audio track first, an empty edit and a
+large free box before the media), and the same file from a stream in full. Nothing more is written to disk
+for it.
 
 **Streaming playback** (#200). The lightbox plays a video of any size while it streams, without holding
 it in memory: the player reads the file in ranges as from a web server, and the core answers each
@@ -1249,6 +1254,11 @@ play stream (`streamable_type`), and the player is told that type, never the sen
   before, up to `MAX_VIEWER_BYTES`. The storage's CORS rule must allow the `Range` header.
 - A stream that loses the network shows "try again" instead of "can't be played"; a player waits
   longer for a streamed video's first frame before it counts as unplayable (30 s instead of 8 s).
+- A video counts as unplayable when the webview reports an error, when its length and size don't
+  come in time, or when its clock stops while it plays with what comes next at hand (checked every
+  8 s, 30 s for a stream; a stream waiting for its bytes is slow, not unplayable). That is remembered
+  for the session: the row and the lightbox then say "can't be played here" with "Download" and,
+  in the desktop app, "Open in video player", and no player comes back on its own.
 
 The mobile apps (#200) show the poster with the length and the size, and a tap opens the player: Media3 on
 Android, AVFoundation on iOS, with the device's decoders. There the core streams the blob into a plaintext file

@@ -57,6 +57,7 @@ four-core runner, most of it the browser tests, which share two ports).
 | `desktop_downloads.rs` (`desktop`) | The downloads button stays in the top bar through a restart into a catch-up, also the first start after an update (`E2E_DESKTOP_PREVIOUS_BIN`, #2338) |
 | `desktop_drop.rs` (`desktop`)      | 22 photos dragged from a file manager onto the Linux app over XDND (`drag/drag_files.py`, Xvnc): chips at once, no frozen frames, one album with thumbnails, no file names as text, a restart mid-send (#2526) |
 | `desktop_call_mini.rs` (`desktop`) | The small call window (#2077): appears when the main window is minimized, mutes the call, "back to the call" and hang up; run it under a window manager that moves the focus (`kwin_wayland --virtual --xwayland`) |
+| `desktop_video.rs` (`desktop`)     | A phone's video (`media/phone_video.py`, the layout WebKitGTK stops on in a `blob:`) plays in its row and in the lightbox from the loopback stream; needs ffmpeg with libx264 and a sound server (`E2E_DESKTOP_PULSE_SERVER`) |
 
 The `acceptance_*` scenarios cover the v1 sections of PLAN.md one by one; what each proves, the known gaps
 and the bugs found are in [docs/acceptance.md](../../docs/acceptance.md).
@@ -177,6 +178,7 @@ cargo test -p teamcraft-e2e --features browser --test suite -- --include-ignored
 | `E2E_DESKTOP_BIN`        | The desktop app's binary for `desktop_perf.rs` (without it the test skips)                 |
 | `E2E_DESKTOP_PREVIOUS_BIN` | An earlier build of the app for `desktop_downloads.rs`'s first run, so its watched start follows an update |
 | `E2E_DESKTOP_REQUIRED=1` | A missing desktop binary or session (bus, keyring) fails instead of skipping               |
+| `E2E_DESKTOP_PULSE_SERVER` | The PulseAudio server `desktop_video.rs` plays into (`unix:<socket>`); default: the host's `$XDG_RUNTIME_DIR/pulse/native` |
 
 A test that aborts (a stack overflow, a kill) leaves its server and Chromium running; the web tests share port
 8082, so stop them (`ss -ltnp | grep 8082`) before the next run, or every web test talks to the stale server.

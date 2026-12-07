@@ -39,6 +39,8 @@ mod desktop_drop;
 mod desktop_echo;
 #[cfg(feature = "desktop")]
 mod desktop_perf;
+#[cfg(feature = "desktop")]
+mod desktop_video;
 mod devices;
 mod display_names;
 #[cfg(feature = "browser")]

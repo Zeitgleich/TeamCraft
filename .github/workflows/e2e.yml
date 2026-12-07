@@ -114,6 +114,7 @@ jobs:
           libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
           libclang-dev cmake pkg-config libssl-dev
           xvfb xauth dbus-daemon gnome-keyring openbox
+          pulseaudio ffmpeg gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
           python3-gi gir1.2-gtk-3.0 python3-xlib python3-pil
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -146,6 +147,15 @@ jobs:
         run: |
           export E2E_DESKTOP_BIN="$GITHUB_WORKSPACE/target/debug/teamcraft-desktop" E2E_DESKTOP_REQUIRED=1
           xvfb-run -a -s "-screen 0 1600x1000x24" scripts/e2e.sh --prebuilt-web --desktop -- --nocapture desktop_drop::
+      - name: A phone's video plays in its row and in the lightbox, from the loopback stream
+        # WebKitGTK stops on such a file from a blob: URL, and on any source without an audio output:
+        # PulseAudio plays into its null sink, the app finds its socket (desktop_video.rs).
+        timeout-minutes: 20
+        run: |
+          pulseaudio --start --exit-idle-time=-1
+          pactl info
+          export E2E_DESKTOP_BIN="$GITHUB_WORKSPACE/target/debug/teamcraft-desktop" E2E_DESKTOP_REQUIRED=1
+          xvfb-run -a -s "-screen 0 1600x1000x24" scripts/e2e.sh --prebuilt-web --desktop -- --nocapture desktop_video::
       - name: The numbers and, on failure, the process logs
         if: always()
         run: |

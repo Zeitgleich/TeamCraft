@@ -17,11 +17,22 @@ pub const VOLUME_STEP: f64 = 0.1;
 /// The speeds the speed button goes through.
 pub const PLAYBACK_SPEEDS: [f64; 6] = [1.0, 1.25, 1.5, 2.0, 0.5, 0.75];
 /// How long a video may give no sign of playing before the player says it can't be played (#804):
-/// from the file being there to its length and size being known, and from "play" to the first
-/// frame or the clock moving. The file is already decrypted in memory, so a webview that can play
-/// it does both within a moment. WebKitGTK without a decoder fires no error: it either never gets
-/// that far, or it reports the length with a picture size of zero ([`PlaybackState::lacks_picture`]).
+/// from the file being there to its length and size being known, and while it plays, for its clock
+/// to move on ([`MIN_PROGRESS_SECONDS`]). The file is already decrypted in memory, so a webview that
+/// can play it does both within a moment. WebKitGTK without a decoder fires no error: it either
+/// never gets that far, or it reports the length with a picture size of zero
+/// ([`PlaybackState::lacks_picture`]). With some valid files it shows the first frame and stops
+/// there, saying it has data enough to play on.
 pub const STALL_TIMEOUT: Duration = Duration::from_secs(8);
+/// How far the clock of a playing video moves at least between two stall checks. A video playing
+/// at half speed moves four seconds in [`STALL_TIMEOUT`]; one stuck after its first frame moves a
+/// hundredth of a second.
+pub const MIN_PROGRESS_SECONDS: f64 = 0.5;
+/// How much buffered ahead of the position counts as the next part being at hand, besides what
+/// `readyState` says: WebKitGTK may report `HAVE_CURRENT_DATA` with all of a stuck file buffered.
+pub const MIN_BUFFERED_AHEAD_SECONDS: f64 = 1.0;
+/// A buffered stretch ending this close to the duration reaches the end of the video.
+const END_EPSILON_SECONDS: f64 = 0.1;
 /// [`STALL_TIMEOUT`] for a video that streams (#200): its bytes still come over the network, a
 /// read of a range at a time, so on a slow link the length or the first frame take longer.
 pub const STREAMED_STALL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -31,8 +42,20 @@ pub const STREAMED_STALL_TIMEOUT: Duration = Duration::from_secs(30);
 pub enum StallCheck {
   /// The video's length and size, from when the player got the file.
   Metadata,
-  /// A frame or a moving clock, from "play" at this position.
-  Start { from_seconds: f64 },
+  /// The clock moving on while the video plays: from "play" or a seek at this position, then from
+  /// each check that found it moving, until it pauses or ends.
+  Progress { from_seconds: f64 },
+}
+
+/// What a stall check found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StallVerdict {
+  /// The video can't be played here.
+  Stalled,
+  /// It plays: the next check starts from where it is now.
+  Playing,
+  /// Nothing to watch: it never had to get that far, or it is paused, ended or seeking.
+  Done,
 }
 
 /// What the video element reports when a check is due.
@@ -43,11 +66,17 @@ pub struct PlaybackState {
   /// `readyState` reached `HAVE_CURRENT_DATA`. Not proof of a picture: WebKitGTK gets there
   /// without a video decoder too.
   pub has_frame: bool,
+  /// What comes next is at hand ([`has_data_ahead`]), so a clock that doesn't move isn't waiting
+  /// for the network.
+  pub has_data_ahead: bool,
   /// The picture's size is known (`videoWidth` above zero).
   pub has_picture: bool,
   pub is_paused: bool,
   pub is_ended: bool,
   pub is_seeking: bool,
+  /// The page is hidden (the window minimized or in the tray), where a webview may hold the video's
+  /// clock: no stall is judged then.
+  pub is_hidden: bool,
   pub current_seconds: f64,
 }
 
@@ -161,6 +190,15 @@ pub fn buffered_until(ranges: &[(f64, f64)], at: f64) -> f64 {
     .map_or(at, |(_, end)| *end)
 }
 
+/// Whether what comes after `at` is at hand: the webview says so (`readyState` reached
+/// `HAVE_FUTURE_DATA`), or the buffered `ranges` reach [`MIN_BUFFERED_AHEAD_SECONDS`] ahead or to
+/// the end of the video (`duration`, NaN while unknown).
+pub fn has_data_ahead(has_future_data: bool, ranges: &[(f64, f64)], at: f64, duration: f64) -> bool {
+  let buffered_end = buffered_until(ranges, at);
+  let reaches_end = duration.is_finite() && buffered_end >= duration - END_EPSILON_SECONDS;
+  has_future_data || buffered_end - at >= MIN_BUFFERED_AHEAD_SECONDS || reaches_end
+}
+
 /// Whole seconds as the player shows them ("0:07", "12:34", "1:02:03"); an unknown duration shows
 /// as "0:00".
 pub fn format_seconds(seconds: f64) -> String {
@@ -194,16 +232,26 @@ impl PlaybackState {
 }
 
 impl StallCheck {
-  /// Whether the video gave no sign of playing in time: it can't be played here. A user who paused
-  /// or seeked meanwhile started something else, which is not a stall.
-  pub fn is_stalled(self, state: PlaybackState) -> bool {
+  /// What the check finds [`STALL_TIMEOUT`] after it began. A user who paused or seeked meanwhile
+  /// started something else, which is not a stall.
+  pub fn verdict(self, state: PlaybackState) -> StallVerdict {
     match self {
-      Self::Metadata => !state.has_metadata || state.lacks_picture(),
-      Self::Start { from_seconds } => {
-        let is_waiting = !state.is_paused && !state.is_ended && !state.is_seeking;
-        let has_moved = state.current_seconds > from_seconds;
-        // Sound alone moves the clock: without a picture it still doesn't play.
-        is_waiting && (state.lacks_picture() || (!has_moved && !state.has_frame))
+      Self::Metadata if !state.has_metadata || state.lacks_picture() => StallVerdict::Stalled,
+      Self::Metadata => StallVerdict::Done,
+      Self::Progress { from_seconds } => {
+        let is_playing = !state.is_paused && !state.is_ended && !state.is_seeking;
+        if !is_playing {
+          return StallVerdict::Done;
+        }
+        // A loop starts over with a seek, which starts a new check; a backwards jump moved too.
+        let has_moved = (state.current_seconds - from_seconds).abs() >= MIN_PROGRESS_SECONDS;
+        // Sound alone moves the clock: without a picture it still doesn't play. A stream waiting
+        // for its bytes (nothing ahead at hand) is slow, not unplayable.
+        let is_stuck = !has_moved && (state.has_data_ahead || !state.has_frame);
+        match !state.is_hidden && (state.lacks_picture() || is_stuck) {
+          true => StallVerdict::Stalled,
+          false => StallVerdict::Playing,
+        }
       },
     }
   }
@@ -347,8 +395,11 @@ mod tests {
 
     #[test]
     fn a_player_that_never_gets_metadata_is_stalled() {
-      assert!(StallCheck::Metadata.is_stalled(nothing_loaded()));
-      assert!(!StallCheck::Metadata.is_stalled(loaded()));
+      assert_eq!(
+        StallCheck::Metadata.verdict(nothing_loaded()),
+        StallVerdict::Stalled
+      );
+      assert_eq!(StallCheck::Metadata.verdict(loaded()), StallVerdict::Done);
     }
 
     #[test]
@@ -360,7 +411,10 @@ mod tests {
         ..loaded()
       };
       assert!(without_decoder.lacks_picture());
-      assert!(StallCheck::Metadata.is_stalled(without_decoder));
+      assert_eq!(
+        StallCheck::Metadata.verdict(without_decoder),
+        StallVerdict::Stalled
+      );
       assert!(!loaded().lacks_picture());
       assert!(!nothing_loaded().lacks_picture(), "not known before the metadata");
     }
@@ -368,44 +422,110 @@ mod tests {
     #[test]
     fn sound_without_a_picture_is_not_playing() {
       let sound_only = PlaybackState {
-        is_paused: false,
         has_picture: false,
         current_seconds: 4.0,
-        ..loaded()
+        ..playing()
       };
-      assert!(StallCheck::Start { from_seconds: 0.0 }.is_stalled(sound_only));
+      assert_eq!(from(0.0).verdict(sound_only), StallVerdict::Stalled);
     }
 
     #[test]
     fn playing_at_zero_without_a_frame_is_stalled() {
-      let playing = PlaybackState {
+      let waiting = PlaybackState {
         is_paused: false,
         ..loaded()
       };
-      assert!(StallCheck::Start { from_seconds: 0.0 }.is_stalled(playing));
+      assert_eq!(from(0.0).verdict(waiting), StallVerdict::Stalled);
     }
 
     #[test]
-    fn a_frame_or_a_moving_clock_is_playing() {
-      let playing = PlaybackState {
-        is_paused: false,
-        ..loaded()
+    fn a_first_frame_with_the_clock_stuck_is_stalled() {
+      // What WebKitGTK shows for a phone's MP4 from a `blob:` URL: one frame, a hundredth of a
+      // second on the clock, all of the file at hand, and no error.
+      let stuck = PlaybackState {
+        current_seconds: 0.01,
+        ..playing()
       };
-      let check = StallCheck::Start { from_seconds: 3.0 };
-      assert!(!check.is_stalled(PlaybackState {
-        has_frame: true,
-        current_seconds: 3.0,
-        ..playing
-      }));
-      assert!(!check.is_stalled(PlaybackState {
-        current_seconds: 3.5,
-        ..playing
-      }));
+      assert_eq!(from(0.0).verdict(stuck), StallVerdict::Stalled);
+    }
+
+    #[test]
+    fn a_clock_that_moves_on_is_playing_and_watched_again() {
+      let check = from(3.0);
+      assert_eq!(
+        check.verdict(PlaybackState {
+          current_seconds: 3.5,
+          ..playing()
+        }),
+        StallVerdict::Playing
+      );
+      // Half speed for a whole check moves the clock four seconds.
+      assert_eq!(
+        check.verdict(PlaybackState {
+          current_seconds: 7.0,
+          ..playing()
+        }),
+        StallVerdict::Playing
+      );
+      // A loop started over (its seek starts a new check, but one may already be due).
+      assert_eq!(
+        check.verdict(PlaybackState {
+          current_seconds: 0.2,
+          ..playing()
+        }),
+        StallVerdict::Playing
+      );
+    }
+
+    #[test]
+    fn a_clock_stuck_with_the_rest_buffered_is_stalled_whatever_the_ready_state() {
+      // WebKitGTK without an audio output: the whole file buffered, `HAVE_CURRENT_DATA`.
+      assert!(has_data_ahead(false, &[(0.0, 3.03)], 1.88, 3.03));
+      assert!(
+        has_data_ahead(false, &[(0.0, 2.95)], 2.9, 2.95),
+        "the rest of the file"
+      );
+      assert!(has_data_ahead(true, &[], 1.0, f64::NAN), "the webview says so");
+      assert!(
+        !has_data_ahead(false, &[(0.0, 12.3)], 12.0, 60.0),
+        "a stream waiting for bytes"
+      );
+      assert!(!has_data_ahead(false, &[], 0.0, f64::NAN));
+      let stuck = PlaybackState {
+        has_data_ahead: has_data_ahead(false, &[(0.0, 3.03)], 1.88, 3.03),
+        current_seconds: 1.88,
+        ..playing()
+      };
+      assert_eq!(from(1.88).verdict(stuck), StallVerdict::Stalled);
+    }
+
+    #[test]
+    fn a_stream_waiting_for_its_bytes_is_slow_not_unplayable() {
+      let buffering = PlaybackState {
+        has_data_ahead: false,
+        current_seconds: 12.0,
+        ..playing()
+      };
+      assert_eq!(from(12.0).verdict(buffering), StallVerdict::Playing);
+    }
+
+    #[test]
+    fn a_hidden_page_is_not_judged() {
+      let held = PlaybackState {
+        is_hidden: true,
+        current_seconds: 5.0,
+        ..playing()
+      };
+      assert_eq!(
+        from(5.0).verdict(held),
+        StallVerdict::Playing,
+        "checked again later"
+      );
     }
 
     #[test]
     fn pausing_seeking_or_the_end_is_not_a_stall() {
-      let check = StallCheck::Start { from_seconds: 0.0 };
+      let check = from(0.0);
       for state in [
         PlaybackState {
           is_paused: true,
@@ -422,19 +542,35 @@ mod tests {
           ..nothing_loaded()
         },
       ] {
-        assert!(!check.is_stalled(state), "{state:?}");
+        assert_eq!(check.verdict(state), StallVerdict::Done, "{state:?}");
       }
+    }
+
+    fn from(from_seconds: f64) -> StallCheck {
+      StallCheck::Progress { from_seconds }
     }
 
     fn nothing_loaded() -> PlaybackState {
       PlaybackState {
         has_metadata: false,
         has_frame: false,
+        has_data_ahead: false,
         has_picture: false,
         is_paused: true,
         is_ended: false,
         is_seeking: false,
+        is_hidden: false,
         current_seconds: 0.0,
+      }
+    }
+
+    /// Playing with what comes next at hand.
+    fn playing() -> PlaybackState {
+      PlaybackState {
+        is_paused: false,
+        has_frame: true,
+        has_data_ahead: true,
+        ..loaded()
       }
     }
 

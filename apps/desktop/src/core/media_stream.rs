@@ -9,6 +9,10 @@
 //! while the player takes them, and stops when the player closes the connection (a seek, or the
 //! player gone). Memory stays at a read or two per connection.
 //!
+//! On Linux this is also how videos play in their message row: WebKitGTK plays some valid MP4
+//! layouts from a `blob:` URL only to their first frame (a phone's, with the audio track first, an
+//! empty edit and a large free box before the media), and the same file from here in full.
+//!
 //! Only this app's webview has a reason to come here, but any process of the machine could: a
 //! request needs the random token of a stream the page opened (128 bits), the server's own
 //! `Host` (a web page that rebinds a name to 127.0.0.1 sends its own), and gets nothing else. The
@@ -40,7 +44,6 @@ use tokio::net::TcpListener;
 use tokio::sync::{OnceCell, Semaphore};
 
 use super::commands::{CommandError, CoreHost};
-use super::runtime::CoreRuntime;
 
 /// Connections served at once: a player opens one or two per video.
 const MAX_CONNECTIONS: usize = 16;
@@ -51,6 +54,30 @@ const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Default)]
 pub struct MediaServer {
   maybe_address: OnceCell<SocketAddr>,
+}
+
+/// Where the server's answers come from: reads of an open stream, at most a few MiB each. The core
+/// in the app ([`CoreStreams`]); a file in memory in the tests.
+pub trait StreamReader: Send + Sync + 'static {
+  fn read(
+    &self,
+    token: MediaStreamToken,
+    start: u64,
+  ) -> impl Future<Output = Result<StreamPart, ReadError>> + Send + Sync;
+}
+
+/// Why a read of a stream gave nothing.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReadError {
+  /// No core runs (signed out, or starting): nothing can be read now.
+  Unavailable,
+  /// The stream is unknown or its read failed.
+  Failed(String),
+}
+
+/// The streams of the running core.
+struct CoreStreams {
+  app: AppHandle,
 }
 
 /// A stream that opened, for the page's player.
@@ -117,7 +144,8 @@ impl MediaServer {
         let address = listener
           .local_addr()
           .map_err(|error| format!("could not listen for streamed videos: {error}"))?;
-        tauri::async_runtime::spawn(serve(listener, app.clone(), address));
+        let reader = Arc::new(CoreStreams { app: app.clone() });
+        tauri::async_runtime::spawn(serve(listener, reader, address));
         tracing::info!("serving streamed videos on the loopback address");
         Ok(address)
       })
@@ -126,7 +154,8 @@ impl MediaServer {
   }
 }
 
-async fn serve(listener: TcpListener, app: AppHandle, address: SocketAddr) {
+/// Answers the player's connections on `listener` (bound to `address`) until the app ends.
+async fn serve<R: StreamReader>(listener: TcpListener, reader: Arc<R>, address: SocketAddr) {
   let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
   loop {
     let (stream, _) = match listener.accept().await {
@@ -142,11 +171,12 @@ async fn serve(listener: TcpListener, app: AppHandle, address: SocketAddr) {
       tracing::debug!("too many streamed video connections; one is refused");
       continue;
     };
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
+    let reader = reader.clone();
+    // On the runtime `serve` runs on: the app's, or a test's.
+    tokio::spawn(async move {
       let service = service_fn(move |request| {
-        let app = app.clone();
-        async move { Ok::<_, Infallible>(answer(&app, address, &request).await) }
+        let reader = reader.clone();
+        async move { Ok::<_, Infallible>(answer(&reader, address, &request).await) }
       });
       let served = http1::Builder::new()
         .timer(TokioTimer::new())
@@ -163,8 +193,8 @@ async fn serve(listener: TcpListener, app: AppHandle, address: SocketAddr) {
 }
 
 /// Answers one request of the player: a range of the stream its path names.
-async fn answer(
-  app: &AppHandle,
+async fn answer<R: StreamReader>(
+  reader: &Arc<R>,
   address: SocketAddr,
   request: &Request<Incoming>,
 ) -> Response<BoxBody<Bytes, Infallible>> {
@@ -185,16 +215,14 @@ async fn answer(
   else {
     return status_only(StatusCode::RANGE_NOT_SATISFIABLE);
   };
-  let runtime = match app.state::<CoreHost>().current() {
-    Ok(runtime) => runtime,
-    Err(error) => {
-      tracing::debug!(%error, "a streamed video was asked for without a core");
+  tracing::debug!(start, ?maybe_end, method = %request.method(), "a streamed video's range");
+  let first = match reader.read(token.clone(), start).await {
+    Ok(first) => first,
+    Err(ReadError::Unavailable) => {
+      tracing::debug!("a streamed video was asked for without a core");
       return status_only(StatusCode::SERVICE_UNAVAILABLE);
     },
-  };
-  let first = match runtime.read_stream(token.clone(), start).await {
-    Ok(first) => first,
-    Err(error) => {
+    Err(ReadError::Failed(error)) => {
       tracing::warn!(%error, "could not read a streamed video");
       return status_only(StatusCode::BAD_GATEWAY);
     },
@@ -216,9 +244,10 @@ async fn answer(
       let body = match request.method() == Method::HEAD {
         true => Empty::new().boxed(),
         false => {
+          let reader = reader.clone();
           let pieces = pieces(first, last, move |at| {
-            let (runtime, token) = (runtime.clone(), token.clone());
-            async move { read_with(&runtime, token, at).await }
+            let (reader, token) = (reader.clone(), token.clone());
+            async move { reader.read(token, at).await }
           });
           StreamBody::new(pieces).boxed()
         },
@@ -235,14 +264,6 @@ async fn answer(
         .unwrap_or_else(|_| status_only(StatusCode::INTERNAL_SERVER_ERROR))
     },
   }
-}
-
-async fn read_with(
-  runtime: &Arc<CoreRuntime>,
-  token: MediaStreamToken,
-  at: u64,
-) -> Result<StreamPart, String> {
-  runtime.read_stream(token, at).await
 }
 
 /// The first byte asked for and the last (included), from `Range: bytes=<start>-[<end>]`; no header
@@ -287,7 +308,7 @@ fn pieces<R, F>(
 ) -> impl futures_util::Stream<Item = Result<Frame<Bytes>, Infallible>> + Send + 'static
 where
   R: Fn(u64) -> F + Send + 'static,
-  F: Future<Output = Result<StreamPart, String>> + Send + 'static,
+  F: Future<Output = Result<StreamPart, ReadError>> + Send + 'static,
 {
   let state = Pieces {
     at: first.start,
@@ -297,6 +318,7 @@ where
   };
   futures_util::stream::unfold(state, |mut state| async move {
     if state.at > state.last {
+      tracing::debug!(last = state.last, "a streamed video's range was sent");
       return None;
     }
     let part = match state.maybe_first.take() {
@@ -304,12 +326,17 @@ where
       None => match (state.read)(state.at).await {
         Ok(part) => part,
         Err(error) => {
-          tracing::warn!(%error, "a streamed video's read failed midway");
+          tracing::warn!(?error, "a streamed video's read failed midway");
           return None;
         },
       },
     };
     if part.bytes.is_empty() || part.start != state.at {
+      tracing::warn!(
+        at = state.at,
+        start = part.start,
+        "a streamed video's read came back elsewhere"
+      );
       return None;
     }
     // Invariant: a read is at most a few MiB, far below `usize::MAX`.
@@ -334,6 +361,17 @@ fn status_only(status: StatusCode) -> Response<BoxBody<Bytes, Infallible>> {
   response
 }
 
+impl StreamReader for CoreStreams {
+  async fn read(&self, token: MediaStreamToken, start: u64) -> Result<StreamPart, ReadError> {
+    let runtime = self
+      .app
+      .state::<CoreHost>()
+      .current()
+      .map_err(|_| ReadError::Unavailable)?;
+    runtime.read_stream(token, start).await.map_err(ReadError::Failed)
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use std::sync::Mutex;
@@ -345,6 +383,8 @@ mod tests {
 
   const TOTAL: u64 = 10_000;
   const READ: u64 = 3_000;
+  /// The stream the handler tests open.
+  const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
   #[test]
   fn ranges_players_send_are_read() {
@@ -426,12 +466,200 @@ mod tests {
       .await;
     assert_eq!(cut.concat().len(), 100);
     let broken: Vec<Bytes> = pieces(part(0), TOTAL - 1, |_| {
-      std::future::ready(Err("offline".to_owned()))
+      std::future::ready(Err(ReadError::Failed("offline".to_owned())))
     })
     .map(|frame| frame.unwrap().into_data().unwrap())
     .collect()
     .await;
     assert_eq!(broken.concat().len() as u64, READ, "only the first read");
+  }
+
+  /// The handler over a real connection, as the webview's player talks to it.
+  mod handler {
+    use reqwest::header::{HeaderMap, HeaderName};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_range_is_answered_with_its_bytes_and_headers() {
+      let server = Server::start().await;
+      let response = server.get(Some("bytes=100-4099")).await;
+      assert_eq!(response.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+      let headers = response.headers().clone();
+      assert_eq!(header(&headers, CONTENT_TYPE), "video/mp4");
+      assert_eq!(header(&headers, ACCEPT_RANGES), "bytes");
+      assert_eq!(header(&headers, CONTENT_RANGE), format!("bytes 100-4099/{TOTAL}"));
+      assert_eq!(header(&headers, CONTENT_LENGTH), "4000");
+      assert_eq!(header(&headers, CACHE_CONTROL), "no-store");
+      let body = response.bytes().await.expect("the body arrives");
+      assert_eq!(body.as_ref(), &file()[100..4100], "two reads of the core, joined");
+    }
+
+    #[tokio::test]
+    async fn an_open_range_or_none_gets_the_rest_of_the_file() {
+      let server = Server::start().await;
+      for range in [Some("bytes=0-"), None] {
+        let response = server.get(range).await;
+        assert_eq!(
+          response.status(),
+          reqwest::StatusCode::PARTIAL_CONTENT,
+          "{range:?}"
+        );
+        assert_eq!(
+          header(response.headers(), CONTENT_RANGE),
+          format!("bytes 0-{}/{TOTAL}", TOTAL - 1)
+        );
+        assert_eq!(response.bytes().await.expect("the body arrives").as_ref(), file());
+      }
+      let tail = server.get(Some("bytes=9990-")).await;
+      assert_eq!(
+        tail.bytes().await.expect("the body arrives").as_ref(),
+        &file()[9990..]
+      );
+    }
+
+    #[tokio::test]
+    async fn a_range_past_the_end_or_one_a_player_does_not_send_is_refused() {
+      let server = Server::start().await;
+      let past = server.get(Some(&format!("bytes={TOTAL}-"))).await;
+      assert_eq!(past.status(), reqwest::StatusCode::RANGE_NOT_SATISFIABLE);
+      assert_eq!(header(past.headers(), CONTENT_RANGE), format!("bytes */{TOTAL}"));
+      for range in ["bytes=-500", "bytes=0-1,5-6"] {
+        let refused = server.get(Some(range)).await;
+        assert_eq!(
+          refused.status(),
+          reqwest::StatusCode::RANGE_NOT_SATISFIABLE,
+          "{range}"
+        );
+      }
+    }
+
+    #[tokio::test]
+    async fn head_says_what_a_get_would_send_without_the_bytes() {
+      let server = Server::start().await;
+      let response = server
+        .client
+        .head(server.url(TOKEN))
+        .header(RANGE.as_str(), "bytes=0-")
+        .send()
+        .await
+        .expect("the server answers");
+      assert_eq!(response.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+      assert_eq!(header(response.headers(), CONTENT_LENGTH), TOTAL.to_string());
+      assert!(response.bytes().await.expect("an empty body").is_empty());
+    }
+
+    #[tokio::test]
+    async fn only_a_known_stream_on_the_servers_own_host_is_answered() {
+      let server = Server::start().await;
+      let unknown = server
+        .client
+        .get(server.url(&"0".repeat(32)))
+        .send()
+        .await
+        .expect("the server answers");
+      assert_eq!(unknown.status(), reqwest::StatusCode::BAD_GATEWAY);
+      let not_a_token = server
+        .client
+        .get(server.url("index.html"))
+        .send()
+        .await
+        .expect("an answer");
+      assert_eq!(not_a_token.status(), reqwest::StatusCode::NOT_FOUND);
+      // A page that rebinds its own name to the loopback address sends that name.
+      let rebound = server
+        .client
+        .get(server.url(TOKEN))
+        .header(HOST.as_str(), "attacker.example")
+        .send()
+        .await
+        .expect("the server answers");
+      assert_eq!(rebound.status(), reqwest::StatusCode::NOT_FOUND);
+      let posted = server
+        .client
+        .post(server.url(TOKEN))
+        .send()
+        .await
+        .expect("an answer");
+      assert_eq!(posted.status(), reqwest::StatusCode::METHOD_NOT_ALLOWED);
+    }
+
+    #[tokio::test]
+    async fn without_a_core_the_player_is_told_to_come_back() {
+      let server = Server::start_with(Arc::new(NoCore)).await;
+      let response = server.get(Some("bytes=0-")).await;
+      assert_eq!(response.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    /// The server on a loopback port of its own, reading [`file`] for [`TOKEN`].
+    struct Server {
+      address: SocketAddr,
+      client: reqwest::Client,
+    }
+
+    /// Streams a file in memory in reads of [`READ`] bytes, as the core does with a longer read.
+    struct MemoryStreams;
+
+    /// A reader without a running core.
+    struct NoCore;
+
+    impl Server {
+      async fn start() -> Self {
+        Self::start_with(Arc::new(MemoryStreams)).await
+      }
+
+      async fn start_with<R: StreamReader>(reader: Arc<R>) -> Self {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+          .await
+          .expect("a loopback port");
+        let address = listener.local_addr().expect("its address");
+        tokio::spawn(serve(listener, reader, address));
+        Self {
+          address,
+          client: reqwest::Client::builder().no_proxy().build().expect("a client"),
+        }
+      }
+
+      fn url(&self, path: &str) -> String {
+        format!("http://{}/{path}", self.address)
+      }
+
+      async fn get(&self, maybe_range: Option<&str>) -> reqwest::Response {
+        let mut request = self.client.get(self.url(TOKEN));
+        if let Some(range) = maybe_range {
+          request = request.header(RANGE.as_str(), range);
+        }
+        request.send().await.expect("the server answers")
+      }
+    }
+
+    impl StreamReader for MemoryStreams {
+      async fn read(&self, token: MediaStreamToken, start: u64) -> Result<StreamPart, ReadError> {
+        if token.as_str() != TOKEN {
+          return Err(ReadError::Failed("no such stream".to_owned()));
+        }
+        Ok(part(start))
+      }
+    }
+
+    impl StreamReader for NoCore {
+      async fn read(&self, _token: MediaStreamToken, _start: u64) -> Result<StreamPart, ReadError> {
+        Err(ReadError::Unavailable)
+      }
+    }
+
+    fn header(headers: &HeaderMap, name: impl Into<HeaderName>) -> String {
+      let name = name.into();
+      headers
+        .get(&name)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_else(|| panic!("no {name} header"))
+        .to_owned()
+    }
+
+    fn file() -> Vec<u8> {
+      (0..TOTAL).map(byte_at).collect()
+    }
   }
 
   /// What the core reads from `start`: up to [`READ`] bytes of a file of [`TOTAL`].

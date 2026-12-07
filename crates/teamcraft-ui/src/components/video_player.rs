@@ -3,7 +3,8 @@
 //! speed, repeat, mute and volume, and full screen (#200), drawn with the app's icons on every platform instead of each webview's native controls
 //! (WebKitGTK's GStreamer bar, WKWebView's, WebView2's). Keys work while the player has focus; the
 //! logic behind them is in [`crate::video_controls`]. A video that gives no sign of playing counts
-//! as unplayable, like one the webview reports an error for (#804).
+//! as unplayable, like one the webview reports an error for (#804): no length or size in time, or a
+//! clock that stops moving while it plays.
 
 use std::time::Duration;
 
@@ -18,9 +19,9 @@ use crate::i18n::use_i18n;
 use crate::media_source;
 use crate::reactive::SetIfAlive;
 use crate::video_controls::{
-  PlaybackState, PlayerCommand, STALL_TIMEOUT, STREAMED_STALL_TIMEOUT, StallCheck, buffered_until,
-  format_seconds, format_speed, next_speed, percent_of, scrubber_time, seek_target, tenth_target,
-  volume_target,
+  PlaybackState, PlayerCommand, STALL_TIMEOUT, STREAMED_STALL_TIMEOUT, StallCheck, StallVerdict,
+  buffered_until, format_seconds, format_speed, has_data_ahead, next_speed, percent_of, scrubber_time,
+  seek_target, tenth_target, volume_target,
 };
 
 /// The volume unmuting goes back to when the volume was turned all the way down.
@@ -30,9 +31,12 @@ const CONTROLS_IDLE_TIMEOUT: Duration = Duration::from_millis(2500);
 /// `HTMLMediaElement.readyState` values.
 const HAVE_METADATA: u16 = 1;
 const HAVE_CURRENT_DATA: u16 = 2;
+const HAVE_FUTURE_DATA: u16 = 3;
 /// How long a paused video keeps its source before it is let go (#2586). A seek or a frame step
 /// right after a pause then doesn't reload the file each time.
 const RELEASE_DELAY: Duration = Duration::from_millis(400);
+/// `MediaError.MEDIA_ERR_NETWORK`: the bytes stopped coming, the file itself may be fine.
+const MEDIA_ERR_NETWORK: u16 = 2;
 
 /// A `<video>` without the platform's controls and with the app's own over it. The player fills its
 /// box; the video is letterboxed inside it.
@@ -57,8 +61,8 @@ pub fn VideoPlayer(
   /// The first frame's size is known.
   #[prop(optional)]
   maybe_on_loaded: Option<Callback<()>>,
-  /// The video can't be played here: the webview reported an error, or the video gave no sign of
-  /// playing within [`STALL_TIMEOUT`]. Runs at most once.
+  /// The video can't be played here: the webview reported an error, the video gave no sign of
+  /// playing within [`STALL_TIMEOUT`], or its clock stopped while it played. Runs at most once.
   on_unplayable: Callback<()>,
 ) -> impl IntoView {
   let i18n = use_i18n();
@@ -200,17 +204,25 @@ pub fn VideoPlayer(
           is_paused.set_if_alive(false);
           idle.wake();
           let from_seconds = event_target::<web_sys::HtmlVideoElement>(&ev).current_time();
-          stalls.watch(StallCheck::Start { from_seconds });
+          stalls.watch(StallCheck::Progress { from_seconds });
         }
         on:pause=move |_| {
           is_paused.set_if_alive(true);
+          stalls.stop_progress();
           release.schedule();
         }
         on:ended=move |_| {
           is_paused.set_if_alive(true);
+          stalls.stop_progress();
           release.schedule();
         }
-        on:seeked=move |_| release.schedule()
+        on:seeked=move |ev| {
+          let element = event_target::<web_sys::HtmlVideoElement>(&ev);
+          if !element.paused() {
+            stalls.watch(StallCheck::Progress { from_seconds: element.current_time() });
+          }
+          release.schedule();
+        }
         on:volumechange=move |ev| {
           let element = event_target::<web_sys::HtmlVideoElement>(&ev);
           volume.set_if_alive(element.volume());
@@ -342,14 +354,15 @@ struct ReleaseWatch {
   maybe_timer: StoredValue<Option<TimeoutHandle>>,
 }
 
-/// Timers that tell an unplayable video from one that plays (#804).
+/// Timers that tell an unplayable video from one that plays (#804). The progress timer runs only
+/// while the video plays: one check every [`STALL_TIMEOUT`].
 #[derive(Clone, Copy)]
 struct StallWatch {
   video: NodeRef<html::Video>,
   on_unplayable: Callback<()>,
   timeout: Duration,
   maybe_metadata_timer: StoredValue<Option<TimeoutHandle>>,
-  maybe_start_timer: StoredValue<Option<TimeoutHandle>>,
+  maybe_progress_timer: StoredValue<Option<TimeoutHandle>>,
   is_reported: StoredValue<bool>,
 }
 
@@ -378,10 +391,7 @@ impl Timeline {
       return;
     }
     let current = video.current_time();
-    let ranges = video.buffered();
-    let spans: Vec<(f64, f64)> = (0..ranges.length())
-      .filter_map(|index| Some((ranges.start(index).ok()?, ranges.end(index).ok()?)))
-      .collect();
+    let spans = buffered_spans(video);
     // A media event can still come in after the player went (a removed video pauses).
     self.current.set_if_alive(current);
     self.duration.set_if_alive(video.duration());
@@ -477,25 +487,37 @@ impl StallWatch {
       on_unplayable,
       timeout,
       maybe_metadata_timer: StoredValue::new(None),
-      maybe_start_timer: StoredValue::new(None),
+      maybe_progress_timer: StoredValue::new(None),
       is_reported: StoredValue::new(false),
     }
   }
 
-  /// Checks `check` after [`STALL_TIMEOUT`], replacing an earlier check of the same kind.
+  /// Checks `check` after the timeout, replacing an earlier check of the same kind. A progress
+  /// check that finds the video playing watches on from where it is.
   fn watch(self, check: StallCheck) {
-    let slot = match check {
-      StallCheck::Metadata => self.maybe_metadata_timer,
-      StallCheck::Start { .. } => self.maybe_start_timer,
-    };
+    if self.is_reported.try_get_value() != Some(false) {
+      return;
+    }
+    let slot = self.slot(check);
     let fire = move || {
       // The player may be gone by now; then nothing is left to report on.
       let Some(Some(video)) = self.video.try_get_untracked() else {
         return;
       };
-      if check.is_stalled(playback_state(&video)) {
-        tracing::info!(?check, "a video gave no sign of playing; it can't be played here");
-        self.report();
+      let state = playback_state(&video);
+      match check.verdict(state) {
+        StallVerdict::Stalled => {
+          tracing::info!(
+            ?check,
+            ?state,
+            "a video gave no sign of playing; it can't be played here"
+          );
+          self.report();
+        },
+        StallVerdict::Playing => self.watch(StallCheck::Progress {
+          from_seconds: state.current_seconds,
+        }),
+        StallVerdict::Done => {},
       }
     };
     match set_timeout_with_handle(fire, self.timeout) {
@@ -506,6 +528,18 @@ impl StallWatch {
         slot.try_set_value(Some(handle));
       },
       Err(error) => tracing::debug!(?error, "no timer for the video's stall check"),
+    }
+  }
+
+  /// The video paused or ended: nothing to watch until it plays again.
+  fn stop_progress(self) {
+    clear_timer(self.maybe_progress_timer);
+  }
+
+  fn slot(self, check: StallCheck) -> StoredValue<Option<TimeoutHandle>> {
+    match check {
+      StallCheck::Metadata => self.maybe_metadata_timer,
+      StallCheck::Progress { .. } => self.maybe_progress_timer,
     }
   }
 
@@ -520,27 +554,47 @@ impl StallWatch {
   }
 
   fn stop(self) {
-    for slot in [self.maybe_metadata_timer, self.maybe_start_timer] {
-      if let Some(Some(handle)) = slot.try_get_value() {
-        handle.clear();
-      }
-      slot.try_set_value(None);
-    }
+    clear_timer(self.maybe_metadata_timer);
+    clear_timer(self.maybe_progress_timer);
   }
+}
+
+/// Stops the timer in `slot`, if one runs.
+fn clear_timer(slot: StoredValue<Option<TimeoutHandle>>) {
+  if let Some(Some(handle)) = slot.try_get_value() {
+    handle.clear();
+  }
+  slot.try_set_value(None);
 }
 
 /// What the stall checks look at.
 fn playback_state(video: &web_sys::HtmlVideoElement) -> PlaybackState {
   let ready_state = video.ready_state();
+  let current_seconds = video.current_time();
   PlaybackState {
     has_metadata: ready_state >= HAVE_METADATA,
     has_frame: ready_state >= HAVE_CURRENT_DATA,
+    has_data_ahead: has_data_ahead(
+      ready_state >= HAVE_FUTURE_DATA,
+      &buffered_spans(video),
+      current_seconds,
+      video.duration(),
+    ),
     has_picture: video.video_width() > 0,
     is_paused: video.paused(),
     is_ended: video.ended(),
     is_seeking: video.seeking(),
-    current_seconds: video.current_time(),
+    is_hidden: document().hidden(),
+    current_seconds,
   }
+}
+
+/// The element's buffered stretches as `(start, end)` seconds.
+fn buffered_spans(video: &web_sys::HtmlVideoElement) -> Vec<(f64, f64)> {
+  let ranges = video.buffered();
+  (0..ranges.length())
+    .filter_map(|index| Some((ranges.start(index).ok()?, ranges.end(index).ok()?)))
+    .collect()
 }
 
 impl Controls {
@@ -582,6 +636,14 @@ impl Controls {
     }
     self.is_fullscreen.set(true);
   }
+}
+
+/// Whether the video stopped because its bytes didn't arrive (a stream that lost the network).
+pub fn has_network_error(video: NodeRef<html::Video>) -> bool {
+  video
+    .get_untracked()
+    .and_then(|video| video.error())
+    .is_some_and(|error| error.code() == MEDIA_ERR_NETWORK)
 }
 
 /// Runs a player key on the video; also for the lightbox, which sends them on while the focus is
