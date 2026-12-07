@@ -111,6 +111,7 @@ pub async fn scaled(
       end_worker(Slot::Unavailable);
       Err(ScaleError::Unavailable)
     },
+    // async-ok: a `Cell` of the worker handle, not a signal.
     Either::Right(_) if worker.has_answered.get() => {
       end_worker(Slot::NotStarted);
       Err(ScaleError::TimedOut)
@@ -171,6 +172,7 @@ impl PictureWorker {
         let Some((id, answer)) = answer_of(&event.data()) else {
           return;
         };
+        // async-ok: a `Cell` shared with the worker handle, not a signal.
         has_answered.set(true);
         let mut waiting = waiting.borrow_mut();
         if waiting.as_ref().is_some_and(|(waiting_id, _)| *waiting_id == id)
@@ -188,6 +190,7 @@ impl PictureWorker {
       let has_failed = Rc::clone(&has_failed);
       move |_event: web_sys::Event| {
         tracing::debug!("the picture worker failed");
+        // async-ok: a `Cell` shared with the worker handle, not a signal.
         has_failed.set(true);
         waiting.borrow_mut().take();
       }

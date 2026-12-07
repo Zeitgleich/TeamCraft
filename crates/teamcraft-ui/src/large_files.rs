@@ -137,6 +137,7 @@ pub async fn source_of(file: &LargeFile) -> Result<FileSource, String> {
     LargeFile::InShell(file) => {
       // One copy at a time, like the chunks below: 22 dropped photos copied at once held the
       // machine's cores and with them the window (#2659).
+      // async-ok: a thread-local mutex of this module, not a signal.
       let turn = STAGE_TURN.with(Rc::clone);
       let _turn = turn.lock().await;
       let args = serde_json::json!({ "id": file.id, "stage_id": stage_id() });

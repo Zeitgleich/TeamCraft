@@ -15,7 +15,8 @@ without any test noticing. Two rules keep that from coming back:
 
 The call sites are read textually: the keys come from the `json!` block or the `Reflect::set`
 calls in the same function above the call. A call whose arguments can't be found there (built by
-a helper) is only checked for its command name.
+a helper) is only checked for its command name, and so is a call of a command that reads its own
+body (a `Request` parameter: `core_action` takes JSON text in a raw body or a JSON argument, #2659).
 """
 import argparse
 import pathlib
@@ -27,6 +28,8 @@ import sys
 INJECTED = re.compile(
     r"^(?:tauri::)?(?:State|AppHandle|Window|WebviewWindow|Webview|Request|ipc::Request)\b"
 )
+# The request itself: a command that takes it reads its arguments from the body.
+REQUEST = re.compile(r"^(?:tauri::)?(?:ipc::)?Request\b")
 COMMAND_ATTRIBUTE = re.compile(
     r"#\[tauri::command(?:\(([^)]*)\))?\]\s*(?:(?:#\[[^\]]*\]|//[^\n]*\n)\s*)*"
     r"(?:pub(?:\([a-z]+\))?\s+)?(?:async\s+)?fn\s+(\w+)\s*\("
@@ -40,11 +43,12 @@ SNAKE_CASE = re.compile(r'rename_all\s*=\s*"snake_case"')
 
 
 class Command:
-    def __init__(self, name, params, is_snake_case, location):
+    def __init__(self, name, params, is_snake_case, location, reads_body=False):
         self.name = name
         self.params = params  # name -> is_optional
         self.is_snake_case = is_snake_case
         self.location = location
+        self.reads_body = reads_body
 
 
 def main(argv=None):
@@ -85,14 +89,22 @@ def parse_commands(source, location):
         signature = re.sub(r"^[ \t]*//.*$", "", balanced(source, match.end() - 1), flags=re.M)
         params = split_top_level(signature)
         parsed = {}
+        reads_body = False
         for param in params:
             name, _, type_ = param.partition(":")
             type_ = type_.strip()
+            reads_body = reads_body or bool(REQUEST.match(type_))
             if not type_ or INJECTED.match(type_):
                 continue
             parsed[name.strip().removeprefix("mut ")] = type_.startswith("Option<")
         commands.append(
-            Command(match.group(2), parsed, bool(SNAKE_CASE.search(match.group(1) or "")), f"{location}:{line}")
+            Command(
+                match.group(2),
+                parsed,
+                bool(SNAKE_CASE.search(match.group(1) or "")),
+                f"{location}:{line}",
+                reads_body,
+            )
         )
     return commands
 
@@ -110,7 +122,7 @@ def check_calls(source, location, commands, web_only):
             problems.append(f"{where}: `{name}` is not a #[tauri::command] of the desktop app")
             continue
         keys = argument_keys(source, match)
-        if keys is None:
+        if keys is None or command.reads_body:
             continue
         for key in sorted(keys - command.params.keys()):
             problems.append(f"{where}: `{name}` has no argument `{key}` (takes {sorted(command.params)})")

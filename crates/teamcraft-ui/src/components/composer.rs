@@ -1569,6 +1569,7 @@ pub fn Composer(
           || displayable_type(&media_type).is_some_and(|shown| shown.starts_with("image/"));
         let is_large = size > large_files::READ_WHOLE_MAX_BYTES;
         let is_read = !is_large || (wants_thumbnail && size <= MAX_THUMBNAIL_READ_BYTES);
+        // async-ok: a thread-local mutex of this module, not a signal.
         let turn = READ_TURN.with(Rc::clone);
         let _turn = turn.lock().await;
         // Sent or removed while it waited: it goes (or went) as the file it is.
