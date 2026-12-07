@@ -1958,7 +1958,10 @@ fn watch_focus() {
 /// Another tab asks for the app. A running call refuses it unless the user there agreed to end it.
 fn on_takeover_request(ends_call: bool) -> Option<Blocker> {
   match answer_takeover(crate::web_calls::is_in_call(), ends_call) {
-    TakeoverAnswer::Refuse(blocker) => Some(blocker),
+    TakeoverAnswer::Refuse(blocker) => {
+      tracing::info!(?blocker, "another tab asked for the app; refused");
+      Some(blocker)
+    },
     TakeoverAnswer::HandOver { .. } => {
       wasm_bindgen_futures::spawn_local(hand_over());
       None

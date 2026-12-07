@@ -7478,7 +7478,8 @@ tab asks the owner to sign its DAVE key was weighed and left out:
 Calls move with the app instead, without a reload. The tab that takes the app over mounts it afresh
 and loads the call module, which prepares and signs with that tab's core. The tab that hands it
 away stops the module before its core stops: a running call ends (the takeover waits for the user
-to agree to that), a ringtone stops, and the module drops the page's callbacks and its device and
+to agree to that; a call the user already hung up doesn't count, though the module takes a moment
+to end it), a ringtone stops, and the module drops the page's callbacks and its device and
 permission listeners. Its keys go with the call: the fresh DAVE key pair, the prepared bindings and
 the verified roster are per call and per page, and a later call in either tab prepares anew.
 
@@ -9142,10 +9143,11 @@ So exactly one core owns a device's store at a time:
   shows the app (#744). Other tabs of the same account are inactive: they show "TeamCraft is
   already open in another tab" with "Use here", and their few `core_*` calls (the session check)
   go over the `BroadcastChannel` of the same name to the owner. "Use here" asks the owner over that
-  channel to hand over and waits for the lock. The owner refuses while it is in a call (the user can
-  then end the call and ask again); otherwise it has the composers store their drafts, waits for
-  IndexedDB to hold everything written (the outbox included, at most 5 s), stops its core, which
-  releases the lock, and shows "TeamCraft was opened in another tab". Calls move with the app
+  channel to hand over and waits for the lock. The owner refuses while the user is in a call (the
+  user can then end the call and ask again), but not for a call the user just hung up and the call
+  module is still ending; otherwise it has the composers store their drafts, waits for IndexedDB to
+  hold everything written (the outbox included, at most 5 s), stops its core, which releases the
+  lock, and shows "TeamCraft was opened in another tab". Calls move with the app
   (§8, "Calls and browser tabs"): the new active tab offers them at once. Every inactive tab waits for
   the lock, so when the active tab closes, crashes or is discarded one of them takes over by
   itself: the tab that gets the lock holds a roll call on the channel (150 ms; only live tabs

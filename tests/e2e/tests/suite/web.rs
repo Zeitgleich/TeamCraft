@@ -10,7 +10,7 @@ use chromiumoxide::page::Page;
 use teamcraft_core::api::HttpServerApi;
 use teamcraft_core::client::{LinkAnnouncement, NewDeviceLink};
 use teamcraft_core::{CoreError, LinkOffer};
-use teamcraft_e2e::browser::{BrowserSession, WebPortLease, lease_web_port, web_dir};
+use teamcraft_e2e::browser::{BrowserSession, ConsoleReport, WebPortLease, lease_web_port, web_dir};
 use teamcraft_e2e::peer::PASSPHRASE;
 use teamcraft_e2e::scenario::{channel_with, space_with};
 use teamcraft_e2e::{Peer, Stack, StackBuilder};
@@ -360,6 +360,7 @@ async fn a_second_tab_takes_over_and_the_first_takes_it_back() {
   let Some(mut rig) = Rig::start().await else { return };
   let channel = rig.channel;
   let first = rig.browser.page.clone();
+  let _first_console = ConsoleReport::attach(&first, "the first tab").await;
   rig
     .browser
     .screenshot_on_failure("web-two-tabs-first", |page| async move {
@@ -380,6 +381,7 @@ async fn a_second_tab_takes_over_and_the_first_takes_it_back() {
     .browser
     .new_page(&format!("{WEB_ORIGIN}/?backend=server"))
     .await;
+  let _second_console = ConsoleReport::attach(&second, "the second tab").await;
   wait_for_text(&second, "TeamCraft is already open in another tab").await;
   click_text(&second, "Use here").await;
   wait_for_text(&first, "TeamCraft was opened in another tab").await;

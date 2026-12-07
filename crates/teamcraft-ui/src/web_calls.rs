@@ -45,6 +45,8 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, future_to_promise, spawn_local};
 use web_sys::Element;
 
+use crate::tab_handover::CallPresence;
+
 /// Gateway call events kept while the module loads; older ones go first (later ones repeat the state).
 const MAX_PENDING_SIGNALS: usize = 64;
 /// The call module loads this long after sign-in, out of the way of the first screen.
@@ -73,8 +75,8 @@ pub struct WebCallHost {
   pending_signals: RefCell<Vec<String>>,
   /// The ringtone's volume while a call rings here.
   ringing: Cell<Option<u8>>,
-  /// Whether the last snapshot had a call this device is in.
-  was_in_call: Cell<bool>,
+  /// Whether this device is in a call, from the module's snapshots and the user's hang-up.
+  presence: Cell<CallPresence>,
   /// The call being joined or running: who may be in it, and the key that signs for this device.
   maybe_call: RefCell<Option<PreparedKeys>>,
 }
@@ -168,9 +170,11 @@ pub fn browser_support() -> Result<(), CallsUnavailableReason> {
   Ok(())
 }
 
-/// Whether this page is in a call. Another tab's takeover waits for it (#744).
+/// Whether this page is in a call. Another tab's takeover waits for it (#744), unless the user
+/// already hung up: the module needs a moment to end the call, and refusing meanwhile told people
+/// who just left that a call was running (#2649).
 pub fn is_in_call() -> bool {
-  current().is_some_and(|host| host.was_in_call.get())
+  current().is_some_and(|host| host.presence.get().is_in_call())
 }
 
 /// Stops the call module before another tab takes the app over (#744, #440): leaves the call this
@@ -359,7 +363,7 @@ impl WebCallHost {
       maybe_module: RefCell::new(None),
       pending_signals: RefCell::new(Vec::new()),
       ringing: Cell::new(None),
-      was_in_call: Cell::new(false),
+      presence: Cell::new(CallPresence::default()),
       maybe_call: RefCell::new(None),
     });
     HOST.with(|slot| *slot.borrow_mut() = Rc::downgrade(&host));
@@ -381,9 +385,32 @@ impl WebCallHost {
     *self.maybe_on_change.borrow_mut() = Some(on_change);
   }
 
+  /// The user asked for `action`, which waits for the actions queued before it (a join that still
+  /// opens the camera). A hang-up counts from here: a takeover that arrives while it waits finds
+  /// no call to ask about (#2649).
+  pub(crate) fn note_requested(&self, action: &CallAction) {
+    let presence = self.presence.get();
+    match action {
+      CallAction::Leave => self.presence.set(presence.after_leave_requested()),
+      CallAction::Join { .. } => self.presence.set(presence.after_join_requested()),
+      _ => {},
+    }
+  }
+
   /// Carries out one of the user's call actions; a failure comes back as `ActionFailure` wire text,
   /// and so does a part of it that failed without undoing it (the answer).
   pub async fn act(self: &Rc<Self>, action: CallAction) -> Result<CallActionAnswer, String> {
+    let is_leave = matches!(action, CallAction::Leave);
+    let result = self.call_module(action).await;
+    if is_leave {
+      // Left, or not: the next snapshot says whether the call is still there.
+      // async-ok: a Cell the call host owns, not a signal.
+      self.presence.set(self.presence.get().after_leave_done());
+    }
+    result
+  }
+
+  async fn call_module(self: &Rc<Self>, action: CallAction) -> Result<CallActionAnswer, String> {
     let module = self.module().await?;
     let json = serde_json::to_string(&action).map_err(|error| error.to_string())?;
     // A join that failed is reported by the call module with the call's state ("Call problems").
@@ -486,8 +513,11 @@ impl WebCallHost {
   fn on_snapshot(&self, json: &str) {
     match serde_json::from_str::<CallSnapshot>(json) {
       Ok(snapshot) => {
-        let is_in_call = snapshot.maybe_active.is_some();
-        if self.was_in_call.replace(is_in_call) && !is_in_call {
+        let has_call = snapshot.maybe_active.is_some();
+        let before = self
+          .presence
+          .replace(self.presence.get().after_snapshot(has_call));
+        if before.has_call() && !has_call {
           // The call ended: its keys go, and the worker signs for it no more. (A join in progress
           // has no active call yet.)
           self.maybe_call.borrow_mut().take();

@@ -13,7 +13,7 @@ use chromiumoxide::cdp::browser_protocol::emulation::{
 };
 use chromiumoxide::page::{Page, ScreenshotParams};
 use futures_util::StreamExt;
-use teamcraft_e2e::browser::artifact_dir;
+use teamcraft_e2e::browser::{ConsoleReport, artifact_dir};
 use teamcraft_e2e::call::{SfuIdentity, join_call};
 use teamcraft_e2e::netem::{Condition, PortConditions};
 use teamcraft_media::call_engine::CallEngineEvent;
@@ -22,7 +22,7 @@ use teamcraft_media::call_resilience::CallTransport;
 use teamcraft_proto::{MediaStreamId, VideoTrackKind};
 
 use crate::web::{
-  Rig, WEB_ORIGIN, click_text, sign_in_again, sign_in_as_alice, wait_for_element, wait_for_text,
+  Rig, WEB_ORIGIN, body_text, click_text, sign_in_again, sign_in_as_alice, wait_for_element, wait_for_text,
   wait_for_text_gone,
 };
 
@@ -547,6 +547,7 @@ async fn calls_move_with_the_active_tab() {
   };
   let certificate_hash = rig.stack.maybe_sfu.as_ref().unwrap().certificate_hash;
   let first = rig.browser.page.clone();
+  let _first_console = ConsoleReport::attach(&first, "the first tab").await;
   sign_in_and_join_the_channel(&mut rig, &first).await;
   // The call module started in the first tab (it loads a moment after the app).
   wait_until_true(&first, "navigator.mediaDevices.ondevicechange !== null").await;
@@ -555,6 +556,7 @@ async fn calls_move_with_the_active_tab() {
     .browser
     .new_page(&format!("{WEB_ORIGIN}/?backend=server"))
     .await;
+  let _second_console = ConsoleReport::attach(&second, "the second tab").await;
   wait_for_text(&second, "TeamCraft is already open in another tab").await;
   click_text(&second, "Use here").await;
   wait_for_text(&first, "TeamCraft was opened in another tab").await;
@@ -566,10 +568,28 @@ async fn calls_move_with_the_active_tab() {
 
   first.bring_to_front().await.unwrap();
   click_text(&first, "Use here").await;
-  wait_for_text(&second, "TeamCraft was opened in another tab").await;
+  wait_for_the_other_tab_to_step_down(&first, &second).await;
   wait_for_text(&first, "browser-channel").await;
   call_and_leave(&mut rig, &first, certificate_hash).await;
   rig.finish().await;
+}
+
+/// Waits until `second` shows that it handed the app to `first`; when it does not, the failure
+/// says what both tabs show (the first tab says why, e.g. that a call blocks the takeover).
+async fn wait_for_the_other_tab_to_step_down(first: &Page, second: &Page) {
+  let deadline = Instant::now() + Duration::from_secs(30);
+  while !body_text(second)
+    .await
+    .contains("TeamCraft was opened in another tab")
+  {
+    assert!(
+      Instant::now() < deadline,
+      "the second tab never stepped down.\nthe first tab shows:\n{}\nthe second tab shows:\n{}",
+      body_text(first).await,
+      body_text(second).await
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+  }
 }
 
 /// The browser in `page` starts a video call in the test channel, Carol joins it natively until

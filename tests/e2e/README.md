@@ -172,6 +172,7 @@ cargo test -p teamcraft-e2e --features browser --test suite -- --include-ignored
 | `CHROME`                 | Chrome or Chromium executable (default: first of `google-chrome`, `chromium`, ... on PATH) |
 | `FIREFOX`                | Firefox executable (default: `firefox` on PATH, or the macOS app)                          |
 | `E2E_CONSOLE`            | Browser tests print the page's console as it happens (`web_calls.rs`)                      |
+| `E2E_CPU_THROTTLE`       | Slows every browser page's main thread by this factor (e.g. `4`), like a loaded CI runner  |
 | `RUST_MIN_STACK`         | Stack of a test thread: 16 MiB in `scripts/e2e.sh`, set it for a plain `cargo test`        |
 | `E2E_DESKTOP_BIN`        | The desktop app's binary for `desktop_perf.rs` (without it the test skips)                 |
 | `E2E_DESKTOP_PREVIOUS_BIN` | An earlier build of the app for `desktop_downloads.rs`'s first run, so its watched start follows an update |

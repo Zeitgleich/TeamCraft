@@ -111,6 +111,17 @@ pub enum TakeoverAnswer {
   Refuse(Blocker),
 }
 
+/// Whether this tab is in a call a takeover has to ask about, as the call module reports it and
+/// the user's hang-up moves it (web_calls.rs). A call the user already hung up doesn't count, even
+/// while the module still ends it, or while the hang-up waits in the queue behind the join (#2649).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CallPresence {
+  /// The module's last snapshot had a call this device is in.
+  has_call: bool,
+  /// The user asked to leave, and the module hasn't finished leaving.
+  is_leaving: bool,
+}
+
 /// What a starting tab does when another tab holds the store.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OnTaken {
@@ -164,6 +175,46 @@ impl Takeover {
   /// Whether the next "Use here" ends the call the active tab is in: the user saw the warning.
   pub fn ends_call(self) -> bool {
     self == Self::Blocked(Blocker::Call)
+  }
+}
+
+impl CallPresence {
+  /// The call module's next snapshot: `has_call` when it has a call this device is in.
+  pub fn after_snapshot(self, has_call: bool) -> Self {
+    Self { has_call, ..self }
+  }
+
+  /// The user hung up: the leave is queued or running. Whatever the module reports meanwhile
+  /// (a join that still completes, a call that is ending) is the call being left.
+  pub fn after_leave_requested(self) -> Self {
+    Self {
+      is_leaving: true,
+      ..self
+    }
+  }
+
+  /// The module finished the leave (or it failed: then the call is still there, and the next
+  /// snapshot says so).
+  pub fn after_leave_done(self) -> Self {
+    Self {
+      is_leaving: false,
+      ..self
+    }
+  }
+
+  /// The user asked to join a call: what they left earlier doesn't count for this one.
+  pub fn after_join_requested(self) -> Self {
+    self.after_leave_done()
+  }
+
+  /// Whether the module still has a call, which ends with a snapshot that has none.
+  pub fn has_call(self) -> bool {
+    self.has_call
+  }
+
+  /// Whether a takeover has to ask the user first.
+  pub fn is_in_call(self) -> bool {
+    self.has_call && !self.is_leaving
   }
 }
 
@@ -323,6 +374,90 @@ mod tests {
           TakeoverAnswer::HandOver { ends_call: false }
         );
       }
+    }
+  }
+
+  mod call_presence {
+    use super::*;
+
+    #[test]
+    fn a_call_the_user_is_in_blocks_a_takeover() {
+      let in_call = CallPresence::default().after_snapshot(true);
+      assert!(in_call.is_in_call());
+      assert_eq!(
+        answer_takeover(in_call.is_in_call(), false),
+        TakeoverAnswer::Refuse(Blocker::Call)
+      );
+    }
+
+    #[test]
+    fn no_call_blocks_nothing() {
+      assert!(!CallPresence::default().is_in_call());
+      assert!(!CallPresence::default().has_call());
+    }
+
+    #[test]
+    fn a_call_the_user_hung_up_does_not_block_a_takeover_while_it_ends() {
+      let leaving = CallPresence::default()
+        .after_snapshot(true)
+        .after_leave_requested();
+      assert!(!leaving.is_in_call());
+      assert!(leaving.has_call(), "the module still ends it");
+      assert_eq!(
+        answer_takeover(leaving.is_in_call(), false),
+        TakeoverAnswer::HandOver { ends_call: false }
+      );
+    }
+
+    #[test]
+    fn a_hang_up_that_waits_behind_the_join_counts_when_the_call_appears() {
+      // The queue runs the leave after the join action, which still opens the camera: the call
+      // shows up in a snapshot after the user hung up.
+      let queued = CallPresence::default().after_leave_requested();
+      let joined = queued.after_snapshot(true);
+      assert!(joined.has_call());
+      assert!(!joined.is_in_call());
+    }
+
+    #[test]
+    fn snapshots_during_the_hang_up_keep_the_call_left() {
+      let leaving = CallPresence::default()
+        .after_snapshot(true)
+        .after_leave_requested();
+      assert!(!leaving.after_snapshot(true).after_snapshot(true).is_in_call());
+    }
+
+    #[test]
+    fn the_call_ends_with_a_snapshot_that_has_none() {
+      let ended = CallPresence::default()
+        .after_snapshot(true)
+        .after_leave_requested()
+        .after_snapshot(false);
+      assert!(!ended.has_call());
+      assert!(!ended.is_in_call());
+    }
+
+    #[test]
+    fn a_leave_that_failed_leaves_the_call_blocking_again() {
+      let failed = CallPresence::default()
+        .after_snapshot(true)
+        .after_leave_requested()
+        .after_leave_done();
+      assert!(failed.is_in_call());
+    }
+
+    #[test]
+    fn a_new_call_after_a_hang_up_blocks_again() {
+      let leaving = CallPresence::default()
+        .after_snapshot(true)
+        .after_leave_requested();
+      let joining = leaving.after_join_requested();
+      assert!(joining.is_in_call(), "the old call still shows until it ended");
+      let rejoined = leaving
+        .after_snapshot(false)
+        .after_join_requested()
+        .after_snapshot(true);
+      assert!(rejoined.is_in_call());
     }
   }
 
