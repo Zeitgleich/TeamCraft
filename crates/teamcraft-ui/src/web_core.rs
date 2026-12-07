@@ -1598,7 +1598,12 @@ async fn start_worker(user: UserId, lock: OwnerLock) -> Result<(), (OwnerLock, S
   };
   let events_tokens = tokens.clone();
   let on_event = move |event| on_worker_event(user, &events_tokens, event);
-  let link = match WorkerLink::start(start, on_event).await {
+  // The link's code is in `tabs`: it loads first.
+  let starting = match crate::areas::start_core_worker(start, Box::new(on_event)).await {
+    Ok(starting) => starting,
+    Err(error) => return Err((lock, StartFailure::Failed(error.to_string()))),
+  };
+  let link = match starting.await {
     Ok(link) => link,
     Err(failure) => return Err((lock, failure)),
   };

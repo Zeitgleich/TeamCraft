@@ -22,6 +22,10 @@ pub fn install() {
     console_error_panic_hook::hook(info);
     #[cfg(target_arch = "wasm32")]
     crate::crash_reports::capture_panic(info);
+    // Nothing of the page ends its core's worker any more, not even when the reload link puts the
+    // page into the back/forward cache (#2407).
+    #[cfg(target_arch = "wasm32")]
+    crate::core_worker::end_after_panic();
     show(info);
   }));
 }

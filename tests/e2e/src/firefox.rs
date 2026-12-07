@@ -52,7 +52,7 @@ const PREFERENCES: &[(&str, &str)] = &[
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
-/// A headless Firefox with one tab, killed on drop.
+/// A headless Firefox, killed on drop: one tab, more with [`FirefoxSession::open_tab`].
 pub struct FirefoxSession {
   child: Child,
   socket: Socket,
@@ -141,6 +141,27 @@ impl FirefoxSession {
   /// Everything the page logged so far (`console.*` and uncaught errors), oldest first.
   pub fn console(&self) -> Arc<Mutex<Vec<String>>> {
     Arc::clone(&self.console)
+  }
+
+  /// The tab the commands drive now.
+  pub fn tab(&self) -> String {
+    self.context.clone()
+  }
+
+  /// Opens a new tab at `url` and drives it from now on; answers its id ([`Self::use_tab`]).
+  pub async fn open_tab(&mut self, url: &str) -> String {
+    let created = self
+      .call("browsingContext.create", json!({ "type": "tab" }))
+      .await
+      .unwrap_or_else(|error| panic!("opening a tab: {error:#}"));
+    self.context = created["context"].as_str().expect("the new tab's id").to_owned();
+    self.goto(url).await;
+    self.context.clone()
+  }
+
+  /// Drives the tab `tab` (from [`Self::tab`] or [`Self::open_tab`]) from now on.
+  pub fn use_tab(&mut self, tab: &str) {
+    tab.clone_into(&mut self.context);
   }
 
   /// Opens `url` and waits for its load event.

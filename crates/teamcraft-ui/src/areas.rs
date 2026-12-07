@@ -773,6 +773,23 @@ pub(crate) fn serve_worker_page_command(
   )))
 }
 
+/// Starts this page's core in its worker (#2363): only a member's page runs one, so the link's start,
+/// what it hears from the worker and what it does on the page lifecycle (#2407) are in `tabs`, not
+/// in a guest's download.
+#[cfg(target_arch = "wasm32")]
+#[wasm_split(tabs, wasm_split_path = ::leptos::wasm_split, fallible)]
+pub(crate) fn start_core_worker(
+  start: crate::core_worker::WorkerStart,
+  on_event: Box<dyn Fn(crate::core_worker::WorkerEvent)>,
+) -> Result<WorkerStartRun, SplitLoaderError> {
+  Ok(Box::pin(crate::core_worker::WorkerLink::start(start, on_event)))
+}
+
+/// A started worker's link, or why it didn't start.
+#[cfg(target_arch = "wasm32")]
+pub(crate) type WorkerStartRun =
+  Pin<Box<dyn Future<Output = Result<Rc<crate::core_worker::WorkerLink>, crate::core_worker::StartFailure>>>>;
+
 /// A follower tab's chat action, as JSON for the tab that runs the core (or this tab's core worker).
 #[cfg(target_arch = "wasm32")]
 #[wasm_split(tabs, wasm_split_path = ::leptos::wasm_split, fallible)]
