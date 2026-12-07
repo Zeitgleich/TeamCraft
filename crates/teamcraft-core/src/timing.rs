@@ -74,7 +74,8 @@ impl Mark {
   }
 
   /// A group of writes waits while the overdue purge of the write-ahead log holds writes back
-  /// (`log_purger`): seconds at worst, and invisible in the reports before (issue #2225).
+  /// (`log_purger`): seconds at worst, and invisible in the reports before (issue #2225). Or
+  /// while the purge truncates the log, as long as its syncs take (issue #2651).
   #[cfg(any(
     all(
       any(feature = "sqlcipher", feature = "sealed-sqlite"),

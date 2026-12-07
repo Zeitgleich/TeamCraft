@@ -1,6 +1,7 @@
 //! What the SQLite stores share: groups of writes as one transaction
 //! ([`super::LocalStore::begin_writes`]), numbered layout migrations, and error mapping.
 
+use std::sync::Arc;
 use std::time::Duration;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
@@ -12,6 +13,7 @@ use rusqlite::{Connection, ErrorCode};
 #[cfg(all(feature = "web-sqlite", target_arch = "wasm32"))]
 use teamcraft_web_sqlite::rusqlite;
 
+use super::log_purger::{LogPurge, WriteTurn};
 use super::{GroupSite, StoreError, WriteTally};
 
 /// A group of writes open this long is logged (issue #1681): every read thread's action and every
@@ -36,17 +38,27 @@ pub(crate) struct WriteGroup {
   maybe_data_version: Option<i64>,
   /// When the outermost group began, once it holds the write lock.
   maybe_began: Option<Instant>,
+  /// The writing connection's log purge, whose truncation the groups take turns with: it holds
+  /// SQLite's write lock for as long as its syncs take, which SQLite's busy timeout doesn't cover
+  /// (issue #2651).
+  maybe_purge: Option<Arc<LogPurge>>,
+  /// The open group's turn, from before its `BEGIN IMMEDIATE` until it ends.
+  maybe_turn: Option<WriteTurn>,
 }
 
 impl WriteGroup {
   pub(crate) fn begin(&mut self, connection: &Connection) -> Result<(), StoreError> {
     if self.depth == 0 {
-      // IMMEDIATE takes the write lock now, so the commit can't fail on a reader upgrading late.
       let asked = Instant::now();
+      // First the turn: a truncation of the log that holds SQLite's write lock is waited for here,
+      // as long as it takes. Dropped again if the group can't begin.
+      let maybe_turn = self.maybe_purge.as_ref().map(LogPurge::write_turn);
+      // IMMEDIATE takes the write lock now, so the commit can't fail on a reader upgrading late.
       connection
         .execute_batch("BEGIN IMMEDIATE")
         .map_err(sqlite_error)?;
       Self::note_begin_wait(asked.elapsed());
+      self.maybe_turn = maybe_turn;
       self.has_failed = false;
       self.maybe_began = Some(Instant::now());
     }
@@ -67,6 +79,7 @@ impl WriteGroup {
     self.depth = 0;
     let maybe_writing = self.maybe_began.take().map(|began| (began, began.elapsed()));
     let ended = Self::commit_or_roll_back(self.has_failed, connection);
+    self.maybe_turn = None;
     if ended.is_err() {
       self.tally.lost = self.tally.lost.saturating_add(1);
     }
@@ -74,6 +87,12 @@ impl WriteGroup {
       Self::note_length(began.elapsed(), writing);
     }
     ended
+  }
+
+  /// The groups of the writing connection take turns with the truncations of `purge`, its log
+  /// purge ([`LogPurge::write_turn`]).
+  pub(crate) fn take_turns_with(&mut self, purge: Arc<LogPurge>) {
+    self.maybe_purge = Some(purge);
   }
 
   /// Starts counting other connections' commits from what `connection` sees now; called when the
@@ -142,8 +161,8 @@ impl WriteGroup {
     }
   }
 
-  /// Logs a group that waited long for SQLite's write lock (issue #2530): another connection held
-  /// it, the log purge's truncation, or another process. It counts in no group's length.
+  /// Logs a group that waited long to begin (issue #2530): for the log purge's truncation (its
+  /// turn), or for SQLite's write lock another process held. It counts in no group's length.
   fn note_begin_wait(waited: Duration) {
     if waited < LONG_GROUP {
       return;
