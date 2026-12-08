@@ -576,6 +576,44 @@ async fn calls_move_with_the_active_tab() {
 
 /// Waits until `second` shows that it handed the app to `first`; when it does not, the failure
 /// says what both tabs show (the first tab says why, e.g. that a call blocks the takeover).
+/// #2688: in a call where every camera is off, "Stats for nerds" shows this device's connection on
+/// its own tile; before, the overlays sat only on video and the toggle did nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stats_for_nerds_show_the_connection_in_a_call_without_video() {
+  let Some(mut rig) = start_rig().await else {
+    return;
+  };
+  let channel = rig.channel;
+  let certificate_hash = rig.stack.maybe_sfu.as_ref().unwrap().certificate_hash;
+  let page = rig.browser.page.clone();
+  sign_in_and_join_the_channel(&mut rig, &page).await;
+  crate::web::click_text(&page, "browser-channel").await;
+  click_selector(&page, "button[aria-label='Start audio call']").await;
+  wait_for_element(&page, ".prejoin").await;
+  click_selector(&page, ".prejoin-actions .btn-primary").await;
+  wait_for_element(&page, ".call-screen").await;
+  let carol_call = join_call(&mut rig.carol, channel, certificate_hash, 550.0).await;
+  wait_until_true(&page, "document.querySelectorAll('.stage .tile').length === 2").await;
+  assert!(!has_element(&page, ".video-stats").await);
+
+  click_selector(&page, "button[aria-label='Stats for nerds']").await;
+  wait_until_true(
+    &page,
+    "[...document.querySelectorAll('.video-stats-title')].some(t => t.textContent === 'Your connection') \
+     && !!document.querySelector('.video-stats-rows')",
+  )
+  .await;
+  let text = body_text(&page).await;
+  assert!(text.contains("Uplink estimate"), "{text}");
+  for scheme in ["light", "dark"] {
+    screenshot(&page, scheme, &format!("stats-connection-{scheme}")).await;
+  }
+  click_selector(&page, "button[aria-label='Stats for nerds']").await;
+  wait_until_true(&page, "!document.querySelector('.video-stats')").await;
+  carol_call.leave().await.expect("leaving the call");
+  rig.finish().await;
+}
+
 async fn wait_for_the_other_tab_to_step_down(first: &Page, second: &Page) {
   let deadline = Instant::now() + Duration::from_secs(30);
   while !body_text(second)
