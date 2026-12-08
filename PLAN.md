@@ -259,8 +259,9 @@ Video effects pipeline (all on the device, before encoding):
 | Linux desktop | MediaPipe selfie segmentation model (Apache-2.0) via ONNX Runtime (`ort`) or `tract` | `wgpu` shader                                          |
 | Web           | Same model via WebGPU (fallback WebGL)                                               | WebGPU shader on `VideoFrame`s before WebCodecs encode |
 
-Shared parts (mask smoothing over time, edge feathering, blur kernel, background scaling) live in
-`teamcraft-media` as WGSL shaders, so all platforms look the same.
+Shared parts (motion-aware mask smoothing over time, the edge fitted to the picture with a guided
+filter, blur kernel, background scaling) live in `teamcraft-media` as WGSL shaders, so all
+platforms look the same.
 
 ## 9. Meetings
 

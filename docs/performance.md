@@ -155,6 +155,37 @@ encoding the three layers in parallel would bring the latency down. The software
 the fallback when no hardware encoder is usable. Segmentation plus blur and the software encoder
 together stay below the 33 ms frame budget on average.
 
+### The person's cutout (issue #2701)
+
+The segmenter's mask is 256x144; at 1080p one of its pixels covers 7.5x7.5 frame pixels. Since
+#2701 the compositor fits the mask's edge to the picture's luma (a fast guided filter on a
+quarter-size grid), smooths the mask over time only where the picture stands still, leaves the
+person out of the blurred background and lets the background's light wrap a little over the edge.
+Same passes in WGSL (desktop, WebGPU) and in the WebGL2 compositor.
+
+Measured with `crates/teamcraft-media/examples/effects_clip.rs` on a Radeon RX 7800 XT (Mesa
+RADV), before → after, photo background. The real clip (1080p USB camera, 15 s, a person turning
+and moving, kept local) has no ground truth; the synthetic scene (720p, a figure with hair strands
+in front of a textured wall, the segmenter imitated by a too-wide, soft, jittering 256x144 mask)
+has one (`dev/effects-clip`: `synthetic.py <dir>` writes the clip, its masks and the true outline;
+`effects_clip <dir>/clip.i420 1280 720 <dir>/<version> <dir>/masks.f32` composites it, once per
+version; `compare.py <dir> <version>...` measures against the truth):
+
+| Clip                             | Measure                                           | Before   | After    |
+|----------------------------------|---------------------------------------------------|----------|----------|
+| Synthetic, 720p                  | Alpha error near the true edge (mean)             | 0.086    | 0.028    |
+| Synthetic, 720p                  | Edge pixels wrong by more than half               | 6.3 %    | 0.86 %   |
+| Synthetic, 720p                  | Pixels whose alpha jumps > 0.1 between frames     | 1.15 %   | 0.53 %   |
+| Camera, 1080p, sitting still     | Pixels whose alpha jumps > 0.1 between frames     | 0.23 %   | 0.07 %   |
+| Camera, 1080p, moving            | Pixels whose alpha jumps > 0.1 between frames     | 1.48 %   | 1.17 %   |
+| Synthetic, 720p                  | Compositor per frame (GPU, with the read-back)    | 0.55 ms  | 1.10 ms  |
+| Camera, 1080p                    | Compositor per frame (GPU, with the read-back)    | 1.09 ms  | 1.31 ms  |
+
+The guided filter's two window passes grow with the square of `edge_radius_px` (12 px: a 7x7
+window on the grid); 20 and 28 px cost 0.3 and 0.7 ms more at 1080p and changed nothing visible.
+Segmentation stays the largest cost (6–8 ms on the CPU); a matting model for finer hair would cost
+several times that and is not part of this change.
+
 ### Cameras larger than the send size (issue #537)
 
 The desktop sender shrinks a camera's frames to the send size on the CPU before the effects and

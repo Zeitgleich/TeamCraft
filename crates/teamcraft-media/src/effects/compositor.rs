@@ -1,8 +1,9 @@
 //! Runs `compositor.wgsl`: uploads the frame and mask, dispatches the passes and reads the result
-//! back. Buffers are kept between frames (the mask history lives on the GPU) and rebuilt when the
-//! frame or mask size changes. The frame comes as I420 (the apps' cameras) or as RGBA (the
-//! browser's canvas picture, [`Compositor::apply_rgba`]); what comes back is I420 either way, so
-//! the browser's picture is converted on the GPU, in the passes that composite it (#1295).
+//! back. Buffers are kept between frames (the mask history and the last picture's luma live on the
+//! GPU) and rebuilt when the frame or mask size changes. The frame comes as I420 (the apps' cameras)
+//! or as RGBA (the browser's canvas picture, [`Compositor::apply_rgba`]); what comes back is I420
+//! either way, so the browser's picture is converted on the GPU, in the passes that composite it
+//! (#1295).
 
 use std::sync::Arc;
 
@@ -15,6 +16,11 @@ use crate::video::{VideoFrame, VideoResolution};
 const SHADER: &str = include_str!("compositor.wgsl");
 /// The blurred background is computed at this fraction of the frame size.
 const BACKGROUND_DOWNSCALE: u32 = 4;
+/// The guided filter fits the mask's edge to the picture on a grid of this fraction of the frame
+/// size; the composite applies it at the full size.
+const GUIDE_DOWNSCALE: u32 = 4;
+/// The guided filter's window radius, in guide pixels, at most: its cost grows with the square.
+const MAX_GUIDE_RADIUS: u32 = 8;
 const WORKGROUP: u32 = 8;
 
 /// The GPU side of the effects.
@@ -28,9 +34,11 @@ pub struct Compositor {
 }
 
 struct Pipelines {
+  guide_luma: wgpu::ComputePipeline,
   smooth_mask: wgpu::ComputePipeline,
-  feather_horizontal: wgpu::ComputePipeline,
-  feather_vertical: wgpu::ComputePipeline,
+  guide_mask: wgpu::ComputePipeline,
+  guide_coefficients: wgpu::ComputePipeline,
+  guide_average: wgpu::ComputePipeline,
   downsample: wgpu::ComputePipeline,
   blur_horizontal: wgpu::ComputePipeline,
   blur_vertical: wgpu::ComputePipeline,
@@ -48,6 +56,7 @@ struct Buffers {
   _masks: wgpu::Buffer,
   _small: wgpu::Buffer,
   _image: wgpu::Buffer,
+  _guide: wgpu::Buffer,
   maybe_image: Option<Arc<BackgroundImage>>,
   output: wgpu::Buffer,
   staging: wgpu::Buffer,
@@ -92,14 +101,22 @@ struct Params {
   small_height: u32,
   image_width: u32,
   image_height: u32,
+  guide_width: u32,
+  guide_height: u32,
   mode: u32,
   radius: u32,
-  feather_radius: u32,
+  guide_radius: u32,
   has_history: u32,
-  smoothing: f32,
+  epsilon: f32,
   edge_low: f32,
   edge_high: f32,
   input_format: u32,
+  still_weight: f32,
+  moving_weight: f32,
+  motion_low: f32,
+  motion_high: f32,
+  light_wrap: f32,
+  _padding: u32,
 }
 
 impl Compositor {
@@ -134,6 +151,7 @@ impl Compositor {
         entry(4, storage(false)),
         entry(5, storage(true)),
         entry(6, storage(false)),
+        entry(7, storage(false)),
       ],
     });
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -152,9 +170,11 @@ impl Compositor {
       })
     };
     let pipelines = Pipelines {
+      guide_luma: pipeline("guide_luma"),
       smooth_mask: pipeline("smooth_mask"),
-      feather_horizontal: pipeline("feather_horizontal"),
-      feather_vertical: pipeline("feather_vertical"),
+      guide_mask: pipeline("guide_mask"),
+      guide_coefficients: pipeline("guide_coefficients"),
+      guide_average: pipeline("guide_average"),
       downsample: pipeline("downsample"),
       blur_horizontal: pipeline("blur_horizontal"),
       blur_vertical: pipeline("blur_vertical"),
@@ -271,6 +291,8 @@ impl Compositor {
       None => (1, 1),
     };
     let (small_width, small_height) = small_size(key);
+    let (guide_width, guide_height) = guide_size(key);
+    let config = &self.config;
     let params = Params {
       width: key.width,
       height: key.height,
@@ -280,17 +302,25 @@ impl Compositor {
       small_height,
       image_width,
       image_height,
+      guide_width,
+      guide_height,
       mode,
       radius,
-      feather_radius: self.config.feather_radius,
+      guide_radius: guide_radius(config.edge_radius_px),
       has_history: u32::from(buffers.has_history),
-      smoothing: self.config.mask_smoothing,
-      edge_low: self.config.edge_low,
-      edge_high: self.config.edge_high,
+      epsilon: config.edge_epsilon,
+      edge_low: config.edge_low,
+      edge_high: config.edge_high,
       input_format: match input.format {
         InputFormat::I420 => 0,
         InputFormat::Rgba => 1,
       },
+      still_weight: config.still_weight,
+      moving_weight: config.moving_weight,
+      motion_low: config.motion_low,
+      motion_high: config.motion_high,
+      light_wrap: config.light_wrap,
+      _padding: 0,
     };
     // Without a background the mask isn't used: its history stays as it is.
     let has_mask = mode != 0;
@@ -316,15 +346,20 @@ impl Compositor {
         timestamp_writes: None,
       });
       pass.set_bind_group(0, &buffers.bind_group, &[]);
-      let mask_groups = (groups(key.mask_width), groups(key.mask_height));
-      let mask_pipelines = [
-        &self.pipelines.smooth_mask,
-        &self.pipelines.feather_horizontal,
-        &self.pipelines.feather_vertical,
-      ];
-      for pipeline in mask_pipelines.into_iter().filter(|_| has_mask) {
-        pass.set_pipeline(pipeline);
-        pass.dispatch_workgroups(mask_groups.0, mask_groups.1, 1);
+      if has_mask {
+        let mask_groups = (groups(key.mask_width), groups(key.mask_height));
+        let guide_groups = (groups(guide_width), groups(guide_height));
+        let mask_passes = [
+          (&self.pipelines.guide_luma, guide_groups),
+          (&self.pipelines.smooth_mask, mask_groups),
+          (&self.pipelines.guide_mask, guide_groups),
+          (&self.pipelines.guide_coefficients, guide_groups),
+          (&self.pipelines.guide_average, guide_groups),
+        ];
+        for (pipeline, (x, y)) in mask_passes {
+          pass.set_pipeline(pipeline);
+          pass.dispatch_workgroups(x, y, 1);
+        }
       }
       if mode == 1 {
         let small_groups = (groups(small_width), groups(small_height));
@@ -362,19 +397,11 @@ impl Compositor {
     if is_current {
       return;
     }
-    let has_history = self
-      .maybe_buffers
-      .as_ref()
-      .is_some_and(|buffers| buffers.key == key && buffers.has_history);
-    self.maybe_buffers = Some(self.create_buffers(key, image, has_history));
+    // New buffers start empty: the next frame starts the history afresh.
+    self.maybe_buffers = Some(self.create_buffers(key, image));
   }
 
-  fn create_buffers(
-    &self,
-    key: SizeKey,
-    maybe_image: Option<Arc<BackgroundImage>>,
-    has_history: bool,
-  ) -> Buffers {
+  fn create_buffers(&self, key: SizeKey, maybe_image: Option<Arc<BackgroundImage>>) -> Buffers {
     let device = &self.device;
     let frame_bytes = u64::from(key.width) * u64::from(key.height) * 3 / 2;
     let input_bytes = match key.format {
@@ -399,7 +426,13 @@ impl Compositor {
     );
     let frame = buffer("frame", input_bytes, storage);
     let mask_in = buffer("mask_in", mask_values * 4, storage);
-    let masks = buffer("masks", mask_values * 4 * 3, wgpu::BufferUsages::STORAGE);
+    let masks = buffer("masks", mask_values * 4, wgpu::BufferUsages::STORAGE);
+    let (guide_width, guide_height) = guide_size(key);
+    let guide = buffer(
+      "guide",
+      u64::from(guide_width) * u64::from(guide_height) * 16 * 3,
+      wgpu::BufferUsages::STORAGE,
+    );
     let small = buffer(
       "small",
       u64::from(small_width) * u64::from(small_height) * 16 * 2,
@@ -435,6 +468,7 @@ impl Compositor {
         binding(4, &small),
         binding(5, &image),
         binding(6, &output),
+        binding(7, &guide),
       ],
     });
     Buffers {
@@ -445,11 +479,12 @@ impl Compositor {
       _masks: masks,
       _small: small,
       _image: image,
+      _guide: guide,
       maybe_image,
       output,
       staging,
       bind_group,
-      has_history,
+      has_history: false,
     }
   }
 }
@@ -485,6 +520,18 @@ fn small_size(key: SizeKey) -> (u32, u32) {
   )
 }
 
+fn guide_size(key: SizeKey) -> (u32, u32) {
+  (
+    (key.width / GUIDE_DOWNSCALE).max(1),
+    (key.height / GUIDE_DOWNSCALE).max(1),
+  )
+}
+
+/// The guided filter's window radius on the guide grid for a radius in frame pixels.
+fn guide_radius(edge_radius_px: u32) -> u32 {
+  ((edge_radius_px + GUIDE_DOWNSCALE / 2) / GUIDE_DOWNSCALE).clamp(1, MAX_GUIDE_RADIUS)
+}
+
 fn groups(size: u32) -> u32 {
   size.div_ceil(WORKGROUP)
 }
@@ -515,4 +562,16 @@ fn binding(index: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
 
 fn gpu_error(error: impl std::fmt::Display) -> EffectsError {
   EffectsError::Gpu(error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn the_edge_radius_is_converted_to_guide_pixels_within_bounds() {
+    assert_eq!(guide_radius(12), 3);
+    assert_eq!(guide_radius(0), 1, "at least one");
+    assert_eq!(guide_radius(1_000), MAX_GUIDE_RADIUS);
+  }
 }

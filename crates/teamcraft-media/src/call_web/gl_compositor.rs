@@ -2,11 +2,15 @@
 //! WebGPU too slowly (Firefox: about 80 ms a frame) or have no WebGPU at all.
 //!
 //! The steps are those of the WebGPU compositor (`effects/compositor.wgsl`): the mask is smoothed
-//! over time, feathered and its edge sharpened; the background is blurred at a quarter of the size
-//! or replaced by a picture scaled to cover the frame; the person goes on top. Everything stays on
-//! the GPU: the camera's picture goes in as a texture straight from its `<video>`, and the result
-//! is drawn into a canvas that the encoders take as a `VideoFrame`, so no frame is read back. Only
-//! the small picture for the segmentation is (the model's input size, `readPixels`).
+//! over time where the picture stands still, its edge is fitted to the picture's luma with a fast
+//! guided filter on a quarter-size grid (#2701); the background is blurred at a quarter of the size
+//! (leaving the person out) or replaced by a picture scaled to cover the frame; the person goes on
+//! top, the background's light wrapping a little over the edge. The guided filter's values are half
+//! floats, which a WebGL2 target holds with `EXT_color_buffer_float` or
+//! `EXT_color_buffer_half_float`. Everything stays on the GPU: the camera's picture goes in as a
+//! texture straight from its `<video>`, and the result is drawn into a canvas that the encoders
+//! take as a `VideoFrame`, so no frame is read back. Only the small picture for the segmentation
+//! is (the model's input size, `readPixels`).
 //!
 //! The textures hold their rows top first, as the camera's picture comes; only the canvas' rows go
 //! bottom up, so the last pass turns the picture over.
@@ -28,6 +32,10 @@ use crate::effects::{
 
 /// The blurred background is computed at this fraction of the frame size (as with WebGPU).
 const BACKGROUND_DOWNSCALE: u32 = 4;
+/// The guided filter's grid, as a fraction of the frame size (as with WebGPU).
+const GUIDE_DOWNSCALE: u32 = 4;
+/// The guided filter's window radius in guide pixels, at most (as with WebGPU).
+const MAX_GUIDE_RADIUS: u32 = 8;
 
 /// A triangle that covers the whole target; `uv` is 0..1 across it.
 const VERTEX: &str = r"#version 300 es
@@ -46,29 +54,101 @@ in vec2 uv;
 out vec4 color;
 ";
 
-/// The new mask blended into the history (the first one taken as it is).
-const SMOOTH: &str = r"
-uniform sampler2D current;
-uniform sampler2D history;
-uniform float smoothing;
+/// The camera's luma on the guide grid (four bilinear samples average a 4x4 block), and how much it
+/// changed since the last picture.
+const GUIDE: &str = r"
+uniform sampler2D frame;
+uniform sampler2D previous;
 uniform int has_history;
 void main() {
-  ivec2 at = ivec2(gl_FragCoord.xy);
-  float now = clamp(texelFetch(current, at, 0).r, 0.0, 1.0);
-  float value = has_history == 1 ? mix(texelFetch(history, at, 0).r, now, smoothing) : now;
-  color = vec4(value, 0.0, 0.0, 1.0);
+  vec2 texel = 1.0 / vec2(textureSize(frame, 0));
+  vec3 rgb = 0.25 * (texture(frame, uv + texel * vec2(-1.0, -1.0)).rgb + texture(frame, uv + texel * vec2(1.0, -1.0)).rgb
+    + texture(frame, uv + texel * vec2(-1.0, 1.0)).rgb + texture(frame, uv + texel * vec2(1.0, 1.0)).rgb);
+  float luma = dot(rgb, vec3(0.299, 0.587, 0.114));
+  float motion = has_history == 1 ? abs(luma - texelFetch(previous, ivec2(gl_FragCoord.xy), 0).r) : 1.0;
+  color = vec4(luma, motion, 0.0, 1.0);
 }
 ";
 
-/// One direction of a Gaussian blur at the target's size (the mask's feather, the background);
-/// `sharpen` maps the result to the mask's edge.
+/// The new mask blended into the history (the first one taken as it is): slowly where the picture
+/// stands still, at once where it moves.
+const SMOOTH: &str = r"
+uniform sampler2D current;
+uniform sampler2D history;
+uniform sampler2D guide;
+uniform int has_history;
+uniform float still_weight;
+uniform float moving_weight;
+uniform float motion_low;
+uniform float motion_high;
+void main() {
+  ivec2 at = ivec2(gl_FragCoord.xy);
+  float now = clamp(texelFetch(current, at, 0).r, 0.0, 1.0);
+  if (has_history == 0) {
+    color = vec4(now, 0.0, 0.0, 1.0);
+    return;
+  }
+  ivec2 guide_size = textureSize(guide, 0);
+  ivec2 centre = ivec2((vec2(at) + 0.5) * vec2(guide_size) / vec2(textureSize(current, 0)));
+  float motion = 0.0;
+  for (int dy = -1; dy <= 1; dy++) {
+    for (int dx = -1; dx <= 1; dx++) {
+      motion = max(motion, texelFetch(guide, clamp(centre + ivec2(dx, dy), ivec2(0), guide_size - 1), 0).g);
+    }
+  }
+  float weight = mix(still_weight, moving_weight, smoothstep(motion_low, motion_high, motion));
+  color = vec4(mix(texelFetch(history, at, 0).r, now, weight), 0.0, 0.0, 1.0);
+}
+";
+
+/// The guided filter's linear model per guide pixel: over the window, the mask (sampled bilinearly)
+/// as `a * luma + b` by least squares.
+const COEFFICIENTS: &str = r"
+uniform sampler2D guide;
+uniform sampler2D mask;
+uniform int radius;
+uniform float epsilon;
+void main() {
+  ivec2 at = ivec2(gl_FragCoord.xy);
+  ivec2 size = textureSize(guide, 0);
+  vec4 sums = vec4(0.0);
+  for (int dy = -radius; dy <= radius; dy++) {
+    for (int dx = -radius; dx <= radius; dx++) {
+      ivec2 point = clamp(at + ivec2(dx, dy), ivec2(0), size - 1);
+      float luma = texelFetch(guide, point, 0).r;
+      float person = texture(mask, (vec2(point) + 0.5) / vec2(size)).r;
+      sums += vec4(luma, person, luma * person, luma * luma);
+    }
+  }
+  vec4 means = sums / float((2 * radius + 1) * (2 * radius + 1));
+  float variance = max(means.w - means.x * means.x, 0.0);
+  float a = (means.z - means.x * means.y) / (variance + epsilon);
+  color = vec4(a, means.y - a * means.x, 0.0, 1.0);
+}
+";
+
+/// The models averaged over the window.
+const AVERAGE: &str = r"
+uniform sampler2D source;
+uniform int radius;
+void main() {
+  ivec2 at = ivec2(gl_FragCoord.xy);
+  ivec2 size = textureSize(source, 0);
+  vec4 sum = vec4(0.0);
+  for (int dy = -radius; dy <= radius; dy++) {
+    for (int dx = -radius; dx <= radius; dx++) {
+      sum += texelFetch(source, clamp(at + ivec2(dx, dy), ivec2(0), size - 1), 0);
+    }
+  }
+  color = sum / float((2 * radius + 1) * (2 * radius + 1));
+}
+";
+
+/// One direction of a Gaussian blur at the target's size (the background).
 const BLUR: &str = r"
 uniform sampler2D source;
 uniform ivec2 direction;
 uniform int radius;
-uniform int sharpen;
-uniform float edge_low;
-uniform float edge_high;
 void main() {
   ivec2 size = textureSize(source, 0);
   ivec2 at = ivec2(gl_FragCoord.xy);
@@ -81,11 +161,7 @@ void main() {
     sum += texelFetch(source, point, 0) * weight;
     weights += weight;
   }
-  vec4 value = sum / weights;
-  if (sharpen == 1) {
-    value.r = smoothstep(edge_low, edge_high, value.r);
-  }
-  color = value;
+  color = sum / weights;
 }
 ";
 
@@ -100,12 +176,32 @@ void main() {
 }
 ";
 
-/// The person over the background, into the canvas (whose rows go bottom up).
+/// The camera's picture shrunk like [`SHRINK`] for the blurred background, weighted by how much
+/// each pixel is background (in `a`): the blur then spreads the background, not the person.
+const BACKDROP: &str = r"
+uniform sampler2D source;
+uniform sampler2D mask;
+void main() {
+  vec2 texel = 1.0 / vec2(textureSize(source, 0));
+  vec3 rgb = 0.25 * (texture(source, uv + texel * vec2(-1.0, -1.0)).rgb + texture(source, uv + texel * vec2(1.0, -1.0)).rgb
+    + texture(source, uv + texel * vec2(-1.0, 1.0)).rgb + texture(source, uv + texel * vec2(1.0, 1.0)).rgb);
+  float weight = max(1.0 - texture(mask, uv).r, 0.01);
+  color = vec4(rgb * weight, weight);
+}
+";
+
+/// The person over the background, into the canvas (whose rows go bottom up): the averaged models
+/// applied to each pixel's own luma, then the edge mapping and the light wrapping (the background
+/// shows a little through the edge of the soft mask).
 const COMPOSITE: &str = r"
 uniform sampler2D frame;
+uniform sampler2D model;
 uniform sampler2D mask;
 uniform sampler2D background;
 uniform int is_image;
+uniform float edge_low;
+uniform float edge_high;
+uniform float light_wrap;
 void main() {
   vec2 at = vec2(uv.x, 1.0 - uv.y);
   vec3 back;
@@ -115,10 +211,14 @@ void main() {
     float scale = max(frame_size.x / image_size.x, frame_size.y / image_size.y);
     back = texture(background, ((at - 0.5) * frame_size / scale + 0.5 * image_size) / image_size).rgb;
   } else {
-    back = texture(background, at).rgb;
+    vec4 blurred = texture(background, at);
+    back = blurred.rgb / max(blurred.a, 0.0001);
   }
-  float person = texture(mask, at).r;
-  color = vec4(mix(back, texture(frame, at).rgb, person), 1.0);
+  vec3 rgb = texture(frame, at).rgb;
+  vec2 model = texture(model, at).rg;
+  float person = smoothstep(edge_low, edge_high, clamp(model.x * dot(rgb, vec3(0.299, 0.587, 0.114)) + model.y, 0.0, 1.0))
+    * (1.0 - light_wrap * (1.0 - texture(mask, at).r));
+  color = vec4(mix(back, rgb, person), 1.0);
 }
 ";
 
@@ -127,9 +227,13 @@ pub struct GlCompositor {
   canvas: HtmlCanvasElement,
   gl: Gl,
   config: EffectsConfig,
+  guide: Program,
   smooth: Program,
+  coefficients: Program,
+  average: Program,
   blur: Program,
   shrink: Program,
+  backdrop: Program,
   composite: Program,
   _vertices: WebGlVertexArrayObject,
   /// The camera's picture.
@@ -145,12 +249,15 @@ struct Targets {
   frame_size: (u32, u32),
   mask_size: (u32, u32),
   mask_in: WebGlTexture,
-  /// The smoothed mask, new and last (they take turns).
+  /// The smoothed mask, and the camera's luma on the guide grid with its change: new and last
+  /// (they take turns, both indexed by `newest`).
   history: [Target; 2],
+  guide: [Target; 2],
   newest: usize,
   has_history: bool,
-  feather: Target,
-  mask: Target,
+  /// The guided filter's models per guide pixel, and averaged.
+  coefficients: Target,
+  model: Target,
   /// The blurred background and its scratch.
   small: [Target; 2],
 }
@@ -191,21 +298,46 @@ impl GlCompositor {
       .map_err(gl_error("WebGL2"))?
       .ok_or(EffectsError::NoAdapter)?
       .unchecked_into();
-    let smooth = Program::new(&gl, SMOOTH, &["current", "history", "smoothing", "has_history"])?;
-    let blur = Program::new(
+    // Half-float targets for the guided filter (its models are no 0..1 values): either extension
+    // makes RGBA16F renderable.
+    let has_extension = |name| gl.get_extension(name).ok().flatten().is_some();
+    if !has_extension("EXT_color_buffer_float") && !has_extension("EXT_color_buffer_half_float") {
+      return Err(EffectsError::Gpu("no renderable half floats".into()));
+    }
+    let guide = Program::new(&gl, GUIDE, &["frame", "previous", "has_history"])?;
+    let smooth = Program::new(
       &gl,
-      BLUR,
+      SMOOTH,
       &[
-        "source",
-        "direction",
-        "radius",
-        "sharpen",
-        "edge_low",
-        "edge_high",
+        "current",
+        "history",
+        "guide",
+        "has_history",
+        "still_weight",
+        "moving_weight",
+        "motion_low",
+        "motion_high",
       ],
     )?;
+    let coefficients = Program::new(&gl, COEFFICIENTS, &["guide", "mask", "radius", "epsilon"])?;
+    let average = Program::new(&gl, AVERAGE, &["source", "radius"])?;
+    let blur = Program::new(&gl, BLUR, &["source", "direction", "radius"])?;
     let shrink = Program::new(&gl, SHRINK, &["source"])?;
-    let composite = Program::new(&gl, COMPOSITE, &["frame", "mask", "background", "is_image"])?;
+    let backdrop = Program::new(&gl, BACKDROP, &["source", "mask"])?;
+    let composite = Program::new(
+      &gl,
+      COMPOSITE,
+      &[
+        "frame",
+        "model",
+        "mask",
+        "background",
+        "is_image",
+        "edge_low",
+        "edge_high",
+        "light_wrap",
+      ],
+    )?;
     // The triangle needs no buffers (gl_VertexID), but a vertex array must be bound.
     let vertices = gl
       .create_vertex_array()
@@ -219,9 +351,13 @@ impl GlCompositor {
       canvas,
       gl,
       config,
+      guide,
       smooth,
+      coefficients,
+      average,
       blur,
       shrink,
+      backdrop,
       composite,
       _vertices: vertices,
       frame,
@@ -301,9 +437,23 @@ impl GlCompositor {
       self.canvas.set_width(width);
       self.canvas.set_height(height);
     }
-    let Some(targets) = &mut self.maybe_targets else {
+    let Some(mut targets) = self.maybe_targets.take() else {
       return Err(EffectsError::Gpu("no targets".into()));
     };
+    let result = self.draw(&mut targets, (width, height), mask, radius);
+    self.maybe_targets = Some(targets);
+    result
+  }
+
+  /// [`GlCompositor::composite`] into prepared targets: the mask, the background (blurred with
+  /// `radius`, or the picture when 0), the person on top.
+  fn draw(
+    &self,
+    targets: &mut Targets,
+    (width, height): (u32, u32),
+    mask: &SegmentationMask,
+    radius: i32,
+  ) -> Result<(), EffectsError> {
     let gl = &self.gl;
     let values: Vec<u8> = mask
       .values()
@@ -324,68 +474,33 @@ impl GlCompositor {
     )
     .map_err(gl_error("mask"))?;
 
-    // The mask: smoothed over time, feathered, its edge sharpened.
-    let (last, newest) = (targets.newest, 1 - targets.newest);
-    targets.history[newest].bind(gl);
-    gl.use_program(Some(&self.smooth.program));
-    self.smooth.texture(gl, "current", 0, &targets.mask_in);
-    self
-      .smooth
-      .texture(gl, "history", 1, &targets.history[last].texture);
-    self.smooth.float(gl, "smoothing", self.config.mask_smoothing);
-    self.smooth.int(gl, "has_history", i32::from(targets.has_history));
-    gl.draw_arrays(Gl::TRIANGLES, 0, 3);
-    targets.newest = newest;
-    targets.has_history = true;
-    let (blur, config) = (&self.blur, &self.config);
-    let feather = config.feather_radius as i32;
-    let history = &targets.history[newest].texture;
-    blur_pass(
-      gl,
-      blur,
-      config,
-      history,
-      &targets.feather,
-      (1, 0),
-      feather,
-      false,
-    );
-    blur_pass(
-      gl,
-      blur,
-      config,
-      &targets.feather.texture,
-      &targets.mask,
-      (0, 1),
-      feather,
-      true,
-    );
+    self.refine_mask(targets);
+    let blur = &self.blur;
 
     // The background: blurred at a quarter of the size, or the picture.
     let background = if radius > 0 {
       targets.small[0].bind(gl);
-      gl.use_program(Some(&self.shrink.program));
-      self.shrink.texture(gl, "source", 0, &self.frame);
+      gl.use_program(Some(&self.backdrop.program));
+      self.backdrop.texture(gl, "source", 0, &self.frame);
+      self
+        .backdrop
+        .texture(gl, "mask", 1, &targets.history[targets.newest].texture);
       gl.draw_arrays(Gl::TRIANGLES, 0, 3);
       blur_pass(
         gl,
         blur,
-        config,
         &targets.small[0].texture,
         &targets.small[1],
         (1, 0),
         radius,
-        false,
       );
       blur_pass(
         gl,
         blur,
-        config,
         &targets.small[1].texture,
         &targets.small[0],
         (0, 1),
         radius,
-        false,
       );
       &targets.small[0].texture
     } else {
@@ -399,11 +514,68 @@ impl GlCompositor {
     gl.viewport(0, 0, width as i32, height as i32);
     gl.use_program(Some(&self.composite.program));
     self.composite.texture(gl, "frame", 0, &self.frame);
-    self.composite.texture(gl, "mask", 1, &targets.mask.texture);
-    self.composite.texture(gl, "background", 2, background);
+    self.composite.texture(gl, "model", 1, &targets.model.texture);
+    self
+      .composite
+      .texture(gl, "mask", 2, &targets.history[targets.newest].texture);
+    self.composite.texture(gl, "background", 3, background);
     self.composite.int(gl, "is_image", i32::from(radius == 0));
+    self.composite.float(gl, "light_wrap", self.config.light_wrap);
+    self.composite.float(gl, "edge_low", self.config.edge_low);
+    self.composite.float(gl, "edge_high", self.config.edge_high);
     gl.draw_arrays(Gl::TRIANGLES, 0, 3);
     Ok(())
+  }
+
+  /// The mask smoothed over time against the picture's motion, then the guided filter's models on
+  /// the guide grid.
+  fn refine_mask(&self, targets: &mut Targets) {
+    let (gl, config) = (&self.gl, &self.config);
+    let (last, newest) = (targets.newest, 1 - targets.newest);
+    let has_history = i32::from(targets.has_history);
+
+    targets.guide[newest].bind(gl);
+    gl.use_program(Some(&self.guide.program));
+    self.guide.texture(gl, "frame", 0, &self.frame);
+    self
+      .guide
+      .texture(gl, "previous", 1, &targets.guide[last].texture);
+    self.guide.int(gl, "has_history", has_history);
+    gl.draw_arrays(Gl::TRIANGLES, 0, 3);
+
+    targets.history[newest].bind(gl);
+    let smooth = &self.smooth;
+    gl.use_program(Some(&smooth.program));
+    smooth.texture(gl, "current", 0, &targets.mask_in);
+    smooth.texture(gl, "history", 1, &targets.history[last].texture);
+    smooth.texture(gl, "guide", 2, &targets.guide[newest].texture);
+    smooth.int(gl, "has_history", has_history);
+    smooth.float(gl, "still_weight", config.still_weight);
+    smooth.float(gl, "moving_weight", config.moving_weight);
+    smooth.float(gl, "motion_low", config.motion_low);
+    smooth.float(gl, "motion_high", config.motion_high);
+    gl.draw_arrays(Gl::TRIANGLES, 0, 3);
+
+    let radius = guide_radius(config.edge_radius_px);
+    targets.coefficients.bind(gl);
+    let coefficients = &self.coefficients;
+    gl.use_program(Some(&coefficients.program));
+    coefficients.texture(gl, "guide", 0, &targets.guide[newest].texture);
+    coefficients.texture(gl, "mask", 1, &targets.history[newest].texture);
+    coefficients.int(gl, "radius", radius);
+    coefficients.float(gl, "epsilon", config.edge_epsilon);
+    gl.draw_arrays(Gl::TRIANGLES, 0, 3);
+
+    targets.model.bind(gl);
+    gl.use_program(Some(&self.average.program));
+    self
+      .average
+      .texture(gl, "source", 0, &targets.coefficients.texture);
+    self.average.int(gl, "radius", radius);
+    gl.draw_arrays(Gl::TRIANGLES, 0, 3);
+
+    targets.newest = newest;
+    targets.has_history = true;
   }
 
   /// Uploads a background picture that changed.
@@ -467,17 +639,25 @@ impl GlCompositor {
       (frame_size.0 / BACKGROUND_DOWNSCALE).max(1),
       (frame_size.1 / BACKGROUND_DOWNSCALE).max(1),
     );
-    let mask_target = |filter| Target::new(gl, Gl::R8, mask_width, mask_height, filter);
-    let small_target = || Target::new(gl, Gl::RGBA8, small_size.0, small_size.1, Gl::LINEAR);
+    let guide_size = (
+      (frame_size.0 / GUIDE_DOWNSCALE).max(1),
+      (frame_size.1 / GUIDE_DOWNSCALE).max(1),
+    );
+    // Bilinear: the guided filter samples the mask between its pixels.
+    let mask_target = || Target::new(gl, Gl::R16F, mask_width, mask_height, Gl::LINEAR);
+    let guide_target = |filter| Target::new(gl, Gl::RGBA16F, guide_size.0, guide_size.1, filter);
+    // Half floats: the background's colours are stored weighted, some by little.
+    let small_target = || Target::new(gl, Gl::RGBA16F, small_size.0, small_size.1, Gl::LINEAR);
     self.maybe_targets = Some(Targets {
       frame_size,
       mask_size,
       mask_in,
-      history: [mask_target(Gl::NEAREST)?, mask_target(Gl::NEAREST)?],
+      history: [mask_target()?, mask_target()?],
+      guide: [guide_target(Gl::NEAREST)?, guide_target(Gl::NEAREST)?],
       newest: 0,
       has_history: false,
-      feather: mask_target(Gl::NEAREST)?,
-      mask: mask_target(Gl::LINEAR)?,
+      coefficients: guide_target(Gl::NEAREST)?,
+      model: guide_target(Gl::LINEAR)?,
       small: [small_target()?, small_target()?],
     });
     Ok(())
@@ -502,7 +682,8 @@ impl Targets {
     for target in self
       .history
       .into_iter()
-      .chain([self.feather, self.mask])
+      .chain(self.guide)
+      .chain([self.coefficients, self.model])
       .chain(self.small)
     {
       target.delete(gl);
@@ -600,16 +781,13 @@ impl Program {
 }
 
 /// One direction of [`BLUR`] from `source` into `target`.
-#[allow(clippy::too_many_arguments)] // One pass of one shader; a struct would only move the list.
 fn blur_pass(
   gl: &Gl,
   program: &Program,
-  config: &EffectsConfig,
   source: &WebGlTexture,
   target: &Target,
   direction: (i32, i32),
   radius: i32,
-  sharpen: bool,
 ) {
   target.bind(gl);
   gl.use_program(Some(&program.program));
@@ -618,10 +796,14 @@ fn blur_pass(
     gl.uniform2i(Some(location), direction.0, direction.1);
   }
   program.int(gl, "radius", radius);
-  program.int(gl, "sharpen", i32::from(sharpen));
-  program.float(gl, "edge_low", config.edge_low);
-  program.float(gl, "edge_high", config.edge_high);
   gl.draw_arrays(Gl::TRIANGLES, 0, 3);
+}
+
+/// The guided filter's window radius on the guide grid for a radius in frame pixels.
+fn guide_radius(edge_radius_px: u32) -> i32 {
+  let radius = ((edge_radius_px + GUIDE_DOWNSCALE / 2) / GUIDE_DOWNSCALE).clamp(1, MAX_GUIDE_RADIUS);
+  // Invariant: at most MAX_GUIDE_RADIUS, which fits.
+  radius as i32
 }
 
 fn shader(gl: &Gl, kind: u32, source: &str) -> Result<WebGlShader, EffectsError> {
