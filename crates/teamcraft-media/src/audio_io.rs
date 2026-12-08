@@ -38,6 +38,19 @@ impl AudioSink {
   }
 }
 
+/// Whether a call with this source and sink runs on the platform's own voice processing: on
+/// macOS a microphone with speakers opens as one voice-processing I/O unit (#2435), with echo
+/// cancellation, noise suppression and gain control tuned for Apple's hardware, and the call
+/// doesn't process the voice itself (WebRTC's module isn't built there). Elsewhere, and without
+/// speakers (a bot, the notetaker), the devices open plainly.
+pub fn uses_platform_voice_processing(source: &AudioSource, sink: &AudioSink) -> bool {
+  platform_processes(cfg!(target_os = "macos"), source, sink)
+}
+
+fn platform_processes(has_platform_unit: bool, source: &AudioSource, sink: &AudioSink) -> bool {
+  has_platform_unit && matches!(source, AudioSource::Microphone(_)) && matches!(sink, AudioSink::Speakers(_))
+}
+
 /// Which of a call's audio devices something is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AudioDirection {
@@ -92,4 +105,29 @@ pub fn sine_tone(frequency_hz: f32, amplitude: f32, start_sample: u64, samples: 
       amplitude * (2.0 * std::f32::consts::PI * frequency_hz * t).sin()
     })
     .collect()
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn the_platform_processes_a_microphone_with_speakers() {
+    let mic = AudioSource::Microphone(AudioDeviceChoice::Default);
+    let chosen = AudioDeviceChoice::Device(AudioDeviceId::new("usb-headset"));
+    let speakers = AudioSink::Speakers(chosen.clone());
+    assert!(platform_processes(true, &mic, &speakers));
+    assert!(platform_processes(
+      true,
+      &AudioSource::Microphone(chosen),
+      &AudioSink::Speakers(AudioDeviceChoice::Default)
+    ));
+    assert!(
+      !platform_processes(false, &mic, &speakers),
+      "no unit on this platform"
+    );
+    assert!(!platform_processes(true, &mic, &AudioSink::Discard));
+    assert!(!platform_processes(true, &mic, &AudioSink::Frames));
+    assert!(!platform_processes(true, &AudioSource::Silence, &speakers));
+  }
 }

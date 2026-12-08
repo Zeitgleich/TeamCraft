@@ -8,19 +8,22 @@
 //! README.md). Without it [`AudioProcessor`] passes audio through unchanged and warns once, so
 //! calls still work, just without echo cancellation.
 //!
-//! This is the only voice processing of native calls: the devices are opened plainly (cpal's HAL
-//! unit on macOS, not the voice-processing I/O unit), so nothing of the platform cancels echo,
-//! controls the microphone's gain or ducks other sound on top of it (#2418).
+//! On macOS it is never built (`build.rs`): calls there run on the system's voice-processing I/O
+//! unit (#2435), which cancels echo, suppresses noise and controls the gain itself. Wherever the
+//! platform processes the voice, the call turns this processing off for as long as it does
+//! ([`AudioProcessor::set_platform_processed`]): two echo cancellers or gain controls stacked fight
+//! each other. Elsewhere the devices are opened plainly, and this is the only voice processing of
+//! the call (#2418).
 
-#[cfg(not(teamcraft_audio_processing))]
+#[cfg(not(teamcraft_webrtc_apm))]
 use std::sync::Once;
 
 use thiserror::Error;
 use tracing::info;
-#[cfg(not(teamcraft_audio_processing))]
+#[cfg(not(teamcraft_webrtc_apm))]
 use tracing::warn;
 
-#[cfg(teamcraft_audio_processing)]
+#[cfg(teamcraft_webrtc_apm)]
 use crate::audio_codec::SAMPLE_RATE_HZ;
 
 /// Samples (mono) per 10 ms processing frame at 48 kHz.
@@ -29,8 +32,10 @@ pub const PROCESSING_FRAME_SAMPLES: usize = 480;
 /// Audio processing for one call.
 #[derive(Debug)]
 pub struct AudioProcessor {
-  #[cfg(teamcraft_audio_processing)]
+  #[cfg(teamcraft_webrtc_apm)]
   processor: webrtc_audio_processing::Processor,
+  /// What the call asked for, applied while the platform doesn't process the voice.
+  config: AudioProcessingConfig,
 }
 
 /// Which parts of the processing are on.
@@ -83,30 +88,54 @@ impl Default for AudioProcessingConfig {
 
 impl AudioProcessor {
   /// Whether this build contains the WebRTC module (otherwise audio passes through).
-  pub const IS_AVAILABLE: bool = cfg!(teamcraft_audio_processing);
+  pub const IS_AVAILABLE: bool = cfg!(teamcraft_webrtc_apm);
 
-  #[cfg(teamcraft_audio_processing)]
+  #[cfg(teamcraft_webrtc_apm)]
   pub fn new(config: AudioProcessingConfig) -> Result<Self, AudioProcessingError> {
     let processor = webrtc_audio_processing::Processor::new(SAMPLE_RATE_HZ).map_err(processing_error)?;
     processor.set_config(webrtc::apm_config(config));
-    log_config(config);
-    Ok(Self { processor })
+    log_config(config, false);
+    Ok(Self { processor, config })
   }
 
-  #[cfg(not(teamcraft_audio_processing))]
+  #[cfg(not(teamcraft_webrtc_apm))]
   pub fn new(config: AudioProcessingConfig) -> Result<Self, AudioProcessingError> {
     static WARNING: Once = Once::new();
     WARNING.call_once(|| {
-      warn!("built without WebRTC audio processing: no echo cancellation, noise suppression or gain control");
+      if cfg!(target_os = "macos") {
+        info!("voice processing comes from the system's voice-processing unit");
+      } else {
+        warn!(
+          "built without WebRTC audio processing: no echo cancellation, noise suppression or gain control"
+        );
+      }
     });
-    log_config(config);
-    Ok(Self {})
+    log_config(config, false);
+    Ok(Self { config })
+  }
+
+  /// Whether the devices process the voice themselves now (#2435): then echo cancellation, noise
+  /// suppression and gain control are off here, else what the call asked for. Changes at any time
+  /// (devices switched or reopened mid-call).
+  pub fn set_platform_processed(&self, is_platform_processed: bool) {
+    let config = if is_platform_processed {
+      AudioProcessingConfig {
+        has_echo_cancellation: false,
+        noise_suppression: NoiseSuppressionStrength::Off,
+        has_gain_control: false,
+      }
+    } else {
+      self.config
+    };
+    #[cfg(teamcraft_webrtc_apm)]
+    self.processor.set_config(webrtc::apm_config(config));
+    log_config(config, is_platform_processed);
   }
 
   /// Cleans one 10 ms microphone frame in place (mono, f32 in -1..1).
   pub fn process_capture(&self, frame: &mut [f32]) -> Result<(), AudioProcessingError> {
     ensure_frame_size(frame.len())?;
-    #[cfg(teamcraft_audio_processing)]
+    #[cfg(teamcraft_webrtc_apm)]
     self
       .processor
       .process_capture_frame([frame])
@@ -117,7 +146,7 @@ impl AudioProcessor {
   /// Tells the echo canceller what the speakers play (one 10 ms mono frame).
   pub fn analyze_render(&self, frame: &[f32]) -> Result<(), AudioProcessingError> {
     ensure_frame_size(frame.len())?;
-    #[cfg(teamcraft_audio_processing)]
+    #[cfg(teamcraft_webrtc_apm)]
     self
       .processor
       .analyze_render_frame([frame])
@@ -127,15 +156,15 @@ impl AudioProcessor {
 
   /// While muted, gain control must not adapt to the silence.
   pub fn set_capture_muted(&self, is_muted: bool) {
-    #[cfg(teamcraft_audio_processing)]
+    #[cfg(teamcraft_webrtc_apm)]
     self.processor.set_output_will_be_muted(is_muted);
-    #[cfg(not(teamcraft_audio_processing))]
+    #[cfg(not(teamcraft_webrtc_apm))]
     let _ = is_muted;
   }
 
   /// The echo canceller's view after the last microphone frame.
   pub fn echo_stats(&self) -> EchoStats {
-    #[cfg(teamcraft_audio_processing)]
+    #[cfg(teamcraft_webrtc_apm)]
     {
       let stats = self.processor.get_stats();
       EchoStats {
@@ -145,29 +174,30 @@ impl AudioProcessor {
         maybe_residual_echo_likelihood: stats.residual_echo_likelihood,
       }
     }
-    #[cfg(not(teamcraft_audio_processing))]
+    #[cfg(not(teamcraft_webrtc_apm))]
     EchoStats::default()
   }
 }
 
-/// Once per call, so the debug log tells which processing the microphone went through.
-fn log_config(config: AudioProcessingConfig) {
+/// Once per call and device change, so the debug log tells which processing the microphone went
+/// through.
+fn log_config(config: AudioProcessingConfig, is_platform_processed: bool) {
   info!(
     is_available = AudioProcessor::IS_AVAILABLE,
     echo_cancellation = config.has_echo_cancellation,
     noise_suppression_mode = ?config.noise_suppression,
     gain_control = config.has_gain_control,
-    platform_voice_processing = false,
+    platform_voice_processing = is_platform_processed,
     "audio processing"
   );
 }
 
-#[cfg(teamcraft_audio_processing)]
+#[cfg(teamcraft_webrtc_apm)]
 fn processing_error(error: webrtc_audio_processing::Error) -> AudioProcessingError {
   AudioProcessingError::Processing(error.to_string())
 }
 
-#[cfg(teamcraft_audio_processing)]
+#[cfg(teamcraft_webrtc_apm)]
 mod webrtc {
   use webrtc_audio_processing::config::{
     AdaptiveDigital, Config, EchoCanceller, GainController, GainController2, HighPassFilter,
@@ -233,7 +263,7 @@ mod tests {
     assert!(processor.analyze_render(&[0.0; 10]).is_err());
   }
 
-  #[cfg(not(teamcraft_audio_processing))]
+  #[cfg(not(teamcraft_webrtc_apm))]
   #[test]
   fn without_the_module_audio_passes_through() {
     let processor = AudioProcessor::new(AudioProcessingConfig::default()).unwrap();
@@ -246,7 +276,7 @@ mod tests {
 
   /// #2418: gain control is AGC2 with its adaptive controller, not the bare limiter that
   /// `GainController2::default()` is.
-  #[cfg(teamcraft_audio_processing)]
+  #[cfg(teamcraft_webrtc_apm)]
   #[test]
   fn gain_control_adapts_to_the_microphone() {
     use webrtc_audio_processing::config::GainController;
@@ -265,7 +295,7 @@ mod tests {
 
   /// #2418: a voice that reaches the microphone quietly (about -45 dBFS) leaves louder: with only
   /// the limiter it left as quiet as it came.
-  #[cfg(teamcraft_audio_processing)]
+  #[cfg(teamcraft_webrtc_apm)]
   #[test]
   fn a_quiet_voice_is_raised() {
     let processor = AudioProcessor::new(AudioProcessingConfig {
@@ -290,7 +320,7 @@ mod tests {
     assert!(gain_db > 10.0, "only {gain_db:.1} dB gain");
   }
 
-  #[cfg(teamcraft_audio_processing)]
+  #[cfg(teamcraft_webrtc_apm)]
   #[test]
   fn echo_of_the_far_end_is_removed() {
     use std::f32::consts::PI;
@@ -337,14 +367,14 @@ mod tests {
     );
   }
 
-  #[cfg(teamcraft_audio_processing)]
+  #[cfg(teamcraft_webrtc_apm)]
   fn energy(samples: &[f32]) -> f64 {
     samples.iter().map(|sample| f64::from(*sample).powi(2)).sum()
   }
 
   /// 10 ms of something a voice activity detector takes for speech: a 140 Hz voice with its
   /// harmonics, two formant-like peaks, its pitch wandering and syllables four times a second.
-  #[cfg(teamcraft_audio_processing)]
+  #[cfg(teamcraft_webrtc_apm)]
   fn voice_like_frame(index: usize, amplitude: f32) -> Vec<f32> {
     use std::f32::consts::PI;
 

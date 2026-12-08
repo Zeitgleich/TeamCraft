@@ -62,7 +62,9 @@ use crate::audio_device::{
   open_or_default,
 };
 use crate::audio_diagnostics::{AudioReport, AudioReportClock, PlaybackQueue};
-use crate::audio_io::{AudioDeviceChoice, AudioDirection, AudioSink, AudioSource, sine_tone};
+use crate::audio_io::{
+  AudioDeviceChoice, AudioDirection, AudioSink, AudioSource, sine_tone, uses_platform_voice_processing,
+};
 use crate::audio_level::{CallMeter, SharedLevel};
 use crate::audio_pipeline::{AudioPipelineError, CapturePipeline, PlaybackMixer};
 use crate::audio_supervisor::{AudioStreamEvent, Supervise, SupervisedStream};
@@ -446,6 +448,12 @@ struct VideoCounts {
 /// The audio thread's handles: samples from the microphone and the speakers' buffer. The thread
 /// keeps its streams running, reopening one that stopped (#2690); both survive a reopen.
 struct AudioDevices {
+  /// What they were opened for.
+  source: AudioSource,
+  sink: AudioSink,
+  /// The platform processes the voice (macOS's voice-processing unit, #2435): the call's own
+  /// processing steps back.
+  is_platform_processed: bool,
   maybe_capture: Option<mpsc::UnboundedReceiver<Vec<f32>>>,
   maybe_playback: Option<Arc<PlaybackBuffer>>,
   /// A device that keeps failing, or works again.
@@ -973,7 +981,14 @@ async fn run_call(
   let mut devices = AudioDevices::open(&source, &config.sink, GoneDevice::UseDefault).inspect_err(
     |error| warn!(%error, after_ms = elapsed_ms(opening), "call join: the audio devices didn't open"),
   )?;
-  info!(after_ms = elapsed_ms(opening), "call join: audio devices open");
+  info!(
+    after_ms = elapsed_ms(opening),
+    is_platform_processed = devices.is_platform_processed,
+    "call join: audio devices open"
+  );
+  if let Some(processor) = &maybe_processor {
+    processor.set_platform_processed(devices.is_platform_processed);
+  }
   let mut sinks = Sinks {
     events,
     mixer,
@@ -1237,12 +1252,16 @@ async fn run_call(
             // Open the new devices before closing the old ones, so a failure changes nothing.
             // The mute stays: it lives in the engine and the capture pipeline, not the device.
             // A device picked just as it went away fails, and the call keeps the old one.
-            let result = AudioDevices::open(&new_source, &sink, GoneDevice::Fail).map(|new_devices| {
-              std::mem::replace(&mut devices, new_devices).close();
-              source = new_source;
-              meter.restart();
-              sinks.is_forwarding_audio = sink.is_frames();
-            });
+            let (kept, result) = switch_devices(devices, &new_source, &sink);
+            devices = kept;
+            let result = result.map(|()| {
+                source = new_source;
+                meter.restart();
+                sinks.is_forwarding_audio = sink.is_frames();
+                if let Some(processor) = &maybe_processor {
+                  processor.set_platform_processed(devices.is_platform_processed);
+                }
+              });
             if let Err(error) = &result {
               warn!(%error, "switching audio devices failed");
             }
@@ -3456,7 +3475,11 @@ impl AudioDevices {
   /// Starts the audio thread with the devices the source and sink need. The microphone opens
   /// first: on a Bluetooth headset it switches the profile, and the speakers then open at the
   /// rate the headset runs at now (where opening sets the device's rate, [`RatePreference`]).
+  ///
+  /// A microphone with speakers on macOS opens as one voice-processing unit (#2435); a unit that
+  /// doesn't open gives way to the plain devices (then without any voice processing there).
   fn open(source: &AudioSource, sink: &AudioSink, gone: GoneDevice) -> Result<Self, AudioDeviceError> {
+    let wants_platform_processing = uses_platform_voice_processing(source, sink);
     let (capture_tx, capture_rx) = mpsc::unbounded_channel();
     let (events_tx, stream_events) = mpsc::unbounded_channel();
     let maybe_output_choice = match sink {
@@ -3473,9 +3496,16 @@ impl AudioDevices {
     let playback_for_thread = maybe_playback.clone();
     let wants_microphone = maybe_input_choice.is_some();
     let (stop, stop_rx) = std_mpsc::channel::<()>();
-    let (ready_tx, ready_rx) = std_mpsc::channel::<Result<(), AudioDeviceError>>();
+    let (ready_tx, ready_rx) = std_mpsc::channel::<Result<bool, AudioDeviceError>>();
     let thread = std::thread::spawn(move || {
-      let opened = (|| -> Result<Vec<Box<dyn Supervise>>, AudioDeviceError> {
+      let opened = (|| -> Result<(Vec<Box<dyn Supervise>>, bool), AudioDeviceError> {
+        if wants_platform_processing
+          && let (Some(input), Some(output), Some(buffer)) =
+            (&maybe_input_choice, &maybe_output_choice, &playback_for_thread)
+          && let Some(stream) = open_platform_processed(input, output, gone, &capture_tx, buffer)?
+        {
+          return Ok((vec![stream], true));
+        }
         let mut streams: Vec<Box<dyn Supervise>> = Vec::new();
         if let Some(choice) = maybe_input_choice {
           let mut open = input_opener(choice, capture_tx);
@@ -3499,11 +3529,11 @@ impl AudioDevices {
             Instant::now(),
           )));
         }
-        Ok(streams)
+        Ok((streams, false))
       })();
       match opened {
-        Ok(mut streams) => {
-          let _ = ready_tx.send(Ok(()));
+        Ok((mut streams, is_platform_processed)) => {
+          let _ = ready_tx.send(Ok(is_platform_processed));
           // Keep the streams running until the call ends; the call may be gone already.
           crate::audio_supervisor::supervise(&mut streams, &stop_rx, device_changes(), |event| {
             let _ = events_tx.send(event);
@@ -3515,8 +3545,11 @@ impl AudioDevices {
         },
       }
     });
-    ready_rx.recv().map_err(|_| AudioDeviceError::AudioThread)??;
+    let is_platform_processed = ready_rx.recv().map_err(|_| AudioDeviceError::AudioThread)??;
     Ok(Self {
+      source: source.clone(),
+      sink: sink.clone(),
+      is_platform_processed,
       maybe_capture: wants_microphone.then_some(capture_rx),
       maybe_playback,
       stream_events,
@@ -3525,12 +3558,123 @@ impl AudioDevices {
     })
   }
 
+  /// No devices: what a call keeps when neither the new nor the old devices of a switch open.
+  fn silent(source: &AudioSource, sink: &AudioSink) -> Self {
+    let (stop, _) = std_mpsc::channel();
+    let (_, stream_events) = mpsc::unbounded_channel();
+    Self {
+      source: source.clone(),
+      sink: sink.clone(),
+      is_platform_processed: false,
+      maybe_capture: None,
+      maybe_playback: None,
+      stream_events,
+      stop,
+      thread: std::thread::spawn(|| {}),
+    }
+  }
+
   fn close(self) {
     let _ = self.stop.send(());
     if self.thread.join().is_err() {
       warn!("audio thread panicked");
     }
   }
+}
+
+/// Switches a running call to `source` and `sink`; returns the devices the call goes on with.
+/// The new devices open before the old ones close, so a failure changes nothing. Two
+/// voice-processing units don't run side by side in one process, so from one to another the old
+/// one closes first, and comes back if the new one doesn't open.
+fn switch_devices(
+  devices: AudioDevices,
+  source: &AudioSource,
+  sink: &AudioSink,
+) -> (AudioDevices, Result<(), AudioDeviceError>) {
+  if !(devices.is_platform_processed && uses_platform_voice_processing(source, sink)) {
+    return match AudioDevices::open(source, sink, GoneDevice::Fail) {
+      Ok(new_devices) => {
+        devices.close();
+        (new_devices, Ok(()))
+      },
+      Err(error) => (devices, Err(error)),
+    };
+  }
+  let (old_source, old_sink) = (devices.source.clone(), devices.sink.clone());
+  devices.close();
+  match AudioDevices::open(source, sink, GoneDevice::Fail) {
+    Ok(new_devices) => (new_devices, Ok(())),
+    Err(error) => match AudioDevices::open(&old_source, &old_sink, GoneDevice::UseDefault) {
+      Ok(old_devices) => (old_devices, Err(error)),
+      // Neither opens: the call goes on without sound rather than ending; the supervisor of an
+      // empty set has nothing to do, and the user sees the switch fail.
+      Err(reopen_error) => {
+        warn!(%reopen_error, "the previous audio devices didn't open again");
+        (AudioDevices::silent(source, sink), Err(error))
+      },
+    },
+  }
+}
+
+/// The voice-processing unit for the call's microphone and speakers (macOS, #2435), supervised
+/// like the plain streams. `Ok(None)` where there is none or it didn't open (logged): the call
+/// opens the plain devices instead. A chosen device that is gone fails with `gone` as
+/// [`GoneDevice::Fail`] (a switch), and gives way to the default otherwise.
+#[cfg(target_os = "macos")]
+fn open_platform_processed(
+  input: &AudioDeviceChoice,
+  output: &AudioDeviceChoice,
+  gone: GoneDevice,
+  capture_tx: &mpsc::UnboundedSender<Vec<f32>>,
+  buffer: &Arc<PlaybackBuffer>,
+) -> Result<Option<Box<dyn Supervise>>, AudioDeviceError> {
+  use crate::audio_device::chosen_device_name;
+  use crate::voice_processing_io::{VoiceDevices, VoiceProcessingIo};
+  let devices = VoiceDevices {
+    maybe_microphone: chosen_device_name(input, "input", gone == GoneDevice::Fail)?,
+    maybe_speakers: chosen_device_name(output, "output", gone == GoneDevice::Fail)?,
+  };
+  let capture_tx = capture_tx.clone();
+  let buffer = Arc::clone(buffer);
+  let open = move |_: RatePreference| {
+    let capture_tx = capture_tx.clone();
+    let unit = VoiceProcessingIo::open(
+      &devices,
+      move |samples| {
+        // The call task may be gone; the device thread stops right after.
+        let _ = capture_tx.send(samples.to_vec());
+      },
+      Arc::clone(&buffer),
+    )?;
+    let watch = Arc::clone(unit.watch());
+    Ok((unit, watch))
+  };
+  Ok(match open(RatePreference::Current) {
+    // One unit for both directions; a failure of it says the microphone, the side that matters
+    // most to the others.
+    Ok((unit, watch)) => Some(Box::new(SupervisedStream::running(
+      AudioDirection::Microphone,
+      unit,
+      watch,
+      open,
+      Instant::now(),
+    ))),
+    Err(error) => {
+      warn!(%error, "the voice-processing unit didn't open; using the plain devices");
+      None
+    },
+  })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn open_platform_processed(
+  _input: &AudioDeviceChoice,
+  _output: &AudioDeviceChoice,
+  _gone: GoneDevice,
+  _capture_tx: &mpsc::UnboundedSender<Vec<f32>>,
+  _buffer: &Arc<PlaybackBuffer>,
+) -> Result<Option<Box<dyn Supervise>>, AudioDeviceError> {
+  Ok(None)
 }
 
 /// Opens the call's microphone, sending its samples to `capture_tx`: at the start and again after

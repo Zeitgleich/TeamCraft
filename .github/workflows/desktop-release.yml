@@ -36,7 +36,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # Release builds include WebRTC echo cancellation, built from source (crates/teamcraft-media/README.md).
+  # Release builds include WebRTC echo cancellation, built from source (crates/teamcraft-media/README.md);
+  # never for macOS, where calls use the system's voice-processing unit (#2435).
   RUSTFLAGS: "--cfg teamcraft_audio_processing --cfg teamcraft_audio_processing_bundled"
   # Shipped binaries carry no symbol table and no debug info (106 MB -> 78 MB for the Linux
   # executable). Release builds have line tables, which each job splits off into debug files that are
@@ -313,8 +314,6 @@ jobs:
             title: Apple silicon
             # Asset name suffix, as the Tauri bundler names macOS packages: TeamCraft_<version>_<arch>.dmg.
             arch: aarch64
-          # WebRTC audio processing (echo cancellation) is built with Meson; for the cross-compiled
-          # Intel build, scripts/meson-cross gives Meson an x86_64 cross file (#197).
           - target: x86_64-apple-darwin
             title: Intel
             arch: x64
@@ -349,12 +348,10 @@ jobs:
           else version="$(scripts/check-versions.sh)"; debug_version="$version+${GITHUB_SHA::7}"; fi
           echo "TEAMCRAFT_RELEASE_VERSION=$version" >> "$GITHUB_ENV"
           echo "TEAMCRAFT_DEBUG_FILES_VERSION=$debug_version" >> "$GITHUB_ENV"
-      # The wrapper in scripts/meson-cross goes in front of Homebrew's meson: it adds the x86_64 cross
-      # file when the Intel build's audio processing runs `meson setup` (and nothing for Apple silicon).
-      - name: Meson and ninja (build WebRTC audio processing)
-        run: |
-          brew install meson ninja pkg-config
-          echo "$GITHUB_WORKSPACE/scripts/meson-cross" >> "$GITHUB_PATH"
+      # WebRTC audio processing isn't built for macOS (calls use the system's voice-processing unit,
+      # #2435), so no Meson; pkg-config finds GStreamer below.
+      - name: pkg-config
+        run: brew install pkg-config
       # The official universal GStreamer: development files to link against, and the runtime that is
       # bundled into the app for VideoToolbox hardware encoding (thinned to the build's architecture).
       # (The Homebrew casks are disabled, so the packages come from gstreamer.freedesktop.org, pinned by hash.)
@@ -415,12 +412,6 @@ jobs:
         shell: bash
         if: ${{ !inputs.warm-cache }}
         run: scripts/check-embedded-ui.sh
-      # Echo cancellation is in the executable, built for its architecture (#197).
-      - name: The build has echo cancellation
-        if: ${{ !inputs.warm-cache }}
-        run: >
-          scripts/meson-cross/check-audio-processing.sh
-          target/${{ matrix.target }}/release/teamcraft-desktop ${{ matrix.target }}
       # The dSYM and the executable carry the same UUID, which stripping, install_name_tool and
       # codesign leave alone. `strip -S -x` drops the debug map and the local symbols, as Cargo's
       # `strip = "symbols"` did.

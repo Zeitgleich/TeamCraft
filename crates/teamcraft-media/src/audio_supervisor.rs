@@ -76,6 +76,24 @@ enum StreamState<S> {
   },
 }
 
+/// What the supervisor asks a running stream besides its [`StreamWatch`].
+pub trait RunningStream {
+  /// The stream runs on devices that are no longer the ones it should use (the system's default
+  /// changed under a stream that follows it but can't move by itself): it is reopened at once,
+  /// without counting as a failure.
+  fn has_moved(&self) -> bool {
+    false
+  }
+}
+
+/// Why a running stream is closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StopReason {
+  Broken,
+  Stalled,
+  Moved,
+}
+
 /// A stream the audio thread keeps, whatever it plays or records.
 pub trait Supervise {
   /// Looks at the stream at `now`: reopens it when it stopped and its retry is due.
@@ -113,6 +131,7 @@ pub fn supervise(
 
 impl<S, O> SupervisedStream<S, O>
 where
+  S: RunningStream,
   O: FnMut(RatePreference) -> Result<(S, Arc<StreamWatch>), AudioDeviceError>,
 {
   /// A stream that just opened; `opener` opens it again.
@@ -147,21 +166,25 @@ where
     }
   }
 
-  /// Why a running stream counts as stopped, if it does; notes its progress.
-  fn check_running(&mut self, now: Instant) -> Option<(&'static str, bool)> {
+  /// Why a running stream counts as stopped, if it does, and whether it ran healthy; notes its
+  /// progress.
+  fn check_running(&mut self, now: Instant) -> Option<(StopReason, bool)> {
     let StreamState::Running {
+      _stream: stream,
       watch,
       seen_callbacks,
       last_progress,
       opened_at,
-      ..
     } = &mut self.state
     else {
       return None;
     };
     let is_healthy = now.duration_since(*opened_at) >= HEALTHY_AFTER;
     if watch.is_broken() {
-      return Some(("the stream reported an error", is_healthy));
+      return Some((StopReason::Broken, is_healthy));
+    }
+    if stream.has_moved() {
+      return Some((StopReason::Moved, is_healthy));
     }
     let callbacks = watch.callbacks();
     if callbacks != *seen_callbacks {
@@ -169,16 +192,25 @@ where
       *last_progress = now;
       return None;
     }
-    (now.duration_since(*last_progress) >= STALL_TIMEOUT).then_some(("its callbacks stopped", is_healthy))
+    (now.duration_since(*last_progress) >= STALL_TIMEOUT).then_some((StopReason::Stalled, is_healthy))
   }
 
   /// Closes a stopped stream and schedules its reopen.
-  fn stop(&mut self, reason: &'static str, was_healthy: bool, now: Instant) -> Option<AudioStreamEvent> {
-    self.failures = if was_healthy { 0 } else { self.failures + 1 };
-    warn!(direction = ?self.direction, reason, failures = self.failures, "audio stream stopped; reopening");
+  fn stop(&mut self, reason: StopReason, was_healthy: bool, now: Instant) -> Option<AudioStreamEvent> {
+    self.failures = match reason {
+      _ if was_healthy => 0,
+      // A move is the system's doing, not the stream's.
+      StopReason::Moved => self.failures,
+      StopReason::Broken | StopReason::Stalled => self.failures + 1,
+    };
+    warn!(direction = ?self.direction, ?reason, failures = self.failures, "audio stream stopped; reopening");
     // Dropping the old stream releases the device before it is opened again.
     self.state = StreamState::Down {
-      retry_at: now + retry_delay(self.failures),
+      retry_at: now
+        + match reason {
+          StopReason::Moved => Duration::ZERO,
+          StopReason::Broken | StopReason::Stalled => retry_delay(self.failures),
+        },
     };
     self.report_if_failing()
   }
@@ -218,6 +250,7 @@ where
 
 impl<S, O> Supervise for SupervisedStream<S, O>
 where
+  S: RunningStream,
   O: FnMut(RatePreference) -> Result<(S, Arc<StreamWatch>), AudioDeviceError>,
 {
   fn poll(&mut self, now: Instant) -> Option<AudioStreamEvent> {
@@ -383,11 +416,33 @@ mod tests {
   }
 
   #[test]
+  fn a_stream_on_a_former_default_is_reopened_at_once() {
+    let rig = Rig::new();
+    let mut stream = rig.stream();
+    rig.callback();
+    assert_eq!(stream.poll(rig.start + SUPERVISE_INTERVAL), None);
+    rig.set_moved(true);
+    assert_eq!(stream.poll(rig.start + SUPERVISE_INTERVAL * 2), None);
+    assert_eq!(rig.opens(), 1, "a young stream that moved doesn't wait");
+    assert!(stream.is_running());
+    assert_eq!(stream.failures, 0, "a move is no failure");
+  }
+
+  #[test]
   fn retry_delays_double_up_to_the_cap() {
     assert_eq!(retry_delay(0), Duration::ZERO);
     assert_eq!(retry_delay(1), FIRST_RETRY_DELAY);
     assert_eq!(retry_delay(2), FIRST_RETRY_DELAY * 2);
     assert_eq!(retry_delay(40), MAX_RETRY_DELAY);
+  }
+
+  /// The fake's stream: it has moved when the device says so (reset by a reopen).
+  struct FakeStream(Rc<RefCell<FakeDevice>>);
+
+  impl RunningStream for FakeStream {
+    fn has_moved(&self) -> bool {
+      self.0.borrow().has_moved
+    }
   }
 
   /// A fake device: counts opens, fails them on demand, hands out a fresh watch per stream.
@@ -401,9 +456,11 @@ mod tests {
     watch: Arc<StreamWatch>,
     preferences: Vec<RatePreference>,
     does_fail: bool,
+    has_moved: bool,
   }
 
-  type FakeOpener = Box<dyn FnMut(RatePreference) -> Result<((), Arc<StreamWatch>), AudioDeviceError>>;
+  type FakeOpener =
+    Box<dyn FnMut(RatePreference) -> Result<(FakeStream, Arc<StreamWatch>), AudioDeviceError>>;
 
   impl Rig {
     fn new() -> Self {
@@ -413,7 +470,7 @@ mod tests {
       }
     }
 
-    fn stream(&self) -> SupervisedStream<(), FakeOpener> {
+    fn stream(&self) -> SupervisedStream<FakeStream, FakeOpener> {
       let state = Rc::clone(&self.state);
       let opener: FakeOpener = Box::new(move |preference| {
         let mut device = state.borrow_mut();
@@ -422,9 +479,21 @@ mod tests {
           return Err(AudioDeviceError::NoDevice("input"));
         }
         device.watch = Arc::new(StreamWatch::default());
-        Ok(((), Arc::clone(&device.watch)))
+        device.has_moved = false;
+        Ok((FakeStream(Rc::clone(&state)), Arc::clone(&device.watch)))
       });
-      SupervisedStream::running(AudioDirection::Microphone, (), self.watch(), opener, self.start)
+      let stream = FakeStream(Rc::clone(&self.state));
+      SupervisedStream::running(
+        AudioDirection::Microphone,
+        stream,
+        self.watch(),
+        opener,
+        self.start,
+      )
+    }
+
+    fn set_moved(&self, has_moved: bool) {
+      self.state.borrow_mut().has_moved = has_moved;
     }
 
     fn watch(&self) -> Arc<StreamWatch> {
