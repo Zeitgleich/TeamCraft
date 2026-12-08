@@ -7,6 +7,7 @@ use teamcraft_proto::{
 };
 pub use teamcraft_proto::{ScreenContentMode, ScreenShareResolution};
 
+use crate::failure::{ActionFailure, CallFailure, FailureKind};
 use crate::model::{ConversationId, TimestampMs, UserId};
 
 /// What kind of call a conversation is joined in.
@@ -693,10 +694,46 @@ pub enum PreviewCamera {
   Starting,
   /// Pictures arrive: the self view shows them.
   Live,
-  /// It didn't open or sent no picture; the check's action said why where one waited.
-  Failed,
+  /// It didn't open or sent no picture; the self view says why.
+  Failed(PreviewCameraFailure),
   #[serde(other)]
   Unknown,
+}
+
+/// Why the pre-join check's camera failed, so the self view names the cause (a camera another
+/// app holds reads differently from one that is gone).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreviewCameraFailure {
+  /// A reason the system doesn't tell.
+  #[default]
+  Unavailable,
+  /// Another app holds the camera.
+  InUse,
+  /// The chosen camera is gone, or there is none.
+  Missing,
+  /// The user, the system or the browser blocked the camera.
+  Denied,
+  /// The camera offers no picture format this app can use.
+  Unsupported,
+  /// It opened but sent no picture in time.
+  NoPicture,
+  #[serde(other)]
+  Unknown,
+}
+
+impl PreviewCameraFailure {
+  /// The cause of a failed camera start, from the action's failure.
+  pub fn of(failure: &ActionFailure) -> Self {
+    match failure.kind {
+      FailureKind::Call(CallFailure::CameraInUse) => Self::InUse,
+      FailureKind::Call(CallFailure::CameraMissing) => Self::Missing,
+      FailureKind::Call(CallFailure::CameraDenied) => Self::Denied,
+      FailureKind::Call(CallFailure::CameraUnsupported) => Self::Unsupported,
+      FailureKind::Call(CallFailure::CameraNoPicture) => Self::NoPicture,
+      _ => Self::Unavailable,
+    }
+  }
 }
 
 /// The call this device is in, as the media layer reports it.

@@ -6,7 +6,7 @@ use leptos::prelude::*;
 
 use crate::calls::{
   AudioKind, CallEvent, CallKind, CallPreview, CallRequest, CallState, DevicePresence, EffectsOffer,
-  MediaDevice, MediaDevices, PreviewCamera, selected_camera_is_rear,
+  MediaDevice, MediaDevices, PreviewCamera, PreviewCameraFailure, selected_camera_is_rear,
 };
 use crate::components::avatar::{Avatar, AvatarSize};
 use crate::components::call_video::{
@@ -781,7 +781,14 @@ fn camera_status_key(is_camera_on: bool, maybe_check: Option<PreviewCamera>) -> 
   match (is_camera_on, maybe_check) {
     (false, _) => "prejoin-camera-off",
     (true, None) => "prejoin-camera-at-join",
-    (true, Some(PreviewCamera::Failed)) => "prejoin-camera-failed",
+    (true, Some(PreviewCamera::Failed(failure))) => match failure {
+      PreviewCameraFailure::InUse => "prejoin-camera-in-use",
+      PreviewCameraFailure::Missing => "prejoin-camera-missing",
+      PreviewCameraFailure::Denied => "prejoin-camera-denied",
+      PreviewCameraFailure::Unsupported => "prejoin-camera-unsupported",
+      PreviewCameraFailure::NoPicture => "prejoin-camera-no-picture",
+      PreviewCameraFailure::Unavailable | PreviewCameraFailure::Unknown => "prejoin-camera-failed",
+    },
     (true, Some(_)) => "prejoin-camera-starting",
   }
 }
@@ -1078,6 +1085,11 @@ mod tests {
           "prejoin-camera-at-join",
           "prejoin-camera-starting",
           "prejoin-camera-failed",
+          "prejoin-camera-in-use",
+          "prejoin-camera-missing",
+          "prejoin-camera-denied",
+          "prejoin-camera-unsupported",
+          "prejoin-camera-no-picture",
           "call-title-unnamed",
           "call-title-huddle-unnamed",
         ]);
@@ -1110,8 +1122,20 @@ mod tests {
         "prejoin-camera-starting"
       );
       assert_eq!(
-        camera_status_key(true, Some(PreviewCamera::Failed)),
+        camera_status_key(
+          true,
+          Some(PreviewCamera::Failed(PreviewCameraFailure::Unavailable))
+        ),
         "prejoin-camera-failed"
+      );
+      // The cause, where the system told it: another app holds the camera.
+      assert_eq!(
+        camera_status_key(true, Some(PreviewCamera::Failed(PreviewCameraFailure::InUse))),
+        "prejoin-camera-in-use"
+      );
+      assert_eq!(
+        camera_status_key(true, Some(PreviewCamera::Failed(PreviewCameraFailure::NoPicture))),
+        "prejoin-camera-no-picture"
       );
       // Without a check (the camera can't be shown before joining) it starts with the call.
       assert_eq!(camera_status_key(true, None), "prejoin-camera-at-join");

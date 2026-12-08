@@ -3109,6 +3109,7 @@ impl ChatQuery {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::calls::PreviewCameraFailure;
   use crate::model::id_from_raw;
 
   /// A tail from a core before the authors were added reads as one without them; one without
@@ -3711,7 +3712,14 @@ mod tests {
       (PreviewCamera::Off, r#""off""#),
       (PreviewCamera::Starting, r#""starting""#),
       (PreviewCamera::Live, r#""live""#),
-      (PreviewCamera::Failed, r#""failed""#),
+      (
+        PreviewCamera::Failed(PreviewCameraFailure::Unavailable),
+        r#"{"failed":"unavailable"}"#,
+      ),
+      (
+        PreviewCamera::Failed(PreviewCameraFailure::InUse),
+        r#"{"failed":"in_use"}"#,
+      ),
     ] {
       assert_eq!(serde_json::to_string(&camera).expect("serialize"), name);
       assert_eq!(
@@ -3722,6 +3730,11 @@ mod tests {
     assert_eq!(
       serde_json::from_str::<PreviewCamera>(r#""paused""#).expect("parse"),
       PreviewCamera::Unknown
+    );
+    // A cause a newer shell names reads as one this UI doesn't know.
+    assert_eq!(
+      serde_json::from_str::<PreviewCamera>(r#"{"failed":"overheated"}"#).expect("parse"),
+      PreviewCamera::Failed(PreviewCameraFailure::Unknown)
     );
     let without: CallSnapshot = serde_json::from_str(
       r#"{"incoming":[],"running":[],"devices":{"cameras":[],"microphones":[],"speakers":[]}}"#,
