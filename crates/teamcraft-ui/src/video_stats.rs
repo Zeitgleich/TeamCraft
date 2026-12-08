@@ -17,12 +17,15 @@ pub const MISSING: &str = "–";
 /// Translates a message with arguments (the overlay's [`crate::i18n::I18n::t_with`]).
 pub type Words<'a> = &'a dyn Fn(&str, &[(&str, &str)]) -> String;
 
-/// Which video a tile shows.
+/// Which video a tile shows, or this device's connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum StatsTarget {
   OwnCamera,
   OwnScreen,
   Received(MediaStreamId),
+  /// The link of this device, for its tile while its camera is off (#2688): a call without any
+  /// video still has numbers worth a bug report.
+  Connection,
 }
 
 /// The last two reports; the rates come from their difference.
@@ -157,6 +160,7 @@ pub fn stats_rows(
       measure,
       words,
     )),
+    StatsTarget::Connection => Some(connection_rows(report, words)),
   }
 }
 
@@ -398,6 +402,34 @@ fn camera_limits_text(limits: &CameraLimitsStats, words: Words<'_>) -> String {
     ));
   }
   parts.join(" · ")
+}
+
+fn connection_rows(report: &VideoStatsReport, words: Words<'_>) -> Vec<StatsRow> {
+  let uplink = report.maybe_uplink;
+  let mut rows = vec![
+    row("stats-network", network_text(report.maybe_rtt_ms, None, words)),
+    row(
+      "stats-uplink-estimate",
+      or_missing(uplink.map(|uplink| bitrate_text(f64::from(uplink.estimate_bps)))),
+    ),
+    row(
+      "stats-loss",
+      words(
+        "stats-value-uplink-loss",
+        &[(
+          "loss",
+          &or_missing(uplink.map(|uplink| percent_text(f64::from(uplink.loss_percent)))),
+        )],
+      ),
+    ),
+    row("stats-probe-uplink", probe_text(report.maybe_uplink_probe, words)),
+    row(
+      "stats-probe-downlink",
+      probe_text(report.maybe_downlink_probe, words),
+    ),
+  ];
+  rows.extend(path_row(report, words));
+  rows
 }
 
 fn received_rows(
@@ -826,6 +858,50 @@ mod tests {
       window.push(relay);
       let rows = english(&window, StatsTarget::OwnCamera);
       assert_eq!(value(&rows, "stats-media-path"), "Through the server");
+    }
+  }
+
+  /// #2688: without any video the stats still show the connection.
+  mod connection {
+    use super::*;
+
+    #[test]
+    fn a_call_without_video_shows_its_link() {
+      let mut window = StatsWindow::default();
+      assert!(
+        stats_rows(
+          &window,
+          StatsTarget::Connection,
+          TileMeasure::default(),
+          &en_words()
+        )
+        .is_none()
+      );
+      let mut first = report(1_000, None, None);
+      first.maybe_media_path = Some(MediaPath::Relay);
+      window.push(first);
+      let rows = english(&window, StatsTarget::Connection);
+      assert_eq!(value(&rows, "stats-uplink-estimate"), "2.50 Mbit/s");
+      assert_eq!(value(&rows, "stats-loss"), "2.0 % (uplink)");
+      assert!(value(&rows, "stats-network").contains("34"));
+      assert!(value(&rows, "stats-probe-uplink").contains("3.00 Mbit/s"));
+      assert!(value(&rows, "stats-probe-downlink").contains("12.0"));
+      assert_eq!(value(&rows, "stats-media-path"), "Through the server");
+    }
+
+    #[test]
+    fn what_was_not_measured_shows_as_missing() {
+      let mut bare = report(1_000, None, None);
+      bare.maybe_rtt_ms = None;
+      bare.maybe_uplink = None;
+      bare.maybe_uplink_probe = None;
+      bare.maybe_downlink_probe = None;
+      let mut window = StatsWindow::default();
+      window.push(bare);
+      let rows = english(&window, StatsTarget::Connection);
+      assert_eq!(value(&rows, "stats-uplink-estimate"), MISSING);
+      assert_eq!(value(&rows, "stats-probe-uplink"), MISSING);
+      assert!(rows.iter().all(|row| row.label_key != "stats-media-path"));
     }
   }
 
