@@ -515,11 +515,16 @@ pub fn CallScreen(request: CallRequest) -> impl IntoView {
       (is_on_limited_network.get(), "call-limited-network"),
     ]
   });
+  // Built untracked (#2687): the stage builds its tiles once per layout, and `state.me()` would
+  // otherwise subscribe it to every change of the backend, which builds every tile again (and
+  // reloads every avatar) about once a second in a call.
   let self_tile = move |is_large: bool| {
+    let me = untrack(|| state.me());
+    let maybe_role = untrack(|| host_role_label(meeting_hosts, me.id));
     view! {
       <VideoTile
-        user=state.me()
-        maybe_role=host_role_label(meeting_hosts, state.me().id)
+        user=me
+        maybe_role=maybe_role
         is_self=true
         is_large=is_large
         is_muted=Signal::derive(move || !call.is_mic_on.get())
@@ -623,7 +628,7 @@ pub fn CallScreen(request: CallRequest) -> impl IntoView {
         &[(
           "name",
           &if is_me_sharing {
-            me_name(state)
+            untrack(|| me_name(state))
           } else {
             sharer_name
           },
