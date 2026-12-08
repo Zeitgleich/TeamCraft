@@ -113,6 +113,7 @@ pub fn VideoStatsOverlay(
   let title = move || match target {
     StatsTarget::OwnCamera => i18n.t("stats-sent-camera"),
     StatsTarget::OwnScreen => i18n.t("stats-sent-screen"),
+    StatsTarget::Connection => i18n.t("stats-connection"),
     StatsTarget::Received(stream_id) => {
       i18n.t_with("stats-received", &[("stream", &stream_id.0.to_string())])
     },

@@ -130,6 +130,8 @@ pub fn VideoTile(
                     None => initials.clone().into_any(),
                   }}
                 </span>
+                // Without the own video, the stats show this device's connection (#2688).
+                {is_self.then(|| view! { <VideoStatsOverlay target=StatsTarget::Connection /> })}
               }
             }
           }
