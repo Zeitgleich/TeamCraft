@@ -2,6 +2,7 @@ use std::cell::Cell;
 
 use leptos::prelude::*;
 
+use teamcraft_client_api::meeting_hosts::{MeetingRole, tile_role};
 use teamcraft_proto::VideoTrackKind;
 
 use crate::calls::{
@@ -407,15 +408,18 @@ pub fn CallScreen(request: CallRequest) -> impl IntoView {
       })
     })
   });
+  // "Co-host" only marks somebody who differs from the others in the call (#2689); the stage is
+  // built again when somebody joins or leaves, which relabels the tiles.
   let host_role_label = move |hosts: Memo<Option<(UserId, Vec<UserId>)>>, id: UserId| {
     hosts.with_untracked(|maybe| {
       maybe.as_ref().and_then(|(organizer, co_hosts)| {
-        if *organizer == id {
-          Some(i18n.t("tile-host"))
-        } else if co_hosts.contains(&id) {
-          Some(i18n.t("tile-co-host"))
-        } else {
-          None
+        let mut present: Vec<UserId> =
+          remote.with_untracked(|tiles| tiles.iter().map(|tile| tile.user.id).collect());
+        present.push(untrack(|| state.me().id));
+        match tile_role(*organizer, co_hosts, &present, id) {
+          MeetingRole::Organizer => Some(i18n.t("tile-host")),
+          MeetingRole::CoHost => Some(i18n.t("tile-co-host")),
+          MeetingRole::Participant => None,
         }
       })
     })
