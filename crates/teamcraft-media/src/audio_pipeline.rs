@@ -18,6 +18,7 @@ use crate::audio_frame::opus_packet_samples;
 use crate::audio_level::{DEFAULT_VOICE_THRESHOLD_DBOV, measure_audio_level};
 use crate::audio_processing::{AudioProcessingError, AudioProcessor, PROCESSING_FRAME_SAMPLES};
 use crate::call_engine::AudioOrigin;
+use crate::echo_reference::MixerReferenceGate;
 use crate::jitter::{JitterBuffer, JitterBufferConfig, Playout};
 use crate::rtp::SequenceNumber;
 use crate::voice_steps::{VoiceEncoding, VoiceStepConfig};
@@ -63,6 +64,8 @@ pub struct PlaybackMixer {
   echo_reference: VecDeque<f32>,
   /// The level of what the speakers are given, for the debug log (#2418).
   played_level: LevelWindow,
+  /// Whether the speakers' monitor feeds the echo canceller instead of the mix (#2697).
+  maybe_reference_gate: Option<MixerReferenceGate>,
   /// Where the others' voices go for live captions on this device (#215), while they are on.
   #[cfg(feature = "captions")]
   maybe_caption_tap: Option<crate::captions::CaptionTap>,
@@ -227,6 +230,7 @@ impl PlaybackMixer {
       maybe_processor: None,
       echo_reference: VecDeque::new(),
       played_level: LevelWindow::default(),
+      maybe_reference_gate: None,
       #[cfg(feature = "captions")]
       maybe_caption_tap: None,
     }
@@ -235,6 +239,13 @@ impl PlaybackMixer {
   /// Feeds the mixed output to the echo canceller as the far-end signal.
   pub fn with_processor(mut self, processor: std::sync::Arc<AudioProcessor>) -> Self {
     self.maybe_processor = Some(processor);
+    self
+  }
+
+  /// Leaves the echo canceller's reference to the speakers' monitor while it delivers (#2697);
+  /// the mix feeds it again when the monitor stops.
+  pub fn with_echo_reference(mut self, gate: MixerReferenceGate) -> Self {
+    self.maybe_reference_gate = Some(gate);
     self
   }
 
@@ -377,11 +388,19 @@ impl PlaybackMixer {
   }
 
   /// The far-end signal for the echo canceller: what the speakers play, plus our own shared
-  /// screen's sound, which the system plays through the same speakers.
+  /// screen's sound, which the system plays through the same speakers. Left out while the
+  /// speakers' monitor feeds the canceller (#2697).
   fn analyze(&mut self, mix: &[f32]) -> Result<(), AudioPipelineError> {
     let Some(processor) = &self.maybe_processor else {
       return Ok(());
     };
+    if let Some(gate) = &mut self.maybe_reference_gate
+      && !gate.mixer_feeds()
+    {
+      // The monitor carries everything the speakers play, our shared screen's sound included.
+      self.echo_reference.clear();
+      return Ok(());
+    }
     let mut render = mix.to_vec();
     for (slot, sample) in render.iter_mut().zip(
       self
@@ -734,6 +753,32 @@ mod tests {
       mixer.set_deafened(false);
       // Sequence 1 is missing: concealment still yields a full frame.
       assert_eq!(mixer.next_frame().unwrap().len(), FRAME_SAMPLES_PER_CHANNEL);
+    }
+
+    #[test]
+    fn the_speakers_monitor_replaces_the_mix_as_echo_reference() {
+      use crate::audio_processing::{AudioProcessingConfig, AudioProcessor};
+      use crate::echo_reference::{EchoReference, ReferenceSource};
+
+      let processor = std::sync::Arc::new(AudioProcessor::new(AudioProcessingConfig::default()).unwrap());
+      let reference = EchoReference::new();
+      let mut mixer = PlaybackMixer::new(JitterBufferConfig::default())
+        .with_processor(std::sync::Arc::clone(&processor))
+        .with_echo_reference(reference.mixer_gate());
+      // Without the monitor, the mix and our screen's sound feed the canceller 20 ms at a time.
+      mixer.push_echo_reference(&[0.1; 2 * FRAME_SAMPLES_PER_CHANNEL]);
+      mixer.next_frame().unwrap();
+      assert_eq!(mixer.echo_reference.len(), FRAME_SAMPLES_PER_CHANNEL);
+      // The monitor carries the screen's sound too: the mixer leaves it out.
+      reference
+        .monitor_feed(processor)
+        .push(&[0.0; PROCESSING_FRAME_SAMPLES]);
+      mixer.next_frame().unwrap();
+      assert!(mixer.echo_reference.is_empty());
+      assert_eq!(
+        mixer.maybe_reference_gate.as_ref().map(|gate| gate.source()),
+        Some(ReferenceSource::SpeakerMonitor)
+      );
     }
 
     fn device(raw: i64) -> DeviceId {

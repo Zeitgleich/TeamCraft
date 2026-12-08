@@ -1177,6 +1177,26 @@ encoder (OpenH264):
 - An eight-hour recording uses the same memory as a minute: one decoded picture per track, one
   composited frame, the bounded queues, and the sealed writer's 64 KiB chunk.
 
+### The speakers' monitor as echo reference (issue #2697)
+
+On Linux with PipeWire a native call captures the monitor of the sink it plays on and gives it to
+the echo canceller instead of the call's own mix. Measured with `teamcraft-call --source mic
+--sink speakers --features native,pipewire` against a local SFU with one silent peer, 70 s each,
+the process's CPU time on an AMD Ryzen 9 5900X, **debug build** (`opt-level = 0`, the WebRTC
+module bundled), so the numbers are upper bounds:
+
+| Echo reference        | CPU (% of one core), two runs |
+|-----------------------|-------------------------------|
+| The call's own mix    | 3.7 %, 3.8 %                  |
+| The speakers' monitor | 4.0 %, 3.9 %                  |
+
+- The extra cost is one more capture stream (a PipeWire quantum per callback, resampled and
+  downmixed to 48 kHz mono) and the 10 ms framing: about 0.2 to 0.3 % of one core in a debug
+  build. The canceller analyses as many render frames as before; the mixer stops feeding it
+  while the monitor delivers.
+- No timer: the monitor is one more stream the audio thread's supervisor already looks at every
+  500 ms, and default-sink changes come from PipeWire's registry.
+
 ## Clients
 
 How fast and how lean the apps are for the person using them; the budgets they must stay within are

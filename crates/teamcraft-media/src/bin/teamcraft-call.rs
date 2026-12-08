@@ -6,15 +6,21 @@
 //!   [--cert-hash <64 hex chars>] [--source tone:440 | mic[:<id>] | silence] \
 //!   [--sink discard | speakers[:<id>]] [--seconds 10] [--roster 2,3] [--muted] [--watch-video]
 //!   [--send-video] [--then-source <source>] [--fallback ws://127.0.0.1:4434/call/ws]
+//!   [--record <file.wav>]
 //! teamcraft-call --list-devices
 //! ```
 //!
 //! Ends after `--seconds` or on Ctrl-C and logs the call statistics. `--then-source` switches the
-//! audio source halfway through `--seconds` (a device switch mid-call).
+//! audio source halfway through `--seconds` (a device switch mid-call). `--record` writes what the
+//! others send, decoded, to a WAV file instead of playing it (to check what a call sends, e.g. how
+//! much echo is left).
 
+use std::io::Write;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
+use teamcraft_media::audio_codec::{AudioChannels, OpusDecoder};
 use teamcraft_media::audio_device::{list_input_devices, list_output_devices};
 use teamcraft_media::audio_io::{AudioDeviceChoice, AudioDeviceId, AudioDeviceInfo, AudioSink, AudioSource};
 use teamcraft_media::bwe::BweConfig;
@@ -39,6 +45,11 @@ async fn main() -> anyhow::Result<()> {
   }
   let options = Options::parse(std::env::args().skip(1))?;
   let sink = options.config.sink.clone();
+  let mut maybe_recording = options
+    .maybe_record_path
+    .clone()
+    .map(Recording::new)
+    .transpose()?;
   let mut call = NativeCall::join(options.config)
     .await
     .context("joining the call")?;
@@ -76,6 +87,9 @@ async fn main() -> anyhow::Result<()> {
       },
       maybe_event = call.next_event() => match maybe_event {
         Some(event) => {
+          if let (Some(recording), CallEngineEvent::AudioFrame { opus, .. }) = (&mut maybe_recording, &event) {
+            recording.push(opus)?;
+          }
           log_event(&event);
           if is_video_pending && matches!(event, CallEngineEvent::Secured { .. }) {
             is_video_pending = false;
@@ -99,6 +113,9 @@ async fn main() -> anyhow::Result<()> {
     }
   }
   let stats = call.leave().await?;
+  if let Some(recording) = maybe_recording {
+    recording.finish()?;
+  }
   info!(
     frames_sent = stats.frames_sent,
     frames_received = stats.frames_received,
@@ -150,6 +167,15 @@ struct Options {
   device_id: DeviceId,
   /// What the call sends from halfway through.
   maybe_then_source: Option<AudioSource>,
+  /// Where the others' decoded audio goes instead of the speakers.
+  maybe_record_path: Option<PathBuf>,
+}
+
+/// The others' audio, decoded, for a WAV file (mono, 48 kHz, 16 bit).
+struct Recording {
+  path: PathBuf,
+  decoder: OpusDecoder,
+  samples: Vec<i16>,
 }
 
 impl Options {
@@ -168,6 +194,7 @@ impl Options {
     let mut is_watching_video = false;
     let mut is_sending_video = false;
     let mut maybe_then_source = None;
+    let mut maybe_record_path = None;
     while let Some(flag) = args.next() {
       if flag == "--muted" {
         is_muted = true;
@@ -192,6 +219,7 @@ impl Options {
         "--source" => source = parse_source(&value)?,
         "--sink" => sink = parse_sink(&value)?,
         "--then-source" => maybe_then_source = Some(parse_source(&value)?),
+        "--record" => maybe_record_path = Some(PathBuf::from(value)),
         "--seconds" => maybe_duration = Some(Duration::from_secs(value.parse().context("--seconds")?)),
         "--roster" => {
           let devices = value
@@ -230,7 +258,11 @@ impl Options {
       config.maybe_processing = Some(teamcraft_media::audio_processing::AudioProcessingConfig::default());
     }
     config.source = source;
-    config.sink = sink;
+    config.sink = if maybe_record_path.is_some() {
+      AudioSink::Frames
+    } else {
+      sink
+    };
     config.maybe_trusted_roster = maybe_trusted_roster;
     Ok(Self {
       config,
@@ -240,7 +272,52 @@ impl Options {
       is_sending_video,
       device_id,
       maybe_then_source,
+      maybe_record_path,
     })
+  }
+}
+
+impl Recording {
+  fn new(path: PathBuf) -> anyhow::Result<Self> {
+    Ok(Self {
+      path,
+      decoder: OpusDecoder::new(AudioChannels::Mono)?,
+      samples: Vec::new(),
+    })
+  }
+
+  fn push(&mut self, opus: &[u8]) -> anyhow::Result<()> {
+    self.samples.extend(self.decoder.decode(opus)?);
+    Ok(())
+  }
+
+  fn finish(self) -> anyhow::Result<()> {
+    let data_bytes = u32::try_from(self.samples.len() * 2).context("recording too long")?;
+    let mut file =
+      std::io::BufWriter::new(std::fs::File::create(&self.path).context("creating the recording")?);
+    file.write_all(b"RIFF")?;
+    file.write_all(&(36 + data_bytes).to_le_bytes())?;
+    file.write_all(b"WAVEfmt ")?;
+    // PCM, mono, 48 kHz, 96000 bytes a second, 2-byte frames, 16 bit.
+    for field in [
+      16u32.to_le_bytes().as_slice(),
+      &1u16.to_le_bytes(),
+      &1u16.to_le_bytes(),
+    ] {
+      file.write_all(field)?;
+    }
+    file.write_all(&48_000u32.to_le_bytes())?;
+    file.write_all(&96_000u32.to_le_bytes())?;
+    file.write_all(&2u16.to_le_bytes())?;
+    file.write_all(&16u16.to_le_bytes())?;
+    file.write_all(b"data")?;
+    file.write_all(&data_bytes.to_le_bytes())?;
+    for sample in &self.samples {
+      file.write_all(&sample.to_le_bytes())?;
+    }
+    file.flush()?;
+    info!(seconds = self.samples.len() / 48_000, "recording written");
+    Ok(())
   }
 }
 
