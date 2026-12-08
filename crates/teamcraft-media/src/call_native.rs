@@ -57,11 +57,15 @@ use wtransport::tls::Sha256Digest;
 use wtransport::{ClientConfig, Connection, Endpoint, RecvStream, SendStream};
 
 use crate::audio_codec::{FRAME_SAMPLES_PER_CHANNEL, OpusEncoderConfig};
-use crate::audio_device::{AudioDeviceError, AudioInput, AudioOutput, PlaybackBuffer, open_or_default};
+use crate::audio_device::{
+  AudioDeviceError, AudioInput, AudioOutput, PlaybackBuffer, RatePreference, StreamWatch, device_changes,
+  open_or_default,
+};
 use crate::audio_diagnostics::{AudioReport, AudioReportClock, PlaybackQueue};
-use crate::audio_io::{AudioDeviceChoice, AudioSink, AudioSource, sine_tone};
+use crate::audio_io::{AudioDeviceChoice, AudioDirection, AudioSink, AudioSource, sine_tone};
 use crate::audio_level::{CallMeter, SharedLevel};
 use crate::audio_pipeline::{AudioPipelineError, CapturePipeline, PlaybackMixer};
+use crate::audio_supervisor::{AudioStreamEvent, Supervise, SupervisedStream};
 use crate::call_auth::{CallKeyAuthenticator, DeviceCallKeyAuthenticator};
 use crate::call_cues::{CallCue, CuePlayer, StatusCues};
 use crate::call_engine::{
@@ -439,10 +443,13 @@ struct VideoCounts {
   screen: VideoStats,
 }
 
-/// The audio thread's handles: samples from the microphone and the speakers' buffer.
+/// The audio thread's handles: samples from the microphone and the speakers' buffer. The thread
+/// keeps its streams running, reopening one that stopped (#2690); both survive a reopen.
 struct AudioDevices {
   maybe_capture: Option<mpsc::UnboundedReceiver<Vec<f32>>>,
   maybe_playback: Option<Arc<PlaybackBuffer>>,
+  /// A device that keeps failing, or works again.
+  stream_events: mpsc::UnboundedReceiver<AudioStreamEvent>,
   stop: std_mpsc::Sender<()>,
   thread: ThreadHandle<()>,
 }
@@ -1076,6 +1083,13 @@ async fn run_call(
             None => direct.on_timer(&mut engine, now),
           }
         }
+      },
+      Some(event) = devices.stream_events.recv() => {
+        // The app may have stopped listening; the call goes on.
+        let _ = sinks.events.send(match event {
+          AudioStreamEvent::Failed(direction) => CallEngineEvent::AudioDeviceFailed(direction),
+          AudioStreamEvent::Restored(direction) => CallEngineEvent::AudioDeviceRestored(direction),
+        });
       },
       maybe_samples = recv_capture(&mut devices.maybe_capture) => {
         if let Some(samples) = maybe_samples {
@@ -3439,9 +3453,12 @@ enum GoneDevice {
 }
 
 impl AudioDevices {
-  /// Starts the audio thread with the devices the source and sink need.
+  /// Starts the audio thread with the devices the source and sink need. The microphone opens
+  /// first: on a Bluetooth headset it switches the profile, and the speakers then open at the
+  /// rate the headset runs at now (where opening sets the device's rate, [`RatePreference`]).
   fn open(source: &AudioSource, sink: &AudioSink, gone: GoneDevice) -> Result<Self, AudioDeviceError> {
     let (capture_tx, capture_rx) = mpsc::unbounded_channel();
+    let (events_tx, stream_events) = mpsc::unbounded_channel();
     let maybe_output_choice = match sink {
       AudioSink::Speakers(choice) => Some(choice.clone()),
       AudioSink::Discard | AudioSink::Frames => None,
@@ -3458,36 +3475,39 @@ impl AudioDevices {
     let (stop, stop_rx) = std_mpsc::channel::<()>();
     let (ready_tx, ready_rx) = std_mpsc::channel::<Result<(), AudioDeviceError>>();
     let thread = std::thread::spawn(move || {
-      let opened = (|| -> Result<(Option<AudioInput>, Option<AudioOutput>), AudioDeviceError> {
-        let open_input = |choice: &AudioDeviceChoice| {
-          let capture_tx = capture_tx.clone();
-          AudioInput::open(choice, move |samples| {
-            // The call task may be gone; the device thread stops right after.
-            let _ = capture_tx.send(samples.to_vec());
-          })
-        };
-        let maybe_input = match (&maybe_input_choice, gone) {
-          (Some(choice), GoneDevice::UseDefault) => Some(open_or_default(choice, open_input)?),
-          (Some(choice), GoneDevice::Fail) => Some(open_input(choice)?),
-          (None, _) => None,
-        };
-        let maybe_output = match (&maybe_output_choice, playback_for_thread) {
-          (Some(choice), Some(buffer)) => {
-            let open_output = |choice: &AudioDeviceChoice| AudioOutput::open(choice, Arc::clone(&buffer));
-            Some(match gone {
-              GoneDevice::UseDefault => open_or_default(choice, open_output)?,
-              GoneDevice::Fail => open_output(choice)?,
-            })
-          },
-          _ => None,
-        };
-        Ok((maybe_input, maybe_output))
+      let opened = (|| -> Result<Vec<Box<dyn Supervise>>, AudioDeviceError> {
+        let mut streams: Vec<Box<dyn Supervise>> = Vec::new();
+        if let Some(choice) = maybe_input_choice {
+          let mut open = input_opener(choice, capture_tx);
+          let (input, watch) = open(RatePreference::initial(), gone)?;
+          streams.push(Box::new(SupervisedStream::running(
+            AudioDirection::Microphone,
+            input,
+            watch,
+            move |preference| open(preference, GoneDevice::UseDefault),
+            Instant::now(),
+          )));
+        }
+        if let (Some(choice), Some(buffer)) = (maybe_output_choice, playback_for_thread) {
+          let mut open = output_opener(choice, buffer);
+          let (output, watch) = open(RatePreference::initial(), gone)?;
+          streams.push(Box::new(SupervisedStream::running(
+            AudioDirection::Speakers,
+            output,
+            watch,
+            move |preference| open(preference, GoneDevice::UseDefault),
+            Instant::now(),
+          )));
+        }
+        Ok(streams)
       })();
       match opened {
-        Ok(streams) => {
+        Ok(mut streams) => {
           let _ = ready_tx.send(Ok(()));
-          // Keep the streams alive until the call ends.
-          let _ = stop_rx.recv();
+          // Keep the streams running until the call ends; the call may be gone already.
+          crate::audio_supervisor::supervise(&mut streams, &stop_rx, device_changes(), |event| {
+            let _ = events_tx.send(event);
+          });
           drop(streams);
         },
         Err(error) => {
@@ -3499,6 +3519,7 @@ impl AudioDevices {
     Ok(Self {
       maybe_capture: wants_microphone.then_some(capture_rx),
       maybe_playback,
+      stream_events,
       stop,
       thread,
     })
@@ -3509,6 +3530,45 @@ impl AudioDevices {
     if self.thread.join().is_err() {
       warn!("audio thread panicked");
     }
+  }
+}
+
+/// Opens the call's microphone, sending its samples to `capture_tx`: at the start and again after
+/// it stopped.
+fn input_opener(
+  choice: AudioDeviceChoice,
+  capture_tx: mpsc::UnboundedSender<Vec<f32>>,
+) -> impl FnMut(RatePreference, GoneDevice) -> Result<(AudioInput, Arc<StreamWatch>), AudioDeviceError> {
+  move |preference, gone| {
+    let open = |choice: &AudioDeviceChoice| {
+      let capture_tx = capture_tx.clone();
+      AudioInput::open_at(choice, preference, move |samples| {
+        // The call task may be gone; the device thread stops right after.
+        let _ = capture_tx.send(samples.to_vec());
+      })
+    };
+    let input = match gone {
+      GoneDevice::UseDefault => open_or_default(&choice, open)?,
+      GoneDevice::Fail => open(&choice)?,
+    };
+    let watch = Arc::clone(input.watch());
+    Ok((input, watch))
+  }
+}
+
+/// Opens the call's speakers, playing `buffer`: at the start and again after they stopped.
+fn output_opener(
+  choice: AudioDeviceChoice,
+  buffer: Arc<PlaybackBuffer>,
+) -> impl FnMut(RatePreference, GoneDevice) -> Result<(AudioOutput, Arc<StreamWatch>), AudioDeviceError> {
+  move |preference, gone| {
+    let open = |choice: &AudioDeviceChoice| AudioOutput::open_at(choice, preference, Arc::clone(&buffer));
+    let output = match gone {
+      GoneDevice::UseDefault => open_or_default(&choice, open)?,
+      GoneDevice::Fail => open(&choice)?,
+    };
+    let watch = Arc::clone(output.watch());
+    Ok((output, watch))
   }
 }
 

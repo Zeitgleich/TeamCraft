@@ -764,6 +764,10 @@ pub struct ActiveCall {
   /// whose video isn't updating.
   #[serde(default)]
   pub stalled_videos: Vec<UserId>,
+  /// This device's microphone or speakers that stopped and couldn't be opened again for a while
+  /// (#2690); the call keeps trying, and the UI says which doesn't work. Absent from older shells.
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub failed_audio_devices: Vec<CallAudioDevice>,
   /// Somebody added people to this DM call: it moved into this meeting chat, and the UI switches
   /// over to its call (docs/meetings.md, "A call becomes a meeting").
   #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1366,6 +1370,17 @@ pub enum CallPhase {
   /// Pre-join screen: pick devices and effects, then join.
   PreJoin,
   Active,
+}
+
+/// One of this device's audio devices in a call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CallAudioDevice {
+  Microphone,
+  Speakers,
+  /// A device a newer shell names.
+  #[serde(other)]
+  Unknown,
 }
 
 #[cfg(test)]

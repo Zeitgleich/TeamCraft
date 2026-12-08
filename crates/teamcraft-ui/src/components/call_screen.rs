@@ -5,8 +5,8 @@ use leptos::prelude::*;
 use teamcraft_proto::VideoTrackKind;
 
 use crate::calls::{
-  CallEndReason, CallEvent, CallKind, CallLayout, CallRequest, MediaDevice, Participant, ScreenContentMode,
-  ScreenShareResolution, ScreenShareSound, selected_camera_is_rear,
+  CallAudioDevice, CallEndReason, CallEvent, CallKind, CallLayout, CallRequest, MediaDevice, Participant,
+  ScreenContentMode, ScreenShareResolution, ScreenShareSound, selected_camera_is_rear,
 };
 use crate::components::add_to_call::AddPeople;
 use crate::components::call_announcer::CallAnnouncer;
@@ -229,6 +229,16 @@ pub fn CallScreen(request: CallRequest) -> impl IntoView {
       backend
         .active_call()
         .is_some_and(|active| active.is_own_capture_stalled && !active.is_reconnecting)
+    })
+  });
+  // #2690: this device's microphone or speakers that stopped and don't open again; the call keeps
+  // trying.
+  let failed_audio_devices = Memo::new(move |_| {
+    state.read(|backend| {
+      backend
+        .active_call()
+        .map(|active| active.failed_audio_devices.clone())
+        .unwrap_or_default()
     })
   });
   // #1805: others whose capture stalled, as their video says; by name where known.
@@ -808,6 +818,18 @@ pub fn CallScreen(request: CallRequest) -> impl IntoView {
         <Show when=move || is_own_capture_stalled.get() fallback=|| ()>
           <span class="muted-text">{move || i18n.t("call-capture-stalled")}</span>
         </Show>
+        <For
+          each=move || failed_audio_devices.get()
+          key=|device| *device
+          let:device
+        >
+          <span class="muted-text" role="status">
+            {i18n.t(match device {
+              CallAudioDevice::Microphone => "call-microphone-failed",
+              CallAudioDevice::Speakers | CallAudioDevice::Unknown => "call-speakers-failed",
+            })}
+          </span>
+        </For>
         <For
           each=move || stalled_videos.get().into_iter().enumerate()
           key=|(index, maybe_name)| (*index, maybe_name.clone())

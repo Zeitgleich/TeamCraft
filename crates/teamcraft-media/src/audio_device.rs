@@ -15,14 +15,19 @@
 //!
 //! cpal streams are not `Send` on every platform: keep [`AudioInput`] and [`AudioOutput`] on the
 //! thread that opened them and drop them to stop.
+//!
+//! A stream's [`StreamWatch`] says whether its callbacks still run and whether it broke (a device
+//! that went away, changed its rate or profile underneath, #2690): a call reopens such a stream
+//! (`audio_supervisor`).
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{
-  Device, FromSample, Host, Sample, SampleFormat, SizedSample, StreamConfig, SupportedStreamConfigRange,
+  Device, ErrorKind, FromSample, Host, Sample, SampleFormat, SizedSample, StreamConfig,
+  SupportedStreamConfig, SupportedStreamConfigRange,
 };
 use thiserror::Error;
 use tracing::{debug, info, warn};
@@ -48,19 +53,41 @@ pub enum AudioBackend {
 
 /// A running capture stream.
 pub struct AudioInput {
-  _stream: OpenStream,
+  stream: OpenStream,
 }
 
 /// A running playback stream.
 pub struct AudioOutput {
-  _stream: OpenStream,
+  stream: OpenStream,
 }
 
-/// A cpal stream and whether we are stopping it: cpal's PipeWire host reports its own stop as
-/// "Device disconnected", which is no failure worth a warning.
+/// Which rate a stream asks its device for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RatePreference {
+  /// What calls run at (48 kHz), else the rate nearest to it.
+  Call,
+  /// The rate the device runs at now, else the rate nearest to 48 kHz. Opening a stream doesn't
+  /// change the device's rate then: on CoreAudio cpal sets the device to the stream's rate, so
+  /// speakers opened at 48 kHz on a Bluetooth headset that the microphone just switched to its
+  /// hands-free profile (16 or 24 kHz) would switch it back and stop the microphone (#2690).
+  Current,
+}
+
+/// What a running stream's callbacks tell the thread that keeps it: whether they still come, and
+/// whether the stream broke and must be opened again.
+#[derive(Debug, Default)]
+pub struct StreamWatch {
+  callbacks: AtomicU64,
+  is_broken: AtomicBool,
+  /// We are stopping the stream: cpal's PipeWire host reports its own stop as "Device
+  /// disconnected", which is no failure worth a warning.
+  is_closing: AtomicBool,
+}
+
+/// A cpal stream and its watch.
 struct OpenStream {
   _stream: cpal::Stream,
-  is_closing: Arc<AtomicBool>,
+  watch: Arc<StreamWatch>,
 }
 
 /// Samples waiting for the speakers, filled by the call engine and drained by the output callback.
@@ -132,7 +159,7 @@ pub fn list_input_devices() -> Result<Vec<AudioDeviceInfo>, AudioDeviceError> {
   list_devices(devices, maybe_default, |device| {
     device
       .supported_input_configs()
-      .is_ok_and(|ranges| pick_config(ranges, "input").is_ok())
+      .is_ok_and(|ranges| pick_config(ranges, SAMPLE_RATE_HZ, "input").is_ok())
   })
 }
 
@@ -147,7 +174,7 @@ pub fn list_output_devices() -> Result<Vec<AudioDeviceInfo>, AudioDeviceError> {
   list_devices(host.output_devices()?, maybe_default, |device| {
     device
       .supported_output_configs()
-      .is_ok_and(|ranges| pick_config(ranges, "output").is_ok())
+      .is_ok_and(|ranges| pick_config(ranges, SAMPLE_RATE_HZ, "output").is_ok())
   })
 }
 
@@ -171,9 +198,19 @@ pub fn open_or_default<T>(
 }
 
 impl AudioInput {
-  /// Opens a microphone at its own rate; `on_samples` gets mono 48 kHz samples on the audio thread.
+  /// Opens a microphone at its own rate ([`RatePreference::initial`]); `on_samples` gets mono
+  /// 48 kHz samples on the audio thread.
   pub fn open(
     choice: &AudioDeviceChoice,
+    on_samples: impl FnMut(&[f32]) + Send + 'static,
+  ) -> Result<Self, AudioDeviceError> {
+    Self::open_at(choice, RatePreference::initial(), on_samples)
+  }
+
+  /// [`Self::open`] at the rate `preference` asks for (a reopen keeps the device's current one).
+  pub fn open_at(
+    choice: &AudioDeviceChoice,
+    preference: RatePreference,
     on_samples: impl FnMut(&[f32]) + Send + 'static,
   ) -> Result<Self, AudioDeviceError> {
     let host = backend_host();
@@ -183,8 +220,13 @@ impl AudioInput {
     }
     .ok_or(no_device(choice, "input"))?;
     let failed = |error: cpal::Error| open_failure(&device, "input", &error);
-    let is_closing = Arc::new(AtomicBool::new(false));
-    let (config, format) = pick_config(device.supported_input_configs().map_err(failed)?, "input")?;
+    let watch = Arc::new(StreamWatch::default());
+    let target_rate_hz = preference.target_rate_hz(|| device.default_input_config());
+    let (config, format) = pick_config(
+      device.supported_input_configs().map_err(failed)?,
+      target_rate_hz,
+      "input",
+    )?;
     info!(
       device = %device_name(&device),
       channels = config.channels,
@@ -193,26 +235,39 @@ impl AudioInput {
       "opening the microphone"
     );
     let stream = match format {
-      SampleFormat::I16 => build_input::<i16>(&device, config, on_samples, Arc::clone(&is_closing)),
-      SampleFormat::I32 => build_input::<i32>(&device, config, on_samples, Arc::clone(&is_closing)),
-      SampleFormat::U16 => build_input::<u16>(&device, config, on_samples, Arc::clone(&is_closing)),
-      SampleFormat::F64 => build_input::<f64>(&device, config, on_samples, Arc::clone(&is_closing)),
-      _ => build_input::<f32>(&device, config, on_samples, Arc::clone(&is_closing)),
+      SampleFormat::I16 => build_input::<i16>(&device, config, on_samples, Arc::clone(&watch)),
+      SampleFormat::I32 => build_input::<i32>(&device, config, on_samples, Arc::clone(&watch)),
+      SampleFormat::U16 => build_input::<u16>(&device, config, on_samples, Arc::clone(&watch)),
+      SampleFormat::F64 => build_input::<f64>(&device, config, on_samples, Arc::clone(&watch)),
+      _ => build_input::<f32>(&device, config, on_samples, Arc::clone(&watch)),
     }
     .map_err(failed)?;
     stream.play().map_err(failed)?;
     Ok(Self {
-      _stream: OpenStream {
+      stream: OpenStream {
         _stream: stream,
-        is_closing,
+        watch,
       },
     })
+  }
+
+  pub fn watch(&self) -> &Arc<StreamWatch> {
+    &self.stream.watch
   }
 }
 
 impl AudioOutput {
-  /// Opens speakers, playing what is pushed into `buffer`.
+  /// Opens speakers ([`RatePreference::initial`]), playing what is pushed into `buffer`.
   pub fn open(choice: &AudioDeviceChoice, buffer: Arc<PlaybackBuffer>) -> Result<Self, AudioDeviceError> {
+    Self::open_at(choice, RatePreference::initial(), buffer)
+  }
+
+  /// [`Self::open`] at the rate `preference` asks for (a reopen keeps the device's current one).
+  pub fn open_at(
+    choice: &AudioDeviceChoice,
+    preference: RatePreference,
+    buffer: Arc<PlaybackBuffer>,
+  ) -> Result<Self, AudioDeviceError> {
     let host = backend_host();
     let device = match choice {
       AudioDeviceChoice::Default => host.default_output_device(),
@@ -220,8 +275,13 @@ impl AudioOutput {
     }
     .ok_or(no_device(choice, "output"))?;
     let failed = |error: cpal::Error| open_failure(&device, "output", &error);
-    let is_closing = Arc::new(AtomicBool::new(false));
-    let (config, format) = pick_config(device.supported_output_configs().map_err(failed)?, "output")?;
+    let watch = Arc::new(StreamWatch::default());
+    let target_rate_hz = preference.target_rate_hz(|| device.default_output_config());
+    let (config, format) = pick_config(
+      device.supported_output_configs().map_err(failed)?,
+      target_rate_hz,
+      "output",
+    )?;
     info!(
       device = %device_name(&device),
       channels = config.channels,
@@ -230,20 +290,68 @@ impl AudioOutput {
       "opening the speakers"
     );
     let stream = match format {
-      SampleFormat::I16 => build_output::<i16>(&device, config, buffer, Arc::clone(&is_closing)),
-      SampleFormat::I32 => build_output::<i32>(&device, config, buffer, Arc::clone(&is_closing)),
-      SampleFormat::U16 => build_output::<u16>(&device, config, buffer, Arc::clone(&is_closing)),
-      SampleFormat::F64 => build_output::<f64>(&device, config, buffer, Arc::clone(&is_closing)),
-      _ => build_output::<f32>(&device, config, buffer, Arc::clone(&is_closing)),
+      SampleFormat::I16 => build_output::<i16>(&device, config, buffer, Arc::clone(&watch)),
+      SampleFormat::I32 => build_output::<i32>(&device, config, buffer, Arc::clone(&watch)),
+      SampleFormat::U16 => build_output::<u16>(&device, config, buffer, Arc::clone(&watch)),
+      SampleFormat::F64 => build_output::<f64>(&device, config, buffer, Arc::clone(&watch)),
+      _ => build_output::<f32>(&device, config, buffer, Arc::clone(&watch)),
     }
     .map_err(failed)?;
     stream.play().map_err(failed)?;
     Ok(Self {
-      _stream: OpenStream {
+      stream: OpenStream {
         _stream: stream,
-        is_closing,
+        watch,
       },
     })
+  }
+
+  pub fn watch(&self) -> &Arc<StreamWatch> {
+    &self.stream.watch
+  }
+}
+
+impl RatePreference {
+  /// How a stream first opens on this backend: on CoreAudio, where opening sets the device's rate,
+  /// at the device's current rate; elsewhere at the call's.
+  pub fn initial() -> Self {
+    match audio_backend() {
+      AudioBackend::CoreAudio => Self::Current,
+      _ => Self::Call,
+    }
+  }
+
+  /// The rate to ask for; `current` asks the device for its own (a device that can't say gets
+  /// the call's rate).
+  fn target_rate_hz(self, current: impl FnOnce() -> Result<SupportedStreamConfig, cpal::Error>) -> u32 {
+    match self {
+      Self::Call => SAMPLE_RATE_HZ,
+      Self::Current => current().map_or(SAMPLE_RATE_HZ, |config| config.sample_rate()),
+    }
+  }
+}
+
+impl StreamWatch {
+  /// How many callbacks the stream ran so far.
+  pub fn callbacks(&self) -> u64 {
+    self.callbacks.load(Ordering::Relaxed)
+  }
+
+  /// The stream reported an error it doesn't recover from by itself.
+  pub fn is_broken(&self) -> bool {
+    self.is_broken.load(Ordering::Relaxed)
+  }
+
+  pub(crate) fn on_callback(&self) {
+    self.callbacks.fetch_add(1, Ordering::Relaxed);
+  }
+
+  pub(crate) fn mark_broken(&self) {
+    self.is_broken.store(true, Ordering::Relaxed);
+  }
+
+  fn is_closing(&self) -> bool {
+    self.is_closing.load(Ordering::Relaxed)
   }
 }
 
@@ -406,11 +514,12 @@ const SAMPLE_FORMATS: [SampleFormat; 5] = [
   SampleFormat::F64,
 ];
 
-/// The device's configuration closest to what calls run at: 48 kHz if it can, else the rate nearest
-/// to it (44.1 kHz, 96 kHz, ...; resampled to and from 48 kHz), then the preferred sample format,
-/// then fewer channels.
+/// The device's configuration closest to `target_rate_hz` (what calls run at, or the device's
+/// current rate): that rate if it can, else the rate nearest to it (44.1 kHz, 96 kHz, ...;
+/// resampled to and from 48 kHz), then the preferred sample format, then fewer channels.
 fn pick_config(
   ranges: impl Iterator<Item = SupportedStreamConfigRange>,
+  target_rate_hz: u32,
   direction: &'static str,
 ) -> Result<(StreamConfig, SampleFormat), AudioDeviceError> {
   let mut candidates: Vec<(u32, SupportedStreamConfigRange)> = ranges
@@ -418,14 +527,14 @@ fn pick_config(
     .filter(|range| range.max_sample_rate() > 0)
     .map(|range| {
       (
-        SAMPLE_RATE_HZ.clamp(range.min_sample_rate(), range.max_sample_rate()),
+        target_rate_hz.clamp(range.min_sample_rate(), range.max_sample_rate()),
         range,
       )
     })
     .collect();
   candidates.sort_by_key(|(rate_hz, range)| {
     (
-      rate_hz.abs_diff(SAMPLE_RATE_HZ),
+      rate_hz.abs_diff(target_rate_hz),
       format_rank(range.sample_format()),
       range.channels(),
     )
@@ -454,7 +563,7 @@ fn build_input<T>(
   device: &Device,
   config: StreamConfig,
   mut on_samples: impl FnMut(&[f32]) + Send + 'static,
-  is_closing: Arc<AtomicBool>,
+  watch: Arc<StreamWatch>,
 ) -> Result<cpal::Stream, cpal::Error>
 where
   T: SizedSample,
@@ -464,9 +573,11 @@ where
   let mut resampler = MonoResampler::new(channels, config.sample_rate);
   let mut interleaved = Vec::new();
   let mut has_reported = false;
+  let callback_watch = Arc::clone(&watch);
   let stream = device.build_input_stream(
     config,
     move |data: &[T], info: &cpal::InputCallbackInfo| {
+      callback_watch.on_callback();
       if !has_reported {
         has_reported = true;
         let timestamp = info.timestamp();
@@ -480,7 +591,7 @@ where
       interleaved.extend(data.iter().map(|sample| sample.to_sample::<f32>()));
       on_samples(&resampler.process(&interleaved));
     },
-    move |error| stream_error("capture", &is_closing, &error),
+    move |error| stream_error("capture", &watch, &error),
     None,
   )?;
   Ok(stream)
@@ -491,7 +602,7 @@ fn build_output<T>(
   device: &Device,
   config: StreamConfig,
   buffer: Arc<PlaybackBuffer>,
-  is_closing: Arc<AtomicBool>,
+  watch: Arc<StreamWatch>,
 ) -> Result<cpal::Stream, cpal::Error>
 where
   T: SizedSample + FromSample<f32>,
@@ -500,9 +611,11 @@ where
   let mut playback = DeviceRatePlayback::new(buffer, config.sample_rate);
   let mut mono = Vec::new();
   let mut has_reported = false;
+  let callback_watch = Arc::clone(&watch);
   let stream = device.build_output_stream(
     config,
     move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
+      callback_watch.on_callback();
       if !has_reported {
         has_reported = true;
         let timestamp = info.timestamp();
@@ -518,7 +631,7 @@ where
         frame.fill(sample.to_sample::<T>());
       }
     },
-    move |error| stream_error("playback", &is_closing, &error),
+    move |error| stream_error("playback", &watch, &error),
     None,
   )?;
   Ok(stream)
@@ -544,18 +657,33 @@ fn report_first_callback(
 impl Drop for OpenStream {
   fn drop(&mut self) {
     // Before the stream itself is dropped (fields drop after this).
-    self.is_closing.store(true, Ordering::Relaxed);
+    self.watch.is_closing.store(true, Ordering::Relaxed);
   }
 }
 
-/// A stream error cpal reported; a device that went away mid-call reaches the user through the
-/// device lists (the call falls back to the default), so this only logs.
-fn stream_error(kind: &'static str, is_closing: &AtomicBool, error: &cpal::Error) {
-  if is_closing.load(Ordering::Relaxed) {
+/// A stream error cpal reported. One the stream doesn't recover from by itself (a device gone,
+/// its rate changed underneath: cpal's CoreAudio host pauses the stream then) marks it broken,
+/// and whoever keeps the stream opens it again.
+fn stream_error(kind: &'static str, watch: &StreamWatch, error: &cpal::Error) {
+  if watch.is_closing() {
     debug!(kind, %error, "audio stream error while stopping");
+    return;
+  }
+  if is_recoverable(error.kind()) {
+    debug!(kind, %error, "audio stream notice");
   } else {
     warn!(kind, %error, "audio stream error");
+    watch.mark_broken();
   }
+}
+
+/// Errors after which the stream goes on by itself: a glitch, a default device that cpal
+/// followed, no real-time priority.
+fn is_recoverable(kind: ErrorKind) -> bool {
+  matches!(
+    kind,
+    ErrorKind::Xrun | ErrorKind::DeviceChanged | ErrorKind::RealtimeDenied
+  )
 }
 
 /// The playback buffer's 48 kHz samples at the device's rate.
@@ -629,7 +757,8 @@ mod tests {
 
     #[test]
     fn integer_only_devices_are_usable() {
-      let (config, format) = pick_config([range(2, SampleFormat::I16)].into_iter(), "input").unwrap();
+      let (config, format) =
+        pick_config([range(2, SampleFormat::I16)].into_iter(), SAMPLE_RATE_HZ, "input").unwrap();
       assert_eq!((config.channels, format), (2, SampleFormat::I16));
     }
 
@@ -640,20 +769,30 @@ mod tests {
         range(2, SampleFormat::F32),
         range(1, SampleFormat::F32),
       ];
-      let (config, format) = pick_config(ranges.into_iter(), "input").unwrap();
+      let (config, format) = pick_config(ranges.into_iter(), SAMPLE_RATE_HZ, "input").unwrap();
       assert_eq!((config.channels, format), (1, SampleFormat::F32));
     }
 
     #[test]
     fn devices_in_an_unknown_format_are_unusable() {
-      assert!(pick_config([range(2, SampleFormat::U8)].into_iter(), "output").is_err());
+      assert!(pick_config([range(2, SampleFormat::U8)].into_iter(), SAMPLE_RATE_HZ, "output").is_err());
     }
 
     #[test]
     fn a_device_without_48_khz_opens_at_its_nearest_rate() {
-      let (config, _) = pick_config([fixed(44_100), fixed(96_000)].into_iter(), "input").unwrap();
+      let (config, _) = pick_config(
+        [fixed(44_100), fixed(96_000)].into_iter(),
+        SAMPLE_RATE_HZ,
+        "input",
+      )
+      .unwrap();
       assert_eq!(config.sample_rate, 44_100);
-      let (config, _) = pick_config([fixed(96_000), fixed(192_000)].into_iter(), "input").unwrap();
+      let (config, _) = pick_config(
+        [fixed(96_000), fixed(192_000)].into_iter(),
+        SAMPLE_RATE_HZ,
+        "input",
+      )
+      .unwrap();
       assert_eq!(config.sample_rate, 96_000);
     }
 
@@ -666,8 +805,63 @@ mod tests {
         cpal::SupportedBufferSize::Unknown,
         SampleFormat::I16,
       );
-      let (config, format) = pick_config([fixed(96_000), i16_48k].into_iter(), "input").unwrap();
+      let (config, format) =
+        pick_config([fixed(96_000), i16_48k].into_iter(), SAMPLE_RATE_HZ, "input").unwrap();
       assert_eq!((config.sample_rate, format), (48_000, SampleFormat::I16));
+    }
+
+    #[test]
+    fn the_current_rate_wins_when_asked_for() {
+      // A headset in its hands-free profile offers 16 and 24 kHz; reopened at its current 24 kHz,
+      // it isn't switched to another rate.
+      let headset = [fixed(16_000), fixed(24_000)];
+      let (config, _) = pick_config(headset.clone().into_iter(), 24_000, "output").unwrap();
+      assert_eq!(config.sample_rate, 24_000);
+      // A device that offers both keeps its current rate instead of 48 kHz.
+      let (config, _) = pick_config([fixed(48_000), fixed(44_100)].into_iter(), 44_100, "output").unwrap();
+      assert_eq!(config.sample_rate, 44_100);
+    }
+
+    #[test]
+    fn the_current_rate_falls_back_to_the_call_rate() {
+      let current = RatePreference::Current
+        .target_rate_hz(|| Err(cpal::Error::with_message(ErrorKind::DeviceNotAvailable, "gone")));
+      assert_eq!(current, SAMPLE_RATE_HZ);
+      assert_eq!(
+        RatePreference::Call.target_rate_hz(|| unreachable!()),
+        SAMPLE_RATE_HZ
+      );
+    }
+
+    #[test]
+    fn only_errors_a_stream_does_not_recover_from_break_it() {
+      let watch = StreamWatch::default();
+      for kind in [
+        ErrorKind::Xrun,
+        ErrorKind::DeviceChanged,
+        ErrorKind::RealtimeDenied,
+      ] {
+        stream_error("capture", &watch, &cpal::Error::from(kind));
+      }
+      assert!(!watch.is_broken());
+      stream_error(
+        "capture",
+        &watch,
+        &cpal::Error::from(ErrorKind::StreamInvalidated),
+      );
+      assert!(watch.is_broken());
+    }
+
+    #[test]
+    fn errors_while_stopping_do_not_break_the_stream() {
+      let watch = StreamWatch::default();
+      watch.is_closing.store(true, Ordering::Relaxed);
+      stream_error(
+        "playback",
+        &watch,
+        &cpal::Error::from(ErrorKind::DeviceNotAvailable),
+      );
+      assert!(!watch.is_broken());
     }
 
     #[test]
