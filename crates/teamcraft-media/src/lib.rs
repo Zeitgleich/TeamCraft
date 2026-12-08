@@ -126,6 +126,8 @@ pub mod caption_model;
 pub mod captions;
 #[cfg(all(feature = "captions-whisper", not(all(windows, target_arch = "aarch64"))))]
 pub mod captions_whisper;
+#[cfg(feature = "native")]
+pub mod echo_reference;
 #[cfg(all(feature = "native", target_os = "macos"))]
 pub mod voice_processing_io;
 // whisper.cpp doesn't build with MSVC for ARM (it wants clang there): Windows on ARM has no

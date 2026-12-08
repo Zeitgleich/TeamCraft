@@ -101,7 +101,8 @@ cargo run -p teamcraft-media --features openh264-source --bin teamcraft-call -- 
   --cert-hash <hash from the SFU's startup log> --source tone:440 --seconds 10
 ```
 
-`--source mic --sink speakers` uses the default devices; `--list-devices` logs the device ids for
+`--record <file.wav>` writes what the others send, decoded, to a WAV file instead (to check what a
+call sends, e.g. how much echo is left, #2697). `--source mic --sink speakers` uses the default devices; `--list-devices` logs the device ids for
 `--source mic:<id>` and `--sink speakers:<id>`. Apps list devices with
 `audio_device::list_input_devices` / `list_output_devices` and switch mid-call with
 `NativeCall::set_audio`. The client has no device keys, so its DAVE

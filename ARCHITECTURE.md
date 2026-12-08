@@ -335,6 +335,9 @@ The same approach Fluxer announced for its new voice system (see https://fluxer.
   (`apps/desktop/build/frontend.rs`): its calls run in the shell.
 - Desktop: `cpal` for audio I/O (on Linux through PipeWire, else PulseAudio, else ALSA; devices,
   defaults and hotplug from PipeWire's registry, #1072), `opus`, **`webrtc-audio-processing`** (AEC, noise suppression, AGC) – the only WebRTC component used.
+  On Linux with PipeWire the echo canceller's far-end signal is the monitor of the sink the call
+  plays on, so other apps' sound on the same speakers is cancelled too; it stays on the device,
+  never sent or stored. Without a monitor the call's own playback is the reference (#2697).
   The media runs in the shell; for each tile on screen the shell sends the decrypted track to the
   webview over a Tauri channel (`call_watch_video`: H.264 that WebCodecs decodes, or JPEG images
   where the webview can't decode H.264), and the own camera as sent (with effects) as small JPEG

@@ -59,11 +59,12 @@ use wtransport::{ClientConfig, Connection, Endpoint, RecvStream, SendStream};
 use crate::audio_codec::{FRAME_SAMPLES_PER_CHANNEL, OpusEncoderConfig};
 use crate::audio_device::{
   AudioDeviceError, AudioInput, AudioOutput, PlaybackBuffer, RatePreference, StreamWatch, device_changes,
-  open_or_default,
+  list_output_devices, open_or_default,
 };
 use crate::audio_diagnostics::{AudioReport, AudioReportClock, PlaybackQueue};
 use crate::audio_io::{
-  AudioDeviceChoice, AudioDirection, AudioSink, AudioSource, sine_tone, uses_platform_voice_processing,
+  AudioDeviceChoice, AudioDeviceId, AudioDirection, AudioSink, AudioSource, sine_tone,
+  uses_platform_voice_processing,
 };
 use crate::audio_level::{CallMeter, SharedLevel};
 use crate::audio_pipeline::{AudioPipelineError, CapturePipeline, PlaybackMixer};
@@ -82,6 +83,9 @@ use crate::call_resilience::{
   fallback_delay, rejoin_attempt,
 };
 use crate::capture_health::{CaptureSample, CaptureStallWatch, StallChange};
+use crate::echo_reference::{
+  EchoReference, MonitorReference, SpeakerMonitor, has_speaker_monitor, monitor_target,
+};
 use crate::fallback_link::{
   AudioLink, FallbackOpener, LoopbackOpener, SignalFrames, SocketEnd, SocketInput, is_allowed_url,
   is_going_away, read_socket,
@@ -971,6 +975,10 @@ async fn run_call(
     capture = capture.with_processor(Arc::clone(processor));
     mixer = mixer.with_processor(Arc::clone(processor));
   }
+  let maybe_monitor = monitor_reference(maybe_processor.as_ref(), config.maybe_processing);
+  if let Some(monitor) = &maybe_monitor {
+    mixer = mixer.with_echo_reference(monitor.reference.mixer_gate());
+  }
   if config.is_muted_at_start {
     engine.set_muted(true);
     capture.set_muted(true);
@@ -978,7 +986,13 @@ async fn run_call(
   let mut source = config.source.clone();
   // A remembered device unplugged since gives way to the default: the call still starts (#986).
   let opening = Instant::now();
-  let mut devices = AudioDevices::open(&source, &config.sink, GoneDevice::UseDefault).inspect_err(
+  let mut devices = AudioDevices::open(
+    &source,
+    &config.sink,
+    GoneDevice::UseDefault,
+    maybe_monitor.clone(),
+  )
+  .inspect_err(
     |error| warn!(%error, after_ms = elapsed_ms(opening), "call join: the audio devices didn't open"),
   )?;
   info!(
@@ -1252,7 +1266,7 @@ async fn run_call(
             // Open the new devices before closing the old ones, so a failure changes nothing.
             // The mute stays: it lives in the engine and the capture pipeline, not the device.
             // A device picked just as it went away fails, and the call keeps the old one.
-            let (kept, result) = switch_devices(devices, &new_source, &sink);
+            let (kept, result) = switch_devices(devices, &new_source, &sink, maybe_monitor.clone());
             devices = kept;
             let result = result.map(|()| {
                 source = new_source;
@@ -3478,7 +3492,15 @@ impl AudioDevices {
   ///
   /// A microphone with speakers on macOS opens as one voice-processing unit (#2435); a unit that
   /// doesn't open gives way to the plain devices (then without any voice processing there).
-  fn open(source: &AudioSource, sink: &AudioSink, gone: GoneDevice) -> Result<Self, AudioDeviceError> {
+  ///
+  /// With `maybe_monitor` the speakers' monitor feeds the echo canceller as a third stream, where
+  /// the platform has one (#2697); without it, or when it fails, the mixer does.
+  fn open(
+    source: &AudioSource,
+    sink: &AudioSink,
+    gone: GoneDevice,
+    maybe_monitor: Option<MonitorReference>,
+  ) -> Result<Self, AudioDeviceError> {
     let wants_platform_processing = uses_platform_voice_processing(source, sink);
     let (capture_tx, capture_rx) = mpsc::unbounded_channel();
     let (events_tx, stream_events) = mpsc::unbounded_channel();
@@ -3490,6 +3512,10 @@ impl AudioDevices {
       AudioSource::Microphone(choice) => Some(choice.clone()),
       AudioSource::Silence | AudioSource::Tone { .. } => None,
     };
+    let maybe_monitor_speakers = maybe_monitor
+      .is_some()
+      .then(|| maybe_output_choice.clone())
+      .flatten();
     let maybe_playback = maybe_output_choice
       .is_some()
       .then(|| Arc::new(PlaybackBuffer::new(MAX_PLAYBACK_BUFFER_SAMPLES)));
@@ -3534,6 +3560,11 @@ impl AudioDevices {
       match opened {
         Ok((mut streams, is_platform_processed)) => {
           let _ = ready_tx.send(Ok(is_platform_processed));
+          // After the join's devices are open: the monitor never delays a join, and until it
+          // delivers the mixer feeds the canceller.
+          if let (Some(monitor), Some(speakers)) = (maybe_monitor, maybe_monitor_speakers) {
+            streams.push(speaker_monitor(speakers, monitor));
+          }
           // Keep the streams running until the call ends; the call may be gone already.
           crate::audio_supervisor::supervise(&mut streams, &stop_rx, device_changes(), |event| {
             let _ = events_tx.send(event);
@@ -3590,9 +3621,10 @@ fn switch_devices(
   devices: AudioDevices,
   source: &AudioSource,
   sink: &AudioSink,
+  maybe_monitor: Option<MonitorReference>,
 ) -> (AudioDevices, Result<(), AudioDeviceError>) {
   if !(devices.is_platform_processed && uses_platform_voice_processing(source, sink)) {
-    return match AudioDevices::open(source, sink, GoneDevice::Fail) {
+    return match AudioDevices::open(source, sink, GoneDevice::Fail, maybe_monitor) {
       Ok(new_devices) => {
         devices.close();
         (new_devices, Ok(()))
@@ -3602,9 +3634,9 @@ fn switch_devices(
   }
   let (old_source, old_sink) = (devices.source.clone(), devices.sink.clone());
   devices.close();
-  match AudioDevices::open(source, sink, GoneDevice::Fail) {
+  match AudioDevices::open(source, sink, GoneDevice::Fail, maybe_monitor.clone()) {
     Ok(new_devices) => (new_devices, Ok(())),
-    Err(error) => match AudioDevices::open(&old_source, &old_sink, GoneDevice::UseDefault) {
+    Err(error) => match AudioDevices::open(&old_source, &old_sink, GoneDevice::UseDefault, maybe_monitor) {
       Ok(old_devices) => (old_devices, Err(error)),
       // Neither opens: the call goes on without sound rather than ending; the supervisor of an
       // empty set has nothing to do, and the user sees the switch fail.
@@ -3714,6 +3746,42 @@ fn output_opener(
     let watch = Arc::clone(output.watch());
     Ok((output, watch))
   }
+}
+
+/// The echo canceller's reference from the speakers' monitor (#2697): where the platform has one
+/// and the call cancels echo.
+fn monitor_reference(
+  maybe_processor: Option<&Arc<crate::audio_processing::AudioProcessor>>,
+  maybe_processing: Option<crate::audio_processing::AudioProcessingConfig>,
+) -> Option<MonitorReference> {
+  let processor = maybe_processor?;
+  let cancels_echo = maybe_processing.is_some_and(|processing| processing.has_echo_cancellation);
+  (cancels_echo && crate::audio_processing::AudioProcessor::IS_AVAILABLE && has_speaker_monitor()).then(
+    || MonitorReference {
+      processor: Arc::clone(processor),
+      reference: EchoReference::new(),
+    },
+  )
+}
+
+/// The monitor of the sink the speakers play on, following the default sink for default speakers.
+fn speaker_monitor(speakers: AudioDeviceChoice, monitor: MonitorReference) -> Box<dyn Supervise> {
+  Box::new(SpeakerMonitor::start(
+    move || {
+      list_output_devices()
+        .ok()
+        .and_then(|outputs| monitor_target(&speakers, &outputs))
+    },
+    move |sink: &AudioDeviceId| {
+      info!("opening the speakers' monitor for the echo canceller");
+      let mut feed = monitor.feed();
+      let choice = AudioDeviceChoice::Device(sink.clone());
+      let input = AudioInput::open_at(&choice, RatePreference::Call, move |samples| feed.push(samples))?;
+      let watch = Arc::clone(input.watch());
+      Ok((input, watch))
+    },
+    Instant::now(),
+  ))
 }
 
 /// The call's sound since the last report, for the debug log (#2418).
