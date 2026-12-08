@@ -165,17 +165,20 @@ struct ConversationListView: View {
           }
         }
     } detail: {
-      if shownTab == .calendar && sizeClass != .compact {
-        CalendarScreen(account: account, isWide: true, newRequest: $calendarNew)
-      } else if let conversation = conversations.first(where: { $0.id == selection }) {
-        ChatPane(conversation: conversation, threadId: nil, account: account)
-          .id(conversation.id)
-      } else if let selection {
-        // Opened from a notification before the sync brought it (issue #1065).
-        PendingConversationView(conversationId: selection)
-          .id(selection)
-      } else {
-        Text("no_conversation_selected").foregroundStyle(Theme.textMuted)
+      // On a phone the column is pushed and popped: its content goes in once it is on screen.
+      DetailColumn(key: detailKey) {
+        if shownTab == .calendar && sizeClass != .compact {
+          CalendarScreen(account: account, isWide: true, newRequest: $calendarNew)
+        } else if let conversation = conversations.first(where: { $0.id == selection }) {
+          ChatPane(conversation: conversation, threadId: nil, account: account)
+            .id(conversation.id)
+        } else if let selection {
+          // Opened from a notification before the sync brought it (issue #1065).
+          PendingConversationView(conversationId: selection)
+            .id(selection)
+        } else {
+          Text("no_conversation_selected").foregroundStyle(Theme.textMuted)
+        }
       }
     }
     // A snapshot is too much to decode on every change for this: once per account, and again when
@@ -333,6 +336,13 @@ struct ConversationListView: View {
         tab = .channels
       }
     }
+  }
+
+  /// What the detail column shows (`DetailColumn`): another conversation is new content.
+  private var detailKey: DetailKey {
+    if shownTab == .calendar && sizeClass != .compact { return .calendar }
+    guard let selection else { return .nothing }
+    return conversations.contains { $0.id == selection } ? .conversation(selection) : .pending(selection)
   }
 
   private func openCalendarTab() {
@@ -1636,4 +1646,13 @@ enum UnreadShortcut {
     let rotated = start.map { Array(order[($0 + 1)...] + order[..<$0]) } ?? order
     return rotated.first(where: { $0.1 > 0 && $0.0 != current })?.0
   }
+}
+
+/// What the chat list's detail column shows.
+private enum DetailKey: Hashable {
+  case nothing
+  case calendar
+  case conversation(String)
+  /// A conversation the list doesn't hold yet (`PendingConversationView`).
+  case pending(String)
 }
