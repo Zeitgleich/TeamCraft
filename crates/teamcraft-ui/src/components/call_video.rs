@@ -73,7 +73,8 @@ pub fn VideoTile(
   let initials = user.initials();
   let id = user.id;
   // Their profile picture, like everywhere else (`Avatar`); the initials until it loaded or without.
-  let picture = move || crate::profiles::use_profiles().and_then(|hub| hub.avatar_url(id));
+  // A memo: another person's profile or picture loading doesn't touch this tile (#2687).
+  let picture = Memo::new(move |_| crate::profiles::use_profiles().and_then(|hub| hub.avatar_url(id)));
   let aria_role = maybe_role.clone();
 
   view! {
@@ -123,12 +124,12 @@ pub fn VideoTile(
             let initials = initials.clone();
             move || {
               let initials = initials.clone();
+              // Both are always there, one hidden, as in `Avatar`: a new picture only changes the
+              // `src`, it never builds the `<img>` again, which would flash it (#2687).
               view! {
                 <span class="tile-initials" aria-hidden="true">
-                  {move || match picture() {
-                    Some(url) => view! { <img class="avatar-img" src=url alt="" /> }.into_any(),
-                    None => initials.clone().into_any(),
-                  }}
+                  <img class="avatar-img" src=move || picture.get() alt="" hidden=move || picture.with(Option::is_none) />
+                  <span hidden=move || picture.with(Option::is_some)>{initials}</span>
                 </span>
                 // Without the own video, the stats show this device's connection (#2688).
                 {is_self.then(|| view! { <VideoStatsOverlay target=StatsTarget::Connection /> })}

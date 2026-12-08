@@ -536,6 +536,58 @@ async fn sharing_the_screen_shows_a_small_live_preview_of_it() {
   rig.finish().await;
 }
 
+/// #2687: in a call without video, the tiles stay as they are. Nothing of the call that ticks (its
+/// clock, the levels, the backend's other changes) builds a tile or its avatar again; a tile built
+/// anew loaded its picture again and flickered about once a second.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_tiles_of_a_call_without_video_stay_still() {
+  let Some(mut rig) = start_rig().await else {
+    return;
+  };
+  let channel = rig.channel;
+  let certificate_hash = rig.stack.maybe_sfu.as_ref().unwrap().certificate_hash;
+  let page = rig.browser.page.clone();
+  sign_in_and_join_the_channel(&mut rig, &page).await;
+  crate::web::click_text(&page, "browser-channel").await;
+  click_selector(&page, "button[aria-label='Start audio call']").await;
+  wait_for_element(&page, ".prejoin").await;
+  click_selector(&page, ".prejoin-actions .btn-primary").await;
+  wait_for_element(&page, ".call-screen").await;
+
+  let mut carol_call = join_call(&mut rig.carol, channel, certificate_hash, 550.0).await;
+  // Watched once the call settled: joining builds the tiles as people and their states arrive.
+  let setup = tokio::time::Instant::now() + SETUP_TIMEOUT;
+  loop {
+    match tokio::time::timeout_at(setup, carol_call.next_event()).await {
+      Ok(Some(CallEngineEvent::Secured { .. })) => break,
+      Ok(Some(CallEngineEvent::Error(error))) => panic!("{error:?}"),
+      Ok(Some(_)) => {},
+      Ok(None) | Err(_) => panic!("the call with the browser was never secured"),
+    }
+  }
+  // The page's side is settled once it shows the privacy code of the secured call.
+  wait_until_true(
+    &page,
+    "document.querySelectorAll('.stage .tile').length === 2 && !!document.querySelector('.e2ee-pill .mono')",
+  )
+  .await;
+  page.evaluate(WATCH_TILES).await.unwrap();
+  // Long enough for several ticks of everything that runs once a second, while Carol's call runs.
+  let deadline = tokio::time::Instant::now() + CALL_DURATION;
+  while let Ok(Some(event)) = tokio::time::timeout_at(deadline, carol_call.next_event()).await {
+    assert!(!matches!(event, CallEngineEvent::Error(_)), "{event:?}");
+  }
+  let watched: serde_json::Value = page.evaluate(TILES_WATCHED).await.unwrap().into_value().unwrap();
+  carol_call.leave().await.expect("leaving the call");
+  assert_eq!(watched["tiles"], 2, "{watched}");
+  assert_eq!(
+    watched["isSame"], true,
+    "a tile or its avatar was built again: {watched}"
+  );
+  assert_eq!(watched["removed"], 0, "{watched}");
+  rig.finish().await;
+}
+
 /// #440 (e2ee.md §8, "Calls and browser tabs"): calls run in the account's active tab (#744) and
 /// move with it, without a reload. A second tab that took the app over calls with the same device;
 /// the first tab, which stopped its call module when it handed the app away, calls again after
@@ -746,6 +798,35 @@ async fn sign_in_and_join_the_channel(rig: &mut Rig, page: &Page) {
   }
 }
 
+/// Remembers the tiles and their avatars, and counts (and names) the nodes taken out of them.
+const WATCH_TILES: &str = r"(() => {
+  const avatars = () => [...document.querySelectorAll('.stage .tile .tile-initials, .stage .tile .tile-initials > *')];
+  window.watchedTiles = { tiles: [...document.querySelectorAll('.stage .tile')], avatars: avatars(), removed: 0 };
+  window.watchedAvatars = avatars;
+  new MutationObserver((records) => {
+    for (const record of records) {
+      for (const node of record.removedNodes) {
+        if (node.nodeType === 1 && (node.matches('.tile, .tile-initials, img') || node.querySelector('.tile, img'))) {
+          window.watchedTiles.removed += 1;
+          (window.watchedTiles.what ||= []).push((record.target.className || record.target.nodeName) + ' > ' + node.outerHTML.slice(0, 160) + ' @' + Math.round(performance.now()));
+        }
+      }
+    }
+  }).observe(document.querySelector('.call-screen'), { childList: true, subtree: true });
+})()";
+/// What [`WATCH_TILES`] saw: whether the same tiles and avatar elements are still there.
+const TILES_WATCHED: &str = r"(() => {
+  const now = [...document.querySelectorAll('.stage .tile')];
+  const avatars = window.watchedAvatars();
+  const watched = window.watchedTiles;
+  return {
+    tiles: now.length,
+    isSame: now.length === watched.tiles.length && now.every((tile, i) => tile === watched.tiles[i])
+      && avatars.length === watched.avatars.length && avatars.every((node, i) => node === watched.avatars[i]),
+    removed: watched.removed,
+    what: watched.what,
+  };
+})()";
 /// Remembers the track the preview plays, to look at it after it left the page.
 const KEEP_PREVIEW_TRACK: &str =
   "window.previewTrack = document.querySelector('.share-preview video').srcObject.getVideoTracks()[0]";
