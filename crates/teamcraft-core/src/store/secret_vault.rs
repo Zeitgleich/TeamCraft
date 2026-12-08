@@ -904,14 +904,16 @@ impl SecretVault {
 }
 
 impl OsKeystore {
-  /// Runs one keychain call outside any async runtime (see [`run_outside_runtime`]).
-  fn run<T: Send>(
+  /// Runs one keychain call on the keystore thread: outside any async runtime, and never at the
+  /// same time as another keychain call of the process (see [`run_outside_runtime`]).
+  fn run<T: Send + 'static>(
     service: &str,
     account: &str,
-    action: impl FnOnce(&keyring::Entry) -> Result<T, KeySourceError> + Send,
+    action: impl FnOnce(&keyring::Entry) -> Result<T, KeySourceError> + Send + 'static,
   ) -> Result<T, KeySourceError> {
-    run_outside_runtime(|| {
-      let entry = keyring::Entry::new(service, account).map_err(keystore_error)?;
+    let (service, account) = (service.to_owned(), account.to_owned());
+    run_outside_runtime(move || {
+      let entry = keyring::Entry::new(&service, &account).map_err(keystore_error)?;
       action(&entry)
     })
     .map_err(|error| KeySourceError::Keystore(error.to_string()))?
@@ -936,8 +938,10 @@ impl Keystore for OsKeystore {
   }
 
   fn write_secret(&self, service: &str, account: &str, secret: &[u8]) -> Result<(), KeySourceError> {
-    Self::run(service, account, |entry| {
-      entry.set_secret(secret).map_err(keystore_error)
+    // The keystore thread outlives this call's borrow; the copy is wiped when the call is done.
+    let secret = Zeroizing::new(secret.to_vec());
+    Self::run(service, account, move |entry| {
+      entry.set_secret(&secret).map_err(keystore_error)
     })
   }
 
@@ -3122,7 +3126,7 @@ mod tests {
       // Written as text, as the app did: on Windows that is not the same bytes as a secret.
       let old_token = "old-refresh";
       let old_service = format!("{}{VAULT_SERVICE}", keystore.prefix);
-      let written = run_outside_runtime(|| {
+      let written = run_outside_runtime(move || {
         keyring::Entry::new(&old_service, OLD_REFRESH_A).and_then(|entry| entry.set_password(old_token))
       })
       .unwrap();
