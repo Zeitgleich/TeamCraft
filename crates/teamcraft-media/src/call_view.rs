@@ -5,19 +5,28 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use teamcraft_client_api::call_view::CallView;
 use teamcraft_client_api::calls::{
-  ActiveCall, CallEndReason, CallPresenceSounds, CallRecorder, CallStatusSounds, CaptionLine,
-  EncryptionFailure, MAX_CAPTION_LINES, MAX_KEPT_REACTIONS, OwnRecordingConsent, Participant,
+  ActiveCall, CallAudioDevice, CallEndReason, CallPresenceSounds, CallRecorder, CallStatusSounds,
+  CaptionLine, EncryptionFailure, MAX_CAPTION_LINES, MAX_KEPT_REACTIONS, OwnRecordingConsent, Participant,
   RecordingConsentState, RemoteVideoTrack, RingbackTone, ScreenShareSound, ShownReaction,
 };
 use teamcraft_crypto::call_recording::ConsentAnswer;
 use teamcraft_proto::{DeviceId, MediaStreamId, UserId, VideoCodec, VideoTrackKind};
 
+use crate::audio_io::AudioDirection;
 use crate::call_cues::StatusCues;
 use crate::call_engine::{CallEngineEvent, OwnConsentStatus, OwnVideoEnd};
 use crate::call_presence::PresenceCues;
 use crate::call_recording_notice::Recorder;
 use crate::call_resilience::CallTransport;
 use crate::ringback::{Farewell, RingEndTone};
+
+/// The UI's name of one of the call's audio devices.
+fn call_audio_device(direction: AudioDirection) -> CallAudioDevice {
+  match direction {
+    AudioDirection::Microphone => CallAudioDevice::Microphone,
+    AudioDirection::Speakers => CallAudioDevice::Speakers,
+  }
+}
 
 /// How this device leaves a call that ended for it by itself (#997, #2500): after a declined or
 /// busy ring the tone that says so, at the ringback's volume; with the ringback off, and for every
@@ -242,6 +251,20 @@ impl CallRoster {
         let has_changed = active.is_own_capture_stalled != is_stalled;
         active.is_own_capture_stalled = is_stalled;
         return has_changed;
+      },
+      CallEngineEvent::AudioDeviceFailed(direction) => {
+        let device = call_audio_device(direction);
+        if active.failed_audio_devices.contains(&device) {
+          return false;
+        }
+        active.failed_audio_devices.push(device);
+        return true;
+      },
+      CallEngineEvent::AudioDeviceRestored(direction) => {
+        let device = call_audio_device(direction);
+        let count = active.failed_audio_devices.len();
+        active.failed_audio_devices.retain(|failed| *failed != device);
+        return active.failed_audio_devices.len() != count;
       },
       CallEngineEvent::ParticipantReconnecting(device_id) => {
         roster.reconnecting.insert(device_id);
@@ -1286,6 +1309,27 @@ mod tests {
     roster.apply(&mut view, stalled(true));
     roster.apply(&mut view, CallEngineEvent::ParticipantLeft(device(3)));
     assert!(stalled_videos(&view).is_empty());
+  }
+
+  #[test]
+  fn a_failing_audio_device_shows_until_it_works_again() {
+    let mut view = active_view();
+    let mut roster = CallRoster::new(device(1));
+    let failed = |view: &CallView| view.maybe_active.as_ref().unwrap().failed_audio_devices.clone();
+    let microphone = AudioDirection::Microphone;
+    assert!(roster.apply(&mut view, CallEngineEvent::AudioDeviceFailed(microphone)));
+    assert!(!roster.apply(&mut view, CallEngineEvent::AudioDeviceFailed(microphone)));
+    assert!(roster.apply(
+      &mut view,
+      CallEngineEvent::AudioDeviceFailed(AudioDirection::Speakers)
+    ));
+    assert_eq!(
+      failed(&view),
+      [CallAudioDevice::Microphone, CallAudioDevice::Speakers]
+    );
+    assert!(roster.apply(&mut view, CallEngineEvent::AudioDeviceRestored(microphone)));
+    assert!(!roster.apply(&mut view, CallEngineEvent::AudioDeviceRestored(microphone)));
+    assert_eq!(failed(&view), [CallAudioDevice::Speakers]);
   }
 
   fn active_view() -> CallView {

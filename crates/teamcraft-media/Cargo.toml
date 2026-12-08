@@ -377,6 +377,11 @@ required-features = ["avfoundation", "screencapturekit", "openh264-source"]
 name = "audio_device_check"
 required-features = ["pipewire"]
 
+# Keeps a microphone and speakers open like a call and logs the flow while devices change (#2690).
+[[example]]
+name = "audio_reopen_check"
+required-features = ["native"]
+
 # Captures the computer's sound through PipeWire and checks that our own playback is left out.
 [[example]]
 name = "system_audio_capture"

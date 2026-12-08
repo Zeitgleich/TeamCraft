@@ -38,6 +38,13 @@ impl AudioSink {
   }
 }
 
+/// Which of a call's audio devices something is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AudioDirection {
+  Microphone,
+  Speakers,
+}
+
 /// Identifies an audio device on this machine; opaque to callers.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AudioDeviceId(String);

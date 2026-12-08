@@ -41,6 +41,7 @@ use web_time::Instant;
 
 use crate::audio_frame::EncodedAudioFrame;
 use crate::audio_frame::opus_packet_samples;
+use crate::audio_io::AudioDirection;
 use crate::bwe::{BweConfig, FeedbackRecorder, SendSideEstimator};
 use crate::call_auth::{BindingRole, CallKeyAuthenticator, CallKeyError};
 use crate::call_recording_consent::{OwnConsents, RecordingConsents};
@@ -475,6 +476,11 @@ pub enum CallEngineEvent {
   /// error and the driver built a new one (#2460), so the call went on with a short gap in that
   /// audio. The call's crash reports hear of it.
   AudioCodecRebuilt(AudioCodecRole),
+  /// Not from the engine but from the media driver: this device's microphone or speakers stopped
+  /// and reopening them keeps failing (#2690); the driver goes on trying. The UI says so.
+  AudioDeviceFailed(AudioDirection),
+  /// Not from the engine but from the media driver: that device works again.
+  AudioDeviceRestored(AudioDirection),
   /// Another device's capture of a track this device receives stalled (`is_stalled`) or gives
   /// pictures again (#1805), as its frames say: the UI tells whose video isn't updating.
   RemoteCaptureStalled {

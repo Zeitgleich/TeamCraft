@@ -86,6 +86,8 @@ pub mod audio_diagnostics;
 pub mod audio_pipeline;
 #[cfg(feature = "native")]
 pub mod audio_processing;
+#[cfg(feature = "native")]
+pub mod audio_supervisor;
 #[cfg(feature = "call-auth")]
 pub mod call_auth;
 #[cfg(feature = "dave")]
