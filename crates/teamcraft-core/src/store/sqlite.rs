@@ -4549,6 +4549,59 @@ mod tests {
       lanes.finish();
     }
 
+    /// A reader that asked while the engine committed got the conversation's new revision and was
+    /// told it may keep what it derives: from a snapshot older than the commit that was the feed
+    /// without the rows just written, shown until the next write to the conversation. Every write
+    /// here adds one row, so a revision the reader may keep counts the rows its snapshot holds.
+    #[test]
+    fn a_read_lane_keeps_a_revision_only_with_the_rows_it_counts() {
+      const GROUPS: u32 = 300;
+      const ROWS_A_GROUP: u32 = 5;
+      let lanes = Lanes::open();
+      let engine = TrackedStore::new(LaneStore::writer(Arc::clone(&lanes.writer)));
+      let read_lane = engine.sharing(LaneStore::read_only(Arc::clone(&lanes.writer), lanes.reader()));
+      let conversation = id(7);
+      let (done, is_done) = mpsc::channel::<()>();
+      let reading = std::thread::spawn(move || {
+        let mut wrong = Vec::new();
+        while is_done.try_recv() == Err(mpsc::TryRecvError::Empty) {
+          let (maybe_revision, len) = read_together(&read_lane, || {
+            let maybe_revision = read_lane.message_revision(conversation);
+            read_lane.feed_len(conversation).map(|len| (maybe_revision, len))
+          })
+          .unwrap();
+          if let Some(revision) = maybe_revision {
+            // The revision's low half counts the writes.
+            let counted = usize::try_from(revision & u64::from(u32::MAX)).unwrap();
+            if counted != len {
+              wrong.push((counted, len));
+            }
+          }
+        }
+        wrong
+      });
+
+      for group in 0..GROUPS {
+        write_group(&engine, || {
+          for row in 0..ROWS_A_GROUP {
+            let at = i64::from(group * ROWS_A_GROUP + row + 1);
+            let mut written = message(conversation, 0, Some(1_000 + at), None, at);
+            let mut client = [0; 16];
+            client[..8].copy_from_slice(&at.to_be_bytes());
+            written.client_message_id = ClientMessageId::from_bytes(client);
+            engine.upsert_message(&written)?;
+          }
+          Ok::<_, StoreError>(())
+        })
+        .unwrap();
+      }
+      drop(done);
+      let wrong = reading.join().unwrap();
+      assert_eq!(wrong, [], "(rows the revision counts, rows the snapshot holds)");
+      drop(engine);
+      lanes.finish();
+    }
+
     #[test]
     fn another_threads_write_waits_for_the_group_and_survives_its_rollback() {
       let lanes = Lanes::open();
