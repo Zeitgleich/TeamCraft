@@ -61,6 +61,24 @@ pub fn is_host(meeting: &MeetingResponse, user: UserId) -> bool {
   role_of(meeting, user) != MeetingRole::Participant
 }
 
+/// What the tile of `user` in a meeting's call names (#2689): the organizer always; a co-host only
+/// while somebody in the call (`present`, the user among them) hosts nothing. When everybody else in
+/// the call is a co-host too, the label would tell nobody anything, so it goes; the rights stay.
+pub fn tile_role(organizer: UserId, co_hosts: &[UserId], present: &[UserId], user: UserId) -> MeetingRole {
+  if user == organizer {
+    return MeetingRole::Organizer;
+  }
+  let is_co_host = |someone: &UserId| co_hosts.contains(someone);
+  let has_participant = present
+    .iter()
+    .any(|someone| *someone != organizer && !is_co_host(someone));
+  if is_co_host(&user) && has_participant {
+    MeetingRole::CoHost
+  } else {
+    MeetingRole::Participant
+  }
+}
+
 /// The organizer `me` makes `user` a co-host.
 pub fn making_co_host(meeting: &MeetingResponse, user: UserId) -> MeetingHostsChange {
   let mut co_hosts = meeting.co_host_user_ids.clone();
@@ -228,6 +246,60 @@ mod tests {
     assert_eq!(role_of(&weekly, user(3)), MeetingRole::Participant);
     assert!(is_host(&weekly, user(2)));
     assert!(!is_host(&weekly, user(3)));
+  }
+
+  mod tile_role {
+    use super::*;
+
+    #[test]
+    fn co_hosts_are_named_next_to_somebody_who_hosts_nothing() {
+      let present = [1, 2, 3].map(user);
+      assert_eq!(
+        tile_role(user(1), &[user(2)], &present, user(1)),
+        MeetingRole::Organizer
+      );
+      assert_eq!(
+        tile_role(user(1), &[user(2)], &present, user(2)),
+        MeetingRole::CoHost
+      );
+      assert_eq!(
+        tile_role(user(1), &[user(2)], &present, user(3)),
+        MeetingRole::Participant
+      );
+    }
+
+    #[test]
+    fn nobody_is_named_co_host_when_everybody_in_the_call_is_one() {
+      // A team's daily: every member a co-host, the organizer away or there.
+      let co_hosts = [2, 3, 4, 5].map(user);
+      for present in [
+        vec![user(2), user(3), user(4), user(5)],
+        vec![user(1), user(2), user(3)],
+      ] {
+        for someone in &present {
+          let expected = if *someone == user(1) {
+            MeetingRole::Organizer
+          } else {
+            MeetingRole::Participant
+          };
+          assert_eq!(tile_role(user(1), &co_hosts, &present, *someone), expected);
+        }
+      }
+    }
+
+    #[test]
+    fn somebody_who_joins_without_hosting_brings_the_labels_back() {
+      let co_hosts = [2, 3].map(user);
+      let present = [2, 3, 9].map(user);
+      assert_eq!(
+        tile_role(user(1), &co_hosts, &present, user(2)),
+        MeetingRole::CoHost
+      );
+      assert_eq!(
+        tile_role(user(1), &co_hosts, &present, user(9)),
+        MeetingRole::Participant
+      );
+    }
   }
 
   #[test]
