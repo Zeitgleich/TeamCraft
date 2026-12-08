@@ -311,6 +311,10 @@ impl AudioOutput {
   }
 }
 
+impl crate::audio_supervisor::RunningStream for AudioInput {}
+
+impl crate::audio_supervisor::RunningStream for AudioOutput {}
+
 impl RatePreference {
   /// How a stream first opens on this backend: on CoreAudio, where opening sets the device's rate,
   /// at the device's current rate; elsewhere at the call's.
@@ -489,6 +493,30 @@ fn device_name(device: &Device) -> String {
     .description()
     .map(|description| description.name().to_owned())
     .unwrap_or_else(|_| device.to_string())
+}
+
+/// The name of the chosen device, as the platform's own APIs know it (macOS's voice-processing
+/// unit finds a device by it, #2435); `None` for the default, and for a chosen device that is gone
+/// unless `does_fail_when_gone` (a switch to it fails instead).
+pub fn chosen_device_name(
+  choice: &AudioDeviceChoice,
+  direction: &'static str,
+  does_fail_when_gone: bool,
+) -> Result<Option<String>, AudioDeviceError> {
+  let AudioDeviceChoice::Device(id) = choice else {
+    return Ok(None);
+  };
+  match find_device(&backend_host(), id) {
+    Some(device) => Ok(Some(device_name(&device))),
+    None if does_fail_when_gone => Err(AudioDeviceError::DeviceGone(direction)),
+    None => {
+      warn!(
+        direction,
+        "the chosen audio device is gone; using the system default"
+      );
+      Ok(None)
+    },
+  }
 }
 
 /// `None` for ids of devices that are gone or come from another platform.
