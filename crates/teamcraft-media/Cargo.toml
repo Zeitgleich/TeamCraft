@@ -342,6 +342,11 @@ required-features = ["segmentation"]
 name = "recording_video_bench"
 required-features = ["openh264-source"]
 
+# The effects over a recorded camera clip: flicker of the cutout, pictures to compare (#2701).
+[[example]]
+name = "effects_clip"
+required-features = ["native", "segmentation"]
+
 # CPU time and latency of shrinking 4K and 1080p cameras to the 720p send size (issue #537).
 [[example]]
 name = "camera_scaling_bench"
