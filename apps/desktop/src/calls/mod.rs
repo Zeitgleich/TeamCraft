@@ -35,8 +35,8 @@ use teamcraft_client_api::call_view::{CallSignal, CallView};
 use teamcraft_client_api::calls::{
   ActiveCall, AudioSystem, BackgroundEffect as UiBackgroundEffect, CallCaptions, CallEndReason, CallLayout,
   CallPresenceSounds, CallPreview, CallRequest, CallStatusSounds, CameraFallback, CaptionLanguage,
-  CaptionModelState, DevicePresence, MediaDevice, MediaDevices, PreviewCamera, PushToTalk, RecordingLabel,
-  RingbackTone, ScreenShareSound, VideoQuality,
+  CaptionModelState, DevicePresence, MediaDevice, MediaDevices, PreviewCamera, PreviewCameraFailure,
+  PushToTalk, RecordingLabel, RingbackTone, ScreenShareSound, VideoQuality,
 };
 use teamcraft_client_api::crash_reporting::CallRef;
 use teamcraft_client_api::failure::{ActionFailure, CallFailure, FailureKind};
@@ -284,6 +284,11 @@ enum Control {
   /// Leaves with the hang-up tone (a 1:1 call that ended for both, #997), or with the tone that
   /// says the ring was declined or busy (#2500).
   HangUp(Farewell),
+}
+
+/// The check's camera state after a failed start; `error` is `ActionFailure` wire text.
+fn preview_failed(error: &str) -> PreviewCamera {
+  PreviewCamera::Failed(PreviewCameraFailure::of(&ActionFailure::from_wire(error)))
 }
 
 /// Shows the UI a failure as `failure::ActionFailure` wire text.
@@ -1434,7 +1439,7 @@ impl CallHost {
     let opened = match self.open_camera().await {
       Ok(opened) => opened,
       Err(error) => {
-        self.set_preview_camera(PreviewCamera::Failed);
+        self.set_preview_camera(preview_failed(&error));
         return Err(error);
       },
     };
@@ -1458,7 +1463,7 @@ impl CallHost {
       },
       // Already the UI's wire text.
       Err(error) => {
-        self.set_preview_camera(PreviewCamera::Failed);
+        self.set_preview_camera(preview_failed(&error));
         Err(error)
       },
     }

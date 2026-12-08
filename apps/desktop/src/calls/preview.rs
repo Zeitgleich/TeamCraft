@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use teamcraft_client_api::calls::{CallPreview, PreviewCamera};
+use teamcraft_client_api::calls::{CallPreview, PreviewCamera, PreviewCameraFailure};
 use teamcraft_client_api::failure::{ActionFailure, CallFailure, FailureKind};
 use teamcraft_media::audio_device::{AudioDeviceError, AudioInput};
 use teamcraft_media::audio_frame::SAMPLE_RATE_HZ;
@@ -218,12 +218,12 @@ fn pump(
       Err(RecvTimeoutError::Timeout) if is_live || started.elapsed() < first_picture_timeout => {},
       Err(RecvTimeoutError::Timeout) => {
         warn!("the camera sent no picture; the check gives up on it");
-        on_state(PreviewCamera::Failed);
+        on_state(PreviewCamera::Failed(PreviewCameraFailure::NoPicture));
         return;
       },
       Err(RecvTimeoutError::Disconnected) => {
         warn!("the camera stopped during the check");
-        on_state(PreviewCamera::Failed);
+        on_state(PreviewCamera::Failed(PreviewCameraFailure::Unavailable));
         return;
       },
     }
@@ -342,7 +342,10 @@ mod tests {
       let (frames_tx, frames) = frame_queue();
       let (states, state_rx) = std_mpsc::channel();
       let check = spawn_pump(frames, Box::new(|frame| frame), states, Duration::ZERO);
-      assert_eq!(state_rx.recv_timeout(WAIT).unwrap(), PreviewCamera::Failed);
+      assert_eq!(
+        state_rx.recv_timeout(WAIT).unwrap(),
+        PreviewCamera::Failed(PreviewCameraFailure::NoPicture)
+      );
       drop(frames_tx);
       check.stop();
     }
@@ -353,7 +356,10 @@ mod tests {
       let (states, state_rx) = std_mpsc::channel();
       let check = spawn_pump(frames, Box::new(|frame| frame), states, WAIT);
       drop(frames_tx);
-      assert_eq!(state_rx.recv_timeout(WAIT).unwrap(), PreviewCamera::Failed);
+      assert_eq!(
+        state_rx.recv_timeout(WAIT).unwrap(),
+        PreviewCamera::Failed(PreviewCameraFailure::Unavailable)
+      );
       check.stop();
     }
 

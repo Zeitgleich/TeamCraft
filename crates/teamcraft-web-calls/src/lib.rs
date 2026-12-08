@@ -29,8 +29,8 @@ use teamcraft_client_api::call_view::{CallSignal, CallView};
 use teamcraft_client_api::calls::{
   ActiveCall, AudioSystem, BackgroundEffect, BrowserPermission, CallEndReason, CallPresenceSounds,
   CallPreview, CallRequest, CallStatusSounds, CameraBackground, DevicePresence, EffectsOffer, JoinMedia,
-  MediaDevice, MediaDevices, OrgBackgrounds, PreviewCamera, PushToTalk, RingbackTone, ScreenShareSound,
-  VideoQuality,
+  MediaDevice, MediaDevices, OrgBackgrounds, PreviewCamera, PreviewCameraFailure, PushToTalk, RingbackTone,
+  ScreenShareSound, VideoQuality,
 };
 use teamcraft_client_api::crash_reporting::CallRef;
 use teamcraft_client_api::failure::{ActionFailure, CallFailure, FailureKind};
@@ -1447,8 +1447,9 @@ impl Host {
         Ok(())
       },
       Err(error) => {
-        self.set_preview_camera(PreviewCamera::Failed);
-        Err(failure(error))
+        let failure = failure(error);
+        self.set_preview_camera(PreviewCamera::Failed(PreviewCameraFailure::of(&failure)));
+        Err(failure)
       },
     }
   }
