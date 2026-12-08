@@ -6,9 +6,10 @@ import numpy as np
 
 
 def pgm(path):
-  data = open(path, "rb").read()
-  header, rest = data.split(b"\n", 3)[:3], data.split(b"\n", 3)[3]
-  w, h = map(int, header[1].split())
+  with open(path, "rb") as file:
+    data = file.read()
+  _, size, _, rest = data.split(b"\n", 3)
+  w, h = map(int, size.split())
   return np.frombuffer(rest, np.uint8).reshape(h, w).astype(np.float32) / 255
 
 
