@@ -815,7 +815,7 @@ mod tests {
       // A headset in its hands-free profile offers 16 and 24 kHz; reopened at its current 24 kHz,
       // it isn't switched to another rate.
       let headset = [fixed(16_000), fixed(24_000)];
-      let (config, _) = pick_config(headset.clone().into_iter(), 24_000, "output").unwrap();
+      let (config, _) = pick_config(headset.into_iter(), 24_000, "output").unwrap();
       assert_eq!(config.sample_rate, 24_000);
       // A device that offers both keeps its current rate instead of 48 kHz.
       let (config, _) = pick_config([fixed(48_000), fixed(44_100)].into_iter(), 44_100, "output").unwrap();
