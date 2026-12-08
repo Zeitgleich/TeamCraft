@@ -121,12 +121,13 @@ impl MonitorFeed {
   /// samples.
   pub fn push(&mut self, samples: &[f32]) {
     self.pending.extend_from_slice(samples);
-    let whole = self.pending.len() / PROCESSING_FRAME_SAMPLES * PROCESSING_FRAME_SAMPLES;
-    for frame in self.pending[..whole].chunks_exact(PROCESSING_FRAME_SAMPLES) {
+    let (frames, _rest) = self.pending.as_chunks::<PROCESSING_FRAME_SAMPLES>();
+    for frame in frames {
       // Every frame here has the processor's size, the only thing `analyze_render` rejects.
       let _ = self.processor.analyze_render(frame);
       self.reference.monitor_frames.fetch_add(1, Ordering::Relaxed);
     }
+    let whole = frames.len() * PROCESSING_FRAME_SAMPLES;
     self.pending.drain(..whole);
   }
 }
