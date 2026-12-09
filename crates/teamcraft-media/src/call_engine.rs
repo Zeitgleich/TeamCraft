@@ -481,6 +481,16 @@ pub enum CallEngineEvent {
   AudioDeviceFailed(AudioDirection),
   /// Not from the engine but from the media driver: that device works again.
   AudioDeviceRestored(AudioDirection),
+  /// Not from the engine but from the media driver: the chosen microphone or speakers kept
+  /// failing (listed, but off or with another computer), so the system default stands in for
+  /// them (#2706). The UI says so and uses the default for the rest of the call.
+  AudioDeviceStandIn {
+    is_microphone: bool,
+    is_speakers: bool,
+  },
+  /// Not from the engine but from the media driver: the call switched to newly chosen audio
+  /// devices; earlier failures and stand-ins are over.
+  AudioDevicesSwitched,
   /// Another device's capture of a track this device receives stalled (`is_stalled`) or gives
   /// pictures again (#1805), as its frames say: the UI tells whose video isn't updating.
   RemoteCaptureStalled {

@@ -14,7 +14,7 @@ use crate::components::call_prejoin::{METER_BARS, METER_TICK_MS, SPEAKER_TEST_MS
 use crate::components::call_video::can_choose_speakers;
 use crate::components::icons::{Icon, IconName};
 use crate::components::tab_list::{on_radio_keys, roving_tabindex};
-use crate::i18n::use_i18n;
+use crate::i18n::{I18n, use_i18n};
 use crate::reactive::{use_interval_while, use_page_visible};
 use crate::state::use_app_state;
 
@@ -135,25 +135,25 @@ pub fn AudioMenu() -> impl IntoView {
   }
 }
 
+/// How a microphone or speaker entry reads: ours for the system default names the device it is
+/// now ("System default (MacBook Microphone)"); a browser's own default entry is named by the
+/// browser. The call's menu and the pre-join screen's fields read alike.
+pub fn audio_entry_name(i18n: I18n, entry: &AudioMenuEntry) -> String {
+  if !(entry.is_system_default && entry.id.is_empty()) {
+    return entry.label.clone();
+  }
+  if entry.label.is_empty() {
+    i18n.t("calls-system-default")
+  } else {
+    i18n.t_with("call-audio-system-default", &[("device", entry.label.as_str())])
+  }
+}
+
 /// One microphone or speakers of the menu, checked while the call uses it.
 fn audio_option(entry: AudioMenuEntry, pick: impl Fn(String) + 'static) -> impl IntoView {
   let i18n = use_i18n();
-  let AudioMenuEntry {
-    id,
-    label,
-    is_system_default,
-    is_checked,
-  } = entry;
-  // Ours names the device it is now; a browser's own default entry is named by the browser.
-  let name = if is_system_default && id.is_empty() {
-    if label.is_empty() {
-      i18n.t("calls-system-default")
-    } else {
-      i18n.t_with("call-audio-system-default", &[("device", label.as_str())])
-    }
-  } else {
-    label
-  };
+  let name = audio_entry_name(i18n, &entry);
+  let AudioMenuEntry { id, is_checked, .. } = entry;
   view! {
     <button
       type="button"

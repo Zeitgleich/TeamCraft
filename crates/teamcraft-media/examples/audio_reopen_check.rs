@@ -23,7 +23,7 @@ use teamcraft_media::audio_device::{
 };
 use teamcraft_media::audio_frame::SAMPLE_RATE_HZ;
 use teamcraft_media::audio_io::{AudioDeviceChoice, AudioDeviceInfo, AudioDirection, sine_tone};
-use teamcraft_media::audio_supervisor::{Supervise, SupervisedStream, supervise};
+use teamcraft_media::audio_supervisor::{OpenTarget, Supervise, SupervisedStream, supervise};
 use tracing::{info, warn};
 
 const TONE_HZ: f32 = 440.0;
@@ -52,7 +52,7 @@ fn main() -> anyhow::Result<()> {
   // cpal streams stay on the thread that opened them, as in a call.
   let audio = std::thread::spawn(move || {
     let opened = (|| -> anyhow::Result<Vec<Box<dyn Supervise>>> {
-      let open_input = move |preference| {
+      let open_input = move |preference, _target| {
         let captured = Arc::clone(&thread_captured);
         let input = open_or_default(&input_choice, |choice| {
           let captured = Arc::clone(&captured);
@@ -63,15 +63,15 @@ fn main() -> anyhow::Result<()> {
         let watch = Arc::clone(input.watch());
         Ok((input, watch))
       };
-      let open_output = move |preference| {
+      let open_output = move |preference, _target| {
         let output = open_or_default(&output_choice, |choice| {
           AudioOutput::open_at(choice, preference, Arc::clone(&thread_buffer))
         })?;
         let watch = Arc::clone(output.watch());
         Ok((output, watch))
       };
-      let (input, input_watch) = open_input(RatePreference::initial())?;
-      let (output, output_watch) = open_output(RatePreference::initial())?;
+      let (input, input_watch) = open_input(RatePreference::initial(), OpenTarget::Chosen)?;
+      let (output, output_watch) = open_output(RatePreference::initial(), OpenTarget::Chosen)?;
       let now = Instant::now();
       Ok(vec![
         Box::new(SupervisedStream::running(

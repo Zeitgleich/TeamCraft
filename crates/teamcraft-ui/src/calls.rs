@@ -106,9 +106,40 @@ pub struct AudioOffer {
   pub maybe_speakers: Option<String>,
 }
 
+/// Which microphone or speakers a call uses, from the remembered choice and what is connected
+/// now (#2706, ARCHITECTURE.md §6.8).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AudioInUse {
+  /// The remembered device, connected: as listed now (its id may have changed, a Bluetooth
+  /// headset's on some systems).
+  Remembered(MediaDevice),
+  /// The system default, as remembered.
+  SystemDefault,
+  /// The remembered device isn't connected: the system default stands in until it is back.
+  StandIn,
+  /// The remembered device is listed but didn't work in this session (off, or with another
+  /// computer; the call found out): the system default stands in until it leaves the listing
+  /// and comes back, or the user picks it again.
+  NotResponding(MediaDevice),
+  /// The listing doesn't tell yet (not listed, or a browser that names devices only with
+  /// permission): the remembered choice goes to the backend, which opens the default when the
+  /// device is gone.
+  Unknown,
+}
+
+/// A remembered microphone or speakers: its id and the name it was listed under (#2706).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RememberedDevice<'a> {
+  pub id: &'a str,
+  pub label: &'a str,
+}
+
 /// What a new listing of the microphones or speakers means for the running call (#986).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AudioDeviceChange {
+  /// The remembered device is connected again while the default stood in for it: the call goes
+  /// back to it, as the system does with a headset (#2706).
+  Returned(MediaDevice),
   /// The user follows the system default, and the system made another device the default: the
   /// call opens it.
   DefaultMoved(MediaDevice),
@@ -183,6 +214,29 @@ impl AudioKind {
     }
   }
 
+  /// The device the user remembered for this kind (an empty id: the system default).
+  pub fn remembered(self, prefs: &crate::prefs::CallPrefs) -> RememberedDevice<'_> {
+    match self {
+      Self::Microphone => RememberedDevice {
+        id: &prefs.microphone_id,
+        label: &prefs.microphone_label,
+      },
+      Self::Speakers => RememberedDevice {
+        id: &prefs.speaker_id,
+        label: &prefs.speaker_label,
+      },
+    }
+  }
+
+  /// Remembers a device for this kind (an empty id: the system default); `label` is its name as
+  /// listed, empty until the listing names it.
+  pub fn remember(self, prefs: &mut crate::prefs::CallPrefs, id: String, label: String) {
+    match self {
+      Self::Microphone => (prefs.microphone_id, prefs.microphone_label) = (id, label),
+      Self::Speakers => (prefs.speaker_id, prefs.speaker_label) = (id, label),
+    }
+  }
+
   fn event(self, id: String) -> CallEvent {
     match self {
       Self::Microphone => CallEvent::Microphone(id),
@@ -196,18 +250,76 @@ pub fn follows_system_default(chosen: &str) -> bool {
   chosen.is_empty() || chosen == BROWSER_DEFAULT_ID
 }
 
+/// Which device a call uses for one kind of audio, with `remembered` the user's choice (an empty
+/// id: the system default) and `devices` what is connected now (#2706). A remembered device is
+/// used only while it is listed; otherwise the system default stands in for it, and the
+/// remembered choice stays for when it is back.
+pub fn audio_in_use(
+  devices: &[MediaDevice],
+  remembered: RememberedDevice<'_>,
+  not_responding: &[String],
+) -> AudioInUse {
+  if follows_system_default(remembered.id) {
+    return AudioInUse::SystemDefault;
+  }
+  if devices.iter().all(|device| device.id.is_empty()) {
+    return AudioInUse::Unknown;
+  }
+  match find_remembered(devices, remembered) {
+    Some(device) if not_responding.contains(&device.id) => AudioInUse::NotResponding(device.clone()),
+    Some(device) => AudioInUse::Remembered(device.clone()),
+    None => AudioInUse::StandIn,
+  }
+}
+
+/// The remembered device in a listing: by its id, else by its exact name (a Bluetooth headset may
+/// come back under another id). Browsers' stand-ins ("Default - …") never count.
+fn find_remembered<'a>(
+  devices: &'a [MediaDevice],
+  remembered: RememberedDevice<'_>,
+) -> Option<&'a MediaDevice> {
+  devices
+    .iter()
+    .find(|device| device.id == remembered.id)
+    .or_else(|| {
+      devices.iter().find(|device| {
+        !remembered.label.is_empty()
+          && device.label == remembered.label
+          && !DEVICE_ALIASES.contains(&device.id.as_str())
+      })
+    })
+}
+
+impl AudioInUse {
+  /// The id the call opens: the remembered device's, or the system default's (empty) standing in.
+  pub fn id<'a>(&'a self, remembered: RememberedDevice<'a>) -> &'a str {
+    match self {
+      Self::Remembered(device) => &device.id,
+      Self::StandIn | Self::NotResponding(_) => "",
+      Self::SystemDefault | Self::Unknown => remembered.id,
+    }
+  }
+}
+
 /// What changed between two listings of one kind of audio device, for a call that uses `chosen`
-/// (#986). The first listing (`previous` empty: browsers name devices only with permission) and
-/// an unchanged one mean nothing.
+/// while the user remembered `remembered` (#986, #2706). The first listing (`previous` empty:
+/// browsers name devices only with permission) and an unchanged one mean nothing.
 pub fn audio_device_change(
   previous: &[MediaDevice],
   current: &[MediaDevice],
   chosen: &str,
+  remembered: RememberedDevice<'_>,
 ) -> Option<AudioDeviceChange> {
   if previous.is_empty() || previous == current {
     return None;
   }
-  let is_listed = |list: &[MediaDevice], id: &str| list.iter().any(|device| device.id == id);
+  if !follows_system_default(remembered.id)
+    && find_remembered(previous, remembered).is_none()
+    && let Some(device) = find_remembered(current, remembered)
+    && device.id != chosen
+  {
+    return Some(AudioDeviceChange::Returned(device.clone()));
+  }
   // A choice that wasn't listed before is one the backend already replaced with the default.
   let follows_default = follows_system_default(chosen) || !is_listed(previous, chosen);
   if !follows_default && !is_listed(current, chosen) {
@@ -235,6 +347,16 @@ pub fn audio_device_change(
       !DEVICE_ALIASES.contains(&device.id.as_str()) && device.id != chosen && !is_listed(previous, &device.id)
     })
     .map(|device| AudioDeviceChange::Appeared(device.clone()))
+}
+
+/// The device the system uses by default, as itself (not a browser's "Default - …" stand-in):
+/// listed first on the desktop and in browsers.
+pub fn system_default_device(devices: &[MediaDevice]) -> Option<&MediaDevice> {
+  devices.first().map(|first| real_device(devices, first))
+}
+
+fn is_listed(devices: &[MediaDevice], id: &str) -> bool {
+  devices.iter().any(|device| device.id == id)
 }
 
 /// The device a browser's stand-in ("Default - Jabra Evolve") is: the one whose name ends its
@@ -305,6 +427,10 @@ pub struct CallState {
   pub camera_id: RwSignal<String>,
   pub microphone_id: RwSignal<String>,
   pub speaker_id: RwSignal<String>,
+  /// Microphones and speakers that are listed but didn't work in a call of this session (#2706).
+  pub not_responding_audio: RwSignal<Vec<String>>,
+  /// The note "Using AirPods again" can be undone: the call goes back to what it used before.
+  pub maybe_audio_undo: RwSignal<Option<AudioOffer>>,
   pub is_mic_on: RwSignal<bool>,
   pub is_camera_on: RwSignal<bool>,
   pub effect: RwSignal<BackgroundEffect>,
@@ -380,6 +506,8 @@ impl CallState {
       camera_id: RwSignal::new(String::new()),
       microphone_id: RwSignal::new(String::new()),
       speaker_id: RwSignal::new(String::new()),
+      not_responding_audio: RwSignal::new(Vec::new()),
+      maybe_audio_undo: RwSignal::new(None),
       is_mic_on: RwSignal::new(true),
       is_camera_on: RwSignal::new(true),
       effect: RwSignal::new(BackgroundEffect::None),
@@ -519,6 +647,71 @@ impl CallState {
   pub fn choose_audio(&self, kind: AudioKind, id: String) {
     self.audio_id(kind).set(id);
     self.send_audio_choices();
+  }
+
+  /// The user picked a microphone or speakers (an empty id: the system default), in the call or
+  /// before it: the call switches at once (#986) and the choice is remembered. A device picked
+  /// again is tried again, also one that didn't respond before (#2706).
+  pub fn choose_audio_device(&self, kind: AudioKind, id: String, prefs: RwSignal<crate::prefs::Preferences>) {
+    if self.not_responding_audio.with_untracked(|ids| ids.contains(&id)) {
+      self
+        .not_responding_audio
+        .update(|ids| ids.retain(|known| *known != id));
+    }
+    self.choose_audio(kind, id.clone());
+    // The name comes with the next look at the listing.
+    prefs.update(|prefs| kind.remember(&mut prefs.calls, id, String::new()));
+  }
+
+  /// Puts the call on the microphone and speakers it uses now (#2706, ARCHITECTURE.md §6.8): the
+  /// remembered ones while they are connected and work, else the system default; a remembered
+  /// device that comes back is used again. The remembered choice stays, kept up to date with the
+  /// device's id and name as listed. Untracked: callers run it on a listing or a preference
+  /// change.
+  pub fn follow_audio_devices(&self, prefs: RwSignal<crate::prefs::Preferences>, devices: &MediaDevices) {
+    // Ids that left the listing may work again when they come back.
+    let is_listed_now = |id: &String| AudioKind::ALL.iter().any(|kind| is_listed(kind.of(devices), id));
+    let has_listing = !(devices.microphones.is_empty() && devices.speakers.is_empty());
+    if has_listing
+      && self
+        .not_responding_audio
+        .try_with_untracked(|ids| !ids.iter().all(is_listed_now))
+        == Some(true)
+    {
+      self.not_responding_audio.update(|ids| ids.retain(is_listed_now));
+    }
+    for kind in AudioKind::ALL {
+      let Some(calls) = prefs.try_with_untracked(|prefs| prefs.calls.clone()) else {
+        return;
+      };
+      let remembered = kind.remembered(&calls);
+      let not_responding = self.not_responding_audio.try_get_untracked().unwrap_or_default();
+      let in_use = audio_in_use(kind.of(devices), remembered, &not_responding);
+      if let AudioInUse::Remembered(device) = &in_use
+        && (device.id != remembered.id || device.label != remembered.label)
+      {
+        let (id, label) = (device.id.clone(), device.label.clone());
+        prefs.update(|prefs| kind.remember(&mut prefs.calls, id, label));
+      }
+      let id = in_use.id(remembered);
+      if self.audio_id(kind).try_with_untracked(|chosen| chosen != id) == Some(true) {
+        self.choose_audio(kind, id.to_owned());
+      }
+    }
+  }
+
+  /// The chosen microphone or speakers in use (`id`) didn't work although listed: the call ran
+  /// on the system default instead (#2706). Until it leaves the listing, or the user picks it
+  /// again, it isn't used.
+  pub fn mark_audio_not_responding(&self, id: &str) {
+    if follows_system_default(id) {
+      return;
+    }
+    self.not_responding_audio.update(|ids| {
+      if !ids.iter().any(|known| known == id) {
+        ids.push(id.to_owned());
+      }
+    });
   }
 
   /// Tells the backend the chosen microphone and speakers unless it knows them already, so a
@@ -969,6 +1162,7 @@ mod tests {
         is_video_yielded_for_voice: false,
         is_own_capture_stalled: false,
         failed_audio_devices: Vec::new(),
+        audio_stand_ins: Vec::new(),
         stalled_videos: Vec::new(),
         maybe_moved_to: None,
         maybe_joined_at: None,
@@ -1068,6 +1262,7 @@ mod tests {
       is_video_yielded_for_voice: false,
       is_own_capture_stalled: false,
       failed_audio_devices: Vec::new(),
+      audio_stand_ins: Vec::new(),
       stalled_videos: Vec::new(),
       maybe_moved_to: None,
       maybe_joined_at: None,
@@ -1224,8 +1419,11 @@ mod tests {
     #[test]
     fn nothing_changes_on_the_first_or_an_unchanged_listing() {
       let listed = [camera("mic", "Built-in")];
-      assert_eq!(audio_device_change(&[], &listed, ""), None);
-      assert_eq!(audio_device_change(&listed, &listed, "mic"), None);
+      assert_eq!(audio_device_change(&[], &listed, "", remembered("")), None);
+      assert_eq!(
+        audio_device_change(&listed, &listed, "mic", remembered("mic")),
+        None
+      );
     }
 
     #[test]
@@ -1236,7 +1434,7 @@ mod tests {
         camera("jabra", "Jabra Evolve"),
       ];
       assert_eq!(
-        audio_device_change(&before, &after, "built-in"),
+        audio_device_change(&before, &after, "built-in", remembered("built-in")),
         Some(AudioDeviceChange::Appeared(camera("jabra", "Jabra Evolve")))
       );
     }
@@ -1250,7 +1448,7 @@ mod tests {
         camera("built-in", "MacBook Microphone"),
       ];
       assert_eq!(
-        audio_device_change(&before, &after, ""),
+        audio_device_change(&before, &after, "", remembered("")),
         Some(AudioDeviceChange::DefaultMoved(camera("jabra", "Jabra Evolve")))
       );
       // Chrome keeps its "default" entry and renames it.
@@ -1266,7 +1464,7 @@ mod tests {
       // The device is named as itself, not as Chrome's stand-in.
       for chosen in ["", "default"] {
         assert_eq!(
-          audio_device_change(&before, &after, chosen),
+          audio_device_change(&before, &after, chosen, remembered(chosen)),
           Some(AudioDeviceChange::DefaultMoved(camera("jabra", "Jabra Evolve"))),
           "{chosen:?}"
         );
@@ -1278,7 +1476,7 @@ mod tests {
         camera("jabra", "Jabra Evolve"),
       ];
       assert_eq!(
-        audio_device_change(&before, &after, ""),
+        audio_device_change(&before, &after, "", remembered("")),
         Some(AudioDeviceChange::Appeared(camera("jabra", "Jabra Evolve")))
       );
     }
@@ -1291,7 +1489,7 @@ mod tests {
       ];
       let after = [camera("built-in", "MacBook Microphone")];
       assert_eq!(
-        audio_device_change(&before, &after, "jabra"),
+        audio_device_change(&before, &after, "jabra", remembered("jabra")),
         Some(AudioDeviceChange::Gone {
           gone: camera("jabra", "Jabra Evolve"),
           maybe_default: Some(camera("built-in", "MacBook Microphone")),
@@ -1299,14 +1497,17 @@ mod tests {
       );
       // The last one gone: no default left.
       assert_eq!(
-        audio_device_change(&after, &[], "built-in"),
+        audio_device_change(&after, &[], "built-in", remembered("built-in")),
         Some(AudioDeviceChange::Gone {
           gone: camera("built-in", "MacBook Microphone"),
           maybe_default: None,
         })
       );
       // Another device unplugged changes nothing for the call.
-      assert_eq!(audio_device_change(&before, &after, "built-in"), None);
+      assert_eq!(
+        audio_device_change(&before, &after, "built-in", remembered("built-in")),
+        None
+      );
     }
 
     #[test]
@@ -1318,9 +1519,211 @@ mod tests {
         camera("built-in", "MacBook Microphone"),
       ];
       assert_eq!(
-        audio_device_change(&before, &after, "elsewhere"),
+        audio_device_change(&before, &after, "elsewhere", remembered("elsewhere")),
         Some(AudioDeviceChange::DefaultMoved(camera("jabra", "Jabra Evolve")))
       );
+    }
+
+    #[test]
+    fn a_remembered_device_is_used_only_while_it_is_connected() {
+      let airpods = camera("airpods", "AirPods");
+      let devices = [camera("built-in", "MacBook Microphone"), airpods.clone()];
+      let in_use = audio_in_use(&devices, remembered("airpods"), &[]);
+      assert_eq!(in_use, AudioInUse::Remembered(airpods));
+      assert_eq!(in_use.id(remembered("airpods")), "airpods");
+      // Turned off or out of range: the system default stands in, nothing fails.
+      let without = [camera("built-in", "MacBook Microphone")];
+      let in_use = audio_in_use(&without, remembered("airpods"), &[]);
+      assert_eq!(in_use, AudioInUse::StandIn);
+      assert_eq!(in_use.id(remembered("airpods")), "");
+      // The system default, ours or a browser's, is always there.
+      assert_eq!(
+        audio_in_use(&without, remembered(""), &[]),
+        AudioInUse::SystemDefault
+      );
+      let in_use = audio_in_use(&without, remembered("default"), &[]);
+      assert_eq!(in_use, AudioInUse::SystemDefault);
+      assert_eq!(in_use.id(remembered("default")), "default");
+    }
+
+    #[test]
+    fn a_remembered_device_back_under_another_id_is_found_by_its_name() {
+      let named = RememberedDevice {
+        id: "bluez-old",
+        label: "AirPods",
+      };
+      let devices = [
+        camera("built-in", "MacBook Microphone"),
+        camera("bluez-new", "AirPods"),
+      ];
+      let in_use = audio_in_use(&devices, named, &[]);
+      assert_eq!(in_use, AudioInUse::Remembered(camera("bluez-new", "AirPods")));
+      assert_eq!(in_use.id(named), "bluez-new");
+      // A browser's stand-in of the same name is no match.
+      let browser = [
+        camera("default", "AirPods"),
+        camera("built-in", "MacBook Microphone"),
+      ];
+      assert_eq!(audio_in_use(&browser, named, &[]), AudioInUse::StandIn);
+      // Without a name only the id counts.
+      assert_eq!(
+        audio_in_use(&devices, remembered("bluez-old"), &[]),
+        AudioInUse::StandIn
+      );
+    }
+
+    #[test]
+    fn a_listed_device_that_did_not_respond_is_not_used() {
+      // macOS still lists the AirPods while they are with the phone; the call found it out.
+      let airpods = camera("airpods", "AirPods");
+      let devices = [camera("built-in", "MacBook Microphone"), airpods.clone()];
+      let in_use = audio_in_use(&devices, remembered("airpods"), &["airpods".to_owned()]);
+      assert_eq!(in_use, AudioInUse::NotResponding(airpods));
+      assert_eq!(in_use.id(remembered("airpods")), "");
+    }
+
+    #[test]
+    fn an_unknown_listing_keeps_the_remembered_device() {
+      // Not listed yet, or a browser that names devices only with permission.
+      assert_eq!(audio_in_use(&[], remembered("airpods"), &[]), AudioInUse::Unknown);
+      let unnamed = [camera("", ""), camera("", "")];
+      let in_use = audio_in_use(&unnamed, remembered("airpods"), &[]);
+      assert_eq!(in_use, AudioInUse::Unknown);
+      assert_eq!(in_use.id(remembered("airpods")), "airpods");
+    }
+
+    #[test]
+    fn the_remembered_device_back_is_used_again() {
+      let before = [camera("built-in", "MacBook Microphone")];
+      let after = [
+        camera("airpods", "AirPods"),
+        camera("built-in", "MacBook Microphone"),
+      ];
+      // The default stood in for the AirPods; macOS makes them the default again as they come.
+      assert_eq!(
+        audio_device_change(&before, &after, "", remembered("airpods")),
+        Some(AudioDeviceChange::Returned(camera("airpods", "AirPods")))
+      );
+      // Also when the system keeps its default.
+      let after = [
+        camera("built-in", "MacBook Microphone"),
+        camera("airpods", "AirPods"),
+      ];
+      assert_eq!(
+        audio_device_change(&before, &after, "", remembered("airpods")),
+        Some(AudioDeviceChange::Returned(camera("airpods", "AirPods")))
+      );
+      // Another device that comes is only offered.
+      assert_eq!(
+        audio_device_change(&before, &after, "", remembered("jabra")),
+        Some(AudioDeviceChange::Appeared(camera("airpods", "AirPods")))
+      );
+    }
+
+    #[test]
+    fn a_device_lost_mid_call_and_back_follows_the_remembered_choice() {
+      let with = [
+        camera("built-in", "MacBook Microphone"),
+        camera("airpods", "AirPods"),
+      ];
+      let without = [camera("built-in", "MacBook Microphone")];
+      // Lost: the call learns it, and the default stands in.
+      assert_eq!(
+        audio_device_change(&with, &without, "airpods", remembered("airpods")),
+        Some(AudioDeviceChange::Gone {
+          gone: camera("airpods", "AirPods"),
+          maybe_default: Some(camera("built-in", "MacBook Microphone")),
+        })
+      );
+      assert_eq!(
+        audio_in_use(&without, remembered("airpods"), &[]).id(remembered("airpods")),
+        ""
+      );
+      // Back: the call goes back to it.
+      assert_eq!(
+        audio_device_change(&without, &with, "", remembered("airpods")),
+        Some(AudioDeviceChange::Returned(camera("airpods", "AirPods")))
+      );
+      assert_eq!(
+        audio_in_use(&with, remembered("airpods"), &[]).id(remembered("airpods")),
+        "airpods"
+      );
+    }
+
+    #[test]
+    fn the_default_changing_while_it_stands_in_is_followed() {
+      // The remembered device stays away; the system switched its default meanwhile.
+      let before = [camera("built-in", "MacBook Microphone")];
+      let after = [
+        camera("usb", "USB Microphone"),
+        camera("built-in", "MacBook Microphone"),
+      ];
+      assert_eq!(
+        audio_device_change(&before, &after, "", remembered("airpods")),
+        Some(AudioDeviceChange::DefaultMoved(camera("usb", "USB Microphone")))
+      );
+      assert_eq!(
+        audio_in_use(&after, remembered("airpods"), &[]),
+        AudioInUse::StandIn
+      );
+    }
+
+    #[test]
+    fn following_the_devices_sends_the_device_in_use_once_and_keeps_the_choice() {
+      let owner = Owner::new();
+      owner.with(|| {
+        let call = CallState::new();
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let seen = Rc::clone(&events);
+        call.set_handler(move |event| seen.borrow_mut().push(event));
+        let prefs = RwSignal::new(crate::prefs::Preferences::default());
+        prefs
+          .update(|prefs| AudioKind::Microphone.remember(&mut prefs.calls, "airpods".into(), String::new()));
+        // The remembered choice at start, as the app sends it.
+        call.microphone_id.set("airpods".into());
+        call.send_audio_choices();
+        let listing = |microphones: Vec<MediaDevice>| MediaDevices {
+          microphones,
+          ..MediaDevices::default()
+        };
+        let without = listing(vec![camera("built-in", "MacBook Microphone")]);
+        let with = listing(vec![
+          camera("built-in", "MacBook Microphone"),
+          camera("airpods", "AirPods"),
+        ]);
+        call.follow_audio_devices(prefs, &without);
+        call.follow_audio_devices(prefs, &without);
+        assert_eq!(call.microphone_id.get_untracked(), "");
+        assert_eq!(
+          prefs.get_untracked().calls.microphone_id,
+          "airpods",
+          "the choice stays"
+        );
+        call.follow_audio_devices(prefs, &with);
+        assert_eq!(call.microphone_id.get_untracked(), "airpods");
+        assert_eq!(
+          prefs.get_untracked().calls.microphone_label,
+          "AirPods",
+          "named once listed"
+        );
+        // Listed but not responding: the default until it is picked again.
+        call.mark_audio_not_responding("airpods");
+        call.follow_audio_devices(prefs, &with);
+        assert_eq!(call.microphone_id.get_untracked(), "");
+        call.choose_audio_device(AudioKind::Microphone, "airpods".into(), prefs);
+        call.follow_audio_devices(prefs, &with);
+        assert_eq!(call.microphone_id.get_untracked(), "airpods");
+        assert_eq!(
+          *events.borrow(),
+          vec![
+            CallEvent::Microphone("airpods".into()),
+            CallEvent::Microphone(String::new()),
+            CallEvent::Microphone("airpods".into()),
+            CallEvent::Microphone(String::new()),
+            CallEvent::Microphone("airpods".into()),
+          ]
+        );
+      });
     }
 
     #[test]
@@ -1367,6 +1770,10 @@ mod tests {
       // No device at all: only the default.
       assert_eq!(audio_menu_entries(&[], "").len(), 1);
     }
+  }
+
+  fn remembered(id: &str) -> RememberedDevice<'_> {
+    RememberedDevice { id, label: "" }
   }
 
   fn camera(id: &str, label: &str) -> MediaDevice {

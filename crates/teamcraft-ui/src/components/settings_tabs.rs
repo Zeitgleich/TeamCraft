@@ -10,6 +10,7 @@ use teamcraft_client_api::window_chrome::{TitleBar, TrayIconStyle, WindowPlatfor
 use teamcraft_proto::BrandLinks;
 
 use crate::auth::tauri;
+use crate::calls::{AudioInUse, AudioKind, audio_in_use};
 use crate::components::background_picker::{BackgroundPicker, effect_from_slug, effect_slug};
 use crate::components::bundle_banner::AboutSection;
 use crate::components::call_video::can_choose_speakers;
@@ -704,6 +705,25 @@ pub fn AudioVideoSection() -> impl IntoView {
       )
       .collect()
   };
+  // A remembered microphone or speakers that isn't connected stays the choice, and says so: the
+  // system default is used until it is back (#2706).
+  let audio_options = move |list: &[crate::calls::MediaDevice], kind: AudioKind| -> Vec<(String, String)> {
+    let mut options = device_options(list);
+    let prefs = calls.get();
+    let remembered = kind.remembered(&prefs);
+    if audio_in_use(list, remembered, &[]) == AudioInUse::StandIn {
+      let label = if remembered.label.is_empty() {
+        i18n.t("calls-device-not-connected")
+      } else {
+        i18n.t_with(
+          "calls-named-device-not-connected",
+          &[("device", remembered.label)],
+        )
+      };
+      options.push((remembered.id.to_owned(), label));
+    }
+    options
+  };
   let effect = RwSignal::new(effect_from_slug(&calls.get_untracked().background));
   // Picker changes flow into the preferences.
   Effect::new(move |previous: Option<()>| {
@@ -726,17 +746,17 @@ pub fn AudioVideoSection() -> impl IntoView {
           />
           <DeviceRow
             label="prejoin-microphone"
-            options=device_options(&devices.microphones)
+            options=audio_options(&devices.microphones, AudioKind::Microphone)
             value=Signal::derive(move || calls.get().microphone_id)
-            on_change=Callback::new(move |id: String| prefs.update(|all| all.calls.microphone_id = id))
+            on_change=Callback::new(move |id: String| state.call.choose_audio_device(AudioKind::Microphone, id, prefs))
           />
           // Not in a browser that can't route sound (Safari): the choice would do nothing (#841).
           {can_choose_speakers().then(|| view! {
             <DeviceRow
               label="prejoin-speaker"
-              options=device_options(&devices.speakers)
+              options=audio_options(&devices.speakers, AudioKind::Speakers)
               value=Signal::derive(move || calls.get().speaker_id)
-              on_change=Callback::new(move |id: String| prefs.update(|all| all.calls.speaker_id = id))
+              on_change=Callback::new(move |id: String| state.call.choose_audio_device(AudioKind::Speakers, id, prefs))
             />
           })}
           // Which sound system the desktop app uses (#1072), for when a device is missing.

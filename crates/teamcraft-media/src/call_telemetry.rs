@@ -346,6 +346,15 @@ impl CallTelemetry {
           format!("own {} capture gives pictures again", kind.as_str()),
         );
       },
+      CallEngineEvent::AudioDeviceStandIn {
+        is_microphone,
+        is_speakers,
+      } => {
+        self.note(
+          now_ms,
+          format!("chosen audio device kept failing; system default stands in (microphone {is_microphone}, speakers {is_speakers})"),
+        );
+      },
       CallEngineEvent::AudioCodecRebuilt(role) => {
         let codec = match role {
           AudioCodecRole::Encoder => AudioCodecRoleApi::Encoder,

@@ -506,6 +506,10 @@ pub struct CallPrefs {
   pub camera_id: String,
   pub microphone_id: String,
   pub speaker_id: String,
+  /// The remembered microphone's and speakers' names as listed (#2706): the note says which
+  /// device isn't connected, and a device back under another id is found by its name.
+  pub microphone_label: String,
+  pub speaker_label: String,
   pub start_muted: bool,
   pub start_camera_off: bool,
   /// Slug of the default background effect (`none`, `blur-light`, `office`, …).
@@ -556,6 +560,8 @@ impl Default for CallPrefs {
       camera_id: String::new(),
       microphone_id: String::new(),
       speaker_id: String::new(),
+      microphone_label: String::new(),
+      speaker_label: String::new(),
       start_muted: false,
       start_camera_off: false,
       background: "none".to_owned(),

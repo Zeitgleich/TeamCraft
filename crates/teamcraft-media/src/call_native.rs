@@ -68,7 +68,7 @@ use crate::audio_io::{
 };
 use crate::audio_level::{CallMeter, SharedLevel};
 use crate::audio_pipeline::{AudioPipelineError, CapturePipeline, PlaybackMixer};
-use crate::audio_supervisor::{AudioStreamEvent, Supervise, SupervisedStream};
+use crate::audio_supervisor::{AudioStreamEvent, OpenTarget, StandInDevices, Supervise, SupervisedStream};
 use crate::call_auth::{CallKeyAuthenticator, DeviceCallKeyAuthenticator};
 use crate::call_cues::{CallCue, CuePlayer, StatusCues};
 use crate::call_engine::{
@@ -1118,6 +1118,10 @@ async fn run_call(
         let _ = sinks.events.send(match event {
           AudioStreamEvent::Failed(direction) => CallEngineEvent::AudioDeviceFailed(direction),
           AudioStreamEvent::Restored(direction) => CallEngineEvent::AudioDeviceRestored(direction),
+          AudioStreamEvent::StandIn(devices) => CallEngineEvent::AudioDeviceStandIn {
+            is_microphone: devices.is_microphone,
+            is_speakers: devices.is_speakers,
+          },
         });
       },
       maybe_samples = recv_capture(&mut devices.maybe_capture) => {
@@ -1271,6 +1275,8 @@ async fn run_call(
             let result = result.map(|()| {
                 source = new_source;
                 meter.restart();
+                // The app may have stopped listening; the call goes on.
+                let _ = sinks.events.send(CallEngineEvent::AudioDevicesSwitched);
                 sinks.is_forwarding_audio = sink.is_frames();
                 if let Some(processor) = &maybe_processor {
                   processor.set_platform_processed(devices.is_platform_processed);
@@ -3534,26 +3540,40 @@ impl AudioDevices {
         }
         let mut streams: Vec<Box<dyn Supervise>> = Vec::new();
         if let Some(choice) = maybe_input_choice {
+          let stand_in_for = StandInDevices {
+            is_microphone: is_chosen(&choice),
+            is_speakers: false,
+          };
           let mut open = input_opener(choice, capture_tx);
-          let (input, watch) = open(RatePreference::initial(), gone)?;
-          streams.push(Box::new(SupervisedStream::running(
-            AudioDirection::Microphone,
-            input,
-            watch,
-            move |preference| open(preference, GoneDevice::UseDefault),
-            Instant::now(),
-          )));
+          let (input, watch) = open(RatePreference::initial(), OpenTarget::Chosen, gone)?;
+          streams.push(Box::new(
+            SupervisedStream::running(
+              AudioDirection::Microphone,
+              input,
+              watch,
+              move |preference, target| open(preference, target, GoneDevice::UseDefault),
+              Instant::now(),
+            )
+            .standing_in_for(stand_in_for),
+          ));
         }
         if let (Some(choice), Some(buffer)) = (maybe_output_choice, playback_for_thread) {
+          let stand_in_for = StandInDevices {
+            is_microphone: false,
+            is_speakers: is_chosen(&choice),
+          };
           let mut open = output_opener(choice, buffer);
-          let (output, watch) = open(RatePreference::initial(), gone)?;
-          streams.push(Box::new(SupervisedStream::running(
-            AudioDirection::Speakers,
-            output,
-            watch,
-            move |preference| open(preference, GoneDevice::UseDefault),
-            Instant::now(),
-          )));
+          let (output, watch) = open(RatePreference::initial(), OpenTarget::Chosen, gone)?;
+          streams.push(Box::new(
+            SupervisedStream::running(
+              AudioDirection::Speakers,
+              output,
+              watch,
+              move |preference, target| open(preference, target, GoneDevice::UseDefault),
+              Instant::now(),
+            )
+            .standing_in_for(stand_in_for),
+          ));
         }
         Ok((streams, false))
       })();
@@ -3666,12 +3686,23 @@ fn open_platform_processed(
     maybe_microphone: chosen_device_name(input, "input", gone == GoneDevice::Fail)?,
     maybe_speakers: chosen_device_name(output, "output", gone == GoneDevice::Fail)?,
   };
+  let stand_in_for = StandInDevices {
+    is_microphone: devices.maybe_microphone.is_some(),
+    is_speakers: devices.maybe_speakers.is_some(),
+  };
+  let defaults = VoiceDevices {
+    maybe_microphone: None,
+    maybe_speakers: None,
+  };
   let capture_tx = capture_tx.clone();
   let buffer = Arc::clone(buffer);
-  let open = move |_: RatePreference| {
+  let open = move |_: RatePreference, target: OpenTarget| {
     let capture_tx = capture_tx.clone();
     let unit = VoiceProcessingIo::open(
-      &devices,
+      match target {
+        OpenTarget::Chosen => &devices,
+        OpenTarget::SystemDefault => &defaults,
+      },
       move |samples| {
         // The call task may be gone; the device thread stops right after.
         let _ = capture_tx.send(samples.to_vec());
@@ -3681,16 +3712,13 @@ fn open_platform_processed(
     let watch = Arc::clone(unit.watch());
     Ok((unit, watch))
   };
-  Ok(match open(RatePreference::Current) {
+  Ok(match open(RatePreference::Current, OpenTarget::Chosen) {
     // One unit for both directions; a failure of it says the microphone, the side that matters
     // most to the others.
-    Ok((unit, watch)) => Some(Box::new(SupervisedStream::running(
-      AudioDirection::Microphone,
-      unit,
-      watch,
-      open,
-      Instant::now(),
-    ))),
+    Ok((unit, watch)) => Some(Box::new(
+      SupervisedStream::running(AudioDirection::Microphone, unit, watch, open, Instant::now())
+        .standing_in_for(stand_in_for),
+    )),
     Err(error) => {
       warn!(%error, "the voice-processing unit didn't open; using the plain devices");
       None
@@ -3709,13 +3737,28 @@ fn open_platform_processed(
   Ok(None)
 }
 
+/// Whether a choice names a device (the system default can stand in for it, #2706).
+fn is_chosen(choice: &AudioDeviceChoice) -> bool {
+  matches!(choice, AudioDeviceChoice::Device(_))
+}
+
+/// The device an opener opens for `target`: the choice, or the system default standing in.
+fn target_choice(choice: &AudioDeviceChoice, target: OpenTarget) -> AudioDeviceChoice {
+  match target {
+    OpenTarget::Chosen => choice.clone(),
+    OpenTarget::SystemDefault => AudioDeviceChoice::Default,
+  }
+}
+
 /// Opens the call's microphone, sending its samples to `capture_tx`: at the start and again after
 /// it stopped.
 fn input_opener(
   choice: AudioDeviceChoice,
   capture_tx: mpsc::UnboundedSender<Vec<f32>>,
-) -> impl FnMut(RatePreference, GoneDevice) -> Result<(AudioInput, Arc<StreamWatch>), AudioDeviceError> {
-  move |preference, gone| {
+) -> impl FnMut(RatePreference, OpenTarget, GoneDevice) -> Result<(AudioInput, Arc<StreamWatch>), AudioDeviceError>
+{
+  move |preference, target, gone| {
+    let choice = target_choice(&choice, target);
     let open = |choice: &AudioDeviceChoice| {
       let capture_tx = capture_tx.clone();
       AudioInput::open_at(choice, preference, move |samples| {
@@ -3736,8 +3779,10 @@ fn input_opener(
 fn output_opener(
   choice: AudioDeviceChoice,
   buffer: Arc<PlaybackBuffer>,
-) -> impl FnMut(RatePreference, GoneDevice) -> Result<(AudioOutput, Arc<StreamWatch>), AudioDeviceError> {
-  move |preference, gone| {
+) -> impl FnMut(RatePreference, OpenTarget, GoneDevice) -> Result<(AudioOutput, Arc<StreamWatch>), AudioDeviceError>
+{
+  move |preference, target, gone| {
+    let choice = target_choice(&choice, target);
     let open = |choice: &AudioDeviceChoice| AudioOutput::open_at(choice, preference, Arc::clone(&buffer));
     let output = match gone {
       GoneDevice::UseDefault => open_or_default(&choice, open)?,

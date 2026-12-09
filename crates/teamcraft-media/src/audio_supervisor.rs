@@ -12,7 +12,10 @@
 //! most. It never stops trying while the call runs; after [`FAILURES_BEFORE_REPORT`] failures in
 //! a row the call says so ([`AudioStreamEvent::Failed`]) and the UI shows it, until a reopened
 //! stream runs again. A chosen device that is gone gives way to the system default (the opener's
-//! job, `open_or_default`).
+//! job, `open_or_default`). A chosen device that is listed but doesn't work (a Bluetooth headset
+//! the system still lists while it is off or with another computer, #2706) gives way to the
+//! system default after [`FAILURES_BEFORE_STAND_IN`] failures in a row, and the call says so
+//! ([`AudioStreamEvent::StandIn`]); a new choice tries the device again.
 //!
 //! The state machine takes the time from its caller, so tests drive it without sleeping.
 
@@ -40,6 +43,10 @@ const MAX_RETRY_DELAY: Duration = Duration::from_secs(30);
 /// Failures in a row (reopens that failed, or streams that stopped before they were healthy)
 /// after which the user is told.
 const FAILURES_BEFORE_REPORT: u32 = 3;
+/// Failures in a row on a chosen device after which the system default stands in for it (#2706):
+/// a device that opens but never delivers stalls twice within about seven seconds, sooner than
+/// the user would leave and join again.
+const FAILURES_BEFORE_STAND_IN: u32 = 2;
 
 /// What the call hears from the audio thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +55,25 @@ pub enum AudioStreamEvent {
   Failed(AudioDirection),
   /// A stream reported as failed runs again.
   Restored(AudioDirection),
+  /// The chosen device kept failing, so the system default stands in for it from now on (#2706):
+  /// which of the chosen devices that is (a voice-processing unit has both).
+  StandIn(StandInDevices),
+}
+
+/// Which chosen devices a stream opens, so the system default can stand in for them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StandInDevices {
+  pub is_microphone: bool,
+  pub is_speakers: bool,
+}
+
+/// Which devices an opener opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenTarget {
+  /// The call's choice (the system default where it follows it).
+  Chosen,
+  /// The system default, standing in for a chosen device that kept failing.
+  SystemDefault,
 }
 
 /// One stream of the call, kept running.
@@ -59,6 +85,11 @@ pub struct SupervisedStream<S, O> {
   failures: u32,
   /// [`AudioStreamEvent::Failed`] went out and no `Restored` since.
   is_reported: bool,
+  /// The chosen devices the system default may stand in for; none: the stream follows the
+  /// default already.
+  stand_in_for: StandInDevices,
+  /// What the opener opens now.
+  target: OpenTarget,
 }
 
 enum StreamState<S> {
@@ -132,7 +163,7 @@ pub fn supervise(
 impl<S, O> SupervisedStream<S, O>
 where
   S: RunningStream,
-  O: FnMut(RatePreference) -> Result<(S, Arc<StreamWatch>), AudioDeviceError>,
+  O: FnMut(RatePreference, OpenTarget) -> Result<(S, Arc<StreamWatch>), AudioDeviceError>,
 {
   /// A stream that just opened; `opener` opens it again.
   pub fn running(
@@ -148,7 +179,16 @@ where
       state: Self::running_state(stream, watch, now),
       failures: 0,
       is_reported: false,
+      stand_in_for: StandInDevices::default(),
+      target: OpenTarget::Chosen,
     }
+  }
+
+  /// The stream opened chosen devices: the system default stands in for them once they keep
+  /// failing.
+  pub fn standing_in_for(mut self, devices: StandInDevices) -> Self {
+    self.stand_in_for = devices;
+    self
   }
 
   /// Whether the stream is open now.
@@ -216,11 +256,12 @@ where
   }
 
   fn reopen(&mut self, now: Instant) -> Option<AudioStreamEvent> {
-    match (self.opener)(RatePreference::Current) {
+    let maybe_stand_in = self.take_stand_in();
+    match (self.opener)(RatePreference::Current, self.target) {
       Ok((stream, watch)) => {
-        info!(direction = ?self.direction, failures = self.failures, "audio stream reopened");
+        info!(direction = ?self.direction, failures = self.failures, target = ?self.target, "audio stream reopened");
         self.state = Self::running_state(stream, watch, now);
-        None
+        maybe_stand_in
       },
       Err(error) => {
         self.failures += 1;
@@ -233,9 +274,24 @@ where
         self.state = StreamState::Down {
           retry_at: now + retry_delay(self.failures),
         };
-        self.report_if_failing()
+        maybe_stand_in.or_else(|| self.report_if_failing())
       },
     }
+  }
+
+  /// Switches the opener to the system default when the chosen devices kept failing; the event
+  /// that says so goes out once the default opened.
+  fn take_stand_in(&mut self) -> Option<AudioStreamEvent> {
+    let has_chosen = self.stand_in_for.is_microphone || self.stand_in_for.is_speakers;
+    if !has_chosen || self.target == OpenTarget::SystemDefault || self.failures < FAILURES_BEFORE_STAND_IN {
+      return None;
+    }
+    warn!(direction = ?self.direction, failures = self.failures, "the chosen audio device doesn't work; using the system default");
+    self.target = OpenTarget::SystemDefault;
+    // The default is a new device: its own failures count from here.
+    self.failures = 0;
+    self.is_reported = false;
+    Some(AudioStreamEvent::StandIn(self.stand_in_for))
   }
 
   fn report_if_failing(&mut self) -> Option<AudioStreamEvent> {
@@ -251,7 +307,7 @@ where
 impl<S, O> Supervise for SupervisedStream<S, O>
 where
   S: RunningStream,
-  O: FnMut(RatePreference) -> Result<(S, Arc<StreamWatch>), AudioDeviceError>,
+  O: FnMut(RatePreference, OpenTarget) -> Result<(S, Arc<StreamWatch>), AudioDeviceError>,
 {
   fn poll(&mut self, now: Instant) -> Option<AudioStreamEvent> {
     let was_progressing = matches!(
@@ -399,6 +455,91 @@ mod tests {
     assert_eq!(stream.poll(now), None);
   }
 
+  mod stand_in {
+    use super::*;
+
+    const HEADSET: StandInDevices = StandInDevices {
+      is_microphone: true,
+      is_speakers: true,
+    };
+
+    #[test]
+    fn a_chosen_device_that_never_delivers_gives_way_to_the_system_default() {
+      // Listed but off (#2706): the stream opens, and no callback ever comes.
+      let rig = Rig::new();
+      let mut stream = rig.stream().standing_in_for(HEADSET);
+      let mut now = rig.start;
+      let mut events = Vec::new();
+      while rig.targets().last() != Some(&OpenTarget::SystemDefault) {
+        now += SUPERVISE_INTERVAL;
+        events.extend(stream.poll(now));
+        assert!(
+          now < rig.start + Duration::from_secs(10),
+          "too slow: {:?}",
+          rig.targets()
+        );
+      }
+      assert_eq!(events, [AudioStreamEvent::StandIn(HEADSET)]);
+      assert_eq!(
+        rig.targets(),
+        [OpenTarget::Chosen, OpenTarget::SystemDefault],
+        "one retry on the chosen device, then the default"
+      );
+      // The default works: it stays, and nothing more is reported.
+      for _ in 0..40 {
+        now += SUPERVISE_INTERVAL;
+        rig.callback();
+        assert_eq!(stream.poll(now), None);
+      }
+      rig.watch().mark_broken();
+      now += SUPERVISE_INTERVAL;
+      assert_eq!(stream.poll(now), None);
+      assert_eq!(rig.targets().last(), Some(&OpenTarget::SystemDefault));
+    }
+
+    #[test]
+    fn a_chosen_device_that_fails_to_open_gives_way_too() {
+      let rig = Rig::new();
+      let mut stream = rig.stream().standing_in_for(HEADSET);
+      rig.fail_opens(true);
+      rig.watch().mark_broken();
+      let mut now = rig.start;
+      let mut events = Vec::new();
+      for _ in 0..20 {
+        now += SUPERVISE_INTERVAL;
+        events.extend(stream.poll(now));
+      }
+      assert_eq!(events.first(), Some(&AudioStreamEvent::StandIn(HEADSET)));
+      assert!(rig.targets().contains(&OpenTarget::SystemDefault));
+    }
+
+    #[test]
+    fn a_stream_on_the_default_or_a_healthy_device_stays() {
+      // Nothing chosen: no stand-in, only the usual report.
+      let rig = Rig::new();
+      let mut stream = rig.stream();
+      let mut now = rig.start;
+      for _ in 0..40 {
+        now += SUPERVISE_INTERVAL;
+        stream.poll(now);
+      }
+      assert!(rig.targets().iter().all(|target| *target == OpenTarget::Chosen));
+      // A chosen device that ran healthy and broke once is reopened as it is.
+      let rig = Rig::new();
+      let mut stream = rig.stream().standing_in_for(HEADSET);
+      let mut now = rig.start;
+      while now < rig.start + HEALTHY_AFTER {
+        now += SUPERVISE_INTERVAL;
+        rig.callback();
+        stream.poll(now);
+      }
+      rig.watch().mark_broken();
+      now += SUPERVISE_INTERVAL;
+      assert_eq!(stream.poll(now), None);
+      assert_eq!(rig.targets(), [OpenTarget::Chosen]);
+    }
+  }
+
   #[test]
   fn a_stream_that_keeps_breaking_backs_off() {
     let rig = Rig::new();
@@ -455,12 +596,13 @@ mod tests {
   struct FakeDevice {
     watch: Arc<StreamWatch>,
     preferences: Vec<RatePreference>,
+    targets: Vec<OpenTarget>,
     does_fail: bool,
     has_moved: bool,
   }
 
   type FakeOpener =
-    Box<dyn FnMut(RatePreference) -> Result<(FakeStream, Arc<StreamWatch>), AudioDeviceError>>;
+    Box<dyn FnMut(RatePreference, OpenTarget) -> Result<(FakeStream, Arc<StreamWatch>), AudioDeviceError>>;
 
   impl Rig {
     fn new() -> Self {
@@ -472,9 +614,10 @@ mod tests {
 
     fn stream(&self) -> SupervisedStream<FakeStream, FakeOpener> {
       let state = Rc::clone(&self.state);
-      let opener: FakeOpener = Box::new(move |preference| {
+      let opener: FakeOpener = Box::new(move |preference, target| {
         let mut device = state.borrow_mut();
         device.preferences.push(preference);
+        device.targets.push(target);
         if device.does_fail {
           return Err(AudioDeviceError::NoDevice("input"));
         }
@@ -514,6 +657,10 @@ mod tests {
 
     fn preferences(&self) -> Vec<RatePreference> {
       self.state.borrow().preferences.clone()
+    }
+
+    fn targets(&self) -> Vec<OpenTarget> {
+      self.state.borrow().targets.clone()
     }
   }
 }

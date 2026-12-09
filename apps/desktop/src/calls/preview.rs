@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use teamcraft_client_api::calls::{CallPreview, PreviewCamera, PreviewCameraFailure};
 use teamcraft_client_api::failure::{ActionFailure, CallFailure, FailureKind};
-use teamcraft_media::audio_device::{AudioDeviceError, AudioInput};
+use teamcraft_media::audio_device::{AudioDeviceError, AudioInput, open_or_default};
 use teamcraft_media::audio_frame::SAMPLE_RATE_HZ;
 use teamcraft_media::audio_io::AudioDeviceChoice;
 use teamcraft_media::audio_level::MeterWindow;
@@ -243,14 +243,19 @@ fn measure(
   // instead of its last level.
   let newest = Arc::new(AtomicU32::new(0.0_f32.to_bits()));
   let is_fresh = Arc::new(AtomicBool::new(false));
-  let (reading, has_read) = (Arc::clone(&newest), Arc::clone(&is_fresh));
-  let mut window = MeterWindow::new((SAMPLE_RATE_HZ / 10) as usize);
-  let input = match AudioInput::open(choice, move |samples| {
-    if let Some(level) = window.push(samples) {
-      reading.store(level.to_bits(), Ordering::Relaxed);
-      has_read.store(true, Ordering::Relaxed);
-    }
-  }) {
+  let open = |choice: &AudioDeviceChoice| {
+    let (reading, has_read) = (Arc::clone(&newest), Arc::clone(&is_fresh));
+    let mut window = MeterWindow::new((SAMPLE_RATE_HZ / 10) as usize);
+    AudioInput::open(choice, move |samples| {
+      if let Some(level) = window.push(samples) {
+        reading.store(level.to_bits(), Ordering::Relaxed);
+        has_read.store(true, Ordering::Relaxed);
+      }
+    })
+  };
+  // A remembered microphone that isn't connected gives way to the default, as in the call
+  // (#2706): the check measures what the join will open.
+  let input = match open_or_default(choice, open) {
     Ok(input) => input,
     Err(error) => {
       // Nobody waits any more only if the host is gone.
