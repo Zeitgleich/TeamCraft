@@ -30,12 +30,15 @@ class SizeTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("maps 900 bytes of code and data, over its budget of 899", err)
 
-    def test_close_to_the_budget_only_warns(self):
+    def test_over_the_warning_mark_only_warns(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = elf_file(tmp, {".text": 960})
-            code, out, _ = run(str(path), "--budget-bytes", "1000")
+            code, out, _ = run(str(path), "--budget-bytes", "1000", "--warn-bytes", "950")
+            self.assertEqual(code, 0)
+            self.assertIn("::warning::", out)
+            code, out, _ = run(str(path), "--budget-bytes", "1000", "--warn-bytes", "960")
         self.assertEqual(code, 0)
-        self.assertIn("::warning::", out)
+        self.assertNotIn("::warning::", out)
 
     def test_another_machine_is_printed_without_a_budget(self):
         with tempfile.TemporaryDirectory() as tmp:

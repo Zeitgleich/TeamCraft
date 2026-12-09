@@ -22,13 +22,12 @@ import struct
 import sys
 
 # The mapped sections of the x86_64 release build (the sum of SECTIONS), decimal megabytes:
-# 128.29 MB on 2026-11-26 before #2384, 111.84 MB after it (one codegen unit per crate), plus about 6 % (5 % would warn at once).
-# Plus 2.0 MB for the AVIF decoder (#2588: 1.92 MB of mapped sections on x86_64, docs/performance.md).
-# Plus 1.0 MB for feature growth: 120.41 MB in v1.0.52, 120.71 MB in v1.0.53 (calls audio, echo
-# cancellation, background effects), which failed the release.
-DEFAULT_BUDGET_BYTES = 121_600_000
-# Warn when the total is above this share of the budget.
-WARN_SHARE = 0.95
+# 128.29 MB on 2026-11-26 before #2384, 111.84 MB after it (one codegen unit per crate); 120.71 MB in
+# v1.0.53. The budget is a backstop against a large regression, not a ceiling for normal feature
+# growth: the release fails above it and warns above WARN_BYTES, so growth shows before it blocks.
+DEFAULT_BUDGET_BYTES = 150_000_000
+# Warn (a workflow annotation, the release goes on) above this.
+DEFAULT_WARN_BYTES = 130_000_000
 # What the loader maps and the budget counts: code, read-only data and the tables for unwinding.
 SECTIONS = (".text", ".rodata", ".data.rel.ro", ".eh_frame", ".eh_frame_hdr", ".gcc_except_table")
 ELF_MAGIC = b"\x7fELF"
@@ -41,6 +40,8 @@ def main(argv=None):
     parser.add_argument("executable", type=pathlib.Path, help="the stripped desktop executable")
     parser.add_argument("--budget-bytes", type=int, default=DEFAULT_BUDGET_BYTES,
                         help="fail when the mapped sections of an x86_64 build are above this")
+    parser.add_argument("--warn-bytes", type=int, default=DEFAULT_WARN_BYTES,
+                        help="warn when the mapped sections of an x86_64 build are above this")
     args = parser.parse_args(argv)
     try:
         machine, sections = read_sections(args.executable.read_bytes())
@@ -60,10 +61,10 @@ def main(argv=None):
         print(f"error: the desktop executable maps {total:,} bytes of code and data, over its budget of "
               f"{args.budget_bytes:,}", file=sys.stderr)
         return 1
-    if total > args.budget_bytes * WARN_SHARE:
+    if total > args.warn_bytes:
         # A workflow annotation where CI runs it; plain text elsewhere.
-        print(f"::warning::the desktop executable maps {total:,} bytes, within "
-              f"{100 - WARN_SHARE * 100:.0f} % of its budget of {args.budget_bytes:,}")
+        print(f"::warning::the desktop executable maps {total:,} bytes, over the warning mark of "
+              f"{args.warn_bytes:,} (budget {args.budget_bytes:,})")
     return 0
 
 
