@@ -24,7 +24,9 @@ import sys
 # The mapped sections of the x86_64 release build (the sum of SECTIONS), decimal megabytes:
 # 128.29 MB on 2026-11-26 before #2384, 111.84 MB after it (one codegen unit per crate), plus about 6 % (5 % would warn at once).
 # Plus 2.0 MB for the AVIF decoder (#2588: 1.92 MB of mapped sections on x86_64, docs/performance.md).
-DEFAULT_BUDGET_BYTES = 120_600_000
+# Plus 1.0 MB for feature growth: 120.41 MB in v1.0.52, 120.71 MB in v1.0.53 (calls audio, echo
+# cancellation, background effects), which failed the release.
+DEFAULT_BUDGET_BYTES = 121_600_000
 # Warn when the total is above this share of the budget.
 WARN_SHARE = 0.95
 # What the loader maps and the budget counts: code, read-only data and the tables for unwinding.
