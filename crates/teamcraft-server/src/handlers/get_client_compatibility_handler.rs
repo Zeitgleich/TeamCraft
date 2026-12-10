@@ -1,11 +1,13 @@
 use axum::Json;
 use axum::http::{HeaderValue, header};
 use axum::response::{IntoResponse, Response};
+use teamcraft_crypto::formats;
 use teamcraft_proto::ClientCompatibilityResponse;
 
-/// The oldest client version this server works with. Raised only by a release that breaks older
-/// clients; within 1.x the API stays compatible (docs/release.md), so it stays at 1.0.0.
-pub const MINIMUM_CLIENT_VERSION: &str = "1.0.0";
+/// The oldest client version this server works with: the oldest that reads every data format
+/// clients write now (`teamcraft_crypto::formats`, #2707). A client below it can't read what the
+/// others send it (a key bag, a message), so it is asked to update instead of failing.
+pub const MINIMUM_CLIENT_VERSION: &str = formats::MINIMUM_CLIENT_VERSION;
 
 /// Tells clients which versions this server supports, so outdated ones ask their user to update
 /// (docs/updates.md §4.4). Public: a client checks it before sign-in.

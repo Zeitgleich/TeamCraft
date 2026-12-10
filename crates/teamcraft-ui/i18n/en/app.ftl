@@ -117,6 +117,7 @@ browser-unsupported = This browser is too old for TeamCraft or restricts what it
 browser-unsupported-dismiss = Got it
 release-ready = A new version of TeamCraft is ready.
 release-too-old = This version of TeamCraft is no longer supported by the server (version { $version } or newer is needed).
+release-data-too-new = This version of TeamCraft can’t read data saved by a newer version.
 release-reload = Reload now
 release-switch-failed = The new version has not started yet. Try again in a moment.
 undo = Undo

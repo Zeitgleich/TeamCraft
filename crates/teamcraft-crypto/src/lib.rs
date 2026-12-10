@@ -22,6 +22,7 @@ pub mod direct_path;
 pub mod dpop;
 pub mod ephemeral;
 pub mod fingerprint;
+pub mod formats;
 pub mod guest_link;
 pub mod guest_resume;
 pub mod identity;

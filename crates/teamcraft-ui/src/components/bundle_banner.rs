@@ -36,8 +36,9 @@ pub fn BundleBanner() -> impl IntoView {
   }
 }
 
-/// "A new version is ready, reload" (browser): a new release never replaces the running page on its
-/// own, so the user decides when (docs/e2ee.md §9.3). While the new release takes over the button
+/// "A new version is ready, reload" (browser): a new release replaces a page already open only when
+/// the user says so, or when the page is too old to keep working (docs/e2ee.md §9.3, #2707). A page
+/// being opened starts the newest release anyway (loader.js). While the new release takes over the button
 /// waits; if it doesn't, the banner says so and the button tries again (#1045).
 #[component]
 pub fn ReleaseBanner() -> impl IntoView {
@@ -51,6 +52,7 @@ pub fn ReleaseBanner() -> impl IntoView {
       ReleaseUpdate::TooOld { minimum_version } => {
         i18n.t_with("release-too-old", &[("version", &minimum_version)])
       },
+      ReleaseUpdate::DataTooNew => i18n.t("release-data-too-new"),
     };
     Some(view! {
       <div class="update-banner" role="status">

@@ -1461,9 +1461,22 @@ pub(crate) fn StoreProblemActions(problem: StoreProblem, control: SessionControl
   } else {
     "login-store-reset-confirm-web"
   };
+  let maybe_release = use_context::<crate::bundle::Release>();
+  if is_newer
+    && !is_desktop
+    && let Some(release) = maybe_release
+  {
+    // A cached old release met data a newer one wrote: it switches to the newest (#2707).
+    crate::bundle::needs_newer_release(release.0, crate::bundle::ReleaseUpdate::DataTooNew);
+  }
   let try_again = move |_| {
     if is_newer && !is_desktop {
-      crate::bundle::reload();
+      // Through the waiting release, if one waits: a plain reload would come back on this one.
+      leptos::task::spawn_local(async {
+        if let Err(failure) = crate::bundle::apply_update().await {
+          tracing::warn!(detail = %failure.detail, "the reload into the newest release failed");
+        }
+      });
     } else {
       control.retry_core();
     }

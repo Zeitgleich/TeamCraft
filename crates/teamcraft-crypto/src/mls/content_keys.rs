@@ -17,7 +17,7 @@ use crate::secret::SecretBytes;
 
 const BUNDLE_VERSION: u8 = 1;
 /// First byte of a [`SealedContentKeys`] payload; a plain bundle starts with [`BUNDLE_VERSION`].
-const SEALED_VERSION: u8 = 2;
+pub(crate) const SEALED_VERSION: u8 = 2;
 /// Length of the HPKE encapsulated key (X25519) in front of the ciphertext.
 const ENCAPSULATED_KEY_LEN: usize = 32;
 

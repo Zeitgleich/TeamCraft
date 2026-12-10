@@ -64,6 +64,17 @@ const CARD_BRAND = '.auth-brand';
 // the mark lands.
 const BRAND_TILE = '.auth-tile-brand';
 const BRAND_TILE_MS = 420;
+// Opening the app starts the newest release (#2707, sw.js `freshCheck`): the service worker answers
+// within this long whether one is there (it gives release.json 3 s), else the cached release starts.
+const FRESH_ANSWER_MS = 4000;
+// A newer release installs (downloads, checks the signature and every hash) for at most this long.
+const FRESH_INSTALL_MS = 95000;
+// It took over and the page reloads; if it doesn't take over in this time, the cached release starts.
+const FRESH_TAKEOVER_MS = 15000;
+// A tab that just reloaded into a newer release doesn't check again for this long: a switch that
+// came back on the old release doesn't loop.
+const KEY_FRESH_SWITCH = 'teamcraft.fresh_switch_at';
+const FRESH_SWITCH_GAP_MS = 60000;
 
 // The warning in the browser's developer console against self-XSS: someone who pastes a stranger's
 // script here gives it their session and their (encrypted) messages' keys. English only: it is for
@@ -103,6 +114,7 @@ export default function loader() {
       const label = text('loader-loading');
       if (label) root.setAttribute('aria-label', label);
     },
+    beforeStart: () => startNewestRelease(root),
     // `total` is the size of the wasm as built (trunk puts it in), not the Content-Length, which is
     // the compressed size when the server or a proxy compresses.
     onProgress: ({ current, total }) => {
@@ -122,6 +134,77 @@ export default function loader() {
   };
 }
 
+// Asks the service worker whether a newer verified release is there before the app starts, and
+// reloads into it (#2707). Resolves to start the cached release: no worker (first visit, the desktop
+// app, a browser without one), no newer release, offline, a slow answer, or an update that didn't
+// verify. Never resolves when the page reloads.
+async function startNewestRelease(root) {
+  const workers = navigator.serviceWorker;
+  const controller = workers && workers.controller;
+  if (!controller) return;
+  const switchedAt = Number(sessionValue(KEY_FRESH_SWITCH, null));
+  if (switchedAt && Date.now() - switchedAt < FRESH_SWITCH_GAP_MS) return;
+  const answers = freshAnswers(controller);
+  let state = await answers.next(FRESH_ANSWER_MS);
+  if (state === 'updating') {
+    if (root) showStatusText(root, 'loader-updating');
+    state = await answers.next(FRESH_INSTALL_MS);
+  }
+  if (state !== 'ready') {
+    if (state === 'failed') console.warn('the newer release did not install; starting the cached one');
+    if (root) clearStatusText(root);
+    return;
+  }
+  sessionValue(KEY_FRESH_SWITCH, String(Date.now()));
+  const tookOver = await Promise.race([
+    new Promise((resolve) => workers.addEventListener('controllerchange', () => resolve(true), { once: true })),
+    delay(FRESH_TAKEOVER_MS).then(() => false),
+  ]);
+  if (!tookOver) {
+    console.warn('the newer release did not take over in time; starting the cached one');
+    if (root) clearStatusText(root);
+    return;
+  }
+  location.reload();
+  await new Promise(() => {});
+}
+
+// The worker's answers to one `fresh_check`, one at a time; null when none came in time.
+function freshAnswers(controller) {
+  const channel = new MessageChannel();
+  const queue = [];
+  let waiting = null;
+  channel.port1.onmessage = (event) => {
+    const state = event.data && event.data.type === 'fresh' ? event.data.state : null;
+    if (waiting) {
+      waiting(state);
+      waiting = null;
+    } else {
+      queue.push(state);
+    }
+  };
+  controller.postMessage({ type: 'fresh_check' }, [channel.port2]);
+  return {
+    next: (ms) =>
+      queue.length
+        ? Promise.resolve(queue.shift())
+        : Promise.race([new Promise((resolve) => (waiting = resolve)), delay(ms).then(() => null)]),
+  };
+}
+
+function showStatusText(root, key) {
+  const status = root.querySelector('.tc-loader-status');
+  if (!status) return;
+  status.textContent = text(key);
+  root.classList.add('is-waiting');
+}
+
+function clearStatusText(root) {
+  const status = root.querySelector('.tc-loader-status');
+  if (status) status.textContent = '';
+  root.classList.remove('is-waiting');
+}
+
 // The app mounted during init and now checks the session; the screen stays until its first view is
 // there, saying what it waits for after a while.
 function awaitFirstView(root) {
@@ -138,10 +221,8 @@ function firstView() {
 }
 
 function showStatus(root) {
-  const status = root.querySelector('.tc-loader-status');
-  if (!status || root.classList.contains('has-failed')) return;
-  status.textContent = text('loader-checking');
-  root.classList.add('is-waiting');
+  if (root.classList.contains('has-failed')) return;
+  showStatusText(root, 'loader-checking');
 }
 
 // The first view is there. Once the mark has assembled and the view has laid out, the mark flies

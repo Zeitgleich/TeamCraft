@@ -105,6 +105,17 @@ pub fn App() -> impl IntoView {
 
 /// The guest page, the sign-in gate or (development) the demo shell.
 fn screen(settings: Settings) -> AnyView {
+  // What the service worker says about the code that is running (docs/e2ee.md §9.3), and newer
+  // releases: guests opening a meeting link switch to the newest one like members (#2707).
+  let bundle = crate::bundle::Bundle(RwSignal::new(crate::bundle::BundleState::Unknown));
+  provide_context(bundle);
+  let release = crate::bundle::Release(RwSignal::new(crate::bundle::ReleaseUpdate::Current));
+  provide_context(release);
+  if !tauri::is_available() {
+    crate::bundle::watch(bundle.0);
+    crate::bundle::watch_releases(release.0);
+  }
+
   // A meeting link needs no sign-in: it gets the guest page before anything else, unless a member
   // is signed in here or asked to sign in (`?sign-in`). A personal one-time link is always a
   // guest's.
@@ -113,7 +124,14 @@ fn screen(settings: Settings) -> AnyView {
   {
     // A chunk of its own with the guest's meeting (`areas::guest_join`): a member's first visit
     // doesn't download the lobby (robustness.md, the signed-in budget).
-    return lazy_area(Place::Screen, move || areas::guest_join(link.clone()));
+    return view! {
+      // Above the lobby and the call: a guest's page too old for the server says so (#2707).
+      <div class="guest-release-banner">
+        <ReleaseBanner />
+      </div>
+      {lazy_area(Place::Screen, move || areas::guest_join(link.clone()))}
+    }
+    .into_any();
   }
 
   // A share link needs no sign-in either: the file's key is in the fragment. Its page is a chunk of
@@ -123,16 +141,6 @@ fn screen(settings: Settings) -> AnyView {
     return lazy_area(Place::Screen, move || {
       areas::share_download(id.clone(), fragment.clone())
     });
-  }
-
-  // What the service worker says about the code that is running (docs/e2ee.md §9.3).
-  let bundle = crate::bundle::Bundle(RwSignal::new(crate::bundle::BundleState::Unknown));
-  provide_context(bundle);
-  let release = crate::bundle::Release(RwSignal::new(crate::bundle::ReleaseUpdate::Current));
-  provide_context(release);
-  if !tauri::is_available() {
-    crate::bundle::watch(bundle.0);
-    crate::bundle::watch_releases(release.0);
   }
 
   #[cfg(feature = "demo")]

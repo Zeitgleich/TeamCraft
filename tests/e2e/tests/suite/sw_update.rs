@@ -1,5 +1,6 @@
 //! The service worker's update lifecycle with two signed releases (#146, docs/e2ee.md §9.3): a
-//! verified update waits until the user reloads, every page is served from the release it was loaded
+//! verified update waits until the user reloads a page in use, a fresh open switches by itself
+//! (#2707), every page is served from the release it was loaded
 //! with, and a retired release's cache goes once no page uses it. All of this needs a pinned release
 //! key, which the unsigned build of the other browser tests does not have.
 //!
@@ -37,7 +38,7 @@ async fn a_verified_update_waits_for_the_reload_and_the_old_release_goes_with_it
     assert!(Rig::start().await.is_none());
     return;
   };
-  let Some(releases) = Releases::make(&unsigned) else {
+  let Some(releases) = Releases::make(&unsigned, "waits") else {
     return;
   };
   let Some(rig) = Rig::start_with(|builder| builder.with_web_dir(releases.current.clone()), &[]).await else {
@@ -157,6 +158,56 @@ async fn a_verified_update_waits_for_the_reload_and_the_old_release_goes_with_it
   rig.finish().await;
 }
 
+/// #2707: opening the app starts the newest release: before the app starts, the worker finds the
+/// newer release, installs and verifies it, and the page reloads into it, so the first session after
+/// a release runs it, not the cached one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fresh_open_switches_to_the_new_release_by_itself() {
+  let Some(unsigned) = web_dir() else {
+    assert!(Rig::start().await.is_none());
+    return;
+  };
+  let Some(releases) = Releases::make(&unsigned, "fresh") else {
+    return;
+  };
+  let Some(rig) = Rig::start_with(|builder| builder.with_web_dir(releases.current.clone()), &[]).await else {
+    return;
+  };
+  let releases_ref = &releases;
+  rig
+    .browser
+    .screenshot_on_failure("web-sw-fresh-open", |page| async move {
+      // Release 1 is installed and cached, as after an earlier visit; then the tab goes away.
+      page.goto(format!("{WEB_ORIGIN}/")).await.unwrap();
+      wait_for_verified_worker(&page).await;
+      assert_eq!(marker(&page).await, "release 1");
+      page.goto("about:blank").await.unwrap();
+
+      // Release 2 goes live while no tab is open; the next open starts on the cached release 1,
+      // the browser finds release 2 during that start and the page switches to it unasked.
+      releases_ref.deploy_second();
+      // The page reloads itself during this load, so the navigation it started may never report
+      // its end: the marker below decides.
+      let _ = tokio::time::timeout(Duration::from_secs(20), page.goto(format!("{WEB_ORIGIN}/"))).await;
+      wait_until(&page, "the fresh tab on release 2", || {
+        "fetch('/release-marker.txt', { cache: 'no-store' }).then((r) => r.ok ? r.text() : '').then((t) => t === 'release 2')"
+      })
+      .await;
+      wait_until(&page, "release 2 verified and active", || {
+        "navigator.serviceWorker.getRegistration().then((r) => !!r && !!r.active && !r.waiting)"
+      })
+      .await;
+      // It switched once and stays: no banner offering a reload.
+      tokio::time::sleep(Duration::from_secs(2)).await;
+      assert_eq!(marker(&page).await, "release 2");
+      let banner = eval(&page, "!!document.querySelector('.update-banner')").await;
+      assert_eq!(banner, serde_json::Value::Bool(false), "the switched tab still offers a reload");
+    })
+    .await;
+  releases.remove();
+  rig.finish().await;
+}
+
 /// The two signed releases and the symlink the server serves.
 struct Releases {
   root: PathBuf,
@@ -168,7 +219,8 @@ struct Releases {
 impl Releases {
   /// `None` (the test skips, or fails under `E2E_REQUIRED=1`) without `openssl` and `python3`, which
   /// `sign-web-release.sh` needs.
-  fn make(unsigned: &Path) -> Option<Self> {
+  /// `name` keeps the tests of this file apart: they run at once in one process.
+  fn make(unsigned: &Path, name: &str) -> Option<Self> {
     let has_tools = ["openssl", "python3"].iter().all(|tool| {
       Command::new(tool)
         .arg("version")
@@ -187,7 +239,8 @@ impl Releases {
       sw.contains("__RELEASE_PUBLIC_KEY__"),
       "the web build is signed already; the test pins its own key into copies of an unsigned one"
     );
-    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("sw-update-{}", std::process::id()));
+    let root =
+      PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("sw-update-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     // A key made for this test; it never leaves this directory.
@@ -264,6 +317,8 @@ fn mirror(from: &Path, to: &Path) {
       continue;
     }
     let is_rewritten = name == "sw.js";
+    // A target that is already there may be a link to the source: copying onto it would empty both.
+    let _ = std::fs::remove_file(&target);
     if is_rewritten || std::fs::hard_link(entry.path(), &target).is_err() {
       std::fs::copy(entry.path(), &target).unwrap();
     }

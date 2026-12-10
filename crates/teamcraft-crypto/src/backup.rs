@@ -21,7 +21,7 @@ use crate::ids::UserId;
 use crate::recovery_key::RecoveryKey;
 use crate::secret::{SYMMETRIC_KEY_LEN, SecretBytes, SymmetricKey};
 
-const WRAPPED_BACKUP_KEY_VERSION: u8 = 1;
+pub(crate) const WRAPPED_BACKUP_KEY_VERSION: u8 = 1;
 const PASSPHRASE_SALT_LEN: usize = 16;
 const RECOVERY_KEY_SALT_LEN: usize = 16;
 /// `kdf` of a recovery-key wrap: HKDF-SHA256 (e2ee.md §6.5.2).
@@ -218,6 +218,14 @@ pub enum BackupError {
   UnwrapFailed,
   #[error("encoding failed: {0}")]
   Encoding(#[from] tls_codec::Error),
+}
+
+impl BackupError {
+  /// Whether the data is in a newer format than this version reads: the app has to update,
+  /// it is neither damaged nor tampered with (#2707).
+  pub fn is_from_newer_version(&self) -> bool {
+    matches!(self, Self::UnsupportedVersion(version) if *version > WRAPPED_BACKUP_KEY_VERSION)
+  }
 }
 
 impl BackupKey {

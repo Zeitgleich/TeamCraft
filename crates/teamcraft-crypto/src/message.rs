@@ -22,7 +22,7 @@ use crate::ids::{ClientMessageId, ConversationId, DeviceId, UserId};
 use crate::secret::SecretBytes;
 
 /// Signed messages.
-const ENCRYPTED_MESSAGE_VERSION: u8 = 2;
+pub(crate) const ENCRYPTED_MESSAGE_VERSION: u8 = 2;
 /// Messages from before signatures; only [`decrypt_unsigned_message`] opens them.
 const ENCRYPTED_MESSAGE_VERSION_1: u8 = 1;
 
@@ -87,6 +87,14 @@ pub enum MessageError {
   DecryptionFailed,
   #[error("encoding failed: {0}")]
   Encoding(#[from] tls_codec::Error),
+}
+
+impl MessageError {
+  /// Whether the data is in a newer format than this version reads: the app has to update,
+  /// it is neither damaged nor tampered with (#2707).
+  pub fn is_from_newer_version(&self) -> bool {
+    matches!(self, Self::UnsupportedVersion(version) if *version > ENCRYPTED_MESSAGE_VERSION)
+  }
 }
 
 /// Encrypts a message body with the conversation's current content key and signs it with the

@@ -97,6 +97,7 @@ pub fn OfflineBanner() -> impl IntoView {
   let unsettled = RwSignal::new(Unsettled::default());
   let now = RwSignal::new(now_ms());
   let maybe_session = use_session();
+  let maybe_release = use_context::<crate::bundle::Release>();
 
   let refresh = move || {
     spawn_local(async move {
@@ -126,6 +127,12 @@ pub fn OfflineBanner() -> impl IntoView {
           && let Some(control) = maybe_session
         {
           control.end_expired_session();
+        }
+        // Data a newer version wrote: the release banner says so, and the page updates (#2707).
+        if matches!(state, CoreConnection::UpdateRequired { .. })
+          && let Some(release) = maybe_release
+        {
+          crate::bundle::needs_newer_release(release.0, crate::bundle::ReleaseUpdate::DataTooNew);
         }
       }
     });
@@ -335,7 +342,10 @@ impl Unsettled {
       // Back from being down: the server answers again. Still up: a failed request's note stays
       // until its hold is over (this runs on every change of the core, not only on reconnects).
       CoreConnection::Connected | CoreConnection::Slow if self.maybe_since_ms.is_some() => Self::default(),
-      CoreConnection::Connected | CoreConnection::Slow | CoreConnection::SignInRequired { .. } => Self {
+      CoreConnection::Connected
+      | CoreConnection::Slow
+      | CoreConnection::SignInRequired { .. }
+      | CoreConnection::UpdateRequired { .. } => Self {
         maybe_request_failed_ms: self.maybe_request_failed_ms,
         ..Self::default()
       },
@@ -441,6 +451,8 @@ fn notice_for(
       maybe_interception,
     }),
     Some(CoreConnection::SignInRequired { reason }) => Some(Notice::SignInRequired(reason)),
+    // The release banner tells the user (#2707); "unreachable" would send them looking at the network.
+    Some(CoreConnection::UpdateRequired { .. }) => request_failed,
   }
 }
 

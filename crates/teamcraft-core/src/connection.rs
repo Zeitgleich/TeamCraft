@@ -55,6 +55,12 @@ pub enum ConnectionState {
     #[serde(default, skip_serializing_if = "SignInReason::is_unknown")]
     reason: SignInReason,
   },
+  /// The last attempt met data in a format a newer version of the app wrote (a key bag, a
+  /// message; #2707): this version can't connect, the app has to update. Tried again at
+  /// `retry_at_ms` like after any failure, in case the data changes.
+  UpdateRequired {
+    retry_at_ms: i64,
+  },
 }
 
 /// A time this much earlier than the latest one the supervisor was given means the wall clock was
@@ -386,6 +392,14 @@ impl<G: GatewayConnection> ConnectionSupervisor<G> {
         // The loop stops (issue #1656); the next one connects and syncs again.
         tracing::info!("gateway connection left during its catch-up: the sync stops");
         self.schedule_attempt(now, None, None);
+        None
+      },
+      Err(error) if error.needs_newer_app() => {
+        tracing::warn!(%error, "gateway connection failed: the data is from a newer version of the app");
+        self.schedule_attempt(now, None, None);
+        self.set_state(ConnectionState::UpdateRequired {
+          retry_at_ms: self.next_attempt_ms,
+        });
         None
       },
       Err(error) => {
@@ -850,6 +864,7 @@ impl From<ConnectionState> for teamcraft_client_api::remote::CoreConnection {
         }),
       },
       ConnectionState::SignInRequired { reason } => Self::SignInRequired { reason },
+      ConnectionState::UpdateRequired { retry_at_ms } => Self::UpdateRequired { retry_at_ms },
     }
   }
 }

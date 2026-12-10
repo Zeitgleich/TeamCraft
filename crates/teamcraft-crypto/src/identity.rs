@@ -22,7 +22,7 @@ use crate::ids::{DeviceId, UserId};
 use crate::secret::SymmetricKey;
 
 /// Version of the [`DeviceCertificate`] encoding.
-const DEVICE_CERTIFICATE_VERSION: u8 = 1;
+pub(crate) const DEVICE_CERTIFICATE_VERSION: u8 = 1;
 
 /// The user's long-term identity key pair. Lives in the key bag and on every device of the user.
 pub struct IdentityKeyPair {
@@ -100,6 +100,14 @@ pub enum IdentityError {
   InvalidFingerprint,
   #[error("encoding failed: {0}")]
   Encoding(#[from] tls_codec::Error),
+}
+
+impl IdentityError {
+  /// Whether the data is in a newer format than this version reads: the app has to update,
+  /// it is neither damaged nor tampered with (#2707).
+  pub fn is_from_newer_version(&self) -> bool {
+    matches!(self, Self::UnsupportedVersion(version) if *version > DEVICE_CERTIFICATE_VERSION)
+  }
 }
 
 impl IdentityKeyPair {

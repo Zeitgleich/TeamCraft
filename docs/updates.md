@@ -200,8 +200,14 @@ console under *Updates*:
   packager) turns self-updates off whatever the policy says.
 - The **server** announces `GET /api/v1/client-compatibility` (no sign-in needed):
   `{ "server_version": "1.0.0", "minimum_client_version": "1.0.0" }`. The effective minimum is the
-  higher of that and the policy's `minimum_version`. The server's value is compiled in: it moves
-  only when a release breaks compatibility with older clients (release.md: 1.x stays compatible).
+  higher of that and the policy's `minimum_version`. The server's value is compiled in and follows
+  the data formats clients write for each other (`teamcraft_crypto::formats`, #2707): the oldest
+  release that reads them all. Raising a format's version (a key bag, a message) fails the crypto
+  crate's tests until its entry there names the first release that reads it and the minimum moves
+  with it, so a client that couldn't read what the others send is asked to update instead of
+  failing quietly. The web client starts the newest verified release whenever it is opened, and a
+  page already open switches to it by itself when it is below the minimum or meets data a newer
+  version wrote and nobody is using it (e2ee.md §9.3).
 
 ### 4.5 PackageKit (deb/rpm)
 

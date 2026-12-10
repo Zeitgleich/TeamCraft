@@ -2,9 +2,12 @@
 //! the release key, not signed (development), or an update that did not verify. The worker posts
 //! `{type: "bundle", state, version, key_fingerprint, reason}`; the pages ask once with `status`.
 //!
-//! Updates: a new release waits in the service worker until the user reloads into it (or every tab
-//! closed); the page offers that reload. The page asks the browser to look for a new release now and
-//! then, and asks the server whether this version is still supported.
+//! Updates: opening the app (a new tab, a reload) starts the newest verified release: before the
+//! app starts, the loading screen asks the service worker for it (loader.js, sw.js `freshCheck`,
+//! #2707). A page already open keeps running its release and offers the reload when a new one
+//! waits. A page too old for the server (`/client-compatibility`) or for its data (a key bag a
+//! newer version wrote) switches by itself once the user left it alone for a moment and no call
+//! runs, else it says so. Every switch goes to a release the worker verified (docs/e2ee.md §9.3).
 
 use std::cell::Cell;
 use std::time::Duration;
@@ -26,10 +29,22 @@ const UPDATE_CHECK_INTERVAL_MS: u64 = 60 * 60 * 1000;
 /// running worker may first finish an event (a push, a file it is fetching).
 const SWITCH_TIMEOUT: Duration = Duration::from_secs(60);
 const COMPATIBILITY_PATH: &str = "/api/v1/client-compatibility";
+/// A page too old to keep working switches once the user left it alone this long.
+const IDLE_BEFORE_SWITCH: Duration = Duration::from_secs(30);
+/// At most one switch by itself per tab in this time: one that lands on the old release again (the
+/// new one didn't take over) doesn't loop.
+const AUTO_SWITCH_GAP: Duration = Duration::from_secs(10 * 60);
+/// Where the tab keeps the time of its last switch by itself (`sessionStorage`, survives the reload).
+const AUTO_SWITCH_KEY: &str = "teamcraft-release-auto-switch-ms";
 
 thread_local! {
   static LAST_UPDATE_CHECK_MS: Cell<f64> = const { Cell::new(f64::MIN) };
   static IS_RELOADING: Cell<bool> = const { Cell::new(false) };
+  /// The user's last key press or pointer press on the page; `None` before the first.
+  static MAYBE_INTERACTION_MS: Cell<Option<f64>> = const { Cell::new(None) };
+  static IS_RETRY_SCHEDULED: Cell<bool> = const { Cell::new(false) };
+  static MAYBE_REGISTRATION: std::cell::RefCell<Option<web_sys::ServiceWorkerRegistration>> =
+    const { std::cell::RefCell::new(None) };
 }
 
 /// Verification state of the web bundle.
@@ -109,6 +124,38 @@ pub enum ReleaseUpdate {
   /// The server no longer supports this version (`/client-compatibility`); reloading picks up the
   /// release the server serves now.
   TooOld { minimum_version: String },
+  /// The data is in a format a newer version wrote (a key bag, a message, the local database):
+  /// this version can't work with it (#2707).
+  DataTooNew,
+}
+
+impl ReleaseUpdate {
+  /// This version can't keep working: it switches by itself once nobody uses the page.
+  fn is_needed(&self) -> bool {
+    matches!(self, Self::TooOld { .. } | Self::DataTooNew)
+  }
+}
+
+/// How the page is used right now, for [`may_switch_by_itself`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PageUse {
+  /// Since the user's last key or pointer press; `None` when they haven't touched the page.
+  maybe_idle_ms: Option<f64>,
+  is_in_call: bool,
+  /// Since this tab last switched by itself.
+  maybe_since_auto_switch_ms: Option<f64>,
+}
+
+/// Whether a page too old to keep working switches to the waiting release without asking.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum AutoSwitch {
+  Now,
+  /// Not now (in use, in a call): ask again after this long.
+  Later {
+    after_ms: f64,
+  },
+  /// The banner offers the reload.
+  Ask,
 }
 
 /// The update state shared through context; created once in `App`.
@@ -155,6 +202,7 @@ pub fn watch_releases(state: RwSignal<ReleaseUpdate>) {
   let Some(container) = crate::service_worker::container() else {
     return;
   };
+  follow_interaction();
   let on_controller_change = Closure::<dyn FnMut()>::new(move || {
     // async-ok: a thread-local Cell, not a signal.
     if IS_RELOADING.get() {
@@ -177,8 +225,10 @@ pub fn watch_releases(state: RwSignal<ReleaseUpdate>) {
       return;
     };
     let registration: web_sys::ServiceWorkerRegistration = registration.unchecked_into();
+    // async-ok: a thread-local, not a signal.
+    MAYBE_REGISTRATION.with(|slot| *slot.borrow_mut() = Some(registration.clone()));
     if registration.waiting().is_some() && has_controller() {
-      state.set_if_alive(ReleaseUpdate::Ready);
+      mark_ready(state);
     }
     follow_installs(&registration, state);
     check_for_update(&registration, state);
@@ -343,7 +393,7 @@ fn follow_installs(registration: &web_sys::ServiceWorkerRegistration, state: RwS
       let worker = installing.clone();
       let on_state_change = Closure::<dyn FnMut()>::new(move || {
         if worker.state() == web_sys::ServiceWorkerState::Installed && has_controller() {
-          state.set_if_alive(ReleaseUpdate::Ready);
+          mark_ready(state);
         }
       });
       drop(
@@ -377,17 +427,193 @@ fn check_for_update(registration: &web_sys::ServiceWorkerRegistration, state: Rw
   wasm_bindgen_futures::spawn_local(async move {
     match fetch_compatibility().await {
       Ok(compatibility) => {
-        if let Some(update) = compatibility_update(env!("CARGO_PKG_VERSION"), &compatibility)
-          && state
-            .try_get_untracked()
-            .is_some_and(|current| current != ReleaseUpdate::Ready)
-        {
-          state.set_if_alive(update);
+        if let Some(update) = compatibility_update(env!("CARGO_PKG_VERSION"), &compatibility) {
+          needs_newer_release(state, update);
         }
       },
       Err(error) => tracing::debug!(%error, "could not ask the server for supported versions"),
     }
   });
+}
+
+/// A newer release waits: the banner offers it, and a page too old to keep working switches to it
+/// when it may ([`may_switch_by_itself`]).
+fn mark_ready(state: RwSignal<ReleaseUpdate>) {
+  offer_reload(state);
+  try_switch_by_itself(state);
+}
+
+/// The banner offers the waiting release, unless it already says why this version can't go on.
+fn offer_reload(state: RwSignal<ReleaseUpdate>) {
+  if state
+    .try_get_untracked()
+    .is_some_and(|current| !current.is_needed())
+  {
+    state.set_if_alive(ReleaseUpdate::Ready);
+  }
+}
+
+/// This version can't keep working (`update` is [`ReleaseUpdate::TooOld`] or
+/// [`ReleaseUpdate::DataTooNew`]): says so, looks for a new release at once and switches to one
+/// as soon as it waits and the page may.
+pub fn needs_newer_release(state: RwSignal<ReleaseUpdate>, update: ReleaseUpdate) {
+  let Some(current) = state.try_get_untracked() else {
+    return;
+  };
+  if current.is_needed() {
+    return;
+  }
+  tracing::warn!(?update, "this version is too old; looking for a newer release");
+  state.set_if_alive(update);
+  let Some(registration) = MAYBE_REGISTRATION.with(|slot| slot.borrow().clone()) else {
+    return;
+  };
+  if registration.waiting().is_some() {
+    // Not now (in use, in a call): it asks again later, and the banner says why meanwhile.
+    try_switch_by_itself(state);
+  } else if let Ok(promise) = registration.update() {
+    // A release it finds is installed and verified by the worker; `follow_installs` switches.
+    wasm_bindgen_futures::spawn_local(async move {
+      if let Err(error) = wasm_bindgen_futures::JsFuture::from(promise).await {
+        tracing::debug!(?error, "could not look for a new release");
+      }
+    });
+  }
+}
+
+/// Asks the waiting release to take over when [`may_switch_by_itself`] allows it; the page reloads
+/// on `controllerchange` (`watch_releases`), like after "Reload". `true` when it asked.
+fn try_switch_by_itself(state: RwSignal<ReleaseUpdate>) -> bool {
+  if !state.try_get_untracked().is_some_and(|update| update.is_needed()) {
+    return false;
+  }
+  let maybe_waiting = MAYBE_REGISTRATION.with(|slot| {
+    slot
+      .borrow()
+      .as_ref()
+      .and_then(|registration| registration.waiting())
+  });
+  let Some(waiting) = maybe_waiting else {
+    return false;
+  };
+  if !has_controller() || IS_RELOADING.get() {
+    return false;
+  }
+  match may_switch_by_itself(page_use()) {
+    AutoSwitch::Now => {
+      tracing::info!("this version is too old: switching to the new release");
+      remember_auto_switch();
+      IS_RELOADING.set(true);
+      let message = js_sys::Object::new();
+      drop(js_sys::Reflect::set(
+        &message,
+        &"type".into(),
+        &"skip_waiting".into(),
+      ));
+      if let Err(error) = waiting.post_message(&message) {
+        IS_RELOADING.set(false);
+        tracing::warn!(?error, "could not ask the new release to take over");
+        return false;
+      }
+      true
+    },
+    AutoSwitch::Later { after_ms } => {
+      if !IS_RETRY_SCHEDULED.replace(true) {
+        wasm_bindgen_futures::spawn_local(async move {
+          wait(Duration::from_secs_f64(after_ms / 1000.0)).await;
+          // async-ok: a thread-local Cell, not a signal.
+          IS_RETRY_SCHEDULED.set(false);
+          try_switch_by_itself(state);
+        });
+      }
+      false
+    },
+    AutoSwitch::Ask => false,
+  }
+}
+
+/// A page too old to keep working switches once the user left it alone for [`IDLE_BEFORE_SWITCH`]
+/// (or never touched it) and no call runs, other tabs or not (they can't keep working either).
+/// Never twice within [`AUTO_SWITCH_GAP`]: then the banner says why and offers the reload.
+fn may_switch_by_itself(page: PageUse) -> AutoSwitch {
+  let gap_ms = AUTO_SWITCH_GAP.as_secs_f64() * 1000.0;
+  if page
+    .maybe_since_auto_switch_ms
+    .is_some_and(|since| (0.0..gap_ms).contains(&since))
+  {
+    return AutoSwitch::Ask;
+  }
+  let idle_needed_ms = IDLE_BEFORE_SWITCH.as_secs_f64() * 1000.0;
+  match page.maybe_idle_ms {
+    _ if page.is_in_call => AutoSwitch::Later {
+      after_ms: idle_needed_ms,
+    },
+    Some(idle_ms) if idle_ms < idle_needed_ms => AutoSwitch::Later {
+      after_ms: idle_needed_ms - idle_ms,
+    },
+    _ => AutoSwitch::Now,
+  }
+}
+
+fn page_use() -> PageUse {
+  let now = js_sys::Date::now();
+  PageUse {
+    maybe_idle_ms: MAYBE_INTERACTION_MS.get().map(|at| now - at),
+    is_in_call: is_in_call(),
+    maybe_since_auto_switch_ms: last_auto_switch_ms().map(|at| now - at),
+  }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn is_in_call() -> bool {
+  crate::web_calls::is_in_call()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn is_in_call() -> bool {
+  false
+}
+
+fn session_storage() -> Option<web_sys::Storage> {
+  web_sys::window()?.session_storage().ok().flatten()
+}
+
+fn last_auto_switch_ms() -> Option<f64> {
+  session_storage()?
+    .get_item(AUTO_SWITCH_KEY)
+    .ok()
+    .flatten()?
+    .parse()
+    .ok()
+}
+
+fn remember_auto_switch() {
+  // Without the session's storage the gap isn't kept; the idle wait still keeps it from repeating
+  // under the user's hands.
+  if let Some(storage) = session_storage() {
+    drop(storage.set_item(AUTO_SWITCH_KEY, &js_sys::Date::now().to_string()));
+  }
+}
+
+/// Notes the user's key and pointer presses: a page they touched is in use.
+fn follow_interaction() {
+  let Some(window) = web_sys::window() else { return };
+  // async-ok: a thread-local Cell, not a signal; the listener lives as long as the page.
+  let on_input = Closure::<dyn FnMut()>::new(|| MAYBE_INTERACTION_MS.set(Some(js_sys::Date::now())));
+  let options = web_sys::AddEventListenerOptions::new();
+  options.set_capture(true);
+  options.set_passive(true);
+  for event in ["pointerdown", "keydown"] {
+    drop(
+      window.add_event_listener_with_callback_and_add_event_listener_options(
+        event,
+        on_input.as_ref().unchecked_ref(),
+        &options,
+      ),
+    );
+  }
+  // Lives as long as the page.
+  on_input.forget();
 }
 
 /// `TooOld` when the server needs a newer client than `running`.
@@ -454,7 +680,12 @@ mod tests {
   fn the_update_banner_is_translated() {
     use crate::i18n::{Locale, translate};
     for locale in [Locale::En, Locale::De] {
-      for key in ["release-ready", "release-too-old", "release-reload"] {
+      for key in [
+        "release-ready",
+        "release-too-old",
+        "release-data-too-new",
+        "release-reload",
+      ] {
         assert_ne!(translate(locale, key, None), key, "{locale:?} lacks {key}");
       }
     }
@@ -515,6 +746,56 @@ mod tests {
     );
     // Garbage from the server never blocks the app.
     assert_eq!(compatibility_update("1.0.0", &compatibility("latest")), None);
+  }
+
+  mod switching_by_itself {
+    use super::*;
+
+    const MINUTE_MS: f64 = 60_000.0;
+
+    #[test]
+    fn a_page_too_old_switches_once_left_alone() {
+      assert_eq!(may_switch_by_itself(page(None)), AutoSwitch::Now);
+      assert_eq!(may_switch_by_itself(page(Some(40_000.0))), AutoSwitch::Now);
+      assert_eq!(
+        may_switch_by_itself(page(Some(5_000.0))),
+        AutoSwitch::Later { after_ms: 25_000.0 }
+      );
+    }
+
+    #[test]
+    fn never_in_a_call() {
+      let in_call = PageUse {
+        is_in_call: true,
+        ..page(Some(MINUTE_MS))
+      };
+      assert_eq!(
+        may_switch_by_itself(in_call),
+        AutoSwitch::Later { after_ms: 30_000.0 }
+      );
+    }
+
+    #[test]
+    fn a_tab_switches_by_itself_at_most_once_in_the_gap() {
+      let just_switched = PageUse {
+        maybe_since_auto_switch_ms: Some(5_000.0),
+        ..page(None)
+      };
+      assert_eq!(may_switch_by_itself(just_switched), AutoSwitch::Ask);
+      let long_ago = PageUse {
+        maybe_since_auto_switch_ms: Some(11.0 * MINUTE_MS),
+        ..page(None)
+      };
+      assert_eq!(may_switch_by_itself(long_ago), AutoSwitch::Now);
+    }
+
+    fn page(maybe_idle_ms: Option<f64>) -> PageUse {
+      PageUse {
+        maybe_idle_ms,
+        is_in_call: false,
+        maybe_since_auto_switch_ms: None,
+      }
+    }
   }
 
   #[test]

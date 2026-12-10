@@ -25,9 +25,9 @@ use crate::identity::{
 use crate::ids::{ConversationId, MeetingId, UserId};
 
 /// The first version: admitters, no invitees.
-const MEETING_ADMITTERS_VERSION: u8 = 1;
+pub(crate) const MEETING_ADMITTERS_VERSION: u8 = 1;
 /// Admitters and the invitees (#1726).
-const MEETING_INVITEES_VERSION: u8 = 2;
+pub(crate) const MEETING_INVITEES_VERSION: u8 = 2;
 /// At most this many admitters besides the organizer (a meeting chat's people).
 pub const MAX_ADMITTERS: usize = 1_000;
 /// At most this many invited users (the server's `max_invitees` is lower by default).
@@ -153,6 +153,14 @@ pub enum MeetingAdmittersError {
   TooLarge(usize),
   #[error("encoding failed: {0}")]
   Encoding(#[from] tls_codec::Error),
+}
+
+impl MeetingAdmittersError {
+  /// Whether the data is in a newer format than this version reads (the newest of its statements): the app has to update,
+  /// it is neither damaged nor tampered with (#2707).
+  pub fn is_from_newer_version(&self) -> bool {
+    matches!(self, Self::UnsupportedVersion(version) if *version > MEETING_INVITEES_VERSION)
+  }
 }
 
 impl AdmittersDraft {

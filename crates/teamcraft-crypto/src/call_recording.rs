@@ -30,9 +30,9 @@ use crate::ids::DeviceId;
 
 /// Version of the [`RecordingNotice`] encoding. Version 2 added the take and the consent flag
 /// (#2115); a version 1 notice is refused.
-const RECORDING_NOTICE_VERSION: u8 = 2;
+pub(crate) const RECORDING_NOTICE_VERSION: u8 = 2;
 /// Version of the [`RecordingConsent`] encoding.
-const RECORDING_CONSENT_VERSION: u8 = 1;
+pub(crate) const RECORDING_CONSENT_VERSION: u8 = 1;
 /// Wire value of [`RecordingState::Stopped`].
 const STATE_STOPPED: u8 = 0;
 /// Wire value of [`RecordingState::Recording`].

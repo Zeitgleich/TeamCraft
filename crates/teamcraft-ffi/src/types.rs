@@ -1263,6 +1263,12 @@ impl From<teamcraft_core::connection::ConnectionState> for ConnectionState {
         reason: SignInReason::NoTeamcraftRole,
       } => Self::NoRoleLeft,
       Core::SignInRequired { .. } => Self::SignInRequired,
+      // The mobile apps learn that they are too old from the server's `minimum_client_version`,
+      // which follows the data formats (#2707); here it reads as the failed attempt it is.
+      Core::UpdateRequired { retry_at_ms } => Self::Offline {
+        retry_at_ms,
+        maybe_interception: None,
+      },
     }
   }
 }

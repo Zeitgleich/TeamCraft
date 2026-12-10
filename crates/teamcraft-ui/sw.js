@@ -15,9 +15,16 @@
 //   - keeps running the previous verified version if a new one does not verify, and tells the pages.
 // A build without a pinned key (development) skips all of this and says so.
 //
-// Updates. A verified update waits until the user reloads (the page offers it) or every tab closed;
-// it never takes over a page on its own. Each page is served from the release it was loaded with, and
-// a release's cache is kept while a page still uses it, so a page never mixes two releases.
+// Updates. Opening the app starts the newest release (#2707): before the app starts, the loading
+// screen asks this worker (`fresh_check`, loader.js). The worker reads release.json past every cache,
+// briefly; when it names another version, it has the browser fetch sw.js and install that release
+// (the new worker verifies it as above), asks it to take over and the page reloads into it. Offline,
+// a slow answer or an update that doesn't verify start the cached release as before. Pages already
+// open keep their release: the new one waits for them until the user reloads (the page offers it),
+// a page too old to keep working asks for it (bundle.rs), or every tab closed. Only a release a
+// worker verified ever waits, so every switch lands on a signed release. Each page is served from
+// the release it was loaded with, and a release's cache is kept while a page still uses it, so a
+// page never mixes two releases.
 //
 // Push. The Rust half of the worker (teamcraft-web-sw: opens the sealed wake-up, builds the
 // notification) is built by trunk; scripts/finish-sw.sh inlines its JS glue at the end of this file and
@@ -33,6 +40,9 @@
 // server that replaces sw.js defeats the check. See e2ee.md §9.3 for what it does and does not give.
 
 const RELEASE_PUBLIC_KEY = '__RELEASE_PUBLIC_KEY__';
+// The release this script belongs to (sign-web-release.sh): every release's sw.js differs, so the
+// browser installs it on an update check even when nothing else in this file changed.
+const RELEASE_VERSION = '__RELEASE_VERSION__';
 const IS_PINNED = !RELEASE_PUBLIC_KEY.startsWith('__');
 const SIGNATURE_LABEL = 'teamcraft-web-release-v1\n';
 const CACHE_PREFIX = 'teamcraft-release-';
@@ -61,6 +71,10 @@ const BRAND_THEME_CACHE = 'teamcraft-brand-theme';
 const BRAND_THEME_PATH = '/api/v1/brand/theme.css';
 const PUSH_WASM = '__PUSH_WASM__';
 const PUSH_SQL_WASM = '__PUSH_SQL_WASM__';
+// A fresh open's check (`freshCheck`): how long release.json may take before the cached release
+// starts, and how long the newer release's install may take.
+const FRESH_CHECK_TIMEOUT_MS = 3 * 1000;
+const FRESH_INSTALL_TIMEOUT_MS = 90 * 1000;
 // The OPFS directory of the SQL stores' pools (teamcraft-core `store::browser::sql_store`).
 const SQL_POOLS_DIRECTORY = 'teamcraft-sql';
 // The IndexedDB database of a store's mirror in the page, before the store's name (`sql_mirror`).
@@ -136,8 +150,12 @@ self.addEventListener('message', (event) => {
   if (event.origin !== self.location.origin || !event.source) return;
   const data = event.data || {};
   if (data.type === 'skip_waiting') {
-    // The user chose to reload into the new release (sent to the waiting worker).
+    // Sent to the waiting worker: the user chose to reload, a page is too old to keep working, or a
+    // fresh open found this release (sent by the active worker, `freshCheck`).
     event.waitUntil(self.skipWaiting());
+  } else if (data.type === 'fresh_check' && event.ports[0]) {
+    // A page that is just opening asks, before the app starts, whether a newer release is there.
+    event.waitUntil(freshCheck(event.ports[0]));
   } else if (data.type === 'status') {
     // Every page asks once when it loaded: the moment to fetch the lazily loaded files.
     event.waitUntil(restored.then(() => event.source.postMessage(statusMessage())));
@@ -480,6 +498,65 @@ async function fetchLazyFile(cache, pathname) {
     throw error;
   }
   return cache.match(pathname);
+}
+
+// Answers a page that is opening (#2707) on `port`: `current` (start the cached release), `updating`
+// (a newer release installs; the page says so), then `ready` (it waits verified and was asked to take
+// over: the page reloads on `controllerchange`) or `failed` (start the cached release). release.json
+// only says that a release is there: whether it starts is decided by the new worker's install, which
+// checks the signature and every hash as any install does. This event ends before the new worker
+// activates: the browser activates it only once this worker has no event left running.
+async function freshCheck(port) {
+  const answer = (state) => port.postMessage({ type: 'fresh', state });
+  try {
+    await restored;
+    if (!IS_PINNED || status.state !== 'verified') return answer('current');
+    if (!self.registration.waiting) {
+      const latest = await withTimeout(latestReleaseVersion(), FRESH_CHECK_TIMEOUT_MS);
+      if (!latest || latest === status.version) return answer('current');
+      answer('updating');
+      if (!(await withTimeout(installNewerRelease(), FRESH_INSTALL_TIMEOUT_MS))) return answer('failed');
+    }
+    const waiting = self.registration.waiting;
+    if (!waiting) return answer('failed');
+    waiting.postMessage({ type: 'skip_waiting' });
+    answer('ready');
+  } catch (error) {
+    answer('failed');
+  }
+}
+
+// The version release.json names now, past every cache; null when it can't be read.
+async function latestReleaseVersion() {
+  try {
+    const response = await fetch('/release.json', { cache: 'no-store' });
+    if (!response.ok) return null;
+    const manifest = await response.json();
+    return typeof manifest.version === 'string' ? manifest.version : null;
+  } catch (error) {
+    return null;
+  }
+}
+
+// Has the browser fetch sw.js and waits for the worker it installs: true once it waits (verified),
+// false when there is none (sw.js unchanged) or its install failed (it didn't verify).
+async function installNewerRelease() {
+  await self.registration.update();
+  const worker = self.registration.installing || self.registration.waiting;
+  if (!worker) return false;
+  return new Promise((resolve) => {
+    const settle = () => {
+      if (worker.state === 'redundant') resolve(false);
+      else if (worker.state !== 'installing') resolve(true);
+    };
+    worker.addEventListener('statechange', settle);
+    settle();
+  });
+}
+
+// `promise`'s value, or null after `ms`.
+function withTimeout(promise, ms) {
+  return Promise.race([promise, new Promise((resolve) => setTimeout(() => resolve(null), ms))]);
 }
 
 function isGuestPage(client) {

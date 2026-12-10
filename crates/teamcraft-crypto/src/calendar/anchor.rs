@@ -26,7 +26,7 @@ use crate::padding;
 use crate::secret::SecretBytes;
 
 /// The anchor encoding this code writes and reads (2: scope and edit rule).
-const ANCHOR_FORMAT: u8 = 2;
+pub(crate) const ANCHOR_FORMAT: u8 = 2;
 /// The sealed details encoding.
 const DETAILS_FORMAT: u8 = 1;
 /// Longest anchor the server keeps (`MAX_CALENDAR_ANCHOR_BYTES` in the wire types).

@@ -41,7 +41,7 @@ const KEY_BAG_VERSION_2: u8 = 2;
 /// The first encoding, without account data.
 const KEY_BAG_VERSION_1: u8 = 1;
 /// Encrypted form with a sequence number and the wrapped-keys hash in the associated data.
-const ENCRYPTED_KEY_BAG_VERSION: u8 = 2;
+pub(crate) const ENCRYPTED_KEY_BAG_VERSION: u8 = 2;
 /// The first encrypted form, bound only to the user.
 const ENCRYPTED_KEY_BAG_VERSION_1: u8 = 1;
 
@@ -170,6 +170,14 @@ pub enum KeyBagError {
   DecryptionFailed,
   #[error("encoding failed: {0}")]
   Encoding(#[from] tls_codec::Error),
+}
+
+impl KeyBagError {
+  /// Whether the data is in a newer format than this version reads (the oldest encodings, plaintext and encrypted, are version 1): the app has to update,
+  /// it is neither damaged nor tampered with (#2707).
+  pub fn is_from_newer_version(&self) -> bool {
+    matches!(self, Self::UnsupportedVersion(version) if *version > KEY_BAG_VERSION_1)
+  }
 }
 
 impl KeyBag {
