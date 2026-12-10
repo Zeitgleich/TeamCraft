@@ -34,7 +34,7 @@ services:
       retries: 20
 
   keycloak:
-    image: keycloak/keycloak:26.8.2-3
+    image: keycloak/keycloak:26.8.2-4
     # Dev mode keeps its H2 database inside the container; the realm is re-imported from dev/keycloak
     # whenever the container is recreated (`docker compose ... down` resets all Keycloak state).
     command: ["start-dev", "--import-realm"]
@@ -54,7 +54,7 @@ services:
       - ./dev/keycloak/teamcraft-dev-realm.json:/opt/keycloak/data/import/teamcraft-dev-realm.json:ro
 
   garage:
-    image: dxflrs/garage:v2.5.0
+    image: dxflrs/garage:v2.6.0
     command: ["/garage", "server"]
     ports:
       - "127.0.0.1:3900:3900"
@@ -67,7 +67,7 @@ services:
       - garage-data:/var/lib/garage/data
 
   mailpit:
-    image: docker.io/axllent/mailpit:v1.34.0
+    image: docker.io/axllent/mailpit:v1.34.1
     ports:
       - "127.0.0.1:1025:1025"
       - "[::1]:1025:1025" # SMTP, no authentication
