@@ -10774,13 +10774,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Your connection is struggling: your video is paused so your voice gets through"
+            "value": "Weak connection: your video is paused"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Deine Verbindung ist schwach: dein Video pausiert, damit deine Stimme durchkommt"
+            "value": "Schwache Verbindung: dein Video ist pausiert"
           }
         }
       }
@@ -10790,13 +10790,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Your connection is struggling: the others' video is paused so you can hear them"
+            "value": "Weak connection: incoming video paused"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Deine Verbindung ist schwach: Das Video der anderen pausiert, damit du sie hörst"
+            "value": "Schwache Verbindung: eingehendes Video pausiert"
           }
         }
       }
@@ -10806,13 +10806,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Video paused for your voice"
+            "value": "Video paused (weak connection)"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Video pausiert für deine Stimme"
+            "value": "Video pausiert (schwache Verbindung)"
           }
         }
       }
@@ -10822,13 +10822,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Video paused: their connection is weak, their voice comes first"
+            "value": "Video paused (weak connection)"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Video pausiert: Die Verbindung ist schwach, die Stimme hat Vorrang"
+            "value": "Video pausiert (schwache Verbindung)"
           }
         }
       }
@@ -11574,13 +11574,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This video can't be shown here: it comes in a format this device doesn't play"
+            "value": "Unsupported video format"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Dieses Video kann hier nicht gezeigt werden: Es kommt in einem Format, das dieses Gerät nicht abspielt"
+            "value": "Videoformat nicht unterstützt"
           }
         }
       }
