@@ -805,6 +805,11 @@ pub struct ActiveCall {
   /// (#2690); the call keeps trying, and the UI says which doesn't work. Absent from older shells.
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub failed_audio_devices: Vec<CallAudioDevice>,
+  /// This device's chosen microphone or speakers that kept failing although listed (off, or with
+  /// another computer), so the system default stands in for them for the rest of the call
+  /// (#2706). Absent from older shells.
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub audio_stand_ins: Vec<CallAudioDevice>,
   /// Somebody added people to this DM call: it moved into this meeting chat, and the UI switches
   /// over to its call (docs/meetings.md, "A call becomes a meeting").
   #[serde(default, skip_serializing_if = "Option::is_none")]

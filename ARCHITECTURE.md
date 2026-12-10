@@ -1416,6 +1416,62 @@ media" and "Direct media through NATs" (the success rate per NAT type). Still to
 #127's follow-ups): PCP firewall pinholes for IPv6, keeping the direct path across an SFU
 reconnect.
 
+### 6.8 Which microphone and speakers a call uses (#986, #2706)
+
+The user picks a microphone and speakers, or "System default" (the default for everyone), before a
+call, in it or in Settings; the pick is **remembered** on this machine (a device preference with
+the device's id and name, not synced). What the call **uses** follows from the remembered choice
+and what is connected and working right now, the same way on the desktop (macOS, Linux, Windows)
+and in the browser, as Zoom's "Same as System" and Meet do:
+
+| Situation                                                   | The call uses                     | The user sees                                                     |
+|-------------------------------------------------------------|-----------------------------------|-------------------------------------------------------------------|
+| Remembered "System default"                                 | The system's default at open time | "System default (AirPods)" selected                               |
+| Remembered device connected                                 | That device                       | It selected                                                       |
+| Remembered device not connected (off, away)                 | The system default                | "System default (…)" selected; "AirPods isn't connected. Using …" |
+| Remembered device listed but silent (with another computer) | The system default, after ~7 s    | "AirPods isn't responding, so … is used instead."                 |
+| The device in use disconnects mid-call                      | The system default, at once       | "AirPods was disconnected, so … is used instead."                 |
+| The remembered device comes back (also mid-call)            | That device again                 | "Using AirPods again" [Undo]                                      |
+| Another device comes mid-call                               | Unchanged (or the new default)    | "Jabra is connected. [Use it]", or "Now using … (system default)" |
+
+- A device that isn't there or doesn't work never makes a join fail or stay silent, and the
+  user never has to leave and join again. The remembered choice is kept (Settings shows "AirPods
+  (not connected)") and used again when the device is back, as the operating systems do with a
+  headset; only a pick changes it (Undo on "Using AirPods again" picks what the call used
+  before). A new device is never switched to over an explicit choice, only offered.
+- One implementation, in the shared UI (`teamcraft_ui::calls`): `audio_in_use` decides from the
+  current listing; `CallState::follow_audio_devices` puts the call on it and keeps the remembered
+  id and name up to date; `audio_device_change` names what a new listing means (returned, gone,
+  default moved, appeared). The member's app runs it on every listing and preference change, the
+  pre-join screen also for a guest's page. A listing that names nothing yet (a browser before
+  permission) keeps the remembered id.
+- Devices are matched by id, then by exact name (a Bluetooth headset may come back under another
+  id; a browser's "Default - …" stand-in never matches): cpal's device id on the desktop
+  (CoreAudio's device UID, PipeWire's node name, the WASAPI endpoint id) and
+  `MediaDeviceInfo.deviceId` in the browser (stable per origin).
+- The system default is resolved when a stream opens, never from a stored list: cpal asks the
+  platform for its default device then, the browser opens `getUserMedia` without a device id. The
+  pre-join screen lists the devices when it opens and when the window gets the focus back; during
+  a call the desktop lists them on PipeWire's word or every few seconds, the browser on
+  `devicechange`. A call on the default follows the system's default changes (#986).
+- **A listed device that doesn't work.** macOS keeps listing a Bluetooth headset that is off or
+  connected to another computer or phone, and opening it succeeds but no sound ever comes. The
+  desktop's audio supervisor (`audio_supervisor`) reopens a stream that stalls or breaks; on a
+  chosen device, after two failures in a row (about seven seconds for a device that never
+  delivers) it opens the system default instead and reports `AudioDeviceStandIn`. The UI marks the
+  device as not responding for this session (until it leaves the listing and comes back, the
+  system makes it its default, or it is picked again) and says so. The macOS voice-processing
+  unit stands in the same way.
+- **macOS automatic switching** (AirPods moving between the iPhone and the Mac) stays the
+  system's job: when the AirPods come to the Mac, macOS makes them its default, and a call on
+  "System default" follows (#986); a call with the AirPods chosen uses them again then, also
+  after they were marked as not responding. When they leave for the phone, the call goes on the
+  default (gone from the listing: at once; still listed but silent: after about seven seconds).
+- Below the UI the media layer is also the safety net for a listing that is behind: a chosen
+  device it can't find opens the system default instead (`audio_device::open_or_default`, for the
+  call and the pre-join level meter; `NotFoundError`/`OverconstrainedError` in the browser, which
+  asks again without a device id).
+
 ## 7. Clients
 
 | Platform              | Shell                                           | Notes                                                                                                                                                                                                                                                         |

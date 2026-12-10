@@ -5,10 +5,12 @@ use leptos::ev;
 use leptos::prelude::*;
 
 use crate::calls::{
-  AudioKind, CallEvent, CallKind, CallPreview, CallRequest, CallState, DevicePresence, EffectsOffer,
-  MediaDevice, MediaDevices, PreviewCamera, PreviewCameraFailure, selected_camera_is_rear,
+  AudioInUse, AudioKind, CallEvent, CallKind, CallPreview, CallRequest, CallState, DevicePresence,
+  EffectsOffer, MediaDevice, MediaDevices, PreviewCamera, PreviewCameraFailure, RememberedDevice,
+  audio_in_use, audio_menu_entries, selected_camera_is_rear, system_default_device,
 };
 use crate::components::avatar::{Avatar, AvatarSize};
+use crate::components::call_audio_menu::audio_entry_name;
 use crate::components::call_video::{
   BackgroundPicker, PickerSize, VideoSource, VideoTile, can_choose_speakers, can_show_video,
 };
@@ -298,13 +300,7 @@ impl DeviceCheck {
     });
     match maybe_state {
       Some(state) => state.choose_audio_device(kind, id),
-      None => {
-        self.call.choose_audio(kind, id.clone());
-        self.settings.prefs.update(|prefs| match kind {
-          AudioKind::Microphone => prefs.calls.microphone_id = id,
-          AudioKind::Speakers => prefs.calls.speaker_id = id,
-        });
-      },
+      None => self.call.choose_audio_device(kind, id, self.settings.prefs),
     }
   }
 
@@ -350,9 +346,17 @@ impl DeviceCheck {
       }),
     ];
     on_cleanup(move || refresh_on_return.into_iter().for_each(|handle| handle.remove()));
-    // Show the first camera when nothing was chosen before: the one the system uses. The
-    // microphone and speakers stay unchosen, the system default, which their fields show as the
-    // first device (listed first); a call on it follows the system's choice (#986).
+    // The microphone and speakers: the remembered ones while they are connected, else the system
+    // default, which their fields say (#2706, ARCHITECTURE.md §6.8). The member's app does the
+    // same in and out of calls; a guest's page has only this screen.
+    let settings = self.settings;
+    Effect::new(move |_| {
+      let devices = devices.get();
+      settings.prefs.track();
+      untrack(|| call.follow_audio_devices(settings.prefs, &devices));
+    });
+    // Show the first camera when nothing was chosen before: the one the system uses. A call on
+    // the system default microphone and speakers follows the system's choice (#986).
     Effect::new(move |_| {
       let devices = devices.get();
       // The desktop lists the camera it opens by default first (#819); telling it again would
@@ -663,6 +667,7 @@ pub fn AudioOptions(check: DeviceCheck) -> impl IntoView {
                   on:change=move |ev| call.set_muted(!event_target_checked(&ev))
                 />
               </div>
+              <StandInNote check=check kind=AudioKind::Microphone />
               <Show when=move || microphone.with(InputOffer::is_usable) fallback=|| ()>
                 <div
                   class="meter"
@@ -697,6 +702,7 @@ pub fn AudioOptions(check: DeviceCheck) -> impl IntoView {
                   </span>
                 </button>
               </div>
+              {can_choose_speakers().then(|| view! { <StandInNote check=check kind=AudioKind::Speakers /> })}
             </div>
           </div>
         </Show>
@@ -854,6 +860,19 @@ fn DeviceSelect(
       }
     >
       {move || match offer.get() {
+        // The system default first, named after the device it is now, and the device in use
+        // selected: a remembered one that isn't connected shows the default (#2706).
+        InputOffer::Devices(devices) if kind != InputKind::Camera => {
+          audio_menu_entries(&devices, &selected.get())
+            .into_iter()
+            .map(|entry| {
+              let is_checked = entry.is_checked;
+              let id = entry.id.clone();
+              view! { <option value=id selected=is_checked>{audio_entry_name(i18n, &entry)}</option> }
+            })
+            .collect_view()
+            .into_any()
+        },
         InputOffer::Devices(devices) => devices
           .into_iter()
           .map(|device| {
@@ -873,6 +892,58 @@ fn DeviceSelect(
       }}
     </select>
   }
+}
+
+/// Says that the remembered microphone or speakers aren't used, and which device is (#2706):
+/// "AirPods isn't connected. Using MacBook Microphone." Nothing while the remembered device is
+/// used or none was chosen.
+#[component]
+fn StandInNote(check: DeviceCheck, kind: AudioKind) -> impl IntoView {
+  let i18n = use_i18n();
+  let note = move || {
+    let devices = check.devices.get();
+    let not_responding = check.call.not_responding_audio.get();
+    check.settings.prefs.with(|prefs| {
+      let remembered = kind.remembered(&prefs.calls);
+      let list = kind.of(&devices);
+      stand_in_note(
+        i18n,
+        kind,
+        &audio_in_use(list, remembered, &not_responding),
+        remembered,
+        list,
+      )
+    })
+  };
+  view! { <p class="field-hint" role="status">{note}</p> }
+}
+
+/// The words of [`StandInNote`]; `None` while the remembered device is used.
+pub fn stand_in_note(
+  i18n: I18n,
+  kind: AudioKind,
+  in_use: &AudioInUse,
+  remembered: RememberedDevice<'_>,
+  devices: &[MediaDevice],
+) -> Option<String> {
+  let used = system_default_device(devices)
+    .map(|device| device.label.clone())
+    .filter(|label| !label.is_empty());
+  let (key, device) = match in_use {
+    AudioInUse::StandIn => ("call-audio-not-connected", remembered.label.to_owned()),
+    AudioInUse::NotResponding(device) => ("call-audio-not-responding", device.label.clone()),
+    AudioInUse::Remembered(_) | AudioInUse::SystemDefault | AudioInUse::Unknown => return None,
+  };
+  let device = if device.is_empty() {
+    i18n.t(match kind {
+      AudioKind::Microphone => "call-audio-chosen-microphone",
+      AudioKind::Speakers => "call-audio-chosen-speaker",
+    })
+  } else {
+    device
+  };
+  let used = used.unwrap_or_else(|| i18n.t("calls-system-default"));
+  Some(i18n.t_with(key, &[("device", device.as_str()), ("used", used.as_str())]))
 }
 
 fn focus_camera_field() {

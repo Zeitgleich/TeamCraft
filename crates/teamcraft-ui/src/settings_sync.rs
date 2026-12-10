@@ -194,6 +194,8 @@ pub const DEVICE_PREFS: &[&str] = &[
   "calls.camera_id",
   "calls.microphone_id",
   "calls.speaker_id",
+  "calls.microphone_label",
+  "calls.speaker_label",
   "calls.noise_suppression",
   "calls.echo_cancellation",
   "calls.share_sound",
@@ -643,6 +645,8 @@ mod tests {
         "calls.camera_id",
         "calls.microphone_id",
         "calls.speaker_id",
+        "calls.microphone_label",
+        "calls.speaker_label",
       ] {
         assert!(!SYNCED_PREFS.contains(&key), "{key}");
       }

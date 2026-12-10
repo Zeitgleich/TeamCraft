@@ -73,6 +73,8 @@ pub enum ToastAction {
   OpenScreenSettings,
   /// Switches the call to the microphone or speakers plugged in during it (#986).
   UseAudioDevice,
+  /// Goes back to what the call used before the remembered device came back (#2706).
+  UndoAudioReturn,
   /// Takes somebody the organizer's device let into a meeting by itself out again (#987 review).
   RemoveFromMeeting {
     conversation: ConversationId,
@@ -93,6 +95,7 @@ impl ToastAction {
       Self::ChooseCamera => "control-camera-choose",
       Self::OpenScreenSettings => "call-screen-settings-open",
       Self::UseAudioDevice => "call-audio-use",
+      Self::UndoAudioReturn => "call-audio-undo",
       Self::RemoveFromMeeting { .. } => "meetings-remove-joined",
       Self::OpenCrashReportSettings => "crash-reports-notice-settings",
       Self::RetryJoin(_) => "call-retry-join",
@@ -1499,11 +1502,7 @@ impl AppState {
   /// before it: a running call switches at once (#986), and the choice is remembered like the
   /// setting.
   pub fn choose_audio_device(&self, kind: crate::calls::AudioKind, id: String) {
-    self.call.choose_audio(kind, id.clone());
-    self.settings.prefs.update(|prefs| match kind {
-      crate::calls::AudioKind::Microphone => prefs.calls.microphone_id = id,
-      crate::calls::AudioKind::Speakers => prefs.calls.speaker_id = id,
-    });
+    self.call.choose_audio_device(kind, id, self.settings.prefs);
   }
 
   /// Shows a failed action for a few seconds ([`ERROR_TOAST`]), or until handled when it offers a
@@ -1573,11 +1572,15 @@ impl AppState {
       ToastAction::RemoveFromMeeting { conversation, user } => {
         self.write(|backend| backend.remove_member(conversation, user));
       },
-      ToastAction::UseAudioDevice => {
-        let Some(offer) = self.call.maybe_audio_offer.get_untracked() else {
+      ToastAction::UseAudioDevice | ToastAction::UndoAudioReturn => {
+        let offers = match action {
+          ToastAction::UseAudioDevice => self.call.maybe_audio_offer,
+          _ => self.call.maybe_audio_undo,
+        };
+        let Some(offer) = offers.get_untracked() else {
           return;
         };
-        self.call.maybe_audio_offer.set(None);
+        offers.set(None);
         let picks = [
           (crate::calls::AudioKind::Microphone, offer.maybe_microphone),
           (crate::calls::AudioKind::Speakers, offer.maybe_speakers),

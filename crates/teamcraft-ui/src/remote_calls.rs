@@ -842,6 +842,7 @@ mod tests {
         is_video_yielded_for_voice: false,
         is_own_capture_stalled: false,
         failed_audio_devices: Vec::new(),
+        audio_stand_ins: Vec::new(),
         stalled_videos: Vec::new(),
         maybe_moved_to: None,
         maybe_joined_at: None,

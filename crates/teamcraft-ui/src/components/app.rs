@@ -16,8 +16,9 @@ use crate::auth::tauri;
 use crate::backend::Backend;
 use crate::calls::CallPhase;
 use crate::calls::{
-  AudioDeviceChange, AudioKind, AudioOffer, BackgroundEffect, CallEndReason, CallEvent, CallRequest,
-  CallStatusSounds, CameraFallback, MediaDevices, RingbackTone, VideoQuality, audio_device_change,
+  AudioDeviceChange, AudioKind, AudioOffer, BackgroundEffect, CallAudioDevice, CallEndReason, CallEvent,
+  CallRequest, CallStatusSounds, CameraFallback, MediaDevice, MediaDevices, RingbackTone, VideoQuality,
+  audio_device_change, system_default_device,
 };
 use crate::clock::now_ms;
 use crate::components::announcement_banner::AnnouncementBanner;
@@ -1225,22 +1226,35 @@ fn track_banner_height(banners: NodeRef<leptos::html::Div>) {
 
 /// What microphones or speakers plugged in or out mean for the running call (#986), and what the
 /// user hears about it.
-fn react_to_audio_devices(state: AppState, previous: &MediaDevices, current: &MediaDevices) {
+fn react_to_audio_devices(
+  state: AppState,
+  previous: &MediaDevices,
+  current: &MediaDevices,
+  prefs: &CallPrefs,
+) {
   let i18n = use_i18n();
   let call = state.call;
   let mut appeared = Vec::new();
   let mut moved = Vec::new();
+  let mut returned: Vec<(AudioKind, MediaDevice)> = Vec::new();
   for kind in AudioKind::ALL {
     // A browser that can't route sound plays on the system's output whatever is listed.
     if kind == AudioKind::Speakers && !crate::components::call_video::can_choose_speakers() {
       continue;
     }
     let chosen = call.audio_id(kind).get_untracked();
-    match audio_device_change(kind.of(previous), kind.of(current), &chosen) {
+    match audio_device_change(
+      kind.of(previous),
+      kind.of(current),
+      &chosen,
+      kind.remembered(prefs),
+    ) {
       Some(AudioDeviceChange::DefaultMoved(device)) => moved.push((kind, device.label)),
+      // The caller switches back to it; a headset is one note for both, which can be undone.
+      Some(AudioDeviceChange::Returned(device)) => returned.push((kind, device)),
       Some(AudioDeviceChange::Gone { gone, maybe_default }) => {
-        // For this call only: the remembered choice comes back with the device (offered then).
-        call.choose_audio(kind, String::new());
+        // The caller puts the call on the default; the remembered choice stays for when the
+        // device is back.
         let text = match maybe_default {
           Some(default) => i18n.t_with(
             "call-audio-gone",
@@ -1253,6 +1267,23 @@ fn react_to_audio_devices(state: AppState, previous: &MediaDevices, current: &Me
       Some(AudioDeviceChange::Appeared(device)) => appeared.push((kind, device)),
       None => {},
     }
+  }
+  if let Some((_, first)) = returned.first() {
+    let undo_of = |wanted: AudioKind| {
+      returned
+        .iter()
+        .any(|(kind, _)| *kind == wanted)
+        .then(|| call.audio_id(wanted).get_untracked())
+    };
+    call.maybe_audio_undo.set(Some(AudioOffer {
+      maybe_microphone: undo_of(AudioKind::Microphone),
+      maybe_speakers: undo_of(AudioKind::Speakers),
+      label: first.label.clone(),
+    }));
+    state.show_toast_with_action(
+      i18n.t_with("call-audio-returned", &[("device", first.label.as_str())]),
+      ToastAction::UndoAudioReturn,
+    );
   }
   // Either choice opens the microphone and the speakers again (both backends switch them
   // together), so a headset that became the default for both is one switch and one note.
@@ -1426,15 +1457,76 @@ pub(crate) fn connect_calls(state: AppState) {
     call.send_audio_choices();
   });
   // Microphones and speakers plugged in or out during a call (#986): a call on the system
-  // default follows it, the device in use unplugged gives way to the default, and a new one is
-  // offered. The desktop lists them every few seconds during a call, browsers on `devicechange`.
+  // default follows it, the device in use unplugged gives way to the default, the remembered one
+  // back is used again (#2706), and a new one is offered. The desktop lists them every few
+  // seconds during a call, browsers on `devicechange`. In and out of a call, the call uses the
+  // remembered device only while it is connected (ARCHITECTURE.md §6.8).
   Effect::new(move |previous: Option<MediaDevices>| {
     let devices = state.read(|backend| backend.media_devices());
+    let prefs = state.settings.prefs.with(|prefs| prefs.calls.clone());
     let is_in_call = call.phase.get() == CallPhase::Active;
-    if is_in_call && let Some(previous) = &previous {
-      untrack(|| react_to_audio_devices(state, previous, &devices));
-    }
+    untrack(|| {
+      if is_in_call && let Some(previous) = &previous {
+        react_to_audio_devices(state, previous, &devices, &prefs);
+      }
+      call.follow_audio_devices(state.settings.prefs, &devices);
+    });
     devices
+  });
+  let audio_i18n = use_i18n();
+  // The chosen microphone or speakers kept failing although listed (off, or with another
+  // computer), so the call runs on the system default (#2706): the user learns which, and the
+  // device isn't used again until it comes back or is picked again.
+  Effect::new(move |previous: Option<Vec<CallAudioDevice>>| {
+    let stand_ins = state.read(|backend| {
+      backend
+        .active_call()
+        .map(|active| active.audio_stand_ins)
+        .unwrap_or_default()
+    });
+    let is_new = |device: &CallAudioDevice| {
+      previous
+        .as_ref()
+        .is_none_or(|previous| !previous.contains(device))
+    };
+    untrack(|| {
+      let devices = state.read(|backend| backend.media_devices());
+      let mut told: Vec<String> = Vec::new();
+      for device in stand_ins.iter().filter(|device| is_new(device)) {
+        let kind = match device {
+          CallAudioDevice::Microphone => AudioKind::Microphone,
+          CallAudioDevice::Speakers => AudioKind::Speakers,
+          CallAudioDevice::Unknown => continue,
+        };
+        let id = call.audio_id(kind).get_untracked();
+        call.mark_audio_not_responding(&id, &devices);
+        let label = kind
+          .of(&devices)
+          .iter()
+          .find(|listed| listed.id == id)
+          .map(|listed| listed.label.clone())
+          .filter(|label| !label.is_empty())
+          .unwrap_or_else(|| {
+            audio_i18n.t(match kind {
+              AudioKind::Microphone => "call-audio-chosen-microphone",
+              AudioKind::Speakers => "call-audio-chosen-speaker",
+            })
+          });
+        if told.contains(&label) {
+          continue;
+        }
+        let used = system_default_device(kind.of(&devices))
+          .map(|default| default.label.clone())
+          .unwrap_or_else(|| audio_i18n.t("calls-system-default"));
+        state.show_toast(audio_i18n.t_with(
+          "call-audio-not-responding",
+          &[("device", label.as_str()), ("used", used.as_str())],
+        ));
+        told.push(label);
+      }
+      call.follow_audio_devices(state.settings.prefs, &devices);
+    });
+    stand_ins
   });
   // Another camera stood in for the chosen one (declined on the iPhone, in use): the user learns
   // which one is used, and the pickers show it.

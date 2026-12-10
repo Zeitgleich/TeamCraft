@@ -513,6 +513,11 @@
   margin-top: 0;
 }
 
+/* "Your chosen microphone isn't connected" (#2706): takes no room while it says nothing. */
+.audio-card-body .field-hint:empty {
+  display: none;
+}
+
 .audio-card-body.muted-text {
   margin: 0;
 }

@@ -260,6 +260,27 @@ impl CallRoster {
         active.failed_audio_devices.push(device);
         return true;
       },
+      CallEngineEvent::AudioDeviceStandIn {
+        is_microphone,
+        is_speakers,
+      } => {
+        let count = active.audio_stand_ins.len();
+        for (is_standing_in, device) in [
+          (is_microphone, CallAudioDevice::Microphone),
+          (is_speakers, CallAudioDevice::Speakers),
+        ] {
+          if is_standing_in && !active.audio_stand_ins.contains(&device) {
+            active.audio_stand_ins.push(device);
+          }
+        }
+        return active.audio_stand_ins.len() != count;
+      },
+      CallEngineEvent::AudioDevicesSwitched => {
+        let has_changed = !(active.audio_stand_ins.is_empty() && active.failed_audio_devices.is_empty());
+        active.audio_stand_ins.clear();
+        active.failed_audio_devices.clear();
+        return has_changed;
+      },
       CallEngineEvent::AudioDeviceRestored(direction) => {
         let device = call_audio_device(direction);
         let count = active.failed_audio_devices.len();
