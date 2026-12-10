@@ -1668,6 +1668,14 @@ pub trait LocalStore {
     None
   }
 
+  /// [`Self::write_tally`] for a thread that only reads beside the connection's own users (a read
+  /// thread's look for another process's commits, issue #2711): while another thread is inside a
+  /// statement, a `BEGIN` or a commit on the connection, the tally of the last look instead of a
+  /// wait for it. A commit that look didn't see shows at the next one. The default looks.
+  fn recent_write_tally(&self) -> Option<WriteTally> {
+    self.write_tally()
+  }
+
   /// Keys of `table` deleted in groups of writes the disk rolled back, which the store no longer
   /// lists although the disk may still hold them (a sealed store's cache keeps a rolled-back group);
   /// writing or deleting a key again in a group that reaches the disk forgets it. Stores that read
@@ -2245,6 +2253,10 @@ macro_rules! forward_local_store {
 
       fn write_tally(&self) -> Option<WriteTally> {
         $via!(self, store => store.write_tally())
+      }
+
+      fn recent_write_tally(&self) -> Option<WriteTally> {
+        $via!(self, store => store.recent_write_tally())
       }
 
       fn lost_deletes(&self, table: Table) -> Vec<String> {

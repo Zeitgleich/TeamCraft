@@ -527,8 +527,19 @@ impl<S: LaneConnection> LocalStore for LaneStore<S> {
   }
 
   /// The writer's: a commit of this app's own reader or writer is no other process's.
+  /// A thread that reads beside the writer takes the writer's last look while another thread holds
+  /// the writing connection (issue #2711): every read looks here first, and the engine holds it
+  /// through a `BEGIN` that waits for the log purge, or a commit's sync.
   fn write_tally(&self) -> Option<WriteTally> {
-    self.writer.write_tally()
+    if self.maybe_reader.is_some() && self.writing.load(Ordering::Acquire) == 0 {
+      self.writer.recent_write_tally()
+    } else {
+      self.writer.write_tally()
+    }
+  }
+
+  fn recent_write_tally(&self) -> Option<WriteTally> {
+    self.writer.recent_write_tally()
   }
 
   fn lost_deletes(&self, table: Table) -> Vec<String> {
@@ -922,4 +933,175 @@ mod tests {
   }
 
   use crate::store::StoreChanges;
+
+  /// Issue #2711: the apps' read thread waited seconds for the engine, which held the writing
+  /// connection in a `BEGIN` behind the log purge's truncation (as long as the phone's syncs take):
+  /// every read looked for other processes' commits through the writer's lock first. Here the
+  /// truncation is held on cue, so the engine waits in its `BEGIN` for as long as the test wants.
+  mod beside_a_held_writer {
+    use std::sync::Mutex;
+    use std::thread;
+    use std::time::Duration;
+
+    use super::*;
+    use crate::store::log_purger::LogPurge;
+    use crate::store::write_group;
+
+    /// A bound for what should take milliseconds: a regression fails here instead of hanging.
+    const MAX_WAIT: Duration = Duration::from_secs(10);
+
+    #[test]
+    fn a_read_lane_takes_the_changes_while_the_writer_waits_for_the_purge() {
+      let lanes = Lanes::open();
+      let (engine, reader) = lanes.tracked();
+      engine.put(Table::Users, "1", b"before").unwrap();
+      let _ = reader.take_changes();
+
+      lanes.while_engine_waits_to_begin(&engine, || {
+        let changes = reader.take_changes();
+        assert!(!changes.is_foreign, "no other process committed");
+        assert_eq!(
+          reader.get(Table::Users, "1").unwrap().as_deref(),
+          Some(&b"before"[..])
+        );
+      });
+
+      assert_eq!(
+        reader.get(Table::Users, "1").unwrap().as_deref(),
+        Some(&b"after"[..])
+      );
+      drop((engine, reader));
+      lanes.finish();
+    }
+
+    #[cfg(feature = "ui")]
+    #[test]
+    fn the_totals_do_not_wait_for_a_writer_the_purge_holds() {
+      use teamcraft_client_api::remote::SecuritySnapshot;
+
+      use crate::clock::ManualClock;
+      use crate::ui_backend::CoreChatBackend;
+      use crate::ui_snapshot::SnapshotCache;
+
+      let lanes = Lanes::open();
+      let (engine, reader) = lanes.tracked();
+      let general = id(7);
+      crate::ui_snapshot::store_test_conversation(&engine, general, "general");
+      for n in 1..=3 {
+        engine
+          .upsert_message(&from_peer(message(
+            general,
+            n,
+            Some(i64::from(n)),
+            None,
+            i64::from(n),
+          )))
+          .unwrap();
+      }
+      let backend = CoreChatBackend::new(reader.clone(), id(99), Box::new(ManualClock::new(0)))
+        .with_tally_keeper(Box::new(|_| {}));
+      let mut cache = SnapshotCache::new(1);
+      let security = || Some(SecuritySnapshot::default());
+      assert_eq!(
+        cache
+          .attention_totals(&backend, reader.take_changes(), security)
+          .app_badge,
+        3
+      );
+      engine
+        .upsert_message(&from_peer(message(general, 4, Some(4), None, 4)))
+        .unwrap();
+
+      lanes.while_engine_waits_to_begin(&engine, || {
+        let totals = cache.attention_totals(&backend, reader.take_changes(), security);
+        assert_eq!(totals.app_badge, 4, "the commit before the held group counts");
+      });
+
+      drop((backend, engine, reader));
+      lanes.finish();
+    }
+
+    impl Lanes {
+      /// The engine's view and a read thread's beside it, sharing the notes as `Engine::open` does.
+      fn tracked(
+        &self,
+      ) -> (
+        TrackedStore<LaneStore<SealedSqliteStore>>,
+        TrackedStore<LaneStore<SealedSqliteStore>>,
+      ) {
+        let engine = TrackedStore::new(LaneStore::writer(Arc::clone(&self.writer)));
+        let reader = engine.sharing(LaneStore::read_only(
+          Arc::clone(&self.writer),
+          Arc::clone(&self.reader),
+        ));
+        (engine, reader)
+      }
+
+      /// Runs `read` while the engine waits on another thread in a group's `BEGIN` for the log
+      /// purge's truncation, which a reader of another process holds in SQLite; checks that `read`
+      /// returned while the engine still waited, then lets the engine write "after".
+      fn while_engine_waits_to_begin<S: LocalStore + Clone + Send + 'static>(
+        &self,
+        engine: &S,
+        read: impl FnOnce(),
+      ) {
+        let purge: Arc<LogPurge> = self.writer.backend().log_purge().unwrap();
+        let other_process = pin_log(&self.path);
+        engine
+          .put(Table::Users, "pin", b"a page the purge must write back")
+          .unwrap();
+        let held = Mutex::new(Some(purge.hold_next_truncation()));
+        engine.purge_freed().unwrap();
+        assert!(held.lock().unwrap().as_ref().unwrap().wait_until_held(MAX_WAIT));
+        let writing = {
+          let engine = engine.clone();
+          thread::spawn(move || {
+            write_group(&engine, || engine.put(Table::Users, "1", b"after")).unwrap();
+          })
+        };
+        assert!(
+          purge.wait_for_waiting_write(MAX_WAIT),
+          "the engine waits in its BEGIN"
+        );
+
+        let (read_done, is_read_done) = mpsc::channel::<()>();
+        let held = &held;
+        thread::scope(|scope| {
+          // Lets the truncation go once the read returned, or after the bound: a read that waits
+          // for the engine then ends, and fails below, instead of hanging.
+          let release = scope.spawn(move || {
+            let has_read = is_read_done.recv_timeout(MAX_WAIT).is_ok();
+            drop(held.lock().unwrap().take());
+            has_read
+          });
+          read();
+          let was_engine_waiting = !writing.is_finished();
+          // Gone only once the bound ran out, which the assertion reports.
+          let _ = read_done.send(());
+          assert!(release.join().unwrap(), "the read waited for the engine");
+          assert!(was_engine_waiting, "the read ran while the engine waited");
+        });
+        writing.join().unwrap();
+        drop(other_process);
+      }
+    }
+
+    fn from_peer(mut message: crate::store::StoredMessage) -> crate::store::StoredMessage {
+      message.sender_user_id = id(2);
+      message
+    }
+
+    /// A connection of another process in the middle of a read: the purge's truncation waits for
+    /// it, holding SQLite's write lock (and, on cue, keeps holding it: `hold_next_truncation`).
+    fn pin_log(path: &Path) -> rusqlite::Connection {
+      let connection = rusqlite::Connection::open(path).unwrap();
+      connection.execute_batch("BEGIN").unwrap();
+      connection
+        .query_row("SELECT count(*) FROM sealed_records", [], |row| {
+          row.get::<_, i64>(0)
+        })
+        .unwrap();
+      connection
+    }
+  }
 }

@@ -475,6 +475,14 @@ read starts at its join (§4.2), so an import does not decrypt its history for c
 A read lane job's cost is bounded by the size of its answer, not by history: this is the rule C7
 lacked. Slow-job reports name the lane (`Read lane` becomes `main`, `query`, `act`, `cache`).
 
+A read lane never waits for the writing connection (issue #2711). Its look for another process's
+commits (`LocalStore::recent_write_tally`) takes the writer's last look while another thread holds
+that connection: the engine holds it through a `BEGIN` that waits for the log purge's truncation, as
+long as the phone's syncs take, and `attention_totals` waited 3.7 s for it with 17 ms of CPU. On the
+sealed store, the entries an answer reads again are counted ahead over the slices of
+`SnapshotCache::advance` (`UpdateAhead`), not in the answer (3.3 s in `entry_counts` after older
+history came in).
+
 ## 5. Migration plan
 
 Each step is one pull request that replaces a path and deletes the old one. No step keeps two

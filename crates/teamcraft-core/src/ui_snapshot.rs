@@ -53,6 +53,9 @@ pub struct SnapshotCache {
   /// A sliced read finished while the next one was due already: the answer right after it comes
   /// from what it read, so changes that keep coming can't hold the answer back for good.
   is_read_answered: bool,
+  /// The sealed store's count ahead of the entries the next answer reads again, while it runs over
+  /// slices ([`Self::advance`]).
+  maybe_update_ahead: Option<UpdateAhead>,
 }
 
 /// How far [`SnapshotCache::advance`] got.
@@ -94,6 +97,17 @@ struct Revised<T> {
   at: u64,
 }
 
+/// A count ahead of the entries an answer reads again (issue #2437), a slice at a time: where an
+/// entry's count would read thousands of rows in one go (older history came in during a
+/// catch-up), the answer on the apps' read thread held it and every read behind it for seconds
+/// (3.3 s in `entry_counts`, issue #2711). The sealed store only (S8 deletes this with it).
+struct UpdateAhead {
+  /// The changed entries counted ahead so far in this round.
+  counted: BTreeSet<ConversationId>,
+  /// The entry whose count the last slice left unfinished.
+  maybe_unfinished: Option<(ConversationId, crate::ui_backend::CountAhead)>,
+}
+
 /// What every conversation entry reads, read once per refresh.
 struct Shared {
   users: BTreeMap<UserId, UserSummary>,
@@ -113,6 +127,7 @@ impl SnapshotCache {
       maybe_reading: None,
       maybe_fresh: None,
       is_read_answered: false,
+      maybe_update_ahead: None,
     }
   }
 
@@ -137,7 +152,11 @@ impl SnapshotCache {
     self.is_read_answered = false;
     let Some(read) = self.maybe_reading.as_mut() else {
       if !self.is_full_read_due() {
-        return SnapshotRead::Ready;
+        return if self.count_ahead_of_update(backend, limit) {
+          SnapshotRead::More
+        } else {
+          SnapshotRead::Ready
+        };
       }
       self.begin_read(backend, maybe_first);
       // Beginning reads every conversation's record: a slice of its own.
@@ -219,38 +238,8 @@ impl SnapshotCache {
     while self.advance(backend, changes.take().unwrap_or_default(), None, limit) == SnapshotRead::More {
       crate::platform::yield_now().await;
     }
-    let mut slices = Slices::new(backend, slice);
-    self.count_ahead_of_update(backend, &mut slices).await;
     self.refresh(backend, StoreChanges::default(), security);
     self.answer(backend, maybe_since)
-  }
-
-  /// Counts ahead, a step at a time, the entries the answer reads again whose counts would read
-  /// thousands of rows in one go (older history came in, issue #2437). The sealed store only: a
-  /// store that keeps the summaries counts nothing ahead (S8 deletes this with the sealed store).
-  async fn count_ahead_of_update<S: LocalStore>(&self, backend: &CoreChatBackend<S>, slices: &mut Slices) {
-    let Some(parts) = &self.maybe_parts else {
-      return;
-    };
-    if backend.store_ref().keeps_summary() {
-      return;
-    }
-    let known: Vec<ConversationId> = self
-      .pending
-      .conversations
-      .iter()
-      .copied()
-      .filter(|conversation| parts.conversations.contains_key(conversation))
-      .collect();
-    if known.is_empty() {
-      return;
-    }
-    let shared = Shared::read(backend, BTreeMap::new()).with_me(backend);
-    for conversation in known {
-      if let Some(response) = backend.conversation_raw(conversation) {
-        count_ahead(backend, &response, &shared, slices).await;
-      }
-    }
   }
 
   /// What differs for a reader at `maybe_since`, from the parts as they are.
@@ -382,6 +371,8 @@ impl SnapshotCache {
   /// Begins the read of every entry ([`Self::advance`]). It shows what the store held when it
   /// began: the changes taken so far are its own, but for the feeds they name.
   fn begin_read<S: LocalStore>(&mut self, backend: &CoreChatBackend<S>, maybe_first: Option<ConversationId>) {
+    // The read counts every entry ahead itself.
+    self.maybe_update_ahead = None;
     self.pending.is_everything = false;
     self.pending.users.clear();
     let feeds_before = std::mem::take(&mut self.pending.conversations);
@@ -390,6 +381,78 @@ impl SnapshotCache {
       read.read_first(first);
     }
     self.maybe_reading = Some(read);
+  }
+
+  /// Counts ahead, until the slice's time runs out, the changed entries the next answer reads again
+  /// whose counts would read thousands of rows in one go ([`UpdateAhead`]); true while some are
+  /// left. Nothing on a store that keeps the summaries, or with no parts to update yet.
+  fn count_ahead_of_update<S: LocalStore>(
+    &mut self,
+    backend: &CoreChatBackend<S>,
+    limit: SliceLimit,
+  ) -> bool {
+    let Some(parts) = &self.maybe_parts else {
+      return false;
+    };
+    if backend.store_ref().keeps_summary() {
+      return false;
+    }
+    let mut round = self.maybe_update_ahead.take().unwrap_or_else(|| UpdateAhead {
+      counted: BTreeSet::new(),
+      maybe_unfinished: None,
+    });
+    let mut remaining: VecDeque<ConversationId> = self
+      .pending
+      .conversations
+      .iter()
+      .copied()
+      .filter(|conversation| {
+        parts.conversations.contains_key(conversation) && !round.counted.contains(conversation)
+      })
+      .collect();
+    if let Some((unfinished, _)) = &round.maybe_unfinished {
+      // Its count goes on first; one that no longer waits is dropped.
+      remaining.retain(|conversation| conversation != unfinished);
+      if self.pending.conversations.contains(unfinished) {
+        remaining.push_front(*unfinished);
+      }
+    }
+    if remaining.is_empty() {
+      return false;
+    }
+    let _step = crate::timing::step("count_ahead_of_update");
+    let started_ms = backend.now_ms();
+    let shared = Shared::read(backend, BTreeMap::new()).with_me(backend);
+    let maybe_me = shared.users.get(&backend.me_id());
+    let mut is_first = true;
+    while let Some(conversation) = remaining.pop_front() {
+      // One entry at least a slice, so the round ends however short the slices are.
+      if !is_first && is_over(started_ms, backend.now_ms(), limit.max_ms) {
+        self.maybe_update_ahead = Some(round);
+        return true;
+      }
+      is_first = false;
+      let Some(response) = backend.conversation_raw(conversation) else {
+        round.counted.insert(conversation);
+        continue;
+      };
+      let maybe_mark = shared.account.unread_mark(conversation);
+      let maybe_ahead = match round.maybe_unfinished.take() {
+        Some((unfinished, ahead)) if unfinished == conversation => Some(ahead),
+        _ => backend.count_ahead(&response, maybe_mark, maybe_me, &shared.preferences),
+      };
+      if let Some(mut ahead) = maybe_ahead {
+        while backend.count_ahead_step(&mut ahead, &response, maybe_mark, maybe_me, &shared.preferences) {
+          if is_over(started_ms, backend.now_ms(), limit.max_ms) {
+            round.maybe_unfinished = Some((conversation, ahead));
+            self.maybe_update_ahead = Some(round);
+            return true;
+          }
+        }
+      }
+      round.counted.insert(conversation);
+    }
+    false
   }
 
   /// Takes what the store wrote into the parts, with the read of every entry that finished last
@@ -971,47 +1034,6 @@ fn part_of<S: LocalStore>(
   }
 }
 
-/// Counts `response`'s entry ahead of [`part_of`] where that would read thousands of rows in one
-/// go ([`CoreChatBackend::count_ahead`]), handing the thread back between the steps.
-async fn count_ahead<S: LocalStore>(
-  backend: &CoreChatBackend<S>,
-  response: &ConversationResponse,
-  shared: &Shared,
-  slices: &mut Slices,
-) {
-  let maybe_mark = shared.account.unread_mark(response.id);
-  let maybe_me = shared.users.get(&backend.me_id());
-  let Some(mut ahead) = backend.count_ahead(response, maybe_mark, maybe_me, &shared.preferences) else {
-    return;
-  };
-  while backend.count_ahead_step(&mut ahead, response, maybe_mark, maybe_me, &shared.preferences) {
-    slices.pass(backend).await;
-  }
-}
-
-/// Hands the thread back whenever the work since the last time ran for a slice
-/// ([`crate::platform::yield_now`]).
-struct Slices {
-  slice_ms: i64,
-  began_ms: i64,
-}
-
-impl Slices {
-  fn new<S: LocalStore>(backend: &CoreChatBackend<S>, slice: std::time::Duration) -> Self {
-    Self {
-      slice_ms: i64::try_from(slice.as_millis()).unwrap_or(i64::MAX),
-      began_ms: backend.now_ms(),
-    }
-  }
-
-  async fn pass<S: LocalStore>(&mut self, backend: &CoreChatBackend<S>) {
-    if backend.now_ms().saturating_sub(self.began_ms) >= self.slice_ms {
-      crate::platform::yield_now().await;
-      self.began_ms = backend.now_ms();
-    }
-  }
-}
-
 /// The snapshot of a cache that has read nothing: the user alone.
 fn empty_snapshot<S: LocalStore>(
   backend: &CoreChatBackend<S>,
@@ -1124,6 +1146,40 @@ pub fn key_backup_state(store: &impl LocalStore) -> Result<Option<KeyBackupState
   }))
 }
 
+/// A group conversation's record as the server sends it, for the sealed store's tests.
+#[cfg(test)]
+#[cfg(all(feature = "sealed-sqlite", not(target_arch = "wasm32")))]
+pub(crate) fn store_test_conversation(store: &impl LocalStore, id: ConversationId, name: &str) {
+  use teamcraft_proto::{ConversationVisibility, HistoryPolicy};
+
+  let response = ConversationResponse {
+    maybe_strict: None,
+    id,
+    maybe_space_id: None,
+    kind: ConversationKindProto::Group,
+    maybe_name: Some(name.into()),
+    maybe_topic: None,
+    maybe_description: None,
+    visibility: ConversationVisibility::Public,
+    history_policy: HistoryPolicy::Full,
+    maybe_category_id: None,
+    is_archived: false,
+    moderation: Default::default(),
+    is_integration: false,
+    contains_guests: false,
+    maybe_organizer_user_id: None,
+    maybe_meeting_id: None,
+    maybe_my_permissions: None,
+    maybe_importer_user_id: None,
+    maybe_imported_through: None,
+    maybe_inactivity: None,
+    maybe_my_membership: None,
+    participants: Vec::new(),
+    maybe_image: None,
+  };
+  records::put_json(store, Table::Conversations, &id.to_string(), &response).unwrap();
+}
+
 /// Issue #1115: the iOS notification extension writes the shared store while the app stays alive.
 #[cfg(test)]
 #[cfg(all(feature = "sealed-sqlite", not(target_arch = "wasm32")))]
@@ -1132,9 +1188,7 @@ mod other_process {
 
   use teamcraft_client_api::snapshot_changes::SnapshotCursor;
   use teamcraft_crypto::secret::SymmetricKey;
-  use teamcraft_proto::{
-    ClientMessageId, ConversationResponse, ConversationVisibility, HistoryPolicy, Id, Snowflake,
-  };
+  use teamcraft_proto::{ClientMessageId, Id, Snowflake};
 
   use super::*;
   use crate::clock::ManualClock;
@@ -1186,6 +1240,52 @@ mod other_process {
     assert!(answer.conversations.is_empty());
     assert_eq!(answer.feeds, [conversation()]);
     assert_ne!(answer.cursor.revision, cursor.revision);
+  }
+
+  /// Issue #2711: after older history came in, the apps' answer counted the entry in one go on
+  /// the read thread (3.3 s in `entry_counts` on a phone), with every read queued behind it. The
+  /// sealed store counts it ahead a slice at a time, and the answer then reads what is left.
+  #[test]
+  fn older_history_is_counted_ahead_a_slice_at_a_time_before_the_answer() {
+    let mut fixture = Fixture::open();
+    store_conversation(fixture.store.inner().as_ref(), "general");
+    for n in 20..26 {
+      fixture.store.upsert_message(&message(n)).unwrap();
+    }
+    fixture
+      .cache
+      .attention_totals(&fixture.backend, fixture.store.take_changes(), || None);
+    for n in 1..20 {
+      fixture.store.upsert_message(&message(n)).unwrap();
+    }
+
+    // No time on the backend's clock: each slice takes one step of the count.
+    let tight = SliceLimit {
+      max_ms: 0,
+      max_entries: 1,
+    };
+    let mut changes = Some(fixture.store.take_changes());
+    let mut slices = 0;
+    while fixture
+      .cache
+      .advance(&fixture.backend, changes.take().unwrap_or_default(), None, tight)
+      == SnapshotRead::More
+    {
+      slices += 1;
+      assert!(slices < 100, "the count ahead ends");
+    }
+
+    assert!(
+      slices > 0,
+      "the older rows are counted ahead, beside the reads between slices"
+    );
+    let totals = fixture
+      .cache
+      .attention_totals(&fixture.backend, StoreChanges::default(), || None);
+    let fresh = SnapshotCache::new(2).attention_totals(&fixture.backend, StoreChanges::default(), || None);
+    assert_eq!((totals.app_badge, totals.chats), (fresh.app_badge, fresh.chats));
+    let snapshot = fixture.snapshot();
+    assert_eq!(snapshot.message_counts, [(conversation(), 25)]);
   }
 
   #[test]
@@ -1250,38 +1350,7 @@ mod other_process {
   }
 
   fn store_conversation(store: &impl LocalStore, name: &str) {
-    let response = ConversationResponse {
-      maybe_strict: None,
-      id: conversation(),
-      maybe_space_id: None,
-      kind: ConversationKindProto::Group,
-      maybe_name: Some(name.into()),
-      maybe_topic: None,
-      maybe_description: None,
-      visibility: ConversationVisibility::Public,
-      history_policy: HistoryPolicy::Full,
-      maybe_category_id: None,
-      is_archived: false,
-      moderation: Default::default(),
-      is_integration: false,
-      contains_guests: false,
-      maybe_organizer_user_id: None,
-      maybe_meeting_id: None,
-      maybe_my_permissions: None,
-      maybe_importer_user_id: None,
-      maybe_imported_through: None,
-      maybe_inactivity: None,
-      maybe_my_membership: None,
-      participants: Vec::new(),
-      maybe_image: None,
-    };
-    records::put_json(
-      store,
-      Table::Conversations,
-      &conversation().to_string(),
-      &response,
-    )
-    .unwrap();
+    super::store_test_conversation(store, conversation(), name);
   }
 
   fn message(n: u8) -> StoredMessage {
