@@ -268,6 +268,10 @@ pub trait RecordBackend {
   fn write_tally(&self) -> Option<WriteTally> {
     None
   }
+  /// [`LocalStore::recent_write_tally`] for the records.
+  fn recent_write_tally(&self) -> Option<WriteTally> {
+    self.write_tally()
+  }
   /// Numbers the commit of the outermost group of writes, which is about to end
   /// ([`CommitJournal`]). `None`: the group won't commit, or the backend numbers no commits.
   fn stage_commit(&self) -> Option<CommitStamp> {
@@ -2568,6 +2572,10 @@ impl<B: RecordBackend> LocalStore for SealedStore<B> {
 
   fn write_tally(&self) -> Option<WriteTally> {
     self.backend.write_tally()
+  }
+
+  fn recent_write_tally(&self) -> Option<WriteTally> {
+    self.backend.recent_write_tally()
   }
 
   fn lost_deletes(&self, table: Table) -> Vec<String> {

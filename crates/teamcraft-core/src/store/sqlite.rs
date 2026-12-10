@@ -34,7 +34,7 @@ use super::lane::LaneConnection;
 use super::log_purger::LogVolume;
 use super::log_purger::{LogPurge, LogPurgeLimits, LogPurger, Ticket};
 use super::sql_group::{
-  Migration, MigrationKind, WriteGroup, check_layout_left_to_app, run_migrations,
+  LastTally, Migration, MigrationKind, WriteGroup, check_layout_left_to_app, run_migrations,
   sqlite_error as database_error,
 };
 use super::sqlite_log::LOG_PRAGMAS;
@@ -322,6 +322,8 @@ pub struct SqlCipherStore {
   /// What decides the row flags of every message written ([`LocalStore::set_row_classifier`]);
   /// apart from the connection, so a write decides them before it waits for the connection.
   maybe_classifier: RwLock<Option<Arc<dyn RowClassifier>>>,
+  /// The last look's [`WriteTally`], for the read threads ([`LocalStore::recent_write_tally`]).
+  last_tally: LastTally,
 }
 
 /// What one connection keeps in memory.
@@ -723,6 +725,7 @@ impl SqlCipherStore {
       maybe_purge,
       maybe_purger,
       maybe_classifier: RwLock::new(None),
+      last_tally: LastTally::default(),
     })
   }
 
@@ -2508,14 +2511,13 @@ impl LocalStore for SqlCipherStore {
   /// another connection (the purge's, issue #1684), which changes no record: it doesn't count as
   /// another connection's commit, which would drop the caches and save the whole MLS state.
   fn write_tally(&self) -> Option<WriteTally> {
-    let mut guard = self.lock();
-    let Inner {
-      connection,
-      group,
-      maybe_known_stamp,
-      ..
-    } = &mut *guard;
-    Some(tally_foreign(connection, group, maybe_known_stamp))
+    Some(self.last_tally.keep(look_at_tally(&mut self.lock())))
+  }
+
+  /// Issue #2711: a read thread looked here at every read, through the writer's lock, and waited
+  /// while another thread held it in a `BEGIN` behind the log purge's truncation or a commit.
+  fn recent_write_tally(&self) -> Option<WriteTally> {
+    self.last_tally.look_or_last(&self.inner, look_at_tally)
   }
 }
 
@@ -2633,6 +2635,17 @@ impl std::fmt::Debug for SqlCipherStore {
 /// changes no record, and counting it would drop the caches and save the whole MLS state. The known
 /// number moves only here, when the data version moved, and with this connection's own commits: a
 /// commit between the two reads then still counts at the next look.
+/// The tally, looked at under the connection's lock.
+fn look_at_tally(inner: &mut Inner) -> WriteTally {
+  let Inner {
+    connection,
+    group,
+    maybe_known_stamp,
+    ..
+  } = inner;
+  tally_foreign(connection, group, maybe_known_stamp)
+}
+
 fn tally_foreign(
   connection: &Connection,
   group: &mut WriteGroup,

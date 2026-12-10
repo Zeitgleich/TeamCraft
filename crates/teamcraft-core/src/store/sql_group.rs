@@ -1,7 +1,7 @@
 //! What the SQLite stores share: groups of writes as one transaction
 //! ([`super::LocalStore::begin_writes`]), numbered layout migrations, and error mapping.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Duration;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
@@ -23,6 +23,15 @@ pub(crate) const LONG_GROUP: Duration = Duration::from_millis(250);
 /// Upkeep steps a marker passed over after they failed ([`MigrationKind::Marker`]): run again on
 /// every open until they succeed.
 const UPKEEP_DUE_TABLE: &str = "CREATE TABLE IF NOT EXISTS upkeep_due (version INTEGER PRIMARY KEY)";
+
+/// The write tally a connection's last look found ([`super::LocalStore::recent_write_tally`]),
+/// apart from the connection's lock: a read thread takes it instead of waiting for a thread that
+/// holds the connection, through a `BEGIN` that waits for the log purge's truncation or a commit's
+/// sync, for seconds on a phone (issue #2711).
+#[derive(Debug, Default)]
+pub(crate) struct LastTally {
+  maybe_tally: Mutex<Option<WriteTally>>,
+}
 
 /// The group of writes open on a connection; kept under the connection's lock.
 #[derive(Debug, Default)]
@@ -421,6 +430,34 @@ fn data_version(connection: &Connection) -> Result<i64, StoreError> {
   connection
     .query_row("PRAGMA data_version", [], |row| row.get(0))
     .map_err(sqlite_error)
+}
+
+impl LastTally {
+  /// A look at the connection when nobody holds it (`look` runs under its lock), else the last
+  /// look's tally; `None` while nobody looked yet.
+  pub(crate) fn look_or_last<T>(
+    &self,
+    connection: &Mutex<T>,
+    look: impl FnOnce(&mut T) -> WriteTally,
+  ) -> Option<WriteTally> {
+    let mut guard = match connection.try_lock() {
+      Ok(guard) => guard,
+      // A poisoned lock only means another thread panicked; SQLite keeps the connection consistent.
+      Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+      Err(TryLockError::WouldBlock) => return *self.lock(),
+    };
+    Some(self.keep(look(&mut guard)))
+  }
+
+  /// Keeps `tally` as the last look's and returns it.
+  pub(crate) fn keep(&self, tally: WriteTally) -> WriteTally {
+    *self.lock() = Some(tally);
+    tally
+  }
+
+  fn lock(&self) -> MutexGuard<'_, Option<WriteTally>> {
+    self.maybe_tally.lock().unwrap_or_else(PoisonError::into_inner)
+  }
 }
 
 #[cfg(test)]

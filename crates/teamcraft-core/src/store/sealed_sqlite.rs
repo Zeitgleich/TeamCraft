@@ -17,7 +17,7 @@ use super::closing_connection::ClosingConnection;
 use super::log_purger::{LogPurge, LogPurgeLimits, LogPurger, Ticket};
 use super::sealed::{RecordBackend, SealedStore, SealedStoreLimits};
 use super::sql_group::{
-  Migration, MigrationKind, WriteGroup, check_layout_left_to_app, run_migrations,
+  LastTally, Migration, MigrationKind, WriteGroup, check_layout_left_to_app, run_migrations,
   sqlite_error as database_error,
 };
 use super::sqlite_log::LOG_PRAGMAS;
@@ -93,6 +93,8 @@ enum Purging<'a> {
 /// The SQLite table holding the sealed records.
 pub struct SqliteRecords {
   inner: Mutex<Inner>,
+  /// The last look's [`WriteTally`], for the read threads ([`RecordBackend::recent_write_tally`]).
+  last_tally: LastTally,
   /// The purge of the write-ahead log this connection reports its transactions to; `None` for a
   /// database in memory, which has no log.
   maybe_purge: Option<Arc<LogPurge>>,
@@ -303,6 +305,7 @@ impl SealedStore<SqliteRecords> {
         is_reading: false,
         writer: OsRng.next_u64(),
       }),
+      last_tally: LastTally::default(),
       maybe_purge,
       maybe_purger,
     })
@@ -482,21 +485,13 @@ impl RecordBackend for SqliteRecords {
   /// another connection (the purge's, issue #1684), which changes no record: it doesn't count as
   /// another connection's commit, which would drop the caches and save the whole MLS state.
   fn write_tally(&self) -> Option<WriteTally> {
-    let mut inner = self.lock();
-    let Inner {
-      connection,
-      group,
-      maybe_known_stamp,
-      ..
-    } = &mut *inner;
-    // The known number moves only here, when the data version moved, and with this connection's
-    // own commits: a commit between the two reads then still counts at the next look.
-    Some(group.tally_checking(connection, || {
-      let maybe_now = stamp_of(connection);
-      let is_commit = maybe_now.is_none() || maybe_now != *maybe_known_stamp;
-      *maybe_known_stamp = maybe_now;
-      is_commit
-    }))
+    Some(self.last_tally.keep(Self::look_at_tally(&mut self.lock())))
+  }
+
+  /// Issue #2711: a read thread looked here at every read, through the writer's lock, and waited
+  /// seconds while the engine held it in a `BEGIN` behind the log purge's truncation.
+  fn recent_write_tally(&self) -> Option<WriteTally> {
+    self.last_tally.look_or_last(&self.inner, Self::look_at_tally)
   }
 
   fn stage_commit(&self) -> Option<CommitStamp> {
@@ -553,6 +548,29 @@ impl Drop for SqliteRecords {
 }
 
 impl SqliteRecords {
+  #[cfg(test)]
+  pub(crate) fn log_purge(&self) -> Option<Arc<LogPurge>> {
+    self.maybe_purge.clone()
+  }
+
+  /// The tally, looked at under the connection's lock.
+  fn look_at_tally(inner: &mut Inner) -> WriteTally {
+    let Inner {
+      connection,
+      group,
+      maybe_known_stamp,
+      ..
+    } = inner;
+    // The known number moves only here, when the data version moved, and with this connection's
+    // own commits: a commit between the two reads then still counts at the next look.
+    group.tally_checking(connection, || {
+      let maybe_now = stamp_of(connection);
+      let is_commit = maybe_now.is_none() || maybe_now != *maybe_known_stamp;
+      *maybe_known_stamp = maybe_now;
+      is_commit
+    })
+  }
+
   fn lock(&self) -> MutexGuard<'_, Inner> {
     // A poisoned lock only means another thread panicked; SQLite keeps the connection consistent.
     self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
