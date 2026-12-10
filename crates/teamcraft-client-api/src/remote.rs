@@ -715,6 +715,11 @@ pub enum CoreConnection {
     #[serde(default, skip_serializing_if = "SignInReason::is_unknown")]
     reason: SignInReason,
   },
+  /// The data is in a format a newer version of the app wrote: update (#2707). The next attempt
+  /// starts at `retry_at_ms`.
+  UpdateRequired {
+    retry_at_ms: i64,
+  },
 }
 
 /// Something on the network that answered instead of the server (issue #157).

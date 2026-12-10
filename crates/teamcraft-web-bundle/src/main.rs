@@ -607,8 +607,8 @@ async function instantiatePart(src, imports) {
 "#;
 
 /// Starts the app like Trunk's initializer does: the wasm is fetched with progress for the loading
-/// screen (`loader.js` default export: `onStart`, `onProgress`, `onComplete`, `onSuccess`,
-/// `onFailure`).
+/// screen (`loader.js` default export: `onStart`, `beforeStart` (awaited before the wasm is
+/// fetched), `onProgress`, `onComplete`, `onSuccess`, `onFailure`).
 const INIT_TEMPLATE: &str = r#"import init from '__MAIN_JS__';
 import initializer from '__INITIALIZER__';
 
@@ -716,6 +716,9 @@ async function startTranslations() {
 
 const hooks = initializer();
 hooks.onStart?.();
+// Opening the app starts the newest release (#2707): the loading screen asks the service worker
+// first, and reloads into a newer one instead of starting this one.
+await hooks.beforeStart?.();
 const total = __WASM_SIZE__;
 // No integrity here: the browser would hold the body back until it is checked, which stops the
 // progress bar and streaming compilation. It protects nothing, the same server sends index.html;

@@ -316,10 +316,30 @@ impl CoreError {
   pub fn unreadable_store(&self) -> Option<UnreadableStore> {
     match self {
       Self::Store(StoreError::NewerSchema { .. }) => Some(UnreadableStore::NewerVersion),
+      // A key bag or device certificate a newer version wrote is not damage (#2707).
+      error if error.needs_newer_app() => Some(UnreadableStore::NewerVersion),
       Self::Store(error) if error.is_unreadable() => Some(UnreadableStore::Damaged),
       // Records that don't decode, or an account whose key bag doesn't open with its own key.
       Self::Corrupt(_) | Self::KeyBag(_) | Self::Identity(_) => Some(UnreadableStore::Damaged),
       _ => None,
+    }
+  }
+
+  /// Whether the data is in a format a newer version of the app wrote, which this one can't read
+  /// (#2707): the app has to update, the data is neither damaged nor tampered with.
+  pub fn needs_newer_app(&self) -> bool {
+    match self {
+      Self::Store(StoreError::NewerSchema { .. }) => true,
+      Self::KeyBag(error) => error.is_from_newer_version(),
+      Self::Message(error) => error.is_from_newer_version(),
+      Self::Identity(error) => error.is_from_newer_version(),
+      Self::Backup(error) => error.is_from_newer_version(),
+      Self::Membership(error) => error.is_from_newer_version(),
+      Self::DeviceList(error) => error.is_from_newer_version(),
+      Self::MeetingAdmitters(error) => error.is_from_newer_version(),
+      Self::CalendarCrypto(error) => error.is_from_newer_version(),
+      Self::Attachment(error) => error.is_from_newer_version(),
+      _ => false,
     }
   }
 
@@ -398,6 +418,18 @@ mod tests {
   use teamcraft_proto::ErrorCode;
 
   use super::*;
+
+  #[test]
+  fn data_from_a_newer_version_asks_for_an_update_and_is_not_damage() {
+    let newer = CoreError::KeyBag(KeyBagError::UnsupportedVersion(4));
+    assert!(newer.needs_newer_app());
+    assert_eq!(newer.unreadable_store(), Some(UnreadableStore::NewerVersion));
+    let damaged = CoreError::KeyBag(KeyBagError::DecryptionFailed);
+    assert!(!damaged.needs_newer_app());
+    assert_eq!(damaged.unreadable_store(), Some(UnreadableStore::Damaged));
+    // A version older than any this reads is refused, not a reason to update.
+    assert!(!CoreError::Message(MessageError::UnsupportedVersion(1)).needs_newer_app());
+  }
 
   #[test]
   fn the_non_owner_refusal_carries_its_stable_code() {

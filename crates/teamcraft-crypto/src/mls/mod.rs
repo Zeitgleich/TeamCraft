@@ -24,6 +24,8 @@ use openmls::prelude::{
 use openmls_traits::OpenMlsProvider;
 use tls_codec::{Deserialize as _, Serialize as _};
 
+#[cfg(test)]
+pub(crate) use content_keys::SEALED_VERSION as SEALED_CONTENT_KEYS_VERSION;
 pub use content_keys::{ContentKeyBundle, SealedContentKeys};
 pub use group::{
   ChangeHistory, CommitOutput, ConversationGroup, GroupEvent, MAX_CHANGE_AGE_EPOCHS, MembershipUpdate,

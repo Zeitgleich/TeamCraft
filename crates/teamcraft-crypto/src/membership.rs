@@ -21,7 +21,7 @@ use crate::identity::{
 use crate::ids::{ConversationId, DeviceId, UserId};
 
 /// Version 2 binds the change to the group epoch it was signed in (security review A3).
-const MEMBERSHIP_CHANGE_VERSION: u8 = 2;
+pub(crate) const MEMBERSHIP_CHANGE_VERSION: u8 = 2;
 
 /// Pinned identity keys of other users (trust on first use or OIDC-attested, e2ee.md §3).
 /// Implemented by the client's contact store.
@@ -191,6 +191,14 @@ pub enum MembershipError {
   },
   #[error("encoding failed: {0}")]
   Encoding(#[from] tls_codec::Error),
+}
+
+impl MembershipError {
+  /// Whether the data is in a newer format than this version reads: the app has to update,
+  /// it is neither damaged nor tampered with (#2707).
+  pub fn is_from_newer_version(&self) -> bool {
+    matches!(self, Self::UnsupportedVersion(version) if *version > MEMBERSHIP_CHANGE_VERSION)
+  }
 }
 
 impl ChangeId {

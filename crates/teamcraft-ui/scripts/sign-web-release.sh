@@ -4,7 +4,8 @@
 #   scripts/sign-web-release.sh <dist-dir> <ed25519-private-key.pem> <version>
 #
 # Writes <dist-dir>/release.json: every file of the bundle with its SHA-256, and an Ed25519 signature
-# over the canonical JSON of {version, files}; and puts the matching public key into <dist-dir>/sw.js.
+# over the canonical JSON of {version, files}; and puts the matching public key and the version into
+# <dist-dir>/sw.js.
 # `lazy` lists the wasm files index.html and sw.js don't name (the chunks that load when first used
 # and the signed-in app's, #334) and the signed-in app's pack (#1465): the worker fetches those when
 # needed or after a member's page loaded instead of on install, so a guest's meeting page doesn't
@@ -28,13 +29,16 @@ version="${3:?version}"
 [ -f "$dist/index.html" ] || { echo "no index.html in $dist" >&2; exit 1; }
 
 public="$(openssl pkey -in "$key" -pubout -outform DER | tail -c 32 | python3 -c 'import base64,sys; print(base64.b64encode(sys.stdin.buffer.read()).decode())')"
-python3 - "$dist" "$public" <<'PY'
-import sys
+# The release's version goes in too: every release's sw.js differs, so browsers install it (#2707).
+python3 - "$dist" "$public" "$version" <<'PY'
+import json, sys
 path = sys.argv[1] + "/sw.js"
 text = open(path).read()
 if "__RELEASE_PUBLIC_KEY__" not in text:
     raise SystemExit("sw.js has no key placeholder (already signed?)")
-open(path, "w").write(text.replace("__RELEASE_PUBLIC_KEY__", sys.argv[2]))
+text = text.replace("__RELEASE_PUBLIC_KEY__", sys.argv[2])
+text = text.replace("'__RELEASE_VERSION__'", json.dumps(sys.argv[3]))
+open(path, "w").write(text)
 PY
 
 # sw.js (with its key) and release.json itself are not listed: the worker is fetched by the browser,

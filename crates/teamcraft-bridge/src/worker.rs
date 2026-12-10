@@ -378,6 +378,10 @@ impl<A: ServerApi, S: LocalStore> Worker<A, S> {
           "gateway offline; the next attempt follows the backoff"
         );
       },
+      ConnectionState::UpdateRequired { retry_at_ms } => warn!(
+        retry_at_ms,
+        "the gateway's data is from a newer version; update the bridge"
+      ),
       ConnectionState::Connecting => {},
     }
   }

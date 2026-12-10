@@ -33,6 +33,8 @@ use tls_codec::{
 };
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
+#[cfg(test)]
+pub(crate) use self::anchor::ANCHOR_FORMAT;
 pub use self::anchor::{
   OpenedCalendarDetails, SignedTeamCalendarAnchor, TeamCalendarProperties, VerifiedTeamCalendarAnchor,
   calendar_details_writer, check_details_version, open_calendar_details, seal_calendar_details,
@@ -53,7 +55,7 @@ use crate::padding::{self, PaddingError};
 use crate::secret::SecretBytes;
 
 /// The sealed object encoding this code writes and reads.
-const CALENDAR_OBJECT_VERSION: u8 = 1;
+pub(crate) const CALENDAR_OBJECT_VERSION: u8 = 1;
 /// Longest `RECURRENCE-ID` value sealed into an override (an iCalendar date-time with a time zone
 /// reference is far shorter).
 pub const MAX_RECURRENCE_ID_BYTES: usize = 256;
@@ -388,6 +390,14 @@ pub enum CalendarCryptoError {
   RecordTooLarge { size: usize, max: usize },
   #[error("encoding failed: {0}")]
   Encoding(#[from] tls_codec::Error),
+}
+
+impl CalendarCryptoError {
+  /// Whether the data is in a newer format than this version reads (objects and details are at version 1; the anchor format 1 never shipped): the app has to update,
+  /// it is neither damaged nor tampered with (#2707).
+  pub fn is_from_newer_version(&self) -> bool {
+    matches!(self, Self::UnsupportedVersion(version) if *version > CALENDAR_OBJECT_VERSION)
+  }
 }
 
 /// Seals a live object (an event or task series, or an override) with the ring's current key and

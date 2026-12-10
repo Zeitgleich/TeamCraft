@@ -14,7 +14,7 @@ use crate::identity::{
 };
 use crate::ids::{DeviceId, UserId};
 
-const DEVICE_LIST_VERSION: u8 = 1;
+pub(crate) const DEVICE_LIST_VERSION: u8 = 1;
 
 /// The active and revoked devices of one user, as the user's identity key states them.
 #[derive(Clone, Debug, PartialEq, Eq, TlsSerialize, TlsDeserializeBytes, TlsSize)]
@@ -60,6 +60,14 @@ pub enum DeviceListError {
   Contradiction(DeviceId),
   #[error("encoding failed: {0}")]
   Encoding(#[from] tls_codec::Error),
+}
+
+impl DeviceListError {
+  /// Whether the data is in a newer format than this version reads: the app has to update,
+  /// it is neither damaged nor tampered with (#2707).
+  pub fn is_from_newer_version(&self) -> bool {
+    matches!(self, Self::UnsupportedVersion(version) if *version > DEVICE_LIST_VERSION)
+  }
 }
 
 impl DeviceList {

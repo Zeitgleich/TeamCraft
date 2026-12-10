@@ -273,6 +273,7 @@ async fn connection_word() -> String {
     Ok(CoreConnection::Slow) => "connected, slow",
     Ok(CoreConnection::Offline { .. }) => "offline",
     Ok(CoreConnection::SignInRequired { .. }) => "signed out",
+    Ok(CoreConnection::UpdateRequired { .. }) => "needs a newer version",
     Err(_) => "unknown",
   };
   word.to_owned()

@@ -217,7 +217,9 @@ pub fn connection_changed(previous: CoreConnection, current: CoreConnection) {
       }
       end_pending(PerfOperation::Resync, KEY, PerfStatus::Ok);
     },
-    CoreConnection::Offline { .. } => end_pending(PerfOperation::Resync, KEY, PerfStatus::Unavailable),
+    CoreConnection::Offline { .. } | CoreConnection::UpdateRequired { .. } => {
+      end_pending(PerfOperation::Resync, KEY, PerfStatus::Unavailable)
+    },
     CoreConnection::SignInRequired { .. } => cancel_pending(PerfOperation::Resync),
     CoreConnection::Connecting => {},
   }

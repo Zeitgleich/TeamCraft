@@ -23,7 +23,7 @@ use crate::aead::TAG_LEN;
 use crate::domain;
 use crate::secret::{SecretBytes, SymmetricKey};
 
-const ATTACHMENT_VERSION: u8 = 1;
+pub(crate) const ATTACHMENT_VERSION: u8 = 1;
 /// XChaCha20 nonce (24 bytes) minus STREAM's 4-byte counter and 1-byte last-chunk flag.
 const NONCE_PREFIX_LEN: usize = 19;
 pub const HEADER_LEN: usize = 1 + 4 + NONCE_PREFIX_LEN;
@@ -126,6 +126,14 @@ pub enum AttachmentError {
   DecryptionFailed,
   #[error("the saved hash state is malformed")]
   MalformedHashState,
+}
+
+impl AttachmentError {
+  /// Whether the data is in a newer format than this version reads: the app has to update,
+  /// it is neither damaged nor tampered with (#2707).
+  pub fn is_from_newer_version(&self) -> bool {
+    matches!(self, Self::UnsupportedVersion(version) if *version > ATTACHMENT_VERSION)
+  }
 }
 
 /// Encrypts a whole file in memory with a fresh key. For large files use [`AttachmentEncryptor`].

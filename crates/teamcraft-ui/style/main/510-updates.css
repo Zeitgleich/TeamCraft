@@ -69,3 +69,6 @@
 .badge-failing, .badge-unknown { background: var(--warn-soft); color: var(--warn-text); }
 .badge-not-configured { background: var(--surface-3); color: var(--text-muted); }
 
+/* A guest's page has no banner row: the release banner floats above the lobby and the call (#2707). */
+.guest-release-banner { position: fixed; inset: 0 0 auto 0; z-index: 100; }
+.guest-release-banner:empty { display: none; }
