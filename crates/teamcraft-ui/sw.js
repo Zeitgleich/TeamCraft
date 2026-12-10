@@ -513,7 +513,9 @@ async function freshCheck(port) {
     if (!IS_PINNED || status.state !== 'verified') return answer('current');
     if (!self.registration.waiting) {
       const latest = await withTimeout(latestReleaseVersion(), FRESH_CHECK_TIMEOUT_MS);
-      if (!latest || latest === status.version) return answer('current');
+      // Forward only: an older or unreadable version is no reason to switch (a server can't roll a
+      // fresh open back to an old, signed release).
+      if (!latest || !(releaseOrder(latest, status.version) > 0)) return answer('current');
       answer('updating');
       if (!(await withTimeout(installNewerRelease(), FRESH_INSTALL_TIMEOUT_MS))) return answer('failed');
     }
@@ -524,6 +526,42 @@ async function freshCheck(port) {
   } catch (error) {
     answer('failed');
   }
+}
+
+// How release `a` compares to `b` by their versions (semver: major.minor.patch, then a pre-release,
+// which comes before its release): -1, 0 or 1; null when either isn't a version. Versions only ever
+// move forward (#2707): a fresh open switches only to a newer one, an install of an older one fails.
+function releaseOrder(a, b) {
+  const parse = (text) => {
+    const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(String(text));
+    if (!match) return null;
+    const core = match.slice(1, 4).map(Number);
+    if (!core.every(Number.isSafeInteger)) return null;
+    return { core, pre: match[4] === undefined ? [] : match[4].split('.') };
+  };
+  const left = parse(a);
+  const right = parse(b);
+  if (!left || !right) return null;
+  for (let index = 0; index < 3; index++) {
+    if (left.core[index] !== right.core[index]) return left.core[index] < right.core[index] ? -1 : 1;
+  }
+  // A release comes after its pre-releases.
+  if (!left.pre.length || !right.pre.length) {
+    return left.pre.length === right.pre.length ? 0 : left.pre.length ? -1 : 1;
+  }
+  for (let index = 0; index < Math.max(left.pre.length, right.pre.length); index++) {
+    const x = left.pre[index];
+    const y = right.pre[index];
+    if (x === undefined) return -1;
+    if (y === undefined) return 1;
+    if (x === y) continue;
+    const isNumberX = /^\d+$/.test(x);
+    const isNumberY = /^\d+$/.test(y);
+    if (isNumberX && isNumberY) return Number(x) < Number(y) ? -1 : 1;
+    if (isNumberX !== isNumberY) return isNumberX ? -1 : 1;
+    return x < y ? -1 : 1;
+  }
+  return 0;
 }
 
 // The version release.json names now, past every cache; null when it can't be read.
@@ -652,6 +690,12 @@ async function installVerified() {
   try {
     await restored;
     const manifest = await verifiedManifest();
+    // Forward only (#2707): a signed but older release (one with a known hole) never replaces the
+    // running one, also not through the browser's own update checks. The same version (a rebuild
+    // signed again) may.
+    if (status.state === 'verified' && status.version && !(releaseOrder(manifest.version, status.version) >= 0)) {
+      throw new Error(`release ${manifest.version} is not newer than the running ${status.version}`);
+    }
     const cache = await caches.open(CACHE_PREFIX + manifest.version);
     // Files of the running release (or of an interrupted install of this one) that did not change are
     // taken over instead of downloaded again; their hash is checked like a download's.

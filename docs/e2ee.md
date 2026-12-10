@@ -9106,7 +9106,12 @@ everything (§9.1). Signing the releases narrows this to what the operator contr
   "Updating…". Once the new worker waits, verified, it is asked to take over and the page reloads
   into it. `release.json`'s version is only the trigger: a server that lies about it causes an
   install that doesn't verify, and the cached release starts, with the warning as for any failed
-  update. Offline, a slow answer, an install that takes longer than 90 s or a takeover that doesn't
+  update. Releases only move forward: a fresh open switches only to a strictly newer version
+  (semver; what isn't a version is never newer), and a worker whose signed release is older than
+  the running verified one fails its install, so neither a fresh open nor the browser's own update
+  checks roll back to an old, signed but vulnerable release (the same version, a rebuild signed
+  again, may install); a server that replaces `sw.js` itself still defeats this, as it defeats the
+  whole check (see Limits). Offline, a slow answer, an install that takes longer than 90 s or a takeover that doesn't
   happen start the cached release as before, and a tab that just switched doesn't check again for a
   minute, so a switch can't loop. Pages already open keep their release: a verified update waits
   for them until the user reloads (the page offers "a new version is ready") or every tab closed,

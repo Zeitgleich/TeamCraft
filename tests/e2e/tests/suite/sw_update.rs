@@ -21,8 +21,9 @@ use teamcraft_e2e::browser::web_dir;
 use crate::web::{Rig, WEB_ORIGIN, click_text, sign_in_as_alice, wait_for_text};
 use crate::web_split::wait_for_verified_worker;
 
-const VERSION_1: &str = "e2e-release-1";
-const VERSION_2: &str = "e2e-release-2";
+// Versions only move forward (sw.js `releaseOrder`), so the releases carry real version numbers.
+const VERSION_1: &str = "1.0.1-e2e.1";
+const VERSION_2: &str = "1.0.1-e2e.2";
 /// Fetched by pages only when first used (`.nnef` is on demand for the signed manifest, so the worker
 /// never fetches it in the background), and identical in both releases.
 const LAZY_FILE: &str = "/e2e-lazy.nnef";
@@ -202,10 +203,80 @@ async fn a_fresh_open_switches_to_the_new_release_by_itself() {
       assert_eq!(marker(&page).await, "release 2");
       let banner = eval(&page, "!!document.querySelector('.update-banner')").await;
       assert_eq!(banner, serde_json::Value::Bool(false), "the switched tab still offers a reload");
+
+      // Forward only: a server that serves the older release 1 again (signed, so it would verify)
+      // rolls nothing back, neither on a fresh open nor through the browser's own update check.
+      // The open must also not wait out the switch's time limits.
+      page.goto("about:blank").await.unwrap();
+      releases_ref.deploy_first();
+      let opened = Instant::now();
+      let _ = tokio::time::timeout(Duration::from_secs(20), page.goto(format!("{WEB_ORIGIN}/"))).await;
+      wait_for_verified_worker(&page).await;
+      assert!(opened.elapsed() < Duration::from_secs(15), "the open waited for a rollback");
+      eval(
+        &page,
+        "navigator.serviceWorker.getRegistration().then((registration) => registration.update()).catch(() => {})",
+      )
+      .await;
+      tokio::time::sleep(Duration::from_secs(3)).await;
+      assert_eq!(marker(&page).await, "release 2");
+      wait_until(&page, "the older release's install to be refused", || {
+        "navigator.serviceWorker.getRegistration().then((r) => !r.installing && !r.waiting)"
+      })
+      .await;
+      page.reload().await.unwrap();
+      wait_for_verified_worker(&page).await;
+      assert_eq!(marker(&page).await, "release 2");
     })
     .await;
   releases.remove();
   rig.finish().await;
+}
+
+/// sw.js `releaseOrder`, run in the browser as the worker runs it: versions only move forward, and
+/// what isn't a version is never newer (#2707).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn release_versions_only_move_forward() {
+  let Some(browser) = teamcraft_e2e::browser::BrowserSession::launch().await else {
+    return;
+  };
+  let sw = std::fs::read_to_string(
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../crates/teamcraft-ui/sw.js"),
+  )
+  .unwrap();
+  let start = sw.find("function releaseOrder(").expect("sw.js has releaseOrder");
+  let end = start + sw[start..].find("\n}\n").expect("releaseOrder ends") + 2;
+  let function = &sw[start..end];
+  let page = browser.new_page("about:blank").await;
+  let cases = [
+    ("1.0.54", "1.0.53", Some(1)),
+    ("1.0.53", "1.0.54", Some(-1)),
+    ("1.0.53", "1.0.53", Some(0)),
+    ("1.1.0", "1.0.99", Some(1)),
+    ("2.0.0", "1.99.99", Some(1)),
+    ("1.0.10", "1.0.9", Some(1)),
+    ("1.0.0", "1.0.0-rc.9", Some(1)),
+    ("1.0.0-rc.10", "1.0.0-rc.9", Some(1)),
+    ("1.0.0-rc.1", "1.0.0-beta", Some(1)),
+    ("1.0.0-rc", "1.0.0-rc.1", Some(-1)),
+    ("1.0.54+build.7", "1.0.54", Some(0)),
+    ("latest", "1.0.53", None),
+    ("1.0", "1.0.53", None),
+    ("1.0.53", "", None),
+    ("v1.0.54", "1.0.53", None),
+  ];
+  for (a, b, expected) in cases {
+    let script = format!("(() => {{ {function}\n return String(releaseOrder({a:?}, {b:?})); }})()");
+    let answer = page
+      .evaluate(script)
+      .await
+      .unwrap()
+      .into_value::<String>()
+      .unwrap();
+    let expected = expected.map_or_else(|| "null".to_owned(), |order: i64| order.to_string());
+    assert_eq!(answer, expected, "releaseOrder({a:?}, {b:?})");
+  }
+  browser.close().await;
 }
 
 /// The two signed releases and the symlink the server serves.
@@ -213,6 +284,7 @@ struct Releases {
   root: PathBuf,
   /// What the server under test serves as its web client.
   current: PathBuf,
+  first: PathBuf,
   second: PathBuf,
 }
 
@@ -261,14 +333,24 @@ impl Releases {
     Some(Self {
       root,
       current,
+      first,
       second,
     })
   }
 
   /// A deploy: the server serves release 2 from the next request on.
   fn deploy_second(&self) {
+    self.deploy(&self.second);
+  }
+
+  /// A server that rolls back to release 1, signed but older.
+  fn deploy_first(&self) {
+    self.deploy(&self.first);
+  }
+
+  fn deploy(&self, release: &Path) {
     let next = self.root.join("current-next");
-    std::os::unix::fs::symlink(&self.second, &next).unwrap();
+    std::os::unix::fs::symlink(release, &next).unwrap();
     std::fs::rename(&next, &self.current).unwrap();
   }
 
