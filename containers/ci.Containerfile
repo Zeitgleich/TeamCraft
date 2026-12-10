@@ -11,7 +11,7 @@
 # The base image is pinned by tag and multi-arch index digest; Dependabot bumps both. By hand:
 # `docker buildx imagetools inspect <image>`, the top-level Digest.
 
-FROM docker.io/library/rust:1.100.0-trixie@sha256:223cc32ddca8f3ee90c436dbc94b6b5f052ea7f9653c5201e9612f08ad7d21b8
+FROM docker.io/library/rust:1.100.1-trixie@sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2
 
 # Packages, grouped by what needs them:
 #  - cmake, libclang-dev, pkg-config: codec and bindgen builds (opusic-sys, pipewire bindings)
