@@ -24,6 +24,10 @@ use crate::video_stats::StatsTarget;
 /// Above the gaps of a video that runs: a still screen sends its picture again every second
 /// (`SCREEN_IDLE_REFRESH`), a browser at its frame rate; a camera turned off has no video at all.
 const PICTURES_STALLED_AFTER: Duration = Duration::from_secs(3);
+/// How recently a shown video's count of pictures must have moved for its pictures to count as
+/// still arriving: a tile never says "paused" over a picture that keeps coming (#2712). Above the
+/// gaps of a still screen refreshed every second, looked at every second.
+const PICTURES_ARRIVING_WITHIN: Duration = Duration::from_millis(2_500);
 /// How often a shown video's count of pictures is looked at.
 const PICTURE_CHECK_INTERVAL_MS: u64 = 1_000;
 /// How long the preview of the own share may have no picture before it says so: a capture that
@@ -273,6 +277,7 @@ pub fn LiveVideo(source: VideoSource, #[prop(into)] is_mirrored: Signal<bool>) -
   let is_on_screen = RwSignal::new(true);
   let is_shown = RwSignal::new(false);
   let is_stalled = RwSignal::new(false);
+  let is_arriving = RwSignal::new(false);
   let picture_watch = StoredValue::new(None::<PictureWatch>);
   let own_picture_watch = StoredValue::new(None::<OwnPictureWatch>);
   let observer = StoredValue::new_local(None::<OnScreenObserver>);
@@ -324,6 +329,7 @@ pub fn LiveVideo(source: VideoSource, #[prop(into)] is_mirrored: Signal<bool>) -
       picture_watch.set_value(None);
       own_picture_watch.set_value(None);
       is_stalled.set(false);
+      is_arriving.set(false);
       if should_show {
         show(&element, source);
       } else {
@@ -364,13 +370,15 @@ pub fn LiveVideo(source: VideoSource, #[prop(into)] is_mirrored: Signal<bool>) -
           return;
         };
         let now = crate::motion::now();
-        let flow = picture_watch
+        let (flow, has_arrived) = picture_watch
           .try_update_value(|maybe_watch| {
-            maybe_watch
-              .get_or_insert_with(|| PictureWatch::new(now))
-              .observe(drawn, now)
+            let watch = maybe_watch.get_or_insert_with(|| PictureWatch::new(now));
+            (watch.observe(drawn, now), watch.is_arriving(now))
           })
-          .unwrap_or(PictureFlow::Flowing);
+          .unwrap_or((PictureFlow::Flowing, false));
+        if has_arrived != is_arriving.get_untracked() {
+          is_arriving.set(has_arrived);
+        }
         let has_stalled = flow == PictureFlow::Stalled;
         if has_stalled != is_stalled.get_untracked() {
           is_stalled.set(has_stalled);
@@ -407,38 +415,82 @@ pub fn LiveVideo(source: VideoSource, #[prop(into)] is_mirrored: Signal<bool>) -
   };
   view! {
     <div class="live-video" class:mirrored=move || is_mirrored.get() node_ref=host aria-hidden="true"></div>
-    <Show
-      when=move || is_undecodable.get()
-      fallback=move || {
-        view! {
-          <Show
-            when=move || is_paused_by_publisher.get()
-            fallback=move || {
-              view! {
-                <Show
-                  when=move || is_own_held_for_voice.get()
-                  fallback=move || {
-                    view! {
-                      <Show when=move || is_stalled.get() fallback=|| ()>
-                        <span class="video-stalled" role="status">{move || i18n.t(stalled_key)}</span>
-                      </Show>
-                    }
-                  }
-                >
-                  <span class="video-stalled" aria-hidden="true">{move || i18n.t("video-held-for-voice")}</span>
-                </Show>
-              }
-            }
-          >
-            <span class="video-stalled" role="status">{move || i18n.t("video-paused-by-publisher")}</span>
-          </Show>
-        }
-      }
-    >
-      <span class="video-stalled" role="status">{move || i18n.t("video-undecodable")}</span>
-    </Show>
+    {move || {
+      let note = tile_note(TileState {
+        is_undecodable: is_undecodable.get(),
+        is_paused_by_publisher: is_paused_by_publisher.get(),
+        is_own_held_for_voice: is_own_held_for_voice.get(),
+        is_stalled: is_stalled.get(),
+        is_arriving: is_arriving.get(),
+      })?;
+      // The own camera's note: the status line announces the hold, so no second live region.
+      Some(match note {
+        TileNote::OwnHeldForVoice => {
+          view! { <span class="video-stalled" aria-hidden="true">{move || i18n.t(note.key(stalled_key))}</span> }
+            .into_any()
+        },
+        TileNote::Undecodable | TileNote::PausedByPublisher | TileNote::Stalled => {
+          view! { <span class="video-stalled" role="status">{move || i18n.t(note.key(stalled_key))}</span> }
+            .into_any()
+        },
+      })
+    }}
     {maybe_quality}
     {maybe_stats_target.map(|target| view! { <VideoStatsOverlay target=target maybe_host=host /> })}
+  }
+}
+
+/// What a video tile knows about its picture, for its note ([`tile_note`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct TileState {
+  /// The track is in a codec this device doesn't decode (#1793).
+  is_undecodable: bool,
+  /// The SFU says the publisher's uplink carries none of this track's layers (#1891).
+  is_paused_by_publisher: bool,
+  /// This device's own camera waits for its voice (#1891).
+  is_own_held_for_voice: bool,
+  /// No new picture for [`PICTURES_STALLED_AFTER`].
+  is_stalled: bool,
+  /// New pictures within [`PICTURES_ARRIVING_WITHIN`].
+  is_arriving: bool,
+}
+
+/// The note a video tile shows over its picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TileNote {
+  Undecodable,
+  PausedByPublisher,
+  OwnHeldForVoice,
+  Stalled,
+}
+
+impl TileNote {
+  /// The i18n key of the note; `stalled_key` is the source's own for [`TileNote::Stalled`].
+  fn key(self, stalled_key: &'static str) -> &'static str {
+    match self {
+      Self::Undecodable => "video-undecodable",
+      Self::PausedByPublisher => "video-paused-by-publisher",
+      Self::OwnHeldForVoice => "video-held-for-voice",
+      Self::Stalled => stalled_key,
+    }
+  }
+}
+
+/// The note over a tile's picture, if any. A publisher's pause says so only while no picture
+/// arrives (#2712): the pause is of what the publisher sends to the SFU, and a picture that keeps
+/// coming (on the direct path of a 1:1 call, or a share the hold didn't stop) is not covered by a
+/// note that says it stopped.
+fn tile_note(state: TileState) -> Option<TileNote> {
+  if state.is_undecodable {
+    Some(TileNote::Undecodable)
+  } else if state.is_paused_by_publisher && !state.is_arriving {
+    Some(TileNote::PausedByPublisher)
+  } else if state.is_own_held_for_voice {
+    Some(TileNote::OwnHeldForVoice)
+  } else if state.is_stalled {
+    Some(TileNote::Stalled)
+  } else {
+    None
   }
 }
 
@@ -450,6 +502,8 @@ struct PictureWatch {
   maybe_last_count: Option<u64>,
   /// When the count last moved, or the watch began.
   since: Duration,
+  /// When the count last moved; `None` before it did.
+  maybe_moved_at: Option<Duration>,
 }
 
 /// What a [`PictureWatch`] makes of a video.
@@ -464,6 +518,7 @@ impl PictureWatch {
     Self {
       maybe_last_count: None,
       since: now,
+      maybe_moved_at: None,
     }
   }
 
@@ -471,6 +526,7 @@ impl PictureWatch {
   fn observe(&mut self, count: u64, now: Duration) -> PictureFlow {
     if self.maybe_last_count.is_some_and(|last| last != count) {
       self.since = now;
+      self.maybe_moved_at = Some(now);
     }
     self.maybe_last_count = Some(count);
     if now.saturating_sub(self.since) >= PICTURES_STALLED_AFTER {
@@ -478,6 +534,13 @@ impl PictureWatch {
     } else {
       PictureFlow::Flowing
     }
+  }
+
+  /// Whether new pictures came within [`PICTURES_ARRIVING_WITHIN`] of `now`.
+  fn is_arriving(&self, now: Duration) -> bool {
+    self
+      .maybe_moved_at
+      .is_some_and(|moved_at| now.saturating_sub(moved_at) < PICTURES_ARRIVING_WITHIN)
   }
 }
 
@@ -792,6 +855,71 @@ mod tests {
       watch.observe(0, START + PICTURES_STALLED_AFTER),
       PictureFlow::Stalled
     );
+  }
+
+  mod tile_notes {
+    use super::*;
+
+    /// #2712: the publisher's camera is held for its voice, its screen share keeps coming: the
+    /// share's tile shows its picture without a note.
+    #[test]
+    fn a_share_that_keeps_coming_has_no_note() {
+      let share = TileState {
+        is_paused_by_publisher: true,
+        is_arriving: true,
+        ..TileState::default()
+      };
+      assert_eq!(tile_note(share), None);
+    }
+
+    #[test]
+    fn a_paused_track_without_pictures_says_so() {
+      let camera = TileState {
+        is_paused_by_publisher: true,
+        ..TileState::default()
+      };
+      assert_eq!(tile_note(camera), Some(TileNote::PausedByPublisher));
+      let stalled = TileState {
+        is_stalled: true,
+        ..camera
+      };
+      assert_eq!(tile_note(stalled), Some(TileNote::PausedByPublisher), "says why");
+    }
+
+    #[test]
+    fn a_stalled_track_says_so_and_a_flowing_one_has_no_note() {
+      let stalled = TileState {
+        is_stalled: true,
+        ..TileState::default()
+      };
+      assert_eq!(tile_note(stalled), Some(TileNote::Stalled));
+      assert_eq!(tile_note(TileState::default()), None);
+    }
+
+    #[test]
+    fn an_undecodable_track_says_so_first() {
+      let state = TileState {
+        is_undecodable: true,
+        is_paused_by_publisher: true,
+        is_arriving: true,
+        ..TileState::default()
+      };
+      assert_eq!(tile_note(state), Some(TileNote::Undecodable));
+    }
+
+    #[test]
+    fn pictures_arrive_until_the_count_stands_still() {
+      let mut watch = PictureWatch::new(START);
+      watch.observe(10, START);
+      assert!(!watch.is_arriving(START), "no picture counted yet");
+      watch.observe(11, START + Duration::from_secs(1));
+      assert!(watch.is_arriving(START + Duration::from_secs(1)));
+      // A still screen refreshed every second, looked at a bit late: still arriving.
+      watch.observe(11, START + Duration::from_secs(3));
+      assert!(watch.is_arriving(START + Duration::from_secs(3)));
+      watch.observe(11, START + Duration::from_secs(4));
+      assert!(!watch.is_arriving(START + Duration::from_secs(4)));
+    }
   }
 
   mod own_screen {

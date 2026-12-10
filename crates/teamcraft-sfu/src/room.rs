@@ -1984,11 +1984,11 @@ impl RoomState {
         Effect::ActiveSpeakers(device_ids) => self.broadcast(CallEvent::ActiveSpeakers { device_ids }),
         Effect::ThinVoiceWanted(is_wanted) => self.broadcast(CallEvent::ThinVoiceWanted { is_wanted }),
         Effect::VideoPausedByPublisher {
-          publisher,
+          receiver,
           stream_id,
           is_paused,
-        } => self.broadcast_except(
-          publisher,
+        } => self.send_to(
+          receiver,
           CallEvent::VideoPausedByPublisher {
             stream_id: MediaStreamId(stream_id.0),
             is_paused,

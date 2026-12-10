@@ -199,9 +199,10 @@ pub enum Effect {
   /// Whether a receiver takes the voices' thin copies now (to everyone, #1893 step 3).
   ThinVoiceWanted(bool),
   /// A publisher's uplink carries none of the layers of `stream_id` now, or does again (to
-  /// everyone but the publisher, #1891).
+  /// `receiver`, #1891). Not to the publisher, and not to the other device of a 1:1 call while
+  /// the video goes directly between the two (#2712): that one still gets its pictures.
   VideoPausedByPublisher {
-    publisher: DeviceId,
+    receiver: DeviceId,
     stream_id: StreamId,
     is_paused: bool,
   },
@@ -471,7 +472,9 @@ impl Forwarder {
         }
       }
     }
-    self.update_all_layers_needed(now)
+    let mut effects = self.tell_held_tracks_of_pair(first, second, true);
+    effects.extend(self.update_all_layers_needed(now));
+    effects
   }
 
   /// The video of `maybe_pair` came through the SFU again: the two switch to their layers at the
@@ -480,7 +483,7 @@ impl Forwarder {
     let Some((first, second)) = maybe_pair else {
       return Vec::new();
     };
-    let mut effects = Vec::new();
+    let mut effects = self.tell_held_tracks_of_pair(first, second, false);
     for receiver in [first, second] {
       for route in self.video_tracks.values_mut() {
         if let Some(subscription) = route.subscribers.get_mut(&receiver) {
@@ -875,11 +878,7 @@ impl Forwarder {
     let mut effects = Vec::new();
     // Viewers that were told the publisher held the track (#1891) hear that it goes on.
     if was_paused {
-      effects.push(Effect::VideoPausedByPublisher {
-        publisher: owner,
-        stream_id,
-        is_paused: false,
-      });
+      effects.extend(self.tell_video_paused(owner, stream_id, false));
     }
     for receiver in receivers {
       effects.extend(self.reallocate(receiver, now));
@@ -990,17 +989,56 @@ impl Forwarder {
     let mut effects = Vec::new();
     // Viewers say why the picture stopped (#1891).
     if was_paused != (carried == 0) {
-      effects.push(Effect::VideoPausedByPublisher {
-        publisher: owner,
-        stream_id,
-        is_paused: carried == 0,
-      });
+      effects.extend(self.tell_video_paused(owner, stream_id, carried == 0));
     }
     for receiver in receivers {
       effects.extend(self.reallocate(receiver, now));
     }
     effects.extend(self.update_layers_needed(stream_id, now));
     Ok(effects)
+  }
+
+  /// Tells the viewers of `publisher`'s track `stream_id` whether its uplink to the SFU carries
+  /// none of its layers (#1891). The other device of a direct video pair is left out (#2712): its
+  /// pictures come on the direct path, which the uplink's hold doesn't stop, and a note "paused"
+  /// covered a screen share that was still running there.
+  fn tell_video_paused(&self, publisher: DeviceId, stream_id: StreamId, is_paused: bool) -> Vec<Effect> {
+    self
+      .participants
+      .keys()
+      .filter(|receiver| **receiver != publisher && !self.is_direct_video_pair(publisher, **receiver))
+      .map(|receiver| Effect::VideoPausedByPublisher {
+        receiver: *receiver,
+        stream_id,
+        is_paused,
+      })
+      .collect()
+  }
+
+  /// Tells each device of a pair whose video starts (`is_direct`) or stops going directly how the
+  /// other's held tracks stand from now on (#2712): not paused while the direct path carries them,
+  /// paused again once they come through the SFU.
+  fn tell_held_tracks_of_pair(&self, first: DeviceId, second: DeviceId, is_direct: bool) -> Vec<Effect> {
+    self
+      .video_tracks
+      .iter()
+      .filter(|(_, route)| route.uplink_layers == 0)
+      .filter_map(|(stream_id, route)| {
+        let publisher = route.track.device_id;
+        let receiver = if publisher == first {
+          second
+        } else if publisher == second {
+          first
+        } else {
+          return None;
+        };
+        Some(Effect::VideoPausedByPublisher {
+          receiver,
+          stream_id: *stream_id,
+          is_paused: !is_direct,
+        })
+      })
+      .collect()
   }
 
   /// The video tracks whose publisher's uplink carries none of their layers now (#1891): a device
@@ -2444,6 +2482,39 @@ mod tests {
       assert_eq!(delivered(&mut forwarder, 1, now), 0, "the voices go directly");
     }
 
+    /// #2712: a publisher that holds its uplink's video for its voice still sends the other device
+    /// of the pair its pictures directly: that one isn't told they are paused, and hears it once
+    /// they come through the SFU again (and that they aren't, when they go directly once more).
+    #[test]
+    fn the_direct_peer_is_not_told_of_a_hold_it_does_not_see() {
+      let (mut forwarder, now) = video_pair();
+      let paused_for_peer = |effects: &[Effect]| {
+        effects.iter().find_map(|effect| match effect {
+          Effect::VideoPausedByPublisher {
+            receiver,
+            stream_id,
+            is_paused,
+          } if *receiver == device(2) && *stream_id == VIDEO => Some(*is_paused),
+          _ => None,
+        })
+      };
+      forwarder.set_direct_path(device(1), WITH_VIDEO, now);
+      forwarder.set_direct_path(device(2), WITH_VIDEO, now);
+      let effects = forwarder.set_uplink_layers(device(1), VIDEO, &[], now).unwrap();
+      assert_eq!(paused_for_peer(&effects), None, "{effects:?}");
+      assert!(
+        !effects.iter().any(
+          |effect| matches!(effect, Effect::VideoPausedByPublisher { receiver, .. } if *receiver == device(1))
+        ),
+        "not the publisher"
+      );
+
+      let effects = forwarder.set_direct_path(device(2), AUDIO, now);
+      assert_eq!(paused_for_peer(&effects), Some(true), "{effects:?}");
+      let effects = forwarder.set_direct_path(device(2), WITH_VIDEO, now);
+      assert_eq!(paused_for_peer(&effects), Some(false), "{effects:?}");
+    }
+
     /// The publisher stops sending what only the other device took, and starts again with a
     /// keyframe for it when the video comes through the SFU again.
     #[test]
@@ -2621,7 +2692,7 @@ mod tests {
         .unwrap();
       assert!(
         effects.contains(&Effect::VideoPausedByPublisher {
-          publisher: device(1),
+          receiver: device(2),
           stream_id: VIDEO,
           is_paused: false,
         }),
@@ -4803,10 +4874,10 @@ mod tests {
       let paused = |effects: &[Effect]| {
         effects.iter().find_map(|effect| match effect {
           Effect::VideoPausedByPublisher {
-            publisher,
+            receiver,
             stream_id,
             is_paused,
-          } if *publisher == device(1) && *stream_id == VIDEO => Some(*is_paused),
+          } if *receiver == device(2) && *stream_id == VIDEO => Some(*is_paused),
           _ => None,
         })
       };
