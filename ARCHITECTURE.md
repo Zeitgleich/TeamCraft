@@ -1459,8 +1459,14 @@ and in the browser, as Zoom's "Same as System" and Meet do:
   desktop's audio supervisor (`audio_supervisor`) reopens a stream that stalls or breaks; on a
   chosen device, after two failures in a row (about seven seconds for a device that never
   delivers) it opens the system default instead and reports `AudioDeviceStandIn`. The UI marks the
-  device as not responding for this session (until it leaves the listing and comes back, or is
-  picked again) and says so. The macOS voice-processing unit stands in the same way.
+  device as not responding for this session (until it leaves the listing and comes back, the
+  system makes it its default, or it is picked again) and says so. The macOS voice-processing
+  unit stands in the same way.
+- **macOS automatic switching** (AirPods moving between the iPhone and the Mac) stays the
+  system's job: when the AirPods come to the Mac, macOS makes them its default, and a call on
+  "System default" follows (#986); a call with the AirPods chosen uses them again then, also
+  after they were marked as not responding. When they leave for the phone, the call goes on the
+  default (gone from the listing: at once; still listed but silent: after about seven seconds).
 - Below the UI the media layer is also the safety net for a listing that is behind: a chosen
   device it can't find opens the system default instead (`audio_device::open_or_default`, for the
   call and the pre-join level meter; `NotFoundError`/`OverconstrainedError` in the browser, which

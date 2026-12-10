@@ -1499,7 +1499,7 @@ pub(crate) fn connect_calls(state: AppState) {
           CallAudioDevice::Unknown => continue,
         };
         let id = call.audio_id(kind).get_untracked();
-        call.mark_audio_not_responding(&id);
+        call.mark_audio_not_responding(&id, &devices);
         let label = kind
           .of(&devices)
           .iter()

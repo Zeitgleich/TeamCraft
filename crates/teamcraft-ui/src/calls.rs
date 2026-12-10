@@ -349,6 +349,25 @@ pub fn audio_device_change(
     .map(|device| AudioDeviceChange::Appeared(device.clone()))
 }
 
+/// Whether a device the call found silent still counts as not responding (#2706): while it is
+/// listed (gone and back, it gets another chance), and unless the system made it its default
+/// since (`was_default`: it was then already). A listing that names nothing yet changes nothing.
+fn is_still_not_responding(id: &str, was_default: bool, devices: &MediaDevices) -> bool {
+  let has_listing = !(devices.microphones.is_empty() && devices.speakers.is_empty());
+  if !has_listing {
+    return true;
+  }
+  let is_listed_now = AudioKind::ALL.iter().any(|kind| is_listed(kind.of(devices), id));
+  is_listed_now && (was_default || !is_system_default_of(id, devices))
+}
+
+/// Whether the system uses this device as its default microphone or speakers now.
+fn is_system_default_of(id: &str, devices: &MediaDevices) -> bool {
+  AudioKind::ALL
+    .iter()
+    .any(|kind| system_default_device(kind.of(devices)).is_some_and(|default| default.id == id))
+}
+
 /// The device the system uses by default, as itself (not a browser's "Default - …" stand-in):
 /// listed first on the desktop and in browsers.
 pub fn system_default_device(devices: &[MediaDevice]) -> Option<&MediaDevice> {
@@ -429,6 +448,9 @@ pub struct CallState {
   pub speaker_id: RwSignal<String>,
   /// Microphones and speakers that are listed but didn't work in a call of this session (#2706).
   pub not_responding_audio: RwSignal<Vec<String>>,
+  /// Of those, the ones that were the system default when the call found them silent: only a
+  /// device the system makes its default afterwards counts as working again.
+  defaults_when_not_responding: StoredValue<Vec<String>>,
   /// The note "Using AirPods again" can be undone: the call goes back to what it used before.
   pub maybe_audio_undo: RwSignal<Option<AudioOffer>>,
   pub is_mic_on: RwSignal<bool>,
@@ -507,6 +529,7 @@ impl CallState {
       microphone_id: RwSignal::new(String::new()),
       speaker_id: RwSignal::new(String::new()),
       not_responding_audio: RwSignal::new(Vec::new()),
+      defaults_when_not_responding: StoredValue::new(Vec::new()),
       maybe_audio_undo: RwSignal::new(None),
       is_mic_on: RwSignal::new(true),
       is_camera_on: RwSignal::new(true),
@@ -669,16 +692,19 @@ impl CallState {
   /// device's id and name as listed. Untracked: callers run it on a listing or a preference
   /// change.
   pub fn follow_audio_devices(&self, prefs: RwSignal<crate::prefs::Preferences>, devices: &MediaDevices) {
-    // Ids that left the listing may work again when they come back.
-    let is_listed_now = |id: &String| AudioKind::ALL.iter().any(|kind| is_listed(kind.of(devices), id));
-    let has_listing = !(devices.microphones.is_empty() && devices.speakers.is_empty());
-    if has_listing
-      && self
-        .not_responding_audio
-        .try_with_untracked(|ids| !ids.iter().all(is_listed_now))
-        == Some(true)
+    let defaults_then = self
+      .defaults_when_not_responding
+      .try_get_value()
+      .unwrap_or_default();
+    let is_still_silent = |id: &String| is_still_not_responding(id, defaults_then.contains(id), devices);
+    if self
+      .not_responding_audio
+      .try_with_untracked(|ids| !ids.iter().all(is_still_silent))
+      == Some(true)
     {
-      self.not_responding_audio.update(|ids| ids.retain(is_listed_now));
+      self
+        .not_responding_audio
+        .update(|ids| ids.retain(is_still_silent));
     }
     for kind in AudioKind::ALL {
       let Some(calls) = prefs.try_with_untracked(|prefs| prefs.calls.clone()) else {
@@ -701,12 +727,20 @@ impl CallState {
   }
 
   /// The chosen microphone or speakers in use (`id`) didn't work although listed: the call ran
-  /// on the system default instead (#2706). Until it leaves the listing, or the user picks it
-  /// again, it isn't used.
-  pub fn mark_audio_not_responding(&self, id: &str) {
+  /// on the system default instead (#2706). It isn't used until it leaves the listing and comes
+  /// back, the system makes it its default (macOS does when AirPods switch over to this Mac), or
+  /// the user picks it again.
+  pub fn mark_audio_not_responding(&self, id: &str, devices: &MediaDevices) {
     if follows_system_default(id) {
       return;
     }
+    let is_default = is_system_default_of(id, devices);
+    self.defaults_when_not_responding.update_value(|ids| {
+      ids.retain(|known| known != id);
+      if is_default {
+        ids.push(id.to_owned());
+      }
+    });
     self.not_responding_audio.update(|ids| {
       if !ids.iter().any(|known| known == id) {
         ids.push(id.to_owned());
@@ -1707,15 +1741,28 @@ mod tests {
           "named once listed"
         );
         // Listed but not responding: the default until it is picked again.
-        call.mark_audio_not_responding("airpods");
+        call.mark_audio_not_responding("airpods", &with);
         call.follow_audio_devices(prefs, &with);
         assert_eq!(call.microphone_id.get_untracked(), "");
         call.choose_audio_device(AudioKind::Microphone, "airpods".into(), prefs);
         call.follow_audio_devices(prefs, &with);
         assert_eq!(call.microphone_id.get_untracked(), "airpods");
+        // Silent again; then macOS switches the AirPods over to this Mac and makes them its
+        // default: they are used again, without a pick.
+        call.mark_audio_not_responding("airpods", &with);
+        call.follow_audio_devices(prefs, &with);
+        assert_eq!(call.microphone_id.get_untracked(), "");
+        let switched_over = listing(vec![
+          camera("airpods", "AirPods"),
+          camera("built-in", "MacBook Microphone"),
+        ]);
+        call.follow_audio_devices(prefs, &switched_over);
+        assert_eq!(call.microphone_id.get_untracked(), "airpods");
         assert_eq!(
           *events.borrow(),
           vec![
+            CallEvent::Microphone("airpods".into()),
+            CallEvent::Microphone(String::new()),
             CallEvent::Microphone("airpods".into()),
             CallEvent::Microphone(String::new()),
             CallEvent::Microphone("airpods".into()),
