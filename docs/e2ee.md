@@ -2044,7 +2044,13 @@ the server but can't write asks again, in two states:
   conversation and user, whatever device the request names; it is then committed with the
   usual checks (the server still lists the user, the device passes the pinned identity and the
   signed device list). A member without a pending addition does nothing: a request never makes
-  anybody decide to add a user.
+  anybody decide to add a user. The adder's device keeps that pending addition also when its own
+  commit failed after the server listed the user (an epoch race, a network error, no device that
+  passed the checks), so the failed addition is tried again (issue #2718). In a channel, a device
+  that can't join by external commit reads the group information the server serves as a hint:
+  when the group holds no device of its user, it is no further device and posts the signed
+  self-add as well, which the members check as any other (issue #2718: a user with a second
+  device used to wait as a further device for good).
 
 When: the device notes the state the first time it sees it, while a message waits in its outbox for
 a key or it waits for a current key, and asks once that lasted `key_reask_retry` (client, 2
@@ -2069,7 +2075,9 @@ online to a queue full of requests from a device that asked many times sends one
 commits one addition.
 
 Rate limits: the device's own schedule is the main one (at most one request per conversation per
-`key_reask_retry`, then one per hour). The server counts each post against the user's write limit
+`key_reask_retry`, then one per hour; a device-add request outside that schedule, from a sync
+finding the device outside the group, waits `rejoin_retry` and twice as long after each, up to
+`key_reask_retry_max`). The server counts each post against the user's write limit
 (`[security]`, per user per minute, 429 beyond it) like any message; the device takes a 429 as a
 failed post and keeps to its schedule. The server needs no new endpoint and stores the requests as
 proposals in the group's queue, which it already accepts from members of the conversation.

@@ -7,6 +7,7 @@
 
 use std::collections::BTreeSet;
 
+use openmls_rust_crypto::OpenMlsRustCrypto;
 use teamcraft_crypto::mls::{ContentKeyBundle, ConversationGroup, GroupMember, MlsError};
 use teamcraft_proto::{
   Base64Bytes, ConversationId, ConversationKind, DeviceId, Id, ListMlsMessagesQuery, MessageResponse,
@@ -19,6 +20,7 @@ use crate::api::ServerApi;
 use crate::convert;
 use crate::error::CoreError;
 use crate::records;
+use crate::retry::{RetryPolicy, millis};
 use crate::store::{LocalStore, Table};
 use crate::trust::PinnedDirectory;
 
@@ -94,6 +96,9 @@ impl WelcomeOrigin {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct DeviceAddRecord {
   requested_at_ms: i64,
+  /// Requests posted so far while waiting; the wait before the next one doubles with each.
+  #[serde(default)]
+  attempts: u32,
 }
 
 /// What [`Client::publish_group_info_if_missing`] left the server with.
@@ -161,7 +166,12 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       None
     };
     let Some(info) = maybe_info else {
+      // A device request also wakes a member's pending addition of this user, so it goes out
+      // either way; a user the group doesn't hold is no further device and self-adds too.
       self.request_device_addition(conversation).await?;
+      if !self.is_user_in_served_group(conversation, &directory).await? {
+        return Ok(MemberDeviceJoin::NotAMember);
+      }
       return Ok(MemberDeviceJoin::Waiting);
     };
     let floor = self.account_data().group_epoch(conversation);
@@ -275,6 +285,34 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       .member_join_attempts
       .get(&conversation)
       .is_some_and(|tried_at| now.saturating_sub(*tried_at) < retry_ms)
+  }
+
+  /// Whether the group information the server serves holds a device of this user. Read without a
+  /// key bag from a link, so without its floor against old information: only a hint, choosing
+  /// between waiting as a further device and the signed self-add of a user who isn't in the group,
+  /// which the members check either way (issue #2718). `true` when it can't tell.
+  async fn is_user_in_served_group(
+    &mut self,
+    conversation: ConversationId,
+    directory: &PinnedDirectory,
+  ) -> Result<bool, CoreError> {
+    let info = match self.api.mls_group_info(conversation).await {
+      Ok(info) => info,
+      Err(error) if error.is_not_found() => return Ok(true),
+      Err(error) => return Err(error.into()),
+    };
+    // A probe in a throwaway provider: nothing is kept or sent.
+    let staging = OpenMlsRustCrypto::default();
+    let probed = ConversationGroup::join_external(
+      &staging,
+      &self.account.device,
+      &self.account.certificate,
+      info.group_info.as_slice(),
+      convert::conversation(conversation),
+      0,
+      directory,
+    );
+    Ok(!matches!(probed, Err(MlsError::MissingSignedChange)))
   }
 
   /// What is left once a join by external commit is through: the request to be added, and the
@@ -781,14 +819,22 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     conversation: ConversationId,
   ) -> Result<(), CoreError> {
     let now = self.now_ms();
-    let retry_ms = i64::try_from(self.settings.rejoin_retry.as_millis()).unwrap_or(i64::MAX);
     if let Some(record) =
       records::get_json::<DeviceAddRecord>(&self.store, Table::AppliedChanges, &device_add_key(conversation))?
-      && now.saturating_sub(record.requested_at_ms) < retry_ms
+      && now.saturating_sub(record.requested_at_ms) < self.device_add_wait_ms(record.attempts)
     {
       return Ok(());
     }
     self.post_device_add_request(conversation).await.map(|_| ())
+  }
+
+  /// How long after its `attempts`-th device-add request this device waits before asking again:
+  /// `rejoin_retry`, doubled with every request up to `key_reask_retry_max` (issue #2718: a request
+  /// nobody can answer went out every `rejoin_retry` for days).
+  fn device_add_wait_ms(&self, attempts: u32) -> i64 {
+    // The shared backoff (`crate::retry`), without jitter: one device's requests, not a fleet.
+    let policy = RetryPolicy::new(self.settings.rejoin_retry, self.settings.key_reask_retry_max);
+    millis(policy.backoff(attempts.saturating_sub(1)))
   }
 
   /// Posts the request to be added into the group's queue and notes it; `Ok(false)` when the group
@@ -826,11 +872,20 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       Err(error) => return Err(error.into()),
     }
     tracing::info!(conversation_id = %conversation, "asked the members to add this device");
+    let attempts = records::get_json::<DeviceAddRecord>(
+      &self.store,
+      Table::AppliedChanges,
+      &device_add_key(conversation),
+    )?
+    .map_or(0, |record| record.attempts);
     records::put_json(
       &self.store,
       Table::AppliedChanges,
       &device_add_key(conversation),
-      &DeviceAddRecord { requested_at_ms: now },
+      &DeviceAddRecord {
+        requested_at_ms: now,
+        attempts: attempts.saturating_add(1),
+      },
     )?;
     Ok(true)
   }
