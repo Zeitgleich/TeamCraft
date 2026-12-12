@@ -735,13 +735,16 @@ fn ChannelSortItems(space: SpaceId, conversation: ConversationId, page: RwSignal
         type="button"
         class="menu-item"
         role="menuitem"
-        disabled=move || !can_move(step)
+        // aria-disabled, not disabled: the item keeps the focus when the channel reaches the end,
+        // so the arrows and Escape still work in the menu.
+        aria-disabled=move || (!can_move(step)).to_string()
         aria-keyshortcuts=match step {
           MoveStep::Up => "Control+Shift+ArrowUp",
           MoveStep::Down => "Control+Shift+ArrowDown",
         }
         // The menu stays: moving a channel several places is several presses.
         on:click=move |_| {
+          // At the end there is nothing to do: `step_channel` moves nothing.
           state.step_channel(conversation, step);
         }
       >
