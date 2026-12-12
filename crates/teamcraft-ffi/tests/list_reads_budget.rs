@@ -124,6 +124,61 @@ async fn measure_opening_a_chat_during_a_change_storm() {
   std::fs::remove_dir_all(&directory).unwrap();
 }
 
+/// The share sheet's targets (`share_targets`: a chat list pass and every target's newest rows)
+/// beside the other reads of the main read lane, which the chat list and the badges ask while it
+/// runs. The numbers: how long the targets take, and how long a one-conversation read waits
+/// meanwhile (1.0.54 on a phone: 1.5 s, with 23 reads behind it).
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "a measurement: run by hand with --release"]
+async fn measure_share_targets_beside_the_main_read_lane() {
+  let directory = std::env::temp_dir().join(format!("teamcraft-share-targets-{}", std::process::id()));
+  std::fs::create_dir_all(&directory).unwrap();
+  seed(&directory).await;
+  let core = TeamCraft::open_blocking(config(&directory), Arc::new(ValidToken), Arc::new(Quiet)).unwrap();
+  core.start().await.unwrap();
+  core.conversations().await.unwrap();
+  let one = vec![conversation_id(0).to_string()];
+
+  let mut totals = Vec::new();
+  let mut waits = Vec::new();
+  for _ in 0..IDLE_PASSES {
+    let share = tokio::spawn({
+      let core = core.clone();
+      async move {
+        let started = Instant::now();
+        let targets = core.share_targets().await.unwrap();
+        assert!(!targets.is_empty(), "no seeded conversation takes posts");
+        started.elapsed()
+      }
+    });
+    // The reads the screens ask while the targets are read, one after the other.
+    while !share.is_finished() {
+      let asked = Instant::now();
+      assert_eq!(core.conversation_items(one.clone()).await.unwrap().len(), 1);
+      waits.push(asked.elapsed());
+    }
+    totals.push(share.await.unwrap());
+  }
+  totals.sort();
+  waits.sort();
+  eprintln!(
+    "share targets                          p50 {:>8.1} ms, max {:>8.1} ms over {} reads",
+    ms(totals[totals.len() / 2]),
+    ms(totals[totals.len() - 1]),
+    totals.len()
+  );
+  eprintln!(
+    "a main-lane read meanwhile             p50 {:>8.1} ms, p95 {:>8.1} ms, max {:>8.1} ms over {} reads",
+    ms(waits[waits.len() / 2]),
+    ms(waits[waits.len() * 95 / 100]),
+    ms(waits[waits.len() - 1]),
+    waits.len()
+  );
+  core.stop().await.unwrap();
+  drop(core);
+  std::fs::remove_dir_all(&directory).unwrap();
+}
+
 /// What one chat list pass costs after the writes a sync makes, each kind on its own, through the
 /// core the read thread uses and the same store connection (a second connection's writes don't
 /// reach the feed versions the counts are kept under).

@@ -1189,34 +1189,77 @@ impl Reads {
     Ok(items)
   }
 
-  /// The chat list in one go, for reads that need it whole (the share sheet's targets). Neither
-  /// kept nor the app's list: the start's state stays as it is.
-  pub(crate) fn conversations(&self) -> Result<Vec<ConversationItem>, TeamCraftError> {
-    let mut run = self.begin_chat_list(SliceLimit::WHOLE)?;
-    while !run.pass.is_done() {
-      self.continue_chat_list(&mut run)?;
+  /// Where a share from another app can go ([`share_targets`]), each with its last activity, a
+  /// slice at a time: the chat list's entries, by a pass of its own (neither kept nor the app's
+  /// list: the start's state stays as it is), then each target's newest rows. In one job that
+  /// held the main read lane for 1.5 s on a phone (1.0.54), with 23 reads of the chat list and
+  /// the badges waiting behind it.
+  pub(crate) fn share_targets(&mut self) -> Slice<Vec<ConversationItem>> {
+    let limit = match self.maybe_account.as_ref() {
+      Some(account) => account.slice_limit,
+      None => return Slice::Done(Err(TeamCraftError::NotEnrolled)),
+    };
+    // Beginning reads every conversation's record: a slice of its own, as for the chat list.
+    match self.begin_chat_list(limit) {
+      Ok(run) => Slice::More(Box::new(move |reads: &mut Reads| reads.share_targets_list(run))),
+      Err(error) => Slice::Done(Err(error)),
     }
-    Ok(run.into_items())
   }
 
-  /// Where a share from another app can go ([`share_targets`]), each with its last activity.
-  pub(crate) fn share_targets(&self) -> Result<Vec<ConversationItem>, TeamCraftError> {
-    let listed = self.conversations()?;
-    let backend = self.backend()?;
-    let items = listed
+  /// The next slice of the share targets' chat list pass; the last one goes on with their activity.
+  fn share_targets_list(&mut self, mut run: ChatListRun) -> Slice<Vec<ConversationItem>> {
+    if let Err(error) = self.continue_chat_list(&mut run) {
+      return Slice::Done(Err(error));
+    }
+    if !run.pass.is_done() {
+      return Slice::More(Box::new(move |reads: &mut Reads| reads.share_targets_list(run)));
+    }
+    let remaining = run
+      .into_items()
       .into_iter()
       .filter(|item| item.can_post)
-      .map(|item| {
-        let maybe_last_activity_ms = parse_id::<ConversationId>(&item.id)
-          .ok()
-          .and_then(|id| last_readable_at(backend, id));
-        ConversationItem {
-          maybe_last_activity_ms,
-          ..item
-        }
-      })
       .collect();
-    Ok(share_targets(items))
+    Slice::More(Box::new(move |reads: &mut Reads| {
+      reads.share_targets_activity(remaining, Vec::new())
+    }))
+  }
+
+  /// The last activity of the next slice of `remaining` targets, onto `done`; the last slice
+  /// orders them.
+  fn share_targets_activity(
+    &mut self,
+    mut remaining: std::collections::VecDeque<ConversationItem>,
+    mut done: Vec<ConversationItem>,
+  ) -> Slice<Vec<ConversationItem>> {
+    let limit = match self.maybe_account.as_ref() {
+      Some(account) => account.slice_limit,
+      None => return Slice::Done(Err(TeamCraftError::NotEnrolled)),
+    };
+    let backend = match self.backend() {
+      Ok(backend) => backend,
+      Err(error) => return Slice::Done(Err(error)),
+    };
+    let started = Instant::now();
+    let mut read = 0;
+    while let Some(item) = remaining.pop_front() {
+      let maybe_last_activity_ms = parse_id::<ConversationId>(&item.id)
+        .ok()
+        .and_then(|id| last_readable_at(backend, id));
+      done.push(ConversationItem {
+        maybe_last_activity_ms,
+        ..item
+      });
+      read += 1;
+      if read >= limit.max_entries || is_slice_over(started, limit) {
+        break;
+      }
+    }
+    if remaining.is_empty() {
+      return Slice::Done(Ok(share_targets(done)));
+    }
+    Slice::More(Box::new(move |reads: &mut Reads| {
+      reads.share_targets_activity(remaining, done)
+    }))
   }
 
   pub(crate) fn first_sync(&self) -> Result<Option<FirstSyncItem>, TeamCraftError> {
