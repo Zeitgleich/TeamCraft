@@ -15,6 +15,7 @@ use crate::auth::{AuthenticatedUser, PresentedProof, PresentedToken, TokenScheme
 use crate::drain::CLOSE_SERVICE_RESTART;
 use crate::error::ApiError;
 use crate::outage_gate::OutageGate;
+use crate::push;
 use crate::services::access::{load_conversation, require};
 use crate::services::{accounts, delivery, presence};
 use crate::state::AppState;
@@ -31,8 +32,9 @@ const MAX_TRACKED_CANVAS_PRESENCE: usize = 64;
 /// Conversations a connection remembers its last `delivered` report for; beyond that the memory is
 /// cleared (a repeated report then costs one lookup, nothing more).
 const MAX_TRACKED_DELIVERED: usize = 256;
-/// Changes of the activity state a connection may make: one per this long (each one costs queries
-/// and may broadcast to everybody who shares a conversation).
+/// Presence refreshes a connection's activity changes may cause: one per this long (each one costs
+/// queries and may broadcast to everybody who shares a conversation). A change within it still takes
+/// effect for the push routing at once; its presence refresh follows when the interval has passed.
 const ACTIVITY_CHANGE_INTERVAL: Duration = Duration::from_secs(1);
 /// Longest a frame may wait for the peer to take it. A client that stops reading (a frozen tab, a
 /// stalled proxy) would otherwise block its connection task in the write for as long as TCP keeps
@@ -280,6 +282,9 @@ async fn serve(
         close(socket, CLOSE_SERVICE_RESTART, "server restarting").await;
         break;
       }
+      () = presence_refresh_due(connection.maybe_presence_refresh_at) => {
+        refresh_activity_presence(state, caller.user.id, &mut connection, Instant::now()).await;
+      }
       () = sleep_until(deadline) => {
         close(socket, CLOSE_POLICY, "heartbeat timeout").await;
         break;
@@ -308,17 +313,7 @@ async fn handle_client_message(
       send(socket, &GatewayServerMessage::HeartbeatAck).await.is_ok()
     },
     GatewayClientMessage::SetActivity { activity } => {
-      let now = Instant::now();
-      // Becoming active again always goes through: activity after an away shows at once. Only
-      // repeated changes are throttled (at most one idle report per accepted active one).
-      let is_too_soon = connection
-        .maybe_last_activity_change
-        .is_some_and(|at| now.duration_since(at) < ACTIVITY_CHANGE_INTERVAL)
-        && !state.hub.is_waking(&attached.session_id, &activity);
-      if !is_too_soon {
-        connection.maybe_last_activity_change = Some(now);
-        set_activity(state, caller, attached, activity).await;
-      }
+      set_activity(state, caller, attached, connection, activity).await;
       true
     },
     GatewayClientMessage::Attention { is_attentive } => {
@@ -398,18 +393,59 @@ async fn handle_client_message(
   }
 }
 
+/// Records the device's activity report. The hub takes every report at once, so the push routing
+/// always knows the latest word: a phone that goes to the background right after it came to the
+/// foreground (or after the touch report pressing Home sends) gets its pushes again (#2642). Only
+/// the presence refresh is throttled; one that comes too soon is deferred, never dropped.
 async fn set_activity(
   state: &AppState,
   caller: &AuthenticatedUser,
   attached: &Attached,
+  connection: &mut ConnectionState,
   activity: DeviceActivity,
 ) {
+  let now = Instant::now();
+  // Becoming active again always refreshes at once: activity after an away shows at once.
+  let is_waking = state.hub.is_waking(&attached.session_id, &activity);
+  let is_going_idle = activity != DeviceActivity::Active;
   // A repeated report only counts for the away timeout: no presence refresh, no queries.
   if !state.hub.set_activity(&attached.session_id, activity) {
     return;
   }
-  if let Err(error) = presence::refresh_presence(state, caller.user.id).await {
+  if is_going_idle {
+    push::routing::hand_off_to_push(state, caller.user.id);
+  }
+  let maybe_allowed_at = connection
+    .maybe_last_activity_change
+    .map(|at| at + ACTIVITY_CHANGE_INTERVAL)
+    .filter(|allowed_at| *allowed_at > now);
+  match maybe_allowed_at {
+    Some(allowed_at) if !is_waking => {
+      connection.maybe_presence_refresh_at.get_or_insert(allowed_at);
+    },
+    _ => refresh_activity_presence(state, caller.user.id, connection, now).await,
+  }
+}
+
+/// Refreshes the user's presence after an activity change, and notes when, for the throttle.
+async fn refresh_activity_presence(
+  state: &AppState,
+  user: UserId,
+  connection: &mut ConnectionState,
+  now: Instant,
+) {
+  connection.maybe_last_activity_change = Some(now);
+  connection.maybe_presence_refresh_at = None;
+  if let Err(error) = presence::refresh_presence(state, user).await {
     warn!(%error, "presence refresh failed");
+  }
+}
+
+/// Waits until a deferred presence refresh is due; forever without one.
+async fn presence_refresh_due(maybe_at: Option<Instant>) {
+  match maybe_at {
+    Some(at) => sleep_until(at).await,
+    None => std::future::pending().await,
   }
 }
 
@@ -553,7 +589,10 @@ struct ConnectionState {
   last_typing: HashMap<(ConversationId, Option<ThreadId>), Instant>,
   /// When the connection's last word about a conversation's notes went out.
   last_canvas_presence: HashMap<ConversationId, Instant>,
+  /// When the last activity change refreshed the presence.
   maybe_last_activity_change: Option<Instant>,
+  /// A presence refresh deferred by the throttle: when it is due.
+  maybe_presence_refresh_at: Option<Instant>,
   /// The last `delivered` report per conversation, so repeats cost nothing.
   last_delivered: HashMap<ConversationId, MessageId>,
 }

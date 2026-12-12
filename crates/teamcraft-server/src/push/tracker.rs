@@ -24,6 +24,10 @@ const MAX_RINGS: usize = 10_000;
 const MAX_PENDING_DISMISSALS: usize = 10_000;
 /// Devices whose counts are kept at most.
 const MAX_HEALTH_DEVICES: usize = 100_000;
+/// Pushes kept for a hand-off per user at most (a burst while the app is open); the oldest go first.
+const MAX_HAND_OFFS_PER_USER: usize = 64;
+/// Users with pushes kept for a hand-off at most; beyond that the stale ones are forgotten.
+const MAX_HAND_OFF_USERS: usize = 10_000;
 
 /// The tracker shared by the routing and the delivery.
 #[derive(Default)]
@@ -49,6 +53,16 @@ pub struct HeldPush {
   pub wake_up: PushWakeUp,
   /// When it goes out if the desktop stays attentive.
   pub due: Instant,
+}
+
+/// A push skipped because a phone of the user had the app in the foreground, kept for a moment in
+/// case the app was on its way to the background (notifications.md, "Hand-off to push").
+#[derive(Debug, Clone)]
+pub struct HandOff {
+  pub recipient: PushRecipientRow,
+  pub wake_up: PushWakeUp,
+  /// When the routing skipped it.
+  pub at: Instant,
 }
 
 /// What [`PushTracker::hold`] did with a push.
@@ -113,6 +127,8 @@ struct Inner {
   held: HashMap<UserId, VecDeque<HeldPush>>,
   /// When each caller's recent rings were pushed (within the last minute).
   rings_by_caller: HashMap<UserId, Vec<Instant>>,
+  /// Pushes kept for a hand-off per user, oldest first.
+  hand_offs: HashMap<UserId, VecDeque<HandOff>>,
 }
 
 impl PushTracker {
@@ -238,6 +254,50 @@ impl PushTracker {
       .get(&user)
       .and_then(|queue| queue.front())
       .map(|push| push.recipient.clone())
+  }
+
+  /// Keeps a push for a hand-off for `window`, at most [`MAX_HAND_OFFS_PER_USER`] per user.
+  pub fn keep_for_hand_off(&self, push: HandOff, window: Duration) {
+    let mut inner = self.lock();
+    let now = push.at;
+    let user = push.recipient.user;
+    if inner.hand_offs.len() >= MAX_HAND_OFF_USERS && !inner.hand_offs.contains_key(&user) {
+      inner.hand_offs.retain(|_, queue| {
+        queue.retain(|kept| is_young(kept, now, window));
+        !queue.is_empty()
+      });
+      if inner.hand_offs.len() >= MAX_HAND_OFF_USERS {
+        // A flood bound: this one is not kept, the phone fetches it with the sync wake-up.
+        return;
+      }
+    }
+    let queue = inner.hand_offs.entry(user).or_default();
+    queue.retain(|kept| is_young(kept, now, window));
+    queue.push_back(push);
+    if queue.len() > MAX_HAND_OFFS_PER_USER {
+      queue.pop_front();
+    }
+  }
+
+  /// The recipient of the user's newest kept push (what attention is judged by).
+  pub fn hand_off_recipient(&self, user: UserId) -> Option<PushRecipientRow> {
+    self
+      .lock()
+      .hand_offs
+      .get(&user)
+      .and_then(|queue| queue.back())
+      .map(|push| push.recipient.clone())
+  }
+
+  /// Takes the user's kept pushes; those older than `window` at `now` are dropped.
+  pub fn take_hand_offs(&self, user: UserId, now: Instant, window: Duration) -> Vec<HandOff> {
+    let Some(queue) = self.lock().hand_offs.remove(&user) else {
+      return Vec::new();
+    };
+    queue
+      .into_iter()
+      .filter(|kept| is_young(kept, now, window))
+      .collect()
   }
 
   /// Adds a withdrawal to the pending one for `key`; `true` if none was pending (the caller then sends
@@ -462,6 +522,11 @@ impl Inner {
   }
 }
 
+/// Whether a push kept for a hand-off is still within `window` at `now`.
+fn is_young(push: &HandOff, now: Instant, window: Duration) -> bool {
+  now.saturating_duration_since(push.at) < window
+}
+
 /// Queues a coalesced wake under `key`: how long to wait before it goes out (the burst's end, or the
 /// end of the minimum interval since the last one), or `None` when one is queued already. Both maps
 /// stay bounded: beyond the limit nothing more is queued, and old send times are forgotten.
@@ -611,7 +676,7 @@ mod tests {
       Duration::from_secs(n)
     }
 
-    fn held(user_raw: i64, due: Instant) -> HeldPush {
+    pub(super) fn held(user_raw: i64, due: Instant) -> HeldPush {
       HeldPush {
         recipient: PushRecipientRow {
           user: user(user_raw),
@@ -636,6 +701,95 @@ mod tests {
         ),
         due,
       }
+    }
+  }
+
+  mod hand_off {
+    use super::*;
+
+    const WINDOW: Duration = Duration::from_secs(5);
+
+    #[tokio::test(start_paused = true)]
+    async fn takes_only_what_is_within_the_window_once() {
+      let tracker = PushTracker::default();
+      let start = Instant::now();
+      tracker.keep_for_hand_off(kept(1, 1, start), WINDOW);
+      tracker.keep_for_hand_off(kept(1, 2, start + secs(4)), WINDOW);
+      tracker.keep_for_hand_off(kept(2, 3, start + secs(4)), WINDOW);
+      assert_eq!(tracker.hand_off_recipient(user(1)).map(|r| r.user), Some(user(1)));
+
+      let taken = tracker.take_hand_offs(user(1), start + secs(6), WINDOW);
+      assert_eq!(messages(&taken), vec![message(2)], "the first is too old");
+      assert!(
+        tracker
+          .take_hand_offs(user(1), start + secs(6), WINDOW)
+          .is_empty()
+      );
+      assert!(tracker.hand_off_recipient(user(1)).is_none());
+      // Another user's stay.
+      assert_eq!(
+        messages(&tracker.take_hand_offs(user(2), start + secs(6), WINDOW)),
+        vec![message(3)]
+      );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn keeps_at_most_the_newest_per_user() {
+      let tracker = PushTracker::default();
+      let start = Instant::now();
+      let count = i64::try_from(MAX_HAND_OFFS_PER_USER).unwrap() + 3;
+      for raw in 1..=count {
+        tracker.keep_for_hand_off(kept(1, raw, start), WINDOW);
+      }
+      let taken = tracker.take_hand_offs(user(1), start, WINDOW);
+      assert_eq!(taken.len(), MAX_HAND_OFFS_PER_USER);
+      assert_eq!(
+        taken.first().and_then(|push| push.wake_up.maybe_message_id),
+        Some(message(4))
+      );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stale_users_make_room_for_new_ones() {
+      let tracker = PushTracker::default();
+      let start = Instant::now();
+      for raw in 1..=i64::try_from(MAX_HAND_OFF_USERS).unwrap() {
+        tracker.keep_for_hand_off(kept(raw, 1, start), WINDOW);
+      }
+      // All still young: a new user's push is not kept.
+      let new_user = i64::try_from(MAX_HAND_OFF_USERS).unwrap() + 1;
+      tracker.keep_for_hand_off(kept(new_user, 1, start + secs(1)), WINDOW);
+      assert!(tracker.hand_off_recipient(user(new_user)).is_none());
+      // Once they aged out, it is.
+      tracker.keep_for_hand_off(kept(new_user, 2, start + secs(6)), WINDOW);
+      assert!(tracker.hand_off_recipient(user(new_user)).is_some());
+      assert!(tracker.hand_off_recipient(user(1)).is_none());
+    }
+
+    fn kept(user_raw: i64, message_raw: i64, at: Instant) -> HandOff {
+      let HeldPush { recipient, .. } = held::held(user_raw, at);
+      HandOff {
+        recipient,
+        wake_up: PushWakeUp::for_message(
+          teamcraft_proto::PushKind::Message,
+          conversation(1),
+          message(message_raw),
+          user(9),
+          false,
+        ),
+        at,
+      }
+    }
+
+    fn messages(pushes: &[HandOff]) -> Vec<MessageId> {
+      pushes
+        .iter()
+        .filter_map(|push| push.wake_up.maybe_message_id)
+        .collect()
+    }
+
+    fn secs(n: u64) -> Duration {
+      Duration::from_secs(n)
     }
   }
 

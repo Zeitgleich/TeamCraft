@@ -156,6 +156,188 @@ async fn scene(app: &TestApp) -> Scene {
   }
 }
 
+/// A phone's gateway connection, identified with the app in the foreground.
+async fn connect_phone(
+  app: &TestApp,
+  user: &TestUser,
+  phone: &str,
+) -> tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>> {
+  let (mut socket, _) = tokio_tungstenite::connect_async(&app.ws_url).await.unwrap();
+  socket.next().await;
+  let identify = GatewayClientMessage::Identify {
+    maybe_dpop_proof: None,
+    token: app.token(user),
+    device_id: serde_json::from_value(json!(phone)).unwrap(),
+    activity: DeviceActivity::Active,
+  };
+  socket
+    .send(Message::Text(serde_json::to_string(&identify).unwrap().into()))
+    .await
+    .unwrap();
+  socket.next().await;
+  socket
+}
+
+async fn report_activity(
+  socket: &mut tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+  activity: DeviceActivity,
+) {
+  let message = GatewayClientMessage::SetActivity { activity };
+  socket
+    .send(Message::Text(serde_json::to_string(&message).unwrap().into()))
+    .await
+    .unwrap();
+}
+
+/// The phone app goes to the background around a message (notifications.md, "Hand-off to push";
+/// issue #2642): the message must notify once, by push, whether it came just before or just after.
+mod hand_off {
+  use super::*;
+
+  async fn start_with_window(recorder: &Recorder, window: Duration) -> Option<TestApp> {
+    TestApp::start_with_push(
+      |settings| settings.push.background_hand_off = window,
+      recorder.dispatcher(),
+    )
+    .await
+  }
+
+  /// The idle report comes within the gateway's throttle interval after the foreground report (a
+  /// quick look, or the touch report pressing Home sends): it must still count for the routing.
+  #[tokio::test]
+  async fn a_phone_leaving_right_after_it_came_to_the_foreground_is_pushed() {
+    let recorder = Recorder::default();
+    let Some(app) = start_with_window(&recorder, Duration::ZERO).await else {
+      return;
+    };
+    let s = scene(&app).await;
+    set_level(&app, &s.carol, &s.channel, "all").await;
+    let phone = register_push_device(&app, &s.carol, "unifiedpush").await;
+    let mut socket = connect_phone(&app, &s.carol, &phone).await;
+    report_activity(&mut socket, DeviceActivity::Idle).await;
+    report_activity(&mut socket, DeviceActivity::Active).await;
+    report_activity(&mut socket, DeviceActivity::Idle).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let message = send(&app, &s.alice, &s.channel, &s.alice_device, 1).await;
+    let pushes = recorder.wait_for(2).await;
+    let mut pushed: Vec<String> = pushes.iter().map(|push| push.device.clone()).collect();
+    pushed.sort();
+    let mut expected = vec![s.carol_push_device.clone(), phone];
+    expected.sort();
+    assert_eq!(pushed, expected);
+    assert!(
+      pushes
+        .iter()
+        .all(|push| push.wake_up.maybe_message_id.unwrap().to_string() == message)
+    );
+    app.stop().await;
+  }
+
+  #[tokio::test]
+  async fn a_message_that_came_just_before_the_phone_left_is_pushed_once_it_leaves() {
+    let recorder = Recorder::default();
+    let Some(app) = start_with_window(&recorder, Duration::from_secs(5)).await else {
+      return;
+    };
+    let s = scene(&app).await;
+    set_level(&app, &s.carol, &s.channel, "all").await;
+    let phone = register_push_device(&app, &s.carol, "unifiedpush").await;
+    let mut socket = connect_phone(&app, &s.carol, &phone).await;
+
+    let message = send(&app, &s.alice, &s.channel, &s.alice_device, 1).await;
+    assert!(recorder.wait_for(0).await.is_empty(), "the app is in front");
+
+    report_activity(&mut socket, DeviceActivity::Idle).await;
+    let pushes = recorder.wait_for(2).await;
+    let mut pushed: Vec<String> = pushes.iter().map(|push| push.device.clone()).collect();
+    pushed.sort();
+    let mut expected = vec![s.carol_push_device.clone(), phone];
+    expected.sort();
+    assert_eq!(pushed, expected, "once per phone");
+    for push in &pushes {
+      assert_eq!(push.wake_up.kind, PushKind::Message);
+      assert_eq!(push.wake_up.maybe_message_id.unwrap().to_string(), message);
+    }
+
+    // Going idle again hands nothing off twice.
+    report_activity(&mut socket, DeviceActivity::Active).await;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    report_activity(&mut socket, DeviceActivity::Idle).await;
+    assert_eq!(recorder.wait_for(3).await.len(), 2);
+    app.stop().await;
+  }
+
+  #[tokio::test]
+  async fn a_message_read_before_the_phone_left_is_not_pushed() {
+    let recorder = Recorder::default();
+    let Some(app) = start_with_window(&recorder, Duration::from_secs(5)).await else {
+      return;
+    };
+    let s = scene(&app).await;
+    set_level(&app, &s.carol, &s.channel, "all").await;
+    let phone = register_push_device(&app, &s.carol, "unifiedpush").await;
+    let mut socket = connect_phone(&app, &s.carol, &phone).await;
+
+    let message = send(&app, &s.alice, &s.channel, &s.alice_device, 1).await;
+    let read = app
+      .put(
+        &s.carol,
+        &format!("/conversations/{}/read-position", s.channel),
+        json!({"message_id": message}),
+      )
+      .await;
+    assert_eq!(read.status, StatusCode::NO_CONTENT, "{}", read.body);
+
+    report_activity(&mut socket, DeviceActivity::Idle).await;
+    assert!(recorder.wait_for(1).await.is_empty(), "read in the app");
+    app.stop().await;
+  }
+
+  #[tokio::test]
+  async fn a_message_older_than_the_window_is_not_pushed() {
+    let recorder = Recorder::default();
+    let Some(app) = start_with_window(&recorder, Duration::from_millis(300)).await else {
+      return;
+    };
+    let s = scene(&app).await;
+    set_level(&app, &s.carol, &s.channel, "all").await;
+    let phone = register_push_device(&app, &s.carol, "unifiedpush").await;
+    let mut socket = connect_phone(&app, &s.carol, &phone).await;
+
+    send(&app, &s.alice, &s.channel, &s.alice_device, 1).await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    report_activity(&mut socket, DeviceActivity::Idle).await;
+    assert!(recorder.wait_for(1).await.is_empty(), "carol saw it in the app");
+    app.stop().await;
+  }
+
+  #[tokio::test]
+  async fn another_phone_still_in_use_keeps_it_until_that_one_leaves_too() {
+    let recorder = Recorder::default();
+    let Some(app) = start_with_window(&recorder, Duration::from_secs(5)).await else {
+      return;
+    };
+    let s = scene(&app).await;
+    set_level(&app, &s.carol, &s.channel, "all").await;
+    let phone = register_push_device(&app, &s.carol, "unifiedpush").await;
+    let tablet = register_push_device(&app, &s.carol, "unifiedpush").await;
+    let mut phone_socket = connect_phone(&app, &s.carol, &phone).await;
+    let mut tablet_socket = connect_phone(&app, &s.carol, &tablet).await;
+
+    send(&app, &s.alice, &s.channel, &s.alice_device, 1).await;
+    report_activity(&mut phone_socket, DeviceActivity::Idle).await;
+    assert!(
+      recorder.wait_for(1).await.is_empty(),
+      "the tablet still shows the app"
+    );
+
+    report_activity(&mut tablet_socket, DeviceActivity::Idle).await;
+    assert_eq!(recorder.wait_for(3).await.len(), 3, "every phone, once");
+    app.stop().await;
+  }
+}
+
 mod routing {
   use super::*;
 
@@ -515,24 +697,19 @@ mod routing {
   #[tokio::test]
   async fn an_active_phone_suppresses_pushes_and_one_in_the_background_is_pushed_while_still_connected() {
     let recorder = Recorder::default();
-    let Some(app) = start(&recorder).await else { return };
+    // Without the hand-off: the first message stays the phone's alone (see `hand_off`).
+    let Some(app) = TestApp::start_with_push(
+      |settings| settings.push.background_hand_off = Duration::ZERO,
+      recorder.dispatcher(),
+    )
+    .await
+    else {
+      return;
+    };
     let s = scene(&app).await;
     set_level(&app, &s.carol, &s.channel, "all").await;
     let phone = register_push_device(&app, &s.carol, "unifiedpush").await;
-
-    let (mut socket, _) = tokio_tungstenite::connect_async(&app.ws_url).await.unwrap();
-    socket.next().await;
-    let identify = GatewayClientMessage::Identify {
-      maybe_dpop_proof: None,
-      token: app.token(&s.carol),
-      device_id: serde_json::from_value(json!(phone)).unwrap(),
-      activity: DeviceActivity::Active,
-    };
-    socket
-      .send(Message::Text(serde_json::to_string(&identify).unwrap().into()))
-      .await
-      .unwrap();
-    socket.next().await;
+    let mut socket = connect_phone(&app, &s.carol, &phone).await;
 
     send(&app, &s.alice, &s.channel, &s.alice_device, 1).await;
     assert!(
@@ -540,13 +717,7 @@ mod routing {
       "carol has the app in front on her phone"
     );
 
-    let idle = GatewayClientMessage::SetActivity {
-      activity: DeviceActivity::Idle,
-    };
-    socket
-      .send(Message::Text(serde_json::to_string(&idle).unwrap().into()))
-      .await
-      .unwrap();
+    report_activity(&mut socket, DeviceActivity::Idle).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     send(&app, &s.alice, &s.channel, &s.alice_device, 2).await;
     let mut pushed: Vec<String> = recorder
@@ -1870,7 +2041,7 @@ mod attention {
     tokio::time::sleep(Duration::from_millis(400)).await;
     assert!(recorder.seen.lock().unwrap().is_empty(), "held");
 
-    // The gateway takes one activity change a second; then the screen locks.
+    // A while later the screen locks.
     tokio::time::sleep(Duration::from_millis(800)).await;
     send_frame(
       &mut socket,

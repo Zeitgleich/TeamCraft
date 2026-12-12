@@ -1376,6 +1376,7 @@ fn push_settings(config: &Config) -> PushSettings {
     scheduled_wake_min_interval: Duration::from_secs(push.scheduled_wake_min_interval_secs),
     sync_wake_coalesce: Duration::from_millis(push.sync_wake_coalesce_ms),
     sync_wake_min_interval: Duration::from_secs(push.sync_wake_min_interval_secs),
+    background_hand_off: Duration::from_millis(push.background_hand_off_ms),
     dismiss_coalesce: Duration::from_millis(push.dismiss_coalesce_ms),
     allow_private_endpoints: push.allow_private_endpoints,
   }

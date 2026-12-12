@@ -272,6 +272,9 @@ pub struct PushSettings {
   pub sync_wake_coalesce: std::time::Duration,
   /// At most one sync wake-up per user within this time; zero sends none.
   pub sync_wake_min_interval: std::time::Duration,
+  /// How long a push skipped for a phone in use waits for that phone to go to the background
+  /// (notifications.md, "Hand-off to push"); zero turns it off.
+  pub background_hand_off: std::time::Duration,
   pub allow_private_endpoints: bool,
 }
 
@@ -347,6 +350,7 @@ impl Default for PushSettings {
       scheduled_wake_min_interval: Duration::from_secs(300),
       sync_wake_coalesce: Duration::from_secs(30),
       sync_wake_min_interval: Duration::from_secs(300),
+      background_hand_off: Duration::from_secs(5),
       allow_private_endpoints: false,
     }
   }
