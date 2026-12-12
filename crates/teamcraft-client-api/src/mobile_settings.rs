@@ -16,6 +16,7 @@ use teamcraft_proto::synced_settings::{SettingWrite, SyncedSettings};
 use teamcraft_proto::{ConversationId, UserId};
 
 use crate::calls::CallStatusSounds;
+use crate::channel_order::ChannelOrders;
 use crate::color_theme::ColorTheme;
 use crate::font::UiFont;
 use crate::settings_sync::{SettingBases, SyncedValues, keep_on_device, reconcile};
@@ -34,12 +35,13 @@ pub const KEY_CALL_DIRECT_CONNECTIONS: &str = "calls.direct_connections";
 pub const KEY_COLOR_THEME: &str = "display.color_theme";
 pub const KEY_FONT: &str = "display.font";
 pub const KEY_FAVORITE_ORDER: &str = "favorite_order";
+pub const KEY_CHANNEL_ORDERS: &str = "sidebar.channel_orders";
 /// "Count muted conversations" (docs/unread-model.md §7.8): the badge counts a muted conversation
 /// like any other. Read by the core's attention rule on every client.
 pub const KEY_COUNTS_MUTED_CONVERSATIONS: &str = "notifications.counts_muted_conversations";
 
 /// Every account key the mobile apps read and write, in the order of [`MobileSettings`].
-pub const MOBILE_KEYS: [&str; 15] = [
+pub const MOBILE_KEYS: [&str; 16] = [
   KEY_LIST_LAYOUT,
   KEY_LIST_GROUPING,
   KEY_FAVORITES_SORT,
@@ -54,12 +56,13 @@ pub const MOBILE_KEYS: [&str; 15] = [
   KEY_COLOR_THEME,
   KEY_FONT,
   KEY_FAVORITE_ORDER,
+  KEY_CHANNEL_ORDERS,
   KEY_COUNTS_MUTED_CONVERSATIONS,
 ];
 
 /// Lists that say what a person watches for or which conversations they use: an upload carries
 /// everything in them, so values of unknown origin never go to the account (as on web, `PRIVATE_KEYS`).
-const PRIVATE_KEYS: [&str; 2] = [KEY_KEYWORDS, KEY_FAVORITE_ORDER];
+const PRIVATE_KEYS: [&str; 3] = [KEY_KEYWORDS, KEY_FAVORITE_ORDER, KEY_CHANNEL_ORDERS];
 
 /// The settings of a phone that follow the account, with the phone's defaults.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -85,6 +88,8 @@ pub struct MobileSettings {
   /// The favorites in the order the person dragged them into (#2057), as on desktop and web; empty
   /// until they did. Favorites not in it follow the section's sort.
   pub favorite_order: Vec<ConversationId>,
+  /// How each space's channels are sorted (#2720), as on desktop and web.
+  pub channel_orders: ChannelOrders,
   /// "Count muted conversations": off, a muted conversation adds only its mentions to the badge.
   pub counts_muted_conversations: bool,
 }
@@ -167,6 +172,7 @@ impl Default for MobileSettings {
       color_theme: ColorTheme::Brand,
       font: UiFont::System,
       favorite_order: Vec::new(),
+      channel_orders: ChannelOrders::new(),
       counts_muted_conversations: false,
     }
   }
@@ -244,6 +250,7 @@ impl SyncedValues for MobileSettings {
       KEY_COLOR_THEME => serde_json::to_value(&self.color_theme).ok()?,
       KEY_FONT => serde_json::to_value(&self.font).ok()?,
       KEY_FAVORITE_ORDER => serde_json::to_value(&self.favorite_order).ok()?,
+      KEY_CHANNEL_ORDERS => serde_json::to_value(&self.channel_orders).ok()?,
       KEY_COUNTS_MUTED_CONVERSATIONS => json!(self.counts_muted_conversations),
       _ => return None,
     };
@@ -283,6 +290,8 @@ impl SyncedValues for MobileSettings {
         is_known && assign(&mut self.font, value)
       },
       KEY_FAVORITE_ORDER => assign(&mut self.favorite_order, value),
+      // A newer client's sort reads as the catch-all, which doesn't read back: kept out.
+      KEY_CHANNEL_ORDERS => assign(&mut self.channel_orders, value),
       KEY_COUNTS_MUTED_CONVERSATIONS => assign(&mut self.counts_muted_conversations, value),
       _ => false,
     }
@@ -334,6 +343,7 @@ mod tests {
         color_theme: "preset:pine".parse().unwrap(),
         font: UiFont::Lexend,
         favorite_order: vec![conversation(7), conversation(3)],
+        channel_orders: crate::channel_order::decode_orders(r#"{"4":{"sort":"custom","custom":["2","1"]}}"#),
         counts_muted_conversations: true,
       };
       let read = |key| settings.read(key).unwrap();
@@ -353,6 +363,10 @@ mod tests {
         read(KEY_FAVORITE_ORDER),
         serde_json::to_value(vec![conversation(7), conversation(3)]).unwrap()
       );
+      assert_eq!(
+        read(KEY_CHANNEL_ORDERS),
+        json!({"4": {"sort": "custom", "custom": ["2", "1"]}})
+      );
     }
 
     #[test]
@@ -365,6 +379,9 @@ mod tests {
         color_theme: "custom:#1b2233,#2f66e0,#2eb67d,#d1453b".parse().unwrap(),
         font: UiFont::Inter,
         favorite_order: vec![conversation(2), conversation(1)],
+        channel_orders: crate::channel_order::decode_orders(
+          r#"{"4":{"sort":"name_descending","custom":[]}}"#,
+        ),
         counts_muted_conversations: true,
         ..MobileSettings::default()
       };

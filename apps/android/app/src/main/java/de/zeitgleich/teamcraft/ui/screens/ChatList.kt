@@ -159,6 +159,9 @@ import de.zeitgleich.teamcraft.ui.typingText
 import de.zeitgleich.teamcraft.ui.ChannelPicture
 import de.zeitgleich.teamcraft.ui.SpacePicture
 import de.zeitgleich.teamcraft.ui.FavoriteOrder
+import de.zeitgleich.teamcraft.ui.ChannelOrders
+import de.zeitgleich.teamcraft.ui.channelRows
+import de.zeitgleich.teamcraft.ui.spaceOrder
 import de.zeitgleich.teamcraft.ui.Section
 import de.zeitgleich.teamcraft.ui.sortFavorites
 import de.zeitgleich.teamcraft.ui.activityConversations
@@ -202,7 +205,10 @@ import de.zeitgleich.teamcraft.ui.avatarColor
 import de.zeitgleich.teamcraft.ui.conversationAvatarColor
 import de.zeitgleich.teamcraft.ui.isWithBot
 import de.zeitgleich.teamcraft.ui.theme.LocalTeamCraftColors
+import uniffi.teamcraft_ffi.AppChannelRow
+import uniffi.teamcraft_ffi.AppChannelSort
 import uniffi.teamcraft_ffi.AttentionTotals
+import uniffi.teamcraft_ffi.spaceChannelSort
 import uniffi.teamcraft_ffi.FirstSyncItem
 import uniffi.teamcraft_ffi.ConversationItem
 import uniffi.teamcraft_ffi.JoinRequestItem
@@ -322,6 +328,25 @@ fun ChatListScreen(
     previews.mapValues { it.value.preview.sentAt },
     shownFavoriteOrder,
   ).map { it.id }
+  // How each space's channels are sorted (#2720): a channel's menu sorts and moves in its space.
+  val channelOrdersText by remember { ChannelOrders.of(context).text }.collectAsState()
+  val channelSortScope = { conversation: ConversationItem ->
+    val maybeSpaceId = conversation.maybeSpaceId
+    if (isList || conversation.isDirect || maybeSpaceId == null) {
+      null
+    } else {
+      val activity = previews.mapValues { it.value.preview.sentAt }
+      val all = loaded.orEmpty()
+      val listed = all.filter { !it.isDirect && !it.isArchived && !it.isFavorite && it.maybeSpaceId == maybeSpaceId }
+        .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+      ChannelSortScope(
+        spaceId = maybeSpaceId,
+        spaceName = conversation.maybeSpaceName.orEmpty(),
+        rows = channelRows(all, maybeSpaceId, activity),
+        section = spaceOrder(listed, channelOrdersText, activity).map { it.id },
+      )
+    }
+  }
   // The most recent conversations, as the app icon's menu offers them (#2061): names only.
   val notesTitle = stringResource(R.string.notes_title)
   val launcherRecent = remember(loaded, previews, notesTitle) {
@@ -388,6 +413,8 @@ fun ChatListScreen(
           onSelect = { selection = toggled(selection, conversation.id) },
           onNotifications = { maybeNotifying = conversation.id },
           favoritesShown = shownFavorites,
+          // Read only for an open menu: building it reads the space's channels.
+          maybeChannelSort = if (isOpen) channelSortScope(conversation) else null,
         )
       },
       spaceMenu = { spaceId, name, isOpen, onDismiss ->
@@ -406,6 +433,11 @@ fun ChatListScreen(
             }
           } else {
             null
+          },
+          maybeChannelRows = if (isList) {
+            null
+          } else {
+            { channelRows(loaded.orEmpty(), spaceId, previews.mapValues { it.value.preview.sentAt }) }
           },
         )
       },
@@ -849,9 +881,27 @@ private fun HomeTab(
   val context = LocalContext.current
   val favoritesSort by remember { AppearancePrefs.prefs(context).favoritesSortChoice }.collectAsState()
   val favoriteOrder by remember { FavoriteOrder.of(context).order }.collectAsState()
+  val channelOrders by remember { ChannelOrders.of(context).text }.collectAsState()
   val sections = maybeSpace
-    ?.let { spaceHomeSections(conversations, it.id, list.lastActivity, listsArchived = !canBrowse, favoritesSort = favoritesSort, favoriteOrder = favoriteOrder) }
-    ?: homeSections(conversations, list.lastActivity, listsArchived = !canBrowse, favoritesSort = favoritesSort, favoriteOrder = favoriteOrder)
+    ?.let {
+      spaceHomeSections(
+        conversations,
+        it.id,
+        list.lastActivity,
+        listsArchived = !canBrowse,
+        favoritesSort = favoritesSort,
+        favoriteOrder = favoriteOrder,
+        channelOrders = channelOrders,
+      )
+    }
+    ?: homeSections(
+      conversations,
+      list.lastActivity,
+      listsArchived = !canBrowse,
+      favoritesSort = favoritesSort,
+      favoriteOrder = favoriteOrder,
+      channelOrders = channelOrders,
+    )
   val collapsing = remember { CollapsedSections.of(context) }
   val collapsed by collapsing.collapsed.collectAsState()
   // Where something happened last, across every space (#1906): the newest few, all on request.
@@ -881,7 +931,15 @@ private fun HomeTab(
         EmptyHint(stringResource(R.string.spaces_empty))
       }
     }
-    collapsibleRows(sections, list, collapsed, onToggle = collapsing::toggle, canBrowse = canBrowse)
+    collapsibleRows(
+      sections,
+      list,
+      collapsed,
+      onToggle = collapsing::toggle,
+      canBrowse = canBrowse,
+      channelOrders = channelOrders,
+      channelRows = { spaceId -> channelRows(conversations, spaceId, lastActivity) },
+    )
     if (canBrowse) {
       item(key = "browse") {
         EntryRow(Icons.Filled.Add, stringResource(R.string.browse_channels)) {
@@ -1085,9 +1143,14 @@ private fun LazyListScope.collapsibleRows(
   onToggle: (String) -> Unit,
   canBrowse: Boolean = false,
   showsSpace: Boolean = false,
+  /** How each space's channels are sorted (#2720): a space in its own order can be dragged. */
+  channelOrders: String = "",
+  channelRows: (String) -> List<AppChannelRow> = { emptyList() },
 ) {
   for (section in sections) {
     val maybeKey = section.collapseKey()
+    val maybeCustomSpaceId = section.spaceId()
+      ?.takeIf { channelOrders.isNotEmpty() && spaceChannelSort(channelOrders, it) == AppChannelSort.CUSTOM }
     val isCollapsed = maybeKey != null && maybeKey in collapsed
     item(key = "section-${section.title}", contentType = "header") {
       CollapsibleHeader(section, list, isCollapsed, onToggle = { maybeKey?.let(onToggle) })
@@ -1122,6 +1185,10 @@ private fun LazyListScope.collapsibleRows(
         menu = { isOpen, onDismiss -> list.conversationMenu(conversation, isOpen, onDismiss) },
         maybeReorder = if (section.title is SectionTitle.Favorites && !isCollapsed) {
           rememberFavoriteReorder(conversation.id, section.conversations.map { it.id })
+        } else if (maybeCustomSpaceId != null && !isCollapsed) {
+          rememberChannelReorder(maybeCustomSpaceId, conversation.id, section.conversations.map { it.id }) {
+            channelRows(maybeCustomSpaceId)
+          }
         } else {
           null
         },

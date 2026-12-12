@@ -22,4 +22,14 @@
   <string name="settings_version_summary">%1$s (%2$s) · Zum Kopieren tippen</string>
   <string name="favorite_move_up">Favorit nach oben</string>
   <string name="favorite_move_down">Favorit nach unten</string>
+  <string name="channel_sort">Kanäle sortieren</string>
+  <string name="channel_sort_title">Kanäle von %1$s sortieren</string>
+  <string name="channel_sort_default">Standard</string>
+  <string name="channel_sort_recent">Neueste zuerst</string>
+  <string name="channel_sort_name_ascending">Name A–Z</string>
+  <string name="channel_sort_name_descending">Name Z–A</string>
+  <string name="channel_sort_custom">Eigene Reihenfolge</string>
+  <string name="channel_sort_custom_hint">Bei eigener Reihenfolge einen Kanal halten und an seinen Platz ziehen oder „Nach oben“ und „Nach unten“ in seinem Menü nutzen.</string>
+  <string name="channel_move_up">Nach oben</string>
+  <string name="channel_move_down">Nach unten</string>
 </resources>

@@ -1,12 +1,14 @@
 package de.zeitgleich.teamcraft.ui
 
 import de.zeitgleich.teamcraft.ui.theme.FavoritesSort
+import uniffi.teamcraft_ffi.AppChannelRow
 import uniffi.teamcraft_ffi.AttentionTotals
 import uniffi.teamcraft_ffi.ConversationItem
 import uniffi.teamcraft_ffi.ConversationKind
 import uniffi.teamcraft_ffi.RecentActivityCandidate
 import uniffi.teamcraft_ffi.recentActivity
 import uniffi.teamcraft_ffi.recentActivityHomeRows
+import uniffi.teamcraft_ffi.sortSpaceChannels
 
 /** A sidebar section, as the desktop shows them. */
 sealed interface SectionTitle {
@@ -132,13 +134,17 @@ fun sortFavorites(
   return sorted.sortedBy { rank[it.id] ?: Int.MAX_VALUE }
 }
 
-/** Channels of the spaces: favorite channels first, then each space (spaces and channels by name). */
+/**
+ * Channels of the spaces: favorite channels first, then each space (spaces by name, channels by
+ * name or in the order chosen for the space, [channelOrders], #2720).
+ */
 fun channelSections(
   conversations: List<ConversationItem>,
   listsArchived: Boolean = false,
   favoritesSort: FavoritesSort = FavoritesSort.Alphabetical,
   favoriteOrder: List<String> = emptyList(),
   lastActivity: Map<String, Long> = emptyMap(),
+  channelOrders: String = "",
 ): List<Section> {
   val byName = compareBy<ConversationItem, String>(String.CASE_INSENSITIVE_ORDER) { it.name }
   // Archived channels leave the lists; Browse finds them (issue #212).
@@ -149,7 +155,7 @@ fun channelSections(
     .groupBy { it.maybeSpaceName }
     .toSortedMap(nullsLast(String.CASE_INSENSITIVE_ORDER))
     .map { (maybeSpace, items) ->
-      Section(maybeSpace?.let { SectionTitle.Space(it) } ?: SectionTitle.Channels, items.sortedWith(byName))
+      Section(maybeSpace?.let { SectionTitle.Space(it) } ?: SectionTitle.Channels, spaceOrder(items.sortedWith(byName), channelOrders, lastActivity))
     }
   return buildList {
     if (favorites.isNotEmpty()) add(Section(SectionTitle.Favorites, favorites))
@@ -158,6 +164,18 @@ fun channelSections(
     val archived = conversations.filter { !it.isDirect && it.isArchived }
     if (listsArchived && archived.isNotEmpty()) add(Section(SectionTitle.Archived, archived.sortedWith(byName)))
   }
+}
+
+/**
+ * [byName] (one space's channels by name) in the order chosen for their space: one sort in the
+ * core. Without any choice, nothing to do.
+ */
+fun spaceOrder(byName: List<ConversationItem>, channelOrders: String, lastActivity: Map<String, Long>): List<ConversationItem> {
+  val spaceId = byName.firstOrNull()?.maybeSpaceId ?: return byName
+  if (channelOrders.isEmpty()) return byName
+  val rows = byName.map { AppChannelRow(it.id, it.name, lastActivity[it.id]) }
+  val byId = byName.associateBy { it.id }
+  return sortSpaceChannels(channelOrders, spaceId, rows).mapNotNull { byId[it] }
 }
 
 /**
@@ -171,6 +189,7 @@ fun homeSections(
   listsArchived: Boolean = false,
   favoritesSort: FavoritesSort = FavoritesSort.Alphabetical,
   favoriteOrder: List<String> = emptyList(),
+  channelOrders: String = "",
 ): List<Section> {
   val byName = compareBy<ConversationItem, String>(String.CASE_INSENSITIVE_ORDER) { it.name }
   val byRecency = compareByDescending<ConversationItem> { lastActivity[it.id] ?: Long.MIN_VALUE }.then(byName)
@@ -180,7 +199,10 @@ fun homeSections(
   return buildList {
     if (unreadDirect.isNotEmpty()) add(Section(SectionTitle.UnreadDirect, unreadDirect))
     if (favorites.isNotEmpty()) add(Section(SectionTitle.Favorites, favorites))
-    addAll(channelSections(unique, listsArchived).filterNot { it.title == SectionTitle.Favorites })
+    addAll(
+      channelSections(unique, listsArchived, lastActivity = lastActivity, channelOrders = channelOrders)
+        .filterNot { it.title == SectionTitle.Favorites },
+    )
   }
 }
 
@@ -197,9 +219,10 @@ fun spaceHomeSections(
   listsArchived: Boolean = false,
   favoritesSort: FavoritesSort = FavoritesSort.Alphabetical,
   favoriteOrder: List<String> = emptyList(),
+  channelOrders: String = "",
 ): List<Section> {
   val shown = conversations.filter { it.isDirect || it.isFavorite || it.maybeSpaceId == null || it.maybeSpaceId == spaceId }
-  val sections = homeSections(shown, lastActivity, listsArchived, favoritesSort, favoriteOrder)
+  val sections = homeSections(shown, lastActivity, listsArchived, favoritesSort, favoriteOrder, channelOrders)
   val channels = sections.filter { it.title is SectionTitle.Space }.flatMap { it.conversations }
   val head = sections.filter { it.title == SectionTitle.UnreadDirect || it.title == SectionTitle.Favorites }
   val tail = sections.filter { it.title == SectionTitle.Channels || it.title == SectionTitle.Archived }

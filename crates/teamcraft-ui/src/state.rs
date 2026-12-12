@@ -2333,7 +2333,7 @@ impl AppState {
     let sort = self.favorites_sort();
     let held = self.held_unread.get_untracked();
     let sections = self.settings.prefs.with(|prefs| {
-      let options = self.settings.sidebar_options(held, &prefs.notifications);
+      let options = self.settings.sidebar_options(held, prefs);
       self.with_favorites_order(sort, |favorites| build_sections_by(&all, &options, favorites))
     });
     sections

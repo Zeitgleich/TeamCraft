@@ -20,6 +20,7 @@ pub mod call_view;
 pub mod call_window;
 pub mod calls;
 pub mod canvas;
+pub mod channel_order;
 pub mod color_theme;
 pub mod composer_format;
 pub mod crash_reporting;

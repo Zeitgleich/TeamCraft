@@ -438,14 +438,15 @@ impl Settings {
   pub fn sidebar_options<'a>(
     &self,
     maybe_held_open: Option<ConversationId>,
-    notifications: &'a crate::prefs::NotificationPrefs,
+    prefs: &'a crate::prefs::Preferences,
   ) -> SidebarOptions<'a> {
     SidebarOptions {
-      show_unreads_group: self.prefs.with(|prefs| prefs.sidebar.shows_unreads_section),
-      sort: self.prefs.with(|prefs| prefs.sidebar.sort),
+      show_unreads_group: prefs.sidebar.shows_unreads_section,
+      sort: prefs.sidebar.sort,
+      channel_orders: &prefs.sidebar.channel_orders,
       maybe_held_open,
       lists_archived: false,
-      notifications,
+      notifications: &prefs.notifications,
     }
   }
 

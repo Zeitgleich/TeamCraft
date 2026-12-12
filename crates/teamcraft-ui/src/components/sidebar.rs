@@ -3,10 +3,12 @@ use std::time::Duration;
 
 use leptos::html;
 use leptos::prelude::*;
+use teamcraft_client_api::channel_order::MoveStep;
 use wasm_bindgen::JsCast;
 
 use crate::activity_place::ActivityFilter;
 use crate::channel_access::{can_create_channel_in, can_invite_to, is_guest};
+use crate::channel_sort::is_sortable;
 use crate::components::avatar::PresenceDot;
 use crate::components::channel_glyph::{ChannelGlyph, channel_fallback_icon};
 use crate::components::conversation_preview::{
@@ -139,7 +141,7 @@ pub fn Sidebar() -> impl IntoView {
           &listed.get(),
           &SidebarOptions {
             lists_archived: is_guest(state),
-            ..state.settings.sidebar_options(held, &prefs.notifications)
+            ..state.settings.sidebar_options(held, prefs)
           },
           favorites,
         )
@@ -156,7 +158,7 @@ pub fn Sidebar() -> impl IntoView {
           &listed.get(),
           &SidebarOptions {
             lists_archived: is_guest(state),
-            ..state.settings.sidebar_options(held, &prefs.notifications)
+            ..state.settings.sidebar_options(held, prefs)
           },
           favorites,
         )
@@ -712,30 +714,133 @@ fn SpaceGroupSection(
         class:is-opening=move || phase.get() == SectionPhase::Opening
         // A closed list keeps its exit's end while hidden: dropping both at once can draw it for a frame.
         class:is-closing=move || phase.get() == SectionPhase::Closing || is_collapsed()
+        class:sb-sortable=move || state.has_custom_order(space)
         on:animationend=move |ev| end_phase(&ev, phase)
       >
-        <ConversationRows conversations=conversations />
+        <ConversationRows conversations=conversations is_sortable=true />
       </ul>
     </section>
   }
 }
 
-/// The rows of a section, one per conversation, each built once and updated in place.
+/// The rows of a section, one per conversation, each built once and updated in place. In a
+/// section the space's order applies to (`is_sortable`), and while that order is the person's own,
+/// a row dragged onto another takes its place, and Ctrl+Shift+↑/↓ moves the focused one (#2720).
 #[component]
-fn ConversationRows(conversations: Memo<Vec<Conversation>>) -> impl IntoView {
+fn ConversationRows(conversations: Memo<Vec<Conversation>>, is_sortable: bool) -> impl IntoView {
+  let state = use_app_state();
   let by_id = items_by_key(conversations.into(), |conv: &Conversation| conv.id);
+  let drag = RowDrag::new();
+  // Positions are read when they are needed: the rows stay while the order changes.
+  let index_of =
+    move |id: ConversationId| conversations.with_untracked(|list| list.iter().position(|conv| conv.id == id));
+  let space_of = move |id: ConversationId| {
+    conversations.with_untracked(|list| {
+      list
+        .iter()
+        .find(|conv| conv.id == id)
+        .and_then(|conv| conv.maybe_space)
+    })
+  };
+  let is_custom = move |id: ConversationId| {
+    is_sortable && space_of(id).is_some_and(|space| untrack(|| state.has_custom_order(space)))
+  };
   view! {
     <For each=move || conversations.get() key=|conv| conv.id let:conv>
       {
         let id = conv.id;
         view! {
           // Dragged onto Favorites, a channel becomes a favorite (#299).
-          <li draggable="true" on:dragstart=move |ev| start_conversation_drag(&ev, id)>
+          <li
+            draggable="true"
+            class:is-dragging=move || drag.dragged.get() == Some(id)
+            class:is-drop-before=move || drag.over.get() == Some((id, DropSide::Before))
+            class:is-drop-after=move || drag.over.get() == Some((id, DropSide::After))
+            on:dragstart=move |ev| {
+              start_conversation_drag(&ev, id);
+              if is_custom(id) {
+                drag.dragged.set(Some(id));
+              }
+            }
+            on:dragend=move |_| drag.clear()
+            on:dragover=move |ev| {
+              let Some(moving) = drag.dragged.get_untracked() else {
+                return;
+              };
+              let (Some(from), Some(to)) = (index_of(moving), index_of(id)) else {
+                return;
+              };
+              ev.prevent_default();
+              let side = if from < to { DropSide::After } else { DropSide::Before };
+              let over = (moving != id).then_some((id, side));
+              if drag.over.get_untracked() != over {
+                drag.over.set(over);
+              }
+            }
+            on:dragleave=move |_| {
+              if drag.over.get_untracked().is_some_and(|(over, _)| over == id) {
+                drag.over.set(None);
+              }
+            }
+            on:drop=move |ev| {
+              let Some(moving) = drag.dragged.get_untracked() else {
+                return;
+              };
+              ev.prevent_default();
+              drag.clear();
+              if let Some(space) = space_of(id) {
+                state.place_channel(space, moving, id);
+              }
+            }
+            on:keydown=move |ev| {
+              if !(ev.ctrl_key() && ev.shift_key()) || !is_custom(id) {
+                return;
+              }
+              let step = match ev.key().as_str() {
+                "ArrowUp" => MoveStep::Up,
+                "ArrowDown" => MoveStep::Down,
+                _ => return,
+              };
+              ev.prevent_default();
+              if state.step_channel(id, step) {
+                // The moved row is put in its new place; keep the keyboard focus on it.
+                set_timeout(move || focus_sidebar_item(id), std::time::Duration::ZERO);
+              }
+            }
+          >
             <SidebarItem conversation=keyed_item(by_id, id, conv) />
           </li>
         }
       }
     </For>
+  }
+}
+
+/// Which side of a row a dragged channel lands on: the side it comes from is passed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DropSide {
+  Before,
+  After,
+}
+
+/// A channel being dragged within its section, and the row it would land on.
+#[derive(Clone, Copy)]
+struct RowDrag {
+  dragged: RwSignal<Option<ConversationId>>,
+  over: RwSignal<Option<(ConversationId, DropSide)>>,
+}
+
+impl RowDrag {
+  fn new() -> Self {
+    Self {
+      dragged: RwSignal::new(None),
+      over: RwSignal::new(None),
+    }
+  }
+
+  fn clear(self) {
+    self.dragged.set(None);
+    self.over.set(None);
   }
 }
 
@@ -766,6 +871,12 @@ fn SidebarSection(
   let list_id = format!("sb-{}", kind.slug());
   // Only a click animates the rows, not a re-render with new counts.
   let phase = RwSignal::new(SectionPhase::Still);
+  // The "Channels" header's menu sorts the shown space's channels (#2720); the section stays
+  // while the space changes, so the menu reads the space when it opens.
+  let has_sort_menu = kind == SectionKind::Channels;
+  let sort_menu =
+    EntryMenuTrigger::following(Signal::derive(move || MenuEntry::ChannelList(state.space.get())));
+  let is_custom = Memo::new(move |_| is_sortable(kind) && state.has_custom_order(state.space.get()));
 
   let is_drop_target = RwSignal::new(false);
   // A channel dragged from another section onto Favorites becomes one (#299); reordering inside
@@ -804,8 +915,32 @@ fn SidebarSection(
       <div class="sb-section-row">
         <button
           class="sb-section-head"
+          class:is-pressing=move || has_sort_menu && sort_menu.is_pressing()
           aria-expanded=move || (!is_collapsed()).to_string()
           aria-controls=list_id.clone()
+          on:pointerdown=move |ev| {
+            if has_sort_menu {
+              sort_menu.on_pointerdown(&ev);
+            }
+          }
+          on:pointermove=move |ev| {
+            if has_sort_menu {
+              sort_menu.on_pointermove(&ev);
+            }
+          }
+          on:pointerup=move |_| sort_menu.on_pointerup()
+          on:pointercancel=move |_| sort_menu.on_pointerup()
+          on:contextmenu=move |ev| {
+            if has_sort_menu {
+              sort_menu.on_contextmenu(&ev);
+            }
+          }
+          on:keydown=move |ev| {
+            if has_sort_menu {
+              sort_menu.on_keydown(&ev);
+            }
+          }
+          on:click:capture=move |ev| sort_menu.on_click_capture(&ev)
           on:click=move |_| {
             collapsed.update(|set| {
               if set.remove(&kind) {
@@ -848,6 +983,7 @@ fn SidebarSection(
         class:is-opening=move || phase.get() == SectionPhase::Opening
         // A closed list keeps its exit's end while hidden: dropping both at once can draw it for a frame.
         class:is-closing=move || phase.get() == SectionPhase::Closing || is_collapsed()
+        class:sb-sortable=move || is_custom.get()
         on:animationend=move |ev| end_phase(&ev, phase)
       >
         {if kind == SectionKind::Favorites {
@@ -859,7 +995,7 @@ fn SidebarSection(
           }
             .into_any()
         } else {
-          view! { <ConversationRows conversations=conversations /> }.into_any()
+          view! { <ConversationRows conversations=conversations is_sortable=is_sortable(kind) /> }.into_any()
         }}
       </ul>
       // The end of the channel list says where the others are.

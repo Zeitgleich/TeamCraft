@@ -23,4 +23,14 @@
   <string name="settings_version_summary">%1$s (%2$s) · Tap to copy</string>
   <string name="favorite_move_up">Move favorite up</string>
   <string name="favorite_move_down">Move favorite down</string>
+  <string name="channel_sort">Sort channels</string>
+  <string name="channel_sort_title">Sort channels of %1$s</string>
+  <string name="channel_sort_default">Default</string>
+  <string name="channel_sort_recent">Newest first</string>
+  <string name="channel_sort_name_ascending">Name A–Z</string>
+  <string name="channel_sort_name_descending">Name Z–A</string>
+  <string name="channel_sort_custom">Custom</string>
+  <string name="channel_sort_custom_hint">With Custom, hold a channel and drag it into place, or use Move up and Move down in its menu.</string>
+  <string name="channel_move_up">Move up</string>
+  <string name="channel_move_down">Move down</string>
 </resources>

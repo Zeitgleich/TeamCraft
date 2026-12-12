@@ -2,10 +2,12 @@
 //! the sidebar's head. It opens on a right click, a long-press on a touch screen, and the menu key
 //! or Shift+F10, as a popover at the pointer on wider layouts and as the bottom sheet on phones
 //! ([`Sheet`]), so every layout has the same menu. Arrows move through it, Escape closes it and the
-//! focus goes back to the entry. What it offers follows [`crate::entry_actions`].
+//! focus goes back to the entry. What it offers follows [`crate::entry_actions`]. The "Channels"
+//! header of a space's sidebar has a menu of its own: how the channels are sorted (#2720).
 
 use leptos::html;
 use leptos::prelude::*;
+use teamcraft_client_api::channel_order::{ChannelSort, MoveStep};
 use wasm_bindgen::JsCast;
 
 use crate::areas::{Place, lazy_area};
@@ -19,9 +21,9 @@ use crate::components::message_actions::copy_and_confirm;
 use crate::components::sheet::{PopoverBackdrop, Sheet};
 use crate::components::space_invites::web_origin;
 use crate::components::workspace_dialogs::delete_name_note_text;
-use crate::entry_actions::{ConversationMenu, LeaveChoice, MenuEntry, SpaceMenu};
+use crate::entry_actions::{ConversationMenu, LeaveChoice, MenuEntry, SpaceMenu, is_space_sidebar};
 use crate::feedback::PendingAction;
-use crate::i18n::use_i18n;
+use crate::i18n::{I18n, use_i18n};
 use crate::model::{ConversationId, SpaceId, SpaceRole};
 use crate::prefs::MuteFor;
 use crate::state::{AppState, Overlay, use_app_state};
@@ -44,14 +46,35 @@ pub fn use_entry_menu() -> Option<RwSignal<Option<EntryMenuTarget>>> {
   use_context::<RwSignal<Option<EntryMenuTarget>>>()
 }
 
-/// What the menu shows: its actions, the notification choices, or the question before leaving
-/// (a space, or a channel leaving deletes) or deleting a channel.
+/// What the menu shows: its actions, the notification choices, how the space's channels are
+/// sorted, or the question before leaving (a space, or a channel leaving deletes) or deleting a
+/// channel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MenuPage {
   Actions,
   Notifications,
+  Sort,
   ConfirmLeave,
   ConfirmDelete,
+}
+
+impl MenuPage {
+  /// The value of `data-submenu` on the item that leads to the page.
+  fn slug(self) -> &'static str {
+    match self {
+      Self::Actions => "actions",
+      Self::Notifications => "notifications",
+      Self::Sort => "sort",
+      Self::ConfirmLeave => "confirm-leave",
+      Self::ConfirmDelete => "confirm-delete",
+    }
+  }
+
+  fn from_slug(slug: &str) -> Option<Self> {
+    [Self::Notifications, Self::Sort]
+      .into_iter()
+      .find(|page| page.slug() == slug)
+  }
 }
 
 /// What a key pressed in the menu does.
@@ -61,9 +84,9 @@ enum MenuKey {
   Previous,
   First,
   Last,
-  /// Into the notification choices (→ on an item that leads there).
+  /// Into a page of choices (→ on an item that leads there).
   Enter,
-  /// Back to the actions (← in the notification choices).
+  /// Back to the actions (← in a page of choices).
   Back,
   Close,
   Other,
@@ -94,7 +117,9 @@ fn opens_menu(key: &str, is_shift: bool) -> bool {
 /// and `click` (capture).
 #[derive(Clone, Copy)]
 pub struct EntryMenuTrigger {
-  entry: MenuEntry,
+  /// Read when the menu opens: an entry that stays while what it stands for changes (the
+  /// "Channels" header of whichever space is shown) names the current one.
+  entry: Signal<MenuEntry>,
   maybe_menu: Option<RwSignal<Option<EntryMenuTarget>>>,
   long_press: LongPress,
   /// The element the finger rests on, for the focus to come back to.
@@ -103,11 +128,16 @@ pub struct EntryMenuTrigger {
 
 impl EntryMenuTrigger {
   pub fn new(entry: MenuEntry) -> Self {
+    Self::following(Signal::stored(entry))
+  }
+
+  /// A trigger whose entry follows `entry`.
+  pub fn following(entry: Signal<MenuEntry>) -> Self {
     let maybe_menu = use_entry_menu();
     let pressed = StoredValue::new_local(None::<web_sys::Element>);
     let long_press = LongPress::new(move |x, y| {
       if let Some(element) = pressed.try_get_value().flatten() {
-        open(maybe_menu, entry, &element, x, y);
+        open(maybe_menu, entry.get_untracked(), &element, x, y);
       }
     });
     Self {
@@ -147,7 +177,13 @@ impl EntryMenuTrigger {
       return;
     }
     if let Some(element) = element_of(ev.current_target()) {
-      open(Some(menu), self.entry, &element, ev.client_x(), ev.client_y());
+      open(
+        Some(menu),
+        self.entry.get_untracked(),
+        &element,
+        ev.client_x(),
+        ev.client_y(),
+      );
     }
   }
 
@@ -171,7 +207,7 @@ impl EntryMenuTrigger {
       let rect = element.get_bounding_client_rect();
       open(
         self.maybe_menu,
-        self.entry,
+        self.entry.get_untracked(),
         &element,
         (rect.left() + rect.width().min(24.0)) as i32,
         rect.bottom() as i32,
@@ -212,7 +248,8 @@ fn MenuFor(target: EntryMenuTarget, menu: RwSignal<Option<EntryMenuTarget>>) -> 
     menu.set(None);
     return_focus();
   });
-  let label = Signal::derive(move || entry_name(state, target.entry));
+  let i18n = use_i18n();
+  let label = Signal::derive(move || entry_name(state, i18n, target.entry));
   // Each page starts at its first item; the popover is moved inside the window once its height
   // is known.
   let position = RwSignal::new((target.x, target.y));
@@ -244,10 +281,14 @@ fn MenuFor(target: EntryMenuTarget, menu: RwSignal<Option<EntryMenuTarget>>) -> 
       MenuKey::Previous => focus_item(node, ItemAt::Previous),
       MenuKey::First => focus_item(node, ItemAt::First),
       MenuKey::Last => focus_item(node, ItemAt::Last),
-      MenuKey::Enter if is_on_submenu_item() => page.set(MenuPage::Notifications),
+      MenuKey::Enter => {
+        if let Some(submenu) = focused_submenu() {
+          page.set(submenu);
+        }
+      },
       MenuKey::Back if page.get_untracked() != MenuPage::Actions => page.set(MenuPage::Actions),
       MenuKey::Close => close.run(()),
-      MenuKey::Enter | MenuKey::Back | MenuKey::Other => {},
+      MenuKey::Back | MenuKey::Other => {},
     }
   });
   let content = move || match target.entry {
@@ -255,6 +296,7 @@ fn MenuFor(target: EntryMenuTarget, menu: RwSignal<Option<EntryMenuTarget>>) -> 
       view! { <ConversationItems conversation=conversation page=page close=close /> }.into_any()
     },
     MenuEntry::Space(space) => view! { <SpaceItems space=space page=page close=close /> }.into_any(),
+    MenuEntry::ChannelList(space) => view! { <SortChoices space=space /> }.into_any(),
   };
 
   if is_compact {
@@ -306,11 +348,17 @@ fn ConversationItems(
   let maybe_link = move || info.with(|menu| menu.as_ref().and_then(|menu| menu.maybe_link.clone()));
   let can_delete = move || info.with(|menu| menu.as_ref().is_some_and(|menu| menu.can_delete));
   let name = move || info.with(|menu| menu.as_ref().map(|menu| menu.name.clone()).unwrap_or_default());
+  let is_favorite = move || info.with(|menu| menu.as_ref().is_some_and(|menu| menu.is_favorite));
+  let maybe_sort_space = move || info.with(|menu| menu.as_ref().and_then(|menu| menu.maybe_sort_space));
   let hint_id = format!("entry-menu-leave-{conversation}");
   let delete_pending = PendingAction::new();
   view! {
     {move || match page.get() {
       MenuPage::Notifications => view! { <NotificationsPage target=target page=page close=close /> }.into_any(),
+      MenuPage::Sort => match maybe_sort_space() {
+        Some(space) => view! { <SortPage space=space page=page /> }.into_any(),
+        None => ().into_any(),
+      },
       MenuPage::ConfirmLeave => view! {
         <p class="menu-confirm" id=format!("entry-menu-confirm-{conversation}")>
           {move || i18n.t_with("entry-menu-leave-last-member-confirm", &[("name", &name())])}
@@ -371,6 +419,20 @@ fn ConversationItems(
             <Icon name=IconName::CheckDouble />
             <span class="menu-label">{move || i18n.t("entry-menu-mark-read")}</span>
           </button>
+          // A favorite is pinned on top of the space's channels (#2720).
+          <button type="button" class="menu-item" role="menuitem" on:click=move |_| {
+            let is_favorite = is_favorite();
+            state.write(|backend| backend.set_favorite(conversation, !is_favorite));
+            close.run(());
+          }>
+            <Icon name=IconName::Star />
+            <span class="menu-label">
+              {move || i18n.t(if is_favorite() { "favorite-remove" } else { "favorite-add" })}
+            </span>
+          </button>
+          {move || maybe_sort_space().map(|space| view! {
+            <ChannelSortItems space=space conversation=conversation page=page />
+          })}
           {move || maybe_link().map(|link| view! {
             <button type="button" class="menu-item" role="menuitem" on:click=move |_| {
               copy_and_confirm(link.clone());
@@ -474,6 +536,7 @@ fn SpaceItems(space: SpaceId, page: RwSignal<MenuPage>, close: Callback<()>) -> 
   view! {
     {move || match page.get() {
       MenuPage::Notifications => view! { <NotificationsPage target=target page=page close=close /> }.into_any(),
+      MenuPage::Sort => view! { <SortPage space=space page=page /> }.into_any(),
       MenuPage::ConfirmDelete => view! {
         <p class="menu-confirm" id=format!("entry-menu-confirm-{space}")>
           {move || i18n.t_with("entry-menu-delete-space-confirm", &[("name", &name()), ("count", &channel_count().to_string())])}
@@ -564,6 +627,9 @@ fn SpaceItems(space: SpaceId, page: RwSignal<MenuPage>, close: Callback<()>) -> 
             <Icon name=IconName::CheckDouble />
             <span class="menu-label">{move || i18n.t("sidebar-mark-all-read")}</span>
           </button>
+          <Show when=move || is_space_sidebar(state) fallback=|| ()>
+            <SubmenuItem to=MenuPage::Sort page=page icon=IconName::List label_key="entry-menu-sort-channels" />
+          </Show>
           {move || {
             let hint_id = hint_id.clone();
             match leave() {
@@ -613,18 +679,7 @@ fn NotifyItems(target: NotifyTarget, page: RwSignal<MenuPage>, close: Callback<(
   let i18n = use_i18n();
   let is_muted = Memo::new(move |_| entry_of(state, target).mute != MuteFor::Off);
   view! {
-    <button
-      type="button"
-      class="menu-item"
-      role="menuitem"
-      aria-haspopup="menu"
-      data-submenu="true"
-      on:click=move |_| page.set(MenuPage::Notifications)
-    >
-      <Icon name=IconName::Bell />
-      <span class="menu-label">{move || i18n.t("entry-menu-notifications")}</span>
-      <Icon name=IconName::ChevronRight />
-    </button>
+    <SubmenuItem to=MenuPage::Notifications page=page icon=IconName::Bell label_key="entry-menu-notifications" />
     <Show when=move || is_muted.get() fallback=|| ()>
       <button type="button" class="menu-item" role="menuitem" on:click=move |_| {
         update_entry(state, target, |entry| entry.mute = MuteFor::Off);
@@ -634,6 +689,124 @@ fn NotifyItems(target: NotifyTarget, page: RwSignal<MenuPage>, close: Callback<(
         <span class="menu-label">{move || i18n.t("entry-menu-unmute")}</span>
       </button>
     </Show>
+  }
+}
+
+/// An item that leads to a page of choices (→ opens it too).
+#[component]
+fn SubmenuItem(
+  to: MenuPage,
+  page: RwSignal<MenuPage>,
+  icon: IconName,
+  label_key: &'static str,
+) -> impl IntoView {
+  let i18n = use_i18n();
+  view! {
+    <button
+      type="button"
+      class="menu-item"
+      role="menuitem"
+      aria-haspopup="menu"
+      data-submenu=to.slug()
+      on:click=move |_| page.set(to)
+    >
+      <Icon name=icon />
+      <span class="menu-label">{move || i18n.t(label_key)}</span>
+      <Icon name=IconName::ChevronRight />
+    </button>
+  }
+}
+
+/// "Sort channels ›" in a channel's menu, and while the space is in the person's own order,
+/// "Move up" and "Move down": the keyboard's way to drag (#2720).
+#[component]
+fn ChannelSortItems(space: SpaceId, conversation: ConversationId, page: RwSignal<MenuPage>) -> impl IntoView {
+  let state = use_app_state();
+  let i18n = use_i18n();
+  let is_custom = Memo::new(move |_| state.channel_order(space).sort.effective() == ChannelSort::Custom);
+  let can_move = move |step: MoveStep| state.channel_step_target(conversation, step).is_some();
+  let step_item = move |step: MoveStep| {
+    let (icon, label_key) = match step {
+      MoveStep::Up => (IconName::ArrowUp, "entry-menu-move-up"),
+      MoveStep::Down => (IconName::ArrowDown, "entry-menu-move-down"),
+    };
+    view! {
+      <button
+        type="button"
+        class="menu-item"
+        role="menuitem"
+        // aria-disabled, not disabled: the item keeps the focus when the channel reaches the end,
+        // so the arrows and Escape still work in the menu.
+        aria-disabled=move || (!can_move(step)).to_string()
+        aria-keyshortcuts=match step {
+          MoveStep::Up => "Control+Shift+ArrowUp",
+          MoveStep::Down => "Control+Shift+ArrowDown",
+        }
+        // The menu stays: moving a channel several places is several presses.
+        on:click=move |_| {
+          // At the end there is nothing to do: `step_channel` moves nothing.
+          state.step_channel(conversation, step);
+        }
+      >
+        <Icon name=icon />
+        <span class="menu-label">{move || i18n.t(label_key)}</span>
+      </button>
+    }
+  };
+  view! {
+    <div class="menu-sep" role="separator"></div>
+    <SubmenuItem to=MenuPage::Sort page=page icon=IconName::List label_key="entry-menu-sort-channels" />
+    <Show when=move || is_custom.get() fallback=|| ()>
+      {step_item(MoveStep::Up)}
+      {step_item(MoveStep::Down)}
+    </Show>
+  }
+}
+
+/// The sort choices with the way back to the actions.
+#[component]
+fn SortPage(space: SpaceId, page: RwSignal<MenuPage>) -> impl IntoView {
+  let i18n = use_i18n();
+  view! {
+    <button type="button" class="menu-item menu-back" role="menuitem" on:click=move |_| page.set(MenuPage::Actions)>
+      <Icon name=IconName::ChevronLeft />
+      <span class="menu-label">{move || i18n.t("back")}</span>
+    </button>
+    <SortChoices space=space />
+  }
+}
+
+/// How the channels of `space` are sorted: one choice, checked. The menu stays open, as with the
+/// notification choices, so the list can be seen changing behind it.
+#[component]
+fn SortChoices(space: SpaceId) -> impl IntoView {
+  let state = use_app_state();
+  let i18n = use_i18n();
+  let current = Memo::new(move |_| state.channel_order(space).sort.effective());
+  let hint_id = format!("channel-sort-hint-{space}");
+  let choices = ChannelSort::CHOICES
+    .into_iter()
+    .map(|sort| {
+      let is_checked = move || current.get() == sort;
+      let described_by = (sort == ChannelSort::Custom).then(|| hint_id.clone());
+      view! {
+        <button
+          type="button"
+          class="menu-item"
+          role="menuitemradio"
+          aria-checked=move || is_checked().to_string()
+          aria-describedby=described_by
+          on:click=move |_| state.set_channel_sort(space, sort)
+        >
+          <span class="menu-label">{move || i18n.t(sort.label_key())}</span>
+          {move || is_checked().then(|| view! { <Icon name=IconName::Check /> })}
+        </button>
+      }
+    })
+    .collect_view();
+  view! {
+    {choices}
+    <p class="menu-hint" id=hint_id>{move || i18n.t("channel-sort-custom-hint")}</p>
   }
 }
 
@@ -712,27 +885,36 @@ fn element_of(maybe_target: Option<web_sys::EventTarget>) -> Option<web_sys::Ele
 }
 
 /// The name the menu is labelled with.
-fn entry_name(state: AppState, entry: MenuEntry) -> String {
+fn entry_name(state: AppState, i18n: I18n, entry: MenuEntry) -> String {
   match entry {
     MenuEntry::Conversation(conversation) => state
       .read(|backend| backend.conversation(conversation))
       .map(|found| found.name)
       .unwrap_or_default(),
-    MenuEntry::Space(space) => state
-      .read(|backend| backend.spaces())
-      .into_iter()
-      .find(|found| found.id == space)
-      .map(|found| found.name)
-      .unwrap_or_default(),
+    MenuEntry::Space(space) => space_name(state, space),
+    MenuEntry::ChannelList(space) => i18n.t_with(
+      "entry-menu-sort-channels-label",
+      &[("space", &space_name(state, space))],
+    ),
   }
 }
 
-/// Whether the focused item leads to the notification choices.
-fn is_on_submenu_item() -> bool {
+fn space_name(state: AppState, space: SpaceId) -> String {
+  state
+    .read(|backend| backend.spaces())
+    .into_iter()
+    .find(|found| found.id == space)
+    .map(|found| found.name)
+    .unwrap_or_default()
+}
+
+/// The page the focused item leads to, if it leads to one.
+fn focused_submenu() -> Option<MenuPage> {
   web_sys::window()
     .and_then(|window| window.document())
     .and_then(|document| document.active_element())
-    .is_some_and(|element| element.has_attribute("data-submenu"))
+    .and_then(|element| element.get_attribute("data-submenu"))
+    .and_then(|slug| MenuPage::from_slug(&slug))
 }
 
 /// Which item [`focus_item`] moves to.
@@ -811,6 +993,18 @@ mod tests {
       assert_eq!(MenuKey::of("Tab"), MenuKey::Close);
       // Enter and Space press the focused item themselves.
       assert_eq!(MenuKey::of("Enter"), MenuKey::Other);
+    }
+
+    #[test]
+    fn submenu_items_name_their_page() {
+      assert_eq!(MenuPage::from_slug(MenuPage::Sort.slug()), Some(MenuPage::Sort));
+      assert_eq!(
+        MenuPage::from_slug(MenuPage::Notifications.slug()),
+        Some(MenuPage::Notifications)
+      );
+      // Only pages of choices are reached with →.
+      assert_eq!(MenuPage::from_slug(MenuPage::ConfirmDelete.slug()), None);
+      assert_eq!(MenuPage::from_slug("true"), None);
     }
 
     #[test]

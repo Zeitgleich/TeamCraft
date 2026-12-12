@@ -21,6 +21,7 @@ mod calls;
 mod canvas;
 mod canvas_edit;
 mod channel_anchor;
+mod channel_order;
 mod channel_roles;
 mod coalesced;
 mod color_theme;

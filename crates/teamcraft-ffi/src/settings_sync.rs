@@ -4,6 +4,7 @@
 
 use teamcraft_client_api::backend::ChatBackend as _;
 use teamcraft_client_api::calls::CallStatusSounds as CallStatusSoundsApi;
+use teamcraft_client_api::channel_order::{decode_orders, encode_orders};
 use teamcraft_client_api::mobile_settings::{
   AnimatedImages, FavoritesSort, ListGrouping, ListLayout, MobileSettings, MobileSyncState,
   sync_mobile_settings,
@@ -37,6 +38,10 @@ pub struct SyncedAppSettings {
   pub font: String,
   /// The favorites in the order the person chose (#2057): conversation IDs, as on desktop and web.
   pub favorite_order: Vec<String>,
+  /// How each space's channels are sorted (#2720), as stored: the text the `channel_order`
+  /// functions read and return. Empty: no space has a choice.
+  #[uniffi(default = "")]
+  pub channel_orders: String,
   /// "Count muted conversations" (docs/unread-model.md §7.8): the badge counts a muted
   /// conversation like any other. Defaulted, so settings the apps build without it stay as they were.
   #[uniffi(default = false)]
@@ -175,6 +180,7 @@ impl From<SyncedAppSettings> for MobileSettings {
         .iter()
         .filter_map(|id| id.parse().ok())
         .collect(),
+      channel_orders: decode_orders(&app.channel_orders),
       counts_muted_conversations: app.counts_muted_conversations,
     }
   }
@@ -214,6 +220,7 @@ impl From<MobileSettings> for SyncedAppSettings {
       color_theme: settings.color_theme.to_string(),
       font: settings.font.to_string(),
       favorite_order: settings.favorite_order.iter().map(ToString::to_string).collect(),
+      channel_orders: encode_orders(&settings.channel_orders),
       counts_muted_conversations: settings.counts_muted_conversations,
     }
   }

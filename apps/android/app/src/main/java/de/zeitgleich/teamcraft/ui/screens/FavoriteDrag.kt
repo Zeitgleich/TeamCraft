@@ -20,7 +20,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import de.zeitgleich.teamcraft.ui.ChannelOrders
 import de.zeitgleich.teamcraft.ui.FavoriteOrder
+import uniffi.teamcraft_ffi.AppChannelRow
 import kotlin.math.abs
 
 /**
@@ -125,6 +127,27 @@ internal fun rememberFavoriteReorder(id: String, shown: List<String>): FavoriteR
       val moved = FavoriteOrder.moved(latest[0], id, up) ?: return@FavoriteReorder false
       latest[0] = moved
       FavoriteOrder.of(context).set(moved)
+      true
+    }
+  }
+}
+
+/**
+ * The reorder of channel [id] among [shown] (its space's section, #2720) while the space is in its
+ * own order: the same drag and steps as a favorite, written to the space's order by the core.
+ * [rows] are all the space's channels ([de.zeitgleich.teamcraft.ui.channelRows]), read per step.
+ */
+@Composable
+internal fun rememberChannelReorder(spaceId: String, id: String, shown: List<String>, rows: () -> List<AppChannelRow>): FavoriteReorder {
+  val context = LocalContext.current
+  val state = remember(id) { FavoriteDragState() }
+  val latest = remember(shown) { arrayOf(shown) }
+  val currentRows by rememberUpdatedState(rows)
+  return remember(spaceId, id, shown) {
+    FavoriteReorder(state) { up ->
+      val section = latest[0]
+      if (!ChannelOrders.of(context).move(spaceId, currentRows(), section, id, up)) return@FavoriteReorder false
+      latest[0] = FavoriteOrder.moved(section, id, up) ?: section
       true
     }
   }

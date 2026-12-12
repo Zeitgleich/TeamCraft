@@ -19,6 +19,26 @@ class EntryMenuTest {
   }
 
   @Test
+  fun sortingAndMovingAChannelAreOfferedWhereTheyApply() {
+    val channel = item(ConversationKind.PUBLIC)
+    val plain = conversationMenu(channel, LeaveChoice.ALLOWED, hasLink = false).map { it.action }
+    assertFalse(EntryAction.SortChannels in plain)
+    val sortable = conversationMenu(channel, LeaveChoice.ALLOWED, hasLink = false, canSortChannels = true).map { it.action }
+    assertTrue(EntryAction.SortChannels in sortable)
+    assertFalse(EntryAction.MoveChannelUp in sortable)
+    // In the own order, the moves stop at the ends.
+    val first = conversationMenu(channel, LeaveChoice.ALLOWED, hasLink = false, canSortChannels = true, channelsShown = listOf(channel.id, "other"))
+      .map { it.action }
+    assertFalse(EntryAction.MoveChannelUp in first)
+    assertTrue(EntryAction.MoveChannelDown in first)
+    val last = conversationMenu(channel, LeaveChoice.ALLOWED, hasLink = false, canSortChannels = true, channelsShown = listOf("other", channel.id))
+      .map { it.action }
+    assertTrue(EntryAction.MoveChannelUp in last)
+    assertFalse(EntryAction.MoveChannelDown in last)
+    assertTrue(EntryAction.SortChannels in spaceMenu(false, LeaveChoice.ALLOWED, canSortChannels = true).map { it.action })
+  }
+
+  @Test
   fun aChannelMemberCanLeave() {
     val menu = conversationMenu(item(ConversationKind.PUBLIC), LeaveChoice.ALLOWED, hasLink = true)
     assertEquals(
