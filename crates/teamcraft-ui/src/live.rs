@@ -30,7 +30,7 @@ use crate::auth::{ApiMethod, Authenticator};
 use crate::clock::{end_of_local_day, end_of_local_week};
 use crate::feedback::{ActionTicket, FailureKind, report_failure};
 use crate::model::{
-  ConversationId, CustomStatus, Message, MessageId, PresenceStatus, StatusExpiry,
+  ConversationId, CustomStatus, Message, MessageId, PresenceStatus, StatusExpiry, ThreadRowCounts,
   ThreadSummary as ThreadView, TimestampMs, UserId,
 };
 use crate::rest::RestClient;
@@ -615,22 +615,15 @@ fn follow_up(maybe_last: Option<LiveMarks>, marks: LiveMarks) -> LiveFollowUp {
 /// A thread inbox row from the server's counters and the decrypted thread (root first). `None`
 /// while the thread has not been read from the core yet.
 pub fn thread_summary(entry: &ThreadWire, messages: &[Message]) -> Option<ThreadView> {
-  let (root, replies) = messages.split_first()?;
-  let mut participant_ids = vec![root.author];
-  for reply in replies {
-    if !participant_ids.contains(&reply.author) {
-      participant_ids.push(reply.author);
-    }
-  }
-  Some(ThreadView {
-    conversation: entry.conversation_id,
-    root: root.clone(),
-    reply_count: entry.reply_count,
-    unread_replies: entry.unread_count,
-    last_reply_at: replies.last().map_or(root.sent_at, |reply| reply.sent_at),
-    participant_ids,
-    has_mention: entry.mention_count > 0,
-  })
+  ThreadView::from_thread(
+    entry.conversation_id,
+    ThreadRowCounts {
+      reply_count: entry.reply_count,
+      unread_count: entry.unread_count,
+      mention_count: entry.mention_count,
+    },
+    messages,
+  )
 }
 
 pub fn presence_status(state: &PresenceState) -> PresenceStatus {

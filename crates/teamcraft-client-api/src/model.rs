@@ -1211,6 +1211,42 @@ pub struct ThreadSummary {
   pub has_mention: bool,
 }
 
+impl ThreadSummary {
+  /// An inbox row from the counts to show and the decrypted thread (root first): the one place
+  /// that builds it, for the desktop and web list and for the phones' core (#2647). `None` while
+  /// the root is not on this device.
+  pub fn from_thread(
+    conversation: ConversationId,
+    counts: ThreadRowCounts,
+    messages: &[Message],
+  ) -> Option<Self> {
+    let (root, replies) = messages.split_first()?;
+    let mut participant_ids = vec![root.author];
+    for reply in replies {
+      if !participant_ids.contains(&reply.author) {
+        participant_ids.push(reply.author);
+      }
+    }
+    Some(Self {
+      conversation,
+      root: root.clone(),
+      reply_count: counts.reply_count,
+      unread_replies: counts.unread_count,
+      last_reply_at: replies.last().map_or(root.sent_at, |reply| reply.sent_at),
+      participant_ids,
+      has_mention: counts.mention_count > 0,
+    })
+  }
+}
+
+/// The counts a thread row shows ([`ThreadSummary::from_thread`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThreadRowCounts {
+  pub reply_count: u32,
+  pub unread_count: u32,
+  pub mention_count: u32,
+}
+
 /// An edit of a channel's notes that mentioned the user (issue #2361): what the desktop and web
 /// apps notify of, opening the page.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

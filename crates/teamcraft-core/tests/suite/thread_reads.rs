@@ -38,6 +38,27 @@ async fn a_thread_update_carries_the_counts_and_nothing_is_read_again() {
   assert_eq!(scene.alice_ui.live_snapshot().unwrap().threads[0].unread_count, 2);
 }
 
+/// #2647: the phones' list is the core's `followed_threads()`: the kept counts with the thread's
+/// messages, and a read here clears the count.
+#[tokio::test]
+async fn the_followed_threads_list_has_the_counts_and_the_thread() {
+  let mut scene = Scene::new().await;
+  scene.bob_replies("first").await;
+  scene.bob_replies("second").await;
+
+  let rows = scene.alice_ui.followed_threads();
+  assert_eq!(rows.len(), 1);
+  assert_eq!(rows[0].conversation, scene.channel);
+  assert_eq!((rows[0].reply_count, rows[0].unread_replies), (2, 2));
+  assert!(!rows[0].participant_ids.is_empty());
+
+  scene.alice_ui.mark_thread_read(scene.channel, scene.thread);
+  for command in scene.alice_ui.drain_commands() {
+    scene.alice.client.run_ui_command(command).await.unwrap();
+  }
+  assert_eq!(scene.alice_ui.followed_threads()[0].unread_replies, 0);
+}
+
 #[tokio::test]
 async fn reading_a_thread_clears_it_at_once_and_the_server_confirms() {
   let mut scene = Scene::new().await;
