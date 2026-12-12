@@ -68,6 +68,8 @@ struct ConversationListView: View {
   @AppStorage(ChatListGrouping.key) private var groupingRaw = ChatListGrouping.mixed.rawValue
   @AppStorage(FavoritesSort.key) private var favoritesSortRaw = FavoritesSort.alphabetical.rawValue
   @AppStorage(FavoriteOrder.key) private var favoriteOrderRaw = ""
+  /// How each space's channels are sorted (#2720), the text the core's `channel_order` functions read.
+  @AppStorage(ChannelOrdersSetting.key) private var channelOrdersRaw = ""
   /// Active while the user drags the favorites into their order (#2057): the list's own edit mode,
   /// which gives the rows that can move their handles.
   @State private var editMode: EditMode = .inactive
@@ -601,9 +603,15 @@ struct ConversationListView: View {
           isEnabled: section.title == .favorites && !isCollapsed,
           moveUp: { moveFavorite(conversation.id, among: shownRows, up: true) },
           moveDown: { moveFavorite(conversation.id, among: shownRows, up: false) }))
+      .modifier(
+        FavoriteMoveActions(
+          isEnabled: isCustomOrder(section) && !isCollapsed,
+          moveUp: { moveChannel(conversation.id, among: shownRows, up: true) },
+          moveDown: { moveChannel(conversation.id, among: shownRows, up: false) }))
     }
-    // Only the Favorites section moves (#2057); the other rows are not part of this ForEach, so they get no handle.
-    .onMove(perform: section.title == .favorites && !isCollapsed ? { from, to in moveFavorites(shownRows, from: from, to: to) } : nil)
+    // The Favorites section moves (#2057), and a space's channels in its own order (#2720); the
+    // other rows are not part of this ForEach, so they get no handle.
+    .onMove(perform: moveAction(for: section, rows: shownRows, isCollapsed: isCollapsed))
     if isRecent && !isCollapsed && section.conversations.count > recentActivityHomeRowCount {
       let label: LocalizedStringKey =
         isShowingAllRecent ? "recent_activity_fewer" : "recent_activity_all \(section.conversations.count)"
@@ -641,6 +649,7 @@ struct ConversationListView: View {
       Button("notify_filters_title", systemImage: "bell.badge") { maybeFilters = ConversationFiltersTarget(id: conversation.id) }
       favoriteButton(for: conversation)
       moveFavoriteButtons(for: conversation)
+      channelSortButtons(for: conversation)
       copyLinkButton(for: conversation)
       leaveButton(for: conversation)
       deleteButton(for: conversation)
@@ -700,12 +709,12 @@ struct ConversationListView: View {
         return head
           + spaceHomeSections(
             conversations, spaceId: space.id, lastActivity: lastActivity, listsArchived: !canBrowseChannels,
-            favoritesSort: favoritesSort, favoriteOrder: favoriteOrder)
+            favoritesSort: favoritesSort, favoriteOrder: favoriteOrder, channelOrders: channelOrdersRaw)
       }
       return head
         + homeSections(
           conversations, lastActivity: lastActivity, listsArchived: !canBrowseChannels, favoritesSort: favoritesSort,
-          favoriteOrder: favoriteOrder)
+          favoriteOrder: favoriteOrder, channelOrders: channelOrdersRaw)
     case .meetings, .calendar:
       return []
     case .activity:
@@ -1040,6 +1049,9 @@ struct ConversationListView: View {
     } label: {
       Label("entry_mute_space", systemImage: "bell.slash")
     }
+    if !isList {
+      channelSortMenu(spaceId: spaceId)
+    }
     if menu?.hasUnread ?? hasUnread {
       Button("entry_mark_all_read", systemImage: "envelope.open") {
         Task { maybeActionFailure = await model.markSpaceRead(spaceId) }
@@ -1162,10 +1174,118 @@ struct ConversationListView: View {
     withAnimation(Motion.base(reduceMotion)) { favoriteOrderRaw = FavoriteOrder.raw(next) }
   }
 
-  /// The "Reorder" / "Done" button of the Favorites header; one place to move needs two favorites.
+  /// What dragging rows of `section` does: favorites (#2057), or a space's channels in its own order (#2720).
+  private func moveAction(
+    for section: ConversationSection, rows: [ConversationItem], isCollapsed: Bool
+  ) -> ((IndexSet, Int) -> Void)? {
+    guard !isCollapsed else { return nil }
+    if section.title == .favorites { return { from, to in moveFavorites(rows, from: from, to: to) } }
+    if isCustomOrder(section) { return { from, to in moveChannels(rows, from: from, to: to) } }
+    return nil
+  }
+
+  /// Whether `section` is a space's channels in the person's own order.
+  private func isCustomOrder(_ section: ConversationSection) -> Bool {
+    guard !isList, section.isSpace || isSpaceChannels(section), let spaceId = section.spaceId else { return false }
+    return spaceChannelSort(channelOrders: channelOrdersRaw, spaceId: spaceId) == .custom
+  }
+
+  private func isSpaceChannels(_ section: ConversationSection) -> Bool {
+    if case .spaceChannels = section.title { return true }
+    return false
+  }
+
+  /// "Sort channels" of a space (#2720): one choice, applied at once.
+  private func channelSortMenu(spaceId: String) -> some View {
+    let current = spaceChannelSort(channelOrders: channelOrdersRaw, spaceId: spaceId)
+    return Menu {
+      ForEach(spaceChannelSortChoices(), id: \.self) { sort in
+        Button {
+          let rows = spaceChannelRows(conversations, spaceId: spaceId, lastActivity: previews.mapValues(\.sentDate))
+          withAnimation(Motion.base(reduceMotion)) {
+            channelOrdersRaw = chooseSpaceChannelSort(
+              channelOrders: channelOrdersRaw, spaceId: spaceId, sort: sort, channels: rows)
+          }
+        } label: {
+          if sort == current {
+            Label(ChannelSortLabel.key(sort), systemImage: "checkmark")
+          } else {
+            Text(ChannelSortLabel.key(sort))
+          }
+        }
+      }
+    } label: {
+      Label("channel_sort", systemImage: "arrow.up.arrow.down")
+    }
+  }
+
+  /// A channel's menu: its space's sort, and "Move up/down" while the space is in its own order.
+  @ViewBuilder
+  private func channelSortButtons(for conversation: ConversationItem) -> some View {
+    if !isList, !conversation.isDirect, let spaceId = conversation.maybeSpaceId {
+      channelSortMenu(spaceId: spaceId)
+      if spaceChannelSort(channelOrders: channelOrdersRaw, spaceId: spaceId) == .custom {
+        let shown = shownChannels(of: spaceId)
+        if spaceChannelNeighbour(section: shown, channelId: conversation.id, isUp: true) != nil {
+          Button("channel_move_up", systemImage: "arrow.up") { stepChannel(conversation.id, in: spaceId, among: shown, up: true) }
+        }
+        if spaceChannelNeighbour(section: shown, channelId: conversation.id, isUp: false) != nil {
+          Button("channel_move_down", systemImage: "arrow.down") {
+            stepChannel(conversation.id, in: spaceId, among: shown, up: false)
+          }
+        }
+      }
+    }
+  }
+
+  /// The space's channels as its section shows them (favorites are in their own section).
+  private func shownChannels(of spaceId: String) -> [String] {
+    let lastActivity = previews.mapValues(\.sentDate)
+    let listed = conversations
+      .filter { !$0.isDirect && !$0.isArchived && !$0.isFavorite && $0.maybeSpaceId == spaceId }
+      .sorted { $0.listName.localizedCaseInsensitiveCompare($1.listName) == .orderedAscending }
+    return spaceOrder(listed, channelOrders: channelOrdersRaw, lastActivity: lastActivity).map(\.id)
+  }
+
+  /// One place up or down; false at an end or outside the own order.
+  @discardableResult
+  private func stepChannel(_ id: String, in spaceId: String, among shown: [String], up: Bool) -> Bool {
+    let rows = spaceChannelRows(conversations, spaceId: spaceId, lastActivity: previews.mapValues(\.sentDate))
+    guard
+      let next = moveSpaceChannel(
+        channelOrders: channelOrdersRaw, spaceId: spaceId, channels: rows, section: shown, channelId: id, isUp: up)
+    else { return false }
+    withAnimation(Motion.base(reduceMotion)) { channelOrdersRaw = next }
+    return true
+  }
+
+  private func moveChannel(_ id: String, among rows: [ConversationItem], up: Bool) {
+    guard let spaceId = rows.first?.maybeSpaceId else { return }
+    stepChannel(id, in: spaceId, among: rows.map(\.id), up: up)
+  }
+
+  /// A drag of one channel from `source` to `destination` (the offsets `onMove` reports), as steps of one
+  /// place, which is what the core's order takes.
+  private func moveChannels(_ rows: [ConversationItem], from source: IndexSet, to destination: Int) {
+    guard let from = source.first, let spaceId = rows.first?.maybeSpaceId else { return }
+    let id = rows[from].id
+    // `onMove`'s destination counts the row itself when it moves down.
+    let to = destination > from ? destination - 1 : destination
+    var shown = rows.map(\.id)
+    var at = from
+    while at != to {
+      let up = to < at
+      guard stepChannel(id, in: spaceId, among: shown, up: up) else { return }
+      shown = movedFavorites(shown, from: IndexSet(integer: at), to: up ? at - 1 : at + 2)
+      at += up ? -1 : 1
+    }
+  }
+
+  /// The "Reorder" / "Done" button of the Favorites header, and of a space's channels in their own
+  /// order; one place to move needs two rows.
   @ViewBuilder
   private func reorderButton(_ section: ConversationSection) -> some View {
-    if section.title == .favorites && section.conversations.count > 1 {
+    if (section.title == .favorites || isCustomOrder(section)) && section.conversations.count > 1 {
       Button(editMode.isEditing ? "done" : "favorites_reorder") {
         withAnimation(Motion.base(reduceMotion)) { editMode = editMode.isEditing ? .inactive : .active }
       }

@@ -6535,7 +6535,7 @@ restored together with them on a new device.
   key.
   - *Mobile:* the apps sync the list layout and grouping, animated images, sharing typing, the
     mention rules (first name, `@channel`, keywords, the `@channel` confirmation), call status
-    sounds, the colour theme and the font. The send key, language, wallpaper colours, notification content, media downloads and
+    sounds, the colour theme, the font and how each space's channels are sorted. The send key, language, wallpaper colours, notification content, media downloads and
     devices stay on the phone. The app hands its values to the core (`sync_settings`) at start,
     when `settings_mark` moved after a store change, and 1.5 s after the user changed one, and
     stores an opaque state (owner and per-setting bases) next to its settings. A phone holds one

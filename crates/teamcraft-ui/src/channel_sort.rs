@@ -7,7 +7,7 @@
 
 use leptos::prelude::*;
 use teamcraft_client_api::channel_order::{
-  ChannelSort, MoveStep, SpaceChannelOrder, custom_from, neighbour, order_of, place_channel,
+  ChannelSort, MoveStep, SpaceChannelOrder, choose_sort, is_custom, move_onto, neighbour, order_of,
 };
 
 use crate::channel_access::is_guest;
@@ -26,33 +26,20 @@ impl AppState {
 
   /// Whether the channels of `space` are in the person's own order. Tracks the preferences.
   pub fn has_custom_order(&self, space: SpaceId) -> bool {
-    self.settings.prefs.with(|prefs| {
-      prefs
-        .sidebar
-        .channel_orders
-        .get(&space)
-        .is_some_and(|order| order.sort.effective() == ChannelSort::Custom)
-    })
+    self
+      .settings
+      .prefs
+      .with(|prefs| is_custom(&prefs.sidebar.channel_orders, space))
   }
 
-  /// Sorts the channels of `space` by `sort`. The first time the person picks their own order it
-  /// starts as the list is shown now, so nothing jumps; a later pick brings back the order they
-  /// left. A space back at the default leaves no entry behind.
+  /// Sorts the channels of `space` by `sort` ([`choose_sort`]: the first own order starts as the
+  /// list is shown now).
   pub fn set_channel_sort(&self, space: SpaceId, sort: ChannelSort) {
-    let current = untrack(|| self.channel_order(space));
-    let maybe_seed = (sort == ChannelSort::Custom && current.custom.is_empty())
-      .then(|| custom_from(&self.channel_sequence(space)));
-    self.settings.prefs.update(|prefs| {
-      let orders = &mut prefs.sidebar.channel_orders;
-      let entry = orders.entry(space).or_default();
-      entry.sort = sort;
-      if let Some(seed) = maybe_seed {
-        entry.custom = seed;
-      }
-      if *entry == SpaceChannelOrder::default() {
-        orders.remove(&space);
-      }
-    });
+    let shown = self.channel_sequence(space);
+    self
+      .settings
+      .prefs
+      .update(|prefs| choose_sort(&mut prefs.sidebar.channel_orders, space, sort, &shown));
   }
 
   /// Puts `moved` where `target` is (a drop), while the space has the person's own order.
@@ -61,10 +48,17 @@ impl AppState {
       return;
     }
     let full = self.channel_sequence(space);
-    if let Some(order) = place_channel(&full, moved, target) {
-      self.settings.prefs.update(|prefs| {
-        prefs.sidebar.channel_orders.entry(space).or_default().custom = order;
-      });
+    let mut orders = untrack(|| {
+      self
+        .settings
+        .prefs
+        .with(|prefs| prefs.sidebar.channel_orders.clone())
+    });
+    if move_onto(&mut orders, space, &full, moved, target) {
+      self
+        .settings
+        .prefs
+        .update(|prefs| prefs.sidebar.channel_orders = orders);
     }
   }
 

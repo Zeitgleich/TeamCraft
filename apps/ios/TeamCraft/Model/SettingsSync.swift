@@ -203,6 +203,7 @@ final class AppSettingsStores: SettingsSyncStores {
       colorTheme: ColorThemeSetting.stored(in: defaults),
       font: defaults.string(forKey: Self.fontKey) ?? Self.defaultFont,
       favoriteOrder: FavoriteOrder.ids(defaults.string(forKey: FavoriteOrder.key) ?? ""),
+      channelOrders: defaults.string(forKey: ChannelOrdersSetting.key) ?? "",
       countsMutedConversations: defaults.bool(forKey: Self.countsMutedKey)
     )
   }
@@ -241,6 +242,9 @@ final class AppSettingsStores: SettingsSyncStores {
     }
     if settings.favoriteOrder != before.favoriteOrder {
       defaults.set(FavoriteOrder.raw(settings.favoriteOrder), forKey: FavoriteOrder.key)
+    }
+    if settings.channelOrders != before.channelOrders {
+      defaults.set(settings.channelOrders, forKey: ChannelOrdersSetting.key)
     }
     if settings.countsMutedConversations != before.countsMutedConversations {
       defaults.set(settings.countsMutedConversations, forKey: Self.countsMutedKey)

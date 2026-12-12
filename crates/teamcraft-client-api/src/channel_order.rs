@@ -166,6 +166,68 @@ pub fn neighbour(
   }
 }
 
+/// Sorts `space`'s channels by `sort`. `shown` is every channel of the space as the list shows it
+/// now: the first time the person picks their own order it starts from there, so nothing jumps; a
+/// later pick brings back the order they left. A space back at the default leaves no entry.
+pub fn choose_sort(orders: &mut ChannelOrders, space: SpaceId, sort: ChannelSort, shown: &[ConversationId]) {
+  let entry = orders.entry(space).or_default();
+  if sort == ChannelSort::Custom && entry.custom.is_empty() {
+    entry.custom = custom_from(shown);
+  }
+  entry.sort = sort;
+  if *entry == SpaceChannelOrder::default() {
+    orders.remove(&space);
+  }
+}
+
+/// Moves `moved` to `target`'s place in `space`'s own order; `full` is every channel of the space
+/// in its current order ([`place_channel`]). Whether it moved: only while the own order is chosen.
+pub fn move_onto(
+  orders: &mut ChannelOrders,
+  space: SpaceId,
+  full: &[ConversationId],
+  moved: ConversationId,
+  target: ConversationId,
+) -> bool {
+  let Some(entry) = orders.get_mut(&space) else {
+    return false;
+  };
+  if entry.sort.effective() != ChannelSort::Custom {
+    return false;
+  }
+  match place_channel(full, moved, target) {
+    Some(order) => {
+      entry.custom = order;
+      true
+    },
+    None => false,
+  }
+}
+
+/// Whether `space`'s channels are in the person's own order.
+pub fn is_custom(orders: &ChannelOrders, space: SpaceId) -> bool {
+  orders
+    .get(&space)
+    .is_some_and(|order| order.sort.effective() == ChannelSort::Custom)
+}
+
+/// Reads the stored setting (the phones keep it as this text); anything unreadable is no choice.
+pub fn decode_orders(text: &str) -> ChannelOrders {
+  if text.is_empty() {
+    return ChannelOrders::new();
+  }
+  serde_json::from_str(text).unwrap_or_default()
+}
+
+/// The setting as text for the phones to store; empty when no space has a choice.
+pub fn encode_orders(orders: &ChannelOrders) -> String {
+  if orders.is_empty() {
+    return String::new();
+  }
+  // Invariant: a map of IDs, names and lists always serializes.
+  serde_json::to_string(orders).unwrap_or_default()
+}
+
 /// What a channel is sorted by when sorted by name: case-insensitive.
 fn name_key(name: &str) -> String {
   name.to_lowercase()
@@ -329,6 +391,75 @@ mod tests {
     }
   }
 
+  mod choosing {
+    use super::*;
+
+    #[test]
+    fn the_first_own_order_starts_as_shown_and_a_later_one_comes_back() {
+      let mut orders = ChannelOrders::new();
+      let shown = [conversation(2), conversation(1)];
+      choose_sort(&mut orders, space(1), ChannelSort::Custom, &shown);
+      assert_eq!(orders[&space(1)].custom, shown);
+      choose_sort(&mut orders, space(1), ChannelSort::NameAscending, &[]);
+      choose_sort(&mut orders, space(1), ChannelSort::Custom, &[conversation(9)]);
+      assert_eq!(
+        orders[&space(1)].custom,
+        shown,
+        "the own order is kept, not seeded again"
+      );
+    }
+
+    #[test]
+    fn the_default_without_an_own_order_leaves_no_entry() {
+      let mut orders = ChannelOrders::new();
+      choose_sort(&mut orders, space(1), ChannelSort::Recent, &[]);
+      assert!(orders.contains_key(&space(1)));
+      choose_sort(&mut orders, space(1), ChannelSort::Default, &[]);
+      assert!(orders.is_empty());
+    }
+
+    #[test]
+    fn moves_only_in_the_own_order() {
+      let mut orders = ChannelOrders::new();
+      let full = [conversation(1), conversation(2)];
+      assert!(!move_onto(
+        &mut orders,
+        space(1),
+        &full,
+        conversation(2),
+        conversation(1)
+      ));
+      choose_sort(&mut orders, space(1), ChannelSort::NameAscending, &full);
+      assert!(!move_onto(
+        &mut orders,
+        space(1),
+        &full,
+        conversation(2),
+        conversation(1)
+      ));
+      choose_sort(&mut orders, space(1), ChannelSort::Custom, &full);
+      assert!(is_custom(&orders, space(1)));
+      assert!(move_onto(
+        &mut orders,
+        space(1),
+        &full,
+        conversation(2),
+        conversation(1)
+      ));
+      assert_eq!(orders[&space(1)].custom, [conversation(2), conversation(1)]);
+    }
+
+    #[test]
+    fn stored_text_round_trips_and_bad_text_is_no_choice() {
+      let mut orders = ChannelOrders::new();
+      assert_eq!(encode_orders(&orders), "");
+      choose_sort(&mut orders, space(3), ChannelSort::NameDescending, &[]);
+      assert_eq!(decode_orders(&encode_orders(&orders)), orders);
+      assert!(decode_orders("not json").is_empty());
+      assert!(decode_orders("").is_empty());
+    }
+  }
+
   mod wire {
     use super::*;
 
@@ -387,6 +518,10 @@ mod tests {
 
   fn names(items: &[(ConversationId, &'static str)]) -> Vec<&'static str> {
     items.iter().map(|item| item.1).collect()
+  }
+
+  fn space(raw: i64) -> SpaceId {
+    SpaceId::from_snowflake(Snowflake::new(raw).unwrap())
   }
 
   fn conversation(raw: i64) -> ConversationId {

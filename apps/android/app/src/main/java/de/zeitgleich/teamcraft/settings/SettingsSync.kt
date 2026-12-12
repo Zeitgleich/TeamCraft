@@ -16,6 +16,7 @@ import de.zeitgleich.teamcraft.notifications.BadgePrefs
 import de.zeitgleich.teamcraft.notifications.MentionPrefs
 import de.zeitgleich.teamcraft.ui.AnimatedImagesMode
 import de.zeitgleich.teamcraft.ui.ComposerPrefs
+import de.zeitgleich.teamcraft.ui.ChannelOrders
 import de.zeitgleich.teamcraft.ui.FavoriteOrder
 import de.zeitgleich.teamcraft.ui.MediaPrefs
 import de.zeitgleich.teamcraft.ui.theme.AppearancePrefs
@@ -115,6 +116,7 @@ class SettingsSync(
       colorTheme = appearance.colorThemeValue.value,
       font = appearance.fontValue.value,
       favoriteOrder = FavoriteOrder.of(appContext).order.value,
+      channelOrders = ChannelOrders.of(appContext).text.value,
       countsMutedConversations = BadgePrefs.prefs(appContext).countsMutedConversations.value,
     )
   }
@@ -171,6 +173,7 @@ class SettingsSync(
     if (settings.colorTheme != before.colorTheme) appearance.setColorTheme(settings.colorTheme)
     if (settings.font != before.font) appearance.setFont(settings.font)
     if (settings.favoriteOrder != before.favoriteOrder) FavoriteOrder.of(appContext).set(settings.favoriteOrder)
+    if (settings.channelOrders != before.channelOrders) ChannelOrders.of(appContext).set(settings.channelOrders)
     if (settings.countsMutedConversations != before.countsMutedConversations) {
       BadgePrefs.prefs(appContext).setCountsMutedConversations(settings.countsMutedConversations)
     }

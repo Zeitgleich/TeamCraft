@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 
 /// A sidebar section, as the desktop shows them.
 enum SectionTitle: Hashable {
@@ -274,11 +275,11 @@ func movedFavorites(_ ids: [String], from source: IndexSet, to destination: Int)
   return next
 }
 
-/// Channels of the spaces: favorite channels first, then each space (spaces and channels by name).
-/// Same grouping as the Android app.
+/// Channels of the spaces: favorite channels first, then each space (spaces by name, channels by
+/// name or in the order chosen for the space, `channelOrders`, #2720). Same grouping as Android.
 func channelSections(
   _ conversations: [ConversationItem], listsArchived: Bool = false, favoritesSort: FavoritesSort = .alphabetical,
-  lastActivity: [String: Date] = [:]
+  lastActivity: [String: Date] = [:], channelOrders: String = ""
 ) -> [ConversationSection] {
   // Archived channels leave the lists; Browse finds them (issue #212).
   let channels = conversations.filter { !$0.isDirect && !$0.isArchived }
@@ -296,7 +297,10 @@ func channelSections(
   if !favorites.isEmpty { sections.append(ConversationSection(title: .favorites, conversations: favorites)) }
   for space in orderedSpaces {
     let title: SectionTitle = space.map(SectionTitle.space) ?? .channels
-    sections.append(ConversationSection(title: title, conversations: (spaces[space] ?? []).sorted(by: byName)))
+    let byNameOrder = (spaces[space] ?? []).sorted(by: byName)
+    sections.append(
+      ConversationSection(
+        title: title, conversations: spaceOrder(byNameOrder, channelOrders: channelOrders, lastActivity: lastActivity)))
   }
   let archived = conversations.filter { !$0.isDirect && $0.isArchived }
   if listsArchived && !archived.isEmpty {
@@ -305,12 +309,45 @@ func channelSections(
   return sections
 }
 
+/// `byName` (one space's channels by name) in the order chosen for their space (#2720): one sort in
+/// the core. Without any choice, nothing to do.
+func spaceOrder(
+  _ byName: [ConversationItem], channelOrders: String, lastActivity: [String: Date]
+) -> [ConversationItem] {
+  guard !channelOrders.isEmpty, let spaceId = byName.first?.maybeSpaceId else { return byName }
+  let byId = Dictionary(byName.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+  let ids = sortSpaceChannels(
+    channelOrders: channelOrders, spaceId: spaceId, channels: channelRows(byName, lastActivity: lastActivity))
+  return ids.compactMap { byId[$0] }
+}
+
+/// Channels as the core's sort and moves take them, in the order given.
+func channelRows(_ channels: [ConversationItem], lastActivity: [String: Date]) -> [AppChannelRow] {
+  channels.map { channel in
+    AppChannelRow(
+      id: channel.id, name: channel.name,
+      maybeLastActivityMs: lastActivity[channel.id].map { Int64($0.timeIntervalSince1970 * 1000) })
+  }
+}
+
+/// Every listed channel of `spaceId`, favorites too, by name: what the core sorts and moves
+/// against, so channels shown in another section keep their place.
+func spaceChannelRows(
+  _ conversations: [ConversationItem], spaceId: String, lastActivity: [String: Date]
+) -> [AppChannelRow] {
+  var seen = Set<String>()
+  let channels = conversations
+    .filter { !$0.isDirect && !$0.isArchived && $0.maybeSpaceId == spaceId && seen.insert($0.id).inserted }
+    .sorted(by: byName)
+  return channelRows(channels, lastActivity: lastActivity)
+}
+
 /// Home of the spaces layout (#1488): the DMs with something new (not favorites, the most recent
 /// first), then the favorites (DMs and channels, by name or the newest first, as chosen), then each space with its channels, as
 /// `channelSections` has them. Read DMs are on the DMs tab. Empty sections are left out.
 func homeSections(
   _ conversations: [ConversationItem], lastActivity: [String: Date] = [:], listsArchived: Bool = false,
-  favoritesSort: FavoritesSort = .alphabetical, favoriteOrder: [String] = []
+  favoritesSort: FavoritesSort = .alphabetical, favoriteOrder: [String] = [], channelOrders: String = ""
 ) -> [ConversationSection] {
   var seen = Set<String>()
   let unique = conversations.filter { seen.insert($0.id).inserted }
@@ -327,7 +364,9 @@ func homeSections(
   var sections: [ConversationSection] = []
   if !unreadDirect.isEmpty { sections.append(ConversationSection(title: .unreadDirect, conversations: unreadDirect)) }
   if !favorites.isEmpty { sections.append(ConversationSection(title: .favorites, conversations: favorites)) }
-  sections += channelSections(unique, listsArchived: listsArchived).filter { $0.title != .favorites }
+  sections += channelSections(
+    unique, listsArchived: listsArchived, lastActivity: lastActivity, channelOrders: channelOrders
+  ).filter { $0.title != .favorites }
   return sections
 }
 
@@ -481,14 +520,14 @@ func hasNewElsewhere(_ spaces: [HomeSpace], selectedId: String?) -> Bool {
 /// space stay listed. Same as Android.
 func spaceHomeSections(
   _ conversations: [ConversationItem], spaceId: String, lastActivity: [String: Date] = [:], listsArchived: Bool = false,
-  favoritesSort: FavoritesSort = .alphabetical, favoriteOrder: [String] = []
+  favoritesSort: FavoritesSort = .alphabetical, favoriteOrder: [String] = [], channelOrders: String = ""
 ) -> [ConversationSection] {
   let shown = conversations.filter {
     $0.isDirect || $0.isFavorite || $0.maybeSpaceId == nil || $0.maybeSpaceId == spaceId
   }
   let sections = homeSections(
     shown, lastActivity: lastActivity, listsArchived: listsArchived, favoritesSort: favoritesSort,
-    favoriteOrder: favoriteOrder)
+    favoriteOrder: favoriteOrder, channelOrders: channelOrders)
   let channels = sections.filter(\.isSpace).flatMap(\.conversations)
   let head = sections.filter { $0.title == .unreadDirect || $0.title == .favorites }
   let tail = sections.filter { $0.title == .channels || $0.title == .archived }
@@ -534,3 +573,22 @@ func withEmptySpaces(_ sections: [ConversationSection], spaces: [HomeSpace]) -> 
   return head + merged + tail
 }
 
+
+/// Where the order of each space's channels is kept (#2720): the account's `sidebar.channel_orders`,
+/// as the text the core's `channel_order` functions read and return.
+enum ChannelOrdersSetting {
+  static let key = "channel_orders"
+}
+
+/// The menu's words for a space's channel sort.
+enum ChannelSortLabel {
+  static func key(_ sort: AppChannelSort) -> LocalizedStringKey {
+    switch sort {
+    case .standard: return "channel_sort_default"
+    case .recent: return "channel_sort_recent"
+    case .nameAscending: return "channel_sort_name_ascending"
+    case .nameDescending: return "channel_sort_name_descending"
+    case .custom: return "channel_sort_custom"
+    }
+  }
+}
