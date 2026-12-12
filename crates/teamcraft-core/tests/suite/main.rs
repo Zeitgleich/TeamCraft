@@ -26,6 +26,7 @@ mod call_lines;
 mod calls;
 mod canvas;
 mod catch_up;
+mod channel_add_retry;
 mod channel_anchor;
 mod channel_deletion;
 mod channel_roles;

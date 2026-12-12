@@ -61,6 +61,32 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     self.queue_user_addition(conversation, user, history_policy(history), wait, 0)
   }
 
+  /// This device's commit adding `user` failed after the server listed them (issue #2718): queues
+  /// the addition so this device tries again. A failure worth retrying soon (the network, the
+  /// server, commits that kept winning the epoch) is retried on the key package backoff; anything
+  /// else (no device passed the checks) waits like an unverifiable user, woken by the user's next
+  /// device, a full sync's recheck or a device-add request of theirs.
+  pub(crate) fn queue_failed_user_addition(
+    &mut self,
+    conversation: ConversationId,
+    user: UserId,
+    history: HistoryShare,
+    error: &CoreError,
+  ) -> Result<(), CoreError> {
+    if !self.has_group(conversation)? || self.group_users(conversation)?.contains(&user) {
+      return Ok(());
+    }
+    let wait = if is_worth_retrying(error) {
+      UserAddWait::NoKeyPackage
+    } else {
+      UserAddWait::Unverifiable
+    };
+    tracing::warn!(conversation_id = %conversation, %error, ?wait, "adding a user failed; queued to try again");
+    let since_ms = Some(self.now_ms());
+    let change = self.user_addition(conversation, user, history_policy(history), wait, 0, since_ms);
+    self.queue_pending(change)
+  }
+
   /// A DM's setup found `user` without a device: queues their addition for their first device and
   /// returns `true`; `false` (nothing queued) when they have devices, so the setup goes on.
   pub(crate) async fn wait_for_first_device(
@@ -429,6 +455,11 @@ pub fn pending_user_additions(
     }
   }
   Ok(waiting)
+}
+
+/// A failed addition that may well go through on its own a little later.
+fn is_worth_retrying(error: &CoreError) -> bool {
+  error.is_transient() || error.is_retry_later() || matches!(error, CoreError::GaveUp { .. })
 }
 
 fn history_policy(history: HistoryShare) -> HistoryPolicy {

@@ -321,15 +321,13 @@ fn system_line(
   let name = maybe_author.map(|user| user.display_name).unwrap_or_default();
   let event = event.clone();
   let time = format_time(message.sent_at, locale);
-  // Membership changes by somebody else come from the core as workspace events too.
+  // Membership changes by somebody else come from the core as workspace events too: their line
+  // ("X added Y") says it, so the system line ("Y joined") would only repeat it.
   let workspace_text = workspace_text(message);
   view! {
     {workspace_text_line(workspace_text)}
     {move || {
-      state
-        .settings
-        .show_join_leave
-        .get()
+      (state.settings.show_join_leave.get() && workspace_text.get().is_none())
         .then(|| {
           let event = event.clone();
           let name = name.clone();

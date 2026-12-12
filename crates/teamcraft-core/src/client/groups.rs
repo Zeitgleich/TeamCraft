@@ -1335,12 +1335,17 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       // No choice made: the signed default, not the server's word for the channel (A9).
       _ => self.implicit_history_in(conversation, user).await?,
     };
-    let history = self.commit_addition(conversation, user, requested).await?;
+    // A failed commit is queued and tried again (issue #2718): the user is a member already, so
+    // the line saying so goes out either way, and the failure is still reported.
+    let (history, committed) = match self.commit_addition(conversation, user, requested).await {
+      Ok(history) => (history, Ok(())),
+      Err(error) => (requested, Err(error)),
+    };
     let shared = match history {
       HistoryShare::FromJoin => HistoryPolicy::FromJoin,
       _ => HistoryPolicy::Full,
     };
-    self
+    let announced = self
       .announce(
         conversation,
         ConversationEvent::MemberAdded {
@@ -1348,12 +1353,13 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
           history: shared,
         },
       )
-      .await
+      .await;
+    committed.and(announced)
   }
 
   /// This device's own MLS add of `user`, whom the server lists already, with the history the user
-  /// may get of `requested`; a commit that could not happen now is queued. Returns the history
-  /// shared.
+  /// may get of `requested`; a commit that could not happen now, or failed, is queued. Returns the
+  /// history shared.
   pub(crate) async fn commit_addition(
     &mut self,
     conversation: ConversationId,
@@ -1361,6 +1367,30 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     requested: HistoryShare,
   ) -> Result<HistoryShare, CoreError> {
     let _step = crate::timing::step("commit_addition");
+    let committed = self.try_commit_addition(conversation, user, requested).await;
+    match committed {
+      Ok(history) => {
+        self
+          .queue_user_addition_if_missing(conversation, user, history)
+          .await?;
+        Ok(history)
+      },
+      Err(error) => {
+        // The server lists the user already, and only this device decided to add them: without
+        // the queued addition nobody ever would (e2ee.md §4.6, "Asking again for a lost
+        // hand-over"; issue #2718).
+        self.queue_failed_user_addition(conversation, user, requested, &error)?;
+        Err(error)
+      },
+    }
+  }
+
+  async fn try_commit_addition(
+    &mut self,
+    conversation: ConversationId,
+    user: UserId,
+    requested: HistoryShare,
+  ) -> Result<HistoryShare, CoreError> {
     let history = self.effective_history(user, requested).await?;
     self
       .commit_change(
@@ -1370,9 +1400,6 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
           history,
         }),
       )
-      .await?;
-    self
-      .queue_user_addition_if_missing(conversation, user, history)
       .await?;
     Ok(history)
   }
