@@ -805,6 +805,24 @@ mod presence {
     app.stop().await;
   }
 
+  /// Issue #2642: an idle report right after waking is never lost; its presence refresh only waits
+  /// for the throttle interval.
+  #[tokio::test]
+  async fn going_idle_right_after_waking_shows_once_the_throttle_passes() {
+    let app = app!();
+    let s = scene(&app).await;
+    let mut alice = Gateway::connect(&app, &s.alice, &s.alice_device).await;
+    let mut carol = Gateway::connect(&app, &s.carol, &s.carol_device).await;
+    assert_eq!(alice.presence_of(&s.carol_id).await, PresenceState::Online);
+    for activity in [DeviceActivity::Idle, DeviceActivity::Active, DeviceActivity::Idle] {
+      carol.send(&GatewayClientMessage::SetActivity { activity }).await;
+    }
+    assert_eq!(alice.presence_of(&s.carol_id).await, PresenceState::Away);
+    assert_eq!(alice.presence_of(&s.carol_id).await, PresenceState::Online);
+    assert_eq!(alice.presence_of(&s.carol_id).await, PresenceState::Away);
+    app.stop().await;
+  }
+
   #[tokio::test]
   async fn sending_a_message_makes_the_sender_online_unless_they_chose_otherwise() {
     let app = app!();

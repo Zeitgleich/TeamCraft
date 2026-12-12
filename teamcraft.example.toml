@@ -723,6 +723,10 @@ scheduled_wake_min_interval_secs = 300
 # per user per interval; 0 turns them off.
 sync_wake_coalesce_ms = 30000
 sync_wake_min_interval_secs = 300
+# No push goes to a phone while its app is open. When the app reports going to the background within
+# this time after a message, that message is pushed after all (unless read meanwhile): the server
+# learns about the background only a moment later (notifications.md, "Hand-off to push"); 0 turns it off.
+background_hand_off_ms = 5000
 request_timeout_secs = 10
 # Per pool: APNs/FCM share one, Web Push/UnifiedPush (endpoints users chose) another.
 max_concurrent_sends = 32

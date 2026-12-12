@@ -18,7 +18,7 @@ use tracing::{debug, warn};
 use super::crypto::MAX_PUSHED_CIPHERTEXT_BYTES;
 use super::delivery::{self, can_dismiss};
 use super::sender::{PushError, now_millis};
-use super::tracker::{DeliveryEvent, DismissKey, HeldPush, Holding, Ring};
+use super::tracker::{DeliveryEvent, DismissKey, HandOff, HeldPush, Holding, Ring};
 use crate::gateway::ActiveDevices;
 use crate::services::notifications;
 use crate::state::AppState;
@@ -245,7 +245,7 @@ async fn push_to_recipient(
   recipient: PushRecipientRow,
   now: OffsetDateTime,
 ) {
-  let verdict = decide(RecipientState {
+  let recipient_state = RecipientState {
     level_is_all: level(state, &recipient) == NotificationLevel::All,
     level_is_none: is_muted(state, &recipient, now),
     is_quiet: notifications::is_quiet(recipient.maybe_quiet_hours.as_deref(), now),
@@ -265,32 +265,23 @@ async fn push_to_recipient(
     always_pushes: always_pushes(&recipient),
     attention: attention(state, &recipient),
     has_grace: state.settings.get().notifications.mobile_push_delay_secs > 0,
-  });
-  let decision = match verdict {
+  };
+  let decision = match decide(recipient_state) {
     Ok(decision) => decision,
     Err(skip) => {
       debug!(user_id = %recipient.user, ?skip, "no push");
       if skip == Skip::DoNotDisturb {
         record_all(state, &recipient, DeliveryEvent::SuppressedDnd);
       }
+      if recipient_state.attention == Attention::MobileActive {
+        keep_for_hand_off(state, event, &recipient, recipient_state);
+      }
       // Nothing alerts, but the phone fetches it before the user opens the app.
       wake_to_sync(state, &recipient);
       return;
     },
   };
-  let wake_up = PushWakeUp {
-    maybe_thread_id: event.maybe_thread,
-    maybe_sent_at: Some(now_millis()),
-    maybe_meeting: None,
-    maybe_message: event.maybe_pushed.clone(),
-    ..PushWakeUp::for_message(
-      decision.kind,
-      event.conversation,
-      event.message,
-      event.sender,
-      event.is_urgent,
-    )
-  };
+  let wake_up = message_wake_up(event, decision.kind);
   match decision.timing {
     Timing::Now => send_to_offline_devices(state, recipient.user, recipient.devices, &wake_up),
     Timing::AfterGrace => {
@@ -298,6 +289,101 @@ async fn push_to_recipient(
       wake_to_sync(state, &recipient);
       let grace = Duration::from_secs(state.settings.get().notifications.mobile_push_delay_secs);
       hold_for_desktop(state, recipient, wake_up, grace);
+    },
+  }
+}
+
+/// The wake-up for a message.
+fn message_wake_up(event: &NewMessageEvent, kind: PushKind) -> PushWakeUp {
+  PushWakeUp {
+    maybe_thread_id: event.maybe_thread,
+    maybe_sent_at: Some(now_millis()),
+    maybe_meeting: None,
+    maybe_message: event.maybe_pushed.clone(),
+    ..PushWakeUp::for_message(
+      kind,
+      event.conversation,
+      event.message,
+      event.sender,
+      event.is_urgent,
+    )
+  }
+}
+
+/// A push skipped only because a phone of the user had the app in the foreground is kept for
+/// `push.background_hand_off_ms` (notifications.md, "Hand-off to push"): the app may be on its way to
+/// the background, and the server learns that only a moment later. When that phone reports going
+/// idle within the window, [`hand_off_to_push`] sends it after all (#2642).
+fn keep_for_hand_off(
+  state: &AppState,
+  event: &NewMessageEvent,
+  recipient: &PushRecipientRow,
+  recipient_state: RecipientState,
+) {
+  let window = state.settings.get().push.background_hand_off;
+  if window.is_zero() {
+    return;
+  }
+  // What would go out with nobody looking: only messages that push at all are kept.
+  let Ok(decision) = decide(RecipientState {
+    attention: Attention::Away,
+    ..recipient_state
+  }) else {
+    return;
+  };
+  let user = recipient.user;
+  state.push_tracker.keep_for_hand_off(
+    HandOff {
+      recipient: recipient.clone(),
+      wake_up: message_wake_up(event, decision.kind),
+      at: Instant::now(),
+    },
+    window,
+  );
+  // The phone may have gone idle while this was decided: its hand-off ran before this was kept.
+  if attention(state, recipient) != Attention::MobileActive {
+    hand_off_to_push(state, user);
+  }
+}
+
+/// A session of the user went idle: the pushes kept while a phone was in use go out, unless a phone
+/// of the user is still in use (notifications.md, "Hand-off to push"). Those older than
+/// `push.background_hand_off_ms` are dropped: the user saw them in the app.
+pub fn hand_off_to_push(state: &AppState, user: UserId) {
+  let Some(recipient) = state.push_tracker.hand_off_recipient(user) else {
+    return;
+  };
+  if attention(state, &recipient) == Attention::MobileActive {
+    return;
+  }
+  let window = state.settings.get().push.background_hand_off;
+  let handed = state.push_tracker.take_hand_offs(user, Instant::now(), window);
+  if handed.is_empty() {
+    return;
+  }
+  let state = state.clone();
+  tokio::spawn(async move {
+    for push in handed {
+      release_handed_off(&state, push).await;
+    }
+  });
+}
+
+/// Sends a handed-off push as the routing would now: held while the user is at a desktop (dropped
+/// without a grace delay), else to the devices not in use if it is still unread.
+async fn release_handed_off(state: &AppState, push: HandOff) {
+  let HandOff {
+    recipient, wake_up, ..
+  } = push;
+  let grace = Duration::from_secs(state.settings.get().notifications.mobile_push_delay_secs);
+  match attention(state, &recipient) {
+    Attention::MobileActive => {},
+    Attention::DesktopAttentive if grace.is_zero() => {},
+    Attention::DesktopAttentive => hold_for_desktop(state, recipient, wake_up, grace),
+    Attention::Away => {
+      if !is_read_meanwhile(state, &recipient, &wake_up).await {
+        send_to_current_devices(state, &recipient, &wake_up).await;
+      }
     },
   }
 }
@@ -810,33 +896,50 @@ async fn release_held(state: &AppState, push: HeldPush) {
   let HeldPush {
     recipient, wake_up, ..
   } = push;
-  if let Some(message) = wake_up.maybe_message_id {
-    match state
-      .database
-      .has_read_message(recipient.user, wake_up.conversation_id, message)
-      .await
-    {
-      Ok(true) => {
-        debug!(user_id = %recipient.user, "the message was read meanwhile; no push to the phone");
-        record_all(state, &recipient, DeliveryEvent::HeldForDesktop);
-        return;
-      },
-      Ok(false) => {},
-      Err(error) => warn!(%error, "checking the read position failed; pushing anyway"),
-    }
+  if is_read_meanwhile(state, &recipient, &wake_up).await {
+    record_all(state, &recipient, DeliveryEvent::HeldForDesktop);
+    return;
   }
-  // Devices as they are now: one revoked (or re-registered) during the wait gets nothing.
+  send_to_current_devices(state, &recipient, &wake_up).await;
+}
+
+/// Whether the user read the wake-up's message since it was routed; a failed check pushes.
+async fn is_read_meanwhile(state: &AppState, recipient: &PushRecipientRow, wake_up: &PushWakeUp) -> bool {
+  let Some(message) = wake_up.maybe_message_id else {
+    return false;
+  };
+  match state
+    .database
+    .has_read_message(recipient.user, wake_up.conversation_id, message)
+    .await
+  {
+    Ok(is_read) => {
+      if is_read {
+        debug!(user_id = %recipient.user, "the message was read meanwhile; no push to the phone");
+      }
+      is_read
+    },
+    Err(error) => {
+      warn!(%error, "checking the read position failed; pushing anyway");
+      false
+    },
+  }
+}
+
+/// Sends a push that waited to the recipient's devices as they are now: one revoked (or
+/// re-registered) during the wait gets nothing.
+async fn send_to_current_devices(state: &AppState, recipient: &PushRecipientRow, wake_up: &PushWakeUp) {
   let devices = match state.database.list_push_devices(recipient.user).await {
     Ok(current) => current
       .into_iter()
-      .filter(|device| recipient.devices.iter().any(|held| held.device == device.device))
+      .filter(|device| recipient.devices.iter().any(|kept| kept.device == device.device))
       .collect(),
     Err(error) => {
-      warn!(%error, "reading the push devices failed; the held push is dropped");
+      warn!(%error, "reading the push devices failed; the waiting push is dropped");
       return;
     },
   };
-  send_to_offline_devices(state, recipient.user, devices, &wake_up);
+  send_to_offline_devices(state, recipient.user, devices, wake_up);
 }
 
 /// A device with a live connection already got the event over the gateway.

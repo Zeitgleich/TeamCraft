@@ -389,6 +389,28 @@ notification for what arrives over it. In order:
 Calls ring every device of the callee (desktop, web and phones alike) unless the conversation is muted (quiet hours included) or
 DND is on without an override.
 
+### Hand-off to push
+
+A phone tells the server when its app goes to the background (`set_activity` idle). That report
+comes a moment after the user left the app: Android's process lifecycle waits 700 ms, then the report
+crosses the network. A message routed in between finds the phone in use, gets no push and arrives
+over the still-open connection, where the backgrounded app shows nothing (#2642). So:
+
+- **Every activity report counts at once.** The gateway applies each `set_activity` to the routing
+  immediately; only the presence refresh it causes is throttled (one per second per connection), and
+  a throttled one is deferred, never dropped. A phone that goes to the background right after it came
+  to the foreground, or right after the touch report that pressing Home sends, is idle for the
+  routing at once.
+- **Pushes skipped for a phone in use are kept briefly.** A message that would push but for a phone
+  with the app open is kept for `push.background_hand_off_ms` (5 s; bounded per user and in total).
+  When a session of the user goes idle and no phone of theirs is in use any more, the kept pushes go
+  out as the routing would send them now: held while a desktop is attentive, else to the devices not
+  in use, and only if the message is still unread. Older ones are dropped: the user saw them in the
+  app.
+- **Exactly once.** The app never notifies for what it receives live, so a handed-off push is the
+  only notification; a push for a message the device already showed is updated quietly
+  (`push_guard`), as for any repeat.
+
 ## Mobile push delivery
 
 The push design is in e2ee.md §7: the server seals a wake-up for the device, the app opens it and
@@ -458,6 +480,7 @@ remembers per process which devices show what (for withdrawals and rings) and th
 | `push.dismiss_coalesce_ms`                        | 3000        | Withdrawals for one conversation within this time go out as one                 |
 | `push.sync_wake_coalesce_ms`                      | 30000       | New messages within this time make one sync wake-up                             |
 | `push.sync_wake_min_interval_secs`                | 300         | At most one sync wake-up per user within this time; `0`: none                   |
+| `push.background_hand_off_ms`                     | 5000        | A push skipped for an open app goes out if the app leaves within this; `0`: off |
 
 Held pushes sit in one queue per user (at most `max_held_pushes_per_user`), worked off by one task per
 user that the hub wakes only for that user. A held push goes out early when the desktop stops being
