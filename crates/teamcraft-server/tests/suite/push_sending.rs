@@ -30,6 +30,7 @@ use teamcraft_server::push::crypto::{VapidKey, decrypt_web_push, open_wakeup};
 use teamcraft_server::push::{
   PushDispatcher, PushError, PushMessage, PushSender, PushTarget, Urgency, Vapid, WebPushSender,
 };
+use teamcraft_server::state::Settings;
 use teamcraft_server::testing::{TestApp, TestUser};
 use tokio_tungstenite::tungstenite::Message;
 
@@ -1336,7 +1337,31 @@ mod providers {
     unified_endpoint: String,
   }
 
+  /// The admin console's FCM entry once the failed attempt is recorded (the tracker updates after
+  /// the provider's reply, so the request alone doesn't prove it).
+  async fn failing_fcm_entry(app: &TestApp) -> serde_json::Value {
+    for _ in 0..100 {
+      let status = app.get(&admin(), "/admin/instance").await;
+      let entry = status.body["push"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["provider"] == "fcm")
+        .unwrap()
+        .clone();
+      if entry["failure_count"].as_u64().unwrap_or(0) >= 1 {
+        return entry;
+      }
+      tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the failed push never showed up in the admin console");
+  }
+
   async fn start_providers() -> Option<(TestApp, Services)> {
+    start_providers_with(|_| {}).await
+  }
+
+  async fn start_providers_with(configure: impl FnOnce(&mut Settings)) -> Option<(TestApp, Services)> {
     let (apns, apns_url) = push_fakes::apns().await;
     let (fcm, fcm_url) = push_fakes::fcm().await;
     let (unified, unified_endpoint) = push_fakes::unified_push().await;
@@ -1368,6 +1393,7 @@ mod providers {
       |settings| {
         settings.push.allow_private_endpoints = true;
         settings.notifications.mobile_push_delay_secs = 0;
+        configure(settings);
       },
       dispatcher,
     )
@@ -1496,7 +1522,9 @@ mod providers {
 
   #[tokio::test]
   async fn a_failing_push_service_shows_up_in_the_admin_console() {
-    let Some((app, services)) = start_providers().await else {
+    // No retries: a retry attempt that fails counts too, and would race the assertion below.
+    let Some((app, services)) = start_providers_with(|settings| settings.push.retry.max_retries = 0).await
+    else {
       return;
     };
     let (alice, carol) = (owner(), member("carol"));
@@ -1510,16 +1538,7 @@ mod providers {
 
     send(&app, &alice, &channel, &alice_device, 1).await;
     services.fcm.wait_for(1).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-
-    let status = app.get(&admin(), "/admin/instance").await;
-    let fcm = status.body["push"]
-      .as_array()
-      .unwrap()
-      .iter()
-      .find(|entry| entry["provider"] == "fcm")
-      .unwrap()
-      .clone();
+    let fcm = failing_fcm_entry(&app).await;
     assert_eq!(fcm["state"], "failing");
     assert_eq!(fcm["failure_count"], 1);
     assert!(fcm["last_error"].as_str().unwrap().contains("503"));
