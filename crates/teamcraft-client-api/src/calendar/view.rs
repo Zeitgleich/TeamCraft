@@ -720,6 +720,15 @@ pub enum CalendarCommand {
   LookUpFreeBusy {
     lookup: super::busy::FreeBusyLookup,
   },
+  /// Keep the zone (IANA) and the language tag the calendar was last shown in (§6.3, §8), for
+  /// free/busy and reminder mail. Queued by the reads themselves when one changed: the read
+  /// threads never write (issue #2643).
+  NoteViewer {
+    #[serde(rename = "zone", default, skip_serializing_if = "Option::is_none")]
+    maybe_zone: Option<String>,
+    #[serde(rename = "language", default, skip_serializing_if = "Option::is_none")]
+    maybe_language: Option<String>,
+  },
   #[serde(other)]
   Unknown,
 }
@@ -752,6 +761,7 @@ impl std::fmt::Debug for CalendarCommand {
       Self::EnsureDefault => "EnsureDefault",
       Self::AnswerMeeting { .. } => "AnswerMeeting",
       Self::LookUpFreeBusy { .. } => "LookUpFreeBusy",
+      Self::NoteViewer { .. } => "NoteViewer",
       Self::Unknown => "Unknown",
     })
   }

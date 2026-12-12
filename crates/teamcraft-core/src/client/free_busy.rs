@@ -118,8 +118,16 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   }
 
   /// Asks the server for a "Find a time" answer and keeps it for [`free_busy_view`]; a failure is
-  /// kept as `Failed` (the editor says so), not raised.
+  /// kept as `Failed` (the editor says so), not raised. Noted as asked first, so a read while the
+  /// question is out doesn't ask again, and a question a read queued again meanwhile is skipped:
+  /// the reads only queue it (issue #2643).
   pub(crate) async fn look_up_free_busy(&mut self, lookup: &FreeBusyLookup) -> Result<(), CoreError> {
+    let now_ms = self.now_ms();
+    let (shown, is_due) = free_busy_view(&self.store, lookup, now_ms)?;
+    if !is_due {
+      return Ok(());
+    }
+    note_free_busy_asked(&self.store, lookup, &shown, now_ms)?;
     let view = match self.free_busy(&lookup.users, lookup.from_ms, lookup.to_ms).await {
       Ok(answer) => FreeBusyView {
         state: FreeBusyState::Ready,

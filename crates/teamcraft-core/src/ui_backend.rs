@@ -1352,6 +1352,32 @@ impl<S: LocalStore> CoreChatBackend<S> {
     })
   }
 
+  /// The zone and language a calendar read was asked in: when one differs from what the store
+  /// keeps, the engine keeps it. Reads only (issue #2643): the apps' read threads must not write,
+  /// and the reminders a push-woken Android app reads did.
+  fn note_calendar_viewer(&self, maybe_zone: Option<&str>, maybe_language: Option<&str>) {
+    let maybe_zone = maybe_zone
+      .filter(|zone| self.read(crate::calendar_store::is_new_viewer_zone(&self.store, zone)))
+      .map(str::to_owned);
+    let maybe_language = maybe_language
+      .filter(|language| {
+        self.read(crate::calendar_store::is_new_viewer_language(
+          &self.store,
+          language,
+        ))
+      })
+      .map(str::to_owned);
+    if maybe_zone.is_none() && maybe_language.is_none() {
+      return;
+    }
+    self.command(CoreCommand::Calendar(Box::new(
+      teamcraft_client_api::calendar::view::CalendarCommand::NoteViewer {
+        maybe_zone,
+        maybe_language,
+      },
+    )));
+  }
+
   pub(crate) fn summaries(&self) -> BTreeMap<UserId, UserSummary> {
     let list: Vec<UserSummary> = self.read(records::list_json(&self.store, Table::Users));
     list.into_iter().map(|user| (user.id, user)).collect()
@@ -3815,12 +3841,7 @@ impl<S: LocalStore> ChatBackend for CoreChatBackend<S> {
     &self,
     query: &teamcraft_client_api::calendar::view::RangeQuery,
   ) -> teamcraft_client_api::calendar::view::CalendarRange {
-    if let Some(zone) = &query.maybe_zone {
-      self.read(crate::calendar_store::note_viewer_zone(&self.store, zone));
-    }
-    if let Some(language) = &query.maybe_language {
-      self.read(crate::calendar_store::note_viewer_language(&self.store, language));
-    }
+    self.note_calendar_viewer(query.maybe_zone.as_deref(), query.maybe_language.as_deref());
     let mut range = self.read(crate::calendar_store::range(
       &self.store,
       query,
@@ -3887,9 +3908,7 @@ impl<S: LocalStore> ChatBackend for CoreChatBackend<S> {
     maybe_zone: Option<&str>,
     max: u32,
   ) -> Vec<teamcraft_client_api::calendar::view::ReminderView> {
-    if let Some(zone) = maybe_zone {
-      self.read(crate::calendar_store::note_viewer_zone(&self.store, zone));
-    }
+    self.note_calendar_viewer(maybe_zone, None);
     self.read(crate::calendar_store::next_reminders(
       &self.store,
       self.me,
@@ -3913,13 +3932,8 @@ impl<S: LocalStore> ChatBackend for CoreChatBackend<S> {
       },
     };
     if is_due {
-      // Noted first, so the next read while the question is out doesn't ask again.
-      self.read(crate::client::note_free_busy_asked(
-        &self.store,
-        lookup,
-        &view,
-        now_ms,
-      ));
+      // The engine notes the question before it asks (issue #2643: the read threads never write),
+      // and skips one a read queued again meanwhile.
       self.command(CoreCommand::Calendar(Box::new(
         teamcraft_client_api::calendar::view::CalendarCommand::LookUpFreeBusy {
           lookup: lookup.clone(),

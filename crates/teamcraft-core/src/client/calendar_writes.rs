@@ -547,9 +547,28 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       CalendarCommand::Refresh => self.sync_calendars(true).await.map(drop),
       CalendarCommand::EnsureDefault => self.ensure_default_calendar().await.map(drop),
       CalendarCommand::LookUpFreeBusy { lookup } => self.look_up_free_busy(&lookup).await,
+      CalendarCommand::NoteViewer {
+        maybe_zone,
+        maybe_language,
+      } => self.note_calendar_viewer(maybe_zone.as_deref(), maybe_language.as_deref()),
       CalendarCommand::AnswerMeeting { meeting, answer } => self.answer_meeting(meeting, answer).await,
       CalendarCommand::Unknown => Ok(()),
     }
+  }
+
+  /// Keeps the zone and language the calendar was last shown in, each only when it changed.
+  fn note_calendar_viewer(
+    &self,
+    maybe_zone: Option<&str>,
+    maybe_language: Option<&str>,
+  ) -> Result<(), CoreError> {
+    if let Some(zone) = maybe_zone {
+      calendar_store::note_viewer_zone(&self.store, zone)?;
+    }
+    if let Some(language) = maybe_language {
+      calendar_store::note_viewer_language(&self.store, language)?;
+    }
+    Ok(())
   }
 
   /// Queues `entry` as the content of its object (new, or replacing a queued change).

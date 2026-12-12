@@ -1104,4 +1104,135 @@ mod tests {
       connection
     }
   }
+
+  /// Issue #2643: a push woke the killed Android app, which then planned its calendar reminders:
+  /// `next_calendar_reminders` on the read thread, in the phone's zone. The read kept the zone,
+  /// a write through the read-only lane (a panic in debug builds, before the write, so every cold
+  /// start hit it again). The calendar reads now queue what they would keep, and the engine keeps
+  /// it.
+  #[cfg(feature = "ui")]
+  mod calendar_reads {
+    use teamcraft_client_api::backend::ChatBackend as _;
+    use teamcraft_client_api::calendar::busy::FreeBusyLookup;
+    use teamcraft_client_api::calendar::view::{CalendarCommand, RangeLayout, RangeQuery};
+
+    use super::*;
+    use crate::calendar_store::{note_viewer_language, note_viewer_zone, viewer_language, viewer_zone_name};
+    use crate::clock::ManualClock;
+    use crate::store::TrackedStore;
+    use crate::ui_backend::{CoreChatBackend, CoreCommand};
+
+    const ZONE: &str = "Europe/Berlin";
+
+    #[test]
+    fn reminders_read_after_a_cold_push_queue_the_zone_instead_of_writing_it() {
+      let lanes = Lanes::open();
+      let (engine, reader) = tracked(&lanes);
+      let backend = CoreChatBackend::new(reader.clone(), id(99), Box::new(ManualClock::new(0)));
+
+      // As `CalendarReminders.run` asks it after a push started the app.
+      let _ = backend.next_calendar_reminders(0, Some(0), Some(ZONE), 50);
+      assert_eq!(backend.drain_commands(), vec![note_viewer(Some(ZONE), None)]);
+      assert_eq!(
+        viewer_zone_name(&reader).unwrap(),
+        "UTC",
+        "the read wrote nothing"
+      );
+
+      // The engine runs the command; the next read finds the zone kept and queues nothing.
+      note_viewer_zone(&engine, ZONE).unwrap();
+      let _ = backend.next_calendar_reminders(0, Some(0), Some(ZONE), 50);
+      assert!(backend.drain_commands().is_empty());
+      assert_eq!(viewer_zone_name(&reader).unwrap(), ZONE);
+
+      drop((backend, engine, reader));
+      lanes.finish();
+    }
+
+    #[test]
+    fn a_range_read_queues_a_new_zone_and_language_and_nothing_known() {
+      let lanes = Lanes::open();
+      let (engine, reader) = tracked(&lanes);
+      let backend = CoreChatBackend::new(reader.clone(), id(99), Box::new(ManualClock::new(0)));
+      let query = RangeQuery {
+        from_ms: 0,
+        to_ms: 86_400_000,
+        maybe_zone: Some(ZONE.to_owned()),
+        maybe_language: Some("de-DE".to_owned()),
+        layout: RangeLayout::Agenda,
+        calendars: Vec::new(),
+      };
+
+      let _ = backend.calendar_range(&query);
+      assert_eq!(
+        backend.drain_commands(),
+        vec![note_viewer(Some(ZONE), Some("de-DE"))]
+      );
+
+      note_viewer_language(&engine, "de-DE").unwrap();
+      let _ = backend.calendar_range(&query);
+      assert_eq!(
+        backend.drain_commands(),
+        vec![note_viewer(Some(ZONE), None)],
+        "only what still differs"
+      );
+      note_viewer_zone(&engine, ZONE).unwrap();
+      let unknown = RangeQuery {
+        maybe_zone: Some("Nowhere/Atlantis".to_owned()),
+        ..query.clone()
+      };
+      let _ = backend.calendar_range(&query);
+      let _ = backend.calendar_range(&unknown);
+      assert!(backend.drain_commands().is_empty());
+      assert_eq!(viewer_language(&reader).unwrap().as_str(), "de");
+
+      drop((backend, engine, reader));
+      lanes.finish();
+    }
+
+    #[test]
+    fn a_free_busy_read_queues_the_question_without_noting_it() {
+      let lanes = Lanes::open();
+      let (engine, reader) = tracked(&lanes);
+      let backend = CoreChatBackend::new(reader.clone(), id(99), Box::new(ManualClock::new(0)));
+      let lookup = FreeBusyLookup {
+        users: vec![id(7)],
+        from_ms: 0,
+        to_ms: 86_400_000,
+      };
+
+      let _ = backend.free_busy(&lookup);
+      assert_eq!(
+        backend.drain_commands(),
+        vec![CoreCommand::Calendar(Box::new(CalendarCommand::LookUpFreeBusy {
+          lookup: lookup.clone()
+        }))]
+      );
+
+      drop((backend, engine, reader));
+      lanes.finish();
+    }
+
+    /// The engine's view and a read thread's read-only one, as `Engine::open` makes them.
+    fn tracked(
+      lanes: &Lanes,
+    ) -> (
+      TrackedStore<LaneStore<SealedSqliteStore>>,
+      TrackedStore<LaneStore<SealedSqliteStore>>,
+    ) {
+      let engine = TrackedStore::new(LaneStore::writer(Arc::clone(&lanes.writer)));
+      let reader = engine.sharing(LaneStore::read_only(
+        Arc::clone(&lanes.writer),
+        Arc::clone(&lanes.reader),
+      ));
+      (engine, reader)
+    }
+
+    fn note_viewer(maybe_zone: Option<&str>, maybe_language: Option<&str>) -> CoreCommand {
+      CoreCommand::Calendar(Box::new(CalendarCommand::NoteViewer {
+        maybe_zone: maybe_zone.map(str::to_owned),
+        maybe_language: maybe_language.map(str::to_owned),
+      }))
+    }
+  }
 }
