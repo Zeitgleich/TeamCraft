@@ -28,8 +28,8 @@ use teamcraft_client_api::model::{
   CustomStatus, DeviceSetup, FeedPosition, GapEdge, HistoryGap, ImportedAuthorView, ImportedFrom,
   ImportedMark, InviteMailState, JoinableSpace, MembershipIssue, MentionableGroup, Message, MessageKind,
   OlderHistory, PENDING_ID_BIT, PendingInvite, Placeholder, PresenceStatus, REACTORS_LIMIT, Reaction,
-  SidebarCategory, Space, SpaceId, SpaceMember, SpaceRoster, SystemEvent, ThreadId, ThreadSummary,
-  TimestampMs, TypingNow, UnseenReactions, User, UserId, hue_from_hex, pending_message_id,
+  SidebarCategory, Space, SpaceId, SpaceMember, SpaceRoster, SystemEvent, ThreadId, ThreadRowCounts,
+  ThreadSummary, TimestampMs, TypingNow, UnseenReactions, User, UserId, hue_from_hex, pending_message_id,
 };
 use teamcraft_proto::synced_settings::{SettingWrite, SyncedSettings};
 use teamcraft_proto::{
@@ -87,6 +87,11 @@ const LAST_ACTIVITY_ROWS: usize = 16;
 /// How often the tallies of unread counts that follow the journal are handed to the store at most
 /// ([`CoreChatBackend::keep_followed_tallies_if_due`]).
 const FOLLOWED_KEEP_EVERY_MS: i64 = 5_000;
+
+/// How many followed threads the threads list holds (#2647): the first page of `GET /threads`
+/// (the server's default page size), not every thread. Threads whose root isn't on this device
+/// yet don't count against it.
+const FOLLOWED_THREADS_PAGE: usize = 50;
 /// How often a count ahead starts again when what it counted no longer holds
 /// ([`CoreChatBackend::count_ahead_step`]); after that the count reads the rest in one go.
 const COUNT_AHEAD_STARTS: u32 = 3;
@@ -3440,9 +3445,27 @@ impl<S: LocalStore> ChatBackend for CoreChatBackend<S> {
     rows
   }
 
+  /// The first page of the followed threads, most recently active first (#2647), like the first
+  /// page of `GET /threads`: the kept records ([`crate::thread_read`]) with the counts to show,
+  /// and each thread's messages from the store. One whose root isn't on this device is left out.
   fn followed_threads(&self) -> Vec<ThreadSummary> {
-    // TODO(threads): following threads isn't tracked by the core yet.
-    Vec::new()
+    let followed = self.read(crate::thread_read::followed(&self.store));
+    followed
+      .iter()
+      .filter_map(|record| {
+        let (unread_count, mention_count) = record.shown_counts();
+        ThreadSummary::from_thread(
+          record.conversation_id,
+          ThreadRowCounts {
+            reply_count: record.reply_count,
+            unread_count,
+            mention_count,
+          },
+          &self.thread(record.conversation_id, record.thread_id),
+        )
+      })
+      .take(FOLLOWED_THREADS_PAGE)
+      .collect()
   }
 
   fn mentionable_groups(&self, conversation: ConversationId) -> Vec<MentionableGroup> {
