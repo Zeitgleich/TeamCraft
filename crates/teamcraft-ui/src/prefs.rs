@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use teamcraft_client_api::channel_order::ChannelOrders;
 use teamcraft_client_api::color_theme::ColorTheme;
 use teamcraft_client_api::files_query::{FileSort, StarredFile};
 use teamcraft_client_api::font::UiFont;
@@ -928,8 +929,11 @@ pub struct SidebarPrefs {
   pub layout: SidebarLayout,
   /// Whether the list layout keeps the channels of a space together (#1345).
   pub list_grouping: ListGrouping,
-  /// Order of the channels in a space.
+  /// Order of the channels in a space, unless the space has its own in `channel_orders`.
   pub sort: SidebarSort,
+  /// The order the person chose for the channels of a space from the sidebar's menu (#2720):
+  /// newest first, by name, or their own. Spaces without an entry follow `sort`.
+  pub channel_orders: ChannelOrders,
   /// Order of Home.
   pub dm_sort: DmSort,
   /// Order of the Favorites section of a space's sidebar (same choice as Home's). Alphabetical is
@@ -958,6 +962,7 @@ impl Default for SidebarPrefs {
       layout: SidebarLayout::Spaces,
       list_grouping: ListGrouping::Mixed,
       sort: SidebarSort::Default,
+      channel_orders: ChannelOrders::new(),
       dm_sort: DmSort::Recent,
       favorites_sort: DmSort::Alphabetical,
       dm_limit: 0,

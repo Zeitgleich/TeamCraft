@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use teamcraft_client_api::activity::{ActivityItem, ActivityKind};
+use teamcraft_client_api::channel_order::{ChannelOrders, sort_channels};
 
 use crate::model::{Conversation, ConversationId, ConversationKind, SidebarCategory, SpaceId, TimestampMs};
 use crate::prefs::{DmSort, NotificationPrefs, SidebarSort};
@@ -11,6 +12,9 @@ use crate::prefs::{DmSort, NotificationPrefs, SidebarSort};
 // The rules live in core, shared with the mobile apps (#897, docs/unread-model.md §4.5).
 use teamcraft_core::attention::{AttentionInput, AttentionKind, RowAttention};
 pub use teamcraft_core::row_badge::{RowBadge, RowBadgeTone};
+
+/// No space has an order of its own.
+static NO_CHANNEL_ORDERS: ChannelOrders = ChannelOrders::new();
 
 /// Sidebar sections of a space in display order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -75,6 +79,8 @@ pub struct Section {
 pub struct SidebarOptions<'a> {
   pub show_unreads_group: bool,
   pub sort: SidebarSort,
+  /// The order chosen per space (#2720); it overrides `sort` for the channels of those spaces.
+  pub channel_orders: &'a ChannelOrders,
   /// The conversation that was unread when the user opened it: it stays in the "Unreads" section
   /// (shown as read) until they open another one, so the list doesn't shift under the pointer.
   pub maybe_held_open: Option<ConversationId>,
@@ -90,6 +96,7 @@ impl<'a> SidebarOptions<'a> {
     Self {
       show_unreads_group,
       sort: SidebarSort::Default,
+      channel_orders: &NO_CHANNEL_ORDERS,
       maybe_held_open: None,
       lists_archived: false,
       notifications,
@@ -111,7 +118,8 @@ pub fn build_sections(conversations: &[Conversation], options: &SidebarOptions) 
 #[derive(Clone, Copy)]
 pub struct FavoritesOrder<'a> {
   pub sort: DmSort,
-  /// The time of a conversation's newest message; read once per favorite, never per conversation.
+  /// The time of a conversation's newest message; read once per favorite, and once per channel of
+  /// a space whose channels are sorted newest first (#2720), never otherwise.
   pub recency: &'a dyn Fn(ConversationId) -> Option<TimestampMs>,
 }
 
@@ -188,9 +196,71 @@ pub fn build_sections_by(
         .conversations
         .sort_by_key(|conversation| conversation.name.to_lowercase());
     }
+    if matches!(section.kind, SectionKind::Channels | SectionKind::Integrations) {
+      apply_channel_orders(
+        &mut section.conversations,
+        options.channel_orders,
+        favorites.recency,
+      );
+    }
   }
   sections.retain(|section| !section.conversations.is_empty());
   sections
+}
+
+/// Every channel of `conversations` (one space's) in the order its sections show them, whichever
+/// section shows each: the base a custom order is changed on (#2720), so that moving a channel
+/// keeps the place of the ones shown as favorites or unread.
+pub fn channel_sequence(
+  conversations: &[Conversation],
+  options: &SidebarOptions,
+  recency: &dyn Fn(ConversationId) -> Option<TimestampMs>,
+) -> Vec<ConversationId> {
+  let mut channels: Vec<Conversation> = conversations
+    .iter()
+    .filter(|conversation| !conversation.kind.is_direct_like() && !conversation.is_archived)
+    .cloned()
+    .collect();
+  if options.sort == SidebarSort::Alphabetical {
+    channels.sort_by_key(|conversation| conversation.name.to_lowercase());
+  }
+  apply_channel_orders(&mut channels, options.channel_orders, recency);
+  channels.into_iter().map(|conversation| conversation.id).collect()
+}
+
+/// Sorts the channels of each space in `list` as the person chose for that space ([`ChannelOrders`],
+/// #2720). Spaces without a choice keep their order. The channels of one space stay together, as
+/// the sidebar shows one space at a time or splits them by space ([`build_grouped`]). One sort per
+/// space, nothing when no space has a choice.
+fn apply_channel_orders(
+  list: &mut Vec<Conversation>,
+  orders: &ChannelOrders,
+  recency: &dyn Fn(ConversationId) -> Option<TimestampMs>,
+) {
+  if orders.is_empty() || list.is_empty() {
+    return;
+  }
+  let mut places: HashMap<Option<SpaceId>, usize> = HashMap::new();
+  let mut groups: Vec<(Option<SpaceId>, Vec<Conversation>)> = Vec::new();
+  for conversation in std::mem::take(list) {
+    let space = conversation.maybe_space;
+    let place = *places.entry(space).or_insert_with(|| {
+      groups.push((space, Vec::new()));
+      groups.len() - 1
+    });
+    groups[place].1.push(conversation);
+  }
+  for (maybe_space, mut members) in groups {
+    if let Some(order) = maybe_space.and_then(|space| orders.get(&space)) {
+      sort_channels(
+        &mut members,
+        order,
+        |conversation| (conversation.id, conversation.name.as_str()),
+        recency,
+      );
+    }
+    list.extend(members);
+  }
 }
 
 /// Whether Chats lists the conversation: DMs and group DMs, and channels of a space the user starred
@@ -945,6 +1015,7 @@ mod tests {
     let options = SidebarOptions {
       show_unreads_group: true,
       sort: SidebarSort::Alphabetical,
+      channel_orders: &NO_CHANNEL_ORDERS,
       maybe_held_open: None,
       lists_archived: false,
       notifications: &NOTIFY,
@@ -1864,6 +1935,155 @@ mod tests {
     let mut dm = conversation(id, SidebarCategory::DirectMessages, unread, false);
     dm.kind = ConversationKind::Direct;
     (dm, maybe_at)
+  }
+
+  /// The order chosen per space (#2720).
+  mod channel_orders {
+    use teamcraft_client_api::channel_order::{ChannelSort, SpaceChannelOrder};
+
+    use super::*;
+
+    #[test]
+    fn a_spaces_order_sorts_its_channels_and_leaves_favorites_on_top() {
+      let list = vec![
+        named(1, "general", 10),
+        named(2, "zeta", 10),
+        starred(named(3, "alpha", 10)),
+        named(4, "beta", 10),
+      ];
+      let orders = ChannelOrders::from([(space(10), sorted(ChannelSort::NameDescending, &[]))]);
+      let sections = build_sections(&list, &with_orders(&orders));
+      assert_eq!(names_of(&sections, SectionKind::Favorites), ["alpha"]);
+      assert_eq!(
+        names_of(&sections, SectionKind::Channels),
+        ["zeta", "general", "beta"]
+      );
+    }
+
+    #[test]
+    fn the_own_order_puts_new_channels_after_the_named_ones() {
+      let list = vec![
+        named(1, "general", 10),
+        named(2, "zeta", 10),
+        named(3, "alpha", 10),
+      ];
+      let custom = [id_from_raw(3), id_from_raw(1)];
+      let orders = ChannelOrders::from([(space(10), sorted(ChannelSort::Custom, &custom))]);
+      let sections = build_sections(&list, &with_orders(&orders));
+      assert_eq!(
+        names_of(&sections, SectionKind::Channels),
+        ["alpha", "general", "zeta"]
+      );
+    }
+
+    #[test]
+    fn newest_first_reads_each_channels_last_message() {
+      let list = vec![
+        named(1, "general", 10),
+        named(2, "zeta", 10),
+        named(3, "alpha", 10),
+      ];
+      let orders = ChannelOrders::from([(space(10), sorted(ChannelSort::Recent, &[]))]);
+      let recency = |id: ConversationId| (id == id_from_raw(2)).then_some(500_i64);
+      let favorites = FavoritesOrder {
+        sort: DmSort::Alphabetical,
+        recency: &recency,
+      };
+      let sections = build_sections_by(&list, &with_orders(&orders), &favorites);
+      assert_eq!(
+        names_of(&sections, SectionKind::Channels),
+        ["zeta", "general", "alpha"]
+      );
+    }
+
+    #[test]
+    fn each_space_keeps_its_own_order_in_the_grouped_sidebar() {
+      let list = vec![
+        named(1, "general", 10),
+        named(2, "zeta", 20),
+        named(3, "alpha", 10),
+        named(4, "beta", 20),
+      ];
+      let orders = ChannelOrders::from([(space(10), sorted(ChannelSort::NameAscending, &[]))]);
+      let spaces = [(space(10), "A".to_owned()), (space(20), "B".to_owned())];
+      let grouped = build_grouped(&spaces, &list, &with_orders(&orders), &FavoritesOrder::default());
+      let names: Vec<Vec<&str>> = grouped
+        .spaces
+        .iter()
+        .map(|group| {
+          group
+            .conversations
+            .iter()
+            .map(|found| found.name.as_str())
+            .collect()
+        })
+        .collect();
+      // Space B has no choice: as listed.
+      assert_eq!(names, [vec!["alpha", "general"], vec!["zeta", "beta"]]);
+    }
+
+    #[test]
+    fn the_sequence_keeps_favorites_and_unread_channels_in_place() {
+      let mut unread = named(2, "zeta", 10);
+      unread.unread_count = 3;
+      let list = vec![
+        named(1, "general", 10),
+        unread,
+        starred(named(3, "alpha", 10)),
+        named(4, "beta", 10),
+      ];
+      let orders = ChannelOrders::from([(space(10), sorted(ChannelSort::NameAscending, &[]))]);
+      let sequence = channel_sequence(&list, &with_orders(&orders), &|_| None);
+      let expected: Vec<ConversationId> = [3, 4, 1, 2].into_iter().map(id_from_raw).collect();
+      assert_eq!(sequence, expected);
+    }
+
+    fn with_orders(orders: &ChannelOrders) -> SidebarOptions<'_> {
+      SidebarOptions {
+        channel_orders: orders,
+        ..SidebarOptions::plain(true, &NOTIFY)
+      }
+    }
+
+    fn sorted(sort: ChannelSort, custom: &[ConversationId]) -> SpaceChannelOrder {
+      SpaceChannelOrder {
+        sort,
+        custom: custom.to_vec(),
+      }
+    }
+
+    fn named(id: u64, name: &str, in_space: u64) -> Conversation {
+      Conversation {
+        name: name.to_owned(),
+        maybe_space: Some(space(in_space)),
+        ..conversation(id, SidebarCategory::Channels, 0, false)
+      }
+    }
+
+    fn starred(conversation: Conversation) -> Conversation {
+      Conversation {
+        is_favorite: true,
+        ..conversation
+      }
+    }
+
+    fn space(raw: u64) -> SpaceId {
+      id_from_raw(raw)
+    }
+
+    fn names_of(sections: &[Section], kind: SectionKind) -> Vec<String> {
+      sections
+        .iter()
+        .find(|section| section.kind == kind)
+        .map(|section| {
+          section
+            .conversations
+            .iter()
+            .map(|found| found.name.clone())
+            .collect()
+        })
+        .unwrap_or_default()
+    }
   }
 
   fn conversation(id: u64, category: SidebarCategory, unread: u32, is_favorite: bool) -> Conversation {

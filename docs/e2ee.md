@@ -6527,7 +6527,10 @@ restored together with them on a new device.
   receipts) stay with the server and aren't copied here. Light, dark or as the system stays on
   each device, since it follows the room and the screen; the colour theme (#202,
   `display.color_theme`: `brand`, `preset:<id>` or `custom:<four hex colours>`) and the interface
-  font (#1494, `display.font`: `system` or a font's id) sync.
+  font (#1494, `display.font`: `system` or a font's id) sync. How each space's channels are
+  sorted (#2720, `sidebar.channel_orders`: per space ID the sort and, for the person's own order,
+  at most 250 channel IDs) syncs as one entry, so two devices changing different spaces within
+  the same sync round settle on one device's whole value, as for any setting.
   An entry an older client wrote for a key no client reads any more (`theme`) stays as an unknown
   key.
   - *Mobile:* the apps sync the list layout and grouping, animated images, sharing typing, the
@@ -6556,7 +6559,7 @@ restored together with them on a new device.
     opens, before anything shows or applies a setting, the synced ones go back to the defaults. On
     a device with no owner on record (the first run after the update) nothing proves whose the
     values are, since "last open" records only exist for DMs and conversations in a space. So
-    private ones (keywords, highlights, favorite order) never enter the key bag from there: with
+    private ones (keywords, highlights, favorite order, channel orders) never enter the key bag from there: with
     another account on record they go back to the defaults, otherwise they stay active but
     device-only, edits included, until a change on purpose in the account replaces them or the user
     empties them. Other customized values are offered if this account is the only one on record,

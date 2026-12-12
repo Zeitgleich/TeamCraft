@@ -9,13 +9,15 @@ pub use teamcraft_client_api::entry_rules::LeaveChoice;
 use teamcraft_client_api::entry_rules::{channel_leave, conversation_link, space_leave};
 
 use crate::model::{ConversationId, SpaceId, SpaceRole, SpaceRoster};
-use crate::state::AppState;
+use crate::state::{AppState, RailEntry};
 
 /// The entry a menu is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MenuEntry {
   Conversation(ConversationId),
   Space(SpaceId),
+  /// The "Channels" header of a space's sidebar: how its channels are sorted (#2720).
+  ChannelList(SpaceId),
 }
 
 /// The menu of a channel or chat.
@@ -29,6 +31,11 @@ pub struct ConversationMenu {
   /// "Delete channel" is offered (`delete_channel`).
   pub can_delete: bool,
   pub name: String,
+  /// A favorite: pinned on top of the space's sidebar and listed in Chats.
+  pub is_favorite: bool,
+  /// The space whose channels "Sort channels" sorts: a channel in the sidebar of its space
+  /// (#2720). `None` in Chats and in the one-list layout, which have orders of their own.
+  pub maybe_sort_space: Option<SpaceId>,
 }
 
 /// The menu of a space.
@@ -57,9 +64,18 @@ impl ConversationMenu {
       maybe_link: maybe_origin.and_then(|origin| conversation_link(origin, conversation)),
       leave: channel_leave(&found, state.me().id, &roles),
       can_delete: found.can_delete_channel(),
+      is_favorite: found.is_favorite,
+      maybe_sort_space: found
+        .maybe_space
+        .filter(|_| !found.kind.is_direct_like() && is_space_sidebar(state)),
       name: found.name,
     })
   }
+}
+
+/// Whether the sidebar shows a space's channels in sections (one space, or grouped by space).
+pub fn is_space_sidebar(state: AppState) -> bool {
+  state.rail.get() == RailEntry::Space && !state.is_list_layout()
 }
 
 impl SpaceMenu {
@@ -219,6 +235,32 @@ mod tests {
         SpaceMenu::of(state, admin_space).map(|menu| menu.leave),
         Some(LeaveChoice::Hidden)
       );
+    }
+
+    #[test]
+    fn sorting_is_offered_for_a_channel_in_its_spaces_sidebar_only() {
+      let state = demo_state();
+      let space = state.read(|backend| backend.spaces())[1].id;
+      let channel = state
+        .read(|backend| backend.space_conversations(space))
+        .into_iter()
+        .find(|conversation| !conversation.kind.is_direct_like())
+        .expect("a demo channel");
+      let dm = state
+        .read(|backend| backend.direct_conversations())
+        .into_iter()
+        .next()
+        .expect("a demo DM");
+      state.rail.set(RailEntry::Space);
+      let menu = ConversationMenu::of(state, channel.id, None).expect("a menu");
+      assert_eq!(menu.maybe_sort_space, Some(space));
+      assert_eq!(menu.is_favorite, channel.is_favorite);
+      let dm_menu = ConversationMenu::of(state, dm.id, None).expect("a menu");
+      assert_eq!(dm_menu.maybe_sort_space, None);
+      // Chats has an order of its own.
+      state.rail.set(RailEntry::Chats);
+      let menu = ConversationMenu::of(state, channel.id, None).expect("a menu");
+      assert_eq!(menu.maybe_sort_space, None);
     }
 
     #[test]

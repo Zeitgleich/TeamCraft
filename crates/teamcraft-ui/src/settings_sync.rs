@@ -59,12 +59,15 @@ const KEY_FAVORITE_ORDER: &str = "favorite_order";
 const KEY_BACKGROUND: &str = "calls.background";
 const KEY_COLOR_THEME: &str = "display.color_theme";
 const KEY_FONT: &str = "display.font";
+/// Holds conversation IDs per space (#2720).
+const KEY_CHANNEL_ORDERS: &str = "sidebar.channel_orders";
 /// Settings that say something about a person: what they watch for, and their conversations. They
 /// are lists, so an upload of an edited one carries everything in it.
-const PRIVATE_KEYS: [&str; 3] = [
+const PRIVATE_KEYS: [&str; 4] = [
   "notifications.keywords",
   "notifications.highlight_keywords",
   KEY_FAVORITE_ORDER,
+  KEY_CHANNEL_ORDERS,
 ];
 /// Settings the call session reads. While a call or its pre-join screen is open the account's stay
 /// out of the preferences (`LocalValues::is_call_open`), so another device can't change the running
@@ -126,6 +129,7 @@ synced_prefs! {
   "sidebar.layout" => sidebar.layout,
   "sidebar.list_grouping" => sidebar.list_grouping,
   "sidebar.sort" => sidebar.sort,
+  "sidebar.channel_orders" => sidebar.channel_orders,
   "sidebar.dm_sort" => sidebar.dm_sort,
   "sidebar.favorites_sort" => sidebar.favorites_sort,
   "sidebar.dm_limit" => sidebar.dm_limit,
