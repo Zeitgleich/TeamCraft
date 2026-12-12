@@ -35,6 +35,8 @@ const LONGEST_FRAME_GAP_MS: f64 = 500.0;
 /// itself for seconds after it opens (the update banner's module stalled two-core runners for up to
 /// two seconds, before and after #2659), and those frames are not the drop's.
 const QUIET_BEFORE_DRAG: Duration = Duration::from_secs(3);
+/// The narrowest the sender's album may be: Settings' standard image size is 240 px.
+const MIN_ALBUM_WIDTH_PX: u64 = 200;
 /// From the send until the album is on the server, read by the other side.
 const SEND_BUDGET: Duration = Duration::from_secs(60);
 /// Watches the page's frames and its drop events. `window.__dropWatch` keeps the numbers.
@@ -167,6 +169,12 @@ async fn dropped_photos_go_out_as_an_album_without_a_freeze() {
   );
   assert!(send_time <= SEND_BUDGET, "sending took {send_time:?}");
   assert_eq!(row["albums"], json!(1), "the sender sees no album: {row}");
+  // An album keeps its width in every density: in the default one it once collapsed to its 4 px
+  // gap, and its upload pill with it (#2659).
+  assert!(
+    row["albumWidth"].as_u64().unwrap_or_default() >= MIN_ALBUM_WIDTH_PX,
+    "the album is too narrow to see: {row}"
+  );
   assert!(
     !row["text"].as_str().unwrap_or_default().contains("PXL_"),
     "the row shows the file names as text: {row}"
@@ -183,7 +191,7 @@ async fn dropped_photos_go_out_as_an_album_without_a_freeze() {
     &mut app,
     "the second album going up",
     "(() => { const pills = [...document.querySelectorAll('.message-list .upload-pill')]; \
-     const text = pills.at(-1)?.innerText ?? ''; return /^\\d/.test(text) && !text.startsWith('0 B'); })()",
+     const text = (pills.at(-1)?.querySelector('.upload-pill-text')?.innerText ?? '').trim(); return /^\\d/.test(text) && !text.startsWith('0 B'); })()",
   )
   .await;
   app.quit().await.unwrap();
@@ -414,6 +422,7 @@ async fn wait_for_composer(app: &mut DesktopApp, done: impl Fn(&Value) -> bool, 
 async fn wait_for_row(app: &mut DesktopApp) -> Value {
   let script = "(() => ({
     albums: document.querySelectorAll('.message-list .media-grid').length,
+    albumWidth: Math.round(document.querySelector('.message-list .media-grid')?.getBoundingClientRect().width ?? 0),
     text: [...document.querySelectorAll('.message-list .msg-body')].map(body => body.innerText).join('\\n'),
   }))()";
   let deadline = Instant::now() + Duration::from_secs(30);
