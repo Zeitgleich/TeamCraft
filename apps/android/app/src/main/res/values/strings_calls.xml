@@ -85,6 +85,8 @@
   <string name="call_limited_network">Limited network, call quality may be lower</string>
   <string name="call_video_held_for_voice">Weak connection: your video is paused</string>
   <string name="call_video_yielded_for_voice">Weak connection: incoming video paused</string>
+  <string name="call_microphone_failed">Microphone not working. Reconnecting…</string>
+  <string name="call_speakers_failed">Speakers not working. Reconnecting…</string>
   <string name="call_video_paused_by_publisher">Video paused (weak connection)</string>
   <string name="call_self_view_held_for_voice">Video paused (weak connection)</string>
   <string name="call_securing">Securing the call…</string>
