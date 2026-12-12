@@ -2306,8 +2306,12 @@ An animated image moves only while it is on screen and the lightbox is not over 
 client keeps its moving copy in the DOM only then (an `IntersectionObserver` per animated tile;
 stills get none), so an image scrolled away decodes nothing and runs no timers. `web_animated_images.rs`
 in `tests/e2e` checks it: six animated images, then 60 messages; with the images far out of view
-there is no `img.media-moving`, no running animation, and the browser's processes stay under 2 % CPU
-over 10 s. The same images moving once scrolled back is the control.
+there is no `img.media-moving`, no running animation, and the processes that draw the page (its
+renderer and the GPU process) stay under 2 % CPU over 20 s. The same images moving once scrolled
+back is the control. The browser process and the network and storage services were counted until
+2026-12: with the page idle (no request, no gateway frame, about 25 ms of tasks in 10 s) their IO
+threads still spent up to 14 % of a core in bursts on a busy machine, and the test failed now and
+then on what wasn't the images' (#2415).
 
 Left by design:
 
