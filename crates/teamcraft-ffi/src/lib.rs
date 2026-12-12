@@ -869,7 +869,11 @@ impl TeamCraft {
   /// Where a share from another app can go: the conversations the user may post in, their notes
   /// first, then by last activity (issue #829).
   pub async fn share_targets(&self) -> Result<Vec<ConversationItem>, TeamCraftError> {
-    self.read(|reads| reads.share_targets()).await
+    // In slices: the reads queued meanwhile (the chat list, the badges) run in between.
+    self
+      .read_queue()?
+      .read_sliced(|reads| reads.share_targets())
+      .await
   }
 
   /// How far the first sync of a newly set up device is; `None` when none runs. Read again after

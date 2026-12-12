@@ -29,6 +29,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use teamcraft_client_api::backend::ChatBackend;
 use teamcraft_core::chat_list_pass::SliceLimit;
 use teamcraft_core::clock::SystemClock;
 use teamcraft_core::count_hint::{CountBasis, ServerHint};
@@ -165,6 +166,36 @@ async fn bench<S: FixtureStore>(name: &str) {
       backend.feed_tail(longest, None, PAGE_ROWS).messages.len(),
       PAGE_ROWS
     );
+    started.elapsed()
+  });
+
+  report.both("UI message_extras, newest 50", runs, || {
+    let store = workspace.open();
+    let backend = workspace.backend(&store);
+    let ids: Vec<MessageId> = backend
+      .feed_tail(longest, None, PAGE_ROWS)
+      .messages
+      .iter()
+      .map(|message| message.id)
+      .collect();
+    let started = Instant::now();
+    assert_eq!(backend.message_extras(longest, &ids).len(), PAGE_ROWS);
+    started.elapsed()
+  });
+
+  report.both("UI tail extras (gaps, authors, undecrypted)", runs, || {
+    let store = workspace.open();
+    let backend = workspace.backend(&store);
+    let authors = backend
+      .feed_tail(longest, None, PAGE_ROWS)
+      .messages
+      .iter()
+      .map(|message| message.author)
+      .collect();
+    let started = Instant::now();
+    let _ = backend.history_gaps(longest);
+    let _ = backend.me_and_known_users(&authors);
+    let _ = backend.undecrypted_count(longest);
     started.elapsed()
   });
 
