@@ -1,0 +1,39 @@
+
+/* Linux desktop without a GPU's OpenGL (#2659): the shell sets `materials-solid`
+   (webview_materials.rs). There WebKit composites with Mesa's software rasterizer, so a backdrop
+   blur is drawn on the CPU on every frame, and the first one compiles its shaders for over a second
+   on two cores, with no frame meanwhile. Materials take the opaque fills of reduced transparency.
+   `!important`: the blur is switched off for every element that has one, whatever its selector. */
+html.materials-solid *,
+html.materials-solid *::before,
+html.materials-solid *::after {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+html.materials-solid .video-controls,
+html.materials-solid .video-big-play,
+html.materials-solid .media-motion,
+html.materials-solid .media-live-badge {
+  background: rgba(20, 22, 30, .92);
+}
+
+html.materials-solid .media-loading,
+html.materials-solid .upload-pill.is-corner,
+html.materials-solid .lightbox-loading {
+  background: rgba(0, 0, 0, .78);
+}
+
+html.materials-solid .lightbox-unplayable {
+  background: rgb(28, 28, 30);
+}
+
+html.materials-solid .call-captions,
+html.materials-solid .call-captions-question {
+  background: rgb(10 12 16 / 0.96);
+}
+
+html.materials-solid .save-bar.is-dirty,
+html.materials-solid .floating-day .date-pill {
+  background: var(--surface);
+}

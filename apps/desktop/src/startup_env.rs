@@ -8,7 +8,8 @@
 //!   which uses the portal when the variable is set. Flatpak's GTK uses the portal anyway.
 //! - WebKitGTK's renderer (`webview_renderer.rs`): GPU buffers by default (#805), shared memory
 //!   for an Intel GPU on Wayland (`WEBKIT_DMABUF_RENDERER_FORCE_SHM=1`, #2416), the
-//!   compatible renderer when the user asks for it (`WEBKIT_DISABLE_DMABUF_RENDERER=1`).
+//!   compatible renderer when the user asks for it (`WEBKIT_DISABLE_DMABUF_RENDERER=1`); CPU
+//!   painting where OpenGL is software (`WEBKIT_SKIA_ENABLE_CPU_RENDERING=1`, #2659).
 //! - `MALLOC_ARENA_MAX=2` and `MALLOC_TRIM_THRESHOLD_=131072`: glibc's allocator keeps what was
 //!   freed in up to eight arenas per core and raises its trim threshold as it goes, so the shell
 //!   held several times the memory it used: 314 MiB in arenas after four hours of 1.0.30, where a
@@ -68,6 +69,7 @@ pub fn ensure_startup_environment() {
   let dmabuf_choice = std::env::var_os(webview_renderer::DMABUF_CHOICE_VARIABLE);
   let dmabuf = std::env::var_os(webview_renderer::DMABUF_VARIABLE);
   let shared_memory = std::env::var_os(webview_renderer::SHARED_MEMORY_VARIABLE);
+  let cpu_painting = std::env::var_os(webview_renderer::CPU_PAINTING_VARIABLE);
   let missing = missing_variables(&StartEnvironment {
     maybe_portal: maybe_portal.as_deref(),
     renderer: webview_renderer::system_inputs(
@@ -75,6 +77,7 @@ pub fn ensure_startup_environment() {
       dmabuf_choice.as_deref(),
       dmabuf.as_deref(),
       shared_memory.as_deref(),
+      cpu_painting.as_deref(),
     ),
     is_allocator_tuned: [TUNABLES_VARIABLE, ARENA_MAX_VARIABLE, TRIM_THRESHOLD_VARIABLE]
       .iter()

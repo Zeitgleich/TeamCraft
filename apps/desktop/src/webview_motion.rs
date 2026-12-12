@@ -33,7 +33,7 @@ pub enum PageMotion {
 /// page's own scripts, when the root element may not exist yet.
 pub fn init_script() -> Option<String> {
   let maybe_choice = std::env::var_os(MOTION_CHOICE_VARIABLE);
-  let inputs = webview_renderer::system_inputs(None, None, None, None);
+  let inputs = webview_renderer::system_inputs(None, None, None, None, None);
   match choose(maybe_choice.as_deref(), &inputs) {
     PageMotion::Full => None,
     PageMotion::Simple => {

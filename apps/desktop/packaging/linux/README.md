@@ -118,6 +118,7 @@ you set yourself is never changed.
 | `GTK_USE_PORTAL`                   | `1`      | File dialogs through xdg-desktop-portal, the desktop's own dialog (not in Flatpak, which does this anyway) |
 | `WEBKIT_DMABUF_RENDERER_FORCE_SHM` | `1`      | Intel GPU on Wayland, or `TEAMCRAFT_WEBKIT_RENDERER=shared-memory`, see "Rendering"                     |
 | `WEBKIT_DISABLE_DMABUF_RENDERER`   | `1`      | Only with `TEAMCRAFT_WEBKIT_RENDERER=compatible` or `TEAMCRAFT_WEBKIT_DMABUF=0`, see "Rendering"           |
+| `WEBKIT_SKIA_ENABLE_CPU_RENDERING` | `1`      | Only where OpenGL is software (no GPU render node, `LIBGL_ALWAYS_SOFTWARE`), see "Rendering"               |
 | `MALLOC_ARENA_MAX`                 | `2`      | glibc's allocator gives freed memory back (not when you set `GLIBC_TUNABLES`), see "Memory"                |
 | `MALLOC_TRIM_THRESHOLD_`           | `131072` | The same                                                                                                   |
 
@@ -178,6 +179,22 @@ the page therefore skips the main column's fade and lets the side panel slide wi
 ```sh
 TEAMCRAFT_WEBKIT_MOTION=full teamcraft-desktop      # all animations, also on Intel under Wayland
 TEAMCRAFT_WEBKIT_MOTION=simple teamcraft-desktop    # the simpler motion on any system
+```
+
+Without a GPU's OpenGL (no `/dev/dri/renderD*`: a VM without 3D, a container, Xvfb, some remote
+desktops; or `LIBGL_ALWAYS_SOFTWARE=1`), Mesa's software rasterizer (llvmpipe) stands in for the
+GPU, and WebKit's GPU painting and compositing run on it, emulated on the CPU. On two cores, 22
+dropped photos held the window for over a second, and the first translucent material with a blur
+for another 1.5 s while llvmpipe compiled its shaders (#2659). There the app paints with Skia on the
+CPU (`WEBKIT_SKIA_ENABLE_CPU_RENDERING=1`, unless you set it) and gives the page opaque materials
+instead of blurred ones (`materials-solid`, `apps/desktop/src/webview_materials.rs`), as with
+"Reduce transparency". The log's `webview renderer` line names the painting and the OpenGL found.
+To pick:
+
+```sh
+WEBKIT_SKIA_ENABLE_CPU_RENDERING=0 teamcraft-desktop   # GPU painting, also on software OpenGL
+TEAMCRAFT_WEBKIT_MATERIALS=blur teamcraft-desktop      # blurred materials, also on software OpenGL
+TEAMCRAFT_WEBKIT_MATERIALS=solid teamcraft-desktop     # opaque materials on any system
 ```
 
 With the compatible renderer, call video comes to the window as JPEG images: WebKitGTK 2.54 kills
