@@ -68,10 +68,14 @@ async fn pushes_read_the_store_where_it_lives() {
 
       // The core in its worker: the store moves from the mirror into the pool on its start, and the
       // app opens on it without setting the device up again.
+      // Reloaded through the protocol, which waits for the new page: a reload from a script left
+      // the old page to answer "Activity", and the next look ran into the navigation ("Cannot find
+      // context with specified id").
       page
-        .evaluate("localStorage.setItem('teamcraft.coreWorker', '1'); location.reload()")
+        .evaluate("localStorage.setItem('teamcraft.coreWorker', '1')")
         .await
         .unwrap();
+      page.reload().await.unwrap();
       wait_for_text(&page, "Activity").await;
       wait_until_moved(&page).await;
       assert!(!has_page_store(&page).await, "the mirror was emptied");
@@ -176,7 +180,14 @@ async fn wait_until_moved(page: &Page) {
   })()";
   let deadline = tokio::time::Instant::now() + WAIT;
   loop {
-    let is_moved: bool = page.evaluate(script).await.unwrap().into_value().unwrap();
+    // A page that is still loading (the app may reload itself once its service worker took over)
+    // has no context to answer in: not moved yet, look again.
+    let is_moved = page
+      .evaluate(script)
+      .await
+      .ok()
+      .and_then(|value| value.into_value::<bool>().ok())
+      .unwrap_or(false);
     if is_moved {
       return;
     }
