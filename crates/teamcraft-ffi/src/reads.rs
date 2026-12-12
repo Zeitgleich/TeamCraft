@@ -791,6 +791,7 @@ fn spawn_lane(
         // The panic log names it (logging.rs), and the caller's answer is gone: the next read
         // still works instead of every read of a dead thread failing.
         let _ = std::panic::catch_unwind(AssertUnwindSafe(|| job(&mut reads)));
+        reads.hand_on_queued();
         if reads.maybe_closing.is_some() {
           break;
         }
@@ -998,6 +999,28 @@ impl Reads {
     let engine = self.engine.upgrade().ok_or(TeamCraftError::EngineStopped)?;
     let job: Job = Box::new(move |engine| Box::pin(engine.run_dispatched(commands)));
     engine.send(job).map_err(|_| TeamCraftError::EngineStopped)
+  }
+
+  /// Hands the commands a read queued to the engine (issue #2643): a calendar read keeps the zone
+  /// it was asked in, or asks the server for free/busy, and the read threads never write. An
+  /// action hands on its own at once ([`Self::dispatch`]); this is for every other job, and tells
+  /// the app nothing, since nothing was written yet.
+  fn hand_on_queued(&self) {
+    let Some(account) = &self.maybe_account else {
+      return;
+    };
+    let commands = account.backend.drain_commands();
+    if commands.is_empty() {
+      return;
+    }
+    let maybe_sent = self.engine.upgrade().map(|engine| {
+      let job: Job = Box::new(move |engine| Box::pin(engine.run_dispatched(commands)));
+      engine.send(job)
+    });
+    if !matches!(maybe_sent, Some(Ok(()))) {
+      // The engine stopped: the next read in a new one queues them again.
+      tracing::debug!("the engine is gone; commands a read queued are dropped");
+    }
   }
 
   /// The chat list the app shows ([`ReadQueue::conversations`]). The first ask after the start

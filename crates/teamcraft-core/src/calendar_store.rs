@@ -982,11 +982,17 @@ pub fn viewer_zone_name(store: &impl LocalStore) -> Result<String, CoreError> {
 
 /// Keeps the zone the apps show the calendar in; written only when it changed.
 pub fn note_viewer_zone(store: &impl LocalStore, zone: &str) -> Result<(), CoreError> {
-  let is_known = zone == "UTC" || teamcraft_client_api::calendar::time::named(zone).is_some();
-  if !is_known || viewer_zone_name(store)? == zone {
+  if !is_new_viewer_zone(store, zone)? {
     return Ok(());
   }
   records::put_json(store, Table::SyncState, VIEWER_ZONE_KEY, &zone.to_owned())
+}
+
+/// Whether [`note_viewer_zone`] would write `zone`: a known zone other than the one kept. Reads
+/// only, for the read threads, which queue the write (issue #2643).
+pub fn is_new_viewer_zone(store: &impl LocalStore, zone: &str) -> Result<bool, CoreError> {
+  let is_known = zone == "UTC" || teamcraft_client_api::calendar::time::named(zone).is_some();
+  Ok(is_known && viewer_zone_name(store)? != zone)
 }
 
 /// The next reminders to hand to the OS (docs/calendar.md §8, §8.1), soonest first: entries of the
@@ -1221,16 +1227,22 @@ pub fn viewer_language(store: &impl LocalStore) -> Result<MailLanguage, CoreErro
 
 /// Keeps the app's language (the first part of a tag like `de-DE`); written only when it changed.
 pub fn note_viewer_language(store: &impl LocalStore, language: &str) -> Result<(), CoreError> {
-  let known = MailLanguage::from_tag(language);
-  if matches!(known, MailLanguage::Unknown(_)) || viewer_language(store)? == known {
+  if !is_new_viewer_language(store, language)? {
     return Ok(());
   }
   records::put_json(
     store,
     Table::SyncState,
     VIEWER_LANGUAGE_KEY,
-    &known.as_str().to_owned(),
+    &MailLanguage::from_tag(language).as_str().to_owned(),
   )
+}
+
+/// Whether [`note_viewer_language`] would write `language`: a known language other than the one
+/// kept. Reads only, for the read threads, which queue the write (issue #2643).
+pub fn is_new_viewer_language(store: &impl LocalStore, language: &str) -> Result<bool, CoreError> {
+  let known = MailLanguage::from_tag(language);
+  Ok(!matches!(known, MailLanguage::Unknown(_)) && viewer_language(store)? != known)
 }
 
 /// The user's own reminder rows of a team entry, if they chose any.
