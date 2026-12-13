@@ -27,6 +27,8 @@
 //! it got (the "updating your local data" screen); a handover to another tab stops it
 //! ([`StoreError::InUse`]), and that tab's worker goes on where it stopped.
 
+#[cfg(feature = "test-hooks")]
+use std::cell::Cell;
 use std::ops::ControlFlow;
 
 use teamcraft_crypto::secret::SymmetricKey;
@@ -199,7 +201,7 @@ async fn copy_all(
   on_progress: &mut impl FnMut(u8) -> ControlFlow<()>,
 ) -> Result<MoveReport, SealedMoveError> {
   let mut progress = |progress: MoveProgress| on_progress(progress.percent());
-  let mut run = SealedCopy::begin(sealed, copy, MoveLimits::default(), &mut progress)?;
+  let mut run = SealedCopy::begin(sealed, copy, move_limits(), &mut progress)?;
   loop {
     let step = run.step(&mut progress)?;
     crate::platform::sleep(std::time::Duration::ZERO).await;
@@ -219,6 +221,18 @@ async fn copy_all(
     })?;
   }
   run.finish(&mut progress)
+}
+
+/// The copy's batches: [`crate::store::sealed_move::RECORDS_PER_COMMIT`] records each, or what a
+/// test set ([`set_move_batch_for_tests`]).
+fn move_limits() -> MoveLimits {
+  #[cfg_attr(not(feature = "test-hooks"), allow(unused_mut))]
+  let mut limits = MoveLimits::default();
+  #[cfg(feature = "test-hooks")]
+  if let Some(batch) = TEST_BATCH.with(Cell::get) {
+    limits.batch = batch;
+  }
+  limits
 }
 
 /// Where the sealed records of `name` are. A record log on OPFS wins: once it exists, IndexedDB's
@@ -333,4 +347,17 @@ impl SqlPlace {
       Self::Page => delete_sql_database_in_page(name).await,
     }
   }
+}
+
+#[cfg(feature = "test-hooks")]
+thread_local! {
+  static TEST_BATCH: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+/// Tests: records per commit of the copy (`None`: the browser's own again), so a test store of a few
+/// hundred records takes several batches, as a member's does with thousands, and the browser tests
+/// stay within the runner's time (issue #2727).
+#[cfg(feature = "test-hooks")]
+pub fn set_move_batch_for_tests(maybe_records: Option<usize>) {
+  TEST_BATCH.with(|batch| batch.set(maybe_records.map(|records| records.max(1))));
 }

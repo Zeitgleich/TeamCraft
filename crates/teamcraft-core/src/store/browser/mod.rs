@@ -41,6 +41,8 @@ pub use sql_store::{
   delete_sql_store, delete_sql_store_in_page, flush_sql_store_in_page, forget_sql_store_in_page,
   open_sql_store, open_sql_store_in_page, release_sql_store_files,
 };
+#[cfg(all(feature = "web-sqlite", feature = "test-hooks"))]
+pub use store_move::set_move_batch_for_tests;
 #[cfg(feature = "web-sqlite")]
 pub use store_move::{SqlOpening, SqlPlace, open_moved_sql_store};
 pub use vault::{VaultValue, vault_delete, vault_get, vault_put};
