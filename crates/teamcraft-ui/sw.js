@@ -500,32 +500,48 @@ async function fetchLazyFile(cache, pathname) {
   return cache.match(pathname);
 }
 
-// Answers a page that is opening (#2707) on `port`: `current` (start the cached release), `updating`
-// (a newer release installs; the page says so), then `ready` (it waits verified and was asked to take
-// over: the page reloads on `controllerchange`) or `failed` (start the cached release). release.json
-// only says that a release is there: whether it starts is decided by the new worker's install, which
-// checks the signature and every hash as any install does. This event ends before the new worker
-// activates: the browser activates it only once this worker has no event left running.
+// Answers a page that is opening (#2707) on `port`: `checking` at once (this worker runs; the page
+// gives the rest its own time), then `current` (start the cached release), `updating` (a newer
+// release installs; the page says so), then `ready` (it waits verified and was asked to take over:
+// the page reloads on `controllerchange`) or `failed` (start the cached release). release.json only
+// says that a release is there: whether it starts is decided by the new worker's install, which
+// checks the signature and every hash as any install does. A page that stopped waiting
+// (`fresh_cancel`, #2748) started the cached release: the new one is not asked to take over then, it
+// waits for a reload as for any page in use. This event ends before the new worker activates: the
+// browser activates it only once this worker has no event left running.
 async function freshCheck(port) {
+  let isCancelled = false;
+  port.onmessage = (event) => {
+    if (event.data && event.data.type === 'fresh_cancel') isCancelled = true;
+  };
   const answer = (state) => port.postMessage({ type: 'fresh', state });
+  answer('checking');
   try {
-    await restored;
-    if (!IS_PINNED || status.state !== 'verified') return answer('current');
+    if (!(await isNewerReleaseThere()) || isCancelled) return answer('current');
     if (!self.registration.waiting) {
-      const latest = await withTimeout(latestReleaseVersion(), FRESH_CHECK_TIMEOUT_MS);
-      // Forward only: an older or unreadable version is no reason to switch (a server can't roll a
-      // fresh open back to an old, signed release).
-      if (!latest || !(releaseOrder(latest, status.version) > 0)) return answer('current');
       answer('updating');
       if (!(await withTimeout(installNewerRelease(), FRESH_INSTALL_TIMEOUT_MS))) return answer('failed');
     }
     const waiting = self.registration.waiting;
     if (!waiting) return answer('failed');
+    if (isCancelled) return answer('current');
     waiting.postMessage({ type: 'skip_waiting' });
     answer('ready');
   } catch (error) {
     answer('failed');
   }
+}
+
+// Whether a newer release is there: one waits or installs already (the browser looks for one on
+// every navigation, and often finds it first), or release.json, read past every cache, names a newer
+// version. Forward only: an older or unreadable version is no reason to switch (a server can't roll
+// a fresh open back to an old, signed release); an install of an older one fails (`installVerified`).
+async function isNewerReleaseThere() {
+  await restored;
+  if (!IS_PINNED || status.state !== 'verified') return false;
+  if (self.registration.waiting || self.registration.installing) return true;
+  const latest = await withTimeout(latestReleaseVersion(), FRESH_CHECK_TIMEOUT_MS);
+  return !!latest && releaseOrder(latest, status.version) > 0;
 }
 
 // How release `a` compares to `b` by their versions (semver: major.minor.patch, then a pre-release,
@@ -576,10 +592,11 @@ async function latestReleaseVersion() {
   }
 }
 
-// Has the browser fetch sw.js and waits for the worker it installs: true once it waits (verified),
-// false when there is none (sw.js unchanged) or its install failed (it didn't verify).
+// Has the browser fetch sw.js, unless it installs one already, and waits for the worker it installs:
+// true once it waits (verified), false when there is none (sw.js unchanged) or its install failed (it
+// didn't verify).
 async function installNewerRelease() {
-  await self.registration.update();
+  if (!self.registration.installing) await self.registration.update();
   const worker = self.registration.installing || self.registration.waiting;
   if (!worker) return false;
   return new Promise((resolve) => {

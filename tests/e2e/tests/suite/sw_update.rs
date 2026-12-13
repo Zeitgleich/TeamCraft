@@ -16,7 +16,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use chromiumoxide::page::Page;
-use teamcraft_e2e::browser::web_dir;
+use teamcraft_e2e::browser::{ConsoleReport, web_dir};
 
 use crate::web::{Rig, WEB_ORIGIN, click_text, sign_in_as_alice, wait_for_text};
 use crate::web_split::wait_for_verified_worker;
@@ -31,6 +31,19 @@ const LAZY_CONTENT: &str = "a file that loads when it is first used";
 /// The worker forgets a page that is gone only after this (sw.js, `NEW_CLIENT_GRACE_MS`).
 const CLIENT_GRACE: Duration = Duration::from_secs(60);
 const WAIT: Duration = Duration::from_secs(90);
+/// What loader.js does when it runs out of time: asks the worker for a fresh open's check
+/// (`fresh_check`) and stops waiting (`fresh_cancel`). Resolves to the worker's answers once it gave
+/// its last one.
+const CANCELLED_FRESH_CHECK: &str = "new Promise((resolve) => { \
+  const channel = new MessageChannel(); \
+  const answers = []; \
+  channel.port1.onmessage = (event) => { \
+    answers.push(event.data.state); \
+    if (!['checking', 'updating'].includes(event.data.state)) resolve(answers); \
+  }; \
+  navigator.serviceWorker.controller.postMessage({ type: 'fresh_check' }, [channel.port2]); \
+  channel.port1.postMessage({ type: 'fresh_cancel' }); \
+})";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_verified_update_waits_for_the_reload_and_the_old_release_goes_with_its_last_page() {
@@ -82,6 +95,16 @@ async fn a_verified_update_waits_for_the_reload_and_the_old_release_goes_with_it
       // Release 2 goes live; the tabs check for it (pages do on their own when they become visible,
       // at most every 15 minutes).
       releases_ref.deploy_second();
+      // A page whose loading screen stopped waiting for its check (it ran out of time and started
+      // the cached release, #2748) is never switched by that check: the worker installs what it
+      // found but asks it to take over only a page still waiting. The checks below see that no tab
+      // switched.
+      let answers = eval(&second, CANCELLED_FRESH_CHECK).await;
+      assert_eq!(
+        answers.as_array().and_then(|answers| answers.last()),
+        Some(&serde_json::Value::from("current")),
+        "a cancelled check: {answers}"
+      );
       eval(
         &first,
         "navigator.serviceWorker.getRegistration().then((registration) => registration.update())",
@@ -178,6 +201,8 @@ async fn a_fresh_open_switches_to_the_new_release_by_itself() {
   rig
     .browser
     .screenshot_on_failure("web-sw-fresh-open", |page| async move {
+      // A failure prints what the loading screen said about the check (loader.js).
+      let _console = ConsoleReport::attach(&page, "the fresh tab").await;
       // Release 1 is installed and cached, as after an earlier visit; then the tab goes away.
       page.goto(format!("{WEB_ORIGIN}/")).await.unwrap();
       wait_for_verified_worker(&page).await;
@@ -207,6 +232,9 @@ async fn a_fresh_open_switches_to_the_new_release_by_itself() {
       // Forward only: a server that serves the older release 1 again (signed, so it would verify)
       // rolls nothing back, neither on a fresh open nor through the browser's own update check.
       // The open must also not wait out the switch's time limits.
+      // The tab switched a moment ago, so its next open would skip the check (loader.js
+      // `FRESH_SWITCH_GAP_MS`); this open is to check.
+      eval(&page, "sessionStorage.removeItem('teamcraft.fresh_switch_at')").await;
       page.goto("about:blank").await.unwrap();
       releases_ref.deploy_first();
       let opened = Instant::now();
