@@ -117,7 +117,10 @@ async fn bench<S: FixtureStore>(name: &str) {
   eprintln!(
     "INDEX {name} | queue after the busy hour, before a step: {} records, {} bytes of keys and values",
     queued.len(),
-    queued.iter().map(|(key, value)| key.len() + value.len()).sum::<usize>()
+    queued
+      .iter()
+      .map(|(key, value)| key.len() + value.len())
+      .sum::<usize>()
   );
   while !indexer.step(store.as_ref(), BUDGET).unwrap().is_done {}
 }

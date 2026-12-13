@@ -729,13 +729,18 @@ impl<S: LocalStore> TrackedStore<S> {
       touches_files,
     );
     self.inner.upsert_message(message)?;
-    // Search covers it, or may have covered it before (an edit, a deletion; issue #154).
+    // Search covers it, or may have covered it before (an edit, a deletion; issue #154). Noted
+    // per conversation: a new message past the watermark writes nothing (issue #2611).
     #[cfg(not(target_arch = "wasm32"))]
     if matches!(
       message.content,
       MessageContent::Text { .. } | MessageContent::File { .. } | MessageContent::Deleted
     ) {
-      crate::search_index::queue_message(&self.inner, message.conversation_id, message.client_message_id)?;
+      crate::search_queue::note_message(
+        &self.inner,
+        message.conversation_id,
+        crate::search_queue::MessageWrite::Written(message.order()),
+      )?;
     }
     // After the write: a commit of another process before it is counted by now.
     self.follow_disk();
@@ -751,7 +756,7 @@ impl<S: LocalStore> TrackedStore<S> {
     self.note_written(conversation, Written::Conversation, true);
     self.inner.delete_messages(conversation)?;
     #[cfg(not(target_arch = "wasm32"))]
-    crate::search_index::queue_conversation(&self.inner, conversation)?;
+    crate::search_queue::note_conversation(&self.inner, conversation)?;
     self
       .inner
       .delete(Table::EntryTallies, &conversation.to_string())?;
@@ -776,7 +781,11 @@ impl<S: LocalStore> TrackedStore<S> {
     self.note_written(conversation, Written::Message(client_message_id), touches_files);
     self.inner.delete_message(conversation, client_message_id)?;
     #[cfg(not(target_arch = "wasm32"))]
-    crate::search_index::queue_message(&self.inner, conversation, client_message_id)?;
+    crate::search_queue::note_message(
+      &self.inner,
+      conversation,
+      crate::search_queue::MessageWrite::Removed(client_message_id),
+    )?;
     // After the write: a commit of another process before it is counted by now.
     self.follow_disk();
     self.cache().remove(conversation, client_message_id);
@@ -1145,6 +1154,15 @@ impl<S: LocalStore> LocalStore for TrackedStore<S> {
     orders: &[MessageOrder],
   ) -> Result<Vec<usize>, StoreError> {
     self.inner.feed_ranks(conversation, orders)
+  }
+
+  fn messages_from(
+    &self,
+    conversation: ConversationId,
+    from: MessageOrder,
+    len: usize,
+  ) -> Result<Vec<StoredMessage>, StoreError> {
+    self.inner.messages_from(conversation, from, len)
   }
 
   fn feed_rows_beside(

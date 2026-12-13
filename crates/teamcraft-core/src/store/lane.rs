@@ -397,6 +397,15 @@ impl<S: LaneConnection> LocalStore for LaneStore<S> {
     self.reading().feed_ranks(conversation, orders)
   }
 
+  fn messages_from(
+    &self,
+    conversation: ConversationId,
+    from: MessageOrder,
+    len: usize,
+  ) -> Result<Vec<StoredMessage>, StoreError> {
+    self.reading().messages_from(conversation, from, len)
+  }
+
   fn feed_rows_beside(
     &self,
     conversation: ConversationId,

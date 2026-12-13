@@ -3354,9 +3354,10 @@ TEAMCRAFT_SEARCH_DIR=$TMPDIR TEAMCRAFT_SEARCH_MESSAGES=100000 cargo test --relea
   once through the message cache. Its memory is tantivy's 15 MB writer plus that conversation; the
   50,000-message channel took the build's peak to 148 MiB (the cache holds the conversation already
   in the app). Merges stop at segments of 200,000 messages, so no step rewrites the whole index.
-- **Writes:** every write of a text or file message (or one deleted or removed) also writes one
-  small queue record in the same group of writes (one more row per message), and a step deletes the
-  records it handled.
+- **Writes:** a write of a text or file message (or one deleted or removed) notes it in its
+  conversation's queue record in the same group of writes; past the watermark (a new message) that
+  writes nothing once the record exists (issue #2611, numbers in "Search queue: a watermark per
+  conversation"). A step takes the records in one small group and moves them on in its save.
 - **On the SD card** of the same laptop (the default target directory) the searches are the same,
   but steps that save a merged segment wait for SQLite's log (one took 13 s): the writes are a few
   MB, the card's sync is slow. Phones' flash is far faster; not measured on a phone yet.
@@ -3746,12 +3747,56 @@ after a catch-up, with the group's `site` redacted: the debug log now keeps the 
 search index's save (`search_index.rs`, on the upkeep's tick): it wrote every new file of the index
 in one group, and after a burst of messages tantivy's merge makes a segment of megabytes. A save now
 writes new files in groups of at most `MAX_GROUP_BYTES` (two chunks, 1 MiB) before the small group
-that names them and drops the queue records, and deletes the files that went afterwards; the
+that names them and moves the queue records on, and deletes the files that went afterwards; the
 manifest notes both, so a crash leaves nothing the next step doesn't delete. Effect on the budgets
 (robustness.md, Performance): an action or engine step queued during a save waits for at most one
 such group (tens of milliseconds on a phone) instead of the whole save; the save itself takes about
 as long, with one commit per group. A channel switch and the idle budgets are unchanged (nothing on
 those paths); memory unchanged (the files were in memory before too).
+
+### Search queue: a watermark per conversation (issue #2611)
+
+Every text or file message written put a record of its own into the search queue, and the next
+index step deleted it again: on the sealed store each put and delete rewrote the queue directory's
+catalog nodes, and a logging channel receives 60,000 to 85,000 messages a day. The queue now keeps
+one record per conversation (`teamcraft-core::search_queue`): a watermark (every message from that
+place in the display order on waits), the few messages behind it that changed (edits, removals,
+older history; at most 128), or the whole conversation. A new message past the watermark changes
+nothing, so its write reads the record and writes none; the first message after a step writes it.
+A step takes the noted records in one small group, reads the messages past each watermark with one
+range read (`LocalStore::messages_from`) and moves the watermarks on in its save.
+
+Measured with `tests/suite/search_index_bench.rs` (its new case "a message's own write"), test
+workspace (`BENCH_SHAPE=test`), dev build, local SSD, December 2026, one run each; `write_bytes`
+from `/proc/self/io`. A busy hour is 360 messages in one conversation, one group each:
+
+| Sealed store (phones)                              | Before      | After       | Change  |
+|----------------------------------------------------|-------------|-------------|---------|
+| A message's own write, per message                 | 184.2 KiB   | 123.2 KiB   | −33 %   |
+| Busy hour, steps every 10 min (6 steps)            | 2,940 KiB   | 1,644 KiB   | −44 %   |
+| Busy hour, purge after                             | 408 KiB     | 116 KiB     | −72 %   |
+| Busy hour in all (messages, steps, purge)          | 68.0 MiB    | 45.0 MiB    | −34 %   |
+| One step for one new message                       | 290 KiB     | 322 KiB     | +11 %   |
+
+| SQLCipher (desktop)                                | Before      | After       | Change  |
+|----------------------------------------------------|-------------|-------------|---------|
+| A message's own write, per message                 | 44.2 KiB    | 34.7 KiB    | −21 %   |
+| Busy hour, steps every 10 min (6 steps)            | 388 KiB     | 572 KiB     | +47 %   |
+| Busy hour in all (messages, steps, purge)          | 16.0 MiB    | 12.9 MiB    | −19 %   |
+| One step for one new message                       | 78 KiB      | 115 KiB     | +48 %   |
+
+- **Size:** the queue holds one record of about 40 bytes per conversation the index ever read
+  (301 records, 11.2 KiB, for the test workspace), whatever waits; before, it held one record of
+  48 bytes per waiting message (360 after the busy hour, about 4 MB for a day of a logging channel
+  that waits for its steps).
+- **What got more expensive:** a step that has work writes one more small group (it takes the
+  noted records and deletes them, so a write during the step notes anew and nothing is lost). For
+  a single message that costs more than the per-message record did; from a few messages per step
+  on, the saved writes win. Each message write now reads its conversation's record (one small
+  read, from the store's caches on the sealed store).
+- **Budgets** (robustness.md, Performance): no change to channel switch, start or memory; the queue
+  no longer grows with a backlog. Not measured on a phone; the sealed numbers are the same store
+  code on a laptop SSD.
 
 ### Signed-in start: the MLS state on demand, the kept chat list (issue #1758)
 
