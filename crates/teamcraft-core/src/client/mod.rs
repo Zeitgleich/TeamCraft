@@ -334,6 +334,9 @@ pub struct ClientSettings {
   /// good. Files elsewhere (a desktop user's own documents) are never deleted.
   pub maybe_upload_staging_dir: Option<std::path::PathBuf>,
   pub link_previews: previews::LinkPreviewSettings,
+  /// How the local search index is kept up to date: its pace and when it merges (issue #2608).
+  #[cfg(not(target_arch = "wasm32"))]
+  pub search_index: crate::search_index::SearchIndexSettings,
   /// Checks before giving up on adding a new device that never uploads key packages (also for
   /// adding back a device that fell out of a group).
   pub device_add_attempts: u32,
@@ -800,6 +803,8 @@ impl Default for ClientSettings {
       push_reseal_after: std::time::Duration::from_secs(7 * 24 * 60 * 60),
       maybe_upload_staging_dir: None,
       link_previews: previews::LinkPreviewSettings::default(),
+      #[cfg(not(target_arch = "wasm32"))]
+      search_index: crate::search_index::SearchIndexSettings::default(),
       device_add_max_rank: 3,
       workspace_max_age: DEFAULT_WORKSPACE_MAX_AGE,
       channel_roles_max_age: std::time::Duration::from_secs(30 * 24 * 60 * 60),
@@ -924,6 +929,10 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     }
     let sync = records::load_sync_state(&store)?;
     let maybe_preview_fetcher = previews::default_fetcher(&settings.link_previews);
+    #[cfg(not(target_arch = "wasm32"))]
+    let search_indexer = Box::new(crate::search_index::SearchIndexer::with_settings(
+      &settings.search_index,
+    ));
     let mut client = Self {
       api,
       store,
@@ -992,7 +1001,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       is_checking_as_before_v1_0_9: false,
       is_imported_history_paged: false,
       #[cfg(not(target_arch = "wasm32"))]
-      search_indexer: Box::default(),
+      search_indexer,
       #[cfg(not(target_arch = "wasm32"))]
       maybe_search_thread: None,
     };

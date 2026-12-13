@@ -1798,12 +1798,18 @@ impl Core {
         drop(reply.send(result));
       },
       Request::Query(query, reply) => {
+        let is_search = matches!(query, ChatQuery::Search { .. });
         let result = self
           .backend
           .as_ref()
           .map(|backend| query.answer(backend))
           .ok_or_else(|| "this device is not set up yet".to_owned());
         drop(reply.send(result));
+        if is_search {
+          // The search read what waits for the index itself; after the answer, the next one
+          // needn't (issue #2608).
+          self.index_search_now();
+        }
         // A read can ask for data it doesn't have yet (messages found only in shared index
         // segments, last seen, the call history): tell the UI to read again when it arrived.
         // A failed read command still changed what there is to read (it was answered as failed),
@@ -2995,9 +3001,21 @@ impl Core {
     }
   }
 
+  /// Brings the local search index up to date now ([`Upkeep::index_search_now`]).
+  fn index_search_now(&mut self) {
+    if let Some(client) = self.client.as_mut() {
+      self.upkeep.index_search_now(client);
+    }
+  }
+
   /// Tells the server whether this device is idle (docs/gateway.md); a failure ends the connection
   /// like a failed heartbeat. Remembered so a new connection repeats it.
   async fn send_activity(&mut self, is_idle: bool) {
+    if is_idle && !self.is_idle {
+      // The user left the device: what waits for the search index is indexed now rather than at
+      // its next paced step (issue #2608).
+      self.index_search_now();
+    }
     self.is_idle = is_idle;
     let activity = if is_idle {
       DeviceActivity::Idle

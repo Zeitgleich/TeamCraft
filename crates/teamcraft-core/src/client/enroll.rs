@@ -229,6 +229,10 @@ impl PendingEnrollment {
       ..SyncState::default()
     };
     let maybe_preview_fetcher = super::previews::default_fetcher(&settings.link_previews);
+    #[cfg(not(target_arch = "wasm32"))]
+    let search_indexer = Box::new(crate::search_index::SearchIndexer::with_settings(
+      &settings.search_index,
+    ));
     let mut client = Client {
       api,
       store,
@@ -298,7 +302,7 @@ impl PendingEnrollment {
       is_checking_as_before_v1_0_9: false,
       is_imported_history_paged: false,
       #[cfg(not(target_arch = "wasm32"))]
-      search_indexer: Box::default(),
+      search_indexer,
       #[cfg(not(target_arch = "wasm32"))]
       maybe_search_thread: None,
     };

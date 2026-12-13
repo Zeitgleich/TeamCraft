@@ -99,6 +99,7 @@ mod scheduled;
 mod sealed_move;
 mod sealed_move_bench;
 mod search;
+mod search_index_bench;
 mod send_state;
 mod sending;
 mod server_changes;

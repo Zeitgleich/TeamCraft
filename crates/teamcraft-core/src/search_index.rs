@@ -11,12 +11,19 @@
 //!   group of writes ([`crate::store::TrackedStore`]); a conversation whose messages all go leaves
 //!   one for the conversation. [`SearchIndexer::step`] (from the upkeep's tick) takes a bounded
 //!   number of them, indexes what the store holds *now*, and saves the index's new files and drops
-//!   the records it handled. The save never holds the store for the size of the index (issue
-//!   #1967): new files are written in groups of their own, at most [`MAX_GROUP_BYTES`] each, before
-//!   the small group that names them in the manifest and drops the records; the files that
+//!   the records it handled. A step's usual save (new files of at most [`MAX_GROUP_BYTES`]) is one
+//!   group of writes (issue #2608): the new files, the manifest that names them, the dropped
+//!   records and the files that went. A bigger save never holds the store for the size of the
+//!   index (issue #1967): its new files are written in groups of at most [`MAX_GROUP_BYTES`],
+//!   before the small group that names them in the manifest and drops the records; the files that
 //!   went are deleted after it. The manifest notes both (`pending`, `retired`), so whatever a crash
 //!   leaves of them is deleted by the next step. A record only says "look again": handling it is
 //!   idempotent and the order doesn't matter, so a crash at any point loses nothing.
+//! - **Paced** ([`SearchIndexSettings`], issue #2608): each step commits a segment and saves it,
+//!   which wrote more than the messages themselves when it ran every minute. The upkeep runs a step
+//!   at most every [`SearchIndexSettings::pace`] in the foreground, and at once when the app goes to
+//!   the background or a search starts. Segments are merged only once
+//!   [`SearchIndexSettings::merge_after_segments`] of them wait; a merge rewrites megabytes.
 //! - **Complete at search time.** A search ([`crate::search::SearchService::search`]) asks the
 //!   saved index for everything except what still waits in the queue, and reads what waits from the
 //!   store itself: the results are what an index built from the store right now would find, whether
@@ -30,11 +37,12 @@ use std::ops::Bound;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tantivy::collector::TopDocs;
 use tantivy::directory::RamDirectory;
-use tantivy::indexer::LogMergePolicy;
+use tantivy::merge_policy::LogMergePolicy;
 use tantivy::query::{BooleanQuery, Occur, Query, RangeQuery, TermQuery, TermSetQuery};
 use tantivy::schema::{
   BytesOptions, Field, IndexRecordOption, NumericOptions, Schema, TextFieldIndexing, TextOptions,
@@ -75,6 +83,15 @@ const DROPS_PER_GROUP: usize = 128;
 /// Messages one [`SearchIndexer::step`] indexes by default (a conversation queued whole counts all
 /// of its messages, and is taken whole). About 50 ms of indexing on a laptop.
 pub const DEFAULT_STEP_MESSAGES: usize = 5_000;
+/// [`SearchIndexSettings::pace`] by default: a busy channel's step every minute wrote ~27 MB an
+/// hour (issue #2608), and searches read what waits anyway.
+pub const DEFAULT_PACE: Duration = Duration::from_secs(10 * 60);
+/// [`SearchIndexSettings::merge_after_segments`] by default: a dozen small segments cost a search
+/// nothing noticeable, and at the default pace they gather in about two hours.
+pub const DEFAULT_MERGE_AFTER_SEGMENTS: usize = 12;
+/// How much longer than its pace the index's thread keeps its copy in memory without work: a step
+/// that comes at its pace finds it there (reading it back decrypts every file of the index).
+const KEEP_LOADED_BEYOND_PACE: Duration = Duration::from_secs(60);
 /// Segments of more documents than this aren't merged further: a merge stays bounded (a few hundred
 /// milliseconds), at the price of a few more segments to look through.
 const MAX_DOCS_BEFORE_MERGE: usize = 200_000;
@@ -141,12 +158,29 @@ pub(crate) struct LoadedIndex {
   reader: IndexReader,
 }
 
+/// How the local index is kept up to date (issue #2608): settings with defaults, so a host can tune
+/// them ([`crate::ClientSettings::search_index`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchIndexSettings {
+  /// How often at most the upkeep runs a step in the foreground ([`DEFAULT_PACE`]). Going to the
+  /// background and starting a search run one at once; a backlog goes on step after step.
+  pub pace: Duration,
+  /// Messages one step indexes at most ([`DEFAULT_STEP_MESSAGES`]).
+  pub step_messages: usize,
+  /// Segments merge only once at least this many small ones wait ([`DEFAULT_MERGE_AFTER_SEGMENTS`]):
+  /// a merge rewrites them whole. No platform tells the core whether the device is charging yet,
+  /// so a backlog of segments is the one condition.
+  pub merge_after_segments: usize,
+}
+
 /// Keeps the local index up to date; one per writing client ([`crate::Client::index_search_step`]).
 /// Holds the index in memory while there is work and lets it go once the queue is empty.
 pub struct SearchIndexer {
   maybe_loaded: Option<LoadedIndex>,
   /// [`MAX_GROUP_BYTES`]; smaller in tests.
   max_group_bytes: usize,
+  /// [`SearchIndexSettings::merge_after_segments`].
+  merge_after_segments: usize,
 }
 
 /// What one [`SearchIndexer::step`] did.
@@ -170,12 +204,20 @@ impl SearchIndexer {
     Self::default()
   }
 
+  /// An indexer that merges as `settings` say.
+  pub fn with_settings(settings: &SearchIndexSettings) -> Self {
+    Self {
+      merge_after_segments: settings.merge_after_segments,
+      ..Self::default()
+    }
+  }
+
   /// Saves with groups of at most `max_group_bytes` of the index's files (at least one chunk).
   #[cfg(test)]
   fn with_max_group_bytes(max_group_bytes: usize) -> Self {
     Self {
-      maybe_loaded: None,
       max_group_bytes,
+      ..Self::default()
     }
   }
 
@@ -261,9 +303,7 @@ impl SearchIndexer {
       .index
       .writer_with_num_threads(1, WRITER_MEMORY_BYTES)
       .map_err(search_error)?;
-    let mut policy = LogMergePolicy::default();
-    policy.set_max_docs_before_merge(MAX_DOCS_BEFORE_MERGE);
-    writer.set_merge_policy(Box::new(policy));
+    writer.set_merge_policy(Box::new(merge_policy(self.merge_after_segments)));
     let mut batch = Batch::default();
     let mut left = budget;
     for (conversation, nonce) in pending.conversations {
@@ -333,6 +373,25 @@ impl Default for SearchIndexer {
     Self {
       maybe_loaded: None,
       max_group_bytes: MAX_GROUP_BYTES,
+      merge_after_segments: DEFAULT_MERGE_AFTER_SEGMENTS,
+    }
+  }
+}
+
+impl SearchIndexSettings {
+  /// How long the index's thread keeps its copy in memory without work: a little longer than the
+  /// pace, so the next paced step finds it there.
+  pub fn keep_loaded(&self) -> Duration {
+    self.pace.saturating_add(KEEP_LOADED_BEYOND_PACE)
+  }
+}
+
+impl Default for SearchIndexSettings {
+  fn default() -> Self {
+    Self {
+      pace: DEFAULT_PACE,
+      step_messages: DEFAULT_STEP_MESSAGES,
+      merge_after_segments: DEFAULT_MERGE_AFTER_SEGMENTS,
     }
   }
 }
@@ -454,6 +513,19 @@ impl LoadedIndex {
     self.generation = saved.generation;
     self
   }
+}
+
+/// tantivy's log merge policy, held back until `merge_after_segments` segments of a level wait
+/// (issue #2608): each step commits a segment, and merging them as soon as the default allows (8)
+/// rewrote them every few steps. Segments under the policy's least level size (10,000 documents)
+/// share one level, so the steps' small segments wait for each other; segments too big to merge
+/// ([`MAX_DOCS_BEFORE_MERGE`]) don't count.
+fn merge_policy(merge_after_segments: usize) -> LogMergePolicy {
+  let mut policy = LogMergePolicy::default();
+  policy.set_max_docs_before_merge(MAX_DOCS_BEFORE_MERGE);
+  // tantivy merges at least two.
+  policy.set_min_num_segments(merge_after_segments.max(2));
+  policy
 }
 
 /// The local index's schema and fields.
@@ -758,10 +830,9 @@ fn start_over(store: &impl LocalStore) -> Result<(), CoreError> {
 /// them again meanwhile. Returns what it saved; `None` (and keeps nothing it wrote) if another
 /// writer saved first.
 ///
-/// No group holds more than `max_group_bytes` of the index's files (issue #1967): the new files,
-/// under names no manifest lists yet, are noted as pending and written in groups of their own;
-/// one small group then names them, writes the files tantivy rewrites under their names
-/// (`meta.json`, a few hundred bytes) and drops the records; the files that went are deleted after.
+/// New files of at most `max_group_bytes` in all, a step's usual save, go in one group with
+/// everything else ([`save_at_once`], issue #2608). Bigger ones never hold the store for more than
+/// `max_group_bytes` of them ([`save_in_parts`], issue #1967).
 fn save(
   store: &impl LocalStore,
   read: &Manifest,
@@ -782,32 +853,71 @@ fn save(
     added.insert(name.clone(), file_record(&data, generation));
     added_data.push((name, data));
   }
-  let in_flight = Manifest {
-    pending: added.clone(),
-    ..read.clone()
+  let added_bytes: usize = added_data.iter().map(|(_, data)| data.len()).sum();
+  let new = NewFiles {
+    records: &added,
+    data: &added_data,
+    generation,
   };
-  let expected = if added.is_empty() {
-    read
+  if added_bytes <= max_group_bytes {
+    save_at_once(store, read, loaded, live, &new, batch)
   } else {
-    if !write_group(store, || replace_manifest(store, read, &in_flight))? {
-      tracing::debug!("the local search index was saved by another writer; this step is dropped");
+    save_in_parts(store, read, loaded, live, &new, batch, max_group_bytes)
+  }
+}
+
+/// One group of writes of a save in parts: chunk keys and their data.
+type ChunkGroup<'a> = Vec<(String, &'a [u8])>;
+
+/// The files a save adds under new names, with their data.
+struct NewFiles<'a> {
+  records: &'a BTreeMap<String, FileRecord>,
+  data: &'a [(String, Vec<u8>)],
+  generation: u64,
+}
+
+/// A save in one group of writes (issue #2608): on the sealed store every group rewrites the
+/// catalog of the index's records, so a step's save of a few small files cost a dozen catalog
+/// writes. The new files, the manifest that names them, the dropped queue records and, while there
+/// are few, the files that went.
+fn save_at_once(
+  store: &impl LocalStore,
+  read: &Manifest,
+  loaded: &LoadedIndex,
+  live: &BTreeSet<PathBuf>,
+  new: &NewFiles<'_>,
+  batch: &Batch,
+) -> Result<Option<Manifest>, CoreError> {
+  let drops = drop_keys(batch);
+  let are_drops_few = drops.len() <= DROPS_PER_GROUP;
+  let maybe_saved = write_group(store, || -> Result<Option<Manifest>, CoreError> {
+    let Some(mut saved) = name_files(store, read, loaded, live, new.records, new.generation)? else {
       return Ok(None);
+    };
+    for (name, data) in new.data {
+      put_chunks(store, name, data)?;
     }
-    for (name, data) in &added_data {
-      write_chunks(store, name, data, max_group_bytes)?;
+    if are_drops_few {
+      for (key, nonce) in &drops {
+        drop_if_unchanged(store, key, nonce)?;
+      }
     }
-    &in_flight
-  };
-  let maybe_saved = write_group(store, || {
-    name_files(store, expected, loaded, live, &added, generation)
+    if retired_chunks(&saved) <= DELETES_PER_GROUP {
+      for key in doomed_chunk_keys(&saved.retired, &saved.files) {
+        store.delete(Table::SearchIndex, &key)?;
+      }
+      saved.retired.clear();
+    }
+    write_manifest(store, &saved)?;
+    Ok(Some(saved))
   })?;
   let Some(saved) = maybe_saved else {
     tracing::debug!("the local search index was saved by another writer; this step is dropped");
-    // What this save wrote is listed nowhere the next step looks.
-    delete_files(store, &added, &BTreeMap::new())?;
     return Ok(None);
   };
-  drop_handled(store, batch)?;
+  if !are_drops_few {
+    drop_handled(store, &drops)?;
+  }
   finish_leftovers(store, &saved)?;
   Ok(Some(Manifest {
     retired: BTreeMap::new(),
@@ -815,8 +925,65 @@ fn save(
   }))
 }
 
-/// In one group: the manifest names the files of the committed index and the rewritten ones are
-/// written. `None`, and nothing written, if the store's manifest isn't `expected` any more.
+/// A save too big for one group (issue #1967): the new files, under names no manifest lists yet,
+/// are noted as pending and written in groups of at most `max_group_bytes` (the first group notes
+/// them); one small group then names them, writes the files tantivy rewrites under their names
+/// (`meta.json`, a few hundred bytes) and the records are dropped; the files that went are deleted
+/// after.
+fn save_in_parts(
+  store: &impl LocalStore,
+  read: &Manifest,
+  loaded: &LoadedIndex,
+  live: &BTreeSet<PathBuf>,
+  new: &NewFiles<'_>,
+  batch: &Batch,
+  max_group_bytes: usize,
+) -> Result<Option<Manifest>, CoreError> {
+  let in_flight = Manifest {
+    pending: new.records.clone(),
+    ..read.clone()
+  };
+  let mut is_noted = false;
+  for group in chunk_groups(new.data, max_group_bytes)? {
+    let is_written = write_group(store, || -> Result<bool, CoreError> {
+      if !is_noted && !replace_manifest(store, read, &in_flight)? {
+        return Ok(false);
+      }
+      for (key, chunk) in &group {
+        store.put(Table::SearchIndex, key, chunk)?;
+      }
+      Ok(true)
+    })?;
+    if !is_written {
+      tracing::debug!("the local search index was saved by another writer; this step is dropped");
+      return Ok(None);
+    }
+    is_noted = true;
+  }
+  let maybe_saved = write_group(store, || -> Result<Option<Manifest>, CoreError> {
+    let Some(saved) = name_files(store, &in_flight, loaded, live, new.records, new.generation)? else {
+      return Ok(None);
+    };
+    write_manifest(store, &saved)?;
+    Ok(Some(saved))
+  })?;
+  let Some(saved) = maybe_saved else {
+    tracing::debug!("the local search index was saved by another writer; this step is dropped");
+    // What this save wrote is listed nowhere the next step looks.
+    delete_files(store, new.records, &BTreeMap::new())?;
+    return Ok(None);
+  };
+  drop_handled(store, &drop_keys(batch))?;
+  finish_leftovers(store, &saved)?;
+  Ok(Some(Manifest {
+    retired: BTreeMap::new(),
+    ..saved
+  }))
+}
+
+/// In the caller's group: the manifest that names the files of the committed index, with the
+/// rewritten ones written. `None`, and nothing written, if the store's manifest isn't `expected`
+/// any more. The caller writes the manifest.
 fn name_files(
   store: &impl LocalStore,
   expected: &Manifest,
@@ -853,23 +1020,18 @@ fn name_files(
     }
   }
   retired.retain(|name, _| !files.contains_key(name));
-  let saved = Manifest {
+  Ok(Some(Manifest {
     format: FORMAT,
     generation,
     files,
     pending: BTreeMap::new(),
     retired,
-  };
-  write_manifest(store, &saved)?;
-  Ok(Some(saved))
+  }))
 }
 
-/// Drops the queue records `batch` handled, unless somebody wrote them again meanwhile, in groups of
-/// [`DROPS_PER_GROUP`] after the save named the files (issue #2534). A record left by a crash in
-/// between only makes the next step index its message again, and a search meanwhile reads it from
-/// the store, as for any record that waits.
-fn drop_handled(store: &impl LocalStore, batch: &Batch) -> Result<(), CoreError> {
-  let keys: Vec<(String, &[u8])> = batch
+/// The queue records `batch` handled, by key, with the nonce each had when it was read.
+fn drop_keys(batch: &Batch) -> Vec<(String, &[u8])> {
+  batch
     .conversations
     .iter()
     .map(|(conversation, nonce)| (conversation.to_string(), nonce.as_slice()))
@@ -884,7 +1046,54 @@ fn drop_handled(store: &impl LocalStore, batch: &Batch) -> Result<(), CoreError>
           )
         }),
     )
-    .collect();
+    .collect()
+}
+
+/// The chunks of `data`'s files cut into groups of at most `max_group_bytes` (at least one chunk
+/// each), files packed together: a burst's many small files don't take a group each.
+fn chunk_groups(
+  data: &[(String, Vec<u8>)],
+  max_group_bytes: usize,
+) -> Result<Vec<ChunkGroup<'_>>, CoreError> {
+  let mut groups: Vec<ChunkGroup<'_>> = Vec::new();
+  let mut current = Vec::new();
+  let mut current_bytes = 0;
+  for (name, file) in data {
+    for (at, chunk) in file.chunks(CHUNK_BYTES).enumerate() {
+      if !current.is_empty() && current_bytes + chunk.len() > max_group_bytes {
+        groups.push(std::mem::take(&mut current));
+        current_bytes = 0;
+      }
+      current_bytes += chunk.len();
+      current.push((chunk_key(name, chunk_at(name, at)?), chunk));
+    }
+  }
+  if !current.is_empty() {
+    groups.push(current);
+  }
+  Ok(groups)
+}
+
+/// The number of a file's chunk.
+fn chunk_at(name: &str, at: usize) -> Result<u32, CoreError> {
+  u32::try_from(at).map_err(|_| CoreError::Corrupt(format!("search index file {name} too large")))
+}
+
+/// Chunks of `manifest`'s retired files that a save would delete.
+fn retired_chunks(manifest: &Manifest) -> usize {
+  manifest
+    .retired
+    .iter()
+    .filter(|(name, _)| !manifest.files.contains_key(*name))
+    .map(|(_, record)| record.chunks as usize)
+    .sum()
+}
+
+/// Drops the queue records a step handled (`keys`), unless somebody wrote them again meanwhile, in groups of
+/// [`DROPS_PER_GROUP`] after the save named the files (issue #2534). A record left by a crash in
+/// between only makes the next step index its message again, and a search meanwhile reads it from
+/// the store, as for any record that waits.
+fn drop_handled(store: &impl LocalStore, keys: &[(String, &[u8])]) -> Result<(), CoreError> {
   for group in keys.chunks(DROPS_PER_GROUP) {
     write_group(store, || -> Result<(), CoreError> {
       for (key, nonce) in group {
@@ -926,7 +1135,16 @@ fn replace_manifest(
   Ok(true)
 }
 
+/// Puts a file's chunks in the caller's group.
+fn put_chunks(store: &impl LocalStore, name: &str, data: &[u8]) -> Result<(), CoreError> {
+  for (at, chunk) in data.chunks(CHUNK_BYTES).enumerate() {
+    store.put(Table::SearchIndex, &chunk_key(name, chunk_at(name, at)?), chunk)?;
+  }
+  Ok(())
+}
+
 /// Writes a new file's chunks, at most `max_group_bytes` (at least one chunk) per group.
+#[cfg(test)]
 fn write_chunks(
   store: &impl LocalStore,
   name: &str,
@@ -955,11 +1173,7 @@ fn delete_files(
   doomed: &BTreeMap<String, FileRecord>,
   kept: &BTreeMap<String, FileRecord>,
 ) -> Result<(), CoreError> {
-  let keys: Vec<String> = doomed
-    .iter()
-    .filter(|(name, _)| !kept.contains_key(*name))
-    .flat_map(|(name, record)| (0..record.chunks).map(move |chunk| chunk_key(name, chunk)))
-    .collect();
+  let keys = doomed_chunk_keys(doomed, kept);
   for group in keys.chunks(DELETES_PER_GROUP) {
     write_group(store, || -> Result<(), CoreError> {
       for key in group {
@@ -969,6 +1183,18 @@ fn delete_files(
     })?;
   }
   Ok(())
+}
+
+/// The keys of `doomed`'s chunks, but for files `kept` lists (written again under their name since).
+fn doomed_chunk_keys(
+  doomed: &BTreeMap<String, FileRecord>,
+  kept: &BTreeMap<String, FileRecord>,
+) -> Vec<String> {
+  doomed
+    .iter()
+    .filter(|(name, _)| !kept.contains_key(*name))
+    .flat_map(|(name, record)| (0..record.chunks).map(move |chunk| chunk_key(name, chunk)))
+    .collect()
 }
 
 /// Files tantivy writes again under the same name.
@@ -1412,6 +1638,111 @@ mod tests {
       indexer.apply(&store, &stale, pending, 1_000, || {}).unwrap();
       assert_eq!(read_manifest(&store).unwrap().unwrap(), theirs);
       assert_holds_only_named_files(&store, &theirs);
+    }
+  }
+
+  /// Issue #2608: steps at a slow pace, saved in one group each, merged only once segments wait.
+  mod pacing {
+    use super::*;
+
+    /// A step's usual save (the new segment of ten minutes of a busy channel) is one group of
+    /// writes: on the sealed store every group rewrites the catalog of the index's records.
+    #[test]
+    fn a_usual_step_saves_in_one_group() {
+      let store = store_with(2, 50);
+      let mut indexer = SearchIndexer::new();
+      while !indexer.step(&store, 1_000).unwrap().is_done {}
+      // An edit too, so the step retires a file (the old segment's deletions).
+      let mut edited = store
+        .message(conversation_id(1), client_id(1, 3))
+        .unwrap()
+        .unwrap();
+      edited.content = MessageContent::text("now about the walrus", Vec::new());
+      store.upsert_message(&edited).unwrap();
+      for n in 0..60 {
+        store
+          .upsert_message(&message(1, 1_000 + n, "a busy channel talks about quokkas"))
+          .unwrap();
+      }
+      store.inner().reset_group_log();
+      assert!(indexer.step(&store, 1_000).unwrap().is_done);
+      assert_eq!(store.inner().changed_groups(), 1);
+
+      let saved = read_manifest(&store).unwrap().unwrap();
+      assert!(!saved.has_leftovers());
+      assert_holds_only_named_files(&store, &saved);
+      assert!(read_pending(&store).unwrap().is_empty());
+      let mut service = SearchService::new();
+      assert_eq!(search(&mut service, &store, &["quokkas"]).len(), 60);
+      assert_eq!(search(&mut service, &store, &["walrus"]).len(), 1);
+    }
+
+    /// Steps commit a segment each; they merge only once `merge_after_segments` of them wait.
+    #[test]
+    fn merges_wait_for_a_backlog_of_segments() {
+      let store = store_with(1, 10);
+      let settings = SearchIndexSettings {
+        merge_after_segments: 4,
+        ..SearchIndexSettings::default()
+      };
+      let mut indexer = SearchIndexer::with_settings(&settings);
+      while !indexer.step(&store, 1_000).unwrap().is_done {}
+      assert_eq!(segments(&store), 1);
+      let mut counts = Vec::new();
+      for n in 0..6 {
+        store
+          .upsert_message(&message(1, 100 + n, "one more pelican"))
+          .unwrap();
+        assert!(indexer.step(&store, 1_000).unwrap().is_done);
+        counts.push(segments(&store));
+      }
+      // Three wait, the fourth merges them all; then they gather again.
+      assert_eq!(counts, [2, 3, 1, 2, 3, 1]);
+      assert_eq!(search(&mut SearchService::new(), &store, &["pelican"]).len(), 6);
+    }
+
+    /// The default merges after a dozen steps' segments, not after tantivy's eight.
+    #[test]
+    fn the_default_lets_a_dozen_segments_wait() {
+      let store = store_with(1, 10);
+      let mut indexer = SearchIndexer::new();
+      while !indexer.step(&store, 1_000).unwrap().is_done {}
+      for n in 0..10 {
+        store
+          .upsert_message(&message(1, 100 + n, "one more pelican"))
+          .unwrap();
+        assert!(indexer.step(&store, 1_000).unwrap().is_done);
+      }
+      assert_eq!(segments(&store), 11);
+    }
+
+    /// A search finds what waits in the queue, however long the pace lets it wait.
+    #[test]
+    fn a_search_finds_what_waits_for_the_index() {
+      let store = store_with(1, 10);
+      let mut indexer = SearchIndexer::new();
+      while !indexer.step(&store, 1_000).unwrap().is_done {}
+      store
+        .upsert_message(&message(1, 500, "a quarterly forecast"))
+        .unwrap();
+      assert_eq!(read_pending(&store).unwrap().messages.len(), 1);
+      let found = search(&mut SearchService::new(), &store, &["forecast"]);
+      assert_eq!(found.len(), 1);
+      assert_eq!(found[0].client_message_id, client_id(1, 500));
+      // Still queued: the search read it from the store.
+      assert_eq!(read_pending(&store).unwrap().messages.len(), 1);
+    }
+
+    /// The segments the saved index names.
+    fn segments(store: &Store) -> usize {
+      let manifest = read_manifest(store).unwrap().unwrap();
+      manifest
+        .files
+        .keys()
+        .filter(|name| !is_rewritten(name))
+        .filter_map(|name| name.split('.').next())
+        .collect::<BTreeSet<_>>()
+        .len()
     }
   }
 
