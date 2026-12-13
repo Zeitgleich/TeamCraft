@@ -114,7 +114,8 @@ pub use browser::{
 };
 #[cfg(all(feature = "web-sqlite", feature = "test-hooks", target_arch = "wasm32"))]
 pub use browser::{
-  open_encrypted_in_memory_for_tests, open_sql_store_without_cipher_shim, set_storage_room_for_tests,
+  open_encrypted_in_memory_for_tests, open_sql_store_without_cipher_shim, set_move_batch_for_tests,
+  set_storage_room_for_tests,
 };
 pub use commit_journal::{CommitJournal, CommitStamp};
 pub use decoded_rows::decoded_rows;

@@ -3,3 +3,7 @@
 # (-march=native), which would crash users' older processors. Off, it builds for a baseline (on
 # x86-64 with AVX2, FMA and F16C; the app checks for them before it offers captions).
 GGML_NATIVE = "OFF"
+# The browser tests' runner (wasm-bindgen-test-runner) gives one test file this many seconds in
+# all; its default of 20 is the whole file's time on a slow CI runner and killed Chrome mid-file
+# (#2727). A test that hangs fails on its own deadline first (`tests/web_store_move.rs`).
+WASM_BINDGEN_TEST_TIMEOUT = "180"
