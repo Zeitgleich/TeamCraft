@@ -21,6 +21,7 @@
 use std::time::Duration;
 
 use chromiumoxide::cdp::browser_protocol::inspector::EventTargetCrashed;
+use chromiumoxide::cdp::browser_protocol::page::EventBackForwardCacheNotUsed;
 use chromiumoxide::page::Page;
 use futures_util::{Stream, StreamExt as _};
 use teamcraft_e2e::browser::{BrowserSession, lease_web_port, web_dir};
@@ -105,14 +106,30 @@ async fn the_worker_survives_the_back_forward_cache() {
     .send_text(channel, None, "sent while the page was away")
     .await
     .unwrap();
+  // Chrome says why when it loads the page anew instead (`Page.backForwardCacheNotUsed`).
+  let mut not_restored = page
+    .event_listener::<EventBackForwardCacheNotUsed>()
+    .await
+    .unwrap();
+  let is_restored = format!("performance.timeOrigin === {origin} && window.e2eRestores === 1");
   page.evaluate("history.back()").await.unwrap();
-  wait_in(
-    &page,
-    &mut crashes,
-    "the page to come back from the back/forward cache",
-    &format!("performance.timeOrigin === {origin} && window.e2eRestores === 1"),
-  )
-  .await;
+  tokio::select! {
+    Some(event) = not_restored.next() => {
+      let reasons: Vec<String> = event
+        .not_restored_explanations
+        .iter()
+        .map(|explanation| format!("{:?} ({:?})", explanation.reason, explanation.r#type))
+        .collect();
+      panic!("the page didn't come back from the back/forward cache: {}", reasons.join(", "));
+    },
+    () = wait_in(
+      &page,
+      &mut crashes,
+      "the page to come back from the back/forward cache",
+      &is_restored,
+    ) => {},
+  }
+  drop(not_restored);
   wait_in(
     &page,
     &mut crashes,
