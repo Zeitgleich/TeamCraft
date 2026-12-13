@@ -290,15 +290,16 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       let (version, prev_hash) = match &hint.maybe_strict {
         Some(current) if current.is_strict => (current.version.saturating_add(1), hint_hash(current)?),
         // Turning on again: the members take only the version after the "off" their context
-        // records (#2481), which an honest hint names. A hint a member made up gets the change
-        // refused, never committed off the chain; a version the server can store either way.
+        // records, naming that "off" (#2481), which an honest hint names. A hint a member made up
+        // gets the change refused, never committed off the chain; a version the server can store
+        // either way.
         Some(last) if !roles.is_empty() => (
           last
             .version
             .checked_add(1)
             .filter(|version| *version <= MAX_STRICT_HINT_VERSION)
             .unwrap_or(1),
-          StrictHash::ZERO,
+          hint_hash(last)?,
         ),
         None if !roles.is_empty() => (1, StrictHash::ZERO),
         _ => return Err(CoreError::StrictNotNow(conversation, "the channel isn't strict")),

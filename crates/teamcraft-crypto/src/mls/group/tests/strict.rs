@@ -124,13 +124,20 @@ impl StrictWorld {
     .unwrap()
   }
 
-  /// Alice turns the channel strict at `version`, whatever the context says.
+  /// Alice turns the channel strict at `version`, naming the "off" the context records (if any)
+  /// as the predecessor, whatever the version.
   fn turn_on_at(&self, version: u64) -> SignedStrictRolesChange {
+    let maybe_off = self.groups.values().next().unwrap().strict_off().unwrap();
+    self.turn_on_from(version, maybe_off.map_or(StrictHash::ZERO, |off| off.hash()))
+  }
+
+  /// Alice turns the channel strict at `version` after `prev_hash`.
+  fn turn_on_from(&self, version: u64, prev_hash: StrictHash) -> SignedStrictRolesChange {
     let alice = self.user(ALICE);
     StrictRolesChange {
       conversation_id: CONVERSATION,
       version,
-      prev_hash: StrictHash::ZERO,
+      prev_hash,
       signed_for_epoch: self.epoch(),
       signer_role: StrictSignerRole::Workspace,
       roster_version: 1,
@@ -748,6 +755,26 @@ mod turning_on_again {
         assert_eq!(group.strict_off().unwrap().unwrap().version(), 2);
       }
     }
+  }
+
+  /// The next version, but a first turning on's zero predecessor instead of the "off".
+  #[test]
+  fn a_predecessor_other_than_the_off() {
+    let mut world = turned_off();
+    let signed = world.turn_on_from(3, StrictHash::ZERO);
+    assert!(matches!(
+      world.commit_roles(ALICE, &signed),
+      Err(MlsError::StrictRoles(StrictRolesError::BrokenChain))
+    ));
+    let extensions = with_strict(
+      world.group(ALICE).group.extensions(),
+      &StrictRolesVerdict::Roles(roles_from(&world, &signed)),
+    )
+    .unwrap();
+    let commit = raw_context_commit(&mut world, ALICE, extensions, roles_aad(&signed));
+    world.expect_refused_by_all(ALICE, &commit, |error| {
+      matches!(error, MlsError::StrictRoles(StrictRolesError::BrokenChain))
+    });
   }
 
   /// The change that turned the channel on the first time, sent again after the "off".

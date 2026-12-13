@@ -94,9 +94,10 @@ pub enum StrictSignerRole {
 #[derive(Clone, Debug, PartialEq, Eq, TlsSerialize, TlsDeserializeBytes, TlsSize)]
 pub struct StrictRolesChange {
   pub conversation_id: ConversationId,
-  /// One up per change. The change that turns strict on starts the chain at any version.
+  /// One up per change. The first change that turns strict on starts the chain at any version.
   pub version: u64,
-  /// [`StrictRolesChange::hash`] of the change this one replaces; zero for turning strict on.
+  /// [`StrictRolesChange::hash`] of the change this one replaces: the "off" for turning strict
+  /// on again; zero for turning it on the first time.
   pub prev_hash: StrictHash,
   /// The epoch the signer saw; accepted up to [`STRICT_CHANGE_WINDOW_EPOCHS`] later.
   pub signed_for_epoch: u64,
@@ -527,9 +528,9 @@ impl StrictRoles {
   /// Reads only the context, the tree and, for a workspace signer, the roster, so every member
   /// decides alike.
   ///
-  /// - Turning on: a workspace signer (D3), a zero `prev_hash`, at least one admin. After an "off"
-  ///   the version must be the one after the "off"'s, so the chain stays one sequence (#2481); in a
-  ///   group that was never strict, any version starts it.
+  /// - Turning on: a workspace signer (D3), at least one admin. After an "off" it continues the
+  ///   chain: the version after the "off"'s and the "off"'s hash as `prev_hash` (#2481). In a group
+  ///   that was never strict it starts the chain: any version, a zero `prev_hash`.
   /// - A change while strict: version one up and `prev_hash` the current roles' hash, signed by an
   ///   admin of the current roles whose signing device has a leaf, or by a workspace signer.
   /// - Turning off: the same signers, with no roles.
@@ -564,18 +565,22 @@ impl StrictRoles {
         if change.roles.is_empty() {
           return Err(StrictRolesError::NotStrict);
         }
-        if let StrictState::Off(off) = state {
-          let expected = next_version_after(off.version)?;
-          if change.version != expected {
-            return Err(StrictRolesError::WrongVersion {
-              expected,
-              offered: change.version,
-            });
-          }
-        }
+        let expected_prev_hash = match state {
+          StrictState::Off(off) => {
+            let expected = next_version_after(off.version)?;
+            if change.version != expected {
+              return Err(StrictRolesError::WrongVersion {
+                expected,
+                offered: change.version,
+              });
+            }
+            off.hash
+          },
+          StrictState::NeverStrict | StrictState::Strict(_) => StrictHash::ZERO,
+        };
         // Turning on at the highest version would leave the roles nothing to change to.
         next_version_after(change.version)?;
-        if change.prev_hash != StrictHash::ZERO {
+        if change.prev_hash != expected_prev_hash {
           return Err(StrictRolesError::BrokenChain);
         }
         if change.signer_role != StrictSignerRole::Workspace {
@@ -829,7 +834,7 @@ impl ChainEnd {
 ///   newest roster confirms (the caller reads a fresh roster first). One it doesn't name, or a
 ///   roster version above it, is refused like any unauthorized signer, not left to judge later:
 ///   any member can sign a change that claims to be a workspace signer's (#2485);
-/// - after strict was turned off, only turning it on again: a workspace signer, a zero
+/// - after strict was turned off, only turning it on again: a workspace signer, the "off"'s hash as
 ///   `prev_hash`, roles with an admin.
 ///
 /// Changes nobody of those signed, or that don't parse, are passed over: the server keeps every
@@ -1001,11 +1006,13 @@ impl ChainVerifier {
       ChainEnd::Roles(previous) if prev_hash == previous.hash()? => {
         self.judge_change(&signed, directory, authority)
       },
-      ChainEnd::Off { .. } if prev_hash == StrictHash::ZERO => {
+      // Only turning on again continues an "off", naming it as its predecessor (#2481).
+      ChainEnd::Off { hash, .. } if prev_hash == *hash => {
         self.judge_turning_on(&signed, directory, authority)
       },
-      // Only turning on again continues an "off".
-      ChainEnd::Off { hash, .. } if prev_hash == *hash => Ok(Candidate::Ignored),
+      // A first turning on (zero `prev_hash`) continues nothing after an "off": the group's
+      // context records the "off", and its members take only a turning on that names it.
+      ChainEnd::Off { .. } if prev_hash == StrictHash::ZERO => Ok(Candidate::Ignored),
       // Turning on while strict continues nothing: a group takes it only when strict is off.
       ChainEnd::Roles(_) if prev_hash == StrictHash::ZERO => Ok(Candidate::Ignored),
       _ => Ok(

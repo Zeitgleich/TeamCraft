@@ -250,7 +250,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         ),
         None => (
           self.next_strict_chain_version(conversation, maybe_off.as_ref()),
-          StrictHash::ZERO,
+          // After an "off" the turning on names it; the first one starts from zero (#2481).
+          maybe_off.map_or(StrictHash::ZERO, |off| off.hash()),
         ),
       };
       let (role_log_version, role_log_hash) = self.role_log_mirror(conversation)?;
@@ -801,9 +802,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   /// The version a change turning the channel strict signs. After an "off" the group's context
   /// names it (`maybe_off`), and the members take only the version after it (`check_change`,
   /// #2481). In a group that was never strict any version starts the chain: one above the newest
-  /// this user's devices saw, so the server's chain stays one sequence across a group that was
-  /// set up again. Never the server's hint, which any member sets: a version it made up could
-  /// leave nothing to change to, or fail the commit.
+  /// this user's devices saw. Never the server's hint, which any member sets: a version it made up
+  /// could leave nothing to change to, or fail the commit.
   fn next_strict_chain_version(&self, conversation: ConversationId, maybe_off: Option<&StrictOff>) -> u64 {
     if let Some(off) = maybe_off {
       // At the highest version the members refuse any turning on; the commit says so.
