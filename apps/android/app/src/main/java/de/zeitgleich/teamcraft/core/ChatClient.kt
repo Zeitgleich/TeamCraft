@@ -31,6 +31,8 @@ import uniffi.teamcraft_ffi.DirectoryInvitationsPage
 import uniffi.teamcraft_ffi.DirectoryPeopleKind
 import uniffi.teamcraft_ffi.DirectoryPeoplePage
 import uniffi.teamcraft_ffi.DirectoryPeopleRequest
+import uniffi.teamcraft_ffi.FeedEdge
+import uniffi.teamcraft_ffi.FeedWindowSpan
 import uniffi.teamcraft_ffi.InvitationOutcome
 import uniffi.teamcraft_ffi.InviteOutcome
 import uniffi.teamcraft_ffi.InvitePeopleInput
@@ -125,13 +127,23 @@ class ChatClient(
     )
 
   /**
-   * The messages of a conversation from the newest down to [older] messages before [message],
-   * however far back it is: a feed opened at a search hit, link, notification or activity entry
-   * scrolls to its row. Null when the message is no row of the feed (a thread reply, deleted, not
-   * on this device).
+   * The rows of a windowed feed (issue #2618): from [FeedRead.maybeOldest] to [FeedRead.maybeNewest]
+   * (or the newest message) with a page before or after them, at most [FeedRead.maxRows].
    */
-  suspend fun tailReaching(conversation: String, message: String, older: Int): MessageTail? =
-    core().messageTailReaching(conversation, message, older.toUInt())?.let { WireJson.decodeFromString(MessageTail.serializer(), it) }
+  suspend fun span(conversation: String, read: FeedRead): MessageTail {
+    fun edge(message: Message?) = message?.let { FeedEdge(it.id, it.sentAt) }
+    val span = FeedWindowSpan(edge(read.maybeOldest), read.older.toUInt(), edge(read.maybeNewest), read.newer.toUInt(), read.maxRows.toUInt())
+    return WireJson.decodeFromString(MessageTail.serializer(), core().messageSpan(conversation, span))
+  }
+
+  /**
+   * The window of a conversation's feed around [message], [older] messages before it and [newer]
+   * after it, however far back it is (issue #2618): a feed opened at a search hit, link,
+   * notification or activity entry reads two pages and scrolls to its row. Null when the message
+   * is no row of the feed (a thread reply, deleted, not on this device).
+   */
+  suspend fun windowAt(conversation: String, message: String, older: Int, newer: Int): MessageTail? =
+    core().messageWindowAt(conversation, message, older.toUInt(), newer.toUInt())?.let { WireJson.decodeFromString(MessageTail.serializer(), it) }
 
   /** [MessageTail.authorsSnapshot], with deleted accounts named like the snapshot's. */
   fun authorsSnapshot(tail: MessageTail): ChatSnapshot? {
@@ -467,3 +479,14 @@ class ChatClient(
 
 /** The meetings screen's read: the list, and the lobbies of the live meetings the user hosts. */
 data class MeetingsRead(val meetings: List<Meeting>, val lobbies: List<MeetingLobby>)
+
+/** The rows a paging feed asks the core for (`FeedSpan` in Rust). */
+data class FeedRead(
+  /** The oldest message shown; without it the newest [older] messages. */
+  val maybeOldest: Message?,
+  val older: Int,
+  /** The newest message shown while the window doesn't reach the newest; without it through them. */
+  val maybeNewest: Message?,
+  val newer: Int,
+  val maxRows: Int,
+)

@@ -373,6 +373,8 @@ fun MessageFeed(
    * conversation's feed reads only its newest page there ([de.zeitgleich.teamcraft.ui.PagedFeed]).
    */
   onNewestShown: (Boolean) -> Unit = {},
+  /** A window away from the newest messages (issue #2618); threads and searches hold all they show. */
+  windowed: WindowedFeed = WindowedFeed.None,
 ) {
   // Newest first in a reversed list: the bottom stays anchored when the keyboard opens or a picture
   // above grows, and the rows keep their place by key (the message ID) when new ones arrive.
@@ -396,6 +398,11 @@ fun MessageFeed(
   // Saveable: coming back from a thread or a rotation doesn't jump to the unread line again.
   var scrollState by rememberSaveable(stateSaver = FeedScrollStateSaver) { mutableStateOf(FeedScrollState()) }
   val newestSeen = remember { NewestSeen() }
+  val window by rememberUpdatedState(windowed)
+  // A window's rows change by paging, not by new messages: none of them is announced or scrolled to.
+  var wasWindowed by remember { mutableStateOf(false) }
+  // The jump to the newest messages read them: the list goes to its end once they are shown.
+  var isJumpingDown by remember { mutableStateOf(false) }
   fun decide(event: FeedScrollEvent, isNearBottom: Boolean): FeedScrollAction {
     val decision = decideFeedScroll(scrollState, event, isNearBottom)
     scrollState = decision.state
@@ -424,6 +431,14 @@ fun MessageFeed(
     if (items.isEmpty() || (!scrollState.isOpened && firstUnread == FirstUnread.Loading)) return@LaunchedEffect
     val maybePrevious = newestSeen.maybeMessage
     newestSeen.maybeMessage = messages.last()
+    val isPaged = wasWindowed || window.hasNewer
+    wasWindowed = window.hasNewer
+    if (isJumpingDown && !window.hasNewer) {
+      isJumpingDown = false
+      listState.scrollToItem(0)
+      decide(FeedScrollEvent.ReachedBottom, isNearBottom = true)
+      return@LaunchedEffect
+    }
     val action = if (!scrollState.isOpened) {
       val focusIndex = maybeFocusMessage?.let { id -> items.indexOfFirst { it is FeedItem.Entry && it.message.id == id } } ?: -1
       val unreadIndex = items.indexOf(FeedItem.Unread)
@@ -436,7 +451,7 @@ fun MessageFeed(
       decide(FeedScrollEvent.Opened(focusIndex.takeIf { it >= 0 }, unreadIndex.takeIf { it >= 0 }, placeIndex.takeIf { it >= 0 }), wasNearBottom)
     } else {
       val newer = newerMessages(messages, maybePrevious)
-      if (newer.isEmpty()) return@LaunchedEffect
+      if (newer.isEmpty() || isPaged) return@LaunchedEffect
       val me = snapshot?.me?.id
       val event = FeedScrollEvent.NewMessages(fromOthers = newer.count { it.author != me }, hasOwn = newer.any { it.author == me })
       // At the bottom the new message just appears: TalkBack users hear it (A11y #2285).
@@ -477,6 +492,7 @@ fun MessageFeed(
     snapshotFlow { !showsJumpDown }.collect { isShown -> onNewest(isShown) }
   }
   PageBack(listState, items.size, older)
+  PageForward(listState, windowed) { scrollState.isOpened }
   FillGaps(listState, items, onFillGap)
   val onSeen by rememberUpdatedState(onReactionsSeen)
   // Told once per message while it waits; a message whose reactions were seen and that gets a new
@@ -507,6 +523,13 @@ fun MessageFeed(
         maybeQuoteTarget = null
         maybeHighlighted = target
         showAtTop(listState, maybeRow)
+      }
+      // A conversation's feed reads the window around it, however far away (issue #2618); the
+      // rows arriving start this again, which finds it.
+      window.canReach -> if (!window.reach(target)) {
+        if (maybeQuoteTarget != null) Toast.makeText(context, R.string.quote_original_gone, Toast.LENGTH_SHORT).show()
+        maybeReactionTarget = null
+        maybeQuoteTarget = null
       }
       older.hasOlder -> if (!older.isLoading) older.onNearOldest()
       else -> {
@@ -661,13 +684,19 @@ fun MessageFeed(
         }
       }
       AnimatedVisibility(
-        visible = (showsJumpDown || scrollState.unseenCount > 0) && items.isNotEmpty(),
+        visible = (showsJumpDown || scrollState.unseenCount > 0 || windowed.hasNewer) && items.isNotEmpty(),
         enter = motion.enter,
         exit = motion.exitTransition,
       ) {
-        JumpDownButton(scrollState.unseenCount) {
-          decide(FeedScrollEvent.ReachedBottom, isNearBottom = true)
-          scope.launch { listState.animateScrollToItem(0) }
+        JumpDownButton(scrollState.unseenCount + windowed.arrivals) {
+          if (window.hasNewer) {
+            // The newest messages aren't loaded: read them, then go to the end (issue #2618).
+            isJumpingDown = true
+            scope.launch { window.toNewest() }
+          } else {
+            decide(FeedScrollEvent.ReachedBottom, isNearBottom = true)
+            scope.launch { listState.animateScrollToItem(0) }
+          }
         }
       }
     }
@@ -705,6 +734,50 @@ class OlderMessages(state: OlderState, val onRetry: () -> Unit, val onNearOldest
 
   companion object {
     val None = OlderMessages(OlderState(hasOlder = false, isLoading = false, isFailed = false), onRetry = {}) {}
+  }
+}
+
+/**
+ * A conversation's feed as a window (issue #2618): whether it reaches the newest messages, how many
+ * arrived since it left them, and how it pages forward, jumps to the newest and reads the window
+ * around a message that isn't loaded.
+ */
+class WindowedFeed(
+  val hasNewer: Boolean,
+  val isLoadingNewer: Boolean,
+  /** Messages that arrived while the window is away from the newest: counted on the jump down. */
+  val arrivals: Int,
+  val onNearNewest: () -> Unit,
+  val toNewest: suspend () -> Unit,
+  /** Reads the window around a message; false when it is no row of the feed. */
+  val reach: suspend (String) -> Boolean,
+  /** Whether [reach] reads anything: threads and searches hold every row they show. */
+  val canReach: Boolean = true,
+) {
+  companion object {
+    val None = WindowedFeed(
+      hasNewer = false,
+      isLoadingNewer = false,
+      arrivals = 0,
+      onNearNewest = {},
+      toNewest = {},
+      reach = { false },
+      canReach = false,
+    )
+  }
+}
+
+/** Asks for newer messages once the newest loaded row of a window comes within [OLDER_AHEAD_ROWS] of the screen. */
+@Composable
+private fun PageForward(listState: LazyListState, windowed: WindowedFeed, isOpened: () -> Boolean) {
+  val onNearNewest by rememberUpdatedState(windowed.onNearNewest)
+  // Restarted when a load ends: a reader still near the end asks for the next page.
+  LaunchedEffect(listState, windowed.hasNewer, windowed.isLoadingNewer) {
+    if (!windowed.hasNewer || windowed.isLoadingNewer) return@LaunchedEffect
+    // Reversed list: the newest row has index 0. Not before the list scrolled to where it opened
+    // (the message a jump went to): it starts at its end.
+    snapshotFlow { isOpened() && listState.firstVisibleItemIndex <= OLDER_AHEAD_ROWS }.first { it }
+    onNearNewest()
   }
 }
 

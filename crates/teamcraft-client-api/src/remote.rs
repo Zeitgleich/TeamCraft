@@ -608,6 +608,13 @@ pub struct MessageTail {
   pub messages: Vec<Message>,
   /// Older messages exist: the list can page further back.
   pub has_older: bool,
+  /// Newer messages exist (issue #2618): the list holds a window away from the newest messages,
+  /// can page forward, and offers a jump to the newest; new messages don't show in it meanwhile.
+  #[serde(default)]
+  pub has_newer: bool,
+  /// How many messages the whole feed has: a windowed list counts those that arrive meanwhile.
+  #[serde(default)]
+  pub total: usize,
   /// As [`MessageWindow::undecrypted`].
   #[serde(default)]
   pub undecrypted: usize,

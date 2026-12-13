@@ -160,14 +160,14 @@ pub use text_preview::{
 use tokio::sync::mpsc;
 pub use types::{
   AccountState, AppActivity, AppConfig, BrandAccent, BrandLinks, ConnectionState, ConversationItem,
-  ConversationKind, ConversationOutboxItem, ConversationRevision, EmojiSuggestion, FirstSyncItem,
-  FirstSyncStageItem, GroupMentionReachItem, KeyCatchUpItem, LeaveChoice, LinkPlatform, LinkRequestItem,
-  LoginBrand, MentionSettings, MentionableGroupItem, MentionableGroupKindItem, NetworkInterception,
-  NetworkProxy, NotificationAttachmentKind, NotificationContent, NotificationContentSettings,
-  NotificationGap, NotificationSuppression, NotifiedConversation, NotifiedMessage, OrgRecoveryStart,
-  PendingWorkItem, Presence, PushDiagnosticsInfo, PushNotification, PushNotificationKind, PushService,
-  SegmentPrefetchMode, SegmentPrefetchResult, SpaceMenuItem, StoreProblem, TestPushOutcome, TestPushResult,
-  ViewMovesItem,
+  ConversationKind, ConversationOutboxItem, ConversationRevision, EmojiSuggestion, FeedEdge, FeedWindowSpan,
+  FirstSyncItem, FirstSyncStageItem, GroupMentionReachItem, KeyCatchUpItem, LeaveChoice, LinkPlatform,
+  LinkRequestItem, LoginBrand, MentionSettings, MentionableGroupItem, MentionableGroupKindItem,
+  NetworkInterception, NetworkProxy, NotificationAttachmentKind, NotificationContent,
+  NotificationContentSettings, NotificationGap, NotificationSuppression, NotifiedConversation,
+  NotifiedMessage, OrgRecoveryStart, PendingWorkItem, Presence, PushDiagnosticsInfo, PushNotification,
+  PushNotificationKind, PushService, SegmentPrefetchMode, SegmentPrefetchResult, SpaceMenuItem, StoreProblem,
+  TestPushOutcome, TestPushResult, ViewMovesItem,
 };
 
 /// A decline the network lost is sent again after 1, 2, 4 and 8 s: within the ring's 30 s (#2500).
@@ -1440,21 +1440,38 @@ impl TeamCraft {
       .await
   }
 
+  /// What a windowed conversation feed shows (issue #2618), as JSON (`MessageTail`): the messages
+  /// from its oldest one to its newest one, with a page before or after them, at most
+  /// `span.max_rows`; without a newest one through the newest message, as [`Self::message_tail`].
+  /// `has_newer` says the window doesn't reach the newest messages: new ones don't show in it, and
+  /// the app offers a jump to the newest. Moves the catch-up focus there.
+  pub async fn message_span(
+    &self,
+    conversation_id: String,
+    span: FeedWindowSpan,
+  ) -> Result<String, TeamCraftError> {
+    self
+      .read_queue()?
+      .query(move |reads| reads.span_json(&conversation_id, &span))
+      .await
+  }
+
   /// A conversation's feed opened at `message_id` (a search hit, a permalink, a notification, the
-  /// activity list), as JSON (`MessageTail`): the newest messages down to `older` messages before
-  /// it, found by the feed index however far back it is, so the app can scroll to its row. `None`
-  /// when the message is no row of the feed (a thread reply, deleted, not on this device). Moves
-  /// the catch-up focus there, as [`Self::message_tail`] does; later rereads anchor at the tail's
-  /// oldest message.
-  pub async fn message_tail_reaching(
+  /// activity list), as JSON (`MessageTail`): `older` messages before it and `newer` after it,
+  /// found by the feed index however far back it is, so a jump reads two pages whatever the
+  /// distance (issue #2618) and the app can scroll to its row. `None` when the message is no row
+  /// of the feed (a thread reply, deleted, not on this device). Moves the catch-up focus there;
+  /// later rereads go through [`Self::message_span`].
+  pub async fn message_window_at(
     &self,
     conversation_id: String,
     message_id: String,
     older: u32,
+    newer: u32,
   ) -> Result<Option<String>, TeamCraftError> {
     self
       .read_queue()?
-      .query(move |reads| reads.tail_reaching_json(&conversation_id, &message_id, older))
+      .query(move |reads| reads.window_at_json(&conversation_id, &message_id, older, newer))
       .await
   }
 

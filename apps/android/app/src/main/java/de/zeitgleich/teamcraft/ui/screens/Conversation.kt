@@ -192,6 +192,7 @@ import de.zeitgleich.teamcraft.core.Conversation
 import de.zeitgleich.teamcraft.core.HistoryGap
 import de.zeitgleich.teamcraft.core.Message
 import de.zeitgleich.teamcraft.core.MessageExtras
+import de.zeitgleich.teamcraft.core.MessageTail
 import de.zeitgleich.teamcraft.core.DraftFileItem
 import de.zeitgleich.teamcraft.core.ComposerSendState
 import de.zeitgleich.teamcraft.core.DraftFileState
@@ -263,6 +264,8 @@ private val QUICK_REACTIONS = listOf("👍", "❤️", "😂", "🎉", "😮", "
 private const val PAGE = 200
 /** Messages each step back through the history adds (issue #1058). */
 private const val PAGE_BACK = 100
+/** The most messages a feed holds while the reader pages through it (issue #2618): about 6 pages. */
+private const val MAX_ROWS = 600
 
 @Composable
 fun ConversationScreen(
@@ -310,10 +313,16 @@ fun ConversationScreen(
     PagedFeed(
       PAGE,
       PAGE_BACK,
+      MAX_ROWS,
       maybeFocus = maybeFocusMessage,
-      reach = { message, older -> viewModel.readChat { tailReaching(conversationId, message, older) } },
-    ) { maybeOldest, older -> viewModel.readChat { tail(conversationId, maybeOldest, older) } }
+      reach = { message, older, newer -> viewModel.readChat { windowAt(conversationId, message, older, newer) } },
+    ) { read -> viewModel.readChat { span(conversationId, read) } }
   }
+  // The feed holds a window away from the newest messages (issue #2618): it pages forward, new
+  // messages are counted for the jump down instead of shown.
+  var hasNewer by remember(conversationId) { mutableStateOf(false) }
+  var arrivals by remember(conversationId) { mutableIntStateOf(0) }
+  var isLoadingNewer by remember(conversationId) { mutableStateOf(false) }
   // The reader came back to the newest messages with more than a page shown: one full pass reads
   // the newest page alone again, and the rows paged back to go (#2533).
   val newestRereads = remember(conversationId) { MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST) }
@@ -325,6 +334,17 @@ fun ConversationScreen(
   var serverHistory by remember(conversationId) { mutableStateOf(ServerHistory.COMPLETE) }
   var isAskingServer by remember(conversationId) { mutableStateOf(false) }
   val scope = rememberCoroutineScope()
+
+  /** Shows a window the feed read outside the passes (paged forward, jumped), with its extras. */
+  suspend fun showWindow(tail: MessageTail) {
+    val maybeExtras = viewModel.readChat { extras(conversationId, tail.messages.map { it.id }) }
+    messages = tail.messages
+    extras = maybeExtras ?: extras
+    hasOlder = tail.hasOlder
+    gaps = tail.gaps
+    hasNewer = feed.hasNewer
+    arrivals = feed.arrivals
+  }
   val rights = rememberRights(viewModel, conversationId)
   // Performance data: whether the conversation caught up with the server once open (#1521).
   val catchUp = remember(conversationId) { CatchUpMeasure(conversationId, System.currentTimeMillis()) }
@@ -419,11 +439,14 @@ fun ConversationScreen(
         Perf.end(PerfMeasure.MESSAGE_SEND, conversationId)
       }
       hasOlder = maybeTail?.hasOlder ?: hasOlder
+      hasNewer = feed.hasNewer
+      arrivals = feed.arrivals
       gaps = maybeTail?.gaps ?: gaps
       extras = maybeExtras ?: extras
       snapshot = maybeSnapshot ?: snapshot
-      // Read now: opened again, it starts at the end without an unread line.
-      viewModel.keepFeedSeed(conversationId, FeedSeed(messages, hasOlder, extras, FirstUnread.None))
+      // Read now: opened again, it starts at the end without an unread line. A window away from
+      // the newest messages is no end to open at.
+      if (!hasNewer) viewModel.keepFeedSeed(conversationId, FeedSeed(messages, hasOlder, extras, FirstUnread.None))
       readOlderHistory()
       maybeKeyCatchUp = viewModel.keyCatchUp()
       // After the messages: once the store has the notified one, the core no longer names it. A
@@ -530,7 +553,11 @@ fun ConversationScreen(
       NotifiedMessageRow(maybeNotified, isLoading = conversation == null || messages.isEmpty())
       TypingIndicator(viewModel, conversationId, snapshot)
       if (conversation?.canPost != false) {
-        Composer(viewModel, conversationId, maybeThread = null, snapshot = snapshot, canCreatePoll = rights.canCreatePoll, onSent = { sentCount++ })
+        Composer(viewModel, conversationId, maybeThread = null, snapshot = snapshot, canCreatePoll = rights.canCreatePoll, onSent = {
+          sentCount++
+          // The message sent goes below the newest ones: a window away from them makes way.
+          if (feed.hasNewer) scope.launch { feed.toNewest()?.let { showWindow(it) } }
+        })
       } else {
         ReadOnlyNote(isArchived = conversation?.isArchived == true)
       }
@@ -572,7 +599,8 @@ fun ConversationScreen(
       viewModel = viewModel,
       conversationId = conversationId,
       snapshot = naming,
-      messages = drawnMessages(ShownSends.merged(messages, shownHere), maybeNotified, naming),
+      // A window away from the newest messages has no end to add sends to (issue #2618).
+      messages = drawnMessages(if (hasNewer) messages else ShownSends.merged(messages, shownHere), maybeNotified, naming),
       // A shown row's quote, markers and files until the core's extras for it arrive (#2729).
       extras = ShownSends.withShown(extras, shownHere),
       firstUnread = firstUnread,
@@ -606,8 +634,25 @@ fun ConversationScreen(
         // longer reads more with every message (#2533). Away from them, it keeps the rows looked at.
         val wasAway = !feed.isAtNewest
         feed.isAtNewest = isShown
-        if (isShown && wasAway && messages.size > PAGE) newestRereads.tryEmit(Unit)
+        if (isShown && wasAway && messages.size > PAGE && !feed.hasNewer) newestRereads.tryEmit(Unit)
       },
+      windowed = WindowedFeed(
+        hasNewer = hasNewer,
+        isLoadingNewer = isLoadingNewer,
+        arrivals = arrivals,
+        onNearNewest = {
+          if (!isLoadingNewer) {
+            isLoadingNewer = true
+            scope.launch {
+              // A failed read leaves the rows as they are; the next scroll near the end asks again.
+              feed.newer()?.let { showWindow(it) }
+              isLoadingNewer = false
+            }
+          }
+        },
+        toNewest = { feed.toNewest()?.let { showWindow(it) } },
+        reach = { message -> feed.at(message)?.let { showWindow(it) } != null },
+      ),
       older = OlderMessages(
         olderState(hasOlder, isLoadingOlder || isAskingServer, serverHistory),
         onRetry = { viewModel.act(ChatActions.loadOlderHistory(conversationId)) },
@@ -627,6 +672,9 @@ fun ConversationScreen(
             messages = tail.messages
             hasOlder = tail.hasOlder
             gaps = tail.gaps
+            // Past the most rows it holds, the window dropped its newest ones.
+            hasNewer = feed.hasNewer
+            arrivals = feed.arrivals
           }
           isLoadingOlder = false
         }

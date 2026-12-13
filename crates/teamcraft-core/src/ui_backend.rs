@@ -1036,8 +1036,48 @@ pub struct FeedTail {
   pub messages: Vec<Message>,
   /// Rows older than the first one exist: the list can page further back.
   pub has_older: bool,
+  /// Rows newer than the last one exist: a windowed list (issue #2618) can page forward, and
+  /// messages arriving meanwhile don't show until it reaches the newest rows.
+  pub has_newer: bool,
   /// Where the first row is in the whole feed: how many rows come before it.
   pub start: usize,
+  /// How many rows the whole feed has.
+  pub total: usize,
+}
+
+/// Which rows of a feed a windowed list asks for ([`CoreChatBackend::feed_window`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FeedSpan {
+  /// The oldest row the list holds; without it the window starts `older` rows before its end.
+  pub maybe_oldest: Option<FeedAnchor>,
+  /// Rows to add before the oldest one: a page back.
+  pub older: usize,
+  /// The newest row the list holds while it doesn't reach the newest rows of the feed; without it
+  /// the window runs through the newest row, and new messages show as they arrive.
+  pub maybe_newest: Option<FeedAnchor>,
+  /// Rows to add after the newest one: a page forward.
+  pub newer: usize,
+  /// The most rows the window holds. Paging forward alone drops the oldest rows; anything else
+  /// (paging back, a reread of a grown tail) drops the newest, away from where the reader went.
+  pub max_rows: usize,
+}
+
+/// Picks the rows of a feed of the given length, with a way to find an anchor's place in it.
+type FeedRange<'a> = dyn Fn(usize, &dyn Fn(FeedAnchor) -> Option<usize>) -> std::ops::Range<usize> + 'a;
+
+impl FeedSpan {
+  /// `rows`, cut to [`Self::max_rows`] at the end the reader went away from.
+  fn bounded(&self, rows: std::ops::Range<usize>) -> std::ops::Range<usize> {
+    if rows.len() <= self.max_rows {
+      return rows;
+    }
+    let max_rows = self.max_rows.max(1);
+    if self.newer > 0 && self.older == 0 {
+      rows.end - max_rows..rows.end
+    } else {
+      rows.start..rows.start + max_rows
+    }
+  }
 }
 
 impl FeedTail {
@@ -2679,50 +2719,89 @@ impl<S: LocalStore> CoreChatBackend<S> {
     maybe_oldest: Option<FeedAnchor>,
     older: usize,
   ) -> FeedTail {
+    self.feed_window(
+      conversation,
+      FeedSpan {
+        maybe_oldest,
+        older,
+        maybe_newest: None,
+        newer: 0,
+        max_rows: usize::MAX,
+      },
+    )
+  }
+
+  /// The rows of a windowed list (issue #2618): from its oldest row and `older` rows before it to
+  /// its newest row and `newer` rows after it, or through the newest row of the feed without a
+  /// newest anchor ([`Self::feed_tail`]). Reread on every change, it keeps the rows the list holds;
+  /// at most [`FeedSpan::max_rows`] of them, so paging in one direction drops rows at the other
+  /// end and memory stays bounded however far the reader scrolls.
+  pub fn feed_window(&self, conversation: ConversationId, span: FeedSpan) -> FeedTail {
+    self.feed_rows_where(conversation, &|len, locate| {
+      let end = span
+        .maybe_newest
+        .and_then(locate)
+        .map_or(len, |at| at.saturating_add(1).saturating_add(span.newer).min(len));
+      let oldest_at = span.maybe_oldest.and_then(locate).unwrap_or(end).min(end);
+      span.bounded(oldest_at.saturating_sub(span.older)..end)
+    })
+  }
+
+  /// The feed opened at `message` (a search hit, a link, a notification, the activity list):
+  /// `older` rows before it and `newer` rows after it, found by the feed index however far back it
+  /// is, so a jump reads two pages whatever the distance (issue #2618). `None` when the message is
+  /// no feed row (a thread reply, deleted, not on this device).
+  pub fn feed_window_at(
+    &self,
+    conversation: ConversationId,
+    message: MessageId,
+    older: usize,
+    newer: usize,
+  ) -> Option<FeedTail> {
+    let FeedPosition::At(index) = self.feed_position(conversation, message) else {
+      return None;
+    };
+    Some(self.feed_rows_where(conversation, &|len, _| {
+      let end = index.saturating_add(1).saturating_add(newer).min(len);
+      index.saturating_sub(older).min(end)..end
+    }))
+  }
+
+  /// The feed rows `rows` picks, given the feed's length and a way to find an anchor's place in
+  /// it: from the store's feed index where it has one, else from the kept feed view.
+  fn feed_rows_where(&self, conversation: ConversationId, rows: &FeedRange<'_>) -> FeedTail {
     if self.store.indexes_feed() {
-      return self.indexed_feed_tail(conversation, maybe_oldest, older);
+      let layout = self.feed_layout(conversation);
+      let len = layout.len();
+      let range = rows(len, &|anchor| self.anchor_position(conversation, &layout, anchor));
+      return FeedTail {
+        messages: self.indexed_rows(conversation, &layout, range.start, range.end),
+        has_older: range.start > 0,
+        has_newer: range.end < len,
+        start: range.start,
+        total: len,
+      };
     }
     let mut tail = FeedTail::default();
     let maybe_importer = self.importer();
     self.with_feed(conversation, &mut |all, view| {
       let feed: Vec<&StoredMessage> = view.rows.iter().map(|&at| &all[at]).collect();
-      let anchor_at = maybe_oldest
-        .and_then(|anchor| anchor.position_in(&feed))
-        .unwrap_or(feed.len());
-      let start = anchor_at.saturating_sub(older);
-      let rows = &view.rows[start..];
-      let relations = view.relations(all, rows, maybe_importer);
+      let len = feed.len();
+      let range = rows(len, &|anchor| anchor.position_in(&feed));
+      let picked = &view.rows[range.clone()];
+      let relations = view.relations(all, picked, maybe_importer);
       tail = FeedTail {
-        messages: rows
+        messages: picked
           .iter()
           .map(|&at| self.to_message_among(&all[at], &relations))
           .collect(),
-        has_older: start > 0,
-        start,
+        has_older: range.start > 0,
+        has_newer: range.end < len,
+        start: range.start,
+        total: len,
       };
     });
     tail
-  }
-
-  /// [`Self::feed_tail`] from the store's feed index: reads the rows it returns, and those of
-  /// the anchor's place.
-  fn indexed_feed_tail(
-    &self,
-    conversation: ConversationId,
-    maybe_oldest: Option<FeedAnchor>,
-    older: usize,
-  ) -> FeedTail {
-    let layout = self.feed_layout(conversation);
-    let len = layout.len();
-    let anchor_at = maybe_oldest
-      .and_then(|anchor| self.anchor_position(conversation, &layout, anchor))
-      .unwrap_or(len);
-    let start = anchor_at.saturating_sub(older);
-    FeedTail {
-      messages: self.indexed_rows(conversation, &layout, start, len),
-      has_older: start > 0,
-      start,
-    }
   }
 
   /// [`Self::message_page`] from the store's feed index.
@@ -6324,6 +6403,84 @@ mod tests {
       assert_eq!(server_ids(&tail), [103, 104, 105]);
     }
 
+    /// Issue #2618: a jump far back reads a page on each side of the message, not the rows from
+    /// the newest down to it.
+    #[test]
+    fn a_window_at_a_message_reads_a_page_on_each_side() {
+      let (backend, conversation) = feed_of(10);
+      let window = backend.feed_window_at(conversation, id(104), 2, 3).unwrap();
+      assert_eq!(server_ids(&window), [102, 103, 104, 105, 106, 107]);
+      assert!(window.has_older && window.has_newer);
+      assert_eq!((window.start, window.total), (1, 10));
+
+      let at_newest = backend.feed_window_at(conversation, id(110), 2, 3).unwrap();
+      assert_eq!(server_ids(&at_newest), [108, 109, 110]);
+      assert!(at_newest.has_older && !at_newest.has_newer);
+      let at_oldest = backend.feed_window_at(conversation, id(101), 2, 1).unwrap();
+      assert_eq!(server_ids(&at_oldest), [101, 102]);
+      assert!(!at_oldest.has_older && at_oldest.has_newer);
+
+      assert_eq!(
+        backend.feed_window_at(conversation, id(999), 2, 2),
+        None,
+        "no row of the feed"
+      );
+    }
+
+    #[test]
+    fn a_window_keeps_its_rows_and_pages_both_ways() {
+      let (backend, conversation) = feed_of(10);
+      let kept = backend.feed_window(conversation, span(Some(103), 0, Some(106), 0, 100));
+      assert_eq!(server_ids(&kept), [103, 104, 105, 106]);
+      assert!(kept.has_older && kept.has_newer);
+      let newer = backend.feed_window(conversation, span(Some(103), 0, Some(106), 2, 100));
+      assert_eq!(server_ids(&newer), [103, 104, 105, 106, 107, 108]);
+      let older = backend.feed_window(conversation, span(Some(103), 1, Some(106), 0, 100));
+      assert_eq!(server_ids(&older), [102, 103, 104, 105, 106]);
+      let to_end = backend.feed_window(conversation, span(Some(103), 0, Some(108), 5, 100));
+      assert_eq!(server_ids(&to_end).last(), Some(&110));
+      assert!(!to_end.has_newer, "the window reached the newest row");
+    }
+
+    /// Issue #2618: memory stays bounded however far the reader pages, in either direction.
+    #[test]
+    fn a_window_drops_rows_at_the_end_the_reader_left() {
+      let (backend, conversation) = feed_of(10);
+      let forward = backend.feed_window(conversation, span(Some(103), 0, Some(106), 3, 4));
+      assert_eq!(
+        server_ids(&forward),
+        [106, 107, 108, 109],
+        "paging forward drops the oldest"
+      );
+      assert!(forward.has_older && forward.has_newer);
+      let back = backend.feed_window(conversation, span(Some(104), 3, Some(107), 0, 4));
+      assert_eq!(
+        server_ids(&back),
+        [101, 102, 103, 104],
+        "paging back drops the newest"
+      );
+      assert!(!back.has_older && back.has_newer);
+      let grown_tail = backend.feed_window(conversation, span(Some(104), 0, None, 0, 3));
+      assert_eq!(server_ids(&grown_tail), [104, 105, 106], "the reader's rows stay");
+      assert!(grown_tail.has_newer, "new rows wait for the jump to the newest");
+    }
+
+    #[test]
+    fn a_gone_newest_anchor_is_found_again_by_its_time() {
+      let (backend, conversation) = feed_of(6);
+      let window = backend.feed_window(
+        conversation,
+        FeedSpan {
+          maybe_oldest: Some(anchor(102, 2_000)),
+          older: 0,
+          maybe_newest: Some(anchor(999, 3_500)),
+          newer: 0,
+          max_rows: 100,
+        },
+      );
+      assert_eq!(server_ids(&window), [102, 103, 104], "through the row sent next");
+    }
+
     /// Issue #1438: the holes of the whole feed, placed among the rows a paging list holds.
     #[test]
     fn holes_are_placed_among_its_rows() {
@@ -6449,6 +6606,23 @@ mod tests {
       FeedAnchor {
         id: id(server_id),
         sent_at,
+      }
+    }
+
+    fn span(
+      maybe_oldest: Option<i64>,
+      older: usize,
+      maybe_newest: Option<i64>,
+      newer: usize,
+      max_rows: usize,
+    ) -> FeedSpan {
+      let at = |server_id: i64| anchor(server_id, (server_id - 100) * 1_000);
+      FeedSpan {
+        maybe_oldest: maybe_oldest.map(at),
+        older,
+        maybe_newest: maybe_newest.map(at),
+        newer,
+        max_rows,
       }
     }
 
@@ -7652,14 +7826,41 @@ mod tests {
         id: id(777_777),
         sent_at: 999_999,
       }));
-      for anchor in anchors {
+      for anchor in &anchors {
         for older in [0, 1, 4, count] {
           assert_eq!(
-            indexed.feed_tail(conversation, anchor, older),
-            whole.feed_tail(conversation, anchor, older),
+            indexed.feed_tail(conversation, *anchor, older),
+            whole.feed_tail(conversation, *anchor, older),
             "from {anchor:?}, {older} older"
           );
         }
+      }
+      // Issue #2618: windows between two anchors, paged and cut either way, and around a row.
+      for maybe_oldest in anchors.iter().step_by(3) {
+        for maybe_newest in anchors.iter().step_by(4) {
+          for (older, newer, max_rows) in [(0, 0, count), (2, 0, 3), (0, 2, 3), (1, 1, count)] {
+            let span = FeedSpan {
+              maybe_oldest: *maybe_oldest,
+              older,
+              maybe_newest: *maybe_newest,
+              newer,
+              max_rows,
+            };
+            assert_eq!(
+              indexed.feed_window(conversation, span),
+              whole.feed_window(conversation, span),
+              "{span:?}"
+            );
+          }
+        }
+      }
+      for row in &rows {
+        assert_eq!(
+          indexed.feed_window_at(conversation, row.id, 2, 3),
+          whole.feed_window_at(conversation, row.id, 2, 3),
+          "at {}",
+          row.id
+        );
       }
     }
 

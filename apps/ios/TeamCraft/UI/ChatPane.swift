@@ -108,6 +108,12 @@ struct ChatPane: View {
   @State private var maybeFeed: (conversationId: String, feed: PagedFeed)?
   @State private var hasOlder = false
   @State private var isLoadingOlder = false
+  /// The feed holds a window away from the newest messages (issue #2618): it pages forward, and new
+  /// messages are counted for the jump down instead of shown.
+  @State private var hasNewer = false
+  /// Messages that arrived while the window is away from the newest.
+  @State private var arrivals = 0
+  @State private var isLoadingNewer = false
   /// Holes in the history among the messages (issue #1438): a catch-up read the newest ones first.
   @State private var gaps: [HistoryGap] = []
   /// What the notification that opened it showed, until the store has it (#1065, #2374).
@@ -643,7 +649,8 @@ struct ChatPane: View {
       focusReactionTarget()
     }
     .onChange(of: messages.last?.id) { _, last in
-      guard last != nil, model.focusMessageId == nil, maybeHighlighted == nil else { return }
+      // A window's last row moves by paging, not by new messages (issue #2618).
+      guard last != nil, model.focusMessageId == nil, maybeHighlighted == nil, !onScreen.isWindowChange else { return }
       // Own messages always come into view; others' only while reading at the bottom (the list
       // follows those by itself).
       if isAtBottom || messages.last?.authorId == account.userId {
@@ -671,6 +678,11 @@ struct ChatPane: View {
   private func followShownSends(before: [String], shown: [String]) {
     rebuildFeed()
     guard let last = shown.last, last != before.last, model.focusMessageId == nil else { return }
+    // The message sent goes below the newest ones: a window away from them makes way (#2618).
+    if hasNewer {
+      Task { await jumpToNewest() }
+      return
+    }
     listController.scrollToBottom(animated: !reduceMotion)
   }
 
@@ -681,10 +693,15 @@ struct ChatPane: View {
         ReactionJumpButton(count: unseenReactions.count) { jumpToReaction() }
           .transition(Motion.enter(reduceMotion))
       }
-      if !isAtBottom {
-        JumpDownButton(count: newBelowCount) {
-          // One tap lands at the bottom: the list lays out what it passes (#2180).
-          listController.scrollToBottom(animated: !reduceMotion, isMeasured: true)
+      if !isAtBottom || hasNewer {
+        JumpDownButton(count: newBelowCount + arrivals) {
+          if hasNewer {
+            // The newest messages aren't loaded: read them, then go to the end (issue #2618).
+            Task { await jumpToNewest() }
+          } else {
+            // One tap lands at the bottom: the list lays out what it passes (#2180).
+            listController.scrollToBottom(animated: !reduceMotion, isMeasured: true)
+          }
         }
       }
     }
@@ -764,6 +781,7 @@ struct ChatPane: View {
   private func rowsOnScreenChanged(_ rows: VisibleRows) {
     onScreen.rows = rows
     pageBackIfNearOldest()
+    pageForwardIfNearNewest()
     reportSeenReactions()
     fillGapIfNear()
   }
@@ -795,6 +813,15 @@ struct ChatPane: View {
     guard threadId == nil, canPageBack, !isLoadingOlder, onScreen.rows.isNearOldest(in: feed, ahead: Self.olderAheadRows)
     else { return }
     Task { await loadOlder() }
+  }
+
+  /// A reader within `olderAheadRows` of the newest row of a window away from the newest messages
+  /// asks for the next newer page (issue #2618).
+  private func pageForwardIfNearNewest() {
+    guard threadId == nil, hasNewer, !isLoadingNewer, let visible = onScreen.rows.range(in: feed),
+      visible.upperBound >= feed.messageCount - 1 - Self.olderAheadRows
+    else { return }
+    Task { await loadNewer() }
   }
 
   /// Asks for a page of a hole in the history once it comes within `olderAheadRows` of the rows on
@@ -1694,8 +1721,19 @@ struct ChatPane: View {
   private func focusReactionTarget() {
     guard let target = maybeReactionTarget else { return }
     guard feed.positions[target] != nil else {
-      // Older than what is loaded: page back until it is, or give up at the start.
-      if hasOlder {
+      // Not loaded: the window around it, however far away (issue #2618), which focuses it then.
+      if threadId == nil {
+        Task {
+          if let page = await pagedFeed().reach(target) {
+            await show(page)
+            focusReactionTarget()
+          } else {
+            maybeReactionTarget = nil
+            if isQuoteJump { isPermalinkMissing = true }
+            isQuoteJump = false
+          }
+        }
+      } else if hasOlder {
         Task { await loadOlder() }
       } else {
         maybeReactionTarget = nil
@@ -2207,6 +2245,9 @@ struct ChatPane: View {
       }
       // A message that arrives at the end eases in (the list sees it, `MessageFeed.isArrival`); the
       // first load and history paging don't animate (#2005).
+      onScreen.isWindowChange = hasNewer || page.hasNewer
+      hasNewer = page.hasNewer
+      arrivals = pagedFeed().arrivals
       messages = page.messages
       gaps = page.gaps
       // The core's rows replace the ones the composer showed ahead of it.
@@ -2279,7 +2320,8 @@ struct ChatPane: View {
     // A read that brought nothing new (a change elsewhere in the store) keeps the revision: the
     // list isn't applied again, which would stop a scroll in flight.
     let fromStore = threadId == nil ? withNotified(messages, maybeNotified) : messages
-    let shown = ShownSends.merged(fromStore, model.shownSends.all[shownPlace])
+    // A window away from the newest messages has no end to add sends to (issue #2618).
+    let shown = hasNewer ? fromStore : ShownSends.merged(fromStore, model.shownSends.all[shownPlace])
     var next = messageFeed(shown, gaps: threadId == nil ? gaps : [], revision: feed.revision)
     guard next != feed else { return }
     next.revision = feed.revision &+ 1
@@ -2297,15 +2339,17 @@ struct ChatPane: View {
     if let maybeFeed, maybeFeed.conversationId == conversation.id { return maybeFeed.feed }
     let conversationId = conversation.id
     let feed = PagedFeed(
-      reach: { [model] messageId, older in
-        await model.messages(conversationId: conversationId, reaching: messageId, older: older)
+      reach: { [model] messageId, older, newer in
+        await model.messages(conversationId: conversationId, around: messageId, older: older, newer: newer)
       },
-      read: { [model] maybeOldest, older in
-        await model.messages(conversationId: conversationId, from: maybeOldest, older: older)
+      read: { [model] asked in
+        await model.messages(conversationId: conversationId, span: asked)
       })
     feed.isAtNewest = isAtBottom
     maybeFeed = (conversationId, feed)
     hasOlder = false
+    hasNewer = false
+    arrivals = 0
     serverHistory = .complete
     gaps = []
     return feed
@@ -2329,9 +2373,31 @@ struct ChatPane: View {
     await show(page)
   }
 
-  /// A page read beyond the rows shown (paged back, or reaching a linked message), with its extras.
+  /// The next newer page of a window away from the newest messages (issue #2618).
+  private func loadNewer() async {
+    guard threadId == nil, hasNewer, !isLoadingNewer else { return }
+    isLoadingNewer = true
+    defer { isLoadingNewer = false }
+    // A failed read keeps what is shown; the rows near the end ask again when they scroll.
+    guard let page = await pagedFeed().newer() else { return }
+    await show(page)
+  }
+
+  /// The jump to the newest messages from a window away from them: the newest page, at its end.
+  private func jumpToNewest() async {
+    guard let page = await pagedFeed().toNewest() else { return }
+    await show(page)
+    newBelowCount = 0
+    listController.scrollToBottom(animated: false)
+  }
+
+  /// A page read beyond the rows shown (paged back or forward, or reaching a linked message), with
+  /// its extras.
   private func show(_ page: MessagePage) async {
     let readExtras = await model.extras(conversationId: conversation.id, messageIds: page.messages.map(\.id))
+    onScreen.isWindowChange = hasNewer || page.hasNewer
+    hasNewer = page.hasNewer
+    arrivals = pagedFeed().arrivals
     messages = page.messages
     gaps = page.gaps
     rebuildFeed()

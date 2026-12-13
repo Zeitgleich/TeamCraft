@@ -844,22 +844,29 @@ final class AppModel {
     (try? await core().keyCatchUp()) ?? nil
   }
 
-  /// What a feed that pages back shows (issue #1058): the messages from `maybeOldest` (the oldest
-  /// one it shows) to the newest, and `older` messages before it, named by the authors the read came
-  /// with; `nil` when the read failed. Read and decoded off the main actor: the feed is read again on
-  /// every change.
-  func messages(conversationId: String, from maybeOldest: Message?, older: UInt32) async -> MessagePage? {
+  /// What a feed that pages shows (issues #1058, #2618): the messages from `asked.maybeOldest` (the
+  /// oldest one it shows) to `asked.maybeNewest` (or the newest), with a page before or after them,
+  /// at most `asked.maxRows`, named by the authors the read came with; `nil` when the read failed.
+  /// Read and decoded off the main actor: the feed is read again on every change.
+  func messages(conversationId: String, span asked: FeedRead) async -> MessagePage? {
     guard let core = try? await core() else { return nil }
-    return await Self.readTail(
-      core, conversationId: conversationId, maybeOldestId: maybeOldest?.id, oldestSentAtMs: maybeOldest?.sentAtMs ?? 0,
-      older: older)
+    func edge(_ maybeMessage: Message?) -> FeedEdge? {
+      maybeMessage.map { FeedEdge(id: $0.id, sentAtMs: $0.sentAtMs) }
+    }
+    let span = FeedWindowSpan(
+      maybeOldest: edge(asked.maybeOldest), older: asked.older, maybeNewest: edge(asked.maybeNewest),
+      newer: asked.newer, maxRows: asked.maxRows)
+    return await Self.readSpan(core, conversationId: conversationId, span: span)
   }
 
-  /// The messages of a conversation from the newest down to `older` messages before `messageId`,
-  /// however far back it is (a search hit, a link); `nil` when it is no feed row or the read failed.
-  func messages(conversationId: String, reaching messageId: String, older: UInt32) async -> MessagePage? {
+  /// The window of a conversation's feed around `messageId`, `older` messages before it and `newer`
+  /// after it, however far back it is (a search hit, a link; issue #2618); `nil` when it is no feed
+  /// row or the read failed.
+  func messages(conversationId: String, around messageId: String, older: UInt32, newer: UInt32) async
+    -> MessagePage?
+  {
     guard let core = try? await core() else { return nil }
-    return await Self.readTailReaching(core, conversationId: conversationId, messageId: messageId, older: older)
+    return await Self.readWindowAt(core, conversationId: conversationId, messageId: messageId, older: older, newer: newer)
   }
 
   /// Root and replies of a thread, oldest first, their authors not named yet (`Message.named`);
@@ -875,23 +882,20 @@ final class AppModel {
     return await Self.decodeAuthors(json)
   }
 
-  private nonisolated static func readTail(
-    _ core: TeamCraft, conversationId: String, maybeOldestId: String?, oldestSentAtMs: Int64, older: UInt32
+  private nonisolated static func readSpan(
+    _ core: TeamCraft, conversationId: String, span: FeedWindowSpan
   ) async -> MessagePage? {
-    guard
-      let json = try? await core.messageTail(
-        conversationId: conversationId, maybeOldestId: maybeOldestId, oldestSentAtMs: oldestSentAtMs, older: older)
-    else { return nil }
+    guard let json = try? await core.messageSpan(conversationId: conversationId, span: span) else { return nil }
     return Wire.decode(MessageTail.self, from: json)?.page
   }
 
-  private nonisolated static func readTailReaching(
-    _ core: TeamCraft, conversationId: String, messageId: String, older: UInt32
+  private nonisolated static func readWindowAt(
+    _ core: TeamCraft, conversationId: String, messageId: String, older: UInt32, newer: UInt32
   ) async -> MessagePage? {
     // `try?` flattens the export's optional: `nil` for a failed read and for no row alike.
     guard
-      let json = try? await core.messageTailReaching(
-        conversationId: conversationId, messageId: messageId, older: older)
+      let json = try? await core.messageWindowAt(
+        conversationId: conversationId, messageId: messageId, older: older, newer: newer)
     else { return nil }
     return Wire.decode(MessageTail.self, from: json)?.page
   }

@@ -409,6 +409,13 @@ data class MessageTail(
   val messages: List<Message>,
   /** Older messages exist: the feed can page further back. */
   @SerialName("has_older") val hasOlder: Boolean,
+  /**
+   * Newer messages exist (issue #2618): the feed holds a window away from the newest messages,
+   * pages forward and offers the jump to the newest; new messages don't show in it meanwhile.
+   */
+  @SerialName("has_newer") val hasNewer: Boolean = false,
+  /** How many messages the whole feed has: a window counts those that arrive meanwhile. */
+  val total: Long = 0,
   /** Received but not readable on this device yet (keys not arrived); placeholders in [messages]. */
   val undecrypted: Int = 0,
   /** History this device never read between [messages], oldest first (issues #1156, #1438). */
