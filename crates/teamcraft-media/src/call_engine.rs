@@ -142,6 +142,16 @@ const KEY_BINDING_RETRY: Duration = Duration::from_secs(5);
 /// against an SFU that would stretch it.
 const MAX_DAVE_RESUME_AFTER: Duration = Duration::from_secs(30);
 
+/// While the voice goes over the direct path alone during an SFU reconnect (#127), the call's
+/// trusted devices are fetched afresh this often: a peer removed from the conversation meanwhile
+/// is cut off within it (plus the fetch), not only at the resume.
+const BRIDGE_TRUST_INTERVAL: Duration = Duration::from_secs(5);
+
+/// The least time between two re-announcements of the direct path to the SFU after the other
+/// device came back (#127): an SFU that keeps saying so can't make this device offer and dial
+/// without pause. One that comes sooner is made when the time is up.
+const DIRECT_REANNOUNCE_INTERVAL: Duration = Duration::from_secs(2);
+
 /// One call from this device's point of view.
 pub struct CallEngine {
   config: CallEngineConfig,
@@ -241,6 +251,24 @@ pub struct CallEngine {
   signals: CallSignals,
   /// What the driver says its direct path carries; the SFU hears it again after every (re)join.
   maybe_direct_media: Option<DirectPathMedia>,
+  /// The own audio stream of the slot the lost connection had: the direct path keeps carrying the
+  /// voice on it while the SFU connection is re-established (#127, [`Self::is_direct_bridge_open`]).
+  maybe_held_audio_stream: Option<StreamId>,
+  /// The driver's direct path offers again (#127): after this device's rejoin carried on in its
+  /// DAVE group, or the other device's did, an offer sent while either was away was lost.
+  is_direct_offer_due: bool,
+  /// The other device of the pair when the SFU connection was lost (#127): the voice goes on over
+  /// the direct path only to it, and only while the call's trusted roster still has it.
+  maybe_held_peer: Option<DeviceId>,
+  /// When the trusted devices were last asked for while the voice goes over the direct path alone.
+  maybe_bridge_trust_asked_at: Option<Instant>,
+  /// When the direct path was last announced again for the other device's return, and whether a
+  /// return that came too soon after waits for [`DIRECT_REANNOUNCE_INTERVAL`].
+  maybe_reannounced_at: Option<Instant>,
+  is_reannounce_pending: bool,
+  /// Counts the DAVE groups this device was in during the call (a rejoin without a resume, the SFU
+  /// starting the group over): the direct path's key belongs to one group, whatever its epoch.
+  dave_group: u64,
   /// DAVE keys of other members from verified call key bindings (e2ee.md §8).
   verified_keys: HashMap<DeviceId, Vec<u8>>,
   /// DAVE keys of devices that left this call: never accepted again in it, so the SFU can't bring a
@@ -416,6 +444,9 @@ pub enum EngineOutput {
   /// Send on the direct path of a 1:1 call only (#127): an own video packet of the layer the direct
   /// path carries, without a transport sequence number (the SFU's uplink estimate never sees it).
   DirectDatagram(Vec<u8>),
+  /// Send on the direct path of a 1:1 call only (#127): an own voice packet while the SFU
+  /// connection is re-established, without a transport sequence number, past the video's queue.
+  DirectAudio(Vec<u8>),
   /// Tell the app.
   Event(CallEngineEvent),
 }
@@ -795,6 +826,14 @@ enum DaveResume {
   AwaitingResumed,
 }
 
+/// Where a media datagram came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DatagramSource {
+  Sfu,
+  /// The direct path of a 1:1 call (#127).
+  Direct,
+}
+
 /// Which of a device's audio streams a frame belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AudioOrigin {
@@ -1019,6 +1058,13 @@ impl CallEngine {
       direct_offers: Vec::new(),
       signals: CallSignals::default(),
       maybe_direct_media: None,
+      maybe_held_audio_stream: None,
+      is_direct_offer_due: false,
+      maybe_held_peer: None,
+      maybe_bridge_trust_asked_at: None,
+      maybe_reannounced_at: None,
+      is_reannounce_pending: false,
+      dave_group: 0,
       verified_keys: HashMap::new(),
       retired_keys: RetiredKeys::default(),
       departures: HashMap::new(),
@@ -1109,8 +1155,18 @@ impl CallEngine {
       self.maybe_lost_at = Some(now);
     }
     match self.phase {
-      Phase::Joined { call_id, .. } => {
+      Phase::Joined {
+        call_id,
+        audio_stream,
+      } => {
         self.phase = Phase::Reconnecting { call_id };
+        self.maybe_held_audio_stream = Some(audio_stream);
+        let mut others = self.participants.keys();
+        self.maybe_held_peer = match (others.next(), others.next()) {
+          (Some(peer), None) => Some(*peer),
+          _ => None,
+        };
+        self.maybe_bridge_trust_asked_at = None;
         self.keep_dave_for_resume();
         self.event(CallEngineEvent::Reconnecting);
       },
@@ -1796,10 +1852,26 @@ impl CallEngine {
 
   /// Group-wide code for the current epoch, to compare out of band.
   /// The call and the other device while this device is joined to a call of exactly two devices
-  /// (#127): the pair a direct path may connect. `None` otherwise.
-  pub fn direct_pair(&self) -> Option<(CallId, DeviceId)> {
-    let Phase::Joined { call_id, .. } = self.phase else {
-      return None;
+  /// (#127): the pair a direct path may connect. `None` otherwise. While the SFU connection is
+  /// re-established, the pair stays as long as the DAVE group held across the loss may still be
+  /// resumed ([`Self::is_direct_bridge_window`]): the direct path between the two outlives the
+  /// SFU's connection (ARCHITECTURE.md §6.7, "Across an SFU reconnect").
+  pub fn direct_pair(&self, now: Instant) -> Option<(CallId, DeviceId)> {
+    let call_id = match self.phase {
+      Phase::Joined { call_id, .. } if self.resume == DaveResume::None => call_id,
+      // Away, or back but not resumed yet: only the pair the held group had.
+      Phase::Joined { call_id, .. } | Phase::Reconnecting { call_id } | Phase::Rejoining { call_id }
+        if self.is_direct_bridge_window(now) =>
+      {
+        call_id
+      },
+      Phase::Idle
+      | Phase::Joining
+      | Phase::Joined { .. }
+      | Phase::Reconnecting { .. }
+      | Phase::Rejoining { .. } => {
+        return None;
+      },
     };
     let mut others = self.participants.keys();
     match (others.next(), others.next()) {
@@ -1833,6 +1905,75 @@ impl CallEngine {
     std::mem::take(&mut self.direct_offers)
   }
 
+  /// Which DAVE group the call is in (#127): it changes when the group is replaced, not with its
+  /// epochs. A new group's epochs may repeat an old one's numbers, so the direct path follows this
+  /// as well: a path of an earlier group ends with it.
+  pub fn dave_group(&self) -> u64 {
+    self.dave_group
+  }
+
+  /// Whether the direct path should offer again now (#127): this device's rejoin carried on in its
+  /// DAVE group, or the other device came back; offers either sent meanwhile went nowhere. Taken
+  /// once.
+  pub fn take_direct_offer_due(&mut self) -> bool {
+    self.is_back_for_offers() && std::mem::take(&mut self.is_direct_offer_due)
+  }
+
+  /// In the call on a connection, and not waiting for a held group's resume: offers reach the SFU.
+  fn is_back_for_offers(&self) -> bool {
+    matches!(self.phase, Phase::Joined { .. }) && self.resume == DaveResume::None
+  }
+
+  /// Whether the DAVE group held across a lost SFU connection still may be resumed (#127): one is
+  /// held, it is ready, and the loss is no longer ago than [`MAX_DAVE_RESUME_AFTER`]. Only then may
+  /// a direct path of the call outlive the SFU connection.
+  fn is_direct_bridge_window(&self, now: Instant) -> bool {
+    // Only the other device the held group was shared with, while it is still the only one in
+    // the call and the trusted roster (refreshed meanwhile) still has it.
+    let Some(peer) = self.maybe_held_peer else {
+      return false;
+    };
+    let mut others = self.participants.keys();
+    let is_still_the_pair = matches!((others.next(), others.next()), (Some(other), None) if *other == peer);
+    let is_trusted = self
+      .maybe_trusted_roster
+      .as_ref()
+      .is_none_or(|roster| roster.contains(&peer));
+    is_still_the_pair
+      && is_trusted
+      && self.resume != DaveResume::None
+      && !self.is_compromised
+      && self.maybe_dave.as_ref().is_some_and(DaveParticipant::is_ready)
+      && self
+        .maybe_lost_at
+        .is_some_and(|lost_at| now.saturating_duration_since(lost_at) <= MAX_DAVE_RESUME_AFTER)
+  }
+
+  /// Whether the driver should fetch the call's trusted devices afresh now (#127): every
+  /// [`BRIDGE_TRUST_INTERVAL`] while the voice goes over the direct path alone, so a peer removed
+  /// from the conversation meanwhile leaves the roster and is cut off. Only with roster refresh
+  /// ([`Self::enable_roster_refresh`]); `true` once per interval.
+  pub fn take_bridge_trust_request(&mut self, now: Instant) -> bool {
+    if !self.refreshes_roster || !self.is_direct_bridge_open(now) {
+      return false;
+    }
+    let is_due = self
+      .maybe_bridge_trust_asked_at
+      .is_none_or(|asked_at| now.saturating_duration_since(asked_at) >= BRIDGE_TRUST_INTERVAL);
+    if is_due {
+      self.maybe_bridge_trust_asked_at = Some(now);
+    }
+    is_due
+  }
+
+  /// Whether the voice goes on over the direct path alone while the SFU connection is
+  /// re-established (#127, e2ee.md §8.4, "Across an SFU reconnect"): the driver says the direct
+  /// path carries the media, and the held group's window is open. Media of the held group goes to
+  /// and comes from the direct path only, never the SFU, until the resume passed its checks.
+  pub fn is_direct_bridge_open(&self, now: Instant) -> bool {
+    self.maybe_direct_media.is_some() && self.is_direct_bridge_window(now)
+  }
+
   /// Shows a reaction to everybody else in the call (#2324), sealed for the current DAVE epoch.
   /// Ephemeral: dropped while the call isn't secured, and when this device sent too many just now.
   pub fn send_reaction(&mut self, reaction: CallReaction, now: Instant) {
@@ -1862,8 +2003,14 @@ impl CallEngine {
     self.signals.is_hand_raised()
   }
 
-  /// Sends this device's sealed offer to the other device, through the SFU.
+  /// Sends this device's sealed offer to the other device, through the SFU. While the SFU
+  /// connection is re-established (#127) it goes nowhere: the driver offers again once the call is
+  /// back ([`Self::take_direct_offer_due`]).
   pub fn send_direct_offer(&mut self, to_device_id: DeviceId, sealed: Base64Bytes) {
+    if !self.is_back_for_offers() {
+      self.is_direct_offer_due = true;
+      return;
+    }
     self.signal(CallClientMessage::DirectOffer { to_device_id, sealed });
   }
 
@@ -2053,20 +2200,34 @@ impl CallEngine {
   /// is when it arrived: a driver whose loop runs behind passes the time it read the datagram,
   /// so the transport feedback reports the network's delay and not this device's (#1762).
   pub fn handle_datagram(&mut self, bytes: &[u8], now: Instant) {
-    if let Err(error) = self.receive_datagram(bytes, now) {
+    if let Err(error) = self.receive_datagram(bytes, DatagramSource::Sfu, now) {
       debug!(%error, "dropping datagram");
+    }
+  }
+
+  /// A media datagram that came over the direct path of a 1:1 call (#127). Like
+  /// [`Self::handle_datagram`], and while the SFU connection is re-established, its voice is played
+  /// from the DAVE group held across the loss ([`Self::is_direct_bridge_open`]).
+  pub fn handle_direct_datagram(&mut self, bytes: &[u8], now: Instant) {
+    if let Err(error) = self.receive_datagram(bytes, DatagramSource::Direct, now) {
+      debug!(%error, "dropping direct datagram");
     }
   }
 
   /// Encrypts and sends one 20 ms audio frame. Dropped while muted or before DAVE is ready
   /// (there is no unencrypted fallback, ARCHITECTURE.md §6.2).
   pub fn send_audio(&mut self, frame: &EncodedAudioFrame, now: Instant) {
-    let Phase::Joined { audio_stream, .. } = self.phase else {
-      return;
-    };
     if self.is_muted {
       return;
     }
+    if self.resume != DaveResume::None {
+      // Away from the SFU, or back but not resumed yet: the direct path alone (#127).
+      self.send_bridged_audio(frame, now);
+      return;
+    }
+    let Phase::Joined { audio_stream, .. } = self.phase else {
+      return;
+    };
     self.note_speech(frame.level.has_voice_activity, now);
     self.send_audio_frame(audio_stream, AudioCopy::Voice, frame, now);
   }
@@ -2576,6 +2737,7 @@ impl CallEngine {
   /// trains.
   pub fn on_timer(&mut self, now: Instant) {
     self.send_paced_video(now);
+    self.reannounce_direct_path(now);
     if let Some(feedback) = self.downlink_feedback.take_feedback(now) {
       self.signal(CallClientMessage::TransportFeedback { feedback });
     }
@@ -2744,6 +2906,12 @@ impl CallEngine {
       },
       CallEvent::ParticipantReconnected { device_id } => {
         self.event(CallEngineEvent::ParticipantReconnected(device_id));
+        // The SFU forgot both reports of the pair with the suspension (#127): this device's is
+        // told again, and its offer, in case one went out while the other one was away.
+        if self.participants.contains_key(&device_id) && self.participants.len() == 1 {
+          self.is_reannounce_pending = true;
+          self.reannounce_direct_path(now);
+        }
         // It forgot the others' hands while away (#2324): a raised one is told again.
         if self.signals.is_hand_raised() {
           self.announce_hand();
@@ -4451,6 +4619,8 @@ impl CallEngine {
     }
     debug!(epoch = epoch.0, "carrying on in the DAVE group after the rejoin");
     self.resume = DaveResume::None;
+    // Offers sent while away went nowhere: the direct path offers again (#127).
+    self.is_direct_offer_due = true;
     let before = std::mem::take(&mut self.keys_before_reconnect);
     self.verified_keys.extend(before);
     self.verify_members()?;
@@ -4487,6 +4657,7 @@ impl CallEngine {
   /// A new DAVE session (or none while away): what the old one counted is kept for the call's
   /// stats, and a transition prepared in it is void.
   fn replace_dave(&mut self, maybe_dave: Option<DaveParticipant>) {
+    self.dave_group += 1;
     if let Some(old) = std::mem::replace(&mut self.maybe_dave, maybe_dave) {
       self.earlier_dave_stats += old.frame_stats();
     }
@@ -4639,6 +4810,21 @@ impl CallEngine {
     }
   }
 
+  /// After the other device's return (#127): the direct path is told the SFU again and offered
+  /// again, at most once per [`DIRECT_REANNOUNCE_INTERVAL`]; a return sooner waits for it.
+  fn reannounce_direct_path(&mut self, now: Instant) {
+    let is_due = self
+      .maybe_reannounced_at
+      .is_none_or(|at| now.saturating_duration_since(at) >= DIRECT_REANNOUNCE_INTERVAL);
+    if !self.is_reannounce_pending || !is_due {
+      return;
+    }
+    self.is_reannounce_pending = false;
+    self.maybe_reannounced_at = Some(now);
+    self.announce_direct_path();
+    self.is_direct_offer_due = true;
+  }
+
   /// Tells the SFU what the direct path does, if it carries the media (a new slot starts without).
   fn announce_direct_path(&mut self) {
     if let Some(media) = self.maybe_direct_media {
@@ -4698,7 +4884,12 @@ impl CallEngine {
     Ok(())
   }
 
-  fn receive_datagram(&mut self, bytes: &[u8], now: Instant) -> Result<(), CallEngineError> {
+  fn receive_datagram(
+    &mut self,
+    bytes: &[u8],
+    source: DatagramSource,
+    now: Instant,
+  ) -> Result<(), CallEngineError> {
     let datagram = MediaDatagram::parse(bytes).map_err(|_| CallEngineError::Protocol("bad datagram"))?;
     if let Some(seq) = datagram.header.maybe_transport_seq {
       self.downlink_feedback.on_arrival(seq, now);
@@ -4721,8 +4912,10 @@ impl CallEngine {
       return Ok(());
     }
     let packet = RtpPacket::parse(datagram.rtp).map_err(|_| CallEngineError::Protocol("bad RTP"))?;
-    // A held group waits for the resume's checks; until then nothing it decrypts is played.
-    if self.resume != DaveResume::None {
+    // A held group waits for the resume's checks; until then nothing it decrypts is played, but
+    // the voice of the direct path's other device, verified in this very epoch (#127).
+    let is_bridged = source == DatagramSource::Direct && self.is_direct_bridge_open(now);
+    if self.resume != DaveResume::None && !is_bridged {
       return Ok(());
     }
     let opus = self.dave()?.decrypt_frame(
@@ -5316,28 +5509,7 @@ impl CallEngine {
         return;
       },
     };
-    let rtp_state = match copy {
-      AudioCopy::Voice => &mut self.microphone_rtp,
-      AudioCopy::ThinVoice => &mut self.thin_voice_rtp,
-      AudioCopy::Screen => &mut self.screen_rtp,
-    };
-    let mut header = RtpHeader::new(
-      PayloadType::OPUS,
-      rtp_state.sequence,
-      rtp_state.timestamp,
-      Ssrc(stream.0),
-    );
-    header.set_audio_level(frame.level);
-    // The next packet starts where this one ends: 20 ms, or 40 or 60 ms on a thin uplink (#1893).
-    let ticks = opus_packet_samples(&frame.opus)
-      .and_then(|samples| u32::try_from(samples).ok())
-      .unwrap_or(OPUS_FRAME_TICKS);
-    rtp_state.advance(ticks);
-    let Ok(rtp) = (RtpPacket {
-      header,
-      payload: &encrypted,
-    })
-    .to_bytes() else {
+    let Some(rtp) = self.audio_rtp(stream, copy, frame, &encrypted) else {
       return;
     };
     let layer = if copy == AudioCopy::ThinVoice {
@@ -5359,6 +5531,77 @@ impl CallEngine {
     if !is_along_padding {
       self.uplink_voice.on_send(seq, now);
     }
+  }
+
+  /// The own voice while the SFU connection is re-established (#127): encrypted in the DAVE group
+  /// held across the loss, on the slot's audio stream, and sent on the direct path alone. The SFU
+  /// gets none of it: the held group's members are checked again only when it is resumed, and the
+  /// other device of the pair was verified in this very epoch.
+  fn send_bridged_audio(&mut self, frame: &EncodedAudioFrame, now: Instant) {
+    let Some(stream) = self.maybe_held_audio_stream else {
+      return;
+    };
+    if !self.is_direct_bridge_open(now) {
+      return;
+    }
+    let Some(dave) = self.maybe_dave.as_mut() else {
+      return;
+    };
+    let encrypted = match dave.encrypt_frame(MediaKind::Audio, FrameCodec::Opus, &frame.opus) {
+      Ok(encrypted) => encrypted.into_owned(),
+      Err(error) => {
+        warn!(%error, "audio frame not encrypted, dropped");
+        return;
+      },
+    };
+    let Some(rtp) = self.audio_rtp(stream, AudioCopy::Voice, frame, &encrypted) else {
+      return;
+    };
+    let datagram = MediaDatagram {
+      header: DatagramHeader {
+        stream_id: stream,
+        layer: SimulcastLayer::BASE,
+        maybe_transport_seq: None,
+      },
+      rtp: &rtp,
+    };
+    match datagram.to_bytes(MAX_DATAGRAM_BYTES) {
+      Ok(bytes) => self.outputs.push_back(EngineOutput::DirectAudio(bytes)),
+      Err(error) => warn!(%error, "direct audio datagram too large"),
+    }
+  }
+
+  /// One RTP packet of an own audio copy around its encrypted frame; the copy's numbering moves on.
+  fn audio_rtp(
+    &mut self,
+    stream: StreamId,
+    copy: AudioCopy,
+    frame: &EncodedAudioFrame,
+    encrypted: &[u8],
+  ) -> Option<Vec<u8>> {
+    let rtp_state = match copy {
+      AudioCopy::Voice => &mut self.microphone_rtp,
+      AudioCopy::ThinVoice => &mut self.thin_voice_rtp,
+      AudioCopy::Screen => &mut self.screen_rtp,
+    };
+    let mut header = RtpHeader::new(
+      PayloadType::OPUS,
+      rtp_state.sequence,
+      rtp_state.timestamp,
+      Ssrc(stream.0),
+    );
+    header.set_audio_level(frame.level);
+    // The next packet starts where this one ends: 20 ms, or 40 or 60 ms on a thin uplink (#1893).
+    let ticks = opus_packet_samples(&frame.opus)
+      .and_then(|samples| u32::try_from(samples).ok())
+      .unwrap_or(OPUS_FRAME_TICKS);
+    rtp_state.advance(ticks);
+    (RtpPacket {
+      header,
+      payload: encrypted,
+    })
+    .to_bytes()
+    .ok()
   }
 
   /// Another device's screen share replaced ours on `takeover.stream_id`: the track and its sound
@@ -5667,7 +5910,7 @@ fn wall_clock_ms() -> u64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
   use teamcraft_proto::{Id, MediaStreamId, Snowflake, UplinkFloor};
 
   use super::*;
@@ -11393,6 +11636,361 @@ mod tests {
     }
   }
 
+  /// #127: the direct path of a 1:1 call outlives a lost SFU connection. While the device is away,
+  /// its voice goes on over the direct path alone, in the DAVE group it held; the SFU gets none of
+  /// it, and nothing the SFU brings is played from the held group before the resume's checks.
+  mod direct_bridge {
+    use super::*;
+
+    const AWAY: Duration = Duration::from_secs(2);
+
+    /// The SFU connection drops and comes back while the direct path carries the media: the voice
+    /// goes on both ways over the direct path the whole time, and after the resume the device tells
+    /// the SFU again and offers again, without going through the SFU in between.
+    #[test]
+    fn the_voice_goes_on_over_the_direct_path_while_the_sfu_reconnects() {
+      let now = Instant::now();
+      let (mut alice, mut bob) = direct_pair(now);
+      alice.connection_lost(now);
+      drain(&mut alice);
+      let away = now + AWAY;
+      assert_eq!(
+        alice.direct_pair(away).map(|(_, peer)| peer),
+        Some(device(2)),
+        "the pair outlives the SFU connection"
+      );
+      assert!(alice.is_direct_bridge_open(away));
+
+      // Alice's voice: on the direct path alone, and Bob plays it.
+      alice.send_audio(&frame(), away);
+      let outputs = drain(&mut alice);
+      assert!(
+        !outputs
+          .iter()
+          .any(|output| matches!(output, EngineOutput::Datagram(_))),
+        "nothing of the held group goes to the SFU"
+      );
+      let bridged: Vec<Vec<u8>> = outputs
+        .into_iter()
+        .filter_map(|output| match output {
+          EngineOutput::DirectAudio(bytes) => Some(bytes),
+          _ => None,
+        })
+        .collect();
+      assert_eq!(bridged.len(), 1);
+      bob.handle_direct_datagram(&bridged[0], away);
+      assert!(heard_audio(&mut bob));
+
+      // Bob's voice: Alice plays the direct path's copy, not one the SFU would bring.
+      bob.send_audio(&frame(), away);
+      let sent = sfu_datagram(&mut bob);
+      alice.handle_datagram(&sent, away);
+      assert!(!heard_audio(&mut alice), "the SFU's copy waits for the resume");
+      alice.handle_direct_datagram(&DatagramHeader::unstamped(&sent).unwrap(), away);
+      assert!(heard_audio(&mut alice));
+
+      // Back: the held group resumed, the SFU hears of the direct path again, an offer is due.
+      let epoch = alice
+        .maybe_dave
+        .as_ref()
+        .and_then(DaveParticipant::maybe_epoch)
+        .unwrap();
+      alice.rejoin("fresh".into(), away);
+      alice.handle_signal(event(1, joined(1, &[2])), away).unwrap();
+      let outputs = drain(&mut alice);
+      assert!(
+        outputs.contains(&EngineOutput::Signal(CallClientMessage::DirectPath {
+          is_active: true,
+          media: DirectPathMedia::AudioAndVideo,
+        }))
+      );
+      alice
+        .handle_signal(event(2, CallEvent::DaveResumed { epoch: epoch.0 }), away)
+        .unwrap();
+      assert!(alice.is_secured());
+      assert!(!alice.is_direct_bridge_open(away));
+      assert!(alice.take_direct_offer_due());
+      assert!(!alice.take_direct_offer_due(), "taken once");
+      assert_eq!(alice.direct_pair(away).map(|(_, peer)| peer), Some(device(2)));
+    }
+
+    /// The other device's reconnect: the SFU forgot both reports with its suspension, so this
+    /// device tells it again, and offers again in case an offer went out while the other was away.
+    #[test]
+    fn the_other_device_back_hears_of_the_direct_path_and_an_offer_again() {
+      let now = Instant::now();
+      let (_alice, mut bob) = direct_pair(now);
+      bob
+        .handle_signal(
+          event(4, CallEvent::ParticipantReconnecting { device_id: device(1) }),
+          now,
+        )
+        .unwrap();
+      assert!(!bob.take_direct_offer_due());
+      bob
+        .handle_signal(
+          event(5, CallEvent::ParticipantReconnected { device_id: device(1) }),
+          now,
+        )
+        .unwrap();
+      assert!(
+        drain(&mut bob).contains(&EngineOutput::Signal(CallClientMessage::DirectPath {
+          is_active: true,
+          media: DirectPathMedia::AudioAndVideo,
+        }))
+      );
+      assert!(bob.take_direct_offer_due());
+    }
+
+    /// Away longer than the held group may be resumed: the pair is gone, and the voice is neither
+    /// sent nor played from the held group any more.
+    #[test]
+    fn the_bridge_closes_with_the_resume_window() {
+      let now = Instant::now();
+      let (mut alice, mut bob) = direct_pair(now);
+      alice.connection_lost(now);
+      drain(&mut alice);
+      let late = now + MAX_DAVE_RESUME_AFTER + Duration::from_millis(1);
+      assert!(alice.direct_pair(late).is_none());
+      assert!(!alice.is_direct_bridge_open(late));
+      alice.send_audio(&frame(), late);
+      assert!(drain(&mut alice).is_empty());
+      bob.send_audio(&frame(), late);
+      let sent = sfu_datagram(&mut bob);
+      alice.handle_direct_datagram(&DatagramHeader::unstamped(&sent).unwrap(), late);
+      assert!(!heard_audio(&mut alice));
+    }
+
+    /// The direct path dies too while the SFU is away (its pings stop): nothing is bridged any
+    /// more; after the resume the device offers again, so the path is dialed afresh.
+    #[test]
+    fn both_paths_dead_wait_for_the_resume_and_offer_again() {
+      let now = Instant::now();
+      let (mut alice, mut bob) = direct_pair(now);
+      alice.connection_lost(now);
+      alice.report_direct_path(None);
+      drain(&mut alice);
+      let away = now + AWAY;
+      assert!(!alice.is_direct_bridge_open(away));
+      alice.send_audio(&frame(), away);
+      assert!(drain(&mut alice).is_empty());
+      bob.send_audio(&frame(), away);
+      let sent = sfu_datagram(&mut bob);
+      alice.handle_direct_datagram(&DatagramHeader::unstamped(&sent).unwrap(), away);
+      assert!(!heard_audio(&mut alice));
+
+      let epoch = alice
+        .maybe_dave
+        .as_ref()
+        .and_then(DaveParticipant::maybe_epoch)
+        .unwrap();
+      alice.rejoin("fresh".into(), away);
+      alice.handle_signal(event(1, joined(1, &[2])), away).unwrap();
+      alice
+        .handle_signal(event(2, CallEvent::DaveResumed { epoch: epoch.0 }), away)
+        .unwrap();
+      let outputs = drain(&mut alice);
+      assert!(
+        !outputs
+          .iter()
+          .any(|output| matches!(output, EngineOutput::Signal(CallClientMessage::DirectPath { .. }))),
+        "no report of a path that is down"
+      );
+      assert!(alice.take_direct_offer_due());
+    }
+
+    /// The SFU doesn't resume the held group (it restarted): the group is dropped, the pair waits
+    /// for the new group's key, and nothing is bridged meanwhile.
+    #[test]
+    fn a_group_not_resumed_ends_the_bridge() {
+      let now = Instant::now();
+      let (mut alice, _bob) = direct_pair(now);
+      let group = alice.dave_group();
+      alice.connection_lost(now);
+      alice.rejoin("fresh".into(), now);
+      alice.handle_signal(event(1, joined(1, &[2])), now).unwrap();
+      let package = Base64Bytes::new(DaveExternalSender::new().unwrap().package().unwrap());
+      alice
+        .handle_signal(event(2, CallEvent::DaveExternalSender { package }), now)
+        .unwrap();
+      drain(&mut alice);
+      assert!(!alice.is_direct_bridge_open(now));
+      assert_ne!(
+        alice.dave_group(),
+        group,
+        "the direct path ends with the old group"
+      );
+      alice.send_audio(&frame(), now);
+      assert!(
+        !drain(&mut alice)
+          .iter()
+          .any(|output| matches!(output, EngineOutput::DirectAudio(_) | EngineOutput::Datagram(_)))
+      );
+    }
+
+    /// An offer made while away (a network change during the reconnect) isn't sent into the
+    /// rejoin before the call is back: it is made again once the held group is resumed.
+    #[test]
+    fn an_offer_made_while_away_goes_out_once_back() {
+      let now = Instant::now();
+      let (mut alice, _bob) = direct_pair(now);
+      alice.connection_lost(now);
+      alice.rejoin("fresh".into(), now);
+      drain(&mut alice);
+      alice.send_direct_offer(device(2), Base64Bytes::new(vec![1; 64]));
+      assert!(!drain(&mut alice).iter().any(|output| matches!(
+        output,
+        EngineOutput::Signal(CallClientMessage::DirectOffer { .. })
+      )));
+      assert!(!alice.take_direct_offer_due(), "not before the call is back");
+      let epoch = alice
+        .maybe_dave
+        .as_ref()
+        .and_then(DaveParticipant::maybe_epoch)
+        .unwrap();
+      alice.handle_signal(event(1, joined(1, &[2])), now).unwrap();
+      assert!(!alice.take_direct_offer_due(), "not before the resume");
+      alice
+        .handle_signal(event(2, CallEvent::DaveResumed { epoch: epoch.0 }), now)
+        .unwrap();
+      assert!(alice.take_direct_offer_due());
+    }
+
+    /// A return the SFU reports of a device that isn't the pair's other one changes nothing.
+    #[test]
+    fn the_return_of_another_device_changes_nothing() {
+      let now = Instant::now();
+      let (_alice, mut bob) = direct_pair(now);
+      bob
+        .handle_signal(
+          event(4, CallEvent::ParticipantReconnected { device_id: device(3) }),
+          now,
+        )
+        .unwrap();
+      assert!(
+        !drain(&mut bob)
+          .iter()
+          .any(|output| matches!(output, EngineOutput::Signal(CallClientMessage::DirectPath { .. })))
+      );
+      assert!(!bob.take_direct_offer_due());
+    }
+
+    /// An SFU that keeps saying the other device came back gets the direct path told again and
+    /// an offer at most once per interval; a return that came too soon is answered when it is up.
+    #[test]
+    fn returns_in_a_row_are_answered_at_most_once_per_interval() {
+      let now = Instant::now();
+      let (_alice, mut bob) = direct_pair(now);
+      let returned = |seq| event(seq, CallEvent::ParticipantReconnected { device_id: device(1) });
+      bob.handle_signal(returned(4), now).unwrap();
+      assert_eq!(announcements(&mut bob), 1);
+      assert!(bob.take_direct_offer_due());
+      for (seq, after_ms) in [(5, 100), (6, 500), (7, 1_900)] {
+        let at = now + Duration::from_millis(after_ms);
+        bob.handle_signal(returned(seq), at).unwrap();
+        bob.on_timer(at);
+        assert_eq!(announcements(&mut bob), 0, "{after_ms} ms after the last");
+        assert!(!bob.take_direct_offer_due());
+      }
+      bob.on_timer(now + DIRECT_REANNOUNCE_INTERVAL);
+      assert_eq!(
+        announcements(&mut bob),
+        1,
+        "the waiting return, once the interval is up"
+      );
+      assert!(bob.take_direct_offer_due());
+      bob.on_timer(now + DIRECT_REANNOUNCE_INTERVAL * 3);
+      assert_eq!(announcements(&mut bob), 0, "nothing more without another return");
+    }
+
+    /// The rejoin's `joined` names another device than the pair's (the other one left, a new one
+    /// came): the held pair ends, nothing is bridged, and no new pair forms before a new group.
+    #[test]
+    fn a_rejoin_into_another_device_ends_the_pair() {
+      let now = Instant::now();
+      let (mut alice, _bob) = direct_pair(now);
+      alice.connection_lost(now);
+      alice.rejoin("fresh".into(), now);
+      alice.handle_signal(event(1, joined(1, &[3])), now).unwrap();
+      drain(&mut alice);
+      assert!(alice.direct_pair(now).is_none());
+      assert!(!alice.is_direct_bridge_open(now));
+      alice.send_audio(&frame(), now);
+      assert!(
+        !drain(&mut alice)
+          .iter()
+          .any(|output| matches!(output, EngineOutput::DirectAudio(_) | EngineOutput::Datagram(_)))
+      );
+    }
+
+    /// The trusted devices fetched while away no longer have the other device (removed from the
+    /// conversation meanwhile): the bridge ends at once, long before the resume would check.
+    #[test]
+    fn a_peer_off_the_refreshed_roster_is_cut_off() {
+      let now = Instant::now();
+      let (mut alice, _bob) = direct_pair(now);
+      alice.enable_roster_refresh();
+      alice.connection_lost(now);
+      drain(&mut alice);
+      assert!(alice.take_bridge_trust_request(now), "asked at once");
+      assert!(!alice.take_bridge_trust_request(now + BRIDGE_TRUST_INTERVAL / 2));
+      assert!(alice.take_bridge_trust_request(now + BRIDGE_TRUST_INTERVAL));
+
+      alice.set_trusted_roster([]);
+      let later = now + BRIDGE_TRUST_INTERVAL;
+      assert!(!alice.is_direct_bridge_open(later));
+      assert!(alice.direct_pair(later).is_none());
+      alice.send_audio(&frame(), later);
+      assert!(drain(&mut alice).is_empty());
+      assert!(!alice.take_bridge_trust_request(later + BRIDGE_TRUST_INTERVAL));
+    }
+
+    /// Without a direct path that carries the media, a lost SFU connection bridges nothing.
+    #[test]
+    fn without_a_direct_path_nothing_is_bridged() {
+      let now = Instant::now();
+      let (mut alice, _bob) = secured_pair(now);
+      alice.connection_lost(now);
+      drain(&mut alice);
+      assert!(!alice.is_direct_bridge_open(now));
+      alice.send_audio(&frame(), now);
+      assert!(drain(&mut alice).is_empty());
+    }
+
+    /// A secured pair whose direct path carries the media on both sides.
+    fn direct_pair(now: Instant) -> (CallEngine, CallEngine) {
+      let (mut alice, mut bob) = secured_pair(now);
+      for engine in [&mut alice, &mut bob] {
+        engine.report_direct_path(Some(DirectPathMedia::AudioAndVideo));
+        drain(engine);
+      }
+      (alice, bob)
+    }
+
+    fn sfu_datagram(engine: &mut CallEngine) -> Vec<u8> {
+      drain(engine)
+        .into_iter()
+        .find_map(|output| match output {
+          EngineOutput::Datagram(bytes) => Some(bytes),
+          _ => None,
+        })
+        .unwrap()
+    }
+
+    fn announcements(engine: &mut CallEngine) -> usize {
+      drain(engine)
+        .iter()
+        .filter(|output| matches!(output, EngineOutput::Signal(CallClientMessage::DirectPath { .. })))
+        .count()
+    }
+
+    fn heard_audio(engine: &mut CallEngine) -> bool {
+      drain(engine)
+        .iter()
+        .any(|output| matches!(output, EngineOutput::Event(CallEngineEvent::AudioFrame { .. })))
+    }
+  }
+
   /// Recording notices (e2ee.md §8.3, #216): signed with the DAVE key, verified by the others,
   /// said again whenever the key or the connection changes, and confirmed by the SFU. Only the
   /// native apps record.
@@ -11751,7 +12349,8 @@ mod tests {
     }
   }
 
-  fn secured_pair(now: Instant) -> (CallEngine, CallEngine) {
+  /// Alice (device 1) and Bob (device 2) in one secured DAVE group, both authenticated.
+  pub(crate) fn secured_pair(now: Instant) -> (CallEngine, CallEngine) {
     let (mut alice, mut bob) = paired(now, None);
     assert!(alice.is_secured() && bob.is_secured());
     drain(&mut alice);

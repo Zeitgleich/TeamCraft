@@ -1100,7 +1100,7 @@ impl Network {
           }
         },
         // No direct path in these tests.
-        EngineOutput::DirectDatagram(_) => {},
+        EngineOutput::DirectDatagram(_) | EngineOutput::DirectAudio(_) => {},
         EngineOutput::Event(event) => self.client_mut(id).events.push(event),
       }
     }

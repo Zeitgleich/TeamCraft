@@ -115,8 +115,8 @@ mod direct;
 mod receive;
 mod voice;
 
-pub use self::direct::DirectPathConfig;
 use self::direct::{DirectInput, DirectPath, DirectSender, ReflectTarget};
+pub use self::direct::{DirectPathConfig, DirectPathTrust};
 pub use self::receive::DecodeReporter;
 use self::receive::{Asks, RemoteVideo};
 use self::voice::{VoiceLink, voice_socket};
@@ -227,13 +227,22 @@ impl std::fmt::Debug for dyn JoinTicketSource {
 }
 
 /// Gets the call's trusted devices afresh from the client core: the authenticator over the
-/// conversation's verified devices now (this one's signer kept), whose devices become the roster.
+/// conversation's verified devices now (this one's signer kept), whose devices become the roster,
+/// and the direct path's standings of those devices (#127).
 pub trait TrustSource: Send + Sync {
   fn fetch(&self) -> TrustFuture;
 }
 
 /// A refreshed authenticator on its way; the error says why there is none.
-pub type TrustFuture = Pin<Box<dyn Future<Output = Result<DeviceCallKeyAuthenticator, String>> + Send>>;
+pub type TrustFuture = Pin<Box<dyn Future<Output = Result<RefreshedTrust, String>> + Send>>;
+
+/// What a [`TrustSource`] brings: the authenticator over the conversation's verified devices now,
+/// and the direct path's policy and standings for them from the same verified view (#127); `None`
+/// before the core verified a workspace, which leaves the standings the call started with.
+pub struct RefreshedTrust {
+  pub authenticator: DeviceCallKeyAuthenticator,
+  pub maybe_direct: Option<DirectPathTrust>,
+}
 
 impl std::fmt::Debug for dyn TrustSource {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1106,7 +1115,7 @@ async fn run_call(
           match maybe_input {
             Some(input) => {
               if let Some((bytes, read_at)) = direct.on_input(input, &mut engine, now) {
-                engine.handle_datagram(&bytes, read_at);
+                engine.handle_direct_datagram(&bytes, read_at);
               }
             },
             None => direct.on_timer(&mut engine, now),
@@ -1244,7 +1253,7 @@ async fn run_call(
       Some((kind, frame)) = encoded_rx.recv() => sinks.video.send(&mut engine, &kind, &frame, Instant::now()),
       fetched = fetched_trust(&mut maybe_trust_fetch) => {
         maybe_trust_fetch = None;
-        if let Err(error) = apply_trust(&mut engine, fetched) {
+        if let Err(error) = apply_trust(&mut engine, maybe_direct.as_mut(), fetched) {
           break Err(error.into());
         }
       },
@@ -1361,6 +1370,15 @@ async fn run_call(
       && let Some(source) = &config.maybe_trust_source
     {
       info!("a device the call's roster doesn't have yet: asking the client core");
+      maybe_trust_fetch = Some(source.fetch());
+    }
+    // While the voice goes over the direct path alone (#127), a peer removed from the
+    // conversation meanwhile must leave the roster: the trusted devices are fetched again.
+    if maybe_trust_fetch.is_none()
+      && let Some(source) = &config.maybe_trust_source
+      && engine.take_bridge_trust_request(Instant::now())
+    {
+      debug!("checking the call's devices while away from the SFU");
       maybe_trust_fetch = Some(source.fetch());
     }
     // Refused (locked call, removed user), ended by the host, or taken over by another
@@ -2733,7 +2751,7 @@ fn apply_asks(engine: &mut CallEngine, asks: Asks) {
 
 /// The result of the own track that is starting, once its start is done; never while none is.
 /// The refreshed authenticator, once its fetch is done; pending without one.
-async fn fetched_trust(maybe_fetch: &mut Option<TrustFuture>) -> Result<DeviceCallKeyAuthenticator, String> {
+async fn fetched_trust(maybe_fetch: &mut Option<TrustFuture>) -> Result<RefreshedTrust, String> {
   match maybe_fetch {
     Some(fetch) => fetch.as_mut().await,
     None => std::future::pending().await,
@@ -2741,16 +2759,25 @@ async fn fetched_trust(maybe_fetch: &mut Option<TrustFuture>) -> Result<DeviceCa
 }
 
 /// Takes the refreshed devices as the roster and goes on with the DAVE changes that waited for
-/// them; without them the old roster decides.
+/// them; without them the old roster decides. The direct path places the devices by the refreshed
+/// standings from then on (#127): a device added to the conversation mid-call may go direct in it.
 fn apply_trust(
   engine: &mut CallEngine,
-  fetched: Result<DeviceCallKeyAuthenticator, String>,
+  maybe_direct: Option<&mut DirectPath>,
+  fetched: Result<RefreshedTrust, String>,
 ) -> Result<(), CallEngineError> {
   match fetched {
-    Ok(authenticator) => {
+    Ok(RefreshedTrust {
+      authenticator,
+      maybe_direct: maybe_trust,
+    }) => {
       let own_device = engine.device_id();
       engine.set_trusted_roster(authenticator.device_ids().filter(|device| *device != own_device));
       engine.set_authenticator(Arc::new(authenticator));
+      // Before the held DAVE changes add the device: the next sync finds it placed.
+      if let (Some(direct), Some(trust)) = (maybe_direct, maybe_trust) {
+        direct.refresh_trust(trust, engine, Instant::now());
+      }
     },
     Err(reason) => warn!(%reason, "the call's devices could not be refreshed"),
   }
@@ -2895,6 +2922,7 @@ impl Sinks {
           self.direct.send(&bytes);
         },
         EngineOutput::DirectDatagram(bytes) => self.direct.send_video(&bytes),
+        EngineOutput::DirectAudio(bytes) => self.direct.send(&bytes),
         EngineOutput::Event(CallEngineEvent::AudioFrame {
           sender,
           origin,

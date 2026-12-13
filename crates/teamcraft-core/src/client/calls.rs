@@ -83,6 +83,15 @@ pub struct DirectMediaInputs {
   pub standings: Vec<(DeviceId, CallPeerStanding)>,
 }
 
+/// The call's devices afresh during the call (#127, e2ee.md §8.2): the conversation's verified
+/// devices, and the direct path's inputs for them from the same verified view, so a device added
+/// to the conversation mid-call is placed as one there at the start would have been.
+#[derive(Clone, Debug)]
+pub struct RefreshedCallDevices {
+  pub devices: Vec<VerifiedDevice>,
+  pub maybe_direct_media: Option<DirectMediaInputs>,
+}
+
 impl<A: ServerApi, S: LocalStore> Client<A, S> {
   /// Call events from the gateway go to `sink` from now on (one sink; a new one replaces it).
   pub fn set_call_event_sink(&mut self, sink: CallEventSink) {
@@ -444,6 +453,19 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       tracing::debug!(conversation_id = %conversation, %error, "catching up the call's group failed");
     }
     self.verified_call_devices(conversation).await
+  }
+
+  /// [`Self::refresh_call_devices`] with the direct path's inputs for the devices (#127).
+  pub async fn refresh_call_trust(
+    &mut self,
+    conversation: ConversationId,
+  ) -> Result<RefreshedCallDevices, CoreError> {
+    let devices = self.refresh_call_devices(conversation).await?;
+    let maybe_direct_media = self.direct_media_inputs(&devices);
+    Ok(RefreshedCallDevices {
+      devices,
+      maybe_direct_media,
+    })
   }
 
   /// The devices of the conversation's MLS group, their certificates verified against the pinned

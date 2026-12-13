@@ -167,14 +167,14 @@ async fn assert_back_together(mut alice: NativeCall, mut bob: NativeCall, report
   assert!(bob_stats.frames_received > 25, "{bob_stats:?}");
 }
 
-type Reports = Arc<Mutex<Vec<Report>>>;
+pub(crate) type Reports = Arc<Mutex<Vec<Report>>>;
 
 /// The SFU certificate's hash that `teamcraft-server` names with its tokens
 /// (`[calls] sfu_certificate_sha256`).
 type AnnouncedHash = Arc<Mutex<[u8; 32]>>;
 
 #[derive(Debug, Clone)]
-enum Report {
+pub(crate) enum Report {
   Joined,
   Left,
   Roster(SfuRosterReport),
@@ -198,14 +198,14 @@ impl ParticipantReporter for RecordingReporter {
 }
 
 /// One running SFU, like one process of it.
-struct SfuProcess {
-  port: u16,
+pub(crate) struct SfuProcess {
+  pub(crate) port: u16,
   maybe_shutdown: Option<oneshot::Sender<()>>,
   task: JoinHandle<()>,
 }
 
 impl SfuProcess {
-  fn start(identity: &Identity, reports: &Reports) -> Self {
+  pub(crate) fn start(identity: &Identity, reports: &Reports) -> Self {
     let config = SfuConfig {
       bind_addr: SocketAddr::from((Ipv6Addr::LOCALHOST, 0)),
       idle_timeout: Duration::from_secs(2),
@@ -244,14 +244,14 @@ impl SfuProcess {
   }
 
   /// Stops accepting; sessions already running live on in the test runtime, unreachable.
-  fn kill(self) {
+  pub(crate) fn kill(self) {
     self.task.abort();
   }
 }
 
 /// The SFU's public address: forwards each client's packets from a socket of its own (a NAT
 /// mapping) to the current SFU process, and the answers back.
-struct SfuFront {
+pub(crate) struct SfuFront {
   front: Arc<UdpSocket>,
   state: Arc<FrontState>,
 }
@@ -264,7 +264,7 @@ struct FrontState {
 }
 
 impl SfuFront {
-  async fn start(backend_port: u16) -> Self {
+  pub(crate) async fn start(backend_port: u16) -> Self {
     let front = Arc::new(UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)).await.unwrap());
     let state = Arc::new(FrontState {
       maybe_backend: Mutex::new(Some(backend(backend_port))),
@@ -286,18 +286,18 @@ impl SfuFront {
     Self { front, state }
   }
 
-  fn port(&self) -> u16 {
+  pub(crate) fn port(&self) -> u16 {
     self.front.local_addr().unwrap().port()
   }
 
   /// The restarted SFU answers at the address from now on.
-  fn switch_to(&self, backend_port: u16) {
+  pub(crate) fn switch_to(&self, backend_port: u16) {
     self.state.generation.fetch_add(1, Ordering::Relaxed);
     *self.state.maybe_backend.lock().unwrap() = Some(backend(backend_port));
   }
 
   /// Nothing answers at the address any more.
-  fn go_dark(&self) {
+  pub(crate) fn go_dark(&self) {
     self.state.generation.fetch_add(1, Ordering::Relaxed);
     *self.state.maybe_backend.lock().unwrap() = None;
   }
@@ -409,7 +409,7 @@ async fn collect(call: &mut NativeCall, duration: Duration) -> Vec<CallEngineEve
   events
 }
 
-fn identity() -> Identity {
+pub(crate) fn identity() -> Identity {
   Identity::self_signed(["localhost", "127.0.0.1", "::1"]).unwrap()
 }
 
@@ -417,7 +417,7 @@ fn announce(identity: &Identity) -> AnnouncedHash {
   Arc::new(Mutex::new(certificate_hash(identity)))
 }
 
-fn certificate_hash(identity: &Identity) -> [u8; 32] {
+pub(crate) fn certificate_hash(identity: &Identity) -> [u8; 32] {
   *identity.certificate_chain().as_slice()[0].hash().as_ref()
 }
 
