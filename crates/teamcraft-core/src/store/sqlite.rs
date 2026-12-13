@@ -14,6 +14,7 @@
 //! database step by step and refuses a newer one instead of misreading it (issue #160).
 
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock};
 use std::thread::{self, ThreadId as OsThreadId};
 use std::time::Duration;
@@ -324,6 +325,10 @@ pub struct SqlCipherStore {
   maybe_classifier: RwLock<Option<Arc<dyn RowClassifier>>>,
   /// The last look's [`WriteTally`], for the read threads ([`LocalStore::recent_write_tally`]).
   last_tally: LastTally,
+  /// [`WriteTally::foreign`] when [`LocalStore::purge_freed_if_pending`] last looked: another
+  /// connection's commits since (the iOS notification extension's) may have freed a secret this
+  /// process never marked (issue #2609).
+  foreign_at_purge: AtomicU64,
 }
 
 /// What one connection keeps in memory.
@@ -726,6 +731,7 @@ impl SqlCipherStore {
       maybe_purger,
       maybe_classifier: RwLock::new(None),
       last_tally: LastTally::default(),
+      foreign_at_purge: AtomicU64::new(0),
     })
   }
 
@@ -805,6 +811,15 @@ impl SqlCipherStore {
       waiting.note();
     }
     inner
+  }
+
+  /// A write of the open transaction freed a secret (issue #2609): the purge's mark, which
+  /// [`LocalStore::purge_freed_if_pending`] reads. Called inside the write, while its group holds
+  /// its turn with the truncation, so no truncation runs between the mark and the commit.
+  fn note_freed(&self) {
+    if let Some(purge) = &self.maybe_purge {
+      purge.note_freed();
+    }
   }
 
   /// Waits while an overdue purge of the log holds writes back (`log_purger`).
@@ -1238,6 +1253,9 @@ impl LocalStore for SqlCipherStore {
     let maybe_moved = read_state_of(table, key, Some(value));
     let maybe_classifier = maybe_moved.as_ref().and_then(|_| self.classifier());
     self.write(|connection| {
+      if table.freed_on(key).is_freed_by_put() {
+        self.note_freed();
+      }
       let written = connection
         .prepare_cached(
           "INSERT INTO kv (tbl, key, value) VALUES (?1, ?2, ?3)
@@ -1264,6 +1282,11 @@ impl LocalStore for SqlCipherStore {
         "DELETE FROM kv WHERE tbl = ?1 AND key = ?2",
         params![table.name(), key],
       )?;
+      // A record that wasn't there frees nothing: a received message deletes its entry in
+      // `Undecrypted` whether there was one or not.
+      if deleted > 0 && table.freed_on(key).is_freed_by_delete() {
+        self.note_freed();
+      }
       if let Some((conversation, _)) = &maybe_moved {
         summary::note_read_state(connection, *conversation, None, maybe_classifier.as_deref())?;
       }
@@ -1326,6 +1349,9 @@ impl LocalStore for SqlCipherStore {
         .execute(params![message.conversation_id.snowflake().get(), classified_by])?;
       let conversation = message.conversation_id;
       let earlier = note_feed_change(connection, conversation, message.client_message_id, Some(message))?;
+      if earlier.before.is_freed_by(message) {
+        self.note_freed();
+      }
       // Only events can be the import's additions or what they hide (`ImportRole`): other rows
       // need no lookup, unless the row they replace was an addition.
       let state = if feed.is_event || earlier.maybe_adds.is_some() {
@@ -2317,6 +2343,7 @@ impl LocalStore for SqlCipherStore {
 
   fn delete_messages(&self, conversation: ConversationId) -> Result<(), StoreError> {
     self.write(|connection| {
+      self.note_freed();
       bump_feed_version(connection, conversation, FeedChange::Reshaped)?;
       summary::note_emptied(connection, conversation)?;
       connection.execute(
@@ -2344,6 +2371,9 @@ impl LocalStore for SqlCipherStore {
     let maybe_classifier = self.classifier();
     self.write(|connection| {
       let earlier = note_feed_change(connection, conversation, client_message_id, None)?;
+      if !matches!(earlier.before, Before::Nothing) {
+        self.note_freed();
+      }
       add_feed_len(connection, conversation, -i64::from(earlier.was_feed_row))?;
       connection.execute(
         "DELETE FROM message_mentions WHERE conversation_id = ?1 AND client_message_id = ?2",
@@ -2391,6 +2421,38 @@ impl LocalStore for SqlCipherStore {
     }
     #[cfg(target_arch = "wasm32")]
     self.purge_inline(false);
+  }
+
+  /// The browser's store has no purge thread and keeps no mark: it purges as
+  /// [`LocalStore::purge_freed`] does.
+  ///
+  /// The marks of [`LogPurge::note_freed`] are this process's. Another process writing the same
+  /// file (the iOS notification extension: MLS saves, consumed key packages) marks in its own
+  /// memory, and may be suspended before its purge could truncate. So a commit of another
+  /// connection since the last look counts as freeing: SQLite's data version, told apart from the
+  /// purge thread's checkpoints by the commit stamp ([`LocalStore::write_tally`]). The purge asked
+  /// for then covers it; one that can't finish stays due.
+  fn purge_freed_if_pending(&self) -> Result<bool, StoreError> {
+    if cfg!(target_arch = "wasm32") {
+      return self.purge_freed().map(|()| true);
+    }
+    let Some(purge) = &self.maybe_purge else {
+      return Ok(false);
+    };
+    // A data version that can't be read already counts as another's commit (`tally_checking`).
+    match self.write_tally() {
+      Some(tally) => {
+        if self.foreign_at_purge.swap(tally.foreign, Ordering::AcqRel) != tally.foreign {
+          purge.note_freed();
+        }
+      },
+      None => {
+        // Fails closed: without a look, another process may have freed something.
+        tracing::debug!("no look at other connections' commits; purging the log on stop");
+        purge.note_freed();
+      },
+    }
+    Ok(purge.request_now_if_pending())
   }
 
   fn wait_for_purge(&self, max_wait: Duration) -> bool {
@@ -4981,6 +5043,257 @@ mod tests {
         drop(self.writer);
         std::fs::remove_dir_all(&self.directory).unwrap();
       }
+    }
+
+    fn log_len(path: &std::path::Path) -> u64 {
+      std::fs::metadata(path.with_extension("db-wal")).map_or(0, |metadata| metadata.len())
+    }
+  }
+
+  /// Issue #2609: the app going to the background purges the log only if something secret was
+  /// freed since the last purge (#417): what each kind of write leaves pending.
+  mod purge_pending {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::store::tests::{id, message};
+
+    /// Long against a purge of a small test log, which the thread runs at once.
+    const PURGED_WITHIN: Duration = Duration::from_secs(10);
+
+    #[test]
+    fn a_received_message_leaves_no_purge_pending() {
+      let store = Purged::open();
+      store
+        .upsert_message(&message(id(7), 1, Some(100), None, 1))
+        .unwrap();
+      store
+        .put(Table::SyncState, crate::records::SYNC_KEY, b"100")
+        .unwrap();
+      store.put(Table::SearchQueue, "7/1", b"").unwrap();
+      store.put(Table::Unread, "unread", b"1").unwrap();
+      store.put(Table::Conversations, "7", b"newer").unwrap();
+      // Not there: frees nothing.
+      store.delete(Table::Undecrypted, "7/1").unwrap();
+      assert!(!store.purge_freed_if_pending().unwrap());
+      store.finish();
+    }
+
+    #[test]
+    fn a_sent_message_moving_to_its_server_id_leaves_no_purge_pending() {
+      let store = Purged::open();
+      store.upsert_message(&message(id(7), 1, None, None, 1)).unwrap();
+      store.settle();
+      let mut sent = message(id(7), 1, Some(100), None, 1);
+      sent.is_pinned = true;
+      store.upsert_message(&sent).unwrap();
+      assert!(!store.purge_freed_if_pending().unwrap());
+      store.finish();
+    }
+
+    #[test]
+    fn a_saved_mls_state_leaves_a_purge_pending() {
+      let store = Purged::open();
+      store.put(Table::MlsStorage, "epoch", b"secret").unwrap();
+      assert_pending_then_purged(&store);
+      store.finish();
+    }
+
+    #[test]
+    fn a_debounced_purge_counts_as_pending() {
+      let store = Purged::open();
+      store.purge_freed_soon();
+      assert_pending_then_purged(&store);
+      store.finish();
+    }
+
+    #[test]
+    fn a_changed_key_leaves_a_purge_pending() {
+      let store = Purged::open();
+      store.put(Table::Account, "account", b"new keys").unwrap();
+      assert_pending_then_purged(&store);
+      store.put(Table::ContentKeys, "7", b"ring").unwrap();
+      assert_pending_then_purged(&store);
+      store
+        .put(Table::SyncState, "wrapped_backup_keys", b"wrapped")
+        .unwrap();
+      assert_pending_then_purged(&store);
+      store.finish();
+    }
+
+    #[test]
+    fn a_deleted_record_leaves_a_purge_pending() {
+      let store = Purged::open();
+      store.put(Table::Users, "a", b"someone").unwrap();
+      store.settle();
+      store.delete(Table::Users, "a").unwrap();
+      assert_pending_then_purged(&store);
+      store.finish();
+    }
+
+    #[test]
+    fn deleted_messages_leave_a_purge_pending() {
+      let store = Purged::open();
+      store
+        .upsert_message(&message(id(7), 1, Some(100), None, 1))
+        .unwrap();
+      store
+        .upsert_message(&message(id(7), 2, Some(101), None, 2))
+        .unwrap();
+      store.settle();
+      store
+        .delete_message(id(7), ClientMessageId::from_bytes([1; 16]))
+        .unwrap();
+      assert_pending_then_purged(&store);
+      store.delete_messages(id(7)).unwrap();
+      assert_pending_then_purged(&store);
+      store.finish();
+    }
+
+    #[test]
+    fn a_replaced_content_leaves_a_purge_pending() {
+      let store = Purged::open();
+      store
+        .upsert_message(&message(id(7), 1, Some(100), None, 1))
+        .unwrap();
+      store.settle();
+      let mut emptied = message(id(7), 1, Some(100), None, 1);
+      emptied.content = crate::store::MessageContent::Unknown;
+      store.upsert_message(&emptied).unwrap();
+      assert_pending_then_purged(&store);
+      store.finish();
+    }
+
+    /// A key package that a welcome consumed is deleted and purged at once
+    /// (`client::key_packages`); the mark stays until that purge ran.
+    #[test]
+    fn a_consumed_key_package_leaves_a_purge_pending_until_purged() {
+      let store = Purged::open();
+      store.put(Table::MlsStorage, "key_package", b"private").unwrap();
+      store.settle();
+      store.delete(Table::MlsStorage, "key_package").unwrap();
+      store.purge_freed().unwrap();
+      assert_pending_then_purged(&store);
+      store.finish();
+    }
+
+    /// Review of #2609: another process (the iOS notification extension) writing the same file
+    /// marks what it frees in its own memory. Its commit leaves a purge pending here; this
+    /// process's own purges (checkpoints by another connection, too) don't.
+    #[test]
+    fn another_process_commit_leaves_a_purge_pending() {
+      let store = Purged::open();
+      let extension =
+        SqlCipherStore::open_without_building(&store.path, &store.key, SqlCipherLimits::minimal()).unwrap();
+      extension.put(Table::MlsStorage, "epoch", b"secret").unwrap();
+      assert!(store.purge_freed_if_pending().unwrap(), "the extension's commit");
+      assert!(store.wait_for_purge(PURGED_WITHIN));
+      assert!(!store.purge_freed_if_pending().unwrap(), "seen and purged");
+
+      // A received message in the extension counts too: this process can't tell what it freed.
+      extension
+        .put(Table::SyncState, crate::records::SYNC_KEY, b"101")
+        .unwrap();
+      drop(extension);
+      assert!(store.purge_freed_if_pending().unwrap());
+      store.settle();
+      store.finish();
+    }
+
+    /// What `stop()` skips is a truncation, never a commit: the files as a kill leaves them right
+    /// after it hold every write (issue #2609).
+    #[test]
+    fn a_kill_after_a_skipped_purge_keeps_every_commit() {
+      let store = Purged::open();
+      store
+        .upsert_message(&message(id(7), 1, Some(100), None, 1))
+        .unwrap();
+      store
+        .put(Table::SyncState, crate::records::SYNC_KEY, b"100")
+        .unwrap();
+      assert!(!store.purge_freed_if_pending().unwrap());
+      assert!(log_len(&store.path) > 0, "the commits wait in the log");
+
+      let copy = scratch_dir();
+      for suffix in ["db", "db-wal"] {
+        std::fs::copy(
+          store.path.with_extension(suffix),
+          copy.join("store").with_extension(suffix),
+        )
+        .unwrap();
+      }
+      let reopened = SqlCipherStore::open(&copy.join("store.db"), &store.key).unwrap();
+      assert_eq!(
+        reopened.get(Table::SyncState, crate::records::SYNC_KEY).unwrap(),
+        Some(b"100".to_vec())
+      );
+      assert!(
+        reopened
+          .message(id(7), ClientMessageId::from_bytes([1; 16]))
+          .unwrap()
+          .is_some()
+      );
+      drop(reopened);
+      std::fs::remove_dir_all(&copy).unwrap();
+      store.finish();
+    }
+
+    /// A SQLCipher store on disk, whose first purge (on opening) ran.
+    struct Purged {
+      store: SqlCipherStore,
+      key: StaticKeySource,
+      path: std::path::PathBuf,
+      directory: std::path::PathBuf,
+    }
+
+    impl Purged {
+      fn open() -> Self {
+        let directory = scratch_dir();
+        let path = directory.join("store.db");
+        let key = StaticKeySource::new(SymmetricKey::generate(&mut OsRng));
+        let store = SqlCipherStore::open(&path, &key).unwrap();
+        let purged = Self {
+          store,
+          key,
+          path,
+          directory,
+        };
+        purged.settle();
+        purged
+      }
+
+      /// Purges what is pending, as a stop does, and waits for it.
+      fn settle(&self) {
+        self.store.purge_freed_if_pending().unwrap();
+        assert!(self.store.wait_for_purge(PURGED_WITHIN));
+        assert!(
+          !self.store.purge_freed_if_pending().unwrap(),
+          "nothing pending after a purge"
+        );
+      }
+
+      fn finish(self) {
+        drop(self.store);
+        std::fs::remove_dir_all(&self.directory).unwrap();
+      }
+    }
+
+    impl std::ops::Deref for Purged {
+      type Target = SqlCipherStore;
+
+      fn deref(&self) -> &SqlCipherStore {
+        &self.store
+      }
+    }
+
+    fn assert_pending_then_purged(store: &Purged) {
+      assert!(store.purge_freed_if_pending().unwrap(), "a purge is pending");
+      assert!(store.wait_for_purge(PURGED_WITHIN));
+      assert_eq!(log_len(&store.path), 0, "the purge truncated the log");
+      assert!(
+        !store.purge_freed_if_pending().unwrap(),
+        "nothing pending after the purge"
+      );
     }
 
     fn log_len(path: &std::path::Path) -> u64 {

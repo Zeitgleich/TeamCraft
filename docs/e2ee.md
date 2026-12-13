@@ -1012,7 +1012,16 @@ for months must keep fresh ones on the server:
     iOS notification extension) can keep the log beyond the bound while it reads; the purge
     retries every half second, and the extension's own store purges the same way.
   - **On mobile: stop, close, crash.** Stopping the engine (the app goes to the background) asks for the purge
-    and waits up to a second for it; closing the store tries once more, and SQLite checkpoints
+    and waits up to a second for it, if one is pending (issue #2609): asked for and not run yet (a
+    deletion, a saved MLS storage within its 30 s), or a write since the last purge that freed a
+    secret, or a commit of another process since the last look (the iOS notification extension,
+    whose marks stay in its memory; SQLite's data version and the commit stamp tell it from this
+    process's checkpoints). The store marks a write itself (`Table::freed_on`): a deleted record (of any table
+    but identifiers, positions, counts and presence), any write of a table that holds keys, MLS
+    state, unsent or decrypted content or access grants (and of every sync record but the
+    cursors'), a removed message, and a message whose content or earlier versions were replaced. A
+    wake that only received messages frees none of that: every push ends in a stop, and it no longer
+    pays a truncation for nothing. Closing the store tries once more, and SQLite checkpoints
     the log again when its last connection closes. A crash (or a kill) before the truncation
     leaves the log on disk: every opening of the store asks for a purge at once, which finishes
     before any read thread is open, so the bound after a crash runs from the next start.

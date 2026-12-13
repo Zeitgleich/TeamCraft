@@ -1271,6 +1271,10 @@ impl<S: LocalStore> LocalStore for TrackedStore<S> {
     self.inner.purge_freed_soon();
   }
 
+  fn purge_freed_if_pending(&self) -> Result<bool, StoreError> {
+    self.inner.purge_freed_if_pending()
+  }
+
   fn wait_for_purge(&self, max_wait: std::time::Duration) -> bool {
     self.inner.wait_for_purge(max_wait)
   }

@@ -485,6 +485,10 @@ impl<S: LaneConnection> LocalStore for LaneStore<S> {
     self.writer.purge_freed_soon();
   }
 
+  fn purge_freed_if_pending(&self) -> Result<bool, StoreError> {
+    self.writer.purge_freed_if_pending()
+  }
+
   fn wait_for_purge(&self, max_wait: std::time::Duration) -> bool {
     self.writer.wait_for_purge(max_wait)
   }

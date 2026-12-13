@@ -218,6 +218,15 @@ pub trait RecordBackend {
   /// See [`LocalStore::purge_freed_soon`].
   fn purge_freed_soon(&self) {}
 
+  /// A write of the open group of writes freed a secret: the next
+  /// [`Self::purge_freed_if_pending`] purges. Backends that don't track it keep the default.
+  fn note_freed(&self) {}
+
+  /// See [`LocalStore::purge_freed_if_pending`]; the default always purges.
+  fn purge_freed_if_pending(&self) -> Result<bool, StoreError> {
+    self.purge_freed().map(|()| true)
+  }
+
   /// See [`LocalStore::wait_for_purge`].
   fn wait_for_purge(&self, max_wait: std::time::Duration) -> bool {
     let _ = max_wait;
@@ -791,6 +800,7 @@ impl<B: RecordBackend> SealedStore<B> {
             if is_current_node(&key, generation) {
               Ok(())
             } else {
+              self.backend.note_freed();
               self.backend.delete_record(id)
             }
           },
@@ -1577,7 +1587,11 @@ impl<B: RecordBackend> SealedStore<B> {
     for NodeChange { key, maybe_value } in changes {
       match maybe_value {
         Some(value) => self.write_named(CATALOG_TABLE, &key, &value)?,
-        None => self.backend.delete_record(&self.entry_id(CATALOG_TABLE, &key))?,
+        None => {
+          // A node goes when the entries it listed went: in the browser it lists their words.
+          self.backend.note_freed();
+          self.backend.delete_record(&self.entry_id(CATALOG_TABLE, &key))?;
+        },
       }
     }
     Ok(())
@@ -1668,6 +1682,7 @@ impl<B: RecordBackend> SealedStore<B> {
   /// Removes a stored message from the disk, its index and the cache.
   fn remove_message(&self, state: &mut State<B>, message: &StoredMessage) -> Result<(), StoreError> {
     let conversation = message.conversation_id;
+    self.backend.note_freed();
     self
       .backend
       .delete_record(&self.message_id(conversation, message.client_message_id))?;
@@ -1814,6 +1829,9 @@ impl<B: RecordBackend> LocalStore for SealedStore<B> {
 
   fn put(&self, table: Table, key: &str, value: &[u8]) -> Result<(), StoreError> {
     self.grouped(|state| {
+      if table.freed_on(key).is_freed_by_put() {
+        self.backend.note_freed();
+      }
       self.write_named(table.name(), key, value)?;
       self.directory(state, table, |nodes| {
         sealed_index::upsert(nodes, key.to_string(), ())
@@ -1837,6 +1855,9 @@ impl<B: RecordBackend> LocalStore for SealedStore<B> {
         .values
         .insert((table, key.to_string()), None, entry_weight(key, 0));
       state.note_value(table, key);
+      if table.freed_on(key).is_freed_by_delete() {
+        self.backend.note_freed();
+      }
       self.backend.delete_record(&self.entry_id(table.name(), key))?;
       self.directory(state, table, |nodes| {
         sealed_index::remove(nodes, &key.to_string()).map(|_| ())
@@ -1872,6 +1893,12 @@ impl<B: RecordBackend> LocalStore for SealedStore<B> {
     let conversation = message.conversation_id;
     self.grouped(|state| {
       let maybe_earlier = self.earlier_message(state, conversation, message.client_message_id)?;
+      if maybe_earlier
+        .as_ref()
+        .is_some_and(|earlier| earlier.is_freed_by(message))
+      {
+        self.backend.note_freed();
+      }
       // A message that moved in the order (sent, so now at its server ID) leaves its old place.
       if let Some(earlier) = &maybe_earlier
         && MessageKey::of(earlier) != MessageKey::of(message)
@@ -2353,6 +2380,7 @@ impl<B: RecordBackend> LocalStore for SealedStore<B> {
 
   fn delete_messages(&self, conversation: ConversationId) -> Result<(), StoreError> {
     self.grouped(|state| {
+      self.backend.note_freed();
       let keys = self.index_keys(
         state,
         conversation,
@@ -2390,6 +2418,8 @@ impl<B: RecordBackend> LocalStore for SealedStore<B> {
         Some(message) => self.remove_message(state, &message),
         None => {
           state.note_message(conversation, client_message_id);
+          // Maybe a record the cache and the index don't know (one that didn't open).
+          self.backend.note_freed();
           self
             .backend
             .delete_record(&self.message_id(conversation, client_message_id))
@@ -2406,6 +2436,12 @@ impl<B: RecordBackend> LocalStore for SealedStore<B> {
 
   fn purge_freed_soon(&self) {
     self.backend.purge_freed_soon();
+  }
+
+  fn purge_freed_if_pending(&self) -> Result<bool, StoreError> {
+    // Not in the middle of another thread's group on this connection.
+    let _state = self.lock();
+    self.backend.purge_freed_if_pending()
   }
 
   fn wait_for_purge(&self, max_wait: std::time::Duration) -> bool {

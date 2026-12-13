@@ -302,6 +302,10 @@ impl<S: LocalStore> LocalStore for OverlayStore<S> {
 
   fn purge_freed_soon(&self) {}
 
+  fn purge_freed_if_pending(&self) -> Result<bool, StoreError> {
+    Ok(false)
+  }
+
   fn begin_writes(&self) -> Result<(), StoreError> {
     Ok(())
   }

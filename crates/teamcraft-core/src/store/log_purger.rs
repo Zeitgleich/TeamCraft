@@ -144,6 +144,11 @@ struct Schedule {
   maybe_due: Option<Due>,
   /// Asked for while a checkpoint ran: it may not cover writes committed after it began.
   maybe_due_next: Option<Due>,
+  /// A write freed a secret since the last purge ([`LogPurge::note_freed`]): its old copy may be in
+  /// the log, and [`LogPurge::request_now_if_pending`] purges for it (issue #2609).
+  has_freed: bool,
+  /// Freed while a checkpoint ran: it may not cover that write.
+  has_freed_next: bool,
   is_checkpointing: bool,
   /// Tickets below this were open when the last try began.
   attempt_ticket: u64,
@@ -365,6 +370,32 @@ impl LogPurge {
     self.changed.notify_all();
   }
 
+  /// A write freed a secret (a deleted record, a replaced key, an overwritten MLS state): the next
+  /// [`Self::request_now_if_pending`] purges. Schedules nothing by itself; the writer asks for the
+  /// purge it needs ([`Self::request_now`], [`Self::request_soon`]) as before (issue #2609).
+  pub(crate) fn note_freed(&self) {
+    let mut schedule = self.lock();
+    if schedule.is_checkpointing {
+      schedule.has_freed_next = true;
+    } else {
+      schedule.has_freed = true;
+    }
+  }
+
+  /// [`Self::request_now`] if a purge is pending: asked for and not run yet, or something freed
+  /// since the last purge ([`Self::note_freed`]). Whether it asked; a checkpoint that runs right
+  /// now counts as pending too, and [`Self::wait_until_purged`] waits for it (issue #2609).
+  pub(crate) fn request_now_if_pending(&self) -> bool {
+    let is_pending = {
+      let schedule = self.lock();
+      schedule.is_pending() || schedule.has_freed || schedule.has_freed_next
+    };
+    if is_pending {
+      self.request_now();
+    }
+    is_pending
+  }
+
   fn request_backfill(&self) {
     self.lock().is_backfill_due = true;
     self.changed.notify_all();
@@ -543,6 +574,8 @@ impl Schedule {
       next_ticket: 0,
       maybe_due: None,
       maybe_due_next: None,
+      has_freed: false,
+      has_freed_next: false,
       is_checkpointing: false,
       attempt_ticket: 0,
       has_ended_since_attempt: true,
@@ -654,10 +687,13 @@ impl Schedule {
   fn end_attempt(&mut self, outcome: &Result<bool, StoreError>, started: Instant) {
     self.is_checkpointing = false;
     let maybe_next = self.maybe_due_next.take();
+    let has_freed_next = std::mem::take(&mut self.has_freed_next);
     match outcome {
       Ok(true) => {
         self.is_backfill_due = false;
         self.maybe_due = maybe_next;
+        // The truncation took every write committed before it began with it.
+        self.has_freed = has_freed_next;
         self.maybe_last_purge = Some(started);
         // The pause is for tries that failed: the next purge runs as soon as the readers allow.
         self.maybe_last_attempt = None;
@@ -666,10 +702,12 @@ impl Schedule {
       Ok(false) => {
         tracing::debug!("the write-ahead log could not be truncated yet; trying again when readers allow");
         self.maybe_due = merge(self.maybe_due, maybe_next);
+        self.has_freed |= has_freed_next;
       },
       Err(error) => {
         tracing::warn!(%error, "could not truncate the write-ahead log; trying again later");
         self.maybe_due = merge(self.maybe_due, maybe_next);
+        self.has_freed |= has_freed_next;
         // A failing disk must not hold writes back for good; the next step holds them again once
         // the pause is over.
         self.is_holding_writes = false;
@@ -971,6 +1009,49 @@ mod tests {
         schedule.maybe_due.is_some(),
         "its writes may be after the checkpoint"
       );
+    }
+
+    /// Issue #2609: a secret freed while a checkpoint ran may be after it, so the mark outlives it;
+    /// one freed before is gone with the truncation.
+    #[test]
+    fn a_secret_freed_during_a_checkpoint_stays_pending_after_it() {
+      let purge = LogPurge::new(LIMITS);
+      purge.note_freed();
+      let now = Instant::now();
+      purge.lock().begin_attempt(now);
+      purge.note_freed();
+      purge.lock().end_attempt(&Ok(true), now);
+      assert!(purge.lock().has_freed, "freed after the checkpoint began");
+      let now = Instant::now();
+      purge.lock().begin_attempt(now);
+      purge.lock().end_attempt(&Ok(true), now);
+      assert!(!purge.lock().has_freed, "the truncation took it");
+    }
+
+    #[test]
+    fn a_failed_checkpoint_keeps_what_was_freed_pending() {
+      let purge = LogPurge::new(LIMITS);
+      let now = Instant::now();
+      purge.lock().begin_attempt(now);
+      purge.note_freed();
+      purge.lock().end_attempt(&Ok(false), now);
+      assert!(purge.lock().has_freed);
+      purge.lock().begin_attempt(now);
+      purge
+        .lock()
+        .end_attempt(&Err(StoreError::Database("disk".into())), now);
+      assert!(purge.lock().has_freed);
+      assert!(purge.request_now_if_pending());
+    }
+
+    #[test]
+    fn nothing_freed_asks_for_no_purge() {
+      let purge = LogPurge::new(LIMITS);
+      assert!(!purge.request_now_if_pending());
+      assert!(!purge.lock().is_pending());
+      purge.note_freed();
+      assert!(purge.request_now_if_pending());
+      assert!(purge.lock().maybe_due.is_some(), "asked for at once");
     }
 
     #[test]
