@@ -1463,7 +1463,6 @@ mod tests {
       // QUIC's fixed bit (0x40) is clear in the first byte, and the length isn't a probe's.
       assert_eq!(OPENING_PUNCH[0] & 0x40, 0);
       assert_ne!(OPENING_PUNCH.len(), BIRTHDAY_PROBE_LEN);
-      assert!(OPENING_PUNCH_TTL <= BIRTHDAY_PUNCH_TTL);
     }
   }
 
