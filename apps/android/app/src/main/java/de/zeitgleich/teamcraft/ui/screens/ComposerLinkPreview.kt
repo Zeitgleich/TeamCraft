@@ -90,7 +90,7 @@ internal fun ComposerLinkPreviewCard(preview: ComposerLinkPreview, onRemove: () 
 
 @Composable
 private fun RowScope.ReadyContent(preview: LinkPreview) {
-  val maybeImage by rememberThumbnail("composer-link:${preview.url}", preview.maybeImage?.bytes, THUMBNAIL_DECODE_PX)
+  val maybeImage by rememberThumbnail(preview.maybeImage, THUMBNAIL_DECODE_PX)
   val image = maybeImage
   if (image != null) {
     Image(

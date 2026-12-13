@@ -157,6 +157,7 @@ pub mod stickers;
 pub mod sync_reads;
 pub mod tab_handover;
 pub mod text_preview;
+pub mod thumbnail_cache;
 pub mod toast_motion;
 pub mod toast_timer;
 pub mod tray_menu;

@@ -7,6 +7,10 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Shader
 import java.io.ByteArrayOutputStream
+import java.security.MessageDigest
+import de.zeitgleich.teamcraft.core.PixelSize
+import de.zeitgleich.teamcraft.core.ThumbnailRef
+import de.zeitgleich.teamcraft.ui.Pictures
 
 /** A drawn stand-in for a photo: sky, sun and hills, as a JPEG like senders make. */
 fun samplePhoto(width: Int, height: Int): ByteArray {
@@ -23,6 +27,18 @@ fun samplePhoto(width: Int, height: Int): ByteArray {
   paint.color = 0xFF3F8A4C.toInt()
   canvas.drawCircle(width * 0.9f, height * 1.2f, width * 0.7f, paint)
   return ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.JPEG, 80, it) }.toByteArray()
+}
+
+/**
+ * [samplePhoto] as a thumbnail an answer names (#2674), already decoded into the picture cache:
+ * screenshots have no core to fetch the bytes from.
+ */
+fun sampleThumbnail(width: Int, height: Int): ThumbnailRef {
+  val bytes = samplePhoto(width, height)
+  val key = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+  val ref = ThumbnailRef(key, PixelSize(width, height))
+  Pictures.putThumbnail(ref, bytes)
+  return ref
 }
 
 /**

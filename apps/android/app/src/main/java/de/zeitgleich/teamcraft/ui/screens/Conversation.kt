@@ -2789,7 +2789,7 @@ private fun DraftFileAttachment(item: DraftFileItem, onRemove: () -> Unit) {
     DraftFileState.EXPIRED -> R.string.composer_draft_file_expired
     DraftFileState.UPLOADING, DraftFileState.READY, DraftFileState.ON_THIS_DEVICE -> null
   }
-  val maybePicture by rememberThumbnail("draft:${item.id}", item.maybeThumbnail?.bytes, ATTACHMENT_THUMB_PX)
+  val maybePicture by rememberThumbnail(item.maybeThumbnail, ATTACHMENT_THUMB_PX)
   val removeLabel = stringResource(R.string.composer_remove_file, item.fileName)
   InputChip(
     selected = false,

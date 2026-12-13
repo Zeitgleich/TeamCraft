@@ -15,6 +15,7 @@ use crate::client::files::{FileRole, PendingFile, PendingUpload, UploadPurpose, 
 use crate::client::stored_account_data;
 use crate::records;
 use crate::store::{AttachmentRef, LocalStore, Table};
+use crate::thumbnail_shelf;
 use crate::ui_backend::{CoreChatBackend, CoreCommand};
 use crate::ui_files::pending_file;
 
@@ -212,7 +213,7 @@ fn pending_item(upload: &PendingUpload, can_travel: bool) -> Option<DraftFileIte
     maybe_thumbnail: file
       .maybe_thumbnail
       .as_ref()
-      .map(|thumbnail| thumbnail.as_slice().to_vec()),
+      .map(|thumbnail| thumbnail_shelf::shelve(thumbnail.as_slice())),
     state,
   })
 }
@@ -226,7 +227,7 @@ fn uploaded_item(id: &str, attachment: &AttachmentRef) -> DraftFileItem {
     maybe_thumbnail: attachment
       .maybe_thumbnail
       .as_ref()
-      .map(|thumbnail| thumbnail.as_slice().to_vec()),
+      .map(|thumbnail| thumbnail_shelf::shelve(thumbnail.as_slice())),
     state: DraftFileState::Ready,
   }
 }

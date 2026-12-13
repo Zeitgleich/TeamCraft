@@ -6,6 +6,9 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+/** A thumbnail's key as the core names it: the SHA-256 of its bytes, in hex. */
+private const val THUMBNAIL_KEY = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
 /** Decodes samples in the shape teamcraft-client-api serializes them. */
 class WireTest {
   @Test
@@ -154,23 +157,34 @@ class WireTest {
   }
 
   @Test
-  fun thumbnailBytesDecodeFromBase64AndFromAnOlderCoresNumbersAndCompareByContent() {
+  fun aFilesThumbnailIsAReferenceWithItsSize() {
     val file = """
       {"conversation":"7","message":"10","file_id":"3","file_name":"a.jpg","media_type":"image/jpeg","size_bytes":9,
-       "maybe_thumbnail_png":"/9gAf4A=","transfer":{"state":"remote"}}
+       "thumbnail":{"key":"$THUMBNAIL_KEY","size":{"width":640,"height":480}},"transfer":{"state":"remote"}}
     """
     val decoded = WireJson.decodeFromString(FileInfo.serializer(), file)
-    val bytes = decoded.maybeThumbnail!!.bytes
-    assertEquals(listOf(-1, -40, 0, 127, -128), bytes.map { it.toInt() })
+    assertEquals(ThumbnailRef(THUMBNAIL_KEY, PixelSize(640, 480)), decoded.maybeThumbnail)
+    assertEquals(640f / 480f, decoded.maybeThumbnail!!.maybeSize!!.maybeAspectRatio)
     // A re-read of the same message is equal, so its row doesn't recompose.
     assertEquals(decoded, WireJson.decodeFromString(FileInfo.serializer(), file))
-    // An older core sent the bytes as an array of numbers (#2659).
-    val older = file.replace("\"/9gAf4A=\"", "[255,216,0,127,128]")
-    assertEquals(decoded, WireJson.decodeFromString(FileInfo.serializer(), older))
-    assertEquals(
-      "\"/9gAf4A=\"",
-      WireJson.encodeToString(ImageBytesSerializer, decoded.maybeThumbnail),
+    // The size is left out when the core couldn't read the picture's header.
+    val unsized = file.replace(""","size":{"width":640,"height":480}""", "")
+    assertEquals(ThumbnailRef(THUMBNAIL_KEY), WireJson.decodeFromString(FileInfo.serializer(), unsized).maybeThumbnail)
+  }
+
+  @Test
+  fun aSizeWithoutAreaHasNoAspectRatio() {
+    assertEquals(null, PixelSize(0, 480).maybeAspectRatio)
+    assertEquals(null, PixelSize(640, 0).maybeAspectRatio)
+  }
+
+  @Test
+  fun aLinkPreviewsPictureIsAReference() {
+    val preview = WireJson.decodeFromString<LinkPreview>(
+      """{"url":"https://example.com","maybe_title":"Example","maybe_image":{"key":"$THUMBNAIL_KEY","size":{"width":1200,"height":630}}}""",
     )
+    assertEquals(ThumbnailRef(THUMBNAIL_KEY, PixelSize(1200, 630)), preview.maybeImage)
+    assertEquals(null, WireJson.decodeFromString<LinkPreview>("""{"url":"https://example.com"}""").maybeImage)
   }
 
   @Test
@@ -196,7 +210,7 @@ class WireTest {
     val decoded = WireJson.decodeFromString(
       FileInfo.serializer(),
       """{"conversation":"7","message":"10","file_id":"3","file_name":"a.pdf","media_type":"application/pdf",
-          "size_bytes":9,"maybe_thumbnail_png":null,"transfer":{"state":"remote"}}""",
+          "size_bytes":9,"thumbnail":null,"transfer":{"state":"remote"}}""",
     )
     assertEquals(null, decoded.maybeThumbnail)
   }
@@ -234,12 +248,12 @@ class WireTest {
   @Test
   fun aReplyToOnePictureDecodesAndAnOlderOneStillDoes() {
     val reply = WireJson.decodeFromString<ReplyPreview>(
-      """{"maybe_message":"9","author":"5","excerpt":"c.jpg","attachment":{"file_id":"4","file_name":"c.jpg","thumbnail_png":[1,2],"can_open":true}}""",
+      """{"maybe_message":"9","author":"5","excerpt":"c.jpg","attachment":{"file_id":"4","file_name":"c.jpg","thumbnail":{"key":"$THUMBNAIL_KEY"},"can_open":true}}""",
     )
     val image = reply.maybeAttachment!!
     assertEquals("4", image.fileId)
     assertEquals(true, image.canOpen)
-    assertEquals(2, image.maybeThumbnail!!.bytes.size)
+    assertEquals(ThumbnailRef(THUMBNAIL_KEY), image.maybeThumbnail)
     val older = WireJson.decodeFromString<ReplyPreview>("""{"author":"5","excerpt":"hi"}""")
     assertEquals(null, older.maybeAttachment)
   }

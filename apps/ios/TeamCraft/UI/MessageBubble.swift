@@ -301,13 +301,13 @@ struct MessageBubble: View {
 
   private var message: Message { entry.message }
   private var files: [FileInfo] { maybeExtras?.files ?? [] }
-  private var images: [FileInfo] { files.filter { $0.isImage && ($0.maybeThumbnailData != nil || $0.drawsFromOriginal) } }
+  private var images: [FileInfo] { files.filter { $0.isImage && ($0.thumbnail != nil || $0.drawsFromOriginal) } }
   private var otherFiles: [FileInfo] { files.filter { file in !images.contains(file) } }
   private var isDeleted: Bool { maybeExtras?.isDeleted == true }
   private var maybeUpload: UploadPill? { isDeleted ? nil : UploadPill.of(files) }
   /// Without pictures, the upload's pill sits on the first video's poster.
   private var maybeUploadVideo: FileInfo? {
-    images.isEmpty ? otherFiles.first { $0.isVideo && $0.maybeThumbnailData != nil } : nil
+    images.isEmpty ? otherFiles.first { $0.isVideo && $0.thumbnail != nil } : nil
   }
   private var hasHeader: Bool { showsName || maybeExtras?.maybeForwarded != nil || maybeExtras?.maybeReply != nil }
 
@@ -323,8 +323,11 @@ struct MessageBubble: View {
 
   /// How wide the pictures show: a grid takes the room, one picture its own shape's width.
   private var shownMediaWidth: CGFloat {
-    guard images.count == 1, let image = images.first.flatMap(ThumbnailCache.image(for:)) else { return mediaWidth }
-    return bubblePictureSize(image, room: mediaWidth).width
+    guard images.count == 1, let file = images.first else { return mediaWidth }
+    if let image = ThumbnailCache.image(for: file) { return bubblePictureSize(image, room: mediaWidth).width }
+    // Not decoded yet (#2674): the thumbnail's size gives the same shape.
+    guard let size = file.thumbnail?.size else { return mediaWidth }
+    return bubblePictureSize(shape: size.cgSize, room: mediaWidth).width
   }
 
   @ViewBuilder
@@ -931,15 +934,19 @@ struct QuotedPicture: View {
 
   var body: some View {
     Group {
-      if let thumbnail = ThumbnailCache.image(forQuote: image) {
-        Image(uiImage: thumbnail).resizable().scaledToFill()
+      if let ref = image.thumbnail {
+        ThumbnailRefImage(ref: ref) { placeholder }
       } else {
-        Image(systemName: "photo").foregroundStyle(.secondary)
+        placeholder
       }
     }
     .frame(width: side, height: side)
     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
     .accessibilityLabel(Text(verbatim: image.fileName))
+  }
+
+  private var placeholder: some View {
+    Image(systemName: "photo").foregroundStyle(.secondary)
   }
 }
 

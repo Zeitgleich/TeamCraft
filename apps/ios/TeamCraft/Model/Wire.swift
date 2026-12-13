@@ -12,22 +12,20 @@ enum Wire {
   }
 }
 
-/// Picture bytes (thumbnails, link preview pictures) arrive as base64 (#2659): as an array of
-/// numbers an album's thumbnails were megabytes per read. An older core sent the array, which still
-/// reads. The synthesized decoders of the wire types call this overload for every optional
-/// `[UInt8]`, not the generic one.
-extension KeyedDecodingContainer {
-  func decodeIfPresent(_ type: [UInt8].Type, forKey key: Key) throws -> [UInt8]? {
-    guard contains(key), try !decodeNil(forKey: key) else { return nil }
-    if let base64 = try? decode(String.self, forKey: key) {
-      guard let data = Data(base64Encoded: base64) else {
-        throw DecodingError.dataCorruptedError(
-          forKey: key, in: self, debugDescription: "picture bytes are neither base64 nor numbers")
-      }
-      return [UInt8](data)
-    }
-    return try decode([UInt8].self, forKey: key)
-  }
+/// A thumbnail named by its content (#2674): `key` is the SHA-256 of its bytes in lowercase hex. The
+/// core's answers carry the reference, not the bytes (an album's thumbnails were megabytes in every
+/// read of its message); `ThumbnailCache` reads the bytes once by `key` (`TeamCraft.thumbnail(key:)`).
+struct ThumbnailRef: Codable, Hashable, Sendable {
+  let key: String
+  /// Width and height in pixels, from the picture's header: its space is laid out before the bytes
+  /// are here. Absent for a format whose header the core doesn't read.
+  let size: PixelSize?
+}
+
+/// A size in pixels.
+struct PixelSize: Codable, Hashable, Sendable {
+  let width: Int
+  let height: Int
 }
 
 /// Where a file stands: `remote`, `uploading`, `downloading`, `local`, `failed`, or for an own file
@@ -80,8 +78,8 @@ struct FileInfo: Decodable, Equatable, Identifiable, Sendable {
   let fileName: String
   let mediaType: String
   let sizeBytes: Int64
-  /// PNG bytes of the thumbnail the sender's core made (images and videos).
-  let maybeThumbnailPng: [UInt8]?
+  /// The thumbnail the sender's core made (images and videos), by reference (#2674).
+  let thumbnail: ThumbnailRef?
   let transfer: FileTransfer
   /// Who wrote the message and when (Unix milliseconds), for the image viewer: the original author
   /// and time of an imported message (e2ee.md §4.10).
@@ -104,7 +102,6 @@ struct FileInfo: Decodable, Equatable, Identifiable, Sendable {
   var isVideo: Bool { mediaType.hasPrefix("video/") }
   /// A video that opens in the player: on the server or here, not one still going up.
   var opensInVideoPlayer: Bool { isVideo && ["local", "remote", "downloading", "failed"].contains(transfer.state) }
-  var maybeThumbnailData: Data? { maybeThumbnailPng.map { Data($0) } }
   /// An audio file with a waveform: shown as a voice message with its own player (#204).
   var isVoiceMessage: Bool { mediaType.hasPrefix("audio/") && !(maybeWaveform ?? []).isEmpty }
 }
@@ -149,9 +146,8 @@ struct LinkPreview: Decodable, Equatable, Sendable {
   let maybeTitle: String?
   let maybeDescription: String?
   let maybeSiteName: String?
-  let maybeImage: [UInt8]?
-
-  var maybeImageData: Data? { maybeImage.map { Data($0) } }
+  /// Its picture, by reference (#2674).
+  let maybeImage: ThumbnailRef?
 
   /// Only web links are opened from a preview; the URL comes from another user's message.
   var maybeOpenableURL: URL? {
@@ -320,11 +316,10 @@ struct ReplyPreview: Decodable, Equatable, Sendable {
 struct ReplyAttachmentPreview: Decodable, Equatable, Sendable {
   let fileId: String
   let fileName: String
-  let thumbnailPng: [UInt8]?
+  /// The quote's own copy of the picture, by reference (#2674).
+  let thumbnail: ThumbnailRef?
   /// The picture is still in the quoted message: the quote can open it.
   let canOpen: Bool?
-
-  var thumbnailData: Data? { thumbnailPng.map { Data($0) } }
 }
 
 /// An earlier version of an edited message.

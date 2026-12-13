@@ -97,6 +97,8 @@ pub mod store;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod svg_thumbnail;
 pub mod thumbnail;
+#[cfg(feature = "ui")]
+pub mod thumbnail_shelf;
 pub mod timing;
 pub mod transfers;
 pub mod typing;

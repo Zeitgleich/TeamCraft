@@ -7,6 +7,7 @@
 use leptos::prelude::*;
 use teamcraft_client_api::actions::{FileInfo, MessageExtras, ReplyAttachmentPreview};
 use teamcraft_client_api::space_scope::saved_items_of_space;
+use teamcraft_client_api::thumbnails::ThumbnailRef;
 use teamcraft_proto::{AttachmentId, ErrorCode};
 use wasm_bindgen::JsCast;
 
@@ -23,7 +24,6 @@ use crate::feedback::{ActionFailure, FailureKind, PendingAction, report_failure}
 use crate::i18n::use_i18n;
 use crate::lightbox::MediaKey;
 use crate::model::{ConversationId, Message, MessageId, User};
-use crate::object_url::ObjectUrl;
 use crate::state::{AppState, Overlay, ReplyImage, ReplyTarget, SidePanel, use_app_state};
 
 /// How many characters of a quoted message the composer shows.
@@ -261,7 +261,7 @@ pub(crate) fn reply_to_file(state: AppState, file: &FileInfo) {
     excerpt: excerpt(&file.file_name),
     maybe_image: Some(ReplyImage {
       attachment,
-      maybe_thumbnail: file.maybe_thumbnail_png.clone(),
+      maybe_thumbnail: file.maybe_thumbnail.clone(),
     }),
   }));
   request_animation_frame(|| {
@@ -720,7 +720,7 @@ pub fn QuotedImage(
     .map(|(message, attachment)| MediaKey { message, attachment });
   let file_name = image.file_name;
   let inner = view! {
-    {match image.maybe_thumbnail_png {
+    {match image.maybe_thumbnail {
       Some(thumbnail) => view! { <QuoteThumbnail thumbnail=thumbnail /> }.into_any(),
       None => view! { <span class="quote-thumb" aria-hidden="true"><Icon name=IconName::Image /></span> }.into_any(),
     }}
@@ -747,8 +747,8 @@ pub fn QuotedImage(
 
 /// The small picture of a quote, in a message and above the composer.
 #[component]
-pub fn QuoteThumbnail(thumbnail: Vec<u8>) -> impl IntoView {
-  let maybe_url = ObjectUrl::from_thumbnail(&thumbnail);
+pub fn QuoteThumbnail(thumbnail: ThumbnailRef) -> impl IntoView {
+  let maybe_url = crate::thumbnail_cache::url(&thumbnail);
   let maybe_src = maybe_url.as_ref().map(|url| url.as_str().to_owned());
   // Revoked when the quote leaves the screen.
   StoredValue::new_local(maybe_url);

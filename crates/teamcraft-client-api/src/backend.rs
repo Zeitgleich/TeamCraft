@@ -47,6 +47,7 @@ use crate::model::{
 use crate::privacy::{LastSeenVisibility, PrivacySettings};
 use crate::scheduled::ScheduledOverview;
 use crate::search::{ParsedQuery, SavedSearch, SearchHit, SearchResults};
+use crate::thumbnails::{ThumbnailBytes, ThumbnailKey};
 use crate::video_stats::VideoStatsJson;
 
 pub trait ChatBackend {
@@ -993,6 +994,17 @@ pub trait ChatBackend {
       .conversation_files(conversation)
       .into_iter()
       .find(|file| file.message == message && file.file_id == file_id)
+  }
+  /// The thumbnails of `keys` that answers named lately (#2674), in the order asked; a missing one
+  /// has no bytes. A backend without a core names none.
+  fn thumbnails(&self, keys: &[ThumbnailKey]) -> Vec<ThumbnailBytes> {
+    keys
+      .iter()
+      .map(|key| ThumbnailBytes {
+        key: key.clone(),
+        maybe_bytes: None,
+      })
+      .collect()
   }
   /// Fetches and decrypts a file; its [`FileInfo::transfer`] reports progress and the local path.
   fn download_file(&self, _conversation: ConversationId, _message: MessageId) {}

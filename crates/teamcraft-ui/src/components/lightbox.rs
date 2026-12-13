@@ -1279,8 +1279,7 @@ fn listen_to_wheel(stage: NodeRef<html::Div>, on_wheel: impl FnMut(web_sys::Whee
 
 /// A thumbnail as a placeholder while the full file loads, and for the tinted backdrop.
 fn thumbnail_url(file: &FileInfo) -> Option<Rc<ObjectUrl>> {
-  let png = file.maybe_thumbnail_png.as_deref()?;
-  ObjectUrl::from_thumbnail(png).map(Rc::new)
+  crate::thumbnail_cache::maybe_url(file.maybe_thumbnail.as_ref())
 }
 
 /// The image's size at fit (before zoom and rotation) and the stage's size. Forces no layout of the

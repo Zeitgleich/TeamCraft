@@ -1231,8 +1231,8 @@ struct ChatPane: View {
   private func replyBar(_ reply: ComposerReply) -> some View {
     HStack {
       Rectangle().fill(Theme.accent).frame(width: 3)
-      if let thumbnail = reply.maybeThumbnail {
-        Image(uiImage: thumbnail).resizable().scaledToFill()
+      if let ref = reply.maybeThumbnailRef {
+        ThumbnailRefImage(ref: ref) { Theme.accentSoft }
           .frame(width: 32, height: 32)
           .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
       }
@@ -1306,8 +1306,8 @@ struct ChatPane: View {
     let maybeStatus = item.fileState.maybeStatusKey
     return Button { removeDraftFile(item.id) } label: {
       HStack(spacing: 6) {
-        if let data = item.thumbnailData, let image = UIImage(data: data) {
-          Image(uiImage: image).resizable().scaledToFill()
+        if let ref = item.thumbnail {
+          ThumbnailRefImage(ref: ref) { Theme.accentSoft }
             .frame(width: 24, height: 24)
             .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
         }
@@ -2173,6 +2173,7 @@ struct ChatPane: View {
       let shownRead = model.shownSends.read()
       guard let read = await model.thread(conversationId: conversation.id, threadId: threadId) else { return false }
       let maybeExtras = await model.extrasIfRead(conversationId: conversation.id, messageIds: read.map(\.id))
+      await warmThumbnails(maybeExtras)
       await loadDisplayNamesOnce()
       let unknown = Set(read.map(\.authorId)).subtracting(threadAuthors.keys)
       if !unknown.isSubset(of: askedThreadAuthors) {
@@ -2200,6 +2201,7 @@ struct ChatPane: View {
       }
       let maybeExtras = await model.extrasIfRead(
         conversationId: conversation.id, messageIds: page.messages.map(\.id))
+      await warmThumbnails(maybeExtras)
       await loadDisplayNamesOnce()
       // A read that fails keeps the notified row shown, until one says the store has it (#2374).
       if case .success(let notified) = await model.readNotifiedConversation(conversation.id) {
@@ -2237,11 +2239,21 @@ struct ChatPane: View {
   /// The extras of the messages just read; a failed read keeps those shown (the next pass reads them
   /// again).
   private func showExtras(_ maybeRead: [String: MessageExtras]?) {
-    if let read = maybeRead {
-      ThumbnailCache.warm(read.values.flatMap { $0.files ?? [] })
-      extras = read
-    }
+    if let read = maybeRead { extras = read }
     dropGoneFromSelection()
+  }
+
+  /// Reads and decodes the thumbnails the extras name before they show (#2180, #2674): an album
+  /// draws its pictures on the first paint. Awaited before the rows change, so rows and extras
+  /// still show together (#1425).
+  private func warmThumbnails(_ maybeRead: [String: MessageExtras]?) async {
+    guard let read = maybeRead else { return }
+    let refs: [ThumbnailRef] = read.values.flatMap { item -> [ThumbnailRef] in
+      let quoted = [item.maybeLinkPreview?.maybeImage, item.maybeReply?.attachment?.thumbnail].compactMap { $0 }
+      return (item.files ?? []).compactMap(\.thumbnail) + quoted
+    }
+    guard !refs.isEmpty, let core = try? await model.core() else { return }
+    await ThumbnailCache.warm(refs, core: core)
   }
 
   /// What the server holds beyond the store, and the end of a page's measure once it is shown.
@@ -2332,16 +2344,18 @@ struct ChatPane: View {
   /// A page read beyond the rows shown (paged back, or reaching a linked message), with its extras.
   private func show(_ page: MessagePage) async {
     let readExtras = await model.extras(conversationId: conversation.id, messageIds: page.messages.map(\.id))
+    await warmThumbnails(readExtras)
     messages = page.messages
     gaps = page.gaps
     rebuildFeed()
-    ThumbnailCache.warm(readExtras.values.flatMap { $0.files ?? [] })
     extras = readExtras
     hasOlder = page.hasOlder
   }
 
   private func reloadExtras() async {
-    extras = await model.extras(conversationId: conversation.id, messageIds: messages.map(\.id))
+    let read = await model.extras(conversationId: conversation.id, messageIds: messages.map(\.id))
+    await warmThumbnails(read)
+    extras = read
     dropGoneFromSelection()
   }
 

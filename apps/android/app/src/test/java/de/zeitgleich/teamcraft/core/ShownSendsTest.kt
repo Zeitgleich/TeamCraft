@@ -156,7 +156,7 @@ class ShownSendsTest {
     fileName = "$id.file",
     mediaType = mediaType,
     sizeBytes = 1_234,
-    maybeThumbnail = if (thumbnail) ImageBytes(byteArrayOf(1, 2, 3)) else null,
+    maybeThumbnail = if (thumbnail) ThumbnailRef("ab".repeat(32)) else null,
   )
 
   private companion object {

@@ -121,6 +121,18 @@ final class ShownSendsTests: XCTestCase {
     XCTAssertNil(preview?.attachment)
   }
 
+  /// A reply to a picture read back from the core carries the quote's thumbnail by reference (#2674).
+  func testAReplyToAPictureShowsItsThumbnail() throws {
+    let stored = try XCTUnwrap(
+      Wire.decode(
+        ReplyPreview.self,
+        from: #"{"maybe_message":"1","author":"8","excerpt":"c.jpg","attachment":{"file_id":"4","file_name":"c.jpg","thumbnail":{"key":"ab"}}}"#))
+    let reply = try XCTUnwrap(ComposerReply(stored: stored))
+    let preview = ShownSends.quote(of: reply)
+    XCTAssertEqual(preview?.attachment?.fileId, "4")
+    XCTAssertEqual(preview?.attachment?.thumbnail, ThumbnailRef(key: "ab", size: nil))
+  }
+
   func testFilesShowFromTheDraftWithTheirThumbnails() {
     let picture = draftItem("a", "image/jpeg", hasThumbnail: true)
     let document = draftItem("b", "application/pdf")
@@ -129,7 +141,7 @@ final class ShownSendsTests: XCTestCase {
     XCTAssertEqual(items, [picture, document])
     let file = ShownSends.file(conversationId: conversation, messageId: "5", item: picture)
     XCTAssertEqual(file.transfer.state, "uploading")
-    XCTAssertEqual(file.maybeThumbnailPng, picture.thumbnail)
+    XCTAssertEqual(file.thumbnail, picture.thumbnail)
     XCTAssertEqual(file.message, "5")
   }
 
@@ -177,7 +189,7 @@ final class ShownSendsTests: XCTestCase {
   }
 
   private func draftItem(_ id: String, _ mediaType: String, hasThumbnail: Bool = false) -> DraftFileItem {
-    let thumbnail = hasThumbnail ? #""thumbnail":"Af8=","# : ""
+    let thumbnail = hasThumbnail ? #""thumbnail":{"key":"ab"},"# : ""
     let json =
       #"{"id":""# + id + #"","file_name":"a.file","media_type":""# + mediaType + #"","size_bytes":1234,"#
       + thumbnail + #""state":{"state":"ready"}}"#

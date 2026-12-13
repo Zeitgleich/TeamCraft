@@ -26,10 +26,10 @@ struct DraftFileItem: Decodable, Equatable, Identifiable, Sendable {
   let fileName: String
   let mediaType: String
   var sizeBytes: Int64?
-  var thumbnail: [UInt8]?
+  /// Its thumbnail, by reference (#2674): every upload tick reads the list again.
+  var thumbnail: ThumbnailRef?
   let state: DraftFileStateWire
 
-  var thumbnailData: Data? { thumbnail.map { Data($0) } }
   var fileState: DraftFileState { DraftFileState(rawValue: state.state) ?? .unknown }
   /// Goes out with the message: not one that failed or expired.
   var isSendable: Bool { [.uploading, .ready, .onThisDevice].contains(fileState) }

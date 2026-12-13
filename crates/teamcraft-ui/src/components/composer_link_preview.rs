@@ -9,7 +9,6 @@ use crate::components::icons::{Icon, IconName};
 use crate::i18n::use_i18n;
 use crate::message_links::{as_permalink, own_hosts};
 use crate::model::{ConversationId, ThreadId};
-use crate::object_url::ObjectUrl;
 use crate::state::use_app_state;
 
 /// The composer's link preview: loading, ready or nothing.
@@ -65,7 +64,7 @@ fn LoadingCard(url: String, remove: Callback<()>) -> impl IntoView {
 
 #[component]
 fn ReadyCard(preview: LinkPreview, remove: Callback<()>) -> impl IntoView {
-  let picture = preview.maybe_image.as_deref().and_then(ObjectUrl::from_thumbnail);
+  let picture = crate::thumbnail_cache::maybe_url(preview.maybe_image.as_ref());
   let image = picture.as_ref().map(|url| url.as_str().to_owned());
   // Revoked when the card goes.
   StoredValue::new_local(picture);

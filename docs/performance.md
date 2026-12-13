@@ -3034,6 +3034,34 @@ frames on two cores"). Sending thumbnails by reference instead of in every answe
 seen: about 6 s after the page starts it loads the update banner's module, and frames stop for
 1.5-2 s on two cores (also on `main`); the test waits until the page is quiet before it drags.
 
+### Thumbnails by reference (issue #2674)
+
+The core's answers name a thumbnail (`ThumbnailRef`: the SHA-256 of its bytes and its size from the
+header) instead of carrying it: files of a message, a draft's files, a quoted picture and a link
+preview. The bytes go on a shelf in the core (`thumbnail_shelf.rs`, one per process, 24 MiB, least
+recently named first out; every answer that names a thumbnail names it again). An app reads them once
+by key and keeps them: the web and desktop page as `blob:` URLs (`thumbnail_cache.rs`, 24 MiB),
+fetched in one `ChatQuery::Thumbnails` before an answer reaches the views, so a picture is there on
+the row's first paint; Android and iOS through `TeamCraft::thumbnail(key)` into their decoded
+picture caches. Equal pictures share a key, a changed one gets a new key, and no sender can make
+another picture's key show its own. An upload's progress ticks and every read of an album's message
+carry no pictures any more.
+
+`thumbnail_answers.rs` (core suite, debug build, 22 photos with thumbnails of about 50 KB, 40 text
+messages; median and p95 of 30 rounds of answering and reading the JSON back):
+
+| Read                                                     | Before (`main`)              | By reference               |
+|----------------------------------------------------------|------------------------------|----------------------------|
+| Channel switch: `message_extras` of the feed, JSON       | 524 KB                       | 27 KB                      |
+| Channel switch: answered and read back, median / p95     | 17.0 / 26.9 ms               | 6.9 / 7.5 ms               |
+| Draft going up: `draft_files` per tick, JSON             | 1.22 MB                      | 5.9 KB                     |
+| Draft going up: answered and read back, median / p95     | 24.1 / 26.5 ms               | 1.8 / 2.8 ms               |
+| The album's thumbnails, read once per app run            | (in every read)              | 499 KB, 9.3 ms             |
+
+The message carries the thumbnails of its first pictures, as many as fit its budget
+(`MAX_MESSAGE_THUMBNAIL_BYTES`), so its extras held fewer than the draft's 22. Release builds and
+phones scale these alike; the end-to-end check is `desktop_drop` on the two-core runner.
+
 ### Coming back and bad networks, end to end (issue #972)
 
 `tests/e2e` runs the app as the apps do (the sync runner with its connection supervisor, the

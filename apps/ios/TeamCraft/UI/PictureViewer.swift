@@ -326,6 +326,8 @@ private struct PicturePage: View {
   @State private var playChoice = PlayChoice.unset
   /// A finger holds a Live Photo down (#2181): its motion plays meanwhile.
   @State private var isHeld = false
+  /// Bumped once the thumbnail is decoded, so the page draws it.
+  @State private var thumbnailLoaded = 0
   let maybeFile: FileInfo?
   let maybeOriginal: UIImage?
   let isCurrent: Bool
@@ -362,6 +364,7 @@ private struct PicturePage: View {
       }
     }
     .task(id: motionTask) { await runMotion() }
+    .loadsThumbnail(maybeFile?.thumbnail, bump: $thumbnailLoaded)
   }
 
   // MARK: Animated images (#201)
@@ -400,7 +403,11 @@ private struct PicturePage: View {
     }
   }
 
-  private var thumbnail: UIImage? { maybeFile.flatMap(ThumbnailCache.image(for:)) }
+  private var thumbnail: UIImage? {
+    // Read here so a thumbnail decoded for this page draws it.
+    guard thumbnailLoaded >= 0 else { return nil }
+    return maybeFile.flatMap(ThumbnailCache.image(for:))
+  }
 
   private var isSoftened: Bool {
     guard maybeOriginal == nil, let image = thumbnail else { return false }
@@ -712,12 +719,12 @@ extension EnvironmentValues {
 extension FileInfo {
   /// A picture the viewer opens: one with a thumbnail to show first, or one this phone can draw
   /// from the original (the sender's device made no thumbnail of an AVIF or HEIC).
-  var isViewablePicture: Bool { isImage && (maybeThumbnailPng != nil || drawsFromOriginal) }
+  var isViewablePicture: Bool { isImage && (thumbnail != nil || drawsFromOriginal) }
 
   /// A picture without the sender's thumbnail that ImageIO can read: tiles draw it from the
   /// original once it is here. Any other format without a thumbnail stays a file row.
   var drawsFromOriginal: Bool {
-    isImage && maybeThumbnailPng == nil && PictureDecoding.canDecode(mediaType: mediaType)
+    isImage && thumbnail == nil && PictureDecoding.canDecode(mediaType: mediaType)
   }
 }
 

@@ -83,6 +83,7 @@ pub mod sign_in_page;
 pub mod snapshot_changes;
 pub mod space_scope;
 pub mod strict_channel;
+pub mod thumbnails;
 pub mod tray_menu;
 pub mod updates;
 pub mod upload_pill;

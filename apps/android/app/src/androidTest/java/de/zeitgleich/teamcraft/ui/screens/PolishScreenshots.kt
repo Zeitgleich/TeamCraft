@@ -26,7 +26,6 @@ import de.zeitgleich.teamcraft.core.ChatSnapshot
 import de.zeitgleich.teamcraft.core.Conversation
 import de.zeitgleich.teamcraft.core.FileInfo
 import de.zeitgleich.teamcraft.core.FileTransfer
-import de.zeitgleich.teamcraft.core.ImageBytes
 import de.zeitgleich.teamcraft.core.Message
 import de.zeitgleich.teamcraft.core.MessageExtras
 import de.zeitgleich.teamcraft.core.Reaction
@@ -125,8 +124,8 @@ class PolishScreenshots {
 
   private fun extras(): Map<String, MessageExtras> {
     val files = listOf(
-      FileInfo(CONVERSATION, "6", "f1", "a.jpg", "image/jpeg", 3_000_000, ImageBytes(samplePhoto(480, 640)), FileTransfer("remote")),
-      FileInfo(CONVERSATION, "7", "f2", "b.jpg", "image/jpeg", 3_000_000, ImageBytes(samplePhoto(640, 360)), FileTransfer("remote")),
+      FileInfo(CONVERSATION, "6", "f1", "a.jpg", "image/jpeg", 3_000_000, sampleThumbnail(480, 640), FileTransfer("remote")),
+      FileInfo(CONVERSATION, "7", "f2", "b.jpg", "image/jpeg", 3_000_000, sampleThumbnail(640, 360), FileTransfer("remote")),
     )
     return files.associate { it.message to MessageExtras(message = it.message, files = listOf(it)) }
   }

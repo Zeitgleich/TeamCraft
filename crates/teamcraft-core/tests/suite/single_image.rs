@@ -38,8 +38,8 @@ async fn a_reply_to_the_third_of_four_pictures_quotes_that_picture() {
   let image = quote.maybe_attachment.unwrap();
   assert_eq!(image.file_id, files[2].file_id);
   assert_eq!(image.file_name, "c.jpg");
-  assert_eq!(image.maybe_thumbnail_png, files[2].maybe_thumbnail_png);
-  assert!(image.maybe_thumbnail_png.is_some());
+  assert_eq!(image.maybe_thumbnail, files[2].maybe_thumbnail);
+  assert!(image.maybe_thumbnail.is_some());
   assert!(image.can_open);
 }
 
@@ -67,7 +67,7 @@ async fn the_quote_keeps_its_picture_after_the_album_is_deleted() {
     .maybe_reply
     .unwrap();
   let image = quote.maybe_attachment.unwrap();
-  assert_eq!(image.maybe_thumbnail_png, files[2].maybe_thumbnail_png);
+  assert_eq!(image.maybe_thumbnail, files[2].maybe_thumbnail);
   assert_eq!(image.file_name, "c.jpg");
   assert!(!image.can_open, "nothing to open any more");
 }
