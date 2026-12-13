@@ -49,6 +49,8 @@ mod video_playback;
 mod voice;
 mod webview_downloads;
 #[cfg(target_os = "linux")]
+mod webview_materials;
+#[cfg(target_os = "linux")]
 mod webview_memory;
 mod webview_menu;
 #[cfg(target_os = "linux")]
@@ -596,6 +598,12 @@ fn create_main_window(app: &tauri::AppHandle, maybe_was_visible: Option<bool>) -
   // Linux: a simpler page motion where WebKitGTK shows a wrong frame at the end of an animation.
   #[cfg(target_os = "linux")]
   let window = match webview_motion::init_script() {
+    Some(script) => window.initialization_script(script),
+    None => window,
+  };
+  // Linux: opaque materials where WebKit composites on the CPU (software OpenGL).
+  #[cfg(target_os = "linux")]
+  let window = match webview_materials::init_script() {
     Some(script) => window.initialization_script(script),
     None => window,
   };

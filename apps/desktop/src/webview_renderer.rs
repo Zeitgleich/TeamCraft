@@ -11,6 +11,15 @@
 //!   Call video then comes as JPEG images, because WebKitGTK 2.54 kills its web process when
 //!   WebCodecs is asked about a codec in this mode (#824, `webview_recovery.rs`).
 //!
+//! Painting is a second, separate choice. Without a GPU render node (`/dev/dri/renderD*`: a VM, a
+//! container, Xvfb, a remote desktop) or with `LIBGL_ALWAYS_SOFTWARE` set, Mesa's OpenGL is
+//! software (llvmpipe), and WebKit's GPU painting runs on it: painting threads and the compositor
+//! emulating a GPU on the CPU held the window for over a second after 22 photos were dropped on a
+//! two-core machine (#2659). There the app paints with Skia on the CPU
+//! (`WEBKIT_SKIA_ENABLE_CPU_RENDERING=1`), as a set variable of the user's is kept. With a GPU, GPU
+//! painting stays: CPU painting made a channel switch three times slower (docs/performance.md,
+//! "Desktop on Linux: memory").
+//!
 //! An Intel GPU on Wayland flickered heavily in a call, under GNOME and KDE Plasma alike, where the
 //! page repaints with every video frame (#2416); there the default is shared memory. AMD GPUs and
 //! X11 keep the GPU buffers, which work well there. `TEAMCRAFT_WEBKIT_RENDERER` picks one by hand (`gpu`, `shared-memory`, `compatible`),
@@ -29,6 +38,13 @@ pub const DMABUF_CHOICE_VARIABLE: &str = "TEAMCRAFT_WEBKIT_DMABUF";
 pub const DMABUF_VARIABLE: &str = "WEBKIT_DISABLE_DMABUF_RENDERER";
 /// WebKitGTK's switch for handing the compositor shared memory; anything but `0` turns it on.
 pub const SHARED_MEMORY_VARIABLE: &str = "WEBKIT_DMABUF_RENDERER_FORCE_SHM";
+/// WebKitGTK's switch for painting with Skia on the CPU instead of the GPU; anything but `0` turns it
+/// on.
+pub const CPU_PAINTING_VARIABLE: &str = "WEBKIT_SKIA_ENABLE_CPU_RENDERING";
+/// Mesa's switch for its software rasterizer; anything but `0` turns it on.
+pub const SOFTWARE_GL_VARIABLE: &str = "LIBGL_ALWAYS_SOFTWARE";
+/// Where the kernel puts the GPUs' render nodes (`renderD128`, ...).
+const DRI_DEVICE_DIR: &str = "/dev/dri";
 /// PCI vendor id of Intel.
 const INTEL_VENDOR_ID: &str = "0x8086";
 /// Where the kernel lists the GPUs.
@@ -66,6 +82,27 @@ pub struct RendererInputs<'a> {
   /// `XDG_CURRENT_DESKTOP`, such as `ubuntu:GNOME`.
   pub desktop: String,
   pub maybe_gpu: Option<Gpu>,
+  pub maybe_cpu_painting: Option<&'a OsStr>,
+  pub gl: OpenGl,
+}
+
+/// What OpenGL the web process will get.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OpenGl {
+  /// A GPU's driver.
+  #[default]
+  Hardware,
+  /// Mesa's software rasterizer: no render node, or `LIBGL_ALWAYS_SOFTWARE`.
+  Software,
+}
+
+/// How WebKit paints the page's tiles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Painting {
+  /// On the GPU, WebKit's default.
+  Gpu,
+  /// With Skia on the CPU.
+  Cpu,
 }
 
 /// The windowing system GTK will use.
@@ -150,6 +187,24 @@ impl fmt::Display for RendererReason {
   }
 }
 
+impl fmt::Display for Painting {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.write_str(match self {
+      Self::Gpu => "gpu",
+      Self::Cpu => "cpu",
+    })
+  }
+}
+
+impl fmt::Display for OpenGl {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.write_str(match self {
+      Self::Hardware => "hardware",
+      Self::Software => "software",
+    })
+  }
+}
+
 impl fmt::Display for Session {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     f.write_str(match self {
@@ -177,6 +232,7 @@ pub fn system_inputs<'a>(
   maybe_dmabuf_choice: Option<&'a OsStr>,
   maybe_dmabuf: Option<&'a OsStr>,
   maybe_shared_memory: Option<&'a OsStr>,
+  maybe_cpu_painting: Option<&'a OsStr>,
 ) -> RendererInputs<'a> {
   RendererInputs {
     maybe_renderer_choice,
@@ -186,19 +242,37 @@ pub fn system_inputs<'a>(
     session: current_session(),
     desktop: std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default(),
     maybe_gpu: display_gpu(Path::new(DRM_CLASS_DIR)),
+    maybe_cpu_painting,
+    gl: open_gl(
+      std::env::var_os(SOFTWARE_GL_VARIABLE).as_deref(),
+      Path::new(DRI_DEVICE_DIR),
+    ),
   }
 }
 
 /// The variables to set before GTK starts for the chosen renderer: none when WebKit's own are set
 /// or the default stays.
 pub fn missing_variables(inputs: &RendererInputs<'_>) -> Vec<(&'static str, &'static str)> {
-  if inputs.maybe_dmabuf.is_some() || inputs.maybe_shared_memory.is_some() {
-    return Vec::new();
+  let mut missing = Vec::new();
+  let is_renderer_set = inputs.maybe_dmabuf.is_some() || inputs.maybe_shared_memory.is_some();
+  if !is_renderer_set {
+    match choose(inputs).0 {
+      WebviewRenderer::GpuBuffers => {},
+      WebviewRenderer::SharedMemory => missing.push((SHARED_MEMORY_VARIABLE, "1")),
+      WebviewRenderer::Compatible => missing.push((DMABUF_VARIABLE, "1")),
+    }
   }
-  match choose(inputs).0 {
-    WebviewRenderer::GpuBuffers => Vec::new(),
-    WebviewRenderer::SharedMemory => vec![(SHARED_MEMORY_VARIABLE, "1")],
-    WebviewRenderer::Compatible => vec![(DMABUF_VARIABLE, "1")],
+  if inputs.maybe_cpu_painting.is_none() && choose_painting(inputs) == Painting::Cpu {
+    missing.push((CPU_PAINTING_VARIABLE, "1"));
+  }
+  missing
+}
+
+/// How WebKit will paint with these variables (after the re-execution).
+pub fn painting_in_effect(inputs: &RendererInputs<'_>) -> Painting {
+  match is_on(inputs.maybe_cpu_painting) {
+    true => Painting::Cpu,
+    false => Painting::Gpu,
   }
 }
 
@@ -220,19 +294,24 @@ pub fn log_renderer() {
   let dmabuf_choice = std::env::var_os(DMABUF_CHOICE_VARIABLE);
   let dmabuf = std::env::var_os(DMABUF_VARIABLE);
   let shared_memory = std::env::var_os(SHARED_MEMORY_VARIABLE);
+  let cpu_painting = std::env::var_os(CPU_PAINTING_VARIABLE);
   let inputs = system_inputs(
     renderer_choice.as_deref(),
     dmabuf_choice.as_deref(),
     dmabuf.as_deref(),
     shared_memory.as_deref(),
+    cpu_painting.as_deref(),
   );
   let (renderer, reason) = in_effect(&inputs);
+  let painting = painting_in_effect(&inputs);
   let (gpu_vendor, gpu_driver) = inputs.maybe_gpu.as_ref().map_or(("unknown", "unknown"), |gpu| {
     (gpu.vendor.as_str(), gpu.driver.as_str())
   });
   tracing::info!(
     %renderer,
     %reason,
+    %painting,
+    gl = %inputs.gl,
     session = %inputs.session,
     desktop = %inputs.desktop,
     gpu_vendor,
@@ -251,6 +330,35 @@ fn choose(inputs: &RendererInputs<'_>) -> (WebviewRenderer, RendererReason) {
   } else {
     (WebviewRenderer::GpuBuffers, RendererReason::Default)
   }
+}
+
+/// CPU painting where OpenGL is software (#2659): GPU painting on llvmpipe costs more than painting
+/// on the CPU directly.
+fn choose_painting(inputs: &RendererInputs<'_>) -> Painting {
+  match inputs.gl {
+    OpenGl::Hardware => Painting::Gpu,
+    OpenGl::Software => Painting::Cpu,
+  }
+}
+
+/// Software when Mesa is told so, or when there is no render node for a GPU driver to open.
+fn open_gl(maybe_software: Option<&OsStr>, dri_dir: &Path) -> OpenGl {
+  if is_on(maybe_software) || !has_render_node(dri_dir) {
+    OpenGl::Software
+  } else {
+    OpenGl::Hardware
+  }
+}
+
+fn has_render_node(dri_dir: &Path) -> bool {
+  std::fs::read_dir(dri_dir).is_ok_and(|entries| {
+    entries.filter_map(Result::ok).any(|entry| {
+      entry
+        .file_name()
+        .to_str()
+        .is_some_and(|name| name.starts_with("renderD"))
+    })
+  })
 }
 
 /// WebKit reads its switches as on for any value but `0`.
@@ -431,6 +539,66 @@ mod tests {
         };
         assert!(missing_variables(&inputs).is_empty());
       }
+    }
+  }
+
+  mod painting {
+    use super::*;
+
+    #[test]
+    fn software_opengl_paints_on_the_cpu() {
+      let software = RendererInputs {
+        gl: OpenGl::Software,
+        ..RendererInputs::default()
+      };
+      assert_eq!(missing_variables(&software), vec![(CPU_PAINTING_VARIABLE, "1")]);
+      // Next to the renderer's own switch.
+      let intel = RendererInputs {
+        gl: OpenGl::Software,
+        ..intel_wayland()
+      };
+      assert_eq!(
+        missing_variables(&intel),
+        vec![(SHARED_MEMORY_VARIABLE, "1"), (CPU_PAINTING_VARIABLE, "1")]
+      );
+      assert!(missing_variables(&RendererInputs::default()).is_empty());
+    }
+
+    #[test]
+    fn the_users_painting_switch_is_kept() {
+      for value in [zero(), one()] {
+        let inputs = RendererInputs {
+          gl: OpenGl::Software,
+          maybe_cpu_painting: value,
+          ..RendererInputs::default()
+        };
+        assert!(missing_variables(&inputs).is_empty());
+      }
+      let set = RendererInputs {
+        maybe_cpu_painting: one(),
+        ..RendererInputs::default()
+      };
+      assert_eq!(painting_in_effect(&set), Painting::Cpu);
+      let off = RendererInputs {
+        gl: OpenGl::Software,
+        maybe_cpu_painting: zero(),
+        ..RendererInputs::default()
+      };
+      assert_eq!(painting_in_effect(&off), Painting::Gpu);
+    }
+
+    #[test]
+    fn opengl_is_software_without_a_render_node_or_when_mesa_is_told() {
+      let dir = std::env::temp_dir().join(format!("teamcraft-dri-{}", std::process::id()));
+      std::fs::create_dir_all(&dir).unwrap();
+      std::fs::write(dir.join("card0"), "").unwrap();
+      assert_eq!(open_gl(None, &dir), OpenGl::Software);
+      std::fs::write(dir.join("renderD128"), "").unwrap();
+      assert_eq!(open_gl(None, &dir), OpenGl::Hardware);
+      assert_eq!(open_gl(zero(), &dir), OpenGl::Hardware);
+      assert_eq!(open_gl(one(), &dir), OpenGl::Software);
+      assert_eq!(open_gl(None, &dir.join("missing")), OpenGl::Software);
+      std::fs::remove_dir_all(&dir).unwrap();
     }
   }
 
