@@ -46,6 +46,17 @@ pub const SWITCH_OVERLAP: Duration = Duration::from_secs(1);
 pub const DIAL_TIMEOUT: Duration = Duration::from_secs(5);
 /// Between dialing two candidate pairs.
 pub const DIAL_STEP: Duration = Duration::from_millis(50);
+/// How long a round waits after its opening punches before it dials the candidates they went to
+/// ([`opening_punch_targets`]), so the other device's punches have gone out by the time this
+/// device's dialing reaches its NAT. Longer than the time between the two devices' offers, which
+/// both send once their reflection is back.
+pub const OPENING_PUNCH_LEAD: Duration = Duration::from_millis(500);
+/// The opening punches' TTL: past the own NAT and a carrier NAT behind it, never as far as the
+/// other device's NAT.
+pub const OPENING_PUNCH_TTL: u32 = BIRTHDAY_PUNCH_TTL;
+/// An opening punch: four bytes no QUIC endpoint answers (as [`birthday_probe`]), which a device
+/// within [`OPENING_PUNCH_TTL`] hops drops.
+pub const OPENING_PUNCH: [u8; 4] = [0x00, b'T', b'C', b'O'];
 /// The wait after the first failed round; it doubles up to [`MAX_RETRY_WAIT`].
 pub const FIRST_RETRY_WAIT: Duration = Duration::from_secs(2);
 pub const MAX_RETRY_WAIT: Duration = Duration::from_secs(60);
@@ -405,24 +416,25 @@ pub fn eligibility(inputs: &DirectPathInputs<'_>) -> Result<(), NotDirect> {
 }
 
 /// The candidates of this device's direct path socket: its interfaces' addresses with the socket's
-/// port, the address the SFU saw, and a mapped port, usable ones only, without duplicates, IPv6 and
-/// host candidates first, at most [`MAX_DIRECT_CANDIDATES`].
+/// port, the address the SFU saw, and what the router mapped (an IPv4 port mapping, an IPv6
+/// pinhole), usable ones only, without duplicates, IPv6 and host candidates first, at most
+/// [`MAX_DIRECT_CANDIDATES`]. A pinhole for the own address is the host candidate already.
 pub fn own_candidates(
   interfaces: impl IntoIterator<Item = IpAddr>,
   port: u16,
   maybe_reflexive: Option<SocketAddr>,
-  maybe_mapped: Option<SocketAddr>,
+  mapped: impl IntoIterator<Item = SocketAddr>,
 ) -> Vec<DirectCandidate> {
   let hosts = interfaces.into_iter().map(|ip| DirectCandidate {
     kind: DirectCandidateKind::Host,
     address: SocketAddr::new(ip, port),
   });
-  let found = maybe_mapped
+  let found = mapped
+    .into_iter()
     .map(|address| DirectCandidate {
       kind: DirectCandidateKind::Mapped,
       address,
     })
-    .into_iter()
     .chain(maybe_reflexive.map(|address| DirectCandidate {
       kind: DirectCandidateKind::Reflexive,
       address,
@@ -490,6 +502,41 @@ pub fn accepted_connection_wins(pair: &DirectPair) -> bool {
 /// When the `index`th candidate pair of a dialing round is dialed, from the round's start.
 pub fn dial_delay(index: usize) -> Duration {
   DIAL_STEP.saturating_mul(u32::try_from(index).unwrap_or(u32::MAX))
+}
+
+/// The other device's candidates a dialing round punches before it dials them: its IPv4 addresses
+/// as the internet sees them (reflexive, mapped), where a NAT sits between the two.
+///
+/// Why (ARCHITECTURE.md §6.7, "Simultaneous open"): a Linux NAT without a firewall of its own
+/// keeps a connection-tracking entry for a dialing packet that reaches it before its own device
+/// sent anything to that address, and then gives the own device's packets there another source
+/// port, which the other device's NAT drops. A punch with [`OPENING_PUNCH_TTL`] makes the own
+/// NAT's entry first without reaching the other NAT; the dialing to these candidates waits
+/// [`OPENING_PUNCH_LEAD`] so the other device's punch is out before it arrives. Host candidates
+/// (the same network) and IPv6 (no NAT) are dialed at once.
+pub fn opening_punch_targets(peer_candidates: &[DirectCandidate]) -> Vec<SocketAddr> {
+  peer_candidates
+    .iter()
+    .filter(|candidate| {
+      let is_behind_nat = matches!(
+        candidate.kind,
+        DirectCandidateKind::Reflexive | DirectCandidateKind::Mapped
+      );
+      is_behind_nat && candidate.address.ip().to_canonical().is_ipv4()
+    })
+    .map(|candidate| candidate.address)
+    .collect()
+}
+
+/// When a candidate of a dialing round is dialed: [`dial_delay`] of its place, and
+/// [`OPENING_PUNCH_LEAD`] later when the round punched it first.
+pub fn opening_dial_delay(index: usize, was_punched: bool) -> Duration {
+  let lead = if was_punched {
+    OPENING_PUNCH_LEAD
+  } else {
+    Duration::ZERO
+  };
+  dial_delay(index) + lead
 }
 
 /// The copy of an own datagram that goes on the direct path, if it goes there: the full voice and
@@ -1370,6 +1417,53 @@ mod tests {
     fn dialing_steps_through_the_pairs() {
       assert_eq!(dial_delay(0), Duration::ZERO);
       assert_eq!(dial_delay(3), Duration::from_millis(150));
+    }
+  }
+
+  mod opening_punches {
+    use super::*;
+
+    #[test]
+    fn only_internet_facing_ipv4_candidates_are_punched() {
+      let candidate = |kind, address: &str| DirectCandidate {
+        kind,
+        address: address.parse().unwrap(),
+      };
+      let candidates = [
+        candidate(DirectCandidateKind::Host, "[2001:db8::5]:4000"),
+        candidate(DirectCandidateKind::Mapped, "[2001:db8::5]:4000"),
+        candidate(DirectCandidateKind::Host, "192.168.1.5:4000"),
+        candidate(DirectCandidateKind::Mapped, "198.51.100.7:41000"),
+        candidate(DirectCandidateKind::Reflexive, "198.51.100.7:4000"),
+        candidate(DirectCandidateKind::Reflexive, "[::ffff:203.0.113.9]:4000"),
+        candidate(DirectCandidateKind::Unknown("relay".into()), "203.0.113.10:4000"),
+      ];
+      assert_eq!(
+        opening_punch_targets(&candidates),
+        vec![
+          "198.51.100.7:41000".parse::<SocketAddr>().unwrap(),
+          "198.51.100.7:4000".parse().unwrap(),
+          "[::ffff:203.0.113.9]:4000".parse().unwrap(),
+        ]
+      );
+      assert!(opening_punch_targets(&[]).is_empty());
+    }
+
+    #[test]
+    fn punched_candidates_are_dialed_after_the_lead() {
+      assert_eq!(opening_dial_delay(0, false), Duration::ZERO);
+      assert_eq!(opening_dial_delay(2, false), DIAL_STEP * 2);
+      assert_eq!(opening_dial_delay(2, true), DIAL_STEP * 2 + OPENING_PUNCH_LEAD);
+      // The lead is shorter than a round: a punched candidate is still dialed in it.
+      assert!(opening_dial_delay(MAX_DIRECT_CANDIDATES, true) < DIAL_TIMEOUT);
+    }
+
+    #[test]
+    fn the_punch_is_never_taken_for_quic_or_a_probe() {
+      // QUIC's fixed bit (0x40) is clear in the first byte, and the length isn't a probe's.
+      assert_eq!(OPENING_PUNCH[0] & 0x40, 0);
+      assert_ne!(OPENING_PUNCH.len(), BIRTHDAY_PROBE_LEN);
+      assert!(OPENING_PUNCH_TTL <= BIRTHDAY_PUNCH_TTL);
     }
   }
 

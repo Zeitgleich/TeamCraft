@@ -5,7 +5,10 @@
 //! runs and removed when it ends. Where no router answers, nothing changes: the call has its other
 //! candidates and the SFU.
 //!
-//! IPv4 only: IPv6 needs no mapping (a firewall pinhole through PCP is a later step). Answers are
+//! On IPv6 there is no NAT, but the router's stateful firewall drops what nobody inside asked for.
+//! [`PortMapper::start_pinhole`] asks the IPv6 default router through PCP for a pinhole to the
+//! socket's own global address (RFC 6887 §11.1), renewed and removed the same way; a router whose
+//! firewall translates the address (NPTv6) names the outside one, which is offered too. Answers are
 //! untrusted ([`crate::port_mapping_wire`]); UPnP's description and SOAP answers are read by
 //! `igd-next`, which bounds their size and only follows URLs of the router that answered. A
 //! router's external address that the other device couldn't reach is never offered. Addresses are
@@ -13,7 +16,7 @@
 
 use std::future::Future;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,8 +36,8 @@ use tracing::debug;
 
 use crate::port_mapping_wire::{
   GATEWAY_PORT, GrantedMapping, MAX_ANSWER_BYTES, MappingAnswerError, PCP_NONCE_BYTES, is_reachable_external,
-  nat_pmp_external_address_request, nat_pmp_map_request, pcp_map_request, read_nat_pmp_external_address,
-  read_nat_pmp_map, read_pcp_map,
+  is_reachable_external_v6, nat_pmp_external_address_request, nat_pmp_map_request, pcp_map_request,
+  read_nat_pmp_external_address, read_nat_pmp_map, read_pcp_map,
 };
 
 /// The lifetime asked for: renewed at half of it, so a mapping left behind by a crash is gone
@@ -58,8 +61,8 @@ const REMOVE_TIMEOUT: Duration = Duration::from_secs(2);
 /// The description UPnP routers show in their mapping lists.
 const UPNP_DESCRIPTION: &str = "TeamCraft call";
 
-/// Keeps a port mapping for the direct path socket while it lives: maps when started, renews, and
-/// removes the mapping once stopped or dropped (in a task of its own, so the removal runs after
+/// Keeps a port mapping (or an IPv6 pinhole) for the direct path socket while it lives: maps when
+/// started, renews, and removes the mapping once stopped or dropped (in a task of its own, so the removal runs after
 /// the call is gone).
 pub struct PortMapper {
   maybe_stop: Option<oneshot::Sender<()>>,
@@ -79,7 +82,7 @@ pub enum MappingProtocol {
 pub struct PortMapping {
   pub protocol: MappingProtocol,
   /// Where the other device reaches the socket.
-  pub external: SocketAddrV4,
+  pub external: SocketAddr,
   pub lifetime: Duration,
   network: LocalNetwork,
   internal_port: u16,
@@ -88,17 +91,18 @@ pub struct PortMapping {
 }
 
 /// The local network as the mapping sees it: the default gateway, where PCP and NAT-PMP are asked,
-/// and the own address toward it.
+/// and the own address toward it. Both of one family: IPv4 for a mapping, IPv6 for a pinhole (the
+/// gateway usually link-local, with its interface as the scope).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LocalNetwork {
-  pub gateway: SocketAddrV4,
-  pub local_ip: Ipv4Addr,
+  pub gateway: SocketAddr,
+  pub local_ip: IpAddr,
 }
 
 /// Why no mapping was granted.
 #[derive(Debug, Error)]
 pub enum PortMapError {
-  #[error("no IPv4 default gateway")]
+  #[error("no default gateway")]
   NoGateway,
   #[error(transparent)]
   Io(#[from] io::Error),
@@ -113,15 +117,32 @@ pub enum PortMapError {
 type Attempt = Pin<Box<dyn Future<Output = Result<PortMapping, PortMapError>> + Send>>;
 
 impl PortMapper {
-  /// Starts mapping `internal_port`; `on_change` hears the external address whenever it changes
-  /// (`None`: no mapping any more).
-  pub fn start(internal_port: u16, on_change: impl Fn(Option<SocketAddrV4>) + Send + 'static) -> Self {
-    let (stop, stopped) = oneshot::channel();
-    let task = tokio::spawn(keep_mapped(internal_port, on_change, stopped));
-    Self {
-      maybe_stop: Some(stop),
-      task,
-    }
+  /// Starts mapping the IPv4 `internal_port` through PCP, NAT-PMP and UPnP; `on_change` hears the
+  /// external address whenever it changes (`None`: no mapping any more).
+  pub fn start(internal_port: u16, on_change: impl Fn(Option<SocketAddr>) + Send + 'static) -> Self {
+    Self::keep(
+      move || async move {
+        let network = LocalNetwork::discover().await?;
+        map_port(network, internal_port).await
+      },
+      on_change,
+    )
+  }
+
+  /// Starts keeping a PCP pinhole through the IPv6 router's firewall for `internal_port` of the
+  /// own global address `local_ip`; `on_change` as for [`Self::start`].
+  pub fn start_pinhole(
+    internal_port: u16,
+    local_ip: Ipv6Addr,
+    on_change: impl Fn(Option<SocketAddr>) + Send + 'static,
+  ) -> Self {
+    Self::keep(
+      move || async move {
+        let network = LocalNetwork::discover_ipv6(local_ip).await?;
+        open_pinhole(network, internal_port).await
+      },
+      on_change,
+    )
   }
 
   /// Stops renewing and removes the mapping (in the background).
@@ -135,6 +156,21 @@ impl PortMapper {
   /// Whether the background task still runs (it ends after the removal).
   pub fn is_running(&self) -> bool {
     !self.task.is_finished()
+  }
+
+  fn keep<F>(
+    acquire: impl Fn() -> F + Send + 'static,
+    on_change: impl Fn(Option<SocketAddr>) + Send + 'static,
+  ) -> Self
+  where
+    F: Future<Output = Result<PortMapping, PortMapError>> + Send + 'static,
+  {
+    let (stop, stopped) = oneshot::channel();
+    let task = tokio::spawn(keep_mapped(acquire, on_change, stopped));
+    Self {
+      maybe_stop: Some(stop),
+      task,
+    }
   }
 }
 
@@ -163,8 +199,35 @@ impl LocalNetwork {
       .find(|ip| !ip.is_loopback() && !ip.is_unspecified())
       .ok_or(PortMapError::NoGateway)?;
     Ok(Self {
-      gateway: SocketAddrV4::new(gateway, GATEWAY_PORT),
-      local_ip,
+      gateway: SocketAddr::V4(SocketAddrV4::new(gateway, GATEWAY_PORT)),
+      local_ip: IpAddr::V4(local_ip),
+    })
+  }
+
+  /// The IPv6 default router of the interface that holds the global address `local_ip`, where PCP
+  /// is asked for a pinhole. A link-local router address gets that interface as its scope.
+  pub async fn discover_ipv6(local_ip: Ipv6Addr) -> Result<Self, PortMapError> {
+    if !is_reachable_external_v6(local_ip) {
+      return Err(MappingAnswerError::UnusableExternal.into());
+    }
+    let interfaces = tokio::task::spawn_blocking(netdev::get_interfaces)
+      .await
+      .map_err(|_| PortMapError::NoGateway)?;
+    let interface = interfaces
+      .iter()
+      .find(|interface| interface.ipv6.iter().any(|net| net.addr() == local_ip))
+      .ok_or(PortMapError::NoGateway)?;
+    let gateway = interface
+      .gateway
+      .as_ref()
+      .and_then(|gateway| gateway.ipv6.first().copied())
+      .filter(|gateway| !gateway.is_unspecified() && !gateway.is_multicast())
+      .ok_or(PortMapError::NoGateway)?;
+    let is_link_local = (gateway.segments()[0] & 0xffc0) == 0xfe80;
+    let scope_id = if is_link_local { interface.index } else { 0 };
+    Ok(Self {
+      gateway: SocketAddr::V6(SocketAddrV6::new(gateway, GATEWAY_PORT, 0, scope_id)),
+      local_ip: IpAddr::V6(local_ip),
     })
   }
 }
@@ -201,6 +264,18 @@ pub async fn map_port(network: LocalNetwork, internal_port: u16) -> Result<PortM
   Err(maybe_error.unwrap_or(PortMapError::NoAnswer))
 }
 
+/// Asks PCP for a pinhole through the IPv6 router's firewall to `internal_port` of the own address
+/// (`network` is IPv6). NAT-PMP and UPnP-IGD's IPv4 mappings don't apply; UPnP's IPv6 firewall
+/// service is rare in home routers and left out.
+pub async fn open_pinhole(network: LocalNetwork, internal_port: u16) -> Result<PortMapping, PortMapError> {
+  if !network.local_ip.is_ipv6() {
+    return Err(PortMapError::NoGateway);
+  }
+  let mut nonce = [0u8; PCP_NONCE_BYTES];
+  OsRng.fill_bytes(&mut nonce);
+  map_pcp(network, internal_port, nonce).await
+}
+
 /// Renews `mapping` with the protocol that granted it; the router may move it.
 pub async fn renew(mapping: &PortMapping) -> Result<PortMapping, PortMapError> {
   match mapping.protocol {
@@ -210,13 +285,10 @@ pub async fn renew(mapping: &PortMapping) -> Result<PortMapping, PortMapError> {
       let Some(gateway) = mapping.maybe_upnp.clone() else {
         return Err(PortMapError::NoAnswer);
       };
-      upnp_add(
-        gateway,
-        mapping.network,
-        mapping.internal_port,
-        Some(mapping.external),
-      )
-      .await
+      let SocketAddr::V4(held) = mapping.external else {
+        return Err(PortMapError::NoAnswer);
+      };
+      upnp_add(gateway, mapping.network, mapping.internal_port, Some(held)).await
     },
   }
 }
@@ -233,11 +305,11 @@ pub async fn remove(mapping: &PortMapping) {
       );
       // PCP answers a removal with lifetime 0, which `read_pcp_map` refuses as too short: any
       // answer will do.
-      exchange(mapping.network.gateway, &request, |_| Ok(())).await
+      exchange(mapping.network, &request, |_| Ok(())).await
     },
     MappingProtocol::NatPmp => {
       let request = nat_pmp_map_request(mapping.internal_port, Duration::ZERO);
-      exchange(mapping.network.gateway, &request, |_| Ok(())).await
+      exchange(mapping.network, &request, |_| Ok(())).await
     },
     MappingProtocol::Upnp => match &mapping.maybe_upnp {
       Some(gateway) => gateway
@@ -252,13 +324,15 @@ pub async fn remove(mapping: &PortMapping) {
   }
 }
 
-/// Maps, renews at half the lifetime, retries with a backoff after failures, and removes the
-/// mapping once stopped.
-async fn keep_mapped(
-  internal_port: u16,
-  on_change: impl Fn(Option<SocketAddrV4>) + Send + 'static,
+/// Maps (`acquire`), renews at half the lifetime, retries with a backoff after failures, and
+/// removes the mapping once stopped.
+async fn keep_mapped<F>(
+  acquire: impl Fn() -> F,
+  on_change: impl Fn(Option<SocketAddr>),
   mut stopped: oneshot::Receiver<()>,
-) {
+) where
+  F: Future<Output = Result<PortMapping, PortMapError>>,
+{
   let mut maybe_mapping: Option<PortMapping> = None;
   let mut failed: u32 = 0;
   let mut next = Instant::now();
@@ -269,10 +343,7 @@ async fn keep_mapped(
     }
     let result = match &maybe_mapping {
       Some(mapping) => renew(mapping).await,
-      None => match LocalNetwork::discover().await {
-        Ok(network) => map_port(network, internal_port).await,
-        Err(error) => Err(error),
-      },
+      None => acquire().await,
     };
     match result {
       Ok(mapping) => {
@@ -309,8 +380,8 @@ async fn map_pcp(
   nonce: [u8; PCP_NONCE_BYTES],
 ) -> Result<PortMapping, PortMapError> {
   let request = pcp_map_request(network.local_ip, internal_port, MAPPING_LIFETIME, &nonce);
-  let granted = exchange(network.gateway, &request, |answer| {
-    read_pcp_map(answer, internal_port, &nonce)
+  let granted = exchange(network, &request, |answer| {
+    read_pcp_map(answer, network.local_ip, internal_port, &nonce)
   })
   .await?;
   let ip = granted.maybe_external_ip.ok_or(PortMapError::NoAnswer)?;
@@ -326,13 +397,13 @@ async fn map_pcp(
 
 async fn map_nat_pmp(network: LocalNetwork, internal_port: u16) -> Result<PortMapping, PortMapError> {
   let external_ip = exchange(
-    network.gateway,
+    network,
     &nat_pmp_external_address_request(),
     read_nat_pmp_external_address,
   )
   .await?;
   let request = nat_pmp_map_request(internal_port, MAPPING_LIFETIME);
-  let granted = exchange(network.gateway, &request, |answer| {
+  let granted = exchange(network, &request, |answer| {
     read_nat_pmp_map(answer, internal_port)
   })
   .await?;
@@ -340,7 +411,7 @@ async fn map_nat_pmp(network: LocalNetwork, internal_port: u16) -> Result<PortMa
     MappingProtocol::NatPmp,
     network,
     internal_port,
-    external_ip,
+    IpAddr::V4(external_ip),
     granted,
     [0; PCP_NONCE_BYTES],
   ))
@@ -348,7 +419,7 @@ async fn map_nat_pmp(network: LocalNetwork, internal_port: u16) -> Result<PortMa
 
 async fn map_upnp(network: LocalNetwork, internal_port: u16) -> Result<PortMapping, PortMapError> {
   let mut options = SearchOptions::default();
-  options.bind_addr = SocketAddr::new(IpAddr::V4(network.local_ip), 0);
+  options.bind_addr = SocketAddr::new(network.local_ip, 0);
   options.timeout = Some(UPNP_SEARCH);
   options.single_search_timeout = Some(UPNP_SEARCH);
   let gateway = search_gateway(options)
@@ -374,7 +445,7 @@ async fn upnp_add(
     IpAddr::V4(ip) if is_reachable_external(ip) => ip,
     _ => return Err(MappingAnswerError::UnusableExternal.into()),
   };
-  let local = SocketAddr::new(IpAddr::V4(network.local_ip), internal_port);
+  let local = SocketAddr::new(network.local_ip, internal_port);
   let lease = u32::try_from(MAPPING_LIFETIME.as_secs()).unwrap_or(u32::MAX);
   let wanted = maybe_held.map_or(internal_port, |held| held.port());
   let external_port = match gateway
@@ -392,7 +463,7 @@ async fn upnp_add(
   }
   Ok(PortMapping {
     protocol: MappingProtocol::Upnp,
-    external: SocketAddrV4::new(external_ip, external_port),
+    external: SocketAddr::V4(SocketAddrV4::new(external_ip, external_port)),
     lifetime: MAPPING_LIFETIME,
     network,
     internal_port,
@@ -401,17 +472,23 @@ async fn upnp_add(
   })
 }
 
-/// Sends `request` to the gateway and waits for an answer `read` takes, sending again after each
-/// of [`ANSWER_WAITS`]. A refusal or a useless mapping ends it at once; anything else that arrives
-/// and isn't the answer (another request's answer, garbage) is skipped.
+/// Sends `request` to the network's gateway and waits for an answer `read` takes, sending again
+/// after each of [`ANSWER_WAITS`]. A refusal or a useless mapping ends it at once; anything else
+/// that arrives and isn't the answer (another request's answer, garbage) is skipped.
 async fn exchange<T>(
-  gateway: SocketAddrV4,
+  network: LocalNetwork,
   request: &[u8],
   read: impl Fn(&[u8]) -> Result<T, MappingAnswerError>,
 ) -> Result<T, PortMapError> {
-  let socket = UdpSocket::bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))).await?;
+  // On IPv6 from the own global address: PCP refuses a request whose source isn't the client
+  // address it names (ADDRESS_MISMATCH), and a link-local gateway would get a link-local source.
+  let bind = match network.local_ip {
+    IpAddr::V4(_) => SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
+    IpAddr::V6(ip) => SocketAddr::from((ip, 0)),
+  };
+  let socket = UdpSocket::bind(bind).await?;
   // Connected: the system drops datagrams from anybody but the gateway's port.
-  socket.connect(SocketAddr::V4(gateway)).await?;
+  socket.connect(network.gateway).await?;
   let mut buffer = vec![0u8; MAX_ANSWER_BYTES + 1];
   for wait in ANSWER_WAITS {
     socket.send(request).await?;
@@ -448,13 +525,13 @@ fn mapping(
   protocol: MappingProtocol,
   network: LocalNetwork,
   internal_port: u16,
-  external_ip: Ipv4Addr,
+  external_ip: IpAddr,
   granted: GrantedMapping,
   nonce: [u8; PCP_NONCE_BYTES],
 ) -> PortMapping {
   PortMapping {
     protocol,
-    external: SocketAddrV4::new(external_ip, granted.external_port),
+    external: SocketAddr::new(external_ip, granted.external_port),
     lifetime: granted.lifetime,
     network,
     internal_port,
@@ -489,7 +566,7 @@ mod tests {
     .await;
     let mapping = map_nat_pmp(router.network(), INTERNAL_PORT).await.unwrap();
     assert_eq!(mapping.protocol, MappingProtocol::NatPmp);
-    assert_eq!(mapping.external, SocketAddrV4::new(PUBLIC, 41_000));
+    assert_eq!(mapping.external, public(41_000));
     assert_eq!(mapping.lifetime, Duration::from_secs(1200));
     remove(&mapping).await;
     let requests = router.requests();
@@ -572,7 +649,7 @@ mod tests {
     })
     .await;
     let mapping = map_pcp(router.network(), INTERNAL_PORT, [5; 12]).await.unwrap();
-    assert_eq!(mapping.external, SocketAddrV4::new(PUBLIC, 41_000));
+    assert_eq!(mapping.external, public(41_000));
     let renewed = renew(&mapping).await.unwrap();
     assert_eq!(renewed.external, mapping.external);
     let requests = router.requests();
@@ -583,16 +660,155 @@ mod tests {
   #[tokio::test]
   async fn a_router_that_never_answers_costs_under_two_seconds() {
     let silent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let SocketAddr::V4(gateway) = silent.local_addr().unwrap() else {
-      unreachable!()
-    };
     let network = LocalNetwork {
-      gateway,
-      local_ip: Ipv4Addr::LOCALHOST,
+      gateway: silent.local_addr().unwrap(),
+      local_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
     };
     let started = Instant::now();
     assert!(map_nat_pmp(network, INTERNAL_PORT).await.is_err());
     assert!(started.elapsed() < Duration::from_secs(2));
+  }
+
+  mod pinhole {
+    use super::*;
+
+    /// The IPv6 router grants the pinhole for the own address; the removal at the end asks for no
+    /// time with the same nonce.
+    #[tokio::test]
+    async fn pcp_opens_renews_and_removes_a_pinhole() {
+      let router = FakeRouter::start_v6(|request| pinhole_answer(request, 0, EXTERNAL_V6, 1200)).await;
+      let mapping = open_pinhole(router.network(), INTERNAL_PORT).await.unwrap();
+      assert_eq!(mapping.protocol, MappingProtocol::Pcp);
+      assert_eq!(
+        mapping.external,
+        SocketAddr::new(IpAddr::V6(EXTERNAL_V6), INTERNAL_PORT)
+      );
+      let renewed = renew(&mapping).await.unwrap();
+      assert_eq!(renewed.external, mapping.external);
+      remove(&mapping).await;
+      let requests = router.requests();
+      assert_eq!(requests.len(), 3);
+      assert_eq!(
+        requests[0][8..24],
+        Ipv6Addr::LOCALHOST.octets(),
+        "the own address"
+      );
+      assert_eq!(requests[0][44..60], [0; 16], "no suggested address");
+      assert!(
+        requests
+          .iter()
+          .all(|request| request[24..36] == requests[0][24..36])
+      );
+      assert_eq!(requests[2][4..8], [0; 4], "the removal asks for no time");
+    }
+
+    /// The pinhole's keeper reports it, and removes it when stopped.
+    #[tokio::test]
+    async fn the_keeper_reports_and_removes_the_pinhole() {
+      let router = FakeRouter::start_v6(|request| pinhole_answer(request, 0, EXTERNAL_V6, 1200)).await;
+      let network = router.network();
+      let (changes_tx, mut changes) = tokio::sync::mpsc::unbounded_channel();
+      let mut keeper = PortMapper::keep(
+        move || open_pinhole(network, INTERNAL_PORT),
+        move |change| {
+          let _ = changes_tx.send(change);
+        },
+      );
+      let first = changes.recv().await.unwrap();
+      assert_eq!(
+        first,
+        Some(SocketAddr::new(IpAddr::V6(EXTERNAL_V6), INTERNAL_PORT))
+      );
+      keeper.stop();
+      tokio::time::timeout(Duration::from_secs(5), async {
+        while keeper.is_running() {
+          tokio::task::yield_now().await;
+        }
+      })
+      .await
+      .unwrap();
+      let requests = router.requests();
+      assert_eq!(requests.last().unwrap()[4..8], [0; 4], "removed at the end");
+    }
+
+    /// A router (or anyone on the link) that names an address nobody outside reaches, or one of the
+    /// other family, gives no candidate; nor does a refusal.
+    #[tokio::test]
+    async fn hostile_or_useless_pinhole_answers_give_no_candidate() {
+      for (result, external) in [
+        (0, "fe80::1"),
+        (0, "fd12::1"),
+        (0, "::ffff:198.51.100.7"),
+        (0, "ff02::1"),
+        (2, "2001:db8:9::1"),
+      ] {
+        let external: Ipv6Addr = external.parse().unwrap();
+        let router =
+          FakeRouter::start_v6(move |request| pinhole_answer(request, result, external, 1200)).await;
+        assert!(
+          open_pinhole(router.network(), INTERNAL_PORT).await.is_err(),
+          "{external} {result}"
+        );
+      }
+    }
+
+    /// Garbage, a NAT-PMP answer and an answer with another nonce before the real one are skipped.
+    #[tokio::test]
+    async fn noise_before_the_pinhole_answer_is_skipped() {
+      let mut other_nonce = [0u8; 60];
+      other_nonce[0] = 2;
+      other_nonce[1] = 0x81;
+      other_nonce[24..36].copy_from_slice(&[0xaa; 12]);
+      let router = FakeRouter::start_v6(|request| pinhole_answer(request, 0, EXTERNAL_V6, 1200))
+        .with_noise(vec![
+          vec![0xff; 7],
+          vec![0, 129, 0, 0],
+          other_nonce.to_vec(),
+          vec![2; 1100],
+        ])
+        .await;
+      let mapping = open_pinhole(router.network(), INTERNAL_PORT).await.unwrap();
+      assert_eq!(mapping.external.ip(), IpAddr::V6(EXTERNAL_V6));
+    }
+
+    #[tokio::test]
+    async fn an_ipv4_network_opens_no_pinhole() {
+      let router = FakeRouter::start(|_| None).await;
+      assert!(matches!(
+        open_pinhole(router.network(), INTERNAL_PORT).await,
+        Err(PortMapError::NoGateway)
+      ));
+      assert!(router.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_non_global_own_address_asks_no_router() {
+      for local in ["fe80::1", "fd00::1", "::1"] {
+        assert!(
+          LocalNetwork::discover_ipv6(local.parse().unwrap()).await.is_err(),
+          "{local}"
+        );
+      }
+    }
+
+    const EXTERNAL_V6: Ipv6Addr = Ipv6Addr::new(0x2001, 0xdb8, 7, 0, 0, 0, 0, 1);
+
+    fn pinhole_answer(request: &[u8], result: u8, external: Ipv6Addr, lifetime: u32) -> Option<Vec<u8>> {
+      (request.len() == 60 && request[0] == 2).then(|| {
+        let mut answer = [0u8; 60];
+        answer[0] = 2;
+        answer[1] = 0x81;
+        answer[3] = result;
+        let lifetime = if request[4..8] == [0; 4] { 0 } else { lifetime };
+        answer[4..8].copy_from_slice(&lifetime.to_be_bytes());
+        answer[24..36].copy_from_slice(&request[24..36]);
+        answer[36] = 17;
+        answer[40..42].copy_from_slice(&request[40..42]);
+        answer[42..44].copy_from_slice(&request[40..42]);
+        answer[44..60].copy_from_slice(&external.octets());
+        answer.to_vec()
+      })
+    }
   }
 
   #[test]
@@ -606,13 +822,14 @@ mod tests {
 
   /// Answers requests on loopback as a router would, and records them.
   struct FakeRouter {
-    address: SocketAddrV4,
+    address: SocketAddr,
     requests: Arc<Mutex<Vec<Vec<u8>>>>,
   }
 
   struct FakeRouterBuilder {
     answer: Answer,
     noise: Vec<Vec<u8>>,
+    bind: SocketAddr,
   }
 
   impl FakeRouter {
@@ -620,13 +837,22 @@ mod tests {
       FakeRouterBuilder {
         answer: Box::new(answer),
         noise: Vec::new(),
+        bind: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+      }
+    }
+
+    /// A router on IPv6 loopback, as the IPv6 default router is asked for a pinhole.
+    fn start_v6(answer: impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static) -> FakeRouterBuilder {
+      FakeRouterBuilder {
+        bind: SocketAddr::from((Ipv6Addr::LOCALHOST, 0)),
+        ..Self::start(answer)
       }
     }
 
     fn network(&self) -> LocalNetwork {
       LocalNetwork {
         gateway: self.address,
-        local_ip: Ipv4Addr::LOCALHOST,
+        local_ip: self.address.ip(),
       }
     }
 
@@ -648,10 +874,8 @@ mod tests {
 
     fn into_future(self) -> Self::IntoFuture {
       Box::pin(async move {
-        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let SocketAddr::V4(address) = socket.local_addr().unwrap() else {
-          unreachable!()
-        };
+        let socket = UdpSocket::bind(self.bind).await.unwrap();
+        let address = socket.local_addr().unwrap();
         let requests = Arc::new(Mutex::new(Vec::new()));
         let recorded = Arc::clone(&requests);
         tokio::spawn(async move {
@@ -671,6 +895,10 @@ mod tests {
         FakeRouter { address, requests }
       })
     }
+  }
+
+  fn public(port: u16) -> SocketAddr {
+    SocketAddr::V4(SocketAddrV4::new(PUBLIC, port))
   }
 
   fn map_answer(internal: u16, external: u16, lifetime: u32) -> [u8; 16] {
