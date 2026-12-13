@@ -7,8 +7,9 @@ struct ComposerReply: Equatable {
   let messageId: String
   /// The one picture of an album the reply answers.
   let maybeAttachmentId: String?
-  /// As the feed shows it; a target read back has `maybeAuthorId` instead.
+  /// As the feed shows it; a target read back has only `maybeAuthorId`.
   let maybeAuthorName: String?
+  /// The quoted message's author: what a reply shown ahead of the core names (#2729).
   let maybeAuthorId: String?
   let excerpt: String
   /// The picture chosen in the feed, for its cached thumbnail.
@@ -21,7 +22,7 @@ struct ComposerReply: Equatable {
     messageId = message.id
     maybeAttachmentId = nil
     maybeAuthorName = message.shownAuthorName
-    maybeAuthorId = nil
+    maybeAuthorId = message.authorId
     excerpt = oneLine(maybeQuote ?? message.body)
     maybeFile = nil
     maybeThumbnailData = nil

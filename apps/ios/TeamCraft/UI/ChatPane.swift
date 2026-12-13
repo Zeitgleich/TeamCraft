@@ -652,9 +652,8 @@ struct ChatPane: View {
         newBelowCount += 1
       }
     }
-    // Sent from the composer, not listed by the core yet (#2532): shown at once, and in view.
-    .onChange(of: model.shownSends.all[conversation.id]) { before, shown in
-      guard threadId == nil else { return }
+    // Sent from the composer, not listed by the core yet (#2532, #2729): shown at once, and in view.
+    .onChange(of: model.shownSends.all[shownPlace]) { before, shown in
       rebuildFeed()
       if let last = shown?.last?.id, last != before?.last?.id, model.focusMessageId == nil {
         listController.scrollToBottom(animated: !reduceMotion)
@@ -846,7 +845,8 @@ struct ChatPane: View {
   private func entryRow(_ entry: FeedEntry, look: BubbleLook, listWidth: CGFloat) -> some View {
     let message = entry.message
     let row = MessageRow(
-      entry: entry, maybeExtras: extras[message.id], isMine: message.authorId == account.userId, look: look,
+      entry: entry, maybeExtras: ShownSends.extras(message.id, core: extras, shown: model.shownSends.all[shownPlace]),
+      isMine: message.authorId == account.userId, look: look,
       listWidth: listWidth, showsThreadLink: threadId == nil,
       onOpenThread: { maybeThread = ThreadTarget(threadId: message.maybeThreadId ?? message.id) },
       displayNames: displayNames,
@@ -1828,10 +1828,9 @@ struct ChatPane: View {
     } else if attachments.isEmpty && sendableOtherFiles.isEmpty && maybeReply == nil {
       guard !body.isEmpty else { return }
       let clientMessageId = newClientMessageId()
-      // Plain text in the conversation shows in the list in this frame, as on Android and desktop
-      // (#2532): the row the core's outbox message replaces. A thread's reply comes with the core's
-      // row only.
-      let maybeShown = threadId == nil ? shownAhead(clientMessageId: clientMessageId, body: body) : nil
+      // The message shows in the list in this frame, as on Android and desktop (#2532): the row the
+      // core's outbox message replaces.
+      let maybeShown = shownAhead(clientMessageId: clientMessageId, body: body, reply: nil, items: [])
       if let shown = maybeShown { model.shownSends.show(shown) }
       draft = ""
       feelSend()
@@ -1844,11 +1843,11 @@ struct ChatPane: View {
       if await model.performChecked(.sendMessage(request)) {
         if threadId == nil { Perf.begin(.messageSend, key: conversation.id) }
         // The core has it: the next read of the list has its row, under either ID.
-        if let shown = maybeShown { model.shownSends.confirm(conversationId: conversation.id, id: shown.id) }
+        if let shown = maybeShown { model.shownSends.confirm(place: shown.place, id: shown.message.id) }
       } else {
         // Nothing was sent: its row goes, and the text comes back for another try unless the user
         // typed the next message meanwhile.
-        if let shown = maybeShown { model.shownSends.withdraw(conversationId: conversation.id, id: shown.id) }
+        if let shown = maybeShown { model.shownSends.withdraw(place: shown.place, id: shown.message.id) }
         if draft.isEmpty { draft = body }
         isSendFailed = true
       }
@@ -1858,6 +1857,13 @@ struct ChatPane: View {
       // The draft's files go with the message; they don't show again while the core catches up.
       let sentIds = Set(files.compactMap(\.maybeDraftId) + fromDraft.map(\.id))
       let replying = maybeReply
+      let clientMessageId = newClientMessageId()
+      // Shown at once with its quote and files when the row can draw them as the core's will
+      // (#2729); otherwise the message comes with the core's row.
+      let maybeShown = ShownSends.draftItems(picked: files, fromDraft: fromDraft, draft: draftFileItems).flatMap {
+        shownAhead(clientMessageId: clientMessageId, body: body, reply: replying, items: $0)
+      }
+      if let shown = maybeShown { model.shownSends.show(shown) }
       draft = ""
       feelSend()
       attachments = []
@@ -1866,26 +1872,49 @@ struct ChatPane: View {
       await model.perform(.updateComposerLink(conversationId: conversation.id, maybeThreadId: threadId, body: body))
       let request = SendRequest(
         conversationId: conversation.id, maybeThreadId: threadId, body: body, files: files, draftFiles: fromDraft,
-        maybeReplyToId: replying?.messageId, maybeReplyAttachmentId: replying?.maybeAttachmentId, linkPreview: .asShown)
-      if !(await model.performChecked(.sendMessage(request))) {
-        // Nothing was sent: the text and the files stay for another try.
-        draft = body
+        maybeReplyToId: replying?.messageId, maybeReplyAttachmentId: replying?.maybeAttachmentId,
+        maybeClientMessageId: clientMessageId, linkPreview: .asShown)
+      if await model.performChecked(.sendMessage(request)) {
+        if let shown = maybeShown { model.shownSends.confirm(place: shown.place, id: shown.message.id) }
+      } else {
+        // Nothing was sent: its row goes, and the text, the quote and the files come back for
+        // another try (the text and quote unless the user started the next message meanwhile).
+        if let shown = maybeShown { model.shownSends.withdraw(place: shown.place, id: shown.message.id) }
+        if draft.isEmpty { draft = body }
         attachments = files + attachments
         goneDraftIds.subtract(sentIds)
-        maybeReply = replying
+        if maybeReply == nil { maybeReply = replying }
         if files.isEmpty && fromDraft.isEmpty { isSendFailed = true } else { attachmentError = .sendFailed }
       }
     }
     await reload()
   }
 
-  /// The row a plain send shows before the core has it (#2532), under the ID of the core's outbox
-  /// message, so the core's row replaces it in place.
-  private func shownAhead(clientMessageId: String, body: String) -> Message? {
+  /// Where this pane's list shows the rows sent ahead of the core: the conversation or the thread.
+  private var shownPlace: ShownSends.Place {
+    ShownSends.Place(conversationId: conversation.id, maybeThreadId: threadId)
+  }
+
+  /// The row a send shows before the core has it (#2532, #2729), under the ID of the core's outbox
+  /// message, so the core's row replaces it in place; with the quote of `reply`, the draft's files
+  /// `items` and the composer's link preview. `nil` when the quoted author isn't known: that send
+  /// comes with the core's row.
+  private func shownAhead(
+    clientMessageId: String, body: String, reply maybeReply: ComposerReply?, items: [DraftFileItem]
+  ) -> ShownSends.Row? {
     guard let id = ShownSends.pendingId(clientMessageId) else { return nil }
-    return Message(
+    var maybeQuote: ReplyPreview?
+    if let reply = maybeReply {
+      guard let quote = ShownSends.quote(of: reply) else { return nil }
+      maybeQuote = quote
+    }
+    let files = items.map { ShownSends.file(conversationId: conversation.id, messageId: id, item: $0) }
+    let message = Message(
       id: id, conversationId: conversation.id, authorId: account.userId,
-      sentAtMs: Int64(Date().timeIntervalSince1970 * 1000), body: body)
+      sentAtMs: Int64(Date().timeIntervalSince1970 * 1000), body: body, maybeThreadId: threadId)
+    let extras = MessageExtras(
+      shownFor: id, files: files.isEmpty ? nil : files, maybeLinkPreview: linkPreview.maybeReady, maybeReply: maybeQuote)
+    return ShownSends.Row(message: message, extras: extras)
   }
 
   /// Says a copy worked: a success tap and a short "Copied" pill, as iOS has nothing of its own for it.
@@ -2120,6 +2149,7 @@ struct ChatPane: View {
     // The messages are shown together with their extras and the senders' names (issue #1425): one
     // of them alone draws bubbles that change height once the rest arrives, and the feed jumps.
     if let threadId {
+      let shownRead = model.shownSends.read()
       guard let read = await model.thread(conversationId: conversation.id, threadId: threadId) else { return false }
       let maybeExtras = await model.extrasIfRead(conversationId: conversation.id, messageIds: read.map(\.id))
       await loadDisplayNamesOnce()
@@ -2129,6 +2159,8 @@ struct ChatPane: View {
         threadAuthors = await model.messageAuthors()
       }
       messages = read.map { $0.named(threadAuthors) }
+      // The core's rows replace the ones the composer showed ahead of it.
+      model.shownSends.settle(place: shownPlace, tail: read, extras: maybeExtras ?? [:], read: shownRead)
       rebuildFeed()
       hasLoadedMessages = true
       showExtras(maybeExtras)
@@ -2157,7 +2189,7 @@ struct ChatPane: View {
       messages = page.messages
       gaps = page.gaps
       // The core's rows replace the ones the composer showed ahead of it.
-      model.shownSends.settle(conversationId: conversation.id, tail: page.messages, read: shownRead)
+      model.shownSends.settle(place: shownPlace, tail: page.messages, extras: maybeExtras ?? [:], read: shownRead)
       rebuildFeed()
       hasLoadedMessages = true
       showExtras(maybeExtras)
@@ -2225,10 +2257,8 @@ struct ChatPane: View {
   private func rebuildFeed() {
     // A read that brought nothing new (a change elsewhere in the store) keeps the revision: the
     // list isn't applied again, which would stop a scroll in flight.
-    var shown = messages
-    if threadId == nil {
-      shown = ShownSends.merged(withNotified(messages, maybeNotified), model.shownSends.all[conversation.id])
-    }
+    let fromStore = threadId == nil ? withNotified(messages, maybeNotified) : messages
+    let shown = ShownSends.merged(fromStore, model.shownSends.all[shownPlace])
     var next = messageFeed(shown, gaps: threadId == nil ? gaps : [], revision: feed.revision)
     guard next != feed else { return }
     next.revision = feed.revision &+ 1
