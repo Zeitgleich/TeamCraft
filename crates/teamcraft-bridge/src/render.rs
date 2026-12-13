@@ -525,6 +525,7 @@ time=2026-11-12T10:00:00Z level=error msg=boom\n\
           mentions_me: false,
           maybe_poll: None,
           maybe_sticker: None,
+          maybe_pending_id: None,
         }
       }
       fn app_level(text: &str) -> LogLevel {

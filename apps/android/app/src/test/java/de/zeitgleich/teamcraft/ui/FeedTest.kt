@@ -25,6 +25,13 @@ class FeedTest {
   }
 
   @Test
+  fun aConfirmedOwnMessageKeepsTheKeyOfItsOutboxRow() {
+    val pending = message("4611686018427387905", "a", DAY_ONE)
+    val confirmed = message("500", "a", DAY_ONE).copy(maybePendingId = pending.id)
+    assertEquals(entries(pending).single().key, entries(confirmed).single().key)
+  }
+
+  @Test
   fun followUpsOfTheSameAuthorAreGrouped() {
     val items = entries(
       message("1", "a", DAY_ONE),

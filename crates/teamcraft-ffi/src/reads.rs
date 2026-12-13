@@ -2684,6 +2684,7 @@ mod tests {
   fn row(id: u64, kind: MessageKind) -> MessageView {
     MessageView {
       maybe_sticker: None,
+      maybe_pending_id: None,
       id: id_from_raw(id),
       conversation: id_from_raw(5),
       author: id_from_raw(3),

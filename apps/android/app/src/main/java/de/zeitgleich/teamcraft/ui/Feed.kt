@@ -43,7 +43,7 @@ sealed interface FeedItem {
    * `isGroupEnd` when the next one doesn't continue it (the group's last bubble carries the avatar).
    */
   data class Entry(val message: Message, val isContinuation: Boolean, val isGroupEnd: Boolean = true) : FeedItem {
-    override val key: String get() = message.id
+    override val key: String get() = message.rowKey
     override val contentType: FeedContentType
       get() = when {
         message.maybeSystemEvent != null || message.maybeCall != null -> FeedContentType.Event

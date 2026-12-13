@@ -998,6 +998,7 @@ impl ChatBackend for MockBackend {
     state.next_message_id += 1;
     let message = Message {
       maybe_sticker: None,
+      maybe_pending_id: None,
       id,
       conversation,
       author: me(),
@@ -1563,6 +1564,7 @@ impl State {
       };
       let mut message = Message {
         maybe_sticker: None,
+        maybe_pending_id: None,
         id,
         conversation,
         author,
@@ -1615,6 +1617,7 @@ impl State {
             };
             replies.push(Message {
               maybe_sticker: None,
+              maybe_pending_id: None,
               id: id_from_raw::<MessageId>(raw_id(id) * 100 + reply_index as u64 + 1),
               conversation,
               author: replier,
@@ -1690,6 +1693,7 @@ fn log_line(conversation: ConversationId, index: usize, total: usize, now: Times
   let text = texts[rng.below(texts.len())];
   Message {
     maybe_sticker: None,
+    maybe_pending_id: None,
     id: id_from_raw::<MessageId>(raw_id(conversation) * 1_000_000 + index as u64 + 1),
     conversation,
     author: bot(),

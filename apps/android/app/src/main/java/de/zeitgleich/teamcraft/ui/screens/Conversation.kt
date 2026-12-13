@@ -574,7 +574,7 @@ fun ConversationScreen(
       snapshot = naming,
       messages = drawnMessages(ShownSends.merged(messages, shownHere), maybeNotified, naming),
       // A shown row's quote, markers and files until the core's extras for it arrive (#2729).
-      extras = ShownSends.withShown(extras, shownHere),
+      extras = ShownSends.withShown(extras, shownHere, messages),
       firstUnread = firstUnread,
       sentCount = sentCount,
       onOpenThread = onOpenThread,
@@ -706,7 +706,7 @@ fun ThreadScreen(
       conversationId = conversationId,
       snapshot = snapshot,
       messages = drawnMessages(ShownSends.merged(messages, shownHere), maybeNotified = null, snapshot),
-      extras = ShownSends.withShown(extras, shownHere),
+      extras = ShownSends.withShown(extras, shownHere, messages),
       firstUnread = FirstUnread.None,
       sentCount = sentCount,
       onOpenThread = null,
