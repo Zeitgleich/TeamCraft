@@ -8347,6 +8347,26 @@ then accepts only that one (TLS 1.3 client authentication, verified by hash), an
 server's certificate the same way when it dials. Signatures are verified as in any TLS handshake;
 only the chain of trust is replaced by the pin. ALPN `teamcraft-direct/1`.
 
+**Across an SFU reconnect.** While the SFU connection is re-established, the device holds its DAVE
+group for a resume (§8, "Short reconnects"), and nothing it decrypts with that group is played until
+the SFU resumed it and the resume passed its checks (no member off the signed roster, none that the
+rejoin's participant list says left). One exception keeps a call's voice going (ARCHITECTURE.md §6.7,
+"Across an SFU reconnect"): over a direct connection that already carries the media, the voice is
+encrypted with the held group and sent on the direct connection **only**, never to the SFU, and the
+other device's voice is played from the held group only when it came over that connection. This
+weakens nothing: the epoch's keys are the ones the two used a moment earlier, the direct connection
+is pinned to the certificate the other device offered sealed under that very epoch, so only that
+member is at the other end, and no new member can have joined the epoch (nothing was committed while
+the device was away). It ends when the resume passes (the call goes on in the same group), when the
+group is dropped (not resumed, or a member off the roster: the next group's offers start over), when
+the path's pings fail, and at the latest 30 s after the loss. The SFU can't stretch it: the clock is
+the device's own.
+
+**Devices added mid-call.** The standing of a device that joins during the call comes from the same
+verified view that refreshes the call's roster (§8.2): the conversation's verified devices, the signed
+workspace roster and the verified policy, fetched again by the client core. The SFU's participant
+list never places a device; a device the fresh view doesn't place stays an outsider.
+
 **Logs.** Apps log that a direct path came up or went down (call ID, the reason, the round trip),
 never the addresses. The SFU logs relayed offers by count, reports by state, and reflections by
 session, never the address it reflected.

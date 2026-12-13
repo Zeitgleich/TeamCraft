@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use futures_util::StreamExt;
 use teamcraft_client_api::calls::{MAX_KEPT_REACTIONS, RingbackTone};
-use teamcraft_core::client::{CallKeySigner, DirectMediaInputs};
+use teamcraft_core::client::{CallKeySigner, DirectMediaInputs, RefreshedCallDevices};
 use teamcraft_core::connection::{ConnectionState as CoreConnectionState, ConnectionStatus, NetworkChanges};
 use teamcraft_crypto::call_binding::{CallBindingError, CallId as CryptoCallId, SignedCallKeyBinding};
 use teamcraft_crypto::call_recording::ConsentAnswer;
@@ -25,8 +25,8 @@ use teamcraft_media::call_auth::{CallBindingSigner, DeviceCallKeyAuthenticator};
 use teamcraft_media::call_cues::StatusCues;
 use teamcraft_media::call_engine::{CallEngineConfig, CallEngineEvent, OwnPublication, OwnVideoEnd};
 use teamcraft_media::call_native::{
-  DirectPathConfig, JoinTicketSource, NativeCall, NativeCallConfig, NativeCallError, TicketFuture,
-  TrustFuture, TrustSource, measure_link,
+  DirectPathConfig, DirectPathTrust, JoinTicketSource, NativeCall, NativeCallConfig, NativeCallError,
+  RefreshedTrust, TicketFuture, TrustFuture, TrustSource, measure_link,
 };
 use teamcraft_media::call_presence::{PresenceCues, PresenceSetup};
 use teamcraft_media::call_recording_notice::Recorder;
@@ -2357,9 +2357,20 @@ impl TrustSource for EngineTrust {
       if !is_sent {
         return Err(stopped());
       }
-      let answered: Result<Vec<VerifiedDevice>, TeamCraftError> = answer.await.map_err(|_| stopped())?;
-      let devices = answered.map_err(|error| error.to_string())?;
-      DeviceCallKeyAuthenticator::from_verified(signer, devices).map_err(|error| error.to_string())
+      let answered: Result<RefreshedCallDevices, TeamCraftError> = answer.await.map_err(|_| stopped())?;
+      let refreshed = answered.map_err(|error| error.to_string())?;
+      let authenticator = DeviceCallKeyAuthenticator::from_verified(signer, refreshed.devices)
+        .map_err(|error| error.to_string())?;
+      // #127: the direct path places a device added mid-call by the same verified view.
+      let maybe_direct = refreshed.maybe_direct_media.map(|inputs| DirectPathTrust {
+        policy: inputs.policy,
+        own: inputs.own,
+        standings: inputs.standings,
+      });
+      Ok(RefreshedTrust {
+        authenticator,
+        maybe_direct,
+      })
     })
   }
 }

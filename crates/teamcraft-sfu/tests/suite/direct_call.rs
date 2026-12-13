@@ -5,6 +5,11 @@
 //! sends the audio back through the SFU. A camera goes over the direct path as well, on the layer
 //! the viewer takes and the direct connection carries, while the SFU forwards none of it.
 //!
+//! The direct path outlives a lost SFU connection: while the SFU is unreachable the voice goes on
+//! over it, and after the rejoin the pair is direct again without a detour through the SFU. A
+//! device added to the conversation during the call gets its standing from the roster refresh and
+//! goes direct in that very call.
+//!
 //! The clients offer the addresses of this machine's interfaces (loopback never counts), so the
 //! tests need a network interface with a route; without one they say so and pass.
 
@@ -21,15 +26,19 @@ use std::{
 use rand_core::OsRng;
 use teamcraft_client_api::video_stats::MediaPath;
 use teamcraft_crypto::{
-  identity::{DeviceKeyPair, IdentityKeyPair},
+  identity::{DeviceKeyPair, IdentityKeyPair, VerifiedDevice},
   ids::{DeviceId as CryptoDeviceId, UserId as CryptoUserId},
 };
 use teamcraft_media::{
+  audio_frame::opus_packet_samples,
   audio_io::{AudioSink, AudioSource},
   bwe::BweConfig,
-  call_auth::{CallKeyAuthenticator, DeviceCallKeyAuthenticator},
+  call_auth::{CallBindingSigner, CallKeyAuthenticator, DeviceCallKeyAuthenticator},
   call_engine::{CallEngineConfig, CallEngineEvent},
-  call_native::{DirectPathConfig, NativeCall, NativeCallConfig},
+  call_native::{
+    DirectPathConfig, DirectPathTrust, NativeCall, NativeCallConfig, RefreshedTrust, TrustFuture, TrustSource,
+  },
+  call_resilience::ResilienceConfig,
   video::{VideoResolution, simulcast_layers},
   video_capture::{CaptureFormat, TestPatternCapture},
   video_pipeline::{VideoSendConfig, software_encoders},
@@ -44,10 +53,14 @@ use teamcraft_sfu::{
 };
 use wtransport::Identity;
 
+use crate::sfu_restart::{self, SfuFront, SfuProcess};
+
 const CALL_ID: u64 = 127;
 const DEVICES: [u64; 2] = [1, 2];
 /// Offers, dialing and a second of answered pings take far less; a slow runner gets room.
 const DIRECT_WITHIN: Duration = Duration::from_secs(20);
+/// A lost SFU connection is noticed within the clients' stall and idle timeouts (below).
+const LOSS_NOTICED_WITHIN: Duration = Duration::from_secs(10);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_members_move_their_audio_to_a_direct_path_and_still_hear_each_other() {
@@ -173,13 +186,146 @@ async fn a_camera_goes_over_the_direct_path_and_the_viewer_decodes_it() {
 
 /// Both devices join with tone sources; device 2 hands its received audio to the test as events.
 /// `standing` is how every device places device `n`.
+/// #127 item 5: the SFU becomes unreachable while the audio goes direct. Both notice the lost
+/// connection and rejoin, and meanwhile the listener keeps hearing the other device over the direct
+/// path; once the SFU answers again, both carry on in their DAVE group and are direct again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_voice_goes_on_over_the_direct_path_while_the_sfu_is_away() {
+  if !has_routed_interface() {
+    eprintln!("no network interface with a route: nothing to connect directly over");
+    return;
+  }
+  let identity = sfu_restart::identity();
+  let sfu = SfuProcess::start(&identity, &sfu_restart::Reports::default());
+  let front = SfuFront::start(sfu.port).await;
+  let mut calls = join_both_with(
+    front.port(),
+    sfu_restart::certificate_hash(&identity),
+    |_| CallPeerStanding::Member,
+    audio_only(),
+    |_, config, _| config.resilience = quick_loss_detection(),
+  )
+  .await;
+  wait_for_path(&calls[0], true).await;
+  wait_for_path(&calls[1], true).await;
+
+  front.go_dark();
+  for call in calls.iter_mut() {
+    wait_for_event(call, LOSS_NOTICED_WITHIN, |event| {
+      *event == CallEngineEvent::Reconnecting
+    })
+    .await;
+  }
+  // Both are away from the SFU now: whatever the listener hears came the direct way. The voice may
+  // go in 60 ms packets meanwhile (an uplink that hears nothing from the SFU counts as thin), so
+  // what counts is how much of the two seconds arrived.
+  let heard_ms = count_audio_ms(&mut calls[1], Duration::from_secs(2)).await;
+  assert!(
+    heard_ms > 1_500,
+    "two seconds of audio over the direct path while the SFU is away, heard {heard_ms} ms"
+  );
+  assert!(matches!(path(&calls[0]).await, Some(MediaPath::Direct { .. })));
+
+  // The SFU answers again: both resume their group, and the path stays direct.
+  front.switch_to(sfu.port);
+  for call in calls.iter_mut() {
+    wait_for_event(call, DIRECT_WITHIN, |event| {
+      *event == CallEngineEvent::Reconnected
+    })
+    .await;
+  }
+  wait_for_path(&calls[0], true).await;
+  wait_for_path(&calls[1], true).await;
+  let heard_ms = count_audio_ms(&mut calls[1], Duration::from_secs(2)).await;
+  assert!(
+    heard_ms > 1_500,
+    "the audio goes on after the rejoin, heard {heard_ms} ms"
+  );
+  for call in calls {
+    call.leave().await.unwrap();
+  }
+  sfu.kill();
+}
+
+/// #127 item 6: device 2 isn't in device 1's roster or standings when the call starts (added to
+/// the conversation since). Its join makes device 1 refresh the call's devices, and the refresh
+/// places it a member: the two go direct in this call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_added_mid_call_goes_direct_once_the_refresh_places_it() {
+  if !has_routed_interface() {
+    eprintln!("no network interface with a route: nothing to connect directly over");
+    return;
+  }
+  let (port, certificate_hash) = start_sfu().await;
+  let calls = join_both_with(
+    port,
+    certificate_hash,
+    |_| CallPeerStanding::Member,
+    audio_only(),
+    |device, config, parts| {
+      if device != 1 {
+        return;
+      }
+      config.maybe_trusted_roster = Some(Vec::new());
+      if let Some(direct) = config.maybe_direct.as_mut() {
+        direct.standings.retain(|(id, _)| *id == id_of::<DeviceId>(1));
+      }
+      let (signer, verified) = parts[&1].clone();
+      config.maybe_trust_source = Some(Arc::new(RefreshedDevices { signer, verified }));
+    },
+  )
+  .await;
+  wait_for_path(&calls[0], true).await;
+  wait_for_path(&calls[1], true).await;
+  for call in calls {
+    call.leave().await.unwrap();
+  }
+}
+
+/// The client core's answer to a roster refresh: both devices, both members.
+struct RefreshedDevices {
+  signer: Arc<dyn CallBindingSigner>,
+  verified: HashMap<DeviceId, VerifiedDevice>,
+}
+
+impl TrustSource for RefreshedDevices {
+  fn fetch(&self) -> TrustFuture {
+    let authenticator = DeviceCallKeyAuthenticator::new(Arc::clone(&self.signer), self.verified.clone());
+    let maybe_direct = Some(DirectPathTrust {
+      policy: DirectMediaPolicy::default(),
+      own: CallPeerStanding::Member,
+      standings: DEVICES
+        .iter()
+        .map(|device| (id_of(*device), CallPeerStanding::Member))
+        .collect(),
+    });
+    Box::pin(async move {
+      Ok(RefreshedTrust {
+        authenticator,
+        maybe_direct,
+      })
+    })
+  }
+}
+
 async fn join_both(
   port: u16,
   certificate_hash: [u8; 32],
   standing: impl Fn(u64) -> CallPeerStanding,
   capabilities: MediaCapabilities,
 ) -> Vec<NativeCall> {
-  let mut authenticators = authenticators();
+  join_both_with(port, certificate_hash, standing, capabilities, |_, _, _| {}).await
+}
+
+/// [`join_both`], with `tweak` changing each device's configuration before it joins.
+async fn join_both_with(
+  port: u16,
+  certificate_hash: [u8; 32],
+  standing: impl Fn(u64) -> CallPeerStanding,
+  capabilities: MediaCapabilities,
+  tweak: impl Fn(u64, &mut NativeCallConfig, &HashMap<u64, AuthenticatorParts>),
+) -> Vec<NativeCall> {
+  let parts = authenticator_parts();
   let mut calls = Vec::new();
   for (index, device) in DEVICES.into_iter().enumerate() {
     let engine = CallEngineConfig {
@@ -210,13 +356,17 @@ async fn join_both(
         .map(|id| id_of(*id))
         .collect(),
     );
-    config.maybe_authenticator = authenticators.remove(&device);
+    let (signer, verified) = parts[&device].clone();
+    let authenticator: Arc<dyn CallKeyAuthenticator> =
+      Arc::new(DeviceCallKeyAuthenticator::new(signer, verified));
+    config.maybe_authenticator = Some(authenticator);
     config.maybe_direct = Some(DirectPathConfig {
       policy: DirectMediaPolicy::default(),
       does_user_allow: true,
       own: standing(device),
       standings: DEVICES.iter().map(|n| (id_of(*n), standing(*n))).collect(),
     });
+    tweak(device, &mut config, &parts);
     calls.push(NativeCall::join(config).await.unwrap());
   }
   calls
@@ -306,6 +456,18 @@ async fn count_audio_frames(call: &mut NativeCall, window: Duration) -> usize {
   heard
 }
 
+/// Milliseconds of audio that reach the listener within `window`, whatever the packets' length.
+async fn count_audio_ms(call: &mut NativeCall, window: Duration) -> usize {
+  let mut heard_ms = 0;
+  let end = tokio::time::Instant::now() + window;
+  while let Ok(Some(event)) = tokio::time::timeout_at(end, call.next_event()).await {
+    if let CallEngineEvent::AudioFrame { opus, .. } = event {
+      heard_ms += opus_packet_samples(&opus).unwrap_or(960) / 48;
+    }
+  }
+  heard_ms
+}
+
 /// Whether this machine sends anywhere but loopback: the clients' host candidates come from it.
 fn has_routed_interface() -> bool {
   let Ok(socket) = UdpSocket::bind("0.0.0.0:0") else {
@@ -317,8 +479,41 @@ fn has_routed_interface() -> bool {
       .is_ok_and(|local| !local.ip().is_loopback() && !local.ip().is_unspecified())
 }
 
+/// The next event matching `predicate` within `within`.
+async fn wait_for_event(
+  call: &mut NativeCall,
+  within: Duration,
+  predicate: impl Fn(&CallEngineEvent) -> bool,
+) {
+  tokio::time::timeout(within, async {
+    loop {
+      let event = call.next_event().await.expect("call ended before the event");
+      if predicate(&event) {
+        return;
+      }
+    }
+  })
+  .await
+  .expect("event did not arrive");
+}
+
+/// Notices a dead SFU within about a second, as the SFU restart tests do.
+fn quick_loss_detection() -> ResilienceConfig {
+  ResilienceConfig {
+    keep_alive_interval: Duration::from_millis(200),
+    idle_timeout: Duration::from_secs(3),
+    stall_timeout: Duration::from_millis(800),
+    handover_timeout: Duration::from_millis(400),
+    going_away_spread: Duration::from_millis(200),
+    ..ResilienceConfig::default()
+  }
+}
+
+/// A device's signer and the verified certificates it trusts.
+type AuthenticatorParts = (Arc<dyn CallBindingSigner>, HashMap<DeviceId, VerifiedDevice>);
+
 /// One identity per device; every client trusts both device certificates.
-fn authenticators() -> HashMap<u64, Arc<dyn CallKeyAuthenticator>> {
+fn authenticator_parts() -> HashMap<u64, AuthenticatorParts> {
   let mut key_pairs = Vec::new();
   let mut verified = HashMap::new();
   for device in DEVICES {
@@ -335,11 +530,8 @@ fn authenticators() -> HashMap<u64, Arc<dyn CallKeyAuthenticator>> {
   key_pairs
     .into_iter()
     .map(|(device, key_pair)| {
-      let authenticator: Arc<dyn CallKeyAuthenticator> = Arc::new(DeviceCallKeyAuthenticator::new(
-        Arc::new(key_pair),
-        verified.clone(),
-      ));
-      (device, authenticator)
+      let signer: Arc<dyn CallBindingSigner> = Arc::new(key_pair);
+      (device, (signer, verified.clone()))
     })
     .collect()
 }

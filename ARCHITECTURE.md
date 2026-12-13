@@ -1399,6 +1399,24 @@ last 100 ms (the SFU renumbers voices per receiver, so the copies can't be told 
 and of a video track while the direct path brought it in the last 2 s (the copies may be different
 layers, which mustn't mix in one decoder).
 
+**Across an SFU reconnect.** A lost SFU connection (a network change, an SFU restart, a rolling
+deploy) doesn't take the direct path down with it. While the device holds its DAVE group for a
+resume (e2ee.md §8, "Short reconnects"; at most 30 s after the loss), the pair, the socket and the
+direct connection stay, and as long as the path's own pings pass, the voice goes on over it both
+ways: encrypted in the held group, sent on the direct path alone, and played only when it came the
+direct way (`CallEngine::is_direct_bridge_open`). Video pauses until the resume (keyframes are
+asked for then). After the resume both devices tell the SFU again that their path carries the media
+(the SFU forgot the reports with the suspension) and offer again, so an offer that went out while
+either was away isn't lost, and a path that died meanwhile is dialed at once. When the group isn't
+resumed (the SFU restarted, or the device was away too long), the path ends with it and comes back
+with the new group's offers.
+
+**Devices added mid-call.** A device that joins the call but isn't in the call's roster (added to
+the conversation during the call) makes the app fetch the conversation's verified devices again
+(e2ee.md §8.2); the same fetch brings the verified policy and the standing of each device afresh
+(`teamcraft_core::Client::refresh_call_trust`), by the same route as at the start, so the new device
+may go direct in this call. A device the fresh view doesn't place stays an outsider.
+
 **State of the implementation.** In place: the policy and the user setting, the encrypted offer
 (`teamcraft_crypto::direct_path`, the exporter in the vendored `davey`), the wire messages, the
 SFU's relay with its limits, `reflect` and the `direct_path` rule for audio and video, the client's
@@ -1413,8 +1431,7 @@ and the standing of the call's devices (`teamcraft_core::workspace::call_peer_st
 phones have the setting in Settings → Chats, and iOS declares its local network use. The connection
 details ("Stats for nerds") show the media's path. Measurements: docs/performance.md, "Direct
 media" and "Direct media through NATs" (the success rate per NAT type). Still to come (issue
-#127's follow-ups): PCP firewall pinholes for IPv6, keeping the direct path across an SFU
-reconnect.
+#127's follow-ups): PCP firewall pinholes for IPv6.
 
 ### 6.8 Which microphone and speakers a call uses (#986, #2706)
 

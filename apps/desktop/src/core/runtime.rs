@@ -382,7 +382,7 @@ enum Request {
   PrepareCall(ConversationId, oneshot::Sender<Result<CallPreparation, String>>),
   CallDevices(
     ConversationId,
-    oneshot::Sender<Result<Vec<teamcraft_crypto::identity::VerifiedDevice>, String>>,
+    oneshot::Sender<Result<teamcraft_core::RefreshedCallDevices, String>>,
   ),
   /// How long the user may record a call under the verified policy (`None`: not at all).
   CallRecordingAllowance(oneshot::Sender<Result<Option<RecordingAllowance>, String>>),
@@ -838,7 +838,7 @@ impl CoreRuntime {
   pub async fn call_devices(
     &self,
     conversation: ConversationId,
-  ) -> Result<Vec<teamcraft_crypto::identity::VerifiedDevice>, String> {
+  ) -> Result<teamcraft_core::RefreshedCallDevices, String> {
     self
       .ask(|reply| Request::CallDevices(conversation, reply))
       .await
@@ -1971,9 +1971,9 @@ impl Core {
   async fn call_devices(
     &mut self,
     conversation: ConversationId,
-  ) -> Result<Vec<teamcraft_crypto::identity::VerifiedDevice>, String> {
+  ) -> Result<teamcraft_core::RefreshedCallDevices, String> {
     let client = self.client.as_mut().ok_or("this device is not set up yet")?;
-    client.refresh_call_devices(conversation).await.map_err(describe)
+    client.refresh_call_trust(conversation).await.map_err(describe)
   }
 
   fn call_recording_allowance(&self) -> Result<Option<RecordingAllowance>, String> {

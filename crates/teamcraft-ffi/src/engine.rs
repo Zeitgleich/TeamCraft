@@ -1558,10 +1558,10 @@ impl Engine {
   pub(crate) async fn call_devices(
     &mut self,
     conversation: ConversationId,
-  ) -> Result<Vec<teamcraft_crypto::identity::VerifiedDevice>, TeamCraftError> {
+  ) -> Result<teamcraft_core::RefreshedCallDevices, TeamCraftError> {
     Ok(
       self
-        .on_client(move |client| Box::pin(async move { client.refresh_call_devices(conversation).await }))
+        .on_client(move |client| Box::pin(async move { client.refresh_call_trust(conversation).await }))
         .await??,
     )
   }

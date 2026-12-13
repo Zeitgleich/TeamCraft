@@ -53,8 +53,8 @@ use teamcraft_media::bwe::BweConfig;
 use teamcraft_media::call_auth::{CallBindingSigner, DeviceCallKeyAuthenticator};
 use teamcraft_media::call_engine::{CallEngineConfig, CallEngineEvent, OwnVideoEnd, RecordingConsentRule};
 use teamcraft_media::call_native::{
-  DecodeReporter, DirectPathConfig, JoinTicketSource, NativeCall, NativeCallConfig, NativeCallError,
-  TicketFuture, TrustFuture, TrustSource,
+  DecodeReporter, DirectPathConfig, DirectPathTrust, JoinTicketSource, NativeCall, NativeCallConfig,
+  NativeCallError, RefreshedTrust, TicketFuture, TrustFuture, TrustSource,
 };
 use teamcraft_media::call_presence::PresenceSetup;
 use teamcraft_media::call_recording_video::{OwnSource, VideoRecordingConfig};
@@ -1697,8 +1697,19 @@ impl TrustSource for CoreTrust {
     let (runtime, conversation) = (Arc::clone(&self.runtime), self.conversation);
     let signer = Arc::clone(&self.signer);
     Box::pin(async move {
-      let devices = runtime.call_devices(conversation).await?;
-      DeviceCallKeyAuthenticator::from_verified(signer, devices).map_err(|error| error.to_string())
+      let refreshed = runtime.call_devices(conversation).await?;
+      let authenticator = DeviceCallKeyAuthenticator::from_verified(signer, refreshed.devices)
+        .map_err(|error| error.to_string())?;
+      // #127: the direct path places a device added mid-call by the same verified view.
+      let maybe_direct = refreshed.maybe_direct_media.map(|inputs| DirectPathTrust {
+        policy: inputs.policy,
+        own: inputs.own,
+        standings: inputs.standings,
+      });
+      Ok(RefreshedTrust {
+        authenticator,
+        maybe_direct,
+      })
     })
   }
 }

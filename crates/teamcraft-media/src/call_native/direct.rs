@@ -109,6 +109,16 @@ pub struct DirectPathConfig {
   pub standings: Vec<(DeviceId, CallPeerStanding)>,
 }
 
+/// The direct path's inputs from the client core afresh, during the call (#127): with the roster
+/// refresh for a device the call's roster didn't have yet ([`super::TrustSource`]), so a device
+/// added to the conversation mid-call is placed by the same verified route as at the start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectPathTrust {
+  pub policy: DirectMediaPolicy,
+  pub own: CallPeerStanding,
+  pub standings: Vec<(DeviceId, CallPeerStanding)>,
+}
+
 /// The call's direct path, owned by the call task.
 pub(super) struct DirectPath {
   config: DirectPathConfig,
@@ -117,6 +127,8 @@ pub(super) struct DirectPath {
   maybe_socket_failed_at: Option<Instant>,
   /// The pair and the epoch's key while the call is eligible.
   maybe_pair: Option<DirectPair>,
+  /// The DAVE group the pair belongs to ([`CallEngine::dave_group`]): a new group starts over.
+  maybe_group: Option<u64>,
   maybe_key: Option<DirectPathKey>,
   inbox: OfferInbox,
   /// This device's offers of the current epoch, numbered.
@@ -283,6 +295,7 @@ impl DirectPath {
       maybe_socket: None,
       maybe_socket_failed_at: None,
       maybe_pair: None,
+      maybe_group: None,
       maybe_key: None,
       inbox: OfferInbox::default(),
       counter: 0,
@@ -333,6 +346,14 @@ impl DirectPath {
     self.sync(engine, now);
   }
 
+  /// The client core's verified policy and standings afresh (#127): the devices of the call are
+  /// placed by them from now on. A device they don't place is an outsider, as at the start; the
+  /// next [`DirectPath::sync`] tears a path down that they no longer allow.
+  pub(super) fn refresh_trust(&mut self, trust: DirectPathTrust, engine: &mut CallEngine, now: Instant) {
+    self.take_trust(trust);
+    self.sync(engine, now);
+  }
+
   /// The session's secret for the SFU's `reflect`, after every join and switch.
   pub(super) fn on_session_secret(&mut self, secret: Base64Bytes, target: Option<ReflectTarget>) {
     self.maybe_session_secret = Some(secret);
@@ -367,13 +388,18 @@ impl DirectPath {
   /// of the call task.
   pub(super) fn sync(&mut self, engine: &mut CallEngine, now: Instant) {
     let offers = engine.take_direct_offers();
-    let Some(pair) = self.eligible_pair(engine) else {
+    let is_offer_due = engine.take_direct_offer_due();
+    let Some(pair) = self.eligible_pair(engine, now) else {
       self.tear_down(engine, now);
       return;
     };
-    if self.maybe_pair != Some(pair) {
+    // A new group (not resumed after an SFU reconnect, or started over by the SFU) has new keys
+    // whose epoch numbers may repeat the old one's: the path of the old group ends with it.
+    let group = engine.dave_group();
+    if self.maybe_pair != Some(pair) || self.maybe_group != Some(group) {
       self.tear_down(engine, now);
       self.maybe_pair = Some(pair);
+      self.maybe_group = Some(group);
     }
     if self.maybe_socket.is_none() {
       let may_try = self
@@ -397,7 +423,14 @@ impl DirectPath {
         },
       }
     }
-    self.follow_key(engine);
+    let has_offered = self.follow_key(engine);
+    if is_offer_due && !has_offered {
+      // Back from an SFU reconnect, this device's or the other's (#127): what was offered while
+      // either was away went nowhere. A path that died meanwhile is dialed again at once.
+      debug!("offering the direct path again after a reconnect");
+      self.selector.reset_backoff();
+      self.send_offer(engine);
+    }
     if let Some(held) = self.maybe_held_offer.take() {
       self.take_offer(engine, held, now);
     }
@@ -549,10 +582,20 @@ impl DirectPath {
   }
 
   /// The pair this device may connect now (ARCHITECTURE.md §6.7, "Who may" and "When").
-  fn eligible_pair(&self, engine: &CallEngine) -> Option<DirectPair> {
-    let (call_id, peer) = engine.direct_pair()?;
+  fn eligible_pair(&self, engine: &CallEngine, now: Instant) -> Option<DirectPair> {
+    let (call_id, peer) = engine.direct_pair(now)?;
     // Only a group whose members this device authenticated: the key exists only then.
     engine.direct_path_epoch()?;
+    self.allows(peer, engine.devices_in_call()).then_some(DirectPair {
+      call_id,
+      own: engine.device_id(),
+      peer,
+    })
+  }
+
+  /// Whether the verified policy, the user's setting and the standings let this device go direct
+  /// with `peer`; a device the standings don't place is an outsider.
+  fn allows(&self, peer: DeviceId, devices_in_call: usize) -> bool {
     let maybe_peer = self
       .config
       .standings
@@ -564,30 +607,35 @@ impl DirectPath {
       does_user_allow: self.config.does_user_allow,
       own: self.config.own,
       maybe_peer,
-      devices_in_call: engine.devices_in_call(),
+      devices_in_call,
     };
-    eligibility(&inputs).ok()?;
-    Some(DirectPair {
-      call_id,
-      own: engine.device_id(),
-      peer,
-    })
+    eligibility(&inputs).is_ok()
   }
 
-  /// A new DAVE epoch brings a new key: offers start over, and this device offers again.
-  fn follow_key(&mut self, engine: &mut CallEngine) {
+  /// The core's verified policy and standings afresh replace the call's; the user's setting stays.
+  fn take_trust(&mut self, trust: DirectPathTrust) {
+    debug!(devices = trust.standings.len(), "direct path standings refreshed");
+    self.config.policy = trust.policy;
+    self.config.own = trust.own;
+    self.config.standings = trust.standings;
+  }
+
+  /// A new DAVE epoch brings a new key: offers start over, and this device offers again. Returns
+  /// whether it did.
+  fn follow_key(&mut self, engine: &mut CallEngine) -> bool {
     let Some(epoch) = engine.direct_path_epoch() else {
-      return;
+      return false;
     };
     if self.maybe_key.as_ref().is_some_and(|held| held.epoch() == epoch) {
-      return;
+      return false;
     }
     let Some(key) = engine.direct_path_key() else {
-      return;
+      return false;
     };
     self.maybe_key = Some(key);
     self.counter = 0;
     self.send_offer(engine);
+    true
   }
 
   fn take_offer(&mut self, engine: &mut CallEngine, offer: RelayedDirectOffer, now: Instant) {
@@ -1216,6 +1264,7 @@ impl DirectPath {
     self.stop_video(engine);
     self.close_socket();
     self.maybe_pair = None;
+    self.maybe_group = None;
     self.maybe_key = None;
     self.maybe_peer = None;
     self.maybe_held_offer = None;
@@ -1723,4 +1772,67 @@ async fn reflect(
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
   // Nothing spans a panic point while it is held.
   mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+  use teamcraft_proto::{Id, Snowflake};
+
+  use super::*;
+
+  const OWN: i64 = 1;
+  const ADDED: i64 = 2;
+
+  /// #127 item 6: a device added to the conversation mid-call isn't in the standings the call
+  /// started with, so it is an outsider; the roster refresh's standings place it, and the pair may
+  /// go direct in that call. One the refresh doesn't place stays out, and the user's setting stays.
+  #[test]
+  fn a_device_added_mid_call_is_placed_by_the_refreshed_standings() {
+    let mut path = DirectPath::new(DirectPathConfig {
+      policy: DirectMediaPolicy::default(),
+      does_user_allow: true,
+      own: CallPeerStanding::Member,
+      standings: vec![(device(OWN), CallPeerStanding::Member)],
+    });
+    assert!(!path.allows(device(ADDED), 2), "not placed: an outsider");
+
+    path.take_trust(trust(vec![
+      (device(OWN), CallPeerStanding::Member),
+      (device(ADDED), CallPeerStanding::Member),
+    ]));
+    assert!(path.allows(device(ADDED), 2));
+    assert!(!path.allows(device(ADDED), 3), "still only a call of two");
+    assert!(path.config.does_user_allow, "the user's setting stays");
+
+    path.take_trust(trust(vec![
+      (device(OWN), CallPeerStanding::Member),
+      (device(ADDED), CallPeerStanding::Outsider),
+    ]));
+    assert!(!path.allows(device(ADDED), 2), "the fresh view decides");
+  }
+
+  /// The refresh never widens what the user turned off.
+  #[test]
+  fn the_refresh_keeps_the_users_setting_off() {
+    let mut path = DirectPath::new(DirectPathConfig {
+      policy: DirectMediaPolicy::default(),
+      does_user_allow: false,
+      own: CallPeerStanding::Member,
+      standings: Vec::new(),
+    });
+    path.take_trust(trust(vec![(device(ADDED), CallPeerStanding::Member)]));
+    assert!(!path.allows(device(ADDED), 2));
+  }
+
+  fn trust(standings: Vec<(DeviceId, CallPeerStanding)>) -> DirectPathTrust {
+    DirectPathTrust {
+      policy: DirectMediaPolicy::default(),
+      own: CallPeerStanding::Member,
+      standings,
+    }
+  }
+
+  fn device(id: i64) -> DeviceId {
+    DeviceId::from_snowflake(Snowflake::new(id).unwrap())
+  }
 }
