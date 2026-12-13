@@ -2339,19 +2339,30 @@ mod tests {
     /// docs/unread-model.md §5 step 11: the snapshot's first read of every entry hands the main
     /// read thread back between its slices, so a read queued behind it (the chat list, a
     /// conversation a notification opened) runs before the snapshot is done.
+    ///
+    /// Issue #2746: the read thread is held until both are queued. Otherwise it could run the
+    /// first slice and queue the next before the test queued its read, which then ran last.
     #[tokio::test]
     async fn a_read_runs_between_the_snapshot_s_slices() {
       let files = FileLanes::open();
       files
         .queue
         .know_account(parse_id("7").unwrap(), "fingerprint".into());
+      let (release, released) = mpsc::channel::<()>();
+      files.queue.post(move |_| {
+        // Ignored: a closed channel ends the hold just as well.
+        let _ = released.recv();
+      });
       let snapshot = files.queue.read_sliced(|reads| reads.snapshot_json());
       let between = files.queue.read(|reads| {
         let account = reads.account_mut()?;
         Ok(account.snapshots.is_reading())
       });
+      // Polled in this order: the snapshot's first slice is queued, then the read, then the thread
+      // is let go.
+      let release = async move { release.send(()).unwrap() };
 
-      let (snapshot, was_reading) = tokio::join!(snapshot, between);
+      let (snapshot, was_reading, ()) = tokio::join!(biased; snapshot, between, release);
 
       assert!(snapshot.is_ok());
       assert!(
