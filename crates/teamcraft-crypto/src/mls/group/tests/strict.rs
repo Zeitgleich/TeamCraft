@@ -10,7 +10,7 @@ use super::*;
 use crate::channel_anchor::{AnchorKind, ChannelAnchor, Founding, Judged, Standing};
 use crate::ids::MeetingId;
 use crate::strict_roles::{
-  StrictHash, StrictRole, StrictRoleKind, StrictRolesChange, StrictRolesError, StrictSignerRole,
+  StrictHash, StrictOff, StrictRole, StrictRoleKind, StrictRolesChange, StrictRolesError, StrictSignerRole,
 };
 
 const EVE: u64 = 5;
@@ -121,6 +121,24 @@ impl StrictWorld {
       roles,
     }
     .sign(&user.device, &user.certificate)
+    .unwrap()
+  }
+
+  /// Alice turns the channel strict at `version`, whatever the context says.
+  fn turn_on_at(&self, version: u64) -> SignedStrictRolesChange {
+    let alice = self.user(ALICE);
+    StrictRolesChange {
+      conversation_id: CONVERSATION,
+      version,
+      prev_hash: StrictHash::ZERO,
+      signed_for_epoch: self.epoch(),
+      signer_role: StrictSignerRole::Workspace,
+      roster_version: 1,
+      role_log_version: version,
+      role_log_hash: StrictHash::ZERO,
+      roles: self.roles(),
+    }
+    .sign(&alice.device, &alice.certificate)
     .unwrap()
   }
 
@@ -630,12 +648,13 @@ mod honest {
       assert!(!group.is_strict());
       assert!(group.strict_roles().unwrap().is_none());
       let strict_type = ExtensionType::Unknown(STRICT_ROLES_EXTENSION_TYPE);
-      assert!(
-        group
-          .group
-          .extensions()
-          .required_capabilities()
-          .is_none_or(|required| !required.extension_types().contains(&strict_type))
+      let off_type = ExtensionType::Unknown(STRICT_OFF_EXTENSION_TYPE);
+      let required = group.group.extensions().required_capabilities().unwrap();
+      assert!(!required.extension_types().contains(&strict_type));
+      assert!(required.extension_types().contains(&off_type));
+      assert_eq!(
+        group.strict_off().unwrap(),
+        Some(StrictOff::after(off.change()).unwrap())
       );
     }
   }
@@ -664,6 +683,104 @@ mod honest {
       .unwrap();
     group.confirm_commit(&client.provider).unwrap();
     world.deliver_ok(DAVE, &output);
+  }
+}
+
+/// Turning strict on again after an "off" continues the roles chain, or every member refuses it
+/// (#2481).
+mod turning_on_again {
+  use super::*;
+
+  #[test]
+  fn the_version_after_the_off_turns_it_on_again() {
+    let mut world = turned_off();
+    let again = world.turn_on_at(3);
+    world.commit_roles(ALICE, &again).unwrap();
+    for group in world.groups.values() {
+      assert_eq!(group.strict_roles().unwrap().unwrap().version(), 3);
+      assert!(group.strict_off().unwrap().is_none());
+      let required = group.group.extensions().required_capabilities().unwrap();
+      assert!(
+        !required
+          .extension_types()
+          .contains(&ExtensionType::Unknown(STRICT_OFF_EXTENSION_TYPE))
+      );
+    }
+    // And off once more: the record follows the chain.
+    let off = world.roles_change(CAROL, Vec::new());
+    assert_eq!(off.change().version, 4);
+    world.commit_roles(CAROL, &off).unwrap();
+    for group in world.groups.values() {
+      assert_eq!(group.strict_off().unwrap().unwrap().version(), 4);
+    }
+  }
+
+  /// Rolled back (1), replayed at the "off"'s own version (2), skipped (5): the honest committer
+  /// refuses to commit it, and every member refuses a modified client's commit of it.
+  #[test]
+  fn a_version_that_does_not_continue_the_chain() {
+    let mut world = turned_off();
+    for version in [1, 2, 5] {
+      let signed = world.turn_on_at(version);
+      let error = world
+        .commit_roles(ALICE, &signed)
+        .expect_err("an honest committer must refuse it");
+      assert!(
+        matches!(
+          error,
+          MlsError::StrictRoles(StrictRolesError::WrongVersion { expected: 3, offered }) if offered == version
+        ),
+        "unexpected error: {error}"
+      );
+      let extensions = with_strict(
+        world.group(ALICE).group.extensions(),
+        &StrictRolesVerdict::Roles(roles_from(&world, &signed)),
+      )
+      .unwrap();
+      let commit = raw_context_commit(&mut world, ALICE, extensions, roles_aad(&signed));
+      world.expect_refused_by_all(ALICE, &commit, |error| {
+        matches!(
+          error,
+          MlsError::StrictRoles(StrictRolesError::WrongVersion { expected: 3, .. })
+        )
+      });
+      for group in world.groups.values() {
+        assert_eq!(group.strict_off().unwrap().unwrap().version(), 2);
+      }
+    }
+  }
+
+  /// The change that turned the channel on the first time, sent again after the "off".
+  #[test]
+  fn a_replayed_turning_on() {
+    let mut world = StrictWorld::unstrict(&[]);
+    let first = world.turn_on_at(1);
+    world.commit_roles(ALICE, &first).unwrap();
+    let off = world.roles_change(CAROL, Vec::new());
+    world.commit_roles(CAROL, &off).unwrap();
+    let extensions = with_strict(
+      world.group(ALICE).group.extensions(),
+      &StrictRolesVerdict::Roles(roles_from(&world, &first)),
+    )
+    .unwrap();
+    let commit = raw_context_commit(&mut world, ALICE, extensions, roles_aad(&first));
+    world.expect_refused_by_all(ALICE, &commit, |error| {
+      matches!(
+        error,
+        MlsError::StrictRoles(StrictRolesError::WrongVersion {
+          expected: 3,
+          offered: 1
+        })
+      )
+    });
+  }
+
+  /// Turned on at version 1, off at version 2.
+  fn turned_off() -> StrictWorld {
+    let mut world = StrictWorld::new();
+    let off = world.roles_change(CAROL, Vec::new());
+    world.commit_roles(CAROL, &off).unwrap();
+    world
   }
 }
 

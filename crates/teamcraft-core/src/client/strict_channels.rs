@@ -25,8 +25,8 @@ use teamcraft_crypto::identity::IdentityPublicKey;
 use teamcraft_crypto::membership::{IdentityDirectory as _, MembershipAction};
 use teamcraft_crypto::mls::{MlsError, StagedJoin};
 use teamcraft_crypto::strict_roles::{
-  ChainEnd, ChainLink, ChainVerifier, StrictHash, StrictRole, StrictRoleKind, StrictRoles, StrictRolesChange,
-  StrictRolesError, StrictSignerRole,
+  ChainEnd, ChainLink, ChainVerifier, StrictHash, StrictOff, StrictRole, StrictRoleKind, StrictRoles,
+  StrictRolesChange, StrictRolesError, StrictSignerRole,
 };
 use teamcraft_proto::Id as _;
 use teamcraft_proto::{
@@ -220,6 +220,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       let group = self.group_or_error(conversation)?;
       let epoch = group.epoch();
       let maybe_current = group.strict_roles()?;
+      let maybe_off = group.strict_off()?;
       let own_key = directory.pinned_identity(convert::user(me));
       let is_context_admin = maybe_current.as_ref().is_some_and(|current| {
         current
@@ -247,7 +248,10 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
           current.version().saturating_add(1),
           current.hash().map_err(MlsError::from)?,
         ),
-        None => (self.next_strict_chain_version(conversation), StrictHash::ZERO),
+        None => (
+          self.next_strict_chain_version(conversation, maybe_off.as_ref()),
+          StrictHash::ZERO,
+        ),
       };
       let (role_log_version, role_log_hash) = self.role_log_mirror(conversation)?;
       let signed = StrictRolesChange {
@@ -794,11 +798,17 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     Ok(directory.with_device_lists(lists))
   }
 
-  /// The version a change turning the channel strict signs: one above the newest this user's
-  /// devices saw in the group, so the server's chain stays one sequence after an "off"
-  /// (`check_change` takes any version for turning on). Never the server's hint, which any member
-  /// sets: a version it made up could leave nothing to change to, or fail the commit.
-  fn next_strict_chain_version(&self, conversation: ConversationId) -> u64 {
+  /// The version a change turning the channel strict signs. After an "off" the group's context
+  /// names it (`maybe_off`), and the members take only the version after it (`check_change`,
+  /// #2481). In a group that was never strict any version starts the chain: one above the newest
+  /// this user's devices saw, so the server's chain stays one sequence across a group that was
+  /// set up again. Never the server's hint, which any member sets: a version it made up could
+  /// leave nothing to change to, or fail the commit.
+  fn next_strict_chain_version(&self, conversation: ConversationId, maybe_off: Option<&StrictOff>) -> u64 {
+    if let Some(off) = maybe_off {
+      // At the highest version the members refuse any turning on; the commit says so.
+      return off.version().saturating_add(1);
+    }
     self
       .account_data()
       .known_strict_roles(conversation)

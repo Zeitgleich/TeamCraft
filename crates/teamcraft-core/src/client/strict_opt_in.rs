@@ -289,9 +289,9 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         .await?;
       let (version, prev_hash) = match &hint.maybe_strict {
         Some(current) if current.is_strict => (current.version.saturating_add(1), hint_hash(current)?),
-        // Turning on starts a chain at any version: above the last one the server names, which a
-        // member may have made up, so one the server can store (a gap only costs a device that
-        // fell out the chain, not the change).
+        // Turning on again: the members take only the version after the "off" their context
+        // records (#2481), which an honest hint names. A hint a member made up gets the change
+        // refused, never committed off the chain; a version the server can store either way.
         Some(last) if !roles.is_empty() => (
           last
             .version
