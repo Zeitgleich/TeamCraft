@@ -8339,10 +8339,18 @@ offer: the renewal, sent at once, carries PCP FILTER options (RFC 6887 §13.3), 
 old filters and one per candidate address and port (at most 8, global unicast only), so a changed
 offer replaces the set in one request without a moment open to anyone. The device counts it as
 narrowed only when the router's answer confirms each filter. A router that refuses the option
-(UNSUPP_OPTION, MALFORMED_OPTION, EXCESSIVE_REMOTE_PEERS) is asked for the plain pinhole at once and
-not for filters again during the call; one that ignores them leaves it open too. A refusal counts
-only with the request's nonce, so a host on the link can't make the device widen the pinhole; the
-router itself can always open its firewall, filters or not. Where the pinhole stays open to anyone,
+(UNSUPP_OPTION, MALFORMED_OPTION, EXCESSIVE_REMOTE_PEERS) is asked for the plain pinhole at once,
+and not for filters again until the other device's candidates change; one that ignores them leaves
+it open too. A refusal counts only with the request's nonce, so a host that can't observe the
+request can't make the device drop the filters. The nonce travels in the clear and stays the same
+for the mapping's renewals, so a host on the same link that sees the request (shared Wi-Fi without
+client isolation) can race the router with a refusal: the device then asks without filters, which
+doesn't widen a pinhole the router already narrowed (filters only go away when a request clears
+them), and the next change of candidates asks for filters again. The router itself can always open
+its firewall, filters or not. The filters name the other device's candidates as its offer has them:
+behind a router that translates its address (NPTv6) without PCP and without an IPv6 reflexive
+candidate, its packets come from an address the offer doesn't name and the narrowed pinhole drops
+them; the call then has no direct IPv6 path and dials the other candidates, or stays on the SFU. Where the pinhole stays open to anyone,
 whoever learns the address and port can reach the socket. What protects it in every case is the
 socket itself, which accepts nothing but a QUIC handshake with the pinned certificate of the other
 device's offer. It stays open while the call runs and, after a crash, for the lifetime the router
