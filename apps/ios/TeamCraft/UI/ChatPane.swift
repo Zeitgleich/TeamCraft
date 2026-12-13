@@ -844,9 +844,9 @@ struct ChatPane: View {
   @ViewBuilder
   private func entryRow(_ entry: FeedEntry, look: BubbleLook, listWidth: CGFloat) -> some View {
     let message = entry.message
+    let maybeExtras = drawnExtras(of: message.id)
     let row = MessageRow(
-      entry: entry, maybeExtras: ShownSends.extras(message.id, core: extras, shown: model.shownSends.all[shownPlace]),
-      isMine: message.authorId == account.userId, look: look,
+      entry: entry, maybeExtras: maybeExtras, isMine: message.authorId == account.userId, look: look,
       listWidth: listWidth, showsThreadLink: threadId == nil,
       onOpenThread: { maybeThread = ThreadTarget(threadId: message.maybeThreadId ?? message.id) },
       displayNames: displayNames,
@@ -1860,8 +1860,9 @@ struct ChatPane: View {
       let clientMessageId = newClientMessageId()
       // Shown at once with its quote and files when the row can draw them as the core's will
       // (#2729); otherwise the message comes with the core's row.
-      let maybeShown = ShownSends.draftItems(picked: files, fromDraft: fromDraft, draft: draftFileItems).flatMap {
-        shownAhead(clientMessageId: clientMessageId, body: body, reply: replying, items: $0)
+      var maybeShown: ShownSends.Row?
+      if let items = ShownSends.draftItems(picked: files, fromDraft: fromDraft, draft: draftFileItems) {
+        maybeShown = shownAhead(clientMessageId: clientMessageId, body: body, reply: replying, items: items)
       }
       if let shown = maybeShown { model.shownSends.show(shown) }
       draft = ""
@@ -1890,6 +1891,12 @@ struct ChatPane: View {
     await reload()
   }
 
+  /// The extras a row draws: the core's, or a row shown ahead of the core's own (#2729).
+  private func drawnExtras(of messageId: String) -> MessageExtras? {
+    let shown: [ShownSends.Row]? = model.shownSends.all[shownPlace]
+    return ShownSends.extras(messageId, core: extras, shown: shown)
+  }
+
   /// Where this pane's list shows the rows sent ahead of the core: the conversation or the thread.
   private var shownPlace: ShownSends.Place {
     ShownSends.Place(conversationId: conversation.id, maybeThreadId: threadId)
@@ -1908,12 +1915,13 @@ struct ChatPane: View {
       guard let quote = ShownSends.quote(of: reply) else { return nil }
       maybeQuote = quote
     }
-    let files = items.map { ShownSends.file(conversationId: conversation.id, messageId: id, item: $0) }
+    let files: [FileInfo] = items.map { ShownSends.file(conversationId: conversation.id, messageId: id, item: $0) }
+    let maybeFiles: [FileInfo]? = files.isEmpty ? nil : files
     let message = Message(
       id: id, conversationId: conversation.id, authorId: account.userId,
       sentAtMs: Int64(Date().timeIntervalSince1970 * 1000), body: body, maybeThreadId: threadId)
     let extras = MessageExtras(
-      shownFor: id, files: files.isEmpty ? nil : files, maybeLinkPreview: linkPreview.maybeReady, maybeReply: maybeQuote)
+      shownFor: id, files: maybeFiles, maybeLinkPreview: linkPreview.maybeReady, maybeReply: maybeQuote)
     return ShownSends.Row(message: message, extras: extras)
   }
 
