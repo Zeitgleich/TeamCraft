@@ -2439,9 +2439,18 @@ impl LocalStore for SqlCipherStore {
     let Some(purge) = &self.maybe_purge else {
       return Ok(false);
     };
-    let foreign = self.write_tally().map_or(0, |tally| tally.foreign);
-    if self.foreign_at_purge.swap(foreign, Ordering::AcqRel) != foreign {
-      purge.note_freed();
+    // A data version that can't be read already counts as another's commit (`tally_checking`).
+    match self.write_tally() {
+      Some(tally) => {
+        if self.foreign_at_purge.swap(tally.foreign, Ordering::AcqRel) != tally.foreign {
+          purge.note_freed();
+        }
+      },
+      None => {
+        // Fails closed: without a look, another process may have freed something.
+        tracing::debug!("no look at other connections' commits; purging the log on stop");
+        purge.note_freed();
+      },
     }
     Ok(purge.request_now_if_pending())
   }
