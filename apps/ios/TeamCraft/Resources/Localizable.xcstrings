@@ -10769,6 +10769,38 @@
         }
       }
     },
+    "call_microphone_failed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Microphone not working. Reconnecting…"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mikrofon funktioniert nicht. Wird neu verbunden …"
+          }
+        }
+      }
+    },
+    "call_speakers_failed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Speakers not working. Reconnecting…"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lautsprecher funktionieren nicht. Wird neu verbunden …"
+          }
+        }
+      }
+    },
     "call_video_held_for_voice": {
       "localizations": {
         "en": {
