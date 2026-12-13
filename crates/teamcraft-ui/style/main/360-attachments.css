@@ -151,11 +151,13 @@
 }
 @keyframes upload-pill-fade { from { opacity: 0; } }
 @media (prefers-reduced-transparency: reduce) { .upload-pill.is-corner { background: rgba(0, 0, 0, .78); -webkit-backdrop-filter: none; backdrop-filter: none; } }
-.media-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 4px; width: min(360px, 100%); }
+/* A fixed width with a cap, not min(360px, 100%): inside the shrink-wrapped .msg-media that
+   percentage refers to the album's own width, and the album collapsed to its 4 px gap (#2659). */
+.media-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 4px; width: 360px; max-width: 100%; }
 .media-grid .media-tile { aspect-ratio: 1; border-radius: var(--radius-sm); }
 .media-grid .media-open img { object-fit: cover; }
 /* Settings > Display > Image size: Standard */
-:root[data-image-size="standard"] .media-grid { width: min(240px, 100%); }
+:root[data-image-size="standard"] .media-grid { width: 240px; }
 :root[data-image-size="standard"] .media-single:not(.has-size) .media-open img { max-width: min(240px, 100%); max-height: 320px; }
 .media-grid[data-tiles="3"] .media-tile:first-child { grid-row: span 2; aspect-ratio: auto; }
 /* Actions float over the picture's top right on hover, focus or long-press; never shown permanently */
