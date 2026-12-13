@@ -792,6 +792,11 @@ struct CallScreen: View {
   private var statusHint: some View {
     if call.phase == .reconnecting {
       hint("call_reconnecting")
+    } else if call.isMicrophoneFailed && call.phase == .connected {
+      // A device that doesn't work (#2692) goes before the mute note: nobody hears you, or you hear nobody.
+      deviceHint("call_microphone_failed")
+    } else if call.isSpeakersFailed && call.phase == .connected {
+      deviceHint("call_speakers_failed")
     } else if call.isMuted && call.phase == .connected {
       hint("call_you_muted")
     } else if call.isVideoHeldForVoice && call.phase == .connected {
@@ -801,6 +806,21 @@ struct CallScreen: View {
     } else if call.isOnLimitedNetwork && call.phase == .connected {
       hint("call_limited_network")
     }
+  }
+
+  /// A hint that a microphone or speakers don't work (#2692): the hint with a warning symbol.
+  private func deviceHint(_ key: LocalizedStringKey) -> some View {
+    HStack(spacing: 8) {
+      Image(systemName: "exclamationmark.triangle.fill").accessibilityHidden(true)
+      Text(key)
+    }
+    .font(.app(.subheadline).weight(.medium))
+    .foregroundStyle(.white)
+    .padding(.horizontal, 16)
+    .padding(.vertical, 8)
+    .background(.black.opacity(0.55), in: Capsule())
+    .accessibilityElement(children: .combine)
+    .accessibilityAddTraits(.updatesFrequently)
   }
 
   private func hint(_ key: LocalizedStringKey) -> some View {

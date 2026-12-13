@@ -62,6 +62,11 @@ struct ActiveCall: Identifiable, Equatable {
   /// The SFU holds the others' video back while this device's voice is lost on the way (#1891):
   /// the call screen says the voice comes first.
   var isVideoYieldedForVoice = false
+  /// The microphone stopped and couldn't be opened again for a while (#2692): the call screen
+  /// says so until it works again or the devices change.
+  var isMicrophoneFailed = false
+  /// The speakers stopped and couldn't be opened again for a while (#2692), as above.
+  var isSpeakersFailed = false
   /// Others' video streams their senders hold back for their voice (#1891): the tile says so.
   var pausedVideoStreamIds: Set<String> = []
   /// The join waits for this device's way into the call's encryption (just added to a meeting
@@ -970,6 +975,8 @@ extension CallManager: CallListener {
       call.isOnLimitedNetwork = state.isOnLimitedNetwork
       call.isVideoHeldForVoice = state.isVideoHeldForVoice
       call.isVideoYieldedForVoice = state.isVideoYieldedForVoice
+      call.isMicrophoneFailed = state.isMicrophoneFailed
+      call.isSpeakersFailed = state.isSpeakersFailed
       call.pausedVideoStreamIds = Set(state.pausedVideoStreamIds)
       switch state.phase {
       case .connected: call.markConnected()
