@@ -1177,6 +1177,8 @@ private fun StatusHint(maybeState: CallStateInfo?) {
       isVideoHeldForVoice = state.isVideoHeldForVoice,
       isVideoYieldedForVoice = state.isVideoYieldedForVoice,
       isOnLimitedNetwork = state.isOnLimitedNetwork,
+      isMicrophoneFailed = state.isMicrophoneFailed,
+      isSpeakersFailed = state.isSpeakersFailed,
     ) ?: return
   Surface(
     color = MaterialTheme.colorScheme.inverseSurface,
@@ -1185,12 +1187,20 @@ private fun StatusHint(maybeState: CallStateInfo?) {
     shadowElevation = 3.dp,
     modifier = Modifier.padding(bottom = 12.dp).semantics { liveRegion = LiveRegionMode.Polite },
   ) {
-    Text(
-      stringResource(textRes),
+    Row(
       Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-      style = MaterialTheme.typography.labelLarge,
-      textAlign = TextAlign.Center,
-    )
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      if (isAudioDeviceHint(textRes)) {
+        Icon(Icons.Filled.Warning, contentDescription = null, modifier = Modifier.size(18.dp))
+      }
+      Text(
+        stringResource(textRes),
+        style = MaterialTheme.typography.labelLarge,
+        textAlign = TextAlign.Center,
+      )
+    }
   }
 }
 
@@ -1362,15 +1372,24 @@ internal fun statusHintRes(
   isVideoHeldForVoice: Boolean,
   isVideoYieldedForVoice: Boolean,
   isOnLimitedNetwork: Boolean,
+  isMicrophoneFailed: Boolean = false,
+  isSpeakersFailed: Boolean = false,
 ): Int? = when {
   phase == CallPhase.RECONNECTING -> R.string.call_reconnecting
   phase != CallPhase.CONNECTED -> null
+  // A device that doesn't work (#2692) goes before the mute note: nobody hears you, or you hear nobody.
+  isMicrophoneFailed -> R.string.call_microphone_failed
+  isSpeakersFailed -> R.string.call_speakers_failed
   isMuted -> R.string.call_you_muted
   isVideoHeldForVoice -> R.string.call_video_held_for_voice
   isVideoYieldedForVoice -> R.string.call_video_yielded_for_voice
   isOnLimitedNetwork -> R.string.call_limited_network
   else -> null
 }
+
+/** The hints that say a microphone or speakers don't work (#2692); they carry a warning icon. */
+internal fun isAudioDeviceHint(textRes: Int): Boolean =
+  textRes == R.string.call_microphone_failed || textRes == R.string.call_speakers_failed
 
 /** "Try again" works once the wait has passed. */
 internal fun canRetryEncryption(minutesLeft: Int): Boolean = minutesLeft <= 0

@@ -28,6 +28,18 @@ class CallStatusHintTest {
   }
 
   @Test
+  fun aFailedAudioDeviceSaysSoUntilItWorksAgain() {
+    assertEquals(R.string.call_microphone_failed, hint(isMicrophoneFailed = true))
+    assertEquals(R.string.call_speakers_failed, hint(isSpeakersFailed = true))
+    assertEquals(R.string.call_microphone_failed, hint(isMicrophoneFailed = true, isSpeakersFailed = true))
+    assertEquals(R.string.call_microphone_failed, hint(isMuted = true, isMicrophoneFailed = true))
+    assertEquals(R.string.call_reconnecting, hint(phase = CallPhase.RECONNECTING, isMicrophoneFailed = true))
+    assertNull(hint(isMicrophoneFailed = false, isSpeakersFailed = false))
+    assertTrue(isAudioDeviceHint(R.string.call_speakers_failed))
+    assertFalse(isAudioDeviceHint(R.string.call_you_muted))
+  }
+
+  @Test
   fun reconnectingAndMutedStayFirst() {
     assertEquals(R.string.call_reconnecting, hint(phase = CallPhase.RECONNECTING, isVideoHeldForVoice = true))
     assertEquals(R.string.call_you_muted, hint(isMuted = true, isVideoHeldForVoice = true))
@@ -54,5 +66,16 @@ class CallStatusHintTest {
     isVideoHeldForVoice: Boolean = false,
     isVideoYieldedForVoice: Boolean = false,
     isOnLimitedNetwork: Boolean = false,
-  ): Int? = statusHintRes(phase, isMuted, isVideoHeldForVoice, isVideoYieldedForVoice, isOnLimitedNetwork)
+    isMicrophoneFailed: Boolean = false,
+    isSpeakersFailed: Boolean = false,
+  ): Int? =
+    statusHintRes(
+      phase,
+      isMuted,
+      isVideoHeldForVoice,
+      isVideoYieldedForVoice,
+      isOnLimitedNetwork,
+      isMicrophoneFailed,
+      isSpeakersFailed,
+    )
 }

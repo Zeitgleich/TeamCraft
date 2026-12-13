@@ -18,7 +18,7 @@ use teamcraft_core::connection::{ConnectionState as CoreConnectionState, Connect
 use teamcraft_crypto::call_binding::{CallBindingError, CallId as CryptoCallId, SignedCallKeyBinding};
 use teamcraft_crypto::call_recording::ConsentAnswer;
 use teamcraft_crypto::identity::VerifiedDevice;
-use teamcraft_media::audio_io::{AudioDeviceChoice, AudioSink, AudioSource};
+use teamcraft_media::audio_io::{AudioDeviceChoice, AudioDirection, AudioSink, AudioSource};
 use teamcraft_media::audio_processing::AudioProcessingConfig;
 use teamcraft_media::bwe::BweConfig;
 use teamcraft_media::call_auth::{CallBindingSigner, DeviceCallKeyAuthenticator};
@@ -368,6 +368,13 @@ pub struct CallStateInfo {
   /// the app says the voice goes first.
   #[uniffi(default = false)]
   pub is_video_yielded_for_voice: bool,
+  /// The microphone stopped and couldn't be opened again for a while (#2692); the call keeps
+  /// trying, and the app says so until it works again or the devices change.
+  #[uniffi(default = false)]
+  pub is_microphone_failed: bool,
+  /// The speakers stopped and couldn't be opened again for a while (#2692), as above.
+  #[uniffi(default = false)]
+  pub is_speakers_failed: bool,
   /// Others' video tracks ([`RemoteVideoTrack::stream_id`]) whose publisher holds them back now,
   /// typically for its voice (#1891): their tiles say so instead of a frozen picture.
   #[uniffi(default)]
@@ -1097,6 +1104,8 @@ pub(crate) async fn join(
     is_on_limited_network: false,
     is_video_held_for_voice: false,
     is_video_yielded_for_voice: false,
+    is_microphone_failed: false,
+    is_speakers_failed: false,
     paused_video_stream_ids: Vec::new(),
     raised_hand_user_ids: Vec::new(),
     is_hand_raised: false,
@@ -1968,6 +1977,14 @@ impl RecordingState {
   }
 }
 
+/// Marks the microphone or the speakers as failed or working again (#2692).
+fn set_audio_device_failed(state: &mut CallStateInfo, direction: AudioDirection, is_failed: bool) {
+  match direction {
+    AudioDirection::Microphone => state.is_microphone_failed = is_failed,
+    AudioDirection::Speakers => state.is_speakers_failed = is_failed,
+  }
+}
+
 /// Updates the call's state; returns why the call ends if the event ends it. `reconnecting`:
 /// other devices that are rejoining; `roster`: other devices in the call and their users;
 /// `refused`: devices whose call key binding did not verify (kept out of the media group).
@@ -2030,6 +2047,12 @@ fn apply_event(
     CallEngineEvent::Reconnected => state.phase = CallPhase::Connected,
     CallEngineEvent::TransportChanged(transport) => {
       state.is_on_limited_network = transport == CallTransport::Fallback;
+    },
+    CallEngineEvent::AudioDeviceFailed(direction) => set_audio_device_failed(state, direction, true),
+    CallEngineEvent::AudioDeviceRestored(direction) => set_audio_device_failed(state, direction, false),
+    CallEngineEvent::AudioDevicesSwitched => {
+      state.is_microphone_failed = false;
+      state.is_speakers_failed = false;
     },
     CallEngineEvent::VideoHeldForVoice(is_held) => state.is_video_held_for_voice = is_held,
     CallEngineEvent::VideoYieldedForVoice(is_yielded) => state.is_video_yielded_for_voice = is_yielded,
@@ -2180,6 +2203,8 @@ fn ended(conversation: ConversationId, reason: CallEndReason) -> CallStateInfo {
     is_on_limited_network: false,
     is_video_held_for_voice: false,
     is_video_yielded_for_voice: false,
+    is_microphone_failed: false,
+    is_speakers_failed: false,
     paused_video_stream_ids: Vec::new(),
     raised_hand_user_ids: Vec::new(),
     is_hand_raised: false,
@@ -3254,6 +3279,42 @@ mod tests {
     assert_eq!(state.paused_video_stream_ids, ["7"]);
     apply(&mut state, paused(false));
     assert!(state.paused_video_stream_ids.is_empty());
+  }
+
+  #[test]
+  fn a_failing_audio_device_shows_until_it_works_again_or_the_devices_change() {
+    let mut state = ended(conversation(5), CallEndReason::Left);
+    state.phase = CallPhase::Connected;
+    let mut reconnecting = BTreeSet::new();
+    let mut roster = BTreeMap::new();
+    let mut muted = BTreeSet::new();
+    let mut refused = BTreeSet::new();
+    let mut apply = |state: &mut CallStateInfo, event| {
+      apply_event(
+        state,
+        &mut reconnecting,
+        &mut roster,
+        &mut muted,
+        &mut refused,
+        event,
+      )
+    };
+    apply(
+      &mut state,
+      CallEngineEvent::AudioDeviceFailed(AudioDirection::Microphone),
+    );
+    apply(
+      &mut state,
+      CallEngineEvent::AudioDeviceFailed(AudioDirection::Speakers),
+    );
+    assert!(state.is_microphone_failed && state.is_speakers_failed);
+    apply(
+      &mut state,
+      CallEngineEvent::AudioDeviceRestored(AudioDirection::Microphone),
+    );
+    assert!(!state.is_microphone_failed && state.is_speakers_failed);
+    apply(&mut state, CallEngineEvent::AudioDevicesSwitched);
+    assert!(!state.is_speakers_failed);
   }
 
   #[test]

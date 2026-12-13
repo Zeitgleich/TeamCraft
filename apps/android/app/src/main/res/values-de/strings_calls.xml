@@ -85,6 +85,8 @@
   <string name="call_limited_network">Eingeschränktes Netzwerk, die Gesprächsqualität kann geringer sein</string>
   <string name="call_video_held_for_voice">Schwache Verbindung: dein Video ist pausiert</string>
   <string name="call_video_yielded_for_voice">Schwache Verbindung: eingehendes Video pausiert</string>
+  <string name="call_microphone_failed">Mikrofon funktioniert nicht. Wird neu verbunden …</string>
+  <string name="call_speakers_failed">Lautsprecher funktionieren nicht. Wird neu verbunden …</string>
   <string name="call_video_paused_by_publisher">Video pausiert (schwache Verbindung)</string>
   <string name="call_self_view_held_for_voice">Video pausiert (schwache Verbindung)</string>
   <string name="call_securing">Anruf wird abgesichert…</string>
