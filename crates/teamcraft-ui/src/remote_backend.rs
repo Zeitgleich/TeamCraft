@@ -4122,7 +4122,11 @@ impl ChatBackend for RemoteChat {
         teamcraft_client_api::model::OlderHistory::Loading
       },
       Some(ChatAnswer::OlderHistory { older_history, .. }) => older_history,
-      // Not read yet: nothing to show and nothing to ask for until it is.
+      // Not read yet, and no rows here either: the history is on its way, the conversation isn't
+      // known to be empty (#1573). The page's core answers in a task of its own (#2655), so the
+      // list paints in between.
+      None if self.feed_total(conversation) == 0 => teamcraft_client_api::model::OlderHistory::Loading,
+      // Not read yet with rows here: nothing to ask for until it is.
       _ => teamcraft_client_api::model::OlderHistory::Complete,
     }
   }
@@ -5979,6 +5983,39 @@ mod tests {
     }
 
     /// A feed of 3 rows, and a fresh answer of the core with `total` rows.
+    #[test]
+    fn not_read_yet_without_rows_is_loading_not_complete() {
+      let backend = super::refresh_plan::backend();
+      let conversation = id_from_raw(1);
+      asked_not_answered(&backend, conversation);
+      assert_eq!(
+        backend.older_history(conversation),
+        OlderHistory::Loading,
+        "a list that says complete with no rows says the conversation is empty (#1573)"
+      );
+    }
+
+    #[test]
+    fn not_read_yet_with_rows_asks_for_nothing() {
+      let backend = super::refresh_plan::backend();
+      let conversation = id_from_raw(1);
+      backend
+        .mirror
+        .borrow_mut()
+        .feeds
+        .entry(conversation)
+        .or_default()
+        .apply(window(3, &["a", "b", "c"]));
+      asked_not_answered(&backend, conversation);
+      assert_eq!(backend.older_history(conversation), OlderHistory::Complete);
+    }
+
+    /// The question is on its way to the core, its answer not back yet.
+    fn asked_not_answered(backend: &RemoteChat, conversation: ConversationId) {
+      let key = serde_json::to_string(&ChatQuery::OlderHistory { conversation }).unwrap();
+      backend.answers.borrow_mut().entry(key).or_default().is_loading = true;
+    }
+
     fn backend_with_answer(older_history: OlderHistory, total: usize) -> (RemoteChat, ConversationId) {
       let backend = super::refresh_plan::backend();
       let conversation = id_from_raw(1);
