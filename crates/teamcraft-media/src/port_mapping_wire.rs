@@ -2,13 +2,16 @@
 //! "Endpoint discovery"), as bytes: NAT-PMP (RFC 6886) and PCP (RFC 6887), requests built and
 //! answers read, without I/O. `crate::port_mapping` sends them.
 //!
+//! PCP serves both families: an IPv4 mapping through the NAT, and on IPv6, where there is no NAT, a
+//! pinhole through the router's firewall for the own address (RFC 6887 §11.1, "IPv6 firewall").
+//!
 //! A router's answer is untrusted input: anything on the local network can answer from the
 //! gateway's address. An answer is taken only when it is exactly the answer to the request (version,
 //! opcode, protocol, internal port, PCP's nonce), says success, and names an external address that
-//! the other device could reach (a global IPv4 address, a port that isn't 0); its lifetime is
-//! clamped. Everything else is an error, never a panic.
+//! the other device could reach (a global address of the request's family, a port that isn't 0);
+//! its lifetime is clamped. Everything else is an error, never a panic.
 
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddrV4};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
 use thiserror::Error;
@@ -39,9 +42,9 @@ const UDP_PROTOCOL: u8 = 17;
 /// A mapping a router granted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GrantedMapping {
-  /// The external port, and for PCP the external address.
+  /// The external port, and for PCP the external address (of the request's family).
   pub external_port: u16,
-  pub maybe_external_ip: Option<Ipv4Addr>,
+  pub maybe_external_ip: Option<IpAddr>,
   /// Clamped to [`MAX_LIFETIME`].
   pub lifetime: Duration,
 }
@@ -105,9 +108,11 @@ pub fn read_nat_pmp_map(answer: &[u8], internal_port: u16) -> Result<GrantedMapp
 }
 
 /// PCP's MAP request for the UDP `internal_port` of `client_ip`, preferably to the same external
-/// port; a zero `lifetime` removes it (RFC 6887 §7.1, §11.1). The nonce ties the answer to it.
+/// port; a zero `lifetime` removes it (RFC 6887 §7.1, §11.1). The nonce ties the answer to it. For
+/// an IPv6 `client_ip` it asks for a firewall pinhole: the external address is the own one, or
+/// whatever the router translates it to.
 pub fn pcp_map_request(
-  client_ip: Ipv4Addr,
+  client_ip: IpAddr,
   internal_port: u16,
   lifetime: Duration,
   nonce: &[u8; PCP_NONCE_BYTES],
@@ -117,19 +122,26 @@ pub fn pcp_map_request(
   request[0] = PCP_VERSION;
   request[1] = PCP_OP_MAP;
   request[4..8].copy_from_slice(&lifetime_secs(lifetime).to_be_bytes());
-  request[8..24].copy_from_slice(&client_ip.to_ipv6_mapped().octets());
+  request[8..24].copy_from_slice(&pcp_address(client_ip).octets());
   request[24..36].copy_from_slice(nonce);
   request[36] = UDP_PROTOCOL;
   request[40..42].copy_from_slice(&internal_port.to_be_bytes());
   request[42..44].copy_from_slice(&suggested.to_be_bytes());
-  // No suggested external address: the IPv4-mapped unspecified address (RFC 6887 §11.1).
-  request[44..60].copy_from_slice(&Ipv4Addr::UNSPECIFIED.to_ipv6_mapped().octets());
+  // No suggested external address: the unspecified address of the client's family (RFC 6887
+  // §11.1).
+  let unspecified = match client_ip {
+    IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+    IpAddr::V6(_) => IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+  };
+  request[44..60].copy_from_slice(&pcp_address(unspecified).octets());
   request
 }
 
-/// Reads PCP's answer to [`pcp_map_request`]. Options after the MAP fields are ignored.
+/// Reads PCP's answer to [`pcp_map_request`] for `client_ip`: the external address must be of the
+/// same family. Options after the MAP fields are ignored.
 pub fn read_pcp_map(
   answer: &[u8],
+  client_ip: IpAddr,
   internal_port: u16,
   nonce: &[u8; PCP_NONCE_BYTES],
 ) -> Result<GrantedMapping, MappingAnswerError> {
@@ -142,28 +154,29 @@ pub fn read_pcp_map(
   if answer[1] != PCP_ANSWER_BIT | PCP_OP_MAP {
     return Err(MappingAnswerError::Opcode(answer[1]));
   }
-  let result = answer[3];
-  if result != 0 {
-    return Err(MappingAnswerError::Refused(u16::from(result)));
-  }
+  // The nonce before the result: an error answer carries the request's MAP fields too (RFC 6887
+  // §11.1), so only the router that read the request can refuse it. A refusal from anybody else on
+  // the link would otherwise end the attempt and start the backoff.
   let is_ours =
     answer[24..36] == nonce[..] && answer[36] == UDP_PROTOCOL && be_u16(&answer[40..42]) == internal_port;
   if !is_ours {
     return Err(MappingAnswerError::OtherMapping);
   }
+  let result = answer[3];
+  if result != 0 {
+    return Err(MappingAnswerError::Refused(u16::from(result)));
+  }
   let lifetime = Duration::from_secs(u64::from(be_u32(&answer[4..8])));
   let external_port = be_u16(&answer[42..44]);
   let mut external = [0u8; 16];
   external.copy_from_slice(&answer[44..60]);
-  let external_ip = Ipv6Addr::from(external)
-    .to_ipv4_mapped()
-    .ok_or(MappingAnswerError::UnusableExternal)?;
+  let external = Ipv6Addr::from(external);
+  let external_ip = match (client_ip, external.to_ipv4_mapped()) {
+    (IpAddr::V4(_), Some(ip)) => IpAddr::V4(ip),
+    (IpAddr::V6(_), None) => IpAddr::V6(external),
+    _ => return Err(MappingAnswerError::UnusableExternal),
+  };
   granted(external_port, Some(external_ip), lifetime)
-}
-
-/// The external address of a mapping, once the router said both its address and its port.
-pub fn external_address(ip: Ipv4Addr, port: u16) -> SocketAddrV4 {
-  SocketAddrV4::new(ip, port)
 }
 
 /// An external IPv4 address another device can reach: not private, shared (carrier-grade NAT,
@@ -181,6 +194,21 @@ pub fn is_reachable_external(ip: Ipv4Addr) -> bool {
     || ip.is_multicast()
     || ip.is_broadcast()
     || ip.is_unspecified())
+}
+
+/// An IPv6 address another device can reach: global unicast (2000::/3). That leaves out
+/// link-local, unique local (a pinhole on a network the other device isn't in), loopback,
+/// multicast, unspecified, and IPv4-mapped or -compatible addresses.
+pub fn is_reachable_external_v6(ip: Ipv6Addr) -> bool {
+  (ip.segments()[0] & 0xe000) == 0x2000
+}
+
+/// PCP carries every address in 16 bytes, an IPv4 one IPv4-mapped (RFC 6887 §5).
+fn pcp_address(ip: IpAddr) -> Ipv6Addr {
+  match ip {
+    IpAddr::V4(ip) => ip.to_ipv6_mapped(),
+    IpAddr::V6(ip) => ip,
+  }
 }
 
 /// Checks a NAT-PMP answer's length, version, opcode and result; returns it whole.
@@ -210,13 +238,17 @@ fn nat_pmp_header(answer: &[u8], opcode: u8, len: usize) -> Result<&[u8], Mappin
 
 fn granted(
   external_port: u16,
-  maybe_external_ip: Option<Ipv4Addr>,
+  maybe_external_ip: Option<IpAddr>,
   lifetime: Duration,
 ) -> Result<GrantedMapping, MappingAnswerError> {
   if external_port == 0 {
     return Err(MappingAnswerError::UnusableExternal);
   }
-  if maybe_external_ip.is_some_and(|ip| !is_reachable_external(ip)) {
+  let is_reachable = |ip: IpAddr| match ip {
+    IpAddr::V4(ip) => is_reachable_external(ip),
+    IpAddr::V6(ip) => is_reachable_external_v6(ip),
+  };
+  if maybe_external_ip.is_some_and(|ip| !is_reachable(ip)) {
     return Err(MappingAnswerError::UnusableExternal);
   }
   if lifetime < MIN_LIFETIME {
@@ -390,9 +422,13 @@ mod tests {
   mod pcp {
     use super::*;
 
+    const CLIENT: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20));
+    const CLIENT_V6: IpAddr = IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 1, 2, 0, 0, 0, 0x20));
+    const GLOBAL_V6: Ipv6Addr = Ipv6Addr::new(0x2001, 0xdb8, 1, 2, 0, 0, 0, 0x20);
+
     #[test]
     fn the_request_is_as_the_rfc_lays_it_out() {
-      let request = pcp_map_request(Ipv4Addr::new(192, 168, 1, 20), PORT, HOUR, &NONCE);
+      let request = pcp_map_request(CLIENT, PORT, HOUR, &NONCE);
       assert_eq!(request[..4], [2, 1, 0, 0]);
       assert_eq!(request[4..8], 3600u32.to_be_bytes());
       assert_eq!(
@@ -409,73 +445,94 @@ mod tests {
     #[test]
     fn a_granted_mapping_is_read_with_its_address() {
       assert_eq!(
-        read_pcp_map(&answer(0, &NONCE, PORT, 41_000, PUBLIC, 3600), PORT, &NONCE),
+        read_pcp_map(
+          &answer(0, &NONCE, PORT, 41_000, PUBLIC, 3600),
+          CLIENT,
+          PORT,
+          &NONCE
+        ),
         Ok(GrantedMapping {
           external_port: 41_000,
-          maybe_external_ip: Some(PUBLIC),
+          maybe_external_ip: Some(IpAddr::V4(PUBLIC)),
           lifetime: HOUR,
         })
       );
       // Options after the MAP fields are skipped.
       let mut with_option = answer(0, &NONCE, PORT, 41_000, PUBLIC, 3600).to_vec();
       with_option.extend_from_slice(&[0x80, 0, 0, 0]);
-      assert!(read_pcp_map(&with_option, PORT, &NONCE).is_ok());
+      assert!(read_pcp_map(&with_option, CLIENT, PORT, &NONCE).is_ok());
     }
 
     #[test]
     fn hostile_or_wrong_answers_are_refused() {
       let good = answer(0, &NONCE, PORT, 41_000, PUBLIC, 3600);
       assert_eq!(
-        read_pcp_map(&[], PORT, &NONCE),
+        read_pcp_map(&[], CLIENT, PORT, &NONCE),
         Err(MappingAnswerError::Length(0))
       );
       assert_eq!(
-        read_pcp_map(&good[..59], PORT, &NONCE),
+        read_pcp_map(&good[..59], CLIENT, PORT, &NONCE),
         Err(MappingAnswerError::Length(59))
       );
       assert_eq!(
-        read_pcp_map(&vec![0u8; 1104], PORT, &NONCE),
+        read_pcp_map(&vec![0u8; 1104], CLIENT, PORT, &NONCE),
         Err(MappingAnswerError::Length(1104))
       );
       let mut odd = good.to_vec();
       odd.push(0);
       assert_eq!(
-        read_pcp_map(&odd, PORT, &NONCE),
+        read_pcp_map(&odd, CLIENT, PORT, &NONCE),
         Err(MappingAnswerError::Length(61))
       );
       let mut version = good;
       version[0] = 0;
       assert_eq!(
-        read_pcp_map(&version, PORT, &NONCE),
+        read_pcp_map(&version, CLIENT, PORT, &NONCE),
         Err(MappingAnswerError::Version(0))
       );
       let mut echo = good;
       echo[1] = 1;
       assert_eq!(
-        read_pcp_map(&echo, PORT, &NONCE),
+        read_pcp_map(&echo, CLIENT, PORT, &NONCE),
         Err(MappingAnswerError::Opcode(1))
       );
       assert_eq!(
-        read_pcp_map(&answer(8, &NONCE, PORT, 41_000, PUBLIC, 3600), PORT, &NONCE),
+        read_pcp_map(
+          &answer(8, &NONCE, PORT, 41_000, PUBLIC, 3600),
+          CLIENT,
+          PORT,
+          &NONCE
+        ),
         Err(MappingAnswerError::Refused(8))
       );
       assert_eq!(
-        read_pcp_map(&answer(0, &[1; 12], PORT, 41_000, PUBLIC, 3600), PORT, &NONCE),
+        read_pcp_map(
+          &answer(0, &[1; 12], PORT, 41_000, PUBLIC, 3600),
+          CLIENT,
+          PORT,
+          &NONCE
+        ),
         Err(MappingAnswerError::OtherMapping)
       );
       assert_eq!(
-        read_pcp_map(&answer(0, &NONCE, PORT + 1, 41_000, PUBLIC, 3600), PORT, &NONCE),
+        read_pcp_map(
+          &answer(0, &NONCE, PORT + 1, 41_000, PUBLIC, 3600),
+          CLIENT,
+          PORT,
+          &NONCE
+        ),
         Err(MappingAnswerError::OtherMapping)
       );
       let mut tcp = good;
       tcp[36] = 6;
       assert_eq!(
-        read_pcp_map(&tcp, PORT, &NONCE),
+        read_pcp_map(&tcp, CLIENT, PORT, &NONCE),
         Err(MappingAnswerError::OtherMapping)
       );
       assert_eq!(
         read_pcp_map(
           &answer(0, &NONCE, PORT, 41_000, Ipv4Addr::new(10, 1, 1, 1), 3600),
+          CLIENT,
           PORT,
           &NONCE
         ),
@@ -484,13 +541,163 @@ mod tests {
       let mut ipv6 = good;
       ipv6[44..60].copy_from_slice(&"2001:db8::1".parse::<Ipv6Addr>().unwrap().octets());
       assert_eq!(
-        read_pcp_map(&ipv6, PORT, &NONCE),
+        read_pcp_map(&ipv6, CLIENT, PORT, &NONCE),
         Err(MappingAnswerError::UnusableExternal)
       );
       assert_eq!(
-        read_pcp_map(&answer(0, &NONCE, PORT, 41_000, PUBLIC, 1), PORT, &NONCE),
+        read_pcp_map(&answer(0, &NONCE, PORT, 41_000, PUBLIC, 1), CLIENT, PORT, &NONCE),
         Err(MappingAnswerError::TooShort(Duration::from_secs(1)))
       );
+    }
+
+    #[test]
+    fn the_ipv6_pinhole_request_names_the_own_address() {
+      let request = pcp_map_request(CLIENT_V6, PORT, HOUR, &NONCE);
+      assert_eq!(request[..4], [2, 1, 0, 0]);
+      assert_eq!(request[8..24], GLOBAL_V6.octets());
+      assert_eq!(request[40..42], PORT.to_be_bytes());
+      assert_eq!(request[42..44], PORT.to_be_bytes());
+      // No suggested external address: `::`, not the IPv4-mapped form.
+      assert_eq!(request[44..60], [0; 16]);
+      let removal = pcp_map_request(CLIENT_V6, PORT, Duration::ZERO, &NONCE);
+      assert_eq!(removal[4..8], [0; 4]);
+      assert_eq!(removal[42..44], [0; 2]);
+    }
+
+    #[test]
+    fn a_granted_pinhole_is_read_with_its_address() {
+      let external = Ipv6Addr::new(0x2001, 0xdb8, 9, 9, 0, 0, 0, 1);
+      assert_eq!(
+        read_pcp_map(
+          &answer(0, &NONCE, PORT, PORT, external, 3600),
+          CLIENT_V6,
+          PORT,
+          &NONCE
+        ),
+        Ok(GrantedMapping {
+          external_port: PORT,
+          maybe_external_ip: Some(IpAddr::V6(external)),
+          lifetime: HOUR,
+        })
+      );
+    }
+
+    #[test]
+    fn a_pinhole_answer_with_an_address_nobody_reaches_is_refused() {
+      for external in [
+        "fe80::1",
+        "fd00::1",
+        "fc00::1",
+        "::1",
+        "::",
+        "ff02::1",
+        "::ffff:198.51.100.7",
+        "::198.51.100.7",
+        "100::1",
+        "4000::1",
+      ] {
+        let external: Ipv6Addr = external.parse().unwrap();
+        assert_eq!(
+          read_pcp_map(
+            &answer(0, &NONCE, PORT, PORT, external, 3600),
+            CLIENT_V6,
+            PORT,
+            &NONCE
+          ),
+          Err(MappingAnswerError::UnusableExternal),
+          "{external}"
+        );
+      }
+    }
+
+    #[test]
+    fn a_pinhole_answer_of_the_other_family_is_refused() {
+      // An IPv4 answer to an IPv6 request, and the other way round: neither is the mapping asked for.
+      assert_eq!(
+        read_pcp_map(
+          &answer(0, &NONCE, PORT, PORT, PUBLIC, 3600),
+          CLIENT_V6,
+          PORT,
+          &NONCE
+        ),
+        Err(MappingAnswerError::UnusableExternal)
+      );
+      assert_eq!(
+        read_pcp_map(
+          &answer(0, &NONCE, PORT, PORT, GLOBAL_V6, 3600),
+          CLIENT,
+          PORT,
+          &NONCE
+        ),
+        Err(MappingAnswerError::UnusableExternal)
+      );
+    }
+
+    #[test]
+    fn hostile_pinhole_answers_are_refused() {
+      let good = answer(0, &NONCE, PORT, PORT, GLOBAL_V6, 3600);
+      let mut other_nonce = good;
+      other_nonce[24] ^= 1;
+      assert_eq!(
+        read_pcp_map(&other_nonce, CLIENT_V6, PORT, &NONCE),
+        Err(MappingAnswerError::OtherMapping)
+      );
+      assert_eq!(
+        read_pcp_map(
+          &answer(0, &NONCE, PORT, 0, GLOBAL_V6, 3600),
+          CLIENT_V6,
+          PORT,
+          &NONCE
+        ),
+        Err(MappingAnswerError::UnusableExternal)
+      );
+      assert_eq!(
+        read_pcp_map(
+          &answer(0, &NONCE, PORT, PORT, GLOBAL_V6, 29),
+          CLIENT_V6,
+          PORT,
+          &NONCE
+        ),
+        Err(MappingAnswerError::TooShort(Duration::from_secs(29)))
+      );
+      // NO_RESOURCES and the like: refused, no pinhole.
+      assert_eq!(
+        read_pcp_map(
+          &answer(8, &NONCE, PORT, PORT, GLOBAL_V6, 3600),
+          CLIENT_V6,
+          PORT,
+          &NONCE
+        ),
+        Err(MappingAnswerError::Refused(8))
+      );
+      let clamped = read_pcp_map(
+        &answer(0, &NONCE, PORT, PORT, GLOBAL_V6, u32::MAX),
+        CLIENT_V6,
+        PORT,
+        &NONCE,
+      )
+      .unwrap();
+      assert_eq!(clamped.lifetime, MAX_LIFETIME);
+    }
+
+    #[test]
+    fn a_refusal_without_the_nonce_is_not_the_routers() {
+      // A host on the link that spoofs the gateway can't end the attempt with a refusal: without
+      // the request's nonce it is somebody else's answer, skipped.
+      for client in [CLIENT, CLIENT_V6] {
+        assert_eq!(
+          read_pcp_map(&answer(2, &[1; 12], PORT, 0, PUBLIC, 0), client, PORT, &NONCE),
+          Err(MappingAnswerError::OtherMapping)
+        );
+        assert_eq!(
+          read_pcp_map(&answer(2, &NONCE, PORT + 1, 0, PUBLIC, 0), client, PORT, &NONCE),
+          Err(MappingAnswerError::OtherMapping)
+        );
+        assert_eq!(
+          read_pcp_map(&answer(2, &NONCE, PORT, 0, PUBLIC, 0), client, PORT, &NONCE),
+          Err(MappingAnswerError::Refused(2))
+        );
+      }
     }
 
     #[test]
@@ -505,7 +712,8 @@ mod tests {
             state.to_le_bytes()[0]
           })
           .collect();
-        let _ = read_pcp_map(&bytes, PORT, &NONCE);
+        let _ = read_pcp_map(&bytes, CLIENT, PORT, &NONCE);
+        let _ = read_pcp_map(&bytes, CLIENT_V6, PORT, &NONCE);
         let _ = read_nat_pmp_map(&bytes, PORT);
         let _ = read_nat_pmp_external_address(&bytes);
       }
@@ -516,7 +724,7 @@ mod tests {
       nonce: &[u8; PCP_NONCE_BYTES],
       internal: u16,
       external: u16,
-      ip: Ipv4Addr,
+      ip: impl Into<IpAddr>,
       lifetime: u32,
     ) -> [u8; 60] {
       let mut answer = [0u8; 60];
@@ -528,7 +736,7 @@ mod tests {
       answer[36] = 17;
       answer[40..42].copy_from_slice(&internal.to_be_bytes());
       answer[42..44].copy_from_slice(&external.to_be_bytes());
-      answer[44..60].copy_from_slice(&ip.to_ipv6_mapped().octets());
+      answer[44..60].copy_from_slice(&pcp_address(ip.into()).octets());
       answer
     }
   }

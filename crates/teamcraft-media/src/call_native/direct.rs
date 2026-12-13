@@ -60,14 +60,16 @@ use crate::call_engine::{CallEngine, RelayedDirectOffer};
 use crate::direct_path::{
   BIRTHDAY_LINGER, BIRTHDAY_PROBE_INTERVAL, BIRTHDAY_PUNCHES, BIRTHDAY_SOCKETS, BIRTHDAY_TIMEOUT,
   BirthdayBudget, BirthdayRole, CERTIFICATE_HASH_LEN, DIAL_TIMEOUT, DIRECT_KEYFRAME_INTERVAL, DirectControl,
-  DirectDatagram, DirectPair, DirectPathInputs, DirectVideoBudget, DirectVideoTrack, DownReason, OfferInbox,
-  OwnNat, PathChange, PathReading, PathSelector, PathState, Pinger, RelayArbiter, WANTS_INTERVAL,
-  accepted_connection_wins, birthday_ports, birthday_probe, birthday_role, dial_delay, direct_copy,
-  direct_video_layers, eligibility, is_birthday_probe, nat_kind, offer_epoch, open_offer, own_candidates,
-  read_direct, seal_offer,
+  DirectDatagram, DirectPair, DirectPathInputs, DirectVideoBudget, DirectVideoTrack, DownReason,
+  OPENING_PUNCH, OPENING_PUNCH_TTL, OfferInbox, OwnNat, PathChange, PathReading, PathSelector, PathState,
+  Pinger, RelayArbiter, WANTS_INTERVAL, accepted_connection_wins, birthday_ports, birthday_probe,
+  birthday_role, direct_copy, direct_video_layers, eligibility, is_birthday_probe, nat_kind, offer_epoch,
+  open_offer, opening_dial_delay, opening_punch_targets, own_candidates, read_direct, seal_offer,
 };
 #[cfg(feature = "port-mapping")]
 use crate::port_mapping::PortMapper;
+#[cfg(feature = "port-mapping")]
+use crate::port_mapping_wire::is_reachable_external_v6;
 use crate::quic_send::QuicSender;
 use crate::send_queue::SendQueueConfig;
 use crate::sfu_address::{PinnedResolver, with_port};
@@ -129,6 +131,8 @@ pub(super) struct DirectPath {
   maybe_nat: Option<DirectNatKind>,
   /// The port the router mapped to the socket, while it holds.
   maybe_mapped: Option<SocketAddr>,
+  /// The IPv6 firewall pinhole the router opened to the socket, while it holds.
+  maybe_pinhole: Option<SocketAddr>,
   /// The birthday round running now, and when the next may start.
   maybe_birthday: Option<JoinHandle<()>>,
   birthday: BirthdayBudget,
@@ -211,6 +215,12 @@ pub(super) enum DirectInput {
     expect(dead_code, reason = "only the port mapper sends it, a `port-mapping` build")
   )]
   Mapped(Option<SocketAddr>),
+  /// The IPv6 router's firewall pinhole for the socket changed (`None`: none any more).
+  #[cfg_attr(
+    not(feature = "port-mapping"),
+    expect(dead_code, reason = "only the port mapper sends it, a `port-mapping` build")
+  )]
+  Pinhole(Option<SocketAddr>),
   /// A birthday probe reached one of the hard side's sockets: the endpoint moves there and dials
   /// `peer`, where the probe came from.
   BirthdayHit {
@@ -235,6 +245,9 @@ struct DirectSocket {
   accepting: JoinHandle<()>,
   #[cfg(feature = "port-mapping")]
   maybe_mapper: Option<PortMapper>,
+  /// Keeps the IPv6 firewall pinhole (dropping it removes the pinhole).
+  #[cfg(feature = "port-mapping")]
+  maybe_pinhole_keeper: Option<PortMapper>,
 }
 
 /// The other device's offer, as this device dials it.
@@ -291,6 +304,7 @@ impl DirectPath {
       maybe_reflexive: None,
       maybe_nat: None,
       maybe_mapped: None,
+      maybe_pinhole: None,
       maybe_birthday: None,
       birthday: BirthdayBudget::default(),
       maybe_session_secret: None,
@@ -467,6 +481,13 @@ impl DirectPath {
         }
         None
       },
+      DirectInput::Pinhole(maybe_pinhole) => {
+        if self.maybe_pinhole != maybe_pinhole {
+          self.maybe_pinhole = maybe_pinhole;
+          self.send_offer(engine);
+        }
+        None
+      },
       DirectInput::BirthdayHit { socket, peer } => {
         self.on_birthday_hit(socket, peer, now);
         None
@@ -532,6 +553,7 @@ impl DirectPath {
     self.maybe_reflexive = None;
     self.maybe_nat = None;
     self.maybe_mapped = None;
+    self.maybe_pinhole = None;
     self.sync(engine, now);
   }
 
@@ -675,7 +697,8 @@ impl DirectPath {
     let hosts = [IPV6_ROUTE_PROBE, IPV4_ROUTE_PROBE]
       .into_iter()
       .filter_map(local_route_to);
-    let candidates = own_candidates(hosts, local.port(), self.maybe_reflexive, self.maybe_mapped);
+    let mapped = self.maybe_mapped.into_iter().chain(self.maybe_pinhole);
+    let candidates = own_candidates(hosts, local.port(), self.maybe_reflexive, mapped);
     if candidates.is_empty() {
       debug!("no address to offer: the call stays on the SFU");
       return;
@@ -702,7 +725,7 @@ impl DirectPath {
   }
 
   /// Starts a dialing round when one may start: every candidate of the other device, one after
-  /// the other ([`dial_delay`]), while this socket accepts the other side's dialing.
+  /// the other ([`crate::direct_path::dial_delay`]), while this socket accepts the other side's dialing.
   fn maybe_dial(&mut self, now: Instant) {
     if self.maybe_connection.is_some() || self.maybe_dialing.is_some() || !self.selector.may_dial(now) {
       return;
@@ -726,10 +749,11 @@ impl DirectPath {
       },
     };
     self.selector.on_dialing(now);
+    let punched = send_opening_punches(&socket.raw, &opening_punch_targets(&peer.body.candidates));
     let endpoint = socket.endpoint.clone();
     let candidates = peer.candidates.clone();
     let inputs = self.inputs_tx.clone();
-    self.maybe_dialing = Some(tokio::spawn(dial(endpoint, client, candidates, inputs)));
+    self.maybe_dialing = Some(tokio::spawn(dial(endpoint, client, candidates, punched, inputs)));
   }
 
   fn on_connected(&mut self, connection: quinn::Connection, is_accepted: bool, now: Instant) {
@@ -1062,7 +1086,8 @@ impl DirectPath {
     }));
   }
 
-  /// Asks the router for a mapping of the socket's port (desktop builds).
+  /// Asks the router for a mapping of the socket's port, and the IPv6 router for a pinhole to the
+  /// socket's global IPv6 address (`port-mapping` builds).
   fn start_mapping(&mut self) {
     #[cfg(feature = "port-mapping")]
     {
@@ -1075,8 +1100,23 @@ impl DirectPath {
       let inputs = self.inputs_tx.clone();
       socket.maybe_mapper = Some(PortMapper::start(local.port(), move |maybe_mapped| {
         // The call task may be gone.
-        let _ = inputs.send(DirectInput::Mapped(maybe_mapped.map(SocketAddr::V4)));
+        let _ = inputs.send(DirectInput::Mapped(maybe_mapped));
       }));
+      // The address the offer names as the IPv6 host candidate: the pinhole is for exactly it. A
+      // network without a global IPv6 address has no IPv6 router to ask.
+      if let Some(IpAddr::V6(own_ipv6)) = local_route_to(IPV6_ROUTE_PROBE)
+        && is_reachable_external_v6(own_ipv6)
+      {
+        let inputs = self.inputs_tx.clone();
+        socket.maybe_pinhole_keeper = Some(PortMapper::start_pinhole(
+          local.port(),
+          own_ipv6,
+          move |maybe_pinhole| {
+            // The call task may be gone.
+            let _ = inputs.send(DirectInput::Pinhole(maybe_pinhole));
+          },
+        ));
+      }
     }
   }
 
@@ -1166,6 +1206,8 @@ impl DirectPath {
       endpoint,
       client,
       vec![peer],
+      // The probe's way in is open already: dialed at once.
+      Vec::new(),
       self.inputs_tx.clone(),
     )));
   }
@@ -1222,6 +1264,7 @@ impl DirectPath {
     self.maybe_reflexive = None;
     self.maybe_nat = None;
     self.maybe_mapped = None;
+    self.maybe_pinhole = None;
     self.inbox = OfferInbox::default();
     self.selector = PathSelector::new();
     self.arbiter.clear();
@@ -1289,6 +1332,8 @@ impl DirectSocket {
       accepting: tokio::spawn(async {}),
       #[cfg(feature = "port-mapping")]
       maybe_mapper: None,
+      #[cfg(feature = "port-mapping")]
+      maybe_pinhole_keeper: None,
     })
   }
 
@@ -1449,19 +1494,57 @@ fn direct_transport() -> Result<TransportConfig, DirectSetupError> {
   Ok(transport)
 }
 
-/// Dials every candidate, [`dial_delay`] apart, until one connects or the round ends.
+/// Sends the opening punches of a dialing round ([`opening_punch_targets`]) from the direct path
+/// socket with [`OPENING_PUNCH_TTL`], and gives the socket its TTL back; returns the targets
+/// punched. Where the TTL can't be set (or read back) nothing is sent: a punch with the full TTL
+/// would reach the other NAT and cause what it is meant to avoid. The QUIC endpoint shares the
+/// socket; a packet of its own that goes out in these microseconds dies on the way and is sent
+/// again by QUIC.
+fn send_opening_punches(raw: &UdpSocket, targets: &[SocketAddr]) -> Vec<SocketAddr> {
+  if targets.is_empty() {
+    return Vec::new();
+  }
+  let Ok(default_ttl) = raw.ttl() else {
+    return Vec::new();
+  };
+  if raw.set_ttl(OPENING_PUNCH_TTL).is_err() {
+    return Vec::new();
+  }
+  let is_dual_stack = raw.local_addr().is_ok_and(|local| local.is_ipv6());
+  for target in targets {
+    // A dual-stack socket sends to IPv4 in the IPv4-mapped form.
+    let target = match target.ip().to_canonical() {
+      IpAddr::V4(ip) if is_dual_stack => SocketAddr::new(IpAddr::V6(ip.to_ipv6_mapped()), target.port()),
+      ip => SocketAddr::new(ip, target.port()),
+    };
+    // A punch that can't go out (a full send buffer) only leaves that candidate to the dialing.
+    let _ = raw.send_to(&OPENING_PUNCH, target);
+  }
+  if let Err(error) = raw.set_ttl(default_ttl) {
+    // The same option was set a moment ago. Should it fail anyway, the connection's packets die
+    // on the way and the call stays on the SFU: worth a line in the log.
+    info!(%error, "the direct path socket's TTL could not be restored");
+  }
+  targets.to_vec()
+}
+
+/// Dials every candidate, [`crate::direct_path::DIAL_STEP`] apart, until one connects or the round
+/// ends; the ones the round punched first ([`send_opening_punches`])
+/// [`crate::direct_path::OPENING_PUNCH_LEAD`] later.
 async fn dial(
   endpoint: quinn::Endpoint,
   client: quinn::ClientConfig,
   candidates: Vec<SocketAddr>,
+  punched: Vec<SocketAddr>,
   inputs: mpsc::UnboundedSender<DirectInput>,
 ) {
   let (connected_tx, mut connected_rx) = mpsc::unbounded_channel::<quinn::Connection>();
   let mut attempts = Vec::with_capacity(candidates.len());
   for (index, address) in candidates.into_iter().enumerate() {
     let (endpoint, client, connected) = (endpoint.clone(), client.clone(), connected_tx.clone());
+    let delay = opening_dial_delay(index, punched.contains(&address));
     attempts.push(tokio::spawn(async move {
-      tokio::time::sleep(dial_delay(index)).await;
+      tokio::time::sleep(delay).await;
       let Ok(connecting) = endpoint.connect_with(client, address, DIRECT_SERVER_NAME) else {
         return;
       };
