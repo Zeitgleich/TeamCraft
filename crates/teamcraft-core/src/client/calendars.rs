@@ -206,6 +206,13 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     records::put_json(&self.store, Table::SyncState, QUEUED_UPDATES_KEY, &queued)
   }
 
+  /// Whether `calendar_update` events wait to be judged (they end the upkeep's backoff after a
+  /// failed round).
+  pub(crate) fn has_queued_calendar_updates(&self) -> bool {
+    records::get_json::<QueuedUpdates>(&self.store, Table::SyncState, QUEUED_UPDATES_KEY)
+      .is_ok_and(|queued| queued.is_some())
+  }
+
   /// Judges the events [`Self::queue_calendar_update`] noted, once, before the round decides what
   /// to read.
   pub(crate) fn apply_queued_calendar_updates(&mut self) -> Result<(), CoreError> {
