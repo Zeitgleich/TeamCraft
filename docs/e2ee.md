@@ -8357,10 +8357,16 @@ other device's voice is played from the held group only when it came over that c
 weakens nothing: the epoch's keys are the ones the two used a moment earlier, the direct connection
 is pinned to the certificate the other device offered sealed under that very epoch, so only that
 member is at the other end, and no new member can have joined the epoch (nothing was committed while
-the device was away). It ends when the resume passes (the call goes on in the same group), when the
+the device was away). It goes only to the device the held group was shared with, while that device
+is still the call's only other participant and in the trusted roster: while bridging, the app
+fetches the conversation's verified devices again every 5 s (§8.2), so a device removed from the
+conversation meanwhile is cut off within that time once the client core knows of the removal, not
+only at the resume. It ends when the resume passes (the call goes on in the same group), when the
 group is dropped (not resumed, or a member off the roster: the next group's offers start over), when
-the path's pings fail, and at the latest 30 s after the loss. The SFU can't stretch it: the clock is
-the device's own.
+the rejoin names another device, when the path's pings fail, and at the latest 30 s after the loss.
+The SFU can't stretch it: the clock is the device's own. Nor can it make a device offer and dial
+without pause by announcing the other device's return over and over: the device answers that at
+most every 2 s.
 
 **Devices added mid-call.** The standing of a device that joins during the call comes from the same
 verified view that refreshes the call's roster (§8.2): the conversation's verified devices, the signed

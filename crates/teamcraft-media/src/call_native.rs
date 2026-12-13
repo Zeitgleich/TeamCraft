@@ -1372,6 +1372,15 @@ async fn run_call(
       info!("a device the call's roster doesn't have yet: asking the client core");
       maybe_trust_fetch = Some(source.fetch());
     }
+    // While the voice goes over the direct path alone (#127), a peer removed from the
+    // conversation meanwhile must leave the roster: the trusted devices are fetched again.
+    if maybe_trust_fetch.is_none()
+      && let Some(source) = &config.maybe_trust_source
+      && engine.take_bridge_trust_request(Instant::now())
+    {
+      debug!("checking the call's devices while away from the SFU");
+      maybe_trust_fetch = Some(source.fetch());
+    }
     // Refused (locked call, removed user), ended by the host, or taken over by another
     // connection of this device: nothing to rejoin.
     if engine.is_over() {

@@ -1404,7 +1404,9 @@ deploy) doesn't take the direct path down with it. While the device holds its DA
 resume (e2ee.md §8, "Short reconnects"; at most 30 s after the loss), the pair, the socket and the
 direct connection stay, and as long as the path's own pings pass, the voice goes on over it both
 ways: encrypted in the held group, sent on the direct path alone, and played only when it came the
-direct way (`CallEngine::is_direct_bridge_open`). Video pauses until the resume (keyframes are
+direct way (`CallEngine::is_direct_bridge_open`), only to the device the held group was shared with,
+and only while the trusted devices, fetched again every 5 s meanwhile, still have it. Video pauses
+until the resume (keyframes are
 asked for then). After the resume both devices tell the SFU again that their path carries the media
 (the SFU forgot the reports with the suspension) and offer again, so an offer that went out while
 either was away isn't lost, and a path that died meanwhile is dialed at once. When the group isn't

@@ -133,6 +133,9 @@ pub(super) struct DirectPath {
   inbox: OfferInbox,
   /// This device's offers of the current epoch, numbered.
   counter: u64,
+  /// An offer is owed after an SFU reconnect (`CallEngine::take_direct_offer_due`), until one is
+  /// sent.
+  is_offer_due: bool,
   /// An offer of a later epoch than this device holds: opened once its key is there.
   maybe_held_offer: Option<RelayedDirectOffer>,
   maybe_peer: Option<PeerOffer>,
@@ -299,6 +302,7 @@ impl DirectPath {
       maybe_key: None,
       inbox: OfferInbox::default(),
       counter: 0,
+      is_offer_due: false,
       maybe_held_offer: None,
       maybe_peer: None,
       maybe_reflexive: None,
@@ -388,7 +392,12 @@ impl DirectPath {
   /// of the call task.
   pub(super) fn sync(&mut self, engine: &mut CallEngine, now: Instant) {
     let offers = engine.take_direct_offers();
-    let is_offer_due = engine.take_direct_offer_due();
+    if engine.take_direct_offer_due() && !self.is_offer_due {
+      // Back from an SFU reconnect, this device's or the other's (#127): what was offered while
+      // either was away went nowhere. A path that died meanwhile is dialed again at once.
+      self.is_offer_due = true;
+      self.selector.reset_backoff();
+    }
     let Some(pair) = self.eligible_pair(engine, now) else {
       self.tear_down(engine, now);
       return;
@@ -423,12 +432,10 @@ impl DirectPath {
         },
       }
     }
-    let has_offered = self.follow_key(engine);
-    if is_offer_due && !has_offered {
-      // Back from an SFU reconnect, this device's or the other's (#127): what was offered while
-      // either was away went nowhere. A path that died meanwhile is dialed again at once.
+    self.follow_key(engine);
+    if self.is_offer_due {
       debug!("offering the direct path again after a reconnect");
-      self.selector.reset_backoff();
+      // Owed until it goes out (no socket or address yet: on a later step).
       self.send_offer(engine);
     }
     if let Some(held) = self.maybe_held_offer.take() {
@@ -620,22 +627,20 @@ impl DirectPath {
     self.config.standings = trust.standings;
   }
 
-  /// A new DAVE epoch brings a new key: offers start over, and this device offers again. Returns
-  /// whether it did.
-  fn follow_key(&mut self, engine: &mut CallEngine) -> bool {
+  /// A new DAVE epoch brings a new key: offers start over, and this device offers again.
+  fn follow_key(&mut self, engine: &mut CallEngine) {
     let Some(epoch) = engine.direct_path_epoch() else {
-      return false;
+      return;
     };
     if self.maybe_key.as_ref().is_some_and(|held| held.epoch() == epoch) {
-      return false;
+      return;
     }
     let Some(key) = engine.direct_path_key() else {
-      return false;
+      return;
     };
     self.maybe_key = Some(key);
     self.counter = 0;
     self.send_offer(engine);
-    true
   }
 
   fn take_offer(&mut self, engine: &mut CallEngine, offer: RelayedDirectOffer, now: Instant) {
@@ -738,6 +743,7 @@ impl DirectPath {
     };
     match seal_offer(key, &pair, &body, &mut OsRng) {
       Ok(sealed) => {
+        self.is_offer_due = false;
         debug!(
           candidates = body.candidates.len(),
           counter = body.counter,
@@ -1779,6 +1785,7 @@ mod tests {
   use teamcraft_proto::{Id, Snowflake};
 
   use super::*;
+  use crate::call_engine::EngineOutput;
 
   const OWN: i64 = 1;
   const ADDED: i64 = 2;
@@ -1811,6 +1818,46 @@ mod tests {
     assert!(!path.allows(device(ADDED), 2), "the fresh view decides");
   }
 
+  /// The trusted devices fetched again (while away from the SFU, or for a device that joined) no
+  /// longer place the other device a member: the next sync tears the path down at once, and the
+  /// SFU hears that it carries nothing.
+  #[tokio::test]
+  async fn a_refresh_that_removes_the_standing_tears_the_path_down() {
+    let now = Instant::now();
+    let (mut alice, _bob) = crate::call_engine::tests::secured_pair(now);
+    let mut path = DirectPath::new(DirectPathConfig {
+      policy: DirectMediaPolicy::default(),
+      does_user_allow: true,
+      own: CallPeerStanding::Member,
+      standings: vec![
+        (device(OWN), CallPeerStanding::Member),
+        (device(ADDED), CallPeerStanding::Member),
+      ],
+    });
+    path.sync(&mut alice, now);
+    if path.maybe_socket.is_none() {
+      eprintln!("no UDP socket here: nothing to tear down");
+      return;
+    }
+    assert_eq!(path.maybe_pair.map(|pair| pair.peer), Some(device(ADDED)));
+    // The path carries the media, as far as the engine knows.
+    alice.report_direct_path(Some(DirectPathMedia::AudioAndVideo));
+    drain(&mut alice);
+
+    path.refresh_trust(
+      trust(vec![(device(OWN), CallPeerStanding::Member)]),
+      &mut alice,
+      now,
+    );
+    assert!(path.maybe_pair.is_none() && path.maybe_socket.is_none());
+    assert!(
+      drain(&mut alice).contains(&EngineOutput::Signal(CallClientMessage::DirectPath {
+        is_active: false,
+        media: DirectPathMedia::default(),
+      }))
+    );
+  }
+
   /// The refresh never widens what the user turned off.
   #[test]
   fn the_refresh_keeps_the_users_setting_off() {
@@ -1822,6 +1869,10 @@ mod tests {
     });
     path.take_trust(trust(vec![(device(ADDED), CallPeerStanding::Member)]));
     assert!(!path.allows(device(ADDED), 2));
+  }
+
+  fn drain(engine: &mut CallEngine) -> Vec<EngineOutput> {
+    std::iter::from_fn(|| engine.poll_output()).collect()
   }
 
   fn trust(standings: Vec<(DeviceId, CallPeerStanding)>) -> DirectPathTrust {
