@@ -718,6 +718,9 @@ impl DirectPath {
     if has_new_certificate {
       self.pin_server(certificate_hash);
     }
+    if has_new_candidates {
+      self.narrow_pinhole();
+    }
     // A new offer: the other device may have moved, so the next round starts at once; one that
     // runs with the old addresses starts over with the new ones (its reflexive address often
     // comes a moment after its first offer).
@@ -1171,6 +1174,26 @@ impl DirectPath {
           },
         ));
       }
+    }
+    self.narrow_pinhole();
+  }
+
+  /// Narrows the IPv6 pinhole to the other device's IPv6 candidates, from its sealed offer (#2752):
+  /// its router then lets in only those addresses and ports. A router that refuses keeps the
+  /// pinhole open to anyone (`port_mapping`).
+  fn narrow_pinhole(&self) {
+    #[cfg(feature = "port-mapping")]
+    {
+      let (Some(socket), Some(peer)) = (self.maybe_socket.as_ref(), self.maybe_peer.as_ref()) else {
+        return;
+      };
+      let Some(keeper) = &socket.maybe_pinhole_keeper else {
+        return;
+      };
+      keeper.narrow_to(peer.candidates.iter().filter_map(|candidate| match candidate {
+        SocketAddr::V6(candidate) => Some(*candidate),
+        SocketAddr::V4(_) => None,
+      }));
     }
   }
 
