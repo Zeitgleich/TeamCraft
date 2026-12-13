@@ -1293,7 +1293,14 @@ where UDP is blocked it simply never connects.
   at most that long. A router's answer is untrusted: only the exact answer to the request counts,
   and an external address the other device couldn't reach (private, carrier-grade NAT, loopback)
   is never offered. Where no router answers, the next try waits a minute, doubling up to 15. It
-  runs only while the direct path does, so "Connect directly in calls" covers it.
+  runs only while the direct path does, so "Connect directly in calls" covers it;
+- *IPv6 pinhole*: IPv6 needs no mapping, but a router's stateful firewall drops what nobody inside
+  asked for. When the socket's IPv6 address is global, the device asks the IPv6 default router of
+  that address's interface with PCP for a pinhole to the socket (a MAP request with the own
+  address as the client, RFC 6887 §11.1), renewed, retried and removed like the mapping. The
+  pinhole is for the host candidate already in the offer; a router that translates the address
+  (NPTv6) names its outside address, which is offered as a mapped candidate. An answer must name a
+  global unicast IPv6 address (2000::/3).
 
 At most 8 candidates, deduplicated, IPv6 first (no NAT in the way, usually).
 
@@ -1337,7 +1344,14 @@ each new reflexive address.
 **Simultaneous open.** With both offers in hand, each device dials every pair of its own socket
 and the peer's candidates (IPv6 pairs first, a new pair every 50 ms) and accepts at the same
 time. A QUIC Initial going out is also what opens the own NAT for the answer, so whichever side's
-packets get through first opens the path for both; NATs with endpoint-dependent mapping ("hard"
+packets get through first opens the path for both. Before it dials the other device's reflexive and
+mapped IPv4 candidates, a round sends each a 4-byte *opening punch* with a TTL of 3 (past the own
+NAT and a carrier NAT, never as far as the other NAT) and dials them 500 ms later: a Linux NAT
+without a firewall of its own keeps a connection-tracking entry for a packet from outside that
+arrives before its device sent anything there, and gives the device's own packets to that address
+another port, which the other NAT drops. With the punch the own NAT's entry is there first. Where
+the socket's TTL can't be set, no punch goes out (a full-TTL one would cause the very entry) and the
+round dials at once; NATs with endpoint-dependent mapping ("hard"
 NATs) don't let either through, which is what birthday probing is for (above). Each side checks the other's certificate against the hash in its offer
 (mutual pinning), so a path to anybody who didn't send the offer is refused. When both directions
 connect, the connection the device with the lower device ID accepted wins; the other is closed (the
@@ -1427,13 +1441,12 @@ native call engine's direct path (`teamcraft_media::call_native::direct`: the so
 QUIC endpoint with mutually pinned certificates, the reflection over the same endpoint, offers,
 dialing rounds, pings, the switch of the audio, the video's layers and queue), port mapping (PCP,
 NAT-PMP, UPnP-IGD; desktop, Android and iOS, where UPnP's multicast search needs an entitlement the
-app doesn't have, so PCP and NAT-PMP ask), the SFU's second reflection port, hard NAT detection and
-birthday probing. The desktop, Android and iOS apps pass the verified policy, the user's setting
+app doesn't have, so PCP and NAT-PMP ask), PCP firewall pinholes for IPv6, the opening punches,
+the SFU's second reflection port, hard NAT detection and birthday probing. The desktop, Android and iOS apps pass the verified policy, the user's setting
 and the standing of the call's devices (`teamcraft_core::workspace::call_peer_standing`); the
 phones have the setting in Settings → Chats, and iOS declares its local network use. The connection
 details ("Stats for nerds") show the media's path. Measurements: docs/performance.md, "Direct
-media" and "Direct media through NATs" (the success rate per NAT type). Still to come (issue
-#127's follow-ups): PCP firewall pinholes for IPv6.
+media" and "Direct media through NATs" (the success rate per NAT type).
 
 ### 6.8 Which microphone and speakers a call uses (#986, #2706)
 
