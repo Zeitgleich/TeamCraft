@@ -589,7 +589,7 @@ struct ChatPane: View {
   /// The messages on a recycling collection view (issue #2180, `MessageListView`). It extends
   /// under the floating composer and the keyboard (they are its bottom inset), so messages scroll
   /// on behind them.
-  private var messageList: AnyView { AnyView(messageListContent) }
+  private var messageList: AnyView { AnyView(messageListFollowingShownSends) }
 
   private var messageListContent: some View {
     GeometryReader { geometry in
@@ -652,13 +652,26 @@ struct ChatPane: View {
         newBelowCount += 1
       }
     }
-    // Sent from the composer, not listed by the core yet (#2532, #2729): shown at once, and in view.
-    .onChange(of: model.shownSends.all[shownPlace]) { before, shown in
-      rebuildFeed()
-      if let last = shown?.last?.id, last != before?.last?.id, model.focusMessageId == nil {
-        listController.scrollToBottom(animated: !reduceMotion)
-      }
+  }
+
+  /// The list with the rows sent from the composer that the core hasn't listed yet (#2532,
+  /// #2729): shown at once, and in view. Apart from `messageListContent`, whose chain of modifiers
+  /// is at the type checker's limit.
+  private var messageListFollowingShownSends: some View {
+    messageListContent.onChange(of: shownRowIds) { before, shown in
+      followShownSends(before: before, shown: shown)
     }
+  }
+
+  /// The IDs of the rows this pane shows ahead of the core, oldest first.
+  private var shownRowIds: [String] {
+    (model.shownSends.all[shownPlace] ?? []).map(\.message.id)
+  }
+
+  private func followShownSends(before: [String], shown: [String]) {
+    rebuildFeed()
+    guard let last = shown.last, last != before.last, model.focusMessageId == nil else { return }
+    listController.scrollToBottom(animated: !reduceMotion)
   }
 
   /// The heart to the oldest unseen reaction and the way down, over the end of the list.
