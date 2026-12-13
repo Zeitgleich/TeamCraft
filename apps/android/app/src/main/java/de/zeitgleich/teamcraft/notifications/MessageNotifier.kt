@@ -713,6 +713,7 @@ class MessageNotifier(
       maybePicture = notification.maybePicture?.let { picture ->
         pictures.keep(picture, labels().attachment(picture.kind, ""))
       },
+      isAddedYou = notification.maybeGap == NotificationGap.ADDED_YOU,
     )
   }
 

@@ -204,7 +204,7 @@ object MessageNotificationSpecs {
     val (publicTitle, publicText) = if (privacy.showsNames) {
       headline to NotificationText.senderOnly(entry.lines, labels)
     } else {
-      labels.appName to newMessages(received.size, labels)
+      labels.appName to newMessages(entry.lines.count { it.isCounted }.coerceAtLeast(1), labels)
     }
     val (title, text) = when {
       privacy.showsContent -> headline to if (isGroup && entry.maybeTitle != null && newest.senderName.isNotBlank()) {
@@ -246,7 +246,7 @@ object MessageNotificationSpecs {
       publicText = publicText,
       maybeConversation = conversation,
       maybeLargeIconSender = newestSender.takeIf { !privacy.showsContent && privacy.showsNames && entry.maybeTitle == null },
-      messageCount = received.size,
+      messageCount = entry.lines.count { it.isCounted },
       whenMs = newest.sentAtMs,
       alerting = if (isAlerting) NotificationAlerting.ALERT else NotificationAlerting.SILENT,
       isLocalOnly = newest.isPlaceholder,
@@ -277,10 +277,10 @@ object MessageNotificationSpecs {
   ): SummarySpec? {
     if (conversations.isEmpty()) return null
     if (conversations.size < 2 && !isShown) return null
-    val messageCount = conversations.sumOf { entry -> entry.lines.count { !it.isOwn } }
+    val messageCount = conversations.sumOf { entry -> entry.lines.count { it.isCounted } }
     val names = MessagePrivacy.summaryLines(privacy, conversations).filter { it.isNotBlank() }
     val title = conversationsTitle(conversations.size)
-    val text = if (names.isEmpty()) newMessages(messageCount, labels) else names.joinToString(", ")
+    val text = if (names.isEmpty()) newMessages(messageCount.coerceAtLeast(1), labels) else names.joinToString(", ")
     return SummarySpec(
       title = title,
       text = text,
