@@ -1161,7 +1161,7 @@ The same two native clients, each behind a router of its own in a rootless netwo
 | symmetric + NAT-PMP          | symmetric                    | 5/5         | 2 s (2 s)                    | the mapped port                  |
 | symmetric                    | symmetric                    | 0/5         | –                            | stays on the SFU                 |
 | UDP only to the SFU          | port-restricted              | 0/5         | –                            | stays on the SFU                 |
-| port-restricted, no firewall | port-restricted, no firewall | 1/5         | 2 s                          | see below                        |
+| port-restricted, no firewall | port-restricted, no firewall | 10/10       | 2 s (2–3 s)                  | simultaneous open, opening punch |
 
 - **Voice.** 49 frames heard a second on average in every call, direct or not, with no second
   below 40: the switch and the birthday round cost no audio.
@@ -1176,12 +1176,21 @@ The same two native clients, each behind a router of its own in a rootless netwo
 - **Without the router's own firewall.** A Linux NAT that lets unsolicited packets reach the
   router keeps a connection-tracking entry for each simultaneous-open Initial that arrives before
   the own one went out. It then gives the own one another source port, which the other NAT
-  drops. Two such routers rarely connect (1/5). Home routers drop those packets before they are
-  tracked, so they don't do this. Birthday punches avoid it with a TTL of 3.
+  drops. Home routers drop those packets before they are tracked, so they don't do this. Birthday
+  punches avoid it with a TTL of 3, and so does each dialing round since #127's follow-up: a
+  4-byte punch with a TTL of 3 to the other device's reflexive and mapped IPv4 candidates, which
+  are dialed 500 ms later (ARCHITECTURE.md §6.7, "Simultaneous open"). Measured the same day with
+  the same binary otherwise: 2/10 calls went direct without the punch, 10/10 with it (median 2 s,
+  range 2–3 s). The other rows ran again with the punch (5 calls each): full-cone, port-restricted,
+  CGNAT and symmetric against port-restricted 5/5 with unchanged times; symmetric against "no
+  firewall" 5/5 with a median of 4 s (2–5 s), the punched candidates' 500 ms lead added to the
+  birthday round's start.
 - **Not covered by the matrix:**
   - a firewall that blocks all UDP: the call takes the WebSocket fallback, which needs TLS for a
     host that isn't loopback;
-  - UPnP-IGD and PCP routers (no such router in the namespaces; both have tests against fakes);
+  - UPnP-IGD and PCP routers, and IPv6 with PCP firewall pinholes (no such router in the
+    namespaces, and the matrix is IPv4 only; all have tests against fakes, hostile answers
+    included);
   - real mobile networks.
 - **The SFU without its second port.** Without `TEAMCRAFT_SFU_REFLECT_BIND`, the hard-NAT rows
   stay on the SFU: no device knows that its NAT is hard.
