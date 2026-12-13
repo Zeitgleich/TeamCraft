@@ -1181,6 +1181,8 @@ private fun MessageList(
   onFillGap: (GapRequest) -> Unit = {},
   /** Whether the feed shows its newest end ([MessageFeed]'s `onNewestShown`). */
   onNewestShown: (Boolean) -> Unit = {},
+  /** A window away from the newest messages (issue #2618, [MessageFeed]'s `windowed`). */
+  windowed: WindowedFeed = WindowedFeed.None,
   /** The messages picked in selection mode (issue #2070); null while it is off. */
   selection: Set<String>? = null,
   /** Changes the selection; null where selection mode isn't on offer (a thread). */
@@ -1260,6 +1262,7 @@ private fun MessageList(
     gaps = gaps,
     onFillGap = onFillGap,
     onNewestShown = onNewestShown,
+    windowed = windowed,
   )
   maybeSelected?.let { message ->
     MessageActions(
