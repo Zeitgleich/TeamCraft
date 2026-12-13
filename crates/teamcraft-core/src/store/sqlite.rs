@@ -14,6 +14,7 @@
 //! database step by step and refuses a newer one instead of misreading it (issue #160).
 
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock};
 use std::thread::{self, ThreadId as OsThreadId};
 use std::time::Duration;
@@ -324,6 +325,10 @@ pub struct SqlCipherStore {
   maybe_classifier: RwLock<Option<Arc<dyn RowClassifier>>>,
   /// The last look's [`WriteTally`], for the read threads ([`LocalStore::recent_write_tally`]).
   last_tally: LastTally,
+  /// [`WriteTally::foreign`] when [`LocalStore::purge_freed_if_pending`] last looked: another
+  /// connection's commits since (the iOS notification extension's) may have freed a secret this
+  /// process never marked (issue #2609).
+  foreign_at_purge: AtomicU64,
 }
 
 /// What one connection keeps in memory.
@@ -726,6 +731,7 @@ impl SqlCipherStore {
       maybe_purger,
       maybe_classifier: RwLock::new(None),
       last_tally: LastTally::default(),
+      foreign_at_purge: AtomicU64::new(0),
     })
   }
 
@@ -2419,16 +2425,25 @@ impl LocalStore for SqlCipherStore {
 
   /// The browser's store has no purge thread and keeps no mark: it purges as
   /// [`LocalStore::purge_freed`] does.
+  ///
+  /// The marks of [`LogPurge::note_freed`] are this process's. Another process writing the same
+  /// file (the iOS notification extension: MLS saves, consumed key packages) marks in its own
+  /// memory, and may be suspended before its purge could truncate. So a commit of another
+  /// connection since the last look counts as freeing: SQLite's data version, told apart from the
+  /// purge thread's checkpoints by the commit stamp ([`LocalStore::write_tally`]). The purge asked
+  /// for then covers it; one that can't finish stays due.
   fn purge_freed_if_pending(&self) -> Result<bool, StoreError> {
     if cfg!(target_arch = "wasm32") {
       return self.purge_freed().map(|()| true);
     }
-    Ok(
-      self
-        .maybe_purge
-        .as_ref()
-        .is_some_and(|purge| purge.request_now_if_pending()),
-    )
+    let Some(purge) = &self.maybe_purge else {
+      return Ok(false);
+    };
+    let foreign = self.write_tally().map_or(0, |tally| tally.foreign);
+    if self.foreign_at_purge.swap(foreign, Ordering::AcqRel) != foreign {
+      purge.note_freed();
+    }
+    Ok(purge.request_now_if_pending())
   }
 
   fn wait_for_purge(&self, max_wait: Duration) -> bool {
@@ -5150,6 +5165,29 @@ mod tests {
       store.delete(Table::MlsStorage, "key_package").unwrap();
       store.purge_freed().unwrap();
       assert_pending_then_purged(&store);
+      store.finish();
+    }
+
+    /// Review of #2609: another process (the iOS notification extension) writing the same file
+    /// marks what it frees in its own memory. Its commit leaves a purge pending here; this
+    /// process's own purges (checkpoints by another connection, too) don't.
+    #[test]
+    fn another_process_commit_leaves_a_purge_pending() {
+      let store = Purged::open();
+      let extension =
+        SqlCipherStore::open_without_building(&store.path, &store.key, SqlCipherLimits::minimal()).unwrap();
+      extension.put(Table::MlsStorage, "epoch", b"secret").unwrap();
+      assert!(store.purge_freed_if_pending().unwrap(), "the extension's commit");
+      assert!(store.wait_for_purge(PURGED_WITHIN));
+      assert!(!store.purge_freed_if_pending().unwrap(), "seen and purged");
+
+      // A received message in the extension counts too: this process can't tell what it freed.
+      extension
+        .put(Table::SyncState, crate::records::SYNC_KEY, b"101")
+        .unwrap();
+      drop(extension);
+      assert!(store.purge_freed_if_pending().unwrap());
+      store.settle();
       store.finish();
     }
 
