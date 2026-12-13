@@ -10,73 +10,89 @@ import kotlinx.coroutines.flow.StateFlow
  * row has the ID the core's outbox message shows under (the same client message ID,
  * `pending_message_id` in Rust), so the core's row replaces it in place, and its ticks follow.
  *
- * Only plain text in the conversation: a reply's quote, files, urgency or a thread come with the
- * core's row, so those wait for it as before. A send the core refused takes its row back
- * ([withdraw]); the composer gets the text back with the reason.
+ * A row carries the extras the composer knows (#2729): the quote of a reply, the priority and
+ * acknowledgement flags, and the files with the draft's thumbnails. The feed draws them from the
+ * row until the core's extras for the same ID arrive ([withShown]), so a reply doesn't first draw
+ * without its quote. Rows belong to a [Place]: the conversation, or one of its threads.
+ *
+ * A send the core refused takes its row back ([withdraw]); the composer gets the text, the quote
+ * and the files back with the reason.
  *
  * Once the core has the message ([confirm]), every read of its list that began afterwards has its
  * row: under the pending ID, or already under the server's when the server took it before the read.
  * So such a read ([read], [settle]) drops the shown row either way.
  */
 class ShownSends(private val now: () -> Long = System::currentTimeMillis) {
-  private var rows: Map<String, List<Shown>> = emptyMap()
-  private val messages = MutableStateFlow<Map<String, List<Message>>>(emptyMap())
+  private var rows: Map<Place, List<Entry>> = emptyMap()
+  private val shown = MutableStateFlow<Map<Place, List<Row>>>(emptyMap())
   private val reads = AtomicLong(0)
 
-  /** The rows shown ahead of the core, by conversation. */
-  val all: StateFlow<Map<String, List<Message>>> = messages
+  /** The rows shown ahead of the core, by place. */
+  val all: StateFlow<Map<Place, List<Row>>> = shown
 
-  fun show(message: Message) = change { shown ->
-    shown + (message.conversation to (shown[message.conversation].orEmpty().filterNot { it.message.id == message.id } + Shown(message)))
+  fun show(row: Row) = change { before ->
+    val place = row.place
+    before + (place to (before[place].orEmpty().filterNot { it.row.message.id == row.message.id } + Entry(row)))
   }
 
   /** The core has the message of the row [id]: the next read of its list shows it. */
-  fun confirm(conversation: String, id: String) {
+  fun confirm(place: Place, id: String) {
     val after = reads.get()
-    change { shown ->
-      val before = shown[conversation] ?: return@change shown
-      shown + (conversation to before.map { if (it.message.id == id) it.copy(maybeConfirmedAfter = after) else it })
+    change { before ->
+      val list = before[place] ?: return@change before
+      before + (place to list.map { if (it.row.message.id == id) it.copy(maybeConfirmedAfter = after) else it })
     }
   }
 
   /** The core refused the send: its row goes. */
-  fun withdraw(conversation: String, id: String) = keep(conversation) { it.message.id != id }
+  fun withdraw(place: Place, id: String) = keep(place) { it.row.message.id != id }
 
   /** A read of the core's list begins: what [settle] gets with its result. */
   fun read(): Long = reads.incrementAndGet()
 
   /**
-   * The core's [tail] of [conversation], read as [read] said: rows it lists, and rows the core had
-   * before the read began, are its own now. A row the core never listed goes after [MAX_SHOWN_MS].
+   * The core's [tail] of [place], read as [read] said: rows it lists, and rows the core had before
+   * the read began, are its own now. A row the core never listed goes after [MAX_SHOWN_MS].
    */
-  fun settle(conversation: String, tail: List<Message>, read: Long) {
+  fun settle(place: Place, tail: List<Message>, read: Long) {
     val listed = tail.mapTo(HashSet()) { it.id }
     val oldest = now() - MAX_SHOWN_MS
-    keep(conversation) { row ->
-      val isRead = row.maybeConfirmedAfter?.let { it < read } == true
-      row.message.id !in listed && !isRead && row.message.sentAt >= oldest
+    keep(place) { entry ->
+      val isRead = entry.maybeConfirmedAfter?.let { it < read } == true
+      entry.row.message.id !in listed && !isRead && entry.row.message.sentAt >= oldest
     }
   }
 
-  private fun keep(conversation: String, predicate: (Shown) -> Boolean) = change { shown ->
-    val before = shown[conversation] ?: return@change shown
-    val left = before.filter(predicate)
+  private fun keep(place: Place, predicate: (Entry) -> Boolean) = change { before ->
+    val list = before[place] ?: return@change before
+    val left = list.filter(predicate)
     when {
-      left.size == before.size -> shown
-      left.isEmpty() -> shown - conversation
-      else -> shown + (conversation to left)
+      left.size == list.size -> before
+      left.isEmpty() -> before - place
+      else -> before + (place to left)
     }
   }
 
-  private fun change(transform: (Map<String, List<Shown>>) -> Map<String, List<Shown>>) = synchronized(this) {
+  private fun change(transform: (Map<Place, List<Entry>>) -> Map<Place, List<Entry>>) = synchronized(this) {
     val next = transform(rows)
     if (next == rows) return@synchronized
     rows = next
-    messages.value = next.mapValues { (_, list) -> list.map { it.message } }
+    shown.value = next.mapValues { (_, list) -> list.map { it.row } }
+  }
+
+  /** Where rows show: a conversation's list, or the list of one of its threads. */
+  data class Place(val conversation: String, val maybeThread: String? = null)
+
+  /**
+   * A shown message and what the feed draws with it besides the text: [extras] as the core's
+   * `query_message_extras` will answer for it, as far as the composer knows.
+   */
+  data class Row(val message: Message, val extras: MessageExtras) {
+    val place: Place get() = Place(message.conversation, message.maybeThread)
   }
 
   /** A shown row; [maybeConfirmedAfter]: the core had it once the reads up to this one began. */
-  private data class Shown(val message: Message, val maybeConfirmedAfter: Long? = null)
+  private data class Entry(val row: Row, val maybeConfirmedAfter: Long? = null)
 
   companion object {
     /** How long a row the core never listed is shown. */
@@ -92,11 +108,50 @@ class ShownSends(private val now: () -> Long = System::currentTimeMillis) {
     }
 
     /** The core's [tail] with the [shown] rows it doesn't list yet, newest last. */
-    fun merged(tail: List<Message>, shown: List<Message>?): List<Message> {
+    fun merged(tail: List<Message>, shown: List<Row>?): List<Message> {
       if (shown.isNullOrEmpty()) return tail
       val listed = tail.mapTo(HashSet()) { it.id }
-      val ahead = shown.filter { it.id !in listed }
+      val ahead = shown.filter { it.message.id !in listed }.map { it.message }
       return if (ahead.isEmpty()) tail else tail + ahead
+    }
+
+    /**
+     * The core's [extras] with the [shown] rows' own for the IDs it has none for yet: the core's
+     * win as soon as they arrive.
+     */
+    fun withShown(extras: Map<String, MessageExtras>, shown: List<Row>?): Map<String, MessageExtras> {
+      val missing = shown.orEmpty().filter { it.message.id !in extras }
+      if (missing.isEmpty()) return extras
+      return extras + missing.associate { it.message.id to it.extras }
+    }
+
+    /**
+     * The draft's entries of the files a send takes, [picked] ones first, as the shown row draws
+     * them; null when one of them can't be drawn as the core's row will: a picked file the draft
+     * doesn't list yet, the motion of a Live Photo, or a picture or video without its thumbnail
+     * (the core's row draws a tile, the shown one would draw a card). That send waits for the core.
+     */
+    fun draftItemsOf(picked: List<PickedFile>, fromDraft: List<DraftFileItem>, draft: List<DraftFileItem>): List<DraftFileItem>? {
+      val byId = draft.associateBy { it.id }
+      val pickedItems = picked.map { file -> file.maybeDraft?.id?.let(byId::get)?.takeIf { file.maybeMotion == null } ?: return null }
+      return (pickedItems + fromDraft).takeIf { items -> items.all(::canDraw) }
+    }
+
+    /** A draft file as the shown row [message] carries it: going up from here, as the core's row starts. */
+    fun fileOf(conversation: String, message: String, item: DraftFileItem): FileInfo = FileInfo(
+      conversation = conversation,
+      message = message,
+      fileId = item.id,
+      fileName = item.fileName,
+      mediaType = item.mediaType,
+      sizeBytes = item.sizeBytes,
+      maybeThumbnail = item.maybeThumbnail,
+      transfer = FileTransfer(state = "uploading", totalBytes = item.sizeBytes),
+    )
+
+    private fun canDraw(item: DraftFileItem): Boolean {
+      val isVisual = item.mediaType.startsWith("image/") || item.mediaType.startsWith("video/")
+      return !isVisual || item.maybeThumbnail != null
     }
   }
 }
