@@ -303,6 +303,8 @@ final class AppModel {
   var joinNote: JoinNote?
 
   let calls = CallManager()
+  /// Messages sent from a composer that the core hasn't listed yet (#2532): shown at once.
+  let shownSends = ShownSends()
   /// The home screen widget's unread conversations (#2076).
   @ObservationIgnored let homeWidget = HomeWidgetUpdater()
   /// The share extension's conversation list (issue #1037).
