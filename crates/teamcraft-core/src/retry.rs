@@ -76,6 +76,57 @@ impl RetryRounds {
   }
 }
 
+/// The pause after a failed round of the upkeep (issue #2661): the interval after the first failure,
+/// doubling up to a cap, with jitter, so an outage doesn't make every app ask once a minute for
+/// hours. It starts over after a success, and when the `key` it was set for changes: a new gateway
+/// connection or an event says the cause may be gone.
+#[derive(Clone, Debug)]
+pub struct FailureBackoff<K> {
+  policy: RetryPolicy,
+  jitter: Jitter,
+  failures: u32,
+  /// Not before this time (the core's millisecond clock), and the key at the failure.
+  maybe_wait: Option<(i64, K)>,
+}
+
+impl<K: Copy + PartialEq> FailureBackoff<K> {
+  pub fn new(policy: RetryPolicy, jitter_seed: u64) -> Self {
+    Self {
+      policy,
+      jitter: Jitter::new(jitter_seed),
+      failures: 0,
+      maybe_wait: None,
+    }
+  }
+
+  /// Whether the round has to wait at `now_ms`. A changed `key` ends the wait and the backoff.
+  pub fn is_waiting(&mut self, now_ms: i64, key: K) -> bool {
+    let Some((until_ms, failed_key)) = self.maybe_wait else {
+      return false;
+    };
+    if failed_key != key {
+      self.succeeded();
+      return false;
+    }
+    // A clock that jumped back must not hold the round for longer than the wait itself.
+    let waited = now_ms.saturating_sub(until_ms);
+    waited < 0 && waited > -millis(self.policy.max).saturating_mul(2)
+  }
+
+  /// The round failed at `now_ms` with the state `key`: the next waits longer, up to the cap.
+  pub fn failed(&mut self, now_ms: i64, key: K) {
+    let wait = millis(self.policy.delay(self.failures, &mut self.jitter, None));
+    self.failures = self.failures.saturating_add(1);
+    self.maybe_wait = Some((now_ms.saturating_add(wait), key));
+  }
+
+  /// The round went through: the next failure starts from the shortest wait again.
+  pub fn succeeded(&mut self) {
+    self.failures = 0;
+    self.maybe_wait = None;
+  }
+}
+
 /// What the server asked a failed request to wait (`retry_after_secs` in the error body, filled
 /// from the `Retry-After` header when only that was sent). Every 503 and 429 of our server carries
 /// it.
@@ -136,6 +187,80 @@ mod tests {
     };
     assert_eq!(retry_after(&bare), None);
     assert_eq!(retry_after(&ApiError::Network("down".into())), None);
+  }
+
+  mod failure_backoff {
+    use super::*;
+
+    const SECOND: i64 = 1_000;
+
+    fn backoff() -> FailureBackoff<(Option<u64>, u64)> {
+      FailureBackoff::new(
+        RetryPolicy::new(Duration::from_secs(60), Duration::from_secs(240)).with_jitter(JitterMode::None),
+        1,
+      )
+    }
+
+    #[test]
+    fn waits_double_up_to_the_cap() {
+      let mut backoff = backoff();
+      let key = (Some(1), 0);
+      let mut now = 0;
+      let mut waits = Vec::new();
+      for _ in 0..5 {
+        backoff.failed(now, key);
+        let mut waited = 0;
+        while backoff.is_waiting(now, key) {
+          now += SECOND;
+          waited += 1;
+        }
+        waits.push(waited);
+      }
+      assert_eq!(waits, [60, 120, 240, 240, 240]);
+    }
+
+    #[test]
+    fn a_new_connection_or_event_ends_the_wait_and_the_backoff() {
+      for changed in [(Some(2), 0), (Some(1), 1)] {
+        let mut backoff = backoff();
+        let key = (Some(1), 0);
+        for _ in 0..3 {
+          backoff.failed(0, key);
+        }
+        assert!(backoff.is_waiting(SECOND, key));
+        assert!(!backoff.is_waiting(SECOND, changed));
+        backoff.failed(0, changed);
+        assert!(backoff.is_waiting(59 * SECOND, changed));
+        assert!(
+          !backoff.is_waiting(60 * SECOND, changed),
+          "starts from the shortest wait"
+        );
+      }
+    }
+
+    #[test]
+    fn a_success_starts_over() {
+      let mut backoff = backoff();
+      let key = (None, 0);
+      backoff.failed(0, key);
+      backoff.failed(0, key);
+      backoff.succeeded();
+      assert!(!backoff.is_waiting(0, key));
+      backoff.failed(0, key);
+      assert!(!backoff.is_waiting(60 * SECOND, key));
+    }
+
+    #[test]
+    fn jitter_keeps_the_wait_between_half_and_all_of_the_backoff() {
+      let mut backoff = FailureBackoff::new(
+        RetryPolicy::new(Duration::from_secs(60), Duration::from_secs(240)),
+        7,
+      );
+      let key: (Option<u64>, u64) = (None, 0);
+      backoff.failed(0, key);
+      assert!(backoff.is_waiting(29 * SECOND, key));
+      assert!(!backoff.is_waiting(60 * SECOND, key));
+    }
   }
 
   mod rounds {

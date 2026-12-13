@@ -22,8 +22,11 @@
 use std::future::Future;
 use std::time::Duration;
 
+use rand_core::{OsRng, RngCore};
+
 use crate::api::ServerApi;
 use crate::client::{Client, ReaskTrigger};
+use crate::retry::{FailureBackoff, RetryPolicy};
 use crate::store::LocalStore;
 
 /// How often a device looks for scheduled messages to seal again: one local read, and a key change
@@ -45,6 +48,19 @@ const SCHEDULED_SEAL_BACKOFF_MAX_MS: i64 = 600_000;
 /// anyway, so a minute of messages waiting changes no answer. A backlog goes on every tick.
 #[cfg(not(target_arch = "wasm32"))]
 const SEARCH_INDEX_PACE_MS: i64 = 60_000;
+
+/// The longest a failed round of the calendars, the call history or the scheduled messages waits
+/// for the next, doubling up to it from the interval (issue #2661).
+const FAILED_ROUND_MAX: Duration = Duration::from_secs(15 * 60);
+
+/// What a failed calendar round was for: any change ends its wait.
+#[cfg(feature = "ui")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CalendarKey {
+  maybe_connection: Option<u64>,
+  meetings_mark: u64,
+  has_queued_updates: bool,
+}
 
 /// What runs on every tick, with the state of the work that runs less often.
 #[derive(Clone, Debug)]
@@ -76,9 +92,9 @@ pub struct Upkeep {
   /// Rounds of sealing that failed in a row: they pace the next one.
   #[cfg(feature = "ui")]
   scheduled_seal_failures: u32,
-  /// When reading the list of scheduled messages last failed.
+  /// After a failed read of the list of scheduled messages.
   #[cfg(feature = "ui")]
-  maybe_scheduled_read_failed_ms: Option<i64>,
+  scheduled_read_backoff: FailureBackoff<Option<u64>>,
   /// When the list was last read because the gateway said it changed.
   #[cfg(feature = "ui")]
   last_scheduled_event_read_ms: i64,
@@ -87,8 +103,8 @@ pub struct Upkeep {
   maybe_scheduled_connection: Option<u64>,
   /// The gateway connection the call history was read for (docs/notifications.md, "Calls in the timeline").
   maybe_call_lines_connection: Option<u64>,
-  /// When reading the call history last failed.
-  maybe_call_lines_failed_ms: Option<i64>,
+  /// After a failed read of the call history.
+  call_lines_backoff: FailureBackoff<Option<u64>>,
   /// The unread counts' row flags still to decide (docs/unread-model.md §4.7). Native only: the
   /// browser's store keeps no flags.
   #[cfg(all(feature = "ui", not(target_arch = "wasm32")))]
@@ -99,9 +115,9 @@ pub struct Upkeep {
   /// The gateway connection the calendars were read for (docs/calendar.md §11).
   #[cfg(feature = "ui")]
   maybe_calendar_connection: Option<u64>,
-  /// When reading the calendars last failed: not again before the interval.
+  /// After a failed read of the calendars: not before the backoff ([`FailureBackoff`]).
   #[cfg(feature = "ui")]
-  maybe_calendar_failed_ms: Option<i64>,
+  calendar_backoff: FailureBackoff<CalendarKey>,
   /// The gateway connection and meetings mark the calendar's meetings were read for
   /// (docs/calendar.md §6.1): again on a new connection and after a `meeting_update`.
   #[cfg(feature = "ui")]
@@ -151,13 +167,13 @@ impl Upkeep {
       #[cfg(feature = "ui")]
       scheduled_seal_failures: 0,
       #[cfg(feature = "ui")]
-      maybe_scheduled_read_failed_ms: None,
+      scheduled_read_backoff: Self::backoff(interval, 1),
       #[cfg(feature = "ui")]
       last_scheduled_event_read_ms: i64::MIN,
       #[cfg(feature = "ui")]
       maybe_scheduled_connection: None,
       maybe_call_lines_connection: None,
-      maybe_call_lines_failed_ms: None,
+      call_lines_backoff: Self::backoff(interval, 2),
       #[cfg(all(feature = "ui", not(target_arch = "wasm32")))]
       row_flags: crate::row_flags::RowFlagsJob::default(),
       #[cfg(not(target_arch = "wasm32"))]
@@ -165,7 +181,7 @@ impl Upkeep {
       #[cfg(feature = "ui")]
       maybe_calendar_connection: None,
       #[cfg(feature = "ui")]
-      maybe_calendar_failed_ms: None,
+      calendar_backoff: Self::backoff(interval, 3),
       #[cfg(feature = "ui")]
       maybe_calendar_meetings_read: None,
       #[cfg(feature = "ui")]
@@ -178,6 +194,13 @@ impl Upkeep {
       maybe_email_reminders_for: None,
       uploads: UploadMode::Inline,
     }
+  }
+
+  /// The pause after a failed round: the interval, doubling up to [`FAILED_ROUND_MAX`] (issue
+  /// #2661). Each backoff has its own jitter, seeded randomly so that apps don't retry in step.
+  fn backoff<K: Copy + PartialEq>(interval: Duration, stream: u64) -> FailureBackoff<K> {
+    let policy = RetryPolicy::new(interval, FAILED_ROUND_MAX.max(interval));
+    FailureBackoff::new(policy, OsRng.next_u64() ^ stream)
   }
 
   /// Leaves the uploads to the host ([`UploadMode::Host`]).
@@ -226,8 +249,7 @@ impl Upkeep {
       return false;
     }
     let now = client.now_ms();
-    let interval_ms = i64::try_from(self.interval.as_millis()).unwrap_or(i64::MAX);
-    Box::pin(self.tend_calendars(client, now, interval_ms)).await
+    Box::pin(self.tend_calendars(client, now)).await
   }
 
   /// Decides a slice of the unread counts' row flags that wait ([`crate::row_flags`]): on every
@@ -333,12 +355,12 @@ impl Upkeep {
     #[cfg(all(feature = "ui", not(target_arch = "wasm32")))]
     self.classify_rows(client);
     // On the heap: the read is rare, and its future would add to every tick's frame.
-    is_changed |= Box::pin(self.tend_call_lines(client, now, interval_ms)).await;
+    is_changed |= Box::pin(self.tend_call_lines(client, now)).await;
     #[cfg(feature = "ui")]
     {
       // On the heap: sealing catches groups up, too big a future for the frame of every tick's caller.
       is_changed |= Box::pin(self.tend_scheduled(client, now)).await;
-      is_changed |= Box::pin(R::tend_calendars(self, client, now, interval_ms)).await;
+      is_changed |= Box::pin(R::tend_calendars(self, client, now)).await;
     }
     let is_flushed = match self.uploads {
       UploadMode::Inline => flush(client).await,
@@ -354,15 +376,11 @@ impl Upkeep {
     &mut self,
     client: &mut Client<A, S>,
     now: i64,
-    interval_ms: i64,
   ) -> bool {
     let maybe_connection = client.gateway_connections();
     let is_new_connection =
       maybe_connection.is_some() && maybe_connection != self.maybe_call_lines_connection;
-    let has_failed_lately = self
-      .maybe_call_lines_failed_ms
-      .is_some_and(|failed| now.abs_diff(failed) < interval_ms.unsigned_abs());
-    if has_failed_lately {
+    if self.call_lines_backoff.is_waiting(now, maybe_connection) {
       return false;
     }
     let is_stale = client.take_call_lines_stale();
@@ -372,11 +390,11 @@ impl Upkeep {
     match client.sync_call_lines().await {
       Ok(changed) => {
         self.maybe_call_lines_connection = maybe_connection;
-        self.maybe_call_lines_failed_ms = None;
+        self.call_lines_backoff.succeeded();
         changed > 0
       },
       Err(error) => {
-        self.maybe_call_lines_failed_ms = Some(now);
+        self.call_lines_backoff.failed(now, maybe_connection);
         if is_stale {
           client.mark_call_lines_stale();
         }
@@ -394,15 +412,17 @@ impl Upkeep {
     &mut self,
     client: &mut Client<A, S>,
     now: i64,
-    interval_ms: i64,
   ) -> bool {
-    let has_failed_lately = self
-      .maybe_calendar_failed_ms
-      .is_some_and(|failed| now.abs_diff(failed) < interval_ms.unsigned_abs());
-    if has_failed_lately {
+    let maybe_connection = client.gateway_connections();
+    // A new connection, a `meeting_update` or a `calendar_update` ends the wait after a failure.
+    let key = CalendarKey {
+      maybe_connection,
+      meetings_mark: client.meetings_mark().unwrap_or(0),
+      has_queued_updates: client.has_queued_calendar_updates(),
+    };
+    if self.calendar_backoff.is_waiting(now, key) {
       return false;
     }
-    let maybe_connection = client.gateway_connections();
     let is_new_connection = maybe_connection.is_some() && maybe_connection != self.maybe_calendar_connection;
     // What the gateway's `calendar_update` events noted since the last round.
     if let Err(error) = client.apply_queued_calendar_updates() {
@@ -419,7 +439,7 @@ impl Upkeep {
           is_changed |= changed;
         },
         Err(error) => {
-          self.maybe_calendar_failed_ms = Some(now);
+          self.calendar_backoff.failed(now, key);
           tracing::debug!(%error, "the calendars were not read yet");
           return false;
         },
@@ -439,7 +459,7 @@ impl Upkeep {
           }
         },
         Err(error) => {
-          self.maybe_calendar_failed_ms = Some(now);
+          self.calendar_backoff.failed(now, key);
           tracing::debug!(%error, "the calendar's meetings were not read yet");
           return is_changed;
         },
@@ -457,7 +477,7 @@ impl Upkeep {
     }
     self.publish_busy_records(client, maybe_connection).await;
     self.register_email_reminders(client, maybe_connection).await;
-    self.maybe_calendar_failed_ms = None;
+    self.calendar_backoff.succeeded();
     is_changed
   }
 
@@ -567,22 +587,22 @@ impl Upkeep {
     if let Some(connection) = client
       .gateway_connections()
       .filter(|connection| self.maybe_scheduled_connection != Some(*connection))
-      // After a failed read not before the interval, like the account data.
-      .filter(|_| {
-        self
-          .maybe_scheduled_read_failed_ms
-          .is_none_or(|failed| now.abs_diff(failed) >= interval_ms.unsigned_abs())
+      // After a failed read not before the backoff; a new connection ends it.
+      .filter(|connection| {
+        !self
+          .scheduled_read_backoff
+          .is_waiting(now, Some(*connection))
       })
     {
       match client.refresh_scheduled().await {
         Ok(()) => {
           self.maybe_scheduled_connection = Some(connection);
-          self.maybe_scheduled_read_failed_ms = None;
+          self.scheduled_read_backoff.succeeded();
           self.seal_soon(now);
           is_changed = true;
         },
         Err(error) => {
-          self.maybe_scheduled_read_failed_ms = Some(now);
+          self.scheduled_read_backoff.failed(now, Some(connection));
           tracing::debug!(%error, "scheduled messages not read yet");
         },
       }
@@ -734,7 +754,6 @@ trait MemberRounds {
     upkeep: &mut Upkeep,
     client: &mut Client<A, S>,
     now: i64,
-    interval_ms: i64,
   ) -> impl Future<Output = bool>;
 }
 
@@ -777,9 +796,8 @@ impl MemberRounds for InPlace {
     upkeep: &mut Upkeep,
     client: &mut Client<A, S>,
     now: i64,
-    interval_ms: i64,
   ) -> bool {
-    upkeep.tend_calendars(client, now, interval_ms).await
+    upkeep.tend_calendars(client, now).await
   }
 }
 
@@ -798,7 +816,6 @@ impl MemberRounds for LeftToHost {
     _upkeep: &mut Upkeep,
     _client: &mut Client<A, S>,
     _now: i64,
-    _interval_ms: i64,
   ) -> impl Future<Output = bool> {
     std::future::ready(false)
   }
