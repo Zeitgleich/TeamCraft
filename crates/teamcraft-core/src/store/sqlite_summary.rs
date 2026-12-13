@@ -80,6 +80,18 @@ pub(super) enum Before {
   },
 }
 
+impl Before {
+  /// Whether `new` replacing this row frees what it held (issue #2609): see
+  /// [`StoredMessage::is_freed_by`]. A row that doesn't decode may have held anything.
+  pub(super) fn is_freed_by(&self, new: &StoredMessage) -> bool {
+    match self {
+      Self::Nothing => false,
+      Self::Undecodable { .. } => true,
+      Self::Decoded { message, .. } => message.is_freed_by(new),
+    }
+  }
+}
+
 impl SummaryRow {
   fn to_summary(self) -> UnreadSummary {
     UnreadSummary {

@@ -70,6 +70,75 @@ async fn a_received_message_costs_the_disk_little() {
   );
 }
 
+/// Issue #2609: every push ends in the engine's `stop()`. A wake that only received a message
+/// freed nothing secret, so it asks for no truncation of the log (which wrote back every page
+/// since the last one and synced twice); before, each did. Prints what the process wrote to the
+/// disk per wake both ways, where the OS counts it.
+#[tokio::test]
+async fn a_push_wake_that_only_received_a_message_skips_the_purge() {
+  let server = FakeServer::new();
+  let mut alice = Peer::enroll(&server, "Alice").await;
+  let mut bob = Receiver::enroll(&server, "Bob").await;
+  let channel = alice
+    .client
+    .create_channel(alice.space().await, "general")
+    .await
+    .unwrap();
+  alice
+    .client
+    .add_member(channel, bob.client.user_id())
+    .await
+    .unwrap();
+  bob.settle(&mut alice).await;
+  send(&mut alice, channel, 0..1).await;
+  bob.settle(&mut alice).await;
+  bob.stop(Stop::Always);
+
+  let mut next = 1;
+  let mut wakes = |stop: Stop| {
+    let numbers = next..next + WAKES;
+    next += WAKES;
+    (numbers, stop)
+  };
+  let (numbers, stop) = wakes(Stop::Always);
+  let always = bob.wakes(&mut alice, channel, numbers, stop).await;
+  let (numbers, stop) = wakes(Stop::IfPending);
+  let if_pending = bob.wakes(&mut alice, channel, numbers, stop).await;
+  println!("push wake, purge always (before #2609): {always}");
+  println!("push wake, purge if pending:            {if_pending}");
+  assert_eq!(if_pending.purges, 0, "no wake freed a secret: {if_pending}");
+  assert_eq!(always.purges, WAKES, "{always}");
+}
+
+/// Push wakes measured in [`a_push_wake_that_only_received_a_message_skips_the_purge`].
+const WAKES: u64 = 20;
+
+/// How a push wake ends.
+#[derive(Clone, Copy)]
+enum Stop {
+  /// As before #2609: a purge every time.
+  Always,
+  /// As `stop()` does now.
+  IfPending,
+}
+
+/// What the push wakes cost the disk.
+struct Wakes {
+  purges: u64,
+  /// Bytes the process wrote, per wake ([`written_bytes`]); `None` where the OS doesn't count them.
+  maybe_bytes: Option<f64>,
+}
+
+impl std::fmt::Display for Wakes {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    write!(f, "{} purges in {WAKES} wakes", self.purges)?;
+    match self.maybe_bytes {
+      Some(bytes) => write!(f, ", {:.1} KiB written per wake", bytes / 1024.0),
+      None => Ok(()),
+    }
+  }
+}
+
 /// The disk cost per received message.
 struct Cost {
   commits: f64,
@@ -152,6 +221,42 @@ impl Receiver {
     panic!("clients did not settle");
   }
 
+  /// One message per wake, each received and then stopped as `stop`.
+  async fn wakes(
+    &mut self,
+    alice: &mut Peer,
+    channel: ConversationId,
+    numbers: std::ops::Range<u64>,
+    stop: Stop,
+  ) -> Wakes {
+    let before = written_bytes();
+    let mut purges = 0;
+    for n in numbers {
+      send(alice, channel, n..n + 1).await;
+      self.settle(alice).await;
+      purges += u64::from(self.stop(stop));
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let maybe_bytes = before
+      .zip(written_bytes())
+      .map(|(before, after)| (after - before) as f64 / WAKES as f64);
+    Wakes { purges, maybe_bytes }
+  }
+
+  /// What the engine's `stop()` does with the store; whether it purged.
+  fn stop(&self, stop: Stop) -> bool {
+    use teamcraft_core::store::LocalStore;
+    let has_purged = match stop {
+      Stop::Always => {
+        self.store.purge_freed().unwrap();
+        true
+      },
+      Stop::IfPending => self.store.purge_freed_if_pending().unwrap(),
+    };
+    assert!(self.store.wait_for_purge(std::time::Duration::from_secs(10)));
+    has_purged
+  }
+
   fn volume(&self) -> LogVolume {
     self.store.log_volume().unwrap().0
   }
@@ -186,4 +291,16 @@ async fn send(alice: &mut Peer, channel: ConversationId, numbers: std::ops::Rang
       .await
       .unwrap();
   }
+}
+
+/// What this process wrote to files so far (Linux: `/proc/self/io`, `wchar`: what it handed to
+/// `write`, so also on a temporary directory in memory). The log's frames and the purge's
+/// write-back of the database pages; the purge's two syncs come on top on a real disk.
+fn written_bytes() -> Option<u64> {
+  let io = std::fs::read_to_string("/proc/self/io").ok()?;
+  io.lines()
+    .find_map(|line| line.strip_prefix("wchar: "))?
+    .trim()
+    .parse()
+    .ok()
 }

@@ -176,6 +176,20 @@ impl RecordBackend for BrowserRecords {
     }
   }
 
+  fn note_freed(&self) {
+    match self {
+      Self::IndexedDb(records) => records.note_freed(),
+      Self::Opfs(records) => records.note_freed(),
+    }
+  }
+
+  fn purge_freed_if_pending(&self) -> Result<bool, StoreError> {
+    match self {
+      Self::IndexedDb(records) => records.purge_freed_if_pending(),
+      Self::Opfs(records) => records.purge_freed_if_pending(),
+    }
+  }
+
   fn wait_for_purge(&self, max_wait: std::time::Duration) -> bool {
     match self {
       Self::IndexedDb(records) => records.wait_for_purge(max_wait),

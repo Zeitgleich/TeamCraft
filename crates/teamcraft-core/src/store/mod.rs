@@ -277,6 +277,42 @@ pub enum Table {
   CalendarOutbox,
 }
 
+/// Which writes of a record free what its old copy held ([`Table::freed_on`]): a write that does
+/// leaves a purge of the store's files pending ([`LocalStore::purge_freed_if_pending`], issue
+/// #2609).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FreedOn {
+  /// Neither: an old copy holds nothing secret.
+  Nothing,
+  /// Deleting the record: a newer copy supersedes the old one, but a deletion takes it away.
+  Delete,
+  /// Any write: an old copy is a secret even when a newer one replaced it.
+  Write,
+}
+
+impl FreedOn {
+  pub fn is_freed_by_put(self) -> bool {
+    self == Self::Write
+  }
+
+  pub fn is_freed_by_delete(self) -> bool {
+    self != Self::Nothing
+  }
+}
+
+/// [`Table::freed_on`] for [`Table::SyncState`]: the record every received message rewrites
+/// (`records::SyncState`: the gateway session, whose ID an old copy shares with the live one, MLS
+/// cursors, the key bag's version) holds nothing an old copy would give away beyond the live one.
+/// Every other record of the table may hold a secret (wrapped backup keys, a pending key rotation,
+/// a guest's device): in doubt, any write.
+fn sync_state_freed_on(key: &str) -> FreedOn {
+  if key == crate::records::SYNC_KEY {
+    FreedOn::Nothing
+  } else {
+    FreedOn::Write
+  }
+}
+
 /// A decrypted (or own, not yet sent) message, or a line this device derived itself: from a
 /// verified MLS commit ([`Self::maybe_verified_commit`]) or from the server's record of the
 /// conversation ([`Self::maybe_server_change`]).
@@ -1612,6 +1648,17 @@ pub trait LocalStore {
     Ok(())
   }
 
+  /// [`Self::purge_freed`] if a purge is pending: one was asked for and hasn't run yet, or a write
+  /// freed a secret since the last one (a deleted or replaced record of a table that
+  /// [`Table::freed_on`] names, a removed message, a message whose content was replaced). Whether
+  /// it asked. For the app going to the background: a wake that only received messages leaves
+  /// nothing secret behind, and a truncation of the log costs it two syncs and the write-back of
+  /// every page since the last one (issue #2609). Stores that don't track it keep the default,
+  /// which always purges.
+  fn purge_freed_if_pending(&self) -> Result<bool, StoreError> {
+    self.purge_freed().map(|()| true)
+  }
+
   /// Waits until the purges asked for so far ran, at most `max_wait`; whether they did. Stores
   /// that purge before [`Self::purge_freed`] returns keep the default.
   fn wait_for_purge(&self, max_wait: std::time::Duration) -> bool {
@@ -2227,6 +2274,10 @@ macro_rules! forward_local_store {
         $via!(self, store => store.purge_freed_soon())
       }
 
+      fn purge_freed_if_pending(&self) -> Result<bool, StoreError> {
+        $via!(self, store => store.purge_freed_if_pending())
+      }
+
       fn wait_for_purge(&self, max_wait: std::time::Duration) -> bool {
         $via!(self, store => store.wait_for_purge(max_wait))
       }
@@ -2337,6 +2388,15 @@ fn is_false(value: &bool) -> bool {
 }
 
 impl StoredMessage {
+  /// Whether `new`, replacing this stored version of the message, frees what this one held, so
+  /// the old copy must leave the store's files (issue #2609, docs/e2ee.md §4.3.1): its content or
+  /// its earlier versions changed (an edit that drops them, a deletion that empties it, a
+  /// placeholder decrypted). A message that only moved (sent, now at its server ID), was pinned or
+  /// marked otherwise still holds the same text, which the store keeps anyway.
+  pub(crate) fn is_freed_by(&self, new: &Self) -> bool {
+    self.content != new.content || self.edits != new.edits
+  }
+
   /// Display order: server messages by ID, a line this device derived at its place
   /// ([`Self::line_position`], the same time-ordered IDs); pending ones after all of them, by time
   /// written.
@@ -2640,6 +2700,68 @@ impl Table {
     Self::CalendarObjects,
     Self::CalendarOutbox,
   ];
+
+  /// Which writes of the record `key` free what an old copy of it held, so the copy must leave the
+  /// store's files before the app goes to the background (issue #2609, #417, docs/e2ee.md
+  /// §4.3.1). Every table is named, so a new one is decided here; in doubt, [`FreedOn::Write`].
+  pub fn freed_on(self, key: &str) -> FreedOn {
+    match self {
+      // Keys, MLS state (epoch secrets, key package private keys), the user's own plaintext before
+      // it is sent, decrypted content and what grants access (share links, invitations): a
+      // replaced copy is as secret as a deleted one.
+      Self::Account
+      | Self::ContentKeys
+      | Self::MlsStorage
+      | Self::Outbox
+      | Self::PendingUploads
+      | Self::PendingPreviews
+      | Self::ShareLinks
+      | Self::SpaceInvites
+      | Self::SearchSegments
+      | Self::SegmentAnnouncements
+      | Self::SavedSearches
+      | Self::BallotBoxes
+      | Self::CalendarObjects
+      | Self::CalendarOutbox => FreedOn::Write,
+      // Holds secrets (wrapped backup keys, a pending key rotation, a guest's device) beside the
+      // cursors every received message moves.
+      Self::SyncState => sync_state_freed_on(key),
+      // Content, metadata or derived data that a newer copy supersedes but that a deletion takes
+      // away: the local search index's files hold the text of messages, which a merge deletes.
+      Self::Spaces
+      | Self::Conversations
+      | Self::Members
+      | Self::Users
+      | Self::Undecrypted
+      | Self::Workspace
+      | Self::PendingChanges
+      | Self::FileTransfers
+      | Self::Downloads
+      | Self::Categories
+      | Self::ChannelBrowser
+      | Self::SpaceRosters
+      | Self::SearchIndex
+      | Self::Calendars
+      | Self::PinnedIdentities
+      | Self::DeviceLists
+      | Self::DeviceKeys
+      | Self::RemovedSenders => FreedOn::Delete,
+      // Identifiers, positions, counts and presence, which the server knows too: nothing secret in
+      // an old copy, and a received message writes them.
+      Self::AppliedChanges
+      | Self::Presence
+      | Self::AnnouncedPresence
+      | Self::Threads
+      | Self::Unread
+      | Self::ReadReceipts
+      | Self::MessageAcks
+      | Self::PendingActions
+      | Self::EntryTallies
+      | Self::ReadStates
+      | Self::CountHints
+      | Self::SearchQueue => FreedOn::Nothing,
+    }
+  }
 
   /// The table with this [`Self::name`], if this version knows it.
   pub fn from_name(name: &str) -> Option<Self> {

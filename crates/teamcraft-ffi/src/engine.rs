@@ -1375,9 +1375,13 @@ impl Engine {
 
   pub(crate) async fn stop(&mut self) -> Result<(), TeamCraftError> {
     self.stop_runner().await;
-    // The app goes to the background: clear what the debounce kept in the write-ahead log (#417).
-    if let Err(error) = self.store.purge_freed() {
-      tracing::warn!(%error, "could not clear the local database log");
+    // The app goes to the background: clear what the debounce kept in the write-ahead log (#417),
+    // if anything secret was freed since the last purge. A wake that only received messages freed
+    // nothing, and every push ends here: it skips the truncation's syncs and write-back (#2609).
+    match self.store.purge_freed_if_pending() {
+      Ok(true) => {},
+      Ok(false) => return Ok(()),
+      Err(error) => tracing::warn!(%error, "could not clear the local database log"),
     }
     // The purge runs on a thread of its own (#1684): give it the moment before the OS may suspend
     // the app. One that a read holds up finishes after the resume, or when the store opens again.

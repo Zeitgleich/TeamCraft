@@ -474,6 +474,22 @@ impl RecordBackend for SqliteRecords {
     }
   }
 
+  fn note_freed(&self) {
+    if let Some(purge) = &self.maybe_purge {
+      purge.note_freed();
+    }
+  }
+
+  /// A reading connection has no purge of its own and frees nothing: nothing pending.
+  fn purge_freed_if_pending(&self) -> Result<bool, StoreError> {
+    Ok(
+      self
+        .maybe_purge
+        .as_ref()
+        .is_some_and(|purge| purge.request_now_if_pending()),
+    )
+  }
+
   fn wait_for_purge(&self, max_wait: Duration) -> bool {
     self
       .maybe_purge
@@ -780,6 +796,43 @@ mod tests {
 
     assert!(store.wait_for_purge(PURGE_WAIT));
     assert_files_lack(&path, &needle);
+    drop(store);
+    std::fs::remove_dir_all(&directory).unwrap();
+  }
+
+  /// Issue #2609: what a received message writes leaves no purge pending for the app going to the
+  /// background; a deleted record or a replaced MLS state does, and its purge clears the old copy.
+  #[test]
+  fn only_freed_secrets_leave_a_purge_pending() {
+    let directory = scratch_dir();
+    let path = directory.join("store.db");
+    let store = open_purged(&path);
+    store.put(Table::MlsStorage, "state", &[7; 64 * 1024]).unwrap();
+    store.purge_freed_if_pending().unwrap();
+    assert!(store.wait_for_purge(PURGE_WAIT));
+    let needle = largest_record_part(&path);
+
+    store
+      .upsert_message(&message(id(7), 1, Some(100), None, 1))
+      .unwrap();
+    store
+      .put(Table::SyncState, crate::records::SYNC_KEY, b"100")
+      .unwrap();
+    store.put(Table::SearchQueue, "7/1", b"").unwrap();
+    assert!(
+      !store.purge_freed_if_pending().unwrap(),
+      "a received message frees nothing"
+    );
+
+    store.put(Table::MlsStorage, "state", &[9; 64 * 1024]).unwrap();
+    assert!(store.purge_freed_if_pending().unwrap());
+    assert!(store.wait_for_purge(PURGE_WAIT));
+    assert_files_lack(&path, &needle);
+    assert!(!store.purge_freed_if_pending().unwrap(), "purged");
+
+    store.delete(Table::Users, "nobody").unwrap();
+    assert!(store.purge_freed_if_pending().unwrap(), "a deletion");
+    assert!(store.wait_for_purge(PURGE_WAIT));
     drop(store);
     std::fs::remove_dir_all(&directory).unwrap();
   }
