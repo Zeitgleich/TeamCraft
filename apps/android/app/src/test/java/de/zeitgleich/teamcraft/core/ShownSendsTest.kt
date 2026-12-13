@@ -22,11 +22,11 @@ class ShownSendsTest {
     val tail = listOf(message("1"), message("2"))
     assertEquals(tail + shown.message, ShownSends.merged(tail, sends.all.value[HERE]))
 
-    sends.settle(HERE, tail, sends.read())
+    sends.settle(HERE, tail, extrasOf(tail), sends.read())
     assertEquals(listOf(shown), sends.all.value[HERE])
     // The core's row, under the same ID, replaces it in place.
     val fromCore = shown.message.copy(body = "from the core")
-    sends.settle(HERE, tail + fromCore, sends.read())
+    sends.settle(HERE, tail + fromCore, extrasOf(tail + fromCore), sends.read())
     assertNull(sends.all.value[HERE])
     assertEquals(tail + fromCore, ShownSends.merged(tail + fromCore, listOf(shown)))
   }
@@ -39,10 +39,30 @@ class ShownSendsTest {
     // A read that began before the core had it keeps the row: its list may lack the message.
     val before = sends.read()
     sends.confirm(HERE, shown.message.id)
-    sends.settle(HERE, emptyList(), before)
+    sends.settle(HERE, emptyList(), emptyMap(), before)
     assertEquals(listOf(shown), sends.all.value[HERE])
     // The server took it before the next read: the core lists it under the server's ID.
-    sends.settle(HERE, listOf(message("99")), sends.read())
+    val fromServer = listOf(message("99"))
+    sends.settle(HERE, fromServer, extrasOf(fromServer), sends.read())
+    assertNull(sends.all.value[HERE])
+  }
+
+  @Test
+  fun aListedRowStaysUntilTheCoreHasItsExtras() {
+    // The server took the message between the core's two reads: the tail lists the pending ID,
+    // the extras name the server's. The row's own quote and markers are drawn meanwhile.
+    val sends = ShownSends(now = { 1_000 })
+    val id = ShownSends.pendingId(CLIENT_ID)
+    val shown = row(id, extras = MessageExtras(message = id, priority = "urgent"))
+    sends.show(shown)
+    sends.confirm(HERE, id)
+    val tail = listOf(shown.message)
+    sends.settle(HERE, tail, emptyMap(), sends.read())
+    assertEquals(listOf(shown), sends.all.value[HERE])
+    assertEquals("urgent", ShownSends.withShown(emptyMap(), sends.all.value[HERE])[id]?.priority)
+    // The next read lists it under the server's ID, with its extras.
+    val fromServer = listOf(message("99"))
+    sends.settle(HERE, fromServer, extrasOf(fromServer), sends.read())
     assertNull(sends.all.value[HERE])
   }
 
@@ -61,7 +81,7 @@ class ShownSendsTest {
     val sends = ShownSends(now = { now })
     sends.show(row(ShownSends.pendingId(CLIENT_ID)))
     now += ShownSends.MAX_SHOWN_MS + 1
-    sends.settle(HERE, emptyList(), sends.read())
+    sends.settle(HERE, emptyList(), emptyMap(), sends.read())
     assertNull(sends.all.value[HERE])
   }
 
@@ -74,9 +94,10 @@ class ShownSendsTest {
     assertEquals(thread, reply.place)
     assertNull(sends.all.value[HERE])
     // A read of the conversation doesn't list thread replies: it leaves the thread's row alone.
-    sends.settle(HERE, emptyList(), sends.read())
+    sends.settle(HERE, emptyList(), emptyMap(), sends.read())
     assertEquals(listOf(reply), sends.all.value[thread])
-    sends.settle(thread, listOf(reply.message.copy(body = "from the core")), sends.read())
+    val fromCore = listOf(reply.message.copy(body = "from the core"))
+    sends.settle(thread, fromCore, extrasOf(fromCore), sends.read())
     assertNull(sends.all.value[thread])
   }
 
@@ -124,6 +145,8 @@ class ShownSendsTest {
 
   private fun message(id: String, maybeThread: String? = null) =
     Message(id = id, conversation = CONVERSATION, author = "7", sentAt = 1_000, body = "hello", maybeThread = maybeThread)
+
+  private fun extrasOf(tail: List<Message>) = tail.associate { it.id to MessageExtras(message = it.id) }
 
   private fun row(id: String, maybeThread: String? = null, extras: MessageExtras = MessageExtras(message = id)) =
     ShownSends.Row(message(id, maybeThread), extras)

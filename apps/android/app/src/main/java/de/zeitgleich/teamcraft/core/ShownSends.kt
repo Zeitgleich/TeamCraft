@@ -51,15 +51,24 @@ class ShownSends(private val now: () -> Long = System::currentTimeMillis) {
   fun read(): Long = reads.incrementAndGet()
 
   /**
-   * The core's [tail] of [place], read as [read] said: rows it lists, and rows the core had before
-   * the read began, are its own now. A row the core never listed goes after [MAX_SHOWN_MS].
+   * The core's [tail] of [place] and its [extras], read as [read] said: rows it lists with their
+   * extras, and rows the core had before the read began, are its own now. A row the tail lists
+   * without extras stays, so its quote and markers are drawn from it ([withShown]): the server may
+   * take the message between the two reads, and the core then names the extras by the server's ID.
+   * A row the core never listed goes after [MAX_SHOWN_MS].
    */
-  fun settle(place: Place, tail: List<Message>, read: Long) {
+  fun settle(place: Place, tail: List<Message>, extras: Map<String, MessageExtras>, read: Long) {
     val listed = tail.mapTo(HashSet()) { it.id }
     val oldest = now() - MAX_SHOWN_MS
     keep(place) { entry ->
+      val id = entry.row.message.id
+      val isOld = entry.row.message.sentAt < oldest
       val isRead = entry.maybeConfirmedAfter?.let { it < read } == true
-      entry.row.message.id !in listed && !isRead && entry.row.message.sentAt >= oldest
+      when {
+        isOld -> false
+        id in listed -> id !in extras
+        else -> !isRead
+      }
     }
   }
 

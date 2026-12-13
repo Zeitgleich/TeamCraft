@@ -413,7 +413,7 @@ fun ConversationScreen(
       if (maybeSnapshot != null) maybeStandIn = null
       messages = tail
       // The core's rows replace the ones the composer showed ahead of it.
-      if (maybeTail != null) viewModel.shownSends.settle(ShownSends.Place(conversationId), tail, shownRead)
+      if (maybeTail != null) viewModel.shownSends.settle(ShownSends.Place(conversationId), tail, maybeExtras ?: extras, shownRead)
       Perf.end(PerfMeasure.CHANNEL_SWITCH, conversationId)
       if (Perf.isRunning(PerfMeasure.MESSAGE_SEND, conversationId) && tail.none { it.isPending }) {
         Perf.end(PerfMeasure.MESSAGE_SEND, conversationId)
@@ -673,7 +673,7 @@ fun ThreadScreen(
       messages = read
       extras = maybeExtras ?: extras
       // The core's rows replace the ones the composer showed ahead of it.
-      if (maybeRead != null) viewModel.shownSends.settle(ShownSends.Place(conversationId, threadId), read, shownRead)
+      if (maybeRead != null) viewModel.shownSends.settle(ShownSends.Place(conversationId, threadId), read, extras, shownRead)
       snapshot = maybeSnapshot ?: snapshot
       val maybeFollowed = viewModel.readChat { query(ChatQueries.isThreadFollowed(conversationId, threadId)).value }
       isFollowed = maybeFollowed ?: isFollowed
