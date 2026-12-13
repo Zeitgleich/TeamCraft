@@ -595,6 +595,37 @@ mod tests {
     assert_eq!(mapping.external.port(), 41_000);
   }
 
+  /// A refusal without the request's nonce (a host on the link posing as the gateway) is skipped;
+  /// the router's own answer after it still maps.
+  #[tokio::test]
+  async fn a_spoofed_pcp_refusal_does_not_end_the_attempt() {
+    let mut spoofed = [0u8; 60];
+    spoofed[0] = 2;
+    spoofed[1] = 0x81;
+    spoofed[3] = 2;
+    spoofed[24..36].copy_from_slice(&[0xee; 12]);
+    spoofed[36] = 17;
+    spoofed[40..42].copy_from_slice(&INTERNAL_PORT.to_be_bytes());
+    let router = FakeRouter::start(|request| {
+      (request.len() == 60 && request[0] == 2).then(|| {
+        let mut answer = [0u8; 60];
+        answer[0] = 2;
+        answer[1] = 0x81;
+        answer[4..8].copy_from_slice(&1200u32.to_be_bytes());
+        answer[24..36].copy_from_slice(&request[24..36]);
+        answer[36] = 17;
+        answer[40..42].copy_from_slice(&request[40..42]);
+        answer[42..44].copy_from_slice(&41_000u16.to_be_bytes());
+        answer[44..60].copy_from_slice(&PUBLIC.to_ipv6_mapped().octets());
+        answer.to_vec()
+      })
+    })
+    .with_noise(vec![spoofed.to_vec()])
+    .await;
+    let mapping = map_pcp(router.network(), INTERNAL_PORT, [5; 12]).await.unwrap();
+    assert_eq!(mapping.external, public(41_000));
+  }
+
   /// A router that refuses says so at once.
   #[tokio::test]
   async fn a_refusal_ends_the_attempt() {

@@ -8332,10 +8332,12 @@ is a global one of the request's family (a public IPv4 address; for a pinhole a 
 address, never link-local, unique local, IPv4-mapped or multicast); UPnP's descriptions and SOAP answers are bounded
 in size and their URLs must point at the router that answered. The worst a hostile router does is
 offer a wrong address as the mapped candidate, which the other device dials like any other (above);
-it learns nothing it doesn't already see as the router. A pinhole opens the router's firewall only
-for the direct path socket's port, which accepts nothing but a QUIC handshake with the pinned
-certificate of the other device's offer, and only while the call runs (20 minutes after a crash at
-most).
+it learns nothing it doesn't already see as the router. A pinhole opens the router's firewall for
+the direct path socket's port only, but to any remote address: whoever learns the address and port
+can reach the socket. What protects it is the socket itself, which accepts nothing but a QUIC
+handshake with the pinned certificate of the other device's offer. It stays open while the call
+runs and, after a crash, for the lifetime the router grants (20 minutes requested, accepted up to
+24 hours).
 
 **The reflection.** The reflexive candidate comes from the SFU: the direct path socket opens a
 short WebTransport connection to the session's SFU, names the session's audio-socket secret

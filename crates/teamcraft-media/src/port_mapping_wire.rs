@@ -154,14 +154,17 @@ pub fn read_pcp_map(
   if answer[1] != PCP_ANSWER_BIT | PCP_OP_MAP {
     return Err(MappingAnswerError::Opcode(answer[1]));
   }
-  let result = answer[3];
-  if result != 0 {
-    return Err(MappingAnswerError::Refused(u16::from(result)));
-  }
+  // The nonce before the result: an error answer carries the request's MAP fields too (RFC 6887
+  // §11.1), so only the router that read the request can refuse it. A refusal from anybody else on
+  // the link would otherwise end the attempt and start the backoff.
   let is_ours =
     answer[24..36] == nonce[..] && answer[36] == UDP_PROTOCOL && be_u16(&answer[40..42]) == internal_port;
   if !is_ours {
     return Err(MappingAnswerError::OtherMapping);
+  }
+  let result = answer[3];
+  if result != 0 {
+    return Err(MappingAnswerError::Refused(u16::from(result)));
   }
   let lifetime = Duration::from_secs(u64::from(be_u32(&answer[4..8])));
   let external_port = be_u16(&answer[42..44]);
@@ -675,6 +678,26 @@ mod tests {
       )
       .unwrap();
       assert_eq!(clamped.lifetime, MAX_LIFETIME);
+    }
+
+    #[test]
+    fn a_refusal_without_the_nonce_is_not_the_routers() {
+      // A host on the link that spoofs the gateway can't end the attempt with a refusal: without
+      // the request's nonce it is somebody else's answer, skipped.
+      for client in [CLIENT, CLIENT_V6] {
+        assert_eq!(
+          read_pcp_map(&answer(2, &[1; 12], PORT, 0, PUBLIC, 0), client, PORT, &NONCE),
+          Err(MappingAnswerError::OtherMapping)
+        );
+        assert_eq!(
+          read_pcp_map(&answer(2, &NONCE, PORT + 1, 0, PUBLIC, 0), client, PORT, &NONCE),
+          Err(MappingAnswerError::OtherMapping)
+        );
+        assert_eq!(
+          read_pcp_map(&answer(2, &NONCE, PORT, 0, PUBLIC, 0), client, PORT, &NONCE),
+          Err(MappingAnswerError::Refused(2))
+        );
+      }
     }
 
     #[test]
