@@ -44,6 +44,14 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     Ok(step)
   }
 
+  /// How the local search index is kept up to date ([`ClientSettings::search_index`]): what a host
+  /// starts the index's thread with ([`crate::search_index_thread::SearchIndexThread::start`]).
+  ///
+  /// [`ClientSettings::search_index`]: crate::ClientSettings::search_index
+  pub fn search_index_settings(&self) -> &crate::search_index::SearchIndexSettings {
+    &self.settings().search_index
+  }
+
   /// Runs the search index's steps on `thread` from now on (issue #2534): a step took a second on a
   /// phone, which the client's own thread (the sync loop, every engine job) waited for.
   pub fn run_search_index_on(&mut self, thread: crate::search_index_thread::SearchIndexThread) {

@@ -36,6 +36,10 @@ struct GroupLog {
   depth: u32,
   open_bytes: usize,
   largest_bytes: usize,
+  /// The open group put or deleted something.
+  has_open_changes: bool,
+  /// Groups that put or deleted something: a store on disk commits each.
+  changed_groups: usize,
 }
 
 impl MemoryStore {
@@ -50,10 +54,19 @@ impl MemoryStore {
     self.group_log().largest_bytes
   }
 
+  /// Groups of writes that put or deleted something since the last [`Self::reset_group_log`].
+  // Used by the search index's tests, which are native only.
+  #[cfg(all(test, not(target_arch = "wasm32")))]
+  pub(crate) fn changed_groups(&self) -> usize {
+    self.group_log().changed_groups
+  }
+
   // Used by the search index's tests, which are native only.
   #[cfg(all(test, not(target_arch = "wasm32")))]
   pub(crate) fn reset_group_log(&self) {
-    self.group_log().largest_bytes = 0;
+    let mut log = self.group_log();
+    log.largest_bytes = 0;
+    log.changed_groups = 0;
   }
 
   #[cfg(test)]
@@ -92,8 +105,10 @@ impl GroupLog {
   fn wrote(&mut self, bytes: usize) {
     if self.depth > 0 {
       self.open_bytes += bytes;
+      self.has_open_changes = true;
     } else {
       self.largest_bytes = self.largest_bytes.max(bytes);
+      self.changed_groups += 1;
     }
   }
 
@@ -102,6 +117,9 @@ impl GroupLog {
     if self.depth == 0 {
       self.largest_bytes = self.largest_bytes.max(self.open_bytes);
       self.open_bytes = 0;
+      if std::mem::take(&mut self.has_open_changes) {
+        self.changed_groups += 1;
+      }
     }
   }
 }
@@ -139,6 +157,8 @@ impl LocalStore for MemoryStore {
   }
 
   fn delete(&self, table: Table, key: &str) -> Result<(), StoreError> {
+    #[cfg(test)]
+    self.group_log().wrote(0);
     if let Some(mut old) = self.lock().tables.remove(&(table, key.to_string())) {
       old.zeroize();
     }

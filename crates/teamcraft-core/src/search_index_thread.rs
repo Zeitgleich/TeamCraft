@@ -10,18 +10,15 @@
 //! come in between; the indexing itself holds no group at all.
 //!
 //! The thread keeps its copy of the index in memory between the paced steps (reading it back
-//! decrypts every file of the index), and gives it back once it had nothing to do for
-//! [`IDLE_RELEASE`]. It ends once the handle is dropped, after the step it is in.
+//! decrypts every file of the index), and gives it back once it had nothing to do for a little
+//! longer than the pace ([`SearchIndexSettings::keep_loaded`]). It ends once the handle is dropped,
+//! after the step it is in.
 
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
 use std::time::Duration;
 
-use crate::search_index::SearchIndexer;
+use crate::search_index::{SearchIndexSettings, SearchIndexer};
 use crate::store::LocalStore;
-
-/// How long the thread keeps its copy of the index without work: longer than the upkeep's pace of a
-/// minute, so a channel that keeps getting messages doesn't read it back every time.
-const IDLE_RELEASE: Duration = Duration::from_secs(300);
 
 /// The handle on the indexing thread; dropping it ends the thread.
 #[derive(Debug)]
@@ -31,15 +28,15 @@ pub struct SearchIndexThread {
 }
 
 impl SearchIndexThread {
-  /// Starts the thread over `store`, indexing at most `budget` messages per step. `keep` is held
-  /// for as long as the thread runs and dropped when it ends, after the store (a host's note that a
-  /// thread still has the store open).
-  pub fn start<S, K>(store: S, budget: usize, keep: K) -> std::io::Result<Self>
+  /// Starts the thread over `store`, indexing and merging as `settings` say. `keep` is held for as
+  /// long as the thread runs and dropped when it ends, after the store (a host's note that a thread
+  /// still has the store open).
+  pub fn start<S, K>(store: S, settings: SearchIndexSettings, keep: K) -> std::io::Result<Self>
   where
     S: LocalStore + Send + 'static,
     K: Send + 'static,
   {
-    Self::start_with(store, budget, keep, |_| {})
+    Self::start_with(store, settings, keep, |_| {})
   }
 
   /// Asks the thread to index what waits. Never waits.
@@ -53,7 +50,7 @@ impl SearchIndexThread {
 
   fn start_with<S, K>(
     store: S,
-    budget: usize,
+    settings: SearchIndexSettings,
     keep: K,
     #[cfg_attr(not(test), allow(unused_variables))] observe: impl Fn(Observed) + Send + 'static,
   ) -> std::io::Result<Self>
@@ -71,7 +68,7 @@ impl SearchIndexThread {
         // and a process exiting then crashed in SQLCipher's torn-down state (#2640).
         let _keep = keep;
         let store = store;
-        run(&store, &woken, budget, &observe);
+        run(&store, &woken, &settings, &observe);
       })?;
     Ok(Self { wake })
   }
@@ -85,11 +82,17 @@ enum Observed {
 }
 
 /// The thread: waits for a wake, then steps until the queue is done or the handle went.
-fn run(store: &impl LocalStore, woken: &Receiver<()>, budget: usize, observe: &dyn Fn(Observed)) {
-  let mut indexer = SearchIndexer::new();
+fn run(
+  store: &impl LocalStore,
+  woken: &Receiver<()>,
+  settings: &SearchIndexSettings,
+  observe: &dyn Fn(Observed),
+) {
+  let mut indexer = SearchIndexer::with_settings(settings);
+  let keep_loaded: Duration = settings.keep_loaded();
   loop {
     let wake = if indexer.is_loaded() {
-      match woken.recv_timeout(IDLE_RELEASE) {
+      match woken.recv_timeout(keep_loaded) {
         Ok(()) => Ok(()),
         Err(RecvTimeoutError::Timeout) => {
           indexer.release();
@@ -105,7 +108,7 @@ fn run(store: &impl LocalStore, woken: &Receiver<()>, budget: usize, observe: &d
     }
     loop {
       observe(Observed::Stepping);
-      match indexer.step(store, budget) {
+      match indexer.step(store, settings.step_messages) {
         Ok(step) if step.is_done => break,
         Ok(_) => {},
         Err(error) => {
@@ -141,7 +144,7 @@ mod tests {
     queue_messages(&store, 50);
     let (events, seen) = mpsc::channel();
     let gate = Gate::closed();
-    let thread = SearchIndexThread::start_with(store.clone(), 10, (), {
+    let thread = SearchIndexThread::start_with(store.clone(), steps_of(10), (), {
       let gate = gate.clone();
       observed_by(events, move || gate.wait())
     })
@@ -165,7 +168,8 @@ mod tests {
     let store = TrackedStore::new(Arc::new(MemoryStore::new()));
     queue_messages(&store, 95);
     let (events, seen) = mpsc::channel();
-    let thread = SearchIndexThread::start_with(store.clone(), 10, (), observed_by(events, || {})).unwrap();
+    let thread =
+      SearchIndexThread::start_with(store.clone(), steps_of(10), (), observed_by(events, || {})).unwrap();
     thread.request();
     let steps = wait_until_done(&seen);
     assert!(steps >= 10, "{steps} steps for 95 messages of 10 a step");
@@ -182,7 +186,7 @@ mod tests {
   fn the_thread_ends_with_its_handle_and_lets_go_of_what_it_keeps() {
     let store = TrackedStore::new(Arc::new(MemoryStore::new()));
     let (kept, released) = mpsc::channel::<()>();
-    let thread = SearchIndexThread::start(store, 10, kept).unwrap();
+    let thread = SearchIndexThread::start(store, steps_of(10), kept).unwrap();
     drop(thread);
     // The sender it kept goes with the thread.
     assert!(released.recv().is_err());
@@ -197,12 +201,20 @@ mod tests {
     let (closed, was_closed) = mpsc::channel();
     let thread = SearchIndexThread::start(
       TrackedStore::new(memory),
-      10,
+      steps_of(10),
       StoreClosedCheck { maybe_store, closed },
     )
     .unwrap();
     drop(thread);
     assert_eq!(was_closed.recv(), Ok(true), "the store was still open");
+  }
+
+  /// Settings with steps of `messages`.
+  fn steps_of(messages: usize) -> SearchIndexSettings {
+    SearchIndexSettings {
+      step_messages: messages,
+      ..SearchIndexSettings::default()
+    }
   }
 
   /// Queues `count` messages of one conversation, as their writes do.

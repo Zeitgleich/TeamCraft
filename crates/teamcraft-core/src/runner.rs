@@ -115,6 +115,9 @@ pub enum RunnerCommand {
   /// The device became active or idle (the app came to the foreground or went to the background,
   /// or the user touched it): told to the server now if connected, and on every new connection.
   SetActivity(DeviceActivity),
+  /// The local search index takes a step now rather than at its pace (issue #2608): the app went to
+  /// the background or a search started ([`Upkeep::index_search_now`]).
+  IndexSearch,
   /// Answers once the outbox, the uploads and the queued actions are empty ([`PendingWork`]): a
   /// mobile app keeps its background time until then (issue #158). Whoever asks bounds the wait;
   /// a dropped receiver costs nothing.
@@ -399,6 +402,11 @@ impl<A: ServerApi + 'static, S: LocalStore + 'static> SyncRunner<A, S> {
         self.client.set_device_activity(activity);
         self.report_activity().await;
         // Nothing to flush: the activity changes no stored state.
+        return;
+      },
+      RunnerCommand::IndexSearch => {
+        self.upkeep.index_search_now(&mut self.client);
+        // Nothing to flush: the index changes nothing shown.
         return;
       },
       #[cfg(feature = "ui")]

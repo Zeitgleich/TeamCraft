@@ -42,13 +42,6 @@ const SCHEDULED_READ_PACE_MS: i64 = 5_000;
 #[cfg(feature = "ui")]
 const SCHEDULED_SEAL_BACKOFF_MAX_MS: i64 = 600_000;
 
-/// How often at most the local search index takes in what was written since (issue #2530): each
-/// step commits and saves the index on the client's thread, about a second on a phone, and a
-/// channel an integration posts to every second paid it on every tick. Searches read what waits
-/// anyway, so a minute of messages waiting changes no answer. A backlog goes on every tick.
-#[cfg(not(target_arch = "wasm32"))]
-const SEARCH_INDEX_PACE_MS: i64 = 60_000;
-
 /// The longest a failed round of the calendars, the call history or the scheduled messages waits
 /// for the next, doubling up to it from the interval (issue #2661).
 const FAILED_ROUND_MAX: Duration = Duration::from_secs(15 * 60);
@@ -60,6 +53,16 @@ struct CalendarKey {
   maybe_connection: Option<u64>,
   meetings_mark: u64,
   has_queued_updates: bool,
+}
+
+/// When the local search index takes its next step (issue #2608): at most every
+/// `SearchIndexSettings::pace`, at once while a backlog waits. Each step commits a segment and
+/// saves it, which at a step a minute wrote more than a busy channel's messages; searches read what
+/// waits anyway.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug)]
+struct SearchIndexPace {
+  next_ms: i64,
 }
 
 /// What runs on every tick, with the state of the work that runs less often.
@@ -109,9 +112,9 @@ pub struct Upkeep {
   /// browser's store keeps no flags.
   #[cfg(all(feature = "ui", not(target_arch = "wasm32")))]
   row_flags: crate::row_flags::RowFlagsJob,
-  /// When the local search index is brought up to date next ([`SEARCH_INDEX_PACE_MS`]).
+  /// When the local search index takes its next step ([`SearchIndexPace`]).
   #[cfg(not(target_arch = "wasm32"))]
-  next_search_index_ms: i64,
+  search_index_pace: SearchIndexPace,
   /// The gateway connection the calendars were read for (docs/calendar.md §11).
   #[cfg(feature = "ui")]
   maybe_calendar_connection: Option<u64>,
@@ -177,7 +180,7 @@ impl Upkeep {
       #[cfg(all(feature = "ui", not(target_arch = "wasm32")))]
       row_flags: crate::row_flags::RowFlagsJob::default(),
       #[cfg(not(target_arch = "wasm32"))]
-      next_search_index_ms: i64::MIN,
+      search_index_pace: SearchIndexPace::default(),
       #[cfg(feature = "ui")]
       maybe_calendar_connection: None,
       #[cfg(feature = "ui")]
@@ -276,6 +279,17 @@ impl Upkeep {
     self.is_workspace_signing_due
   }
 
+  /// Brings the local search index up to date now rather than at its next paced step (issue
+  /// #2608): the app went to the background (what waits is indexed in the time it has left) or a
+  /// search started (it read what waits itself; the next one needn't). With the index on a thread
+  /// of its own this only wakes it. Nothing in the browser, which keeps no index.
+  pub fn index_search_now<A: ServerApi, S: LocalStore>(&mut self, client: &mut Client<A, S>) {
+    #[cfg(not(target_arch = "wasm32"))]
+    self.step_search_index(client, client.now_ms());
+    #[cfg(target_arch = "wasm32")]
+    let _ = client;
+  }
+
   /// The body of [`Self::tick`] and [`Self::tick_shared`].
   async fn tick_with<A: ServerApi, S: LocalStore, R: MemberRounds>(
     &mut self,
@@ -333,22 +347,14 @@ impl Upkeep {
       Err(error) => tracing::debug!(%error, "imported history not read further yet"),
     }
     // The local search index (issue #154): one bounded batch of what was written since, at most
-    // every [`SEARCH_INDEX_PACE_MS`] unless a backlog waits. Searches find what waits anyway, so
-    // nothing shown changes.
+    // every `SearchIndexSettings::pace` unless a backlog waits (issue #2608). Searches find what
+    // waits anyway, so nothing shown changes.
     #[cfg(not(target_arch = "wasm32"))]
-    if now >= self.next_search_index_ms {
-      let is_backlog = match client.index_search_step(crate::search_index::DEFAULT_STEP_MESSAGES) {
-        Ok(step) => !step.is_done,
-        Err(error) => {
-          tracing::warn!(%error, "the local search index was not brought up to date");
-          false
-        },
-      };
-      self.next_search_index_ms = if is_backlog {
-        now
-      } else {
-        now.saturating_add(SEARCH_INDEX_PACE_MS)
-      };
+    if self
+      .search_index_pace
+      .is_due(now, client.search_index_settings().pace)
+    {
+      self.step_search_index(client, now);
     }
     // The unread counts' row flags (docs/unread-model.md §4.7): one slice of at most 40 ms; the
     // host runs more while a backlog waits.
@@ -372,6 +378,20 @@ impl Upkeep {
   /// Keeps the calls in the timeline (docs/notifications.md, "Calls in the timeline"): the call history is
   /// read once per gateway connection (gateway call events bring starts and ends in between) and
   /// after a call ended, for when it ended. After a failed read not before the interval.
+  /// One step of the local search index, and when the next is due.
+  #[cfg(not(target_arch = "wasm32"))]
+  fn step_search_index<A: ServerApi, S: LocalStore>(&mut self, client: &mut Client<A, S>, now: i64) {
+    let settings = client.search_index_settings().clone();
+    let is_backlog = match client.index_search_step(settings.step_messages) {
+      Ok(step) => !step.is_done,
+      Err(error) => {
+        tracing::warn!(%error, "the local search index was not brought up to date");
+        false
+      },
+    };
+    self.search_index_pace.stepped(now, settings.pace, is_backlog);
+  }
+
   async fn tend_call_lines<A: ServerApi, S: LocalStore>(
     &mut self,
     client: &mut Client<A, S>,
@@ -917,10 +937,115 @@ async fn deliver_bug_reports<A: ServerApi, S: LocalStore>(client: &mut Client<A,
   }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+impl SearchIndexPace {
+  /// Whether a step is due at `now`: its time came, or this device's clock went back since the
+  /// last step (the next would wait for the clock to catch up).
+  fn is_due(&self, now: i64, pace: Duration) -> bool {
+    now >= self.next_ms || self.next_ms.saturating_sub(now) > millis(pace)
+  }
+
+  /// A step ran at `now`: the next is due after `pace`, or at once while a backlog waits.
+  fn stepped(&mut self, now: i64, pace: Duration, is_backlog: bool) {
+    self.next_ms = if is_backlog {
+      now
+    } else {
+      now.saturating_add(millis(pace))
+    };
+  }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Default for SearchIndexPace {
+  /// The first tick steps: an update or a restart may have left a queue.
+  fn default() -> Self {
+    Self { next_ms: i64::MIN }
+  }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn millis(duration: Duration) -> i64 {
+  i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
+}
+
 /// How long the next round waits after `failures` earlier failures in a row: the interval, doubling.
 #[cfg(feature = "ui")]
 fn seal_backoff_ms(interval_ms: i64, failures: u32) -> i64 {
   interval_ms
     .saturating_mul(1_i64.checked_shl(failures.min(16)).unwrap_or(i64::MAX))
     .min(SCHEDULED_SEAL_BACKOFF_MAX_MS.max(interval_ms))
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+  use super::*;
+
+  const PACE: Duration = Duration::from_secs(600);
+  const PACE_MS: i64 = 600_000;
+  const START_MS: i64 = 1_700_000_000_000;
+
+  mod search_index_pace {
+    use super::*;
+
+    /// Issue #2608: after a step, the next waits for the pace however often the upkeep ticks.
+    #[test]
+    fn a_step_waits_for_the_pace() {
+      let mut pace = SearchIndexPace::default();
+      assert!(pace.is_due(START_MS, PACE), "the first tick steps");
+      pace.stepped(START_MS, PACE, false);
+      // The upkeep ticks every minute: no step until the pace is over.
+      for minute in 1..10 {
+        assert!(!pace.is_due(START_MS + minute * 60_000, PACE), "minute {minute}");
+      }
+      assert!(pace.is_due(START_MS + PACE_MS, PACE));
+    }
+
+    /// A backlog goes on at once, tick after tick.
+    #[test]
+    fn a_backlog_goes_on_at_once() {
+      let mut pace = SearchIndexPace::default();
+      pace.stepped(START_MS, PACE, true);
+      assert!(pace.is_due(START_MS, PACE));
+      assert!(pace.is_due(START_MS + 1, PACE));
+    }
+
+    /// A step run out of turn (the app went to the background, a search started) starts the pace
+    /// over from there.
+    #[test]
+    fn a_step_out_of_turn_starts_the_pace_over() {
+      let mut pace = SearchIndexPace::default();
+      pace.stepped(START_MS, PACE, false);
+      let now = START_MS + 4 * 60_000;
+      pace.stepped(now, PACE, false);
+      assert!(!pace.is_due(START_MS + PACE_MS, PACE));
+      assert!(pace.is_due(now + PACE_MS, PACE));
+    }
+
+    /// The device's clock going back doesn't hold the index up until the clock catches up: one
+    /// step, then the pace from the new time.
+    #[test]
+    fn a_clock_that_goes_back_does_not_hold_the_steps_up() {
+      let mut pace = SearchIndexPace::default();
+      pace.stepped(START_MS, PACE, false);
+      let back_by_a_day = START_MS - 24 * 60 * 60 * 1_000;
+      assert!(pace.is_due(back_by_a_day, PACE));
+      pace.stepped(back_by_a_day, PACE, false);
+      assert!(!pace.is_due(back_by_a_day + 60_000, PACE));
+      assert!(pace.is_due(back_by_a_day + PACE_MS, PACE));
+    }
+
+    /// Another pace from the settings applies from the next step.
+    #[test]
+    fn the_pace_is_a_setting() {
+      let short = Duration::from_secs(60);
+      let mut pace = SearchIndexPace::default();
+      pace.stepped(START_MS, short, false);
+      assert!(pace.is_due(START_MS + 60_000, short));
+      assert_eq!(
+        crate::search_index::SearchIndexSettings::default().pace,
+        PACE,
+        "ten minutes by default"
+      );
+    }
+  }
 }

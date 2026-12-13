@@ -35,7 +35,6 @@ use teamcraft_core::push_preview::{PreviewGap, PushPreview, push_preview};
 use teamcraft_core::push_probe::{PROBE_OVERLAY_BYTES, probe_push};
 use teamcraft_core::records;
 use teamcraft_core::runner::{ClientJob, RunnerCommand, RunnerHandle, RunnerSettings, SyncRunner};
-use teamcraft_core::search_index::DEFAULT_STEP_MESSAGES;
 use teamcraft_core::search_index_thread::SearchIndexThread;
 use teamcraft_core::store::{
   DEFAULT_MESSAGE_CACHE_BYTES, LaneStore, LocalStore as _, OverlayStore, TrackedStore,
@@ -1306,6 +1305,26 @@ impl Engine {
     }
   }
 
+  /// Brings the local search index up to date now (issue #2608): the app went to the background or
+  /// a search started. The upkeep otherwise runs a step at most every
+  /// [`SearchIndexSettings::pace`](teamcraft_core::search_index::SearchIndexSettings::pace). Only
+  /// wakes the index's thread; never waits for its step.
+  pub(crate) fn index_search_now(&mut self) {
+    match &mut self.client {
+      // Refused only by a loop that ended abnormally; the next paced step catches up.
+      ClientSlot::Running { handle, .. } => {
+        handle.send(RunnerCommand::IndexSearch);
+      },
+      ClientSlot::Idle(client) => {
+        let budget = client.search_index_settings().step_messages;
+        if let Err(error) = client.index_search_step(budget) {
+          tracing::warn!(%error, "the local search index was not brought up to date");
+        }
+      },
+      ClientSlot::Missing => {},
+    }
+  }
+
   /// The app starts syncing (foreground); a loop a background drain started goes on as the app's.
   pub(crate) async fn start_syncing(&mut self) -> Result<(), TeamCraftError> {
     self.is_syncing_for_app = true;
@@ -1893,7 +1912,8 @@ impl Engine {
       return;
     }
     let store = self.lanes.open(READ_LANE_LIMITS, LaneWrites::Allowed);
-    match SearchIndexThread::start(store, DEFAULT_STEP_MESSAGES, self.store_hold.clone()) {
+    let settings = client.search_index_settings().clone();
+    match SearchIndexThread::start(store, settings, self.store_hold.clone()) {
       Ok(thread) => client.run_search_index_on(thread),
       // Indexed on this thread then, as before.
       Err(error) => tracing::warn!(%error, "could not start the search index thread"),

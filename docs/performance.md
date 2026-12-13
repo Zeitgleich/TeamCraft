@@ -3251,7 +3251,8 @@ changed:
 - Android shows a plain text message in the list in the frame of the tap (`ShownSends`), as desktop
   and web do (#778); the core's row replaces it under the same pending ID.
 - The local search index takes in what was written at most once a minute, every tick only while a
-  backlog waits (`SEARCH_INDEX_PACE_MS`): each step commits and saves the index on the engine thread.
+  backlog waits: each step commits and saves the index on the engine thread. (Since issue #2608 at
+  most every 10 minutes, `SearchIndexSettings::pace`; see "What the index writes".)
 - The log purge writes the log back with a passive checkpoint before truncating it, so the
   truncation holds SQLite's write lock for what came since, not for 30 s of a busy channel.
 - New lifecycle lines say where a write waited: `write group waited for the database` (SQLite's
@@ -3362,6 +3363,49 @@ TEAMCRAFT_SEARCH_DIR=$TMPDIR TEAMCRAFT_SEARCH_MESSAGES=100000 cargo test --relea
   sliced build of issue #1127.
 - **Still open** (#154): full-history search on a new device (segments are fetched on mobile, but
   no app publishes them), search off the UI thread on the desktop, a measured 500,000-message run.
+
+#### What the index writes (issue #2608)
+
+A step every minute wrote more than a busy channel's messages: each step commits a tantivy segment
+and saved it in about a dozen groups of writes (on the sealed store every group rewrites the catalog
+of the index's records), and segments merged every eight steps. Now the upkeep runs a step at most
+every 10 minutes in the foreground (`SearchIndexSettings::pace`), and at once when the app goes to
+the background or a search starts; a step's usual save is one group of writes (new files up to
+1 MiB; bigger saves still go in groups of at most 1 MiB, #1967); segments merge once 12 of them wait
+(`merge_after_segments`, tantivy's default is 8). Searches read what waits in the queue, so results
+don't change. No platform tells the core whether the device is charging, so merges wait for a
+backlog only.
+
+Measured with `tests/suite/search_index_bench.rs` (ignored; `/proc/self/io` around each step) on the
+large workspace (300 conversations, 100,000 messages, the index built first), desktop Linux, NVMe,
+December 2026, dev profile with optimised dependencies (bytes don't depend on the profile). A busy
+hour is 360 messages (one every 10 s) in the longest conversation; only the index's steps and a
+purge after the hour count, not the messages' own writes. "Before" is `main` 8c6205e57 with the
+same bench.
+
+```sh
+TMPDIR=/some/disk cargo test -p teamcraft-core --features sqlcipher,sealed-sqlite,ui --test suite -- \
+  --ignored --nocapture --test-threads 1 search_index_bench
+```
+
+| Written (`write_bytes`)                       | Sealed before | Sealed after | SQLCipher before | SQLCipher after |
+|-----------------------------------------------|---------------|--------------|------------------|-----------------|
+| One step for 1 new message                    | 1,886 KiB     | 245 KiB      | 634 KiB          | 61 KiB          |
+| Busy hour at the old pace (60 steps) + purge  | 37.2 MiB      | –            | 9.1 MiB          | –               |
+| Busy hour at the new pace (6 steps) + purge   | –             | **3.5 MiB**  | –                | **0.5 MiB**     |
+| Busy hour, old save at the new pace + purge   | 5.4 MiB       | –            | 1.4 MiB          | –               |
+| First index of the whole workspace (13 steps) | 26.0 MiB      | 26.7 MiB     | 10.5 MiB         | 11.7 MiB        |
+
+- **The save:** one group instead of a dozen takes a single-message step from 1.9 MiB to 245 KiB on
+  the sealed store, 634 to 61 KiB on SQLCipher.
+- **The pace:** a tenth of the steps, each with ten times the messages; a step's segment grows far
+  less than tenfold.
+- **Merges:** both hours run one after the other on the same store, so when a merge falls depends
+  on the hour before; the old-pace hour with the new code (25 MB sealed, 11 MB SQLCipher, not the
+  default) merged more, the merges' share is that noisy.
+- **Not measured on a phone** this time. The issue's numbers (470 KiB sealed, 112 KiB SQLCipher per
+  one-message step, 2026-12-05) came from the storage spike's bench on a smaller index; this bench's
+  big index writes more per step before the change, and the ratios are what carries over.
 
 ### Live captions on the desktop (issue #215)
 

@@ -484,6 +484,9 @@ impl TeamCraft {
           .is_foreground
           .store(false, std::sync::atomic::Ordering::Relaxed);
         self.link.cancel();
+        // The foreground paces the search index's steps (issue #2608); what waits is indexed now,
+        // in the background time the app has left.
+        self.index_search_now();
       },
       AppActivity::Interaction => {},
     }
@@ -1137,7 +1140,20 @@ impl TeamCraft {
   /// Full-text search over decrypted messages (`from:`, `in:` and the other filters work), as JSON
   /// (`NamedSearchResults`): the hits as desktop and web read them, with their authors (#1876).
   pub async fn search(&self, query: String) -> Result<String, TeamCraftError> {
-    self.read(move |reads| reads.search_json(&query)).await
+    let found = self.read(move |reads| reads.search_json(&query)).await;
+    // The search read what waits for the index itself; the next one needn't (issue #2608).
+    self.index_search_now();
+    found
+  }
+
+  /// Wakes the local search index's step now rather than at its next paced turn (issue #2608).
+  /// Never waits: a job for the engine, which only wakes the index's thread.
+  fn index_search_now(&self) {
+    let job: Job = Box::new(|engine| Box::pin(async move { engine.index_search_now() }));
+    // No engine while the store is unreadable, and a closing handle refuses: nothing to index.
+    if let Ok(jobs) = self.engine_jobs() {
+      let _ = jobs.send(job);
+    }
   }
 
   /// Registers the device's push channel (e2ee.md §7): with a fresh push key the first time, under
