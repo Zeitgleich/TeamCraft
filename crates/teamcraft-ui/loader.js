@@ -64,9 +64,14 @@ const CARD_BRAND = '.auth-brand';
 // the mark lands.
 const BRAND_TILE = '.auth-tile-brand';
 const BRAND_TILE_MS = 420;
-// Opening the app starts the newest release (#2707, sw.js `freshCheck`): the service worker answers
-// within this long whether one is there (it gives release.json 3 s), else the cached release starts.
+// Opening the app starts the newest release (#2707, sw.js `freshCheck`): the service worker says it
+// checks within this long (it may have to start first), else the cached release starts ...
 const FRESH_ANSWER_MS = 4000;
+// ... and then whether a newer one is there. It gives release.json 3 s itself
+// (FRESH_CHECK_TIMEOUT_MS); this only covers a worker that stops meanwhile. Two separate waits
+// (#2748): one that also covered the worker's start and its own 3 s ran out under load while the
+// worker was still within its time.
+const FRESH_DECISION_MS = 6000;
 // A newer release installs (downloads, checks the signature and every hash) for at most this long.
 const FRESH_INSTALL_MS = 95000;
 // It took over and the page reloads; if it doesn't take over in this time, the cached release starts.
@@ -146,20 +151,28 @@ async function startNewestRelease(root) {
   if (switchedAt && Date.now() - switchedAt < FRESH_SWITCH_GAP_MS) return;
   const answers = freshAnswers(controller);
   let state = await answers.next(FRESH_ANSWER_MS);
+  if (state === 'checking') state = await answers.next(FRESH_DECISION_MS);
   if (state === 'updating') {
     if (root) showStatusText(root, 'loader-updating');
     state = await answers.next(FRESH_INSTALL_MS);
   }
   if (state !== 'ready') {
     if (state === 'failed') console.warn('the newer release did not install; starting the cached one');
+    if (state === null) {
+      // The worker must not ask a newer release to take over this page once it runs the cached one.
+      answers.cancel();
+      console.warn('the release check did not answer in time; starting the cached release');
+    }
     if (root) clearStatusText(root);
     return;
   }
   sessionValue(KEY_FRESH_SWITCH, String(Date.now()));
-  const tookOver = await Promise.race([
-    new Promise((resolve) => workers.addEventListener('controllerchange', () => resolve(true), { once: true })),
-    delay(FRESH_TAKEOVER_MS).then(() => false),
-  ]);
+  const tookOver =
+    workers.controller !== controller ||
+    (await Promise.race([
+      new Promise((resolve) => workers.addEventListener('controllerchange', () => resolve(true), { once: true })),
+      delay(FRESH_TAKEOVER_MS).then(() => false),
+    ]));
   if (!tookOver) {
     console.warn('the newer release did not take over in time; starting the cached one');
     if (root) clearStatusText(root);
@@ -169,7 +182,8 @@ async function startNewestRelease(root) {
   await new Promise(() => {});
 }
 
-// The worker's answers to one `fresh_check`, one at a time; null when none came in time.
+// The worker's answers to one `fresh_check`, one at a time; null when none came in time. `cancel`
+// tells the worker that this page stopped waiting.
 function freshAnswers(controller) {
   const channel = new MessageChannel();
   const queue = [];
@@ -188,7 +202,16 @@ function freshAnswers(controller) {
     next: (ms) =>
       queue.length
         ? Promise.resolve(queue.shift())
-        : Promise.race([new Promise((resolve) => (waiting = resolve)), delay(ms).then(() => null)]),
+        : new Promise((resolve) => {
+            waiting = resolve;
+            // A wait that ran out takes no later answer: that one stays queued.
+            setTimeout(() => {
+              if (waiting !== resolve) return;
+              waiting = null;
+              resolve(null);
+            }, ms);
+          }),
+    cancel: () => channel.port1.postMessage({ type: 'fresh_cancel' }),
   };
 }
 

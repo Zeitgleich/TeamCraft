@@ -9152,8 +9152,10 @@ everything (§9.1). Signing the releases narrows this to what the operator contr
   screen). A worker the browser stopped restores what it verified from a cache before answering.
 - **Updates.** Opening the app (a new tab, a reload, a meeting link) starts the newest release
   (#2707). Before the app's wasm is fetched, the loading screen (`loader.js`, awaited by `init.js`)
-  asks the service worker (`fresh_check`); the worker reads `release.json` past every cache, for at
-  most 3 s. When it names another version, the worker has the browser fetch `sw.js`
+  asks the service worker (`fresh_check`). The worker says at once that it checks (the screen gives
+  a worker that has to start 4 s for that), then decides: a newer worker the browser already
+  installs or holds waiting (it looks on every navigation) counts as a newer release; otherwise it
+  reads `release.json` past every cache, for at most 3 s. When that names another version, the worker has the browser fetch `sw.js`
   (`registration.update()`; every release's `sw.js` carries its version, so it always differs) and
   waits for the new worker's install, which verifies the release exactly as above; the screen says
   "Updating…". Once the new worker waits, verified, it is asked to take over and the page reloads
@@ -9164,9 +9166,11 @@ everything (§9.1). Signing the releases narrows this to what the operator contr
   the running verified one fails its install, so neither a fresh open nor the browser's own update
   checks roll back to an old, signed but vulnerable release (the same version, a rebuild signed
   again, may install); a server that replaces `sw.js` itself still defeats this, as it defeats the
-  whole check (see Limits). Offline, a slow answer, an install that takes longer than 90 s or a takeover that doesn't
-  happen start the cached release as before, and a tab that just switched doesn't check again for a
-  minute, so a switch can't loop. Pages already open keep their release: a verified update waits
+  whole check (see Limits). Offline, a slow answer, an install that takes longer than 90 s or a
+  takeover that doesn't happen start the cached release as before, and a tab that just switched
+  doesn't check again for a minute, so a switch can't loop. A screen that stops waiting tells the
+  worker (`fresh_cancel`), which then installs what it found but doesn't ask it to take over: the
+  page runs the cached release, and the new one waits for a reload as for any open page (#2748). Pages already open keep their release: a verified update waits
   for them until the user reloads (the page offers "a new version is ready") or every tab closed,
   so nobody loses a page under their typing or in a call. A page too old to keep working switches as
   soon as the user left it alone for 30 seconds and no call runs: one below the server's
