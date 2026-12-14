@@ -17,7 +17,7 @@ updates:
       time: "02:00"
       timezone: Europe/Berlin
     # No rebase on every push to main: each one starts update jobs that take runners from the
-    # nightly and the release. A PR that conflicts is rebased with "@dependabot rebase".
+    # nightly and the release. dependabot-rebase.yml asks for the rebase when the CI is quiet.
     rebase-strategy: disabled
     groups:
       actions:
@@ -31,7 +31,7 @@ updates:
       time: "02:00"
       timezone: Europe/Berlin
     # No rebase on every push to main: each one starts update jobs that take runners from the
-    # nightly and the release. A PR that conflicts is rebased with "@dependabot rebase".
+    # nightly and the release. dependabot-rebase.yml asks for the rebase when the CI is quiet.
     rebase-strategy: disabled
     open-pull-requests-limit: 10
     groups:
@@ -85,7 +85,7 @@ updates:
       time: "02:00"
       timezone: Europe/Berlin
     # No rebase on every push to main: each one starts update jobs that take runners from the
-    # nightly and the release. A PR that conflicts is rebased with "@dependabot rebase".
+    # nightly and the release. dependabot-rebase.yml asks for the rebase when the CI is quiet.
     rebase-strategy: disabled
     groups:
       images:
@@ -99,7 +99,7 @@ updates:
       time: "02:00"
       timezone: Europe/Berlin
     # No rebase on every push to main: each one starts update jobs that take runners from the
-    # nightly and the release. A PR that conflicts is rebased with "@dependabot rebase".
+    # nightly and the release. dependabot-rebase.yml asks for the rebase when the CI is quiet.
     rebase-strategy: disabled
     groups:
       dev-stack:
@@ -113,7 +113,7 @@ updates:
       time: "02:00"
       timezone: Europe/Berlin
     # No rebase on every push to main: each one starts update jobs that take runners from the
-    # nightly and the release. A PR that conflicts is rebased with "@dependabot rebase".
+    # nightly and the release. dependabot-rebase.yml asks for the rebase when the CI is quiet.
     rebase-strategy: disabled
     groups:
       android-minor:
