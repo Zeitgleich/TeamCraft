@@ -16,6 +16,8 @@ dependencyResolutionManagement {
 
 rootProject.name = "teamcraft-android"
 include(":app")
+// Macrobenchmark: cold start of the `benchmark` build type (docs/performance.md).
+include(":benchmark")
 // Media3's AV1 (dav1d) and VP9 (libvpx) decoders, built here: they aren't on Google's Maven
 // (decoders/README.md).
 include(":decoder-av1", ":decoder-vp9")

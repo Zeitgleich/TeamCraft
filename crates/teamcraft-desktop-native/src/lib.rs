@@ -21,6 +21,7 @@
 //! | `install_snap_layouts`: maximize button   | Windows  | `snap_layouts`            |
 //! | JNI: audio context for cpal (calls)       | Android  | `android_context`         |
 //! | `set_openh264_rate`: rate in place        | all      | `openh264_rate`           |
+//! | `communications_endpoint_id`: call device | Windows  | `communications_device`   |
 //!
 //! The Android entry is in here too, as the one crate that may hold `unsafe`; the mobile library
 //! (`teamcraft-ffi`) links this crate only on Android, for it. The OpenH264 call (feature
@@ -30,6 +31,8 @@
 mod allocator;
 #[cfg(target_os = "android")]
 mod android_context;
+#[cfg(feature = "communications-device")]
+mod communications_device;
 #[cfg(all(feature = "shell", target_os = "macos"))]
 mod double_click;
 #[cfg(feature = "shell")]
@@ -57,6 +60,10 @@ mod window_menu;
 
 #[cfg(all(feature = "shell", target_os = "linux", target_env = "gnu"))]
 pub use allocator::trim_allocator;
+#[cfg(all(feature = "communications-device", windows))]
+pub use communications_device::communications_endpoint_id;
+#[cfg(feature = "communications-device")]
+pub use communications_device::{AudioDirection, CommunicationsDeviceError};
 #[cfg(all(feature = "shell", target_os = "macos"))]
 pub use double_click::apple_action_on_double_click;
 #[cfg(feature = "shell")]

@@ -8,7 +8,10 @@ use std::rc::Rc;
 
 use leptos::prelude::*;
 
-use crate::calls::{AudioKind, AudioMenuEntry, CallEvent, audio_menu_entries};
+use crate::calls::{
+  AudioEntryRole, AudioKind, AudioMenuEntry, COMMUNICATIONS_ID, CallEvent, RememberedDevice,
+  audio_menu_entries,
+};
 use crate::components::call_popover::CallPopover;
 use crate::components::call_prejoin::{METER_BARS, METER_TICK_MS, SPEAKER_TEST_MS, meter_bars};
 use crate::components::call_video::can_choose_speakers;
@@ -137,15 +140,30 @@ pub fn AudioMenu() -> impl IntoView {
 
 /// How a microphone or speaker entry reads: ours for the system default names the device it is
 /// now ("System default (MacBook Microphone)"); a browser's own default entry is named by the
-/// browser. The call's menu and the pre-join screen's fields read alike.
+/// browser. Windows' communications device reads "Communications device (Jabra Evolve)" (#2708).
+/// The call's menu, the pre-join screen's fields and the settings read alike.
 pub fn audio_entry_name(i18n: I18n, entry: &AudioMenuEntry) -> String {
-  if !(entry.is_system_default && entry.id.is_empty()) {
-    return entry.label.clone();
-  }
+  let (bare, named) = match entry.role {
+    AudioEntryRole::SystemDefault if entry.id.is_empty() => {
+      ("calls-system-default", "call-audio-system-default")
+    },
+    AudioEntryRole::Communications => ("calls-communications-device", "call-audio-communications"),
+    AudioEntryRole::SystemDefault | AudioEntryRole::Device => return entry.label.clone(),
+  };
   if entry.label.is_empty() {
-    i18n.t("calls-system-default")
+    i18n.t(bare)
   } else {
-    i18n.t_with("call-audio-system-default", &[("device", entry.label.as_str())])
+    i18n.t_with(named, &[("device", entry.label.as_str())])
+  }
+}
+
+/// The name a remembered microphone or speakers was listed under; for Windows' communications
+/// device the role, as the device behind it changes (#2708). Empty when it was never named.
+pub fn remembered_name(i18n: I18n, remembered: RememberedDevice<'_>) -> String {
+  if remembered.id == COMMUNICATIONS_ID {
+    i18n.t("calls-communications-device")
+  } else {
+    remembered.label.to_owned()
   }
 }
 
