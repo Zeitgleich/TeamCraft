@@ -11,13 +11,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import java.io.File
 import java.nio.ByteBuffer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import de.zeitgleich.teamcraft.TeamCraftApplication
 import de.zeitgleich.teamcraft.core.FileInfo
+import de.zeitgleich.teamcraft.core.ThumbnailRef
 import uniffi.teamcraft_ffi.redrawPictureFile
 
 /**
@@ -38,6 +42,12 @@ private const val MEMORY_SHARE = 8L
 private const val FULL_IMAGES_MEMORY_SHARE = 4L
 
 /**
+ * How many files' thumbnail references the files page remembers: its list carries none (#2509), so a
+ * tile shown again would otherwise read its file again before its decoded picture could show.
+ */
+private const val FILE_THUMBNAIL_REFS = 1024
+
+/**
  * Decoded pictures – the senders' thumbnails and full images from the decrypted downloads – kept in
  * memory so scrolling back or reopening an image doesn't decode again (#315). Bounded in bytes, the
  * least recently used goes first. Decoding runs off the main thread and samples down to the size
@@ -52,6 +62,8 @@ object Pictures {
   private val fullImages = object : LruCache<String, ImageBitmap>(heapShare(FULL_IMAGES_MEMORY_SHARE)) {
     override fun sizeOf(key: String, value: ImageBitmap): Int = value.width * value.height * BYTES_PER_PIXEL
   }
+
+  private val fileThumbnails = LruCache<String, ThumbnailRef>(FILE_THUMBNAIL_REFS)
 
   /** A picture decoded before, without waiting. */
   fun cached(key: String): ImageBitmap? = memory.get(key) ?: fullImages.get(key)
@@ -70,13 +82,32 @@ object Pictures {
   fun clear() {
     memory.evictAll()
     fullImages.evictAll()
+    fileThumbnails.evictAll()
   }
 
-  /** A thumbnail's bytes, decoded once per file. */
-  suspend fun thumbnail(key: String, bytes: ByteArray, maxSidePx: Int): ImageBitmap? =
-    cached(key) ?: withContext(Dispatchers.Default) {
-      decodeBytes(bytes, maxSidePx)?.asImageBitmap()?.also { memory.put(key, it) }
+  /**
+   * The thumbnail [ref] names, decoded once per picture: its bytes come from [fetch] (the core's
+   * `thumbnail`), off the main thread. `null` when the core no longer holds them; that isn't kept,
+   * the next answer naming the picture holds it again.
+   */
+  suspend fun thumbnail(ref: ThumbnailRef, maxSidePx: Int, fetch: (String) -> ByteArray?): ImageBitmap? {
+    val key = thumbnailKey(ref, maxSidePx)
+    return cached(key) ?: withContext(Dispatchers.Default) {
+      fetch(ref.key)?.let { decodeBytes(it, maxSidePx) }?.asImageBitmap()?.also { memory.put(key, it) }
     }
+  }
+
+  /** The thumbnail a file of [fileKey] ([originalThumbnailKey]) was read with before, if remembered. */
+  fun thumbnailOf(fileKey: String): ThumbnailRef? = fileThumbnails.get(fileKey)
+
+  fun rememberThumbnailOf(fileKey: String, ref: ThumbnailRef) {
+    fileThumbnails.put(fileKey, ref)
+  }
+
+  /** Puts a thumbnail's decoded bytes in the cache. Only for screenshots, which have no core to fetch from. */
+  fun putThumbnail(ref: ThumbnailRef, bytes: ByteArray, maxSidePx: Int = THUMBNAIL_DECODE_PX) {
+    decodeBytes(bytes, maxSidePx)?.asImageBitmap()?.let { memory.put(thumbnailKey(ref, maxSidePx), it) }
+  }
 
   /** A decrypted image file at about `maxSidePx` on its longer side, upright. */
   suspend fun file(path: String, maxSidePx: Int): ImageBitmap? {
@@ -101,16 +132,6 @@ object Pictures {
     }
 
   fun fileKey(path: String, maxSidePx: Int): String = "file:$maxSidePx:$path"
-
-  /**
-   * Width over height of a picture's bytes, read from its header only (no pixels decoded), so a
-   * preview gets its final size before the picture is there; `null` for unreadable bytes.
-   */
-  fun aspectRatio(bytes: ByteArray): Float? {
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-    return if (bounds.outWidth > 0 && bounds.outHeight > 0) bounds.outWidth.toFloat() / bounds.outHeight else null
-  }
 
   /** A picture file decoded upright at about `maxSidePx`, not kept: for editing before sending. */
   fun decodeUpright(path: String, maxSidePx: Int): Bitmap? = decodeFile(path, maxSidePx)
@@ -213,17 +234,37 @@ val FileInfo.showsAsPicture: Boolean
 val FileInfo.drawsFromOriginal: Boolean
   get() = isImage && maybeThumbnail == null && !transfer.isCancellable && canDecodeHere(mediaType)
 
-/** The memory cache's key of a file's thumbnail. */
-fun thumbnailKey(file: FileInfo): String = "thumb:${file.message}:${file.fileId}"
+/**
+ * The memory cache's key of a thumbnail: by its content (#2674), so the same picture in a message,
+ * a quote and the files page is decoded once per size.
+ */
+fun thumbnailKey(ref: ThumbnailRef, maxSidePx: Int = THUMBNAIL_DECODE_PX): String = "thumb:$maxSidePx:${ref.key}"
+
+/** The memory cache's key of a file's picture drawn from its original, which has no thumbnail. */
+fun originalThumbnailKey(file: FileInfo): String = "original:${file.message}:${file.fileId}"
 
 /**
- * A thumbnail for the composition: at once when it was decoded before, otherwise decoded in the
- * background (the slot shows a placeholder meanwhile).
+ * A thumbnail for the composition: at once when it was decoded before, otherwise fetched from the
+ * core and decoded in the background (the slot shows a placeholder meanwhile, also when the core no
+ * longer holds it; the next composition with the reference tries again).
  */
 @Composable
-fun rememberThumbnail(key: String, maybeBytes: ByteArray?, maxSidePx: Int): State<ImageBitmap?> {
-  val initial = remember(key) { Pictures.cached(key) }
-  return produceState(initial, key, maybeBytes) {
-    if (value == null && maybeBytes != null) value = Pictures.thumbnail(key, maybeBytes, maxSidePx)
+fun rememberThumbnail(maybeRef: ThumbnailRef?, maxSidePx: Int): State<ImageBitmap?> {
+  val graph = TeamCraftApplication.graph(LocalContext.current)
+  val initial = remember(maybeRef, maxSidePx) { maybeRef?.let { Pictures.cached(thumbnailKey(it, maxSidePx)) } }
+  return produceState(initial, maybeRef, maxSidePx) {
+    val ref = maybeRef ?: run {
+      value = null
+      return@produceState
+    }
+    value = Pictures.cached(thumbnailKey(ref, maxSidePx)) ?: try {
+      val core = graph.core.core()
+      Pictures.thumbnail(ref, maxSidePx) { key -> core.thumbnail(key) }
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (_: Exception) {
+      // Not signed in, or the core closed: the placeholder stays.
+      null
+    }
   }
 }

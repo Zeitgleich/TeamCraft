@@ -153,7 +153,7 @@ pub struct ReplyTarget {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReplyImage {
   pub attachment: teamcraft_proto::AttachmentId,
-  pub maybe_thumbnail: Option<Vec<u8>>,
+  pub maybe_thumbnail: Option<teamcraft_client_api::thumbnails::ThumbnailRef>,
 }
 
 /// A space or channel the user just created; it opens as soon as it shows up (the server answers

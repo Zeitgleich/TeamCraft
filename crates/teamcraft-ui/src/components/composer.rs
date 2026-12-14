@@ -1949,10 +1949,13 @@ pub fn Composer(
                 let id = item.id.clone();
                 let maybe_status = status_key(&item.state);
                 let is_failed = maybe_status.is_some();
-                let leading = match &item.maybe_thumbnail {
-                  Some(bytes) => view! { <img class="chip-thumb" src=thumbnail_data_url(bytes) alt="" /> }.into_any(),
+                let thumbnail = crate::thumbnail_cache::maybe_url(item.maybe_thumbnail.as_ref());
+                let leading = match &thumbnail {
+                  Some(url) => view! { <img class="chip-thumb" src=url.as_str().to_owned() alt="" /> }.into_any(),
                   None => view! { <Icon name=IconName::File /> }.into_any(),
                 };
+                // Revoked when the chip goes.
+                StoredValue::new_local(thumbnail);
                 view! {
                   <li class="chip" class:chip-failed=is_failed>
                     {leading}
@@ -2634,16 +2637,6 @@ fn status_key(state: &DraftFileState) -> Option<&'static str> {
 /// A fresh ID for a file attached to the draft (the core's draft file IDs are of this form).
 fn new_draft_id() -> String {
   ClientMessageId::random().to_hex()
-}
-
-/// A `data:` URL of a draft's file's thumbnail (small, sent by the core; nothing to revoke).
-fn thumbnail_data_url(bytes: &[u8]) -> String {
-  use base64::Engine as _;
-  format!(
-    "data:{};base64,{}",
-    thumbnail_type(bytes),
-    base64::engine::general_purpose::STANDARD.encode(bytes)
-  )
 }
 
 /// Sends `message` once its large files are handed over: `handovers` belong to the last of its

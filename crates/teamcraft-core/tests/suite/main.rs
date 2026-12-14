@@ -118,6 +118,7 @@ mod strict_channels;
 mod sync_engine;
 mod sync_heads;
 mod thread_reads;
+mod thumbnail_answers;
 mod unread_baseline;
 mod unseen_reactions;
 mod upkeep;

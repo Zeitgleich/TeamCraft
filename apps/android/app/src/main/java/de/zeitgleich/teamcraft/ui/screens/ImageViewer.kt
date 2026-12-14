@@ -124,7 +124,6 @@ import de.zeitgleich.teamcraft.ui.PictureViewerState
 import de.zeitgleich.teamcraft.ui.Pictures
 import de.zeitgleich.teamcraft.ui.THUMBNAIL_DECODE_PX
 import de.zeitgleich.teamcraft.ui.rememberThumbnail
-import de.zeitgleich.teamcraft.ui.thumbnailKey
 import uniffi.teamcraft_ffi.MediaScope
 import uniffi.teamcraft_ffi.TeamCraftException
 import kotlinx.coroutines.withTimeoutOrNull
@@ -378,7 +377,7 @@ private fun PicturePage(
   }
   val file = maybeFile
   val maybePath = (original as? OriginalState.Here)?.path
-  val maybeThumbnail by rememberThumbnail(thumbnailKey(file), file.maybeThumbnail?.bytes, THUMBNAIL_DECODE_PX)
+  val maybeThumbnail by rememberThumbnail(file.maybeThumbnail, THUMBNAIL_DECODE_PX)
   val full by produceState<FullImage>(
     maybePath?.let { path -> Pictures.cached(Pictures.fileKey(path, maxSidePx))?.let { FullImage.Ready(it) } } ?: FullImage.Waiting,
     maybePath,

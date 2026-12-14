@@ -103,7 +103,7 @@ final class BubblesTests: XCTestCase {
   private func file(_ name: String) -> FileInfo {
     FileInfo(
       conversation: "c", message: "m", fileId: name, fileName: name, mediaType: "application/octet-stream",
-      sizeBytes: 1, maybeThumbnailPng: nil,
+      sizeBytes: 1, thumbnail: nil,
       transfer: FileTransfer(state: "remote", doneBytes: nil, totalBytes: nil, failedAttempts: nil, path: nil, reason: nil))
   }
 }

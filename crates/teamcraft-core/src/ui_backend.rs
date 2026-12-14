@@ -4612,6 +4612,13 @@ impl<S: LocalStore> ChatBackend for CoreChatBackend<S> {
       .find(|file| file.file_id == file_id)
   }
 
+  fn thumbnails(
+    &self,
+    keys: &[teamcraft_client_api::thumbnails::ThumbnailKey],
+  ) -> Vec<teamcraft_client_api::thumbnails::ThumbnailBytes> {
+    crate::thumbnail_shelf::find(keys)
+  }
+
   fn conversation_links(
     &self,
     conversation: ConversationId,

@@ -396,7 +396,7 @@ fn attached_of(kind: FileKind) -> Attached {
 
 /// A file as a search keeps it: thousands of hits mustn't hold their thumbnails (#2509).
 fn without_thumbnail(mut file: FileInfo) -> FileInfo {
-  file.maybe_thumbnail_png = None;
+  file.maybe_thumbnail = None;
   file
 }
 

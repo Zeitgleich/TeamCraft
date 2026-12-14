@@ -64,11 +64,11 @@ final class DraftsAndSentTests: XCTestCase {
     XCTAssertEqual(draft?.fileCount, 2)
   }
 
-  func testADraftFilesThumbnailDecodesFromBase64() {
+  func testADraftFilesThumbnailDecodesAsAReference() {
     let answer = Wire.decode(
       DraftFilesAnswer.self,
-      from: #"{"answer":"draft_files","files":[{"id":"a","file_name":"a.png","media_type":"image/png","size_bytes":3,"thumbnail":"Af8=","state":{"state":"ready"}}]}"#)
-    XCTAssertEqual(answer?.files.first?.thumbnailData, Data([1, 255]))
+      from: #"{"answer":"draft_files","files":[{"id":"a","file_name":"a.png","media_type":"image/png","size_bytes":3,"thumbnail":{"key":"ab","size":{"width":2,"height":1}},"state":{"state":"ready"}}]}"#)
+    XCTAssertEqual(answer?.files.first?.thumbnail, ThumbnailRef(key: "ab", size: PixelSize(width: 2, height: 1)))
   }
 
   func testTheDraftsFilesDecodeWithTheirState() {
@@ -76,7 +76,7 @@ final class DraftsAndSentTests: XCTestCase {
       DraftFilesAnswer.self,
       from: #"""
         {"answer":"draft_files","files":[
-          {"id":"a","file_name":"a.png","media_type":"image/png","size_bytes":3,"thumbnail":[1,255],"state":{"state":"ready"}},
+          {"id":"a","file_name":"a.png","media_type":"image/png","size_bytes":3,"thumbnail":{"key":"ab"},"state":{"state":"ready"}},
           {"id":"b","file_name":"b.pdf","media_type":"application/pdf","size_bytes":9,"state":{"state":"failed"}},
           {"id":"c","file_name":"c.pdf","media_type":"application/pdf","size_bytes":9,"state":{"state":"expired"}},
           {"id":"d","file_name":"d.pdf","media_type":"application/pdf","size_bytes":9,"state":{"state":"on_this_device"}},
@@ -86,7 +86,7 @@ final class DraftsAndSentTests: XCTestCase {
     let files = answer?.files ?? []
     XCTAssertEqual(files.map(\.fileState), [.ready, .failed, .expired, .onThisDevice, .unknown])
     XCTAssertEqual(files.map(\.isSendable), [true, false, false, true, false])
-    XCTAssertEqual(files.first?.thumbnailData, Data([1, 255]))
+    XCTAssertEqual(files.first?.thumbnail?.key, "ab")
     XCTAssertEqual(files.map(\.fileState.maybeStatusKey), [
       nil, "composer_draft_file_failed", "composer_draft_file_expired", nil, "composer_draft_file_failed",
     ])

@@ -205,10 +205,10 @@ final class FeedTests: XCTestCase {
     XCTAssertNil(extras?.maybeReply?.attachment)
     let quote = Wire.decode(
       ReplyPreview.self,
-      from: #"{"maybe_message":"9","author":"5","excerpt":"c.jpg","attachment":{"file_id":"4","file_name":"c.jpg","thumbnail_png":[1],"can_open":true}}"#)
+      from: #"{"maybe_message":"9","author":"5","excerpt":"c.jpg","attachment":{"file_id":"4","file_name":"c.jpg","thumbnail":{"key":"ab"},"can_open":true}}"#)
     XCTAssertEqual(quote?.attachment?.fileId, "4")
     XCTAssertEqual(quote?.attachment?.canOpen, true)
-    XCTAssertEqual(quote?.attachment?.thumbnailPng, [1])
+    XCTAssertEqual(quote?.attachment?.thumbnail?.key, "ab")
     XCTAssertEqual(extras?.edits?.first?.body, "old")
   }
 

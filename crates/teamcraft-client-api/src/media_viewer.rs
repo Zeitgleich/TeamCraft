@@ -387,7 +387,7 @@ impl ViewerMedia {
           // Files still going up have no attachment ID yet.
           && file.file_id.parse::<AttachmentId>().is_ok()
       },
-      Self::PicturesWithPreview => media_type.starts_with("image/") && file.maybe_thumbnail_png.is_some(),
+      Self::PicturesWithPreview => media_type.starts_with("image/") && file.maybe_thumbnail.is_some(),
     }
   }
 }
@@ -670,11 +670,11 @@ mod tests {
     fn mobile_viewers_show_pictures_with_a_preview_and_desktop_pictures_and_videos_on_the_server() {
       let mut uploading = image(4, 40, "d.png");
       uploading.file_id = "pending-0".to_owned();
-      uploading.maybe_thumbnail_png = Some(vec![1]);
+      uploading.maybe_thumbnail = Some(crate::thumbnails::ThumbnailRef::of(&[1]));
       let video = file(4, 41, "clip.mp4", "video/mp4");
       let bare = image(4, 42, "e.png");
       let mut tile = image(4, 43, "f.png");
-      tile.maybe_thumbnail_png = Some(vec![1]);
+      tile.maybe_thumbnail = Some(crate::thumbnails::ThumbnailRef::of(&[1]));
       tile.media_type = " Image/PNG ".to_owned();
       assert!(!PICTURES.shows(&uploading) && TILES.shows(&uploading));
       assert!(PICTURES.shows(&video) && !TILES.shows(&video));
@@ -936,7 +936,7 @@ mod tests {
     conversation()
       .into_iter()
       .map(|mut file| {
-        file.maybe_thumbnail_png = Some(vec![1]);
+        file.maybe_thumbnail = Some(crate::thumbnails::ThumbnailRef::of(&[1]));
         file
       })
       .collect()
@@ -987,7 +987,7 @@ mod tests {
 
   fn tile(message: i64, attachment: i64, name: &str) -> FileInfo {
     let mut file = image(message, attachment, name);
-    file.maybe_thumbnail_png = Some(vec![1]);
+    file.maybe_thumbnail = Some(crate::thumbnails::ThumbnailRef::of(&[1]));
     file
   }
 
@@ -1003,7 +1003,7 @@ mod tests {
       file_name: name.to_owned(),
       media_type: media_type.to_owned(),
       size_bytes: 1,
-      maybe_thumbnail_png: None,
+      maybe_thumbnail: None,
       transfer: FileTransfer::Remote,
       maybe_sender: None,
       maybe_sent_at: None,

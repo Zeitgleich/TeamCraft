@@ -13,6 +13,7 @@ use crate::model::{
   ConversationId, ImportedAuthorView, Message, MessageId, SpaceId, ThreadId, TimestampMs, UserId,
 };
 use crate::send_state::{SendState, SendWait};
+use crate::thumbnails::ThumbnailRef;
 
 /// How strongly a message asks for attention (Teams-style "important" / "urgent").
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -259,14 +260,9 @@ pub struct ReplyPreview {
 pub struct ReplyAttachmentPreview {
   pub file_id: String,
   pub file_name: String,
-  /// JPEG or PNG, as [`FileInfo::maybe_thumbnail_png`].
-  #[serde(
-    rename = "thumbnail_png",
-    default,
-    with = "teamcraft_proto::picture_bytes",
-    skip_serializing_if = "Option::is_none"
-  )]
-  pub maybe_thumbnail_png: Option<Vec<u8>>,
+  /// As [`FileInfo::maybe_thumbnail`].
+  #[serde(rename = "thumbnail", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_thumbnail: Option<ThumbnailRef>,
   /// The picture is still in the quoted message on this device: the quote can open it.
   #[serde(default)]
   pub can_open: bool,
@@ -302,10 +298,10 @@ pub struct FileInfo {
   pub file_name: String,
   pub media_type: String,
   pub size_bytes: u64,
-  /// A small preview for images (JPEG, or PNG for transparent ones), made by the sender's client.
-  /// Base64 in JSON ([`teamcraft_proto::picture_bytes`]).
-  #[serde(default, with = "teamcraft_proto::picture_bytes")]
-  pub maybe_thumbnail_png: Option<Vec<u8>>,
+  /// A small preview for images and videos (JPEG, or PNG for transparent ones), made by the
+  /// sender's client: by reference, the app reads the bytes once ([`crate::thumbnails`], #2674).
+  #[serde(rename = "thumbnail", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_thumbnail: Option<ThumbnailRef>,
   pub transfer: FileTransfer,
   /// Who wrote the message the file belongs to (shown in the image viewer): its `Message::author`,
   /// the original author of an imported message (e2ee.md §4.10). `None` for an imported author
@@ -445,7 +441,7 @@ impl MediaPage {
 }
 
 /// A size in pixels.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct PixelSize {
   pub width: u32,
   pub height: u32,
@@ -576,9 +572,9 @@ pub struct LinkPreview {
   pub maybe_description: Option<String>,
   #[serde(default)]
   pub maybe_site_name: Option<String>,
-  /// A small JPEG or PNG; base64 in JSON ([`teamcraft_proto::picture_bytes`]).
-  #[serde(default, with = "teamcraft_proto::picture_bytes")]
-  pub maybe_image: Option<Vec<u8>>,
+  /// A small JPEG or PNG, by reference ([`crate::thumbnails`]).
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub maybe_image: Option<ThumbnailRef>,
 }
 
 /// The link preview a composer shows under its draft (#2073): made by this device for the draft's
@@ -946,6 +942,7 @@ fn is_zero(value: &u32) -> bool {
 mod tests {
   use super::*;
   use crate::model::id_from_raw;
+  use crate::thumbnails::ThumbnailKey;
 
   #[test]
   fn a_text_of_only_the_file_names_is_not_shown_as_text() {
@@ -958,34 +955,43 @@ mod tests {
     assert!(!is_only_file_label("", &files));
   }
 
-  /// A file's thumbnail and a link preview's picture travel as base64 (#2659); the arrays of
-  /// numbers earlier builds wrote still read.
+  /// A file's thumbnail, a quoted picture and a link preview's picture travel by reference
+  /// (#2674): the key and the size, never the bytes.
   #[test]
-  fn pictures_travel_as_base64_and_old_numbers_still_read() {
+  fn pictures_travel_by_reference() {
+    let reference = ThumbnailRef {
+      key: ThumbnailKey::from("ab12".to_owned()),
+      maybe_size: Some(PixelSize {
+        width: 640,
+        height: 480,
+      }),
+    };
     let mut file = media_file(1, "image/jpeg");
-    file.maybe_thumbnail_png = Some(vec![255, 216, 0, 1]);
+    file.maybe_thumbnail = Some(reference.clone());
     let json = serde_json::to_value(&file).unwrap();
-    assert_eq!(json["maybe_thumbnail_png"], serde_json::json!("/9gAAQ=="));
-    let mut old = json.clone();
-    old["maybe_thumbnail_png"] = serde_json::json!([255, 216, 0, 1]);
-    assert_eq!(serde_json::from_value::<FileInfo>(old).unwrap(), file);
-    let preview: LinkPreview =
-      serde_json::from_str(r#"{"url":"https://example.com/a","maybe_title":"Title","maybe_image":[4,5]}"#)
-        .unwrap();
-    assert_eq!(preview.maybe_image, Some(vec![4, 5]));
     assert_eq!(
-      serde_json::to_value(&preview).unwrap()["maybe_image"],
-      serde_json::json!("BAU=")
+      json["thumbnail"],
+      serde_json::json!({"key": "ab12", "size": {"width": 640, "height": 480}})
     );
-    let reply: ReplyPreview = serde_json::from_str(
-      r#"{"maybe_message":"9","author":"5","excerpt":"c.jpg","attachment":{"file_id":"4","file_name":"c.jpg","thumbnail_png":"AQI=","can_open":true}}"#,
+    assert_eq!(serde_json::from_value::<FileInfo>(json).unwrap(), file);
+    let preview: LinkPreview = serde_json::from_str(
+      r#"{"url":"https://example.com/a","maybe_title":"Title","maybe_image":{"key":"cd"}}"#,
     )
     .unwrap();
     assert_eq!(
-      reply
-        .maybe_attachment
-        .and_then(|picture| picture.maybe_thumbnail_png),
-      Some(vec![1, 2])
+      preview.maybe_image,
+      Some(ThumbnailRef {
+        key: ThumbnailKey::from("cd".to_owned()),
+        maybe_size: None
+      })
+    );
+    let reply: ReplyPreview = serde_json::from_str(
+      r#"{"maybe_message":"9","author":"5","excerpt":"c.jpg","attachment":{"file_id":"4","file_name":"c.jpg","thumbnail":{"key":"ab12","size":{"width":640,"height":480}},"can_open":true}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+      reply.maybe_attachment.and_then(|picture| picture.maybe_thumbnail),
+      Some(reference)
     );
   }
 

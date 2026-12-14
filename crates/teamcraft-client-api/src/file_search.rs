@@ -544,7 +544,7 @@ mod tests {
       file_name: name.into(),
       media_type: media_type.into(),
       size_bytes: 1,
-      maybe_thumbnail_png: None,
+      maybe_thumbnail: None,
       transfer: FileTransfer::Remote,
       maybe_sender: None,
       maybe_sent_at: iso_day(day).map(|midnight| midnight + 10 * 3_600_000),

@@ -64,8 +64,8 @@ async fn text_with_files_arrives_with_thumbnails_and_downloads() {
   assert_eq!(received.body, "photos from today");
   let files = bob_ui.message_extras(channel, &[received.id])[0].files.clone();
   assert_eq!(files[0].file_name, "beach.jpg");
-  assert!(files[0].maybe_thumbnail_png.is_some(), "images get a thumbnail");
-  assert!(files[1].maybe_thumbnail_png.is_none());
+  assert!(files[0].maybe_thumbnail.is_some(), "images get a thumbnail");
+  assert!(files[1].maybe_thumbnail.is_none());
   assert_eq!(files[1].transfer, FileTransfer::Remote);
   assert_eq!(bob_ui.conversation_files(channel).len(), 2);
   // The viewer's window holds this message's files; a window of zero messages holds none.
@@ -119,13 +119,13 @@ async fn an_album_carries_the_apps_thumbnails_within_its_budget() {
   let files = bob_ui.message_extras(channel, &[received.id])[0].files.clone();
   assert_eq!(files.len(), 22);
   assert_eq!(
-    files[0].maybe_thumbnail_png.as_deref(),
+    thumbnail_bytes(&bob_ui, &files[0]).as_deref(),
     Some(drawn(0).as_slice()),
     "the app's thumbnail, not one the core made"
   );
   let thumbnails: Vec<usize> = files
     .iter()
-    .filter_map(|file| file.maybe_thumbnail_png.as_ref().map(Vec::len))
+    .filter_map(|file| thumbnail_bytes(&bob_ui, file).as_ref().map(Vec::len))
     .collect();
   assert!(thumbnails.len() >= 4, "the album's tiles have theirs");
   assert!(
@@ -314,7 +314,7 @@ async fn a_host_driven_upload_shows_the_pending_picture_until_it_is_sent() {
   let mut upload = alice.client.start_upload().await.unwrap().expect("a due file");
   let uploading = alice_ui.message_extras(channel, &[pending.id])[0].files[0].clone();
   assert!(
-    uploading.maybe_thumbnail_png.is_some(),
+    uploading.maybe_thumbnail.is_some(),
     "the pending message shows the thumbnail while the file goes up"
   );
   let sent = upload.sent().await;
@@ -329,7 +329,7 @@ async fn a_host_driven_upload_shows_the_pending_picture_until_it_is_sent() {
   let received = last(&bob_ui, channel);
   let files = bob_ui.message_extras(channel, &[received.id])[0].files.clone();
   assert_eq!(files[0].maybe_dimensions, shown.maybe_dimensions);
-  assert!(files[0].maybe_thumbnail_png.is_some());
+  assert!(files[0].maybe_thumbnail.is_some());
 }
 
 /// The web and desktop cores download beside their loop, a few at a time (issue #491): files for
@@ -1076,7 +1076,7 @@ async fn a_search_finds_files_beyond_the_page_by_name_sender_and_kind() {
   // A kind word; the page carries the picture's thumbnail.
   let pictures = page(in_channel, "picture", 10);
   assert_eq!(names(&pictures), ["photo.jpg"]);
-  assert!(pictures.files[0].maybe_thumbnail_png.is_some());
+  assert!(pictures.files[0].maybe_thumbnail.is_some());
   // Every word must match.
   assert!(page(in_channel, "picture budget", 10).files.is_empty());
   // The same as the rule every backend without an index follows.
@@ -1174,4 +1174,13 @@ fn jpeg() -> Vec<u8> {
 fn last(backend: &impl ChatBackend, conversation: ConversationId) -> Message {
   let count = backend.message_count(conversation);
   backend.messages(conversation, count - 1, 1).remove(0)
+}
+
+/// A file's thumbnail as the app reads it: by the reference in its answer (#2674).
+fn thumbnail_bytes(
+  backend: &impl ChatBackend,
+  file: &teamcraft_client_api::actions::FileInfo,
+) -> Option<Vec<u8>> {
+  let key = file.maybe_thumbnail.as_ref()?.key.clone();
+  backend.thumbnails(&[key]).remove(0).maybe_bytes
 }

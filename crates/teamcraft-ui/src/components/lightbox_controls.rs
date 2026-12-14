@@ -732,10 +732,7 @@ fn StripTile(file: FileInfo, current: RwSignal<MediaKey>) -> impl IntoView {
   let Some(key) = MediaKey::of(&file) else {
     return ().into_any();
   };
-  let thumbnail = file
-    .maybe_thumbnail_png
-    .as_deref()
-    .and_then(ObjectUrl::from_thumbnail);
+  let thumbnail = crate::thumbnail_cache::maybe_url(file.maybe_thumbnail.as_ref());
   let maybe_src = thumbnail.as_ref().map(|url| url.as_str().to_owned());
   // Revoked when the tile leaves the strip.
   StoredValue::new_local(thumbnail);

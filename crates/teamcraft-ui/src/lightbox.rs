@@ -1802,7 +1802,7 @@ mod tests {
       file_name: name.to_owned(),
       media_type: media_type.to_owned(),
       size_bytes: 1,
-      maybe_thumbnail_png: None,
+      maybe_thumbnail: None,
       transfer: FileTransfer::Remote,
       maybe_sender: None,
       maybe_sent_at: None,

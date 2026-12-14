@@ -6,34 +6,39 @@ final class FilesAndSearchTests: XCTestCase {
   func testExtrasDecodeFilesAndLinkPreview() throws {
     let json = """
       {"answer":"extras","extras":[{"message":"7","files":[{"conversation":"1","message":"7","file_id":"9",
-      "file_name":"plan.pdf","media_type":"application/pdf","size_bytes":2048,"maybe_thumbnail_png":[1,2,3],
+      "file_name":"plan.pdf","media_type":"application/pdf","size_bytes":2048,"thumbnail":{"key":"ab"},
       "transfer":{"state":"uploading","done_bytes":512,"total_bytes":2048}}],
-      "maybe_link_preview":{"url":"https://example.com/a","maybe_title":"Title","maybe_image":[4,5]},
+      "maybe_link_preview":{"url":"https://example.com/a","maybe_title":"Title","maybe_image":{"key":"cd"}},
       "is_pinned":false}]}
       """
     let answer = try XCTUnwrap(Wire.decode(ChatAnswer.self, from: json))
     let extras = try XCTUnwrap(answer.extras?.first)
     let file = try XCTUnwrap(extras.files?.first)
     XCTAssertEqual(file.fileName, "plan.pdf")
-    XCTAssertEqual(file.maybeThumbnailData, Data([1, 2, 3]))
+    XCTAssertEqual(file.thumbnail?.key, "ab")
     XCTAssertEqual(file.transfer.maybeProgress, 0.25)
     XCTAssertTrue(file.transfer.isInProgress)
     XCTAssertEqual(extras.maybeLinkPreview?.maybeTitle, "Title")
+    XCTAssertEqual(extras.maybeLinkPreview?.maybeImage, ThumbnailRef(key: "cd", size: nil))
     XCTAssertEqual(extras.maybeLinkPreview?.maybeOpenableURL?.absoluteString, "https://example.com/a")
   }
 
-  /// The core sends picture bytes as base64 (#2659); an older core's arrays of numbers still read.
-  func testPicturesDecodeFromBase64AndFromOlderNumbers() throws {
-    let json = #"{"answer":"extras","extras":[{"message":"7","files":[{"conversation":"1","message":"7","file_id":"9","file_name":"a.jpg","media_type":"image/jpeg","size_bytes":2048,"maybe_thumbnail_png":"AQID","transfer":{"state":"remote"}}],"maybe_link_preview":{"url":"https://example.com/a","maybe_title":"Title","maybe_image":"BAU="},"is_pinned":false}]}"#
-    let answer = try XCTUnwrap(Wire.decode(ChatAnswer.self, from: json))
-    let extras = try XCTUnwrap(answer.extras?.first)
-    XCTAssertEqual(extras.files?.first?.maybeThumbnailData, Data([1, 2, 3]))
-    XCTAssertEqual(extras.maybeLinkPreview?.maybeImageData, Data([4, 5]))
-    let older = json.replacingOccurrences(of: #""AQID""#, with: "[1,2,3]")
-    XCTAssertEqual(
-      Wire.decode(ChatAnswer.self, from: older)?.extras?.first?.files?.first?.maybeThumbnailData, Data([1, 2, 3]))
-    let broken = json.replacingOccurrences(of: #""AQID""#, with: #""not base64!""#)
-    XCTAssertNil(Wire.decode(ChatAnswer.self, from: broken))
+  /// Thumbnails travel by reference (#2674): the key of their bytes and their size, never the bytes.
+  func testAFilesThumbnailDecodesAsAReference() throws {
+    let json = """
+      {"conversation":"1","message":"7","file_id":"9","file_name":"a.jpg","media_type":"image/jpeg",
+      "size_bytes":2048,"thumbnail":{"key":"ab","size":{"width":2,"height":1}},"transfer":{"state":"remote"}}
+      """
+    let file = try XCTUnwrap(Wire.decode(FileInfo.self, from: json))
+    XCTAssertEqual(file.thumbnail, ThumbnailRef(key: "ab", size: PixelSize(width: 2, height: 1)))
+    XCTAssertTrue(file.isViewablePicture)
+    // Without a size the reference still reads; without a reference the picture has no thumbnail.
+    let unsized = try XCTUnwrap(
+      Wire.decode(FileInfo.self, from: json.replacingOccurrences(of: #","size":{"width":2,"height":1}"#, with: "")))
+    XCTAssertEqual(unsized.thumbnail, ThumbnailRef(key: "ab", size: nil))
+    let reference = #""thumbnail":{"key":"ab","size":{"width":2,"height":1}},"#
+    let without = try XCTUnwrap(Wire.decode(FileInfo.self, from: json.replacingOccurrences(of: reference, with: "")))
+    XCTAssertNil(without.thumbnail)
   }
 
   func testOnlyWebLinksOpenFromAPreview() {

@@ -1238,7 +1238,10 @@ impl ChatBackend for MockBackend {
         },
         file_name: file.file_name,
         media_type: file.media_type,
-        maybe_thumbnail: file.maybe_thumbnail,
+        maybe_thumbnail: file
+          .maybe_thumbnail
+          .as_deref()
+          .map(crate::thumbnail_cache::keep_local),
         state: DraftFileState::Ready,
       };
       state

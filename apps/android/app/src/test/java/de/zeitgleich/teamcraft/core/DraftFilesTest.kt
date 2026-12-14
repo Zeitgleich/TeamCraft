@@ -13,6 +13,9 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+/** A thumbnail's key as the core names it: the SHA-256 of its bytes, in hex. */
+private const val THUMBNAIL_KEY = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
 /** Picked files travel with the composer's draft (#1220). */
 class DraftFilesTest {
   private val copy = DraftCopy("0123456789abcdef0123456789abcdef", "/staging/draft-0123")
@@ -80,7 +83,7 @@ class DraftFilesTest {
     val files = decodeDraftFiles(
       """
       {"answer":"draft_files","files":[
-        {"id":"a","file_name":"a.png","media_type":"image/png","size_bytes":3,"thumbnail":[1,255],"state":{"state":"ready"}},
+        {"id":"a","file_name":"a.png","media_type":"image/png","size_bytes":3,"thumbnail":{"key":"$THUMBNAIL_KEY","size":{"width":64,"height":48}},"state":{"state":"ready"}},
         {"id":"b","file_name":"b.pdf","media_type":"application/pdf","size_bytes":9,"state":{"state":"failed"}},
         {"id":"c","file_name":"c.pdf","media_type":"application/pdf","size_bytes":9,"state":{"state":"expired"}},
         {"id":"d","file_name":"d.pdf","media_type":"application/pdf","size_bytes":9,"state":{"state":"on_this_device"}},
@@ -90,7 +93,8 @@ class DraftFilesTest {
     )
     assertEquals(listOf(DraftFileState.READY, DraftFileState.FAILED, DraftFileState.EXPIRED, DraftFileState.ON_THIS_DEVICE, DraftFileState.UNKNOWN), files.map { it.state })
     assertEquals(listOf(true, false, false, true, false), files.map { it.isSendable })
-    assertEquals(listOf<Byte>(1, -1), files[0].maybeThumbnail!!.bytes.toList())
+    assertEquals(ThumbnailRef(THUMBNAIL_KEY, PixelSize(64, 48)), files[0].maybeThumbnail)
+    assertEquals(null, files[1].maybeThumbnail)
   }
 
   @Test

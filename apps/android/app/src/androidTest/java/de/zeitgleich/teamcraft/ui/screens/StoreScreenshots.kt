@@ -34,7 +34,6 @@ import de.zeitgleich.teamcraft.core.ChatSnapshot
 import de.zeitgleich.teamcraft.core.Conversation
 import de.zeitgleich.teamcraft.core.FileInfo
 import de.zeitgleich.teamcraft.core.FileTransfer
-import de.zeitgleich.teamcraft.core.ImageBytes
 import de.zeitgleich.teamcraft.core.Message
 import de.zeitgleich.teamcraft.core.MessageExtras
 import de.zeitgleich.teamcraft.core.Reaction
@@ -323,7 +322,7 @@ class StoreScreenshots {
           "Homepage-v3.jpg",
           "image/jpeg",
           2_400_000,
-          ImageBytes(samplePhoto(640, 400)),
+          sampleThumbnail(640, 400),
           FileTransfer("remote"),
         ),
       ),

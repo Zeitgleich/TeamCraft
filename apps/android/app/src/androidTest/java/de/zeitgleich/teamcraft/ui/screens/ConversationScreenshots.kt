@@ -24,7 +24,6 @@ import de.zeitgleich.teamcraft.core.ChatSnapshot
 import de.zeitgleich.teamcraft.core.Conversation
 import de.zeitgleich.teamcraft.core.FileInfo
 import de.zeitgleich.teamcraft.core.FileTransfer
-import de.zeitgleich.teamcraft.core.ImageBytes
 import de.zeitgleich.teamcraft.core.Message
 import de.zeitgleich.teamcraft.core.MessageExtras
 import de.zeitgleich.teamcraft.core.Reaction
@@ -258,7 +257,7 @@ class ConversationScreenshots {
       "IMG_2041.jpg",
       "image/jpeg",
       3_400_000,
-      ImageBytes(samplePhoto(THUMBNAIL_PX * 3 / 4, THUMBNAIL_PX)),
+      sampleThumbnail(THUMBNAIL_PX * 3 / 4, THUMBNAIL_PX),
       FileTransfer("remote"),
     ),
     FileInfo(
@@ -268,7 +267,7 @@ class ConversationScreenshots {
       "IMG_2042.jpg",
       "image/jpeg",
       2_900_000,
-      ImageBytes(samplePhoto(THUMBNAIL_PX, THUMBNAIL_PX * 9 / 16)),
+      sampleThumbnail(THUMBNAIL_PX, THUMBNAIL_PX * 9 / 16),
       FileTransfer("remote"),
     ),
   )
