@@ -81,7 +81,10 @@ impl CoreHost {
       let status = runtime.status().await;
       if !matches!(
         status,
-        CoreStatus::Failed { .. } | CoreStatus::StoreUnreadable { .. } | CoreStatus::Stopped
+        CoreStatus::Failed { .. }
+          | CoreStatus::StoreUnreadable { .. }
+          | CoreStatus::StoreInUse
+          | CoreStatus::Stopped
       ) {
         return Ok(status);
       }

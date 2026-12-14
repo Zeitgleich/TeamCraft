@@ -38,6 +38,7 @@ use crate::server_backend::{LoadError, RestChat};
 use crate::session::{LocalSignInProblem, LoginProblem, SessionControl, SessionState};
 use crate::settings::Settings;
 use crate::sign_in_page::{SignInBlock, SignInPageState, blocks};
+use crate::store_opening::StoreOpening;
 use teamcraft_client_api::sign_in_look::LookTheme;
 
 /// Shows the right screen for the sign-in state and the chat shell once the user is in.
@@ -80,9 +81,15 @@ pub fn SessionGate(settings: Settings) -> impl IntoView {
     }
   });
 
-  let store_build = use_store_build();
-  let shows_store_build = Memo::new(move |_| {
-    store_build.get().is_some()
+  let store_opening = use_store_opening();
+  // Only which screen: a build's percent moves within it.
+  let is_waiting_for_files = Memo::new(move |_| {
+    store_opening
+      .get()
+      .map(|opening| opening == StoreOpening::WaitingForFiles)
+  });
+  let shows_store_opening = Memo::new(move |_| {
+    is_waiting_for_files.get().is_some()
       && control.state.with(|state| {
         matches!(
           state,
@@ -93,15 +100,16 @@ pub fn SessionGate(settings: Settings) -> impl IntoView {
 
   // The loading screen would cover the progress: this one is worth handing over for.
   Effect::new(move |_| {
-    if shows_store_build.get() {
+    if shows_store_opening.get() {
       crate::startup::first_view_shown();
     }
   });
 
   view! {
     {move || match control.state.get() {
-      _ if shows_store_build.get() => {
-        view! { <StoreBuildScreen percent=store_build control=control /> }.into_any()
+      _ if shows_store_opening.get() => match is_waiting_for_files.get() {
+        Some(true) => view! { <StoreWaitScreen control=control /> }.into_any(),
+        _ => view! { <StoreBuildScreen opening=store_opening control=control /> }.into_any(),
       },
       SessionState::Checking => view! { <CheckingScreen /> }.into_any(),
       SessionState::NeedsServer { maybe_address, maybe_problem } => {
@@ -241,9 +249,12 @@ fn CheckingScreen() -> impl IntoView {
 /// The first start after an update that changed the local store's catalog (issue #1127): a large
 /// store takes a while, and a reload or a closed tab loses nothing, so it says both.
 #[component]
-fn StoreBuildScreen(percent: Signal<Option<u8>>, control: SessionControl) -> impl IntoView {
+fn StoreBuildScreen(opening: Signal<Option<StoreOpening>>, control: SessionControl) -> impl IntoView {
   let i18n = use_i18n();
-  let value = move || percent.get().unwrap_or(0);
+  let value = move || match opening.get() {
+    Some(StoreOpening::Building { percent }) => percent,
+    Some(StoreOpening::WaitingForFiles) | None => 0,
+  };
   view! {
     <AuthFrame>
       <h1>{move || i18n.t("login-store-build-title")}</h1>
@@ -275,21 +286,42 @@ fn StoreBuildScreen(percent: Signal<Option<u8>>, control: SessionControl) -> imp
   }
 }
 
-/// How far the store's catalog build is, while one runs in this tab.
-fn use_store_build() -> Signal<Option<u8>> {
+/// Another tab or window of the app (one that crashed or closed lets go late) still holds the
+/// local data's files: the core tries again for a while (#2666), then shows the problem card.
+#[component]
+fn StoreWaitScreen(control: SessionControl) -> impl IntoView {
+  let i18n = use_i18n();
+  view! {
+    <AuthFrame>
+      <h1>{move || i18n.t("login-opening-core-title")}</h1>
+      <p class="auth-status" role="status">
+        <span class="spinner" aria-hidden="true"></span>
+        <span>{move || i18n.t("login-store-waiting")}</span>
+      </p>
+      <div class="auth-actions">
+        <button class="btn auth-wide" on:click=move |_| control.sign_out()>
+          {move || i18n.t("login-core-sign-out")}
+        </button>
+      </div>
+    </AuthFrame>
+  }
+}
+
+/// How far the store's catalog build is, or that it waits for its files, while that shows.
+fn use_store_opening() -> Signal<Option<StoreOpening>> {
   #[cfg(target_arch = "wasm32")]
   {
-    let signal = RwSignal::new(crate::web_core::store_build_percent());
-    STORE_BUILD_FEED.with(|feed| {
+    let signal = RwSignal::new(crate::web_core::store_opening());
+    STORE_OPENING_FEED.with(|feed| {
       let mut feed = feed.borrow_mut();
       let is_first = feed.is_none();
       *feed = Some(signal);
       if is_first {
-        crate::web_core::listen_store_build(|| {
+        crate::web_core::listen_store_opening(|| {
           // async-ok: `try_set` of a signal that may be gone by the time a build reports.
-          let maybe_signal = STORE_BUILD_FEED.with(|feed| *feed.borrow());
+          let maybe_signal = STORE_OPENING_FEED.with(|feed| *feed.borrow());
           if let Some(signal) = maybe_signal {
-            signal.try_set(crate::web_core::store_build_percent());
+            signal.try_set(crate::web_core::store_opening());
           }
         });
       }
@@ -305,7 +337,7 @@ fn use_store_build() -> Signal<Option<u8>> {
 #[cfg(target_arch = "wasm32")]
 thread_local! {
   /// The signal of the gate on screen; the core's listener lives as long as the page.
-  static STORE_BUILD_FEED: std::cell::RefCell<Option<RwSignal<Option<u8>>>> =
+  static STORE_OPENING_FEED: std::cell::RefCell<Option<RwSignal<Option<StoreOpening>>>> =
     const { std::cell::RefCell::new(None) };
 }
 
@@ -425,7 +457,12 @@ fn LoginScreen(problem: Option<LoginProblem>, control: SessionControl) -> impl I
   );
   let is_core_problem = matches!(
     problem,
-    Some(LoginProblem::CoreFailed(_) | LoginProblem::CoreStopped | LoginProblem::CoreNotSignedIn)
+    Some(
+      LoginProblem::CoreFailed(_)
+        | LoginProblem::StoreInUse
+        | LoginProblem::CoreStopped
+        | LoginProblem::CoreNotSignedIn
+    )
   );
   let detail = match &problem {
     Some(LoginProblem::Failed(text) | LoginProblem::CoreFailed(text)) => Some(text.clone()),
@@ -445,6 +482,7 @@ fn LoginScreen(problem: Option<LoginProblem>, control: SessionControl) -> impl I
     Some(LoginProblem::ProviderRefused { kind, .. }) => provider_refusal_keys(*kind),
     Some(LoginProblem::CoreFailed(_)) => (Some("login-core-failed-title"), Some("login-core-failed-body")),
     Some(LoginProblem::CoreStopped) => (Some("login-core-stopped-title"), Some("login-core-stopped-body")),
+    Some(LoginProblem::StoreInUse) => (Some("login-store-in-use-title"), Some("login-store-in-use-body")),
     Some(LoginProblem::StoreUnreadable(StoreProblem::NewerVersion)) => {
       (Some("login-store-newer-title"), Some("login-store-newer-body"))
     },

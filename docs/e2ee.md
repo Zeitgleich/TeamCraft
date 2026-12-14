@@ -9251,8 +9251,11 @@ So exactly one core owns a device's store at a time:
   holder's dedicated worker (§9.1, #2363): the tab holds the lock and the channel, its worker the
   file handles. A handover flushes the worker's store, has it stop its core and drop the store,
   which closes the handles, then ends the worker, and only then lets the lock go: the next owner's
-  worker opens the files the moment it has the lock. Its open tries again for 3 s if the files are
-  still held (a crashed worker the browser hasn't cleaned up yet), then fails with `InUse`. A page
+  worker opens the files the moment it has the lock. If the files are still held (a tab that
+  crashed, was killed or discarded: the browser lets go of its handles late, reportedly up to 10 s),
+  its open tries again with doubling pauses (200 ms up to 2 s) for 20 s, while the start screen says
+  it waits for another tab (#2666), then fails with `InUse`, shown as "local data in use" with
+  "Try again", which opens it again. A page
   that goes into the back/forward cache ends its worker but keeps the lock and the channel (§9.1):
   a tab that asks for the lock meanwhile gets it once the browser evicts the cached page (Chrome
   evicts a cached page whose lock another page waits for; Firefox 160 didn't cache the app's page
