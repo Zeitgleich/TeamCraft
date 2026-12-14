@@ -1448,7 +1448,7 @@ phones have the setting in Settings → Chats, and iOS declares its local networ
 details ("Stats for nerds") show the media's path. Measurements: docs/performance.md, "Direct
 media" and "Direct media through NATs" (the success rate per NAT type).
 
-### 6.8 Which microphone and speakers a call uses (#986, #2706)
+### 6.8 Which microphone and speakers a call uses (#986, #2706, #2708)
 
 The user picks a microphone and speakers, or "System default" (the default for everyone), before a
 call, in it or in Settings; the pick is **remembered** on this machine (a device preference with
@@ -1486,6 +1486,15 @@ and in the browser, as Zoom's "Same as System" and Meet do:
   pre-join screen lists the devices when it opens and when the window gets the focus back; during
   a call the desktop lists them on PipeWire's word or every few seconds, the browser on
   `devicechange`. A call on the default follows the system's default changes (#986).
+- **Windows' communications device** (#2708). Windows keeps a second default, the device it uses
+  for calls (the `eCommunications` role; headsets often set themselves as it). On Windows the
+  desktop and Chrome both list it under the id `communications`, and the menus offer it after
+  the system default as "Communications device (Jabra Evolve)". It works like "System default":
+  remembered as the role, resolved when a stream opens (the desktop asks Windows through
+  `teamcraft-desktop-native`, as cpal knows only the default role), and followed when Windows
+  moves the role mid-call (the listing names another device: the call opens it again). Elsewhere
+  it isn't listed, so a remembered one stands in with the system default. "System default"
+  stays the default choice for new users on Windows too.
 - **A listed device that doesn't work.** macOS keeps listing a Bluetooth headset that is off or
   connected to another computer or phone, and opening it succeeds but no sound ever comes. The
   desktop's audio supervisor (`audio_supervisor`) reopens a stream that stalls or breaks; on a

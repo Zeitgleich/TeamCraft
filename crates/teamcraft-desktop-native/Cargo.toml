@@ -51,6 +51,9 @@ shell = ["dep:block2", "dep:objc2", "dep:objc2-user-notifications", "dep:objc2-a
 # OpenH264's `SetOption` for the native video encoders' in-place rate changes (#1781): the
 # `openh264` crate offers it only through its raw API.
 openh264 = ["dep:openh264", "dep:openh264-sys2"]
+# Windows' default communications device for the call's device menu (#2708): cpal asks only for
+# the default device.
+communications-device = ["dep:windows"]
 
 [dependencies]
 thiserror.workspace = true
@@ -80,7 +83,7 @@ libc = { version = "0.2", optional = true }
 # Windows: PowerRegisterSuspendResumeNotification and NotifyNetworkConnectivityHintChange
 # (MIT/Apache-2.0; the version the shell uses).
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", optional = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_System_Power", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", optional = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_System_Com", "Win32_System_Power", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 # Windows: WebView2's `ProcessFailed` event (MIT; the version wry and Tauri use, so the same COM
 # types as `PlatformWebview::controller()`).
 webview2-com = { version = "0.39.1", optional = true }

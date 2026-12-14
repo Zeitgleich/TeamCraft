@@ -33,7 +33,7 @@ use thiserror::Error;
 use tracing::{debug, info, warn};
 
 use crate::audio_frame::SAMPLE_RATE_HZ;
-use crate::audio_io::{AudioDeviceChoice, AudioDeviceId, AudioDeviceInfo};
+use crate::audio_io::{AudioDeviceChoice, AudioDeviceId, AudioDeviceInfo, AudioDirection};
 use crate::system_audio::MonoResampler;
 
 /// How PulseAudio names a sink's monitor source.
@@ -156,11 +156,12 @@ pub fn list_input_devices() -> Result<Vec<AudioDeviceInfo>, AudioDeviceError> {
         .id()
         .is_ok_and(|id| id.id().ends_with(PULSE_MONITOR_SUFFIX)))
   });
-  list_devices(devices, maybe_default, |device| {
+  let infos = list_devices(devices, maybe_default, |device| {
     device
       .supported_input_configs()
       .is_ok_and(|ranges| pick_config(ranges, SAMPLE_RATE_HZ, "input").is_ok())
-  })
+  })?;
+  Ok(with_communications(infos, &host, AudioDirection::Microphone))
 }
 
 /// Speakers and headsets, the default first.
@@ -171,11 +172,26 @@ pub fn list_output_devices() -> Result<Vec<AudioDeviceInfo>, AudioDeviceError> {
   }
   let host = backend_host();
   let maybe_default = host.default_output_device();
-  list_devices(host.output_devices()?, maybe_default, |device| {
+  let infos = list_devices(host.output_devices()?, maybe_default, |device| {
     device
       .supported_output_configs()
       .is_ok_and(|ranges| pick_config(ranges, SAMPLE_RATE_HZ, "output").is_ok())
-  })
+  })?;
+  Ok(with_communications(infos, &host, AudioDirection::Speakers))
+}
+
+/// The device a choice names right now: Windows' communications device (#2708) as the device it
+/// is now (`None`: there is none), any other choice as itself. A choice that must keep naming the
+/// same device while it plays (the ringtone's speakers, told apart from the default) pins it.
+pub fn pinned_output(choice: AudioDeviceChoice) -> Option<AudioDeviceChoice> {
+  match &choice {
+    AudioDeviceChoice::Device(id) if id.is_communications() => {
+      let device = communications_device(&backend_host(), AudioDirection::Speakers)?;
+      let id = device.id().ok()?;
+      Some(AudioDeviceChoice::Device(AudioDeviceId::new(id.to_string())))
+    },
+    _ => Some(choice),
+  }
 }
 
 /// Opens the chosen device with `open`; a chosen device that is gone (unplugged since it was
@@ -216,7 +232,7 @@ impl AudioInput {
     let host = backend_host();
     let device = match choice {
       AudioDeviceChoice::Default => host.default_input_device(),
-      AudioDeviceChoice::Device(id) => find_device(&host, id),
+      AudioDeviceChoice::Device(id) => find_device(&host, id, AudioDirection::Microphone),
     }
     .ok_or(no_device(choice, "input"))?;
     let failed = |error: cpal::Error| open_failure(&device, "input", &error);
@@ -271,7 +287,7 @@ impl AudioOutput {
     let host = backend_host();
     let device = match choice {
       AudioDeviceChoice::Default => host.default_output_device(),
-      AudioDeviceChoice::Device(id) => find_device(&host, id),
+      AudioDeviceChoice::Device(id) => find_device(&host, id, AudioDirection::Speakers),
     }
     .ok_or(no_device(choice, "output"))?;
     let failed = |error: cpal::Error| open_failure(&device, "output", &error);
@@ -500,18 +516,21 @@ fn device_name(device: &Device) -> String {
 /// unless `does_fail_when_gone` (a switch to it fails instead).
 pub fn chosen_device_name(
   choice: &AudioDeviceChoice,
-  direction: &'static str,
+  direction: AudioDirection,
   does_fail_when_gone: bool,
 ) -> Result<Option<String>, AudioDeviceError> {
   let AudioDeviceChoice::Device(id) = choice else {
     return Ok(None);
   };
-  match find_device(&backend_host(), id) {
+  match find_device(&backend_host(), id, direction) {
     Some(device) => Ok(Some(device_name(&device))),
-    None if does_fail_when_gone => Err(AudioDeviceError::DeviceGone(direction)),
+    None if does_fail_when_gone => Err(AudioDeviceError::DeviceGone(match direction {
+      AudioDirection::Microphone => "input",
+      AudioDirection::Speakers => "output",
+    })),
     None => {
       warn!(
-        direction,
+        ?direction,
         "the chosen audio device is gone; using the system default"
       );
       Ok(None)
@@ -519,10 +538,64 @@ pub fn chosen_device_name(
   }
 }
 
-/// `None` for ids of devices that are gone or come from another platform.
-fn find_device(host: &Host, id: &AudioDeviceId) -> Option<Device> {
+/// `None` for ids of devices that are gone or come from another platform. Windows'
+/// communications device is the device it is now (#2708).
+fn find_device(host: &Host, id: &AudioDeviceId, direction: AudioDirection) -> Option<Device> {
+  if id.is_communications() {
+    return communications_device(host, direction);
+  }
   let cpal_id = id.as_str().parse::<cpal::DeviceId>().ok()?;
   host.device_by_id(&cpal_id)
+}
+
+/// `infos` with Windows' communications device (#2708) after the default, named as the device it
+/// is now, so the call's menu can offer it next to the system default. Elsewhere, and on Windows
+/// without one, `infos` as they are.
+fn with_communications(
+  mut infos: Vec<AudioDeviceInfo>,
+  host: &Host,
+  direction: AudioDirection,
+) -> Vec<AudioDeviceInfo> {
+  if let Some(device) = communications_device(host, direction) {
+    let entry = AudioDeviceInfo {
+      id: AudioDeviceId::communications(),
+      name: device_name(&device),
+      is_default: false,
+    };
+    infos.insert(infos.len().min(1), entry);
+  }
+  infos
+}
+
+/// Windows' default communications device for `direction`, as cpal's device: asked from Windows
+/// each time, as the role moves when a headset comes or the user changes it. `None` on other
+/// platforms and other sound systems.
+#[cfg(windows)]
+fn communications_device(host: &Host, direction: AudioDirection) -> Option<Device> {
+  use teamcraft_desktop_native::{AudioDirection as Flow, communications_endpoint_id};
+
+  if audio_backend() != AudioBackend::Wasapi {
+    return None;
+  }
+  let (flow, devices) = match direction {
+    AudioDirection::Microphone => (Flow::Capture, host.input_devices()),
+    AudioDirection::Speakers => (Flow::Render, host.output_devices()),
+  };
+  let endpoint_id = match communications_endpoint_id(flow) {
+    Ok(maybe_id) => maybe_id?,
+    Err(error) => {
+      warn!(%error, ?direction, "the communications device is unknown");
+      return None;
+    },
+  };
+  devices
+    .ok()?
+    .find(|device| device.id().is_ok_and(|id| id.id() == endpoint_id))
+}
+
+#[cfg(not(windows))]
+fn communications_device(_host: &Host, _direction: AudioDirection) -> Option<Device> {
+  None
 }
 
 fn no_device(choice: &AudioDeviceChoice, direction: &'static str) -> AudioDeviceError {

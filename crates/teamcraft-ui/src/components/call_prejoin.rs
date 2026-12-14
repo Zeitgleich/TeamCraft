@@ -10,7 +10,7 @@ use crate::calls::{
   audio_in_use, audio_menu_entries, selected_camera_is_rear, system_default_device,
 };
 use crate::components::avatar::{Avatar, AvatarSize};
-use crate::components::call_audio_menu::audio_entry_name;
+use crate::components::call_audio_menu::{audio_entry_name, remembered_name};
 use crate::components::call_video::{
   BackgroundPicker, PickerSize, VideoSource, VideoTile, can_choose_speakers, can_show_video,
 };
@@ -930,7 +930,7 @@ pub fn stand_in_note(
     .map(|device| device.label.clone())
     .filter(|label| !label.is_empty());
   let (key, device) = match in_use {
-    AudioInUse::StandIn => ("call-audio-not-connected", remembered.label.to_owned()),
+    AudioInUse::StandIn => ("call-audio-not-connected", remembered_name(i18n, remembered)),
     AudioInUse::NotResponding(device) => ("call-audio-not-responding", device.label.clone()),
     AudioInUse::Remembered(_) | AudioInUse::SystemDefault | AudioInUse::Unknown => return None,
   };

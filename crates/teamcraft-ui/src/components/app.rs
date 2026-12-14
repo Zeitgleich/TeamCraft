@@ -1257,7 +1257,10 @@ fn react_to_audio_devices(
       &chosen,
       kind.remembered(prefs),
     ) {
-      Some(AudioDeviceChange::DefaultMoved(device)) => moved.push((kind, device.label)),
+      Some(AudioDeviceChange::DefaultMoved(device)) => moved.push((kind, device.label, &DEFAULT_MOVED)),
+      Some(AudioDeviceChange::CommunicationsMoved(device)) => {
+        moved.push((kind, device.label, &COMMUNICATIONS_MOVED))
+      },
       // The caller switches back to it; a headset is one note for both, which can be undone.
       Some(AudioDeviceChange::Returned(device)) => returned.push((kind, device)),
       Some(AudioDeviceChange::Gone { gone, maybe_default }) => {
@@ -1295,20 +1298,16 @@ fn react_to_audio_devices(
   }
   // Either choice opens the microphone and the speakers again (both backends switch them
   // together), so a headset that became the default for both is one switch and one note.
-  if let Some((kind, _)) = moved.first() {
+  if let Some((kind, _, _)) = moved.first() {
     call.reopen_audio(*kind);
   }
   match moved.as_slice() {
-    [(_, microphone), (_, speakers)] if microphone == speakers => {
-      state.show_brief_toast(i18n.t_with("call-audio-default-moved", &[("device", microphone.as_str())]))
+    [(_, microphone, keys), (_, speakers, other_keys)] if microphone == speakers && keys == other_keys => {
+      state.show_brief_toast(i18n.t_with(keys.both, &[("device", microphone.as_str())]))
     },
     _ => {
-      for (kind, label) in &moved {
-        let key = audio_key(
-          *kind,
-          "call-microphone-default-moved",
-          "call-speakers-default-moved",
-        );
+      for (kind, label, keys) in &moved {
+        let key = audio_key(*kind, keys.microphone, keys.speakers);
         state.show_brief_toast(i18n.t_with(key, &[("device", label.as_str())]));
       }
     },
@@ -1335,6 +1334,28 @@ fn react_to_audio_devices(
     ToastAction::UseAudioDevice,
   );
 }
+
+/// The notes that a role the call follows moved to another device: for the microphone and
+/// speakers together (a headset), and for each alone.
+#[derive(Debug, PartialEq, Eq)]
+struct MovedNotes {
+  both: &'static str,
+  microphone: &'static str,
+  speakers: &'static str,
+}
+
+/// The system made another device its default (#986).
+const DEFAULT_MOVED: MovedNotes = MovedNotes {
+  both: "call-audio-default-moved",
+  microphone: "call-microphone-default-moved",
+  speakers: "call-speakers-default-moved",
+};
+/// Windows made another device its communications device (#2708).
+const COMMUNICATIONS_MOVED: MovedNotes = MovedNotes {
+  both: "call-audio-communications-moved",
+  microphone: "call-microphone-communications-moved",
+  speakers: "call-speakers-communications-moved",
+};
 
 fn audio_key(kind: AudioKind, microphone: &'static str, speakers: &'static str) -> &'static str {
   match kind {
