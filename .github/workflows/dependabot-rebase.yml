@@ -1,0 +1,72 @@
+# Rebases Dependabot's pull requests when the CI is quiet, instead of on every push to main.
+#
+# dependabot.yml sets `rebase-strategy: disabled`: Dependabot's own rebase starts an update job per
+# open pull request on every push to main, and their CI runs took the runners main's CI, the nightly
+# and the release needed. This asks for the rebase later: every hour, and only when no other
+# workflow run is queued or in progress, it comments `@dependabot rebase` on one Dependabot pull
+# request that is behind main or conflicts, so the CI they start never piles up.
+#
+# Dependabot follows commands from accounts with write access. The comment is posted with the
+# auto-merge GitHub App's token (AUTOMERGE_APP_ID, as auto-merge.yml); without the App it uses
+# GITHUB_TOKEN, which Dependabot may ignore.
+name: Dependabot rebase
+
+on:
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: dependabot-rebase
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  pull-requests: write
+  actions: read
+
+jobs:
+  rebase-one:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Token of the auto-merge GitHub App
+        id: app
+        if: ${{ vars.AUTOMERGE_APP_ID != '' }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.AUTOMERGE_APP_ID }}
+          private-key: ${{ secrets.AUTOMERGE_APP_PRIVATE_KEY }}
+      - name: Ask Dependabot to rebase one pull request while the CI is quiet
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMENT_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          GH_REPO: ${{ github.repository }}
+          OWN_RUN_ID: ${{ github.run_id }}
+        run: |
+          set -eu
+          # Quiet: no run of any other workflow is queued, waiting or in progress.
+          busy=0
+          for status in queued in_progress waiting requested pending; do
+            count="$(gh run list --status "$status" --limit 100 --json databaseId \
+              --jq "[.[] | select(.databaseId != $OWN_RUN_ID)] | length")"
+            busy=$((busy + count))
+          done
+          if [ "$busy" -gt 0 ]; then
+            echo "CI is busy ($busy runs), trying again next hour"
+            exit 0
+          fi
+
+          # One pull request per quiet hour: its CI runs start now, the next one waits for quiet.
+          for number in $(gh pr list --author 'app/dependabot' --state open --limit 50 \
+            --json number --jq 'sort_by(.number) | .[].number'); do
+            state="$(gh api "repos/$GH_REPO/pulls/$number" --jq '.mergeable_state')"
+            case "$state" in
+              behind|dirty)
+                echo "#$number is $state: asking Dependabot to rebase"
+                GH_TOKEN="$COMMENT_TOKEN" gh pr comment "$number" --body '@dependabot rebase'
+                exit 0
+                ;;
+            esac
+          done
+          echo "Every Dependabot pull request is up to date"
