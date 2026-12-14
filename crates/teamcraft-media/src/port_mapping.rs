@@ -8,8 +8,11 @@
 //! On IPv6 there is no NAT, but the router's stateful firewall drops what nobody inside asked for.
 //! [`PortMapper::start_pinhole`] asks the IPv6 default router through PCP for a pinhole to the
 //! socket's own global address (RFC 6887 §11.1), renewed and removed the same way; a router whose
-//! firewall translates the address (NPTv6) names the outside one, which is offered too. Answers are
-//! untrusted ([`crate::port_mapping_wire`]); UPnP's description and SOAP answers are read by
+//! firewall translates the address (NPTv6) names the outside one, which is offered too. Once the
+//! other device's offer is in, [`PortMapper::narrow_to`] narrows the pinhole to its IPv6
+//! candidates with PCP's FILTER option (RFC 6887 §13.3, #2752); a router that refuses the option
+//! keeps the pinhole open to anyone, as before, and the socket's pinned QUIC handshake stays what
+//! protects it. Answers are untrusted ([`crate::port_mapping_wire`]); UPnP's description and SOAP answers are read by
 //! `igd-next`, which bounds their size and only follows URLs of the router that answered. A
 //! router's external address that the other device couldn't reach is never offered. Addresses are
 //! never logged.
@@ -29,15 +32,16 @@ use igd_next::{PortMappingProtocol, SearchOptions};
 use rand_core::{OsRng, RngCore};
 use thiserror::Error;
 use tokio::net::UdpSocket;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tracing::debug;
 
 use crate::port_mapping_wire::{
-  GATEWAY_PORT, GrantedMapping, MAX_ANSWER_BYTES, MappingAnswerError, PCP_NONCE_BYTES, is_reachable_external,
-  is_reachable_external_v6, nat_pmp_external_address_request, nat_pmp_map_request, pcp_map_request,
-  read_nat_pmp_external_address, read_nat_pmp_map, read_pcp_map,
+  GATEWAY_PORT, GrantedMapping, MAX_ANSWER_BYTES, MAX_PCP_FILTERS, MappingAnswerError, PCP_NONCE_BYTES,
+  RemoteScope, is_filter_refusal, is_reachable_external, is_reachable_external_v6,
+  nat_pmp_external_address_request, nat_pmp_map_request, pcp_map_request, read_nat_pmp_external_address,
+  read_nat_pmp_map, read_pcp_map,
 };
 
 /// The lifetime asked for: renewed at half of it, so a mapping left behind by a crash is gone
@@ -66,6 +70,8 @@ const UPNP_DESCRIPTION: &str = "TeamCraft call";
 /// the call is gone).
 pub struct PortMapper {
   maybe_stop: Option<oneshot::Sender<()>>,
+  /// The remote peers a pinhole is narrowed to; empty until the other device's offer is in.
+  peers: watch::Sender<Vec<SocketAddrV6>>,
   task: JoinHandle<()>,
 }
 
@@ -84,10 +90,25 @@ pub struct PortMapping {
   /// Where the other device reaches the socket.
   pub external: SocketAddr,
   pub lifetime: Duration,
+  /// Whom the router lets in: a pinhole the router narrowed is [`RemoteScope::OnlyPeers`].
+  pub scope: RemoteScope,
   network: LocalNetwork,
   internal_port: u16,
   nonce: [u8; PCP_NONCE_BYTES],
+  /// The peers the pinhole was asked to be narrowed to.
+  peers: Vec<SocketAddrV6>,
+  filtering: Filtering,
   maybe_upnp: Option<Arc<Gateway<Tokio>>>,
+}
+
+/// Whether a pinhole's requests carry FILTER options.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Filtering {
+  /// They do, once there are peers to name.
+  Ask,
+  /// The router refused them: its renewals ask for the plain pinhole, not again for filters it
+  /// would refuse for the same reason (RFC 6887 §7.4: the same request gets the same error).
+  Refused,
 }
 
 /// The local network as the mapping sees it: the default gateway, where PCP and NAT-PMP are asked,
@@ -114,6 +135,9 @@ pub enum PortMapError {
   Upnp(String),
 }
 
+/// A PCP mapping nonce (RFC 6887 §11.1).
+type Nonce = [u8; PCP_NONCE_BYTES];
+
 type Attempt = Pin<Box<dyn Future<Output = Result<PortMapping, PortMapError>> + Send>>;
 
 impl PortMapper {
@@ -121,28 +145,57 @@ impl PortMapper {
   /// external address whenever it changes (`None`: no mapping any more).
   pub fn start(internal_port: u16, on_change: impl Fn(Option<SocketAddr>) + Send + 'static) -> Self {
     Self::keep(
-      move || async move {
+      move |_peers, maybe_nonce| async move {
         let network = LocalNetwork::discover().await?;
-        map_port(network, internal_port).await
+        map_port(network, internal_port, maybe_nonce).await
       },
       on_change,
     )
   }
 
   /// Starts keeping a PCP pinhole through the IPv6 router's firewall for `internal_port` of the
-  /// own global address `local_ip`; `on_change` as for [`Self::start`].
+  /// own global address `local_ip`; `on_change` as for [`Self::start`]. It is open to any remote
+  /// address until [`Self::narrow_to`] names the other device.
   pub fn start_pinhole(
     internal_port: u16,
     local_ip: Ipv6Addr,
     on_change: impl Fn(Option<SocketAddr>) + Send + 'static,
   ) -> Self {
     Self::keep(
-      move || async move {
+      move |peers, maybe_nonce| async move {
         let network = LocalNetwork::discover_ipv6(local_ip).await?;
-        open_pinhole(network, internal_port).await
+        open_pinhole(network, internal_port, &peers, maybe_nonce).await
       },
       on_change,
     )
+  }
+
+  /// Narrows the pinhole to `peers`, the other device's candidates from its sealed offer: only
+  /// their global IPv6 addresses count, at most [`MAX_PCP_FILTERS`]. A changed set is sent to the
+  /// router at once and replaces the old one in one request. No such address leaves the pinhole
+  /// as it is: nobody new to let in, and widening it again would help nobody. An IPv4 mapping
+  /// ignores this.
+  pub fn narrow_to(&self, peers: impl IntoIterator<Item = SocketAddrV6>) {
+    let mut wanted: Vec<SocketAddrV6> = Vec::with_capacity(MAX_PCP_FILTERS);
+    for peer in peers {
+      let peer = SocketAddrV6::new(*peer.ip(), peer.port(), 0, 0);
+      if is_reachable_external_v6(*peer.ip()) && peer.port() != 0 && !wanted.contains(&peer) {
+        wanted.push(peer);
+      }
+      if wanted.len() == MAX_PCP_FILTERS {
+        break;
+      }
+    }
+    if wanted.is_empty() {
+      return;
+    }
+    self.peers.send_if_modified(|peers| {
+      let is_new = *peers != wanted;
+      if is_new {
+        *peers = wanted;
+      }
+      is_new
+    });
   }
 
   /// Stops renewing and removes the mapping (in the background).
@@ -159,16 +212,18 @@ impl PortMapper {
   }
 
   fn keep<F>(
-    acquire: impl Fn() -> F + Send + 'static,
+    acquire: impl Fn(Vec<SocketAddrV6>, Option<Nonce>) -> F + Send + 'static,
     on_change: impl Fn(Option<SocketAddr>) + Send + 'static,
   ) -> Self
   where
     F: Future<Output = Result<PortMapping, PortMapError>> + Send + 'static,
   {
     let (stop, stopped) = oneshot::channel();
-    let task = tokio::spawn(keep_mapped(acquire, on_change, stopped));
+    let (peers, peers_rx) = watch::channel(Vec::new());
+    let task = tokio::spawn(keep_mapped(acquire, on_change, peers_rx, stopped));
     Self {
       maybe_stop: Some(stop),
+      peers,
       task,
     }
   }
@@ -233,13 +288,17 @@ impl LocalNetwork {
 }
 
 /// Asks PCP, NAT-PMP and UPnP at once for a mapping of `internal_port`; the first granted one is
-/// taken. A protocol that grants one later to another external address has it removed again; one
+/// taken. PCP asks with `maybe_nonce` where given (the nonce of a mapping the router may still
+/// hold), else with a fresh one. A protocol that grants one later to another external address has it removed again; one
 /// to the same external address is the same entry of the same router and stays with the winner.
-pub async fn map_port(network: LocalNetwork, internal_port: u16) -> Result<PortMapping, PortMapError> {
-  let mut nonce = [0u8; PCP_NONCE_BYTES];
-  OsRng.fill_bytes(&mut nonce);
+pub async fn map_port(
+  network: LocalNetwork,
+  internal_port: u16,
+  maybe_nonce: Option<Nonce>,
+) -> Result<PortMapping, PortMapError> {
+  let nonce = maybe_nonce.unwrap_or_else(fresh_nonce);
   let mut attempts: FuturesUnordered<Attempt> = FuturesUnordered::new();
-  attempts.push(Box::pin(map_pcp(network, internal_port, nonce)));
+  attempts.push(Box::pin(map_pcp(network, internal_port, nonce, Vec::new())));
   attempts.push(Box::pin(map_nat_pmp(network, internal_port)));
   attempts.push(Box::pin(map_upnp(network, internal_port)));
   let mut maybe_error = None;
@@ -265,21 +324,36 @@ pub async fn map_port(network: LocalNetwork, internal_port: u16) -> Result<PortM
 }
 
 /// Asks PCP for a pinhole through the IPv6 router's firewall to `internal_port` of the own address
-/// (`network` is IPv6). NAT-PMP and UPnP-IGD's IPv4 mappings don't apply; UPnP's IPv6 firewall
-/// service is rare in home routers and left out.
-pub async fn open_pinhole(network: LocalNetwork, internal_port: u16) -> Result<PortMapping, PortMapError> {
+/// (`network` is IPv6), narrowed to `peers` where there are any, with `maybe_nonce` as for
+/// [`map_port`]. NAT-PMP and UPnP-IGD's IPv4 mappings don't apply; UPnP's IPv6 firewall service is
+/// rare in home routers and left out.
+pub async fn open_pinhole(
+  network: LocalNetwork,
+  internal_port: u16,
+  peers: &[SocketAddrV6],
+  maybe_nonce: Option<Nonce>,
+) -> Result<PortMapping, PortMapError> {
   if !network.local_ip.is_ipv6() {
     return Err(PortMapError::NoGateway);
   }
-  let mut nonce = [0u8; PCP_NONCE_BYTES];
-  OsRng.fill_bytes(&mut nonce);
-  map_pcp(network, internal_port, nonce).await
+  let nonce = maybe_nonce.unwrap_or_else(fresh_nonce);
+  map_pinhole(network, internal_port, nonce, peers.to_vec(), Filtering::Ask).await
 }
 
 /// Renews `mapping` with the protocol that granted it; the router may move it.
 pub async fn renew(mapping: &PortMapping) -> Result<PortMapping, PortMapError> {
   match mapping.protocol {
-    MappingProtocol::Pcp => map_pcp(mapping.network, mapping.internal_port, mapping.nonce).await,
+    MappingProtocol::Pcp if mapping.network.local_ip.is_ipv6() => {
+      map_pinhole(
+        mapping.network,
+        mapping.internal_port,
+        mapping.nonce,
+        mapping.peers.clone(),
+        mapping.filtering,
+      )
+      .await
+    },
+    MappingProtocol::Pcp => map_pcp(mapping.network, mapping.internal_port, mapping.nonce, Vec::new()).await,
     MappingProtocol::NatPmp => map_nat_pmp(mapping.network, mapping.internal_port).await,
     MappingProtocol::Upnp => {
       let Some(gateway) = mapping.maybe_upnp.clone() else {
@@ -302,6 +376,7 @@ pub async fn remove(mapping: &PortMapping) {
         mapping.internal_port,
         Duration::ZERO,
         &mapping.nonce,
+        &[],
       );
       // PCP answers a removal with lifetime 0, which `read_pcp_map` refuses as too short: any
       // answer will do.
@@ -324,43 +399,74 @@ pub async fn remove(mapping: &PortMapping) {
   }
 }
 
-/// Maps (`acquire`), renews at half the lifetime, retries with a backoff after failures, and
-/// removes the mapping once stopped.
+/// Maps (`acquire`, with the peers known so far), renews at half the lifetime and at once when the
+/// peers change, retries with a backoff after failures, and removes the mapping once stopped.
+///
+/// A PCP mapping whose renewal failed may still be held by the router, which refuses the same
+/// mapping under another nonce until it expires (NOT_AUTHORIZED, RFC 6887 §11.3): the next try
+/// asks with the old nonce.
 async fn keep_mapped<F>(
-  acquire: impl Fn() -> F,
+  acquire: impl Fn(Vec<SocketAddrV6>, Option<Nonce>) -> F,
   on_change: impl Fn(Option<SocketAddr>),
+  mut peers: watch::Receiver<Vec<SocketAddrV6>>,
   mut stopped: oneshot::Receiver<()>,
 ) where
   F: Future<Output = Result<PortMapping, PortMapError>>,
 {
   let mut maybe_mapping: Option<PortMapping> = None;
+  let mut maybe_lost_nonce: Option<Nonce> = None;
   let mut failed: u32 = 0;
   let mut next = Instant::now();
   loop {
     tokio::select! {
       _ = &mut stopped => break,
       () = tokio::time::sleep_until(next) => {},
+      changed = peers.changed() => {
+        // The sender lives in the `PortMapper`, which sends the stop before it goes.
+        if changed.is_err() {
+          break;
+        }
+        // Without a mapping the next try takes the new peers along; it keeps its backoff.
+        if maybe_mapping.is_none() {
+          continue;
+        }
+      },
     }
+    let wanted = peers.borrow_and_update().clone();
     let result = match &maybe_mapping {
-      Some(mapping) => renew(mapping).await,
-      None => acquire().await,
+      Some(mapping) => renew(&mapping.with_peers(wanted)).await,
+      None => acquire(wanted, maybe_lost_nonce).await,
     };
     match result {
       Ok(mapping) => {
         let is_new = maybe_mapping
           .as_ref()
           .is_none_or(|held| held.external != mapping.external);
+        let is_rescoped = maybe_mapping
+          .as_ref()
+          .is_none_or(|held| held.scope != mapping.scope);
+        if is_new || is_rescoped {
+          debug!(
+            protocol = ?mapping.protocol,
+            scope = ?mapping.scope,
+            lifetime_s = mapping.lifetime.as_secs(),
+            "port mapped"
+          );
+        }
         if is_new {
-          debug!(protocol = ?mapping.protocol, lifetime_s = mapping.lifetime.as_secs(), "port mapped");
           on_change(Some(mapping.external));
         }
         failed = 0;
+        maybe_lost_nonce = None;
         next = Instant::now() + mapping.lifetime / 2;
         maybe_mapping = Some(mapping);
       },
       Err(error) => {
         debug!(%error, "no port mapping");
-        if maybe_mapping.take().is_some() {
+        if let Some(lost) = maybe_mapping.take() {
+          if lost.protocol == MappingProtocol::Pcp {
+            maybe_lost_nonce = Some(lost.nonce);
+          }
           on_change(None);
         }
         next = Instant::now() + retry_wait(failed);
@@ -374,25 +480,53 @@ async fn keep_mapped<F>(
   }
 }
 
+/// Asks PCP for the pinhole narrowed to `peers` (while the router hasn't refused filters); a router
+/// that refuses them gets the plain request at once, and the pinhole stays open to anyone.
+async fn map_pinhole(
+  network: LocalNetwork,
+  internal_port: u16,
+  nonce: [u8; PCP_NONCE_BYTES],
+  peers: Vec<SocketAddrV6>,
+  filtering: Filtering,
+) -> Result<PortMapping, PortMapError> {
+  if peers.is_empty() || filtering == Filtering::Refused {
+    let mut mapping = map_pcp(network, internal_port, nonce, Vec::new()).await?;
+    mapping.peers = peers;
+    mapping.filtering = filtering;
+    return Ok(mapping);
+  }
+  match map_pcp(network, internal_port, nonce, peers.clone()).await {
+    Err(PortMapError::Answer(MappingAnswerError::Refused(result))) if is_filter_refusal(result) => {
+      // A refusal changes nothing on the router (RFC 6887 §7.3): the pinhole is asked again
+      // without the filters.
+      debug!(
+        result,
+        "the router refused to narrow the pinhole: open to any remote address"
+      );
+      let mut mapping = map_pcp(network, internal_port, nonce, Vec::new()).await?;
+      mapping.peers = peers;
+      mapping.filtering = Filtering::Refused;
+      Ok(mapping)
+    },
+    other => other,
+  }
+}
+
 async fn map_pcp(
   network: LocalNetwork,
   internal_port: u16,
   nonce: [u8; PCP_NONCE_BYTES],
+  peers: Vec<SocketAddrV6>,
 ) -> Result<PortMapping, PortMapError> {
-  let request = pcp_map_request(network.local_ip, internal_port, MAPPING_LIFETIME, &nonce);
+  let request = pcp_map_request(network.local_ip, internal_port, MAPPING_LIFETIME, &nonce, &peers);
   let granted = exchange(network, &request, |answer| {
-    read_pcp_map(answer, network.local_ip, internal_port, &nonce)
+    read_pcp_map(answer, network.local_ip, internal_port, &nonce, &peers)
   })
   .await?;
   let ip = granted.maybe_external_ip.ok_or(PortMapError::NoAnswer)?;
-  Ok(mapping(
-    MappingProtocol::Pcp,
-    network,
-    internal_port,
-    ip,
-    granted,
-    nonce,
-  ))
+  let mut mapping = mapping(MappingProtocol::Pcp, network, internal_port, ip, granted, nonce);
+  mapping.peers = peers;
+  Ok(mapping)
 }
 
 async fn map_nat_pmp(network: LocalNetwork, internal_port: u16) -> Result<PortMapping, PortMapError> {
@@ -465,9 +599,12 @@ async fn upnp_add(
     protocol: MappingProtocol::Upnp,
     external: SocketAddr::V4(SocketAddrV4::new(external_ip, external_port)),
     lifetime: MAPPING_LIFETIME,
+    scope: RemoteScope::Anyone,
     network,
     internal_port,
     nonce: [0; PCP_NONCE_BYTES],
+    peers: Vec::new(),
+    filtering: Filtering::Ask,
     maybe_upnp: Some(gateway),
   })
 }
@@ -533,11 +670,39 @@ fn mapping(
     protocol,
     external: SocketAddr::new(external_ip, granted.external_port),
     lifetime: granted.lifetime,
+    scope: granted.scope,
     network,
     internal_port,
     nonce,
+    peers: Vec::new(),
+    filtering: Filtering::Ask,
     maybe_upnp: None,
   }
+}
+
+impl PortMapping {
+  /// The same mapping, to be renewed narrowed to `peers`. A new set of peers asks for filters
+  /// again even where the router refused them: the refusal may not have been the router's (anyone
+  /// who sees the request has its nonce), and a router that keeps old filters would otherwise
+  /// shut the moved peer out.
+  fn with_peers(&self, peers: Vec<SocketAddrV6>) -> Self {
+    let filtering = if peers == self.peers {
+      self.filtering
+    } else {
+      Filtering::Ask
+    };
+    Self {
+      peers,
+      filtering,
+      ..self.clone()
+    }
+  }
+}
+
+fn fresh_nonce() -> Nonce {
+  let mut nonce = [0u8; PCP_NONCE_BYTES];
+  OsRng.fill_bytes(&mut nonce);
+  nonce
 }
 
 fn retry_wait(failed: u32) -> Duration {
@@ -622,7 +787,9 @@ mod tests {
     })
     .with_noise(vec![spoofed.to_vec()])
     .await;
-    let mapping = map_pcp(router.network(), INTERNAL_PORT, [5; 12]).await.unwrap();
+    let mapping = map_pcp(router.network(), INTERNAL_PORT, [5; 12], Vec::new())
+      .await
+      .unwrap();
     assert_eq!(mapping.external, public(41_000));
   }
 
@@ -679,7 +846,9 @@ mod tests {
       })
     })
     .await;
-    let mapping = map_pcp(router.network(), INTERNAL_PORT, [5; 12]).await.unwrap();
+    let mapping = map_pcp(router.network(), INTERNAL_PORT, [5; 12], Vec::new())
+      .await
+      .unwrap();
     assert_eq!(mapping.external, public(41_000));
     let renewed = renew(&mapping).await.unwrap();
     assert_eq!(renewed.external, mapping.external);
@@ -708,7 +877,9 @@ mod tests {
     #[tokio::test]
     async fn pcp_opens_renews_and_removes_a_pinhole() {
       let router = FakeRouter::start_v6(|request| pinhole_answer(request, 0, EXTERNAL_V6, 1200)).await;
-      let mapping = open_pinhole(router.network(), INTERNAL_PORT).await.unwrap();
+      let mapping = open_pinhole(router.network(), INTERNAL_PORT, &[], None)
+        .await
+        .unwrap();
       assert_eq!(mapping.protocol, MappingProtocol::Pcp);
       assert_eq!(
         mapping.external,
@@ -740,7 +911,9 @@ mod tests {
       let network = router.network();
       let (changes_tx, mut changes) = tokio::sync::mpsc::unbounded_channel();
       let mut keeper = PortMapper::keep(
-        move || open_pinhole(network, INTERNAL_PORT),
+        move |peers: Vec<SocketAddrV6>, maybe_nonce| async move {
+          open_pinhole(network, INTERNAL_PORT, &peers, maybe_nonce).await
+        },
         move |change| {
           let _ = changes_tx.send(change);
         },
@@ -777,7 +950,9 @@ mod tests {
         let router =
           FakeRouter::start_v6(move |request| pinhole_answer(request, result, external, 1200)).await;
         assert!(
-          open_pinhole(router.network(), INTERNAL_PORT).await.is_err(),
+          open_pinhole(router.network(), INTERNAL_PORT, &[], None)
+            .await
+            .is_err(),
           "{external} {result}"
         );
       }
@@ -798,7 +973,9 @@ mod tests {
           vec![2; 1100],
         ])
         .await;
-      let mapping = open_pinhole(router.network(), INTERNAL_PORT).await.unwrap();
+      let mapping = open_pinhole(router.network(), INTERNAL_PORT, &[], None)
+        .await
+        .unwrap();
       assert_eq!(mapping.external.ip(), IpAddr::V6(EXTERNAL_V6));
     }
 
@@ -806,7 +983,7 @@ mod tests {
     async fn an_ipv4_network_opens_no_pinhole() {
       let router = FakeRouter::start(|_| None).await;
       assert!(matches!(
-        open_pinhole(router.network(), INTERNAL_PORT).await,
+        open_pinhole(router.network(), INTERNAL_PORT, &[], None).await,
         Err(PortMapError::NoGateway)
       ));
       assert!(router.requests().is_empty());
@@ -822,7 +999,255 @@ mod tests {
       }
     }
 
+    /// Narrowed to the other device: the request names it in FILTER options, and a router that
+    /// confirms them narrowed the pinhole. Renewals and the removal keep the nonce; the removal
+    /// carries no filters.
+    #[tokio::test]
+    async fn a_pinhole_narrowed_to_the_peer_names_it_in_filters() {
+      let router = FakeRouter::start_v6(|request| filtering_answer(request, Filters::Echo)).await;
+      let mapping = open_pinhole(router.network(), INTERNAL_PORT, &[PEER], None)
+        .await
+        .unwrap();
+      assert_eq!(mapping.scope, RemoteScope::OnlyPeers);
+      let renewed = renew(&mapping).await.unwrap();
+      assert_eq!(renewed.scope, RemoteScope::OnlyPeers);
+      remove(&mapping).await;
+      let requests = router.requests();
+      assert_eq!(requests.len(), 3);
+      for request in &requests[..2] {
+        assert_eq!(request.len(), 60 + 2 * 24, "a clearing filter, then the peer's");
+        assert_eq!(request[84 + 8..84 + 24], PEER.ip().octets());
+        assert_eq!(request[24..36], requests[0][24..36]);
+      }
+      assert_eq!(requests[2].len(), 60, "the removal carries no filters");
+      assert_eq!(requests[2][24..36], requests[0][24..36]);
+    }
+
+    /// A router that refuses the FILTER option (UNSUPP_OPTION, MALFORMED_OPTION or
+    /// EXCESSIVE_REMOTE_PEERS) gets the plain request at once: the pinhole is open to anyone, as
+    /// without narrowing, and its renewals don't ask for filters again.
+    #[tokio::test]
+    async fn a_router_that_refuses_filters_gets_the_open_pinhole() {
+      for code in [5, 6, 13] {
+        let router =
+          FakeRouter::start_v6(move |request| filtering_answer(request, Filters::Refuse(code))).await;
+        let mapping = open_pinhole(router.network(), INTERNAL_PORT, &[PEER], None)
+          .await
+          .unwrap();
+        assert_eq!(mapping.scope, RemoteScope::Anyone, "{code}");
+        assert_eq!(mapping.external.ip(), IpAddr::V6(EXTERNAL_V6));
+        renew(&mapping).await.unwrap();
+        let lengths: Vec<usize> = router.requests().iter().map(Vec::len).collect();
+        assert_eq!(lengths, [108, 60, 60], "{code}");
+      }
+    }
+
+    /// A router that grants the pinhole but doesn't confirm the filters: it is taken as open to
+    /// anyone. Another refusal (NO_RESOURCES) is no reason to drop the filters: no pinhole.
+    #[tokio::test]
+    async fn an_unconfirmed_or_otherwise_refused_filter_is_not_taken_as_narrowed() {
+      let router = FakeRouter::start_v6(|request| filtering_answer(request, Filters::Ignore)).await;
+      let mapping = open_pinhole(router.network(), INTERNAL_PORT, &[PEER], None)
+        .await
+        .unwrap();
+      assert_eq!(mapping.scope, RemoteScope::Anyone);
+      let router = FakeRouter::start_v6(|request| filtering_answer(request, Filters::Refuse(8))).await;
+      assert!(matches!(
+        open_pinhole(router.network(), INTERNAL_PORT, &[PEER], None).await,
+        Err(PortMapError::Answer(MappingAnswerError::Refused(8)))
+      ));
+      assert_eq!(router.requests().len(), 1);
+    }
+
+    /// A spoofed UNSUPP_OPTION without the request's nonce doesn't make the device drop the
+    /// filters: the router's own answer after it narrows the pinhole.
+    #[tokio::test]
+    async fn a_spoofed_filter_refusal_does_not_widen_the_pinhole() {
+      let mut spoofed = pcp_map_request(
+        IpAddr::V6(Ipv6Addr::LOCALHOST),
+        INTERNAL_PORT,
+        MAPPING_LIFETIME,
+        &[0xee; 12],
+        &[PEER],
+      );
+      spoofed[1] |= 0x80;
+      spoofed[3] = 5;
+      let router = FakeRouter::start_v6(|request| filtering_answer(request, Filters::Echo))
+        .with_noise(vec![spoofed])
+        .await;
+      let mapping = open_pinhole(router.network(), INTERNAL_PORT, &[PEER], None)
+        .await
+        .unwrap();
+      assert_eq!(mapping.scope, RemoteScope::OnlyPeers);
+      assert_eq!(router.requests().len(), 1);
+    }
+
+    /// The keeper opens the pinhole to anyone, narrows it at once when the peer's offer comes in,
+    /// and again when the offer changes; the candidate isn't reported twice. Addresses nobody
+    /// outside reaches don't change it.
+    #[tokio::test]
+    async fn the_keeper_narrows_the_pinhole_when_the_peer_is_known() {
+      let router = FakeRouter::start_v6(|request| filtering_answer(request, Filters::Echo)).await;
+      let network = router.network();
+      let (changes_tx, mut changes) = tokio::sync::mpsc::unbounded_channel();
+      let mut keeper = PortMapper::keep(
+        move |peers: Vec<SocketAddrV6>, maybe_nonce| async move {
+          open_pinhole(network, INTERNAL_PORT, &peers, maybe_nonce).await
+        },
+        move |change| {
+          let _ = changes_tx.send(change);
+        },
+      );
+      assert!(changes.recv().await.unwrap().is_some());
+      assert_eq!(router.requests()[0].len(), 60, "open until the peer is known");
+      keeper.narrow_to([
+        SocketAddrV6::new("fe80::1".parse().unwrap(), 1, 0, 3),
+        SocketAddrV6::new("fd00::1".parse().unwrap(), 1, 0, 0),
+      ]);
+      keeper.narrow_to([PEER, PEER]);
+      wait_for_requests(&router, 2).await;
+      let narrowed = &router.requests()[1];
+      assert_eq!(narrowed.len(), 60 + 2 * 24, "the peer once");
+      assert_eq!(narrowed[84 + 8..84 + 24], PEER.ip().octets());
+      keeper.narrow_to([PEER]);
+      let moved = SocketAddrV6::new("2001:db8:c::3".parse().unwrap(), 50_002, 0, 0);
+      keeper.narrow_to([moved]);
+      wait_for_requests(&router, 3).await;
+      assert_eq!(router.requests()[2][84 + 8..84 + 24], moved.ip().octets());
+      keeper.stop();
+      tokio::time::timeout(Duration::from_secs(5), async {
+        while keeper.is_running() {
+          tokio::task::yield_now().await;
+        }
+      })
+      .await
+      .unwrap();
+      let requests = router.requests();
+      assert_eq!(requests.len(), 4, "no request for an unchanged set");
+      assert_eq!(requests[3][4..8], [0; 4], "removed at the end");
+      assert!(
+        changes.try_recv().is_err(),
+        "the same candidate, not reported again"
+      );
+    }
+
+    /// A refusal of the filters holds for the peers it was given for; a new set asks again. A
+    /// refusal from somebody who saw the nonce, or a router that has changed its mind, doesn't
+    /// keep a moved peer's filters from going out.
+    #[tokio::test]
+    async fn a_new_peer_set_asks_for_filters_again_after_a_refusal() {
+      let refused_once = Arc::new(std::sync::atomic::AtomicBool::new(false));
+      let router = FakeRouter::start_v6(move |request| {
+        let has_filters = request.len() > 60;
+        if has_filters && !refused_once.swap(true, std::sync::atomic::Ordering::SeqCst) {
+          return filtering_answer(request, Filters::Refuse(5));
+        }
+        filtering_answer(request, Filters::Echo)
+      })
+      .await;
+      let mapping = open_pinhole(router.network(), INTERNAL_PORT, &[PEER], None)
+        .await
+        .unwrap();
+      assert_eq!(mapping.scope, RemoteScope::Anyone);
+      let same = renew(&mapping.with_peers(vec![PEER])).await.unwrap();
+      assert_eq!(same.scope, RemoteScope::Anyone, "the same peers: not asked again");
+      let moved = SocketAddrV6::new("2001:db8:c::3".parse().unwrap(), 50_002, 0, 0);
+      let narrowed = renew(&same.with_peers(vec![moved])).await.unwrap();
+      assert_eq!(narrowed.scope, RemoteScope::OnlyPeers);
+      let lengths: Vec<usize> = router.requests().iter().map(Vec::len).collect();
+      assert_eq!(lengths, [108, 60, 60, 108]);
+    }
+
+    /// A renewal that gets no answer drops the pinhole, but the router may still hold it: the next
+    /// try asks with the same nonce, which a router that refuses others (NOT_AUTHORIZED) grants.
+    #[tokio::test(start_paused = true)]
+    async fn a_lost_pinhole_is_asked_for_again_with_its_nonce() {
+      let first_nonce = Arc::new(Mutex::new(None::<Vec<u8>>));
+      let answered = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+      let router = FakeRouter::start_v6(move |request| {
+        if request.len() < 60 {
+          return None;
+        }
+        let nonce = request[24..36].to_vec();
+        let held = first_nonce
+          .lock()
+          .unwrap()
+          .get_or_insert_with(|| nonce.clone())
+          .clone();
+        let count = answered.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        // The first renewal's three tries go unanswered.
+        if (1..4).contains(&count) {
+          return None;
+        }
+        let result = if nonce == held { 0 } else { 2 };
+        pinhole_answer(request, result, EXTERNAL_V6, 60)
+      })
+      .await;
+      let network = router.network();
+      let (changes_tx, mut changes) = tokio::sync::mpsc::unbounded_channel();
+      let _keeper = PortMapper::keep(
+        move |peers: Vec<SocketAddrV6>, maybe_nonce| async move {
+          open_pinhole(network, INTERNAL_PORT, &peers, maybe_nonce).await
+        },
+        move |change| {
+          let _ = changes_tx.send(change);
+        },
+      );
+      assert!(changes.recv().await.unwrap().is_some());
+      assert_eq!(changes.recv().await.unwrap(), None, "the renewal got no answer");
+      assert!(changes.recv().await.unwrap().is_some(), "granted again");
+      let requests = router.requests();
+      assert_eq!(requests.len(), 5);
+      assert!(
+        requests
+          .iter()
+          .all(|request| request[24..36] == requests[0][24..36])
+      );
+    }
+
     const EXTERNAL_V6: Ipv6Addr = Ipv6Addr::new(0x2001, 0xdb8, 7, 0, 0, 0, 0, 1);
+    const PEER: SocketAddrV6 =
+      SocketAddrV6::new(Ipv6Addr::new(0x2001, 0xdb8, 0xa, 0, 0, 0, 0, 1), 50_000, 0, 0);
+
+    /// How a fake router treats FILTER options.
+    #[derive(Clone, Copy)]
+    enum Filters {
+      /// Applies them and includes them in the answer.
+      Echo,
+      /// Grants the pinhole without them in the answer.
+      Ignore,
+      /// Refuses a request that carries them with this result code.
+      Refuse(u8),
+    }
+
+    fn filtering_answer(request: &[u8], filters: Filters) -> Option<Vec<u8>> {
+      if request.len() < 60 || request[0] != 2 {
+        return None;
+      }
+      let has_filters = request.len() > 60;
+      if let (true, Filters::Refuse(code)) = (has_filters, filters) {
+        // An error answer copies the request (RFC 6887 §8.2).
+        let mut refusal = request.to_vec();
+        refusal[1] |= 0x80;
+        refusal[3] = code;
+        return Some(refusal);
+      }
+      let mut answer = pinhole_answer(&request[..60], 0, EXTERNAL_V6, 1200)?;
+      if let Filters::Echo = filters {
+        answer.extend_from_slice(&request[60..]);
+      }
+      Some(answer)
+    }
+
+    async fn wait_for_requests(router: &FakeRouter, count: usize) {
+      tokio::time::timeout(Duration::from_secs(5), async {
+        while router.requests().len() < count {
+          tokio::task::yield_now().await;
+        }
+      })
+      .await
+      .unwrap();
+    }
 
     fn pinhole_answer(request: &[u8], result: u8, external: Ipv6Addr, lifetime: u32) -> Option<Vec<u8>> {
       (request.len() == 60 && request[0] == 2).then(|| {

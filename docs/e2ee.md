@@ -8362,11 +8362,28 @@ address, never link-local, unique local, IPv4-mapped or multicast); UPnP's descr
 in size and their URLs must point at the router that answered. The worst a hostile router does is
 offer a wrong address as the mapped candidate, which the other device dials like any other (above);
 it learns nothing it doesn't already see as the router. A pinhole opens the router's firewall for
-the direct path socket's port only, but to any remote address: whoever learns the address and port
-can reach the socket. What protects it is the socket itself, which accepts nothing but a QUIC
-handshake with the pinned certificate of the other device's offer. It stays open while the call
-runs and, after a crash, for the lifetime the router grants (20 minutes requested, accepted up to
-24 hours).
+the direct path socket's port only. Until the other device's offer is in, it is open to any remote
+address; once it is, the device narrows it to the other device's IPv6 candidates from that sealed
+offer: the renewal, sent at once, carries PCP FILTER options (RFC 6887 §13.3), one that clears the
+old filters and one per candidate address and port (at most 8, global unicast only), so a changed
+offer replaces the set in one request without a moment open to anyone. The device counts it as
+narrowed only when the router's answer confirms each filter. A router that refuses the option
+(UNSUPP_OPTION, MALFORMED_OPTION, EXCESSIVE_REMOTE_PEERS) is asked for the plain pinhole at once,
+and not for filters again until the other device's candidates change; one that ignores them leaves
+it open too. A refusal counts only with the request's nonce, so a host that can't observe the
+request can't make the device drop the filters. The nonce travels in the clear and stays the same
+for the mapping's renewals, so a host on the same link that sees the request (shared Wi-Fi without
+client isolation) can race the router with a refusal: the device then asks without filters, which
+doesn't widen a pinhole the router already narrowed (filters only go away when a request clears
+them), and the next change of candidates asks for filters again. The router itself can always open
+its firewall, filters or not. The filters name the other device's candidates as its offer has them:
+behind a router that translates its address (NPTv6) without PCP and without an IPv6 reflexive
+candidate, its packets come from an address the offer doesn't name and the narrowed pinhole drops
+them; the call then has no direct IPv6 path and dials the other candidates, or stays on the SFU. Where the pinhole stays open to anyone,
+whoever learns the address and port can reach the socket. What protects it in every case is the
+socket itself, which accepts nothing but a QUIC handshake with the pinned certificate of the other
+device's offer. It stays open while the call runs and, after a crash, for the lifetime the router
+grants (20 minutes requested, accepted up to 24 hours).
 
 **The reflection.** The reflexive candidate comes from the SFU: the direct path socket opens a
 short WebTransport connection to the session's SFU, names the session's audio-socket secret

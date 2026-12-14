@@ -1300,7 +1300,10 @@ where UDP is blocked it simply never connects.
   address as the client, RFC 6887 §11.1), renewed, retried and removed like the mapping. The
   pinhole is for the host candidate already in the offer; a router that translates the address
   (NPTv6) names its outside address, which is offered as a mapped candidate. An answer must name a
-  global unicast IPv6 address (2000::/3).
+  global unicast IPv6 address (2000::/3). Once the other device's offer is in, the pinhole is
+  narrowed to its IPv6 candidates with PCP FILTER options (RFC 6887 §13.3), replaced in one
+  request when its offer changes; a router that refuses them keeps the open pinhole (e2ee.md,
+  "What a hostile router can do").
 
 At most 8 candidates, deduplicated, IPv6 first (no NAT in the way, usually).
 
