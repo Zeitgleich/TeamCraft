@@ -246,6 +246,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
    * the start cache. Read again when the app leaves. Compared, not followed: nothing runs per change.
    */
   @Volatile private var listedChange = -1L
+  /** The account whose previews the list shown was read for; a read for another account is stale. */
+  @Volatile private var listedAccount: String? = null
   private val startCacheOnLeave = object : DefaultLifecycleObserver {
     override fun onStop(owner: LifecycleOwner) = refreshStartCacheIfStale()
   }
@@ -464,6 +466,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
    */
   fun refresh() = launchBusy {
     val maybeShownAccount = if (state.value == AppState.Starting) showStartCache() else null
+    // The core's rows of the account the last run showed: read at once, before the managed
+    // configuration and the stored server are read (#2625); the read waits for the core itself,
+    // off the main thread. A different account found below reads again (the account is checked).
+    (state.value as? AppState.Ready)?.takeIf { maybeShownAccount != null }?.let { cached ->
+      viewModelScope.launch { refreshChatListIfStale(cached.userId) }
+    }
     val maybePreset = withContext(Dispatchers.IO) { graph.managedConfig.preset() }
     val lock = maybePreset?.takeIf { it.isLocked }?.let {
       ServerLock(it.address, withContext(Dispatchers.Default) { normalizedOrigin(it.address) })
@@ -806,7 +814,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
    * doesn't read every conversation twice. Checked under the lock, after a running read finished.
    */
   suspend fun refreshChatListIfStale(myId: String) = chatListLock.withLock {
-    if (listedChange != storeChanges.any.value) readChatList(myId)
+    if (listedChange != storeChanges.any.value || listedAccount != myId) readChatList(myId)
   }
 
   private suspend fun readChatList(myId: String) {
@@ -828,6 +836,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val previews = chatPreviews(conversations, myId)
     chatListState.update { it.copy(previews = previews) }
     listedChange = change
+    listedAccount = myId
     rememberStartCache()
     readAhead()
   }
@@ -2238,9 +2247,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
       refreshShare()
     }
     // Also started on every foreground, which keeps trying and tells the user (issue #1142).
-    // The chat list from the core now, not when the list screen first composes (#2625): the core is
-    // open and idle until then. Off the main thread like every core read; one refresh at a time.
-    viewModelScope.launch { refreshChatList(ready.userId) }
+    // The chat list from the core now when the cached start didn't start it (#2625), not when the list
+    // screen first composes. Off the main thread like every core read; one refresh at a time.
+    viewModelScope.launch { refreshChatListIfStale(ready.userId) }
     runCatching { graph.core.core().start() }
       .onFailure { Log.w(TAG, "sync not started: ${it.javaClass.simpleName}") }
     // The call listener too: right after the first setup nothing else starts it until the app
