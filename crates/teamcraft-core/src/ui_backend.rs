@@ -1357,6 +1357,12 @@ impl<S: LocalStore> CoreChatBackend<S> {
     })
   }
 
+  /// The app language the user last used the calendar in, as the language of the mails the server
+  /// writes for a meeting they schedule or change (#2574); English before any was kept.
+  pub fn viewer_mail_language(&self) -> teamcraft_proto::MailLanguage {
+    self.read(crate::calendar_store::viewer_language(&self.store))
+  }
+
   /// The zone and language a calendar read was asked in: when one differs from what the store
   /// keeps, the engine keeps it. Reads only (issue #2643): the apps' read threads must not write,
   /// and the reminders a push-woken Android app reads did.

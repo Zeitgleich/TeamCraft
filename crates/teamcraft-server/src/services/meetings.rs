@@ -120,6 +120,7 @@ pub async fn create_meeting(
       .is_some_and(|recurrence| recurrence.skips_holidays),
     kind: MeetingKind::Scheduled.as_str(),
     has_lobby: request.has_lobby,
+    mail_language: &request.language,
     attendees: &attendees,
     maybe_idempotency_key: request.maybe_idempotency_key,
   };
@@ -193,6 +194,8 @@ pub async fn create_instant_meeting(
       skips_holidays: false,
       kind: MeetingKind::Instant.as_str(),
       has_lobby: true,
+      // No mail for a meeting that starts at once.
+      mail_language: &MailLanguage::default(),
       attendees: &attendees,
       maybe_idempotency_key: request.maybe_idempotency_key,
     })
@@ -459,6 +462,7 @@ pub async fn update_meeting(
           .maybe_recurrence
           .as_ref()
           .map(|recurrence| recurrence.skips_holidays),
+        maybe_mail_language: request.maybe_language.as_ref(),
       },
     )
     .await?
@@ -1177,8 +1181,9 @@ impl InvitationParts {
       maybe_reminder: Some(jiff::SignedDuration::from_mins(INVITATION_REMINDER_MINUTES)),
       organizer: self.organizer.clone(),
       attendees: self.attendees.clone(),
-      // The organizer's language isn't known to the server yet: English.
-      language: MailLanguage::default(),
+      // Set by the organizer's app when it schedules or changes the meeting (#2574); a language
+      // the builder has no texts for is written in English.
+      language: self.meeting.mail_language.clone(),
       brand_name: self.brand_name.clone(),
     })
   }

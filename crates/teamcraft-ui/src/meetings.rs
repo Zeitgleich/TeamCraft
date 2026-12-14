@@ -22,9 +22,9 @@ use teamcraft_proto::{
   CancelScope, CreateGuestLinkRequest, CreateInstantMeetingRequest, CreateMeetingRequest, ErrorBody,
   ErrorCode, GuestLinkResponse, HolidayRegionResponse, IdempotencyKey, JoinMeetingRequest,
   JoinMeetingResponse, KnockByLinkResponse, ListLobbyResponse, ListMeetingsResponse, LobbyEntry, LobbyState,
-  LobbyStateResponse, MarkInvitationsSentRequest, MeetingControlAction, MeetingControlRequest, MeetingId,
-  MeetingInvitationResponse, MeetingResponse, RestoreMeetingRequest, RsvpStatus, SetHolidayRegionRequest,
-  SetRsvpRequest, UnixMillis, UpdateMeetingRequest,
+  LobbyStateResponse, MailLanguage, MarkInvitationsSentRequest, MeetingControlAction, MeetingControlRequest,
+  MeetingId, MeetingInvitationResponse, MeetingResponse, RestoreMeetingRequest, RsvpStatus,
+  SetHolidayRegionRequest, SetRsvpRequest, UnixMillis, UpdateMeetingRequest,
 };
 
 use zeroize::Zeroizing;
@@ -714,6 +714,8 @@ pub struct ScheduleForm {
   /// Made when the dialog opens and kept for every submit of it, so a retry after a lost answer
   /// (or a second click) schedules the meeting only once.
   pub maybe_idempotency_key: Option<IdempotencyKey>,
+  /// The app's language: the server writes the meeting's mails in it (#2574).
+  pub language: MailLanguage,
 }
 
 impl ScheduleForm {
@@ -739,7 +741,14 @@ impl ScheduleForm {
       maybe_notetaker: None,
       co_hosts: Vec::new(),
       maybe_idempotency_key: Some(IdempotencyKey::random()),
+      language: MailLanguage::default(),
     }
+  }
+
+  /// The form with the app's language `tag` (`de-DE`): the meeting's mails go out in it.
+  pub fn with_language_tag(mut self, tag: &str) -> Self {
+    self.language = MailLanguage::from_tag(tag);
+    self
   }
 
   /// The form of the edit dialog: what the saved meeting says now (the organizer `me` is not an
@@ -816,6 +825,7 @@ impl ScheduleForm {
       maybe_notetaker: self.maybe_notetaker,
       co_hosts: self.co_hosts.clone(),
       maybe_idempotency_key: self.maybe_idempotency_key,
+      language: self.language.clone(),
     }
   }
 
@@ -843,6 +853,7 @@ impl ScheduleForm {
       maybe_notetaker: draft.maybe_notetaker,
       co_hosts: draft.co_hosts,
       maybe_idempotency_key: draft.maybe_idempotency_key,
+      language: draft.language,
     }
   }
 }
