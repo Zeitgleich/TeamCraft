@@ -154,12 +154,8 @@ pub fn install(app: &tauri::App) -> tauri::Result<()> {
         toggle_main_window(tray.app_handle());
       }
     });
-  builder = builder.icon(tray_icon(current_style(app.handle()), false, TrayCallState::Idle));
-  // macOS draws the menu bar icon as a template in the bar's own colour.
-  #[cfg(target_os = "macos")]
-  {
-    builder = builder.icon_as_template(true);
-  }
+  // macOS draws the menu bar icon as a template in the bar's own colour; elsewhere this is `icon`.
+  builder = builder.icon_templated(tray_icon(current_style(app.handle()), false, TrayCallState::Idle));
   builder.build(app)?;
   #[cfg(target_os = "linux")]
   watch_tray_host(app);
@@ -554,13 +550,10 @@ pub fn refresh_icon(app: &AppHandle) {
 }
 
 fn set_icon(tray: &tauri::tray::TrayIcon, style: TrayIconStyle, has_unread: bool, call_state: TrayCallState) {
-  if let Err(error) = tray.set_icon(Some(tray_icon(style, has_unread, call_state))) {
+  // Set image and template flag together: a plain new image would drop the flag, and macOS then
+  // draws it black in a dark menu bar (#632). Elsewhere this is `set_icon`.
+  if let Err(error) = tray.set_icon_templated(Some(tray_icon(style, has_unread, call_state))) {
     tracing::debug!(%error, "could not change the tray icon");
-  }
-  // A new image drops the template flag, and macOS then draws it black in a dark menu bar (#632).
-  #[cfg(target_os = "macos")]
-  if let Err(error) = tray.set_icon_as_template(true) {
-    tracing::debug!(%error, "could not keep the tray icon a template");
   }
 }
 
