@@ -3979,8 +3979,8 @@ impl ChatBackend for RemoteChat {
     self.act(ChatAction::AdminRemoveFromAllChats { user });
   }
 
-  fn admin_delete_user(&self, user: UserId) {
-    self.act(ChatAction::AdminDeleteUser { user });
+  fn admin_delete_user(&self, user: UserId, decisions: Vec<teamcraft_proto::LastAdminDecision>) {
+    self.act(ChatAction::AdminDeleteUser { user, decisions });
   }
 
   fn admin_remove_group_leftover(&self, conversation: ConversationId, user: UserId) {

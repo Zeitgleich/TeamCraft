@@ -1046,6 +1046,9 @@ pub enum ChatAction {
   /// (admin.md §3.2.1).
   AdminDeleteUser {
     user: UserId,
+    /// What the admin chose for the channels where the user is the only channel admin (#2784).
+    #[serde(default)]
+    decisions: Vec<teamcraft_proto::LastAdminDecision>,
   },
   /// An admin removes a user left over in the encryption group of a conversation this device is in
   /// (issue #734).

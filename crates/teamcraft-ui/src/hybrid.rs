@@ -2471,13 +2471,29 @@ impl<C: ChatBackend> AdminBackend for Hybrid<C> {
     self.chat.can_sign_workspace()
   }
 
-  fn delete_user(&self, user: UserId) {
+  fn delete_user(&self, user: UserId, decisions: Vec<teamcraft_proto::LastAdminDecision>) {
     // The signed removals come first, in the client (security review A8).
     if self.can_remove_from_chats() {
-      self.chat.admin_delete_user(user);
+      self.chat.admin_delete_user(user, decisions);
       if let Some(admin) = &self.maybe_admin {
         admin.queue_refresh_after_publish();
       }
+    }
+  }
+
+  fn last_admin_channels(
+    &self,
+    user: UserId,
+  ) -> Option<Result<Vec<teamcraft_proto::LastAdminChannel>, String>> {
+    match &self.maybe_admin {
+      Some(admin) => admin.last_admin_channels(user),
+      None => Some(Ok(Vec::new())),
+    }
+  }
+
+  fn forget_last_admin_channels(&self, user: UserId) {
+    if let Some(admin) = &self.maybe_admin {
+      admin.forget_last_admin_channels(user);
     }
   }
 

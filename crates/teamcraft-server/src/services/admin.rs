@@ -1,5 +1,7 @@
 //! Administration (admin.md §3): metadata of everything, never content.
 
+use std::collections::HashSet;
+
 use serde_json::json;
 use teamcraft_db::{
   ActiveAdminCounts, AdminConversationFilter, AdminConversationRow, AdminDeviceRow, AdminSpaceRow,
@@ -9,12 +11,13 @@ use teamcraft_db::{
 use teamcraft_proto::{
   AdminConversationSummary, AdminDeviceResponse, AdminHealthResponse, AdminInstanceResponse,
   AdminSpaceSummary, AdminUserKindFilter, AdminUserStatus, AdminUserSummary, AuditEntryId,
-  AuditEntryResponse, AuditExportRequest, ConversationId, ConversationKind, DeactivateUserRequest,
-  DeactivationReason, DeactivationSource, DeviceId, GatewayEvent, Id, ListAdminConversationsQuery,
-  ListAdminConversationsResponse, ListAdminDevicesResponse, ListAdminSpacesResponse, ListAdminUsersQuery,
-  ListAdminUsersResponse, ListAuditQuery, ListAuditResponse, ListConversationMembersResponse,
+  AuditEntryResponse, AuditExportRequest, ChannelRole, ConversationId, ConversationKind,
+  DeactivateUserRequest, DeactivationReason, DeactivationSource, DeviceId, GatewayEvent, Id,
+  LastAdminCandidate, LastAdminChannel, ListAdminConversationsQuery, ListAdminConversationsResponse,
+  ListAdminDevicesResponse, ListAdminSpacesResponse, ListAdminUsersQuery, ListAdminUsersResponse,
+  ListAuditQuery, ListAuditResponse, ListConversationMembersResponse, ListLastAdminChannelsResponse,
   ListSpaceMembersResponse, MAX_ADMIN_IDS, Permission, PushProvider, PushProviderState, PushProviderStatus,
-  RetentionPolicy, SfuStatus, SpaceId, StorageStatus, Target, UnixMillis, UserId,
+  RetentionPolicy, SfuStatus, SpaceId, SpaceRole, StorageStatus, Target, UnixMillis, UserId, UserKind,
 };
 use time::OffsetDateTime;
 use tracing::warn;
@@ -520,6 +523,112 @@ pub async fn delete_user_as_admin(
   Ok(())
 }
 
+/// The channels where `user` is the only channel admin while other people are in them (admin.md
+/// §3.2.1, issue #2784): the removal from each is refused (`last_channel_admin`), so before the
+/// console deletes the account its admin chooses a new channel admin or the channel's deletion.
+/// Read on the facts a removal is decided on (`decide_removal`), so the list names exactly the
+/// channels that would refuse. Candidates are the other active members who aren't guests, of the
+/// instance or of the channel's space, ordered by name: who can be channel admin at all.
+pub async fn last_admin_channels(
+  state: &AppState,
+  caller: &AuthenticatedUser,
+  user: UserId,
+) -> Result<ListLastAdminChannelsResponse, ApiError> {
+  require(state, caller, Permission::ManageUsers, &Target::Instance)?;
+  if state.database.get_user(user).await?.is_none() {
+    return Err(ApiError::user_not_found());
+  }
+  let page_size = state.settings.get().limits.max_page_size as usize;
+  let mut channels = Vec::new();
+  let mut maybe_after = None;
+  loop {
+    let rows = state
+      .database
+      .admin_list_conversations(&AdminConversationFilter {
+        maybe_member: Some(user),
+        maybe_after,
+        limit: i64::try_from(page_size).unwrap_or(i64::MAX),
+        ..Default::default()
+      })
+      .await?;
+    let is_last_page = rows.len() < page_size;
+    for row in &rows {
+      if let Some(channel) = last_admin_channel(state, row, user).await? {
+        channels.push(channel);
+      }
+    }
+    match rows.last() {
+      Some(last) if !is_last_page => maybe_after = Some(last.id),
+      _ => break,
+    }
+  }
+  Ok(ListLastAdminChannelsResponse { channels })
+}
+
+/// [`last_admin_channels`] for one channel the user is in: `None` unless their removal would be
+/// refused because they are its only channel admin.
+async fn last_admin_channel(
+  state: &AppState,
+  row: &AdminConversationRow,
+  user: UserId,
+) -> Result<Option<LastAdminChannel>, ApiError> {
+  let Some(facts) = state.database.channel_facts(row.id).await? else {
+    return Ok(None);
+  };
+  let is_admin = facts
+    .members
+    .iter()
+    .any(|(member, role)| *member == user && *role == ChannelRole::Admin);
+  let admins = facts
+    .members
+    .iter()
+    .filter(|(_, role)| *role == ChannelRole::Admin)
+    .count();
+  if !facts.is_channel || !is_admin || admins > 1 || facts.members.len() <= 1 {
+    return Ok(None);
+  }
+  // In a space, only its members who aren't its guests can be channel admins (`update_member`).
+  let maybe_space_eligible: Option<HashSet<UserId>> = match row.maybe_space {
+    Some(space) => Some(
+      state
+        .database
+        .list_space_members(space)
+        .await?
+        .into_iter()
+        .filter(|member| member.role != SpaceRole::Guest)
+        .map(|member| member.user.id)
+        .collect(),
+    ),
+    None => None,
+  };
+  let candidates = state
+    .database
+    .list_conversation_members(row.id)
+    .await?
+    .into_iter()
+    .filter(|member| {
+      member.user.id != user
+        && member.user.kind == UserKind::Member
+        && !member.user.is_deactivated
+        && !member.user.is_deleted
+        && maybe_space_eligible
+          .as_ref()
+          .is_none_or(|eligible| eligible.contains(&member.user.id))
+    })
+    .map(|member| LastAdminCandidate {
+      user_id: member.user.id,
+      display_name: member.user.display_name,
+    })
+    .collect();
+  Ok(Some(LastAdminChannel {
+    id: row.id,
+    maybe_name: row.maybe_name.clone(),
+    is_archived: row.is_archived,
+    other_member_count: u32::try_from(facts.members.len() - 1).unwrap_or(u32::MAX),
+    candidates,
+  }))
+}
+
 /// How [`delete_account`] went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccountDeletion {
@@ -985,7 +1094,7 @@ pub async fn assign_channel_owner(
       conversation,
       request.user_id,
       &teamcraft_db::MembershipChanges {
-        maybe_role: Some(teamcraft_proto::ChannelRole::Admin),
+        maybe_role: Some(ChannelRole::Admin),
         ..Default::default()
       },
     )

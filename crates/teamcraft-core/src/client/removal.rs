@@ -13,16 +13,16 @@ use serde::{Deserialize, Serialize};
 use teamcraft_crypto::membership::MembershipAction;
 use teamcraft_crypto::mls::MAX_CHANGE_AGE_EPOCHS;
 use teamcraft_proto::{
-  Base64Bytes, ConversationId, DeviceId, ErrorCode, ListConversationMembersResponse, MlsMessageKind,
-  PostMlsMessageRequest, UserId,
+  Base64Bytes, ChannelRole, ConversationId, DeviceId, ErrorCode, LastAdminChoice, LastAdminDecision,
+  ListConversationMembersResponse, MlsMessageKind, PostMlsMessageRequest, UserId,
 };
 
-use super::Client;
 use super::groups::{ADMIN_CHANGE_MAGIC, ChangeSource};
 use super::workspace::{
   PendingAnnouncement, PendingChange, PendingOutcome, REVOCATION_CHECK_KEY_PREFIX, RemovalState, RemovalStep,
   RevocationStep, current_epoch_of,
 };
+use super::{Client, RoleSigning};
 use crate::api::ServerApi;
 use crate::convert;
 use crate::error::CoreError;
@@ -87,21 +87,67 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     Ok(())
   }
 
-  /// "Delete account" (admin.md §3.2.1, issue #630): the same signed removals as
-  /// [`Self::admin_remove_from_all_chats`] first (the server never fakes a membership change), then
-  /// the server deletes the account (`DELETE /admin/users/{id}`): devices, key material and
-  /// memberships go, direct messages with them are deleted, a "Deleted user" tombstone stays. A
-  /// channel that fails leaves the server step out, so deleting again finishes it; both steps are
-  /// idempotent.
-  pub async fn admin_delete_user(&mut self, user: UserId) -> Result<(), CoreError> {
+  /// "Delete account" (admin.md §3.2.1, issues #630, #2784): first what the admin chose for each
+  /// channel where the user is the only channel admin ([`Self::settle_last_admin_channels`]), then
+  /// the same signed removals as [`Self::admin_remove_from_all_chats`] (the server never fakes a
+  /// membership change), then the server deletes the account (`DELETE /admin/users/{id}`): devices,
+  /// key material and memberships go, direct messages with them are deleted, a "Deleted user"
+  /// tombstone stays. A channel that fails leaves the later steps out, so deleting again finishes
+  /// it; every step is idempotent.
+  pub async fn admin_delete_user(
+    &mut self,
+    user: UserId,
+    decisions: &[LastAdminDecision],
+  ) -> Result<(), CoreError> {
     if user == self.account.user_id {
       return Err(CoreError::InvalidRequest(
         "admins can't delete their own account".into(),
       ));
     }
+    let me = self.account.user_id;
+    if !self.workspace()?.is_admin(me) {
+      return Err(CoreError::NotAnAdmin(me));
+    }
+    self.settle_last_admin_channels(decisions).await?;
     self.sign_removals_from_all_chats(user).await?;
     self.remove_from_own_group_dms(user).await?;
     self.api.admin_delete_user(user).await?;
+    Ok(())
+  }
+
+  /// Carries out what the admin chose for the channels where the account they delete is the only
+  /// channel admin (issue #2784), before any removal: a channel then has its new admin before the
+  /// old one leaves, so a failure halfway leaves no channel without one. The new admin is assigned
+  /// on the server (`POST /admin/conversations/{id}/owner`) and this device signs the role
+  /// ([`Self::sign_channel_roles`]) where it can vouch for it (e2ee.md §4.6.1); where it can't, the
+  /// role is the server's word, as for any owner assignment from the console (admin.md §2.5). A
+  /// deleted channel goes for everybody, signed where this user may ([`Self::delete_channel`]).
+  /// Both are idempotent: assigning an admin again changes nothing, a channel already gone counts
+  /// as deleted. Stops at the first failure.
+  async fn settle_last_admin_channels(&mut self, decisions: &[LastAdminDecision]) -> Result<(), CoreError> {
+    for decision in decisions {
+      let conversation = decision.conversation_id;
+      match decision.choice {
+        LastAdminChoice::PassTo { user_id } => {
+          self.api.admin_assign_channel_owner(conversation, user_id).await?;
+          match self
+            .sign_channel_roles(conversation, &[(user_id, ChannelRole::Admin)], false)
+            .await
+          {
+            Ok(RoleSigning::Signed) => {},
+            Ok(_) => {
+              tracing::info!(conversation_id = %conversation, "the new channel admin is the server's word: this device can't vouch for the role");
+            },
+            // The assignment stands on the server; a failed signature only leaves it the server's
+            // word, like an assignment from the console.
+            Err(error) => {
+              tracing::warn!(conversation_id = %conversation, %error, "could not sign the new channel admin");
+            },
+          }
+        },
+        LastAdminChoice::DeleteChannel => self.delete_channel(conversation).await?,
+      }
+    }
     Ok(())
   }
 

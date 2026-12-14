@@ -170,6 +170,19 @@ admin-delete-user-explain = Deactivating only suspends an account: the person ca
 admin-delete-user-dms = Direct messages with them are deleted; their messages in channels stay as "Deleted user".
 admin-delete-user-type-name = Type { $name } to confirm
 admin-delete-user-confirm = Delete account
+admin-delete-user-channels-title = Channels where { $name } is the only channel admin
+admin-delete-user-channels-hint = Choose for each channel what happens before the account is deleted.
+admin-delete-user-channels-loading = Checking channels…
+admin-delete-user-channel-unnamed = Unnamed channel
+admin-delete-user-channel-others = { $count ->
+    [one] 1 other person
+   *[other] { $count } other people
+  }
+admin-delete-user-channel-only-delete = Only guests or deactivated accounts remain, so nobody can become channel admin.
+admin-delete-user-channel-choose = Choose…
+admin-delete-user-pass-to = Make { $name } channel admin
+admin-delete-user-delete-channel = Delete the channel for everyone
+admin-delete-user-choose-error = Choose what happens to this channel.
 admin-delete-user-needs-keys = Deleting an account is signed by an admin's app with its encryption keys: use the desktop app or a browser where you set up this account.
 admin-user-deleted = This account was deleted. Its messages in channels stay as "Deleted user".
 admin-remove-from-chats-confirm = Remove and rotate keys
@@ -516,7 +529,6 @@ admin-account-deactivated-name = { $name } (deactivated)
 policy-blocked-not-owner = Only owners can change the signed policy. You can read it here.
 policy-blocked-no-keys = The policy is signed with your encryption keys. Open the desktop app to change it.
 policy-not-stored = Not part of the signed policy yet. These rules come from your identity provider.
-admin-error = The last request failed: { $detail }
 admin-error-roster-changed = Another owner changed the roster meanwhile. Nothing was signed; review the current roster and make your change again.
 admin-error-roster-key-unusable = The roster keeps someone whose key can't be verified on this device, so it can't be signed as it is. Remove them explicitly, or let another owner sign.
 admin-error-not-an-owner = Only owners of the signed roster can sign it, and you are not one on this device's records.

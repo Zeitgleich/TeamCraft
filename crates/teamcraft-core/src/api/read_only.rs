@@ -576,6 +576,14 @@ impl<A: ServerApi> ServerApi for ReadOnlyApi<A> {
     self.refused("admin_delete_user")
   }
 
+  fn admin_assign_channel_owner(
+    &self,
+    _conversation: ConversationId,
+    _user: UserId,
+  ) -> impl Future<Output = Result<(), ApiError>> {
+    self.refused("admin_assign_channel_owner")
+  }
+
   fn join_space(&self, _space: SpaceId) -> impl Future<Output = Result<SpaceResponse, ApiError>> {
     self.refused("join_space")
   }
