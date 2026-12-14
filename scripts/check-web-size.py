@@ -132,7 +132,7 @@ GUEST_SPLIT_LOADER = GUEST_BUILD_PREFIX + "split-*.js"
 # areas.rs, `member` and `app` split points)...
 MEMBER_ONLY_MODULES = ("session", "setup", "admin", "settings", "workspace", "meetings", "calendar",
                        "calendar_engine", "calendar_reminders", "directory", "search", "account",
-                       "activity", "canvas", "log", "desktop", "share", "links", "shell")
+                       "activity", "desktop", "share", "links", "shell")
 # ... and functions of the signed-in app's places, by their names in the build's names map
 # (teamcraft-web-bundle `--names-out`): the console, the calendar, the settings, the directory, the
 # search and the sign-in gate.

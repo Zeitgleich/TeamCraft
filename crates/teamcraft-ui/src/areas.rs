@@ -291,12 +291,12 @@ areas! {
   /// Dialogs a first visit doesn't open: on a message, a file or a contact's keys (#695).
   member forward(from: ConversationId, message: MessageId, maybe_attachment: Option<AttachmentId>) => dialogs: view! { <ForwardDialog from=from message=message maybe_attachment=maybe_attachment /> };
   /// The bar of selection mode (issue #2070), loaded when the user starts selecting.
-  member selection_bar(conversation: ConversationId) => dialogs: view! { <SelectionBar conversation=conversation /> };
+  both selection_bar(conversation: ConversationId) => dialogs: view! { <SelectionBar conversation=conversation /> };
   member forward_selection(from: ConversationId) => dialogs: view! { <ForwardSelectionDialog from=from /> };
   member edit_history(conversation: ConversationId, message: MessageId) => dialogs: view! { <EditHistoryDialog conversation=conversation message=message /> };
   member bookmarks(conversation: ConversationId) => dialogs: view! { <BookmarksDialog conversation=conversation /> };
   /// Turning and cropping a picture before it is sent, once its edit button is pressed (#1699).
-  member picture_editor(
+  both picture_editor(
     bytes: Vec<u8>,
     media_type: String,
     on_done: Callback<(Vec<u8>, String)>,
@@ -379,9 +379,9 @@ areas! {
   member activity_list(_unit: ()) => activity: view! { <ActivitySidebar /> };
   member activity_home(_unit: ()) => activity: view! { <ActivityHome /> };
   /// A channel's shared page (#1221) with the CRDT it is edited with: loads when its tab opens.
-  member canvas(conversation: ConversationId) => canvas: view! { <CanvasView conversation=conversation /> };
+  both canvas(conversation: ConversationId) => canvas: view! { <CanvasView conversation=conversation /> };
   /// The log view of an integration channel: its toolbar and the filtered log.
-  member integration_feed(conversation: ConversationId) => log: view! { <IntegrationFeed conversation=conversation /> };
+  both integration_feed(conversation: ConversationId) => log: view! { <IntegrationFeed conversation=conversation /> };
   /// The desktop app's window controls (`desktop_only`): a browser never loads them (#1462).
   member window_controls(_unit: ()) => desktop: view! { <WindowControls /> };
   /// The composer's link preview (#2073): only the desktop app's core can read other sites.
@@ -523,6 +523,7 @@ pub(crate) type MemberRoundsRun<'a> = Pin<Box<dyn Future<Output = bool> + 'a>>;
 
 /// A step of the data export on its way.
 #[cfg(target_arch = "wasm32")]
+#[cfg(feature = "member")]
 pub(crate) type ExportRun<'a> = Pin<
   Box<
     dyn Future<Output = Result<teamcraft_core::export::ExportStep, teamcraft_core::export::ExportError>> + 'a,
@@ -754,7 +755,7 @@ split! { app dialogs,
   }
 }
 
-split! { member settings,
+split! { app settings,
   /// One step of "Export my data" (`web_export.rs`), with the security settings that show its card.
   #[cfg(target_arch = "wasm32")]
   pub(crate) fn export_step(
@@ -764,7 +765,7 @@ split! { member settings,
   }
 }
 
-split! { member settings,
+split! { app settings,
   /// "Export my data" asked of the page's core in JSON (`core_data_export`): the request's readers
   /// and the status's writers are in the settings' module, with the card that asks (#1699).
   #[cfg(target_arch = "wasm32")]

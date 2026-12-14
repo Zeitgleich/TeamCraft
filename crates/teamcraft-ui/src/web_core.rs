@@ -32,6 +32,7 @@ use futures_channel::{mpsc, oneshot};
 use futures_util::future::{Either, pending, poll_immediate, select};
 use futures_util::{FutureExt, StreamExt};
 use leptos::prelude::{ArcRwSignal, Get, Set};
+#[cfg(feature = "member")]
 use leptos::wasm_split::SplitLoaderError;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -57,7 +58,9 @@ use teamcraft_core::client::{
 use teamcraft_core::clock::{Clock, SystemClock, rewound, sleep_ms_until};
 use teamcraft_core::connection::{ConnectionSettings, ConnectionStatus, ConnectionSupervisor};
 use teamcraft_core::downloads::{Downloads, Finished};
-use teamcraft_core::export::{ExportError, ExportJob, ExportStep};
+#[cfg(feature = "member")]
+use teamcraft_core::export::{ExportError, ExportStep};
+use teamcraft_core::export::ExportJob;
 use teamcraft_core::media_stream::{MediaStreamToken, OpenedStream, StreamPart};
 use teamcraft_core::push_preview::{PushSession, save_push_session};
 use teamcraft_core::push_text::{MINUTES_PLACEHOLDER, NAME_PLACEHOLDER, NotificationLabels};
@@ -97,7 +100,9 @@ use crate::tab_handover::{
   Blocker, OnTaken, PERSIST_DRAFTS_EVENT, TabEvent, TabState, TakeoverAnswer, answer_takeover, keeps_lock,
   on_taken,
 };
-use crate::web_export::{BlobSink, ExportTurn, WebExportRun, WebExportSlot};
+#[cfg(feature = "member")]
+use crate::web_export::ExportTurn;
+use crate::web_export::{BlobSink, WebExportRun, WebExportSlot};
 use crate::web_tabs::{self, Follower, OwnerChannel, OwnerLock, Ownership};
 
 /// A catalog build or a wait for the store's files shorter than this shows nothing: it would only
@@ -1082,7 +1087,9 @@ async fn serve(command: &str, args: Value) -> Result<Value, String> {
       ask(|reply| Request::LinkRequestReject { id, reply }).await??;
       Ok(Value::Null)
     },
-    // Its readers are in the settings' module, with the card that asks (#1699).
+    // Its readers are in the settings' module, with the card that asks (#1699). Not in the guest
+    // build (#2571).
+    #[cfg(feature = "member")]
     "core_data_export" => {
       crate::areas::data_export_command(args)
         .await
@@ -1510,6 +1517,7 @@ async fn run_engine_part(
 
 /// The chunk with the code of a request did not load: offline before it was ever cached, or a
 /// deploy in between. Said as a network failure, which the request was: trying again later helps.
+#[cfg(feature = "member")]
 fn part_not_loaded(error: &SplitLoaderError) -> CoreError {
   tracing::warn!(%error, "the part of the app that runs a request did not load");
   CoreError::Api(ApiError::Network(format!(
@@ -1518,6 +1526,7 @@ fn part_not_loaded(error: &SplitLoaderError) -> CoreError {
 }
 
 /// `core_data_export`: a step of "Export my data" asked for in JSON (`areas::data_export_command`).
+#[cfg(feature = "member")]
 pub(crate) async fn data_export_json(args: Value) -> Result<Value, String> {
   let request: DataExportRequest = field(&args, "request")?;
   to_value(ask(|reply| Request::DataExport(request, reply)).await?)
@@ -2383,7 +2392,8 @@ enum Request {
     id: String,
     reply: oneshot::Sender<Result<(), String>>,
   },
-  /// "Export my data" (issue #211, `crate::web_export`).
+  /// "Export my data" (issue #211, `crate::web_export`); never asked of the guest build (#2571).
+  #[cfg_attr(not(feature = "member"), allow(dead_code))]
   DataExport(DataExportRequest, oneshot::Sender<DataExportStatus>),
   /// The browser went online, the tab became visible or was resumed: check the connection now.
   NetworkChanged,
@@ -4183,7 +4193,12 @@ impl Core {
     }
   }
 
+  /// The guest build (#2571) has no data export: a guest's page never starts one.
+  #[cfg(not(feature = "member"))]
+  async fn export_step(&mut self, _requests: &mut mpsc::UnboundedReceiver<Request>) {}
+
   /// One step of the data export, when it is due; the UI's reads are answered meanwhile.
+  #[cfg(feature = "member")]
   async fn export_step(&mut self, requests: &mut mpsc::UnboundedReceiver<Request>) {
     if self.export_due_at_ms().is_none_or(|due| now_ms() < due) {
       return;

@@ -216,8 +216,9 @@ async fn next_task() {
 /// it into JSON (#1413), or as the desktop shell's `core_action` command. Their JSON is in a
 /// module of its own (`areas::shell_action`), which only the desktop app loads.
 async fn core_action(action: ChatAction) -> Result<(), String> {
+  // The guest build (#2571) never runs in the desktop app: no shell, nor its JSON code.
   #[cfg(target_arch = "wasm32")]
-  if !crate::auth::tauri::is_available() {
+  if !cfg!(feature = "member") || !crate::auth::tauri::is_available() {
     return crate::web_core::act(action).await;
   }
   crate::areas::shell_action(action)
@@ -235,8 +236,9 @@ async fn core_query(query: ChatQuery) -> Result<ChatAnswer, String> {
 
 /// [`core_query`] without fetching the thumbnails the answer names: for the fetch itself.
 pub(crate) async fn core_query_unwarmed(query: ChatQuery) -> Result<ChatAnswer, String> {
+  // The guest build (#2571) never runs in the desktop app: no shell, nor its JSON code.
   #[cfg(target_arch = "wasm32")]
-  if !crate::auth::tauri::is_available() {
+  if !cfg!(feature = "member") || !crate::auth::tauri::is_available() {
     return crate::web_core::query(query).await;
   }
   crate::areas::shell_query(query)
@@ -259,8 +261,9 @@ pub(crate) async fn shell_query(query: ChatQuery) -> Result<ChatAnswer, String> 
 /// Reads the core's snapshot or a feed, like [`core_action`]: typed from the core in this page,
 /// in JSON from the desktop shell (`areas::shell_read`, #1699).
 async fn core_read(read: CoreRead) -> Result<CoreReadAnswer, String> {
+  // The guest build (#2571) never runs in the desktop app: no shell, nor its JSON code.
   #[cfg(target_arch = "wasm32")]
-  if !crate::auth::tauri::is_available() {
+  if !cfg!(feature = "member") || !crate::auth::tauri::is_available() {
     return crate::web_core::read(read).await;
   }
   crate::areas::shell_read(read)

@@ -177,7 +177,9 @@ pub mod voice_recorder;
 pub mod web_calls;
 #[cfg(target_arch = "wasm32")]
 pub mod web_core;
+// The guest build (#2571) never exports: the core keeps its (empty) slot, the steps aren't there.
 #[cfg(target_arch = "wasm32")]
+#[cfg_attr(not(feature = "member"), allow(dead_code))]
 mod web_export;
 #[cfg(target_arch = "wasm32")]
 mod web_tabs;
