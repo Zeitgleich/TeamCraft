@@ -798,7 +798,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
    * that fails (the store still opening) keeps what is shown: an empty list would say "No direct
    * messages yet" (#1371); the next change reads again.
    */
-  suspend fun refreshChatList(myId: String) = chatListLock.withLock {
+  suspend fun refreshChatList(myId: String) = chatListLock.withLock { readChatList(myId) }
+
+  /**
+   * [refreshChatList] unless the list shown is the core's and nothing changed since: the read the
+   * view model started when the core opened (#2625) already did it, so the screen's first pass
+   * doesn't read every conversation twice. Checked under the lock, after a running read finished.
+   */
+  suspend fun refreshChatListIfStale(myId: String) = chatListLock.withLock {
+    if (listedChange != storeChanges.any.value) readChatList(myId)
+  }
+
+  private suspend fun readChatList(myId: String) {
     // Taken before the read: a change while it runs leaves the start cache stale.
     val change = storeChanges.any.value
     val readStartedMs = System.currentTimeMillis()
@@ -809,7 +820,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
       Perf.chatListFailed()
       // Cached rows stay; with none, the list says it could not be read instead of loading for ever.
       chatListState.update { if (it.maybeConversations == null) it.copy(maybeReadFailure = LoadFailure.OTHER) else it }
-      return@withLock
+      return
     }
     chatListState.update { it.copy(maybeConversations = conversations, maybeReadFailure = null, runningCalls = runningCalls()) }
     // The chat list shows the core's rows: a signed-in start is done (#1521).
@@ -902,6 +913,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     maybeStartCacheWrite?.cancel()
     maybeReadAhead?.cancel()
     chatListState.value = ChatListState()
+    listedChange = -1L
     feedSeeds.clear()
     chat.forget()
   }
@@ -2226,6 +2238,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
       refreshShare()
     }
     // Also started on every foreground, which keeps trying and tells the user (issue #1142).
+    // The chat list from the core now, not when the list screen first composes (#2625): the core is
+    // open and idle until then. Off the main thread like every core read; one refresh at a time.
+    viewModelScope.launch { refreshChatList(ready.userId) }
     runCatching { graph.core.core().start() }
       .onFailure { Log.w(TAG, "sync not started: ${it.javaClass.simpleName}") }
     // The call listener too: right after the first setup nothing else starts it until the app
