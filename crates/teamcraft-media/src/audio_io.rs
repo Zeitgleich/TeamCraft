@@ -7,6 +7,10 @@ use std::fmt;
 
 use crate::audio_frame::SAMPLE_RATE_HZ;
 
+/// The id of Windows' default communications device (#2708): the device Windows uses for calls,
+/// which may differ from its default device. Chrome lists it under the same id.
+const COMMUNICATIONS_ID: &str = "communications";
+
 /// What the call sends.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AudioSource {
@@ -84,6 +88,18 @@ impl AudioDeviceId {
   /// Wraps a stored id (from [`AudioDeviceId::as_str`] of an earlier listing).
   pub fn new(id: impl Into<String>) -> Self {
     Self(id.into())
+  }
+
+  /// Windows' default communications device, whichever device that is when a stream opens; the
+  /// desktop lists it on Windows only (#2708).
+  pub fn communications() -> Self {
+    Self(COMMUNICATIONS_ID.to_owned())
+  }
+
+  /// Whether this is [`Self::communications`]: no device of its own, but a role that follows the
+  /// system.
+  pub fn is_communications(&self) -> bool {
+    self.0 == COMMUNICATIONS_ID
   }
 
   pub fn as_str(&self) -> &str {

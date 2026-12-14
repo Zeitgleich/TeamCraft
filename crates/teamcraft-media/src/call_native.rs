@@ -3711,8 +3711,8 @@ fn open_platform_processed(
   use crate::audio_device::chosen_device_name;
   use crate::voice_processing_io::{VoiceDevices, VoiceProcessingIo};
   let devices = VoiceDevices {
-    maybe_microphone: chosen_device_name(input, "input", gone == GoneDevice::Fail)?,
-    maybe_speakers: chosen_device_name(output, "output", gone == GoneDevice::Fail)?,
+    maybe_microphone: chosen_device_name(input, AudioDirection::Microphone, gone == GoneDevice::Fail)?,
+    maybe_speakers: chosen_device_name(output, AudioDirection::Speakers, gone == GoneDevice::Fail)?,
   };
   let stand_in_for = StandInDevices {
     is_microphone: devices.maybe_microphone.is_some(),

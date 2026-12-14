@@ -149,7 +149,7 @@ web-time = "1.1.0"
 openh264 = { version = "0.9.9", optional = true, default-features = false, features = ["libloading"] }
 # OpenH264's bitrate and frame rate changed in place (#1781): `SetOption` needs `unsafe`, which
 # lives only in that crate (code-style.md, "Native FFI").
-teamcraft-desktop-native = { path = "../teamcraft-desktop-native", optional = true, default-features = false, features = ["openh264"] }
+teamcraft-desktop-native = { path = "../teamcraft-desktop-native", optional = true, default-features = false, features = ["openh264", "communications-device"] }
 # Cisco ships the OpenH264 binaries bzip2-compressed (pure-Rust decoder, MIT/Apache-2.0).
 bzip2 = { version = "0.6.1", optional = true }
 # MJPEG camera frames (many USB cameras only deliver 720p+ as MJPEG): pure-Rust JPEG decoder.

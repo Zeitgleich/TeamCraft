@@ -131,7 +131,9 @@ mod player {
 
   use tracing::{info, warn};
 
-  use crate::audio_device::{AudioDeviceError, AudioOutput, PlaybackBuffer, list_output_devices};
+  use crate::audio_device::{
+    AudioDeviceError, AudioOutput, PlaybackBuffer, list_output_devices, pinned_output,
+  };
   use crate::audio_frame::SAMPLE_RATE_HZ;
   use crate::audio_io::{AudioDeviceChoice, AudioDeviceId};
 
@@ -160,8 +162,13 @@ mod player {
     }
 
     /// Rings on each of `devices` at once (the call speakers and the default output, #2492). The
-    /// same device named twice (the call speakers are the default output) rings once.
+    /// same device named twice (the call speakers are the default output) rings once; Windows'
+    /// communications device counts as the device it is now (#2708), none as the default.
     pub fn start_on(devices: Vec<AudioDeviceChoice>, volume_percent: u8) -> Self {
+      let devices: Vec<AudioDeviceChoice> = devices
+        .into_iter()
+        .map(|device| pinned_output(device).unwrap_or_default())
+        .collect();
       let is_stopped = Arc::new(AtomicBool::new(false));
       let maybe_default_id = devices
         .contains(&AudioDeviceChoice::Default)
