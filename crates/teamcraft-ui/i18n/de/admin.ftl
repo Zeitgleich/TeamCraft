@@ -183,6 +183,7 @@ admin-delete-user-channel-choose = Auswählen …
 admin-delete-user-pass-to = { $name } zum Kanal-Admin machen
 admin-delete-user-delete-channel = Kanal für alle löschen
 admin-delete-user-choose-error = Wähle, was mit diesem Kanal passiert.
+admin-delete-user-not-allowed = Für das Übergeben oder Löschen dieses Kanals fehlen deiner Rolle die Rechte. Frag einen Workspace-Admin, der sie hat.
 admin-delete-user-needs-keys = Das Löschen eines Kontos signiert die App eines Admins mit ihren Schlüsseln: Nutze die Desktop-App oder einen Browser, in dem dieses Konto eingerichtet ist.
 admin-user-deleted = Dieses Konto wurde gelöscht. Seine Nachrichten in Kanälen bleiben als „Gelöschter Nutzer“ stehen.
 admin-remove-from-chats-confirm = Entfernen und Schlüssel erneuern

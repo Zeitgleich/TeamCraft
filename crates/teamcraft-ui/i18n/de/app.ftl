@@ -265,6 +265,7 @@ error-last-channel-admin = Ernenne zuerst in den Kanaleinstellungen jemand ander
 error-recovery-key-not-current = Dieser Wiederherstellungsschlüssel passt nicht zum aktuellen Recovery-Kit des Kontos. Nutze ein anderes Gerät oder deine Passphrase.
 error-must-update = { $name } muss TeamCraft erst aktualisieren, dann kannst du die Person zu diesem Kanal hinzufügen.
 error-role-change-not-confirmed = Die Rolle wurde geändert, aber dieses Gerät konnte sie für die Mitglieder des Kanals nicht bestätigen, ihre Apps zählen sie also noch nicht. Ein Workspace-Admin, der in diesem Kanal ist, kann das.
+error-handover-not-confirmed = Das Konto ist gelöscht. Der neue Kanal-Admin in { $channels } konnte für die Mitglieder nicht bestätigt werden, daher zählen ihre Apps die Rolle noch nicht. Ein Workspace-Admin, der im Kanal ist, kann sie bestätigen.
 error-channel-roles-disputed = Nicht zugestimmt: Die Apps der Mitglieder zeigen für diesen Kanal unterschiedliche Rollen, und signierte Einträge belegen das. Ein Workspace-Admin kann die Rollen hier prüfen; bis dahin kannst du nur ablehnen.
 error-last-member = Sonst ist niemand in diesem Kanal, daher wird er beim Verlassen gelöscht. Wähle zum Bestätigen „Verlassen“ in seinem Menü.
 error-import-in-progress = In diesen Kanal läuft gerade ein Import. Lösche ihn, sobald der Import fertig ist.

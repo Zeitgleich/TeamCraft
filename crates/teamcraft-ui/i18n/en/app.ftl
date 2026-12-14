@@ -265,6 +265,7 @@ error-last-channel-admin = Make someone else channel admin in the channel's sett
 error-recovery-key-not-current = This recovery key doesn't match the account's current recovery kit. Try another device or your passphrase.
 error-must-update = { $name } has to update TeamCraft before they can be added to this channel.
 error-role-change-not-confirmed = The role changed, but this device couldn't confirm it for the channel's members, so their apps don't count it yet. A workspace admin who is in this channel can.
+error-handover-not-confirmed = The account is deleted. The new channel admin in { $channels } couldn't be confirmed for the channel's members, so their apps don't count the role yet. A workspace admin who is in the channel can confirm it.
 error-channel-roles-disputed = Not approved: members' apps show different roles for this channel, and signed entries prove it. A workspace admin can check the roles here; until then you can only decline.
 error-last-member = Nobody else is in this channel, so leaving deletes it. Choose Leave in its menu to confirm.
 error-import-in-progress = An import is running into this channel. Delete it once the import is done.

@@ -108,47 +108,69 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     if !self.workspace()?.is_admin(me) {
       return Err(CoreError::NotAnAdmin(me));
     }
-    self.settle_last_admin_channels(decisions).await?;
+    let unconfirmed = self.settle_last_admin_channels(decisions).await?;
     self.sign_removals_from_all_chats(user).await?;
     self.remove_from_own_group_dms(user).await?;
     self.api.admin_delete_user(user).await?;
+    if !unconfirmed.is_empty() {
+      return Err(CoreError::HandoverNotConfirmed {
+        channels: unconfirmed,
+      });
+    }
     Ok(())
   }
 
   /// Carries out what the admin chose for the channels where the account they delete is the only
-  /// channel admin (issue #2784), before any removal: a channel then has its new admin before the
-  /// old one leaves, so a failure halfway leaves no channel without one. The new admin is assigned
-  /// on the server (`POST /admin/conversations/{id}/owner`) and this device signs the role
-  /// ([`Self::sign_channel_roles`]) where it can vouch for it (e2ee.md §4.6.1); where it can't, the
-  /// role is the server's word, as for any owner assignment from the console (admin.md §2.5). A
-  /// deleted channel goes for everybody, signed where this user may ([`Self::delete_channel`]).
-  /// Both are idempotent: assigning an admin again changes nothing, a channel already gone counts
-  /// as deleted. Stops at the first failure.
-  async fn settle_last_admin_channels(&mut self, decisions: &[LastAdminDecision]) -> Result<(), CoreError> {
+  /// channel admin (issue #2784), before any removal, and returns the channels whose new admin
+  /// this device couldn't sign. Every new admin comes first: a channel then has its new admin
+  /// before the old one leaves, so a failure halfway leaves no channel without one. The
+  /// deletions, which can't be undone, come last, right before the removals, so a refused or lost
+  /// assignment deletes nothing. A new admin is assigned on the server (`POST
+  /// /admin/conversations/{id}/owner`) and this device signs the role ([`Self::sign_channel_roles`])
+  /// where it can vouch for it (e2ee.md §4.6.1); where it can't, the role is the server's word and
+  /// the channel is returned, for the admin to hear about it. A deleted channel goes for everybody,
+  /// signed where this user may ([`Self::delete_channel`]). Both are idempotent: assigning an
+  /// admin again changes nothing, a channel already gone counts as deleted. Stops at the first
+  /// failure.
+  async fn settle_last_admin_channels(
+    &mut self,
+    decisions: &[LastAdminDecision],
+  ) -> Result<Vec<String>, CoreError> {
+    let mut unconfirmed = Vec::new();
     for decision in decisions {
+      let LastAdminChoice::PassTo { user_id } = decision.choice else {
+        continue;
+      };
       let conversation = decision.conversation_id;
-      match decision.choice {
-        LastAdminChoice::PassTo { user_id } => {
-          self.api.admin_assign_channel_owner(conversation, user_id).await?;
-          match self
-            .sign_channel_roles(conversation, &[(user_id, ChannelRole::Admin)], false)
-            .await
-          {
-            Ok(RoleSigning::Signed) => {},
-            Ok(_) => {
-              tracing::info!(conversation_id = %conversation, "the new channel admin is the server's word: this device can't vouch for the role");
-            },
-            // The assignment stands on the server; a failed signature only leaves it the server's
-            // word, like an assignment from the console.
-            Err(error) => {
-              tracing::warn!(conversation_id = %conversation, %error, "could not sign the new channel admin");
-            },
-          }
+      self.api.admin_assign_channel_owner(conversation, user_id).await?;
+      let is_signed = match self
+        .sign_channel_roles(conversation, &[(user_id, ChannelRole::Admin)], false)
+        .await
+      {
+        Ok(signing) => signing == RoleSigning::Signed,
+        // The assignment stands on the server; unsigned, it is the server's word, and the admin
+        // hears so once the account is deleted.
+        Err(error) => {
+          tracing::warn!(conversation_id = %conversation, %error, "could not sign the new channel admin");
+          false
         },
-        LastAdminChoice::DeleteChannel => self.delete_channel(conversation).await?,
+      };
+      if !is_signed {
+        tracing::info!(conversation_id = %conversation, "the new channel admin is the server's word: this device can't vouch for the role");
+        unconfirmed.push(
+          decision
+            .maybe_name
+            .clone()
+            .unwrap_or_else(|| conversation.to_string()),
+        );
       }
     }
-    Ok(())
+    for decision in decisions {
+      if decision.choice == LastAdminChoice::DeleteChannel {
+        self.delete_channel(decision.conversation_id).await?;
+      }
+    }
+    Ok(unconfirmed)
   }
 
   /// Group DMs stay after a deletion when more than one other person remains, and admins don't

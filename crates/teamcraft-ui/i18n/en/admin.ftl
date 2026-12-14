@@ -183,6 +183,7 @@ admin-delete-user-channel-choose = Choose…
 admin-delete-user-pass-to = Make { $name } channel admin
 admin-delete-user-delete-channel = Delete the channel for everyone
 admin-delete-user-choose-error = Choose what happens to this channel.
+admin-delete-user-not-allowed = Handing this channel over or deleting it takes rights your role doesn't have. Ask a workspace admin who has them.
 admin-delete-user-needs-keys = Deleting an account is signed by an admin's app with its encryption keys: use the desktop app or a browser where you set up this account.
 admin-user-deleted = This account was deleted. Its messages in channels stay as "Deleted user".
 admin-remove-from-chats-confirm = Remove and rotate keys

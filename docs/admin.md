@@ -667,15 +667,26 @@ Deactivation and removal are two steps (issue #631); deletion is the final one (
     members who aren't guests of the instance or the channel's space, by name), or **the channel is
     deleted** for everybody (the only choice when just guests or deactivated accounts remain). The
     dialog's delete button refuses until every channel has a choice, with the error at that
-    channel's field. On confirm the admin's client carries out the choices first, before any removal,
-    so a channel has its new admin before the old one leaves and a failure halfway leaves no channel
-    without one: it assigns the member as for an orphaned channel (`POST
-    /admin/conversations/{id}/owner`, `manage_workspace`, audit `channel_owner_assigned`, §2.5) and
-    signs the role where this device can vouch for the snapshot (e2ee.md §4.6.1; otherwise the role
-    is the server's word, as for every console assignment), or it deletes the channel as in §3.1.1,
-    signed where it may. Then the removals and the deletion follow as before. Every step is
-    idempotent: a member already admin changes nothing, a channel already gone counts as deleted, and
-    the list is read again after a failure, without the channels already handled. A channel the
+    channel's field. The choices follow the admin's role, asked before anything starts: handing over
+    takes `manage_workspace`, deleting `delete_channel`; a channel the role allows neither for says
+    so and blocks the deletion. On confirm the admin's client carries out the choices before any
+    removal: first every new admin, so a channel has its new admin before the old one leaves and a
+    failure halfway leaves no channel without one; then the channel deletions, which can't be
+    undone, so a refused or lost handover deletes nothing. A new admin is assigned as for an
+    orphaned channel (`POST /admin/conversations/{id}/owner`, `manage_workspace`, audit
+    `channel_owner_assigned`, §2.5; the server refuses guests of the instance or the channel's
+    space) and signed where this device can vouch for the snapshot (e2ee.md §4.6.1). Where it
+    can't, the role is the server's word, as for every console assignment, and the admin is told
+    after the deletion which channels' new admin isn't confirmed yet, for a workspace admin in them
+    to sign. A deleted channel goes as in §3.1.1, signed where it may. Then the removals and the
+    deletion follow as before. Every step is idempotent: a member already admin changes nothing, a
+    channel already gone counts as deleted, and the list is read again after a failure, without
+    the channels already handled. The list, the channel names and the candidates are the server's
+    word, like every member list of the console; what makes a new admin count for members is the
+    role this device signs for the member the admin picked, and the server still refuses a pick
+    that isn't an eligible member. `DELETE /admin/users/{id}` itself refuses (409
+    `last_channel_admin`) while the account is still the only admin of such a channel, so a client
+    that skipped the choices can't leave one without an admin. A channel the
     person is alone in isn't listed: the removal leaves it without members, findable for an admin
     (§3.1.1). Direct messages are always handled as below, whatever the choices.
   - **Direct messages.** A 1:1 DM with the deleted user is deleted entirely: the conversation, its

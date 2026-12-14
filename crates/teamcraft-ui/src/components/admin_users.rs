@@ -1,9 +1,10 @@
 use std::collections::HashMap;
 
 use leptos::prelude::*;
-use teamcraft_proto::{LastAdminChannel, LastAdminChoice, LastAdminDecision, Role};
+use teamcraft_proto::{LastAdminChannel, LastAdminChoice, LastAdminDecision, Permission, Role};
 
 use crate::admin::{AdminAccountKind, AdminFocus, AdminSection, AdminUser, AdminUserQuery, DeviceInfo};
+use crate::channel_access::{can_in_any_channel_now, can_in_workspace_now};
 use crate::clock::{format_relative, now_ms};
 use crate::components::admin_console::{ListMore, SectionHeader};
 use crate::components::admin_guests::GuestsOverview;
@@ -13,7 +14,7 @@ use crate::components::icons::{Icon, IconName};
 use crate::components::pending_button::PendingButton;
 use crate::components::sliding_indicator::SlidingIndicator;
 use crate::components::workspace_dialogs::Dialog;
-use crate::feedback::PendingAction;
+use crate::feedback::{FailureKind, PendingAction};
 use crate::form_errors::{FieldError, FieldErrors, FormErrors};
 use crate::i18n::use_i18n;
 use crate::model::{ConversationId, DeviceId, UserId};
@@ -551,6 +552,12 @@ fn DeleteUserDialog(user: UserId, name: String) -> impl IntoView {
     reads.track();
     state.read(|backend| backend.last_admin_channels(user))
   });
+  // What this admin may choose, by the permission scheme: asked before anything starts, so no step
+  // is refused halfway for want of a right (security review of #2784).
+  let rights = LastAdminRights {
+    may_assign: can_in_workspace_now(state, &Permission::ManageWorkspace),
+    may_delete: can_in_any_channel_now(state, &Permission::DeleteChannel),
+  };
   let expected = name.trim().to_owned();
   let is_name_confirmed = Signal::derive(move || !expected.is_empty() && typed.get().trim() == expected);
   let is_list_ready = Signal::derive(move || matches!(channels.get(), Some(Ok(_))));
@@ -560,7 +567,12 @@ fn DeleteUserDialog(user: UserId, name: String) -> impl IntoView {
       _ => Vec::new(),
     };
     picks.with_untracked(|picks| {
-      last_admin_decisions(&listed, picks, &|| i18n.t("admin-delete-user-choose-error"))
+      last_admin_decisions(&listed, picks, rights, &|problem| {
+        i18n.t(match problem {
+          LastAdminProblem::Unchosen => "admin-delete-user-choose-error",
+          LastAdminProblem::NotAllowed => "admin-delete-user-not-allowed",
+        })
+      })
     })
   };
   let on_pick = move |channel: ConversationId, value: String| {
@@ -599,7 +611,7 @@ fn DeleteUserDialog(user: UserId, name: String) -> impl IntoView {
                 <ul class="last-admin-list">
                   {listed
                     .into_iter()
-                    .map(|channel| view! { <LastAdminRow channel=channel picks=picks errors=errors on_pick=on_pick /> })
+                    .map(|channel| view! { <LastAdminRow channel=channel rights=rights picks=picks errors=errors on_pick=on_pick /> })
                     .collect_view()}
                 </ul>
               </section>
@@ -641,7 +653,9 @@ fn DeleteUserDialog(user: UserId, name: String) -> impl IntoView {
             pending.run_with(
               || state.write(|backend| backend.delete_user(user, decisions)),
               move |maybe_failure| {
-                if maybe_failure.is_some() {
+                // Deleted, only the new admins aren't confirmed: the toast names the channels.
+                let is_deleted = maybe_failure.is_none_or(|failure| failure.kind == FailureKind::HandoverNotConfirmed);
+                if !is_deleted {
                   // Some channels may be settled now; the list shows what is left.
                   state.try_read(|backend| backend.forget_last_admin_channels(user));
                   let _ = reads.try_update(|reads| *reads += 1);
@@ -665,6 +679,7 @@ fn DeleteUserDialog(user: UserId, name: String) -> impl IntoView {
 #[component]
 fn LastAdminRow(
   channel: LastAdminChannel,
+  rights: LastAdminRights,
   picks: RwSignal<HashMap<ConversationId, String>>,
   errors: FormErrors,
   on_pick: impl Fn(ConversationId, String) + Copy + 'static,
@@ -679,14 +694,21 @@ fn LastAdminRow(
     .filter(|name| !name.trim().is_empty())
     .unwrap_or_else(|| i18n.t("admin-delete-user-channel-unnamed"));
   let others = usize::try_from(channel.other_member_count).unwrap_or(usize::MAX);
-  let hint = if channel.candidates.is_empty() {
-    format!(
-      "{} {}",
-      i18n.t_count("admin-delete-user-channel-others", others),
-      i18n.t("admin-delete-user-channel-only-delete"),
-    )
+  let candidates = if rights.may_assign {
+    channel.candidates
   } else {
-    i18n.t_count("admin-delete-user-channel-others", others)
+    Vec::new()
+  };
+  let maybe_note = match (candidates.is_empty(), rights.may_delete) {
+    (true, false) => Some("admin-delete-user-not-allowed"),
+    (true, true) if !rights.may_assign => None,
+    (true, true) => Some("admin-delete-user-channel-only-delete"),
+    (false, _) => None,
+  };
+  let others_text = i18n.t_count("admin-delete-user-channel-others", others);
+  let hint = match maybe_note {
+    Some(key) => format!("{others_text} {}", i18n.t(key)),
+    None => others_text,
   };
   let described = {
     let field_id = field_id.clone();
@@ -709,15 +731,20 @@ fn LastAdminRow(
         on:change=move |ev| on_pick(id, event_target_value(&ev))
       >
         <option value="">{i18n.t("admin-delete-user-channel-choose")}</option>
-        {channel
-          .candidates
+        {candidates
           .into_iter()
           .map(|candidate| {
             let label = i18n.t_with("admin-delete-user-pass-to", &[("name", &candidate.display_name)]);
             view! { <option value=LastAdminPick::PassTo(candidate.user_id).value() translate="no">{label}</option> }
           })
           .collect_view()}
-        <option value=LastAdminPick::DeleteChannel.value()>{i18n.t("admin-delete-user-delete-channel")}</option>
+        {rights
+          .may_delete
+          .then(|| {
+            view! {
+              <option value=LastAdminPick::DeleteChannel.value()>{i18n.t("admin-delete-user-delete-channel")}</option>
+            }
+          })}
       </select>
       <FieldError errors=errors field=field_id />
     </li>
@@ -727,6 +754,22 @@ fn LastAdminRow(
 /// The field of one channel's choice in the "Delete account" dialog.
 fn last_admin_field_id(channel: ConversationId) -> String {
   format!("last-admin-{channel}")
+}
+
+/// Which choices this admin's role allows in the "Delete account" dialog: handing a channel over
+/// takes `manage_workspace` (the server's owner assignment), deleting it `delete_channel`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LastAdminRights {
+  may_assign: bool,
+  may_delete: bool,
+}
+
+/// Why a channel of the "Delete account" dialog has no usable choice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LastAdminProblem {
+  Unchosen,
+  /// This admin may neither hand it over nor delete it.
+  NotAllowed,
 }
 
 /// A choice of the "Delete account" dialog as its `<select>` value.
@@ -744,10 +787,13 @@ impl LastAdminPick {
     }
   }
 
-  /// `None` for no choice yet, or a member the channel no longer lists.
-  fn parse(value: &str, channel: &LastAdminChannel) -> Option<Self> {
+  /// `None` for no choice yet, a member the channel doesn't list, or a choice `rights` don't allow.
+  fn parse(value: &str, channel: &LastAdminChannel, rights: LastAdminRights) -> Option<Self> {
     if value == "delete" {
-      return Some(Self::DeleteChannel);
+      return rights.may_delete.then_some(Self::DeleteChannel);
+    }
+    if !rights.may_assign {
+      return None;
     }
     let user = value.strip_prefix("user:")?;
     channel
@@ -762,23 +808,33 @@ impl LastAdminPick {
 fn last_admin_decisions(
   listed: &[LastAdminChannel],
   picks: &HashMap<ConversationId, String>,
-  message: &dyn Fn() -> String,
+  rights: LastAdminRights,
+  message: &dyn Fn(LastAdminProblem) -> String,
 ) -> Result<Vec<LastAdminDecision>, FieldErrors> {
   let mut decisions = Vec::new();
   let mut found = FieldErrors::default();
   for channel in listed {
     let maybe_pick = picks
       .get(&channel.id)
-      .and_then(|value| LastAdminPick::parse(value, channel));
+      .and_then(|value| LastAdminPick::parse(value, channel, rights));
     match maybe_pick {
       Some(pick) => decisions.push(LastAdminDecision {
         conversation_id: channel.id,
+        maybe_name: channel.maybe_name.clone(),
         choice: match pick {
           LastAdminPick::PassTo(user_id) => LastAdminChoice::PassTo { user_id },
           LastAdminPick::DeleteChannel => LastAdminChoice::DeleteChannel,
         },
       }),
-      None => found.push(last_admin_field_id(channel.id), message()),
+      None => {
+        let can_choose = rights.may_delete || (rights.may_assign && !channel.candidates.is_empty());
+        let problem = if can_choose {
+          LastAdminProblem::Unchosen
+        } else {
+          LastAdminProblem::NotAllowed
+        };
+        found.push(last_admin_field_id(channel.id), message(problem));
+      },
     }
   }
   if found.is_empty() {
@@ -794,6 +850,11 @@ mod tests {
 
   use super::*;
 
+  const ALL: LastAdminRights = LastAdminRights {
+    may_assign: true,
+    may_delete: true,
+  };
+
   #[test]
   fn every_channel_needs_its_own_choice_and_only_a_listed_member_counts() {
     let (handed, deleted, open) = (channel(1, &[11]), channel(2, &[]), channel(3, &[12]));
@@ -804,12 +865,12 @@ mod tests {
     // Somebody the channel doesn't list as a candidate is no choice.
     picks.insert(open.id, LastAdminPick::PassTo(user(99)).value());
 
-    let found = last_admin_decisions(&listed, &picks, &|| "choose".to_owned()).unwrap_err();
+    let found = last_admin_decisions(&listed, &picks, ALL, &|_| "choose".to_owned()).unwrap_err();
     assert_eq!(found.first_field(), Some(last_admin_field_id(open.id).as_str()));
     assert!(!found.is_invalid(&last_admin_field_id(handed.id)));
 
     picks.insert(open.id, LastAdminPick::PassTo(user(12)).value());
-    let decisions = last_admin_decisions(&listed, &picks, &|| "choose".to_owned()).unwrap();
+    let decisions = last_admin_decisions(&listed, &picks, ALL, &|_| "choose".to_owned()).unwrap();
     assert_eq!(
       decisions
         .iter()
@@ -824,9 +885,33 @@ mod tests {
   }
 
   #[test]
+  fn a_choice_the_admins_role_does_not_allow_is_no_choice() {
+    let listed = [channel(1, &[11]), channel(2, &[])];
+    let mut picks = HashMap::new();
+    picks.insert(listed[0].id, LastAdminPick::DeleteChannel.value());
+    picks.insert(listed[1].id, LastAdminPick::DeleteChannel.value());
+    let assign_only = LastAdminRights {
+      may_assign: true,
+      may_delete: false,
+    };
+    let problems = std::cell::RefCell::new(Vec::new());
+    let found = last_admin_decisions(&listed, &picks, assign_only, &|problem| {
+      problems.borrow_mut().push(problem);
+      "refused".to_owned()
+    })
+    .unwrap_err();
+    assert!(found.is_invalid(&last_admin_field_id(listed[0].id)));
+    // Nobody can take the second one over, and this admin may not delete it.
+    assert_eq!(
+      *problems.borrow(),
+      vec![LastAdminProblem::Unchosen, LastAdminProblem::NotAllowed]
+    );
+  }
+
+  #[test]
   fn nothing_is_chosen_for_the_admin() {
     let listed = [channel(1, &[11])];
-    let found = last_admin_decisions(&listed, &HashMap::new(), &|| "choose".to_owned()).unwrap_err();
+    let found = last_admin_decisions(&listed, &HashMap::new(), ALL, &|_| "choose".to_owned()).unwrap_err();
     assert!(found.is_invalid(&last_admin_field_id(listed[0].id)));
   }
 

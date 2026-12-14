@@ -518,6 +518,15 @@ pub async fn delete_user_as_admin(
   if !target.is_deleted {
     ensure_may_act_on(state, caller, user).await?;
     ensure_admins_remain(state, user, target.is_deactivated).await?;
+    // The deletion drops the memberships: a channel whose only admin this is would be left without
+    // one. The console hands each over or deletes it first (#2784); a client that didn't is refused.
+    if !last_admin_channels(state, caller, user)
+      .await?
+      .channels
+      .is_empty()
+    {
+      return Err(ApiError::LastChannelAdmin);
+    }
   }
   delete_account(state, Some(caller.user.id), user, DeletionGuard::Any, &json!({})).await?;
   Ok(())
@@ -1073,9 +1082,9 @@ pub async fn assign_channel_owner(
     .database
     .get_conversation(conversation, caller.user.id)
     .await?;
-  if view.is_none_or(|v| v.conversation.kind != ConversationKind::Channel) {
+  let Some(view) = view.filter(|v| v.conversation.kind == ConversationKind::Channel) else {
     return Err(ApiError::conversation_not_found());
-  }
+  };
   let members = state.database.list_conversation_members(conversation).await?;
   let Some(member) = members
     .iter()
@@ -1087,6 +1096,17 @@ pub async fn assign_channel_owner(
   };
   if member.user.kind != teamcraft_proto::UserKind::Member {
     return Err(ApiError::InvalidRequest("only members can own channels".into()));
+  }
+  // A guest of the channel's space can't be channel admin either, as in `update_member` (#2784).
+  if let Some(space) = view.conversation.maybe_space_id
+    && matches!(
+      state.database.space_role(space, request.user_id).await?,
+      None | Some(SpaceRole::Guest)
+    )
+  {
+    return Err(ApiError::InvalidRequest(
+      "guests can't be channel admins or moderators".into(),
+    ));
   }
   state
     .database

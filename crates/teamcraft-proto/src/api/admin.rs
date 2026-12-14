@@ -161,6 +161,10 @@ pub struct LastAdminCandidate {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LastAdminDecision {
   pub conversation_id: ConversationId,
+  /// The channel's name as the console listed it, to name it if the new admin can't be confirmed.
+  /// Display only, from the server's list.
+  #[serde(rename = "name", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_name: Option<String>,
   pub choice: LastAdminChoice,
 }
 

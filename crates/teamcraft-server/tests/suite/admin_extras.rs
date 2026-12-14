@@ -471,6 +471,16 @@ mod last_admin_channels {
       .await;
     assert_eq!(promoted.status, StatusCode::FORBIDDEN, "{}", promoted.body);
 
+    // Guests can't take it over, of the instance or of the space, whatever a listing offers.
+    let greta = guest("greta");
+    let greta_id = user_id(&app, &greta).await;
+    add_space_member(&app, &alice, &space, &greta_id, "guest").await;
+    add_channel_member(&app, &alice, &channel, &greta_id).await;
+    for guest_id in [&greta_id, &gina_id] {
+      let refused = app.post(&bob, &owner_path, json!({"user_id": guest_id})).await;
+      assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+    }
+
     // The workspace admin hands it over; then nothing blocks Alice's removal any more.
     let assigned = app.post(&bob, &owner_path, json!({"user_id": dave_id})).await;
     assert_eq!(assigned.status, StatusCode::NO_CONTENT, "{}", assigned.body);
@@ -481,6 +491,29 @@ mod last_admin_channels {
       "{}",
       listed.body
     );
+
+    // Alice steps down: Dave is its only admin. Deleting him is refused while that holds, and
+    // goes through once the channel has another admin.
+    let stepped_down = app
+      .patch(
+        &alice,
+        &format!("/conversations/{channel}/members/{alice_id}"),
+        json!({"role": "member"}),
+      )
+      .await;
+    assert_eq!(
+      stepped_down.status,
+      StatusCode::NO_CONTENT,
+      "{}",
+      stepped_down.body
+    );
+    let refused = app.delete(&bob, &format!("/admin/users/{dave_id}")).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert_eq!(refused.body["error_code"], "last_channel_admin");
+    let assigned = app.post(&bob, &owner_path, json!({"user_id": carol_id})).await;
+    assert_eq!(assigned.status, StatusCode::NO_CONTENT, "{}", assigned.body);
+    let deleted = app.delete(&bob, &format!("/admin/users/{dave_id}")).await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT, "{}", deleted.body);
     app.stop().await;
   }
 }

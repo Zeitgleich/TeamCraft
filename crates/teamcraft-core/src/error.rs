@@ -268,6 +268,11 @@ pub enum CoreError {
   /// members' apps don't count it (e2ee.md §4.6.1).
   #[error("the role changed on the server, but this device could not confirm it for the channel's members")]
   RoleChangeNotConfirmed,
+  /// An account was deleted, but in these channels its successor as channel admin stands on the
+  /// server only: this device couldn't sign the role in a way members accept (issue #2784). Names
+  /// the channels, for the admin to have a workspace admin in them sign it.
+  #[error("the account was deleted; the new channel admin is not confirmed in: {}", channels.join(", "))]
+  HandoverNotConfirmed { channels: Vec<String> },
   /// Finishing an organization recovery this device no longer holds: its core restarted and the
   /// one-time request key went with it (e2ee.md §6.3.1). Ask again.
   #[error("org_recovery_lost: this device no longer holds the recovery request; ask again")]
@@ -409,6 +414,10 @@ impl CoreError {
         None => FailureKind::Other,
       },
       Self::JoinRequestNotApprovable(JoinRequestRefusal::RolesDisputed) => FailureKind::ChannelRolesDisputed,
+      // The message names the channels: the detail is their names.
+      Self::HandoverNotConfirmed { channels } => {
+        return ActionFailure::new(FailureKind::HandoverNotConfirmed, channels.join(", "));
+      },
       // The message names the person: the detail is their name.
       Self::MustUpdate { name, .. } => return ActionFailure::new(FailureKind::MustUpdate, name.clone()),
       _ => FailureKind::Other,
