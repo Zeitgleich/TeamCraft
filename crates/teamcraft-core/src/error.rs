@@ -71,6 +71,10 @@ pub enum CoreError {
   BugReport(#[from] crate::client::BugReportError),
   #[error("this device is not enrolled yet")]
   NotEnrolled,
+  /// A member's request on a meeting guest's page, whose build (teamcraft-ui, without `member`,
+  /// #2571) doesn't carry the code for it.
+  #[error("only a member's app does this, not a meeting guest's page")]
+  MemberOnly,
   /// A recovery key that opens no recovery-kit wrap of the account: the account has none, or only
   /// those of other keys (an old or never saved kit; e2ee.md §6.5.5).
   #[error("this recovery key doesn't match the account's current recovery kit")]

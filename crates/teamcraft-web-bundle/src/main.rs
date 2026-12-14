@@ -40,6 +40,8 @@ use sha2::{Digest, Sha256, Sha384};
 mod names;
 mod worker;
 
+/// The guest build's files start with this unless `--guest-name` says otherwise.
+const DEFAULT_GUEST_NAME: &str = "teamcraft-guest";
 /// Where the page loads everything from; the app is always served at the root.
 const PUBLIC_URL: &str = "/";
 /// Marks where the preload links and the start script go in `index.html`.
@@ -77,15 +79,43 @@ fn main() -> Result<()> {
     return worker::run(worker::WorkerArgs::parse(raw)?);
   }
   let args = Args::parse(raw)?;
-  let input = std::fs::read(&args.input).with_context(|| format!("reading {}", args.input.display()))?;
   let wasm_opt_args = optimizer_args(&args.wasm_opt_args, args.maybe_names_dir.is_some());
+  let app = build(&args, &args.input, &args.name, &wasm_opt_args, Pack::Session)?;
+  let maybe_guest = match &args.maybe_guest_input {
+    Some(input) => Some(build(&args, input, &args.guest_name, &wasm_opt_args, Pack::None)?),
+    None => None,
+  };
+  let initializer = copy_hashed(&args.initializer, &args.staging)?;
+  write_init(&args.staging, &initializer, &app, maybe_guest.as_ref())?;
+  Ok(())
+}
+
+/// Whether a build joins its signed-in app's chunks into a pack: the app's does, the guest build
+/// has no signed-in app.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pack {
+  Session,
+  None,
+}
+
+/// One built entry (the app, the guest build) as the page loads it.
+struct Built {
+  names: Names,
+  /// The browser's core files the pack doesn't bring: `init.js` preloads them on browser pages.
+  engine_files: Vec<String>,
+  maybe_pack: Option<SessionPack>,
+}
+
+/// Splits, binds, optimizes and names one linked wasm (steps 1 to 5).
+fn build(args: &Args, input_path: &Path, name: &str, wasm_opt_args: &[String], pack: Pack) -> Result<Built> {
+  let input = std::fs::read(input_path).with_context(|| format!("reading {}", input_path.display()))?;
   let id = build_id(
     &input,
-    &optimizer_settings(args.maybe_wasm_opt.as_deref(), &wasm_opt_args)?,
+    &optimizer_settings(args.maybe_wasm_opt.as_deref(), wasm_opt_args)?,
   );
   let work = args.staging.join(format!(".split-{id}"));
   std::fs::create_dir_all(&work)?;
-  let names = Names::new(&args.name, &id);
+  let names = Names::new(name, &id);
 
   let chunks = split(&input, &work, &names)?;
   bind(
@@ -105,29 +135,36 @@ fn main() -> Result<()> {
       if args.maybe_names_dir.is_some() {
         names::drop_debug_info(file)?;
       }
-      optimize(wasm_opt, &wasm_opt_args, file)?;
+      optimize(wasm_opt, wasm_opt_args, file)?;
     }
   }
   if let Some(names_dir) = &args.maybe_names_dir {
-    write_names(&args.staging, &wasm_files, &id, names_dir)?;
+    write_names(&args.staging, &wasm_files, &names.id, names_dir)?;
   }
   std::fs::remove_dir_all(&work)?;
-  let initializer = copy_hashed(&args.initializer, &args.staging)?;
   // After wasm-opt: the pack holds the files as they are served.
-  let session_files = module_files(&link_script, SESSION_MODULE)?;
-  let pack = write_session_pack(&args.staging, &names, &session_files)?;
-  std::fs::write(
-    args.staging.join(&names.link_js),
-    with_session_pack(&link_script, &pack)?,
-  )?;
-  // The engine's files the pack doesn't bring: `init.js` preloads them on browser pages.
-  let engine_files: Vec<String> = module_files(&link_script, ENGINE_MODULE)?
+  let (session_files, maybe_pack) = match pack {
+    Pack::Session => {
+      let session_files = module_files(&link_script, SESSION_MODULE)?;
+      let pack = write_session_pack(&args.staging, &names, &session_files)?;
+      std::fs::write(
+        args.staging.join(&names.link_js),
+        with_session_pack(&link_script, &pack)?,
+      )?;
+      (session_files, Some(pack))
+    },
+    Pack::None => (Vec::new(), None),
+  };
+  let engine_files = module_files(&link_script, ENGINE_MODULE)?
     .into_iter()
     .filter(|file| !session_files.contains(file))
     .collect();
-  write_init(&args.staging, &names, &initializer, &pack, &engine_files)?;
   report(&args.staging, &wasm_files)?;
-  Ok(())
+  Ok(Built {
+    names,
+    engine_files,
+    maybe_pack,
+  })
 }
 
 /// The command line.
@@ -135,6 +172,9 @@ struct Args {
   input: PathBuf,
   staging: PathBuf,
   name: String,
+  /// The guest build (#2571), named `guest_name`: `init.js` starts it for a guest's meeting link.
+  maybe_guest_input: Option<PathBuf>,
+  guest_name: String,
   initializer: PathBuf,
   maybe_wasm_opt: Option<PathBuf>,
   wasm_opt_args: Vec<String>,
@@ -176,6 +216,7 @@ impl Args {
   fn parse(mut raw: impl Iterator<Item = String>) -> Result<Self> {
     let (mut input, mut staging, mut name, mut initializer, mut maybe_wasm_opt, mut maybe_names_dir) =
       (None, None, None, None, None, None);
+    let (mut maybe_guest_input, mut maybe_guest_name) = (None, None);
     let mut wasm_opt_args = Vec::new();
     while let Some(flag) = raw.next() {
       let mut value = || raw.next().with_context(|| format!("{flag} needs a value"));
@@ -183,6 +224,8 @@ impl Args {
         "--input" => input = Some(PathBuf::from(value()?)),
         "--staging" => staging = Some(PathBuf::from(value()?)),
         "--name" => name = Some(value()?),
+        "--guest-input" => maybe_guest_input = Some(PathBuf::from(value()?)),
+        "--guest-name" => maybe_guest_name = Some(value()?),
         "--initializer" => initializer = Some(PathBuf::from(value()?)),
         "--wasm-opt" => maybe_wasm_opt = Some(PathBuf::from(value()?)),
         "--wasm-opt-arg" => wasm_opt_args.push(value()?),
@@ -194,6 +237,8 @@ impl Args {
       input: input.context("--input is missing")?,
       staging: staging.context("--staging is missing")?,
       name: name.context("--name is missing")?,
+      maybe_guest_input,
+      guest_name: maybe_guest_name.unwrap_or_else(|| DEFAULT_GUEST_NAME.to_owned()),
       initializer: initializer.context("--initializer is missing")?,
       maybe_wasm_opt,
       wasm_opt_args,
@@ -496,26 +541,18 @@ fn copy_hashed(source: &Path, staging: &Path) -> Result<String> {
   Ok(name)
 }
 
-/// `init.js` (it starts the app; the server's Content-Security-Policy allows no inline scripts) and
-/// the preload links in `index.html`.
-fn write_init(
-  staging: &Path,
-  names: &Names,
-  initializer: &str,
-  pack: &SessionPack,
-  engine_files: &[String],
-) -> Result<()> {
-  let wasm_size = std::fs::metadata(staging.join(&names.main_wasm))?.len();
-  let engine_urls: Vec<String> = engine_files
-    .iter()
-    .map(|file| format!("{PUBLIC_URL}{file}"))
-    .collect();
+/// `init.js` (it starts the app or the guest build; the server's Content-Security-Policy allows no
+/// inline scripts) and its start in `index.html`. Neither entry is named in `index.html`: `init.js`
+/// preloads the one the page starts, so a guest's meeting link never downloads the signed-in app,
+/// and the service worker fetches both when a page asks (they are `lazy` in release.json).
+fn write_init(staging: &Path, initializer: &str, app: &Built, maybe_guest: Option<&Built>) -> Result<()> {
+  let guest = match maybe_guest {
+    Some(guest) => entry_json(staging, guest)?,
+    None => serde_json::Value::Null,
+  };
   let init = INIT_TEMPLATE
-    .replace("__SESSION_PACK__", &format!("{PUBLIC_URL}{}", pack.file))
-    .replace("__ENGINE_FILES__", &serde_json::to_string(&engine_urls)?)
-    .replace("__MAIN_JS__", &format!("{PUBLIC_URL}{}", names.main_js))
-    .replace("__MAIN_WASM__", &format!("{PUBLIC_URL}{}", names.main_wasm))
-    .replace("__WASM_SIZE__", &wasm_size.to_string())
+    .replace("__APP__", &serde_json::to_string(&entry_json(staging, app)?)?)
+    .replace("__GUEST__", &serde_json::to_string(&guest)?)
     .replace("__INITIALIZER__", &format!("{PUBLIC_URL}{initializer}"));
   std::fs::write(staging.join("init.js"), init)?;
 
@@ -525,17 +562,10 @@ fn write_init(
     bail!("index.html has no {HEAD_END}");
   }
   let mut links = String::new();
-  for script in [&names.main_js, initializer] {
-    writeln!(
-      links,
-      r#"<link rel="modulepreload" href="{PUBLIC_URL}{script}" crossorigin="anonymous" integrity="{}">"#,
-      integrity(&staging.join(script))?
-    )?;
-  }
   writeln!(
     links,
-    r#"<link rel="preload" href="{PUBLIC_URL}{}" crossorigin="anonymous" as="fetch" type="application/wasm">"#,
-    names.main_wasm
+    r#"<link rel="modulepreload" href="{PUBLIC_URL}{initializer}" crossorigin="anonymous" integrity="{}">"#,
+    integrity(&staging.join(initializer))?
   )?;
   links.push_str("<script type=\"module\" src=\"/init.js\"></script>\n");
   std::fs::write(
@@ -543,6 +573,26 @@ fn write_init(
     index.replacen(HEAD_END, &format!("{links}{HEAD_END}"), 1),
   )?;
   Ok(())
+}
+
+/// What `init.js` knows of an entry: its bindings (with their integrity, for the module preload),
+/// its wasm and size (the loading screen's progress), the browser's core files to preload and the
+/// signed-in app's pack, if it has one.
+fn entry_json(staging: &Path, built: &Built) -> Result<serde_json::Value> {
+  let names = &built.names;
+  let engine: Vec<String> = built
+    .engine_files
+    .iter()
+    .map(|file| format!("{PUBLIC_URL}{file}"))
+    .collect();
+  Ok(serde_json::json!({
+    "js": format!("{PUBLIC_URL}{}", names.main_js),
+    "jsIntegrity": integrity(&staging.join(&names.main_js))?,
+    "wasm": format!("{PUBLIC_URL}{}", names.main_wasm),
+    "wasmSize": std::fs::metadata(staging.join(&names.main_wasm))?.len(),
+    "engine": engine,
+    "pack": built.maybe_pack.as_ref().map(|pack| format!("{PUBLIC_URL}{}", pack.file)),
+  }))
 }
 
 /// What the build produced, for the log.
@@ -609,12 +659,16 @@ async function instantiatePart(src, imports) {
 /// Starts the app like Trunk's initializer does: the wasm is fetched with progress for the loading
 /// screen (`loader.js` default export: `onStart`, `beforeStart` (awaited before the wasm is
 /// fetched), `onProgress`, `onComplete`, `onSuccess`, `onFailure`).
-const INIT_TEMPLATE: &str = r#"import init from '__MAIN_JS__';
-import initializer from '__INITIALIZER__';
+const INIT_TEMPLATE: &str = r#"import initializer from '__INITIALIZER__';
+
+// The two entries of this build (#2571): the app, and the guest build a guest's meeting link starts,
+// which holds the lobby and the meeting but none of the signed-in app.
+const app = __APP__;
+const guest = __GUEST__;
 
 // The app's bindings, for the worker that runs a member's core with the same module
-// (teamcraft-ui core_worker.rs, #2363).
-globalThis.teamcraftMainJs = new URL('__MAIN_JS__', location.href).href;
+// (teamcraft-ui core_worker.rs, #2363). A guest's core runs in the page.
+globalThis.teamcraftMainJs = new URL(app.js, location.href).href;
 
 // Local timing of the start (#1465, teamcraft-ui start_timing.rs): marks only when asked for with
 // `localStorage` `teamcraft.startTiming`; the app reads them at its first view. Nothing is sent.
@@ -633,16 +687,64 @@ function isPage(bytes) {
   }
   return false;
 }
+function storedValue(storage, key, remove) {
+  try {
+    const value = storage.getItem(key);
+    if (remove) storage.removeItem(key);
+    return value;
+  } catch (error) {
+    // Storage blocked: nothing stored.
+    return null;
+  }
+}
+
+const isDesktopApp = '__TAURI_INTERNALS__' in globalThis;
+// A share link's download page (`/f/<id>#…`, share_link.rs) and a guest's meeting link
+// (`/meeting/<id>#invite=…`, meetings.rs `parse_guest_link`) never need the signed-in app's pack.
+const isShareLink = /^\/f\/[A-Za-z0-9_-]+\/?$/.test(location.pathname) && location.hash.length > 1;
+const meetingPath = /^\/meeting\/([^/]+)\/?$/.exec(location.pathname);
+const hasInvite = /(^#|&)invite=[^&]/.test(location.hash);
+// The guest build starts where the app would show the guest page (teamcraft-ui app.rs
+// `guest_link_here`): a meeting link, unless a member is signed in here or asked to sign in. A link
+// with a meeting's ID alone is a member's, unless it carries a guest's invitation or own address.
+// The guest build checks again and comes back with `teamcraft.member_app` when this guessed wrong.
+function isMemberHere() {
+  return /(^\?|&)sign-in(&|=|$)/.test(location.search)
+    || Boolean(storedValue(localStorage, 'teamcraft.signed_in', false))
+    || storedValue(sessionStorage, 'teamcraft.local_session', false) !== null;
+}
+const asksMemberApp = storedValue(sessionStorage, 'teamcraft.member_app', true) !== null;
+const isGuestPage = guest !== null && !isDesktopApp && !asksMemberApp && meetingPath !== null
+  && (hasInvite || (!isMemberHere() && (!/^[0-9]+$/.test(meetingPath[1]) || /(^#|&)r=[^&]/.test(location.hash))));
+const entry = isGuestPage ? guest : app;
+
+function preload(href, as) {
+  const link = document.createElement('link');
+  link.rel = 'preload';
+  link.as = as;
+  link.type = 'application/wasm';
+  link.crossOrigin = 'anonymous';
+  link.href = href;
+  document.head.append(link);
+}
+// The entry's bindings with their integrity (the import then takes the checked file) and its wasm,
+// fetched now, before the loading screen asks the service worker for a newer release.
+{
+  const link = document.createElement('link');
+  link.rel = 'modulepreload';
+  link.crossOrigin = 'anonymous';
+  link.integrity = entry.jsIntegrity;
+  link.href = entry.js;
+  document.head.prepend(link);
+}
+preload(entry.wasm, 'fetch');
+const init = import(entry.js).then((module) => module.default);
 
 // The signed-in app is a chunk of its own (areas.rs): its files, in one pack (#1465), are fetched at
-// once, next to the app, unless this is a guest's meeting link (`/meeting/<id>#invite=…`, meetings.rs
-// `parse_guest_link`) or a share link's download page (`/f/<id>#…`, share_link.rs), which never need
-// it. The chunk loader takes them from it; without it, it fetches them one by one.
-const sessionPack = '__SESSION_PACK__';
-const isShareLink = /^\/f\/[A-Za-z0-9_-]+\/?$/.test(location.pathname) && location.hash.length > 1;
-const isGuestLink = (/^\/meeting\/[^/]+\/?$/.test(location.pathname) && /(^#|&)invite=[^&]/.test(location.hash))
-  || isShareLink;
-if (!isGuestLink) {
+// once, next to the app, unless the page never needs it. The chunk loader takes them from it;
+// without it, it fetches them one by one.
+if (entry.pack && !isShareLink && !(meetingPath && hasInvite)) {
+  const sessionPack = entry.pack;
   mark('session-pack:start');
   globalThis.teamcraftSessionPack = fetch(sessionPack).then(async (response) => {
     if (!response.ok) throw new Error(`${sessionPack}: HTTP ${response.status}`);
@@ -664,16 +766,8 @@ if (!isGuestLink) {
 // the app, so that start doesn't wait for one more round trip (the chunk loader's fetch takes them
 // from the preload). The desktop app's page never runs it (its core is in the shell), nor does a
 // share link's download page.
-if (!('__TAURI_INTERNALS__' in globalThis) && !isShareLink) {
-  for (const file of __ENGINE_FILES__) {
-    const link = document.createElement('link');
-    link.rel = 'preload';
-    link.as = 'fetch';
-    link.type = 'application/wasm';
-    link.crossOrigin = 'anonymous';
-    link.href = file;
-    document.head.append(link);
-  }
+if (!isDesktopApp && !isShareLink) {
+  for (const file of entry.engine) preload(file, 'fetch');
 }
 
 // The UI's texts (teamcraft-ui i18n.rs): the app carries none, so the language it starts in is
@@ -719,12 +813,12 @@ hooks.onStart?.();
 // Opening the app starts the newest release (#2707): the loading screen asks the service worker
 // first, and reloads into a newer one instead of starting this one.
 await hooks.beforeStart?.();
-const total = __WASM_SIZE__;
+const total = entry.wasmSize;
 // No integrity here: the browser would hold the body back until it is checked, which stops the
 // progress bar and streaming compilation. It protects nothing, the same server sends index.html;
 // the signed release check is the service worker's.
 mark('wasm-fetch:start');
-const response = fetch('__MAIN_WASM__').then((response) => {
+const response = fetch(entry.wasm).then((response) => {
   const reader = response.body.getReader();
   let current = 0;
   const stream = new ReadableStream({
@@ -744,7 +838,7 @@ const response = fetch('__MAIN_WASM__').then((response) => {
   return new Response(stream, { headers: response.headers, status: response.status, statusText: response.statusText });
 });
 // Without its texts the app doesn't mount: that is a failure to load too.
-const started = init({ module_or_path: response }).then((value) => {
+const started = init.then((start) => start({ module_or_path: response })).then((value) => {
   mark('wasm:ready');
   return value;
 });
@@ -776,15 +870,72 @@ mod tests {
   #[test]
   fn init_preloads_the_engine_only_outside_the_desktop_app() {
     let preload = INIT_TEMPLATE
-      .split("__ENGINE_FILES__")
+      .split("for (const file of entry.engine)")
       .next()
       .and_then(|before| before.rsplit("\nif (").next())
       .unwrap_or_default();
-    assert!(
-      preload.contains("!('__TAURI_INTERNALS__' in globalThis)"),
-      "{preload}"
-    );
+    assert!(preload.contains("!isDesktopApp"), "{preload}");
     assert!(preload.contains("!isShareLink"), "{preload}");
+    assert!(INIT_TEMPLATE.contains("const isDesktopApp = '__TAURI_INTERNALS__' in globalThis;"));
+  }
+
+  /// The guest build (#2571) starts only in a browser, on a meeting link, never after it sent the
+  /// page back to the app (`teamcraft.member_app`, teamcraft-ui lib.rs `MEMBER_APP_KEY`): that mark
+  /// is read once and removed, so a page can't go back and forth.
+  #[test]
+  fn init_starts_the_guest_build_only_for_a_guest_meeting_page() {
+    let choice = INIT_TEMPLATE
+      .split("const isGuestPage = ")
+      .nth(1)
+      .and_then(|rest| rest.split(';').next())
+      .unwrap_or_default();
+    for part in [
+      "guest !== null",
+      "!isDesktopApp",
+      "!asksMemberApp",
+      "meetingPath !== null",
+    ] {
+      assert!(choice.contains(part), "{part} in {choice}");
+    }
+    assert!(INIT_TEMPLATE.contains("storedValue(sessionStorage, 'teamcraft.member_app', true)"));
+    assert!(INIT_TEMPLATE.contains("const entry = isGuestPage ? guest : app;"));
+  }
+
+  /// Neither entry is named in `index.html` (the service worker would install it for every page,
+  /// guests too): `init.js` preloads the one it starts, with its integrity.
+  #[test]
+  fn index_names_only_the_loading_screen_and_init() {
+    let dir = std::env::temp_dir().join(format!("web-bundle-init-{}", std::process::id()));
+    drop(std::fs::remove_dir_all(&dir));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("index.html"), "<html><head></head></html>").unwrap();
+    std::fs::write(dir.join("loader-1.js"), "export default () => ({});").unwrap();
+    let built = |name: &str| {
+      let names = Names::new(name, "0123456789abcdef");
+      std::fs::write(dir.join(&names.main_js), "export default () => {};").unwrap();
+      std::fs::write(dir.join(&names.main_wasm), b"\0asm").unwrap();
+      Built {
+        names,
+        engine_files: vec![format!("{name}-split-engine-0123456789abcdef.wasm")],
+        maybe_pack: None,
+      }
+    };
+    let (app, guest) = (built("teamcraft-ui"), built("teamcraft-guest"));
+    write_init(&dir, "loader-1.js", &app, Some(&guest)).unwrap();
+    let index = std::fs::read_to_string(dir.join("index.html")).unwrap();
+    assert!(!index.contains("teamcraft-ui-"), "{index}");
+    assert!(!index.contains("teamcraft-guest-"), "{index}");
+    assert!(index.contains("/loader-1.js"), "{index}");
+    let init = std::fs::read_to_string(dir.join("init.js")).unwrap();
+    assert!(
+      init.contains(r#""js":"/teamcraft-guest-0123456789abcdef.js""#),
+      "{init}"
+    );
+    assert!(init.contains(r#""engine":["/teamcraft-ui-split-engine-0123456789abcdef.wasm"]"#));
+    for placeholder in ["__APP__", "__GUEST__", "__INITIALIZER__"] {
+      assert!(!init.contains(placeholder), "{placeholder} is filled: {init}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
   }
 
   #[test]

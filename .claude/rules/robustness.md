@@ -106,12 +106,12 @@ in [docs/performance.md](../../docs/performance.md) ("Clients"). A change that t
 | Idle, connected, in the foreground: CPU                 | ≤ 0.5 %   | ≤ 1 %                       | ≤ 1 %                                        |
 | Network while idle besides the gateway heartbeat        | none      | none                        | none                                         |
 | In the background                                       | –         | –                           | no wakelocks, no polling; push wakes the app |
-| Download size, a guest in a meeting (compressed)        | –         | ≤ 8.0 MB, gzip -9           | –                                            |
+| Download size, a guest in a meeting (compressed)        | –         | ≤ 7.5 MB, gzip -9           | –                                            |
 | Download size, signed-in first visit (compressed)       | –         | ≤ 7.0 MB, gzip -9           | –                                            |
 
 - The strict download budget is a guest's: somebody from outside who opens a meeting link, often
-  once and in a browser that never saw the app, waits for the lobby (the app, the service worker
-  and the UI's texts in one language), then its store (`sql_store`, loaded after the lobby shows),
+  once and in a browser that never saw the app, waits for the lobby (the guest build, the service
+  worker and the UI's texts in one language), then its store (`sql_store`, loaded after the lobby shows),
   the meeting's chunks (`guest`, `calls`) and the call module; nothing that can load after the
   lobby goes before it. The signed-in first visit (the app, the signed-in app's chunks, the service worker and the
   texts) has a looser ceiling against
@@ -120,6 +120,9 @@ in [docs/performance.md](../../docs/performance.md) ("Clients"). A change that t
   change to the web client (`.github/workflows/web-size.yml`); see docs/performance.md, "Web bundle
   size", for where they stand. Parts a guest or a first visit doesn't need are split off and load
   when first used (`areas.rs`); nothing a guest's meeting uses goes into the signed-in app's chunks.
+  A guest's meeting link starts its own build (#2571, `teamcraft-ui` without `member`): a split
+  point says whether the guest build has it (`split!` in `areas.rs`), and code only a member's page
+  runs is behind `member`, so none of the signed-in app reaches a guest (CI checks it).
 - Lists that can grow (messages, members, channels, search hits) are virtualised or paged; nothing
   renders or loads "all of them".
 - No work proportional to a conversation's or workspace's size on a hot path (send, switch, scroll,

@@ -3,12 +3,13 @@
 
 The strict budget is a guest's (.claude/rules/robustness.md, "Download size"): somebody from
 outside who opens a meeting link, often once and in a browser that never saw the app, waits for
-the lobby (the app, `teamcraft-ui-*_bg.wasm`, and the service worker), then, while the lobby shows
+the lobby (the guest build, `teamcraft-guest-*_bg.wasm`, #2571, and the service worker), then, while the lobby shows
 and once let in, the browser's core (`engine`), the guest's encrypted SQLite store (`sql_store`,
 store plan S7) and the split modules of the meeting (`guest`, `calls`) with the shared chunks they
-import, read from the split loader `teamcraft-ui-split-*.js`, and the call module
+import, read from its split loader `teamcraft-guest-split-*.js`, and the call module
 (`teamcraft-web-calls-*_bg.wasm`). `--guest-budget-bytes` limits that; the part before the lobby is
-printed on its own. The signed-in budget (`--budget-bytes`) is a looser ceiling against big regressions and
+printed on its own. The guest build must not carry the signed-in app's modules or (with
+`--names-dir`) its functions. The signed-in budget (`--budget-bytes`) is a looser ceiling against big regressions and
 counts the compressed wasm a signed-in user's first visit transfers: the app (`teamcraft-ui-*_bg.wasm`), the signed-in app's pack, the
 one file with its chunks that `init.js` fetches next to it (#334, #1465; a guest's meeting link skips it), the browser's core
 (`engine`, #2384: the files of it that aren't in the pack), the member's encrypted SQLite store
@@ -109,7 +110,10 @@ except ImportError:  # Optional: gzip is the budget, brotli is informational.
 # store probe runs in the signed-in app's module.
 # Raised to 8,000,000 B on 2026-12-06: the user's rule 2026-12-06: budgets move in round
 # half-megabyte steps above the measured size; CI measured 7,521,348 B / 6,655,050 B.
-DEFAULT_GUEST_BUDGET_BYTES = 8_000_000
+# Lowered to 7,500,000 B on 2026-12-14 (#2571): a guest's meeting link starts the guest build, without
+# the signed-in app; 7,288,897 B against main's 7,569,161 B (local release builds), the next
+# half-megabyte step above.
+DEFAULT_GUEST_BUDGET_BYTES = 7_500_000
 # The split modules a guest loads once let into a meeting (teamcraft-ui `areas.rs`), and the
 # browser's core, which every browser page that starts a core loads (#2384).
 ENGINE_MODULE = "engine"
@@ -120,6 +124,26 @@ GUEST_MODULES = ("guest", "calls", ENGINE_MODULE)
 SQL_STORE_MODULE = "sql_store"
 GUEST_OPTIONAL_MODULES = (SQL_STORE_MODULE,)
 SPLIT_LOADER = "teamcraft-ui-split-*.js"
+# The guest build (#2571): the page a guest's meeting link opens, its own wasm and split loader
+# without the signed-in app. A build without it (older baselines) counts the app's files instead.
+GUEST_BUILD_PREFIX = "teamcraft-guest-"
+GUEST_APP = GUEST_BUILD_PREFIX + "*_bg.wasm"
+GUEST_BUILD_ID = re.compile(r"-([0-9a-f]+)_bg\.wasm$")
+# A split point's export (wasm_split): `__wasm_split_00<module>00_export_<hash>_<function>`.
+STRANDED_SPLIT = re.compile(r"__wasm_split_00\w+?00_export_[0-9a-f]+_(\w+)$")
+GUEST_SPLIT_LOADER = GUEST_BUILD_PREFIX + "split-*.js"
+# What the guest build must not have (#2571): split modules only the signed-in app has (teamcraft-ui
+# areas.rs, `member` and `app` split points)...
+MEMBER_ONLY_MODULES = ("session", "setup", "admin", "settings", "workspace", "meetings", "calendar",
+                       "calendar_engine", "calendar_reminders", "directory", "search", "account",
+                       "activity", "desktop", "share", "links", "shell")
+# ... and functions of the signed-in app's places, by their names in the build's names map
+# (teamcraft-web-bundle `--names-out`): the console, the calendar, the settings, the directory, the
+# search and the sign-in gate.
+MEMBER_ONLY_FUNCTIONS = re.compile(
+    r"teamcraft_ui::(?:admin_live|calendar_reminders|components::(?:admin_console|calendar_view|"
+    r"calendar_sidebar|settings_modal|directory_view|search_view)|"
+    r"components::login::__component_session_gate)::")
 # In the split loader: the shared chunks, and each module's own file with the chunks it imports.
 # (`fetchPart` where the file is in the signed-in app's pack, `fetch` otherwise.)
 SPLIT_CHUNK = re.compile(r'const (__chunk_\d+) = makeLoad\(\(\) => \{\s*const src = fetch(?:Part)?\(new URL\("\./([^"]+)"')
@@ -185,7 +209,8 @@ TRANSLATIONS = "i18n/*.ftl"
 # calendar's.
 ADMIN_TRANSLATIONS = re.compile(r"-(admin|calendar)-[0-9a-f]+\.ftl$")
 # The signed-in app's chunks: the one file `init.js` fetches next to the app (teamcraft-web-bundle).
-SESSION_PACK = re.compile(r"const sessionPack = '/([^'/]+)'")
+# (`init.js` before the guest build, #2571, named it on its own.)
+SESSION_PACK = re.compile(r'const app = \{[^\n]*"pack":"/([^"/]+)"|const sessionPack = \'/([^\'/]+)\'')
 SESSION_MODULE = "session"
 LABELS = {"app": "app", "session": "signed-in app", "engine": "browser core", "sql_store": "SQL store",
           "service_worker": "service worker", "translations": "texts (1 lang)"}
@@ -203,6 +228,9 @@ def main(argv=None):
     parser.add_argument("--desktop-start-budget-bytes", type=int, default=DEFAULT_DESKTOP_START_BUDGET_BYTES,
                         help="fail when what the desktop app's page compiles at its start is above this, "
                              "uncompressed")
+    parser.add_argument("--names-dir", type=pathlib.Path,
+                        help="the build's names maps (--names-out): fail when the guest build has "
+                             "functions of the signed-in app")
     parser.add_argument("--baseline", type=pathlib.Path, help="sizes of an earlier build (JSON)")
     parser.add_argument("--write", type=pathlib.Path, help="write this build's sizes (JSON)")
     args = parser.parse_args(argv)
@@ -240,6 +268,7 @@ def main(argv=None):
         check_limit("the signed-in web wasm", total_bytes(sizes, "gzip_bytes"), args.budget_bytes),
         check_call_module(lazy, args.call_module_budget_bytes),
         check_desktop_start(desktop_start, args.desktop_start_budget_bytes),
+        check_guest_build(args.dist, args.names_dir),
     )
 
 
@@ -315,7 +344,7 @@ def session_files(dist):
     if not match:
         # Else the signed-in app would silently drop out of the budget.
         raise SessionListMissing("init.js doesn't name the signed-in app's pack")
-    return [dist / match.group(1)]
+    return [dist / (match.group(1) or match.group(2))]
 
 
 def packed_files(dist):
@@ -368,11 +397,12 @@ class SessionListMissing(Exception):
 
 
 def measure_lazy(dist, session):
-    """[(name, bytes, gzip_bytes)] of every other wasm file: what loads later."""
+    """[(name, bytes, gzip_bytes)] of every other wasm file of the app: what loads later. The guest
+    build's files are a guest's meeting visit, counted on their own."""
     first_visit = {path for pattern in PARTS.values() for path in dist.glob(pattern)} | set(session)
     lazy = []
     for path in sorted(dist.glob("*.wasm")):
-        if path in first_visit:
+        if path in first_visit or path.name.startswith(GUEST_BUILD_PREFIX):
             continue
         data = path.read_bytes()
         lazy.append((path.name, len(data), len(gzip.compress(data, compresslevel=9))))
@@ -403,26 +433,37 @@ def check_call_module(lazy, budget_bytes):
 
 
 def guest_lobby_files(dist):
-    """What a guest's meeting link loads before the lobby shows: the app, the service worker and the
-    texts in one language."""
-    files = {matches[0] for pattern in PARTS.values() if (matches := sorted(dist.glob(pattern)))}
+    """What a guest's meeting link loads before the lobby shows: the guest build's wasm (the app's
+    in a build without it), the service worker and the texts in one language."""
+    parts = dict(PARTS)
+    if any(dist.glob(GUEST_APP)):
+        parts["app"] = GUEST_APP
+    files = {matches[0] for pattern in parts.values() if (matches := sorted(dist.glob(pattern)))}
     maybe_texts = start_language_file(dist)
     if maybe_texts is not None:
         files.add(maybe_texts)
     return files
 
 
+def guest_split_modules(dist):
+    """The split modules of the build a guest's meeting link starts: the guest build's, else the
+    app's; None without a split loader."""
+    loaders = sorted(dist.glob(GUEST_SPLIT_LOADER)) or sorted(dist.glob(SPLIT_LOADER))
+    if not loaders:
+        return None
+    return split_modules(loaders[0].read_text(encoding="utf-8"))
+
+
 def guest_visit_bytes(dist):
-    """gzip -9 of what a guest's meeting link loads, each file once: the lobby (app, service
-    worker, the texts in one language), the guest's store and the meeting's split modules with
-    their shared chunks, the call module. A build without a split loader, call module or SQL store
-    module counts without them; None (with an error) when the loader names a file that isn't there
-    or lacks a meeting module."""
+    """gzip -9 of what a guest's meeting link loads, each file once: the lobby (the guest build,
+    service worker, the texts in one language), the guest's store and the meeting's split modules
+    with their shared chunks, the call module. A build without a split loader, call module or SQL
+    store module counts without them; None (with an error) when the loader names a file that isn't
+    there or lacks a meeting module."""
     files = guest_lobby_files(dist)
     files |= set(dist.glob(CALL_MODULE))
-    loaders = sorted(dist.glob(SPLIT_LOADER))
-    if loaders:
-        modules = split_modules(loaders[0].read_text(encoding="utf-8"))
+    modules = guest_split_modules(dist)
+    if modules is not None:
         missing_modules = [module for module in GUEST_MODULES if module not in modules]
         if missing_modules:
             print(f"error: the split loader has no module {', '.join(missing_modules)}", file=sys.stderr)
@@ -434,6 +475,46 @@ def guest_visit_bytes(dist):
         print(f"error: a guest's meeting needs files that aren't there: {', '.join(missing)}", file=sys.stderr)
         return None
     return gzip_total(files)
+
+
+def check_guest_build(dist, maybe_names_dir):
+    """The exit code for the guest build (#2571): 1 when the signed-in app reached it, by its split
+    modules and, with the names maps, by its functions. A build without a guest build passes."""
+    guest_apps = sorted(dist.glob(GUEST_APP))
+    loaders = sorted(dist.glob(GUEST_SPLIT_LOADER))
+    if not guest_apps or not loaders:
+        return 0
+    modules = split_modules(loaders[0].read_text(encoding="utf-8"))
+    found = sorted(module for module in modules if module in MEMBER_ONLY_MODULES)
+    if found:
+        print(f"error: the guest build has the signed-in app's modules {', '.join(found)} "
+              "(teamcraft-ui areas.rs: `member` or `app` split points)", file=sys.stderr)
+        return 1
+    if maybe_names_dir is None:
+        return 0
+    build = GUEST_BUILD_ID.search(guest_apps[0].name).group(1)
+    names_path = maybe_names_dir / f"teamcraft-ui-names-{build}.json.gz"
+    if not names_path.is_file():
+        print(f"error: no names map of the guest build in {maybe_names_dir}", file=sys.stderr)
+        return 1
+    with gzip.open(names_path, "rt", encoding="utf-8") as file:
+        names = json.load(file)
+    leaked = sorted({MEMBER_ONLY_FUNCTIONS.search(function["name"]).group(0)
+                     for module in names["modules"] for function in module["functions"]
+                     if MEMBER_ONLY_FUNCTIONS.search(function.get("name") or "")})
+    if leaked:
+        print(f"error: the guest build has code of the signed-in app: {', '.join(leaked)}", file=sys.stderr)
+        return 1
+    # A split point the guest's page never calls gets no module of its own: its body and everything
+    # it reaches stay in the guest build's first download.
+    stranded = sorted({match.group(1) for module in names["modules"] if module["file"] == guest_apps[0].name
+                       for function in module["functions"]
+                       if (match := STRANDED_SPLIT.match(function.get("name") or ""))})
+    if stranded:
+        print(f"error: split points the guest build never calls are in its first download: "
+              f"{', '.join(stranded)} (make them `member` in teamcraft-ui areas.rs)", file=sys.stderr)
+        return 1
+    return 0
 
 
 def gzip_total(files):

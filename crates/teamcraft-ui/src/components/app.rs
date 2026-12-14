@@ -69,23 +69,7 @@ use crate::viewport::{CompactDepth, CompactPane, PaneStep};
 #[component]
 pub fn App() -> impl IntoView {
   let settings = Settings::load();
-  let i18n = provide_i18n(settings.locale.get_untracked());
-  // The settings signal is the source of truth; mirror it into the translator.
-  Effect::new(move |_| i18n.set_locale(settings.locale.get()));
-  apply_theme(settings.theme);
-  apply_density(settings);
-  apply_zoom(settings);
-  apply_text_size(settings);
-  crate::fonts::apply_font(settings);
-  apply_language_attribute();
-  apply_deleted_user_name(i18n);
-  crate::brand::provide_brand(settings);
-  let brand = crate::brand::Brand::use_current();
-  crate::viewport::sync_theme_color(move || {
-    settings.theme.track();
-    settings.prefs.with(|prefs| prefs.display.color_theme.to_string());
-    brand.0.track();
-  });
+  let i18n = page_basics(settings);
   provide_window_chrome();
   if tauri::is_available() {
     sync_tray_labels(i18n);
@@ -104,10 +88,41 @@ pub fn App() -> impl IntoView {
   }
 }
 
-/// The guest page, the sign-in gate or (development) the demo shell.
-fn screen(settings: Settings) -> AnyView {
-  // What the service worker says about the code that is running (docs/e2ee.md §9.3), and newer
-  // releases: guests opening a meeting link switch to the newest one like members (#2707).
+/// A meeting guest's page in the guest build (`src/bin/teamcraft-guest.rs`, #2571): the same
+/// lobby and meeting as [`App`] shows for a guest link, with none of the signed-in app around it.
+#[component]
+pub fn GuestPage(link: crate::meetings::GuestLink) -> impl IntoView {
+  page_basics(Settings::load());
+  watch_bundle();
+  guest_screen(link)
+}
+
+/// What every page sets up before its first view: the texts in the saved language, the look the
+/// settings ask for and the server's brand. Returns the translator.
+fn page_basics(settings: Settings) -> crate::i18n::I18n {
+  let i18n = provide_i18n(settings.locale.get_untracked());
+  // The settings signal is the source of truth; mirror it into the translator.
+  Effect::new(move |_| i18n.set_locale(settings.locale.get()));
+  apply_theme(settings.theme);
+  apply_density(settings);
+  apply_zoom(settings);
+  apply_text_size(settings);
+  crate::fonts::apply_font(settings);
+  apply_language_attribute();
+  apply_deleted_user_name(i18n);
+  crate::brand::provide_brand(settings);
+  let brand = crate::brand::Brand::use_current();
+  crate::viewport::sync_theme_color(move || {
+    settings.theme.track();
+    settings.prefs.with(|prefs| prefs.display.color_theme.to_string());
+    brand.0.track();
+  });
+  i18n
+}
+
+/// What the service worker says about the code that is running (docs/e2ee.md §9.3), and newer
+/// releases: guests opening a meeting link switch to the newest one like members (#2707).
+fn watch_bundle() {
   let bundle = crate::bundle::Bundle(RwSignal::new(crate::bundle::BundleState::Unknown));
   provide_context(bundle);
   let release = crate::bundle::Release(RwSignal::new(crate::bundle::ReleaseUpdate::Current));
@@ -116,23 +131,29 @@ fn screen(settings: Settings) -> AnyView {
     crate::bundle::watch(bundle.0);
     crate::bundle::watch_releases(release.0);
   }
+}
 
-  // A meeting link needs no sign-in: it gets the guest page before anything else, unless a member
-  // is signed in here or asked to sign in (`?sign-in`). A personal one-time link is always a
-  // guest's.
-  if let Some(link) = guest_link_from_location()
-    && (link.maybe_invite_token.is_some() || !is_member_here())
-  {
-    // A chunk of its own with the guest's meeting (`areas::guest_join`): a member's first visit
-    // doesn't download the lobby (robustness.md, the signed-in budget).
-    return view! {
-      // Above the lobby and the call: a guest's page too old for the server says so (#2707).
-      <div class="guest-release-banner">
-        <ReleaseBanner />
-      </div>
-      {lazy_area(Place::Screen, move || areas::guest_join(link.clone()))}
-    }
-    .into_any();
+/// The lobby and the meeting behind a guest link.
+fn guest_screen(link: crate::meetings::GuestLink) -> AnyView {
+  // A chunk of its own with the guest's meeting (`areas::guest_join`): a member's first visit
+  // doesn't download the lobby (robustness.md, the signed-in budget).
+  view! {
+    // Above the lobby and the call: a guest's page too old for the server says so (#2707).
+    <div class="guest-release-banner">
+      <ReleaseBanner />
+    </div>
+    {lazy_area(Place::Screen, move || areas::guest_join(link.clone()))}
+  }
+  .into_any()
+}
+
+/// The guest page, the sign-in gate or (development) the demo shell.
+fn screen(settings: Settings) -> AnyView {
+  watch_bundle();
+
+  // A meeting link gets the guest page before anything else.
+  if let Some(link) = guest_link_here() {
+    return guest_screen(link);
   }
 
   // A share link needs no sign-in either: the file's key is in the fragment. Its page is a chunk of
@@ -1180,6 +1201,13 @@ fn is_member_here() -> bool {
     .and_then(|window| window.location().search().ok())
     .is_some_and(|search| search.contains(crate::components::guest_join::SIGN_IN_QUERY));
   tauri::is_available() || asks_sign_in || crate::auth::browser::is_signed_in_here()
+}
+
+/// The guest link of this page when it is a guest's: a meeting link needs no sign-in, unless a
+/// member is signed in here or asked to sign in (`?sign-in`). A personal one-time link is always a
+/// guest's. `init.js` starts the guest build for the same pages (#2571).
+pub fn guest_link_here() -> Option<crate::meetings::GuestLink> {
+  guest_link_from_location().filter(|link| link.maybe_invite_token.is_some() || !is_member_here())
 }
 
 /// The guest link when the page was opened from a meeting link.

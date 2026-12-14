@@ -8,6 +8,10 @@
 //! Whatever is missing answers empty: there is no demo data here (it only exists in development
 //! builds with the `demo` feature).
 
+// The guest build (#2571) leaves the console's side of `AdminBackend` out; its wire types stay
+// imported for the app's.
+#![cfg_attr(not(feature = "member"), allow(unused_imports))]
+
 use std::rc::Rc;
 use teamcraft_client_api::calls::{
   CallEndReason, CallMoveOffer, CallStatusSounds, CallsUnavailableReason, OrgBackgroundRule,
@@ -34,6 +38,7 @@ use crate::admin::{
   AdminChannel, AdminLoad, AdminSection, AdminSpace, AdminSpaceChanges, AdminUser, AuditEntry, AuditFilter,
   DeviceInfo, PolicyBlocker, RetentionOverride, SelfJoinOutcome, SettingsTestKind,
 };
+#[cfg(feature = "member")]
 use crate::admin_live::AdminLive;
 use crate::auth::Authenticator;
 use crate::backend::{AdminBackend, CallBackend, ChatBackend, SearchBackend, SecurityBackend};
@@ -65,11 +70,38 @@ pub struct Hybrid<C> {
   role: Role,
   maybe_live: Option<LiveServer>,
   /// The administration console on the admin API; only for admins and owners.
-  maybe_admin: Option<AdminLive>,
+  maybe_admin: Option<AdminSlot>,
   /// Calls (media in the desktop shell or in the page); without them the app offers no calls.
   maybe_calls: Option<RemoteCalls>,
   /// Why there are no calls, when there are none.
   calls_unavailable: CallsUnavailableReason,
+}
+
+/// What holds the administration console's data: the console's live data in the app, nothing in
+/// the guest build (#2571), which has no console and isn't a member's, let alone an admin's.
+#[cfg(feature = "member")]
+type AdminSlot = AdminLive;
+#[cfg(not(feature = "member"))]
+type AdminSlot = NoAdmin;
+
+/// The guest build's [`AdminSlot`]: there is none, so none of the console's code is in the build.
+#[cfg(not(feature = "member"))]
+#[derive(Clone)]
+enum NoAdmin {}
+
+#[cfg(not(feature = "member"))]
+impl NoAdmin {
+  fn set_change_notifier(&self, _notify: Rc<dyn Fn()>) {
+    match *self {}
+  }
+
+  fn queue_health_count(&self) {
+    match *self {}
+  }
+
+  fn health_changed(&self) {
+    match *self {}
+  }
 }
 
 impl<C: ChatBackend + 'static> Hybrid<C> {
@@ -108,7 +140,10 @@ impl<C: ChatBackend + 'static> Hybrid<C> {
     let scope = Rc::new(move || LiveScope {
       users: scope_chat.users().into_iter().map(|user| user.id).collect(),
     });
+    #[cfg(feature = "member")]
     let maybe_admin = (role >= Role::Admin).then(|| AdminLive::new(auth.clone()));
+    #[cfg(not(feature = "member"))]
+    let maybe_admin = None;
     Self {
       chat,
       role,
@@ -2049,6 +2084,47 @@ impl<C: ChatBackend> CallBackend for Hybrid<C> {
   }
 }
 
+/// The guest build (#2571): no console, as the app's is without one (a guest is never an admin).
+#[cfg(not(feature = "member"))]
+impl<C: ChatBackend> AdminBackend for Hybrid<C> {
+  fn my_role(&self) -> Role {
+    self.role.clone()
+  }
+
+  fn admin_channels(&self) -> Vec<AdminChannel> {
+    Vec::new()
+  }
+
+  fn admin_users(&self) -> Vec<AdminUser> {
+    Vec::new()
+  }
+
+  fn workspace_policy(&self) -> (u64, WorkspacePolicy) {
+    (0, WorkspacePolicy::default())
+  }
+
+  fn set_workspace_policy(&self, _policy: WorkspacePolicy) {}
+
+  fn set_channel_retention(&self, _channel: ConversationId, _own: RetentionOverride) {}
+
+  fn remove_device(&self, _user: UserId, _device: DeviceId) {}
+
+  fn set_user_active(&self, _user: UserId, _is_active: bool) {}
+
+  fn remove_user_from_chats(&self, _user: UserId) {}
+
+  fn start_org_recovery(&self, _user: UserId) {}
+
+  fn admin_join_channel(&self, _channel: ConversationId) -> SelfJoinOutcome {
+    SelfJoinOutcome::Disabled
+  }
+
+  fn audit_log(&self) -> Vec<AuditEntry> {
+    Vec::new()
+  }
+}
+
+#[cfg(feature = "member")]
 impl<C: ChatBackend> AdminBackend for Hybrid<C> {
   fn my_role(&self) -> Role {
     self.role.clone()
