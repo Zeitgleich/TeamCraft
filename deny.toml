@@ -88,6 +88,9 @@ exceptions = [
   # whisper.cpp itself, compiled in, is MIT.
   { crate = "whisper-rs", allow = ["Unlicense"] },
   { crate = "whisper-rs-sys", allow = ["Unlicense"] },
+  # The Linux tray (#1950): ksni, tray-icon's StatusNotifierItem backend, is public domain
+  # (Unlicense, OSI approved).
+  { crate = "ksni", allow = ["Unlicense"] },
 ]
 
 [bans]

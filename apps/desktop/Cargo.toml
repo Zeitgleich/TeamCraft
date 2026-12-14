@@ -84,6 +84,10 @@ futures-util = "0.3"
 # Linux capture: the desktop portal (cameras, screens) and V4L2 cameras; hardware encoding through
 # GStreamer's VA-API encoder.
 [target.'cfg(target_os = "linux")'.dependencies]
+# The Linux tray as a StatusNotifierItem over D-Bus (ksni backend, pure Rust, MIT/Apache; #1950):
+# no libayatana-appindicator. Tauri turns on the `libappindicator` feature too; with both on,
+# tray-icon uses ksni and never loads the library. Already in the tree through Tauri, same version.
+tray-icon = { version = "0.27", default-features = false, features = ["ksni"] }
 # Not used directly: tauri-plugin-deep-link 2.6 asks for `rust-ini = "0.21"` but builds only against
 # 0.21.1 (0.21.2 and later added public fields it doesn't set). Drop this once the plugin is fixed.
 rust-ini = "=0.21.3"
