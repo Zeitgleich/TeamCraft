@@ -143,6 +143,9 @@ pub enum AudioDeviceChange {
   /// The user follows the system default, and the system made another device the default: the
   /// call opens it.
   DefaultMoved(MediaDevice),
+  /// The user follows Windows' communications device, and Windows made another device the
+  /// communications device (#2708): the call opens it.
+  CommunicationsMoved(MediaDevice),
   /// A device came that the call doesn't use: the user may switch to it.
   Appeared(MediaDevice),
   /// The chosen device went away: the call falls back to the system default (`None`: there is
@@ -158,12 +161,24 @@ pub enum AudioDeviceChange {
 pub struct AudioMenuEntry {
   /// What choosing it sends (an empty id: the system default).
   pub id: String,
-  /// The device's name; for the system default the name of the device it is now.
+  /// The device's name; for the system default and the communications device the name of the
+  /// device it is now.
   pub label: String,
-  /// The entry follows the system default (ours, or a browser's own "default" device).
-  pub is_system_default: bool,
+  pub role: AudioEntryRole,
   /// The call uses it.
   pub is_checked: bool,
+}
+
+/// What an entry of the microphone or speaker menu stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioEntryRole {
+  /// The system default (ours, or a browser's own "default" device).
+  SystemDefault,
+  /// Windows' default communications device (#2708), whichever device that is: listed by the
+  /// desktop app on Windows and by Chrome there.
+  Communications,
+  /// A device of its own.
+  Device,
 }
 
 /// How long "Call ended" shows before the app is back in the chat (#997).
@@ -197,11 +212,13 @@ pub fn run_call_clock(call: CallState) {
   );
 }
 
-/// Ids browsers give stand-ins for other devices: Chrome's "default" and Windows'
-/// "communications" device. They are no device of their own to offer.
-const DEVICE_ALIASES: [&str; 2] = ["default", "communications"];
 /// Chrome's own entry for the system default.
 const BROWSER_DEFAULT_ID: &str = "default";
+/// Windows' default communications device (#2708), as Chrome and the desktop app list it.
+pub const COMMUNICATIONS_ID: &str = "communications";
+/// Ids that stand for other devices: Chrome's "default" and Windows' communications device. They
+/// are no device of their own: never matched by name, never offered as a new device.
+const DEVICE_ALIASES: [&str; 2] = [BROWSER_DEFAULT_ID, COMMUNICATIONS_ID];
 
 impl AudioKind {
   pub const ALL: [Self; 2] = [Self::Microphone, Self::Speakers];
@@ -273,7 +290,8 @@ pub fn audio_in_use(
 }
 
 /// The remembered device in a listing: by its id, else by its exact name (a Bluetooth headset may
-/// come back under another id). Browsers' stand-ins ("Default - …") never count.
+/// come back under another id). Browsers' stand-ins ("Default - …") never count, and a remembered
+/// stand-in (the communications device) is found by its id only: its name is another device's.
 fn find_remembered<'a>(
   devices: &'a [MediaDevice],
   remembered: RememberedDevice<'_>,
@@ -284,6 +302,7 @@ fn find_remembered<'a>(
     .or_else(|| {
       devices.iter().find(|device| {
         !remembered.label.is_empty()
+          && !DEVICE_ALIASES.contains(&remembered.id)
           && device.label == remembered.label
           && !DEVICE_ALIASES.contains(&device.id.as_str())
       })
@@ -330,6 +349,16 @@ pub fn audio_device_change(
         .first()
         .map(|default| real_device(current, default).clone()),
     });
+  }
+  // Windows' communications device keeps its id and changes its name when the role moves (#2708).
+  if chosen == COMMUNICATIONS_ID
+    && let Some(before) = previous.iter().find(|device| device.id == chosen)
+    && let Some(now) = current.iter().find(|device| device.id == chosen)
+    && before.label != now.label
+  {
+    return Some(AudioDeviceChange::CommunicationsMoved(
+      real_device(current, now).clone(),
+    ));
   }
   // The system default is listed first (on the desktop and in browsers); Chrome's own "default"
   // entry keeps its id and changes its name.
@@ -396,9 +425,10 @@ fn real_device<'a>(devices: &'a [MediaDevice], device: &'a MediaDevice) -> &'a M
 }
 
 /// The entries of the call's microphone or speaker menu (#986): the system default first (a
-/// browser's own "default" device, or ours where the list has none), then every device, the one
-/// in use checked. A choice that isn't listed (unplugged, from another computer) is the default,
-/// which is what the call uses then.
+/// browser's own "default" device, or ours where the list has none), Windows' communications
+/// device after it where it is listed (#2708), then every device, the one in use checked. A choice
+/// that isn't listed (unplugged, from another computer) is the default, which is what the call
+/// uses then.
 pub fn audio_menu_entries(devices: &[MediaDevice], chosen: &str) -> Vec<AudioMenuEntry> {
   let has_browser_default = devices.iter().any(|device| device.id == BROWSER_DEFAULT_ID);
   let checked_id = if !follows_system_default(chosen) && devices.iter().any(|device| device.id == chosen) {
@@ -414,23 +444,36 @@ pub fn audio_menu_entries(devices: &[MediaDevice], chosen: &str) -> Vec<AudioMen
       .first()
       .map(|device| device.label.clone())
       .unwrap_or_default(),
-    is_system_default: true,
+    role: AudioEntryRole::SystemDefault,
     is_checked: checked_id.is_empty(),
   });
+  let entry = |device: &MediaDevice| {
+    let role = match device.id.as_str() {
+      BROWSER_DEFAULT_ID => AudioEntryRole::SystemDefault,
+      COMMUNICATIONS_ID => AudioEntryRole::Communications,
+      _ => AudioEntryRole::Device,
+    };
+    AudioMenuEntry {
+      id: device.id.clone(),
+      // Named after the device it is now ("Communications - Jabra Evolve" in Chrome: "Jabra
+      // Evolve"), worded by the menu.
+      label: if role == AudioEntryRole::Communications {
+        real_device(devices, device).label.clone()
+      } else {
+        device.label.clone()
+      },
+      role,
+      is_checked: device.id == checked_id,
+    }
+  };
+  // The system defaults first: ours or the browser's, then the communications device.
+  let (system, own): (Vec<&MediaDevice>, Vec<&MediaDevice>) = devices
+    .iter()
+    .partition(|device| DEVICE_ALIASES.contains(&device.id.as_str()));
   ours
     .into_iter()
-    .chain(
-      devices
-        .iter()
-        // Windows' communications device is the default of another kind of sound.
-        .filter(|device| device.id != "communications")
-        .map(|device| AudioMenuEntry {
-          id: device.id.clone(),
-          label: device.label.clone(),
-          is_system_default: device.id == BROWSER_DEFAULT_ID,
-          is_checked: device.id == checked_id,
-        }),
-    )
+    .chain(system.into_iter().map(entry))
+    .chain(own.into_iter().map(entry))
     .collect()
 }
 
@@ -731,7 +774,9 @@ impl CallState {
   /// back, the system makes it its default (macOS does when AirPods switch over to this Mac), or
   /// the user picks it again.
   pub fn mark_audio_not_responding(&self, id: &str, devices: &MediaDevices) {
-    if follows_system_default(id) {
+    // A role that follows the system (the default, Windows' communications device) gets the
+    // device the system names next time.
+    if follows_system_default(id) || id == COMMUNICATIONS_ID {
       return;
     }
     let is_default = is_system_default_of(id, devices);
@@ -1473,6 +1518,88 @@ mod tests {
       );
     }
 
+    /// #2708: a call on Windows' communications device follows it when Windows moves the role,
+    /// and is named as the device it is now; a call on another device is not moved.
+    #[test]
+    fn a_call_on_the_communications_device_follows_it() {
+      // The desktop: the default first, then the communications device named as the device.
+      let before = [
+        camera("speakers", "Speakers"),
+        camera("communications", "Speakers"),
+        camera("jabra", "Jabra Evolve"),
+      ];
+      let after = [
+        camera("speakers", "Speakers"),
+        camera("communications", "Jabra Evolve"),
+        camera("jabra", "Jabra Evolve"),
+      ];
+      let comms = RememberedDevice {
+        id: COMMUNICATIONS_ID,
+        label: "Speakers",
+      };
+      assert_eq!(
+        audio_device_change(&before, &after, COMMUNICATIONS_ID, comms),
+        Some(AudioDeviceChange::CommunicationsMoved(camera(
+          "jabra",
+          "Jabra Evolve"
+        )))
+      );
+      assert_eq!(
+        audio_device_change(&before, &after, "", remembered("")),
+        None,
+        "the default stayed"
+      );
+      assert_eq!(
+        audio_device_change(&before, &after, "jabra", remembered("jabra")),
+        None
+      );
+      // Chrome renames its entry: the device is named as itself.
+      let before = [
+        camera("default", "Default - Speakers"),
+        camera("communications", "Communications - Speakers"),
+        camera("speakers", "Speakers"),
+        camera("jabra", "Jabra Evolve"),
+      ];
+      let after = [
+        camera("default", "Default - Speakers"),
+        camera("communications", "Communications - Jabra Evolve"),
+        camera("speakers", "Speakers"),
+        camera("jabra", "Jabra Evolve"),
+      ];
+      assert_eq!(
+        audio_device_change(&before, &after, COMMUNICATIONS_ID, comms),
+        Some(AudioDeviceChange::CommunicationsMoved(camera(
+          "jabra",
+          "Jabra Evolve"
+        )))
+      );
+    }
+
+    /// #2708: the remembered communications device is found by its id only; its name is the
+    /// device behind it, which isn't the choice.
+    #[test]
+    fn the_communications_device_is_never_matched_by_name() {
+      let comms = RememberedDevice {
+        id: COMMUNICATIONS_ID,
+        label: "Jabra Evolve",
+      };
+      // A Mac (or a browser elsewhere) lists no communications device: the default stands in.
+      let elsewhere = [
+        camera("built-in", "MacBook Microphone"),
+        camera("jabra", "Jabra Evolve"),
+      ];
+      assert_eq!(audio_in_use(&elsewhere, comms, &[]), AudioInUse::StandIn);
+      let windows = [
+        camera("built-in", "Microphone"),
+        camera("communications", "Jabra Evolve"),
+        camera("jabra", "Jabra Evolve"),
+      ];
+      assert_eq!(
+        audio_in_use(&windows, comms, &[]),
+        AudioInUse::Remembered(camera("communications", "Jabra Evolve"))
+      );
+    }
+
     #[test]
     fn a_call_on_the_system_default_follows_it() {
       // The desktop lists the default first; macOS made the headset the default.
@@ -1788,7 +1915,7 @@ mod tests {
       };
       let entries = audio_menu_entries(&devices, "");
       assert_eq!(entries.len(), 3);
-      assert!(entries[0].is_system_default && entries[0].id.is_empty());
+      assert!(entries[0].role == AudioEntryRole::SystemDefault && entries[0].id.is_empty());
       assert_eq!(entries[0].label, "MacBook Microphone");
       assert_eq!(checked(entries), vec![String::new()]);
       assert_eq!(
@@ -1806,9 +1933,12 @@ mod tests {
       let entries = audio_menu_entries(&browser, "");
       assert_eq!(
         entries.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(),
-        vec!["default", "built-in"]
+        vec!["default", "communications", "built-in"]
       );
-      assert!(entries[0].is_system_default);
+      assert_eq!(entries[0].role, AudioEntryRole::SystemDefault);
+      // Chrome's communications entry, named after the device it is (#2708).
+      assert_eq!(entries[1].role, AudioEntryRole::Communications);
+      assert_eq!(entries[1].label, "MacBook Microphone");
       assert_eq!(checked(entries), vec!["default".to_owned()]);
       assert_eq!(
         checked(audio_menu_entries(&browser, "built-in")),
@@ -1816,6 +1946,27 @@ mod tests {
       );
       // No device at all: only the default.
       assert_eq!(audio_menu_entries(&[], "").len(), 1);
+      // The desktop on Windows (#2708): the communications device follows the system default.
+      let windows = [
+        camera("speakers", "Speakers"),
+        camera("jabra", "Jabra Evolve"),
+        camera("communications", "Jabra Evolve"),
+      ];
+      let entries = audio_menu_entries(&windows, COMMUNICATIONS_ID);
+      assert_eq!(
+        entries
+          .iter()
+          .map(|entry| (entry.id.as_str(), entry.role))
+          .collect::<Vec<_>>(),
+        vec![
+          ("", AudioEntryRole::SystemDefault),
+          ("communications", AudioEntryRole::Communications),
+          ("speakers", AudioEntryRole::Device),
+          ("jabra", AudioEntryRole::Device),
+        ]
+      );
+      assert_eq!(entries[1].label, "Jabra Evolve");
+      assert_eq!(checked(entries), vec!["communications".to_owned()]);
     }
   }
 

@@ -10,9 +10,10 @@ use teamcraft_client_api::window_chrome::{TitleBar, TrayIconStyle, WindowPlatfor
 use teamcraft_proto::BrandLinks;
 
 use crate::auth::tauri;
-use crate::calls::{AudioInUse, AudioKind, audio_in_use};
+use crate::calls::{AudioEntryRole, AudioInUse, AudioKind, audio_in_use, audio_menu_entries};
 use crate::components::background_picker::{BackgroundPicker, effect_from_slug, effect_slug};
 use crate::components::bundle_banner::AboutSection;
+use crate::components::call_audio_menu::{audio_entry_name, remembered_name};
 use crate::components::call_video::can_choose_speakers;
 use crate::components::icons::{Icon, IconName};
 use crate::components::message_actions::copy_and_confirm;
@@ -709,16 +710,22 @@ pub fn AudioVideoSection() -> impl IntoView {
   // system default is used until it is back (#2706).
   let audio_options = move |list: &[crate::calls::MediaDevice], kind: AudioKind| -> Vec<(String, String)> {
     let mut options = device_options(list);
+    // Windows' communications device reads as such, named after the device it is now (#2708).
+    for entry in audio_menu_entries(list, "") {
+      if entry.role == AudioEntryRole::Communications
+        && let Some(option) = options.iter_mut().find(|(id, _)| *id == entry.id)
+      {
+        option.1 = audio_entry_name(i18n, &entry);
+      }
+    }
     let prefs = calls.get();
     let remembered = kind.remembered(&prefs);
     if audio_in_use(list, remembered, &[]) == AudioInUse::StandIn {
-      let label = if remembered.label.is_empty() {
+      let name = remembered_name(i18n, remembered);
+      let label = if name.is_empty() {
         i18n.t("calls-device-not-connected")
       } else {
-        i18n.t_with(
-          "calls-named-device-not-connected",
-          &[("device", remembered.label)],
-        )
+        i18n.t_with("calls-named-device-not-connected", &[("device", name.as_str())])
       };
       options.push((remembered.id.to_owned(), label));
     }
