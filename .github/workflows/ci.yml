@@ -48,7 +48,7 @@ jobs:
   # Decides what this run does from the pull request's labels as they are now, not from the event's
   # payload: that can lack a label added a moment earlier, and a re-run (ci-label.yml) keeps the
   # payload of the first attempt. `run_ci`: the jobs below run (push and dispatch always; pull
-  # requests with the `ci` label or from Dependabot: branches are checked locally before merging, and
+  # requests with the `ci` label, Dependabot's too: branches are checked locally before merging, and
   # main gets one run per batch, which keeps the runner budget for main and releases). `arm`: also on
   # arm64.
   #
@@ -70,7 +70,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
           ACTION: ${{ github.event.action }}
-          AUTHOR: ${{ github.event.pull_request.user.login }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -eu
@@ -81,7 +80,7 @@ jobs:
             read_labels() { gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/labels" --jq '.[].name'; }
             labels="$(read_labels || { sleep 5; read_labels; } || { sleep 20; read_labels; })"
             echo "labels:" $labels
-            printf '%s\n' "$labels" | grep -qx ci || [ "$AUTHOR" = 'dependabot[bot]' ] || run_ci=false
+            printf '%s\n' "$labels" | grep -qx ci || run_ci=false
             ! printf '%s\n' "$labels" | grep -qx arm || arm=true
           elif [ "$EVENT" = push ]; then
             arm=true

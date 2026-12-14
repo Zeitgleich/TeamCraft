@@ -11,21 +11,11 @@ name: CodeQL mobile
 #     and on pull requests with the `ci` label that touch apps/android/** or this file.
 # The Rust core is built in debug mode, with the same Rust cache keys as the Android and iOS
 # workflows, which restore main's cache. Not a required check; ci-gate does not depend on it.
+# Nightly, not per push or pull request: a scan per change took the few macOS runners from the CI,
+# the nightly and the release. Run it by hand (workflow_dispatch) when a change needs a scan sooner.
 on:
-  push:
-    branches: [main]
-    paths:
-      - "apps/android/**"
-      - "apps/ios/**"
-      - ".github/workflows/codeql-mobile.yml"
-  pull_request:
-    # No `labeled`: ci-label.yml re-runs this when the `ci` label comes after opening.
-    types: [opened, synchronize, reopened]
-    paths:
-      - "apps/android/**"
-      - ".github/workflows/codeql-mobile.yml"
   schedule:
-    - cron: "17 5 * * 2"
+    - cron: "17 2 * * *"
   workflow_dispatch:
 
 # A newer push replaces a scan that is still waiting; a running one finishes (superseded PR runs
