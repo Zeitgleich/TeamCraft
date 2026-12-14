@@ -29,6 +29,8 @@ use teamcraft_core::store::{
   MessageOrder, OpfsStore, SqlCipherLimits, SqlCipherStore, StoreError, StoredMessage, Table, TrackedStore,
   delete_sql_store, open_sql_store, release_sql_store_files, write_group,
 };
+#[cfg(feature = "test-hooks")]
+use teamcraft_core::store::{restore_sql_store_image_for_tests, sql_store_disk_image_for_tests};
 use teamcraft_crypto::secret::SymmetricKey;
 use teamcraft_proto::{ClientMessageId, ConversationId, Id, Snowflake, UserId};
 use wasm_bindgen::{JsCast, JsValue};
@@ -53,6 +55,9 @@ const WEB_SHAPE: Shape = Shape {
 };
 /// SQLite's page size in the browser build (`sqlite-wasm-rs`: `SQLITE_DEFAULT_PAGE_SIZE=8192`).
 const PAGE_BYTES: u64 = 8192;
+/// Messages per committed group in the crash tests.
+#[cfg(feature = "test-hooks")]
+const CRASH_GROUP_ROWS: u8 = 40;
 /// Records the tamper tests write: several pages of them.
 const TAMPER_RECORDS: usize = 200;
 /// A JavaScript helper: the pool file that holds the database (its header names `/store.db`).
@@ -243,6 +248,83 @@ async fn deleting_removes_the_pool() {
   assert!(pool_bytes(&name).await.is_empty());
 }
 
+/// The pool gathers a commit's log frames in memory and writes them in one go (#2637), but a
+/// commit is in the files when it returns: a tab killed right after it keeps it.
+#[cfg(feature = "test-hooks")]
+#[wasm_bindgen_test]
+async fn a_commit_is_in_the_files_when_it_returns() {
+  let name = database_name();
+  let key = SymmetricKey::generate(&mut OsRng);
+  let store = open(&name, &key).await;
+  write_messages(&store, 7, 1..=CRASH_GROUP_ROWS);
+  let (database, journal) = sql_store_disk_image_for_tests(&name).unwrap();
+  assert!(!journal.is_empty(), "the commit is in the log");
+
+  let after_crash = restore_crash_image(&key, &database, &journal).await;
+  assert_eq!(bodies(&after_crash.1, 7).len(), usize::from(CRASH_GROUP_ROWS));
+  after_crash.close().await;
+  close(store, &name);
+  delete_sql_store(&name).await.unwrap();
+}
+
+/// A tab killed while a commit's frames are being written (part of them in the log, or none of
+/// the commit frame) keeps every commit before it, and the store opens.
+#[cfg(feature = "test-hooks")]
+#[wasm_bindgen_test]
+async fn a_torn_commit_keeps_the_commits_before_it() {
+  let name = database_name();
+  let key = SymmetricKey::generate(&mut OsRng);
+  let store = open(&name, &key).await;
+  write_messages(&store, 7, 1..=CRASH_GROUP_ROWS);
+  let (_, first_journal) = sql_store_disk_image_for_tests(&name).unwrap();
+  // In the middle of the next group, before its commit: what a crash there leaves.
+  let in_group = write_group(&store, || {
+    for client in CRASH_GROUP_ROWS + 1..=2 * CRASH_GROUP_ROWS {
+      store.upsert_message(&message(8, client, &crash_body(client)))?;
+    }
+    sql_store_disk_image_for_tests(&name)
+  })
+  .unwrap();
+  let (database, journal) = sql_store_disk_image_for_tests(&name).unwrap();
+  assert!(
+    journal.len() > first_journal.len(),
+    "the second commit follows the first"
+  );
+  assert_eq!(
+    journal[..first_journal.len()],
+    first_journal[..],
+    "the log only grows"
+  );
+
+  let added = journal.len() - first_journal.len();
+  let torn = [
+    first_journal.len() + 24,
+    first_journal.len() + added / 2,
+    journal.len() - 1,
+  ];
+  let mut images = vec![in_group];
+  images.extend(
+    torn
+      .iter()
+      .map(|cut| (database.clone(), journal[..*cut].to_vec())),
+  );
+  for (database, journal) in images {
+    let after_crash = restore_crash_image(&key, &database, &journal).await;
+    assert_eq!(
+      bodies(&after_crash.1, 7).len(),
+      usize::from(CRASH_GROUP_ROWS),
+      "first commit kept"
+    );
+    assert!(bodies(&after_crash.1, 8).is_empty(), "nothing of the torn one");
+    after_crash.close().await;
+  }
+  let whole = restore_crash_image(&key, &database, &journal).await;
+  assert_eq!(bodies(&whole.1, 8).len(), usize::from(CRASH_GROUP_ROWS));
+  whole.close().await;
+  close(store, &name);
+  delete_sql_store(&name).await.unwrap();
+}
+
 /// The SQL store against today's web stores, through the same `LocalStore` API and the UI's
 /// reads (docs/unread-model.md §9). Opens are in this worker: the first one installs the pool or
 /// opens the files for the first time; later ones open them again after closing (a handover's or
@@ -300,9 +382,11 @@ async fn bench_sql_write_cost() {
       runs.push(millis(started));
     }
     runs.sort_by(f64::total_cmp);
+    let groups = WRITTEN_MESSAGES as f64 / PAGE_ROWS as f64;
     console_log!(
-      "BENCH sql writes {label}: 1,000 messages in groups of 50, committed {:.1} ms",
-      runs[runs.len() / 2]
+      "BENCH sql writes {label}: 1,000 messages in groups of 50, committed {:.1} ms ({:.2} ms per group)",
+      runs[runs.len() / 2],
+      runs[runs.len() / 2] / groups
     );
   }
   drop(memory);
@@ -613,6 +697,47 @@ async fn open(name: &str, key: &SymmetricKey) -> SqlCipherStore {
 fn close(store: SqlCipherStore, name: &str) {
   drop(store);
   release_sql_store_files(name).unwrap();
+}
+
+/// A store opened from a crash image under a name of its own.
+#[cfg(feature = "test-hooks")]
+struct Restored(String, SqlCipherStore);
+
+#[cfg(feature = "test-hooks")]
+impl Restored {
+  async fn close(self) {
+    close(self.1, &self.0);
+    delete_sql_store(&self.0).await.unwrap();
+  }
+}
+
+/// Opens the files a crash left (`sql_store_disk_image_for_tests`) as the next start would.
+#[cfg(feature = "test-hooks")]
+async fn restore_crash_image(key: &SymmetricKey, database: &[u8], journal: &[u8]) -> Restored {
+  let name = database_name();
+  restore_sql_store_image_for_tests(&name, database, journal)
+    .await
+    .unwrap();
+  let store = open(&name, key).await;
+  Restored(name, store)
+}
+
+/// One committed group of messages in `conversation`, a few log frames each.
+#[cfg(feature = "test-hooks")]
+fn write_messages(store: &SqlCipherStore, conversation: i64, clients: std::ops::RangeInclusive<u8>) {
+  write_group(store, || {
+    for client in clients {
+      store.upsert_message(&message(conversation, client, &crash_body(client)))?;
+    }
+    Ok::<_, StoreError>(())
+  })
+  .unwrap();
+}
+
+/// A body long enough that a group of [`CRASH_GROUP_ROWS`] spans many pages.
+#[cfg(feature = "test-hooks")]
+fn crash_body(client: u8) -> String {
+  format!("{client} {}", "crash ".repeat(300))
 }
 
 /// Records over several pages, written back from the log into the database file, and closed.

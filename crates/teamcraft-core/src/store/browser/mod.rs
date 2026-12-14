@@ -34,12 +34,14 @@ pub use sql_copy::open_encrypted_in_memory_for_tests;
 #[cfg(feature = "web-sqlite")]
 pub use sql_copy::{SqlCopy, open_sql_store_copy};
 pub use sql_mirror::has_page_sql_store;
-#[cfg(all(feature = "web-sqlite", feature = "test-hooks"))]
-pub use sql_store::open_sql_store_without_cipher_shim;
 #[cfg(feature = "web-sqlite")]
 pub use sql_store::{
   delete_sql_store, delete_sql_store_in_page, flush_sql_store_in_page, forget_sql_store_in_page,
   open_sql_store, open_sql_store_in_page, release_sql_store_files,
+};
+#[cfg(all(feature = "web-sqlite", feature = "test-hooks"))]
+pub use sql_store::{
+  open_sql_store_without_cipher_shim, restore_sql_store_image_for_tests, sql_store_disk_image_for_tests,
 };
 #[cfg(all(feature = "web-sqlite", feature = "test-hooks"))]
 pub use store_move::set_move_batch_for_tests;
