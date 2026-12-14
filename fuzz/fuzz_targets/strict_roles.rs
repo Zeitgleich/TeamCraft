@@ -1,6 +1,7 @@
 //! A strict channel's roles (e2ee.md §4.6.2) as a device reads them from an untrusted group
-//! context, and a roles change from a commit's authenticated data: parsing never panics, stays
-//! within the size limit, re-encodes to the same bytes, and random signatures never verify.
+//! context, the record of an "off" there, and a roles change from a commit's authenticated data:
+//! parsing never panics, stays within the size limit, re-encodes to the same bytes, and random
+//! signatures never verify.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
@@ -9,7 +10,7 @@ use teamcraft_crypto::identity::{IdentityPublicKey, VerifiedDevice};
 use teamcraft_crypto::ids::{ConversationId, UserId};
 use teamcraft_crypto::membership::{IdentityDirectory, MembershipAction, MembershipAuthority};
 use teamcraft_crypto::strict_roles::{
-  MAX_STRICT_ROLES, MAX_STRICT_ROLES_BYTES, SignedStrictRolesChange, StrictRoles,
+  MAX_STRICT_ROLES, MAX_STRICT_ROLES_BYTES, SignedStrictRolesChange, StrictOff, StrictRoles, StrictState,
 };
 
 /// Every user has the same pinned key and every signer is a workspace admin, so fuzzed input
@@ -50,7 +51,7 @@ fuzz_target!(|input: (Vec<u8>, [u8; 32], u64)| {
     let _ = roles.hash();
     let change = roles.last_change();
     let verdict = StrictRoles::check_change(
-      None,
+      StrictState::NeverStrict,
       change,
       change.change().conversation_id,
       epoch,
@@ -68,5 +69,13 @@ fuzz_target!(|input: (Vec<u8>, [u8; 32], u64)| {
     );
     let _ = change.claimed_signer();
     let _ = change.change().hash();
+  }
+  // The record of an "off" in an untrusted group context (#2481).
+  if let Ok(off) = StrictOff::from_bytes(&bytes) {
+    assert_eq!(
+      off.to_bytes().ok().as_deref(),
+      Some(bytes.as_slice()),
+      "off record re-encodes differently"
+    );
   }
 });

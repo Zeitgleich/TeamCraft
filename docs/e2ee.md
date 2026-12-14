@@ -3428,7 +3428,10 @@ says, so every member decides alike. For a channel role it is a pure function:
 role entry signed by an admin of the context with a leaf, built on the context's hash exactly, or by a
 workspace admin with a higher version. The log stays for the UI and the history, but the context wins
 for commits. Any member may commit an entry in version order, so an admin outside the group can sign
-one. It needs no age limit: a replay has a lower version or the wrong `prev_hash`. Turning strict off is such an entry with no roles, and removes the extension. This closes
+one. It needs no age limit: a replay has a lower version or the wrong `prev_hash`. Turning strict off is such an entry with no roles, and removes the extension.
+In its place the context keeps a record of where the chain stopped (the "off"'s version and chain hash,
+type `0xF7C3`), so turning strict on again in that group must take the version after it and name it
+as its predecessor (#2481). This closes
 the withheld demotion (§4.6.1, residual risks) for strict channels: the server can delay the commit,
 but can't let a member follow the group without it.
 
@@ -3641,9 +3644,28 @@ independent crypto review of these points is still asked for before any app swit
   workspace admin outside the group reads both from the server's hint, and a wrong hint only gets the
   entry refused.
 - **A 32-epoch window on every roles change.** The design needed no age limit, since the chain stops
-  replays. Turning on has no chain before it, though: an old "on" could be replayed after an "off". So
-  every roles change is accepted only from `signed_for_epoch` to 32 epochs after. Residual: within that
-  window, a workspace admin's "on" can be committed again after an "off"; it takes their signature.
+  replays. Turning on had no chain before it, though: an old "on" could be replayed after an "off". So
+  every roles change is accepted only from `signed_for_epoch` to 32 epochs after. Since #2481 the
+  context records the "off" (below), and an old "on", whose version is at or below the "off"'s, is
+  refused inside the window too.
+- **Turning on again continues the chain** (#2481). Turning strict off replaces the roles extension
+  with a `StrictOff` record (type `0xF7C3`: a format byte, the "off"'s `version` and its chain hash),
+  required of every leaf in its place. A turning on in a group whose context holds one must carry
+  exactly the next version and name the "off" as its predecessor (`prev_hash` = the record's hash,
+  as the chain verifier requires after an "off" too); a rolled-back, replayed or skipped version is
+  `WrongVersion`, another predecessor (a first turning on's zero one included) `BrokenChain`, for the
+  committer and every member, so a member's buggy or older client can't break the chain the server
+  keeps for devices that fell out. A group that was never strict has no record, and its first turning
+  on starts at any version with a zero `prev_hash`. A channel's group is founded once, when the
+  channel is created (only the notes and DMs are ever founded again, and they are never strict), so
+  the record is never lost while the channel exists. Should a future path found a channel's group
+  again, the record would be gone with it, and a turning on there would again take any version from
+  a zero `prev_hash`: within its 32-epoch window, an old "on" of the workspace signer could then be
+  committed again. Every leaf announces `0xF7C3`, with or without the `strict-channels` feature, since
+  openmls admits only leaves that announce every context extension and a channel that was strict once
+  keeps the record. Leaves of builds from before it can't be added to such a channel, nor can such a
+  channel be turned off while one of them has a leaf: strict channels never shipped before it, so no
+  group is affected (alpha, no compatibility kept).
 - **Roles are judged under the context's keys only.** An admin or moderator counts if the change's
   certificate verifies under the identity key the context names and a leaf of that user and device signs
   with the certificate's key. No directory pin and no device list decide it, so every member decides
@@ -3662,9 +3684,10 @@ independent crypto review of these points is still asked for before any app swit
   doesn't; an entry it can't read at its own epoch (finding 4) comes back as an openmls error, told apart
   from both (tested with a group founded alone).
 - **The roles commit** is one group context extensions proposal and nothing else; the new context must
-  equal the current one with the roles set (replaced in place or appended) and `0xF7C0` added to
-  `required_capabilities` (appended, other requirements and every other extension byte for byte). "Off"
-  removes both; a requirement extension that had only `0xF7C0` stays, empty. Turning on is refused for a
+  equal the current one with the roles set (replacing the roles or the "off" record in place, or
+  appended) and `0xF7C0` in `required_capabilities` in place of `0xF7C3` (appended, other requirements
+  and every other extension byte for byte). "Off" sets the `StrictOff` record the same way, with
+  `0xF7C3` required in place of `0xF7C0`. Turning on is refused for a
   meeting chat's anchor; DMs and the notes have none and are the apps' to keep out.
 - **The leaf refresh** (step 3) is an empty commit whose path leaf announces this build's capabilities.
   This version takes an empty commit in every group, strict or not; older apps refuse it, as designed.
@@ -3721,8 +3744,8 @@ independent crypto review of these points is still asked for before any app swit
   notes and public channels); a strict channel isn't converted to public before strict is off.
 - **The roles a device knew** go to the account data (`strict_roles`; an entry without roles once a
   merged commit turned strict off) after every merged commit, with the roles change's version, and
-  merge by the higher epoch, never by version: turning strict on takes any version, so an "off" of a
-  high version must not hide roles a later turning on set at a low one. The version only sets the
+  merge by the higher epoch, never by version: the first turning on in a group takes any version, so
+  an "off" of a high version must not hide roles a later turning on set at a low one. The version only sets the
   next turning on of this user's apps. A device that fell out (it has the group or asked to be added
   back) opens a welcome back only after `check_strict_sender` against them, carried forward along the
   chain for that welcome (below), or one without the extension only if it saw strict turned off.
@@ -3766,7 +3789,8 @@ independent crypto review of these points is still asked for before any app swit
 - **A workspace signer outside the group**: `set_strict_roles` without a group reads
   `GET …/mls/strict` (the group's epoch and the hint below; members and holders of `manage_members`),
   signs the change as a workspace signer at the newest roster's version on the hint's version and hash
-  (turning on: one above the hint's version, zero `prev_hash`) for the hint's epoch, and posts it as a
+  (turning on: one above the hint's version, the hint's hash as `prev_hash` after an "off", zero
+  before any roles change) for the hint's epoch, and posts it as a
   proposal (`TCSP`). Members keep it and commit it after their rank among the group's devices
   (`device_add_stagger`), dropping it once the group holds that version or it is past its 32 epochs; a
   roster to read first or a leaf still lacking the capability keeps it for later. A wrong hint only
@@ -3858,7 +3882,7 @@ risks" above.
 - **What the device verifies** (`teamcraft_crypto::strict_roles::ChainVerifier`, pure, one version
   at a time; `verify_chain` at once; fuzz target `strict_chain`): of each version, the changes that
   parse, name this conversation, are stored under their own version and name an end of the chain as
-  their predecessor (`prev_hash`; after an "off", a zero one), and whose signer the previous roles
+  their predecessor (`prev_hash`; after an "off", that "off"), and whose signer the previous roles
   allow: a channel admin of them, certified by the identity key they name, whose signing device is
   listed and not revoked on that user's newest signed device list, signed by that same key (the
   owner's decision 2: the device-list check, not workspace signers only); or a workspace owner or
@@ -3870,7 +3894,7 @@ risks" above.
   had kept every fallen-out device retrying. A demoted workspace admin's genuine change is refused
   with it: the chain ends before it, or, when an admin along the chain signed on after it, shows a
   missing link and is refused; either way the device judges by roles it knew, the safe direction. After
-  an "off", only turning strict on again continues: a workspace signer, a zero `prev_hash`, the next
+  an "off", only turning strict on again continues: a workspace signer, the "off" as `prev_hash`, the next
   version. Changes nobody allowed signed, junk and changes of another conversation are passed over.
   Refused: a change signed for a predecessor the chain doesn't hold (a missing link or a fork), a
   version none of whose changes continues the chain while later ones follow that an admin along
@@ -3910,10 +3934,11 @@ risks" above.
   change, shows in the hint). A read that may pass (the network) is retried like a failed pin: the
   device asks to be added back again. A chain that is too long, doesn't move forward, doesn't verify
   or can't be judged yet, or one ending in "off" while the welcome is strict, leaves the judgment by
-  the known roles and the hold as before. Turning strict on signs the version after the newest this
-  user's devices saw in the group (an "off" included), never the hint's, so the chain stays one
-  sequence and a hint a member made up can't fail the commit; an outside signer, who has only the
-  hint, takes the next version the server can store.
+  the known roles and the hold as before. Turning strict on again signs the version after the "off"
+  the group's context records, which the members require (#2481); in a group without one, the version
+  after the newest this user's devices saw. Never the hint's, so a hint a member made up can't fail
+  the commit; an outside signer, who has only the hint, takes the version after the hint's, and a
+  hint a member lowered gets the change refused by every member instead of breaking the chain.
 - **Tested**: `strict_roles::tests::chain` (junk and unauthorized changes passed over, a fork
   anywhere refused, a longer branch included, gaps, disorder and replays, every signer, a revoked or unlisted device, a
   device list under another key, a roster that can't be verified beside a valid change, turning on
@@ -3928,8 +3953,11 @@ risks" above.
   self-signed workspace change (also for a roster far ahead and past the chain's end) not holding it, and the hold kept for a withheld roster, a gapped, forged or forked chain (also at its
   end), a demoted admin's branch one version longer than the real chain, too many signers, an
   "off" the hint contradicts, a chain too long for the setting, pages that never end or end
-  early; a lost read asking again; the account data taking a turning on again below an "off"'s
-  version; in the server's suite storing, paging by commit, a planted change blocking nothing, the
+  early; a lost read asking again; an outside turning on below an "off"'s version (a lowered hint)
+  refused by every member; in the crypto suite a turning on again after an "off" at the next
+  version taken, and rolled-back, replayed, skipped and tampered versions, another predecessor, a
+  channel admin's and a revoked workspace admin's turning on refused by the committer
+  and every member (`strict_roles::tests::turning_on_after_off`, `group::tests::strict::turning_on_again`); in the server's suite storing, paging by commit, a planted change blocking nothing, the
   rewind's cascade and who reads it.
 
 ### 4.6.3 Noticing a withheld channel role change (issue #876)
@@ -4209,7 +4237,8 @@ availability and speed, never more than today's guarantees.
 
 The anchor is a private-use group context extension (RFC 9420 §17.3) of type **`0xF7C1`** (`channel_anchor`).
 TeamCraft's private-use extension types are `0xF7C0` for §4.6.2's strict roles and `0xF7C1` for the anchor; a new
-one takes the next number. Its content is TLS-encoded (RFC 9420 §2.1 presentation language, `<V>` a variable-length
+one takes the next number (`0xF7C2` is §4.15's calendar protections, `0xF7C3` §4.6.2's record of a strict
+"off"). Its content is TLS-encoded (RFC 9420 §2.1 presentation language, `<V>` a variable-length
 vector with a varint length) and at most `max_anchor_bytes` (client, 4 KiB):
 
 ```

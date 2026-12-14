@@ -43,6 +43,14 @@ pub const MAX_STRICT_ROLES_BYTES: usize = 8 * 1024;
 /// How many epochs after `signed_for_epoch` a roles change may still be committed (§4.6,
 /// "Freshness"). A constant, not a setting, for the same reason.
 pub const STRICT_CHANGE_WINDOW_EPOCHS: u64 = 32;
+/// The private-use group context extension type that records where a channel's roles chain
+/// stopped when strict was turned off: a [`StrictOff`]. It takes the roles extension's place, so a
+/// later turning on continues the chain (e2ee.md §4.6.2, "Turning it off"). Every leaf announces it
+/// (whether or not the app implements strict channels): the context of a channel that was strict
+/// once keeps it, and openmls admits only leaves that announce every context extension.
+pub const STRICT_OFF_EXTENSION_TYPE: u16 = 0xF7C3;
+/// The encoding of a [`StrictOff`] this code writes and reads.
+pub const STRICT_OFF_FORMAT: u8 = 1;
 /// Marks a commit's authenticated data as a [`SignedStrictRolesChange`].
 pub const STRICT_ROLES_AAD_MAGIC: &[u8] = b"TCSR";
 /// The highest version a roles change may carry: what the server stores with its commit (a signed
@@ -86,9 +94,10 @@ pub enum StrictSignerRole {
 #[derive(Clone, Debug, PartialEq, Eq, TlsSerialize, TlsDeserializeBytes, TlsSize)]
 pub struct StrictRolesChange {
   pub conversation_id: ConversationId,
-  /// One up per change. The change that turns strict on starts the chain at any version.
+  /// One up per change. The first change that turns strict on starts the chain at any version.
   pub version: u64,
-  /// [`StrictRolesChange::hash`] of the change this one replaces; zero for turning strict on.
+  /// [`StrictRolesChange::hash`] of the change this one replaces: the "off" for turning strict
+  /// on again; zero for turning it on the first time.
   pub prev_hash: StrictHash,
   /// The epoch the signer saw; accepted up to [`STRICT_CHANGE_WINDOW_EPOCHS`] later.
   pub signed_for_epoch: u64,
@@ -118,6 +127,28 @@ pub struct SignedStrictRolesChange {
 pub struct StrictRoles {
   format: u8,
   last_change: SignedStrictRolesChange,
+}
+
+/// Where a channel's roles chain stopped when strict was turned off: the version and chain hash of
+/// the change that turned it off. The group context carries it in place of the roles
+/// ([`STRICT_OFF_EXTENSION_TYPE`]), so every member judges a later turning on against the same
+/// predecessor (#2481). Its content was verified when the commit that turned strict off was judged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, TlsSerialize, TlsDeserializeBytes, TlsSize)]
+pub struct StrictOff {
+  format: u8,
+  version: u64,
+  hash: StrictHash,
+}
+
+/// What a channel's group context says about its roles, before a roles change: the predecessor a
+/// change is judged against ([`StrictRoles::check_change`]).
+#[derive(Clone, Copy, Debug)]
+pub enum StrictState<'a> {
+  /// Never strict in this group: turning strict on starts the chain at any version.
+  NeverStrict,
+  /// Strict was turned off: turning it on again continues the chain after this "off".
+  Off(&'a StrictOff),
+  Strict(&'a StrictRoles),
 }
 
 /// A SHA-256 value of the chain.
@@ -205,8 +236,9 @@ pub enum StrictRolesError {
 pub enum StrictRolesVerdict {
   /// The channel turns strict, or its roles change.
   Roles(StrictRoles),
-  /// Strict is turned off: the extension goes.
-  Off,
+  /// Strict is turned off: the roles extension makes way for this record of where the chain
+  /// stopped.
+  Off(StrictOff),
 }
 
 /// One link of a strict channel's roles chain as the server keeps it (`GET …/mls/strict`, e2ee.md
@@ -491,19 +523,21 @@ impl StrictRoles {
     self.last_change.change.hash()
   }
 
-  /// The verdict on a roles change committed in `epoch` to a group whose current roles are
-  /// `maybe_current` (`None`: not strict yet) and whose tree holds `leaves` (e2ee.md §4.6.2,
-  /// "Turning it on", "Role changes while strict"). Reads only the context, the tree and, for a
-  /// workspace signer, the roster, so every member decides alike.
+  /// The verdict on a roles change committed in `epoch` to a group whose context is in `state` and
+  /// whose tree holds `leaves` (e2ee.md §4.6.2, "Turning it on", "Role changes while strict").
+  /// Reads only the context, the tree and, for a workspace signer, the roster, so every member
+  /// decides alike.
   ///
-  /// - Turning on: a workspace signer (D3), a zero `prev_hash`, at least one admin.
+  /// - Turning on: a workspace signer (D3), at least one admin. After an "off" it continues the
+  ///   chain: the version after the "off"'s and the "off"'s hash as `prev_hash` (#2481). In a group
+  ///   that was never strict it starts the chain: any version, a zero `prev_hash`.
   /// - A change while strict: version one up and `prev_hash` the current roles' hash, signed by an
   ///   admin of the current roles whose signing device has a leaf, or by a workspace signer.
   /// - Turning off: the same signers, with no roles.
   /// - Every change: fresh, for this conversation, its roles in order; new roles keep an admin
   ///   with a leaf, so a channel can't be handed to nobody.
   pub fn check_change(
-    maybe_current: Option<&Self>,
+    state: StrictState<'_>,
     signed: &SignedStrictRolesChange,
     conversation_id: ConversationId,
     epoch: u64,
@@ -522,14 +556,31 @@ impl StrictRoles {
         current_epoch: epoch,
       });
     }
+    let maybe_current = match state {
+      StrictState::Strict(current) => Some(current),
+      StrictState::NeverStrict | StrictState::Off(_) => None,
+    };
     match maybe_current {
       None => {
         if change.roles.is_empty() {
           return Err(StrictRolesError::NotStrict);
         }
+        let expected_prev_hash = match state {
+          StrictState::Off(off) => {
+            let expected = next_version_after(off.version)?;
+            if change.version != expected {
+              return Err(StrictRolesError::WrongVersion {
+                expected,
+                offered: change.version,
+              });
+            }
+            off.hash
+          },
+          StrictState::NeverStrict | StrictState::Strict(_) => StrictHash::ZERO,
+        };
         // Turning on at the highest version would leave the roles nothing to change to.
         next_version_after(change.version)?;
-        if change.prev_hash != StrictHash::ZERO {
+        if change.prev_hash != expected_prev_hash {
           return Err(StrictRolesError::BrokenChain);
         }
         if change.signer_role != StrictSignerRole::Workspace {
@@ -562,7 +613,7 @@ impl StrictRoles {
       },
     }
     if change.roles.is_empty() {
-      return Ok(StrictRolesVerdict::Off);
+      return Ok(StrictRolesVerdict::Off(StrictOff::after(change)?));
     }
     let next = Self {
       format: STRICT_ROLES_FORMAT,
@@ -783,7 +834,7 @@ impl ChainEnd {
 ///   newest roster confirms (the caller reads a fresh roster first). One it doesn't name, or a
 ///   roster version above it, is refused like any unauthorized signer, not left to judge later:
 ///   any member can sign a change that claims to be a workspace signer's (#2485);
-/// - after strict was turned off, only turning it on again: a workspace signer, a zero
+/// - after strict was turned off, only turning it on again: a workspace signer, the "off"'s hash as
 ///   `prev_hash`, roles with an admin.
 ///
 /// Changes nobody of those signed, or that don't parse, are passed over: the server keeps every
@@ -955,11 +1006,13 @@ impl ChainVerifier {
       ChainEnd::Roles(previous) if prev_hash == previous.hash()? => {
         self.judge_change(&signed, directory, authority)
       },
-      ChainEnd::Off { .. } if prev_hash == StrictHash::ZERO => {
+      // Only turning on again continues an "off", naming it as its predecessor (#2481).
+      ChainEnd::Off { hash, .. } if prev_hash == *hash => {
         self.judge_turning_on(&signed, directory, authority)
       },
-      // Only turning on again continues an "off".
-      ChainEnd::Off { hash, .. } if prev_hash == *hash => Ok(Candidate::Ignored),
+      // A first turning on (zero `prev_hash`) continues nothing after an "off": the group's
+      // context records the "off", and its members take only a turning on that names it.
+      ChainEnd::Off { .. } if prev_hash == StrictHash::ZERO => Ok(Candidate::Ignored),
       // Turning on while strict continues nothing: a group takes it only when strict is off.
       ChainEnd::Roles(_) if prev_hash == StrictHash::ZERO => Ok(Candidate::Ignored),
       _ => Ok(
@@ -1186,6 +1239,41 @@ fn next_version_after(version: u64) -> Result<u64, StrictRolesError> {
     .checked_add(1)
     .filter(|next| *next <= MAX_STRICT_ROLES_VERSION)
     .ok_or(StrictRolesError::VersionExhausted(version))
+}
+
+impl StrictOff {
+  /// The record of `off`, the change that turns strict off.
+  pub fn after(off: &StrictRolesChange) -> Result<Self, StrictRolesError> {
+    Ok(Self {
+      format: STRICT_OFF_FORMAT,
+      version: off.version,
+      hash: off.hash()?,
+    })
+  }
+
+  /// Parses the extension's content: completely, in a known format.
+  pub fn from_bytes(bytes: &[u8]) -> Result<Self, StrictRolesError> {
+    match bytes.first() {
+      None => return Err(StrictRolesError::Malformed(tls_codec::Error::EndOfStream)),
+      Some(&format) if format != STRICT_OFF_FORMAT => return Err(StrictRolesError::MustUpdate),
+      Some(_) => {},
+    }
+    Self::tls_deserialize_exact_bytes(bytes).map_err(StrictRolesError::Malformed)
+  }
+
+  pub fn to_bytes(&self) -> Result<Vec<u8>, StrictRolesError> {
+    self.tls_serialize_detached().map_err(StrictRolesError::Encoding)
+  }
+
+  /// The version of the change that turned strict off.
+  pub fn version(&self) -> u64 {
+    self.version
+  }
+
+  /// The chain hash of the change that turned strict off.
+  pub fn hash(&self) -> StrictHash {
+    self.hash
+  }
 }
 
 impl StrictHash {

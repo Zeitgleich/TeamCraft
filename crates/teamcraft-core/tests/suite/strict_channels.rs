@@ -662,16 +662,17 @@ mod outside_signer {
   }
 
   /// A member lowered the hint (any member's commit sets it): the outside admin's turning on again
-  /// signs version 1, below the "off" of version 2. Every member still takes the new roles into
-  /// its account data: they merge by the epoch they were seen in, not by version.
+  /// signs version 1, below the "off" of version 2. Every member refuses it, since it doesn't
+  /// continue the chain their context records (#2481): the channel stays off.
   #[tokio::test]
-  async fn turning_on_again_on_a_lowered_hint_reaches_every_members_account_data() {
+  async fn turning_on_again_on_a_lowered_hint_is_refused_by_every_member() {
     let server = FakeServer::new();
     let (mut alice, mut bob, mut carol, mut dave) = three_and_an_outside_admin(&server).await;
     let channel = strict_channel(&mut alice, &mut bob, &mut carol).await;
     let alice_id = alice.client.user_id();
     alice.client.set_strict_roles(channel, &[]).await.unwrap();
     settle(&mut [&mut alice, &mut bob, &mut carol]).await;
+    let epoch_before = epoch(&mut alice, channel);
     server.set_strict_hint(
       channel,
       Some(teamcraft_proto::StrictChannelHint {
@@ -690,28 +691,9 @@ mod outside_signer {
     run_until_quiet(&mut [&mut alice, &mut bob, &mut carol, &mut dave]).await;
 
     for peer in [&mut alice, &mut bob, &mut carol] {
-      assert_eq!(
-        peer
-          .client
-          .strict_roles(channel)
-          .unwrap()
-          .map(|roles| roles.version()),
-        Some(1),
-        "{}",
-        peer.name
-      );
-      let known = peer
-        .client
-        .account_data()
-        .known_strict_roles(channel)
-        .cloned()
-        .unwrap();
-      assert!(
-        known.maybe_roles.is_some(),
-        "{}: the \"off\" of version 2 hides nothing",
-        peer.name
-      );
+      assert!(!peer.client.is_strict(channel).unwrap(), "{}", peer.name);
     }
+    assert_eq!(epoch(&mut alice, channel), epoch_before, "nothing was committed");
   }
 
   /// A member outside the workspace roles signs nothing from outside (D3).

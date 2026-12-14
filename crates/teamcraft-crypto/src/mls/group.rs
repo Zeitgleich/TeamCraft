@@ -39,8 +39,9 @@ use crate::membership::{
 };
 use crate::secret::SymmetricKey;
 use crate::strict_roles::{
-  STRICT_ROLES_AAD_MAGIC, STRICT_ROLES_EXTENSION_TYPE, SignedStrictRolesChange, StrictRoleKind, StrictRoles,
-  StrictRolesError, StrictRolesVerdict, StrictSigner, TreeLeaf, membership_verdict,
+  STRICT_OFF_EXTENSION_TYPE, STRICT_ROLES_AAD_MAGIC, STRICT_ROLES_EXTENSION_TYPE, SignedStrictRolesChange,
+  StrictOff, StrictRoleKind, StrictRoles, StrictRolesError, StrictRolesVerdict, StrictSigner, StrictState,
+  TreeLeaf, membership_verdict,
 };
 
 /// Prefix of MLS group IDs; the conversation ID follows as big-endian `u64`.
@@ -1503,6 +1504,15 @@ impl ConversationGroup {
       .map_err(MlsError::from)
   }
 
+  /// Where the channel's roles chain stopped when strict was last turned off; `None` while strict
+  /// or for a group that never was. Verified when the commit that turned strict off was merged.
+  pub fn strict_off(&self) -> Result<Option<StrictOff>, MlsError> {
+    strict_off_bytes_of(self.group.extensions())
+      .map(StrictOff::from_bytes)
+      .transpose()
+      .map_err(MlsError::from)
+  }
+
   /// Every leaf of the tree with its certificate and signature key, unverified.
   fn tree_leaves(&self) -> Result<Vec<TreeLeaf>, MlsError> {
     self
@@ -1638,6 +1648,7 @@ impl ConversationGroup {
     authority: &impl MembershipAuthority,
   ) -> Result<StrictRolesVerdict, MlsError> {
     let maybe_current = self.strict_roles()?;
+    let maybe_off = self.strict_off()?;
     if maybe_current.is_none()
       && let Some(bytes) = self.anchor_bytes()
     {
@@ -1649,8 +1660,13 @@ impl ConversationGroup {
         return Err(StrictRolesError::NotAChannel.into());
       }
     }
+    let state = match (&maybe_current, &maybe_off) {
+      (Some(current), _) => StrictState::Strict(current),
+      (None, Some(off)) => StrictState::Off(off),
+      (None, None) => StrictState::NeverStrict,
+    };
     Ok(StrictRoles::check_change(
-      maybe_current.as_ref(),
+      state,
       signed,
       self.conversation_id,
       self.epoch(),
@@ -2300,31 +2316,40 @@ fn strict_bytes_of(extensions: &Extensions<GroupContext>) -> Option<&[u8]> {
     .map(|extension| extension.0.as_slice())
 }
 
-/// `extensions` after a roles change: the roles extension set (replaced in place, or appended)
-/// and required of every leaf, or removed with its requirement for [`StrictRolesVerdict::Off`].
-/// Every other extension, and every other requirement, stays byte for byte and in its place. The
-/// committer and every member compute it alike, and the commit's context must equal it.
+fn strict_off_bytes_of(extensions: &Extensions<GroupContext>) -> Option<&[u8]> {
+  extensions
+    .unknown(STRICT_OFF_EXTENSION_TYPE)
+    .map(|extension| extension.0.as_slice())
+}
+
+/// `extensions` after a roles change: for [`StrictRolesVerdict::Roles`] the roles extension, for
+/// [`StrictRolesVerdict::Off`] the record of where the chain stopped ([`StrictOff`], #2481). The
+/// one set replaces either of them in place (or is appended) and is required of every leaf; the
+/// other goes with its requirement. Every other extension, and every other requirement, stays byte
+/// for byte and in its place. The committer and every member compute it alike, and the commit's
+/// context must equal it.
 fn with_strict(
   extensions: &Extensions<GroupContext>,
   verdict: &StrictRolesVerdict,
 ) -> Result<Extensions<GroupContext>, MlsError> {
-  let strict_type = ExtensionType::Unknown(STRICT_ROLES_EXTENSION_TYPE);
-  let maybe_bytes = match verdict {
-    StrictRolesVerdict::Roles(roles) => Some(roles.to_bytes()?),
-    StrictRolesVerdict::Off => None,
+  let (set_type, bytes) = match verdict {
+    StrictRolesVerdict::Roles(roles) => (STRICT_ROLES_EXTENSION_TYPE, roles.to_bytes()?),
+    StrictRolesVerdict::Off(off) => (STRICT_OFF_EXTENSION_TYPE, off.to_bytes()?),
+  };
+  let is_strict_type = |extension_type: &ExtensionType| {
+    *extension_type == ExtensionType::Unknown(STRICT_ROLES_EXTENSION_TYPE)
+      || *extension_type == ExtensionType::Unknown(STRICT_OFF_EXTENSION_TYPE)
   };
   let mut result = Vec::new();
-  let mut has_roles = false;
+  let mut has_set = false;
   let mut has_requirement = false;
   for extension in extensions.iter() {
     match extension {
-      Extension::Unknown(STRICT_ROLES_EXTENSION_TYPE, _) => {
-        if let Some(bytes) = &maybe_bytes {
-          result.push(Extension::Unknown(
-            STRICT_ROLES_EXTENSION_TYPE,
-            UnknownExtension(bytes.clone()),
-          ));
-          has_roles = true;
+      Extension::Unknown(STRICT_ROLES_EXTENSION_TYPE | STRICT_OFF_EXTENSION_TYPE, _) => {
+        // The roles or the "off" record: replaced in place by the one set; a second one goes.
+        if !has_set {
+          result.push(Extension::Unknown(set_type, UnknownExtension(bytes.clone())));
+          has_set = true;
         }
       },
       Extension::RequiredCapabilities(required) => {
@@ -2333,11 +2358,9 @@ fn with_strict(
           .extension_types()
           .iter()
           .copied()
-          .filter(|extension_type| *extension_type != strict_type)
+          .filter(|extension_type| !is_strict_type(extension_type))
           .collect();
-        if maybe_bytes.is_some() {
-          types.push(strict_type);
-        }
+        types.push(ExtensionType::Unknown(set_type));
         result.push(Extension::RequiredCapabilities(
           RequiredCapabilitiesExtension::new(&types, required.proposal_types(), required.credential_types()),
         ));
@@ -2345,18 +2368,13 @@ fn with_strict(
       other => result.push(other.clone()),
     }
   }
-  if let Some(bytes) = maybe_bytes {
-    if !has_roles {
-      result.push(Extension::Unknown(
-        STRICT_ROLES_EXTENSION_TYPE,
-        UnknownExtension(bytes),
-      ));
-    }
-    if !has_requirement {
-      result.push(Extension::RequiredCapabilities(
-        RequiredCapabilitiesExtension::new(&[strict_type], &[], &[]),
-      ));
-    }
+  if !has_set {
+    result.push(Extension::Unknown(set_type, UnknownExtension(bytes)));
+  }
+  if !has_requirement {
+    result.push(Extension::RequiredCapabilities(
+      RequiredCapabilitiesExtension::new(&[ExtensionType::Unknown(set_type)], &[], &[]),
+    ));
   }
   Extensions::from_vec(result).map_err(|error| MlsError::openmls("strict roles extension", error))
 }
