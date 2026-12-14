@@ -7,6 +7,9 @@
 # segmentation, #439, and the voice decoder with FEC, #2140), which Trunk can't build with SIMD for
 # themselves alone.
 #
+# The guest build, the page a guest's meeting link opens, is built the same way from its own entry
+# (`src/bin/teamcraft-guest.rs`) without the `member` feature (#2571).
+#
 # The app is linked with relocations (`--emit-relocs`), which the split needs; crates/teamcraft-web-bundle
 # does the rest. Features for the app (the development demo): TEAMCRAFT_WEB_FEATURES, e.g. "demo".
 # wasm-opt (release): $WASM_OPT, else on PATH, else the one Trunk downloaded for the other assets.
@@ -44,8 +47,16 @@ cargo rustc --manifest-path "$root/Cargo.toml" -p teamcraft-ui --bin teamcraft-u
   --target wasm32-unknown-unknown $profile_flag $features_flag -- \
   -C link-arg=--emit-relocs -C strip=none
 wasm="$target_dir/wasm32-unknown-unknown/$profile/teamcraft-ui.wasm"
+# The guest build (#2571): the page a guest's meeting link opens, without the signed-in app
+# (`member` off). init.js starts it for such a link.
+# shellcheck disable=SC2086
+cargo rustc --manifest-path "$root/Cargo.toml" -p teamcraft-ui --bin teamcraft-guest \
+  --target wasm32-unknown-unknown $profile_flag --no-default-features $features_flag -- \
+  -C link-arg=--emit-relocs -C strip=none
+guest_wasm="$target_dir/wasm32-unknown-unknown/$profile/teamcraft-guest.wasm"
 
-set -- --input "$wasm" --staging "$dist" --name teamcraft-ui --initializer "$here/loader.js"
+set -- --input "$wasm" --guest-input "$guest_wasm" --staging "$dist" --name teamcraft-ui \
+  --initializer "$here/loader.js"
 if [ "$profile" = "web-release" ]; then
   wasm_opt="${WASM_OPT:-$(command -v wasm-opt || true)}"
   if [ -z "$wasm_opt" ]; then

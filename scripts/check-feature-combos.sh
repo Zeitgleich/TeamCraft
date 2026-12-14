@@ -39,6 +39,8 @@ combos=(
   # The ffi on the store as iOS runs it: SQLite's header in plaintext (tests only).
   "teamcraft-ffi|all|--features ios-store"
   "teamcraft-ui|all|"
+  # The guest build (#2571): the page a guest's meeting link opens, without the signed-in app.
+  "teamcraft-ui|all|--no-default-features"
   # The server's integration tests need the `integration` feature (and skip without a database).
   "teamcraft-server|lib|"
   "teamcraft-server|all|--features integration"

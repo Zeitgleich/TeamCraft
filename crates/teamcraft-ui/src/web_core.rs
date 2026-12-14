@@ -73,7 +73,7 @@ use teamcraft_core::ui_snapshot::SnapshotCache;
 use teamcraft_core::upkeep::{self, Upkeep, UploadMode};
 use teamcraft_core::{
   CallPreparation, Client, ClientSettings, CoreError, EnrollmentOptions, EnrollmentSecret, LinkOffer,
-  PendingEnrollment, UnreadableStore, parse_recovery_key, passkey_wire, platform,
+  PendingEnrollment, UnreadableStore, passkey_wire, platform,
 };
 use teamcraft_crypto::backup::Argon2Settings;
 use teamcraft_crypto::identity::{IdentityPublicKey, VerifiedDevice};
@@ -203,6 +203,8 @@ enum Lifecycle {
 struct Setup {
   auth: Rc<dyn Authenticator>,
   server_url: String,
+  // The guest build (#2571) runs only a guest's page and doesn't ask.
+  #[cfg_attr(not(feature = "member"), allow(dead_code))]
   page: PageKind,
 }
 
@@ -1447,6 +1449,7 @@ fn post_media_error(port: &web_sys::MessagePort, error: &str) {
 /// Runs a command the UI adapter queued: the shared ones here, the others in the split module of
 /// the place of the app they come from (`CommandPart`, `areas.rs`, #1413). Their engine code then
 /// loads with that place, not with every page; it is there already when the place asks.
+#[cfg(feature = "member")]
 async fn run_command(client: &mut WebClient, command: CoreCommand) -> Result<(), CoreError> {
   let running = match command.part() {
     CommandPart::Shared => return client.run_shared_command(command).await,
@@ -1461,6 +1464,48 @@ async fn run_command(client: &mut WebClient, command: CoreCommand) -> Result<(),
     Ok(running) => running.await,
     Err(error) => Err(part_not_loaded(&error)),
   }
+}
+
+/// The guest build (#2571) runs the shared commands only: the others come from a member's places
+/// of the app, which a meeting guest's page doesn't have, and their code isn't in the build.
+#[cfg(not(feature = "member"))]
+async fn run_command(client: &mut WebClient, command: CoreCommand) -> Result<(), CoreError> {
+  match command.part() {
+    CommandPart::Shared => client.run_shared_command(command).await,
+    part => {
+      tracing::warn!(?part, "a member's command on a meeting guest's page");
+      Err(CoreError::MemberOnly)
+    },
+  }
+}
+
+/// Runs an engine operation of a member's place of the app in that place's split module (#1413).
+#[cfg(feature = "member")]
+async fn run_engine_part(
+  client: &mut WebClient,
+  part: EnginePart,
+  action: ChatAction,
+) -> Result<(), CoreError> {
+  let running = match part {
+    EnginePart::Workspace => crate::areas::workspace_action(client, action).await,
+    EnginePart::Settings => crate::areas::settings_action(client, action).await,
+    EnginePart::Admin => crate::areas::admin_action(client, action).await,
+  };
+  match running {
+    Ok(running) => running.await,
+    Err(error) => Err(part_not_loaded(&error)),
+  }
+}
+
+/// The guest build (#2571) has none of a member's places of the app, nor their engine operations.
+#[cfg(not(feature = "member"))]
+async fn run_engine_part(
+  _client: &mut WebClient,
+  part: EnginePart,
+  _action: ChatAction,
+) -> Result<(), CoreError> {
+  tracing::warn!(?part, "a member's operation on a meeting guest's page");
+  Err(CoreError::MemberOnly)
 }
 
 /// The chunk with the code of a request did not load: offline before it was ever cached, or a
@@ -3785,16 +3830,9 @@ impl Core {
     let client = self.client.as_mut().ok_or_else(not_set_up)?;
     // Engine operations of a member's places of the app run in those places' split modules (#1413).
     if let Some(part) = EnginePart::of(&action) {
-      let running = match part {
-        EnginePart::Workspace => crate::areas::workspace_action(client, action).await,
-        EnginePart::Settings => crate::areas::settings_action(client, action).await,
-        EnginePart::Admin => crate::areas::admin_action(client, action).await,
-      };
-      return match running {
-        Ok(running) => running.await,
-        Err(error) => Err(part_not_loaded(&error)),
-      }
-      .map_err(describe_failure);
+      return run_engine_part(client, part, action)
+        .await
+        .map_err(describe_failure);
     }
     // Structure changes are engine operations (they found or change encryption groups).
     match &action {
@@ -4459,8 +4497,7 @@ impl Core {
       if !is_member {
         return is_changed;
       }
-      let is_changed = is_changed | run_member_rounds(upkeep, client).await;
-      is_changed | run_calendar_round(upkeep, client).await
+      member_rounds(upkeep, client, is_changed).await
     };
     if self.connection.keep_alive(now, work).await {
       notify_changed();
@@ -4991,7 +5028,15 @@ impl EnginePart {
   }
 }
 
+/// Whether a member's page runs the core, not a meeting guest's. A worker runs only a member's;
+/// the guest build (#2571) only a guest's, so there the member's branches aren't in the build.
+#[cfg(not(feature = "member"))]
+fn is_member_page() -> bool {
+  false
+}
+
 /// Whether a member's page runs the core, not a meeting guest's. A worker runs only a member's.
+#[cfg(feature = "member")]
 fn is_member_page() -> bool {
   if core_worker::is_worker() {
     return true;
@@ -5004,7 +5049,22 @@ fn is_member_page() -> bool {
   })
 }
 
+/// A member's page's rounds of the upkeep after the shared ones: the member rounds, then the
+/// calendars'. Whether the store may have changed.
+#[cfg(feature = "member")]
+async fn member_rounds(upkeep: &mut Upkeep, client: &mut WebClient, is_changed: bool) -> bool {
+  let is_changed = is_changed | run_member_rounds(upkeep, client).await;
+  is_changed | run_calendar_round(upkeep, client).await
+}
+
+/// The guest build (#2571) runs no member's page, nor the code of its rounds.
+#[cfg(not(feature = "member"))]
+async fn member_rounds(_upkeep: &mut Upkeep, _client: &mut WebClient, is_changed: bool) -> bool {
+  is_changed
+}
+
 /// What the member-only rounds of the upkeep run on (`areas::member_rounds`).
+#[cfg(feature = "member")]
 pub(crate) struct MemberRoundsTurn<'a> {
   pub(crate) upkeep: &'a mut Upkeep,
   pub(crate) client: &'a mut WebClient,
@@ -5014,6 +5074,7 @@ pub(crate) struct MemberRoundsTurn<'a> {
 /// signed-in app's module (`session`), which that page loads anyway; a guest's page never calls
 /// this. While the module can't load (offline before it was cached, a deploy in between) they wait:
 /// the workspace's signing stays due and runs once it does, roles and leavers keep their own state.
+#[cfg(feature = "member")]
 async fn run_member_rounds(upkeep: &mut Upkeep, client: &mut WebClient) -> bool {
   match crate::areas::member_rounds(MemberRoundsTurn { upkeep, client }).await {
     Ok(running) => running.await,
@@ -5029,6 +5090,7 @@ async fn run_member_rounds(upkeep: &mut Upkeep, client: &mut WebClient) -> bool 
 /// its code is in the calendars' module (`calendar_engine`), which loads here, after the page's
 /// start, and not with either first visit. While it can't load (offline before it was cached, a
 /// deploy in between) the calendars wait and the round runs on a later tick.
+#[cfg(feature = "member")]
 async fn run_calendar_round(upkeep: &mut Upkeep, client: &mut WebClient) -> bool {
   match crate::areas::calendar_round(MemberRoundsTurn { upkeep, client }).await {
     Ok(running) => running.await,
@@ -5041,13 +5103,21 @@ async fn run_calendar_round(upkeep: &mut Upkeep, client: &mut WebClient) -> bool
 
 /// A query of the calendars ([`ChatQuery::answer_calendar`]), answered in the calendars' module
 /// (`calendar_engine`): only a member's calendar screens and reminders ask.
+#[cfg(feature = "member")]
 async fn answer_calendar(backend: &CoreChatBackend<Store>, query: ChatQuery) -> Result<ChatAnswer, String> {
   crate::areas::calendar_query(backend, query)
     .await
     .map_err(|error| describe_failure(part_not_loaded(&error)))
 }
 
+/// The guest build (#2571): a meeting guest has no calendars, nor their code.
+#[cfg(not(feature = "member"))]
+async fn answer_calendar(_backend: &CoreChatBackend<Store>, _query: ChatQuery) -> Result<ChatAnswer, String> {
+  Err(describe_failure(CoreError::MemberOnly))
+}
+
 /// The engine operations of [`EnginePart::Workspace`] (in the `workspace` chunk).
+#[cfg(feature = "member")]
 pub(crate) async fn workspace_action(client: &mut WebClient, action: ChatAction) -> Result<(), CoreError> {
   match action {
     ChatAction::CreateChannel { space, name } => client.create_channel(space, &name).await.map(|_| ()),
@@ -5057,6 +5127,7 @@ pub(crate) async fn workspace_action(client: &mut WebClient, action: ChatAction)
 }
 
 /// The engine operations of [`EnginePart::Settings`] (in the `settings` chunk).
+#[cfg(feature = "member")]
 pub(crate) async fn settings_action(client: &mut WebClient, action: ChatAction) -> Result<(), CoreError> {
   match action {
     ChatAction::ChangePassphrase { passphrase } => {
@@ -5066,15 +5137,15 @@ pub(crate) async fn settings_action(client: &mut WebClient, action: ChatAction) 
         .await
     },
     ChatAction::StageRecoveryKey { recovery_key } => {
-      let recovery_key = parse_recovery_key(&recovery_key.0)?;
+      let recovery_key = teamcraft_core::parse_recovery_key(&recovery_key.0)?;
       client.stage_recovery_key(&recovery_key).await
     },
     ChatAction::SetRecoveryKey { recovery_key } => {
-      let recovery_key = parse_recovery_key(&recovery_key)?;
+      let recovery_key = teamcraft_core::parse_recovery_key(&recovery_key)?;
       client.set_recovery_key(&recovery_key).await
     },
     ChatAction::RotateBackupKey { recovery_key } => {
-      let recovery_key = parse_recovery_key(&recovery_key.0)?;
+      let recovery_key = teamcraft_core::parse_recovery_key(&recovery_key.0)?;
       client.rotate_backup_key_with_kit(&recovery_key).await
     },
     ChatAction::AddPasskey { passkey, prf_output } => {
@@ -5093,6 +5164,7 @@ pub(crate) async fn settings_action(client: &mut WebClient, action: ChatAction) 
 }
 
 /// The engine operations of [`EnginePart::Admin`] (in the console's chunk, `admin`).
+#[cfg(feature = "member")]
 pub(crate) async fn admin_action(client: &mut WebClient, action: ChatAction) -> Result<(), CoreError> {
   match action {
     ChatAction::PublishPolicy {
@@ -5127,6 +5199,7 @@ pub(crate) async fn admin_action(client: &mut WebClient, action: ChatAction) -> 
 }
 
 /// A chat action given to the engine part it isn't of: a mistake here, refused before anything ran.
+#[cfg(feature = "member")]
 fn not_this_part() -> CoreError {
   CoreError::InvalidRequest("a chat action given to the wrong part of the app".to_owned())
 }

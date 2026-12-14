@@ -2,8 +2,9 @@
 # bundle like the release does (`trunk build --release`) and checks with scripts/check-web-size.py
 # what a guest's meeting downloads (the strict budget) and a signed-in first visit (a looser
 # ceiling). Every run prints the sizes and the delta to the last `main` run into the job summary.
-# It fails above either compressed (gzip -9) budget, the defaults in the script, and above the call
-# module's own budget (the service worker fetches it for every member).
+# It fails above either compressed (gzip -9) budget, the defaults in the script, above the call
+# module's own budget (the service worker fetches it for every member), and when code of the
+# signed-in app reached the guest build (#2571).
 #
 # Only changes that can change the bundle run it: the crates compiled into it, the lockfile and the
 # toolchain. `main` saves its sizes for the next delta (a few hundred bytes in the cache).
@@ -94,8 +95,11 @@ jobs:
         working-directory: crates/teamcraft-ui
         run: trunk build --release
       - name: Check the wasm size
+        # The names maps (build-app.sh `--names-out`) show whether the signed-in app reached the
+        # guest build (#2571).
         run: >
           scripts/check-web-size.py crates/teamcraft-ui/dist
+          --names-dir target/web-names
           --baseline .web-size/main.json
           --write .web-size/current.json
       - name: Keep the sizes for the next delta

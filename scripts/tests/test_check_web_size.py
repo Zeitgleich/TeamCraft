@@ -18,7 +18,7 @@ SPEC.loader.exec_module(check)
 
 APP = "teamcraft-ui-0123abcd_bg.wasm"
 SERVICE_WORKER = "teamcraft-web-sw-4567ef_bg.wasm"
-SESSION_INIT = "const sessionPack = '/teamcraft-ui-session-0123abcd.pack';\n"
+SESSION_INIT = 'const app = {"js":"/teamcraft-ui-0123abcd.js","pack":"/teamcraft-ui-session-0123abcd.pack"};\nconst guest = null;\n'
 
 
 class BudgetTest(unittest.TestCase):
@@ -274,7 +274,7 @@ class BudgetTest(unittest.TestCase):
     def test_a_named_pack_that_is_missing_is_an_error(self):
         with tempfile.TemporaryDirectory() as tmp:
             dist = dist_with(tmp, app_bytes=10, service_worker_bytes=10)
-            (dist / "init.js").write_text("const sessionPack = '/gone.pack';\n")
+            (dist / "init.js").write_text('const app = {"pack":"/gone.pack"};\n')
             code, _, err = run(str(dist))
         self.assertEqual(code, 2)
         self.assertIn("gone.pack", err)
@@ -311,6 +311,64 @@ class BudgetTest(unittest.TestCase):
             code, _, err = run(str(dist))
         self.assertEqual(code, 2)
         self.assertIn("signed-in app", err)
+
+    def test_a_guest_visit_counts_the_guest_build_not_the_app(self):
+        """#2571: a guest's meeting link starts the guest build, with its own modules."""
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = dist_with(tmp, app_bytes=5000, service_worker_bytes=300)
+            files = {
+                "teamcraft-guest-89abcdef_bg.wasm": 600,
+                "teamcraft-guest-split-guest-89abcdef.wasm": 200,
+                "teamcraft-guest-split-calls-89abcdef.wasm": 300,
+                "teamcraft-guest-split-engine-89abcdef.wasm": 400,
+                "teamcraft-ui-split-guest-0123abcd.wasm": 9000,
+                "teamcraft-ui-split-calls-0123abcd.wasm": 9000,
+                "teamcraft-ui-split-engine-0123abcd.wasm": 9000,
+            }
+            for name, size in files.items():
+                (dist / name).write_bytes(os.urandom(size))
+            (dist / "teamcraft-ui-split-0123abcd.js").write_text(split_loader({
+                "guest": ["teamcraft-ui-split-guest-0123abcd.wasm"],
+                "calls": ["teamcraft-ui-split-calls-0123abcd.wasm"],
+                "engine": ["teamcraft-ui-split-engine-0123abcd.wasm"],
+            }, {}))
+            (dist / "teamcraft-guest-split-89abcdef.js").write_text(split_loader({
+                "guest": ["teamcraft-guest-split-guest-89abcdef.wasm"],
+                "calls": ["teamcraft-guest-split-calls-89abcdef.wasm"],
+                "engine": ["teamcraft-guest-split-engine-89abcdef.wasm"],
+            }, {}))
+            guest = sum(len(gzip.compress((dist / name).read_bytes(), 9)) for name in list(files)[:4])
+            guest += len(gzip.compress((dist / SERVICE_WORKER).read_bytes(), 9))
+            self.assertEqual(check.guest_visit_bytes(dist), guest)
+            code, out, err = run(str(dist), "--budget-bytes", "100000", "--guest-budget-bytes", "100000")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("teamcraft-guest-", out.split("Loaded when first used")[1])
+
+    def test_the_guest_build_without_the_signed_in_app_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = guest_build_dist(tmp, {"guest": [], "calls": [], "engine": []})
+            names = pathlib.Path(tmp) / "names"
+            write_names(names, ["teamcraft_ui::components::guest_join::__component_guest_join_page"])
+            code, _, err = run(str(dist), "--budget-bytes", "100000", "--guest-budget-bytes", "100000",
+                               "--names-dir", str(names))
+        self.assertEqual(code, 0, err)
+
+    def test_a_signed_in_apps_module_in_the_guest_build_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = guest_build_dist(tmp, {"guest": [], "calls": [], "engine": [], "calendar": []})
+            code, _, err = run(str(dist), "--budget-bytes", "100000", "--guest-budget-bytes", "100000")
+        self.assertEqual(code, 1)
+        self.assertIn("the guest build has the signed-in app's modules calendar", err)
+
+    def test_a_signed_in_apps_function_in_the_guest_build_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = guest_build_dist(tmp, {"guest": [], "calls": [], "engine": []})
+            names = pathlib.Path(tmp) / "names"
+            write_names(names, ["<teamcraft_ui::components::admin_console::Section as core::fmt::Debug>::fmt"])
+            code, _, err = run(str(dist), "--budget-bytes", "100000", "--guest-budget-bytes", "100000",
+                               "--names-dir", str(names))
+        self.assertEqual(code, 1)
+        self.assertIn("code of the signed-in app: teamcraft_ui::components::admin_console::", err)
 
     def test_a_missing_file_is_an_error_not_a_pass(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -380,6 +438,32 @@ def run(*argv):
         code = check.main(list(argv))
     return code, out.getvalue(), err.getvalue()
 
+
+GUEST_BUILD_ID = "89abcdef"
+
+
+def guest_build_dist(tmp, modules):
+    """A dist with the app and a guest build whose split loader has these modules (one file each)."""
+    dist = dist_with(tmp, app_bytes=600, service_worker_bytes=300)
+    (dist / f"teamcraft-guest-{GUEST_BUILD_ID}_bg.wasm").write_bytes(os.urandom(100))
+    loader = {}
+    for module in modules:
+        name = f"teamcraft-guest-split-{module}-{GUEST_BUILD_ID}.wasm"
+        (dist / name).write_bytes(os.urandom(50))
+        loader[module] = [name]
+    (dist / f"teamcraft-guest-split-{GUEST_BUILD_ID}.js").write_text(split_loader(loader, {}))
+    return dist
+
+
+def write_names(directory, function_names):
+    """The guest build's names map (teamcraft-web-bundle `--names-out`) with these functions."""
+    directory.mkdir()
+    names = {"format": 1, "build": GUEST_BUILD_ID, "modules": [{
+        "file": f"teamcraft-guest-{GUEST_BUILD_ID}_bg.wasm", "imported_functions": 0,
+        "functions": [{"start": 0, "end": 1, "name": name} for name in function_names] + [{"start": 1, "end": 2}],
+    }]}
+    with gzip.open(directory / f"teamcraft-ui-names-{GUEST_BUILD_ID}.json.gz", "wt") as file:
+        json.dump(names, file)
 
 if __name__ == "__main__":
     unittest.main()

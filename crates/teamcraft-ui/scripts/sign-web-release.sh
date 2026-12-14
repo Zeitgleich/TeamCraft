@@ -6,8 +6,9 @@
 # Writes <dist-dir>/release.json: every file of the bundle with its SHA-256, and an Ed25519 signature
 # over the canonical JSON of {version, files}; and puts the matching public key and the version into
 # <dist-dir>/sw.js.
-# `lazy` lists the wasm files index.html and sw.js don't name (the chunks that load when first used
-# and the signed-in app's, #334) and the signed-in app's pack (#1465): the worker fetches those when
+# `lazy` lists the wasm files index.html and sw.js don't name (the app's and the guest build's,
+# which init.js picks per page, #2571; the chunks that load when first used and the signed-in app's,
+# #334) and the signed-in app's pack (#1465): the worker fetches those when
 # needed or after a member's page loaded instead of on install, so a guest's meeting page doesn't
 # download the signed-in app. The
 # UI's texts (`i18n/*.ftl`, one file per language, #1437, and the administration console's per

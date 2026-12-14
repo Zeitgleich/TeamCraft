@@ -13,6 +13,11 @@ rust-version.workspace = true
 workspace = true
 
 [features]
+default = ["member"]
+# The signed-in app. Without it the crate builds the guest build (`src/bin/teamcraft-guest.rs`,
+# #2571): the page a guest's meeting link opens, with no code of the signed-in app reachable.
+# `scripts/build-app.sh` builds both.
+member = []
 # Built-in demo data (`MockBackend`) for UI development and screenshots:
 # `TEAMCRAFT_WEB_FEATURES=demo trunk serve` (scripts/build-app.sh builds the app), then `?backend=mock`. Never part of a shipped build: release builds refuse it (src/lib.rs) and the
 # release workflows check the bundle for demo data (scripts/check-no-demo-data.py).

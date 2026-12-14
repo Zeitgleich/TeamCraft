@@ -10,6 +10,11 @@ compile_error!(
   "the `demo` feature is for development builds only; release builds must not contain demo data"
 );
 
+use tracing_subscriber::Layer;
+use tracing_subscriber::filter::LevelFilter;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
+
 // The backend traits and view models live in `teamcraft-client-api`; the old paths keep working.
 pub use teamcraft_client_api::{admin, backend, model, search, security};
 
@@ -181,26 +186,99 @@ mod worker_call_signer;
 
 pub use components::app::App;
 
+/// Highest level the page writes to the browser console. Dependencies log key material and message
+/// metadata at DEBUG/TRACE (DAVE does, see #443), and the console is readable by anyone at the
+/// screen and by extensions, so release builds stop at INFO (security.md: never log keys).
+const PAGE_LEVEL: LevelFilter = if cfg!(debug_assertions) {
+  LevelFilter::DEBUG
+} else {
+  LevelFilter::INFO
+};
+/// Set by the guest build for one start when its page turned out not to be a guest's: `init.js`
+/// starts the signed-in app instead (#2571).
+pub const MEMBER_APP_KEY: &str = "teamcraft.member_app";
+
+/// Sets up the page's log: the browser console, the recent log for "Report a problem" and the
+/// spans for crash reports. Called first by both entry points.
+pub fn install_logging() {
+  let console_layer = tracing_web::MakeWebConsoleWriter::new();
+  let fmt_layer = tracing_subscriber::fmt::layer()
+    .with_ansi(false)
+    .without_time()
+    .with_writer(console_layer)
+    .with_filter(PAGE_LEVEL);
+  tracing_subscriber::registry()
+    .with(fmt_layer)
+    // The recent log for "Report a problem" (docs/bug-reports.md), redacted, in memory only.
+    .with(teamcraft_client_api::debug_log::layer())
+    // Spans of the core and the page for performance data and crash breadcrumbs (docs/tracing.md);
+    // off until the crash report settings turn it on.
+    .with(teamcraft_client_api::crash_reporting::trace::layer())
+    .init();
+}
+
 /// Mounts the application into `<body>`. Called from the wasm entry point.
 pub fn mount() {
   // First, so it hears the page lifecycle before everything else: the core's worker ends when the
   // page goes into the back/forward cache (#2407).
   #[cfg(target_arch = "wasm32")]
   core_worker::watch_page_lifecycle();
+  watch_page();
+  with_texts(mount_with_texts);
+}
+
+/// Mounts a meeting guest's page: the entry point of the guest build (`src/bin/teamcraft-guest.rs`,
+/// #2571), which `init.js` starts for a guest's meeting link. It holds the lobby, the meeting and
+/// the core a guest runs, none of the signed-in app. A page that isn't a guest's after all (the
+/// rules of `guest_link_here` decide, `init.js` only guesses) starts the signed-in app instead.
+pub fn mount_guest() {
+  watch_page();
+  with_texts(|| match components::app::guest_link_here() {
+    Some(link) => {
+      register_service_worker();
+      leptos::mount::mount_to_body(move || leptos::view! { <components::app::GuestPage link=link /> });
+    },
+    None => start_member_app(),
+  });
+}
+
+/// Crash reports, the main thread's watch and the panic overlay, before anything else of the page.
+fn watch_page() {
   // Before the panic hook: a panic during start is reported too (docs/crash-reports.md).
   #[cfg(target_arch = "wasm32")]
   crash_reports::install();
   #[cfg(target_arch = "wasm32")]
   main_thread_watch::install();
   panic_overlay::install();
-  // The UI's texts first (`init.js` fetched them next to the app, i18n.rs): no view ever shows a
-  // message's key. Without them nothing mounts, and `init.js` shows the loading screen's failure.
+}
+
+/// Runs `mount` once the UI's texts are there (`init.js` fetched them next to the app, i18n.rs): no
+/// view ever shows a message's key. Without them nothing mounts, and `init.js` shows the loading
+/// screen's failure.
+fn with_texts(mount: impl FnOnce() + 'static) {
   wasm_bindgen_futures::spawn_local(async {
     match i18n::load_start_language().await {
-      Ok(()) => mount_with_texts(),
+      Ok(()) => mount(),
       Err(error) => tracing::error!(%error, "the UI's texts did not load"),
     }
   });
+}
+
+/// Reloads the page into the signed-in app: `init.js` reads the mark once and removes it, so a
+/// page can't go back and forth.
+fn start_member_app() {
+  tracing::info!("not a guest's page; starting the signed-in app");
+  let Some(window) = web_sys::window() else {
+    return;
+  };
+  // Without session storage the page stays empty: init.js would start the guest build again.
+  if let Ok(Some(storage)) = window.session_storage()
+    && storage.set_item(MEMBER_APP_KEY, "1").is_ok()
+  {
+    drop(window.location().reload());
+  } else {
+    tracing::error!("can't start the signed-in app: no session storage");
+  }
 }
 
 fn mount_with_texts() {
