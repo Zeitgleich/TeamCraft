@@ -51,7 +51,9 @@ use teamcraft_proto::{
 };
 
 use crate::auth::Authenticator;
-use crate::auth::tauri::{call, call_with_raw_args, listen, listen_text};
+#[cfg(feature = "member")]
+use crate::auth::tauri::call_with_raw_args;
+use crate::auth::tauri::{call, listen, listen_text};
 use crate::feedback::{ActionFailure, ActionTicket, report_background_failure, report_failure};
 use crate::perf::{PerfOperation, PerfStatus};
 use crate::route::Route;
@@ -212,19 +214,73 @@ async fn next_task() {
   let _ = wait.await;
 }
 
+/// Whether the core runs in the desktop shell. The guest build (#2571) never runs in the desktop
+/// app, so it carries none of the shell's JSON code.
+#[cfg(target_arch = "wasm32")]
+fn has_shell() -> bool {
+  cfg!(feature = "member") && crate::auth::tauri::is_available()
+}
+
+/// The core's requests to the desktop shell, in their split module (`areas::shell_*`).
+#[cfg(feature = "member")]
+mod in_shell {
+  use teamcraft_client_api::remote::{ChatAction, ChatAnswer, ChatQuery};
+
+  use super::{CoreRead, CoreReadAnswer};
+
+  pub(super) async fn shell_action(action: ChatAction) -> Result<(), String> {
+    crate::areas::shell_action(action)
+      .await
+      .map_err(|error| error.to_string())?
+      .await
+  }
+
+  pub(super) async fn shell_query(query: ChatQuery) -> Result<ChatAnswer, String> {
+    crate::areas::shell_query(query)
+      .await
+      .map_err(|error| error.to_string())?
+      .await
+  }
+
+  pub(super) async fn shell_read(read: CoreRead) -> Result<CoreReadAnswer, String> {
+    crate::areas::shell_read(read)
+      .await
+      .map_err(|error| error.to_string())?
+      .await
+  }
+}
+
+/// The guest build has no shell to ask ([`has_shell`] is false there).
+#[cfg(not(feature = "member"))]
+mod in_shell {
+  use teamcraft_client_api::remote::{ChatAction, ChatAnswer, ChatQuery};
+
+  use super::{CoreRead, CoreReadAnswer};
+
+  const NO_SHELL: &str = "the guest page has no desktop shell";
+
+  pub(super) async fn shell_action(_action: ChatAction) -> Result<(), String> {
+    Err(NO_SHELL.to_owned())
+  }
+
+  pub(super) async fn shell_query(_query: ChatQuery) -> Result<ChatAnswer, String> {
+    Err(NO_SHELL.to_owned())
+  }
+
+  pub(super) async fn shell_read(_read: CoreRead) -> Result<CoreReadAnswer, String> {
+    Err(NO_SHELL.to_owned())
+  }
+}
+
 /// Hands a chat action to the core: typed to the core in this page (the browser), which never puts
 /// it into JSON (#1413), or as the desktop shell's `core_action` command. Their JSON is in a
 /// module of its own (`areas::shell_action`), which only the desktop app loads.
 async fn core_action(action: ChatAction) -> Result<(), String> {
-  // The guest build (#2571) never runs in the desktop app: no shell, nor its JSON code.
   #[cfg(target_arch = "wasm32")]
-  if !cfg!(feature = "member") || !crate::auth::tauri::is_available() {
+  if !has_shell() {
     return crate::web_core::act(action).await;
   }
-  crate::areas::shell_action(action)
-    .await
-    .map_err(|error| error.to_string())?
-    .await
+  in_shell::shell_action(action).await
 }
 
 /// Asks the core a chat query, like [`core_action`].
@@ -236,24 +292,22 @@ async fn core_query(query: ChatQuery) -> Result<ChatAnswer, String> {
 
 /// [`core_query`] without fetching the thumbnails the answer names: for the fetch itself.
 pub(crate) async fn core_query_unwarmed(query: ChatQuery) -> Result<ChatAnswer, String> {
-  // The guest build (#2571) never runs in the desktop app: no shell, nor its JSON code.
   #[cfg(target_arch = "wasm32")]
-  if !cfg!(feature = "member") || !crate::auth::tauri::is_available() {
+  if !has_shell() {
     return crate::web_core::query(query).await;
   }
-  crate::areas::shell_query(query)
-    .await
-    .map_err(|error| error.to_string())?
-    .await
+  in_shell::shell_query(query).await
 }
 
 /// `core_action` for the desktop shell, in JSON text as a raw body (in the `shell` chunk): an album's
 /// thumbnails are megabytes (#2659).
+#[cfg(feature = "member")]
 pub(crate) async fn shell_action(action: ChatAction) -> Result<(), String> {
   call_with_raw_args("core_action", &json!({ "action": action })).await
 }
 
 /// `core_query` for the desktop shell, in JSON (in the `shell` chunk).
+#[cfg(feature = "member")]
 pub(crate) async fn shell_query(query: ChatQuery) -> Result<ChatAnswer, String> {
   call("core_query", &json!({ "query": query })).await
 }
@@ -261,18 +315,15 @@ pub(crate) async fn shell_query(query: ChatQuery) -> Result<ChatAnswer, String> 
 /// Reads the core's snapshot or a feed, like [`core_action`]: typed from the core in this page,
 /// in JSON from the desktop shell (`areas::shell_read`, #1699).
 async fn core_read(read: CoreRead) -> Result<CoreReadAnswer, String> {
-  // The guest build (#2571) never runs in the desktop app: no shell, nor its JSON code.
   #[cfg(target_arch = "wasm32")]
-  if !cfg!(feature = "member") || !crate::auth::tauri::is_available() {
+  if !has_shell() {
     return crate::web_core::read(read).await;
   }
-  crate::areas::shell_read(read)
-    .await
-    .map_err(|error| error.to_string())?
-    .await
+  in_shell::shell_read(read).await
 }
 
 /// A read for the desktop shell, in JSON (in the `shell` chunk).
+#[cfg(feature = "member")]
 pub(crate) async fn shell_read(read: CoreRead) -> Result<CoreReadAnswer, String> {
   let (command, args) = read.to_json();
   let answer: serde_json::Value = call(command, &args).await?;

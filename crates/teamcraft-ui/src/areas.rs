@@ -891,7 +891,7 @@ split! { both tabs,
   }
 }
 
-split! { member shell,
+split! { app shell,
   /// The desktop shell takes chat actions and queries in JSON (`core_action`, `core_query`); a browser
   /// hands them to the page's core typed. So the JSON code of `ChatAction` and `ChatAnswer` (about
   /// 0.65 MB before wasm-opt, shared with `tabs`) is in a module only the desktop app loads (#1413).
@@ -902,7 +902,7 @@ split! { member shell,
   }
 }
 
-split! { member shell,
+split! { app shell,
   /// A chat query for the desktop shell, as JSON.
   pub(crate) fn shell_query(
     query: teamcraft_client_api::remote::ChatQuery,
@@ -911,7 +911,7 @@ split! { member shell,
   }
 }
 
-split! { member shell,
+split! { app shell,
   /// A read of the snapshot or a feed from the desktop shell, in JSON: the readers of the snapshot's
   /// JSON were in every first visit (#1699).
   pub(crate) fn shell_read(

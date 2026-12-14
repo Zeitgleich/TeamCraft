@@ -4,6 +4,10 @@
 //! development (`mock::MockBackend`) only exists with the `demo` feature and in tests; shipped builds
 //! always talk to a server.
 
+// The guest build (#2571, `member` off) exists only for the browser; natively it is only checked,
+// and code the browser's paths use shows as unused there.
+#![cfg_attr(not(any(feature = "member", target_arch = "wasm32")), allow(dead_code, unused_imports))]
+
 // Demo data must never reach a user: an optimized build with it fails here.
 #[cfg(all(feature = "demo", not(debug_assertions)))]
 compile_error!(
