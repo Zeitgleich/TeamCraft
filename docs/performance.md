@@ -4255,9 +4255,9 @@ keyed) and mirroring it; the guest then waits for a host anyway.
 
 Two budgets, both on the **compressed** wasm (issue #910's follow-up, 2026-10-31). The strict one
 is a **guest's meeting**: somebody from outside who opens a meeting link, often once and in a
-browser that never saw the app, downloads the lobby (the app, the service worker and the UI's texts
-in one language), then, once let in, the meeting's split modules (`guest`, `calls`) with the shared
-chunks they import, and the call module. The looser one is a ceiling on a **signed-in first visit**:
+browser that never saw the app, downloads the lobby (the guest build, the service worker and the UI's
+texts in one language), then, once let in, the meeting's split modules (`guest`, `calls`) with the
+shared chunks they import, and the call module. The looser one is a ceiling on a **signed-in first visit**:
 the app, the signed-in app's pack (its chunks in one file, #1465) that `init.js` fetches next to it, the texts, and the service
 worker, which is installed on the first visit too; a member loads it once, then from the service worker's cache. That is what a user waits for: the server sends the wasm
 with gzip or brotli, the browser compiles it while it streams (`instantiateStreaming`), and the
@@ -4276,10 +4276,62 @@ the chunks that load later. The limit:
 
 | Limit                                | Value        | Above it                         |
 |--------------------------------------|--------------|----------------------------------|
-| A guest in a meeting: gzip -9 total  | 8,000,000 B  | fails; warns from 95 % (7.60 MB) |
+| A guest in a meeting: gzip -9 total  | 7,500,000 B  | fails; warns from 95 % (7.13 MB) |
 | Signed-in first visit: gzip -9 total | 7,000,000 B  | fails; warns from 95 % (6.65 MB) |
 | The call module: gzip -9             | 2,100,000 B  | fails                            |
 | Desktop page's start: uncompressed   | 11,900,000 B | fails                            |
+
+#### The guest's own build (#2571, 2026-12-14)
+
+A guest's meeting link starts its own wasm, the **guest build**: `teamcraft-ui` built from
+`src/bin/teamcraft-guest.rs` without the `member` feature (`scripts/build-app.sh` builds both, and
+`teamcraft-web-bundle --guest-input` splits and names it as `teamcraft-guest-*`). `init.js` picks the
+entry per page with the rule of `app.rs` `guest_link_here` (a meeting link, unless a member is
+signed in here or asked to sign in); the guest build checks again and, on a page that isn't a
+guest's, hands over to the app for one start (`teamcraft.member_app` in session storage). Neither
+entry is named in `index.html`: `init.js` preloads the one it starts, and the service worker fetches
+both when a page asks (`lazy` in release.json), so a guest's first visit doesn't install the app.
+
+What it took to keep the signed-in app out, found by attributing the guest's files to function names
+(the build's names map, `--names-out`):
+
+- **Every `wasm_split` function is an export**, so with the same split points a separate entry kept
+  every area, and the splitter put the code the member areas share with the guest's into the guest's
+  first download (1.16 → 3.36 MB before the lobby, 8.12 MB in all). Split points now have a scope
+  (`split!` in `areas.rs`): `both` stay in the guest build, `member` ones are plain functions there,
+  linked only if the guest's page reaches them, `app` ones (the engine's parts of a member's places)
+  aren't there at all.
+- **A split point the guest build never calls gets no module**: its body stays in the first
+  download (2.48 MB before the lobby). Those are `member`; one the guest's page does reach (the
+  canvas, the picture editor, the selection bar, the integration feed) stays `both`, a lazy chunk.
+- **The engine**: `web_core` runs only shared commands in the guest build and answers the others
+  with `CoreError::MemberOnly`; the member rounds of the upkeep, the calendars' queries, the data
+  export and the probe of a member's store aren't compiled in (`is_member_page()` is `false` there).
+- **The backend**: the guest build's `Hybrid` holds no console (an uninhabited `NoAdmin`), so
+  `admin_live` isn't linked. The desktop shell's JSON requests (and with them the chat protocol's
+  serde code, 1.18 MB uncompressed in a chunk the meeting imported) exist only in the app: a `cfg!`
+  check left them linked through the async state machines, a `#[cfg]` doesn't.
+
+`scripts/check-web-size.py` counts a guest's visit from the guest build and fails when it has the
+signed-in app's split modules, functions of its places (console, calendar, settings, directory,
+search, sign-in gate; by the names map), or a split export left in its first download.
+
+Local release builds (e2e container, `trunk build --release`), main bcc6096f0 against the branch,
+gzip -9 bytes:
+
+| gzip -9                                   | main       | Guest build | Delta   |
+|-------------------------------------------|------------|-------------|---------|
+| A guest before the lobby (app, SW, texts) | 1,159,592  | 1,102,273   | -57 kB  |
+| **A guest's meeting**                     | 7,569,161  | 7,288,897   | -280 kB |
+| **Signed-in first visit**                 | 6,702,606  | 6,707,812   | +5.2 kB |
+| Desktop page's start (uncompressed)       | 11,598,608 | 11,604,285  | +5.7 kB |
+
+The guest's budget went down to the next half-megabyte step above, 7,500,000 B. The signed-in first
+visit grew by 5 kB (the split points' and the shell requests' wrappers, not attributed further).
+What a guest still loads of a member's protocol is the core's central enums and their serde code
+(`CoreCommand`, `ChatQuery`, `ChatAnswer`, gateway events), which the guest's core matches on:
+about 340 kB uncompressed by name. Registering them per area instead (the issue's second part)
+is the next step.
 
 On 2026-12-06 (store plan S7 for members, #2669) a member's core in the page moved to the same store
 in the page. CI's Web size job on the branch merged with main 75dbea4f3, gzip -9 against main: the

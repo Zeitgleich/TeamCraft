@@ -3,12 +3,13 @@
 
 The strict budget is a guest's (.claude/rules/robustness.md, "Download size"): somebody from
 outside who opens a meeting link, often once and in a browser that never saw the app, waits for
-the lobby (the app, `teamcraft-ui-*_bg.wasm`, and the service worker), then, while the lobby shows
+the lobby (the guest build, `teamcraft-guest-*_bg.wasm`, #2571, and the service worker), then, while the lobby shows
 and once let in, the browser's core (`engine`), the guest's encrypted SQLite store (`sql_store`,
 store plan S7) and the split modules of the meeting (`guest`, `calls`) with the shared chunks they
-import, read from the split loader `teamcraft-ui-split-*.js`, and the call module
+import, read from its split loader `teamcraft-guest-split-*.js`, and the call module
 (`teamcraft-web-calls-*_bg.wasm`). `--guest-budget-bytes` limits that; the part before the lobby is
-printed on its own. The signed-in budget (`--budget-bytes`) is a looser ceiling against big regressions and
+printed on its own. The guest build must not carry the signed-in app's modules or (with
+`--names-dir`) its functions. The signed-in budget (`--budget-bytes`) is a looser ceiling against big regressions and
 counts the compressed wasm a signed-in user's first visit transfers: the app (`teamcraft-ui-*_bg.wasm`), the signed-in app's pack, the
 one file with its chunks that `init.js` fetches next to it (#334, #1465; a guest's meeting link skips it), the browser's core
 (`engine`, #2384: the files of it that aren't in the pack), the member's encrypted SQLite store
@@ -109,7 +110,10 @@ except ImportError:  # Optional: gzip is the budget, brotli is informational.
 # store probe runs in the signed-in app's module.
 # Raised to 8,000,000 B on 2026-12-06: the user's rule 2026-12-06: budgets move in round
 # half-megabyte steps above the measured size; CI measured 7,521,348 B / 6,655,050 B.
-DEFAULT_GUEST_BUDGET_BYTES = 8_000_000
+# Lowered to 7,500,000 B on 2026-12-14 (#2571): a guest's meeting link starts the guest build, without
+# the signed-in app; 7,288,897 B against main's 7,569,161 B (local release builds), the next
+# half-megabyte step above.
+DEFAULT_GUEST_BUDGET_BYTES = 7_500_000
 # The split modules a guest loads once let into a meeting (teamcraft-ui `areas.rs`), and the
 # browser's core, which every browser page that starts a core loads (#2384).
 ENGINE_MODULE = "engine"
@@ -205,7 +209,8 @@ TRANSLATIONS = "i18n/*.ftl"
 # calendar's.
 ADMIN_TRANSLATIONS = re.compile(r"-(admin|calendar)-[0-9a-f]+\.ftl$")
 # The signed-in app's chunks: the one file `init.js` fetches next to the app (teamcraft-web-bundle).
-SESSION_PACK = re.compile(r'const app = \{[^\n]*"pack":"/([^"/]+)"')
+# (`init.js` before the guest build, #2571, named it on its own.)
+SESSION_PACK = re.compile(r'const app = \{[^\n]*"pack":"/([^"/]+)"|const sessionPack = \'/([^\'/]+)\'')
 SESSION_MODULE = "session"
 LABELS = {"app": "app", "session": "signed-in app", "engine": "browser core", "sql_store": "SQL store",
           "service_worker": "service worker", "translations": "texts (1 lang)"}
@@ -339,7 +344,7 @@ def session_files(dist):
     if not match:
         # Else the signed-in app would silently drop out of the budget.
         raise SessionListMissing("init.js doesn't name the signed-in app's pack")
-    return [dist / match.group(1)]
+    return [dist / (match.group(1) or match.group(2))]
 
 
 def packed_files(dist):
