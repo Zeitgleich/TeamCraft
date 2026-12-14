@@ -447,7 +447,11 @@ jobs:
             "https://github.com/mozilla/geckodriver/releases/download/v${GECKODRIVER_VERSION}/geckodriver-v${GECKODRIVER_VERSION}-linux64.tar.gz"
           echo "${GECKODRIVER_SHA256}  $RUNNER_TEMP/geckodriver.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/geckodriver.tar.gz" -C "$RUNNER_TEMP"
-          install "$RUNNER_TEMP/geckodriver" /usr/local/bin/
+          install "$RUNNER_TEMP/geckodriver" /usr/local/bin/geckodriver-real
+          # Firefox as root refuses a $HOME another user owns, and the Actions container sets one
+          # (/github/home): geckodriver, and so Firefox, run with root's own.
+          printf '#!/bin/sh\nHOME=/root exec /usr/local/bin/geckodriver-real "$@"\n' > /usr/local/bin/geckodriver
+          chmod +x /usr/local/bin/geckodriver
       - name: Test runner (the wasm-bindgen release Cargo.lock pins; its checksum is checked)
         env:
           GH_TOKEN: ${{ github.token }}
