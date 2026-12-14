@@ -113,8 +113,13 @@ pub fn remember(store: &impl LocalStore, preview: &PushPreview) -> Result<(), Co
     .as_ref()
     .map(|kept| kept.pending.clone())
     .unwrap_or_default();
-  // A thread's replies count in the thread, not in the conversation (docs/unread-model.md §7.6).
-  if wake_up.maybe_thread_id.is_none() {
+  // A thread's replies count in the thread, not in the conversation (docs/unread-model.md §7.6),
+  // and system lines ("added you", a notes mention) are not messages at all (§4.2).
+  let is_message = !matches!(
+    preview.maybe_gap,
+    Some(PreviewGap::AddedYou | PreviewGap::MentionedInNotes)
+  );
+  if wake_up.maybe_thread_id.is_none() && is_message {
     pending.push(PendingMessage {
       message_id,
       is_mention: wake_up.kind == PushKind::Mention,
@@ -489,6 +494,29 @@ mod tests {
       reaction.maybe_gap = Some(PreviewGap::Hidden);
       remember(&store, &reaction).unwrap();
       assert_eq!(counts(&store), None);
+    }
+
+    #[test]
+    fn the_line_that_added_the_user_is_not_a_message() {
+      let store = MemoryStore::new();
+      let mut added = preview(5, "");
+      added.maybe_gap = Some(PreviewGap::AddedYou);
+      remember(&store, &added).unwrap();
+      remember(&store, &preview(6, "first")).unwrap();
+      remember(&store, &preview(7, "second")).unwrap();
+      let mut notes = preview(8, "");
+      notes.maybe_gap = Some(PreviewGap::MentionedInNotes);
+      remember(&store, &notes).unwrap();
+      // The badge adds the two texts, like the row's unread count (§4.2); the line still opens
+      // the conversation from the notification.
+      assert_eq!(
+        counts(&store),
+        Some(PendingCounts {
+          messages: 2,
+          mentions: 0
+        })
+      );
+      assert!(notified_conversation(&store, conversation()).unwrap().is_some());
     }
 
     #[test]
