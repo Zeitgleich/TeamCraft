@@ -609,6 +609,12 @@ struct CallScreen: View {
       if areControlsShown { topBar.transition(chromeTransition(edge: .top)) }
       Spacer(minLength: 0)
       VStack(spacing: 12) {
+        // Nobody hears the user while this shows (#1624): it goes first.
+        if let retryAfterSecs = call.maybeEncryptionRetryAfterSecs {
+          CallEncryptionBanner(
+            retryAfterSecs: retryAfterSecs, isRetrying: model.calls.isRetryingEncryption,
+            onHangUp: { interact { leave() } }, onRetry: { interact { model.calls.retryEncryption() } })
+        }
         recordingNotice
         recordingConsentPrompt
         statusHint

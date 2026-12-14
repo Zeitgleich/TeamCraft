@@ -72,6 +72,10 @@ struct ActiveCall: Identifiable, Equatable {
   /// The join waits for this device's way into the call's encryption (just added to a meeting
   /// chat, #1994): the call screen says "Getting the call ready…".
   var isAwaitingEncryption = false
+  /// The call's encryption refused this device, or no secured media came in time (#1555): the
+  /// SFU's wait in seconds before joining again may work. The call screen shows the failure banner
+  /// with "Try again" (#1624); `nil` while the call is fine.
+  var maybeEncryptionRetryAfterSecs: UInt32?
   /// When the call first connected: the clock on the call screen and the return bar starts here
   /// and runs through reconnects and a move into a meeting room.
   var maybeConnectedAt: Date?
@@ -107,6 +111,14 @@ private struct CallMove: Equatable {
 private struct LeaveWaiter {
   let conversationId: String
   let continuation: CheckedContinuation<Void, Never>
+}
+
+/// Where a rejoin of the same conversation stands: while the old session leaves, every state of the
+/// conversation is the old session's; while the new one joins, an end can still be the old one's
+/// (it came after `leaveTimeout`), and a failed join ends the call anyway.
+private enum Rejoin {
+  case leaving
+  case joining
 }
 
 /// A remote camera or screen track that is shown in the call.
@@ -171,6 +183,8 @@ final class CallManager: NSObject, @unchecked Sendable {
   private(set) var maybeCaptionsNote: LocalizedStringResource?
   /// "Add notetaker" runs (asking it in, or moving the call into a room with it).
   private(set) var isAddingNotetaker = false
+  /// "Try again" on the encryption failure banner runs (#1624): the call rejoins in place.
+  private(set) var isRetryingEncryption = false
   /// The notetaker was asked in: the screen says it is coming until it is there, for a while.
   private(set) var isNotetakerAsked = false
   /// Why "Add notetaker" failed (the call goes on unchanged).
@@ -199,6 +213,9 @@ final class CallManager: NSObject, @unchecked Sendable {
   /// announcement is in and `acceptCallMove` checked it.
   @ObservationIgnored private var maybeAnnouncedMove: CallMove?
   @ObservationIgnored private var maybeLeaveWaiter: LeaveWaiter?
+  /// A rejoin of the same conversation runs ("Try again", #1624): the old session's states, its
+  /// end above all, are not the new call's.
+  @ObservationIgnored private var maybeRejoin: Rejoin?
   /// This device hangs up because nobody answered: the end note says "No answer".
   @ObservationIgnored private var isEndingUnanswered = false
   /// The screen goes off at the ear while a call runs on the receiver; made on the main thread.
@@ -441,6 +458,23 @@ final class CallManager: NSObject, @unchecked Sendable {
     Task { await follow(CallMove(from: offer.fromConversationId, to: offer.toConversationId)) }
   }
 
+  /// "Try again" after the call's encryption refused this device (#1555, #1624): leaves the core's
+  /// call and joins the same conversation again inside the same CallKit call, with microphone,
+  /// camera and hold as they were, so the entry path (incoming, notification, app, CarPlay)
+  /// doesn't matter. Only once the SFU's wait passed (the banner's button); a second tap is ignored.
+  /// A failed join ends the call as failed, like a failed move into a meeting room.
+  @MainActor
+  func retryEncryption() {
+    guard let call = activeCall, call.maybeEncryptionRetryAfterSecs != nil, maybeSession != nil,
+      !isRetryingEncryption, !isMoving
+    else { return }
+    isRetryingEncryption = true
+    Task {
+      defer { self.isRetryingEncryption = false }
+      await self.switchCall(to: call.conversationId)
+    }
+  }
+
   func dismissMoveFailure() {
     maybeMoveFailure = nil
   }
@@ -490,7 +524,7 @@ final class CallManager: NSObject, @unchecked Sendable {
   /// call stays); any other failure keeps it for another try.
   @MainActor
   private func follow(_ move: CallMove) async {
-    guard !isMoving, activeCall?.conversationId == move.from else { return }
+    guard !isMoving, !isRetryingEncryption, activeCall?.conversationId == move.from else { return }
     isMoving = true
     defer { isMoving = false }
     do {
@@ -511,11 +545,15 @@ final class CallManager: NSObject, @unchecked Sendable {
   }
 
   /// Leaves the DM's call and joins the meeting room's with microphone, camera and hold as they
-  /// were. The CallKit call stays; only the core's call underneath changes.
+  /// were. The CallKit call stays; only the core's call underneath changes. The same conversation
+  /// again is "Try again" after an encryption failure (#1624).
   @MainActor
   private func switchCall(to conversationId: String) async {
     guard var call = activeCall else { return }
     let previousConversationId = call.conversationId
+    let isRejoin = conversationId == previousConversationId
+    if isRejoin { maybeRejoin = .leaving }
+    defer { if isRejoin { maybeRejoin = nil } }
     let wasMuted = call.isMuted
     let wasCameraOn = isCameraOn
     let name = await AppModel.shared.conversationName(conversationId)
@@ -538,6 +576,7 @@ final class CallManager: NSObject, @unchecked Sendable {
     call.isHandRaised = false
     call.reactions = []
     call.maybePrivacyCode = nil
+    call.maybeEncryptionRetryAfterSecs = nil
     activeCall = call
     camera.stop()
     isCameraOn = false
@@ -547,6 +586,7 @@ final class CallManager: NSObject, @unchecked Sendable {
       maybeSession = nil
       await leave(previous, conversationId: previousConversationId)
     }
+    if isRejoin { maybeRejoin = .joining }
     do {
       // Muted from the first frame: no audio slips out before the mute is applied.
       let session = try await AppModel.shared.joinCall(
@@ -749,6 +789,7 @@ final class CallManager: NSObject, @unchecked Sendable {
       self.maybeMoveFailure = nil
       self.isNotetakerAsked = false
       self.maybeNotetakerFailure = nil
+      self.maybeRejoin = nil
       self.isEndingFromApp = false
       self.isMinimised = false
       self.activeCall = nil
@@ -946,6 +987,12 @@ extension CallManager: CallListener {
     DispatchQueue.main.async {
       if state.phase == .ended { self.resumeLeaveWaiter(for: state.conversationId) }
       guard var call = self.activeCall, call.conversationId == state.conversationId else { return }
+      // "Try again" (#1624): the old session's states and its end are not the new call's.
+      switch self.maybeRejoin {
+      case .some(.leaving): return
+      case .some(.joining) where state.phase == .ended: return
+      case .some(.joining), .none: break
+      }
       call.isMuted = state.isMuted
       call.isSecured = state.isSecured
       call.participantCount = state.participantCount
@@ -978,6 +1025,7 @@ extension CallManager: CallListener {
       call.isMicrophoneFailed = state.isMicrophoneFailed
       call.isSpeakersFailed = state.isSpeakersFailed
       call.pausedVideoStreamIds = Set(state.pausedVideoStreamIds)
+      call.maybeEncryptionRetryAfterSecs = state.maybeEncryptionRetryAfterSecs
       switch state.phase {
       case .connected: call.markConnected()
       // The connection broke; the core rejoins (the others keep this device's place meanwhile).
