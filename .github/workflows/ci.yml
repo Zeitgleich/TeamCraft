@@ -406,6 +406,75 @@ jobs:
           cargo test --target wasm32-unknown-unknown -p teamcraft-media --features web,call-view
           --test wasm_call_recording
 
+  # The same browser tests in headless Firefox (#2638): the encrypted SQLite store and OPFS
+  # behave differently there (sync access handles, timings). A job of its own, so it runs next to
+  # `browser-tests` and adds no wall-clock time; `ci-gate` judges it. Firefox ESR comes from apt,
+  # geckodriver is a pinned release whose checksum is checked (Mozilla publishes none: update both
+  # together). All suites pass in Firefox today; a test that cannot must skip itself there with a
+  # reason and an issue number, never silently.
+  browser-tests-firefox:
+    needs: [plan]
+    if: needs.plan.outputs.run_ci == 'true'
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/zeitgleich/teamcraft-ci@sha256:065092712bf01e934b94f6aca5b84a0c0ec8deb970995df36a06fd555b4572bf
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    env:
+      CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
+      GECKODRIVER: /usr/local/bin/geckodriver
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: v1-rust
+          key: browser-tests
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-bin: "false"
+      - name: Firefox ESR
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends firefox-esr
+          firefox-esr --version
+      - name: geckodriver (pinned, checksum checked)
+        env:
+          GECKODRIVER_VERSION: 0.37.1
+          GECKODRIVER_SHA256: e815130ea95983e162ae91843b48d3a3ce991735635fce83a647afde21e09f7e
+        run: |
+          curl -fsSL --retry 6 --retry-delay 5 --retry-all-errors --retry-max-time 300 -o "$RUNNER_TEMP/geckodriver.tar.gz" \
+            "https://github.com/mozilla/geckodriver/releases/download/v${GECKODRIVER_VERSION}/geckodriver-v${GECKODRIVER_VERSION}-linux64.tar.gz"
+          echo "${GECKODRIVER_SHA256}  $RUNNER_TEMP/geckodriver.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/geckodriver.tar.gz" -C "$RUNNER_TEMP"
+          install "$RUNNER_TEMP/geckodriver" /usr/local/bin/
+      - name: Test runner (the wasm-bindgen release Cargo.lock pins; its checksum is checked)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          fetch() { curl -fsSL --retry 6 --retry-delay 5 --retry-all-errors --retry-max-time 300 -H "Authorization: Bearer $GH_TOKEN" "$@"; }
+          version="$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/[^0-9.]/, "", $0); print; exit }' Cargo.lock)"
+          name="wasm-bindgen-${version}-x86_64-unknown-linux-musl"
+          base="https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${version}/${name}.tar.gz"
+          fetch -o "$RUNNER_TEMP/runner.tar.gz" "$base"
+          expected="$(fetch "${base}.sha256sum" | cut -d' ' -f1)"
+          echo "${expected}  $RUNNER_TEMP/runner.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/runner.tar.gz" -C "$RUNNER_TEMP"
+          install "$RUNNER_TEMP/${name}/wasm-bindgen-test-runner" /usr/local/bin/
+      # webdriver.json of each crate starts Firefox headless (moz:firefoxOptions).
+      - name: Browser tests
+        run: >
+          cargo test --target wasm32-unknown-unknown -p teamcraft-core --features service-worker,test-support
+          --test web --test web_service_worker --test web_opfs
+      - name: Browser tests (SQLite store)
+        run: >
+          cargo test --target wasm32-unknown-unknown -p teamcraft-core --no-default-features
+          --features web-sqlite,ui,test-hooks --test web_sqlite --test web_sqlite_page --test web_store_move
+      - name: Browser tests (call recording)
+        run: >
+          cargo test --target wasm32-unknown-unknown -p teamcraft-media --features web,call-view
+          --test wasm_call_recording
+
   # WebRTC audio processing (echo cancellation) is opt-in at build time, see
   # crates/teamcraft-media/README.md. Built from source here (version 2 isn't packaged).
   audio-processing:
@@ -696,7 +765,7 @@ jobs:
   ci-gate:
     name: ${{ contains(needs.*.result, 'cancelled') && 'ci-gate (cancelled run)' || 'ci-gate' }}
     if: always()
-    needs: [plan, check, feature-combos, test, browser-tests, audio-processing, windows, macos, deny, versions, vendored-and-fuzz]
+    needs: [plan, check, feature-combos, test, browser-tests, browser-tests-firefox, audio-processing, windows, macos, deny, versions, vendored-and-fuzz]
     runs-on: ubuntu-latest
     steps:
       - name: Every job that ran passed
