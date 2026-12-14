@@ -1,6 +1,17 @@
 import SwiftUI
 
+/// The app's entry: the real app, or an empty one while it hosts the unit tests (#2699).
 @main
+enum AppEntry {
+  @MainActor static func main() {
+    if TestHost.isUnitTestHost {
+      TestHostApp.main()
+    } else {
+      TeamCraftApp.main()
+    }
+  }
+}
+
 struct TeamCraftApp: App {
   @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
   @State private var model = AppModel.shared
