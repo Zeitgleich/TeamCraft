@@ -9,3 +9,7 @@ HSPLuniffi/teamcraft_ffi/**->**(**)**
 Lde/zeitgleich/teamcraft/ui/**;
 Lde/zeitgleich/teamcraft/core/**;
 Luniffi/teamcraft_ffi/**;
+# JNA (#2628): loading the core registers each of its ~500 functions through JNA's reflection, on
+# every start before the core can be used; JNA ships no profile of its own.
+HSPLcom/sun/jna/**->**(**)**
+Lcom/sun/jna/**;

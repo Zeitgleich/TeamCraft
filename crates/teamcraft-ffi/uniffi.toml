@@ -1,0 +1,8 @@
+# UniFFI's binding generator reads this (apps/android/scripts/build.sh, `--library` mode).
+
+[bindings.kotlin]
+# No API checksum check at load (#2628): ~400 calls into the library on every start before the core
+# can be used, and as many functions for JNA to register. The bindings are generated from the very
+# library the APK packs (build.sh), so they can't disagree; the contract version is still checked.
+# build.sh then drops the declarations nothing calls (scripts/drop-unused-ffi-declarations.py).
+omit_checksums = true
