@@ -66,7 +66,7 @@ import de.zeitgleich.teamcraft.ui.SpacePicture
 import de.zeitgleich.teamcraft.ui.listPhase
 import de.zeitgleich.teamcraft.ui.spaceDirectMessages
 import uniffi.teamcraft_ffi.SavedMeeting
-import uniffi.teamcraft_ffi.rowBadge
+import de.zeitgleich.teamcraft.ui.conversationRowBadge
 
 /** The views of one space, in the order of the sidebar on the desktop. */
 enum class SpaceViewTab(@StringRes val label: Int) {
@@ -172,7 +172,7 @@ private fun SpaceDirectMessages(viewModel: MainViewModel, ids: List<String>, onO
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
         )
-        rowBadge(conversation.unreadCount, conversation.mentionCount, conversation.isMuted)?.let { badge ->
+        conversationRowBadge(conversation.unreadCount, conversation.mentionCount, conversation.isMuted)?.let { badge ->
           RowCount(badge, conversation.isMuted)
         }
       }

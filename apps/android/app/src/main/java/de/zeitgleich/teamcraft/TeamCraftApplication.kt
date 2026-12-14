@@ -1,5 +1,6 @@
 package de.zeitgleich.teamcraft
 
+import de.zeitgleich.teamcraft.ui.StartWarmup
 import de.zeitgleich.teamcraft.settings.SettingsSync
 import de.zeitgleich.teamcraft.ui.CoreRetryRounds
 import de.zeitgleich.teamcraft.ui.CustomEmoji
@@ -192,7 +193,11 @@ class TeamCraftApplication : Application(), Configuration.Provider {
     NetworkTrust.startInstalling(this, graph.scope, graph.network::currentLinkProperties)
     // A start for the app's screen reads the last chat list for the first frame; its key is unsealed
     // by the Keystore, here off the main thread. Not for a push or a widget update: nothing shows it.
-    if (isStartedForScreen()) graph.scope.launch(Dispatchers.IO) { graph.startCache.prefetch() }
+    if (isStartedForScreen()) {
+      graph.scope.launch(Dispatchers.IO) { graph.startCache.prefetch() }
+      // The first frame finds its text caches and settings ready (#2627).
+      StartWarmup.start(this)
+    }
     // The first use starts WorkManager (its database), which needn't hold up the first frame.
     graph.scope.launch(Dispatchers.IO) { graph.segmentPrefetch.schedule() }
     graph.carProjection.start { graph.scope.launch { graph.push.endHolds(isForced = true) } }

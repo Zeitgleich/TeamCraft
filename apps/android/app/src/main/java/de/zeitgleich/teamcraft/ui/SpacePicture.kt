@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Modifier
@@ -29,6 +28,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withContext
 import uniffi.teamcraft_ffi.TeamCraft
 
@@ -235,21 +235,26 @@ private fun VersionedPicture(
   placeholder: @Composable () -> Unit,
 ) {
   val graph = TeamCraftApplication.graph(LocalContext.current)
-  val changes by pictures.changes.collectAsState()
-  val isOnline by graph.network.isOnline.collectAsState()
-  val retryRound by graph.pictureRetries.round.collectAsState()
+  // Two coroutines per picture, and the cache's changes read in them rather than in composition:
+  // a list's first frame composes many pictures at once (#2627).
   val maybePicture by produceState<ImageBitmap?>(
     maybeVersion?.let { pictures.maybeDecoded(ownerId, it) }?.asImageBitmap(),
     ownerId,
     maybeVersion,
-    changes,
   ) {
-    value = maybeVersion?.let { pictures.loadBitmap(ownerId, it) }?.asImageBitmap()
+    if (maybeVersion == null) {
+      value = null
+      return@produceState
+    }
+    pictures.changes.collectLatest { value = pictures.loadBitmap(ownerId, maybeVersion)?.asImageBitmap() }
   }
-  LaunchedEffect(ownerId, maybeVersion, isOnline, retryRound) {
-    when {
-      maybeVersion == null -> pictures.forget(ownerId)
-      isOnline -> pictures.ensure(ownerId, maybeVersion)
+  LaunchedEffect(ownerId, maybeVersion) {
+    if (maybeVersion == null) {
+      pictures.forget(ownerId)
+      return@LaunchedEffect
+    }
+    pictureFetchRounds(graph.network.isOnline, graph.pictureRetries.round).collectLatest { isOnline ->
+      if (isOnline) pictures.ensure(ownerId, maybeVersion)
     }
   }
   val picture = maybePicture

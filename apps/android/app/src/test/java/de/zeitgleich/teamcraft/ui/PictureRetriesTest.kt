@@ -1,7 +1,9 @@
 package de.zeitgleich.teamcraft.ui
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -86,6 +88,22 @@ class PictureRetriesTest {
   fun aSuccessGoesToTheCore() {
     retries.succeeded()
     assertEquals(1, rounds.successes)
+  }
+
+  @Test
+  fun aShownPictureAsksAtOnceOnEachRoundAndWhenBackOnline() {
+    val shown = mutableListOf<Boolean>()
+    scope.launch { pictureFetchRounds(online, retries.round).collect { shown += it } }
+    scope.runCurrent()
+    online.value = false
+    scope.runCurrent()
+    online.value = true
+    scope.runCurrent()
+    retries.failed()
+    scope.advanceTimeBy(5_000)
+    scope.runCurrent()
+    assertEquals("now, offline, back online, the retry round", listOf(true, false, true, true), shown)
+    scope.cancel()
   }
 
   /** Doubling without jitter up to the ceiling, like the core's policy; one round at a time. */
