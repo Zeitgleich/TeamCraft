@@ -64,6 +64,12 @@ build() {
   fi
   # Background effects' segmentation model, bundled as an asset (not in git; checksum-verified).
   crates/teamcraft-media/models/fetch.sh "${APP_DIR}/app/src/main/assets/models"
+  # Packed relocations (Android's APS2, #2628): the core's ~125k relative relocations take 3 MB as
+  # plain RELA, read and applied at every start; packed they take a few kB. Android reads them from
+  # 6.0 on (RELR, smaller still, needs 9; the app runs on 8.0). The code and its addresses don't change,
+  # so crash report symbols are unaffected.
+  export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-Clink-arg=-Wl,--pack-dyn-relocs=android"
+  export CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS="-Clink-arg=-Wl,--pack-dyn-relocs=android"
   abi_args=()
   for abi in "${ABIS[@]}"; do abi_args+=(-t "${abi}"); done
   cargo ndk --platform 26 "${abi_args[@]}" -o "${APP_DIR}/app/src/main/jniLibs" \
@@ -73,6 +79,9 @@ build() {
   cargo run --locked -q -p teamcraft-uniffi-bindgen -- generate --no-format \
     --library "${CARGO_TARGET_DIR}/x86_64-linux-android/${profile_dir}/libteamcraft_ffi.so" \
     --language kotlin --out-dir "${APP_DIR}/app/src/main/java"
+  # Fewer functions for JNA to register at every start (#2628).
+  python3 "${APP_DIR}/scripts/drop-unused-ffi-declarations.py" \
+    "${APP_DIR}/app/src/main/java/uniffi/teamcraft_ffi/teamcraft_ffi.kt"
 
   # The bundled AV1 and VP9 decoders' native libraries (decoders/README.md); reused while unchanged.
   "${APP_DIR}/decoders/build-native.sh"

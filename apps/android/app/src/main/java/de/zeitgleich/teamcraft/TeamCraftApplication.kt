@@ -160,20 +160,18 @@ class TeamCraftApplication : Application(), Configuration.Provider {
   lateinit var graph: AppGraph
     private set
 
+  /**
+   * The earliest point of the process's own code (#2628): before the content providers start and
+   * before [onCreate], the core's native library starts loading on its own thread.
+   */
+  override fun attachBaseContext(base: Context) {
+    super.attachBaseContext(base)
+    loadCoreLibrary(base)
+  }
+
   override fun onCreate() {
     super.onCreate()
     if (BuildConfig.DEBUG) watchMainThread()
-    // DM titles, members and notifications name deleted accounts in the user's language (#1066).
-    // First, and off the main thread: this first call loads the core's native library (~0.1 s on a
-    // mid-range phone), which the first frame's theme needs; the main thread then finds it loaded
-    // instead of waiting for it. The core sets it again before it opens (CoreRepository.core).
-    val deletedName = getString(R.string.user_deleted_name)
-    // Runs before the crash SDK is installed: a library that doesn't load must not end the process
-    // here, unreported. The next call into the core fails again, after the install.
-    thread(name = "core-library") {
-      runCatching { setDeletedUserName(deletedName) }
-        .onFailure { Log.w(TAG, "core library not loaded at start: ${it.javaClass.simpleName}") }
-    }
     graph = AppGraph(this)
     // First, so a crash during the rest of the start is reported (the last known setting).
     graph.crashReports.install()
@@ -211,6 +209,22 @@ class TeamCraftApplication : Application(), Configuration.Provider {
     graph.scope.launch(Dispatchers.IO) { File(cacheDir, "outgoing").deleteRecursively() }
     ProcessLifecycleOwner.get().lifecycle.addObserver(ForegroundSync(this, graph))
     ProcessLifecycleOwner.get().lifecycle.addObserver(ActivityReports(graph.core))
+  }
+
+  /**
+   * DM titles, members and notifications name deleted accounts in the user's language (#1066).
+   * Off the main thread: this first call loads the core's native library (~60 ms on a mid-range
+   * phone), which the first frame's theme needs; the main thread then finds it loaded instead of
+   * waiting for it. The core sets the name again before it opens (CoreRepository.core). Runs before
+   * the crash SDK is installed: a library that doesn't load must not end the process here,
+   * unreported. The next call into the core fails again, after the install.
+   */
+  private fun loadCoreLibrary(context: Context) {
+    val deletedName = context.getString(R.string.user_deleted_name)
+    thread(name = "core-library") {
+      runCatching { setDeletedUserName(deletedName) }
+        .onFailure { Log.w(TAG, "core library not loaded at start: ${it.javaClass.simpleName}") }
+    }
   }
 
   /**

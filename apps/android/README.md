@@ -90,7 +90,9 @@ Cargo caches and the Rust target directory: about 7 GB, 11 GB with the emulator.
 stays small, which matters when Docker's disk is tight.
 
 `scripts/build.sh` builds the Rust library (release, both ABIs), generates the Kotlin bindings with
-`teamcraft-uniffi-bindgen` and runs Gradle. Without arguments it builds the debug APKs of both
+`teamcraft-uniffi-bindgen` (without the API checksum check, `crates/teamcraft-ffi/uniffi.toml`; the
+declarations nothing calls are dropped, so JNA registers fewer functions at start, #2628) and runs
+Gradle. Without arguments it builds the debug APKs of both
 flavors and runs the unit tests; other Gradle tasks can be passed:
 
 ```sh

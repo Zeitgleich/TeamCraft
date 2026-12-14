@@ -123,6 +123,8 @@ jobs:
           cargo run --locked -q -p teamcraft-uniffi-bindgen -- generate --no-format \
             --library target/debug/libteamcraft_ffi.so --language kotlin \
             --out-dir apps/android/app/src/main/java
+          python3 apps/android/scripts/drop-unused-ffi-declarations.py \
+            apps/android/app/src/main/java/uniffi/teamcraft_ffi/teamcraft_ffi.kt
       - name: Android SDK packages
         if: matrix.build == 'android'
         run: |
