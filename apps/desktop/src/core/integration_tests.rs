@@ -274,6 +274,7 @@ async fn a_second_device_is_linked_with_a_code_and_confirmed_on_the_first() {
     | CoreStatus::NotStarted
     | CoreStatus::Failed { .. }
     | CoreStatus::StoreUnreadable { .. }
+    | CoreStatus::StoreInUse
     | CoreStatus::Stopped => {},
   }
   let second = second_device(&first, &config);
@@ -343,6 +344,7 @@ async fn the_recovery_passphrase_can_be_changed_and_the_new_one_recovers() {
     | CoreStatus::NotStarted
     | CoreStatus::Failed { .. }
     | CoreStatus::StoreUnreadable { .. }
+    | CoreStatus::StoreInUse
     | CoreStatus::Stopped => {},
   }
   first

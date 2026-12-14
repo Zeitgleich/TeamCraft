@@ -678,6 +678,9 @@ pub enum CoreStatus {
   /// The local database can't be read by this version, and a retry won't change that (issue
   /// #160): the user can set the device up again, which sets the file aside instead of deleting it.
   StoreUnreadable { problem: StoreProblem },
+  /// Another tab or window of the app still held the local database's files after the whole wait
+  /// (a browser that crashed or closed lets go of them late, #2666): trying again opens it.
+  StoreInUse,
   /// The client core ended unexpectedly (an internal error such as a panic), not because of the
   /// keystore or the database: the user is asked to restart the app and report it.
   Stopped,
@@ -4053,6 +4056,10 @@ mod tests {
     assert_eq!(
       serde_json::to_string(&CoreStatus::Stopped).expect("serialize"),
       r#"{"state":"stopped"}"#
+    );
+    assert_eq!(
+      serde_json::to_string(&CoreStatus::StoreInUse).expect("serialize"),
+      r#"{"state":"store_in_use"}"#
     );
     let unreadable = CoreStatus::StoreUnreadable {
       problem: StoreProblem::NewerVersion,
