@@ -311,7 +311,7 @@ fun ChatListScreen(
       // pass over all conversations, and restarting on each would never show the previews.
       // A few reads a second at most during a burst (#2533): each reads every conversation.
       viewModel.storeChanges.paced.collect {
-        viewModel.refreshChatList(accountUserId)
+        viewModel.refreshChatListIfStale(accountUserId)
         maybeFirstSync = viewModel.firstSync()
         joinRequests = viewModel.joinRequests.list()
         expiringGuests = viewModel.readChat { query(ChatQueries.expiringGuests()).guests } ?: emptyList()
