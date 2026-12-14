@@ -27,7 +27,7 @@
 use std::time::{Duration, Instant};
 
 use teamcraft_core::search_index::SearchIndexer;
-use teamcraft_core::store::{LocalStore, SealedSqliteStore, SqlCipherStore, StoreError, write_group};
+use teamcraft_core::store::{LocalStore, SealedSqliteStore, SqlCipherStore, StoreError, Table, write_group};
 
 use crate::common::large_workspace::{FixtureStore, LargeWorkspace, Shape};
 
@@ -101,6 +101,28 @@ async fn bench<S: FixtureStore>(name: &str) {
     purge(store.as_ref());
     report(name, &format!("busy hour, {label}, purge after"), 1, 1, probe);
   }
+
+  // The messages' own writes, with what each leaves for the index (issue #2611), per message.
+  let probe = Probe::start();
+  write_messages(&workspace, store.as_ref(), &mut next, HOUR_MESSAGES);
+  purge(store.as_ref());
+  report(
+    name,
+    "busy hour, a message's own write (per message)",
+    HOUR_MESSAGES as u64,
+    0,
+    probe,
+  );
+  let queued = store.list(Table::SearchQueue).unwrap();
+  eprintln!(
+    "INDEX {name} | queue after the busy hour, before a step: {} records, {} bytes of keys and values",
+    queued.len(),
+    queued
+      .iter()
+      .map(|(key, value)| key.len() + value.len())
+      .sum::<usize>()
+  );
+  while !indexer.step(store.as_ref(), BUDGET).unwrap().is_done {}
 }
 
 /// Writes `count` messages into the longest conversation, one group each, as a live receive does.

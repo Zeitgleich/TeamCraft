@@ -2124,6 +2124,38 @@ impl LocalStore for SqlCipherStore {
   }
 
   /// A keyset read of the feed's index from the anchor: no rank, no offset.
+  /// The order index's range from `from` on.
+  fn messages_from(
+    &self,
+    conversation: ConversationId,
+    from: MessageOrder,
+    len: usize,
+  ) -> Result<Vec<StoredMessage>, StoreError> {
+    let inner = self.lock();
+    let records: Vec<Vec<u8>> = inner
+      .connection
+      .prepare_cached(&format!(
+        "SELECT record FROM messages WHERE conversation_id = ?1
+           AND (sort_group, sort_value, client_message_id) >= (?2, ?3, ?4) {FEED_ORDER} LIMIT ?5"
+      ))
+      .and_then(|mut statement| {
+        statement
+          .query_map(
+            params![
+              conversation.snowflake().get(),
+              from.group,
+              from.value,
+              from.client_message_id.as_slice(),
+              i64::try_from(len).unwrap_or(i64::MAX)
+            ],
+            |row| row.get(0),
+          )?
+          .collect()
+      })
+      .map_err(database_error)?;
+    records.iter().map(|record| decode_message(record)).collect()
+  }
+
   fn feed_rows_beside(
     &self,
     conversation: ConversationId,

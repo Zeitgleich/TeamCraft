@@ -131,12 +131,14 @@ mod tests {
   use std::sync::mpsc::Sender;
   use std::sync::{Arc, Mutex};
 
-  use teamcraft_proto::{ClientMessageId, ConversationId};
+  use std::sync::atomic::{AtomicI64, Ordering};
+
+  use teamcraft_proto::ClientMessageId;
 
   use super::*;
   use crate::search_index::read_pending;
   use crate::store::tests::id;
-  use crate::store::{MemoryStore, Table, TrackedStore, write_group};
+  use crate::store::{MemoryStore, MessageContent, StoredMessage, Table, TrackedStore, write_group};
 
   #[test]
   fn waking_the_thread_never_waits_for_its_step() {
@@ -217,11 +219,28 @@ mod tests {
     }
   }
 
-  /// Queues `count` messages of one conversation, as their writes do.
+  /// Writes `count` new messages into one conversation, as a receive does: they wait for the index.
   fn queue_messages(store: &impl LocalStore, count: usize) {
-    let conversation = id::<ConversationId>(7);
+    static NEXT: AtomicI64 = AtomicI64::new(1);
     for _ in 0..count {
-      crate::search_index::queue_message(store, conversation, ClientMessageId::random()).unwrap();
+      let n = NEXT.fetch_add(1, Ordering::Relaxed);
+      let message = StoredMessage {
+        conversation_id: id(7),
+        client_message_id: ClientMessageId::random(),
+        maybe_server_id: Some(id(1_000 + n)),
+        sender_user_id: id(1),
+        maybe_thread_id: None,
+        sent_at_ms: n,
+        content: MessageContent::text("a queued message", Vec::new()),
+        is_edited: false,
+        edits: Vec::new(),
+        maybe_edit_id: None,
+        is_pinned: false,
+        maybe_verified_commit: None,
+        maybe_server_change: None,
+        maybe_unreadable: None,
+      };
+      store.upsert_message(&message).unwrap();
     }
   }
 

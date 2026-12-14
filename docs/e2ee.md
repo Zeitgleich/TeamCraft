@@ -9830,19 +9830,25 @@ Implemented (`teamcraft-core::search`, first version):
   (conversation, sender, time, file/link/thread); hits are shown from the decrypted messages, as
   before. Nothing of it leaves the device.
 - Updates: every write of a text or file message, or of one that turns `Deleted` or is removed,
-  writes a record `conversation/message` into the `search_queue` table in the same group of writes
-  as the message; a conversation whose messages all go writes `conversation`. The upkeep's tick
-  (at most every 10 minutes in the foreground, at once when the app goes to the background or a
-  search starts, every tick while a backlog waits; #2608) indexes a bounded batch of them (5,000
-  messages) with what the store holds *now* and saves: a step's usual save (new files up to 1 MiB)
-  is one group of writes that also names them in the manifest and drops the records it handled;
-  bigger saves write the new files in small groups first, then name them, then drop the records in
-  groups of 128. Segments merge once 12 small ones wait. On the phones
-  the steps run on a thread of their own over a read connection of their own (#2534), so the sync
-  loop never waits for them. A record is only
-  dropped if nobody wrote it again meanwhile (its value is a nonce), so an edit during a step is
-  indexed by the next one. Handling a record is idempotent and order-independent: a crash at any
-  point loses nothing.
+  is noted in its conversation's record of the `search_queue` table, in the same group of writes
+  as the message (`teamcraft-core::search_queue`, #2611): one watermark per conversation (every
+  message from that place in the display order on waits), plus the few messages behind it that
+  changed (edits, removals, older history; at most 128, past that the watermark moves back), or
+  the whole conversation when its messages all go. A new message past the watermark changes
+  nothing, so the record is written by the first message after a step, not by every message. The
+  upkeep's tick (at most every 10 minutes in the foreground, at once when the app goes to the
+  background or a search starts, every tick while a backlog waits; #2608) takes what was noted
+  into the indexer's own record for the conversation (one small group that deletes the noted
+  record, so a write after it notes anew), indexes a bounded batch (5,000 messages past the
+  watermarks, and the ones named behind them) with what the store holds *now*, and saves: a
+  step's usual save (new files up to 1 MiB) is one group of writes that also names them in the
+  manifest and moves the watermarks on; bigger saves write the new files in small groups first,
+  then name them, then move the records on. Segments merge once 12 small ones wait. On the
+  phones the steps run on a thread of their own over a read connection of their own (#2534), so
+  the sync loop never waits for them. Indexing a message again replaces its document, and a step
+  that didn't save leaves its record as it took it: a crash at any point loses nothing. The queue
+  of an app before #2611 (a record per message) is moved into these records by the first step,
+  once.
 - A search reads the saved index for everything except what waits in the queue and indexes what
   waits in memory, so it finds what an index of the whole store would find, whether or not the
   indexer caught up. Of the local matches the 2,000 newest are candidates (before: the 2,000 best

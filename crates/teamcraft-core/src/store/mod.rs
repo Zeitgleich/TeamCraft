@@ -1459,6 +1459,22 @@ pub trait LocalStore {
     rows.sort_by_key(StoredMessage::order);
     Ok(rows.into_iter().skip(start).take(len).collect())
   }
+  /// Up to `len` of `conversation`'s messages of every kind (thread replies, reactions and events
+  /// too) from `from` on, `from` included, in display order ([`MessageOrder`]): what the search
+  /// index reads past its watermark (issue #2611). A store with an index on the order reads only
+  /// those; the default reads them all.
+  fn messages_from(
+    &self,
+    conversation: ConversationId,
+    from: MessageOrder,
+    len: usize,
+  ) -> Result<Vec<StoredMessage>, StoreError> {
+    let mut messages = self.messages(conversation, MessageFilter::All)?;
+    messages.retain(|message| message.order() >= from);
+    messages.sort_by_key(StoredMessage::order);
+    messages.truncate(len);
+    Ok(messages)
+  }
   /// Up to `len` rows of the feed right before or right after `anchor` (which needn't be a row), in
   /// display order: how a reader pages from a key it holds, without a rank. A store with an index
   /// reads only those rows; the default goes through the anchor's rank.
@@ -2185,6 +2201,15 @@ macro_rules! forward_local_store {
         orders: &[MessageOrder],
       ) -> Result<Vec<usize>, StoreError> {
         $via!(self, store => store.feed_ranks(conversation, orders))
+      }
+
+      fn messages_from(
+        &self,
+        conversation: ConversationId,
+        from: MessageOrder,
+        len: usize,
+      ) -> Result<Vec<StoredMessage>, StoreError> {
+        $via!(self, store => store.messages_from(conversation, from, len))
       }
 
       fn feed_rows_beside(
@@ -3601,6 +3626,7 @@ pub(crate) mod tests {
       );
     }
     check_feed_rows_beside(store, conversation, &rows, &orders);
+    check_messages_from(store, conversation, &all, &orders);
     let events: Vec<StoredMessage> = all.iter().filter(|message| message.is_event()).cloned().collect();
     assert_eq!(store.event_messages(conversation).unwrap(), events);
     let reactions: Vec<StoredMessage> = all
@@ -4212,6 +4238,42 @@ pub(crate) mod tests {
         .is_empty()
     );
     assert_eq!(store.messages(other, MessageFilter::All).unwrap().len(), 1);
+  }
+
+  /// [`LocalStore::messages_from`] from every message's place and from past both ends, against
+  /// `all` (every message, read whole, in display order): the search index's reads past its
+  /// watermark (issue #2611) see thread replies, reactions and events too.
+  fn check_messages_from(
+    store: &impl LocalStore,
+    conversation: ConversationId,
+    all: &[StoredMessage],
+    orders: &[MessageOrder],
+  ) {
+    let before_all = MessageOrder {
+      group: 0,
+      value: i64::MIN,
+      client_message_id: [0; 16],
+    };
+    let after_all = MessageOrder {
+      group: u8::MAX,
+      value: i64::MAX,
+      client_message_id: [u8::MAX; 16],
+    };
+    for from in orders.iter().copied().chain([before_all, after_all]) {
+      for len in [0, 1, 3, all.len() + 1] {
+        let expected: Vec<StoredMessage> = all
+          .iter()
+          .filter(|message| message.order() >= from)
+          .take(len)
+          .cloned()
+          .collect();
+        assert_eq!(
+          store.messages_from(conversation, from, len).unwrap(),
+          expected,
+          "{len} from {from:?}"
+        );
+      }
+    }
   }
 
   /// [`LocalStore::feed_rows_beside`] from every message's place and from past both ends of the
