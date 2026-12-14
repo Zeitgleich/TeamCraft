@@ -12865,6 +12865,54 @@
         }
       }
     },
+    "link_browser_hint": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Signed in in Safari on this iPhone? It can approve this iPhone. You then type the number this iPhone shows there."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In Safari auf diesem iPhone angemeldet? Safari kann dieses iPhone bestätigen. Du gibst dort dann die Zahl ein, die dieses iPhone zeigt."
+          }
+        }
+      }
+    },
+    "link_browser": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Approve in the browser"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Im Browser bestätigen"
+          }
+        }
+      }
+    },
+    "link_browser_failed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Safari could not be opened."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Safari konnte nicht geöffnet werden."
+          }
+        }
+      }
+    },
     "link_scan_code_hint": {
       "localizations": {
         "en": {

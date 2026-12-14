@@ -14,6 +14,8 @@ fun setting(name: String): String = (findProperty("teamcraft.$name") as String?)
  * manifest. Android only offers verified links for hosts listed when the app is built, so a build
  * can't cover unknown self-hosted instances; those use the `teamcraft://` filter (docs/app-links.md).
  * The paths are the places a link may name: keep in step with teamcraft-server `services/app_links.rs`.
+ * Never `/link`: the app opens it in the browser with its device link code (#2783), so it must not
+ * come back here.
  */
 abstract class AppLinksManifestTask : DefaultTask() {
   @get:Input abstract val hosts: ListProperty<String>

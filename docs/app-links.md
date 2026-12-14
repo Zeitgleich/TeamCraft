@@ -38,6 +38,15 @@ outside input, since any web page or app can fire a link, so:
   `teamcraft://` link (on Android and iOS another app can claim that scheme) or a log. `Debug` of a
   parsed link redacts them.
 
+- **The device link page is the browser's.** `/link#<code>` (#2783, e2ee.md §5) is how a new app
+  hands its link code to the web client signed in on the same device. It is not a place of the app:
+  the parser refuses it, the Android filter doesn't list it, and Apple's file excludes `/link` and
+  `/link/*` before it claims anything, so the app that opens it in the browser can't catch it again.
+  The apps open it in the browser by name (Android's browser selector, Safari on iOS), never through
+  `teamcraft://`. The web page takes the fragment out of the address at once and asks before it
+  does anything with the code. Its way back to the app, *Back to the app*, and the browser's *Open
+  the app* are `teamcraft://open/<host>/home` links: they carry no secret.
+
 Without an app, nothing changes: the link opens the web client. Links are never logged.
 
 ## What each platform really does
@@ -93,7 +102,7 @@ Settings → "Links open in the apps"** (`app_links`; instance-wide):
 
 The files claim the places above and nothing else. The bare address stays with the browser, because a
 browser's sign-in comes back to it and must not end up in the app; an invitation mail therefore links
-to `/home`. Apple's file also excludes `/f/*` and `#*invite=*`. Android's filter can't look at a
+to `/home`. Apple's file also excludes `/f/*`, `/link`, `/link/*` and `#*invite=*`. Android's filter can't look at a
 fragment, so a one-time link that reaches the app is handed on to the browser after asking.
 
 ## Clients

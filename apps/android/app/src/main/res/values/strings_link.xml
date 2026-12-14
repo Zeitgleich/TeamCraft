@@ -36,6 +36,9 @@
   <string name="link_platform_other">Other</string>
   <string name="link_phone_intro">Approve this phone from a device where you are already signed in.</string>
   <string name="link_scan_code">Scan code</string>
+  <string name="link_browser_hint">Signed in in the browser on this phone? It can approve this phone. You then type the number this phone shows there.</string>
+  <string name="link_browser">Approve in the browser</string>
+  <string name="link_browser_failed">The browser could not be opened.</string>
   <string name="link_scan_code_hint">On a computer, open TeamCraft, then Settings, Devices and security, Link a new device: it shows a code for this phone to scan.</string>
   <string name="link_no_other_device">Only signed in on another phone? Ask your other devices: the phone shows the prompt too. No other device at all? Go back and use your recovery kit, or ask your IT department.</string>
   <string name="link_expired_restarted">The request or code ran out. Ask your devices again, or scan a new code.</string>

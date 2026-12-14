@@ -277,3 +277,14 @@ org-recovery-finish-lead = Sobald die Admins zugestimmt haben, schließt du hier
 org-recovery-finish = Wiederherstellung abschließen
 org-recovery-finish-failed = Die Wiederherstellung konnte nicht abgeschlossen werden. Prüf deine Verbindung und versuch es noch einmal.
 kit-download-short = Kit herunterladen
+
+## Linking the app on this device through this browser (issue #2783)
+approve-link-this-device-intro = Die TeamCraft-App auf diesem Gerät möchte mit deinem Konto verknüpft werden. Danach hat sie Zugriff auf deine Nachrichten.
+approve-link-this-device-warning = Fahre nur fort, wenn du gerade in der App „Im Browser bestätigen“ gewählt hast. Hat dich eine Website oder eine Nachricht hierher geführt, brich ab.
+approve-link-this-device-continue = Fortfahren
+approve-link-this-device-joining = Verbinde mit der App …
+approve-link-this-device-switch = Die App auf diesem Gerät zeigt den Code.
+approve-link-this-device-again = Für einen neuen Versuch starte erneut in der App.
+approve-link-back-to-app = Zurück zur App
+approve-link-app-here = Richtest du die App auf diesem Gerät ein? Öffne sie, melde dich an und wähle „Im Browser bestätigen“.
+approve-link-open-app = App öffnen

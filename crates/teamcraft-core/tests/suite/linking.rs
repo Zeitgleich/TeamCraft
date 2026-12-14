@@ -753,3 +753,87 @@ mod link_a_phone {
     ));
   }
 }
+
+/// Issue #2783: a new app opens the web client's link page on the same phone, with its code in the
+/// fragment. The browser reads it as a scanned code: the same relay, lifetime and one-time use.
+mod approved_in_the_browser {
+  use super::*;
+
+  const ORIGIN: &str = "https://chat.example.com";
+
+  /// What the browser reads from the address the app opened.
+  fn code_on_the_page(offer: &LinkOffer) -> String {
+    let url = offer.page_url(ORIGIN).unwrap();
+    let (_, fragment) = url.split_once('#').unwrap();
+    LinkOffer::from_page_fragment(fragment).unwrap().to_code()
+  }
+
+  #[tokio::test]
+  async fn the_browser_links_the_app_with_the_code_from_the_page() {
+    let server = FakeServer::new();
+    let mut alice = Peer::enroll(&server, "Alice").await;
+    let app_api = alice.api.clone();
+    let offer = LinkOffer::generate();
+    let code = code_on_the_page(&offer);
+
+    let (app_side, browser_side) = tokio::join!(
+      NewDeviceLink::connect(&app_api, &offer),
+      alice.client.start_link_approval(&code)
+    );
+    let (app_side, browser_side) = (app_side.unwrap(), browser_side.unwrap());
+    assert_eq!(app_side.short_code(), browser_side.short_code());
+
+    let new_store = Arc::new(MemoryStore::new());
+    let (approved, received) = tokio::join!(
+      alice.client.complete_link_approval(browser_side),
+      app_side.receive_secrets(&new_store, "Test phone")
+    );
+    approved.unwrap();
+    received.unwrap();
+  }
+
+  #[tokio::test]
+  async fn a_used_page_link_is_refused() {
+    let server = FakeServer::new();
+    let mut alice = Peer::enroll(&server, "Alice").await;
+    let app_api = alice.api.clone();
+    let offer = LinkOffer::generate();
+    let code = code_on_the_page(&offer);
+    let (app_side, browser_side) = tokio::join!(
+      NewDeviceLink::connect(&app_api, &offer),
+      alice.client.start_link_approval(&code)
+    );
+    let new_store = Arc::new(MemoryStore::new());
+    let (approved, received) = tokio::join!(
+      alice.client.complete_link_approval(browser_side.unwrap()),
+      app_side.unwrap().receive_secrets(&new_store, "Test phone")
+    );
+    approved.unwrap();
+    received.unwrap();
+
+    // The page opened again from the browser's history, or a copy of the address: nobody waits.
+    let again = alice.client.start_link_approval(&code).await;
+
+    assert!(matches!(again, Err(CoreError::LinkPeerGone)), "{:?}", again.err());
+  }
+
+  #[tokio::test]
+  async fn an_expired_page_link_is_refused() {
+    let server = FakeServer::new();
+    let alice = Peer::enroll(&server, "Alice").await;
+    let offer = LinkOffer::generate();
+    let code = code_on_the_page(&offer);
+    let waiting = teamcraft_core::client::LinkWait::join(&alice.api, &offer)
+      .await
+      .unwrap();
+
+    server.expire_relays();
+
+    assert!(matches!(
+      waiting.new_device(&alice.api).await,
+      Err(CoreError::LinkCodeExpired)
+    ));
+    let late = alice.client.start_link_approval(&code).await;
+    assert!(matches!(late, Err(CoreError::LinkPeerGone)), "{:?}", late.err());
+  }
+}

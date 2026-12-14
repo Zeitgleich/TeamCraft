@@ -2,8 +2,9 @@
 //! Both are public, the same for every caller of a host, and only say what the admin settings say.
 //!
 //! They name places, not the whole site: the API, the sign-in's way back to the bare address, share
-//! links (`/f/`, whose key is for the web page) and personal one-time links (`#invite=`) stay with
-//! the browser. Keep the paths in step with `teamcraft-client-api::app_link` and the Android filter
+//! links (`/f/`, whose key is for the web page), personal one-time links (`#invite=`) and the device
+//! link page (`/link`, whose fragment holds a link code the app hands to the browser, #2783) stay
+//! with the browser. Keep the paths in step with `teamcraft-client-api::app_link` and the Android filter
 //! (apps/android/app/build.gradle.kts).
 
 use serde_json::{Value, json};
@@ -46,6 +47,8 @@ pub fn apple_site_association(settings: &AppLinkSettings) -> Option<Value> {
   }
   let mut components = vec![
     json!({ "/": "/f/*", "exclude": true }),
+    json!({ "/": "/link", "exclude": true }),
+    json!({ "/": "/link/*", "exclude": true }),
     json!({ "#": "*invite=*", "exclude": true }),
   ];
   components.extend(APP_PATHS.iter().map(|path| json!({ "/": path })));
@@ -95,9 +98,19 @@ mod tests {
     let components = details["components"].as_array().unwrap();
     assert_eq!(components[0]["/"], "/f/*");
     assert_eq!(components[0]["exclude"], true);
-    assert_eq!(components[1]["#"], "*invite=*");
+    assert_eq!(components[1]["/"], "/link");
     assert_eq!(components[1]["exclude"], true);
+    assert_eq!(components[2]["/"], "/link/*");
+    assert_eq!(components[2]["exclude"], true);
+    assert_eq!(components[3]["#"], "*invite=*");
+    assert_eq!(components[3]["exclude"], true);
     assert!(components.iter().all(|component| component["/"] != "/"));
+  }
+
+  #[test]
+  fn the_device_link_page_is_never_claimed() {
+    // The app opens it to hand its link code to the browser (#2783): it must not come back.
+    assert!(APP_PATHS.iter().all(|path| !path.starts_with("/link")));
   }
 
   #[test]

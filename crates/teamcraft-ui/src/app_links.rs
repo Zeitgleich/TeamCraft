@@ -309,6 +309,17 @@ pub fn OpenInAppButton() -> impl IntoView {
   }
 }
 
+/// The scheme form of Home on this server, for the device link on this device (issue #2783): it
+/// opens or brings back the app and carries no secret.
+pub fn home_scheme_link() -> Option<String> {
+  let origin = web_sys::window()?.location().origin().ok()?;
+  home_scheme_link_of(&origin)
+}
+
+fn home_scheme_link_of(origin: &str) -> Option<String> {
+  parse_app_link(&format!("{origin}/home")).ok()?.scheme_link()
+}
+
 /// The scheme form of this page's address, if the button belongs here.
 fn button_link() -> Option<String> {
   if tauri::is_available()
@@ -339,6 +350,24 @@ fn button_link_of(address: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn home_opens_the_app_on_this_server() {
+    assert_eq!(
+      home_scheme_link_of("https://chat.example.com").as_deref(),
+      Some("teamcraft://open/chat.example.com/home")
+    );
+    assert_eq!(home_scheme_link_of("null"), None);
+  }
+
+  #[test]
+  fn the_link_page_never_becomes_a_scheme_link() {
+    // Its fragment holds a device link's key (issue #2783).
+    assert_eq!(
+      button_link_of("https://chat.example.com/link#tclink2:00000000000000000000000000000000:00"),
+      None
+    );
+  }
 
   #[test]
   fn the_banner_is_for_signed_in_members_only() {

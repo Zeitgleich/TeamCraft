@@ -667,7 +667,8 @@ struct PassphraseField<Field: Hashable>: View {
 }
 
 /// New phone: no QR code, since nobody could scan it (issue #998). The user approves this phone from
-/// a prompt on a signed-in device, or scans the code a computer shows under "Link a new device";
+/// a prompt on a signed-in device, from Safari on this phone (issue #2783: it opens the web client's
+/// link page with this phone's code), or scans the code a computer shows under "Link a new device";
 /// either way the other device then asks for the number shown here (e2ee.md §5).
 struct LinkThisDeviceView: View {
   @Environment(AppModel.self) private var model
@@ -676,6 +677,7 @@ struct LinkThisDeviceView: View {
   /// Not kept across attempts: asking hands the request's key to the server and is a fresh choice.
   @State private var askState = AskState.idle
   @State private var isScanning = false
+  @State private var hasBrowserFailed = false
 
   private enum AskState { case idle, asking, asked, failed }
 
@@ -703,6 +705,15 @@ struct LinkThisDeviceView: View {
           if askState == .failed {
             Text("link_ask_failed").font(.app(.footnote)).foregroundStyle(Theme.danger)
           }
+        }
+        Divider()
+        Text("link_browser_hint").font(.app(.footnote)).foregroundStyle(Theme.textMuted)
+        Button("link_browser", systemImage: "safari") {
+          Task { hasBrowserFailed = !(await model.approveInBrowser()) }
+        }
+        .buttonStyle(.bordered)
+        if hasBrowserFailed {
+          Text("link_browser_failed").font(.app(.footnote)).foregroundStyle(Theme.danger)
         }
         Divider()
         Text("link_scan_code_hint").font(.app(.footnote)).foregroundStyle(Theme.textMuted)

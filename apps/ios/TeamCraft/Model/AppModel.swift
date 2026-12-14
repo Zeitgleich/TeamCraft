@@ -655,10 +655,12 @@ final class AppModel {
         connected.maybeNotice = nil
         phase = .linking(connected)
         let account = try await core.finishDeviceLink(deviceName: deviceName)
+        endBrowserLinkTime()
         await adopt(account)
       } catch {
         // A replaced wait ends with an error too; the newer one owns the screen.
         guard !Task.isCancelled else { return }
+        endBrowserLinkTime()
         AppLog.failure("linking this device", error)
         switch CoreFailure(error) {
         case .linkCodeExpired where waiting.maybeShortCode == nil: startLinking(notice: "link_expired_restarted")
@@ -686,7 +688,48 @@ final class AppModel {
   func cancelLinking() {
     maybeLinkTask?.cancel()
     maybeLinkTask = nil
+    endBrowserLinkTime()
     phase = .needsEnrollment(hasExistingIdentity: true, failure: nil)
+  }
+
+  // MARK: Approval in the browser on this phone (#2783)
+
+  /// New phone: opens the web client's link page in Safari with this phone's code in the fragment,
+  /// which no browser sends to a server (e2ee.md §5). Safari itself, not Safari's view in the app:
+  /// only Safari has the web client's sign-in. The server's association file excludes `/link`, so
+  /// the page never comes back here as a Universal Link, and no other app can claim an https
+  /// address. The page asks before it joins; the user then types the number this phone shows.
+  func approveInBrowser() async -> Bool {
+    guard case .linking = phase, let origin = currentServerOrigin else { return false }
+    do {
+      let page = try await core().deviceLinkPageUrl(origin: origin)
+      guard let url = URL(string: page) else { return false }
+      holdBrowserLinkTime()
+      let isOpened = await UIApplication.shared.open(url)
+      if !isOpened { endBrowserLinkTime() }
+      return isOpened
+    } catch {
+      AppLog.failure("opening the link page in the browser", error)
+      return false
+    }
+  }
+
+  /// Background time while Safari is in front during a link: a suspended app would leave the
+  /// browser waiting in the relay. Taken anew each time the app goes to the background while the
+  /// link runs (`sceneWillEnterBackground`), so each stay gets the time iOS gives; ended with the
+  /// link. Overlapping: the new job starts before the old one ends, so the store stays open.
+  private var maybeBrowserLinkTime: BackgroundTime?
+
+  private func holdBrowserLinkTime() {
+    let maybeOld = maybeBrowserLinkTime
+    maybeBrowserLinkTime = beginBackgroundJob("Device link in the browser")
+    if let old = maybeOld { Task { await endBackgroundJob(old) } }
+  }
+
+  private func endBrowserLinkTime() {
+    guard let time = maybeBrowserLinkTime else { return }
+    maybeBrowserLinkTime = nil
+    Task { await endBackgroundJob(time) }
   }
 
   /// New device without the passphrase: asks the organization's admins (e2ee.md §6.3.1).
@@ -1306,6 +1349,8 @@ final class AppModel {
     // a suspended app holding a lock in the shared container is killed (0xdead10cc, #2528).
     setStoreMovesPaused(isPaused: true)
     let time = beginBackgroundJob("Send pending messages")
+    // Safari approves this phone (#2783): fresh time for this stay in the background.
+    if maybeBrowserLinkTime != nil, case .linking = phase { holdBrowserLinkTime() }
     let generation = foregroundGeneration
     // The next refill of the calendar's reminders while the app is away (docs/calendar.md §8).
     if case .ready = phase { CalendarRefillTask.schedule() }

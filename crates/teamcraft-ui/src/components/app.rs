@@ -165,6 +165,11 @@ fn screen(settings: Settings) -> AnyView {
     });
   }
 
+  // The link page's code leaves the address before anything else of the signed-in app runs
+  // (issue #2783); the link dialog asks about it once the app is up.
+  #[cfg(all(target_arch = "wasm32", feature = "member"))]
+  crate::device_link_page::take_from_location();
+
   #[cfg(feature = "demo")]
   if crate::settings::BackendMode::load() == crate::settings::BackendMode::Mock {
     let backend: Rc<dyn Backend> = Rc::new(crate::mock::MockBackend::new(now_ms()));
@@ -258,6 +263,10 @@ pub fn Shell(backend: Rc<dyn Backend>, settings: Settings) -> impl IntoView {
   }
   // The URL's place wins over the start; a notification click (below) wins over the URL.
   crate::history::start(state, i18n);
+  // An app on this device opened the link page (issue #2783): the link dialog asks about it.
+  if crate::device_link_page::is_pending() {
+    state.overlay.set(Overlay::LinkDevice);
+  }
   if !tauri::is_available() {
     open_conversations_from_notifications(state);
   }
