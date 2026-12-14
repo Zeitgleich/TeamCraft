@@ -1150,7 +1150,7 @@ The same two native clients, each behind a router of its own in a rootless netwo
   join) by which both clients reported the direct path, median of the calls that got there.
 
 | Client A                     | Client B                     | Went direct | Direct after (median, range) | How                              |
-|------------------------------|------------------------------|-------------|------------------------------|----------------------------------|
+|-------------------------------|------------------------------|-------------|------------------------------|----------------------------------|
 | full-cone                    | full-cone                    | 5/5         | 2 s (2–3 s)                  | simultaneous open                |
 | address-restricted           | address-restricted           | 5/5         | 2 s (2 s)                    | simultaneous open                |
 | port-restricted              | port-restricted              | 5/5         | 2 s (2 s)                    | simultaneous open                |
@@ -1281,6 +1281,65 @@ How to find a cause, not only a number:
   (`db.query core_messages`, tag `source` = `store`; without it the rows were in memory).
 - The share of operations measured is the instance's "trace rate" (Administration → Crash
   reports), 100 % while the team gathers data; lower it as an instance grows. No rebuild needed.
+
+### Android start on release code (issue #2624)
+
+A debuggable app runs without ahead-of-time code: classes are verified at runtime and Compose is
+interpreted, so a start measured on the debug build (3.5 s on a OnePlus 5T) says nothing about what
+users get (0.5 s). Measure the start on the `benchmark` build type: the release code (R8, shrinking,
+the same ProGuard rules and baseline profile), signed with the debug key, `profileable` by the
+shell (`src/benchmark/AndroidManifest.xml`), not debuggable, package
+`de.zeitgleich.teamcraft.benchmark`, so it installs beside the debug and store apps. It has no
+mock or demo backend (nothing of the kind is in any build), and `release` is unchanged: the
+`benchmark` type copies it with `initWith`, and no line of the `release` block was touched.
+
+The `:benchmark` module is a Macrobenchmark (`StartBenchmark`): ten cold starts from the launcher,
+compiled as the installer would (`speed-profile` from the shipped profile) and with no compilation.
+`coldStart*` reports the platform's `timeToInitialDisplay` (signed in or out);
+`coldStartToChatList*` also reports the trace section `start.channel_list`. The app
+opens that section as an async slice when the start begins (`Perf.beginStart`) and ends it when the
+chat list shows the core's rows (`Perf.chatListShown`), whatever the crash SDK's trace rate. A start
+that never shows a chat list leaves the section open, so the benchmark fails instead of reporting a
+start that measured nothing.
+
+```sh
+# Build (arm64 phone; the Rust core is a release build), install the app and the benchmark:
+apps/android/scripts/docker-build.sh :app:assembleFullBenchmark :benchmark:assembleBenchmark
+adb -s <serial> install -r apps/android/app/build/outputs/apk/full/benchmark/app-full-benchmark.apk
+adb -s <serial> install -r apps/android/benchmark/build/outputs/apk/benchmark/benchmark-benchmark.apk
+# Sign in to the benchmark app once by hand (it has its own data; needed for coldStartToChatList*),
+# then (add `-e class ...StartBenchmark#coldStartToChatListWithProfile` for one test):
+adb -s <serial> shell am instrument -w \
+  -e androidx.benchmark.suppressErrors EMULATOR,LOW-BATTERY \
+  de.zeitgleich.teamcraft.macrobenchmark/androidx.test.runner.AndroidJUnitRunner
+```
+
+Results are printed by the runner and written to the device
+(`/sdcard/Android/media/de.zeitgleich.teamcraft.macrobenchmark/additional_test_output/`, with the
+Perfetto traces); with Gradle, `connectedBenchmarkAndroidTest` runs it the same way. Notes:
+
+- Wake the phone and dismiss the keyguard first: a dozing phone makes the launch report as
+  cancelled after about 3 s with no frame.
+- The benchmark compiles the app itself between iterations (`CompilationMode`), so the install's
+  state does not matter; for a manual `am start -W` run, launch a few times before
+  `cmd package compile -m speed-profile -f <package>`: the profile is written on the first
+  launches, and compiling earlier uses an empty one (about 900 ms starts).
+- `simpleperf` and `atrace` work on the `benchmark` app without root.
+- A phone run measures this build only; numbers from the debug build are for finding causes, not
+  for the budget.
+
+First run, OnePlus 5T (Android 13), release Rust core, December 2026, 10 cold starts per row, signed out
+(the benchmark app had no account, so `coldStartToChatList*` was not run on the phone; sign in once to
+run it):
+
+| Test                          | min      | median   | max      |
+|-------------------------------|----------|----------|----------|
+| `coldStartWithProfile`        | 488 ms   | 528 ms   | 645 ms   |
+| `coldStartWithoutCompilation` | 441 ms   | 476 ms   | 554 ms   |
+
+A signed-out start shows only the sign-in screen, so it is the floor of the start (process, core
+library, first frame), not the start users see; the first number to take from a signed-in
+`benchmark` build is `start.channel_list`.
 
 ### DPoP (issue #120)
 

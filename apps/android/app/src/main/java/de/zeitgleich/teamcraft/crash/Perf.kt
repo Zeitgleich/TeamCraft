@@ -1,5 +1,7 @@
 package de.zeitgleich.teamcraft.crash
 
+import android.os.Build
+import android.os.Trace
 import android.util.Log
 import de.zeitgleich.teamcraft.BuildConfig
 import uniffi.teamcraft_ffi.ConnectionState
@@ -21,6 +23,9 @@ object Perf {
   private const val NO_KEY = ""
   /** Debug builds log the start's length here too, whatever the trace rate (phone runs). */
   private const val DEBUG_TAG = "TeamCraftPerf"
+  /** The start as an async trace section, for Macrobenchmark (docs/performance.md); needs API 29. */
+  private const val START_TRACE_SECTION = "start.channel_list"
+  private const val START_TRACE_COOKIE = 0
 
   @Volatile private var sdk: CrashSdk = NoCrashSdk
   private val pending = LinkedHashMap<Pair<PerfMeasure, String>, PerfHandle>()
@@ -32,6 +37,8 @@ object Perf {
   private var maybeStartOutcome: StartOutcome? = null
   /** Debug builds: when the running start began, until its chat list showed (0: none runs). */
   private var debugStartAtMs = 0L
+  /** Whether the start's trace section is open. */
+  private var isStartTraced = false
   /** Debug builds: when each running measure began, whatever the trace rate. */
   private val debugBegun = HashMap<Pair<PerfMeasure, String>, Long>()
 
@@ -86,6 +93,7 @@ object Perf {
   @Synchronized
   fun beginStart(startedAtMs: Long, createdAtMs: Long, isCold: Boolean, entry: String, activities: Int) {
     startCreatedAtMs = createdAtMs
+    traceStart(isBegin = true)
     debugStartAtMs = startedAtMs
     isStartFrameDrawn = false
     maybeStartOutcome = null
@@ -116,8 +124,24 @@ object Perf {
 
   /** The chat list shows rows read from the core: the start is done once a frame shows them. */
   fun chatListShown() {
+    traceStart(isBegin = false)
     logStartInDebug()
     startOutcome(StartOutcome.SHOWN)
+  }
+
+  /**
+   * Opens or closes the start's trace section, whatever the crash SDK's trace rate. A start whose
+   * chat list never shows leaves it open: the benchmark then has no value instead of a wrong one.
+   */
+  @Synchronized
+  private fun traceStart(isBegin: Boolean) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || isStartTraced == isBegin) return
+    isStartTraced = isBegin
+    if (isBegin) {
+      Trace.beginAsyncSection(START_TRACE_SECTION, START_TRACE_COOKIE)
+    } else {
+      Trace.endAsyncSection(START_TRACE_SECTION, START_TRACE_COOKIE)
+    }
   }
 
   /** Debug builds: how long the start took until the core's rows showed, in logcat. */

@@ -133,6 +133,18 @@ android {
       // symbolicate native crashes (the R8 mapping is in the bundle anyway); the APKs stay stripped.
       ndk { debugSymbolLevel = "SYMBOL_TABLE" }
     }
+    // Release code for measuring (docs/performance.md, "Android start"): R8 and shrinking as in
+    // `release`, signed with the debug key, profileable by the shell (src/benchmark manifest), its
+    // own package so it installs beside the debug and store apps. Never uploaded or published.
+    create("benchmark") {
+      initWith(getByName("release"))
+      signingConfig = signingConfigs.getByName("debug")
+      applicationIdSuffix = ".benchmark"
+      versionNameSuffix = "-benchmark"
+      isDebuggable = false
+      // A library without a `benchmark` variant uses its release one.
+      matchingFallbacks += listOf("release")
+    }
   }
 
   buildFeatures {
