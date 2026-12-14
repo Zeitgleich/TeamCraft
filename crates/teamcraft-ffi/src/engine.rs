@@ -1091,6 +1091,17 @@ impl Engine {
     Ok(())
   }
 
+  /// New device: the web client's link page on `origin` with this device's code in the fragment,
+  /// for the browser on the same device (issue #2783). The code is the one of
+  /// [`Self::start_device_link`]; the browser joins its relay like a device that scanned it.
+  pub(crate) fn device_link_page_url(&self, origin: &str) -> Result<String, TeamCraftError> {
+    let offer = self
+      .maybe_link_offer
+      .as_ref()
+      .ok_or(TeamCraftError::NoLinkInProgress)?;
+    offer.page_url(origin).ok_or(TeamCraftError::NoLinkInProgress)
+  }
+
   /// New device: waits in the relay for the other device; the receiver gets the short code both
   /// show. The wait runs beside the jobs, as long as no device answers: run as a job it held the
   /// engine, so the announcement that makes the other devices answer ([`Self::announce_device_link`])

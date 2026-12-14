@@ -496,6 +496,9 @@ mod tests {
         "/meeting",
         "/meeting/not-a-token",
         "/f",
+        // The device link page: the app opens it in the browser with its code (#2783).
+        "/link",
+        "/link#tclink2:00000000000000000000000000000000:00",
       ] {
         assert_eq!(
           parse_app_link(&format!("https://chat.example.com{path}")),

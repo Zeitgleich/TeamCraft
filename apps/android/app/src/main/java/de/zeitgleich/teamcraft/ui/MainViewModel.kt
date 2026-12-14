@@ -1976,6 +1976,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     runCatching { graph.core.core().announceDeviceLink() }
       .onFailure { Log.w(TAG, "asking the other devices failed", it) }
 
+  /**
+   * New phone: the web client's link page with this phone's code in its fragment, for the browser
+   * on this phone (issue #2783). Never logged: the fragment holds the code's key.
+   */
+  suspend fun browserLinkPage(): String? {
+    val origin = serverOrigin() ?: return null
+    return runCatching { graph.core.core().deviceLinkPageUrl(origin) }
+      .onFailure { Log.w(TAG, "no link page for the browser", it) }
+      .getOrNull()
+  }
+
   /** Existing device: joins the new device whose QR code was scanned or typed. */
   suspend fun approveLink(code: String): Result<Unit> =
     runCatching { graph.core.core().approveDeviceLink(code.trim()) }

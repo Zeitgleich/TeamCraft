@@ -27,6 +27,12 @@
 //! still go from the signed-in device to the new one, and the user still types the code the new
 //! device shows into the signed-in one. Each kind of code is refused by the side that must not
 //! scan it, so neither device waits for the wrong partner.
+//!
+//! A new app whose only signed-in partner is the browser on the same phone can't show its code to
+//! a camera (issue #2783). It opens the web client's link page instead, with the same code in the
+//! address's fragment ([`LinkOffer::page_url`]), which no browser sends to a server. The web client
+//! reads it there ([`LinkOffer::from_page_fragment`]) as if it had scanned it: same relay, same
+//! lifetime and one-time use, same typed short code.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -57,6 +63,10 @@ const LINK_PROTOCOL_VERSION: u32 = 2;
 const OFFER_PREFIX: &str = "tclink";
 /// Prefix of a code a signed-in device shows for a new phone, which scans it (issue #998).
 const JOIN_PREFIX: &str = "tcjoin";
+/// The web client's page that approves a new device on the same device, with its code in the
+/// fragment (issue #2783). Never claimed by the apps' links (docs/app-links.md), so the app that
+/// opens it can't catch it again.
+pub const LINK_PAGE_PATH: &str = "/link";
 /// How long the existing device waits for the receipt after each send of the keys before it sends
 /// them again. The new device answers as soon as it opened the key bag, which takes well under a
 /// second, so silence this long means the frame (or the receipt) got lost on the way.
@@ -323,6 +333,38 @@ impl LinkOffer {
       rendezvous_id: rendezvous_id.to_string(),
       key: RendezvousKey::from_bytes(*key),
     })
+  }
+
+  /// The web client's link page on `origin` with this code in the fragment, for a new device to
+  /// open in the browser of the same device (issue #2783). The fragment never reaches the server.
+  /// `None` for a code a new device must not hand out (one for a new phone) or an origin that is
+  /// not a plain `https://` (or `http://`, a dev server) address.
+  pub fn page_url(&self, origin: &str) -> Option<String> {
+    if self.kind != LinkCodeKind::ShownByNewDevice {
+      return None;
+    }
+    let origin = origin.trim().trim_end_matches('/');
+    let authority = origin
+      .strip_prefix("https://")
+      .or_else(|| origin.strip_prefix("http://"))?;
+    let is_plain_authority = !authority.is_empty()
+      && authority
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b':' | b'[' | b']'));
+    is_plain_authority.then(|| format!("{origin}{LINK_PAGE_PATH}#{}", self.to_code()))
+  }
+
+  /// Reads the fragment of the link page (with or without its `#`) as a signed-in device that
+  /// scanned it. Only a new device's code is taken: a code for a new phone in a link would make
+  /// this device the one that receives keys, so it is [`CoreError::LinkCodeForNewDevice`].
+  pub fn from_page_fragment(fragment: &str) -> Result<Self, CoreError> {
+    let code = fragment.strip_prefix('#').unwrap_or(fragment);
+    Self::parse(code)?.scanned_by(LinkCodeKind::ShownByNewDevice)
+  }
+
+  /// Whether `path` is the link page ([`LINK_PAGE_PATH`]).
+  pub fn is_link_page(path: &str) -> bool {
+    path.strip_suffix('/').unwrap_or(path) == LINK_PAGE_PATH
   }
 
   /// The offer, if a device on `side` may scan it; the other kind says which device to use.
@@ -1001,6 +1043,97 @@ mod tests {
       LinkOffer::parse(&newer),
       Err(CoreError::LinkVersionMismatch { theirs: 3, .. })
     ));
+  }
+
+  mod link_page {
+    use super::*;
+
+    #[test]
+    fn the_page_url_carries_the_code_only_in_the_fragment() {
+      let offer = LinkOffer::generate();
+      let url = offer.page_url("https://chat.example.com/").unwrap();
+      let (base, fragment) = url.split_once('#').unwrap();
+      assert_eq!(base, "https://chat.example.com/link");
+      assert_eq!(fragment, offer.to_code());
+      let read = LinkOffer::from_page_fragment(&format!("#{fragment}")).unwrap();
+      assert_eq!(read.rendezvous_id, offer.rendezvous_id);
+      assert_eq!(read.key.expose_secret(), offer.key.expose_secret());
+      assert!(LinkOffer::from_page_fragment(fragment).is_ok());
+    }
+
+    #[test]
+    fn a_dev_server_and_an_ipv6_host_get_a_page_url() {
+      let offer = LinkOffer::generate();
+      assert!(offer.page_url("http://localhost:8080").is_some());
+      assert!(offer.page_url("https://[2001:db8::1]:8443").is_some());
+    }
+
+    #[test]
+    fn odd_origins_and_codes_for_a_new_phone_get_no_page_url() {
+      let offer = LinkOffer::generate();
+      for origin in [
+        "",
+        "chat.example.com",
+        "https://",
+        "teamcraft://open/chat.example.com",
+        "ftp://chat.example.com",
+        "https://chat.example.com/path",
+        "https://chat.example.com?x=1",
+        "https://chat.example.com#x",
+        "https://user@chat.example.com",
+      ] {
+        assert_eq!(offer.page_url(origin), None, "{origin}");
+      }
+      assert_eq!(
+        LinkOffer::generate_for_new_phone().page_url("https://chat.example.com"),
+        None
+      );
+    }
+
+    #[test]
+    fn malformed_fragments_are_refused() {
+      let code = LinkOffer::generate().to_code();
+      for garbage in [
+        String::new(),
+        "#".to_owned(),
+        "#invite=abc".to_owned(),
+        format!("#{}", &code[..code.len() - 2]),
+        format!("#{code}:extra"),
+        format!("#{code}&x=1"),
+        format!("# {code}x"),
+        code.replace("tclink2", "tclinkx"),
+      ] {
+        assert!(
+          matches!(
+            LinkOffer::from_page_fragment(&garbage),
+            Err(CoreError::LinkCodeInvalid)
+          ),
+          "{garbage}"
+        );
+      }
+      assert!(matches!(
+        LinkOffer::from_page_fragment(&code.replacen("tclink2", "tclink3", 1)),
+        Err(CoreError::LinkVersionMismatch { theirs: 3, .. })
+      ));
+    }
+
+    #[test]
+    fn a_code_for_a_new_phone_is_refused_by_the_page() {
+      let code = LinkOffer::generate_for_new_phone().to_code();
+      assert!(matches!(
+        LinkOffer::from_page_fragment(&code),
+        Err(CoreError::LinkCodeForNewDevice)
+      ));
+    }
+
+    #[test]
+    fn only_the_link_page_is_one() {
+      assert!(LinkOffer::is_link_page("/link"));
+      assert!(LinkOffer::is_link_page("/link/"));
+      for path in ["/", "/links", "/link/x", "/home", "link"] {
+        assert!(!LinkOffer::is_link_page(path), "{path}");
+      }
+    }
   }
 
   #[test]

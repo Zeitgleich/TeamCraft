@@ -277,3 +277,14 @@ org-recovery-finish-lead = Once the admins have approved, finish here. Then keep
 org-recovery-finish = Finish recovery
 org-recovery-finish-failed = The recovery could not be finished. Check your connection and try again.
 kit-download-short = Download kit
+
+## Linking the app on this device through this browser (issue #2783)
+approve-link-this-device-intro = The TeamCraft app on this device asks to be linked to your account. Linking gives it access to your messages.
+approve-link-this-device-warning = Continue only if you just chose "Approve in the browser" in the app. If a website or a message led you here, cancel.
+approve-link-this-device-continue = Continue
+approve-link-this-device-joining = Connecting to the app…
+approve-link-this-device-switch = The app on this device shows the code.
+approve-link-this-device-again = To try again, start again in the app.
+approve-link-back-to-app = Back to the app
+approve-link-app-here = Setting up the app on this device? Open it, sign in and choose "Approve in the browser".
+approve-link-open-app = Open the app

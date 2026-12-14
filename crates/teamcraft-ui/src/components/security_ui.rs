@@ -5,9 +5,12 @@ use leptos::task::spawn_local;
 use teamcraft_client_api::failure::{ActionFailure, FailureKind};
 use teamcraft_client_api::remote::PhoneLinkStatus;
 
+use crate::app_links::home_scheme_link;
+use crate::auth::tauri;
 use crate::clock::now_ms;
 use crate::components::icons::{Icon, IconName};
 use crate::components::modal::Modal;
+use crate::device_link_page::{self, PageCode};
 use crate::feedback::failure_message;
 use crate::i18n::use_i18n;
 use crate::model::{ConversationId, UserId};
@@ -118,6 +121,8 @@ pub fn LinkDeviceDialog() -> impl IntoView {
   if crate::auth::tauri::has_core() {
     view! { <ApproveLinkDialog /> }.into_any()
   } else {
+    // Nothing here could use a code from the link page: it goes with the page.
+    drop(device_link_page::take_pending());
     view! { <LinkUnavailableDialog /> }.into_any()
   }
 }
@@ -162,9 +167,14 @@ enum ApprovePhase {
   /// A code for a new phone to scan (issue #998): the phone has the camera, this screen the code.
   /// `None` while it is being made.
   ShowCode(Option<ShownCode>),
+  /// The new device is an app on this device, which opened the link page with its code (issue
+  /// #2783): nothing joins before the user says so.
+  ThisDevice,
   /// The new device is a computer that shows a code: type or paste it here.
   EnterCode,
   Connecting,
+  /// Joining the relay of the app on this device.
+  JoiningThisDevice,
   /// The new device shows a short code; the user types it here. The core checks it, so only
   /// someone looking at the new device can approve.
   ConfirmCode {
@@ -186,7 +196,19 @@ fn ApproveLinkDialog() -> impl IntoView {
   let state = use_app_state();
   let i18n = use_i18n();
   let code = RwSignal::new(String::new());
-  let phase = RwSignal::new(ApprovePhase::ShowCode(None));
+  // A code from the link page (issue #2783) decides how the dialog starts; it is read only here.
+  let maybe_page_code = device_link_page::take_pending();
+  let is_this_device = maybe_page_code.is_some();
+  let page_code = StoredValue::new(None::<zeroize::Zeroizing<String>>);
+  let initial_phase = match maybe_page_code {
+    Some(PageCode::Code(taken)) => {
+      page_code.set_value(Some(taken));
+      ApprovePhase::ThisDevice
+    },
+    Some(PageCode::Refused(message)) => ApprovePhase::Failed(message),
+    None => ApprovePhase::ShowCode(None),
+  };
+  let phase = RwSignal::new(initial_phase);
   let now = RwSignal::new(now_ms());
   let close = move || {
     spawn_local(async { drop(remote_backend::approval_cancel().await) });
@@ -203,7 +225,9 @@ fn ApproveLinkDialog() -> impl IntoView {
       }
     });
   };
-  show_code();
+  if !is_this_device {
+    show_code();
+  }
   let is_showing_code = move || matches!(phase.get(), ApprovePhase::ShowCode(_));
   use_interval_while(PHONE_LINK_POLL_MS, is_showing_code, move || {
     now.set(now_ms());
@@ -244,6 +268,19 @@ fn ApproveLinkDialog() -> impl IntoView {
     phase.set(ApprovePhase::Connecting);
     spawn_local(async move {
       phase.set_if_alive(match remote_backend::approval_start(&entered).await {
+        Ok(()) => ApprovePhase::ConfirmCode { error: None },
+        Err(message) => ApprovePhase::Failed(message),
+      });
+    });
+  };
+  // The user tapped Continue: join the app's relay, as for a scanned code. The code is used once.
+  let join_this_device = move |_| {
+    let Some(taken) = page_code.try_update_value(Option::take).flatten() else {
+      return;
+    };
+    phase.set(ApprovePhase::JoiningThisDevice);
+    spawn_local(async move {
+      phase.set_if_alive(match remote_backend::approval_start(&taken).await {
         Ok(()) => ApprovePhase::ConfirmCode { error: None },
         Err(message) => ApprovePhase::Failed(message),
       });
@@ -319,6 +356,32 @@ fn ApproveLinkDialog() -> impl IntoView {
               <button type="button" class="btn" on:click=enter_code_instead>
                 {move || i18n.t("approve-link-enter-instead")}
               </button>
+              <AppOnThisDevice />
+            }
+            .into_any()
+          },
+          ApprovePhase::ThisDevice => {
+            view! {
+              <p>{move || i18n.t("approve-link-this-device-intro")}</p>
+              <p class="no-content-note">
+                <Icon name=IconName::Alert />
+                <span>{move || i18n.t("approve-link-this-device-warning")}</span>
+              </p>
+              <button type="button" class="btn btn-primary" on:click=join_this_device>
+                {move || i18n.t("approve-link-this-device-continue")}
+              </button>
+              <button type="button" class="btn" data-autofocus on:click=move |_| close()>
+                {move || i18n.t("cancel")}
+              </button>
+            }
+            .into_any()
+          },
+          ApprovePhase::JoiningThisDevice => {
+            view! {
+              <p class="auth-status" role="status">
+                <span class="spinner" aria-hidden="true"></span>
+                <span>{move || i18n.t("approve-link-this-device-joining")}</span>
+              </p>
             }
             .into_any()
           },
@@ -353,6 +416,7 @@ fn ApproveLinkDialog() -> impl IntoView {
             view! {
               <form on:submit=approve>
                 <p>{move || i18n.t("approve-link-type-code")}</p>
+                {is_this_device.then(|| view! { <p class="muted-text small">{move || i18n.t("approve-link-this-device-switch")}</p> })}
                 <label class="visually-hidden" for="approve-link-short">{move || i18n.t("approve-link-short")}</label>
                 <input
                   id="approve-link-short"
@@ -376,7 +440,23 @@ fn ApproveLinkDialog() -> impl IntoView {
             .into_any()
           },
           ApprovePhase::Sending => view! { <p role="status">{move || i18n.t("approve-link-sending")}</p> }.into_any(),
-          ApprovePhase::Done => view! { <p role="status">{move || i18n.t("approval-approved")}</p> }.into_any(),
+          ApprovePhase::Done => {
+            view! {
+              <p role="status">{move || i18n.t("approval-approved")}</p>
+              // Back to the app that asked (issue #2783). The link names Home only, no secret.
+              {is_this_device
+                .then(home_scheme_link)
+                .flatten()
+                .map(|href| {
+                  view! {
+                    <a class="btn btn-primary" data-autofocus href=href>
+                      {move || i18n.t("approve-link-back-to-app")}
+                    </a>
+                  }
+                })}
+            }
+            .into_any()
+          },
           ApprovePhase::Failed(message) => {
             // Say what went wrong and what to do (issue #645); the raw text only when unknown.
             let failure = ActionFailure::from_wire(&message);
@@ -386,9 +466,23 @@ fn ApproveLinkDialog() -> impl IntoView {
                 {move || if is_known { failure_message(i18n, &failure) } else { i18n.t("approve-link-failed") }}
               </p>
               {(!is_known).then(|| view! { <p class="small mono" translate="no">{message.clone()}</p> })}
-              <button type="button" class="btn" on:click=move |_| show_code()>
-                {move || i18n.t("approve-link-retry")}
-              </button>
+              {if is_this_device {
+                // The page's code is used up: a new try starts in the app, with a fresh one.
+                view! {
+                  <p class="muted-text small">{move || i18n.t("approve-link-this-device-again")}</p>
+                  <button type="button" class="btn" on:click=move |_| close()>
+                    {move || i18n.t("close")}
+                  </button>
+                }
+                .into_any()
+              } else {
+                view! {
+                  <button type="button" class="btn" on:click=move |_| show_code()>
+                    {move || i18n.t("approve-link-retry")}
+                  </button>
+                }
+                .into_any()
+              }}
             }
             .into_any()
           },
@@ -396,6 +490,21 @@ fn ApproveLinkDialog() -> impl IntoView {
       </div>
     </Modal>
   }
+}
+
+/// In the browser: the app on this device links through this browser (issue #2783). The button only
+/// opens the app; the app then opens the link page with its own code, so no code goes through the
+/// app's scheme, which another app could claim.
+#[component]
+fn AppOnThisDevice() -> impl IntoView {
+  let i18n = use_i18n();
+  let maybe_href = (!tauri::is_available()).then(home_scheme_link).flatten();
+  maybe_href.map(|href| {
+    view! {
+      <p class="muted-text small">{move || i18n.t("approve-link-app-here")}</p>
+      <a class="btn" href=href>{move || i18n.t("approve-link-open-app")}</a>
+    }
+  })
 }
 
 /// "4:05" for the time a code stays valid.

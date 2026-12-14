@@ -19,6 +19,8 @@
   padding: 8px 0;
   font-size: var(--text-md);
 }
+/* "Back to the app" and "Open the app" (#2783): buttons that are links, not links in a text. */
+.approval a.btn { text-decoration: none; }
 
 .link-body {
   display: flex;

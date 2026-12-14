@@ -6213,6 +6213,44 @@ Implemented as (`teamcraft-crypto::rendezvous`, `teamcraft-core` linking):
   `joined` answer names the relay's lifetime (`expires_in_secs`, absent from servers before 1.0.15);
   the device that shows a code counts it down and offers a fresh code when it ran out. A new phone
   whose wait ran out unasked starts a fresh one by itself and says so.
+- **The browser on the same phone (issue #2783).** Somebody signed in to the web client in the
+  phone's browser who then installs the app has no second device: the browser can't scan its own
+  screen. The new app's link screen therefore offers *Approve in the browser*. It opens
+  `https://<instance>/link#tclink2:<id>:<AK>` in the browser: the code it would show as a QR code
+  (`LinkOffer::page_url`), the same kind, version, relay and `AK`, with no new protocol. `AK` is
+  only in the fragment, which browsers never send to a server, never in a `Referer`; the server
+  serves `/link` as any page of the web client. The app opens it in the user's default browser, not
+  in a browser view inside the app, which doesn't share the browser's sign-in (Android: a plain
+  `https` view intent; iOS: `UIApplication.open`). `/link` is never claimed by the apps' links
+  (`/.well-known` files and the Android filter, app-links.md), so the app can't catch its own
+  address; another app can't verify a domain it doesn't control, and on current Android an
+  unverified https link goes to the default browser. The web client takes the fragment out of the
+  address before anything else runs (`history.replaceState`): that fixes the tab's back stack and a
+  reload, **not** the browser's global history, which may keep the visited address with its
+  fragment (and with Chrome Sync upload it). What bounds that copy is the code itself: it works
+  once (the relay closes after the link), for the relay's lifetime only, and only for a device
+  signed in as the same user. The web client keeps the code in memory only and reads it as a scanned code (`LinkOffer::from_page_fragment`: only a
+  new device's `tclink` code; a `tcjoin` code in a link is refused, since it would make the browser
+  the device that receives keys). **Nothing is approved by opening the page:** the link dialog says
+  that the app on this device asks (it can't name the app's device or platform: a scanned code
+  carries only the relay ID and `AK`, and only the prompt variant tells the server a name; the name
+  would be the app's own unverified claim anyway, so the short code is what identifies it), warns to go on only if the user just chose this in the app,
+  and joins the relay only on *Continue*. From there it is the scanned-code flow: the user reads the
+  short code in the app and types it in the browser, three wrong codes end the attempt, the relay's
+  lifetime (`rendezvous.ttl_secs`) and its one-time use are the QR code's (a page opened again from
+  a copy finds nobody waiting, `LinkPeerGone`). After the transfer the page offers *Back to the app*
+  (`teamcraft://open/<host>/home`, no secret). A browser that isn't signed in drops the code; the
+  user signs in there and starts again in the app. The way back into the app never carries a
+  secret: the browser's *Open the app* (in *Link a new device*) only opens the app, which then sends
+  its own code to the browser as above, because `teamcraft://` can be claimed by any app on Android
+  and iOS. On iOS the app holds background time while the browser is in front, renewed each time it goes
+  to the background during the link, since a suspended app would leave the browser waiting; a stay
+  longer than iOS grants ends in the usual timeout (`LinkTimedOut`) and a fresh try. Residual risk,
+  as for a QR code shown by somebody else: a page or message can lead the user to a link page with
+  an attacker's code. The dialog's warning and the short code, which only the attacker's device
+  shows, are what stop it; the attacker also has to be signed in as the same user for the relay to
+  join them (`someone_else_cannot_take_over_the_relay`). A computer needs none of this: the new
+  desktop app's code can be pasted into the browser's *Enter a code instead*.
 - **Failures are visible, never a silent wait (issue #645).** The relay belongs to whoever joins
   first. A device that scans a code after the new device left its relay (the code's lifetime ran
   out, the new device slept or went offline) would otherwise open an empty relay and wait for nobody.

@@ -553,17 +553,20 @@ private enum class LinkAsk { IDLE, ASKING, ASKED, FAILED }
 
 /**
  * New phone: no QR code, since nobody could scan it (issue #998). The user approves this phone from
- * a prompt on a signed-in device, or scans the code a computer shows under "Link a device"; either
- * way the other device then asks for the number shown here.
+ * a prompt on a signed-in device, from the browser on this phone (issue #2783: it opens the web
+ * client's link page with this phone's code), or scans the code a computer shows under "Link a
+ * device"; either way the other device then asks for the number shown here.
  */
 @Composable
 fun LinkThisDeviceScreen(
   state: AppState.LinkingThisDevice,
   onAskOtherDevices: suspend () -> Result<Unit>,
   onScanned: (String) -> Unit,
+  onApproveInBrowser: suspend () -> Boolean,
   onCancel: () -> Unit,
 ) {
   val scope = rememberCoroutineScope()
+  var hasBrowserFailed by remember(state.attempt) { mutableStateOf(false) }
   // Not saveable: asking hands the request's key to the server and must be a fresh choice each time.
   var ask by remember(state.attempt) { mutableStateOf(LinkAsk.IDLE) }
   var isScanning by rememberSaveable(state.attempt) { mutableStateOf(false) }
@@ -616,6 +619,10 @@ fun LinkThisDeviceScreen(
           if (ask == LinkAsk.FAILED) ErrorLine(R.string.link_ask_failed)
         }
       }
+      HorizontalDivider()
+      Text(stringResource(R.string.link_browser_hint), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+      OutlinedButton(onClick = { scope.launch { hasBrowserFailed = !onApproveInBrowser() } }) { Text(stringResource(R.string.link_browser)) }
+      if (hasBrowserFailed) ErrorLine(R.string.link_browser_failed)
       HorizontalDivider()
       Text(stringResource(R.string.link_scan_code_hint), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
       OutlinedButton(onClick = { isScanning = true }) { Text(stringResource(R.string.link_scan_code)) }

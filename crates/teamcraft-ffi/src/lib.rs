@@ -589,6 +589,16 @@ impl TeamCraft {
     self.call(|engine| Box::pin(engine.announce_device_link())).await
   }
 
+  /// New device: the web client's link page with this device's code in the fragment, for the
+  /// browser on this device (issue #2783). Open it in the browser only, never through another app:
+  /// the fragment holds the code's key. Call it after [`Self::start_device_link`], while
+  /// [`Self::wait_for_link_peer`] waits; the browser asks before it joins.
+  pub async fn device_link_page_url(&self, origin: String) -> Result<String, TeamCraftError> {
+    self
+      .call(move |engine| Box::pin(async move { engine.device_link_page_url(&origin) }))
+      .await
+  }
+
   /// New device: waits until the other device joined; returns the short code both show. The other
   /// calls go on meanwhile, [`Self::announce_device_link`] above all (issue #999).
   pub async fn wait_for_link_peer(&self) -> Result<String, TeamCraftError> {

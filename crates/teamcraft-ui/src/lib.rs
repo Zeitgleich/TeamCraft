@@ -55,6 +55,7 @@ pub mod components;
 pub mod composer_focus;
 pub mod copy_image;
 pub mod delivery;
+pub mod device_link_page;
 pub mod diff;
 pub mod download_speed;
 pub mod editor_doc;
