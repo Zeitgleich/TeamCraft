@@ -13,6 +13,12 @@ updates:
     directory: /
     schedule:
       interval: weekly
+      day: saturday
+      time: "02:00"
+      timezone: Europe/Berlin
+    # No rebase on every push to main: each one starts update jobs that take runners from the
+    # nightly and the release. A PR that conflicts is rebased with "@dependabot rebase".
+    rebase-strategy: disabled
     groups:
       actions:
         patterns: ["*"]
@@ -21,6 +27,12 @@ updates:
     directories: ["/", "/fuzz"]
     schedule:
       interval: weekly
+      day: saturday
+      time: "02:00"
+      timezone: Europe/Berlin
+    # No rebase on every push to main: each one starts update jobs that take runners from the
+    # nightly and the release. A PR that conflicts is rebased with "@dependabot rebase".
+    rebase-strategy: disabled
     open-pull-requests-limit: 10
     groups:
       cargo-minor:
@@ -69,6 +81,12 @@ updates:
       - /apps/android/docker
     schedule:
       interval: weekly
+      day: saturday
+      time: "02:00"
+      timezone: Europe/Berlin
+    # No rebase on every push to main: each one starts update jobs that take runners from the
+    # nightly and the release. A PR that conflicts is rebased with "@dependabot rebase".
+    rebase-strategy: disabled
     groups:
       images:
         patterns: ["*"]
@@ -77,6 +95,12 @@ updates:
     directory: /
     schedule:
       interval: weekly
+      day: saturday
+      time: "02:00"
+      timezone: Europe/Berlin
+    # No rebase on every push to main: each one starts update jobs that take runners from the
+    # nightly and the release. A PR that conflicts is rebased with "@dependabot rebase".
+    rebase-strategy: disabled
     groups:
       dev-stack:
         patterns: ["*"]
@@ -85,6 +109,12 @@ updates:
     directory: /apps/android
     schedule:
       interval: weekly
+      day: saturday
+      time: "02:00"
+      timezone: Europe/Berlin
+    # No rebase on every push to main: each one starts update jobs that take runners from the
+    # nightly and the release. A PR that conflicts is rebased with "@dependabot rebase".
+    rebase-strategy: disabled
     groups:
       android-minor:
         update-types: [minor, patch]

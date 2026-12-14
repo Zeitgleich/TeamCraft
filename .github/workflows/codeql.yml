@@ -3,14 +3,11 @@ name: CodeQL
 # Code scanning on main and once a week, not on every pull request: branches are checked locally
 # before merging, and pull request scans queued in front of the release builds on the runner budget.
 # Replaces GitHub's CodeQL default setup (same languages, extended query suite, remote threat model).
+# Nightly, not on every push to main: a scan per merge took runners from the CI, the nightly and the
+# release. Run it by hand (workflow_dispatch) when a change needs a scan before the next night.
 on:
-  push:
-    branches: [main]
-    paths-ignore:
-      - "docs/**"
-      - "**/*.md"
   schedule:
-    - cron: "41 4 * * 1"
+    - cron: "41 1 * * *"
   workflow_dispatch:
 
 # A newer push to main replaces a scan that is still waiting; a running one finishes.
