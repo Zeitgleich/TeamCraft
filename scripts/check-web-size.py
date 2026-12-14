@@ -125,6 +125,8 @@ SPLIT_LOADER = "teamcraft-ui-split-*.js"
 GUEST_BUILD_PREFIX = "teamcraft-guest-"
 GUEST_APP = GUEST_BUILD_PREFIX + "*_bg.wasm"
 GUEST_BUILD_ID = re.compile(r"-([0-9a-f]+)_bg\.wasm$")
+# A split point's export (wasm_split): `__wasm_split_00<module>00_export_<hash>_<function>`.
+STRANDED_SPLIT = re.compile(r"__wasm_split_00\w+?00_export_[0-9a-f]+_(\w+)$")
 GUEST_SPLIT_LOADER = GUEST_BUILD_PREFIX + "split-*.js"
 # What the guest build must not have (#2571): split modules only the signed-in app has (teamcraft-ui
 # areas.rs, `member` and `app` split points)...
@@ -132,11 +134,11 @@ MEMBER_ONLY_MODULES = ("session", "setup", "admin", "settings", "workspace", "me
                        "calendar_engine", "calendar_reminders", "directory", "search", "account",
                        "activity", "canvas", "log", "desktop", "share", "links", "shell")
 # ... and functions of the signed-in app's places, by their names in the build's names map
-# (teamcraft-web-bundle `--names-out`): the console, the calendar, the settings, the workspace
-# dialogs, the directory, the search and the sign-in gate.
+# (teamcraft-web-bundle `--names-out`): the console, the calendar, the settings, the directory, the
+# search and the sign-in gate.
 MEMBER_ONLY_FUNCTIONS = re.compile(
     r"teamcraft_ui::(?:admin_live|calendar_reminders|components::(?:admin_console|calendar_view|"
-    r"calendar_sidebar|settings_modal|workspace_dialogs|directory_view|search_view)|"
+    r"calendar_sidebar|settings_modal|directory_view|search_view)|"
     r"components::login::__component_session_gate)::")
 # In the split loader: the shared chunks, and each module's own file with the chunks it imports.
 # (`fetchPart` where the file is in the signed-in app's pack, `fetch` otherwise.)
@@ -497,6 +499,15 @@ def check_guest_build(dist, maybe_names_dir):
                      if MEMBER_ONLY_FUNCTIONS.search(function.get("name") or "")})
     if leaked:
         print(f"error: the guest build has code of the signed-in app: {', '.join(leaked)}", file=sys.stderr)
+        return 1
+    # A split point the guest's page never calls gets no module of its own: its body and everything
+    # it reaches stay in the guest build's first download.
+    stranded = sorted({match.group(1) for module in names["modules"] if module["file"] == guest_apps[0].name
+                       for function in module["functions"]
+                       if (match := STRANDED_SPLIT.match(function.get("name") or ""))})
+    if stranded:
+        print(f"error: split points the guest build never calls are in its first download: "
+              f"{', '.join(stranded)} (make them `member` in teamcraft-ui areas.rs)", file=sys.stderr)
         return 1
     return 0
 

@@ -225,14 +225,14 @@ areas! {
   member settings(_unit: ()) => settings: view! { <SettingsModal /> };
   /// The keyboard shortcuts, next to their settings (#695).
   member shortcuts(_unit: ()) => settings: view! { <ShortcutsModal /> };
-  both lightbox(conversation: ConversationId, start: MediaKey) => lightbox: view! { <Lightbox conversation=conversation start=start /> };
+  member lightbox(conversation: ConversationId, start: MediaKey) => lightbox: view! { <Lightbox conversation=conversation start=start /> };
   /// The app's own video player in a message row, once play is pressed (#638): a first visit
   /// doesn't need it (#695). The lightbox's chunk uses it as well.
   both inline_video_player(src: String, is_streamed: bool, video: NodeRef<html::Video>, label: String, on_unplayable: Callback<()>) => video: view! {
     <VideoPlayer src=src is_streamed=is_streamed video=video label=label class="media-video-player" is_autoplay=true on_unplayable=on_unplayable />
   };
   /// The preview of Markdown, HTML, PDF and text files (#557), with the text and log viewer (#821).
-  both file_preview(conversation: ConversationId, key: MediaKey) => preview: view! { <FilePreview conversation=conversation key=key /> };
+  member file_preview(conversation: ConversationId, key: MediaKey) => preview: view! { <FilePreview conversation=conversation key=key /> };
   /// Creating and configuring spaces and channels, and inviting people.
   member new_space(_unit: ()) => workspace: view! { <NewSpaceDialog /> };
   member new_channel(space: SpaceId) => workspace: view! { <NewChannelDialog space=space /> };
@@ -255,9 +255,9 @@ areas! {
   /// The bar of a call going on in a conversation, once there is one: it leads to the call screens.
   both huddle_bar(conversation: ConversationId) => calls: view! { <HuddleBarContent conversation=conversation /> };
   /// The bar of a minimized call above the app (#1141).
-  both call_bar(_unit: ()) => calls: view! { <CallBar /> };
+  member call_bar(_unit: ()) => calls: view! { <CallBar /> };
   /// A finished call recording waiting to be posted or deleted (e2ee.md §8.3); it outlives the call.
-  both call_recording_take(_unit: ()) => calls: view! { <CallRecordingTakeCard /> };
+  member call_recording_take(_unit: ()) => calls: view! { <CallRecordingTakeCard /> };
   member meetings(_unit: ()) => meetings: view! { <MeetingsView /> };
   /// The calendar (docs/calendar.md §10): its views and editor, and its calendar list in the
   /// sidebar's place. Neither a guest's page nor a first visit loads it.
@@ -293,7 +293,7 @@ areas! {
   /// The bar of selection mode (issue #2070), loaded when the user starts selecting.
   member selection_bar(conversation: ConversationId) => dialogs: view! { <SelectionBar conversation=conversation /> };
   member forward_selection(from: ConversationId) => dialogs: view! { <ForwardSelectionDialog from=from /> };
-  both edit_history(conversation: ConversationId, message: MessageId) => dialogs: view! { <EditHistoryDialog conversation=conversation message=message /> };
+  member edit_history(conversation: ConversationId, message: MessageId) => dialogs: view! { <EditHistoryDialog conversation=conversation message=message /> };
   member bookmarks(conversation: ConversationId) => dialogs: view! { <BookmarksDialog conversation=conversation /> };
   /// Turning and cropping a picture before it is sent, once its edit button is pressed (#1699).
   member picture_editor(
@@ -308,15 +308,15 @@ areas! {
   member new_poll(conversation: ConversationId) => dialogs: view! { <PollDialog conversation=conversation /> };
   member quiet_hours(conversation: ConversationId) => dialogs: view! { <QuietHoursDialog conversation=conversation /> };
   member share_file(conversation: ConversationId, message: MessageId, file: AttachmentId) => dialogs: view! { <ShareLinkDialog conversation=conversation message=message file=file /> };
-  both verify_key(conversation: ConversationId) => dialogs: view! { <VerifyKeyDialog conversation=conversation /> };
-  both verify_contact(user: UserId) => dialogs: view! { <VerifyContactDialog user=user /> };
+  member verify_key(conversation: ConversationId) => dialogs: view! { <VerifyKeyDialog conversation=conversation /> };
+  member verify_contact(user: UserId) => dialogs: view! { <VerifyContactDialog user=user /> };
   /// More dialogs a first visit doesn't open: a person's profile, a new direct message, linking or
   /// approving a device, why calls are unavailable.
-  both user_profile(user: UserId) => dialogs: view! { <UserProfileDialog user=user /> };
+  member user_profile(user: UserId) => dialogs: view! { <UserProfileDialog user=user /> };
   member new_message(_unit: ()) => dialogs: view! { <NewMessageDialog /> };
   member link_device(_unit: ()) => dialogs: view! { <LinkDeviceDialog /> };
   /// "Report a problem" (docs/bug-reports.md).
-  both report_problem(_unit: ()) => dialogs: view! { <ReportProblemDialog /> };
+  member report_problem(_unit: ()) => dialogs: view! { <ReportProblemDialog /> };
   /// The accounts on this computer (desktop, #214).
   member accounts(_unit: ()) => dialogs: view! { <AccountsDialog /> };
   member device_approval(_unit: ()) => dialogs: view! { <DeviceApprovalDialog /> };
@@ -333,16 +333,16 @@ areas! {
     <FormatToolbarPanel active=active on_action=on_action />
   };
   /// The desktop app's update banner; the browser has no updates to show and never loads it.
-  both update_notice(_unit: ()) => dialogs: view! { <UpdateNoticeBanner /> };
+  member update_notice(_unit: ()) => dialogs: view! { <UpdateNoticeBanner /> };
   /// The desktop app's downloads button and list; the browser has its own and never loads them.
-  both downloads(_unit: ()) => dialogs: view! { <DownloadsButton /> };
+  member downloads(_unit: ()) => dialogs: view! { <DownloadsButton /> };
   /// The emoji picker and the date pills' menu, the first time they open.
   both emoji_picker(anchor: web_sys::Element, on_pick: Callback<String>, on_close: Callback<()>, returns_focus: bool, maybe_on_sticker: Option<Callback<teamcraft_proto::StickerRef>>) => dialogs: view! {
     <EmojiPickerPanel anchor=anchor on_pick=on_pick on_close=on_close returns_focus=returns_focus maybe_on_sticker=maybe_on_sticker />
   };
   both date_jump(conversation: ConversationId, menu: DateJumpMenu) => dialogs: view! { <DateJumpPanel conversation=conversation menu=menu /> };
   /// What a browser tab shows while another tab of the account runs the app (#744).
-  both tab_elsewhere(tab: Signal<TabState>) => dialogs: view! { <TabElsewhere tab=tab /> };
+  member tab_elsewhere(tab: Signal<TabState>) => dialogs: view! { <TabElsewhere tab=tab /> };
   /// The bar of a voice message while it is explained, recorded and sent (#1699). The recording
   /// runs in the app (`VoiceRecorder`), so a held button records while the bar loads.
   both voice_bar(key: ComposerKey, max_seconds: u32, on_send: Callback<()>) => voice_note: view! {
@@ -350,7 +350,7 @@ areas! {
   };
   /// The notice before guests lose their access (#212), once a guest's access runs out soon: few
   /// pages ever show it (#1699).
-  both guest_notice(_unit: ()) => notices: view! { <GuestNotice /> };
+  member guest_notice(_unit: ()) => notices: view! { <GuestNotice /> };
   /// The account menu behind the user's picture and the custom status it opens.
   member status_menu(_unit: ()) => account: view! { <StatusMenu /> };
   member custom_status(_unit: ()) => account: view! { <CustomStatusDialog /> };
@@ -373,8 +373,8 @@ areas! {
   /// The Files place's sidebar: its filters and scopes (#1510).
   member files_sidebar(_unit: ()) => places: view! { <FilesSidebar /> };
   member call_history(_unit: ()) => places: view! { <CallsView /> };
-  both pins(conversation: ConversationId) => places: view! { <PinsPanel conversation=conversation /> };
-  both members(conversation: ConversationId) => places: view! { <MembersPanel conversation=conversation /> };
+  member pins(conversation: ConversationId) => places: view! { <PinsPanel conversation=conversation /> };
+  member members(conversation: ConversationId) => places: view! { <MembersPanel conversation=conversation /> };
   /// Activity (#752): its list in the sidebar's place and its main column.
   member activity_list(_unit: ()) => activity: view! { <ActivitySidebar /> };
   member activity_home(_unit: ()) => activity: view! { <ActivityHome /> };
@@ -418,7 +418,7 @@ split! { both calls,
   }
 }
 
-split! { both calls,
+split! { member calls,
   /// A media report for the screen shares' meter (`share_quality`, #1733): the report's readers and
   /// the meter only run while a screen is shared in a call, so they are in the call screens' module,
   /// not in the signed-in app.
@@ -445,7 +445,7 @@ split! { member calendar_reminders,
   }
 }
 
-split! { both sounds,
+split! { member sounds,
   /// The app's own message sounds (#800), synthesized by teamcraft-media in the page: a first visit
   /// doesn't need them, so they load with the first sound (the page keeps each one once made).
   #[cfg(target_arch = "wasm32")]
@@ -825,7 +825,7 @@ split! { both tabs,
   }
 }
 
-split! { both tabs,
+split! { member tabs,
   /// What the page of the core's worker asks of it for its calls and streams (#2397): only a page
   /// whose core runs in the worker asks, so this is in `tabs`, which such a page loads anyway.
   #[cfg(target_arch = "wasm32")]

@@ -370,6 +370,16 @@ class BudgetTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("code of the signed-in app: teamcraft_ui::components::admin_console::", err)
 
+    def test_a_split_point_the_guest_build_never_calls_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = guest_build_dist(tmp, {"guest": [], "calls": [], "engine": []})
+            names = pathlib.Path(tmp) / "names"
+            write_names(names, ["__wasm_split_00lightbox00_export_b4e5fc50a1471e79b8aaf500f1a55dcd_lightbox"])
+            code, _, err = run(str(dist), "--budget-bytes", "100000", "--guest-budget-bytes", "100000",
+                               "--names-dir", str(names))
+        self.assertEqual(code, 1)
+        self.assertIn("never calls are in its first download: lightbox", err)
+
     def test_a_missing_file_is_an_error_not_a_pass(self):
         with tempfile.TemporaryDirectory() as tmp:
             (pathlib.Path(tmp) / APP).write_bytes(b"\0" * 10)
