@@ -90,15 +90,10 @@ jobs:
           sys.exit(1)')
           echo "id=$id" >> "$GITHUB_OUTPUT"
       - name: Build and test (simulator, unsigned)
+        # Boots the simulator and waits for it, and retries once a run whose test host died before
+        # the test runner connected (#2699); see the script.
         working-directory: apps/ios
-        run: >
-          set -o pipefail &&
-          xcodebuild test -project TeamCraft.xcodeproj -scheme TeamCraft
-          -destination "id=${{ steps.simulator.outputs.id }},arch=arm64"
-          -skip-testing:TeamCraftUITests
-          -derivedDataPath build/DerivedData -resultBundlePath build/TeamCraft.xcresult
-          CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY=""
-          | tail -n 200
+        run: scripts/ci-test.sh "${{ steps.simulator.outputs.id }}"
       # The accessibility audit (#2287) in its own step: a UI test needs a booted simulator with its
       # runtime, which the runner's newest "iPhone" didn't have on the first run. Informational until
       # it has run green on a Mac and on the runner once; then remove `continue-on-error`.
@@ -126,9 +121,24 @@ jobs:
           CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY=""
           SWIFT_VERSION=6.0 SWIFT_STRICT_CONCURRENCY=complete
           | grep -E "error:|BUILD (SUCCEEDED|FAILED)" | sort -u | head -n 150
+      - name: Collect simulator diagnostics on failure
+        # Crash and hang reports of the test host and the simulator's own logs, so a failure before
+        # the tests (#2699) shows why.
+        if: failure()
+        continue-on-error: true
+        run: |
+          out=apps/ios/build/diagnostics
+          mkdir -p "$out"
+          cp -R ~/Library/Logs/DiagnosticReports "$out/" 2>/dev/null || true
+          cp -R "$HOME/Library/Logs/CoreSimulator/${{ steps.simulator.outputs.id }}" "$out/CoreSimulator" 2>/dev/null || true
+          xcrun simctl list devices > "$out/devices.txt" 2>&1 || true
       - name: Upload the result bundle on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ios-xcresult
-          path: apps/ios/build/TeamCraft.xcresult
+          path: |
+            apps/ios/build/*.xcresult
+            apps/ios/build/ci-test*.log
+            apps/ios/build/diagnostics
+          if-no-files-found: ignore
