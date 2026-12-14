@@ -92,6 +92,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.State
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -116,6 +117,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import de.zeitgleich.teamcraft.ui.theme.FavoritesSort
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -143,10 +146,10 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import de.zeitgleich.teamcraft.ui.ChatSwipePrefs
 import de.zeitgleich.teamcraft.ui.HomeSpace
 import de.zeitgleich.teamcraft.ui.SelectedSpace
 import de.zeitgleich.teamcraft.ui.SwipeEndAction
+import de.zeitgleich.teamcraft.ui.ChatSwipePrefs
 import de.zeitgleich.teamcraft.ui.hasNewElsewhere
 import de.zeitgleich.teamcraft.ui.homeSpaces
 import de.zeitgleich.teamcraft.ui.selectedSpace
@@ -216,7 +219,7 @@ import uniffi.teamcraft_ffi.ConversationKind
 import uniffi.teamcraft_ffi.Presence
 import uniffi.teamcraft_ffi.RowBadge
 import uniffi.teamcraft_ffi.RowBadgeTone
-import uniffi.teamcraft_ffi.rowBadge
+import de.zeitgleich.teamcraft.ui.conversationRowBadge
 import androidx.compose.material3.FloatingToolbarDefaults
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.navigationBars
@@ -322,12 +325,12 @@ fun ChatListScreen(
   // The favorites as the Favorites section shows them, so a move goes one place in what the user sees (#2057).
   val shownFavoriteSort by remember { AppearancePrefs.prefs(context).favoritesSortChoice }.collectAsState()
   val shownFavoriteOrder by remember { FavoriteOrder.of(context).order }.collectAsState()
-  val shownFavorites = sortFavorites(
-    loaded.orEmpty().filter { it.isFavorite && !it.isArchived },
-    shownFavoriteSort,
-    previews.mapValues { it.value.preview.sentAt },
-    shownFavoriteOrder,
-  ).map { it.id }
+  // Kept between recompositions: the list's own state, not each typing or sync change, rebuilds
+  // what depends on every conversation (#2627).
+  val lastActivity = remember(previews) { lastActivityOf(previews) }
+  val shownFavorites = remember(loaded, shownFavoriteSort, lastActivity, shownFavoriteOrder) {
+    sortFavorites(loaded.orEmpty().filter { it.isFavorite && !it.isArchived }, shownFavoriteSort, lastActivity, shownFavoriteOrder).map { it.id }
+  }
   // How each space's channels are sorted (#2720): a channel's menu sorts and moves in its space.
   val channelOrdersText by remember { ChannelOrders.of(context).text }.collectAsState()
   val channelSortScope = { conversation: ConversationItem ->
@@ -335,7 +338,7 @@ fun ChatListScreen(
     if (isList || conversation.isDirect || maybeSpaceId == null) {
       null
     } else {
-      val activity = previews.mapValues { it.value.preview.sentAt }
+      val activity = lastActivity
       val all = loaded.orEmpty()
       val listed = all.filter { !it.isDirect && !it.isArchived && !it.isFavorite && it.maybeSpaceId == maybeSpaceId }
         .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
@@ -349,14 +352,20 @@ fun ChatListScreen(
   }
   // The most recent conversations, as the app icon's menu offers them (#2061): names only.
   val notesTitle = stringResource(R.string.notes_title)
-  val launcherRecent = remember(loaded, previews, notesTitle) {
-    loaded?.let { items ->
-      recentActivitySection(items, previews.mapValues { it.value.preview.sentAt }, isShowingAll = false)
+  // Worked out after the frame and off the main thread: the menu is not on screen (#2627).
+  val publishedRecent = remember { arrayOfNulls<List<ShareShortcuts.Target>>(1) }
+  LaunchedEffect(loaded, lastActivity, notesTitle) {
+    val items = loaded ?: return@LaunchedEffect
+    val launcherRecent = withContext(Dispatchers.Default) {
+      recentActivitySection(items, lastActivity, isShowingAll = false)
         .conversations.take(ShareShortcuts.MAX_LAUNCHER)
         .map { ShareShortcuts.Target(it.id, it.listName(notesTitle)) }
-    }.orEmpty()
+    }
+    // Published again only when it changed, not with every read of the list.
+    if (launcherRecent.isEmpty() || launcherRecent == publishedRecent[0]) return@LaunchedEffect
+    publishedRecent[0] = launcherRecent
+    ShareShortcuts.publish(context, launcherRecent)
   }
-  LaunchedEffect(launcherRecent) { if (launcherRecent.isNotEmpty()) ShareShortcuts.publish(context, launcherRecent) }
   // The read the attention banner made already: its counts feed the Scheduled card too (#1466).
   val maybeScheduled = rememberScheduledOverview(viewModel)
   // The list is usable once its rows and their last lines are there (start-up measurements, Play vitals).
@@ -364,7 +373,8 @@ fun ChatListScreen(
   val maybeBrand by viewModel.loginBrand.collectAsState()
   val isDark = isSystemInDarkTheme()
   val maybeLogo = remember(maybeBrand, isDark) { viewModel.brandLogo(isDark)?.asImageBitmap() }
-  val selected = loaded.orEmpty().filter { it.id in selection }
+  val selected = remember(loaded, selection) { if (selection.isEmpty()) emptyList() else loaded.orEmpty().filter { it.id in selection } }
+  val swipeEndAction by remember { ChatSwipePrefs.of(context).endAction }.collectAsState()
   // A decision on a request to join that didn't go through, among others.
   val snackbars = rememberFailureSnackbars(viewModel)
   val suspectDeletionsText = stringResource(R.string.deletions_suspect)
@@ -437,11 +447,13 @@ fun ChatListScreen(
           maybeChannelRows = if (isList) {
             null
           } else {
-            { channelRows(loaded.orEmpty(), spaceId, previews.mapValues { it.value.preview.sentAt }) }
+            { channelRows(loaded.orEmpty(), spaceId, lastActivity) }
           },
         )
       },
       onBrowseSpace = { spaceId -> onNavigate("browse?space=$spaceId") },
+      swipeEndAction = swipeEndAction,
+      lastActivity = lastActivity,
     ),
     maybeSelectionBar = if (selected.isEmpty()) {
       null
@@ -472,7 +484,7 @@ fun ChatListScreen(
       ScheduledAttentionCard(maybeScheduled) { onNavigate("scheduled") }
     },
     isGuest = isGuest,
-    quickAccess = quickAccess(conversations.orEmpty(), maybeScheduled),
+    quickAccess = remember(conversations, maybeScheduled) { quickAccess(conversations.orEmpty(), maybeScheduled) },
     joinRequestCount = joinRequests.size,
     joinRequests = { JoinRequestSection(joinRequests, viewModel.joinRequests) },
     guestNoticeCount = expiringGuests.size,
@@ -848,9 +860,14 @@ internal class ListState(
   val spaceMenu: @Composable (String, String, Boolean, () -> Unit) -> Unit = { _, _, _, _ -> },
   /** Browses the channels of a space, that space first (#1526). */
   val onBrowseSpace: (String) -> Unit = {},
-) {
-  val lastActivity: Map<String, Long> get() = previews.mapValues { it.value.preview.sentAt }
-}
+  /** What swiping a row to the left does (#2007): read once for the list, not by every row. */
+  val swipeEndAction: SwipeEndAction = SwipeEndAction.Favorite,
+  /** When each conversation was last active: kept by the screen per [previews], so the sections built from it are too (#2627). */
+  val lastActivity: Map<String, Long> = lastActivityOf(previews),
+)
+
+/** When each conversation was last active, from its newest message. */
+internal fun lastActivityOf(previews: Map<String, ChatListEntry>): Map<String, Long> = previews.mapValues { it.value.preview.sentAt }
 
 /**
  * Home of the spaces layout (#1488): the quick-access cards, the DMs with something new, the
@@ -882,26 +899,29 @@ private fun HomeTab(
   val favoritesSort by remember { AppearancePrefs.prefs(context).favoritesSortChoice }.collectAsState()
   val favoriteOrder by remember { FavoriteOrder.of(context).order }.collectAsState()
   val channelOrders by remember { ChannelOrders.of(context).text }.collectAsState()
-  val sections = maybeSpace
-    ?.let {
-      spaceHomeSections(
+  val maybeSpaceId = maybeSpace?.id
+  val sections = remember(conversations, maybeSpaceId, list.lastActivity, canBrowse, favoritesSort, favoriteOrder, channelOrders) {
+    maybeSpaceId
+      ?.let {
+        spaceHomeSections(
+          conversations,
+          it,
+          list.lastActivity,
+          listsArchived = !canBrowse,
+          favoritesSort = favoritesSort,
+          favoriteOrder = favoriteOrder,
+          channelOrders = channelOrders,
+        )
+      }
+      ?: homeSections(
         conversations,
-        it.id,
         list.lastActivity,
         listsArchived = !canBrowse,
         favoritesSort = favoritesSort,
         favoriteOrder = favoriteOrder,
         channelOrders = channelOrders,
       )
-    }
-    ?: homeSections(
-      conversations,
-      list.lastActivity,
-      listsArchived = !canBrowse,
-      favoritesSort = favoritesSort,
-      favoriteOrder = favoriteOrder,
-      channelOrders = channelOrders,
-    )
+  }
   val collapsing = remember { CollapsedSections.of(context) }
   val collapsed by collapsing.collapsed.collectAsState()
   // Where something happened last, across every space (#1906): the newest few, all on request.
@@ -967,7 +987,7 @@ private fun DirectTab(conversations: List<ConversationItem>, list: ListState, li
     }
     return
   }
-  val sections = directSections(conversations, list.lastActivity, query.text, query.chip)
+  val sections = remember(conversations, list.lastActivity, query.text, query.chip) { directSections(conversations, list.lastActivity, query.text, query.chip) }
   LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = listPadding()) {
     searchMessagesRow(query, onNavigate)
     if (sections.isEmpty()) item(key = "no-match") { EmptyHint(stringResource(R.string.dm_filter_empty)) }
@@ -990,7 +1010,7 @@ private fun ListTab(
   canBrowse: Boolean,
   query: HomeQuery,
 ) {
-  val sections = listSections(conversations, list.lastActivity, query.text, query.chip)
+  val sections = remember(conversations, list.lastActivity, query.text, query.chip) { listSections(conversations, list.lastActivity, query.text, query.chip) }
   val isFiltering = query.isFiltering
   LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = listPadding()) {
     searchMessagesRow(query, onNavigate)
@@ -1022,7 +1042,7 @@ private fun ListBySpaceTab(
   query: HomeQuery,
 ) {
   val isFiltering = query.isFiltering
-  val grouped = listSections(conversations, list.lastActivity, query.text, query.chip, bySpace = true)
+  val grouped = remember(conversations, list.lastActivity, query.text, query.chip) { listSections(conversations, list.lastActivity, query.text, query.chip, bySpace = true) }
   // While filtering, only matches count: no empty spaces, nothing collapsed away.
   val sections = if (isFiltering) grouped else withEmptySpaces(grouped, spaces)
   val context = LocalContext.current
@@ -1127,6 +1147,7 @@ private fun LazyListScope.conversationRows(
         onClick = { list.onOpen(conversation.id) },
         onLongPress = { list.onLongPress(conversation.id) },
         menu = { isOpen, onDismiss -> list.conversationMenu(conversation, isOpen, onDismiss) },
+        endAction = list.swipeEndAction,
       )
     }
   }
@@ -1183,6 +1204,7 @@ private fun LazyListScope.collapsibleRows(
         onClick = { list.onOpen(conversation.id) },
         onLongPress = { list.onLongPress(conversation.id) },
         menu = { isOpen, onDismiss -> list.conversationMenu(conversation, isOpen, onDismiss) },
+        endAction = list.swipeEndAction,
         maybeReorder = if (section.title is SectionTitle.Favorites && !isCollapsed) {
           rememberFavoriteReorder(conversation.id, section.conversations.map { it.id })
         } else if (maybeCustomSpaceId != null && !isCollapsed) {
@@ -1493,6 +1515,7 @@ private fun SwipeableConversationRow(
   onClick: () -> Unit,
   onLongPress: () -> Unit,
   menu: @Composable (Boolean, () -> Unit) -> Unit,
+  endAction: SwipeEndAction,
   maybeReorder: FavoriteReorder? = null,
   modifier: Modifier = Modifier,
 ) {
@@ -1500,18 +1523,14 @@ private fun SwipeableConversationRow(
   val scope = rememberCoroutineScope()
   // While rows are being selected, a long-press keeps toggling; otherwise it opens the menu.
   var isMenuOpen by remember { mutableStateOf(false) }
+  // The menu (and the dialogs it opens) is composed from its first opening on, not with every row
+  // on screen: most rows never open it, and it costs the list's first frame (#2627).
+  var hasMenu by remember { mutableStateOf(false) }
   val state = rememberSwipeToDismissBoxState()
-  val context = LocalContext.current
-  val endAction by remember { ChatSwipePrefs.of(context).endAction }.collectAsState()
   // A dragged row is placed by the drag, not by the list's own move animation.
   val isDragging = maybeReorder?.state?.isDragging == true
-  // Lifted a little while dragged; with motion reduced it just snaps.
-  val isReduced = rememberMotionReduced()
-  val lift by animateFloatAsState(
-    targetValue = if (isDragging) LIFT_SCALE else 1f,
-    animationSpec = if (isReduced) snap() else spring(stiffness = Spring.StiffnessMedium),
-    label = "favorite-lift",
-  )
+  // Lifted a little while dragged; only rows that can be dragged animate it.
+  val maybeLift = if (maybeReorder == null) null else rememberLift(isDragging)
   SwipeToDismissBox(
     state = state,
     modifier = (if (isDragging) Modifier else modifier)
@@ -1524,6 +1543,7 @@ private fun SwipeableConversationRow(
             .zIndex(if (isDragging) 1f else 0f)
             .graphicsLayer {
               translationY = maybeReorder.state.offset
+              val lift = maybeLift?.value ?: 1f
               scaleX = lift
               scaleY = lift
               shadowElevation = (lift - 1f) / (LIFT_SCALE - 1f) * LIFT_SHADOW_PX
@@ -1559,12 +1579,30 @@ private fun SwipeableConversationRow(
         callCount,
         typing,
         onClick,
-        onLongPress = { if (isSelecting) onLongPress() else isMenuOpen = true },
+        onLongPress = {
+          if (isSelecting) {
+            onLongPress()
+          } else {
+            hasMenu = true
+            isMenuOpen = true
+          }
+        },
         maybeReorder = maybeReorder.takeIf { !isSelecting },
       )
-      menu(isMenuOpen) { isMenuOpen = false }
+      if (hasMenu) menu(isMenuOpen) { isMenuOpen = false }
     }
   }
+}
+
+/** A dragged row's scale: lifted a little while dragged; with motion reduced it just snaps. */
+@Composable
+private fun rememberLift(isDragging: Boolean): State<Float> {
+  val isReduced = LocalMotion.current.isReduced
+  return animateFloatAsState(
+    targetValue = if (isDragging) LIFT_SCALE else 1f,
+    animationSpec = if (isReduced) snap() else spring(stiffness = Spring.StiffnessMedium),
+    label = "favorite-lift",
+  )
 }
 
 private const val LIFT_SCALE = 1.02f
@@ -1785,7 +1823,7 @@ private fun TitleLine(conversation: ConversationItem, maybeEntry: ChatListEntry?
       )
     }
     if (callCount > 0) RunningCallMark(callCount)
-    rowBadge(conversation.unreadCount, conversation.mentionCount, conversation.isMuted)?.let { badge ->
+    conversationRowBadge(conversation.unreadCount, conversation.mentionCount, conversation.isMuted)?.let { badge ->
       RowCount(badge, conversation.isMuted)
     }
     maybeEntry?.let { entry ->

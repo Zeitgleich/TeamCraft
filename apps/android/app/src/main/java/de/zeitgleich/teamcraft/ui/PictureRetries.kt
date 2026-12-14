@@ -5,10 +5,20 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import uniffi.teamcraft_ffi.PictureRetryRounds
 import uniffi.teamcraft_ffi.TeamCraftException
+
+/**
+ * When a shown picture asks for its file: `true` for each moment the device is online (now, back
+ * online, every retry [rounds] while online), `false` while offline. A screen collects it with
+ * `collectLatest`, so going offline cancels a fetch under way, as a restarted effect would.
+ */
+fun pictureFetchRounds(isOnline: StateFlow<Boolean>, rounds: StateFlow<Int>): Flow<Boolean> =
+  combine(isOnline, rounds) { online, _ -> online }
 
 /** The core's retry arithmetic (`PictureRetryRounds`), as [PictureRetries] uses it; a fake in tests. */
 interface RetryRounds {

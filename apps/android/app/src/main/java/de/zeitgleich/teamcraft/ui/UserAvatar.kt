@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
@@ -19,6 +18,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import de.zeitgleich.teamcraft.TeamCraftApplication
+import kotlinx.coroutines.flow.collectLatest
 
 /**
  * A person's round profile picture (issue #846), with [placeholder] (their initials) while it loads
@@ -31,14 +31,17 @@ fun UserAvatar(maybeUserId: String?, modifier: Modifier = Modifier, placeholder:
   val graph = TeamCraftApplication.graph(LocalContext.current)
   val avatars = graph.avatars
   val userId = maybeUserId?.takeIf { it.isNotEmpty() }
-  val changes by avatars.changes.collectAsState()
-  val isOnline by graph.network.isOnline.collectAsState()
-  val retryRound by graph.pictureRetries.round.collectAsState()
-  val maybePicture by produceState<ImageBitmap?>(userId?.let(avatars::maybeDecoded)?.asImageBitmap(), userId, changes) {
-    value = userId?.let { avatars.loadBitmap(it) }?.asImageBitmap()
+  // Two coroutines per avatar, and the cache's changes read in them rather than in composition:
+  // a list's first frame composes many avatars at once (#2627).
+  val maybePicture by produceState<ImageBitmap?>(userId?.let(avatars::maybeDecoded)?.asImageBitmap(), userId) {
+    if (userId == null) return@produceState
+    avatars.changes.collectLatest { value = avatars.loadBitmap(userId)?.asImageBitmap() }
   }
-  LaunchedEffect(userId, isOnline, retryRound) {
-    if (userId != null && isOnline) avatars.refresh(userId)
+  LaunchedEffect(userId) {
+    if (userId == null) return@LaunchedEffect
+    pictureFetchRounds(graph.network.isOnline, graph.pictureRetries.round).collectLatest { isOnline ->
+      if (isOnline) avatars.refresh(userId)
+    }
   }
   val picture = maybePicture
   if (picture == null) {

@@ -1,6 +1,7 @@
 package de.zeitgleich.teamcraft.ui
 
 import de.zeitgleich.teamcraft.ui.theme.FavoritesSort
+import java.util.concurrent.ConcurrentHashMap
 import uniffi.teamcraft_ffi.AppChannelRow
 import uniffi.teamcraft_ffi.AttentionTotals
 import uniffi.teamcraft_ffi.ConversationItem
@@ -8,6 +9,8 @@ import uniffi.teamcraft_ffi.ConversationKind
 import uniffi.teamcraft_ffi.RecentActivityCandidate
 import uniffi.teamcraft_ffi.recentActivity
 import uniffi.teamcraft_ffi.recentActivityHomeRows
+import uniffi.teamcraft_ffi.RowBadge
+import uniffi.teamcraft_ffi.rowBadge
 import uniffi.teamcraft_ffi.sortSpaceChannels
 
 /** A sidebar section, as the desktop shows them. */
@@ -228,6 +231,28 @@ fun spaceHomeSections(
   val tail = sections.filter { it.title == SectionTitle.Channels || it.title == SectionTitle.Archived }
   return head + Section(SectionTitle.SpaceChannels(spaceId), channels) + tail
 }
+
+/**
+ * The row's unread badge by the core's rule (`row_badge`), asked once per combination of counts
+ * and muting: the rows' first frame calls it for every row (#2627), and most rows share one
+ * (nothing new). The rule doesn't change while the process runs.
+ */
+fun conversationRowBadge(unreadCount: UInt, mentionCount: UInt, isMuted: Boolean): RowBadge? {
+  val key = RowBadgeKey(unreadCount, mentionCount, isMuted)
+  rowBadges[key]?.let { return it.maybeBadge }
+  return rowBadge(unreadCount, mentionCount, isMuted).also { badge ->
+    if (rowBadges.size < MAX_ROW_BADGES) rowBadges[key] = CachedRowBadge(badge)
+  }
+}
+
+private data class RowBadgeKey(val unreadCount: UInt, val mentionCount: UInt, val isMuted: Boolean)
+
+/** A cached answer, `null` included (no badge). */
+private class CachedRowBadge(val maybeBadge: RowBadge?)
+
+/** Bounded: counts are many, the ones on screen at a time few. */
+private const val MAX_ROW_BADGES = 512
+private val rowBadges = ConcurrentHashMap<RowBadgeKey, CachedRowBadge>()
 
 /** How many conversations Home's "Recent activity" shows before "Show all" (#1906): the core's number. */
 val recentActivityHomeRows: Int by lazy { recentActivityHomeRows().toInt() }
