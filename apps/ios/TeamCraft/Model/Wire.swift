@@ -874,6 +874,11 @@ struct MessagePage: Equatable, Sendable {
   var hasOlder: Bool
   /// History this device never read between these messages, oldest first (#1156).
   var gaps: [HistoryGap] = []
+  /// Newer messages exist (issue #2618): a window away from the newest messages, which pages
+  /// forward and offers the jump to the newest; new messages don't show in it meanwhile.
+  var hasNewer = false
+  /// How many messages the whole feed has: a window counts those that arrive meanwhile.
+  var total = 0
 }
 
 /// `MessageTail` of the core: a page of the feed with the authors this device knows, so it shows
@@ -881,6 +886,8 @@ struct MessagePage: Equatable, Sendable {
 struct MessageTail: Decodable, Sendable {
   let messages: [Message]
   let hasOlder: Bool
+  let hasNewer: Bool?
+  let total: Int?
   let gaps: [HistoryGap]?
   let maybeMe: MessageAuthor?
   let authors: [MessageAuthor]?
@@ -888,7 +895,9 @@ struct MessageTail: Decodable, Sendable {
   /// The page with every author named.
   var page: MessagePage {
     let byId = authorsById((authors ?? []) + (maybeMe.map { [$0] } ?? []))
-    return MessagePage(messages: messages.map { $0.named(byId) }, hasOlder: hasOlder, gaps: gaps ?? [])
+    return MessagePage(
+      messages: messages.map { $0.named(byId) }, hasOlder: hasOlder, gaps: gaps ?? [], hasNewer: hasNewer ?? false,
+      total: total ?? 0)
   }
 }
 

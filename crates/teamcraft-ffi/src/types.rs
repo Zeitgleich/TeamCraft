@@ -67,6 +67,49 @@ impl From<teamcraft_core::store::ViewMovesSince> for ViewMovesItem {
   }
 }
 
+/// The rows a windowed feed asks for ([`crate::TeamCraft::message_span`], issue #2618).
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FeedWindowSpan {
+  /// The oldest message the feed shows; without it the window starts `older` before its end.
+  pub maybe_oldest: Option<FeedEdge>,
+  /// Messages to add before the oldest one: a page back.
+  pub older: u32,
+  /// The newest message the feed shows while it doesn't reach the newest messages; without it
+  /// the window runs through the newest message.
+  pub maybe_newest: Option<FeedEdge>,
+  /// Messages to add after the newest one: a page forward.
+  pub newer: u32,
+  /// The most messages the window holds: paging forward alone drops the oldest, anything else the
+  /// newest.
+  pub max_rows: u32,
+}
+
+/// A message at one end of a windowed feed: its ID, and when it was sent, which finds the place
+/// again when the message went away.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FeedEdge {
+  pub id: String,
+  pub sent_at_ms: i64,
+}
+
+impl FeedWindowSpan {
+  pub(crate) fn to_core(&self) -> Result<teamcraft_core::ui_backend::FeedSpan, crate::error::TeamCraftError> {
+    let anchor = |maybe_edge: &Option<FeedEdge>| {
+      crate::engine::feed_anchor(
+        maybe_edge.as_ref().map(|edge| edge.id.as_str()),
+        maybe_edge.as_ref().map_or(0, |edge| edge.sent_at_ms),
+      )
+    };
+    Ok(teamcraft_core::ui_backend::FeedSpan {
+      maybe_oldest: anchor(&self.maybe_oldest)?,
+      older: crate::engine::older_len(self.older),
+      maybe_newest: anchor(&self.maybe_newest)?,
+      newer: crate::engine::older_len(self.newer),
+      max_rows: crate::engine::older_len(self.max_rows),
+    })
+  }
+}
+
 /// Where the app keeps an account's data.
 #[derive(uniffi::Record)]
 pub struct AppConfig {

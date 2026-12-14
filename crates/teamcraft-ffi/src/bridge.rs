@@ -4,19 +4,17 @@
 //! models as plain data classes.
 
 use teamcraft_client_api::backend::ChatBackend;
-use teamcraft_client_api::model::{FeedPosition, User};
+use teamcraft_client_api::model::User;
 use teamcraft_client_api::remote::{
   ChatAction, ChatQuery, ChatSnapshot, ContactKeys, MessageTail, MessageWindow, SecuritySnapshot,
 };
 use teamcraft_core::api::ServerApi as _;
 use teamcraft_core::client::OrgRecoveryAttempt;
 use teamcraft_core::records;
-use teamcraft_core::store::{LocalStore, StoreChanges};
-use teamcraft_core::ui_backend::{CoreChatBackend, FeedAnchor, FeedTail};
+use teamcraft_core::store::StoreChanges;
+use teamcraft_core::ui_backend::{FeedAnchor, FeedTail};
 use teamcraft_crypto::identity::IdentityPublicKey;
-use teamcraft_proto::{
-  AvatarContentType, AvatarResponse, ConversationId, DeviceActivity, ErrorCode, MessageId,
-};
+use teamcraft_proto::{AvatarContentType, AvatarResponse, ConversationId, DeviceActivity, ErrorCode};
 
 use crate::engine::{Api, Engine, feed_anchor, older_len, parse_id};
 use crate::error::TeamCraftError;
@@ -97,20 +95,36 @@ impl Reads {
     self.tail_of(parse_id(conversation_id)?, None, older_len(len))
   }
 
+  /// The rows of a windowed feed between two anchors (issue #2618), as JSON (`MessageTail`).
+  pub(crate) fn span_json(
+    &self,
+    conversation_id: &str,
+    span: &crate::types::FeedWindowSpan,
+  ) -> Result<String, TeamCraftError> {
+    let conversation = parse_id(conversation_id)?;
+    self.focus(conversation);
+    let span = span.to_core()?;
+    let tail = self.backend()?.feed_window(conversation, span);
+    self.tail_json_of(conversation, tail)
+  }
+
   /// The feed of a conversation opened at a message (a search hit, a link, a notification, the
-  /// activity list): the newest rows down to `older` rows before it, however far back it is.
-  /// `None` when the message is no row of the feed (a thread reply, deleted, not on this device).
-  pub(crate) fn tail_reaching_json(
+  /// activity list): `older` rows before it and `newer` after it, however far back it is (issue
+  /// #2618). `None` when the message is no row of the feed (a thread reply, deleted, not on this
+  /// device).
+  pub(crate) fn window_at_json(
     &self,
     conversation_id: &str,
     message_id: &str,
     older: u32,
+    newer: u32,
   ) -> Result<Option<String>, TeamCraftError> {
     let conversation = parse_id(conversation_id)?;
     let message = parse_id(message_id)?;
     self.focus(conversation);
-    let backend = self.backend()?;
-    tail_reaching(backend, conversation, message, older_len(older))
+    self
+      .backend()?
+      .feed_window_at(conversation, message, older_len(older), older_len(newer))
       .map(|tail| self.tail_json_of(conversation, tail))
       .transpose()
   }
@@ -134,6 +148,8 @@ impl Reads {
       conversation,
       messages: tail.messages,
       has_older: tail.has_older,
+      has_newer: tail.has_newer,
+      total: tail.total,
       undecrypted: backend.undecrypted_count(conversation),
       gaps,
       maybe_me: Some(me),
@@ -584,23 +600,6 @@ fn avatar_location(answer: &str, is_plain_http_allowed: bool) -> Result<(String,
   Ok((location.download_url, location.size_bytes))
 }
 
-/// The newest rows of `conversation` down to `older` rows before `message`, found by the feed
-/// index ([`ChatBackend::feed_position`]) rather than among the rows a list already holds: an
-/// opened message older than the first page is shown, not the end of the feed. `None` when the
-/// message is no feed row.
-fn tail_reaching<S: LocalStore>(
-  backend: &CoreChatBackend<S>,
-  conversation: ConversationId,
-  message: MessageId,
-  older: usize,
-) -> Option<FeedTail> {
-  let FeedPosition::At(index) = backend.feed_position(conversation, message) else {
-    return None;
-  };
-  let through = backend.message_count(conversation).saturating_sub(index);
-  Some(backend.feed_tail(conversation, None, through.saturating_add(older)))
-}
-
 #[cfg(test)]
 mod snapshot_tests {
   use teamcraft_client_api::model::id_from_raw;
@@ -670,24 +669,23 @@ mod snapshot_tests {
 }
 
 #[cfg(test)]
-mod tail_reaching_tests {
+mod window_at_tests {
   use rand_core::OsRng;
   use teamcraft_client_api::model::id_from_raw;
   use teamcraft_core::clock::ManualClock;
   use teamcraft_core::store::{
-    MemoryStore, MessageContent, SealedSqliteStore, StaticKeySource, StoredMessage,
+    LocalStore, MemoryStore, MessageContent, SealedSqliteStore, StaticKeySource, StoredMessage,
   };
+  use teamcraft_core::ui_backend::CoreChatBackend;
   use teamcraft_crypto::secret::SymmetricKey;
-  use teamcraft_proto::ClientMessageId;
-
-  use super::*;
+  use teamcraft_proto::{ClientMessageId, MessageId};
 
   const CONVERSATION: u64 = 42;
   const ROWS: u64 = 300;
   const OLDER: usize = 10;
 
-  /// A search hit or link to a message far older than the feed's first page: the tail reaches it
-  /// with `OLDER` rows before it, down from the newest, in both kinds of store.
+  /// A search hit or link to a message far older than the feed's first page (issue #2618): a page
+  /// on each side of it, not the rows from the newest down to it, in both kinds of store.
   #[test]
   fn reaches_a_message_older_than_the_first_page() {
     let key = StaticKeySource::new(SymmetricKey::generate(&mut OsRng));
@@ -703,24 +701,29 @@ mod tail_reaching_tests {
     let backend = seeded(MemoryStore::new(), &[reply]);
     let conversation = id_from_raw(CONVERSATION);
 
-    assert!(tail_reaching(&backend, conversation, id_from_raw(row_id(ROWS + 1)), OLDER).is_none());
-    assert!(tail_reaching(&backend, conversation, id_from_raw(777_777), OLDER).is_none());
+    let at = |message: u64| backend.feed_window_at(conversation, id_from_raw(message), OLDER, OLDER);
+    assert!(at(row_id(ROWS + 1)).is_none());
+    assert!(at(777_777).is_none());
   }
 
   fn reaches_in<S: LocalStore>(store: S) {
     let backend = seeded(store, &[]);
     let conversation = id_from_raw(CONVERSATION);
-    for (target, start) in [(20, 10), (3, 0), (ROWS - 1, ROWS as usize - 1 - OLDER)] {
-      let tail = tail_reaching(&backend, conversation, id_from_raw(row_id(target)), OLDER).unwrap();
-      let ids: Vec<MessageId> = tail.messages.iter().map(|message| message.id).collect();
-      assert_eq!(tail.start, start, "message {target}");
+    for (target, start, end) in [
+      (20, 10, 31),
+      (3, 0, 14),
+      (ROWS - 1, ROWS as usize - 1 - OLDER, ROWS as usize),
+    ] {
+      let window = backend
+        .feed_window_at(conversation, id_from_raw(row_id(target)), OLDER, OLDER)
+        .unwrap();
+      let ids: Vec<MessageId> = window.messages.iter().map(|message| message.id).collect();
+      assert_eq!(window.start, start, "message {target}");
+      assert_eq!(window.start + ids.len(), end, "message {target}");
       assert!(ids.contains(&id_from_raw(row_id(target))), "message {target}");
-      assert_eq!(
-        ids.last(),
-        Some(&id_from_raw(row_id(ROWS - 1))),
-        "down from the newest"
-      );
-      assert_eq!(tail.has_older, start > 0);
+      assert_eq!(window.has_older, start > 0);
+      assert_eq!(window.has_newer, end < ROWS as usize, "message {target}");
+      assert_eq!(window.total, ROWS as usize);
     }
   }
 

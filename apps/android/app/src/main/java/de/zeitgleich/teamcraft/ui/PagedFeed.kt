@@ -1,5 +1,6 @@
 package de.zeitgleich.teamcraft.ui
 
+import de.zeitgleich.teamcraft.core.FeedRead
 import de.zeitgleich.teamcraft.core.HistoryGap
 import de.zeitgleich.teamcraft.core.Message
 import de.zeitgleich.teamcraft.core.MessageTail
@@ -7,65 +8,119 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /**
- * The part of a conversation a feed shows while the reader pages back (issue #1058). While the
- * reader is away from the newest messages ([isAtNewest] false), the core reads the newest messages
- * down to the oldest one shown, so a reread after a change keeps the rows the reader looks at and
- * new messages don't push them out; [older] adds the next older page. At the newest messages a
- * reread is the newest [firstPage] again: a busy channel left open (a log channel) made every
- * reread longer by each new message, until reading fell so far behind that new messages no longer
- * showed (#2533). Reads run one at a time: a reread that started before a page back can't drop
+ * The part of a conversation a feed shows while the reader pages (issues #1058, #2618). At the
+ * newest messages ([isAtNewest]) a reread is the newest [firstPage] again: a busy channel left open
+ * (a log channel) made every reread longer by each new message, until reading fell so far behind
+ * that new messages no longer showed (#2533). Away from them, the core reads the messages from the
+ * oldest one shown to the newest, so a reread after a change keeps the rows the reader looks at;
+ * [older] adds the next older page.
+ *
+ * A jump far back (a search hit, a link, a reply's original) reads a window: a page on each side of
+ * the message, whatever the distance ([at]). While the window doesn't reach the newest messages
+ * ([hasNewer]) a reread keeps both its ends, [newer] pages forward, and new messages don't show
+ * in it: they are counted ([arrivals]) for the jump to the newest ([toNewest]). The window holds
+ * at most [maxRows]: paging one way drops rows at the other end, so memory stays bounded however
+ * far the reader scrolls. Reads run one at a time: a reread that started before a page can't drop
  * that page again.
  */
 class PagedFeed(
   private val firstPage: Int,
   private val pageBack: Int,
-  /** The message the feed opens at (a search hit, a link): its first read reaches it. */
+  private val maxRows: Int,
+  /** The message the feed opens at (a search hit, a link): its first read is the window around it. */
   private var maybeFocus: String? = null,
-  /** The newest messages down to `older` before `message`, found however far back it is. */
-  private val reach: suspend (message: String, older: Int) -> MessageTail? = { _, _ -> null },
-  private val read: suspend (maybeOldest: Message?, older: Int) -> MessageTail?,
+  /** `older` messages before `message` and `newer` after it, found however far back it is. */
+  private val reach: suspend (message: String, older: Int, newer: Int) -> MessageTail? = { _, _, _ -> null },
+  private val read: suspend (FeedRead) -> MessageTail?,
 ) {
   private val mutex = Mutex()
   private var maybeOldest: Message? = null
+  private var maybeNewest: Message? = null
+
+  /** How many messages the whole feed had when the window left the newest ones. */
+  private var maybeTotalAtLeaving: Long? = null
 
   /**
    * Whether the reader is at the newest messages (the list at its end), set by the screen as the
    * list moves. Leaving it pages nothing; coming back drops the rows paged back to on the next
-   * reread, as nobody looks at them.
+   * reread, as nobody looks at them. The end of a window that doesn't reach the newest messages
+   * is not the newest.
    */
   @Volatile var isAtNewest: Boolean = true
 
+  /** The window doesn't reach the newest messages: it pages forward, and offers the jump down. */
+  @Volatile var hasNewer: Boolean = false
+    private set
+
+  /** Messages that arrived after the window left the newest ones (deletions taken off). */
+  @Volatile var arrivals: Int = 0
+    private set
+
   /**
    * The messages shown so far, read again (the newest [firstPage] at the newest messages). The
-   * first read of a feed opened at a message reaches it, with a page back before it, wherever it
-   * is in the history: only the loaded rows were searched for it, and an older one opened the
-   * feed at its end. A message that is no row (or a failed read) opens at the newest page.
+   * first read of a feed opened at a message is the window around it ([at]). A message that is no
+   * row (or a failed read) opens at the newest page.
    */
   suspend fun reread(): MessageTail? = mutex.withLock {
     maybeFocus?.let { focus ->
       maybeFocus = null
-      reach(focus, pageBack)?.let { tail ->
-        // Beyond the first page the reader is away from the newest messages, until the list says
-        // it shows them.
-        if (tail.messages.size > firstPage) isAtNewest = false
-        maybeOldest = tail.messages.firstOrNull()
-        return@withLock tail
-      }
+      reachLocked(focus)?.let { return@withLock it }
     }
-    if (isAtNewest) maybeOldest = null
-    load(if (maybeOldest == null) firstPage else 0)
+    if (isAtNewest && maybeNewest == null) maybeOldest = null
+    load(older = if (maybeOldest == null) firstPage else 0, newer = 0)
   }
 
   /** The messages shown so far and the next older page; the reader is away from the newest now. */
   suspend fun older(): MessageTail? = mutex.withLock {
     isAtNewest = false
-    load(pageBack)
+    load(older = pageBack, newer = 0)
   }
 
-  private suspend fun load(older: Int): MessageTail? {
-    val tail = read(maybeOldest, older) ?: return null
-    maybeOldest = tail.messages.firstOrNull()
+  /** The window and the next newer page; at the newest messages it follows them again. */
+  suspend fun newer(): MessageTail? = mutex.withLock {
+    if (maybeNewest == null) return@withLock null
+    load(older = 0, newer = pageBack)
+  }
+
+  /**
+   * The window around [message] (a reply's original, a reacted-to message not loaded): a page on
+   * each side. Null when it is no row of the feed; the rows shown stay then.
+   */
+  suspend fun at(message: String): MessageTail? = mutex.withLock { reachLocked(message) }
+
+  /** The newest page again, the window dropped: the jump to the newest messages. */
+  suspend fun toNewest(): MessageTail? = mutex.withLock {
+    maybeOldest = null
+    maybeNewest = null
+    isAtNewest = true
+    load(older = firstPage, newer = 0)
+  }
+
+  private suspend fun reachLocked(message: String): MessageTail? {
+    val tail = reach(message, pageBack, pageBack) ?: return null
+    // Beyond the first page the reader is away from the newest messages, until the list says
+    // it shows them.
+    if (tail.hasNewer || tail.messages.size > firstPage) isAtNewest = false
+    keepEnds(tail)
     return tail
+  }
+
+  private suspend fun load(older: Int, newer: Int): MessageTail? {
+    val tail = read(FeedRead(maybeOldest, older, maybeNewest, newer, maxRows)) ?: return null
+    keepEnds(tail)
+    return tail
+  }
+
+  private fun keepEnds(tail: MessageTail) {
+    maybeOldest = tail.messages.firstOrNull()
+    maybeNewest = tail.messages.lastOrNull().takeIf { tail.hasNewer }
+    hasNewer = maybeNewest != null
+    if (!hasNewer) {
+      maybeTotalAtLeaving = null
+    } else if (maybeTotalAtLeaving == null) {
+      maybeTotalAtLeaving = tail.total
+    }
+    arrivals = maybeTotalAtLeaving?.let { (tail.total - it).coerceIn(0, Int.MAX_VALUE.toLong()).toInt() } ?: 0
   }
 }
 

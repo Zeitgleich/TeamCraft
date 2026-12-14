@@ -11,8 +11,8 @@ final class PagedFeedTests: XCTestCase {
 
   func testTheFirstReadAsksForTheNewestPage() async {
     var reads: [Read] = []
-    let feed = PagedFeed(firstPage: 200, pageBack: 100) { maybeOldest, older in
-      reads.append(Read(maybeOldestId: maybeOldest?.id, older: older))
+    let feed = PagedFeed(firstPage: 200, pageBack: 100) { asked in
+      reads.append(Read(maybeOldestId: asked.maybeOldest?.id, older: asked.older))
       return self.page("5")
     }
     _ = await feed.reread()
@@ -21,8 +21,8 @@ final class PagedFeedTests: XCTestCase {
 
   func testRereadsKeepTheOldestRowShown() async {
     var reads: [Read] = []
-    let feed = PagedFeed(firstPage: 200, pageBack: 100) { maybeOldest, older in
-      reads.append(Read(maybeOldestId: maybeOldest?.id, older: older))
+    let feed = PagedFeed(firstPage: 200, pageBack: 100) { asked in
+      reads.append(Read(maybeOldestId: asked.maybeOldest?.id, older: asked.older))
       return self.page("5", "6")
     }
     _ = await feed.reread()
@@ -35,8 +35,8 @@ final class PagedFeedTests: XCTestCase {
   func testAtTheNewestAPageOfArrivalsReadsTheNewestWindowAgain() async {
     var reads: [Read] = []
     var shown = ["1", "2"]
-    let feed = PagedFeed(firstPage: 2, pageBack: 2) { maybeOldest, older in
-      reads.append(Read(maybeOldestId: maybeOldest?.id, older: older))
+    let feed = PagedFeed(firstPage: 2, pageBack: 2) { asked in
+      reads.append(Read(maybeOldestId: asked.maybeOldest?.id, older: asked.older))
       return self.page(shown)
     }
     _ = await feed.reread()
@@ -57,8 +57,8 @@ final class PagedFeedTests: XCTestCase {
 
   func testAwayFromTheNewestRereadsKeepTheOldestRowShown() async {
     var reads: [Read] = []
-    let feed = PagedFeed(firstPage: 2, pageBack: 2) { maybeOldest, older in
-      reads.append(Read(maybeOldestId: maybeOldest?.id, older: older))
+    let feed = PagedFeed(firstPage: 2, pageBack: 2) { asked in
+      reads.append(Read(maybeOldestId: asked.maybeOldest?.id, older: asked.older))
       return self.page(["1", "2", "3", "4", "5", "6"])
     }
     _ = await feed.reread()
@@ -73,8 +73,8 @@ final class PagedFeedTests: XCTestCase {
   func testBackAtTheNewestTheRowsPagedBackToGo() async {
     var reads: [Read] = []
     var shown = ["5", "6"]
-    let feed = PagedFeed(firstPage: 2, pageBack: 2) { maybeOldest, older in
-      reads.append(Read(maybeOldestId: maybeOldest?.id, older: older))
+    let feed = PagedFeed(firstPage: 2, pageBack: 2) { asked in
+      reads.append(Read(maybeOldestId: asked.maybeOldest?.id, older: asked.older))
       return self.page(shown)
     }
     _ = await feed.reread()
@@ -97,8 +97,8 @@ final class PagedFeedTests: XCTestCase {
   func testPagingBackAtTheNewestKeepsTheRowsPagedTo() async {
     var reads: [Read] = []
     var shown = ["5", "6"]
-    let feed = PagedFeed(firstPage: 2, pageBack: 2) { maybeOldest, older in
-      reads.append(Read(maybeOldestId: maybeOldest?.id, older: older))
+    let feed = PagedFeed(firstPage: 2, pageBack: 2) { asked in
+      reads.append(Read(maybeOldestId: asked.maybeOldest?.id, older: asked.older))
       return self.page(shown)
     }
     _ = await feed.reread()
@@ -113,8 +113,8 @@ final class PagedFeedTests: XCTestCase {
   func testPagingBackStartsFromTheOldestRowAndMovesIt() async {
     var reads: [Read] = []
     var oldest = "5"
-    let feed = PagedFeed(firstPage: 200, pageBack: 100) { maybeOldest, older in
-      reads.append(Read(maybeOldestId: maybeOldest?.id, older: older))
+    let feed = PagedFeed(firstPage: 200, pageBack: 100) { asked in
+      reads.append(Read(maybeOldestId: asked.maybeOldest?.id, older: asked.older))
       defer { oldest = "1" }
       return self.page(oldest)
     }
@@ -129,8 +129,8 @@ final class PagedFeedTests: XCTestCase {
   func testAFailedReadKeepsTheAnchor() async {
     var reads: [Read] = []
     var fails = false
-    let feed = PagedFeed(firstPage: 200, pageBack: 100) { maybeOldest, older in
-      reads.append(Read(maybeOldestId: maybeOldest?.id, older: older))
+    let feed = PagedFeed(firstPage: 200, pageBack: 100) { asked in
+      reads.append(Read(maybeOldestId: asked.maybeOldest?.id, older: asked.older))
       return fails ? nil : self.page("5")
     }
     _ = await feed.reread()
@@ -145,7 +145,7 @@ final class PagedFeedTests: XCTestCase {
 
   func testAFailedRereadIsTriedAgain() async {
     var reads = 0
-    let feed = PagedFeed(firstPage: 200, pageBack: 100, sleep: { _ in }) { _, _ in
+    let feed = PagedFeed(firstPage: 200, pageBack: 100, sleep: { _ in }) { _ in
       reads += 1
       return reads < 3 ? nil : self.page("5")
     }
@@ -156,7 +156,7 @@ final class PagedFeedTests: XCTestCase {
 
   func testRetriesEndAfterTheLimit() async {
     var reads = 0
-    let feed = PagedFeed(firstPage: 200, pageBack: 100, sleep: { _ in }) { _, _ in
+    let feed = PagedFeed(firstPage: 200, pageBack: 100, sleep: { _ in }) { _ in
       reads += 1
       return nil
     }
@@ -167,7 +167,7 @@ final class PagedFeedTests: XCTestCase {
 
   func testARereadWithoutRetriesReadsOnce() async {
     var reads = 0
-    let feed = PagedFeed(firstPage: 200, pageBack: 100, sleep: { _ in }) { _, _ in
+    let feed = PagedFeed(firstPage: 200, pageBack: 100, sleep: { _ in }) { _ in
       reads += 1
       return nil
     }
@@ -175,36 +175,96 @@ final class PagedFeedTests: XCTestCase {
     XCTAssertEqual(reads, 1)
   }
 
-  /// A link to a message older than the first page: one read reaches it, later rereads keep the
-  /// rows down to it.
-  func testReachingAMessageReadsDownToItAndRereadsKeepIt() async {
-    var reads: [Read] = []
-    var reaches: [Read] = []
+  /// Issue #2618: a link far back reads a page on each side of it; rereads keep both ends of the
+  /// window, whatever the list says of its end.
+  func testReachingAMessageReadsTheWindowAroundItAndRereadsKeepIt() async {
+    var reads: [FeedRead] = []
+    var reaches: [String] = []
+    let window = MessagePage(messages: ["1", "2", "3"].map(message), hasOlder: true, hasNewer: true, total: 3_000)
     let feed = PagedFeed(
-      firstPage: 2, pageBack: 2,
-      reach: { messageId, older in
-        reaches.append(Read(maybeOldestId: messageId, older: older))
-        return self.page(["1", "2", "3", "4", "5", "6"])
+      firstPage: 2, pageBack: 2, maxRows: 6,
+      reach: { messageId, older, newer in
+        reaches.append("\(messageId) \(older) \(newer)")
+        return window
       },
-      read: { maybeOldest, older in
-        reads.append(Read(maybeOldestId: maybeOldest?.id, older: older))
-        return self.page(["1", "2", "3", "4", "5", "6"])
+      read: { asked in
+        reads.append(asked)
+        var next = window
+        next.total = 3_004
+        return next
       })
-    feed.isAtNewest = false
-    let reached = await feed.reach("3")
+    let reached = await feed.reach("2")
+    feed.isAtNewest = true
     _ = await feed.reread()
-    XCTAssertEqual(reached?.messages.count, 6)
-    XCTAssertEqual(reaches, [Read(maybeOldestId: "3", older: 2)])
-    XCTAssertEqual(reads, [Read(maybeOldestId: "1", older: 0)])
+    XCTAssertEqual(reached, window)
+    XCTAssertEqual(reaches, ["2 2 2"])
+    XCTAssertEqual(
+      reads,
+      [FeedRead(maybeOldest: message("1"), older: 0, maybeNewest: message("3"), newer: 0, maxRows: 6)])
+    XCTAssertTrue(feed.hasNewer)
+    XCTAssertEqual(feed.arrivals, 4, "messages that came meanwhile are counted")
+  }
+
+  func testAWindowPagesForwardUntilItReachesTheNewest() async {
+    var reads: [FeedRead] = []
+    var next = MessagePage(messages: ["4", "5", "6"].map(message), hasOlder: true, hasNewer: true)
+    let feed = PagedFeed(
+      firstPage: 2, pageBack: 2, maxRows: 6, reach: { _, _, _ in next },
+      read: { asked in
+        reads.append(asked)
+        return next
+      })
+    _ = await feed.reach("5")
+    next = page("4", "9")
+    _ = await feed.newer()
+    XCTAssertEqual(
+      reads.last, FeedRead(maybeOldest: message("4"), older: 0, maybeNewest: message("6"), newer: 2, maxRows: 6))
+    XCTAssertFalse(feed.hasNewer)
+    XCTAssertEqual(feed.arrivals, 0)
+    let atNewest = await feed.newer()
+    XCTAssertNil(atNewest, "at the newest there is nothing to page to")
+  }
+
+  func testTheJumpToTheNewestDropsTheWindow() async {
+    var reads: [FeedRead] = []
+    let feed = PagedFeed(
+      firstPage: 2, pageBack: 2, maxRows: 6,
+      reach: { _, _, _ in MessagePage(messages: ["5", "6"].map(self.message), hasOlder: true, hasNewer: true) },
+      read: { asked in
+        reads.append(asked)
+        return self.page("90")
+      })
+    _ = await feed.reach("5")
+    _ = await feed.toNewest()
+    XCTAssertEqual(reads, [FeedRead(maybeOldest: nil, older: 2, maybeNewest: nil, newer: 0, maxRows: 6)])
+    XCTAssertFalse(feed.hasNewer)
+    XCTAssertTrue(feed.isAtNewest)
+  }
+
+  /// Paging back past the most rows, the core dropped the newest: the feed keeps that end now.
+  func testPagingBackPastTheMostRowsTurnsTheTailIntoAWindow() async {
+    var reads: [FeedRead] = []
+    var next = page("5")
+    let feed = PagedFeed(firstPage: 2, pageBack: 2, maxRows: 6) { asked in
+      reads.append(asked)
+      return next
+    }
+    _ = await feed.reread()
+    next = MessagePage(messages: ["1", "2"].map(message), hasOlder: true, hasNewer: true)
+    _ = await feed.older()
+    _ = await feed.reread()
+    XCTAssertEqual(
+      reads.last, FeedRead(maybeOldest: message("1"), older: 0, maybeNewest: message("2"), newer: 0, maxRows: 6))
+    XCTAssertTrue(feed.hasNewer)
   }
 
   /// A message that is no feed row reaches nothing; the next reread is the newest page.
   func testAMessageThatIsNoRowReachesNothing() async {
     var reads: [Read] = []
     let feed = PagedFeed(
-      firstPage: 2, pageBack: 2, reach: { _, _ in nil },
-      read: { maybeOldest, older in
-        reads.append(Read(maybeOldestId: maybeOldest?.id, older: older))
+      firstPage: 2, pageBack: 2, reach: { _, _, _ in nil },
+      read: { asked in
+        reads.append(Read(maybeOldestId: asked.maybeOldest?.id, older: asked.older))
         return self.page("5", "6")
       })
     let reached = await feed.reach("3")

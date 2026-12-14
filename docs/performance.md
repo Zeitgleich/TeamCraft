@@ -3232,6 +3232,31 @@ Not measured end to end yet: the e2e scenario (`long_absence.rs`) with a live me
 catch-up and the issue's 12 h gap with 40 conversations needs the Linux network namespace
 (`scripts/e2e-network.sh`) and was rerun neither for #1021 nor for #1423 nor for #1448.
 
+### Mobile feeds: a jump far back reads two pages (issue #2618)
+
+Since #2617 the apps open a search hit, a permalink or an activity entry at the message however far
+back it is; the feed only knew a tail (the newest rows down to the oldest shown), so a hit 3,000
+rows back loaded and decoded about 3,100 rows in one read. The apps' feed (`PagedFeed`, Android and
+iOS) is now a window, read through two FFI calls on `CoreChatBackend::feed_window` and
+`feed_window_at`:
+
+- `message_window_at`: a page on each side of the message (100 + 100 rows on Android, 60 + 60 on
+  iOS), found by the feed index, whatever the distance.
+- `message_span`: the rows between the window's oldest and newest message, a page before or after
+  them, at most `max_rows` (600 on Android, 360 on iOS). Paging forward alone drops the oldest
+  rows, anything else the newest, so memory stays bounded however far the reader scrolls. Without a
+  newest anchor it is the tail as before (`message_tail`).
+
+`has_newer` says the window doesn't reach the newest messages: the feed pages forward near its end,
+new messages don't show in it but are counted on the jump-down button (`total` moved since the
+window left the newest), and the button reads the newest page and goes there. Sending from such a
+window jumps to the newest first. A reply's original or a reacted-to message that isn't loaded is
+reached the same way, with one read instead of paging back to it. Process death in a window opens at
+the newest page (the feed seed is kept only at the newest messages). Tests: `feed_tail` module of
+`ui_backend.rs` (window at a message, paging both ways, the cut at `max_rows`, a gone anchor),
+the store equivalence test (the sealed SQLite store's index and a whole read give the same windows),
+`window_at_tests` in the FFI bridge, `PagedFeedTest` / `PagedFeedTests`.
+
 ### Local store: opening and reading a large account (issue #155)
 
 The sealed store of the mobile apps and the browser decrypted every record when it opened, so open
