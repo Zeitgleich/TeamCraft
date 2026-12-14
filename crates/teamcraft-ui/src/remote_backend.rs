@@ -2156,6 +2156,7 @@ impl RemoteChat {
       };
       let row = Message {
         maybe_sticker: None,
+        maybe_pending_id: None,
         id,
         conversation: message.conversation,
         author: mirror.snapshot.me.id,
@@ -6928,6 +6929,7 @@ mod tests {
         .zip(1_u64..)
         .map(|(body, id)| Message {
           maybe_sticker: None,
+          maybe_pending_id: None,
           id: id_from_raw(id),
           conversation: id_from_raw(7),
           author: id_from_raw(2),

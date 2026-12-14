@@ -307,6 +307,7 @@ mod tests {
   fn message(id: u64, author: u64, sent_at: i64) -> Message {
     Message {
       maybe_sticker: None,
+      maybe_pending_id: None,
       id: id_from_raw(id),
       conversation: id_from_raw(1),
       author: id_from_raw(author),

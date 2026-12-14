@@ -377,6 +377,7 @@ mod tests {
       mentions_me: false,
       maybe_poll: None,
       maybe_sticker: None,
+      maybe_pending_id: None,
     }
   }
 }

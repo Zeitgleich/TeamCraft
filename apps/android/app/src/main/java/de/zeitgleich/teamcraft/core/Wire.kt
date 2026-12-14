@@ -191,7 +191,15 @@ data class Message(
   @SerialName("poll") val maybePoll: Poll? = null,
   /** A sticker (#2132): its picture is shown instead of [body], the fallback text. */
   @SerialName("sticker") val maybeSticker: StickerRef? = null,
+  /**
+   * Own confirmed messages: the ID the row had in the outbox. The list keys the row by [rowKey], so
+   * the swap to the server's ID updates it in place instead of removing and re-adding it (#2744).
+   */
+  @SerialName("pending_id") val maybePendingId: String? = null,
 ) {
+  /** What a list keys the row by: the same before and after the server confirms the message. */
+  val rowKey: String get() = maybePendingId ?: id
+
   /** Outbox messages carry the pending bit in their ID until the server accepted them. */
   val isPending: Boolean get() = (id.toLongOrNull() ?: 0L) and PENDING_ID_BIT != 0L
 
