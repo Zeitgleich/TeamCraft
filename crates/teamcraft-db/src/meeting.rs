@@ -3,7 +3,8 @@
 use std::collections::{HashMap, HashSet};
 
 use teamcraft_proto::{
-  ChannelRole, ConversationId, IdempotencyKey, MeetingAttendeeId, MeetingId, MeetingInviteId, SpaceId, UserId,
+  ChannelRole, ConversationId, IdempotencyKey, MailLanguage, MeetingAttendeeId, MeetingId, MeetingInviteId,
+  SpaceId, UserId,
 };
 use time::OffsetDateTime;
 
@@ -40,6 +41,8 @@ pub struct StoredMeeting {
   /// When the whole meeting was cancelled; `None` while it is on, and for meetings cancelled before
   /// this was recorded.
   pub maybe_cancelled_at: Option<OffsetDateTime>,
+  /// The language of the mails the server sends for the meeting (the organizer's app language).
+  pub mail_language: MailLanguage,
 }
 
 /// An invitee as stored. `rsvp` is the wire name.
@@ -76,6 +79,7 @@ pub struct NewMeeting<'a> {
   pub skips_holidays: bool,
   pub kind: &'a str,
   pub has_lobby: bool,
+  pub mail_language: &'a MailLanguage,
   pub attendees: &'a [NewAttendee],
   pub maybe_idempotency_key: Option<IdempotencyKey>,
 }
@@ -123,6 +127,8 @@ pub struct MeetingChanges<'a> {
   pub maybe_recurrence_rule: Option<&'a str>,
   /// Whether the series skips public holidays; set together with a new rule.
   pub maybe_skips_holidays: Option<bool>,
+  /// The organizer's app language, for the meeting's mails.
+  pub maybe_mail_language: Option<&'a MailLanguage>,
 }
 
 /// A join link of a meeting: a personal one-time link, or the meeting's shared guest link.
@@ -235,8 +241,8 @@ impl Database {
     sqlx::query!(
       r#"INSERT INTO meetings (id, uid, organizer_user_id, conversation_id, title, description, starts_at,
                                ends_at, recurrence_rule, kind, has_lobby, space_id, skips_holidays,
-                               invited_space_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)"#,
+                               invited_space_id, mail_language)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)"#,
       to_db(new.id),
       new.uid,
       to_db(new.organizer),
@@ -251,6 +257,7 @@ impl Database {
       new.maybe_space.map(to_db),
       new.skips_holidays,
       new.maybe_invited_space.map(to_db),
+      new.mail_language.as_str(),
     )
     .execute(&mut *tx)
     .await?;
@@ -283,7 +290,7 @@ impl Database {
     let row = sqlx::query!(
       r#"SELECT id, uid, organizer_user_id, conversation_id, title, description, starts_at, ends_at,
                 recurrence_rule, kind, status, has_lobby, sequence, cancelled_at, space_id, skips_holidays,
-                invited_space_id
+                invited_space_id, mail_language
          FROM meetings WHERE id = $1"#,
       to_db(id),
     )
@@ -309,6 +316,7 @@ impl Database {
           has_lobby: row.has_lobby,
           sequence: row.sequence,
           maybe_cancelled_at: row.cancelled_at,
+          mail_language: MailLanguage::from(row.mail_language),
         })
       })
       .transpose()
@@ -484,6 +492,7 @@ impl Database {
            has_lobby = COALESCE($6, has_lobby),
            recurrence_rule = COALESCE($7, recurrence_rule),
            skips_holidays = COALESCE($8, skips_holidays),
+           mail_language = COALESCE($9, mail_language),
            sequence = sequence + 1
          WHERE id = $1"#,
       to_db(id),
@@ -494,6 +503,7 @@ impl Database {
       changes.maybe_has_lobby,
       changes.maybe_recurrence_rule,
       changes.maybe_skips_holidays,
+      changes.maybe_mail_language.map(MailLanguage::as_str),
     )
     .execute(self.pool())
     .await?;

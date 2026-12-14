@@ -3,7 +3,8 @@ use utoipa::ToSchema;
 
 use crate::wire_enum::wire_enum;
 use crate::{
-  Base64Bytes, ConversationId, IdempotencyKey, MeetingId, SpaceId, UnixMillis, UserId, UserSummary, Weekday,
+  Base64Bytes, ConversationId, IdempotencyKey, MailLanguage, MeetingId, SpaceId, UnixMillis, UserId,
+  UserSummary, Weekday,
 };
 
 wire_enum! {
@@ -140,6 +141,10 @@ pub struct CreateMeetingRequest {
   /// of creating a second one. Optional so older clients keep working.
   #[serde(rename = "idempotency_key", default, skip_serializing_if = "Option::is_none")]
   pub maybe_idempotency_key: Option<IdempotencyKey>,
+  /// The organizer's app language: the language of the mails the server sends for this meeting
+  /// (invitation, update, cancellation). Optional so older clients keep working: English.
+  #[serde(default)]
+  pub language: MailLanguage,
 }
 
 /// `PATCH /api/v1/meetings/{id}`: changes what is set; invitees are replaced as a whole.
@@ -162,6 +167,9 @@ pub struct UpdateMeetingRequest {
   /// occurrences (`CancelScope::Following`).
   #[serde(rename = "recurrence", default, skip_serializing_if = "Option::is_none")]
   pub maybe_recurrence: Option<MeetingRecurrence>,
+  /// The organizer's app language now; later mails of the meeting use it. Unset keeps the stored one.
+  #[serde(rename = "language", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_language: Option<MailLanguage>,
 }
 
 /// Query of `DELETE /api/v1/meetings/{id}`: what to cancel. Without it the whole meeting.
@@ -693,6 +701,19 @@ mod tests {
     assert_eq!(
       serde_json::to_value(&request).unwrap()["idempotency_key"],
       KEY_HEX
+    );
+
+    // The mail language of older clients is English; a language this version doesn't know is kept.
+    assert_eq!(request.language, MailLanguage::En);
+    let german: CreateMeetingRequest =
+      serde_json::from_str(r#"{"title":"Sync","starts_at":1000,"ends_at":2000,"language":"de"}"#).unwrap();
+    assert_eq!(german.language, MailLanguage::De);
+    let french: CreateMeetingRequest =
+      serde_json::from_str(r#"{"title":"Sync","starts_at":1000,"ends_at":2000,"language":"fr"}"#).unwrap();
+    assert_eq!(french.language, MailLanguage::Unknown("fr".into()));
+    assert_eq!(
+      serde_json::to_value(UpdateMeetingRequest::default()).unwrap(),
+      serde_json::json!({})
     );
 
     let instant = CreateInstantMeetingRequest {

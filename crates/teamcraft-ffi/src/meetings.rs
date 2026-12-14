@@ -33,9 +33,9 @@ use teamcraft_core::records;
 use teamcraft_core::store::Table;
 use teamcraft_core::ui_backend::CoreCommand;
 use teamcraft_proto::{
-  CancelScope, CreateInstantMeetingRequest, IdempotencyKey, ListMeetingsResponse, MeetingControlAction,
-  MeetingControlRequest, MeetingId, MeetingResponse, NotetakerRequest, NotetakerScope, RestoreMeetingRequest,
-  SpaceId, UnixMillis, UserId,
+  CancelScope, CreateInstantMeetingRequest, IdempotencyKey, ListMeetingsResponse, MailLanguage,
+  MeetingControlAction, MeetingControlRequest, MeetingId, MeetingResponse, NotetakerRequest, NotetakerScope,
+  RestoreMeetingRequest, SpaceId, UnixMillis, UserId,
 };
 
 use crate::bridge::{from_json, to_json};
@@ -283,7 +283,7 @@ impl Engine {
     form: &MeetingForm,
     maybe_space_id: Option<&str>,
   ) -> Result<MeetingSave, TeamCraftError> {
-    let draft = draft_of(form)?;
+    let draft = draft_of(form)?.with_language(self.backend()?.viewer_mail_language());
     self.check_notetaker(&draft)?;
     let mut request = match draft.to_request(SystemClock.now_ms()) {
       Ok(request) => request,
@@ -407,7 +407,7 @@ impl Engine {
     let me = self.backend()?.me().id;
     // Diffed against the meeting as the server has it now, not a list the app showed earlier.
     let before = self.own_meeting(meeting_id, me).await?;
-    let draft = draft_of(form)?;
+    let draft = draft_of(form)?.with_language(self.backend()?.viewer_mail_language());
     self.check_notetaker(&draft)?;
     let request = match draft.to_update_request(SystemClock.now_ms(), &before) {
       Ok(request) => request,
@@ -915,6 +915,8 @@ fn draft_of(form: &MeetingForm) -> Result<MeetingDraft, TeamCraftError> {
     .try_into()
     .map_err(|_| TeamCraftError::InvalidInput("a week has seven days".into()))?;
   Ok(MeetingDraft {
+    // Set by the engine from the app language it keeps (`Backend::viewer_mail_language`).
+    language: MailLanguage::default(),
     title: form.title.clone(),
     description: form.description.clone(),
     maybe_starts_at: Some(form.starts_at_ms),

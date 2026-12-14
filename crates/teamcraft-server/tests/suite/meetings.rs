@@ -1158,6 +1158,56 @@ mod invitations {
     app.stop().await;
   }
 
+  async fn schedule_in(app: &TestApp, organizer: &TestUser, language: Option<&str>) -> Reply {
+    let mut body = json!({
+      "title": "Sprint review",
+      "starts_at": STARTS_AT,
+      "ends_at": ENDS_AT,
+      "invitees": [{"kind": "external", "email": "gus@example.org"}],
+    });
+    if let Some(language) = language {
+      body["language"] = json!(language);
+    }
+    app.post(organizer, "/meetings", body).await
+  }
+
+  #[tokio::test]
+  async fn mails_go_out_in_the_organizers_language_and_later_mails_keep_it() {
+    let (app, _, mailer) = mail_app!();
+    let alice = owner();
+    let id = schedule_in(&app, &alice, Some("de")).await.id();
+    assert_eq!(mailer.sent()[0].subject, "Einladung: Sprint review");
+
+    app
+      .patch(&alice, &format!("/meetings/{id}"), json!({"title": "Moved"}))
+      .await;
+    assert_eq!(
+      mailer.sent()[1].subject,
+      "Aktualisierte Einladung: Moved",
+      "an update without a language keeps the stored one"
+    );
+
+    app
+      .patch(&alice, &format!("/meetings/{id}"), json!({"language": "en"}))
+      .await;
+    assert_eq!(mailer.sent()[2].subject, "Updated invitation: Moved");
+    app.stop().await;
+  }
+
+  #[tokio::test]
+  async fn no_language_and_an_unknown_one_give_english() {
+    let (app, _, mailer) = mail_app!();
+    let alice = owner();
+    schedule_in(&app, &alice, None).await;
+    schedule_in(&app, &alice, Some("fr")).await;
+    let subjects: Vec<String> = mailer.sent().iter().map(|mail| mail.subject.clone()).collect();
+    assert_eq!(
+      subjects,
+      ["Invitation: Sprint review", "Invitation: Sprint review"]
+    );
+    app.stop().await;
+  }
+
   #[tokio::test]
   async fn updates_additions_removals_and_cancellation_send_the_matching_mail() {
     let (app, _, mailer) = mail_app!();
