@@ -694,11 +694,11 @@ final class AppModel {
 
   // MARK: Approval in the browser on this phone (#2783)
 
-  /// New phone: opens the web client's link page in Safari with this phone's code in the fragment,
-  /// which no browser sends to a server (e2ee.md §5). Safari itself, not Safari's view in the app:
-  /// only Safari has the web client's sign-in. The server's association file excludes `/link`, so
-  /// the page never comes back here as a Universal Link, and no other app can claim an https
-  /// address. The page asks before it joins; the user then types the number this phone shows.
+  /// New phone: opens the web client's link page in the default browser with this phone's code in
+  /// the fragment, which no browser sends to a server (e2ee.md §5). The browser itself, not Safari's
+  /// view in the app: only the browser has the web client's sign-in. The server's association file
+  /// excludes `/link`, so the page never comes back here as a Universal Link, and no other app can
+  /// claim an https address of a domain it doesn't control. The page asks before it joins; the user then types the number this phone shows.
   func approveInBrowser() async -> Bool {
     guard case .linking = phase, let origin = currentServerOrigin else { return false }
     do {
@@ -714,7 +714,7 @@ final class AppModel {
     }
   }
 
-  /// Background time while Safari is in front during a link: a suspended app would leave the
+  /// Background time while the browser is in front during a link: a suspended app would leave the
   /// browser waiting in the relay. Taken anew each time the app goes to the background while the
   /// link runs (`sceneWillEnterBackground`), so each stay gets the time iOS gives; ended with the
   /// link. Overlapping: the new job starts before the old one ends, so the store stays open.
@@ -1349,7 +1349,7 @@ final class AppModel {
     // a suspended app holding a lock in the shared container is killed (0xdead10cc, #2528).
     setStoreMovesPaused(isPaused: true)
     let time = beginBackgroundJob("Send pending messages")
-    // Safari approves this phone (#2783): fresh time for this stay in the background.
+    // The browser approves this phone (#2783): fresh time for this stay in the background.
     if maybeBrowserLinkTime != nil, case .linking = phase { holdBrowserLinkTime() }
     let generation = foregroundGeneration
     // The next refill of the calendar's reminders while the app is away (docs/calendar.md §8).

@@ -45,6 +45,25 @@ fun openInBrowser(context: Context, url: String): Boolean {
   }
 }
 
+/**
+ * The web client's device link page in the default browser (#2783): a plain https view intent, so
+ * no chooser lists every app that calls itself a browser. `/link` is in no app's verified links
+ * (not even this one's), so Android hands it to the default browser. A failure is for the caller
+ * to show. Never logged: the fragment holds the link code's key.
+ */
+fun openLinkPage(context: Context, url: String): Boolean {
+  val intent = Intent(Intent.ACTION_VIEW, url.toUri()).apply {
+    addCategory(Intent.CATEGORY_BROWSABLE)
+    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+  }
+  return try {
+    context.startActivity(intent)
+    true
+  } catch (_: ActivityNotFoundException) {
+    false
+  }
+}
+
 /** The server in use and whether the organization fixed it: what a link is judged against. */
 data class LinkServer(val maybeOrigin: String?, val isLocked: Boolean)
 

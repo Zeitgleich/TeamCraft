@@ -208,8 +208,8 @@ fun AppRoot(
         state = current,
         onAskOtherDevices = viewModel::askOtherDevices,
         onScanned = viewModel::linkScannedCode,
-        // The browser by name, never a plain view intent: the address holds the code's key (#2783).
-        onApproveInBrowser = { viewModel.browserLinkPage()?.let { openInBrowser(context, it) } ?: false },
+        // The default browser; the address holds the code's key in its fragment (#2783).
+        onApproveInBrowser = { viewModel.browserLinkPage()?.let { openLinkPage(context, it) } ?: false },
         onCancel = viewModel::cancelLinking,
       )
       is AppState.Failed -> MessageScreen(message = current.error, onRetry = viewModel::refresh)

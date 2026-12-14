@@ -12870,13 +12870,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Signed in in Safari on this iPhone? It can approve this iPhone. You then type the number this iPhone shows there."
+            "value": "Signed in in the browser on this iPhone? It can approve this iPhone. You then type the number this iPhone shows there."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "In Safari auf diesem iPhone angemeldet? Safari kann dieses iPhone bestätigen. Du gibst dort dann die Zahl ein, die dieses iPhone zeigt."
+            "value": "Im Browser auf diesem iPhone angemeldet? Er kann dieses iPhone bestätigen. Du gibst dort dann die Zahl ein, die dieses iPhone zeigt."
           }
         }
       }
@@ -12902,13 +12902,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Safari could not be opened."
+            "value": "The browser could not be opened."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Safari konnte nicht geöffnet werden."
+            "value": "Der Browser konnte nicht geöffnet werden."
           }
         }
       }

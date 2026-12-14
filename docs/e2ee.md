@@ -6219,16 +6219,22 @@ Implemented as (`teamcraft-crypto::rendezvous`, `teamcraft-core` linking):
   `https://<instance>/link#tclink2:<id>:<AK>` in the browser: the code it would show as a QR code
   (`LinkOffer::page_url`), the same kind, version, relay and `AK`, with no new protocol. `AK` is
   only in the fragment, which browsers never send to a server, never in a `Referer`; the server
-  serves `/link` as any page of the web client. The app opens it in the browser by name, never with
-  a plain view intent (Android: the browser selector; iOS: Safari itself, which alone has the web
-  client's sign-in, not Safari's view inside the app), and `/link` is never claimed by the apps'
-  links (`/.well-known` files and the Android filter, app-links.md), so neither the app itself nor
-  another app can catch the address. The web client takes the fragment out of the address before
-  anything else runs (`history.replaceState`, so it stays out of the history and a reload), keeps
-  the code in memory only and reads it as a scanned code (`LinkOffer::from_page_fragment`: only a
+  serves `/link` as any page of the web client. The app opens it in the user's default browser, not
+  in a browser view inside the app, which doesn't share the browser's sign-in (Android: a plain
+  `https` view intent; iOS: `UIApplication.open`). `/link` is never claimed by the apps' links
+  (`/.well-known` files and the Android filter, app-links.md), so the app can't catch its own
+  address; another app can't verify a domain it doesn't control, and on current Android an
+  unverified https link goes to the default browser. The web client takes the fragment out of the
+  address before anything else runs (`history.replaceState`): that fixes the tab's back stack and a
+  reload, **not** the browser's global history, which may keep the visited address with its
+  fragment (and with Chrome Sync upload it). What bounds that copy is the code itself: it works
+  once (the relay closes after the link), for the relay's lifetime only, and only for a device
+  signed in as the same user. The web client keeps the code in memory only and reads it as a scanned code (`LinkOffer::from_page_fragment`: only a
   new device's `tclink` code; a `tcjoin` code in a link is refused, since it would make the browser
   the device that receives keys). **Nothing is approved by opening the page:** the link dialog says
-  that the app on this device asks, warns to go on only if the user just chose this in the app,
+  that the app on this device asks (it can't name the app's device or platform: a scanned code
+  carries only the relay ID and `AK`, and only the prompt variant tells the server a name; the name
+  would be the app's own unverified claim anyway, so the short code is what identifies it), warns to go on only if the user just chose this in the app,
   and joins the relay only on *Continue*. From there it is the scanned-code flow: the user reads the
   short code in the app and types it in the browser, three wrong codes end the attempt, the relay's
   lifetime (`rendezvous.ttl_secs`) and its one-time use are the QR code's (a page opened again from
@@ -6237,7 +6243,7 @@ Implemented as (`teamcraft-crypto::rendezvous`, `teamcraft-core` linking):
   user signs in there and starts again in the app. The way back into the app never carries a
   secret: the browser's *Open the app* (in *Link a new device*) only opens the app, which then sends
   its own code to the browser as above, because `teamcraft://` can be claimed by any app on Android
-  and iOS. On iOS the app holds background time while Safari is in front, renewed each time it goes
+  and iOS. On iOS the app holds background time while the browser is in front, renewed each time it goes
   to the background during the link, since a suspended app would leave the browser waiting; a stay
   longer than iOS grants ends in the usual timeout (`LinkTimedOut`) and a fresh try. Residual risk,
   as for a QR code shown by somebody else: a page or message can lead the user to a link page with

@@ -42,8 +42,9 @@ outside input, since any web page or app can fire a link, so:
   hands its link code to the web client signed in on the same device. It is not a place of the app:
   the parser refuses it, the Android filter doesn't list it, and Apple's file excludes `/link` and
   `/link/*` before it claims anything, so the app that opens it in the browser can't catch it again.
-  The apps open it in the browser by name (Android's browser selector, Safari on iOS), never through
-  `teamcraft://`. The web page takes the fragment out of the address at once and asks before it
+  The apps open it in the default browser (a plain `https` view intent on Android, `UIApplication.open`
+  on iOS), never through `teamcraft://` and never in a browser view inside the app, which lacks the
+  browser's sign-in. The web page takes the fragment out of the address at once and asks before it
   does anything with the code. Its way back to the app, *Back to the app*, and the browser's *Open
   the app* are `teamcraft://open/<host>/home` links: they carry no secret.
 

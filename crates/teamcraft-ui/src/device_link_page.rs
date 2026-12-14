@@ -3,9 +3,11 @@
 //! the fragment. The signed-in web client reads that code as if it had scanned it.
 //!
 //! The fragment never goes to a server; the page takes it out of the address at once, before
-//! anything else runs, so it stays out of the browser's history, a reload and the sign-in's way
-//! back. The code waits in memory only, for the link dialog, which asks before it joins the relay:
-//! nothing is approved by opening a page.
+//! anything else runs, so it is gone from the tab's back stack, a reload and the sign-in's way
+//! back. The browser's global history may still keep the visited address (and sync it); the code
+//! is bounded by itself there: it works once, for the relay's lifetime, and only for a device of
+//! the same user (e2ee.md §5). The code waits in memory only, for the link dialog, which asks
+//! before it joins the relay: nothing is approved by opening a page.
 
 use std::cell::RefCell;
 
@@ -43,7 +45,7 @@ pub fn take_from_location() -> bool {
     return false;
   }
   let fragment = Zeroizing::new(location.hash().unwrap_or_default());
-  // Out of the address bar and the history entry before anything else can read or keep it.
+  // Out of the address bar and the tab's history entry before anything else can read it.
   if let Ok(history) = window.history()
     && history
       .replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some("/"))

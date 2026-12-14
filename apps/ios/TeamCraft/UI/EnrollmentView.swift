@@ -667,7 +667,7 @@ struct PassphraseField<Field: Hashable>: View {
 }
 
 /// New phone: no QR code, since nobody could scan it (issue #998). The user approves this phone from
-/// a prompt on a signed-in device, from Safari on this phone (issue #2783: it opens the web client's
+/// a prompt on a signed-in device, from the browser on this phone (issue #2783: it opens the web client's
 /// link page with this phone's code), or scans the code a computer shows under "Link a new device";
 /// either way the other device then asks for the number shown here (e2ee.md §5).
 struct LinkThisDeviceView: View {
