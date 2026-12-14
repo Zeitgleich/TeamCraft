@@ -17,7 +17,7 @@ FROM docker.io/library/rust:1.100.0-trixie@sha256:223cc32ddca8f3ee90c436dbc94b6b
 #  - cmake, libclang-dev, pkg-config: codec and bindgen builds (opusic-sys, pipewire bindings)
 #  - clang: the web client's SQLite (C, compiled for wasm32: sqlite-wasm-rs, store plan S6); about
 #    72 MiB on top of libclang-dev
-#  - libwebkit2gtk, gtk, soup, rsvg, ayatana-appindicator, patchelf, rpm, file, libfuse2t64: the
+#  - libwebkit2gtk, gtk, soup, rsvg, patchelf, rpm, file, libfuse2t64: the
 #    Tauri desktop shell and its deb/rpm/AppImage bundles
 #  - libasound2, libpipewire, libspa: native audio and portal capture
 #  - gstreamer: camera capture
@@ -28,7 +28,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates curl file git xz-utils pkg-config cmake meson ninja-build \
       libclang-dev clang \
-      libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev librsvg2-dev libayatana-appindicator3-dev \
+      libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev librsvg2-dev \
       patchelf rpm libfuse2t64 \
       libasound2-dev libpipewire-0.3-dev libspa-0.2-dev \
       libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-bad \

@@ -84,6 +84,21 @@ Mark each line with pass/fail and a note. "Dialog" is what the desktop should sh
 | L3 | `xdg-open 'teamcraft://open/other.example.org/c/1'`                    | A question naming `other.example.org`; nothing opens by itself            |
 | L4 | `xdg-open 'teamcraft://open/<your host>/meeting/<token>'`              | Meetings, with "Open the meeting"; nobody is asked before that click      |
 
+### Tray icon (#1950)
+
+Run once each with the `.deb`/`.rpm`, the AppImage and the Flatpak, on KDE Plasma and on GNOME with
+the AppIndicator extension (without it GNOME has no tray host: the window is never hidden).
+
+| #  | Step                                                          | Expected                                                                                  |
+|----|---------------------------------------------------------------|-------------------------------------------------------------------------------------------|
+| T1 | Start the app                                                 | The TeamCraft icon shows in the tray, with its name as the tooltip                        |
+| T2 | Right click the icon                                          | The menu opens: Open, the call entries while in a call or huddle, Quit                    |
+| T3 | Left click the icon                                           | The window hides, and shows again on the next click                                       |
+| T4 | Close the window with "Close to tray" on                      | The window hides, the icon stays; "Open" in the menu brings it back                       |
+| T5 | Receive a message in another conversation                     | A red dot appears on the icon; reading the message removes it                             |
+| T6 | Join a call, open the menu, choose the end entry              | The call ends; the green dot of the call leaves the icon                                  |
+| T7 | Change the language in Settings                               | The menu texts change at once                                                             |
+
 ### Start at login (#676)
 
 Run once each with the `.deb`/`.rpm`, the AppImage and the Flatpak. The tray needs a host (GNOME:

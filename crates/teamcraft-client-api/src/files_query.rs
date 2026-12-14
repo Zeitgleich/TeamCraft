@@ -59,10 +59,10 @@ impl FilesPage {
   }
 }
 
-/// Whether a page of files carries the pictures' thumbnails. A phone asks without them and reads
-/// each tile's thumbnail as it scrolls into view ([`crate::remote::ChatQuery::ConversationFile`]):
-/// a thumbnail is up to `MAX_THUMBNAIL_BYTES` and the app's JSON spells each byte out, so a page of
-/// pictures with them inline runs to tens of megabytes (issue #2509).
+/// Whether a page of files names the pictures' thumbnails ([`crate::thumbnails`]). A phone asks
+/// without them and reads each tile's file as it scrolls into view
+/// ([`crate::remote::ChatQuery::ConversationFile`]); with the bytes inline, as before #2674, a page
+/// of pictures ran to tens of megabytes (issue #2509).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PageThumbnails {
@@ -179,7 +179,7 @@ impl FilesPage {
   pub fn with_thumbnails(mut self, thumbnails: PageThumbnails) -> Self {
     if thumbnails == PageThumbnails::Omitted {
       for file in &mut self.files {
-        file.maybe_thumbnail_png = None;
+        file.maybe_thumbnail = None;
       }
     }
     self
@@ -515,7 +515,7 @@ mod tests {
       let pictures: Vec<FileInfo> = (1..=FILES_PAGE_SIZE as u64)
         .map(|n| {
           let mut picture = file(n, "p.jpg", PICTURE, 1, n as i64);
-          picture.maybe_thumbnail_png = Some(vec![0xFF; 96 * 1024]);
+          picture.maybe_thumbnail = Some(crate::thumbnails::ThumbnailRef::of(&[0xFF; 96 * 1024]));
           picture
         })
         .collect();
@@ -527,12 +527,7 @@ mod tests {
       let inline = page.clone().with_thumbnails(PageThumbnails::Inline);
       assert_eq!(inline, page);
       let omitted = page.clone().with_thumbnails(PageThumbnails::Omitted);
-      assert!(
-        omitted
-          .files
-          .iter()
-          .all(|file| file.maybe_thumbnail_png.is_none())
-      );
+      assert!(omitted.files.iter().all(|file| file.maybe_thumbnail.is_none()));
       assert!(omitted.has_more);
       assert_eq!(names(&omitted), names(&page));
       let json_bytes = serde_json::to_vec(&omitted.files).unwrap().len();
@@ -668,7 +663,7 @@ mod tests {
       file_name: name.into(),
       media_type: media_type.into(),
       size_bytes,
-      maybe_thumbnail_png: None,
+      maybe_thumbnail: None,
       transfer: FileTransfer::Remote,
       maybe_sender: None,
       maybe_sent_at: Some(sent_at),

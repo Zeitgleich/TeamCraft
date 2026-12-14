@@ -54,8 +54,13 @@ data class NotificationLine(
   @SerialName("arrived_at_ms") val maybeArrivedAtMs: Long? = null,
   /** The photo or video's picture, kept by [NotificationPictures]; [text] is then the caption or its label. */
   @SerialName("picture") val maybePicture: LinePicture? = null,
+  /** "Added you": a system line, not a message (docs/unread-model.md §4.2), so no count includes it. */
+  @SerialName("is_added_you") val isAddedYou: Boolean = false,
 ) {
   val isOwn: Boolean get() = maybeSenderKey == null
+
+  /** Whether the line is a message the user's unread count includes. */
+  val isCounted: Boolean get() = !isOwn && !isAddedYou
 }
 
 /** A message's picture as [NotificationPictures] kept it, with what it says without the picture ("Photo"). */

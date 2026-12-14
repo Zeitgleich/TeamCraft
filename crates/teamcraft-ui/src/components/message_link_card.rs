@@ -17,7 +17,6 @@ use crate::components::rich_text::RichText;
 use crate::i18n::use_i18n;
 use crate::message_links::{message_links_in, own_hosts};
 use crate::model::{ConversationKind, Message};
-use crate::object_url::ObjectUrl;
 use crate::state::use_app_state;
 
 /// How much of the linked text the card renders; the rest is cut off with an ellipsis.
@@ -153,10 +152,7 @@ fn FileChips(files: Vec<FileInfo>) -> impl IntoView {
     .into_iter()
     .take(MAX_FILE_CHIPS)
     .map(|file| {
-      let thumbnail = file
-        .maybe_thumbnail_png
-        .as_deref()
-        .and_then(|bytes| ObjectUrl::from_bytes(bytes, "image/png"));
+      let thumbnail = crate::thumbnail_cache::maybe_url(file.maybe_thumbnail.as_ref());
       let maybe_src = thumbnail.as_ref().map(|url| url.as_str().to_owned());
       // Revoked when the chip leaves the screen.
       StoredValue::new_local(thumbnail);

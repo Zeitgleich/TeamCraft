@@ -205,7 +205,7 @@ mod tests {
       file_name: "photo.jpg".to_owned(),
       media_type: "image/jpeg".to_owned(),
       size_bytes,
-      maybe_thumbnail_png: None,
+      maybe_thumbnail: None,
       transfer,
       maybe_sender: None,
       maybe_sent_at: None,

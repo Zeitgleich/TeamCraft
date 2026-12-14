@@ -91,6 +91,7 @@ use crate::core_worker_messages;
 use crate::remote_backend::{CoreRead, CoreReadAnswer};
 use crate::settings::{load_string, store_string};
 use crate::start_timing::{self, Part};
+use crate::store_opening::{OpenRetry, StoreOpening};
 use crate::sync_reads::{StoredWorkspace, SyncRead, SyncReadAnswer, answer_during_sync};
 use crate::tab_handover::{
   Blocker, OnTaken, PERSIST_DRAFTS_EVENT, TabEvent, TabState, TakeoverAnswer, answer_takeover, keeps_lock,
@@ -99,8 +100,9 @@ use crate::tab_handover::{
 use crate::web_export::{BlobSink, ExportTurn, WebExportRun, WebExportSlot};
 use crate::web_tabs::{self, Follower, OwnerChannel, OwnerLock, Ownership};
 
-/// A catalog build shorter than this shows nothing: a small store would only flash a screen.
-const STORE_BUILD_SHOWS_AFTER_MS: i64 = 300;
+/// A catalog build or a wait for the store's files shorter than this shows nothing: it would only
+/// flash a screen.
+const STORE_OPENING_SHOWS_AFTER_MS: i64 = 300;
 /// Wrong short codes allowed before a link approval is dropped.
 const MAX_APPROVAL_MISSES: u8 = 3;
 /// Decoded messages of the conversations read last: the store decrypts a record only when it is
@@ -159,10 +161,6 @@ const RELOAD_GRACE: Duration = Duration::from_secs(3);
 const TAKEOVER_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long the active tab waits for IndexedDB before it hands over anyway.
 const HANDOVER_FLUSH_TIMEOUT: Duration = Duration::from_secs(5);
-/// How often the core's worker tries to open a store whose files another worker still holds: the
-/// worker of the tab that handed over closes them first (`WorkerLink::close`), this covers a crash.
-const OPFS_OPEN_ATTEMPTS: u32 = 10;
-const OPFS_OPEN_RETRY: Duration = Duration::from_millis(300);
 
 type Api = HttpServerApi<WebTokens>;
 /// Notes what each write changes, so the UI's snapshot is rebuilt per conversation (issue #246).
@@ -184,9 +182,9 @@ thread_local! {
   /// Takeovers waiting for this tab to become the active one.
   static ACTIVATIONS: RefCell<Vec<oneshot::Sender<()>>> = const { RefCell::new(Vec::new()) };
   static IS_WATCHING_FOCUS: Cell<bool> = const { Cell::new(false) };
-  /// How far the store's first catalog build is, while it runs and shows.
-  static STORE_BUILD: Cell<Option<u8>> = const { Cell::new(None) };
-  static STORE_BUILD_LISTENERS: RefCell<Vec<Listener>> = const { RefCell::new(Vec::new()) };
+  /// How far the store's first catalog build is, or that it waits for its files, while that shows.
+  static STORE_OPENING: Cell<Option<StoreOpening>> = const { Cell::new(None) };
+  static STORE_OPENING_LISTENERS: RefCell<Vec<Listener>> = const { RefCell::new(Vec::new()) };
   /// In the core's worker: resolves when its core's loop ended and let go of the store.
   static WORKER_CORE_ENDED: RefCell<Option<oneshot::Receiver<()>>> = const { RefCell::new(None) };
   /// What the page lifecycle listener saves: the store opened last, or the core's worker.
@@ -405,27 +403,28 @@ pub fn listen_tab(callback: impl FnMut() + 'static) {
   TAB_LISTENERS.with(|listeners| listeners.borrow_mut().push(Rc::new(RefCell::new(callback))));
 }
 
-/// How far the local store's catalog build is, in percent, while one runs (issue #1127).
-pub fn store_build_percent() -> Option<u8> {
-  STORE_BUILD.with(Cell::get)
+/// How far the local store's catalog build is while one runs (issue #1127), or that the store
+/// waits for files another tab's worker still holds (#2666): what the start screen shows.
+pub fn store_opening() -> Option<StoreOpening> {
+  STORE_OPENING.with(Cell::get)
 }
 
-/// Calls `callback` whenever [`store_build_percent`] changed.
-pub fn listen_store_build(callback: impl FnMut() + 'static) {
-  STORE_BUILD_LISTENERS.with(|listeners| listeners.borrow_mut().push(Rc::new(RefCell::new(callback))));
+/// Calls `callback` whenever [`store_opening`] changed.
+pub fn listen_store_opening(callback: impl FnMut() + 'static) {
+  STORE_OPENING_LISTENERS.with(|listeners| listeners.borrow_mut().push(Rc::new(RefCell::new(callback))));
 }
 
-fn set_store_build(maybe_percent: Option<u8>) {
+fn set_store_opening(maybe_opening: Option<StoreOpening>) {
   if core_worker::is_worker() {
-    if STORE_BUILD.with(|current| current.replace(maybe_percent)) != maybe_percent {
-      core_worker::report_store_build(maybe_percent);
+    if STORE_OPENING.with(|current| current.replace(maybe_opening)) != maybe_opening {
+      core_worker::report_store_opening(maybe_opening);
     }
     return;
   }
-  if STORE_BUILD.with(|current| current.replace(maybe_percent)) == maybe_percent {
+  if STORE_OPENING.with(|current| current.replace(maybe_opening)) == maybe_opening {
     return;
   }
-  let listeners: Vec<_> = STORE_BUILD_LISTENERS.with(|listeners| listeners.borrow().clone());
+  let listeners: Vec<_> = STORE_OPENING_LISTENERS.with(|listeners| listeners.borrow().clone());
   for listener in listeners {
     if let Ok(mut callback) = listener.try_borrow_mut() {
       (*callback)();
@@ -1633,7 +1632,7 @@ fn on_worker_event(user: UserId, tokens: &WebTokens, event: WorkerEvent) {
   match event {
     WorkerEvent::Changed { is_local: true } => notify_local(),
     WorkerEvent::Changed { is_local: false } => notify_changed(),
-    WorkerEvent::StoreBuild(maybe_percent) => set_store_build(maybe_percent),
+    WorkerEvent::StoreOpening(maybe_opening) => set_store_opening(maybe_opening),
     WorkerEvent::Failure(failure) => crate::feedback::report_background_failure(failure),
     WorkerEvent::StoreReady => store_string(&store_ready_key(user), "1"),
     WorkerEvent::WantsIdToken => {
@@ -2821,22 +2820,24 @@ impl Core {
         let user = self.user;
         let started_ms = now_ms();
         start_timing::start(Part::StoreRead);
-        let opened = open_store(&name, &key, move |percent| {
+        let opened = open_store(&name, &key, move |opening| {
           // Handed over or signed out meanwhile: whoever opens the store next goes on from here, and the
           // lock this core holds is what that tab waits for.
           if !is_owner_of(user) {
             return ControlFlow::Break(());
           }
-          if now_ms().saturating_sub(started_ms) >= STORE_BUILD_SHOWS_AFTER_MS {
-            set_store_build(Some(percent));
+          if now_ms().saturating_sub(started_ms) >= STORE_OPENING_SHOWS_AFTER_MS {
+            set_store_opening(Some(opening));
           }
           ControlFlow::Continue(())
         })
         .await;
         start_timing::end(Part::StoreRead);
-        set_store_build(None);
+        set_store_opening(None);
         let opened = match opened {
           Ok(opened) => opened,
+          // Another tab's worker still held the files after the whole wait (#2666): "Try again".
+          Err(StoreError::InUse) => return Ok(CoreStatus::StoreInUse),
           Err(error) => return unreadable_status(error.into()),
         };
         let store = TrackedStore::with_message_cache(Rc::new(opened), MESSAGE_CACHE_BYTES).with_media_cache();
@@ -3034,7 +3035,13 @@ impl Core {
         self.answer_caught_up();
       },
       Request::Status(reply) => {
-        if self.status == CoreStatus::NotStarted && !self.tokens.is_waiting() {
+        // Asking again after another tab's worker held the store's files ("Try again") tries again.
+        let should_open = match self.status {
+          CoreStatus::NotStarted => !self.tokens.is_waiting(),
+          CoreStatus::StoreInUse => true,
+          _ => false,
+        };
+        if should_open {
           self.open().await;
         }
         self.refresh_enrollment_hint().await;
@@ -4799,27 +4806,27 @@ fn is_page_visible() -> bool {
 /// time, `areas::open_sql_store`): in the core's worker on OPFS (a member who turned it on, or whose
 /// store lives there), else in the page on its IndexedDB mirror (a member's core by default, a
 /// meeting guest's always; store plan S7; its flush is the write barrier's, `Core::api`). The worker
-/// of a tab that handed over may still be letting go of the files: a refused open is tried again for
-/// a moment.
+/// of a tab that handed over may still be letting go of the files, and one of a tab that crashed lets
+/// go late (#2666): a refused open is tried again with backoff ([`OpenRetry`]) while `on_progress`
+/// shows the wait, and fails with [`StoreError::InUse`] after it.
 async fn open_store(
   name: &str,
   key: &teamcraft_crypto::secret::SymmetricKey,
-  on_progress: impl FnMut(u8) -> ControlFlow<()> + 'static,
+  on_progress: impl FnMut(StoreOpening) -> ControlFlow<()> + 'static,
 ) -> Result<WebStore, StoreError> {
   let place = match core_worker::is_worker() {
     true => SqlPlace::Worker,
     false => SqlPlace::Page,
   };
-  let progress: Rc<RefCell<dyn FnMut(u8) -> ControlFlow<()>>> = Rc::new(RefCell::new(on_progress));
-  let mut attempts = 0;
+  let progress: Rc<RefCell<dyn FnMut(StoreOpening) -> ControlFlow<()>>> = Rc::new(RefCell::new(on_progress));
+  let mut retry = OpenRetry::new(now_ms());
   loop {
-    attempts += 1;
     let reporting = Rc::clone(&progress);
     let opened = match crate::areas::open_sql_store(
       place,
       name.to_owned(),
       key.duplicate(),
-      Box::new(move |percent| (reporting.borrow_mut())(percent)),
+      Box::new(move |percent| (reporting.borrow_mut())(StoreOpening::Building { percent })),
     )
     .await
     {
@@ -4834,12 +4841,19 @@ async fn open_store(
         return Ok(store);
       },
       // Only a worker's files are held by another worker; the page's mirror has no lock.
-      Err(StoreError::InUse)
-        if place == SqlPlace::Worker
-          && attempts < OPFS_OPEN_ATTEMPTS
-          && (progress.borrow_mut())(0).is_continue() =>
-      {
-        platform::sleep(OPFS_OPEN_RETRY).await;
+      Err(StoreError::InUse) if place == SqlPlace::Worker => {
+        let Some(pause) = retry.next_pause(now_ms()) else {
+          tracing::warn!("another worker still holds the store's files: gave up waiting");
+          return Err(StoreError::InUse);
+        };
+        if (progress.borrow_mut())(StoreOpening::WaitingForFiles).is_break() {
+          return Err(StoreError::InUse);
+        }
+        tracing::debug!(
+          pause_ms = pause.as_millis(),
+          "the store's files are held: trying again"
+        );
+        platform::sleep(pause).await;
       },
       Err(error) => return Err(error),
     }

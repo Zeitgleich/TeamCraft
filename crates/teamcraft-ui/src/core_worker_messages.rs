@@ -6,6 +6,8 @@ use serde_json::Value;
 use teamcraft_client_api::failure::FailureKind;
 use teamcraft_proto::{Base64Bytes, CallJoinTokenResponse, DeviceId, ErrorCode, GatewayEvent, UserId};
 
+use crate::store_opening::StoreOpening;
+
 /// Messages to the worker (JSON strings; both ends are the same build).
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -55,8 +57,8 @@ pub(crate) enum ToPage {
   Changed {
     is_local: bool,
   },
-  StoreBuild {
-    maybe_percent: Option<u8>,
+  StoreOpening {
+    maybe_opening: Option<StoreOpening>,
   },
   Failure {
     kind: FailureTag,

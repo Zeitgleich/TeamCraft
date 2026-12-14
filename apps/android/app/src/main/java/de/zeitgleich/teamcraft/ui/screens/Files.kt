@@ -63,13 +63,14 @@ import de.zeitgleich.teamcraft.core.ChatQueries
 import de.zeitgleich.teamcraft.core.ChatSnapshot
 import de.zeitgleich.teamcraft.core.FileInfo
 import de.zeitgleich.teamcraft.core.FileSearchInput
-import de.zeitgleich.teamcraft.core.ImageBytes
+import de.zeitgleich.teamcraft.core.ThumbnailRef
 import de.zeitgleich.teamcraft.ui.ListPhase
 import de.zeitgleich.teamcraft.ui.MainViewModel
 import de.zeitgleich.teamcraft.ui.PictureTarget
 import de.zeitgleich.teamcraft.ui.Pictures
 import de.zeitgleich.teamcraft.ui.THUMBNAIL_DECODE_PX
 import de.zeitgleich.teamcraft.ui.drawsFromOriginal
+import de.zeitgleich.teamcraft.ui.originalThumbnailKey
 import de.zeitgleich.teamcraft.ui.rememberThumbnail
 import de.zeitgleich.teamcraft.ui.showsAsPicture
 import de.zeitgleich.teamcraft.ui.thumbnailKey
@@ -329,21 +330,28 @@ internal fun FilesGrid(
 }
 
 /**
- * A tile's picture: the thumbnail, read for this file alone when the tile first shows (the list
- * carries none, #2509) and kept in the decoded cache; a picture without one drawn from its original;
- * an icon for anything else.
+ * A tile's picture: the thumbnail, whose reference is read for this file alone when the tile first
+ * shows (the list carries none, #2509) and remembered, and whose bytes come from the core and are
+ * kept in the decoded cache; a picture without one drawn from its original; an icon for anything else.
  */
 @Composable
 private fun TileThumbnail(viewModel: MainViewModel, file: FileInfo) {
-  val key = thumbnailKey(file)
-  val wasDecoded = remember(key) { Pictures.cached(key) != null }
+  val key = originalThumbnailKey(file)
+  // Read again unless its picture is still decoded: the read is what puts a thumbnail the core let go
+  // of back in its memory.
+  val maybeKnown = remember(key) {
+    Pictures.thumbnailOf(key)?.takeIf { Pictures.cached(thumbnailKey(it)) != null }?.let { TileFile(it) }
+      ?: TileFile(null).takeIf { Pictures.cached(key) != null }
+  }
   // `null` until read; a file without a thumbnail reads as an empty [TileFile].
-  val maybeRead by produceState<TileFile?>(if (wasDecoded) TileFile(null) else null, key) {
+  val maybeRead by produceState(maybeKnown, key) {
     if (value != null) return@produceState
     val maybeFile = viewModel.readChat { query(ChatQueries.conversationFile(file.conversation, file.message, file.fileId)).maybeFile }
-    value = TileFile(maybeFile?.maybeThumbnail)
+    val maybeRef = maybeFile?.maybeThumbnail
+    maybeRef?.let { Pictures.rememberThumbnailOf(key, it) }
+    value = TileFile(maybeRef)
   }
-  val maybeBitmap by rememberThumbnail(key, maybeRead?.maybeThumbnail?.bytes, THUMBNAIL_DECODE_PX)
+  val maybeBitmap by rememberThumbnail(maybeRead?.maybeThumbnail, THUMBNAIL_DECODE_PX)
   val read = maybeRead
   val bitmap = maybeBitmap
   val shown = file.copy(maybeThumbnail = read?.maybeThumbnail)
@@ -374,4 +382,4 @@ private fun highlighted(name: String, matches: List<List<Int>>, mark: SpanStyle)
 }
 
 /** What a tile read of its file: the thumbnail, if the file has one. */
-private class TileFile(val maybeThumbnail: ImageBytes?)
+private class TileFile(val maybeThumbnail: ThumbnailRef?)

@@ -1,24 +1,12 @@
 package de.zeitgleich.teamcraft.core
 
-import java.util.Base64
-import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.SerializationException
-import kotlinx.serialization.descriptors.PrimitiveKind
-import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
-import kotlinx.serialization.descriptors.SerialDescriptor
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import de.zeitgleich.teamcraft.notifications.DndSchedule
 import de.zeitgleich.teamcraft.notifications.DndWindow
 
@@ -191,7 +179,15 @@ data class Message(
   @SerialName("poll") val maybePoll: Poll? = null,
   /** A sticker (#2132): its picture is shown instead of [body], the fallback text. */
   @SerialName("sticker") val maybeSticker: StickerRef? = null,
+  /**
+   * Own confirmed messages: the ID the row had in the outbox. The list keys the row by [rowKey], so
+   * the swap to the server's ID updates it in place instead of removing and re-adding it (#2744).
+   */
+  @SerialName("pending_id") val maybePendingId: String? = null,
 ) {
+  /** What a list keys the row by: the same before and after the server confirms the message. */
+  val rowKey: String get() = maybePendingId ?: id
+
   /** Outbox messages carry the pending bit in their ID until the server accepted them. */
   val isPending: Boolean get() = (id.toLongOrNull() ?: 0L) and PENDING_ID_BIT != 0L
 
@@ -482,7 +478,7 @@ data class ReplyPreview(
 data class ReplyAttachmentPreview(
   @SerialName("file_id") val fileId: String,
   @SerialName("file_name") val fileName: String,
-  @SerialName("thumbnail_png") val maybeThumbnail: ImageBytes? = null,
+  @SerialName("thumbnail") val maybeThumbnail: ThumbnailRef? = null,
   /** The picture is still in the quoted message: the quote can open it. */
   @SerialName("can_open") val canOpen: Boolean = false,
 )
@@ -535,8 +531,8 @@ data class FileInfo(
   @SerialName("file_name") val fileName: String,
   @SerialName("media_type") val mediaType: String,
   @SerialName("size_bytes") val sizeBytes: Long,
-  /** The sender's preview of an image (PNG or JPEG; decoders read the format from the bytes). */
-  @SerialName("maybe_thumbnail_png") val maybeThumbnail: ImageBytes? = null,
+  /** The sender's preview of an image or a video's poster frame, fetched from the core by its key. */
+  @SerialName("thumbnail") val maybeThumbnail: ThumbnailRef? = null,
   val transfer: FileTransfer,
   /**
    * Who wrote the message and when (Unix milliseconds), for the image viewer: the original author
@@ -602,7 +598,7 @@ data class LinkPreview(
   @SerialName("maybe_title") val maybeTitle: String? = null,
   @SerialName("maybe_description") val maybeDescription: String? = null,
   @SerialName("maybe_site_name") val maybeSiteName: String? = null,
-  @SerialName("maybe_image") val maybeImage: ImageBytes? = null,
+  @SerialName("maybe_image") val maybeImage: ThumbnailRef? = null,
 )
 
 /**
@@ -620,35 +616,23 @@ data class ComposerLinkPreview(
 }
 
 /**
- * Picture bytes (thumbnails, link preview pictures), which the bridge sends as base64 (#2659): as an
- * array of numbers an album's thumbnails were megabytes per read. Arrays from an older core still
- * decode. Decoded straight into a byte array: a `List<Int>` boxed every byte of every thumbnail on
- * each read of the feed (#315). Equal by content, so an unchanged message doesn't recompose.
+ * A thumbnail or link preview picture as an answer names it (#2674): the bytes stay in the core and
+ * the app fetches them by [key] (`TeamCraft.thumbnail`) when it draws them, so reading a feed or an
+ * album doesn't carry megabytes of pictures through the bridge. The key is the SHA-256 of the bytes,
+ * so equal pictures share one decoded entry. [maybeSize] is read from the picture's header: the slot
+ * gets its final shape before the pixels are there.
  */
-@Serializable(with = ImageBytesSerializer::class)
-class ImageBytes(val bytes: ByteArray) {
-  private val hash by lazy { bytes.contentHashCode() }
+@Serializable
+data class ThumbnailRef(
+  val key: String,
+  @SerialName("size") val maybeSize: PixelSize? = null,
+)
 
-  override fun equals(other: Any?): Boolean = other is ImageBytes && bytes.contentEquals(other.bytes)
-
-  override fun hashCode(): Int = hash
-}
-
-object ImageBytesSerializer : KSerializer<ImageBytes> {
-  override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("de.zeitgleich.teamcraft.ImageBytes", PrimitiveKind.STRING)
-
-  override fun deserialize(decoder: Decoder): ImageBytes {
-    val json = decoder as? JsonDecoder ?: return ImageBytes(Base64.getDecoder().decode(decoder.decodeString()))
-    return when (val element = json.decodeJsonElement()) {
-      is JsonArray -> ImageBytes(ByteArray(element.size) { element[it].jsonPrimitive.int.toByte() })
-      is JsonPrimitive -> ImageBytes(Base64.getDecoder().decode(element.content))
-      else -> throw SerializationException("picture bytes are base64 or an array of numbers")
-    }
-  }
-
-  override fun serialize(encoder: Encoder, value: ImageBytes) {
-    encoder.encodeString(Base64.getEncoder().encodeToString(value.bytes))
-  }
+/** A picture's size in pixels. */
+@Serializable
+data class PixelSize(val width: Int, val height: Int) {
+  /** Width over height; `null` for a size without area. */
+  val maybeAspectRatio: Float? get() = if (width > 0 && height > 0) width.toFloat() / height else null
 }
 
 @Serializable
@@ -728,7 +712,7 @@ data class DraftFileItem(
   @SerialName("file_name") val fileName: String,
   @SerialName("media_type") val mediaType: String,
   @SerialName("size_bytes") val sizeBytes: Long = 0,
-  @SerialName("thumbnail") val maybeThumbnail: ImageBytes? = null,
+  @SerialName("thumbnail") val maybeThumbnail: ThumbnailRef? = null,
   @SerialName("state") val wireState: DraftFileStateWire = DraftFileStateWire(),
 ) {
   val state: DraftFileState get() = DraftFileState.of(wireState.state)

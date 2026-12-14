@@ -1153,9 +1153,8 @@ final class AppModel {
     await answer(.conversationFilesPage(conversationId: conversationId, limit: limit)).flatMap(FilePage.init(answer:))
   }
 
-  /// One file of a message, with its thumbnail (#2512); nil when this device has no such file. The
-  /// answer is decoded off the main actor: a thumbnail is up to a few hundred KB, each byte spelled
-  /// out as a JSON number.
+  /// One file of a message, with its thumbnail's reference (#2512, #2674); nil when this device has
+  /// no such file. The answer is decoded off the main actor, as every answer that may be large.
   func file(conversationId: String, messageId: String, fileId: String) async -> FileInfo? {
     let query = ChatQuery.conversationFile(conversationId: conversationId, messageId: messageId, fileId: fileId)
     guard let json = try? await core().query(queryJson: query.json) else { return nil }

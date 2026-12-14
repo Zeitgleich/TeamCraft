@@ -2202,6 +2202,33 @@ impl<B: RecordBackend> LocalStore for SealedStore<B> {
     })
   }
 
+  /// The message index from `from` on, then the messages.
+  fn messages_from(
+    &self,
+    conversation: ConversationId,
+    from: MessageOrder,
+    len: usize,
+  ) -> Result<Vec<StoredMessage>, StoreError> {
+    let from = MessageKey::from(from);
+    self.reading(|state| {
+      let mut found = 0;
+      let keys = self.index_keys(
+        state,
+        conversation,
+        Bound::Included(&from),
+        Direction::Forward,
+        &mut |_, _| {
+          if found == len {
+            return None;
+          }
+          found += 1;
+          Some(true)
+        },
+      )?;
+      self.load_messages(state, conversation, &keys)
+    })
+  }
+
   /// The anchor's rank and the pages beside it, from the feed index in one pass, then the messages.
   fn feed_rows_beside(
     &self,

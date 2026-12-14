@@ -85,7 +85,7 @@ final class PictureViewerTests: XCTestCase {
   private static func file(id: String) -> String {
     """
     {"conversation":"1","message":"2","file_id":"\(id)","file_name":"\(id).png","media_type":"image/png",\
-    "size_bytes":10,"maybe_thumbnail_png":[1],"transfer":{"state":"remote"},"maybe_sender":"5",\
+    "size_bytes":10,"thumbnail":{"key":"ab"},"transfer":{"state":"remote"},"maybe_sender":"5",\
     "maybe_sent_at":1700000000000}
     """
   }

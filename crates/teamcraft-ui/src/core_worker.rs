@@ -55,6 +55,7 @@ use web_sys::{DedicatedWorkerGlobalScope, MessageEvent, Worker, WorkerOptions, W
 
 use crate::core_worker_messages::{FailureTag, ToPage, ToWorker};
 use crate::settings::load_string;
+use crate::store_opening::StoreOpening;
 
 /// The worker's script (`core-worker.js`, copied as it is): it instantiates the module it is sent.
 const WORKER_SCRIPT: &str = "/core-worker.js";
@@ -146,8 +147,9 @@ struct Held {
 pub(crate) enum WorkerEvent {
   /// The core's data changed: this tab's UI and the follower tabs (`is_local`: this tab only).
   Changed { is_local: bool },
-  /// How far the store's first catalog build (or its move from IndexedDB) is, while it shows.
-  StoreBuild(Option<u8>),
+  /// How far the store's first catalog build (or its move from IndexedDB) is, or that it waits for
+  /// files another worker holds, while it shows.
+  StoreOpening(Option<StoreOpening>),
   /// A command the core ran by itself failed (`feedback::report_background_failure`).
   Failure(ActionFailure),
   /// The device's store is set up: noted in `localStorage` (`was_data_lost` of a later start).
@@ -524,7 +526,7 @@ impl WorkerLink {
         }
       },
       ToPage::Changed { is_local } => (self.on_event)(WorkerEvent::Changed { is_local }),
-      ToPage::StoreBuild { maybe_percent } => (self.on_event)(WorkerEvent::StoreBuild(maybe_percent)),
+      ToPage::StoreOpening { maybe_opening } => (self.on_event)(WorkerEvent::StoreOpening(maybe_opening)),
       ToPage::Failure { kind, detail } => (self.on_event)(WorkerEvent::Failure(ActionFailure {
         kind: kind.into(),
         detail,
@@ -867,9 +869,9 @@ pub(crate) fn notify_page(is_local: bool) {
   post_to_page(&ToPage::Changed { is_local });
 }
 
-/// In the worker: how far the catalog build or the move from IndexedDB is.
-pub(crate) fn report_store_build(maybe_percent: Option<u8>) {
-  post_to_page(&ToPage::StoreBuild { maybe_percent });
+/// In the worker: how far the catalog build or the move from IndexedDB is, or that it waits.
+pub(crate) fn report_store_opening(maybe_opening: Option<StoreOpening>) {
+  post_to_page(&ToPage::StoreOpening { maybe_opening });
 }
 
 /// In the worker: a background command failed; the page shows it.

@@ -131,7 +131,7 @@ final class ShownSends {
   nonisolated static func file(conversationId: String, messageId: String, item: DraftFileItem) -> FileInfo {
     FileInfo(
       conversation: conversationId, message: messageId, fileId: item.id, fileName: item.fileName,
-      mediaType: item.mediaType, sizeBytes: item.sizeBytes ?? 0, maybeThumbnailPng: item.thumbnail,
+      mediaType: item.mediaType, sizeBytes: item.sizeBytes ?? 0, thumbnail: item.thumbnail,
       transfer: FileTransfer(
         state: "uploading", doneBytes: 0, totalBytes: item.sizeBytes, failedAttempts: nil, path: nil, reason: nil))
   }
@@ -142,9 +142,9 @@ final class ShownSends {
     guard let author = reply.maybeAuthorId else { return nil }
     var maybeAttachment: ReplyAttachmentPreview?
     if let fileId = reply.maybeAttachmentId {
-      let thumbnail = reply.maybeFile?.maybeThumbnailPng ?? reply.maybeThumbnailData.map { [UInt8]($0) }
       maybeAttachment = ReplyAttachmentPreview(
-        fileId: fileId, fileName: reply.maybeFile?.fileName ?? reply.excerpt, thumbnailPng: thumbnail, canOpen: true)
+        fileId: fileId, fileName: reply.maybeFile?.fileName ?? reply.excerpt, thumbnail: reply.maybeThumbnailRef,
+        canOpen: true)
     }
     return ReplyPreview(maybeMessage: reply.messageId, author: author, excerpt: reply.excerpt, attachment: maybeAttachment)
   }

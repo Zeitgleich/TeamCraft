@@ -51,6 +51,8 @@ use std::{
 };
 
 use js_sys::{Array, DataView, IteratorNext, Reflect, Uint8Array};
+
+use crate::wal_batch::WalBatch;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{
@@ -80,6 +82,35 @@ fn read_write_options(at: f64) -> FileSystemReadWriteOptions {
 struct SyncAccessFile {
     handle: FileSystemSyncAccessHandle,
     opaque: String,
+    /// TeamCraft patch: a write-ahead log's frame writes, gathered per commit (`wal_batch`).
+    /// `None` for every other file.
+    maybe_wal_batch: Option<RefCell<WalBatch>>,
+}
+
+impl SyncAccessFile {
+    fn new(handle: FileSystemSyncAccessHandle, opaque: String) -> Self {
+        Self {
+            handle,
+            opaque,
+            maybe_wal_batch: None,
+        }
+    }
+
+    /// Gathers this file's writes if it holds a write-ahead log (`flags` of its header).
+    fn set_kind(&mut self, flags: i32) {
+        self.maybe_wal_batch =
+            (flags & SQLITE_OPEN_WAL != 0).then(|| RefCell::new(WalBatch::default()));
+    }
+
+    /// Writes out the gathered writes, so the file holds everything SQLite wrote to it.
+    fn write_out(&self) -> Result<()> {
+        match &self.maybe_wal_batch {
+            Some(batch) => batch
+                .borrow_mut()
+                .flush(&mut |data, offset| write_through(&self.handle, data, offset)),
+            None => Ok(()),
+        }
+    }
 }
 
 struct OpfsSAHPool {
@@ -184,10 +215,7 @@ impl OpfsSAHPool {
                     .await
                     .map_err(OpfsSAHError::CreateSyncAccessHandle)?
                     .into();
-            let file = SyncAccessFile {
-                handle: sah,
-                opaque,
-            };
+            let file = SyncAccessFile::new(sah, opaque);
             self.set_associated_filename(&file.handle, None, 0)?;
             self.available_files.borrow_mut().push(file);
         }
@@ -320,10 +348,7 @@ impl OpfsSAHPool {
                     .await
                     .map_err(OpfsSAHError::CreateSyncAccessHandle)?;
                 let sah = FileSystemSyncAccessHandle::from(sah);
-                let file = SyncAccessFile {
-                    handle: sah,
-                    opaque,
-                };
+                let mut file = SyncAccessFile::new(sah, opaque);
                 let clear_file = |file: SyncAccessFile| -> Result<()> {
                     self.set_associated_filename(&file.handle, None, 0)?;
                     self.available_files.borrow_mut().push(file);
@@ -332,6 +357,7 @@ impl OpfsSAHPool {
                 if clear_files {
                     clear_file(file)?;
                 } else if let Some(filename) = self.get_associated_filename(&file.handle)? {
+                    file.set_kind(self.header_buffer_view.get_uint32(HEADER_OFFSET_FLAGS) as i32);
                     self.map_filename_to_file
                         .borrow_mut()
                         .insert(filename, file);
@@ -349,6 +375,9 @@ impl OpfsSAHPool {
             .into_iter()
             .chain(std::mem::take(&mut *self.map_filename_to_file.borrow_mut()).into_values())
         {
+            // Only frames of a transaction that hasn't committed can be gathered here (a commit
+            // writes its own out), which recovery would ignore: losing them on an error is fine.
+            let _ = file.write_out();
             file.handle.close();
         }
     }
@@ -357,7 +386,9 @@ impl OpfsSAHPool {
         let mut map_filename_to_file = self.map_filename_to_file.borrow_mut();
         let mut available_files = self.available_files.borrow_mut();
 
-        if let Some(file) = map_filename_to_file.remove(filename) {
+        if let Some(mut file) = map_filename_to_file.remove(filename) {
+            // Its gathered writes belong to the deleted file's contents.
+            file.set_kind(0);
             available_files.push(file);
             let Some(file) = available_files.last() else {
                 unreachable!();
@@ -410,9 +441,10 @@ impl OpfsSAHPool {
             .ok_or_else(|| OpfsSAHError::Generic("No files available in the pool".into()))?;
         map_filename_to_file.insert(filename.into(), file);
 
-        let Some(file) = map_filename_to_file.get(filename) else {
+        let Some(file) = map_filename_to_file.get_mut(filename) else {
             unreachable!();
         };
+        file.set_kind(flags);
         self.set_associated_filename(&file.handle, Some(filename), flags)?;
         Ok(f(file))
     }
@@ -535,6 +567,7 @@ impl OpfsSAHPool {
 
 impl VfsFile for SyncAccessFile {
     fn read(&self, buf: &mut [u8], offset: usize) -> VfsResult<bool> {
+        self.write_out().map_err(|err| err.vfs_err(SQLITE_IOERR))?;
         let n_read = self
             .handle
             .read_with_u8_array_and_options(
@@ -553,23 +586,20 @@ impl VfsFile for SyncAccessFile {
     }
 
     fn write(&mut self, buf: &[u8], offset: usize) -> VfsResult<()> {
-        let n_write = self
-            .handle
-            .write_with_u8_array_and_options(
-                buf,
-                &read_write_options((HEADER_OFFSET_DATA + offset) as f64),
-            )
-            .map_err(OpfsSAHError::Write)
-            .map_err(|err| err.vfs_err(SQLITE_IOERR))?;
-
-        if buf.len() != n_write as usize {
-            return Err(VfsError::new(SQLITE_ERROR, "failed to write file".into()));
+        let handle = &self.handle;
+        let mut write_at = |data: &[u8], at: usize| write_through(handle, data, at);
+        match &self.maybe_wal_batch {
+            Some(batch) => batch.borrow_mut().write(buf, offset, &mut write_at),
+            None => write_at(buf, offset),
         }
-
-        Ok(())
+        .map_err(|err| match err {
+            OpfsSAHError::Generic(_) => err.vfs_err(SQLITE_ERROR),
+            _ => err.vfs_err(SQLITE_IOERR),
+        })
     }
 
     fn truncate(&mut self, size: usize) -> VfsResult<()> {
+        self.write_out().map_err(|err| err.vfs_err(SQLITE_IOERR))?;
         self.handle
             .truncate_with_f64((HEADER_OFFSET_DATA + size) as f64)
             .map_err(OpfsSAHError::Truncate)
@@ -577,12 +607,14 @@ impl VfsFile for SyncAccessFile {
     }
 
     fn flush(&mut self) -> VfsResult<()> {
+        self.write_out().map_err(|err| err.vfs_err(SQLITE_IOERR))?;
         FileSystemSyncAccessHandle::flush(&self.handle)
             .map_err(OpfsSAHError::Flush)
             .map_err(|err| err.vfs_err(SQLITE_IOERR))
     }
 
     fn size(&self) -> VfsResult<usize> {
+        self.write_out().map_err(|err| err.vfs_err(SQLITE_IOERR))?;
         Ok(self
             .handle
             .get_size()
@@ -590,6 +622,20 @@ impl VfsFile for SyncAccessFile {
             .map_err(|err| err.vfs_err(SQLITE_IOERR))? as usize
             - HEADER_OFFSET_DATA)
     }
+}
+
+/// One write of `data` at `offset` of the file's contents (after its header), whole.
+fn write_through(handle: &FileSystemSyncAccessHandle, data: &[u8], offset: usize) -> Result<()> {
+    let n_write = handle
+        .write_with_u8_array_and_options(
+            data,
+            &read_write_options((HEADER_OFFSET_DATA + offset) as f64),
+        )
+        .map_err(OpfsSAHError::Write)?;
+    if data.len() != n_write as usize {
+        return Err(OpfsSAHError::Generic("failed to write file".into()));
+    }
+    Ok(())
 }
 
 type SyncAccessHandleAppData = OpfsSAHPool;
@@ -669,6 +715,11 @@ impl SQLiteIoMethods for SyncAccessHandleIoMethods {
         // The VFS file handle will be dropped, so we must clone the filename to use it after the drop.
         let file = vfs_file.name().to_string();
         let app_data = SyncAccessHandleStore::app_data(vfs_file.vfs);
+        // TeamCraft patch: the file stays in the pool after SQLite closes it; nothing it wrote
+        // stays behind in memory.
+        if let Some(Err(err)) = app_data.with_file(&file, SyncAccessFile::write_out) {
+            return app_data.store_err(err.vfs_err(SQLITE_IOERR));
+        }
         let ret = Self::xCloseImpl(pFile);
         if ret == SQLITE_OK {
             let exist = app_data.open_files.borrow_mut().remove(&file);

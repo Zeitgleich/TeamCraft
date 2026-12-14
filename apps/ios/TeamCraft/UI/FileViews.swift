@@ -38,7 +38,7 @@ struct AttachmentView: View {
   @State private var maybeVideo: FileInfo?
   /// This tile started the file's download by itself (an animation that plays on its own).
   @State private var isAutoFetching = false
-  /// Bumped when a picture's original was decoded for its tile, so the tile draws it.
+  /// Bumped when a picture's thumbnail or original was decoded for its tile, so the tile draws it.
   @State private var originalDrawn = 0
   /// The retry round its automatic download failed in, for a reason that passes (#1617).
   @State private var maybeFailedInRound: Int?
@@ -111,7 +111,8 @@ struct AttachmentView: View {
 
   private var mediaButton: some View {
     Button(action: open) {
-      if file.isImage, originalDrawn >= 0, let image = ThumbnailCache.image(for: file) {
+      // `originalDrawn` is read first, so a picture decoded for this tile draws it.
+      if originalDrawn >= 0, file.isImage, let image = ThumbnailCache.image(for: file) {
         if isTile {
           tile(image)
         } else if let width = maybeMediaWidth {
@@ -123,6 +124,11 @@ struct AttachmentView: View {
         bubblePreview(image, width: width)
           .overlay { VideoPlayMark() }
           .overlay(alignment: .bottomLeading) { VideoBadge(file: file) }
+      } else if file.isImage, isTile, file.thumbnail != nil {
+        // The thumbnail is on its way (#2674): its space is kept, so nothing moves when it comes.
+        tile(nil)
+      } else if file.isImage || file.isVideo, let pending = file.thumbnail, let width = maybeMediaWidth {
+        bubblePreview(nil, shape: pending.size?.cgSize ?? .zero, width: width)
       } else {
         fileRow
       }
@@ -148,6 +154,7 @@ struct AttachmentView: View {
     }
     .task(id: motionTask) { await runMotion() }
     .task(id: originalTask) { await runOriginal() }
+    .loadsThumbnail(file.thumbnail, bump: $originalDrawn)
   }
 
   // MARK: Animated images (#201)
@@ -292,9 +299,10 @@ struct AttachmentView: View {
 
   private var tileMaxPixels: CGFloat { (maybeMediaWidth ?? 240) * displayScale }
 
-  private func tile(_ image: UIImage) -> some View {
+  /// `nil` while the thumbnail is on its way: the tile's ground shows.
+  private func tile(_ maybeImage: UIImage?) -> some View {
     Color.clear
-      .overlay { Image(uiImage: animation.maybeFrame ?? image).resizable().scaledToFill() }
+      .overlay { picture(maybeImage) }
       .overlay {
         if let hidden = maybeHiddenCount {
           // The pictures beyond the album's tiles; they open in the viewer.
@@ -317,10 +325,15 @@ struct AttachmentView: View {
   /// A picture across the bubble at its own shape, at most `bubbleMediaMaxHeight` tall: panoramas
   /// and tall screenshots are cut to a sensible shape rather than shrunk to a line.
   private func bubblePreview(_ image: UIImage, width: CGFloat) -> some View {
-    let size = bubblePictureSize(image, room: width)
+    bubblePreview(image, shape: image.size, width: width)
+  }
+
+  /// `maybeImage` is nil while the thumbnail is on its way: the space of its `shape` is kept.
+  private func bubblePreview(_ maybeImage: UIImage?, shape: CGSize, width: CGFloat) -> some View {
+    let size = bubblePictureSize(shape: shape, room: width)
     return Color.clear
       .frame(width: size.width, height: size.height)
-      .overlay { Image(uiImage: animation.maybeFrame ?? image).resizable().scaledToFill() }
+      .overlay { picture(maybeImage) }
       .clipShape(RoundedRectangle(cornerRadius: bubbleMediaCornerRadius, style: .continuous))
       .overlay(alignment: .bottom) {
         if file.transfer.state == "downloading", let progress = file.transfer.maybeProgress {
@@ -335,6 +348,16 @@ struct AttachmentView: View {
             .padding(6)
         }
       }
+  }
+
+  /// The animation's frame or the thumbnail, filling its frame; the tile's ground without either.
+  @ViewBuilder
+  private func picture(_ maybeImage: UIImage?) -> some View {
+    if let image = animation.maybeFrame ?? maybeImage {
+      Image(uiImage: image).resizable().scaledToFill()
+    } else {
+      Theme.accentSoft
+    }
   }
 
   private func imagePreview(_ image: UIImage) -> some View {
@@ -537,10 +560,12 @@ struct UploadRing: View {
 struct FileThumbnail: View {
   let file: FileInfo
   let side: CGFloat
+  /// Bumped once the thumbnail is decoded, so the view draws it.
+  @State private var loaded = 0
 
   var body: some View {
     Group {
-      if let image = ThumbnailCache.image(for: file) {
+      if loaded >= 0, let image = ThumbnailCache.image(for: file) {
         Image(uiImage: image).resizable().scaledToFill()
       } else {
         Image(systemName: icon).font(.app(.title2)).foregroundStyle(Theme.textMuted)
@@ -552,6 +577,7 @@ struct FileThumbnail: View {
     .overlay {
       if file.isVideo, ThumbnailCache.image(for: file) != nil { VideoPlayMark(side: side * 0.4) }
     }
+    .loadsThumbnail(file.thumbnail, bump: $loaded)
   }
 
   private var icon: String {
@@ -576,90 +602,160 @@ let bubbleMediaCornerRadius: CGFloat = 14
 /// A picture's size in a bubble: its own shape (panoramas and tall screenshots cut to a sensible
 /// one), as wide as `room` allows and at most `bubbleMediaMaxHeight` tall.
 func bubblePictureSize(_ image: UIImage, room: CGFloat) -> CGSize {
-  let ratio = image.size.height > 0 ? image.size.width / image.size.height : 4 / 3
+  bubblePictureSize(shape: image.size, room: room)
+}
+
+/// The same for a picture not drawn yet, by its thumbnail's size in pixels (#2674).
+func bubblePictureSize(shape size: CGSize, room: CGFloat) -> CGSize {
+  let ratio = size.height > 0 ? size.width / size.height : 4 / 3
   let shape = min(max(ratio, 0.6), 2.2)
   let width = min(room, bubbleMediaMaxHeight * shape)
   return CGSize(width: width, height: width / shape)
 }
 
-/// Decoded thumbnails by file, so scrolling past a picture doesn't decode it again on every render.
+extension PixelSize {
+  var cgSize: CGSize { CGSize(width: width, height: height) }
+}
+
+/// Decoded thumbnails, so scrolling past a picture doesn't decode it again on every render. The
+/// core's answers name a thumbnail by the SHA-256 of its bytes (#2674): a picture is kept under
+/// that key, read from the core and decoded once, off the main thread. Lookups never decode or
+/// fetch, so the main thread only draws. A file can also have a picture under its id: a gallery
+/// tile read without its reference (#2512), or one drawn from the original.
 enum ThumbnailCache {
+  /// About 50 thumbnails at their largest (640 pixels a side, 4 bytes a pixel), more of the
+  /// usual smaller ones; the system evicts earlier under memory pressure.
+  private static let maxDecodedBytes = 64 * 1024 * 1024
+
   private static let images: NSCache<NSString, UIImage> = {
     let cache = NSCache<NSString, UIImage>()
     cache.countLimit = 200
+    cache.totalCostLimit = maxDecodedBytes
     return cache
   }()
 
+  /// The decoded thumbnail kept for a file, by its reference or else its id. A lookup only.
   static func image(for file: FileInfo) -> UIImage? {
-    let key = file.fileId as NSString
-    if let cached = images.object(forKey: key) { return cached }
-    guard let data = file.maybeThumbnailData, let image = UIImage(data: data) else { return nil }
-    images.setObject(image, forKey: key)
-    return image
+    if let ref = file.thumbnail, let image = image(for: ref) { return image }
+    return images.object(forKey: fileKey(file.fileId))
   }
 
-  /// The decoded thumbnail kept for a file, without decoding anything.
-  static func cached(_ file: FileInfo) -> UIImage? {
-    images.object(forKey: file.fileId as NSString)
+  /// The decoded thumbnail kept under a reference. A lookup only.
+  static func image(for ref: ThumbnailRef) -> UIImage? {
+    images.object(forKey: refKey(ref.key))
   }
 
-  /// Decodes a file's thumbnail off the main thread and keeps it under the file's id (#2512), so
-  /// `image(for:)` finds it for the same file read without its thumbnail; false when it has none.
-  static func load(_ file: FileInfo) async -> Bool {
-    if cached(file) != nil { return true }
-    guard let data = file.maybeThumbnailData else { return false }
-    let decoded = await Task.detached(priority: .userInitiated) {
-      UIImage(data: data).map { $0.preparingForDisplay() ?? $0 }
-    }.value
-    guard let decoded else { return false }
-    images.setObject(decoded, forKey: file.fileId as NSString)
+  /// Reads a thumbnail's bytes from the core and decodes them, both off the main thread, and keeps
+  /// the picture under its key; false when the core no longer holds it or it doesn't decode. A
+  /// miss isn't kept: the next answer that names the thumbnail puts its bytes back in the core.
+  static func load(_ ref: ThumbnailRef, core: TeamCraft) async -> Bool {
+    if image(for: ref) != nil { return true }
+    let key = ref.key
+    return await Task.detached(priority: .userInitiated) { fetch(key, core: core) != nil }.value
+  }
+
+  /// Loads a file's thumbnail and keeps it under the file's id too (#2512), so `image(for:)` finds
+  /// it for the same file read without its reference (a gallery page); false when it has none.
+  static func load(_ file: FileInfo, core: TeamCraft) async -> Bool {
+    guard let ref = file.thumbnail else { return image(for: file) != nil }
+    guard await load(ref, core: core), let image = image(for: ref) else { return false }
+    keep(image, under: fileKey(file.fileId))
     return true
   }
 
-  /// Decodes the thumbnails of a page off the main thread, ready to draw (#2180): a picture that
-  /// scrolls in is then only drawn, not decoded in the frame it appears in.
-  static func warm(_ files: [FileInfo]) {
-    let missing = files.filter { images.object(forKey: $0.fileId as NSString) == nil }
-      .compactMap { file in file.maybeThumbnailData.map { (file.fileId, $0) } }
+  /// Reads and decodes the thumbnails a page names before it shows (#2180): a picture that scrolls
+  /// in is then only drawn, not decoded in the frame it appears in. In parallel, off the main
+  /// thread; the ones already kept are skipped.
+  static func warm(_ refs: [ThumbnailRef], core: TeamCraft) async {
+    let missing = Set(refs.map(\.key)).filter { images.object(forKey: refKey($0)) == nil }
     guard !missing.isEmpty else { return }
-    Task.detached(priority: .userInitiated) {
-      for (id, data) in missing {
-        guard let image = UIImage(data: data) else { continue }
-        images.setObject(image.preparingForDisplay() ?? image, forKey: id as NSString)
+    await Task.detached(priority: .userInitiated) {
+      await withTaskGroup(of: Void.self) { group in
+        for key in missing {
+          group.addTask { _ = fetch(key, core: core) }
+        }
       }
-    }
+    }.value
   }
 
   /// A picture the sender made no thumbnail of, decoded from its file down to tile size (off the
   /// main thread) and kept under the file's id, so `image(for:)` finds it afterwards.
   static func loadOriginal(for file: FileInfo, path: String) async -> Bool {
-    if images.object(forKey: file.fileId as NSString) != nil { return true }
+    if images.object(forKey: fileKey(file.fileId)) != nil { return true }
     let decoded = await Task.detached(priority: .userInitiated) {
       PictureDecoding.downsampled(path: path, maxPixel: originalTilePixels)?.preparingForDisplay()
     }.value
     guard let decoded else { return false }
-    images.setObject(decoded, forKey: file.fileId as NSString)
+    keep(decoded, under: fileKey(file.fileId))
     return true
   }
 
   private static let originalTilePixels: CGFloat = 1024
 
-  /// A link preview's picture, decoded once (not on every render of its card).
-  static func image(forPreview data: Data) -> UIImage? {
-    let key = "preview:\(data.count):\(data.hashValue)" as NSString
-    if let cached = images.object(forKey: key) { return cached }
-    guard let image = UIImage(data: data) else { return nil }
-    images.setObject(image, forKey: key)
-    return image
+  /// Reads the bytes from the core (a getter over its memory) and decodes them for display. Never
+  /// on the main thread: decoding a picture takes milliseconds.
+  private static func fetch(_ key: String, core: TeamCraft) -> UIImage? {
+    guard let bytes = core.thumbnail(key: key), let image = UIImage(data: bytes) else { return nil }
+    let decoded = image.preparingForDisplay() ?? image
+    keep(decoded, under: refKey(key))
+    return decoded
   }
 
-  /// The copy a reply carries; another picture than the file's may stand under the same ID.
-  static func image(forQuote quoted: ReplyAttachmentPreview) -> UIImage? {
-    let key = "quote:\(quoted.fileId)" as NSString
-    if let cached = images.object(forKey: key) { return cached }
-    guard let data = quoted.thumbnailData, let image = UIImage(data: data) else { return nil }
-    images.setObject(image, forKey: key)
-    return image
+  /// Costs a picture by its decoded bytes, which bound the cache.
+  private static func keep(_ image: UIImage, under key: NSString) {
+    let pixels = image.size.width * image.scale * image.size.height * image.scale
+    images.setObject(image, forKey: key, cost: Int(pixels) * 4)
+  }
+
+  private static func refKey(_ key: String) -> NSString { "thumbnail:\(key)" as NSString }
+
+  private static func fileKey(_ fileId: String) -> NSString { "file:\(fileId)" as NSString }
+}
+
+extension View {
+  /// Reads the thumbnail `maybeRef` names into `ThumbnailCache` while the view shows, unless it is
+  /// kept already, and bumps `loaded` once it is (#2674): the view reads `loaded` in its body and
+  /// draws the picture then. A thumbnail the core no longer holds leaves the view as it is.
+  func loadsThumbnail(_ maybeRef: ThumbnailRef?, bump loaded: Binding<Int>) -> some View {
+    modifier(ThumbnailLoader(maybeRef: maybeRef, loaded: loaded))
+  }
+}
+
+private struct ThumbnailLoader: ViewModifier {
+  @Environment(AppModel.self) private var model
+  let maybeRef: ThumbnailRef?
+  @Binding var loaded: Int
+
+  func body(content: Content) -> some View {
+    content.task(id: maybeRef?.key) {
+      guard let ref = maybeRef, ThumbnailCache.image(for: ref) == nil, let core = try? await model.core() else { return }
+      if await ThumbnailCache.load(ref, core: core), !Task.isCancelled { loaded += 1 }
+    }
+  }
+}
+
+/// A thumbnail by reference, filling its frame: drawn from `ThumbnailCache`, read when it shows
+/// (#2674). `placeholder` stands in until then, and for good when the core no longer holds it.
+struct ThumbnailRefImage<Placeholder: View>: View {
+  let ref: ThumbnailRef
+  private let placeholder: () -> Placeholder
+  /// Bumped once the thumbnail is decoded, so the view draws it.
+  @State private var loaded = 0
+
+  init(ref: ThumbnailRef, @ViewBuilder placeholder: @escaping () -> Placeholder) {
+    self.ref = ref
+    self.placeholder = placeholder
+  }
+
+  var body: some View {
+    Group {
+      if loaded >= 0, let image = ThumbnailCache.image(for: ref) {
+        Image(uiImage: image).resizable().scaledToFill()
+      } else {
+        placeholder()
+      }
+    }
+    .loadsThumbnail(ref, bump: $loaded)
   }
 }
 
@@ -668,10 +764,12 @@ struct LinkPreviewCard: View {
   let preview: LinkPreview
   /// In a chat bubble: tinted with the bubble's text colour instead of a card of its own.
   var isInBubble = false
+  /// Bumped once the preview's picture is decoded, so the card draws it.
+  @State private var imageLoaded = 0
 
   var body: some View {
     let content = VStack(alignment: .leading, spacing: 4) {
-      if let data = preview.maybeImageData, let image = ThumbnailCache.image(forPreview: data) {
+      if imageLoaded >= 0, let ref = preview.maybeImage, let image = ThumbnailCache.image(for: ref) {
         Image(uiImage: image).resizable().scaledToFit().frame(maxHeight: 160)
           .clipShape(RoundedRectangle(cornerRadius: 8))
       }
@@ -693,6 +791,7 @@ struct LinkPreviewCard: View {
       Rectangle().fill(isInBubble ? AnyShapeStyle(HierarchicalShapeStyle.primary) : AnyShapeStyle(Theme.accent)).frame(width: 3)
     }
     .clipShape(RoundedRectangle(cornerRadius: 8))
+    .loadsThumbnail(preview.maybeImage, bump: $imageLoaded)
     if let url = preview.maybeOpenableURL {
       Link(destination: url) { content }.buttonStyle(.plain)
     } else {
@@ -879,10 +978,10 @@ private struct GalleryThumbnail: View {
   }
 
   private func read() async {
-    guard file.isImage || file.isVideo, ThumbnailCache.cached(file) == nil else { return }
+    guard file.isImage || file.isVideo, ThumbnailCache.image(for: file) == nil else { return }
     guard
       let read = await model.file(conversationId: file.conversation, messageId: file.message, fileId: file.fileId),
-      !Task.isCancelled, await ThumbnailCache.load(read)
+      !Task.isCancelled, let core = try? await model.core(), await ThumbnailCache.load(read, core: core)
     else { return }
     decoded += 1
   }

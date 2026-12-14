@@ -228,6 +228,13 @@ async fn core_action(action: ChatAction) -> Result<(), String> {
 
 /// Asks the core a chat query, like [`core_action`].
 async fn core_query(query: ChatQuery) -> Result<ChatAnswer, String> {
+  let answer = core_query_unwarmed(query).await?;
+  crate::thumbnail_cache::warm(&answer).await;
+  Ok(answer)
+}
+
+/// [`core_query`] without fetching the thumbnails the answer names: for the fetch itself.
+pub(crate) async fn core_query_unwarmed(query: ChatQuery) -> Result<ChatAnswer, String> {
   #[cfg(target_arch = "wasm32")]
   if !crate::auth::tauri::is_available() {
     return crate::web_core::query(query).await;
@@ -1005,7 +1012,10 @@ fn pending_file(
     file_name: file.file_name.clone(),
     media_type: file.media_type.clone(),
     size_bytes,
-    maybe_thumbnail_png: file.maybe_thumbnail.clone(),
+    maybe_thumbnail: file
+      .maybe_thumbnail
+      .as_deref()
+      .map(crate::thumbnail_cache::keep_local),
     transfer: FileTransfer::Uploading {
       done_bytes: 0,
       total_bytes: size_bytes,
@@ -2156,6 +2166,7 @@ impl RemoteChat {
       };
       let row = Message {
         maybe_sticker: None,
+        maybe_pending_id: None,
         id,
         conversation: message.conversation,
         author: mirror.snapshot.me.id,
@@ -2229,7 +2240,7 @@ impl RemoteChat {
       Some(file) => QuotedPicture::Picture(ReplyAttachmentPreview {
         file_id,
         file_name: file.file_name.clone(),
-        maybe_thumbnail_png: file.maybe_thumbnail_png.clone(),
+        maybe_thumbnail: file.maybe_thumbnail.clone(),
         can_open: true,
       }),
       // Not (or no longer) one of its files: the core quotes the message whole.
@@ -5197,7 +5208,10 @@ mod tests {
         let extras = held_extras(&backend, pending.id);
         assert_eq!(extras.files.len(), 2);
         assert_eq!(extras.files[0].size_bytes, 70_000_000);
-        assert_eq!(extras.files[0].maybe_thumbnail_png, Some(vec![1, 2, 3]));
+        assert_eq!(
+          extras.files[0].maybe_thumbnail,
+          Some(teamcraft_client_api::thumbnails::ThumbnailRef::of(&[1, 2, 3]))
+        );
         assert_eq!(extras.files[0].maybe_duration_ms, Some(4_000));
         assert_eq!(extras.files[0].maybe_dimensions, None);
         assert_eq!(extras.files[1].file_id, "pending-1");
@@ -5255,7 +5269,10 @@ mod tests {
         assert_eq!(quote.excerpt, "picture-5.jpg");
         let picture = quote.maybe_attachment.expect("the picture");
         assert_eq!(picture.file_id, "5");
-        assert_eq!(picture.maybe_thumbnail_png, Some(vec![5]));
+        assert_eq!(
+          picture.maybe_thumbnail,
+          Some(teamcraft_client_api::thumbnails::ThumbnailRef::of(&[5]))
+        );
         assert!(picture.can_open);
       }
 
@@ -5287,7 +5304,10 @@ mod tests {
             file_name: format!("picture-{file_id}.jpg"),
             media_type: "image/jpeg".into(),
             size_bytes: 10,
-            maybe_thumbnail_png: file_id.parse::<u8>().ok().map(|byte| vec![byte]),
+            maybe_thumbnail: file_id
+              .parse::<u8>()
+              .ok()
+              .map(|byte| teamcraft_client_api::thumbnails::ThumbnailRef::of(&[byte])),
             transfer: FileTransfer::Remote,
             maybe_sender: None,
             maybe_sent_at: None,
@@ -6928,6 +6948,7 @@ mod tests {
         .zip(1_u64..)
         .map(|(body, id)| Message {
           maybe_sticker: None,
+          maybe_pending_id: None,
           id: id_from_raw(id),
           conversation: id_from_raw(7),
           author: id_from_raw(2),

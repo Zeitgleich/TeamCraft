@@ -1,5 +1,4 @@
 import SwiftUI
-import UIKit
 
 /// The link preview under the composer's draft (#2073): what the message will carry, made by the
 /// core while the user types. While the page loads it names the site; the close button takes the
@@ -52,19 +51,23 @@ struct ComposerLinkPreviewCard: View {
 
   @ViewBuilder
   private var thumbnail: some View {
-    if let data = preview.maybeReady?.maybeImageData, let image = UIImage(data: data) {
-      Image(uiImage: image).resizable().scaledToFill()
+    if let ref = preview.maybeReady?.maybeImage {
+      // The link mark stands in while the picture is read (#2674).
+      ThumbnailRefImage(ref: ref) { linkMark }
         .frame(width: Self.thumbSide, height: Self.thumbSide)
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .accessibilityHidden(true)
     } else {
-      Image(systemName: "link")
-        .font(.body)
-        .foregroundStyle(Theme.textMuted)
-        .frame(width: Self.thumbSide, height: Self.thumbSide)
-        .background(Theme.background, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .accessibilityHidden(true)
+      linkMark.accessibilityHidden(true)
     }
+  }
+
+  private var linkMark: some View {
+    Image(systemName: "link")
+      .font(.body)
+      .foregroundStyle(Theme.textMuted)
+      .frame(width: Self.thumbSide, height: Self.thumbSide)
+      .background(Theme.background, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
   }
 
   /// The host of a web link, to name the site (`https://docs.example.com/guide` → `docs.example.com`).

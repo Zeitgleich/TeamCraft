@@ -1,4 +1,4 @@
-import UIKit
+import Foundation
 
 /// What the composer's message replies to: a message, or one picture of an album (#241). Chosen in
 /// the feed, or read back from the core after the app was killed (#1115): the core keeps only the
@@ -14,8 +14,8 @@ struct ComposerReply: Equatable {
   let excerpt: String
   /// The picture chosen in the feed, for its cached thumbnail.
   let maybeFile: FileInfo?
-  /// A target read back: the thumbnail of the quote.
-  let maybeThumbnailData: Data?
+  /// A target read back: the thumbnail of the quote, by reference (#2674).
+  let maybeQuotedThumbnail: ThumbnailRef?
 
   /// `quoting`: the part of the message the reply quotes (issue #2050); the whole body by default.
   init(message: Message, quoting maybeQuote: String? = nil) {
@@ -25,7 +25,7 @@ struct ComposerReply: Equatable {
     maybeAuthorId = message.authorId
     excerpt = oneLine(maybeQuote ?? message.body)
     maybeFile = nil
-    maybeThumbnailData = nil
+    maybeQuotedThumbnail = nil
   }
 
   init(image file: FileInfo) {
@@ -35,7 +35,7 @@ struct ComposerReply: Equatable {
     maybeAuthorId = file.maybeSender
     excerpt = file.fileName
     maybeFile = file
-    maybeThumbnailData = nil
+    maybeQuotedThumbnail = nil
   }
 
   /// `nil` when the quote doesn't name its message any more.
@@ -47,16 +47,14 @@ struct ComposerReply: Equatable {
     maybeAuthorId = stored.author
     excerpt = stored.attachment?.fileName ?? oneLine(stored.excerpt)
     maybeFile = nil
-    maybeThumbnailData = stored.attachment?.thumbnailData
+    maybeQuotedThumbnail = stored.attachment?.thumbnail
   }
 
   func authorName(from displayNames: [String: String]) -> String {
     maybeAuthorName ?? maybeAuthorId.flatMap { displayNames[$0] } ?? ""
   }
 
-  /// The picture the bar shows beside the excerpt, if the reply answers one.
-  var maybeThumbnail: UIImage? {
-    if let file = maybeFile { return ThumbnailCache.image(for: file) }
-    return maybeThumbnailData.flatMap { UIImage(data: $0) }
-  }
+  /// The thumbnail the bar shows beside the excerpt, if the reply answers a picture: the chosen
+  /// file's, or the quote's read back.
+  var maybeThumbnailRef: ThumbnailRef? { maybeFile?.thumbnail ?? maybeQuotedThumbnail }
 }

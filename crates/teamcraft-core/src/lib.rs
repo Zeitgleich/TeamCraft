@@ -91,12 +91,16 @@ pub mod search;
 pub mod search_index;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod search_index_thread;
+#[cfg(not(target_arch = "wasm32"))]
+mod search_queue;
 pub mod search_scope;
 pub mod stickers;
 pub mod store;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod svg_thumbnail;
 pub mod thumbnail;
+#[cfg(feature = "ui")]
+pub mod thumbnail_shelf;
 pub mod timing;
 pub mod transfers;
 pub mod typing;

@@ -40,7 +40,7 @@ const NETWORK_MANAGER_PATH: &str = "/org/freedesktop/NetworkManager";
 /// NetworkManager's connectivity check, which not every distribution enables.
 const NM_STATE_CONNECTED_SITE: u32 = 60;
 
-/// The StatusNotifier (appindicator) watcher; panels that show tray icons register with it as hosts.
+/// The StatusNotifier watcher; panels that show tray icons register with it as hosts.
 const STATUS_NOTIFIER_WATCHER: &str = "org.kde.StatusNotifierWatcher";
 const STATUS_NOTIFIER_WATCHER_PATH: &str = "/StatusNotifierWatcher";
 const STATUS_NOTIFIER_HOST_SIGNALS: [&str; 2] =
@@ -389,7 +389,7 @@ impl Buses {
   }
 
   /// Whether a panel shows StatusNotifier icons: the watcher runs and a host is registered with it.
-  /// GNOME has neither without an extension, and an appindicator icon is then invisible.
+  /// GNOME has neither without an extension, and a tray icon is then invisible.
   pub async fn has_status_notifier_host(&self) -> bool {
     let Some(session) = self.session().await else {
       return false;

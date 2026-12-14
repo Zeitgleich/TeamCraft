@@ -122,6 +122,43 @@ pub async fn open_sql_store_without_cipher_shim(
   SqlCipherStore::open_on(connection, &key, SqlCipherLimits::default(), LOG_PRAGMAS)
 }
 
+/// The store `name`'s database and write-ahead log as its files hold them now, while it may be
+/// open: what a crash of the tab would leave behind (writes the VFS still holds in memory are not
+/// in it). An empty log if there is none. Synchronous, so a test can take it inside a write group.
+/// The store must have been opened in this worker. For the crash tests (feature `test-hooks`).
+#[cfg(feature = "test-hooks")]
+pub fn sql_store_disk_image_for_tests(name: &str) -> Result<(Vec<u8>, Vec<u8>), StoreError> {
+  let pool = POOLS
+    .with(|pools| pools.borrow().get(name).cloned())
+    .ok_or_else(|| StoreError::Database(format!("no pool for {name}")))?;
+  let file = |file: &str| -> Result<Vec<u8>, StoreError> {
+    if pool.exists(file).map_err(pool_error)? {
+      pool.export_db(file).map_err(pool_error)
+    } else {
+      Ok(Vec::new())
+    }
+  };
+  Ok((file(DATABASE_FILE)?, file(JOURNAL_FILE)?))
+}
+
+/// Writes a [`sql_store_disk_image_for_tests`] image as the store `name`'s files (closed), as the
+/// next start after the crash finds them.
+#[cfg(feature = "test-hooks")]
+pub async fn restore_sql_store_image_for_tests(
+  name: &str,
+  database: &[u8],
+  journal: &[u8],
+) -> Result<(), StoreError> {
+  import_into_pool(name, database).await?;
+  if journal.is_empty() {
+    return Ok(());
+  }
+  let pool = pool_of(name).await?;
+  pool
+    .import_db_unchecked(JOURNAL_FILE, journal)
+    .map_err(pool_error)
+}
+
 /// Opens (or creates) the store `name` in the page, where OPFS has no sync access handles: in
 /// memory, mirrored to IndexedDB (module docs). Loads the whole database first.
 pub async fn open_sql_store_in_page(

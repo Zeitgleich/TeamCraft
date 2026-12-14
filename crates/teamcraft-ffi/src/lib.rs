@@ -147,6 +147,7 @@ pub use store_kind::{
   StoreMoveListener, StoreMoveState, set_free_storage_bytes, set_store_move_listener, set_store_moves_paused,
 };
 use teamcraft_client_api::remote::ChatAction;
+use teamcraft_client_api::thumbnails::ThumbnailKey;
 use teamcraft_core::api::proxy::SystemProxy;
 use teamcraft_core::call_group_wait::{CallGroupWait, CallGroupWaitSettings};
 use teamcraft_core::clock::{Clock as _, SystemClock};
@@ -967,6 +968,16 @@ impl TeamCraft {
   /// downloaded it. Also for stickers removed since, which earlier messages still show.
   pub async fn sticker_picture(&self, sha256: String) -> Result<Option<Vec<u8>>, TeamCraftError> {
     self.read(move |reads| reads.sticker_picture(&sha256)).await
+  }
+
+  /// A thumbnail's bytes (JPEG, PNG or WebP) by the key an answer named it with (`thumbnail.key`
+  /// of files and draft files, a quote's `attachment.thumbnail.key`, a link preview's
+  /// `maybe_image.key`; #2674). `None` when the core no longer holds it: the next answer that names
+  /// it holds it again. A getter over memory: it doesn't wait on the store or the engine.
+  pub fn thumbnail(&self, key: String) -> Option<Vec<u8>> {
+    teamcraft_core::thumbnail_shelf::find(&[ThumbnailKey::from(key)])
+      .pop()
+      .and_then(|thumbnail| thumbnail.maybe_bytes)
   }
 
   /// Sends the sticker `name` of `pack` (issue #2132): an encrypted message whose text `fallback`
@@ -2882,6 +2893,8 @@ impl Drop for TeamCraft {
   /// tears down its global state when the process exits, under a thread still closing its
   /// connection (#1980, store_threads.rs).
   fn drop(&mut self) {
+    // Decrypted pictures leave memory with the account they belong to.
+    teamcraft_core::thumbnail_shelf::clear();
     drop(std::mem::replace(
       self.threads.get_mut().unwrap_or_else(PoisonError::into_inner),
       EngineSlot::Unreadable,

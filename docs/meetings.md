@@ -631,8 +631,12 @@ the server's iMIP mail and the apps' alike:
   reads); everything people wrote is escaped, links are only `http(s)`, nothing is loaded from
   elsewhere, nothing tracks.
 - The wording comes from the shared mail texts (`teamcraft-client-api/i18n/mail/*.ftl`, English and
-  German, `calendar::mail_texts`) in the organizer's language: the apps pass their language, the
-  server writes English until it learns the organizer's language. An admin's own `mail_texts`
+  German, `calendar::mail_texts`) in the organizer's language: the organizer's app sends its
+  interface language (`language` on create, `language` on update; the server stores it with the
+  meeting, `meetings.mail_language`), and every mail of the meeting (invitation, update,
+  cancellation) uses it. It is a language code, not content. A request without it, or with a
+  language the server has no texts for, gives English; an update without it keeps the stored one.
+  An admin's own `mail_texts`
   (fields changed from their defaults) win: their subject, and their body as the opening text.
 
 **The server's mail** is `multipart/mixed`: a `multipart/alternative` of `text/plain`

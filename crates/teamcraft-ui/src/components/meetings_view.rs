@@ -1046,12 +1046,16 @@ pub fn ScheduleMeetingDialog(
       policy.active_bot().filter(|_| may_ask)
     })
   });
-  let form = RwSignal::new(match &maybe_before {
-    Some(before) => ScheduleForm::from_meeting(before, me).with_notetaker(notetaker.get_untracked()),
-    None => ScheduleForm::new(format_local_datetime_input(
-      teamcraft_client_api::meeting_edits::suggested_start(now),
-    )),
-  });
+  let form = RwSignal::new(
+    match &maybe_before {
+      Some(before) => ScheduleForm::from_meeting(before, me).with_notetaker(notetaker.get_untracked()),
+      None => ScheduleForm::new(format_local_datetime_input(
+        teamcraft_client_api::meeting_edits::suggested_start(now),
+      )),
+    }
+    // The meeting's mails go out in the organizer's language (#2574).
+    .with_language_tag(i18n.locale().tag()),
+  );
   // A notetaker known only after the dialog opened is its entry, not an invisible member (it is a
   // bot: the people list leaves it out).
   Effect::new(move |_| {

@@ -7,18 +7,21 @@
 //!   store seals each record. Nothing of the index is written anywhere else, and nothing of it
 //!   leaves the device. A copy is held in memory while it is used (see [`LoadedIndex`]).
 //! - **Incremental.** Every write of a message search covers, or of one that may stop being covered
-//!   (an edit, a deletion, a message removed), leaves a record in [`Table::SearchQueue`] in the same
-//!   group of writes ([`crate::store::TrackedStore`]); a conversation whose messages all go leaves
-//!   one for the conversation. [`SearchIndexer::step`] (from the upkeep's tick) takes a bounded
-//!   number of them, indexes what the store holds *now*, and saves the index's new files and drops
-//!   the records it handled. A step's usual save (new files of at most [`MAX_GROUP_BYTES`]) is one
+//!   (an edit, a deletion, a message removed), is noted in its conversation's queue record in the
+//!   same group of writes ([`crate::store::TrackedStore`], [`crate::search_queue`]): a watermark per
+//!   conversation, not a record per message (issue #2611), so a new message past it writes nothing.
+//!   [`SearchIndexer::step`] (from the upkeep's tick) takes what was noted, indexes up to a bounded
+//!   number of messages from what the store holds *now* (past each watermark, and the few messages
+//!   behind it that changed), and saves the index's new files with the queue's next state (the
+//!   watermarks moved on). A step's usual save (new files of at most [`MAX_GROUP_BYTES`]) is one
 //!   group of writes (issue #2608): the new files, the manifest that names them, the dropped
 //!   records and the files that went. A bigger save never holds the store for the size of the
 //!   index (issue #1967): its new files are written in groups of at most [`MAX_GROUP_BYTES`],
 //!   before the small group that names them in the manifest and drops the records; the files that
 //!   went are deleted after it. The manifest notes both (`pending`, `retired`), so whatever a crash
-//!   leaves of them is deleted by the next step. A record only says "look again": handling it is
-//!   idempotent and the order doesn't matter, so a crash at any point loses nothing.
+//!   leaves of them is deleted by the next step. The queue only says "look again": indexing a
+//!   message again replaces its document, so a crash at any point loses nothing, and a step that
+//!   didn't save leaves the queue as it took it.
 //! - **Paced** ([`SearchIndexSettings`], issue #2608): each step commits a segment and saves it,
 //!   which wrote more than the messages themselves when it ran every minute. The upkeep runs a step
 //!   at most every [`SearchIndexSettings::pace`] in the foreground, and at once when the app goes to
@@ -29,14 +32,12 @@
 //!   store itself: the results are what an index built from the store right now would find, whether
 //!   or not the indexer caught up.
 //! - **A new format** (and a store from before the index) starts over: the indexer queues every
-//!   conversation, and searches read those from the store until they are indexed.
+//!   conversation whole, and searches read those from the store until they are indexed.
 //! - **Native only**, like tantivy: the browser keeps its substring scan and writes no queue.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -56,9 +57,12 @@ use teamcraft_proto::{ClientMessageId, ConversationId, Id, MessageId, Snowflake}
 use crate::error::CoreError;
 use crate::search::{
   BundleDirectory, ENGLISH, FLAG_FILE, FLAG_LINK, FLAG_THREAD, GERMAN, MAX_CANDIDATES, SearchMatch,
-  SearchQuery, WRITER_MEMORY_BYTES, analyzers, fuzzy_query, raw, search_error, searchable_body, tokenizers,
+  SearchQuery, WRITER_MEMORY_BYTES, analyzers, fuzzy_query, is_searchable, raw, search_error,
+  searchable_body, tokenizers,
 };
-use crate::store::{LocalStore, StoreError, StoredMessage, Table, read_together, write_group};
+use crate::search_queue::{ConversationQueue, Taken};
+pub(crate) use crate::search_queue::{Pending, read_pending};
+use crate::store::{LocalStore, StoredMessage, Table, read_together, write_group};
 
 /// The index's layout; a store with another one is indexed again from its messages.
 const FORMAT: u32 = 1;
@@ -76,12 +80,14 @@ const CHUNK_BYTES: usize = 512 * 1024;
 const MAX_GROUP_BYTES: usize = 2 * CHUNK_BYTES;
 /// Chunks of files that went deleted in one group: deletions are cheap, but not free.
 const DELETES_PER_GROUP: usize = 256;
-/// Handled queue records dropped in one group after a save (issue #2534): each is a read and a
-/// delete, and dropping all of a big step's records in the group that names the files held the
-/// store for 1.8 s on a phone. Dropping is idempotent, so the groups can follow the naming.
-const DROPS_PER_GROUP: usize = 128;
+/// Queue records a save moves on in the group that names the files (one per conversation the step
+/// read); more go in groups of this many after it (issue #2534: dropping a big step's 5,000
+/// per-message records in that group held the store for 1.8 s on a phone). Moving them on is
+/// idempotent, so the groups can follow the naming.
+const RECORDS_PER_GROUP: usize = 128;
 /// Messages one [`SearchIndexer::step`] indexes by default (a conversation queued whole counts all
-/// of its messages, and is taken whole). About 50 ms of indexing on a laptop.
+/// of its messages, and is taken whole; the messages named behind a watermark, at most a few
+/// hundred, are taken all). About 50 ms of indexing on a laptop.
 pub const DEFAULT_STEP_MESSAGES: usize = 5_000;
 /// [`SearchIndexSettings::pace`] by default: a busy channel's step every minute wrote ~27 MB an
 /// hour (issue #2608), and searches read what waits anyway.
@@ -95,9 +101,6 @@ const KEEP_LOADED_BEYOND_PACE: Duration = Duration::from_secs(60);
 /// Segments of more documents than this aren't merged further: a merge stays bounded (a few hundred
 /// milliseconds), at the price of a few more segments to look through.
 const MAX_DOCS_BEFORE_MERGE: usize = 200_000;
-/// The value of [`Table::SearchQueue`] records: who wrote it last, so the indexer drops a record
-/// only if nobody wrote it again since it read it.
-const NONCE_BYTES: usize = 8;
 
 /// Fields of the local index. Only what a search needs is kept: the words (without positions, as no
 /// query asks for phrases), the filters, and what identifies the message. No text is stored.
@@ -141,12 +144,17 @@ struct FileRecord {
   generation: u64,
 }
 
-/// What waits in [`Table::SearchQueue`], with the nonce each record had when it was read.
+/// What the saved index doesn't hold as the store holds it now ([`unindexed`]): left out of its
+/// results ([`find`]) and searched from the messages instead.
 #[derive(Debug, Default)]
-pub(crate) struct Pending {
-  pub(crate) conversations: BTreeMap<ConversationId, Vec<u8>>,
-  /// By conversation and client message ID (as bytes: the ID has no order).
-  pub(crate) messages: BTreeMap<(ConversationId, [u8; 16]), Vec<u8>>,
+pub(crate) struct Unindexed {
+  /// Conversations queued whole.
+  whole: BTreeSet<ConversationId>,
+  /// Messages read past a watermark or named behind it, searchable or not (an edit may have made
+  /// one unsearchable), by conversation and client message ID.
+  keys: BTreeSet<(ConversationId, [u8; 16])>,
+  /// The searchable ones among them, and all of the conversations queued whole.
+  pub(crate) messages: Vec<StoredMessage>,
 }
 
 /// The index's files read from the store into memory, opened.
@@ -186,18 +194,15 @@ pub struct SearchIndexer {
 /// What one [`SearchIndexer::step`] did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct IndexStep {
-  /// Queue records handled.
+  /// Messages indexed again (a conversation queued whole without messages counts one).
   pub handled: usize,
   /// Nothing waits any more.
   pub is_done: bool,
 }
 
-/// The queue records one step handled: they are dropped when it saves.
-#[derive(Default)]
-struct Batch {
-  conversations: Vec<(ConversationId, Vec<u8>)>,
-  messages: Vec<(ConversationId, ClientMessageId, Vec<u8>)>,
-}
+/// The queue records one step worked on, each with what it took and what is left: written when
+/// it saves.
+type Batch = Vec<(ConversationId, Taken, ConversationQueue)>;
 
 impl SearchIndexer {
   pub fn new() -> Self {
@@ -244,8 +249,9 @@ impl SearchIndexer {
     } else {
       manifest
     };
-    let pending = read_pending(store)?;
-    if pending.is_empty() {
+    crate::search_queue::migrate_legacy(store)?;
+    let taken = crate::search_queue::take(store)?;
+    if !taken.values().any(|taken| taken.queue.is_waiting()) {
       // Nothing to do until messages are written; the copy in memory stays for the next step
       // ([`Self::release`] gives it back).
       return Ok(IndexStep {
@@ -253,7 +259,7 @@ impl SearchIndexer {
         is_done: true,
       });
     }
-    let result = self.apply(store, &manifest, pending, budget, || {});
+    let result = self.apply(store, &manifest, taken, budget, || {});
     if result.is_err() {
       // What is in memory may be ahead of the store: read it again next time.
       self.maybe_loaded = None;
@@ -277,14 +283,14 @@ impl SearchIndexer {
     self.maybe_loaded.is_some()
   }
 
-  /// Indexes queued records up to `budget` messages (whole conversations first, at least one
-  /// record) with what the store holds of them now, and saves. Returns how many records it handled.
+  /// Indexes what the step took, up to `budget` messages (at least one conversation's worth), with
+  /// what the store holds of it now, and saves. Returns how many messages it indexed again.
   /// `before_save` runs between the reads and the save (a test writes there).
   fn apply(
     &mut self,
     store: &impl LocalStore,
     manifest: &Manifest,
-    pending: Pending,
+    taken: BTreeMap<ConversationId, Taken>,
     budget: usize,
     before_save: impl FnOnce(),
   ) -> Result<usize, CoreError> {
@@ -304,59 +310,24 @@ impl SearchIndexer {
       .writer_with_num_threads(1, WRITER_MEMORY_BYTES)
       .map_err(search_error)?;
     writer.set_merge_policy(Box::new(merge_policy(self.merge_after_segments)));
-    let mut batch = Batch::default();
-    let mut left = budget;
-    for (conversation, nonce) in pending.conversations {
-      if left == 0 {
+    let adding = Adding {
+      writer: &writer,
+      fields: &fields,
+    };
+    let mut batch = Batch::new();
+    let mut handled = 0;
+    for (conversation, taken) in taken {
+      if !taken.queue.is_waiting() {
+        continue;
+      }
+      if handled >= budget && !batch.is_empty() {
+        // Over the budget: the rest waits, taken, for the next step.
         break;
       }
-      writer.delete_term(Term::from_field_u64(fields.conversation, raw(conversation)));
-      // Read whole, one conversation at a time, without a copy of what the store caches.
-      let mut read = 0;
-      let mut maybe_failed = None;
-      store.with_all_messages(conversation, &mut |messages| {
-        read = messages.len();
-        for document in messages
-          .iter()
-          .filter_map(|message| local_document(&fields, message))
-        {
-          if let Err(error) = writer.add_document(document) {
-            maybe_failed = Some(error);
-            break;
-          }
-        }
-      })?;
-      if let Some(error) = maybe_failed {
-        return Err(search_error(error));
-      }
-      left = left.saturating_sub(read.max(1));
-      batch.conversations.push((conversation, nonce));
-    }
-    let whole: BTreeSet<ConversationId> = batch
-      .conversations
-      .iter()
-      .map(|(conversation, _)| *conversation)
-      .collect();
-    for ((conversation, client_message_id), nonce) in pending.messages {
-      let client_message_id = ClientMessageId::from_bytes(client_message_id);
-      if whole.contains(&conversation) {
-        // Read with its conversation, after the record was written: handled with it.
-        batch.messages.push((conversation, client_message_id, nonce));
-        continue;
-      }
-      if left == 0 && !(batch.conversations.is_empty() && batch.messages.is_empty()) {
-        // Over the budget; records of conversations read whole may still come.
-        continue;
-      }
-      writer.delete_term(key_term(&fields, conversation, client_message_id));
-      if let Some(document) = store
-        .message(conversation, client_message_id)?
-        .and_then(|message| local_document(&fields, &message))
-      {
-        writer.add_document(document).map_err(search_error)?;
-      }
-      left = left.saturating_sub(1);
-      batch.messages.push((conversation, client_message_id, nonce));
+      let left = budget.saturating_sub(handled);
+      let (next, read) = adding.conversation(store, conversation, &taken.queue, left)?;
+      handled += read;
+      batch.push((conversation, taken, next));
     }
     writer.commit().map_err(search_error)?;
     writer.wait_merging_threads().map_err(search_error)?;
@@ -364,7 +335,101 @@ impl SearchIndexer {
     let live = loaded.live_files()?;
     let maybe_saved = save(store, manifest, &loaded, &live, &batch, self.max_group_bytes)?;
     self.maybe_loaded = maybe_saved.map(|saved| loaded.after_save(saved));
-    Ok(batch.conversations.len() + batch.messages.len())
+    Ok(handled)
+  }
+}
+
+/// Indexes one conversation's queued messages into a step's writer.
+struct Adding<'a> {
+  writer: &'a tantivy::IndexWriter<TantivyDocument>,
+  fields: &'a LocalFields,
+}
+
+impl Adding<'_> {
+  /// Indexes again what `queue` says waits of `conversation`, at most `left` messages past its
+  /// watermark (at least one; all of a conversation queued whole, and all it names). Returns the
+  /// queue's next state and how many messages it read.
+  fn conversation(
+    &self,
+    store: &impl LocalStore,
+    conversation: ConversationId,
+    queue: &ConversationQueue,
+    left: usize,
+  ) -> Result<(ConversationQueue, usize), CoreError> {
+    let mut next = ConversationQueue {
+      maybe_through: queue.maybe_through,
+      ..ConversationQueue::default()
+    };
+    if queue.is_whole {
+      let (read, maybe_newest) = self.whole(store, conversation)?;
+      next.maybe_through = maybe_newest.or(next.maybe_through);
+      return Ok((next, read.max(1)));
+    }
+    let mut read = 0;
+    for client_message_id in &queue.named {
+      let client_message_id = ClientMessageId::from_bytes(*client_message_id);
+      self
+        .writer
+        .delete_term(key_term(self.fields, conversation, client_message_id));
+      if let Some(message) = store.message(conversation, client_message_id)? {
+        self.add(&message)?;
+      }
+      read += 1;
+    }
+    if let Some(from) = queue.maybe_from {
+      let room = left.saturating_sub(read).max(1);
+      // One more than there is room for: where the next step goes on, if anywhere.
+      let messages = store.messages_from(conversation, from, room.saturating_add(1))?;
+      for message in messages.iter().take(room) {
+        self
+          .writer
+          .delete_term(key_term(self.fields, conversation, message.client_message_id));
+        self.add(message)?;
+        next.maybe_through = next.maybe_through.max(Some(message.order()));
+      }
+      read += messages.len().min(room);
+      next.maybe_from = messages.get(room).map(StoredMessage::order);
+    }
+    Ok((next, read.max(1)))
+  }
+
+  /// Indexes all of `conversation` again, read whole, one conversation at a time, without a copy of
+  /// what the store caches. Returns how many messages it read and the newest one's place.
+  fn whole(
+    &self,
+    store: &impl LocalStore,
+    conversation: ConversationId,
+  ) -> Result<(usize, Option<crate::store::MessageOrder>), CoreError> {
+    self
+      .writer
+      .delete_term(Term::from_field_u64(self.fields.conversation, raw(conversation)));
+    let mut read = 0;
+    let mut maybe_newest = None;
+    let mut maybe_failed = None;
+    store.with_all_messages(conversation, &mut |messages| {
+      read = messages.len();
+      maybe_newest = messages.iter().map(StoredMessage::order).max();
+      for document in messages
+        .iter()
+        .filter_map(|message| local_document(self.fields, message))
+      {
+        if let Err(error) = self.writer.add_document(document) {
+          maybe_failed = Some(error);
+          break;
+        }
+      }
+    })?;
+    if let Some(error) = maybe_failed {
+      return Err(search_error(error));
+    }
+    Ok((read, maybe_newest))
+  }
+
+  fn add(&self, message: &StoredMessage) -> Result<(), CoreError> {
+    if let Some(document) = local_document(self.fields, message) {
+      self.writer.add_document(document).map_err(search_error)?;
+    }
+    Ok(())
   }
 }
 
@@ -408,12 +473,6 @@ impl Manifest {
   /// Whether a save left files to delete ([`finish_leftovers`]).
   fn has_leftovers(&self) -> bool {
     !self.pending.is_empty() || !self.retired.is_empty()
-  }
-}
-
-impl Pending {
-  pub(crate) fn is_empty(&self) -> bool {
-    self.conversations.is_empty() && self.messages.is_empty()
   }
 }
 
@@ -581,12 +640,12 @@ pub(crate) fn index_in_memory<'a>(
 }
 
 /// The newest [`MAX_CANDIDATES`] messages of `searcher` that match `query`, in `allowed`
-/// conversations, leaving out what `pending` holds (it is read from the store instead).
+/// conversations, leaving out what `maybe_unindexed` holds (it is searched from the store instead).
 pub(crate) fn find(
   searcher: &Searcher,
   query: &SearchQuery,
   allowed: &BTreeSet<ConversationId>,
-  maybe_pending: Option<&Pending>,
+  maybe_unindexed: Option<&Unindexed>,
 ) -> Result<Vec<SearchMatch>, CoreError> {
   // Automaton (fuzzy) queries panic in tantivy on a segment without documents.
   if searcher.num_docs() == 0 || allowed.is_empty() {
@@ -634,19 +693,19 @@ pub(crate) fn find(
       clauses.push((Occur::Must, term_query(Term::from_field_u64(fields.tags, tag))));
     }
   }
-  if let Some(pending) = maybe_pending {
-    if !pending.conversations.is_empty() {
+  if let Some(unindexed) = maybe_unindexed {
+    if !unindexed.whole.is_empty() {
       clauses.push((
         Occur::MustNot,
-        Box::new(TermSetQuery::new(pending.conversations.keys().map(
-          |conversation| Term::from_field_u64(fields.conversation, raw(*conversation)),
-        ))),
+        Box::new(TermSetQuery::new(unindexed.whole.iter().map(|conversation| {
+          Term::from_field_u64(fields.conversation, raw(*conversation))
+        }))),
       ));
     }
-    if !pending.messages.is_empty() {
+    if !unindexed.keys.is_empty() {
       clauses.push((
         Occur::MustNot,
-        Box::new(TermSetQuery::new(pending.messages.keys().map(
+        Box::new(TermSetQuery::new(unindexed.keys.iter().map(
           |(conversation, client_message_id)| {
             key_term(
               &fields,
@@ -723,31 +782,6 @@ impl SegmentColumns {
   }
 }
 
-/// Reads the queue: what waits to be indexed. Keys that aren't the queue's are left out.
-pub(crate) fn read_pending(store: &impl LocalStore) -> Result<Pending, CoreError> {
-  let mut pending = Pending::default();
-  for (key, nonce) in store.list(Table::SearchQueue)? {
-    match key.split_once('/') {
-      None => {
-        if let Ok(conversation) = key.parse::<ConversationId>() {
-          pending.conversations.insert(conversation, nonce);
-        }
-      },
-      Some((conversation, client)) => {
-        if let (Ok(conversation), Ok(client_message_id)) = (
-          conversation.parse::<ConversationId>(),
-          ClientMessageId::from_hex(client),
-        ) {
-          pending
-            .messages
-            .insert((conversation, *client_message_id.as_bytes()), nonce);
-        }
-      },
-    }
-  }
-  Ok(pending)
-}
-
 /// The saved index as it stands (`None` before it exists or in another format), with what waits
 /// for it, read as one look at the store, and `maybe_copy` brought up to it.
 pub(crate) fn read_saved(
@@ -764,35 +798,49 @@ pub(crate) fn read_saved(
   })
 }
 
-/// Queues `message` to be looked at again by the indexer: written (in any way) or removed.
-pub(crate) fn queue_message(
-  store: &(impl LocalStore + ?Sized),
-  conversation: ConversationId,
-  client_message_id: ClientMessageId,
-) -> Result<(), StoreError> {
-  store.put(
-    Table::SearchQueue,
-    &format!("{conversation}/{}", client_message_id.to_hex()),
-    &nonce(),
-  )
-}
-
-/// Queues all of `conversation` to be indexed again from what the store holds (its messages went).
-pub(crate) fn queue_conversation(
-  store: &(impl LocalStore + ?Sized),
-  conversation: ConversationId,
-) -> Result<(), StoreError> {
-  store.put(Table::SearchQueue, &conversation.to_string(), &nonce())
-}
-
-/// A value no other write of a queue record of this process or another has: a random start, counted
-/// up.
-fn nonce() -> [u8; NONCE_BYTES] {
-  static NEXT: OnceLock<AtomicU64> = OnceLock::new();
-  NEXT
-    .get_or_init(|| AtomicU64::new(rand_core::RngCore::next_u64(&mut rand_core::OsRng)))
-    .fetch_add(1, Ordering::Relaxed)
-    .to_be_bytes()
+/// What of the `allowed` conversations the saved index doesn't hold as the store holds it now:
+/// what `pending` says waits, read from the store.
+pub(crate) fn unindexed(
+  store: &impl LocalStore,
+  pending: &Pending,
+  allowed: &BTreeSet<ConversationId>,
+) -> Result<Unindexed, CoreError> {
+  let mut unindexed = Unindexed::default();
+  for (conversation, queue) in pending.waiting() {
+    if !allowed.contains(conversation) {
+      continue;
+    }
+    if queue.is_whole {
+      unindexed.whole.insert(*conversation);
+      store.with_all_messages(*conversation, &mut |messages| {
+        unindexed
+          .messages
+          .extend(messages.iter().filter(|message| is_searchable(message)).cloned());
+      })?;
+      continue;
+    }
+    for client_message_id in &queue.named {
+      unindexed.keys.insert((*conversation, *client_message_id));
+      if let Some(message) = store
+        .message(*conversation, ClientMessageId::from_bytes(*client_message_id))?
+        .filter(is_searchable)
+      {
+        unindexed.messages.push(message);
+      }
+    }
+    if let Some(from) = queue.maybe_from {
+      for message in store.messages_from(*conversation, from, usize::MAX)? {
+        if unindexed
+          .keys
+          .insert((*conversation, *message.client_message_id.as_bytes()))
+          && is_searchable(&message)
+        {
+          unindexed.messages.push(message);
+        }
+      }
+    }
+  }
+  Ok(unindexed)
 }
 
 /// Wipes the index and queues every listed conversation, so it is built again from the store.
@@ -808,7 +856,7 @@ fn start_over(store: &impl LocalStore) -> Result<(), CoreError> {
       store.delete(Table::SearchIndex, &key)?;
     }
     for conversation in &conversations {
-      queue_conversation(store, *conversation)?;
+      crate::search_queue::take_whole(store, *conversation)?;
     }
     write_manifest(
       store,
@@ -826,8 +874,8 @@ fn start_over(store: &impl LocalStore) -> Result<(), CoreError> {
   Ok(())
 }
 
-/// Saves the committed index and drops the queue records `batch` handled, unless somebody wrote
-/// them again meanwhile. Returns what it saved; `None` (and keeps nothing it wrote) if another
+/// Saves the committed index and moves the queue records `batch` worked on to their next state.
+/// Returns what it saved; `None` (and keeps nothing it wrote) if another
 /// writer saved first.
 ///
 /// New files of at most `max_group_bytes` in all, a step's usual save, go in one group with
@@ -878,8 +926,8 @@ struct NewFiles<'a> {
 
 /// A save in one group of writes (issue #2608): on the sealed store every group rewrites the
 /// catalog of the index's records, so a step's save of a few small files cost a dozen catalog
-/// writes. The new files, the manifest that names them, the dropped queue records and, while there
-/// are few, the files that went.
+/// writes. The new files, the manifest that names them, the queue records moved on and, while
+/// there are few, the files that went.
 fn save_at_once(
   store: &impl LocalStore,
   read: &Manifest,
@@ -888,8 +936,7 @@ fn save_at_once(
   new: &NewFiles<'_>,
   batch: &Batch,
 ) -> Result<Option<Manifest>, CoreError> {
-  let drops = drop_keys(batch);
-  let are_drops_few = drops.len() <= DROPS_PER_GROUP;
+  let are_records_few = batch.len() <= RECORDS_PER_GROUP;
   let maybe_saved = write_group(store, || -> Result<Option<Manifest>, CoreError> {
     let Some(mut saved) = name_files(store, read, loaded, live, new.records, new.generation)? else {
       return Ok(None);
@@ -897,10 +944,8 @@ fn save_at_once(
     for (name, data) in new.data {
       put_chunks(store, name, data)?;
     }
-    if are_drops_few {
-      for (key, nonce) in &drops {
-        drop_if_unchanged(store, key, nonce)?;
-      }
+    if are_records_few {
+      finish_records(store, batch)?;
     }
     if retired_chunks(&saved) <= DELETES_PER_GROUP {
       for key in doomed_chunk_keys(&saved.retired, &saved.files) {
@@ -915,8 +960,8 @@ fn save_at_once(
     tracing::debug!("the local search index was saved by another writer; this step is dropped");
     return Ok(None);
   };
-  if !are_drops_few {
-    drop_handled(store, &drops)?;
+  if !are_records_few {
+    finish_in_groups(store, batch)?;
   }
   finish_leftovers(store, &saved)?;
   Ok(Some(Manifest {
@@ -928,8 +973,8 @@ fn save_at_once(
 /// A save too big for one group (issue #1967): the new files, under names no manifest lists yet,
 /// are noted as pending and written in groups of at most `max_group_bytes` (the first group notes
 /// them); one small group then names them, writes the files tantivy rewrites under their names
-/// (`meta.json`, a few hundred bytes) and the records are dropped; the files that went are deleted
-/// after.
+/// (`meta.json`, a few hundred bytes) and the queue records are moved on; the files that went are
+/// deleted after.
 fn save_in_parts(
   store: &impl LocalStore,
   read: &Manifest,
@@ -973,7 +1018,7 @@ fn save_in_parts(
     delete_files(store, new.records, &BTreeMap::new())?;
     return Ok(None);
   };
-  drop_handled(store, &drop_keys(batch))?;
+  finish_in_groups(store, batch)?;
   finish_leftovers(store, &saved)?;
   Ok(Some(Manifest {
     retired: BTreeMap::new(),
@@ -1029,26 +1074,6 @@ fn name_files(
   }))
 }
 
-/// The queue records `batch` handled, by key, with the nonce each had when it was read.
-fn drop_keys(batch: &Batch) -> Vec<(String, &[u8])> {
-  batch
-    .conversations
-    .iter()
-    .map(|(conversation, nonce)| (conversation.to_string(), nonce.as_slice()))
-    .chain(
-      batch
-        .messages
-        .iter()
-        .map(|(conversation, client_message_id, nonce)| {
-          (
-            format!("{conversation}/{}", client_message_id.to_hex()),
-            nonce.as_slice(),
-          )
-        }),
-    )
-    .collect()
-}
-
 /// The chunks of `data`'s files cut into groups of at most `max_group_bytes` (at least one chunk
 /// each), files packed together: a burst's many small files don't take a group each.
 fn chunk_groups(
@@ -1089,18 +1114,24 @@ fn retired_chunks(manifest: &Manifest) -> usize {
     .sum()
 }
 
-/// Drops the queue records a step handled (`keys`), unless somebody wrote them again meanwhile, in groups of
-/// [`DROPS_PER_GROUP`] after the save named the files (issue #2534). A record left by a crash in
-/// between only makes the next step index its message again, and a search meanwhile reads it from
-/// the store, as for any record that waits.
-fn drop_handled(store: &impl LocalStore, keys: &[(String, &[u8])]) -> Result<(), CoreError> {
-  for group in keys.chunks(DROPS_PER_GROUP) {
-    write_group(store, || -> Result<(), CoreError> {
-      for (key, nonce) in group {
-        drop_if_unchanged(store, key, nonce)?;
-      }
-      Ok(())
-    })?;
+/// Moves the queue records a step worked on to their next state, in the caller's group: each one
+/// only if no other indexer took more meanwhile ([`crate::search_queue::finish`]).
+fn finish_records(
+  store: &impl LocalStore,
+  batch: &[(ConversationId, Taken, ConversationQueue)],
+) -> Result<(), CoreError> {
+  for (conversation, taken, next) in batch {
+    crate::search_queue::finish(store, *conversation, &taken.record, next)?;
+  }
+  Ok(())
+}
+
+/// [`finish_records`] in groups of [`RECORDS_PER_GROUP`], after the save named the files (issue
+/// #2534). A record left as it was by a crash in between only makes the next step index its
+/// messages again, and a search meanwhile reads them from the store, as for anything that waits.
+fn finish_in_groups(store: &impl LocalStore, batch: &Batch) -> Result<(), CoreError> {
+  for group in batch.chunks(RECORDS_PER_GROUP) {
+    write_group(store, || finish_records(store, group))?;
   }
   Ok(())
 }
@@ -1200,13 +1231,6 @@ fn doomed_chunk_keys(
 /// Files tantivy writes again under the same name.
 fn is_rewritten(name: &str) -> bool {
   name == "meta.json" || name.starts_with('.')
-}
-
-fn drop_if_unchanged(store: &impl LocalStore, key: &str, nonce: &[u8]) -> Result<(), CoreError> {
-  if store.get(Table::SearchQueue, key)?.as_deref() == Some(nonce) {
-    store.delete(Table::SearchQueue, key)?;
-  }
-  Ok(())
 }
 
 fn read_manifest(store: &impl LocalStore) -> Result<Option<Manifest>, CoreError> {
@@ -1401,8 +1425,8 @@ mod tests {
       }
       assert!(steps < 100, "the index never caught up");
     }
-    // Starting over, then one conversation (more than the budget) per step; the messages queued
-    // one by one went with their conversations.
+    // Starting over, then one conversation (more than the budget) per step; the watermarks the
+    // messages' writes set went with their conversations.
     assert_eq!(steps, 4);
     assert!(read_pending(&store).unwrap().is_empty());
 
@@ -1448,8 +1472,8 @@ mod tests {
     // The first step starts the index: every conversation is queued whole.
     assert_eq!(indexer.step(&store, 100).unwrap().handled, 0);
     assert_eq!(read_pending(&store).unwrap().conversations.len(), 1);
-    // A queued conversation is taken whole (its 300 messages were already queued one by one and
-    // are handled with it).
+    // A queued conversation is taken whole (the watermark its 300 messages' writes set goes with
+    // it).
     while !indexer.step(&store, 100).unwrap().is_done {}
     assert!(read_pending(&store).unwrap().is_empty());
     for n in 0..30 {
@@ -1465,7 +1489,7 @@ mod tests {
         is_done: false
       }
     );
-    assert_eq!(read_pending(&store).unwrap().messages.len(), 20);
+    assert_eq!(waiting_messages(&store), 20);
     while !indexer.step(&store, 10).unwrap().is_done {}
     let mut service = SearchService::new();
     assert_eq!(search(&mut service, &store, &["late"]).len(), 30);
@@ -1482,16 +1506,14 @@ mod tests {
       .upsert_message(&message(1, 1, "first draft of the budget"))
       .unwrap();
     let manifest = read_manifest(&store).unwrap().unwrap();
-    let pending = read_pending(&store).unwrap();
+    let taken = crate::search_queue::take(&store).unwrap();
     // Written again after the step read it.
     let write_again = || store.upsert_message(&message(1, 1, "final invoice")).unwrap();
     assert_eq!(
-      indexer
-        .apply(&store, &manifest, pending, 100, write_again)
-        .unwrap(),
+      indexer.apply(&store, &manifest, taken, 100, write_again).unwrap(),
       1
     );
-    assert_eq!(read_pending(&store).unwrap().messages.len(), 1);
+    assert_eq!(waiting_messages(&store), 1);
     let mut service = SearchService::new();
     assert!(search(&mut service, &store, &["draft"]).is_empty());
     assert_eq!(search(&mut service, &store, &["invoice"]).len(), 1);
@@ -1629,15 +1651,17 @@ mod tests {
       while !indexer.step(&store, 1_000).unwrap().is_done {}
       let stale = read_manifest(&store).unwrap().unwrap();
       store.upsert_message(&message(1, 500, "first budget")).unwrap();
-      let pending = read_pending(&store).unwrap();
+      let taken = crate::search_queue::take(&store).unwrap();
       // Another writer saves meanwhile.
       store.upsert_message(&message(1, 501, "second budget")).unwrap();
       while !SearchIndexer::new().step(&store, 1_000).unwrap().is_done {}
       let theirs = read_manifest(&store).unwrap().unwrap();
+      let queue = store.list(Table::SearchQueue).unwrap();
 
-      indexer.apply(&store, &stale, pending, 1_000, || {}).unwrap();
+      indexer.apply(&store, &stale, taken, 1_000, || {}).unwrap();
       assert_eq!(read_manifest(&store).unwrap().unwrap(), theirs);
       assert_holds_only_named_files(&store, &theirs);
+      assert_eq!(store.list(Table::SearchQueue).unwrap(), queue);
     }
   }
 
@@ -1646,7 +1670,8 @@ mod tests {
     use super::*;
 
     /// A step's usual save (the new segment of ten minutes of a busy channel) is one group of
-    /// writes: on the sealed store every group rewrites the catalog of the index's records.
+    /// writes: on the sealed store every group rewrites the catalog of the index's records. One
+    /// more, small, takes the queue (issue #2611).
     #[test]
     fn a_usual_step_saves_in_one_group() {
       let store = store_with(2, 50);
@@ -1666,7 +1691,7 @@ mod tests {
       }
       store.inner().reset_group_log();
       assert!(indexer.step(&store, 1_000).unwrap().is_done);
-      assert_eq!(store.inner().changed_groups(), 1);
+      assert_eq!(store.inner().changed_groups(), 2);
 
       let saved = read_manifest(&store).unwrap().unwrap();
       assert!(!saved.has_leftovers());
@@ -1725,12 +1750,12 @@ mod tests {
       store
         .upsert_message(&message(1, 500, "a quarterly forecast"))
         .unwrap();
-      assert_eq!(read_pending(&store).unwrap().messages.len(), 1);
+      assert_eq!(waiting_messages(&store), 1);
       let found = search(&mut SearchService::new(), &store, &["forecast"]);
       assert_eq!(found.len(), 1);
       assert_eq!(found[0].client_message_id, client_id(1, 500));
       // Still queued: the search read it from the store.
-      assert_eq!(read_pending(&store).unwrap().messages.len(), 1);
+      assert_eq!(waiting_messages(&store), 1);
     }
 
     /// The segments the saved index names.
@@ -1744,6 +1769,300 @@ mod tests {
         .collect::<BTreeSet<_>>()
         .len()
     }
+  }
+
+  /// Issue #2611: the queue is a watermark per conversation, and no message is ever skipped.
+  mod watermark {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    use super::*;
+    use crate::search_queue::{ConversationQueue, MAX_NAMED};
+
+    /// A channel that only receives keeps two small records however many messages wait: the
+    /// noted one is written by the first message after a step, not by every message.
+    #[test]
+    fn a_busy_channel_keeps_two_small_records() {
+      let store = store_with(2, 20);
+      let mut indexer = SearchIndexer::new();
+      while !indexer.step(&store, 1_000).unwrap().is_done {}
+      let noted_key = format!("d/{}", conversation_id(1));
+      let mut noted = Vec::new();
+      for n in 0..360 {
+        store
+          .upsert_message(&message(1, 1_000 + n, "a log line about the deployment budget"))
+          .unwrap();
+        noted.push(store.get(Table::SearchQueue, &noted_key).unwrap().unwrap());
+      }
+      assert!(noted.windows(2).all(|pair| pair[0] == pair[1]));
+      // Taken records of both conversations, the noted one of the busy one.
+      let queue = store.list(Table::SearchQueue).unwrap();
+      assert_eq!(queue.len(), 3, "{queue:?}");
+      let bytes: usize = queue.iter().map(|(key, value)| key.len() + value.len()).sum();
+      assert!(bytes < 300, "the queue holds {bytes} bytes");
+      assert_eq!(waiting_messages(&store), 360);
+      assert_matches_reference(&store, &mut SearchService::new());
+
+      while !indexer.step(&store, 100).unwrap().is_done {}
+      assert!(read_pending(&store).unwrap().is_empty());
+      assert_matches_reference(&store, &mut SearchService::new());
+    }
+
+    /// Messages that land behind the watermark (older history paged in, a late message under an
+    /// older ID, a pending message confirmed under an older ID, more of them than a record names),
+    /// edits and removals there, and writes while a step works: searches match the store after
+    /// every small step, and once the indexer caught up, the saved index alone does.
+    #[test]
+    fn no_message_is_skipped_through_gaps() {
+      let store = store_with(2, 60);
+      let mut indexer = SearchIndexer::new();
+      while !indexer.step(&store, 1_000).unwrap().is_done {}
+      let mut pending = message(1, 901, "a pending spring budget");
+      pending.maybe_server_id = None;
+      let rounds: Vec<Round> = vec![
+        // New messages past the watermark.
+        Box::new(|store| {
+          for n in 100..130 {
+            store
+              .upsert_message(&message(1, n, "budget at the tail"))
+              .unwrap();
+          }
+        }),
+        // Older history paged in, behind everything indexed.
+        Box::new(|store| {
+          for n in -40..-10 {
+            store
+              .upsert_message(&message(1, n, "older review history"))
+              .unwrap();
+          }
+        }),
+        // A late message under an ID among the indexed ones (a gap a catch-up filled).
+        Box::new(|store| {
+          let mut late = message(1, 902, "a late spring review");
+          late.maybe_server_id = Some(id(1_000_000 + 1 + 25));
+          store.upsert_message(&late).unwrap();
+        }),
+        // A message not sent yet: it sorts after everything, and the watermark with it.
+        Box::new({
+          let pending = pending.clone();
+          move |store| store.upsert_message(&pending).unwrap()
+        }),
+        // Sent: it moves to an older place than the watermark.
+        Box::new({
+          let mut sent = pending.clone();
+          sent.maybe_server_id = Some(id(1_000_000 + 1 + 10));
+          move |store| store.upsert_message(&sent).unwrap()
+        }),
+        // Edits, a withdrawal and removals behind the watermark.
+        Box::new(|store| {
+          let mut edited = store
+            .message(conversation_id(1), client_id(1, 5))
+            .unwrap()
+            .unwrap();
+          edited.content = MessageContent::text("now about 3000 springs", Vec::new());
+          store.upsert_message(&edited).unwrap();
+          let mut withdrawn = store
+            .message(conversation_id(1), client_id(1, 7))
+            .unwrap()
+            .unwrap();
+          withdrawn.content = MessageContent::Deleted;
+          store.upsert_message(&withdrawn).unwrap();
+          store.delete_message(conversation_id(1), client_id(1, 6)).unwrap();
+          store
+            .delete_message(conversation_id(1), client_id(1, 120))
+            .unwrap();
+        }),
+        // More older history than a record names: the watermark moves back to it.
+        Box::new(|store| {
+          for n in -400..-200 {
+            store.upsert_message(&message(1, n, "budget history")).unwrap();
+          }
+        }),
+        // More removals than a record names: the conversation is indexed whole.
+        Box::new(|store| {
+          for n in -400..-200 {
+            store.delete_message(conversation_id(1), client_id(1, n)).unwrap();
+          }
+        }),
+      ];
+      for round in &rounds {
+        round(&store);
+        assert_matches_reference(&store, &mut SearchService::new());
+        indexer.step(&store, 7).unwrap();
+        assert_matches_reference(&store, &mut SearchService::new());
+      }
+
+      // Written while a step works, after it took the queue: past the watermark and behind it.
+      let manifest = read_manifest(&store).unwrap().unwrap();
+      let taken = crate::search_queue::take(&store).unwrap();
+      indexer
+        .apply(&store, &manifest, taken, 1_000, || {
+          store
+            .upsert_message(&message(1, 2_000, "spring arrives during the step"))
+            .unwrap();
+          store
+            .upsert_message(&message(1, 3, "a review edited during the step"))
+            .unwrap();
+        })
+        .unwrap();
+      assert_eq!(waiting_messages(&store), 2);
+      assert_matches_reference(&store, &mut SearchService::new());
+
+      while !indexer.step(&store, 7).unwrap().is_done {}
+      assert!(read_pending(&store).unwrap().is_empty());
+      assert_matches_reference(&store, &mut SearchService::new());
+    }
+
+    /// The app dies after a step took the queue: before it indexed, or after it indexed but
+    /// before it saved. A restarted app (a new indexer and service) indexes what was taken, and
+    /// searches find all of it meanwhile.
+    #[test]
+    fn a_restart_mid_step_loses_nothing() {
+      let store = store_with(2, 40);
+      let mut indexer = SearchIndexer::new();
+      while !indexer.step(&store, 1_000).unwrap().is_done {}
+      for n in 100..140 {
+        store.upsert_message(&message(1, n, "spring budget")).unwrap();
+      }
+      let mut edited = store
+        .message(conversation_id(2), client_id(2, 3))
+        .unwrap()
+        .unwrap();
+      edited.content = MessageContent::text("3000 reviews", Vec::new());
+      store.upsert_message(&edited).unwrap();
+
+      crate::search_queue::take(&store).unwrap();
+      assert_matches_reference(&store, &mut SearchService::new());
+      store.upsert_message(&message(1, 140, "one more budget")).unwrap();
+      let manifest = read_manifest(&store).unwrap().unwrap();
+      let taken = crate::search_queue::take(&store).unwrap();
+      let died = catch_unwind(AssertUnwindSafe(|| {
+        SearchIndexer::new().apply(&store, &manifest, taken, 1_000, || panic!("the app died"))
+      }));
+      assert!(died.is_err());
+      assert_matches_reference(&store, &mut SearchService::new());
+
+      let mut restarted = SearchIndexer::new();
+      while !restarted.step(&store, 15).unwrap().is_done {}
+      assert!(read_pending(&store).unwrap().is_empty());
+      assert_matches_reference(&store, &mut SearchService::new());
+      assert_eq!(
+        search(&mut SearchService::new(), &store, &["one", "more"]).len(),
+        1
+      );
+    }
+
+    /// What an app before #2611 left in the queue (a record per message, one per conversation
+    /// whose messages went) is read as before, then moved into one record per conversation by the
+    /// first step, once: the old records go, and nothing they said is lost.
+    #[test]
+    fn the_old_queue_moves_into_one_record_per_conversation() {
+      let store = store_with(3, 30);
+      let mut indexer = SearchIndexer::new();
+      while !indexer.step(&store, 1_000).unwrap().is_done {}
+      // Conversation 1: an edit and a removal.
+      let mut edited = store
+        .message(conversation_id(1), client_id(1, 3))
+        .unwrap()
+        .unwrap();
+      edited.content = MessageContent::text("spring 3000", Vec::new());
+      store.upsert_message(&edited).unwrap();
+      store.delete_message(conversation_id(1), client_id(1, 4)).unwrap();
+      // Conversation 2: all of its messages went.
+      store.delete_messages(conversation_id(2)).unwrap();
+      // Conversation 3: a backlog longer than a record names, and a message that went.
+      let backlog = 100..100 + i64::try_from(MAX_NAMED).unwrap() + 50;
+      for n in backlog.clone() {
+        store
+          .upsert_message(&message(3, n, "a spring review backlog"))
+          .unwrap();
+      }
+      // Queued the old way instead.
+      for (key, _) in store.list(Table::SearchQueue).unwrap() {
+        if key.starts_with("d/") {
+          store.delete(Table::SearchQueue, &key).unwrap();
+        }
+      }
+      legacy(&store, 1, &[3, 4]);
+      store
+        .put(Table::SearchQueue, &conversation_id(2).to_string(), &[0; 8])
+        .unwrap();
+      legacy(&store, 3, &backlog.clone().chain([9_999]).collect::<Vec<_>>());
+      assert_matches_reference(&store, &mut SearchService::new());
+
+      crate::search_queue::migrate_legacy(&store).unwrap();
+      let keys: Vec<String> = store
+        .list(Table::SearchQueue)
+        .unwrap()
+        .into_iter()
+        .map(|(key, _)| key)
+        .collect();
+      assert!(keys.iter().all(|key| key.starts_with("w/")), "{keys:?}");
+      let taken = |conversation: i64| {
+        let bytes = store
+          .get(
+            Table::SearchQueue,
+            &format!("w/{}", conversation_id(conversation)),
+          )
+          .unwrap()
+          .unwrap();
+        ConversationQueue::decode(&bytes).unwrap()
+      };
+      assert_eq!(
+        taken(1).named,
+        BTreeSet::from([*client_id(1, 3).as_bytes(), *client_id(1, 4).as_bytes()])
+      );
+      assert!(taken(2).is_whole);
+      assert_eq!(taken(3).maybe_from, Some(message(3, 100, "").order()));
+      assert_eq!(taken(3).named, BTreeSet::from([*client_id(3, 9_999).as_bytes()]));
+      assert_matches_reference(&store, &mut SearchService::new());
+
+      // An old record whose deletion a crash cut short is moved again: work repeated, not lost.
+      legacy(&store, 1, &[3]);
+      while !indexer.step(&store, 50).unwrap().is_done {}
+      assert!(read_pending(&store).unwrap().is_empty());
+      assert!(
+        store
+          .list(Table::SearchQueue)
+          .unwrap()
+          .iter()
+          .all(|(key, _)| key.starts_with("w/"))
+      );
+      assert_matches_reference(&store, &mut SearchService::new());
+    }
+
+    /// Writes a test makes to the store between two steps.
+    type Round = Box<dyn Fn(&Store)>;
+
+    /// Queues `messages` of `conversation` as an app before #2611 did: a record each.
+    fn legacy(store: &Store, conversation: i64, messages: &[i64]) {
+      for n in messages {
+        store
+          .put(
+            Table::SearchQueue,
+            &format!(
+              "{}/{}",
+              conversation_id(conversation),
+              client_id(conversation, *n).to_hex()
+            ),
+            &[0; 8],
+          )
+          .unwrap();
+      }
+    }
+  }
+
+  /// How many messages a search reads from the store instead of the saved index.
+  fn waiting_messages(store: &Store) -> usize {
+    let all: BTreeSet<ConversationId> = store
+      .list(Table::Conversations)
+      .unwrap()
+      .into_iter()
+      .map(|(key, _)| key.parse().unwrap())
+      .collect();
+    unindexed(store, &read_pending(store).unwrap(), &all)
+      .unwrap()
+      .keys
+      .len()
   }
 
   /// The store holds the manifest and the chunks of the files it names, nothing else.
@@ -1883,7 +2202,7 @@ mod tests {
       conversation_id: conversation_id(conversation),
       client_message_id: client_id(conversation, n),
       maybe_server_id: Some(id(1_000_000 * conversation + n + 1)),
-      sender_user_id: id(1 + n % 2),
+      sender_user_id: id(1 + n.rem_euclid(2)),
       maybe_thread_id: (n % 4 == 0).then(|| id::<ThreadId>(77)),
       sent_at_ms: 1_000_000 + n * 60_000 + conversation,
       content: MessageContent::text(body, Vec::new()),

@@ -423,6 +423,7 @@ fn EditorBody(
           .ok()
       })
       .flatten()
+      .map(|form| form.with_language_tag(i18n.locale().tag()))
       .and_then(|form| form.to_request(now_ms()).ok().map(|request| (form, request)));
     let save_entry =
       move |entry: EntryRef, draft: EntryDraft, maybe_created: Option<(MeetingsHub, MeetingResponse)>| {
@@ -496,6 +497,7 @@ fn EditorBody(
             maybe_description: Some(draft.maybe_description.clone().unwrap_or_default()),
             maybe_starts_at: maybe_times.map(|(start, _)| teamcraft_proto::UnixMillis(start)),
             maybe_ends_at: maybe_times.map(|(_, end)| teamcraft_proto::UnixMillis(end)),
+            maybe_language: Some(teamcraft_proto::MailLanguage::from_tag(i18n.locale().tag())),
             ..teamcraft_proto::UpdateMeetingRequest::default()
           };
           let is_organizer = maybe_hub.is_some_and(|hub| {

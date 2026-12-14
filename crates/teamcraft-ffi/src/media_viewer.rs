@@ -484,7 +484,7 @@ mod tests {
       file_name: name.to_owned(),
       media_type: "image/png".to_owned(),
       size_bytes: 1,
-      maybe_thumbnail_png: Some(vec![1]),
+      maybe_thumbnail: Some(teamcraft_client_api::thumbnails::ThumbnailRef::of(&[1])),
       transfer: FileTransfer::Remote,
       maybe_sender: None,
       maybe_sent_at: None,

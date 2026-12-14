@@ -278,18 +278,15 @@ works except the "with sound" option, which then says it is unavailable.
 
 ### Tray icon inside the sandbox
 
-The GNOME runtime has no libayatana-appindicator, so the manifest builds it with its dependencies
-(libdbusmenu-gtk3, ayatana-ido, libayatana-indicator; intltool only for libdbusmenu's build) from
-the upstream tag archives on GitHub, each pinned by SHA-256. Two patches in `tray-patches/` make the
-old libdbusmenu and intltool releases build with current autotools and Perl. The app finds the
-library in `/app/lib` and talks to the tray host through `org.kde.StatusNotifierWatcher`.
+The tray is a StatusNotifierItem that the app sends over D-Bus itself (tray-icon's `ksni` backend,
+pure Rust), so the manifest builds no tray library. The icon travels to the host as a pixmap in the
+D-Bus message, so no image file has to be visible outside the sandbox. Inside a sandbox the app owns
+no bus name of its own (Flatpak only allows names under the app ID; tray-icon 0.26.1 and later
+skip it) and talks to the tray host through `org.kde.StatusNotifierWatcher`.
 
-The appindicator hands the host a file path for the icon image, so inside the sandbox the app
-writes those images to `$XDG_RUNTIME_DIR/app/de.zeitgleich.teamcraft/tray-icon`, the one runtime
-folder Flatpak shares with the host; anywhere else the host would show an empty icon.
-
-Tested on KDE Plasma (Wayland). GNOME needs the AppIndicator extension, as with the native
-packages; without a tray host the app behaves as before (closing quits, "start minimized"
+Tested on KDE Plasma (Wayland). GNOME needs the AppIndicator extension (the "AppIndicator and
+KStatusNotifierItem Support" extension), as it does for every StatusNotifier tray, with the native
+packages and the Flatpak alike; without a tray host the app behaves as before (closing quits, "start minimized"
 minimizes to the taskbar).
 
 ### Checks
@@ -335,15 +332,12 @@ cargo tauri build --config tauri.models.conf.json --bundles deb,rpm,appimage
 
 `tauri.conf.json` declares GStreamer and gst-plugins-good (MP4/MOV) as dependencies of the `.deb`
 and `.rpm` and recommends the video decoders (`gstreamer1.0-libav` / `gstreamer1-plugin-openh264`
-and `gstreamer1-plugin-libav`, see "Video attachments"), the VA-API plugin
-(`gstreamer1.0-plugins-bad` / `gstreamer1-plugins-bad-free`) and the tray library
-(`libayatana-appindicator3-1` / `libayatana-appindicator-gtk3`). The tray library is only
-recommended because the app runs without it, just without a tray icon (the Flatpak bundles its
-own, see "Tray icon inside the sandbox"). The release workflow builds them in a Debian 13 container (see the
-distribution table for what that implies).
+and `gstreamer1-plugin-libav`, see "Video attachments") and the VA-API plugin
+(`gstreamer1.0-plugins-bad` / `gstreamer1-plugins-bad-free`). The tray needs no library: the app
+speaks StatusNotifierItem over D-Bus itself (no libayatana-appindicator since #1950). The release
+workflow builds them in a Debian 13 container (see the distribution table for what that implies).
 
-The app only counts a tray library built for its own architecture (a 32-bit one in `/usr/lib`
-doesn't), and it only hides the window to the tray (close to tray, start minimized) while a
+The app only hides the window to the tray (close to tray, start minimized) while a
 StatusNotifier host shows the icon: GNOME without the AppIndicator extension has none, and the
 window then stays reachable in the taskbar. The app follows the `org.kde.StatusNotifierWatcher` on
 the session bus, so a panel that starts later is picked up.

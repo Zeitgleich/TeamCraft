@@ -224,13 +224,13 @@ import de.zeitgleich.teamcraft.ui.reactionsInView
 import de.zeitgleich.teamcraft.ui.rememberAnimation
 import de.zeitgleich.teamcraft.ui.rememberMotionReduced
 import de.zeitgleich.teamcraft.ui.rememberPullRefresh
+import de.zeitgleich.teamcraft.ui.originalThumbnailKey
 import de.zeitgleich.teamcraft.ui.rememberThumbnail
 import de.zeitgleich.teamcraft.ui.rowOf
 import de.zeitgleich.teamcraft.ui.showsAsPicture
 import de.zeitgleich.teamcraft.ui.showsSenders
 import de.zeitgleich.teamcraft.ui.systemLine
 import de.zeitgleich.teamcraft.ui.theme.LocalTeamCraftColors
-import de.zeitgleich.teamcraft.ui.thumbnailKey
 import de.zeitgleich.teamcraft.ui.wantsToMove
 import java.io.File
 import java.time.Instant
@@ -2351,7 +2351,7 @@ private fun ReplyQuote(
 /** The thumbnail a reply carries of the picture it answers; it outlives the picture (#241). */
 @Composable
 private fun QuotedPicture(quoted: ReplyAttachmentPreview, colors: BubbleColors) {
-  val maybeBitmap by rememberThumbnail("quote:${quoted.fileId}", quoted.maybeThumbnail?.bytes, THUMBNAIL_DECODE_PX)
+  val maybeBitmap by rememberThumbnail(quoted.maybeThumbnail, THUMBNAIL_DECODE_PX)
   Box(Modifier.padding(4.dp).size(40.dp).clip(RoundedCornerShape(6.dp)), contentAlignment = Alignment.Center) {
     val bitmap = maybeBitmap
     if (bitmap != null) {
@@ -2380,13 +2380,12 @@ fun openLink(context: Context, url: String) {
 
 /**
  * A picture across the bubble's width at its own shape, at most [PREVIEW_MAX_HEIGHT] tall: portrait
- * photos stay whole instead of being cut to a strip (#315). Its size is known from the thumbnail's
- * header before the pixels are decoded, so the feed doesn't jump when they arrive.
+ * photos stay whole instead of being cut to a strip (#315). Its size comes with the thumbnail's
+ * reference before the pixels are fetched and decoded, so the feed doesn't jump when they arrive.
  */
 @Composable
 private fun ImagePreview(file: FileInfo, bubbleMax: Dp, onOpen: (FileInfo) -> Unit) {
-  val maybeThumbnail = file.maybeThumbnail?.bytes
-  val ratio = remember(maybeThumbnail) { maybeThumbnail?.let { Pictures.aspectRatio(it) } ?: DEFAULT_PREVIEW_RATIO }
+  val ratio = (file.maybeThumbnail?.maybeSize?.maybeAspectRatio ?: DEFAULT_PREVIEW_RATIO)
     .coerceIn(MIN_PREVIEW_RATIO, MAX_PREVIEW_RATIO)
   val width = minOf(bubbleMax - BUBBLE_MEDIA_PADDING * 2, PREVIEW_MAX_HEIGHT * ratio)
   Box(
@@ -2404,8 +2403,8 @@ private fun ImagePreview(file: FileInfo, bubbleMax: Dp, onOpen: (FileInfo) -> Un
 /** A video's poster at its own shape, with a play mark, its length and its size; a tap opens the player. */
 @Composable
 private fun VideoPreview(file: FileInfo, bubbleMax: Dp, onOpen: (FileInfo) -> Unit) {
-  val thumbnail = file.maybeThumbnail?.bytes ?: return
-  val ratio = remember(thumbnail) { Pictures.aspectRatio(thumbnail) ?: DEFAULT_PREVIEW_RATIO }
+  val thumbnail = file.maybeThumbnail ?: return
+  val ratio = (thumbnail.maybeSize?.maybeAspectRatio ?: DEFAULT_PREVIEW_RATIO)
     .coerceIn(MIN_PREVIEW_RATIO, MAX_PREVIEW_RATIO)
   val width = minOf(bubbleMax - BUBBLE_MEDIA_PADDING * 2, PREVIEW_MAX_HEIGHT * ratio)
   Box(
@@ -2638,7 +2637,7 @@ internal fun Thumbnail(file: FileInfo, contentScale: ContentScale) {
     OriginalThumbnail(file, contentScale)
     return
   }
-  val maybeBitmap by rememberThumbnail(thumbnailKey(file), file.maybeThumbnail?.bytes, THUMBNAIL_DECODE_PX)
+  val maybeBitmap by rememberThumbnail(file.maybeThumbnail, THUMBNAIL_DECODE_PX)
   maybeBitmap?.let { bitmap ->
     Image(bitmap, contentDescription = file.fileName, contentScale = contentScale, modifier = Modifier.fillMaxSize())
   }
@@ -2654,7 +2653,7 @@ internal fun Thumbnail(file: FileInfo, contentScale: ContentScale) {
 private fun OriginalThumbnail(file: FileInfo, contentScale: ContentScale) {
   val feed = LocalFeedMotion.current
   val isResumed = isAppResumed()
-  val key = thumbnailKey(file)
+  val key = originalThumbnailKey(file)
   val maybePath = file.transfer.path?.takeIf { file.transfer.state == "local" }
   var isUnreadable by remember(key, maybePath) { mutableStateOf(false) }
   val maybeBitmap by produceState(Pictures.cached(key), key, maybePath) {
@@ -2692,7 +2691,7 @@ private fun BoxScope.TransferOverlay(file: FileInfo, picture: @Composable () -> 
 @Composable
 private fun LinkPreviewCard(preview: LinkPreview, colors: BubbleColors) {
   val context = LocalContext.current
-  val maybeImage by rememberThumbnail("link:${preview.url}", preview.maybeImage?.bytes, THUMBNAIL_DECODE_PX)
+  val maybeImage by rememberThumbnail(preview.maybeImage, THUMBNAIL_DECODE_PX)
   Row(
     Modifier
       .padding(top = 6.dp)

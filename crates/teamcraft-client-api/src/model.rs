@@ -1032,6 +1032,11 @@ pub struct Message {
   /// device holds the picture.
   #[serde(rename = "sticker", default, skip_serializing_if = "Option::is_none")]
   pub maybe_sticker: Option<Box<teamcraft_proto::StickerRef>>,
+  /// Set on this user's own confirmed messages: the ID the message was listed under while it waited
+  /// in the outbox ([`pending_message_id`]). A list keys the row by `maybe_pending_id ?: id`, so
+  /// the swap from the pending ID to the server's ID updates the row in place (issue #2744).
+  #[serde(rename = "pending_id", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_pending_id: Option<MessageId>,
 }
 
 /// A user group this user may mention in a conversation (`use_group_mentions`) and who a mention
@@ -1444,6 +1449,7 @@ mod tests {
     let line = |body: &str| {
       as_log_line(Message {
         maybe_sticker: None,
+        maybe_pending_id: None,
         id: id_from_raw(1),
         conversation: id_from_raw(2),
         author: id_from_raw(3),
@@ -1476,6 +1482,7 @@ mod tests {
   fn chat_view_restores_the_message_text() {
     let mut message = Message {
       maybe_sticker: None,
+      maybe_pending_id: None,
       id: id_from_raw(1),
       conversation: id_from_raw(2),
       author: id_from_raw(3),

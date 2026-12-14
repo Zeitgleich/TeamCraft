@@ -85,7 +85,7 @@ impl Fixture {
   fn strict(&self) -> StrictRoles {
     match self.check(None, &self.turn_on()).unwrap() {
       StrictRolesVerdict::Roles(roles) => roles,
-      StrictRolesVerdict::Off => panic!("turned off"),
+      StrictRolesVerdict::Off(_) => panic!("turned off"),
     }
   }
 
@@ -104,8 +104,22 @@ impl Fixture {
     leaves: &[TreeLeaf],
     authority: &impl MembershipAuthority,
   ) -> Result<StrictRolesVerdict, StrictRolesError> {
+    let state = match maybe_current {
+      Some(current) => StrictState::Strict(current),
+      None => StrictState::NeverStrict,
+    };
+    self.check_state(state, signed, leaves, authority)
+  }
+
+  fn check_state(
+    &self,
+    state: StrictState<'_>,
+    signed: &SignedStrictRolesChange,
+    leaves: &[TreeLeaf],
+    authority: &impl MembershipAuthority,
+  ) -> Result<StrictRolesVerdict, StrictRolesError> {
     StrictRoles::check_change(
-      maybe_current,
+      state,
       signed,
       CONVERSATION,
       EPOCH,
@@ -113,6 +127,40 @@ impl Fixture {
       &self.directory,
       authority,
     )
+  }
+
+  /// Turned on at version 1 by Alice and off at version 2 by Carol: the record the context keeps.
+  fn turned_off(&self) -> StrictOff {
+    let current = self.strict();
+    let off = self.admin_change(&current, Vec::new());
+    match self.check(Some(&current), &off).unwrap() {
+      StrictRolesVerdict::Off(record) => record,
+      StrictRolesVerdict::Roles(_) => panic!("still strict"),
+    }
+  }
+
+  /// Alice turns the channel strict at `version`.
+  fn turn_on_at(&self, version: u64) -> SignedStrictRolesChange {
+    self
+      .change(version, StrictHash::ZERO, StrictSignerRole::Workspace)
+      .sign(&self.alice.device, &self.alice.certificate)
+      .unwrap()
+  }
+
+  /// Alice turns the channel strict again at `version`, after `off`.
+  fn turn_on_after(&self, off: &StrictOff, version: u64) -> SignedStrictRolesChange {
+    self
+      .change(version, off.hash(), StrictSignerRole::Workspace)
+      .sign(&self.alice.device, &self.alice.certificate)
+      .unwrap()
+  }
+
+  fn check_after(
+    &self,
+    off: &StrictOff,
+    signed: &SignedStrictRolesChange,
+  ) -> Result<StrictRolesVerdict, StrictRolesError> {
+    self.check_state(StrictState::Off(off), signed, &self.leaves(), &self.authority)
   }
 
   /// A change of the current roles by Carol, the channel admin.
@@ -383,6 +431,175 @@ mod turning_on {
   }
 }
 
+/// Turning strict on again after an "off" continues the chain, in every member's verdict (#2481).
+mod turning_on_after_off {
+  use super::*;
+
+  #[test]
+  fn the_version_after_the_off_turns_it_on_again() {
+    let fixture = Fixture::new();
+    let off = fixture.turned_off();
+    assert_eq!(off.version(), 2);
+    let again = fixture.turn_on_after(&off, 3);
+    let StrictRolesVerdict::Roles(roles) = fixture.check_after(&off, &again).unwrap() else {
+      panic!("turned off")
+    };
+    assert_eq!(roles.version(), 3);
+  }
+
+  #[test]
+  fn a_skipped_version_is_refused() {
+    let fixture = Fixture::new();
+    let off = fixture.turned_off();
+    for version in [4, 1_000, MAX_STRICT_ROLES_VERSION - 1] {
+      assert!(matches!(
+        fixture.check_after(&off, &fixture.turn_on_after(&off, version)),
+        Err(StrictRolesError::WrongVersion { expected: 3, offered }) if offered == version
+      ));
+    }
+  }
+
+  #[test]
+  fn a_rolled_back_version_is_refused() {
+    let fixture = Fixture::new();
+    let off = fixture.turned_off();
+    for version in [0, 1, 2] {
+      assert!(matches!(
+        fixture.check_after(&off, &fixture.turn_on_after(&off, version)),
+        Err(StrictRolesError::WrongVersion { expected: 3, offered }) if offered == version
+      ));
+    }
+  }
+
+  /// The change that turned the channel on the first time, committed once more.
+  #[test]
+  fn a_replayed_turning_on_is_refused() {
+    let fixture = Fixture::new();
+    let first = fixture.turn_on();
+    let off = fixture.turned_off();
+    assert!(matches!(
+      fixture.check_after(&off, &first),
+      Err(StrictRolesError::WrongVersion {
+        expected: 3,
+        offered: 1
+      })
+    ));
+  }
+
+  /// A signed turning on whose version was changed afterwards to the one the group takes.
+  #[test]
+  fn a_tampered_version_is_refused() {
+    let fixture = Fixture::new();
+    let off = fixture.turned_off();
+    let mut tampered = fixture.turn_on_after(&off, 7);
+    tampered.change.version = 3;
+    assert!(matches!(
+      fixture.check_after(&off, &tampered),
+      Err(StrictRolesError::Signature(_))
+    ));
+  }
+
+  #[test]
+  fn nothing_follows_an_off_at_the_highest_version() {
+    let fixture = Fixture::new();
+    let mut change = fixture.change(
+      MAX_STRICT_ROLES_VERSION,
+      StrictHash::ZERO,
+      StrictSignerRole::Workspace,
+    );
+    change.roles = Vec::new();
+    let off = StrictOff::after(&change).unwrap();
+    assert!(matches!(
+      fixture.check_after(&off, &fixture.turn_on_after(&off, 1)),
+      Err(StrictRolesError::VersionExhausted(MAX_STRICT_ROLES_VERSION))
+    ));
+  }
+
+  /// The right version, but another predecessor: a first turning on's zero hash, or any other.
+  #[test]
+  fn a_turning_on_naming_another_predecessor_is_refused() {
+    let fixture = Fixture::new();
+    let off = fixture.turned_off();
+    for prev_hash in [StrictHash::ZERO, StrictHash::from_bytes([9; 32])] {
+      let signed = fixture
+        .change(3, prev_hash, StrictSignerRole::Workspace)
+        .sign(&fixture.alice.device, &fixture.alice.certificate)
+        .unwrap();
+      assert!(matches!(
+        fixture.check_after(&off, &signed),
+        Err(StrictRolesError::BrokenChain)
+      ));
+    }
+  }
+
+  /// Only a workspace signer turns strict on again, also at the right version and predecessor:
+  /// not a channel admin of the roles before the "off", nor a workspace admin the roster no longer
+  /// confirms.
+  #[test]
+  fn a_channel_admin_or_revoked_workspace_admin_cannot_turn_it_on_again() {
+    let fixture = Fixture::new();
+    let off = fixture.turned_off();
+    let by_carol = fixture
+      .change(3, off.hash(), StrictSignerRole::ChannelAdmin)
+      .sign(&fixture.carol.device, &fixture.carol.certificate)
+      .unwrap();
+    assert!(matches!(
+      fixture.check_after(&off, &by_carol),
+      Err(StrictRolesError::NotAllowed(user)) if user == fixture.carol.user_id
+    ));
+    let revoked = TestAuthority::allowing(&[]);
+    assert!(matches!(
+      fixture.check_state(
+        StrictState::Off(&off),
+        &fixture.turn_on_after(&off, 3),
+        &fixture.leaves(),
+        &revoked
+      ),
+      Err(StrictRolesError::NotAllowed(user)) if user == fixture.alice.user_id
+    ));
+  }
+
+  /// Without an "off" in the context, the first turning on starts the chain where it likes.
+  #[test]
+  fn a_channel_never_strict_starts_at_any_version() {
+    let fixture = Fixture::new();
+    for version in [1, 7, 1_000] {
+      assert!(matches!(
+        fixture.check(None, &fixture.turn_on_at(version)),
+        Ok(StrictRolesVerdict::Roles(_))
+      ));
+    }
+  }
+
+  #[test]
+  fn the_off_record_round_trips_and_refuses_bad_bytes() {
+    let fixture = Fixture::new();
+    let off = fixture.turned_off();
+    let bytes = off.to_bytes().unwrap();
+    assert_eq!(StrictOff::from_bytes(&bytes).unwrap(), off);
+    assert!(matches!(
+      StrictOff::from_bytes(&[]),
+      Err(StrictRolesError::Malformed(_))
+    ));
+    assert!(matches!(
+      StrictOff::from_bytes(&bytes[..bytes.len() - 1]),
+      Err(StrictRolesError::Malformed(_))
+    ));
+    let mut longer = bytes.clone();
+    longer.push(0);
+    assert!(matches!(
+      StrictOff::from_bytes(&longer),
+      Err(StrictRolesError::Malformed(_))
+    ));
+    let mut newer = bytes;
+    newer[0] = STRICT_OFF_FORMAT + 1;
+    assert!(matches!(
+      StrictOff::from_bytes(&newer),
+      Err(StrictRolesError::MustUpdate)
+    ));
+  }
+}
+
 mod changes {
   use super::*;
 
@@ -399,7 +616,10 @@ mod changes {
     assert_eq!(next.version(), 2);
     assert_eq!(next.roles(), roles.as_slice());
     let off = fixture.admin_change(&next, Vec::new());
-    assert_eq!(fixture.check(Some(&next), &off).unwrap(), StrictRolesVerdict::Off);
+    assert_eq!(
+      fixture.check(Some(&next), &off).unwrap(),
+      StrictRolesVerdict::Off(StrictOff::after(off.change()).unwrap())
+    );
   }
 
   #[test]
@@ -520,7 +740,7 @@ mod changes {
     ));
     change.signed_for_epoch = 0;
     let at_edge = StrictRoles::check_change(
-      Some(&current),
+      StrictState::Strict(&current),
       &change
         .clone()
         .sign(&fixture.carol.device, &fixture.carol.certificate)
@@ -989,7 +1209,7 @@ mod chain {
   }
 
   /// After "off", the chain goes on only where strict is turned on again: by a workspace signer,
-  /// from a zero hash, at the next version.
+  /// naming the "off" as its predecessor, at the next version (#2481).
   #[test]
   fn after_off_only_turning_it_on_again_continues() {
     let fixture = Fixture::new();
@@ -999,7 +1219,7 @@ mod chain {
       version: 2,
       hash: hash_of(&off),
     };
-    let mut again = fixture.change(3, StrictHash::ZERO, StrictSignerRole::Workspace);
+    let mut again = fixture.change(3, hash_of(&off), StrictSignerRole::Workspace);
     let on_again = again
       .clone()
       .sign(&fixture.alice.device, &fixture.alice.certificate)
@@ -1013,21 +1233,23 @@ mod chain {
       .sign(&fixture.carol.device, &fixture.carol.certificate)
       .unwrap();
     assert_eq!(fixture.verify(&known, &[&off, &by_carol]).unwrap(), off_end);
-    again.prev_hash = hash_of(&off);
-    let chained_to_off = again
+    // A first turning on (zero hash) doesn't continue an "off": the group refuses it too.
+    again.prev_hash = StrictHash::ZERO;
+    let unchained = again
       .clone()
       .sign(&fixture.alice.device, &fixture.alice.certificate)
       .unwrap();
-    assert_eq!(fixture.verify(&known, &[&off, &chained_to_off]).unwrap(), off_end);
-    again.prev_hash = StrictHash::ZERO;
+    assert_eq!(fixture.verify(&known, &[&off, &unchained]).unwrap(), off_end);
+    again.prev_hash = hash_of(&off);
     again.roles = Vec::new();
     let off_again = again
       .clone()
       .sign(&fixture.alice.device, &fixture.alice.certificate)
       .unwrap();
     assert_eq!(fixture.verify(&known, &[&off, &off_again]).unwrap(), off_end);
-    // A turning on while strict continues nothing.
+    // A first turning on while strict continues nothing.
     again.version = 2;
+    again.prev_hash = StrictHash::ZERO;
     again.roles = fixture.roles();
     let while_strict = again
       .sign(&fixture.alice.device, &fixture.alice.certificate)

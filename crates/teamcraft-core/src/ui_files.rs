@@ -26,6 +26,7 @@ use crate::store::{
   Attached, AttachedRange, AttachmentRef, ImageDimensions, LocalStore, MessageMeta, MessageSlot,
   StoredMessage, Table,
 };
+use crate::thumbnail_shelf;
 use crate::transfers::Transfers;
 use crate::ui_backend::{CoreChatBackend, CoreCommand, RedactedText, imported_author_view, ui_message_id};
 use crate::ui_draft_files::TakenDraftFile;
@@ -60,10 +61,10 @@ impl<S: LocalStore> CoreChatBackend<S> {
           file_name: file.file_name.clone(),
           media_type: file.media_type.clone(),
           size_bytes: file.size_bytes,
-          maybe_thumbnail_png: file
+          maybe_thumbnail: file
             .maybe_thumbnail
             .as_ref()
-            .map(|thumbnail| thumbnail.as_slice().to_vec()),
+            .map(|thumbnail| thumbnail_shelf::shelve(thumbnail.as_slice())),
           transfer: upload_transfer(file, self.transfers()),
           maybe_sender,
           maybe_sent_at,
@@ -94,7 +95,7 @@ impl<S: LocalStore> CoreChatBackend<S> {
         file_name: file.file_name,
         media_type: file.media_type,
         size_bytes: file.size_bytes,
-        maybe_thumbnail_png: None,
+        maybe_thumbnail: None,
         transfer: FileTransfer::UploadFailed {
           reason: failure_view(file.maybe_failure.unwrap_or(TransferFailure::Network)),
         },
@@ -116,10 +117,10 @@ impl<S: LocalStore> CoreChatBackend<S> {
         file_name: attachment.file_name.clone(),
         media_type: attachment.media_type.clone(),
         size_bytes: attachment.size_bytes,
-        maybe_thumbnail_png: attachment
+        maybe_thumbnail: attachment
           .maybe_thumbnail
           .as_ref()
-          .map(|png| png.as_slice().to_vec()),
+          .map(|thumbnail| thumbnail_shelf::shelve(thumbnail.as_slice())),
         transfer: self.download_view(attachment.attachment_id, attachment.size_bytes),
         maybe_sender,
         maybe_sent_at,
@@ -162,7 +163,7 @@ impl<S: LocalStore> CoreChatBackend<S> {
         file_name: attachment.file_name.clone(),
         media_type: attachment.media_type.clone(),
         size_bytes: attachment.size_bytes,
-        maybe_thumbnail_png: None,
+        maybe_thumbnail: None,
         transfer: FileTransfer::Remote,
         maybe_sender,
         maybe_sent_at,

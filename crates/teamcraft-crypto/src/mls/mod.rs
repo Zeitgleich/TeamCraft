@@ -48,8 +48,8 @@ use crate::membership::{
   ChangeId, IdentityDirectory, MembershipAction, MembershipError, SignedMembershipChange,
 };
 use crate::strict_roles::{
-  STRICT_ROLES_AAD_MAGIC, STRICT_ROLES_EXTENSION_TYPE, SignedStrictRolesChange, StrictRoleKind, StrictRoles,
-  StrictRolesError, StrictSignerRole,
+  STRICT_OFF_EXTENSION_TYPE, STRICT_ROLES_AAD_MAGIC, STRICT_ROLES_EXTENSION_TYPE, SignedStrictRolesChange,
+  StrictRoleKind, StrictRoles, StrictRolesError, StrictSignerRole,
 };
 
 /// The only ciphersuite: X25519, ChaCha20-Poly1305, SHA-256, Ed25519 (matches the device keys).
@@ -355,6 +355,10 @@ pub(crate) fn leaf_capabilities(extra: &[ExtensionType]) -> Capabilities {
   let mut extensions = extra.to_vec();
   extensions.push(ExtensionType::Unknown(CHANNEL_ANCHOR_EXTENSION_TYPE));
   extensions.push(ExtensionType::Unknown(CALENDAR_PROTECTIONS_EXTENSION_TYPE));
+  // Whether or not the app implements strict channels: a channel that was strict once keeps the
+  // "off" record in its context (e2ee.md §4.6.2, "Turning it off"), and every device must be able
+  // to join it.
+  extensions.push(ExtensionType::Unknown(STRICT_OFF_EXTENSION_TYPE));
   if announces_strict_roles() {
     extensions.push(ExtensionType::Unknown(STRICT_ROLES_EXTENSION_TYPE));
   }

@@ -390,6 +390,8 @@ fn api_preview(preview: LinkPreviewData) -> LinkPreview {
     maybe_title: preview.maybe_title,
     maybe_description: preview.maybe_description,
     maybe_site_name: preview.maybe_site_name,
-    maybe_image: preview.maybe_image.map(|image| image.as_slice().to_vec()),
+    maybe_image: preview
+      .maybe_image
+      .map(|image| crate::thumbnail_shelf::shelve(image.as_slice())),
   }
 }

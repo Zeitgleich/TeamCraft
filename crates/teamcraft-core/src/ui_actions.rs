@@ -1296,7 +1296,7 @@ pub(crate) fn shown_link_preview(meta: &MessageMeta, policy: &LinkPreviewPolicy)
       maybe_image: preview
         .maybe_image
         .as_ref()
-        .map(|image| image.as_slice().to_vec()),
+        .map(|image| crate::thumbnail_shelf::shelve(image.as_slice())),
     })
 }
 
@@ -1347,7 +1347,7 @@ fn quoted_attachment(
     file_name: maybe_live
       .map_or(&quoted.file_name, |attachment| &attachment.file_name)
       .clone(),
-    maybe_thumbnail_png: maybe_thumbnail.map(|thumbnail| thumbnail.as_slice().to_vec()),
+    maybe_thumbnail: maybe_thumbnail.map(|thumbnail| crate::thumbnail_shelf::shelve(thumbnail.as_slice())),
     can_open: maybe_live.is_some(),
   }
 }
@@ -1449,12 +1449,13 @@ mod tests {
   use crate::client::reply_ref;
   use crate::store::tests::{id, message};
   use crate::store::{AttachmentRef, MessageMeta};
+  use teamcraft_client_api::thumbnails::ThumbnailRef;
 
   #[test]
   fn the_quote_of_a_picture_that_expired_shows_the_copy_in_the_reply() {
     let quoted = quoted_copy(b"copy");
     let preview = quoted_attachment(&quoted, None);
-    assert_eq!(preview.maybe_thumbnail_png.as_deref(), Some(&b"copy"[..]));
+    assert_eq!(preview.maybe_thumbnail, Some(ThumbnailRef::of(b"copy")));
     assert_eq!(preview.file_name, "c.jpg");
     assert!(!preview.can_open);
   }
@@ -1463,7 +1464,7 @@ mod tests {
   fn the_quoted_message_decides_while_it_has_the_picture() {
     let album = album_of(&[id(3), id(4)]);
     let preview = quoted_attachment(&quoted_copy(b"another picture"), Some(&album));
-    assert_eq!(preview.maybe_thumbnail_png.as_deref(), Some(&b"real"[..]));
+    assert_eq!(preview.maybe_thumbnail, Some(ThumbnailRef::of(b"real")));
     assert!(preview.can_open);
   }
 
@@ -1471,7 +1472,7 @@ mod tests {
   fn a_picture_removed_from_its_message_can_not_be_opened() {
     let album = album_of(&[id(4), id(5)]);
     let preview = quoted_attachment(&quoted_copy(b"copy"), Some(&album));
-    assert_eq!(preview.maybe_thumbnail_png.as_deref(), Some(&b"copy"[..]));
+    assert_eq!(preview.maybe_thumbnail, Some(ThumbnailRef::of(b"copy")));
     assert!(!preview.can_open);
   }
 

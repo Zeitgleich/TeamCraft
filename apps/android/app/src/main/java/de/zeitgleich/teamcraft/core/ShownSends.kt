@@ -58,7 +58,7 @@ class ShownSends(private val now: () -> Long = System::currentTimeMillis) {
    * A row the core never listed goes after [MAX_SHOWN_MS].
    */
   fun settle(place: Place, tail: List<Message>, extras: Map<String, MessageExtras>, read: Long) {
-    val listed = tail.mapTo(HashSet()) { it.id }
+    val listed = listedAs(tail)
     val oldest = now() - MAX_SHOWN_MS
     keep(place) { entry ->
       val id = entry.row.message.id
@@ -66,7 +66,7 @@ class ShownSends(private val now: () -> Long = System::currentTimeMillis) {
       val isRead = entry.maybeConfirmedAfter?.let { it < read } == true
       when {
         isOld -> false
-        id in listed -> id !in extras
+        id in listed -> listed.getValue(id) !in extras
         else -> !isRead
       }
     }
@@ -119,7 +119,7 @@ class ShownSends(private val now: () -> Long = System::currentTimeMillis) {
     /** The core's [tail] with the [shown] rows it doesn't list yet, newest last. */
     fun merged(tail: List<Message>, shown: List<Row>?): List<Message> {
       if (shown.isNullOrEmpty()) return tail
-      val listed = tail.mapTo(HashSet()) { it.id }
+      val listed = listedAs(tail)
       val ahead = shown.filter { it.message.id !in listed }.map { it.message }
       return if (ahead.isEmpty()) tail else tail + ahead
     }
@@ -128,11 +128,20 @@ class ShownSends(private val now: () -> Long = System::currentTimeMillis) {
      * The core's [extras] with the [shown] rows' own for the IDs it has none for yet: the core's
      * win as soon as they arrive.
      */
-    fun withShown(extras: Map<String, MessageExtras>, shown: List<Row>?): Map<String, MessageExtras> {
-      val missing = shown.orEmpty().filter { it.message.id !in extras }
+    fun withShown(extras: Map<String, MessageExtras>, shown: List<Row>?, tail: List<Message> = emptyList()): Map<String, MessageExtras> {
+      if (shown.isNullOrEmpty()) return extras
+      val listed = listedAs(tail)
+      val missing = shown.filter { (listed[it.message.id] ?: it.message.id) !in extras }
       if (missing.isEmpty()) return extras
-      return extras + missing.associate { it.message.id to it.extras }
+      return extras + missing.associate { (listed[it.message.id] ?: it.message.id) to it.extras }
     }
+
+    /**
+     * The tail's rows by the ID they were first shown under ([Message.rowKey]) to their ID now: an
+     * own message the server took is listed under the server's ID, and still covers its shown row
+     * (#2744).
+     */
+    private fun listedAs(tail: List<Message>): Map<String, String> = tail.associate { it.rowKey to it.id }
 
     /**
      * The draft's entries of the files a send takes, [picked] ones first, as the shown row draws

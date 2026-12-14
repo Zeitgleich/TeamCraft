@@ -31,6 +31,24 @@ class ShownSendsTest {
     assertEquals(tail + fromCore, ShownSends.merged(tail + fromCore, listOf(shown)))
   }
 
+  /** #2744: the server's row names the ID it was shown under; the feed must not list both (duplicate key). */
+  @Test
+  fun aRowTheServerTookIsCoveredByTheOneItWasShownUnder() {
+    val sends = ShownSends(now = { 1_000 })
+    val pending = ShownSends.pendingId(CLIENT_ID)
+    val shown = row(pending)
+    sends.show(shown)
+    val fromServer = message("500").copy(maybePendingId = pending)
+    val tail = listOf(message("1"), fromServer)
+
+    assertEquals(tail, ShownSends.merged(tail, sends.all.value[HERE]))
+    // The core's extras for the server's ID are not there yet: the shown ones are drawn for it.
+    assertEquals(mapOf("500" to shown.extras), ShownSends.withShown(emptyMap(), listOf(shown), tail))
+
+    sends.settle(HERE, tail, extrasOf(tail), sends.read())
+    assertNull(sends.all.value[HERE])
+  }
+
   @Test
   fun aReadAfterTheCoreTookItDropsTheRowUnderEitherId() {
     val sends = ShownSends(now = { 1_000 })
@@ -156,7 +174,7 @@ class ShownSendsTest {
     fileName = "$id.file",
     mediaType = mediaType,
     sizeBytes = 1_234,
-    maybeThumbnail = if (thumbnail) ImageBytes(byteArrayOf(1, 2, 3)) else null,
+    maybeThumbnail = if (thumbnail) ThumbnailRef("ab".repeat(32)) else null,
   )
 
   private companion object {

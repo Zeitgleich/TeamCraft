@@ -160,13 +160,14 @@ impl SearchService {
     let mut found = Vec::new();
     let unindexed: Vec<StoredMessage> = match &maybe_saved {
       Some(saved) => {
+        let unindexed = search_index::unindexed(store, &pending, allowed)?;
         found.extend(search_index::find(
           &saved.searcher(),
           query,
           allowed,
-          Some(&pending),
+          Some(&unindexed),
         )?);
-        pending_messages(store, &pending, allowed)?
+        unindexed.messages
       },
       None => searchable_messages(store, allowed)?,
     };
@@ -278,34 +279,6 @@ fn searchable_messages(
         .into_iter()
         .filter(is_searchable),
     );
-  }
-  Ok(messages)
-}
-
-/// The searchable messages of `allowed` conversations that wait to be indexed, as the store holds
-/// them now.
-fn pending_messages(
-  store: &impl LocalStore,
-  pending: &search_index::Pending,
-  allowed: &BTreeSet<ConversationId>,
-) -> Result<Vec<StoredMessage>, CoreError> {
-  let whole: BTreeSet<ConversationId> = pending
-    .conversations
-    .keys()
-    .filter(|conversation| allowed.contains(conversation))
-    .copied()
-    .collect();
-  let mut messages = searchable_messages(store, &whole)?;
-  for (conversation, client_message_id) in pending.messages.keys() {
-    if !allowed.contains(conversation) || whole.contains(conversation) {
-      continue;
-    }
-    if let Some(message) = store
-      .message(*conversation, ClientMessageId::from_bytes(*client_message_id))?
-      .filter(is_searchable)
-    {
-      messages.push(message);
-    }
   }
   Ok(messages)
 }

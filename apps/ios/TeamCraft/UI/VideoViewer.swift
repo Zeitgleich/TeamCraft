@@ -22,6 +22,8 @@ struct VideoViewer: View {
   /// How far a vertical swipe has carried the video; the viewer closes past a distance (#1999).
   @State private var swipeOffset: CGFloat = 0
   @State private var viewerHeight: CGFloat = 0
+  /// Bumped once the poster is decoded, so the viewer draws it.
+  @State private var posterLoaded = 0
 
   var body: some View {
     ZStack(alignment: .topLeading) {
@@ -96,7 +98,7 @@ struct VideoViewer: View {
   private var downloadProgress: some View {
     let file = maybeFile ?? opened
     return ZStack {
-      if let image = ThumbnailCache.image(for: file) {
+      if posterLoaded >= 0, let image = ThumbnailCache.image(for: file) {
         Image(uiImage: image).resizable().scaledToFit()
       }
       VStack(spacing: 8) {
@@ -110,6 +112,7 @@ struct VideoViewer: View {
       .padding()
       .background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 14))
     }
+    .loadsThumbnail(file.thumbnail, bump: $posterLoaded)
   }
 
   private func notice(_ text: LocalizedStringKey, @ViewBuilder action: () -> some View) -> some View {

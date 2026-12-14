@@ -3,20 +3,21 @@
 //!
 //! | Platform | Unread badge                                     | Tray click                              |
 //! |----------|--------------------------------------------------|-----------------------------------------|
-//! | Linux    | launcher badge (LauncherEntry signal), tray dot  | menu only (no click events)             |
+//! | Linux    | launcher badge (LauncherEntry signal), tray dot  | left click shows or hides the window    |
 //! | macOS    | dock badge, tray dot and count in the menu bar   | left click shows or hides the window    |
 //! | Windows  | taskbar overlay dot, tray dot                    | left click shows or hides the window    |
 //!
-//! Linux: the tray goes through libayatana-appindicator, which has no StatusNotifierItem
-//! `Activate` (no click event at all), so a click there only opens the menu. Toggling on a click
-//! would need a StatusNotifierItem of our own over D-Bus instead of the appindicator (#2065).
+//! Linux: the tray is a StatusNotifierItem over D-Bus (tray-icon's `ksni` backend, pure Rust: no
+//! libayatana-appindicator, no GTK tray code). The icon goes to the host as a pixmap, so no image
+//! file has to be visible to it (also inside the Flatpak sandbox). The host's `Activate` (a left
+//! click) arrives as a click event; the menu opens on a right click.
 //!
 //! The tray dot is a red dot drawn into the tray icon's top right while anything is unread (in the
 //! menu bar's own colour on macOS, where the icon is a template).
 //!
-//! Without libayatana-appindicator (Linux) there is no tray icon; the badge still works and the
-//! window is never hidden (see `has_tray`). The same holds while no StatusNotifier host shows the
-//! icon (GNOME without the AppIndicator extension): the icon exists but nobody can see it.
+//! Without a session bus (Linux) there is no tray icon; the badge still works and the window is
+//! never hidden (see `has_tray`). The same holds while no StatusNotifier host shows the icon (GNOME
+//! without the AppIndicator extension): the icon exists but nobody can see it.
 
 use std::sync::Mutex;
 #[cfg(target_os = "linux")]
@@ -73,7 +74,8 @@ pub struct TrayMenu {
   /// The menu the UI sent (`tray_menu_set`); `None` while the default one (open, quit) shows, as
   /// before sign-in. Text updates leave a UI-built menu alone: it comes in the UI's language.
   maybe_model: Mutex<Option<TrayMenuModel>>,
-  /// Appindicator menus do not reflect `set_text`; there the menu is rebuilt instead.
+  /// A StatusNotifier host shows the menu as it was when it was set, so on Linux the menu is
+  /// rebuilt instead of changing the items.
   #[cfg(not(target_os = "linux"))]
   show: MenuItem<Wry>,
   #[cfg(not(target_os = "linux"))]
@@ -130,12 +132,6 @@ pub struct TrayUpdate {
 /// sends its own.
 pub fn install(app: &tauri::App) -> tauri::Result<()> {
   app.manage(LastUnread::default());
-  // The tray crate panics (release builds abort) when the library is missing.
-  #[cfg(target_os = "linux")]
-  if !crate::appindicator::is_available() {
-    tracing::warn!("libayatana-appindicator3 not found; running without a tray icon");
-    return Ok(());
-  }
   let name = app.package_info().name.clone();
   let labels = default_labels(system_language());
   let (menu, _show, _quit) = build_default_menu(app, &labels)?;
@@ -159,10 +155,6 @@ pub fn install(app: &tauri::App) -> tauri::Result<()> {
       }
     });
   builder = builder.icon(tray_icon(current_style(app.handle()), false, TrayCallState::Idle));
-  #[cfg(target_os = "linux")]
-  if let Some(directory) = flatpak_icon_directory() {
-    builder = builder.temp_dir_path(directory);
-  }
   // macOS draws the menu bar icon as a template in the bar's own colour.
   #[cfg(target_os = "macos")]
   {
@@ -180,22 +172,6 @@ pub fn install(app: &tauri::App) -> tauri::Result<()> {
     quit: _quit,
   });
   Ok(())
-}
-
-/// Flatpak: where the tray icon's image files go. The appindicator hands the tray host a file path,
-/// which the host reads in its own process; the default (`$XDG_RUNTIME_DIR/tray-icon`) is private
-/// to the sandbox, so the host would show an empty icon. `$XDG_RUNTIME_DIR/app/<app ID>` is the
-/// one runtime folder Flatpak shares with the host, under the same path. `None` outside Flatpak.
-#[cfg(target_os = "linux")]
-fn flatpak_icon_directory() -> Option<std::path::PathBuf> {
-  let app_id = std::env::var_os("FLATPAK_ID")?;
-  let runtime = std::env::var_os("XDG_RUNTIME_DIR")?;
-  Some(
-    std::path::PathBuf::from(runtime)
-      .join("app")
-      .join(app_id)
-      .join("tray-icon"),
-  )
 }
 
 /// Asks the session bus in the background, so the start never waits for D-Bus, then follows the
@@ -626,7 +602,7 @@ fn update_tray(app: &AppHandle, menu: &TrayMenu, update: &TrayUpdate) {
   }
 }
 
-/// Linux (StatusNotifier) shows a menu as it was when it was set, so it is replaced.
+/// A StatusNotifier host shows a menu as it was when it was set, so on Linux it is replaced.
 #[cfg(target_os = "linux")]
 fn apply_labels(app: &AppHandle, _menu: &TrayMenu, labels: &MenuLabels) -> tauri::Result<()> {
   let (new_menu, _, _) = build_default_menu(app, labels)?;

@@ -37,6 +37,7 @@ use crate::model::{
 use crate::privacy::{LastSeenVisibility, PrivacySettings};
 use crate::scheduled::ScheduledOverview;
 use crate::search::{SavedSearch, SearchHit, SearchResults};
+use crate::thumbnails::{ThumbnailBytes, ThumbnailKey};
 
 /// Event name the host emits whenever the local store changed (new messages, membership, presence).
 pub const CORE_CHANGED_EVENT: &str = "core-changed";
@@ -684,6 +685,9 @@ pub enum CoreStatus {
   /// The local database can't be read by this version, and a retry won't change that (issue
   /// #160): the user can set the device up again, which sets the file aside instead of deleting it.
   StoreUnreadable { problem: StoreProblem },
+  /// Another tab or window of the app still held the local database's files after the whole wait
+  /// (a browser that crashed or closed lets go of them late, #2666): trying again opens it.
+  StoreInUse,
   /// The client core ended unexpectedly (an internal error such as a panic), not because of the
   /// keystore or the database: the user is asked to restart the app and report it.
   Stopped,
@@ -2088,6 +2092,10 @@ pub enum ChatQuery {
     message: MessageId,
     file_id: String,
   },
+  /// The bytes of thumbnails the answers named ([`crate::thumbnails`], #2674).
+  Thumbnails {
+    keys: Vec<ThumbnailKey>,
+  },
   SavedItems,
   /// [`ChatBackend::scheduled_overview`].
   ScheduledMessages,
@@ -2428,6 +2436,9 @@ pub enum ChatAnswer {
     #[serde(rename = "file", default, skip_serializing_if = "Option::is_none")]
     // Boxed: a file is far larger than the other answers.
     maybe_file: Option<Box<FileInfo>>,
+  },
+  Thumbnails {
+    thumbnails: Vec<ThumbnailBytes>,
   },
   SavedItems {
     items: Vec<SavedItem>,
@@ -2776,6 +2787,9 @@ impl ChatQuery {
         maybe_file: backend
           .conversation_file(conversation, message, &file_id)
           .map(Box::new),
+      },
+      Self::Thumbnails { keys } => ChatAnswer::Thumbnails {
+        thumbnails: backend.thumbnails(&keys),
       },
       Self::SavedItems => ChatAnswer::SavedItems {
         items: backend.saved_items(),
@@ -4049,6 +4063,10 @@ mod tests {
     assert_eq!(
       serde_json::to_string(&CoreStatus::Stopped).expect("serialize"),
       r#"{"state":"stopped"}"#
+    );
+    assert_eq!(
+      serde_json::to_string(&CoreStatus::StoreInUse).expect("serialize"),
+      r#"{"state":"store_in_use"}"#
     );
     let unreadable = CoreStatus::StoreUnreadable {
       problem: StoreProblem::NewerVersion,

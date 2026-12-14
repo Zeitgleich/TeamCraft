@@ -102,6 +102,9 @@ pub enum LoginProblem {
   /// The local database can't be read by this version (issue #160): set the device up again, or
   /// update the app.
   StoreUnreadable(StoreProblem),
+  /// Another tab or window of the app still held the local data after the whole wait (#2666):
+  /// try again, or sign out.
+  StoreInUse,
   /// The client core stopped on an internal error (not the keystore or the database): restart the
   /// app and report it.
   CoreStopped,
@@ -755,6 +758,9 @@ impl SessionControl {
             problem,
           ))))
       },
+      Ok(CoreStatus::StoreInUse) => self
+        .state
+        .set_if_alive(SessionState::SignedOut(Some(LoginProblem::StoreInUse))),
       Ok(CoreStatus::Stopped) => self
         .state
         .set_if_alive(SessionState::SignedOut(Some(LoginProblem::CoreStopped))),

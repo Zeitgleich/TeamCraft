@@ -602,7 +602,7 @@ fun ConversationScreen(
       // A window away from the newest messages has no end to add sends to (issue #2618).
       messages = drawnMessages(if (hasNewer) messages else ShownSends.merged(messages, shownHere), maybeNotified, naming),
       // A shown row's quote, markers and files until the core's extras for it arrive (#2729).
-      extras = ShownSends.withShown(extras, shownHere),
+      extras = ShownSends.withShown(extras, shownHere, messages),
       firstUnread = firstUnread,
       sentCount = sentCount,
       onOpenThread = onOpenThread,
@@ -754,7 +754,7 @@ fun ThreadScreen(
       conversationId = conversationId,
       snapshot = snapshot,
       messages = drawnMessages(ShownSends.merged(messages, shownHere), maybeNotified = null, snapshot),
-      extras = ShownSends.withShown(extras, shownHere),
+      extras = ShownSends.withShown(extras, shownHere, messages),
       firstUnread = FirstUnread.None,
       sentCount = sentCount,
       onOpenThread = null,
@@ -2840,7 +2840,7 @@ private fun DraftFileAttachment(item: DraftFileItem, onRemove: () -> Unit) {
     DraftFileState.EXPIRED -> R.string.composer_draft_file_expired
     DraftFileState.UPLOADING, DraftFileState.READY, DraftFileState.ON_THIS_DEVICE -> null
   }
-  val maybePicture by rememberThumbnail("draft:${item.id}", item.maybeThumbnail?.bytes, ATTACHMENT_THUMB_PX)
+  val maybePicture by rememberThumbnail(item.maybeThumbnail, ATTACHMENT_THUMB_PX)
   val removeLabel = stringResource(R.string.composer_remove_file, item.fileName)
   InputChip(
     selected = false,

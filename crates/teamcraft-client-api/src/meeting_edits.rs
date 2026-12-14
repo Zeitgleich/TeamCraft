@@ -9,8 +9,8 @@
 
 use serde::{Deserialize, Serialize};
 use teamcraft_proto::{
-  CreateMeetingRequest, IdempotencyKey, MeetingId, MeetingInvitee, MeetingRecurrence, MeetingResponse,
-  MeetingStatus, RecurrenceFrequency, SpaceId, UnixMillis, UpdateMeetingRequest, Weekday,
+  CreateMeetingRequest, IdempotencyKey, MailLanguage, MeetingId, MeetingInvitee, MeetingRecurrence,
+  MeetingResponse, MeetingStatus, RecurrenceFrequency, SpaceId, UnixMillis, UpdateMeetingRequest, Weekday,
 };
 
 use crate::meeting_invitees::attending_users;
@@ -82,6 +82,9 @@ pub struct MeetingDraft {
   /// Made when the form opens and kept for every submit of it, so a retry after a lost answer
   /// schedules the meeting only once. `None` for an edit.
   pub maybe_idempotency_key: Option<IdempotencyKey>,
+  /// The app's language: the server writes the meeting's mails (invitation, update, cancellation)
+  /// in it (#2574). Not content; a device sets it from its interface language ([`Self::with_language`]).
+  pub language: MailLanguage,
 }
 
 /// How a meeting repeats, as the form has it: every `interval` days, weeks or months, on which days
@@ -178,7 +181,14 @@ impl MeetingDraft {
       maybe_notetaker: None,
       co_hosts: Vec::new(),
       maybe_idempotency_key: Some(IdempotencyKey::random()),
+      language: MailLanguage::default(),
     }
+  }
+
+  /// The draft with the language of the app: the mails of the meeting go out in it.
+  pub fn with_language(mut self, language: MailLanguage) -> Self {
+    self.language = language;
+    self
   }
 
   /// The form of an edit: what the saved meeting says now. The organizer `me` is no invitee.
@@ -224,6 +234,8 @@ impl MeetingDraft {
       maybe_notetaker: None,
       co_hosts: meeting.co_host_user_ids.clone(),
       maybe_idempotency_key: None,
+      // The editing app sets its language ([`Self::with_language`]).
+      language: MailLanguage::default(),
     }
   }
 
@@ -288,6 +300,7 @@ impl MeetingDraft {
       maybe_recurrence: create
         .maybe_recurrence
         .filter(|recurrence| before.maybe_recurrence.as_ref() != Some(recurrence)),
+      maybe_language: Some(create.language),
     })
   }
 
@@ -340,6 +353,7 @@ impl MeetingDraft {
       // The caller sets it: the form doesn't know where it is opened.
       maybe_space: None,
       maybe_idempotency_key: self.maybe_idempotency_key,
+      language: self.language.clone(),
     })
   }
 
@@ -843,6 +857,21 @@ mod tests {
       .collect();
     assert_eq!(flags, vec![true, true]);
     assert!(!MeetingDraft::new(NOW, 0).sends_invitations_myself);
+  }
+
+  #[test]
+  fn the_apps_language_goes_into_the_create_and_the_update_request() {
+    let mut draft = filled_draft().with_language(MailLanguage::De);
+    assert_eq!(draft.to_request(NOW).unwrap().language, MailLanguage::De);
+    assert_eq!(MeetingDraft::new(NOW, 0).language, MailLanguage::En);
+
+    let organizer = id(1);
+    let before = meeting(organizer);
+    draft = MeetingDraft::from_meeting(&before, organizer, 0).with_language(MailLanguage::De);
+    assert_eq!(
+      draft.to_update_request(NOW, &before).unwrap().maybe_language,
+      Some(MailLanguage::De)
+    );
   }
 
   #[test]

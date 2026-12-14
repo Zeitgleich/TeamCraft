@@ -1397,6 +1397,12 @@ impl<S: LocalStore> CoreChatBackend<S> {
     })
   }
 
+  /// The app language the user last used the calendar in, as the language of the mails the server
+  /// writes for a meeting they schedule or change (#2574); English before any was kept.
+  pub fn viewer_mail_language(&self) -> teamcraft_proto::MailLanguage {
+    self.read(crate::calendar_store::viewer_language(&self.store))
+  }
+
   /// The zone and language a calendar read was asked in: when one differs from what the store
   /// keeps, the engine keeps it. Reads only (issue #2643): the apps' read threads must not write,
   /// and the reminders a push-woken Android app reads did.
@@ -2660,6 +2666,8 @@ impl<S: LocalStore> CoreChatBackend<S> {
       mentions_me: matches!(&stored.content, MessageContent::Text { mentions, .. } if mentions.contains(&self.me)),
       maybe_poll: crate::polls::poll_of(stored).map(|spec| Box::new(self.poll_view(stored, spec, relations))),
       maybe_sticker: shown_sticker(&stored.content),
+      maybe_pending_id: (stored.maybe_server_id.is_some() && stored.sender_user_id == self.me)
+        .then(|| pending_message_id(stored.client_message_id)),
     }
   }
 
@@ -4687,6 +4695,13 @@ impl<S: LocalStore> ChatBackend for CoreChatBackend<S> {
       .files_of(&stored, self.importer())
       .into_iter()
       .find(|file| file.file_id == file_id)
+  }
+
+  fn thumbnails(
+    &self,
+    keys: &[teamcraft_client_api::thumbnails::ThumbnailKey],
+  ) -> Vec<teamcraft_client_api::thumbnails::ThumbnailBytes> {
+    crate::thumbnail_shelf::find(keys)
   }
 
   fn conversation_links(
@@ -7079,6 +7094,34 @@ mod tests {
         .expect("the reply quotes the row");
       assert_eq!(quoted.target, chosen);
       assert_eq!(quoted.excerpt, "the album");
+    }
+
+    /// #2744: a list keys the row by `maybe_pending_id ?: id`, so the swap to the server's ID keeps
+    /// the row's key.
+    #[test]
+    fn a_confirmed_own_message_keeps_the_key_of_its_outbox_row() {
+      let (backend, conversation) = backend();
+      let chosen = ClientMessageId::from_bytes([7; 16]);
+      backend.send_message(outgoing(conversation, "hello", Some(chosen)));
+      let before = backend.messages(conversation, 0, 10).remove(0);
+      assert_eq!(before.id, pending_message_id(chosen));
+      assert_eq!(before.maybe_pending_id, None, "still pending: the ID is the key");
+
+      let store = backend.store_ref();
+      let entry = records::outbox(store).unwrap().remove(0);
+      store
+        .delete(
+          Table::Outbox,
+          &records::outbox_key(conversation, entry.client_message_id),
+        )
+        .unwrap();
+      let mut sent = store.message(conversation, chosen).unwrap().unwrap();
+      sent.maybe_server_id = Some(id::<MessageId>(500));
+      store.upsert_message(&sent).unwrap();
+
+      let after = backend.messages(conversation, 0, 10).remove(0);
+      assert_eq!(after.id, id::<MessageId>(500));
+      assert_eq!(after.maybe_pending_id, Some(before.id));
     }
 
     #[test]

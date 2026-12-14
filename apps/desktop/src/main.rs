@@ -9,8 +9,6 @@
 mod allocator_trim;
 #[cfg(target_os = "macos")]
 mod app_menu;
-#[cfg(target_os = "linux")]
-mod appindicator;
 mod attention;
 mod auth;
 mod autostart;

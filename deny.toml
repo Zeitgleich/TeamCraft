@@ -46,21 +46,9 @@ ignore = [
   # (e2ee.md §4.11): small strings inside the document. Revisit when yrs moves off it.
   # https://rustsec.org/advisories/RUSTSEC-2026-0215
   { id = "RUSTSEC-2026-0215", reason = "unmaintained, via yrs (channel notes), no vulnerability" },
-  # Unmaintained proc-macro error helpers, compile time only: glib-macros (GTK stack of the Tauri
-  # desktop shell) and hax-lib-macros (libcrux via openmls). No runtime code.
-  { id = "RUSTSEC-2024-0370", reason = "unmaintained compile-time proc macro via glib/hax-lib" },
+  # Unmaintained proc-macro error helper, compile time only: hax-lib-macros (libcrux via openmls).
+  # No runtime code.
   { id = "RUSTSEC-2026-0173", reason = "unmaintained compile-time proc macro via hax-lib (openmls)" },
-  # unic-* (unmaintained) via urlpattern in tauri-utils: matches the desktop shell's own capability
-  # URL patterns, no untrusted input.
-  { id = "RUSTSEC-2025-0075", reason = "unmaintained, via tauri-utils urlpattern, trusted input" },
-  { id = "RUSTSEC-2025-0080", reason = "unmaintained, via tauri-utils urlpattern, trusted input" },
-  { id = "RUSTSEC-2025-0081", reason = "unmaintained, via tauri-utils urlpattern, trusted input" },
-  { id = "RUSTSEC-2025-0098", reason = "unmaintained, via tauri-utils urlpattern, trusted input" },
-  { id = "RUSTSEC-2025-0100", reason = "unmaintained, via tauri-utils urlpattern, trusted input" },
-  # quick-xml 0.38 via plist via tauri-utils: only parses the app's own Info.plist / Tauri config at
-  # build time, never data from the network. No newer plist release yet; revisit on Tauri updates.
-  { id = "RUSTSEC-2026-0194", reason = "quick-xml via tauri plist, build-time trusted input only" },
-  { id = "RUSTSEC-2026-0195", reason = "quick-xml via tauri plist, build-time trusted input only" },
   # zvariant, zvariant_derive, zbus_names: merged into zbus 6 (released 2026-10-16), no vulnerability.
   # Pulled in via zbus 5 by keyring (Secret Service) and tauri-plugin-opener; revisit when they move.
   { id = "RUSTSEC-2026-0370", reason = "merged into zbus 6; via keyring/tauri zbus 5" },
@@ -100,6 +88,9 @@ exceptions = [
   # whisper.cpp itself, compiled in, is MIT.
   { crate = "whisper-rs", allow = ["Unlicense"] },
   { crate = "whisper-rs-sys", allow = ["Unlicense"] },
+  # The Linux tray (#1950): ksni, tray-icon's StatusNotifierItem backend, is public domain
+  # (Unlicense, OSI approved).
+  { crate = "ksni", allow = ["Unlicense"] },
 ]
 
 [bans]

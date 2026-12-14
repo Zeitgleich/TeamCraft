@@ -25,6 +25,7 @@ use teamcraft_client_api::files_query::{
 };
 use teamcraft_client_api::links::{LINKS_PER_PAGE, LinkInfo};
 use teamcraft_client_api::media_viewer::{AlbumGrid, MAX_ALBUM_TILES};
+use teamcraft_client_api::thumbnails::ThumbnailRef;
 use teamcraft_client_api::upload_pill::UploadPill;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
@@ -54,7 +55,7 @@ use crate::local_previews;
 use crate::media_cache::{self, INLINE_RENDITION_SIDE, Rendition};
 use crate::media_formats::animation_label;
 use crate::media_layout::{
-  EmbedImage, MAX_INLINE_VIDEO_BYTES, fit_picture, format_duration, inline_size, loads_inline, thumbnail_size,
+  EmbedImage, MAX_INLINE_VIDEO_BYTES, fit_picture, format_duration, inline_size, loads_inline,
 };
 use crate::media_stream::{self, VideoSource};
 use crate::model::{ConversationId, MessageId};
@@ -63,6 +64,7 @@ use crate::picture_retries::{PictureRetries, use_picture_retries};
 use crate::prefs::ImageSize;
 use crate::preview::PreviewKind;
 use crate::state::{AppState, Overlay, use_app_state};
+use crate::thumbnail_cache;
 
 /// From this size on, a transfer's progress is told in bytes ("12 MB / 48 MB"), below in percent.
 const LARGE_TRANSFER_BYTES: u64 = 1024 * 1024;
@@ -367,15 +369,12 @@ fn UploadTile(file: FileInfo, place: usize, layout: TileLayout) -> impl IntoView
   let is_local = maybe_local.is_some();
   let thumbnail = match is_local {
     true => None,
-    false => file
-      .maybe_thumbnail_png
-      .as_deref()
-      .and_then(ObjectUrl::from_thumbnail),
+    false => thumbnail_cache::maybe_url(file.maybe_thumbnail.as_ref()),
   };
   let maybe_src = maybe_local.or_else(|| thumbnail.as_ref().map(|url| url.as_str().to_owned()));
   // Revoked when the row leaves the screen.
   StoredValue::new_local(thumbnail);
-  let maybe_thumbnail_size = file.maybe_thumbnail_png.as_deref().and_then(thumbnail_size);
+  let maybe_thumbnail_size = file.maybe_thumbnail.as_ref().and_then(ThumbnailRef::size);
   let maybe_dimensions = file.maybe_dimensions;
   let maybe_size = move || {
     (layout == TileLayout::Single)
@@ -503,11 +502,8 @@ fn MediaTile(file: FileInfo, place: usize, layout: TileLayout) -> impl IntoView 
   };
   let kind = MediaKind::of(&file.media_type).unwrap_or(MediaKind::Image);
   let conversation = file.conversation;
-  let thumbnail = file
-    .maybe_thumbnail_png
-    .as_deref()
-    .and_then(ObjectUrl::from_thumbnail);
-  let maybe_thumbnail_size = file.maybe_thumbnail_png.as_deref().and_then(thumbnail_size);
+  let thumbnail = thumbnail_cache::maybe_url(file.maybe_thumbnail.as_ref());
+  let maybe_thumbnail_size = file.maybe_thumbnail.as_ref().and_then(ThumbnailRef::size);
   // The sender's size of the picture is exact; older messages only have the thumbnail's.
   let maybe_dimensions = file.maybe_dimensions;
   // The user's own picture just sent stays as it was while it goes up (#2269), until the
@@ -1315,10 +1311,7 @@ pub fn FileCard(
   let conversation = file.conversation;
   let maybe_kind = MediaKind::of(&file.media_type);
   let maybe_key = MediaKey::of(&file);
-  let thumbnail = file
-    .maybe_thumbnail_png
-    .as_deref()
-    .and_then(ObjectUrl::from_thumbnail);
+  let thumbnail = thumbnail_cache::maybe_url(file.maybe_thumbnail.as_ref());
   let maybe_src = thumbnail.as_ref().map(|url| url.as_str().to_owned());
   // Revoked when the card leaves the screen.
   StoredValue::new_local(thumbnail);
@@ -1813,8 +1806,8 @@ impl FileActions {
 #[component]
 pub fn LinkPreviewCard(preview: LinkPreview) -> impl IntoView {
   let i18n = use_i18n();
-  let layout = EmbedImage::of(preview.maybe_image.as_deref().and_then(thumbnail_size));
-  let picture = preview.maybe_image.as_deref().and_then(ObjectUrl::from_thumbnail);
+  let layout = EmbedImage::of(preview.maybe_image.as_ref().and_then(ThumbnailRef::size));
+  let picture = thumbnail_cache::maybe_url(preview.maybe_image.as_ref());
   let image = picture.as_ref().map(|url| url.as_str().to_owned());
   // Revoked when the card leaves the screen; every render of a row made a new one (issue #399).
   StoredValue::new_local(picture);
