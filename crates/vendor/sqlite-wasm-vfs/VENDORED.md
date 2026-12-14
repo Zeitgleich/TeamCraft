@@ -6,7 +6,7 @@
 | Version      | 0.2.0, upstream commit `6ea82fa491abcb9e89965e4e84f342a2c0a1f7b6`                      |
 | License      | MIT (`LICENSE`, from the published crate)                                              |
 | Used by      | `teamcraft-web-sqlite` (re-export), `teamcraft-core` feature `web-sqlite`              |
-| Why vendored | The page's store needs a durable flush on `relaxed-idb` (store plan S7)                |
+| Why vendored | A durable flush on `relaxed-idb` (store plan S7); batched `sahpool` WAL writes (#2637) |
 | Upstream issue | Not filed yet: drafted in the PR that added this directory; link it here once filed  |
 
 ## Why
@@ -46,10 +46,20 @@ shows every change since.
 4. `src/sahpool.rs`: `import_db` / `import_db_unchecked` flush the file's handle after writing, so
    the import is on disk before the caller removes its source (a member's store moved from the
    page's mirror into the worker's pool).
-5. Added `VENDORED.md`.
+5. `src/wal_batch.rs` and `src/sahpool.rs` (#2637): a pool file that holds a write-ahead log
+   (`SQLITE_OPEN_WAL` in its header flags) gathers SQLite's frame writes (a 24-byte header and a
+   page per call) in memory and writes each contiguous range with one call, instead of two calls
+   per frame. The batch goes to the file when the commit frame's page is written (its header's
+   commit field is not 0), so a commit is in the file when SQLite's write of it returns, as before;
+   also before any read, size, truncation, sync or close of the file, when the file goes back to the
+   pool, and at 1 MiB (a large transaction's spilled frames). `export_db` reads the file as it is:
+   frames of an open transaction aren't in it. The tests of the batch logic have no dependencies
+   and run without the crate (`rustc --test src/wal_batch.rs`, CI's `vendored-and-fuzz`); the
+   crash tests are in `teamcraft-core` (`tests/web_sqlite.rs`, a torn commit keeps the ones before).
+6. Added `VENDORED.md`.
 
-The tests are in `teamcraft-core` (`tests/web_sqlite_page.rs`, the browser): what a flush waited
-for is in IndexedDB, what a page loses without one isn't.
+The tests of change 2 are in `teamcraft-core` (`tests/web_sqlite_page.rs`, the browser): what a
+flush waited for is in IndexedDB, what a page loses without one isn't.
 
 ## Updating
 

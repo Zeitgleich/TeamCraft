@@ -642,8 +642,8 @@ jobs:
           if grep -n '{{' "$RUNNER_TEMP/notes.md"; then echo "::error::unfilled placeholder"; exit 1; fi
 
   # Two things `cargo test --workspace` never sees: `crates/vendor` is outside the workspace, so
-  # davey's own known-answer tests (the DAVE hash ratchet and AES-GCM vectors, VENDORED.md) and the
-  # web splitter's tests run here,
+  # davey's own known-answer tests (the DAVE hash ratchet and AES-GCM vectors, VENDORED.md), the
+  # web splitter's tests and the sahpool VFS's WAL batch tests run here,
   # and `fuzz/` has its own lockfile and is otherwise only built by hand. `--locked` makes a stale
   # `fuzz/Cargo.lock` fail; building the targets (stable is enough) catches decoder API drift.
   vendored-and-fuzz:
@@ -682,6 +682,12 @@ jobs:
       # The web bundle's splitter: its end-to-end tests of our changes (VENDORED.md).
       - name: wasm_split_cli_support tests
         run: cargo test --manifest-path crates/vendor/wasm_split_cli_support/Cargo.toml
+      # The sahpool VFS's WAL write batching (#2637): the crate itself only builds for wasm32, the
+      # batch logic has no dependencies and its tests run on their own.
+      - name: sqlite-wasm-vfs WAL batch tests
+        run: |
+          rustc --edition 2021 --test -D warnings crates/vendor/sqlite-wasm-vfs/src/wal_batch.rs -o "$RUNNER_TEMP/wal_batch"
+          "$RUNNER_TEMP/wal_batch"
       - name: Fuzz targets build (lockfile up to date)
         run: cargo build --manifest-path fuzz/Cargo.toml --bins --locked
 
