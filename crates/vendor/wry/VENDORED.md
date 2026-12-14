@@ -3,7 +3,7 @@
 | Item         | Value                                                                              |
 |--------------|------------------------------------------------------------------------------------|
 | Upstream     | https://github.com/tauri-apps/wry (crate `wry` on crates.io)                       |
-| Version      | 0.57.0, upstream commit `792d0359ba6501a4fc360ece17de2ae42329a47c`                 |
+| Version      | 0.58.2, from the crates.io package                                                  |
 | License      | Apache-2.0 OR MIT (`LICENSE-APACHE`, `LICENSE-MIT`, from the package)              |
 | Used by      | `tauri-runtime-wry` (every Tauri webview), `teamcraft-desktop`; `[patch.crates-io]` |
 | Why vendored | WebKitGTK's memory pressure settings for the app's web process (#1708)             |
@@ -21,7 +21,7 @@ The limit and thresholds are `WebKitMemoryPressureSettings`, a construct-only pr
 them. Tauri creates the context through `wry::WebContext::new` (in `tauri-runtime-wry`) without a
 hook, so only wry can pass them.
 
-## Changes against upstream 0.57.0
+## Changes against upstream 0.58.2
 
 The first commit adding this directory is the unmodified crates.io package (without cargo's
 bookkeeping files); `git log -p -- crates/vendor/wry` shows every change since.
@@ -35,7 +35,7 @@ bookkeeping files); `git log -p -- crates/vendor/wry` shows every change since.
    call `evaluate_javascript` (WebKitGTK ≥ 2.40) instead of the deprecated `run_javascript`; the
    result is `Value::to_json(0)` as before (an error still gives an empty string). `Cargo.toml` asks
    `webkit2gtk` for `v2_40` (was `v2_38`). The dead `#[cfg(feature = "v2_42")]` in the permission
-   handler is removed: the `webkit2gtk` 2.0.2 bindings have no such feature and no
+   handler is removed: the `webkit2gtk` bindings have no such feature and no
    `is_for_display_device`, so the kept branch (neither audio nor video means display capture) is the
    one that always compiled. Our minimum is far above 2.40: the deb and rpm are built on Debian 13
    (WebKitGTK 2.48+) and the Flatpak brings its own runtime (`apps/desktop/packaging/linux`).

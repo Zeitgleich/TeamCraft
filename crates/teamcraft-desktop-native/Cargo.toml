@@ -73,7 +73,7 @@ objc2-foundation = { version = "0.3.2", optional = true, default-features = fals
 
 # Linux: the WebKitGTK version at run time (MIT; the version wry uses, so already in the tree).
 [target.'cfg(target_os = "linux")'.dependencies]
-webkit2gtk-sys = { version = "2.0.2", optional = true }
+webkit2gtk-sys = { version = "3", optional = true }
 # Linux (glibc): `malloc_trim` (MIT/Apache-2.0; already in the tree, the shell uses it).
 libc = { version = "0.2", optional = true }
 
