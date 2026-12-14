@@ -170,6 +170,20 @@ admin-delete-user-explain = Deaktivieren sperrt ein Konto nur: Die Person kann s
 admin-delete-user-dms = Direktnachrichten mit der Person werden gelöscht; ihre Nachrichten in Kanälen bleiben als „Gelöschter Nutzer“ stehen.
 admin-delete-user-type-name = Gib { $name } zur Bestätigung ein
 admin-delete-user-confirm = Konto löschen
+admin-delete-user-channels-title = Kanäle, in denen { $name } der einzige Kanal-Admin ist
+admin-delete-user-channels-hint = Wähle für jeden Kanal, was vor dem Löschen des Kontos passiert.
+admin-delete-user-channels-loading = Kanäle werden geprüft …
+admin-delete-user-channel-unnamed = Kanal ohne Namen
+admin-delete-user-channel-others = { $count ->
+    [one] 1 weitere Person
+   *[other] { $count } weitere Personen
+  }
+admin-delete-user-channel-only-delete = Nur Gäste oder deaktivierte Konten sind übrig, daher kann niemand Kanal-Admin werden.
+admin-delete-user-channel-choose = Auswählen …
+admin-delete-user-pass-to = { $name } zum Kanal-Admin machen
+admin-delete-user-delete-channel = Kanal für alle löschen
+admin-delete-user-choose-error = Wähle, was mit diesem Kanal passiert.
+admin-delete-user-not-allowed = Für das Übergeben oder Löschen dieses Kanals fehlen deiner Rolle die Rechte. Frag einen Workspace-Admin, der sie hat.
 admin-delete-user-needs-keys = Das Löschen eines Kontos signiert die App eines Admins mit ihren Schlüsseln: Nutze die Desktop-App oder einen Browser, in dem dieses Konto eingerichtet ist.
 admin-user-deleted = Dieses Konto wurde gelöscht. Seine Nachrichten in Kanälen bleiben als „Gelöschter Nutzer“ stehen.
 admin-remove-from-chats-confirm = Entfernen und Schlüssel erneuern
@@ -519,7 +533,6 @@ policy-not-stored = Noch nicht Teil der signierten Richtlinie. Diese Regeln komm
 admin-error-roster-changed = Ein anderer Eigentümer hat die Admin-Liste inzwischen geändert. Es wurde nichts signiert; prüfe die aktuelle Liste und nimm deine Änderung erneut vor.
 admin-error-roster-key-unusable = Die Admin-Liste behält jemanden, dessen Schlüssel auf diesem Gerät nicht prüfbar ist, und kann daher nicht so signiert werden. Entferne die Person ausdrücklich oder lass einen anderen Eigentümer signieren.
 admin-error-not-an-owner = Nur Eigentümer der signierten Admin-Liste können sie signieren, und laut diesem Gerät bist du keiner.
-admin-error = Die letzte Anfrage ist fehlgeschlagen: { $detail }
 audit-member-added = Mitglied hinzugefügt
 audit-member-removed = Mitglied entfernt
 audit-member-role-changed = Rolle geändert

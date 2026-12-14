@@ -1,20 +1,28 @@
+use std::collections::HashMap;
+
 use leptos::prelude::*;
-use teamcraft_proto::Role;
+use teamcraft_proto::{LastAdminChannel, LastAdminChoice, LastAdminDecision, Permission, Role};
 
 use crate::admin::{AdminAccountKind, AdminFocus, AdminSection, AdminUser, AdminUserQuery, DeviceInfo};
+use crate::channel_access::{can_in_any_channel_now, can_in_workspace_now};
 use crate::clock::{format_relative, now_ms};
 use crate::components::admin_console::{ListMore, SectionHeader};
 use crate::components::admin_guests::GuestsOverview;
+use crate::components::admin_save::refusal_text;
 use crate::components::avatar::{Avatar, AvatarSize};
 use crate::components::icons::{Icon, IconName};
 use crate::components::pending_button::PendingButton;
 use crate::components::sliding_indicator::SlidingIndicator;
 use crate::components::workspace_dialogs::Dialog;
-use crate::feedback::PendingAction;
+use crate::feedback::{FailureKind, PendingAction};
+use crate::form_errors::{FieldError, FieldErrors, FormErrors};
 use crate::i18n::use_i18n;
-use crate::model::{DeviceId, UserId};
+use crate::model::{ConversationId, DeviceId, UserId};
 use crate::reactive::{items_by_key, keyed_item, use_debounced};
 use crate::state::{Overlay, use_app_state};
+
+/// The element that holds the "Delete account" dialog's fields, for the focus on a refused submit.
+const DELETE_USER_FORM_ID: &str = "delete-user-form";
 
 /// The wait after the last key before the search asks the server.
 const SEARCH_DEBOUNCE_MS: u64 = 250;
@@ -524,7 +532,9 @@ fn DangerRow(
 }
 
 /// "Delete account" (admin.md §3.2.1): explains deactivating versus deleting and what happens to
-/// direct messages, and deletes only once the admin typed the account's name. Rendered by the
+/// direct messages, lists the channels where the person is the only channel admin with a choice for
+/// each (a member who becomes channel admin, or deleting the channel; issue #2784), and deletes
+/// only once the admin typed the account's name and chose for every channel. Rendered by the
 /// console while the overlay is open, so it closes like every dialog (Escape, backdrop, Cancel).
 #[component]
 fn DeleteUserDialog(user: UserId, name: String) -> impl IntoView {
@@ -532,40 +542,124 @@ fn DeleteUserDialog(user: UserId, name: String) -> impl IntoView {
   let i18n = use_i18n();
   let typed = RwSignal::new(String::new());
   let pending = PendingAction::new();
+  let errors = FormErrors::new();
+  // What the admin chose per channel: a `<select>` value ([`LastAdminPick`]).
+  let picks = RwSignal::new(HashMap::<ConversationId, String>::new());
+  // Read fresh each time the dialog opens, and again after a deletion failed halfway.
+  let reads = RwSignal::new(0_u32);
+  state.read(|backend| backend.forget_last_admin_channels(user));
+  let channels = Memo::new(move |_| {
+    reads.track();
+    state.read(|backend| backend.last_admin_channels(user))
+  });
+  // What this admin may choose, by the permission scheme: asked before anything starts, so no step
+  // is refused halfway for want of a right (security review of #2784).
+  let rights = LastAdminRights {
+    may_assign: can_in_workspace_now(state, &Permission::ManageWorkspace),
+    may_delete: can_in_any_channel_now(state, &Permission::DeleteChannel),
+  };
   let expected = name.trim().to_owned();
-  let is_confirmed = Signal::derive(move || !expected.is_empty() && typed.get().trim() == expected);
+  let is_name_confirmed = Signal::derive(move || !expected.is_empty() && typed.get().trim() == expected);
+  let is_list_ready = Signal::derive(move || matches!(channels.get(), Some(Ok(_))));
+  let decide = move || {
+    let listed = match channels.get_untracked() {
+      Some(Ok(listed)) => listed,
+      _ => Vec::new(),
+    };
+    picks.with_untracked(|picks| {
+      last_admin_decisions(&listed, picks, rights, &|problem| {
+        i18n.t(match problem {
+          LastAdminProblem::Unchosen => "admin-delete-user-choose-error",
+          LastAdminProblem::NotAllowed => "admin-delete-user-not-allowed",
+        })
+      })
+    })
+  };
+  let on_pick = move |channel: ConversationId, value: String| {
+    picks.update(|picks| drop(picks.insert(channel, value)));
+    if let Err(found) = decide() {
+      errors.follow(found);
+    } else {
+      errors.follow(FieldErrors::default());
+    }
+  };
   let prompt_name = name.clone();
+  let title_name = name.clone();
   view! {
     <Dialog title_key="admin-delete-user-title" class="modal-small">
-      <p>{move || i18n.t("admin-delete-user-explain")}</p>
-      <p><strong>{move || i18n.t("admin-delete-user-dms")}</strong></p>
-      <label for="delete-user-name" translate="no">
-        {move || i18n.t_with("admin-delete-user-type-name", &[("name", &prompt_name)])}
-      </label>
-      <input
-        id="delete-user-name"
-        class="input"
-        data-autofocus
-        autocomplete="off"
-        spellcheck="false"
-        prop:value=move || typed.get()
-        on:input=move |ev| typed.set(event_target_value(&ev))
-      />
+      <div id=DELETE_USER_FORM_ID>
+        <p>{move || i18n.t("admin-delete-user-explain")}</p>
+        <p><strong>{move || i18n.t("admin-delete-user-dms")}</strong></p>
+        {move || match channels.get() {
+          None => view! {
+            <p class="muted-text small" role="status">{i18n.t("admin-delete-user-channels-loading")}</p>
+          }
+          .into_any(),
+          Some(Err(detail)) => view! {
+            <p class="auth-alert" role="alert">{refusal_text(i18n, Some(detail))}</p>
+          }
+          .into_any(),
+          Some(Ok(listed)) if listed.is_empty() => ().into_any(),
+          Some(Ok(listed)) => {
+            let title_name = title_name.clone();
+            view! {
+              <section class="last-admin-channels" aria-labelledby="last-admin-title">
+                <h4 id="last-admin-title" class="detail-heading">
+                  {i18n.t_with("admin-delete-user-channels-title", &[("name", &title_name)])}
+                </h4>
+                <p class="muted-text small">{i18n.t("admin-delete-user-channels-hint")}</p>
+                <ul class="last-admin-list">
+                  {listed
+                    .into_iter()
+                    .map(|channel| view! { <LastAdminRow channel=channel rights=rights picks=picks errors=errors on_pick=on_pick /> })
+                    .collect_view()}
+                </ul>
+              </section>
+            }
+            .into_any()
+          },
+        }}
+        <label for="delete-user-name" translate="no">
+          {move || i18n.t_with("admin-delete-user-type-name", &[("name", &prompt_name)])}
+        </label>
+        <input
+          id="delete-user-name"
+          class="input"
+          data-autofocus
+          autocomplete="off"
+          spellcheck="false"
+          prop:value=move || typed.get()
+          on:input=move |ev| typed.set(event_target_value(&ev))
+        />
+      </div>
       <footer class="modal-foot">
         <span class="grow"></span>
         <button type="button" class="btn" on:click=move |_| state.close_overlay()>{move || i18n.t("cancel")}</button>
         <PendingButton
           pending=pending
           class="btn btn-danger"
-          is_disabled=Signal::derive(move || !is_confirmed.get())
+          is_disabled=Signal::derive(move || !is_name_confirmed.get() || !is_list_ready.get())
           on_click=move |_| {
-            if !is_confirmed.get_untracked() {
+            if !is_name_confirmed.get_untracked() {
               return;
             }
-            pending.run_and_then(
-              || state.write(|backend| backend.delete_user(user)),
-              move || {
-                if state.overlay.try_get_untracked() == Some(Overlay::DeleteUser(user)) {
+            let decisions = match decide() {
+              Ok(decisions) => decisions,
+              Err(found) => {
+                errors.refuse(DELETE_USER_FORM_ID, found);
+                return;
+              },
+            };
+            pending.run_with(
+              || state.write(|backend| backend.delete_user(user, decisions)),
+              move |maybe_failure| {
+                // Deleted, only the new admins aren't confirmed: the toast names the channels.
+                let is_deleted = maybe_failure.is_none_or(|failure| failure.kind == FailureKind::HandoverNotConfirmed);
+                if !is_deleted {
+                  // Some channels may be settled now; the list shows what is left.
+                  state.try_read(|backend| backend.forget_last_admin_channels(user));
+                  let _ = reads.try_update(|reads| *reads += 1);
+                } else if state.overlay.try_get_untracked() == Some(Overlay::DeleteUser(user)) {
                   state.close_overlay();
                 }
               },
@@ -576,5 +670,268 @@ fn DeleteUserDialog(user: UserId, name: String) -> impl IntoView {
         </PendingButton>
       </footer>
     </Dialog>
+  }
+}
+
+/// One channel of the "Delete account" dialog where the person is the only channel admin: its name,
+/// how many others are in it, and the choice between a member who becomes channel admin and
+/// deleting the channel. No choice is made for the admin: deleting a channel can't be undone.
+#[component]
+fn LastAdminRow(
+  channel: LastAdminChannel,
+  rights: LastAdminRights,
+  picks: RwSignal<HashMap<ConversationId, String>>,
+  errors: FormErrors,
+  on_pick: impl Fn(ConversationId, String) + Copy + 'static,
+) -> impl IntoView {
+  let i18n = use_i18n();
+  let id = channel.id;
+  let field_id = last_admin_field_id(id);
+  let hint_id = format!("{field_id}-hint");
+  let name = channel
+    .maybe_name
+    .clone()
+    .filter(|name| !name.trim().is_empty())
+    .unwrap_or_else(|| i18n.t("admin-delete-user-channel-unnamed"));
+  let others = usize::try_from(channel.other_member_count).unwrap_or(usize::MAX);
+  let candidates = if rights.may_assign {
+    channel.candidates
+  } else {
+    Vec::new()
+  };
+  let maybe_note = match (candidates.is_empty(), rights.may_delete) {
+    (true, false) => Some("admin-delete-user-not-allowed"),
+    (true, true) if !rights.may_assign => None,
+    (true, true) => Some("admin-delete-user-channel-only-delete"),
+    (false, _) => None,
+  };
+  let others_text = i18n.t_count("admin-delete-user-channel-others", others);
+  let hint = match maybe_note {
+    Some(key) => format!("{others_text} {}", i18n.t(key)),
+    None => others_text,
+  };
+  let described = {
+    let field_id = field_id.clone();
+    let hint_id = hint_id.clone();
+    move || match errors.described(field_id.clone())() {
+      Some(error_id) => format!("{error_id} {hint_id}"),
+      None => hint_id.clone(),
+    }
+  };
+  view! {
+    <li class="last-admin-row">
+      <label for=field_id.clone() class="last-admin-name" translate="no">{name}</label>
+      <p id=hint_id class="muted-text small">{hint}</p>
+      <select
+        id=field_id.clone()
+        class="input"
+        aria-invalid=errors.invalid(field_id.clone())
+        aria-describedby=described
+        prop:value=move || picks.with(|picks| picks.get(&id).cloned().unwrap_or_default())
+        on:change=move |ev| on_pick(id, event_target_value(&ev))
+      >
+        <option value="">{i18n.t("admin-delete-user-channel-choose")}</option>
+        {candidates
+          .into_iter()
+          .map(|candidate| {
+            let label = i18n.t_with("admin-delete-user-pass-to", &[("name", &candidate.display_name)]);
+            view! { <option value=LastAdminPick::PassTo(candidate.user_id).value() translate="no">{label}</option> }
+          })
+          .collect_view()}
+        {rights
+          .may_delete
+          .then(|| {
+            view! {
+              <option value=LastAdminPick::DeleteChannel.value()>{i18n.t("admin-delete-user-delete-channel")}</option>
+            }
+          })}
+      </select>
+      <FieldError errors=errors field=field_id />
+    </li>
+  }
+}
+
+/// The field of one channel's choice in the "Delete account" dialog.
+fn last_admin_field_id(channel: ConversationId) -> String {
+  format!("last-admin-{channel}")
+}
+
+/// Which choices this admin's role allows in the "Delete account" dialog: handing a channel over
+/// takes `manage_workspace` (the server's owner assignment), deleting it `delete_channel`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LastAdminRights {
+  may_assign: bool,
+  may_delete: bool,
+}
+
+/// Why a channel of the "Delete account" dialog has no usable choice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LastAdminProblem {
+  Unchosen,
+  /// This admin may neither hand it over nor delete it.
+  NotAllowed,
+}
+
+/// A choice of the "Delete account" dialog as its `<select>` value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LastAdminPick {
+  PassTo(UserId),
+  DeleteChannel,
+}
+
+impl LastAdminPick {
+  fn value(self) -> String {
+    match self {
+      Self::PassTo(user) => format!("user:{user}"),
+      Self::DeleteChannel => "delete".to_owned(),
+    }
+  }
+
+  /// `None` for no choice yet, a member the channel doesn't list, or a choice `rights` don't allow.
+  fn parse(value: &str, channel: &LastAdminChannel, rights: LastAdminRights) -> Option<Self> {
+    if value == "delete" {
+      return rights.may_delete.then_some(Self::DeleteChannel);
+    }
+    if !rights.may_assign {
+      return None;
+    }
+    let user = value.strip_prefix("user:")?;
+    channel
+      .candidates
+      .iter()
+      .find(|candidate| candidate.user_id.to_string() == user)
+      .map(|candidate| Self::PassTo(candidate.user_id))
+  }
+}
+
+/// What the admin chose for every listed channel, or an error at each channel without a choice.
+fn last_admin_decisions(
+  listed: &[LastAdminChannel],
+  picks: &HashMap<ConversationId, String>,
+  rights: LastAdminRights,
+  message: &dyn Fn(LastAdminProblem) -> String,
+) -> Result<Vec<LastAdminDecision>, FieldErrors> {
+  let mut decisions = Vec::new();
+  let mut found = FieldErrors::default();
+  for channel in listed {
+    let maybe_pick = picks
+      .get(&channel.id)
+      .and_then(|value| LastAdminPick::parse(value, channel, rights));
+    match maybe_pick {
+      Some(pick) => decisions.push(LastAdminDecision {
+        conversation_id: channel.id,
+        maybe_name: channel.maybe_name.clone(),
+        choice: match pick {
+          LastAdminPick::PassTo(user_id) => LastAdminChoice::PassTo { user_id },
+          LastAdminPick::DeleteChannel => LastAdminChoice::DeleteChannel,
+        },
+      }),
+      None => {
+        let can_choose = rights.may_delete || (rights.may_assign && !channel.candidates.is_empty());
+        let problem = if can_choose {
+          LastAdminProblem::Unchosen
+        } else {
+          LastAdminProblem::NotAllowed
+        };
+        found.push(last_admin_field_id(channel.id), message(problem));
+      },
+    }
+  }
+  if found.is_empty() {
+    Ok(decisions)
+  } else {
+    Err(found)
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use teamcraft_proto::{Id, LastAdminCandidate, Snowflake};
+
+  use super::*;
+
+  const ALL: LastAdminRights = LastAdminRights {
+    may_assign: true,
+    may_delete: true,
+  };
+
+  #[test]
+  fn every_channel_needs_its_own_choice_and_only_a_listed_member_counts() {
+    let (handed, deleted, open) = (channel(1, &[11]), channel(2, &[]), channel(3, &[12]));
+    let listed = [handed.clone(), deleted.clone(), open.clone()];
+    let mut picks = HashMap::new();
+    picks.insert(handed.id, LastAdminPick::PassTo(user(11)).value());
+    picks.insert(deleted.id, LastAdminPick::DeleteChannel.value());
+    // Somebody the channel doesn't list as a candidate is no choice.
+    picks.insert(open.id, LastAdminPick::PassTo(user(99)).value());
+
+    let found = last_admin_decisions(&listed, &picks, ALL, &|_| "choose".to_owned()).unwrap_err();
+    assert_eq!(found.first_field(), Some(last_admin_field_id(open.id).as_str()));
+    assert!(!found.is_invalid(&last_admin_field_id(handed.id)));
+
+    picks.insert(open.id, LastAdminPick::PassTo(user(12)).value());
+    let decisions = last_admin_decisions(&listed, &picks, ALL, &|_| "choose".to_owned()).unwrap();
+    assert_eq!(
+      decisions
+        .iter()
+        .map(|decision| decision.choice.clone())
+        .collect::<Vec<_>>(),
+      vec![
+        LastAdminChoice::PassTo { user_id: user(11) },
+        LastAdminChoice::DeleteChannel,
+        LastAdminChoice::PassTo { user_id: user(12) },
+      ]
+    );
+  }
+
+  #[test]
+  fn a_choice_the_admins_role_does_not_allow_is_no_choice() {
+    let listed = [channel(1, &[11]), channel(2, &[])];
+    let mut picks = HashMap::new();
+    picks.insert(listed[0].id, LastAdminPick::DeleteChannel.value());
+    picks.insert(listed[1].id, LastAdminPick::DeleteChannel.value());
+    let assign_only = LastAdminRights {
+      may_assign: true,
+      may_delete: false,
+    };
+    let problems = std::cell::RefCell::new(Vec::new());
+    let found = last_admin_decisions(&listed, &picks, assign_only, &|problem| {
+      problems.borrow_mut().push(problem);
+      "refused".to_owned()
+    })
+    .unwrap_err();
+    assert!(found.is_invalid(&last_admin_field_id(listed[0].id)));
+    // Nobody can take the second one over, and this admin may not delete it.
+    assert_eq!(
+      *problems.borrow(),
+      vec![LastAdminProblem::Unchosen, LastAdminProblem::NotAllowed]
+    );
+  }
+
+  #[test]
+  fn nothing_is_chosen_for_the_admin() {
+    let listed = [channel(1, &[11])];
+    let found = last_admin_decisions(&listed, &HashMap::new(), ALL, &|_| "choose".to_owned()).unwrap_err();
+    assert!(found.is_invalid(&last_admin_field_id(listed[0].id)));
+  }
+
+  fn channel(raw: i64, candidates: &[i64]) -> LastAdminChannel {
+    LastAdminChannel {
+      id: ConversationId::from_snowflake(Snowflake::new(raw).unwrap()),
+      maybe_name: Some(format!("channel {raw}")),
+      is_archived: false,
+      other_member_count: 2,
+      candidates: candidates
+        .iter()
+        .map(|raw| LastAdminCandidate {
+          user_id: user(*raw),
+          display_name: format!("user {raw}"),
+        })
+        .collect(),
+    }
+  }
+
+  fn user(raw: i64) -> UserId {
+    UserId::from_snowflake(Snowflake::new(raw).unwrap())
   }
 }

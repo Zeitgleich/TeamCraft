@@ -14,6 +14,7 @@ pub(super) fn routes() -> OpenApiRouter<AppState> {
     .routes(routes!(handlers::admin_list_users_handler))
     .routes(routes!(handlers::admin_list_guests_handler))
     .routes(routes!(handlers::admin_delete_user_handler))
+    .routes(routes!(handlers::admin_list_last_admin_channels_handler))
     .routes(routes!(handlers::admin_deactivate_user_handler))
     .routes(routes!(handlers::admin_list_user_devices_handler))
     .routes(routes!(handlers::admin_revoke_device_handler))

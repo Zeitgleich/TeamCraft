@@ -7,6 +7,7 @@ use leptos::prelude::*;
 
 use crate::admin::admin_error_i18n_key;
 use crate::components::icons::{Icon, IconName};
+use crate::feedback::{ActionFailure, failure_message};
 use crate::i18n::{I18n, use_i18n};
 use crate::state::{AppState, use_app_state};
 
@@ -196,14 +197,16 @@ pub fn SaveBar(
   }
 }
 
-/// The server's or the core's refusal in words, the same as the console's banner.
+/// The server's or the core's refusal in words, the same as the console's banner. Never the raw
+/// detail (issue #2784): a code the console knows, else the failure's message as a toast words it
+/// ([`failure_message`]), else the generic one; the detail is in the log and the toast's details.
 pub fn refusal_text(i18n: I18n, maybe_detail: Option<String>) -> String {
   let Some(detail) = maybe_detail else {
     return i18n.t("admin-save-failed-unknown");
   };
   match admin_error_i18n_key(&detail) {
     Some(key) => i18n.t(key),
-    None => i18n.t_with("admin-error", &[("detail", &detail)]),
+    None => failure_message(i18n, &ActionFailure::from_wire(&detail)),
   }
 }
 

@@ -405,6 +405,119 @@ mod orphaned_channels {
   }
 }
 
+mod last_admin_channels {
+  use super::*;
+
+  /// Issue #2784: before deleting an account the console lists the channels where it is the only
+  /// channel admin, with who can take over: active members of the space, not guests. Only
+  /// workspace admins read it, and only they assign a new channel admin there; a member can't
+  /// make themselves one.
+  #[tokio::test]
+  async fn only_workspace_admins_see_the_channels_and_hand_them_over() {
+    let app = app!();
+    let (alice, bob, carol, dave, gina) = (owner(), admin(), member("carol"), member("dave"), member("gina"));
+    let (alice_id, carol_id, dave_id, gina_id) = (
+      user_id(&app, &alice).await,
+      user_id(&app, &carol).await,
+      user_id(&app, &dave).await,
+      user_id(&app, &gina).await,
+    );
+    let space = create_space(&app, &alice, "Team", "invite_only").await;
+    let channel = create_channel(&app, &alice, &space, "secure", "private").await;
+    for (id, role) in [(&carol_id, "member"), (&dave_id, "member"), (&gina_id, "guest")] {
+      add_space_member(&app, &alice, &space, id, role).await;
+      add_channel_member(&app, &alice, &channel, id).await;
+    }
+    let path = format!("/admin/users/{alice_id}/last-admin-channels");
+
+    assert_eq!(app.get(&carol, &path).await.status, StatusCode::FORBIDDEN);
+    let listed = app.get(&bob, &path).await;
+    assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
+    let channels = listed.body["channels"].as_array().unwrap();
+    assert_eq!(channels.len(), 1, "{}", listed.body);
+    assert_eq!(channels[0]["id"], channel.as_str());
+    assert_eq!(channels[0]["other_member_count"], 3);
+    let mut candidates: Vec<&str> = channels[0]["candidates"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .map(|candidate| candidate["user_id"].as_str().unwrap())
+      .collect();
+    candidates.sort_unstable();
+    let mut expected = vec![carol_id.as_str(), dave_id.as_str()];
+    expected.sort_unstable();
+    assert_eq!(candidates, expected, "the space's guest can't be channel admin");
+    // Nobody else is the only admin of anything.
+    let carols = app
+      .get(&bob, &format!("/admin/users/{carol_id}/last-admin-channels"))
+      .await;
+    assert_eq!(carols.body["channels"].as_array().unwrap().len(), 0);
+
+    // A member can't make themselves channel admin, neither in the console's way nor the channel's.
+    let owner_path = format!("/admin/conversations/{channel}/owner");
+    assert_eq!(
+      app
+        .post(&dave, &owner_path, json!({"user_id": dave_id}))
+        .await
+        .status,
+      StatusCode::FORBIDDEN
+    );
+    let promoted = app
+      .patch(
+        &dave,
+        &format!("/conversations/{channel}/members/{dave_id}"),
+        json!({"role": "admin"}),
+      )
+      .await;
+    assert_eq!(promoted.status, StatusCode::FORBIDDEN, "{}", promoted.body);
+
+    // Guests can't take it over, of the instance or of the space, whatever a listing offers.
+    let greta = guest("greta");
+    let greta_id = user_id(&app, &greta).await;
+    add_space_member(&app, &alice, &space, &greta_id, "guest").await;
+    add_channel_member(&app, &alice, &channel, &greta_id).await;
+    for guest_id in [&greta_id, &gina_id] {
+      let refused = app.post(&bob, &owner_path, json!({"user_id": guest_id})).await;
+      assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+    }
+
+    // The workspace admin hands it over; then nothing blocks Alice's removal any more.
+    let assigned = app.post(&bob, &owner_path, json!({"user_id": dave_id})).await;
+    assert_eq!(assigned.status, StatusCode::NO_CONTENT, "{}", assigned.body);
+    let listed = app.get(&bob, &path).await;
+    assert_eq!(
+      listed.body["channels"].as_array().unwrap().len(),
+      0,
+      "{}",
+      listed.body
+    );
+
+    // Alice steps down: Dave is its only admin. Deleting him is refused while that holds, and
+    // goes through once the channel has another admin.
+    let stepped_down = app
+      .patch(
+        &alice,
+        &format!("/conversations/{channel}/members/{alice_id}"),
+        json!({"role": "member"}),
+      )
+      .await;
+    assert_eq!(
+      stepped_down.status,
+      StatusCode::NO_CONTENT,
+      "{}",
+      stepped_down.body
+    );
+    let refused = app.delete(&bob, &format!("/admin/users/{dave_id}")).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert_eq!(refused.body["error_code"], "last_channel_admin");
+    let assigned = app.post(&bob, &owner_path, json!({"user_id": carol_id})).await;
+    assert_eq!(assigned.status, StatusCode::NO_CONTENT, "{}", assigned.body);
+    let deleted = app.delete(&bob, &format!("/admin/users/{dave_id}")).await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT, "{}", deleted.body);
+    app.stop().await;
+  }
+}
+
 mod permission_scheme {
   use super::*;
 

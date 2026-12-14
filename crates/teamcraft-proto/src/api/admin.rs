@@ -124,6 +124,60 @@ pub struct ListAdminConversationsResponse {
   pub has_more: bool,
 }
 
+/// `GET /api/v1/admin/users/{id}/last-admin-channels` (admin.md §3.2.1, issue #2784): the channels
+/// where this user is the only channel admin while other people are in them. Their removal is
+/// refused (`last_channel_admin`) until the admin deciding the deletion chose, for each, a member
+/// who becomes channel admin or that the channel is deleted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ListLastAdminChannelsResponse {
+  pub channels: Vec<LastAdminChannel>,
+}
+
+/// One channel of [`ListLastAdminChannelsResponse`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct LastAdminChannel {
+  pub id: ConversationId,
+  #[serde(rename = "name", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_name: Option<String>,
+  pub is_archived: bool,
+  /// How many other people are in it, guests and deactivated accounts included.
+  pub other_member_count: u32,
+  /// Who can become channel admin: the other active members who aren't guests (of the instance or
+  /// of the channel's space), by name. Empty when only guests or deactivated accounts remain; then
+  /// the channel can only be deleted.
+  pub candidates: Vec<LastAdminCandidate>,
+}
+
+/// A member who can take over a channel of [`LastAdminChannel`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct LastAdminCandidate {
+  pub user_id: UserId,
+  pub display_name: String,
+}
+
+/// What the admin who deletes an account chose for a channel where that account is the only
+/// channel admin (issue #2784). Travels from the console to the admin's own client, never to the
+/// server as such: the client turns it into the owner assignment it signs, or the channel deletion.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LastAdminDecision {
+  pub conversation_id: ConversationId,
+  /// The channel's name as the console listed it, to name it if the new admin can't be confirmed.
+  /// Display only, from the server's list.
+  #[serde(rename = "name", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_name: Option<String>,
+  pub choice: LastAdminChoice,
+}
+
+/// See [`LastAdminDecision`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum LastAdminChoice {
+  /// This member becomes channel admin before the account leaves the channel.
+  PassTo { user_id: UserId },
+  /// The channel is deleted for everybody in it.
+  DeleteChannel,
+}
+
 wire_enum! {
   /// Which accounts a user search returns.
   pub enum AdminUserStatus {

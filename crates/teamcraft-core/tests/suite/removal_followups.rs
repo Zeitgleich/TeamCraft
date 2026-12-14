@@ -22,9 +22,12 @@ use teamcraft_core::store::{
   ConversationEvent, LocalStore, MemoryStore, MessageContent, MessageFilter, Table,
 };
 use teamcraft_core::workspace::RosterRole;
-use teamcraft_core::{Client, ClientSettings, PendingEnrollment};
+use teamcraft_core::{Client, ClientSettings, CoreError, PendingEnrollment};
 use teamcraft_crypto::mls::MAX_CHANGE_AGE_EPOCHS;
-use teamcraft_proto::{ConversationId, ListMlsMessagesQuery, MlsMessageKind, UserId};
+use teamcraft_proto::{
+  ChannelRole, ConversationId, ErrorCode, LastAdminChoice, LastAdminDecision, ListMlsMessagesQuery,
+  MlsMessageKind, UserId,
+};
 
 const HOUR: Duration = Duration::from_secs(60 * 60);
 const MINUTE: Duration = Duration::from_secs(60);
@@ -850,15 +853,15 @@ mod account_deletion {
     assert!(is_cached(&bob, dm));
     let commits_before = commits(&alice, channel).await;
 
-    let error = bob.client.admin_delete_user(carol_id).await.unwrap_err();
+    let error = bob.client.admin_delete_user(carol_id, &[]).await.unwrap_err();
     assert!(
       matches!(error, teamcraft_core::CoreError::NotAnAdmin(_)),
       "{error}"
     );
-    let error = admin.client.admin_delete_user(admin_id).await.unwrap_err();
+    let error = admin.client.admin_delete_user(admin_id, &[]).await.unwrap_err();
     assert!(!error.is_transient(), "{error}");
 
-    admin.client.admin_delete_user(carol_id).await.unwrap();
+    admin.client.admin_delete_user(carol_id, &[]).await.unwrap();
     assert_eq!(proposals_by(&alice, &admin, channel).await, 1);
     settle(&mut [&mut alice, &mut bob, &mut carol, &mut admin]).await;
 
@@ -902,7 +905,154 @@ mod account_deletion {
       );
     }
     // A retry after a lost answer succeeds.
-    admin.client.admin_delete_user(carol_id).await.unwrap();
+    admin.client.admin_delete_user(carol_id, &[]).await.unwrap();
+  }
+
+  /// Issue #2784: Carol is the only channel admin of three channels. One has Bob in it, and the
+  /// admin chose that Bob takes over; one has Alice in it, and the admin chose to delete it; one has
+  /// nobody else. Without those choices the deletion is refused and no channel loses its admin;
+  /// with them every channel is handled, none is left without an admin, and the account is gone.
+  #[tokio::test]
+  async fn the_last_channel_admin_hands_over_or_the_channel_goes_then_the_account_is_deleted() {
+    let server = FakeServer::new();
+    let clock = Arc::new(ManualClock::new(1_800_000_000_000));
+    let (mut alice, mut bob, mut carol) = three(&server).await;
+    let mut admin = enroll_with_clock(&server, "Admin", &clock, settings()).await;
+    let (alice_id, bob_id, carol_id, admin_id) = (
+      alice.client.user_id(),
+      bob.client.user_id(),
+      carol.client.user_id(),
+      admin.client.user_id(),
+    );
+    alice
+      .client
+      .publish_roster(&[(alice_id, RosterRole::Owner), (admin_id, RosterRole::Admin)])
+      .await
+      .unwrap();
+    server.set_admin(admin_id);
+    let handed_over = named_channel(&mut carol, "handed-over", &mut [&mut bob]).await;
+    let deleted = named_channel(&mut carol, "deleted", &mut [&mut alice]).await;
+    let alone = named_channel(&mut carol, "alone", &mut []).await;
+    settle(&mut [&mut alice, &mut bob, &mut carol, &mut admin]).await;
+
+    // Without a choice the server refuses her removal, and the deletion stops before the server's
+    // step: she is still there, still the channel's admin.
+    let error = admin.client.admin_delete_user(carol_id, &[]).await.unwrap_err();
+    assert_eq!(api_code(&error), Some(ErrorCode::LastChannelAdmin), "{error}");
+    assert_eq!(
+      role_in(&bob, handed_over, carol_id).await,
+      Some(ChannelRole::Admin)
+    );
+
+    // Somebody who isn't a workspace admin can't hand a channel over on the way.
+    let pass_to_bob = LastAdminDecision {
+      conversation_id: handed_over,
+      maybe_name: Some("handed-over".into()),
+      choice: LastAdminChoice::PassTo { user_id: bob_id },
+    };
+    let error = bob
+      .client
+      .admin_delete_user(carol_id, std::slice::from_ref(&pass_to_bob))
+      .await
+      .unwrap_err();
+    assert!(matches!(error, CoreError::NotAnAdmin(_)), "{error}");
+    assert_eq!(
+      role_in(&bob, handed_over, bob_id).await,
+      Some(ChannelRole::Member)
+    );
+
+    let decisions = [
+      pass_to_bob,
+      LastAdminDecision {
+        conversation_id: deleted,
+        maybe_name: Some("deleted".into()),
+        choice: LastAdminChoice::DeleteChannel,
+      },
+    ];
+    // The admin isn't in the channel: where its device can't vouch for the new admin, the account
+    // is deleted all the same and the admin hears which channel's new admin isn't confirmed.
+    expect_deleted(admin.client.admin_delete_user(carol_id, &decisions).await);
+    settle(&mut [&mut alice, &mut bob, &mut carol, &mut admin]).await;
+
+    assert_eq!(role_in(&bob, handed_over, bob_id).await, Some(ChannelRole::Admin));
+    assert_eq!(role_in(&bob, handed_over, carol_id).await, None);
+    assert!(!server.has_conversation(deleted) || alice.api.conversation(deleted).await.is_err());
+    // Nobody else was in it: it stays without members, for an admin to find (admin.md §3.1.1).
+    assert!(admin.api.list_members(alone).await.unwrap().members.is_empty());
+    let known: teamcraft_proto::UserSummary = serde_json::from_slice(
+      &bob
+        .store
+        .get(Table::Users, &carol_id.to_string())
+        .unwrap()
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(known.is_deleted, "{known:?}");
+    // A retry after a lost answer changes nothing and succeeds.
+    expect_deleted(admin.client.admin_delete_user(carol_id, &decisions).await);
+  }
+
+  /// Security review of #2784: the channel deletions, which can't be undone, wait until every new
+  /// admin is in. A pick the server refuses (here somebody who isn't in the channel, as a forged
+  /// listing could offer) stops the deletion before any channel is deleted or anyone removed.
+  #[tokio::test]
+  async fn a_refused_handover_deletes_no_channel_and_keeps_the_account() {
+    let server = FakeServer::new();
+    let clock = Arc::new(ManualClock::new(1_800_000_000_000));
+    let (mut alice, mut bob, mut carol) = three(&server).await;
+    let mut admin = enroll_with_clock(&server, "Admin", &clock, settings()).await;
+    let (alice_id, carol_id, admin_id) = (
+      alice.client.user_id(),
+      carol.client.user_id(),
+      admin.client.user_id(),
+    );
+    alice
+      .client
+      .publish_roster(&[(alice_id, RosterRole::Owner), (admin_id, RosterRole::Admin)])
+      .await
+      .unwrap();
+    server.set_admin(admin_id);
+    let kept = named_channel(&mut carol, "kept", &mut [&mut alice]).await;
+    let handed_over = named_channel(&mut carol, "handed-over", &mut [&mut bob]).await;
+    settle(&mut [&mut alice, &mut bob, &mut carol, &mut admin]).await;
+
+    // Listed first, the deletion still waits for the handover, which names somebody not in it.
+    let decisions = [
+      LastAdminDecision {
+        conversation_id: kept,
+        maybe_name: Some("kept".into()),
+        choice: LastAdminChoice::DeleteChannel,
+      },
+      LastAdminDecision {
+        conversation_id: handed_over,
+        maybe_name: Some("handed-over".into()),
+        choice: LastAdminChoice::PassTo { user_id: alice_id },
+      },
+    ];
+    let error = admin
+      .client
+      .admin_delete_user(carol_id, &decisions)
+      .await
+      .unwrap_err();
+    assert!(
+      !matches!(error, CoreError::HandoverNotConfirmed { .. }),
+      "{error}"
+    );
+    assert!(alice.api.conversation(kept).await.is_ok(), "nothing was deleted");
+    assert_eq!(role_in(&alice, kept, carol_id).await, Some(ChannelRole::Admin));
+    assert_eq!(
+      role_in(&bob, handed_over, carol_id).await,
+      Some(ChannelRole::Admin)
+    );
+    let known: teamcraft_proto::UserSummary = serde_json::from_slice(
+      &bob
+        .store
+        .get(Table::Users, &carol_id.to_string())
+        .unwrap()
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(!known.is_deleted, "{known:?}");
   }
 
   /// A device that was away when the DM was deleted hides it on its next full sync; the server's word alone keeps the history for now (e2ee.md §4.6).
@@ -922,7 +1072,7 @@ mod account_deletion {
     bob.client.send_text(dm, None, "hello").await.unwrap();
     settle(&mut [&mut alice, &mut bob, &mut carol]).await;
 
-    alice.client.admin_delete_user(carol_id).await.unwrap();
+    alice.client.admin_delete_user(carol_id, &[]).await.unwrap();
     // Bob's device doesn't read its gateway (offline beyond the resume window): only the sync.
     bob.client.full_sync().await.unwrap();
     assert!(!is_cached(&bob, dm));
@@ -974,6 +1124,52 @@ async fn enroll_with_clock(
 }
 
 /// A channel of `owner` with `others` added and joined.
+async fn named_channel(owner: &mut Peer, name: &str, others: &mut [&mut Peer]) -> ConversationId {
+  let space = owner.space().await;
+  let channel = owner.client.create_channel(space, name).await.unwrap();
+  for other in others.iter() {
+    owner
+      .client
+      .add_member(channel, other.client.user_id())
+      .await
+      .unwrap();
+  }
+  let mut peers: Vec<&mut Peer> = vec![owner];
+  peers.extend(others.iter_mut().map(|peer| &mut **peer));
+  settle(&mut peers).await;
+  channel
+}
+
+/// The role the server lists for `user` in the channel, read by a member.
+async fn role_in(reader: &Peer, channel: ConversationId, user: UserId) -> Option<ChannelRole> {
+  reader
+    .api
+    .list_members(channel)
+    .await
+    .unwrap()
+    .members
+    .into_iter()
+    .find(|member| member.user.id == user)
+    .map(|member| member.role)
+}
+
+/// The account deletion went through: done, or done with the named channel's new admin left the
+/// server's word.
+fn expect_deleted(result: Result<(), CoreError>) {
+  match result {
+    Ok(()) => {},
+    Err(CoreError::HandoverNotConfirmed { channels }) => assert_eq!(channels, vec!["handed-over".to_owned()]),
+    Err(error) => panic!("the deletion failed: {error}"),
+  }
+}
+
+fn api_code(error: &CoreError) -> Option<ErrorCode> {
+  match error {
+    CoreError::Api(api) => api.error_code().cloned(),
+    _ => None,
+  }
+}
+
 async fn channel_with(owner: &mut Peer, others: &mut [&mut Peer]) -> ConversationId {
   let space = owner.space().await;
   let channel = owner.client.create_channel(space, "general").await.unwrap();

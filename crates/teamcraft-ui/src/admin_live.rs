@@ -189,6 +189,9 @@ pub struct AdminData {
   schemes: HashMap<Option<SpaceId>, PermissionSchemeResponse>,
   moderation: HashMap<ConversationId, ChannelModeration>,
   members: HashMap<ConversationId, Vec<UserId>>,
+  /// Per account the "Delete account" dialog is open for: the channels where it is the only
+  /// channel admin, or why they couldn't be read (issue #2784). Read again whenever it opens.
+  last_admin_channels: HashMap<UserId, Result<Vec<teamcraft_proto::LastAdminChannel>, String>>,
   /// Requests for on-demand data that are under way.
   loading: HashSet<String>,
   maybe_error: Option<String>,
@@ -479,6 +482,32 @@ impl AdminLive {
       format!("/api/v1/admin/users/{user}/devices"),
       Loaded::Devices(user),
     );
+  }
+
+  /// The channels where `user` is the only channel admin (issue #2784): `None` while they load.
+  /// A failed read is kept as its refusal, for the dialog to show at its list, not the banner.
+  pub fn last_admin_channels(
+    &self,
+    user: UserId,
+  ) -> Option<Result<Vec<teamcraft_proto::LastAdminChannel>, String>> {
+    let cached = self.data.borrow().last_admin_channels.get(&user).cloned();
+    if cached.is_some() {
+      return cached;
+    }
+    self.load(
+      format!("last-admin-channels:{user}"),
+      format!("/api/v1/admin/users/{user}/last-admin-channels"),
+      Loaded::LastAdminChannels(user),
+    );
+    None
+  }
+
+  /// Forgets what [`Self::last_admin_channels`] read, so the next look reads it again: when the
+  /// dialog opens, and after a deletion that failed halfway changed it.
+  pub fn forget_last_admin_channels(&self, user: UserId) {
+    if self.data.borrow_mut().last_admin_channels.remove(&user).is_some() {
+      self.changed();
+    }
   }
 
   pub fn audit(&self) -> Vec<AuditEntry> {
@@ -1845,6 +1874,15 @@ impl AdminLive {
         .fetch::<teamcraft_proto::LeaverMeetingsResponse>(&path, &mut errors)
         .await
         .map(|list| Box::new(move |data: &mut AdminData| data.calendars.store_left_behind(list)) as Store),
+      Loaded::LastAdminChannels(user) => {
+        let answer = self
+          .fetch_result::<teamcraft_proto::ListLastAdminChannelsResponse>(path.clone())
+          .await
+          .map(|list| list.channels);
+        Some(
+          Box::new(move |data: &mut AdminData| drop(data.last_admin_channels.insert(user, answer))) as Store,
+        )
+      },
       Loaded::WebhookDeliveries(id) => self
         .fetch::<teamcraft_proto::WebhookDeliveriesResponse>(&path, &mut errors)
         .await
@@ -2428,6 +2466,7 @@ pub enum Loaded {
   TeamCalendars(SpaceId),
   UserCalendarAccess(UserId),
   LeftBehindMeetings,
+  LastAdminChannels(UserId),
 }
 
 /// Stores a loaded value in the cache.

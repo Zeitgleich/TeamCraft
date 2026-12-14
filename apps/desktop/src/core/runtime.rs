@@ -2428,8 +2428,11 @@ impl Core {
           .await
           .map_err(describe_failure);
       },
-      ChatAction::AdminDeleteUser { user } => {
-        return client.admin_delete_user(*user).await.map_err(describe_failure);
+      ChatAction::AdminDeleteUser { user, decisions } => {
+        return client
+          .admin_delete_user(*user, decisions)
+          .await
+          .map_err(describe_failure);
       },
       ChatAction::AdminRemoveGroupLeftover { conversation, user } => {
         return client

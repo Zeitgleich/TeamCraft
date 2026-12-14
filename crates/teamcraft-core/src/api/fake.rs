@@ -4615,6 +4615,28 @@ impl ServerApi for FakeServerApi {
     Ok(())
   }
 
+  async fn admin_assign_channel_owner(
+    &self,
+    conversation: ConversationId,
+    user: UserId,
+  ) -> Result<(), ApiError> {
+    let me = self.user;
+    let mut state = self.server.lock();
+    if !state.admins.contains(&me) {
+      return Err(ApiError::status(403, ErrorCode::Forbidden, "administrators only"));
+    }
+    let entry = state.conversation_mut(conversation)?;
+    let Some(held) = entry.members.get_mut(&user) else {
+      return Err(ApiError::status(
+        409,
+        ErrorCode::Conflict,
+        "the new owner must be an active member of the channel",
+      ));
+    };
+    held.0 = ChannelRole::Admin;
+    Ok(())
+  }
+
   async fn check_member_removal(&self, conversation: ConversationId, user: UserId) -> Result<(), ApiError> {
     self.with(|state, me| {
       let entry = state.removal_target(conversation, me)?;

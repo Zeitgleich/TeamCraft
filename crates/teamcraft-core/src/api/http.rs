@@ -1171,6 +1171,20 @@ impl<T: AccessTokenSource> ServerApi for HttpServerApi<T> {
       .await
   }
 
+  async fn admin_assign_channel_owner(
+    &self,
+    conversation: ConversationId,
+    user: UserId,
+  ) -> Result<(), ApiError> {
+    self
+      .send_without_response(
+        Method::POST,
+        &format!("/admin/conversations/{conversation}/owner"),
+        Some(&teamcraft_proto::AssignChannelOwnerRequest { user_id: user }),
+      )
+      .await
+  }
+
   async fn update_member(
     &self,
     conversation: ConversationId,

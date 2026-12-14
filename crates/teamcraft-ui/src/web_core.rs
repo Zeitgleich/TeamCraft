@@ -5205,7 +5205,7 @@ pub(crate) async fn admin_action(client: &mut WebClient, action: ChatAction) -> 
       client.admin_add_member(conversation, me).await
     },
     ChatAction::AdminRemoveFromAllChats { user } => client.admin_remove_from_all_chats(user).await,
-    ChatAction::AdminDeleteUser { user } => client.admin_delete_user(user).await,
+    ChatAction::AdminDeleteUser { user, decisions } => client.admin_delete_user(user, &decisions).await,
     ChatAction::AdminRemoveGroupLeftover { conversation, user } => {
       client.admin_remove_group_leftover(conversation, user).await
     },

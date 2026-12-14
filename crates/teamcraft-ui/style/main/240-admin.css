@@ -760,6 +760,39 @@
   margin: 2px 0 0;
 }
 
+/* "Delete account": the channels where the person is the only channel admin, one choice each
+   (issue #2784). Grouped rows in one inset list, like the console's other lists. */
+.last-admin-channels {
+  margin: 12px 0;
+}
+
+.last-admin-list {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.last-admin-row {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+}
+
+.last-admin-row + .last-admin-row {
+  border-top: 1px solid var(--border);
+}
+
+.last-admin-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.last-admin-row p {
+  margin: 0;
+}
+
 .danger-row-start {
   flex: none;
   color: var(--danger);

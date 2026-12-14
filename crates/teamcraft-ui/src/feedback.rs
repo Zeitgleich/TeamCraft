@@ -107,6 +107,11 @@ pub fn failure_message(i18n: I18n, failure: &ActionFailure) -> String {
       let device = failure.detail.lines().next().unwrap_or_default();
       i18n.t_with(failure_message_key(failure), &[("device", device)])
     },
+    // Names the channels whose new admin isn't confirmed (#2784): the detail's first line.
+    FailureKind::HandoverNotConfirmed => {
+      let channels = failure.detail.lines().next().unwrap_or_default();
+      i18n.t_with(failure_message_key(failure), &[("channels", channels)])
+    },
     // Names the person who has to update (e2ee.md §4.6.5): the detail's first line.
     FailureKind::MustUpdate => {
       let name = failure.detail.lines().next().unwrap_or_default();
@@ -140,6 +145,7 @@ pub fn failure_message_key(failure: &ActionFailure) -> &'static str {
     FailureKind::UntrustedCertificate => "error-untrusted-certificate",
     FailureKind::Other => "error-generic",
     FailureKind::RoleChangeNotConfirmed => "error-role-change-not-confirmed",
+    FailureKind::HandoverNotConfirmed => "error-handover-not-confirmed",
     FailureKind::BugReport(blocker) => match blocker {
       BugReportBlocker::NoRecipients => "report-error-no-recipients",
       BugReportBlocker::QueueFull => "report-error-queue-full",

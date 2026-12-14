@@ -515,6 +515,13 @@ pub trait ServerApi {
   /// Deletes the account after the signed removals (`DELETE /admin/users/{id}`, admin.md §3.2.1):
   /// devices, key material, memberships and direct messages go, a tombstone stays; idempotent.
   fn admin_delete_user(&self, user: UserId) -> impl Future<Output = Result<(), ApiError>>;
+  /// Makes an existing member channel admin on the server (`POST /admin/conversations/{id}/owner`,
+  /// workspace admins, admin.md §2.5); members count it once a signed role entry says so.
+  fn admin_assign_channel_owner(
+    &self,
+    conversation: ConversationId,
+    user: UserId,
+  ) -> impl Future<Output = Result<(), ApiError>>;
   /// Joins an open space (`POST /spaces/{id}/join`).
   fn join_space(&self, space: SpaceId) -> impl Future<Output = Result<SpaceResponse, ApiError>>;
   /// Adds a person to a space as member or guest (`POST /spaces/{id}/members`). On someone who is

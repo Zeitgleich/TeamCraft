@@ -484,6 +484,7 @@ device signs only that list, and a deletion confirmed without it stays unsigned 
 | Leave or removal, public or imported channel      | Anybody                                                                                                         | Stays without members, findable, for an admin to restore: anyone could join and leave to delete it, and imports can't come back      |
 | Admin removal or guest expiry of the last member  | As for any removal                                                                                              | Nothing is deleted                                                                                                                   |
 | Leave, active channel, last admin, others present | Refused (409 `last_channel_admin`)                                                                              | The refusal says the way out: make someone else channel admin, or delete the channel                                                 |
+| Deleting the account of the last admin            | The workspace admin deleting it (§3.2.1)                                                                        | They choose first, per channel: a member becomes channel admin, or the channel is deleted                                            |
 
 Archiving keeps the channel and all of its history. For its members it leaves the lists on every
 platform and from the unread badges, the composer gives way to a read-only note, and Browse's "show
@@ -657,6 +658,37 @@ Deactivation and removal are two steps (issue #631); deletion is the final one (
     `last_owner`) or admin (409 `last_admin`) is refused.
   - Idempotent: a retry after a lost answer finishes what is left and answers 204; the console's
     second try after a failed channel does the same.
+  - **The only channel admin** (issue #2784). The removal of the only channel admin of a channel
+    with other people in it is refused (409 `last_channel_admin`, §3.1.1), and the admin deleting
+    the account usually isn't in it. So the dialog lists those channels first
+    (`GET /admin/users/{id}/last-admin-channels`, `manage_users`; read on the same facts the removal
+    is decided on, archived channels included), each with how many others are in it, and the admin
+    chooses for each, nothing preselected: **a member becomes channel admin** (the other active
+    members who aren't guests of the instance or the channel's space, by name), or **the channel is
+    deleted** for everybody (the only choice when just guests or deactivated accounts remain). The
+    dialog's delete button refuses until every channel has a choice, with the error at that
+    channel's field. The choices follow the admin's role, asked before anything starts: handing over
+    takes `manage_workspace`, deleting `delete_channel`; a channel the role allows neither for says
+    so and blocks the deletion. On confirm the admin's client carries out the choices before any
+    removal: first every new admin, so a channel has its new admin before the old one leaves and a
+    failure halfway leaves no channel without one; then the channel deletions, which can't be
+    undone, so a refused or lost handover deletes nothing. A new admin is assigned as for an
+    orphaned channel (`POST /admin/conversations/{id}/owner`, `manage_workspace`, audit
+    `channel_owner_assigned`, §2.5; the server refuses guests of the instance or the channel's
+    space) and signed where this device can vouch for the snapshot (e2ee.md §4.6.1). Where it
+    can't, the role is the server's word, as for every console assignment, and the admin is told
+    after the deletion which channels' new admin isn't confirmed yet, for a workspace admin in them
+    to sign. A deleted channel goes as in §3.1.1, signed where it may. Then the removals and the
+    deletion follow as before. Every step is idempotent: a member already admin changes nothing, a
+    channel already gone counts as deleted, and the list is read again after a failure, without
+    the channels already handled. The list, the channel names and the candidates are the server's
+    word, like every member list of the console; what makes a new admin count for members is the
+    role this device signs for the member the admin picked, and the server still refuses a pick
+    that isn't an eligible member. `DELETE /admin/users/{id}` itself refuses (409
+    `last_channel_admin`) while the account is still the only admin of such a channel, so a client
+    that skipped the choices can't leave one without an admin. A channel the
+    person is alone in isn't listed: the removal leaves it without members, findable for an admin
+    (§3.1.1). Direct messages are always handled as below, whatever the choices.
   - **Direct messages.** A 1:1 DM with the deleted user is deleted entirely: the conversation, its
     messages and ciphertext, attachments (also in storage) and MLS group state. A group DM stays
     like a channel unless only one other person would remain; then it is deleted like a 1:1 DM. In
@@ -1563,7 +1595,7 @@ What the server offers for the features above (all under `/api/v1`; instance adm
 | Instance settings (§6.3)                 | `GET/PUT /admin/settings`, `DELETE /admin/settings/{section}`                      |
 | Deactivate, reactivate, remove (§3.2.1)  | `POST /admin/users/{id}/deactivate`, `.../reactivate`, `.../remove-from-chats`      |
 | Admin join requests (§2.4.1)             | `GET /admin-join-requests`; `POST /conversations/{id}/admin-join-requests`, `POST .../{user}/approve`, `DELETE .../{user}` (owners decide, the admin withdraws) |
-| Delete an account (§3.2.1)               | `DELETE /admin/users/{id}`                                                         |
+| Delete an account (§3.2.1)               | `DELETE /admin/users/{id}`; before it `GET /admin/users/{id}/last-admin-channels`  |
 | SCIM clients (provisioning.md §7)        | `GET/POST /admin/scim/clients`, `POST /admin/scim/clients/{id}/token`, `DELETE /admin/scim/clients/{id}`; the endpoint itself is `/scim/v2` with the client's token |
 
 Session length, idle timeout, required second factor, display name format and the privacy of names and
