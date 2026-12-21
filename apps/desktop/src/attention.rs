@@ -2,11 +2,14 @@
 //! "Attention"): time since the last input anywhere and whether the screen is locked. The webview
 //! combines it with focus, visibility and in-app input.
 //!
-//! | Platform | Idle time                                          | Screen lock                              |
-//! |----------|----------------------------------------------------|------------------------------------------|
-//! | Linux    | GNOME idle monitor, else freedesktop screen saver  | logind `LockedHint`, screen saver active |
-//! | macOS    | Core Graphics event source                         | not read; locking takes the focus away   |
-//! | Windows  | `GetLastInputInfo` (`user-idle-time`)              | not read; locking takes the focus away   |
+//! | Platform | Idle time                                                                            | Screen lock                              |
+//! |----------|--------------------------------------------------------------------------------------|------------------------------------------|
+//! | Linux    | GNOME idle monitor, else Wayland `ext-idle-notify-v1`, else freedesktop screen saver | logind `LockedHint`, screen saver active |
+//! | macOS    | Core Graphics event source                                                           | not read; locking takes the focus away   |
+//! | Windows  | `GetLastInputInfo` (`user-idle-time`)                                                | not read; locking takes the focus away   |
+//!
+//! KWin refuses the screen saver's idle time on Wayland; there the compositor's idle notifications
+//! tell it (`wayland_idle`, #2796).
 
 use serde::Serialize;
 use tauri::State;

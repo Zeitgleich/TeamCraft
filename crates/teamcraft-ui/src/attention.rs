@@ -17,6 +17,10 @@ use crate::model::TimestampMs;
 pub const DEFAULT_ATTENTION_INPUT_SECS: u32 = 120;
 
 const MS_PER_SECOND: i64 = 1000;
+/// How much longer "Away after" lasts while the desktop can't tell the OS idle time and the window
+/// is not in front (#2796): input elsewhere is invisible then, so a missing input in the app says
+/// little. The screen lock still makes the user away at once.
+pub const AWAY_WITHOUT_OS_IDLE_FACTOR: u32 = 4;
 
 /// What the session knows about the user right now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +32,17 @@ pub struct AttentionSignals {
   /// Time since the last input anywhere on the computer; `None` where the platform does not tell.
   pub maybe_os_idle: Option<Duration>,
   pub is_screen_locked: bool,
+}
+
+/// What the session knows about input outside the app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OsIdle {
+  /// A browser: there is no OS layer to ask.
+  NotAsked,
+  /// The desktop shell reports the time since the last input anywhere on the computer.
+  Reported,
+  /// The desktop shell answers, but no source of the OS tells the idle time.
+  Missing,
 }
 
 /// Decides when the session reports its attention.
@@ -74,6 +89,19 @@ pub fn last_activity_at(
   let os_input_at =
     maybe_os_idle.map(|idle| now.saturating_sub(i64::try_from(idle.as_millis()).unwrap_or(i64::MAX)));
   Some(os_input_at.map_or(last_input_at, |at| at.max(last_input_at)))
+}
+
+/// How long without input until presence turns away, from the user's "Away after" setting.
+///
+/// Where the desktop can't learn the OS idle time and the window is not in front, the user may be
+/// working in another window the app can't see, so losing the focus alone must not make them away
+/// (#2796): the timeout grows by [`AWAY_WITHOUT_OS_IDLE_FACTOR`]. In front, input goes to the app,
+/// and in a browser the behaviour stays as it was.
+pub fn away_after(setting: Duration, os_idle: OsIdle, is_in_front: bool) -> Duration {
+  match os_idle {
+    OsIdle::Missing if !is_in_front => setting.saturating_mul(AWAY_WITHOUT_OS_IDLE_FACTOR),
+    OsIdle::NotAsked | OsIdle::Reported | OsIdle::Missing => setting,
+  }
 }
 
 impl LockReading {
@@ -332,6 +360,33 @@ mod tests {
       lock.on_app_input();
       lock.observe(true);
       assert!(lock.is_locked());
+    }
+  }
+
+  mod away {
+    use super::*;
+
+    const SETTING: Duration = Duration::from_secs(15 * 60);
+
+    #[test]
+    fn without_os_idle_and_out_of_front_the_timeout_grows() {
+      assert_eq!(
+        away_after(SETTING, OsIdle::Missing, false),
+        SETTING * AWAY_WITHOUT_OS_IDLE_FACTOR
+      );
+    }
+
+    #[test]
+    fn in_front_input_reaches_the_app_so_the_setting_holds() {
+      assert_eq!(away_after(SETTING, OsIdle::Missing, true), SETTING);
+    }
+
+    #[test]
+    fn a_reported_os_idle_or_a_browser_keeps_the_setting() {
+      for is_in_front in [false, true] {
+        assert_eq!(away_after(SETTING, OsIdle::Reported, is_in_front), SETTING);
+        assert_eq!(away_after(SETTING, OsIdle::NotAsked, is_in_front), SETTING);
+      }
     }
   }
 

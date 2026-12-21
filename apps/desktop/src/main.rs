@@ -45,6 +45,8 @@ mod tray;
 mod updates;
 mod video_playback;
 mod voice;
+#[cfg(target_os = "linux")]
+mod wayland_idle;
 mod webview_downloads;
 #[cfg(target_os = "linux")]
 mod webview_materials;
