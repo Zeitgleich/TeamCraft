@@ -532,12 +532,21 @@ lost frame) and when the user turns the setting off, and repeat their last repor
 The server renews an attentive report on every gateway heartbeat, keeps it in memory only and never
 logs it.
 
-| Platform | OS idle                              | Screen lock                                    |
-|----------|--------------------------------------|------------------------------------------------|
-| Linux    | GNOME idle monitor, else ScreenSaver | logind `LockedHint`, ScreenSaver `GetActive`   |
-| macOS    | Core Graphics event source           | not read; locking takes focus from the window  |
-| Windows  | `GetLastInputInfo`                   | not read; locking takes focus from the window  |
-| Web      | none (in-app input only)             | none                                           |
+| Platform | OS idle                                                                  | Screen lock                                    |
+|----------|--------------------------------------------------------------------------|------------------------------------------------|
+| Linux    | GNOME idle monitor, else Wayland `ext-idle-notify-v1`, else ScreenSaver  | logind `LockedHint`, ScreenSaver `GetActive`   |
+| macOS    | Core Graphics event source                                               | not read; locking takes focus from the window  |
+| Windows  | `GetLastInputInfo`                                                       | not read; locking takes focus from the window  |
+| Web      | none (in-app input only)                                                 | none                                           |
+
+KWin (KDE Plasma) refuses the screen saver's `GetSessionIdleTime` on Wayland, so there the desktop
+app asks the compositor for idle notifications (`ext-idle-notify-v1`, the input-only notification of
+version 2 where offered, so a playing video doesn't count as input; #2796). The protocol says only
+"idle for 10 s" and "input again"; the idle time follows from those, below 10 s it counts as zero. A
+thread of its own holds the connection and connects again, with backoff, when the compositor goes
+away. Where no source tells the OS idle time, presence doesn't turn away while the window is not in
+front until four times "Away after" passed without input in the app (`AWAY_WITHOUT_OS_IDLE_FACTOR`):
+the user may be working in another window. The screen lock still makes them away at once.
 
 **At the desktop (issue #756).** Attention alone missed users who sat at the computer: with the app's
 window behind another one, or a webview that reported focus wrongly (#720), the phone was pushed at

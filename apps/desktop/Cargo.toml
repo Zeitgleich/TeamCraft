@@ -100,6 +100,11 @@ ashpd = { version = "0.13.13", features = ["global_shortcuts", "background"] }
 # Idle time, screen lock and replaceable, withdrawable notifications over D-Bus (MIT; already in the
 # tree through ashpd, same version and runtime).
 zbus = { version = "5.13", default-features = false, features = ["tokio"] }
+# Idle time on Wayland compositors without GNOME's idle monitor (KDE Plasma, wlroots) through
+# `ext-idle-notify-v1` (#2796): safe bindings (MIT), already in the tree through the clipboard
+# (wl-clipboard-rs), same versions.
+wayland-client = "0.31.15"
+wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
 # The desktop's window button layout (gtk-decoration-layout) for the custom title bar (MIT; the
 # same version Tauri uses on Linux, so already in the tree).
 gtk = "0.19"

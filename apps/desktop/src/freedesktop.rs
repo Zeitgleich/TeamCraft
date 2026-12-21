@@ -4,12 +4,14 @@
 //! back quietly: desktops implement different subsets.
 
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use tokio::sync::OnceCell;
 use zbus::Connection;
 use zbus::zvariant::{OwnedValue, Structure, Value};
+
+use crate::wayland_idle::WaylandIdle;
 
 /// A D-Bus service that does not answer within this time counts as missing.
 const CALL_TIMEOUT: Duration = Duration::from_secs(1);
@@ -59,6 +61,8 @@ pub struct Buses {
   system: OnceCell<Option<Connection>>,
   /// What the notification server supports (`GetCapabilities`), asked once.
   capabilities: OnceCell<Vec<String>>,
+  /// The compositor's idle notifications, watched once GNOME's idle monitor turned out missing.
+  wayland_idle: WaylandIdle,
 }
 
 /// What the desktop says about the user right now.
@@ -131,18 +135,15 @@ impl Buses {
     }
   }
 
-  /// Idle time from GNOME's idle monitor or the freedesktop screen saver; locked when logind, the
+  /// Idle time from GNOME's idle monitor, else the Wayland compositor's idle notifications
+  /// (KDE Plasma, wlroots), else the freedesktop screen saver (X11); locked when logind, the
   /// freedesktop or the GNOME screen saver says so.
   pub async fn desktop_state(&self) -> DesktopState {
     let maybe_session = self.session().await;
     let maybe_system = self.system().await;
-    let mut maybe_idle = None;
+    let maybe_idle = self.idle(maybe_session).await;
     let mut is_locked = false;
     if let Some(session) = maybe_session {
-      maybe_idle = match mutter_idle(session).await {
-        Some(idle) => Some(idle),
-        None => screensaver_idle(session).await,
-      };
       is_locked |= screensaver_active(
         session,
         "org.freedesktop.ScreenSaver",
@@ -158,6 +159,19 @@ impl Buses {
       maybe_idle,
       is_locked,
     }
+  }
+
+  /// The first source that answers, in the order of [`Self::desktop_state`].
+  async fn idle(&self, maybe_session: Option<&Connection>) -> Option<Duration> {
+    if let Some(session) = maybe_session
+      && let Some(idle) = mutter_idle(session).await
+    {
+      return Some(idle);
+    }
+    if let Some(idle) = self.wayland_idle.idle(Instant::now()) {
+      return Some(idle);
+    }
+    screensaver_idle(maybe_session?).await
   }
 
   /// Shows a notification; returns its ID, `None` when no notification server answered.
@@ -629,7 +643,7 @@ async fn mutter_idle(session: &Connection) -> Option<Duration> {
   .map(Duration::from_millis)
 }
 
-/// KDE and others: seconds the session has been idle.
+/// X11 desktops and others: seconds the session has been idle. KWin refuses it on Wayland.
 async fn screensaver_idle(session: &Connection) -> Option<Duration> {
   call::<u32, _>(
     session,

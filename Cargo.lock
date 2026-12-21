@@ -11293,6 +11293,8 @@ dependencies = [
  "tray-icon",
  "url",
  "user-idle-time",
+ "wayland-client",
+ "wayland-protocols",
  "webkit2gtk",
  "windows",
  "windows-registry 0.100.0",

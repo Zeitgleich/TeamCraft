@@ -11,7 +11,9 @@ use wasm_bindgen::closure::Closure;
 
 use crate::app_links::{AppLinks, OpenInAppButton};
 use crate::areas::{self, Place, lazy_area};
-use crate::attention::{AttentionReporter, AttentionSignals, LockReading, is_attentive, last_activity_at};
+use crate::attention::{
+  AttentionReporter, AttentionSignals, LockReading, OsIdle, away_after, is_attentive, last_activity_at,
+};
 use crate::auth::tauri;
 use crate::backend::Backend;
 use crate::calls::CallPhase;
@@ -1792,7 +1794,6 @@ const ACTIVITY_CHECK_MS: u64 = 5_000;
 const REMINDER_CHECK_MS: u64 = 15_000;
 /// Rounding noise in the OS idle time that is not new input.
 const OS_ACTIVITY_TOLERANCE_MS: TimestampMs = 1_000;
-const MS_PER_MINUTE: f64 = 60_000.0;
 /// Input repeats "active" at most this often: half the shortest away timeout the workspace policy
 /// allows (a minute), so a user who only scrolls or reads with the mouse never times out, and the
 /// next input after an automatic away ends it at once.
@@ -1808,6 +1809,8 @@ struct ActivityWatch {
   last_active_report_at: Cell<TimestampMs>,
   is_idle: Cell<bool>,
   maybe_os: Cell<Option<tauri::OsAttention>>,
+  /// The fallback without OS idle time was logged once (#2796).
+  has_logged_missing_os_idle: Cell<bool>,
   lock: Cell<LockReading>,
   reporter: RefCell<AttentionReporter>,
 }
@@ -1838,6 +1841,7 @@ fn watch_activity(state: AppState) {
     last_active_report_at: Cell::new(now_ms()),
     is_idle: Cell::new(false),
     maybe_os: Cell::new(None),
+    has_logged_missing_os_idle: Cell::new(false),
     lock: Cell::new(LockReading::default()),
     reporter: RefCell::new(AttentionReporter::default()),
   });
@@ -1963,9 +1967,19 @@ impl ActivityWatch {
     else {
       return;
     };
+    let os_idle = match self.maybe_os.get() {
+      None => OsIdle::NotAsked,
+      Some(os) if os.maybe_idle_ms.is_some() => OsIdle::Reported,
+      Some(_) => OsIdle::Missing,
+    };
+    if os_idle == OsIdle::Missing && !self.has_logged_missing_os_idle.replace(true) {
+      tracing::debug!("no OS idle time: away waits longer while the window is not in front");
+    }
+    let setting = Duration::from_secs(u64::from(minutes) * 60);
+    let away_ms = away_after(setting, os_idle, is_in_front()).as_secs_f64() * 1000.0;
     let last_activity_at = self.last_input_at.get().max(self.last_os_activity_at.get());
     let idle_for = (now_ms() - last_activity_at) as f64;
-    if idle_for >= f64::from(minutes) * MS_PER_MINUTE && !self.is_idle.replace(true) {
+    if idle_for >= away_ms && !self.is_idle.replace(true) {
       self.state.read(|backend| backend.set_activity(true));
     }
   }
