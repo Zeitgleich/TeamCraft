@@ -306,6 +306,23 @@ mod tests {
     assert_eq!(tracker.idle_at(start + Duration::from_secs(30)), None);
   }
 
+  /// By hand in a Wayland session, printing the idle time each second for `TC_LIVE_SECS` (30):
+  /// `cargo test -p teamcraft-desktop --bin teamcraft-desktop live_compositor -- --ignored --nocapture`
+  #[test]
+  #[ignore = "needs a Wayland session whose compositor offers ext-idle-notify-v1"]
+  fn live_compositor_reports_the_idle_time() {
+    let idle = WaylandIdle::default();
+    let seconds: u32 = std::env::var("TC_LIVE_SECS")
+      .ok()
+      .and_then(|value| value.parse().ok())
+      .unwrap_or(30);
+    for second in 0..seconds {
+      println!("{second:>4} s: idle {:?}", idle.idle(Instant::now()));
+      std::thread::sleep(Duration::from_secs(1));
+    }
+    assert!(idle.idle(Instant::now()).is_some());
+  }
+
   #[test]
   fn a_clock_before_the_last_input_reads_as_no_idle() {
     let start = Instant::now();
