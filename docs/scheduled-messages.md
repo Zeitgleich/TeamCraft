@@ -236,8 +236,6 @@ is an ordinary send.
 
 ## Not built yet (issue #203)
 
-- **Reminders.** "Remind me" on a message, synced `/remind`, native alarms on mobile, snooze and dismiss on
-  all devices. Today `/remind` still lives in one browser's local storage.
 - **Files.** The composer says they can't be scheduled yet.
 - **Link previews:** a scheduled message goes without one.
 - Recurring messages (PLAN.md).
