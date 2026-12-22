@@ -92,6 +92,7 @@ pub fn start(state: AppState, i18n: I18n) {
     watch_meetings(state, i18n, hub);
   }
   crate::calendar_reminders::start(state, i18n);
+  crate::reminders::start(state, i18n);
   listen_for_actions(state, i18n);
 }
 
@@ -1108,7 +1109,7 @@ pub fn handle_action(state: AppState, i18n: I18n, event: NotificationActionEvent
     TagTarget::JoinRequest { conversation, user } => {
       on_join_request_action(state, &conversation, &user, event.action);
     },
-    TagTarget::Reminder => {},
+    TagTarget::Reminder(id) => crate::reminders::handle_action(state, i18n, &id, event.action),
     TagTarget::Notes {
       conversation,
       maybe_page,
@@ -1286,7 +1287,7 @@ pub(crate) fn is_notifying_tab() -> bool {
 }
 
 /// The window is focused and visible.
-fn is_window_in_front() -> bool {
+pub(crate) fn is_window_in_front() -> bool {
   web_sys::window()
     .and_then(|window| window.document())
     .is_some_and(|document| {

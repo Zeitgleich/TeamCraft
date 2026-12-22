@@ -4,24 +4,23 @@ use leptos::prelude::*;
 use teamcraft_client_api::actions::ChannelChanges;
 use teamcraft_client_api::custom_status::is_allowed;
 use teamcraft_client_api::meeting_schedule::{MeetingTimes, ScheduleNote};
+use teamcraft_client_api::reminders::{ReminderCommand, text_refusal, time_refusal};
 use teamcraft_proto::{HistoryPolicy, IdempotencyKey, Permission, Role};
 
 use crate::channel_access::{can_create_poll_in, may_now};
-use crate::clock::{end_of_local_day, now_ms};
-use crate::feedback::PendingAction;
+use crate::clock::{end_of_local_day, format_date_time, now_ms};
+use crate::feedback::{PendingAction, reminder_refusal_key};
 use crate::i18n::I18n;
 use crate::meetings::MeetingsHub;
 use crate::model::{ConversationId, CustomStatus, StatusExpiry, User};
 use crate::prefs::{ConversationNotify, MuteFor};
-use crate::reminders::{Reminder, due_time, from_json, to_json};
-use crate::settings::{load_string, store_string};
+use crate::reminders::due_time;
 use crate::slash::{CommandContext, ReminderTime, SlashCommand, SlashError, StatusChange, Unavailable};
 use crate::state::{AppState, Overlay};
 use teamcraft_client_api::entry_rules::{LeaveChoice, channel_leave};
 
 // Markdown source: the backslash and both underscores are escaped so they show as typed.
 const SHRUG: &str = "¯\\\\\\_(ツ)\\_/¯";
-const REMINDERS_KEY: &str = "teamcraft.reminders";
 const MS_PER_DAY: i64 = 86_400_000;
 
 /// What the composer shows after a command.
@@ -86,6 +85,8 @@ pub enum Outcome {
   Notice(Notice),
   /// Send this text as a message.
   Send(String),
+  /// Not done, and why; the text stays in the composer.
+  Refused(String),
   Done,
 }
 
@@ -244,7 +245,7 @@ pub fn run(state: AppState, i18n: I18n, conversation: ConversationId, command: S
       Outcome::Done
     },
     SlashCommand::Help => Outcome::Notice(Notice::Help),
-    SlashCommand::Remind { when, text: body } => remind(i18n, when, body),
+    SlashCommand::Remind { when, text: body } => remind(state, i18n, when, body),
     SlashCommand::Meet => start_meeting(state, i18n),
     SlashCommand::Poll => {
       state.overlay.set(Overlay::NewPoll(conversation));
@@ -325,15 +326,31 @@ pub fn find_person(state: AppState, name: &str) -> Option<User> {
   })
 }
 
-fn remind(i18n: I18n, when: ReminderTime, body: String) -> Outcome {
+fn remind(state: AppState, i18n: I18n, when: ReminderTime, text: String) -> Outcome {
   let now = now_ms();
   let start_of_today = end_of_local_day(now) - MS_PER_DAY;
-  let due_at = due_time(when, now, start_of_today);
-  let mut list = from_json(&load_string(REMINDERS_KEY).unwrap_or_default());
-  list.push(Reminder { due_at, text: body });
-  store_string(REMINDERS_KEY, &to_json(&list));
-  let at = crate::clock::format_time(due_at, i18n.locale().tag());
-  Outcome::Notice(Notice::Text(i18n.t_with("slash-reminder-set", &[("time", &at)])))
+  let local_due_at = due_time(when, now, start_of_today);
+  let offset_ms = state.server_offset_ms.get_value();
+  // "In 10 minutes" counts from the server's clock, "at 14:30" is what the clock here shows.
+  let due_at = match when {
+    ReminderTime::In { .. } => local_due_at.saturating_add(offset_ms),
+    ReminderTime::At { .. } => local_due_at,
+  };
+  // Refused before the composer is cleared: the text stays to be fixed.
+  if let Some(refusal) = text_refusal(&text).or_else(|| time_refusal(due_at, now.saturating_add(offset_ms))) {
+    return Outcome::Refused(i18n.t(reminder_refusal_key(refusal)));
+  }
+  let time = format_date_time(due_at, i18n.locale().tag());
+  // The toast says it once the core took it; a refusal is reported like any failure.
+  PendingAction::new().run_and_then(
+    || state.write(|backend| backend.reminder_command(ReminderCommand::RemindOfNote { text, due_at })),
+    move || {
+      if state.is_alive() {
+        state.show_brief_toast(i18n.t_with("reminder-set", &[("time", &time)]));
+      }
+    },
+  );
+  Outcome::Done
 }
 
 fn start_meeting(state: AppState, i18n: I18n) -> Outcome {
@@ -366,19 +383,6 @@ fn start_meeting(state: AppState, i18n: I18n) -> Outcome {
     }
   });
   Outcome::Notice(Notice::Text(i18n.t("slash-meet-starting")))
-}
-
-/// Reminders that came due: removes them from storage and returns them.
-pub fn due_reminders(now: i64) -> Vec<Reminder> {
-  let all = from_json(&load_string(REMINDERS_KEY).unwrap_or_default());
-  if all.is_empty() {
-    return Vec::new();
-  }
-  let (due, waiting) = crate::reminders::take_due(all, now);
-  if !due.is_empty() {
-    store_string(REMINDERS_KEY, &to_json(&waiting));
-  }
-  due
 }
 
 /// "Left #name" for the undo toast.

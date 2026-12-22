@@ -1102,6 +1102,18 @@ impl<C: ChatBackend + 'static> ChatBackend for Hybrid<C> {
     self.chat.calendar_command(command);
   }
 
+  fn reminder_overview(&self) -> teamcraft_client_api::reminders::ReminderOverview {
+    self.chat.reminder_overview()
+  }
+
+  fn reminders_mark(&self) -> u64 {
+    self.chat.reminders_mark()
+  }
+
+  fn reminder_command(&self, command: teamcraft_client_api::reminders::ReminderCommand) {
+    self.chat.reminder_command(command);
+  }
+
   fn scheduled_overview(&self) -> ScheduledOverview {
     self.chat.scheduled_overview()
   }

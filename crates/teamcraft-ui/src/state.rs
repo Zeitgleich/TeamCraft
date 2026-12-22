@@ -82,6 +82,8 @@ pub enum ToastAction {
   },
   /// Opens the crash reports switch from the first-start notice (docs/crash-reports.md).
   OpenCrashReportSettings,
+  /// Opens the list of reminders from one that came due.
+  OpenReminders,
   /// Joins the call again whose join waited for this device's encryption in vain (#1990).
   RetryJoin(CallRequest),
   /// Copies the technical detail of a failure nobody could word, for the admin.
@@ -98,6 +100,7 @@ impl ToastAction {
       Self::UndoAudioReturn => "call-audio-undo",
       Self::RemoveFromMeeting { .. } => "meetings-remove-joined",
       Self::OpenCrashReportSettings => "crash-reports-notice-settings",
+      Self::OpenReminders => "reminder-show",
       Self::RetryJoin(_) => "call-retry-join",
       Self::CopyDetails => "error-copy-details",
     }
@@ -258,6 +261,14 @@ pub enum SidePanel {
   Pins,
 }
 
+/// The lists of the Saved view.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SavedTab {
+  #[default]
+  Messages,
+  Reminders,
+}
+
 /// Modal and popover visibility.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Overlay {
@@ -320,6 +331,8 @@ pub enum Overlay {
   FilePreview(ConversationId, MediaKey),
   /// The versions of an edited message.
   EditHistory(ConversationId, MessageId),
+  /// When to be reminded of a message (docs/reminders.md).
+  RemindMe(ConversationId, MessageId),
   /// Edit the bookmarks bar of a conversation.
   Bookmarks(ConversationId),
   /// Make a poll in a conversation (issue #205).
@@ -411,6 +424,13 @@ pub struct AppState {
   /// "Schedule a meeting" from elsewhere (the Meetings page): the calendar opens its editor for a
   /// new meeting, the one way meetings are made (docs/calendar.md §6.1).
   pub calendar_new_meeting: RwSignal<bool>,
+  /// Which list the Saved view shows.
+  pub saved_tab: RwSignal<SavedTab>,
+  /// How many of the user's reminders are due now; the reminders' planner keeps it.
+  pub due_reminders: RwSignal<u32>,
+  /// How far the server's clock is ahead of this device's, as the core last said with the reminders
+  /// (docs/reminders.md, "Clocks").
+  pub server_offset_ms: StoredValue<i64>,
   /// Whose files the Files view lists: everything, or one space's (#1510).
   pub files_scope: RwSignal<FileScope>,
   /// The video playing inside its message row; one at a time (#483).
@@ -594,6 +614,9 @@ impl AppState {
       files_kind: RwSignal::new(FileKind::All),
       calendar_focus: RwSignal::new(None),
       calendar_new_meeting: RwSignal::new(false),
+      saved_tab: RwSignal::new(SavedTab::default()),
+      due_reminders: RwSignal::new(0),
+      server_offset_ms: StoredValue::new(0),
       files_scope: RwSignal::new(FileScope::Everything),
       active_inline_video: RwSignal::new(None),
       audio: AudioPlayer::new(),
@@ -1567,6 +1590,7 @@ impl AppState {
       ToastAction::ChooseCamera => self.call.is_camera_menu_open.set(true),
       ToastAction::OpenScreenSettings => crate::external_links::open_screen_recording_settings(),
       ToastAction::OpenCrashReportSettings => self.open_settings_at(SettingsTab::Security),
+      ToastAction::OpenReminders => self.open_reminders(),
       ToastAction::RetryJoin(request) => self.call.join(request),
       ToastAction::CopyDetails => {
         if let Some(detail) = maybe_detail {
@@ -2040,6 +2064,12 @@ impl AppState {
     self.view.set(MainView::Saved);
     self.panel.set(SidePanel::Closed);
     self.overlay.set(Overlay::None);
+  }
+
+  /// The Saved view on its list of reminders (docs/reminders.md).
+  pub fn open_reminders(&self) {
+    self.saved_tab.set(SavedTab::Reminders);
+    self.open_saved();
   }
 
   pub fn open_scheduled(&self) {

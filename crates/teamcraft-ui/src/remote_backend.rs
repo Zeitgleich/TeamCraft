@@ -554,6 +554,15 @@ pub async fn account_settings() -> Result<teamcraft_proto::synced_settings::Sync
   }
 }
 
+/// The user's open reminders, fresh from the core: their planner reads them once per change of
+/// `ChatBackend::reminders_mark`.
+pub async fn reminders() -> Result<teamcraft_client_api::reminders::ReminderOverview, String> {
+  match core_query(ChatQuery::Reminders).await? {
+    ChatAnswer::Reminders { reminders } => Ok(reminders),
+    _ => Err("unexpected answer to the reminders query".to_owned()),
+  }
+}
+
 /// The new devices of this account that ask to be linked (e2ee.md §5).
 pub async fn link_requests() -> Result<Vec<LinkRequestView>, String> {
   call("core_link_requests", &json!({})).await
@@ -3228,6 +3237,27 @@ impl ChatBackend for RemoteChat {
 
   fn calendar_command(&self, command: teamcraft_client_api::calendar::view::CalendarCommand) {
     self.act(ChatAction::Calendar { command });
+  }
+
+  fn reminder_overview(&self) -> teamcraft_client_api::reminders::ReminderOverview {
+    match self.ask(ChatQuery::Reminders) {
+      Some(ChatAnswer::Reminders { reminders }) => reminders,
+      _ => Default::default(),
+    }
+  }
+
+  fn reminders_mark(&self) -> u64 {
+    self
+      .mirror
+      .borrow()
+      .snapshot
+      .maybe_live
+      .as_ref()
+      .map_or(0, |live| live.marks.reminders)
+  }
+
+  fn reminder_command(&self, command: teamcraft_client_api::reminders::ReminderCommand) {
+    self.act(ChatAction::Reminder { command });
   }
 
   fn scheduled_overview(&self) -> ScheduledOverview {

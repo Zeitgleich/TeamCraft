@@ -80,6 +80,7 @@ use crate::components::picture_editor::PictureEditor;
 use crate::components::poll_dialog::PollDialog;
 use crate::components::profile_views::UserProfileDialog;
 use crate::components::quick_switcher::QuickSwitcher;
+use crate::components::reminders_view::RemindMeDialog;
 use crate::components::report_problem::ReportProblemDialog;
 use crate::components::scheduled_view::ScheduledView;
 use crate::components::search_view::SearchView;
@@ -296,6 +297,8 @@ areas! {
   both selection_bar(conversation: ConversationId) => dialogs: view! { <SelectionBar conversation=conversation /> };
   member forward_selection(from: ConversationId) => dialogs: view! { <ForwardSelectionDialog from=from /> };
   member edit_history(conversation: ConversationId, message: MessageId) => dialogs: view! { <EditHistoryDialog conversation=conversation message=message /> };
+  /// "Remind me" on a message (docs/reminders.md).
+  member remind_me(conversation: ConversationId, message: MessageId) => dialogs: view! { <RemindMeDialog conversation=conversation message=message /> };
   member bookmarks(conversation: ConversationId) => dialogs: view! { <BookmarksDialog conversation=conversation /> };
   /// Turning and cropping a picture before it is sent, once its edit button is pressed (#1699).
   both picture_editor(
@@ -443,6 +446,19 @@ split! { member calendar_reminders,
     turn: crate::calendar_reminders::Turn,
   ) -> Result<(), SplitLoaderError> {
     crate::calendar_reminders::run_turn(state, i18n, turn);
+    Ok(())
+  }
+}
+
+split! { member own_reminders,
+  /// A turn of the planner of the user's own reminders (`reminders.rs`, docs/reminders.md), loaded
+  /// like the calendar's: with the first turn after a member's start.
+  pub fn own_reminders(
+    state: AppState,
+    i18n: I18n,
+    turn: crate::reminders::Turn,
+  ) -> Result<(), SplitLoaderError> {
+    crate::reminders::run_turn(state, i18n, turn);
     Ok(())
   }
 }

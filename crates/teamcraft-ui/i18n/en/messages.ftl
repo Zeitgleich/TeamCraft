@@ -202,10 +202,41 @@ slash-muted = Conversation muted.
 slash-unmuted = Conversation unmuted.
 slash-channel-only = This command works only in channels.
 slash-not-allowed = You don't have the right to do that here.
-slash-reminder-set = Reminder set for { $time }.
 slash-meet-starting = Starting a meeting…
 slash-meet-unavailable = Meetings need a signed-in session.
+
+# Reminders (docs/reminders.md)
+action-remind = Remind me
+reminder-set = Reminder set for { $time }.
+reminder-set-button = Set reminder
+reminder-in-20-minutes = In 20 minutes
+reminder-in-1-hour = In 1 hour
+reminder-in-3-hours = In 3 hours
+reminder-tomorrow = Tomorrow morning
+reminder-monday = Monday morning
+reminder-custom = Date and time
+reminder-text = Text
+reminder-save = Save
+reminder-change = Change
+reminder-delete = Delete
+reminder-open = Open message
+reminder-show = Show
+reminder-snooze = Snooze 15 min
+reminder-dismiss = Done
+reminder-is-due = Due
+reminder-title = Reminder
+reminder-title-in = Reminder: { $conversation }
 reminder-due = Reminder: { $text }
+reminder-attachment = Attachment
+reminder-message-deleted = Message deleted
+reminder-message-no-access = No access to this conversation
+reminder-message-not-loaded = Message not on this device
+reminders-empty-title = No reminders
+reminders-empty = Use "Remind me" in a message's menu or /remind.
+reminders-due-count = { $count ->
+    [one] 1 reminder due
+   *[other] { $count } reminders due
+}
 
 # Bookmarks
 action-bookmark-file = Add file to bookmarks

@@ -332,7 +332,9 @@ fn ToolbarBar(host: ToolbarHost, active: ActiveMessage) -> impl IntoView {
   let permissions = Memo::new(move |_| access.message_permissions());
   let can_react = move || permissions.get().can_react;
   let context = move || {
-    ActionContext::new(is_mine, in_thread, extras.get().as_ref(), permissions.get()).for_poll(is_poll)
+    ActionContext::new(is_mine, in_thread, extras.get().as_ref(), permissions.get())
+      .for_poll(is_poll)
+      .for_message(id)
   };
   let is_saved = move || extras.get().is_some_and(|extras| extras.is_saved);
   let react_button = NodeRef::<html::Button>::new();
@@ -742,7 +744,7 @@ fn ActionSheet(host: ToolbarHost, active: ActiveMessage) -> impl IntoView {
       }}
       <div class="sheet-actions" role="menu" node_ref=actions on:keydown=move |ev| move_in_menu(&ev, actions)>
         {move || {
-          message_actions(ActionContext::new(is_mine, in_thread, extras.get().as_ref(), permissions.get()).for_poll(is_poll), ActionSurface::Sheet)
+          message_actions(ActionContext::new(is_mine, in_thread, extras.get().as_ref(), permissions.get()).for_poll(is_poll).for_message(id), ActionSurface::Sheet)
             .into_iter()
             .map(|action| view! { <ActionItem action=action on_run=Callback::new(run) /> })
             .collect_view()
