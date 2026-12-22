@@ -652,6 +652,7 @@ max_deactivations_per_run` (default 50) per run. §3.2.2 has the expiry that end
 | Delete an account: a tombstone stays on old messages, direct messages go, the sign-in is released                | v1   |
 | Remove a single device (lost phone)                                                                              | v1   |
 | Set up organization recovery, approve or deny a person's request with a second admin (see e2ee.md §6.3)          | v1   |
+| Reset a person's encryption: account and spaces stay, keys and devices are new (§3.2.7)                          | v1   |
 | Invite guests, set expiry and sponsor, see all guests and where they are; extend them, also in bulk (§3.2.2)     | v1   |
 | Local accounts: create, reset password/TOTP                                                                      | v1   |
 | OIDC group → space/channel mapping ([provisioning.md](provisioning.md) §5)                                       | v1   |
@@ -1000,6 +1001,46 @@ The apps hold senders to both (published in `GET /me` as `motion_limits`): with 
 the limit, the picture goes out alone and the sender sees that the motion was not sent. Each member can
 turn motion off for their own sends on their phone (Settings, "Send Live Photos with motion"). Motion parts
 count against the attachment quota and retention like any other file.
+
+#### 3.2.7 Resetting a person's encryption (issue #2803, design for review)
+
+For somebody who lost all devices and their recovery kit when organization recovery (e2ee.md §6.3) isn't there for
+them. The person keeps the account, name, sign-in, spaces and channels and starts with new keys. The protocol, and
+why the server can't fake it, is e2ee.md §6.7; this is what admins do and see.
+
+| Action                | Keeps                            | Loses                                                             | For                             |
+|-----------------------|----------------------------------|-------------------------------------------------------------------|---------------------------------|
+| Organization recovery | everything                       | nothing                                                           | whoever is set up for it        |
+| **Reset encryption**  | account, spaces, channels, roles | devices, keys, what was only readable with them                   | everything else is gone         |
+| Delete account        | a tombstone                      | the account, DMs, spaces, roles                                   | somebody who doesn't come back  |
+
+- **Where.** "Reset encryption" on the person's admin page, below the recovery. If an organization recovery is
+  possible for the person, the dialog says so first and offers it.
+- **Who may reset whom.** It takes `manage_users` and a device with signing keys, like every signed action.
+
+  | Target                     | Admin | Owner                       |
+  |----------------------------|-------|-----------------------------|
+  | Member, guest of a space   | yes   | yes                         |
+  | Admin                      | no    | yes                         |
+  | Owner                      | no    | yes, another owner          |
+  | Oneself                    | no    | no                          |
+  | Bot, meeting guest, deleted or deactivated account | no | no         |
+
+  The server checks it by its roles, every client by the signed roster (e2ee.md §6.7.2). Somebody whose role isn't
+  in force yet is told so where they click (§2.3.1). A workspace whose only owner lost everything stays locked
+  (§2.3.1, "All owners lost"): nobody else's signature could stand in for an owner's.
+- **The dialog** says what stays and what goes, names the channels where nobody else is left, upcoming meetings the
+  person organizes and private channels they can't be added back to automatically, and asks for the account's name to
+  be typed, like a deletion. The admin should know who asked: the dialog says to confirm by phone or in person.
+- **While it runs** the page shows the step and what is left. Interrupted, it shows "Reset not finished" with
+  "Continue" to everybody who may reset the person, and until the last step "Withdraw".
+- **Afterwards** the page shows "Waiting for the person to sign in", then the channels they are back in. Where the
+  identity provider can't vouch for the new key, it asks for the code the person reads out (e2ee.md §6.7.10, D1).
+- **Audit:** `encryption_reset_started`, `encryption_reset_finished`, `encryption_reset_withdrawn`,
+  `encryption_reset_key_confirmed`, each with the admin and the person, who sees them in their security log.
+- **Server API:** `POST /admin/users/{id}/encryption-reset`, `POST …/{reset_id}/finish`, `DELETE …/{reset_id}`,
+  `PUT …/{reset_id}/confirmation`, `GET /admin/encryption-resets` (unfinished ones, with their plans). The notice and
+  confirmation are part of `GET /users/{id}/enrollment`.
 
 ### 3.3 Moderation
 

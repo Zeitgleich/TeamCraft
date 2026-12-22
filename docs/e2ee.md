@@ -13,7 +13,7 @@ Status: design draft.
 | First login ever                  | Log in (OIDC), then "Create passkey" (Face ID / Windows Hello / fingerprint)    |
 | Second device (laptop + phone)    | Log in on the new device → tap **"Approve"** on the old one (or scan a QR code) |
 | Lost all devices                  | Log in → unlock with passkey                                                    |
-| Lost devices *and* passkey        | Ask IT                                                                          |
+| Lost devices *and* passkey        | Ask IT: they recover the account (§6.3) or reset its encryption (§6.7)          |
 | Joining a channel                 | Click "Join"                                                                    |
 | Notification on the phone         | Nothing                                                                         |
 | Colleague gets a new laptop       | Nothing                                                                         |
@@ -49,7 +49,7 @@ key only keeps the passwords out of database dumps and backups ([admin.md](admin
 - The server stores *public* identity and device keys. It cannot add a device on its own: a new device
   key is only trusted by other clients if it carries a valid signature from the user's identity key.
 - Other clients pin the identity key (trust on first use). Adding devices never triggers a warning.
-  An identity key change does, and that only happens on a full reset.
+  An identity key change does, and that only happens on a full reset (§6.7).
 - **The OIDC login proves account ownership to the server, nothing more.** A freshly logged-in device
   has no identity key, so it can't read anything until it is approved (§5) or recovers (§6).
 - The identity key signs a **device certificate**: user ID, device ID, identity public key, the device's
@@ -7081,9 +7081,221 @@ The remedy for a lost device is to **revoke** it from another device (§3, signe
 server ends its session at once, the signed list drops it, and it is removed from every group, so it
 gets no new content keys through a server that follows the list. What it already holds (the identity
 key, the old backup key, what it could read) stays with it. Replacing the identity key while keeping
-the account's history isn't designed yet (follow-up); today only a full reset gives the account a
-new identity key (§3.2). A server that kept old bags still has them under the old key; their
+the account's history isn't designed yet (follow-up); only a reset by an admin gives the account a
+new identity key (§6.7), and it gives up the history. A server that kept old bags still has them under the old key; their
 contents are what the old key's holder could read anyway.
+
+### 6.7 Resetting a person's encryption (issue #2803, design for review)
+
+**Status: design, nothing implemented.** One product decision is open (D1, at the end).
+
+Somebody who lost every device and their kit, and whose backup key was never wrapped for the organization
+(§6.3), has nothing left that opens their key bag. An admin's **reset** gives the same account a new identity
+key: the account, name, sign-in, spaces and channels stay; the old devices, sessions, identity key, key bag and
+wraps go. What only the old keys opened stays lost. Who may do it and what the console shows: admin.md §3.2.7.
+
+**What makes it hard.** A new identity key for an existing person is exactly what a hostile server would invent
+to take that person's place. So a reset is never the server's statement. Two separate things have to be shown,
+by two different parties:
+
+| Question                         | Shown by                                                                   | Not enough alone, because                        |
+|----------------------------------|----------------------------------------------------------------------------|--------------------------------------------------|
+| Is the old key really given up?  | The **reset notice**, signed by an owner or admin of the signed roster     | It can't name the new key, which doesn't exist yet |
+| Is the new key that person's?    | The identity provider's attestation (§3.1), or an admin's **confirmation** | An account at the provider alone resets nobody   |
+
+#### 6.7.1 What is signed
+
+Three documents, each a workspace log signature (`sign_log_entry`) of the admin's device under its own new log
+kind, so none can pass for another or for any existing entry. The "version" is the document's format.
+
+| Document             | Log kind                     | Names                                                                                                        | Read by              |
+|----------------------|------------------------------|--------------------------------------------------------------------------------------------------------------|----------------------|
+| Reset notice         | `IdentityReset` (12)         | user, the old identity key, a random 128-bit reset ID, the roster version the signer held, the signing time   | everybody who sees the person |
+| Restore plan         | `IdentityResetPlan` (13)     | the reset ID, the user, the channels the admin's device signed a removal from, each with its history choice   | owners and admins    |
+| Key confirmation     | `IdentityConfirmation` (14)  | the hash of the notice, the user, the old and the new identity key                                            | everybody who sees the person |
+
+The plan is apart from the notice because it lists private channels, which colleagues must not learn. The server
+knows the memberships anyway.
+
+#### 6.7.2 When a client takes the new key
+
+A device that pinned `K_old` and is served `K_new` replaces the pin **only if all of this holds**; otherwise it
+stays what it is today, a changed key the user decides on (§3):
+
+1. The notice verifies. Its signer is an owner or admin of this device's verified roster, fresh at this device's
+   time; if the person is on the roster themselves, or was when this device last saw them there, the signer is an
+   owner; the signer isn't the person; and the signing device is on the signer's signed device list (no list
+   refuses).
+2. The notice names this user and exactly the key pinned here. So a notice counts once: after the reset it names
+   a key nobody has pinned any more, and a later reset needs a new one.
+3. `K_new` isn't a key this device already saw retired for this person.
+4. `K_new` is the person's, by one of:
+   - a valid attestation of `K_new` by the pinned provider whose subject is the account **the signed roster notes**
+     for this person (§3.1.3, §3.1.4). Nobody has to do anything;
+   - otherwise a key confirmation for this notice, whose signer passes 1 (D1).
+
+A signer who has left the roster since counts no longer, so a former admin can't sign a back-dated notice. The
+cost: a device that was away until after the admin left falls back to the user's own decision.
+
+**What the device then does**, in one group of writes (§9.5): pins `K_new` (attested or confirmed), notes `K_old` as
+**retired** with the reset ID, drops the stored signed device list of the person (the new identity's list starts its
+sequence again and would be refused as a rollback, or not open at all). Pin and retired key travel in the account data (§6.4), and a retired key is never pinned again, whatever a
+key bag, the server or an old attestation says. That also closes the "old attestations" limit of §3.1 for whoever
+saw the notice. A device that never pinned the person takes `K_new` as any first pin (§3.1), but refuses a key that
+a verified notice names as given up.
+
+The manual way (`accept_identity_change`) does the same writes. Today it leaves the old device list in the store,
+after which the person's new list can't be read; that is fixed with this.
+
+**What a retired key still counts for.** Nothing that decides who is in a group or may do something: no leaf, no
+signed change, role, deletion or device list. It stays readable for what was signed before: an anchored channel the
+person founded names `K_old` as its founder's key (§4.6.5), and team calendar entries were signed by their old
+devices (§4.15). Without that, a reset of a channel's founder would make its anchor contradict every member's pin
+(`PinnedKeyDiffers`). A retired key therefore verifies a founding and a calendar object under the rules a removed
+member's do, and grants the person's new key nothing.
+
+#### 6.7.3 The order, and finishing one that was interrupted
+
+The admin's client drives it, and the server keeps the state, so **any admin who may reset the person can finish it
+from any device**. Every step is idempotent.
+
+| Step | Who                | What happens                                                                                                                                                                         | Server's state |
+|------|--------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|----------------|
+| 1    | Owner's client     | Only for somebody on the roster: signs a roster without them, keeping their account mark and raising its floor. An own kind of change, not an edit by hand, which would hold against their next token (§3.1.3) | –              |
+| 2    | Admin's client     | Reads the person's conversations, signs notice and plan, and starts the reset (`POST /admin/users/{id}/encryption-reset`). In one transaction the server stores both, revokes the devices, ends the sessions and drops push registrations and key packages | `removing`     |
+| 3    | Admin's client     | Signs the person's removal (§4.6) from every channel of the plan and from the `space_members` and `workspace_members` groups; members commit it, the keys rotate. **The server's memberships stay** | `removing`     |
+| 4    | Admin's client     | Finishes (`POST …/encryption-reset/{reset_id}/finish`). In one transaction the identity key, key bag with all wraps, signed device list and what only they opened (below) go                   | `waiting`      |
+| 5    | The person         | Signs in. The server has no identity for them, so this is a first enrollment (§3.2): a new identity key, a new recovery kit, attested as usual                                          | `enrolled`     |
+| 6    | An admin's app     | Only where step 5 can't be attested: the admin compares the code and signs the confirmation (D1)                                                                                         | `enrolled`     |
+| 7    | An admin's app     | Adds the person back to the plan's channels and signs their channel roles anew                                                                                                          | `done`         |
+
+- **Access goes first (2), keys last (4).** A lost device may be in somebody's hands, so it is locked out before
+  anything slow. The identity and key bag go only once every removal is on its way, because from then on the
+  person can enroll, and a removal of the user would take the new device out with the old ones.
+- **Cut between 2 and 4:** the person can't sign in to a set-up device and sees that a reset is under way. The
+  console marks the person "Reset not finished" with "Continue". Continuing reads the conversations again and runs 3
+  and 4; another admin's device signs its own notice and plan for the same old key, and the newest replaces the
+  stored one. Until 4 the reset can be **withdrawn**: the key bag is still there, so a kit found after all works
+  again, on a new device; the removals already committed are undone by step 7's additions.
+- **The person isn't asked before 4,** and `PUT /me/identity-key` is refused while the state is `removing`
+  (409 `encryption_reset_running`), so an early sign-in can't put a new device into the way of the removals.
+- **Cut in 7:** each addition is a pending addition (§4.3, "Nobody to add yet") of the device that makes it, and the
+  plan stays on the server until every channel is settled, so another admin's app picks up what is missing. Two
+  apps adding at once: the first commit wins, the other finds the person in the group. A lease like the leavers'
+  claim (provisioning.md §3) keeps them from racing normally.
+- **A lost answer** to 2 or 4: the client sends the same reset ID again and gets the same answer.
+- **`replace` goes.** `PUT /me/identity-key` with `replace: true` lets any session of the person swap their identity
+  without an admin. No app sends it. The server refuses it from now on, so a reset is the only way.
+
+#### 6.7.4 Groups
+
+- **Channels.** The removal is the usual signed removal, from in or outside the group. Unlike "Remove from all
+  chats" the server's membership stays, so a channel's only admin can be reset without handing it over, and names,
+  read positions and notification settings are kept. While the person is listed but not in the group nobody adds
+  them: members never act on the server's list (§4.6).
+- **Coming back (7).** An owner's or admin's app adds the person only to channels in a plan that verifies (signed by
+  somebody who may reset them, for the notice this device accepted), and only once it pinned `K_new` by §6.7.2.
+  So the server can't have an admin's app add somebody to a channel they weren't in. It signs an ordinary addition
+  (§4.3), which members judge as always. The history choice is the workspace's signed default; guests from the join
+  on.
+- **An owner or admin as the reset person.** Members refuse an addition of a roster admin to a private channel by an
+  admin outside it, except under `admin_self_join = visible` (§4.6, #816). There somebody in the channel adds them,
+  or they ask to join (admin.md §2.4). The console lists these channels.
+- **Public channels, `space_members`, `workspace_members`.** The person's new device joins by its own signed
+  self-add, as a new member's does; nothing is needed from an admin. The members groups take only people the
+  signed roster vouches for, by the same rule as before.
+- **Strict channels** (§4.6.2). Removal and addition by a workspace admin are allowed there. The context names
+  channel admins with their key; `K_old` has no leaf left, so it grants nothing, until step 7 commits a roles
+  change naming `K_new`.
+- **Direct messages.** Admins sign nothing in DMs, and that stays. A verified notice tells the **contact's own app**
+  what to do: it signs, as a member of the DM, the removal of the old devices, and once it accepted `K_new`, the
+  addition of the new ones. In a group DM the members' apps rank as for any addition. The new identity gets
+  history **from the join on, always**: otherwise a faked or malicious reset would be a way to read somebody's
+  private conversations. The contact keeps their copy; the reset person sees the DM, empty, and both write on.
+- **Notes to self.** The new device founds the group anew (§4.6, "Re-founding the notes"): the new signed device list
+  names no other device. Old notes stay unreadable, and the app hides what it can't open.
+- **A channel where nobody else is left** has no member to let the person in. It stays listed, unreadable; the
+  console names it before the reset, and it can be deleted. Founding such a channel anew needs the re-founding
+  chain of §4.6.5 (#1728).
+- **Meetings.** A meeting's chat is treated like a DM: its members' apps take the old devices out. The host lists go
+  back to the organizer's old key, so an upcoming meeting the person organizes needs a co-host to let people in, or
+  is planned again. The console names them before the reset.
+
+#### 6.7.5 Roles
+
+- **Workspace roles.** The roster names `K_old`. Step 1 takes the person off it, so the old key loses every authority
+  at once, also where a stolen device still has it. Their next ID token names `K_new` and the same account, which
+  puts them back on by the rules of §3.1.3 (newer than the raised floor); under the manual policy an owner adds them
+  by hand. Only another owner resets an owner, so the roster never loses its last one.
+- **Channel roles** (§4.6.1). A snapshot names `K_old`, and an entry about their own role can't come from the person.
+  The server's role stays. In step 7 the admin's app signs a snapshot with `K_new`; a reset accepted by §6.7.2 is
+  evidence for that key (`RoleKeyEvidence`), next to an attestation. Where the app can't vouch for the rest of an
+  unanchored snapshot, the role is the server's word, as after a handover (admin.md §3.2.1), and the admin is told
+  in which channels.
+- **Organization recovery shares** of a reset admin were sealed to their old devices and are gone. If fewer than the
+  needed number of admins hold one afterwards, the console says so before the reset; an owner sets the shares up
+  again (§6.3.1).
+
+#### 6.7.6 What is lost, and what the server deletes
+
+With step 4: identity key, key bag and wraps, signed device list, open recovery requests, scheduled messages (their
+sender's device no longer exists), and personal calendars that are encrypted, since no key opens them any more. Kept:
+messages and files in channels and DMs, calendars set to `server_readable`, profile, picture, status, groups, share
+links, bots and the audit log. Saved items, drafts and synced settings were in the key bag and start empty.
+
+A legal hold on the person (admin.md §3.14) refuses nothing here, as no message is deleted; held scheduled messages
+and calendars stay on the server, unreadable.
+
+#### 6.7.7 What people see
+
+- **Contacts:** the "security key changed" banner (§1), worded by what the device verified: "Paul reset Anna's
+  encryption. Her identity provider confirmed the new key", or "… Paul confirmed the new key", or, unverified, today's
+  warning to compare. It is shown in the DM and in the contact's verification dialog. The DM also keeps a line at that point. The names come from the verified documents, never from the server.
+- **The person,** at sign-in: that an admin reset the encryption, when, and that older direct messages can't be read
+  here any more; then the ordinary first setup with a new kit. Afterwards which channels they are back in, and which
+  still wait.
+- **Everybody in a channel:** the removal's and the addition's line are joined to one: "Anna's encryption was reset".
+
+#### 6.7.8 Threats
+
+| Attack                                                        | What happens                                                                                                                                                                |
+|---------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| The server invents a reset                                    | No notice verifies: a changed key the user decides on, as today. In groups the new device is refused                                                                        |
+| The server answers a **real** reset with a key of its own     | It has the notice but neither an attestation by the person's noted account nor a confirmation: not taken. If the admin compares the code by phone, it doesn't match          |
+| It replays an old notice, or an old key with its attestation  | The notice names a key that isn't pinned; the old key is retired                                                                                                            |
+| It withholds the notice or the confirmation                   | The contact sees today's unexplained key change. Availability only                                                                                                          |
+| It deletes the identity without a reset and lets the person enroll | For everybody else the same as an invented reset. The person sees an ordinary first setup: their new device has no pins and takes the workspace root on first use again (§3.1.3), so it can't tell |
+| A thief holds an old device                                   | Locked out at step 2, out of the groups at 3. The old identity key signs nothing that counts. Whoever withholds the notice keeps it alive for clients that never saw it       |
+| A malicious admin alone                                       | Can lock a member out and destroy their old messages, as deleting the account does; audited, and every contact sees the admin's name. Reads nothing: the new key is the person's |
+| A malicious admin **with** the server or the person's sign-in  | Can take the person's place from then on. Visible to every contact, and gives no DM history. This is what D1 is about                                                       |
+| A malicious identity provider                                 | Can attest a key, but can't sign a notice                                                                                                                                   |
+
+#### 6.7.9 Robustness
+
+- **Network, restart:** every step is resumable (§6.7.3). The removals and additions are the existing pending queue.
+- **Contacts offline for weeks:** they get notice and confirmation with the person's enrollment
+  (`GET /users/{id}/enrollment`) whenever they next look; both are kept as long as the account exists.
+- **Clocks:** no decision reads a device's clock except the roster's freshness, as everywhere.
+- **Large workspaces:** a notice is read only for a person whose key changed, never for everybody. A plan holds at most
+  2,000 channels, then a further one follows. Additions run a few at a time in the background.
+- **Old apps** don't know the notice and show today's key change; they refuse the new device's leaf, fall out and are
+  added back after an update. No transition is planned for them.
+
+#### 6.7.10 Open decision
+
+**D1: who vouches for the new key where the identity provider can't?** Local accounts, guests from outside, realms
+without the attribute, and members whose account no owner's app has noted yet have no usable attestation. The new
+device shows a code of its key, as in an organization recovery (§6.3.1), and the person reads it to IT by phone or
+in person. Then:
+
+- **(a) One admin confirms it, and every client follows. Recommended.** It is one call, and the same trust the roster
+  already gives an admin, who can bring anybody into any group visibly. The price: one admin who works with the server
+  can pose as that person from then on. Every contact sees who confirmed it, and no old DM is given away.
+- **(b) Two admins confirm,** as for a recovery. Closes that, but an instance with one admin on duty can't finish, and
+  a recovery needs two because it opens *old* messages, which a reset doesn't.
+- **(c) Nobody; each contact compares and accepts on their own.** Trusts nobody new. But every member of a channel
+  needs the new pin before the person can come back, so one who doesn't answer falls out of the group. Not workable
+  beyond a handful of people.
 
 ## 7. Push notifications (Threema model, extended)
 
