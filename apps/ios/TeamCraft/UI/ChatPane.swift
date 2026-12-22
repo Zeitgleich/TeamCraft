@@ -101,6 +101,7 @@ struct ChatPane: View {
   @State private var threadAuthors: [String: MessageAuthor] = [:]
   @State private var askedThreadAuthors: Set<String> = []
   @State private var maybeForwarding: MessageTarget?
+  @State private var maybeReminding: MessageTarget?
   @State private var maybeViewing: PictureTarget?
   @State private var maybeVideo: FileInfo?
   @State private var maybeShowingEdits: MessageTarget?
@@ -201,6 +202,9 @@ struct ChatPane: View {
       model.openedNotes = nil
       maybeNotesRequest = opened
       isShowingNotes = true
+    }
+    .sheet(item: $maybeReminding) { target in
+      RemindMeSheet(conversationId: conversation.id, messageId: target.message.id)
     }
     .sheet(item: $maybeForwarding) { target in
       ForwardSheet(fromConversationId: conversation.id, messageId: target.message.id)
@@ -1776,6 +1780,7 @@ struct ChatPane: View {
     Button(LocalizedStringKey(isSaved ? "unsave" : "save_for_later"), systemImage: isSaved ? "bookmark.slash" : "bookmark") {
       Task { await model.perform(.setSaved(conversationId: conversation.id, messageId: message.id, isSaved: !isSaved)) }
     }
+    Button("remind_me", systemImage: "bell") { maybeReminding = MessageTarget(message: message) }
     Button("copy_link", systemImage: "link") {
       Task {
         if let link = await model.permalink(conversationId: conversation.id, messageId: message.id) {

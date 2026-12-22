@@ -274,6 +274,12 @@ final class AppModel {
   var calendarToOpen: CalendarOpenRequest?
   /// Schedules the calendar's reminders and posts its change notices (docs/calendar.md §8).
   @ObservationIgnored let calendarReminders = CalendarReminders()
+  /// Schedules the user's own reminders (docs/reminders.md).
+  @ObservationIgnored let ownReminders = OwnReminders()
+  /// The open reminders as `ownReminders` read them last; nil until the first read.
+  var maybeReminders: ReminderOverview?
+  /// A reminder without a message to open was tapped: the chat list shows the reminders.
+  var isRemindersListAsked = false
   var isPermalinkFromLinkMissing = false
   var browserLink: BrowserLink?
   /// The conversation on screen; its notifications are not shown as banners.
@@ -1071,6 +1077,11 @@ final class AppModel {
     await answer(.scheduledMessages)?.overview
   }
 
+  /// The user's open reminders (docs/reminders.md), or nil while the core can't say.
+  func reminderOverview() async -> ReminderOverview? {
+    await answer(.reminders)?.reminders
+  }
+
   /// How many scheduled messages wait for the user, and whether scheduling is on; called when the
   /// account is ready and after a change that moved the scheduled list or its conversations.
   /// `false` when the read failed.
@@ -1128,6 +1139,21 @@ final class AppModel {
       }
     }
     return isCaughtUp ?? false
+  }
+
+  /// Sends what a button on a notification changed (a reminder snoozed or done) while the app is in
+  /// the background and nothing syncs; runs within the notification action's background job. What
+  /// doesn't get there goes out on the next start.
+  func sendPendingWhileClosed() async {
+    guard isInBackground, !isSyncing, let core = try? await core(createsKey: false) else { return }
+    let budget = Self.maxBackgroundFlushSeconds - Self.backgroundStopMarginSeconds
+    _ = await withProcessLock {
+      do {
+        _ = try await core.flushPendingWork(maxWaitMs: UInt64(budget * 1000))
+      } catch {
+        AppLog.failure("sending a notification's action", error)
+      }
+    }
   }
 
   func maxUploadBytes() async -> Int64? {
@@ -1564,7 +1590,11 @@ final class AppModel {
       }
       return .newData
     case .sync:
-      return await catchUpInBackground() ? .newData : .failed
+      let isCaughtUp = await catchUpInBackground()
+      // A reminder set or handled on another device may be why this phone was woken: planned before
+      // the app is suspended again.
+      await ownReminders.refill(self)
+      return isCaughtUp ? .newData : .failed
     case .scheduledSeal:
       if await sealScheduledMessages() { return .newData }
       // iOS gave too little time or no network: ask for a later run. It may not come, and the list says
@@ -1583,6 +1613,11 @@ final class AppModel {
   /// has the sealed wake-up, which the app opens and shows itself.
   func presentation(for notification: UNNotification) async -> UNNotificationPresentationOptions {
     let content = notification.request.content
+    if content.userInfo[NotificationKeys.kind] as? String == OwnReminders.kind {
+      // Shown here: the user's other devices stay quiet.
+      Task { await ownReminders.refill(self) }
+      return [.banner, .sound, .list]
+    }
     guard let sealed = PushPayload.sealedBytes(from: content.userInfo) else {
       let conversationId = content.userInfo[NotificationCategories.conversationKey] as? String
       return conversationId != nil && conversationId == visibleConversationId ? [] : [.banner, .sound, .list]
@@ -1614,6 +1649,7 @@ final class AppModel {
     if maybeCore != nil { settingsSyncer().storeDidChange() }
     homeWidget.storeDidChange(self)
     calendarReminders.storeDidChange(self)
+    ownReminders.storeDidChange(self)
     shareTargetsUpdater.storeDidChange(self)
     followTyping()
     calls.storeDidChange()

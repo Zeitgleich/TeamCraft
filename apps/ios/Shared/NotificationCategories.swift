@@ -39,6 +39,10 @@ enum NotificationCategories {
   static let calendarSnooze15Action = "calendar_snooze_15"
   static let calendarTomorrowAction = "calendar_snooze_tomorrow"
   static let calendarDismissAction = "calendar_dismiss"
+  /// One of the user's own reminders (docs/reminders.md): Snooze and Done.
+  static let reminderCategory = "reminder"
+  static let reminderSnoozeAction = "reminder_snooze"
+  static let reminderDoneAction = "reminder_done"
   /// Key of the conversation ID in a notification's `userInfo`.
   static let conversationKey = "conversation_id"
 
@@ -96,8 +100,16 @@ enum NotificationCategories {
       options: [.destructive, .authenticationRequired])
     let linkArrival = UNNotificationCategory(
       identifier: linkArrivalCategory, actions: [removeLinkArrival], intentIdentifiers: [], options: [])
+    let reminder = UNNotificationCategory(
+      identifier: reminderCategory,
+      actions: [
+        UNNotificationAction(identifier: reminderSnoozeAction, title: String(localized: "reminder_snooze"), options: []),
+        UNNotificationAction(identifier: reminderDoneAction, title: String(localized: "reminder_done"), options: []),
+      ], intentIdentifiers: [], options: [])
     center.setNotificationCategories(
-      Set([message, call, meeting, joinRequest, joinRequestDeclineOnly, lobbyLeft, linkArrival] + calendarCategories()))
+      Set(
+        [message, call, meeting, joinRequest, joinRequestDeclineOnly, lobbyLeft, linkArrival, reminder]
+          + calendarCategories()))
   }
 
   /// The calendar reminders' categories (§8.1). Join opens the app like a meeting notice's; Done

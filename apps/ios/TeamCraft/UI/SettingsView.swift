@@ -77,6 +77,9 @@ struct SettingsView: View {
           NavigationLink { ScheduledMessagesView() } label: {
             SettingsEntry(title: "scheduled_title", summary: "settings_scheduled_summary", icon: "clock")
           }
+          NavigationLink { RemindersView() } label: {
+            SettingsEntry(title: "reminders_title", summary: "settings_reminders_summary", icon: "bell.badge")
+          }
           NavigationLink { ApproveLinkView() } label: {
             SettingsEntry(title: "devices_title", summary: "settings_devices_summary", icon: "iphone")
           }
