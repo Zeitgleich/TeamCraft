@@ -1035,7 +1035,12 @@ why the server can't fake it, is e2ee.md §6.7; this is what admins do and see.
 - **While it runs** the page shows the step and what is left. Interrupted, it shows "Reset not finished" with
   "Continue" to everybody who may reset the person, and until the last step "Withdraw".
 - **Afterwards** the page shows "Waiting for the person to sign in", then the channels they are back in. Where the
-  identity provider can't vouch for the new key, it asks for the code the person reads out (e2ee.md §6.7.10, D1).
+  identity provider can't vouch for the new key, it asks for the code the person reads out. One admin's
+  confirmation is enough by default (decided, e2ee.md §6.7.10, D1).
+- **Setting.** Administration → Security, "Admins who confirm a new key after a reset": part of the signed policy
+  (`encryption_reset.confirmations_required`, default 1), so owners set it and clients check it there. Above 1 the page
+  shows how many confirmations are missing, and the setting warns when there are fewer admins than it asks for. The
+  number for organization recovery is a setting of its own (default 2).
 - **Audit:** `encryption_reset_started`, `encryption_reset_finished`, `encryption_reset_withdrawn`,
   `encryption_reset_key_confirmed`, each with the admin and the person, who sees them in their security log.
 - **Server API:** `POST /admin/users/{id}/encryption-reset`, `POST …/{reset_id}/finish`, `DELETE …/{reset_id}`,

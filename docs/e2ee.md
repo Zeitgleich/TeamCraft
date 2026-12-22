@@ -7087,7 +7087,7 @@ contents are what the old key's holder could read anyway.
 
 ### 6.7 Resetting a person's encryption (issue #2803, design for review)
 
-**Status: design, nothing implemented.** One product decision is open (D1, at the end).
+**Status: design, nothing implemented.** The owner decided D1 (at the end).
 
 Somebody who lost every device and their kit, and whose backup key was never wrapped for the organization
 (§6.3), has nothing left that opens their key bag. An admin's **reset** gives the same account a new identity
@@ -7132,7 +7132,10 @@ stays what it is today, a changed key the user decides on (§3):
 4. `K_new` is the person's, by one of:
    - a valid attestation of `K_new` by the pinned provider whose subject is the account **the signed roster notes**
      for this person (§3.1.3, §3.1.4). Nobody has to do anything;
-   - otherwise a key confirmation for this notice, whose signer passes 1 (D1).
+   - otherwise key confirmations for this notice by as many different admins as the signed policy asks for
+     (`encryption_reset.confirmations_required`, default 1), each signer passing 1 (D1). The number is read from
+     this device's verified policy, never from the server, and one person counts once, whatever number of devices
+     signed.
 
 A signer who has left the roster since counts no longer, so a former admin can't sign a back-dated notice. The
 cost: a device that was away until after the admin left falls back to the user's own decision.
@@ -7166,7 +7169,7 @@ from any device**. Every step is idempotent.
 | 3    | Admin's client     | Signs the person's removal (§4.6) from every channel of the plan and from the `space_members` and `workspace_members` groups; members commit it, the keys rotate. **The server's memberships stay** | `removing`     |
 | 4    | Admin's client     | Finishes (`POST …/encryption-reset/{reset_id}/finish`). In one transaction the identity key, key bag with all wraps, signed device list and what only they opened (below) go                   | `waiting`      |
 | 5    | The person         | Signs in. The server has no identity for them, so this is a first enrollment (§3.2): a new identity key, a new recovery kit, attested as usual                                          | `enrolled`     |
-| 6    | An admin's app     | Only where step 5 can't be attested: the admin compares the code and signs the confirmation (D1)                                                                                         | `enrolled`     |
+| 6    | An admin's app     | Only where step 5 can't be attested: the admin compares the code and signs the confirmation; with a higher number in the policy, each further admin does the same (D1)                                                                                         | `enrolled`     |
 | 7    | An admin's app     | Adds the person back to the plan's channels and signs their channel roles anew                                                                                                          | `done`         |
 
 - **Access goes first (2), keys last (4).** A lost device may be in somebody's hands, so it is locked out before
@@ -7281,21 +7284,30 @@ and calendars stay on the server, unreadable.
 - **Old apps** don't know the notice and show today's key change; they refuse the new device's leaf, fall out and are
   added back after an update. No transition is planned for them.
 
-#### 6.7.10 Open decision
+#### 6.7.10 Decision D1: who vouches for the new key where the identity provider can't
 
-**D1: who vouches for the new key where the identity provider can't?** Local accounts, guests from outside, realms
-without the attribute, and members whose account no owner's app has noted yet have no usable attestation. The new
-device shows a code of its key, as in an organization recovery (§6.3.1), and the person reads it to IT by phone or
-in person. Then:
+Local accounts, guests from outside, realms without the attribute, and members whose account no owner's app has
+noted yet have no usable attestation. The new device shows a code of its key, as in an organization recovery
+(§6.3.1), and the person reads it to IT by phone or in person.
 
-- **(a) One admin confirms it, and every client follows. Recommended.** It is one call, and the same trust the roster
-  already gives an admin, who can bring anybody into any group visibly. The price: one admin who works with the server
-  can pose as that person from then on. Every contact sees who confirmed it, and no old DM is given away.
-- **(b) Two admins confirm,** as for a recovery. Closes that, but an instance with one admin on duty can't finish, and
-  a recovery needs two because it opens *old* messages, which a reset doesn't.
-- **(c) Nobody; each contact compares and accepts on their own.** Trusts nobody new. But every member of a channel
-  needs the new pin before the person can come back, so one who doesn't answer falls out of the group. Not workable
-  beyond a handful of people.
+**Decided (owner, 2026-12-22): one admin is enough, and the number is a setting.** An admin compares the code and
+signs the confirmation, and every client follows. It is the same trust the roster already gives an admin, who can
+bring anybody into any group visibly. The price: one admin who works with the server can pose as that person from
+then on. Every contact sees who confirmed the key, and no old DM is given away.
+
+- **The setting** is `encryption_reset.confirmations_required` in the signed policy, at least 1, default 1. It is
+  apart from `org_recovery.admins_required` (§6.3.1), which stays at its default of 2: a recovery opens old messages,
+  a reset doesn't. A value below 1 counts as 1. A policy that doesn't name it (signed by an older owner's app)
+  changes nothing: clients keep the last number they verified, so an update order can't lower it.
+- **More than one** needs no other protocol. The confirmation names no signer and no time, so all admins sign the
+  same bytes; the server keeps one signature per admin and hands out all of them, and a client counts the different
+  people whose signatures verify. Until enough are there the key stays unconfirmed. The admin who signed the notice
+  may be one of them.
+- **It covers only the confirmation.** Starting a reset takes one admin whatever the number, and a key the
+  provider attests needs no confirmation.
+
+Rejected: a fixed two admins, as an instance with one admin on duty could never finish; and each contact accepting on
+their own, as every member of a channel needs the new pin before the person can come back.
 
 ## 7. Push notifications (Threema model, extended)
 
