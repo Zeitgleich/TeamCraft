@@ -252,9 +252,13 @@ time" shows up without a bug report. The message is one of a few fixed texts nam
 provider refused the stored or refresh token (`invalid_grant`), the web page was signed in before
 and has no saved sign-in any more, its saved sign-in can't be read (IndexedDB failed after
 retries), or the DPoP key of the sign-in is gone. For the web page's missing sign-in the text says
-which (#2592, e2ee.md §9.1): never saved (the last write failed), removed by the app, saved and gone
-(cleared or evicted by the browser), sealed under a key that can't be read now, not openable, or
-another account's; the breadcrumbs add whether the browser keeps the site's storage persistently.
+which (#2592, e2ee.md §9.1): never saved (the last write failed), not saved because the page ended
+right after the sign-in, removed by the app, saved and gone (cleared or evicted by the browser),
+sealed under a key that can't be read now, not openable, another account's, or lost before 1.0.50,
+which first kept track (no mark at all). The web page reports a missing sign-in once, not on every
+start until the user signs in again: the hint that this browser was signed in outlives the loss. The
+breadcrumbs name what the vault held (`vault_state`), what happened to it last (`mark_state`) and
+whether the browser keeps the site's storage persistently.
 The breadcrumbs (the redacted debug log) show what led there. At most three per page life, sampled
 like other handled errors; it is queued before the page goes to the identity provider and sent on
 the next start.

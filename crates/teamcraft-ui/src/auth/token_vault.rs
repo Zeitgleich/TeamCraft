@@ -73,10 +73,16 @@ pub(super) enum Missing {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum VaultMark {
   Saved,
+  /// A sign-in finished at the provider and its tokens are about to be saved for the first time: a
+  /// page that ends before that leaves this.
+  Saving,
   /// The last save failed: the vault holds older tokens or none.
   Unsaved,
   /// This app removed them (sign-out, refused session, tokens that can't be kept).
   Cleared,
+  /// They are gone and that was reported. The hint that this browser is signed in stays until the
+  /// next sign-in, so every start until then would report the same loss again.
+  LossReported,
 }
 
 #[derive(Clone)]
@@ -341,37 +347,99 @@ pub(super) async fn forget() {
   forget_account().await;
 }
 
-/// What a lost sign-in is reported as (a fixed text, no content): why [`load`] found no tokens
-/// (`None`: tokens are there, of another account), and what happened to them last.
-pub(super) fn lost_reason(maybe_missing: Option<Missing>, maybe_mark: Option<VaultMark>) -> &'static str {
+/// [`forget`] for a sign-in whose loss was just reported: the next start finds nothing saved and
+/// must not report the same loss again.
+pub(super) async fn forget_reported_loss() {
+  forget().await;
+  set_mark(VaultMark::LossReported);
+}
+
+/// A sign-in finished and its tokens are saved next. Without this a page that ends in between would
+/// blame what happened to the vault before.
+pub(super) fn note_first_save() {
+  set_mark(VaultMark::Saving);
+}
+
+/// What to report a start as that found no tokens although this browser was signed in; `None` when
+/// this loss was reported before. Why [`load`] found none is `maybe_missing` (`None`: tokens are
+/// there, of another account).
+pub(super) fn take_loss(maybe_missing: Option<Missing>, is_persisted: bool) -> Option<&'static str> {
+  let maybe_mark = mark();
+  // The field names are ones the debug log keeps (`_state`); others arrive as `[redacted]`. The
+  // values are the fixed words of the two enums.
+  tracing::warn!(
+    // Storage the browser may evict is one way to lose the sign-in.
+    is_persisted,
+    vault_state = maybe_missing.map_or("another_account", Missing::as_str),
+    mark_state = maybe_mark.map_or("none", VaultMark::as_str),
+    "no saved sign-in to renew"
+  );
+  if maybe_missing.is_some() {
+    if maybe_mark == Some(VaultMark::LossReported) {
+      return None;
+    }
+    set_mark(VaultMark::LossReported);
+  }
+  Some(lost_reason(maybe_missing, maybe_mark))
+}
+
+/// What a lost sign-in is reported as (a fixed text, no content): why [`load`] found no tokens, and
+/// what happened to them last.
+fn lost_reason(maybe_missing: Option<Missing>, maybe_mark: Option<VaultMark>) -> &'static str {
   match (maybe_missing, maybe_mark) {
     (None, _) => "web: signed in before, the saved sign-in is another account's",
     (Some(Missing::KeyUnreadable), _) => "web: the saved sign-in's key can't be read",
     (Some(Missing::Unopenable), _) => "web: the saved sign-in could not be opened",
+    (Some(Missing::Empty), Some(VaultMark::Saving)) => {
+      "web: signed in before, the page ended before the sign-in was saved"
+    },
     (Some(Missing::Empty), Some(VaultMark::Unsaved)) => "web: signed in before, the sign-in was never saved",
     (Some(Missing::Empty), Some(VaultMark::Cleared)) => {
       "web: signed in before, the saved sign-in was removed"
     },
-    (Some(Missing::Empty), Some(VaultMark::Saved)) => "web: signed in before, the saved sign-in is gone",
-    (Some(Missing::Empty), None) => "web: signed in before, no saved sign-in",
+    // `take_loss` reports a loss once; its mark says nothing new here.
+    (Some(Missing::Empty), Some(VaultMark::Saved | VaultMark::LossReported)) => {
+      "web: signed in before, the saved sign-in is gone"
+    },
+    // Every save and every signed-out start leaves a mark since 1.0.50, so this browser has not
+    // signed in since then (or its Web Storage takes no new values).
+    (Some(Missing::Empty), None) => "web: signed in before 1.0.50, no saved sign-in since",
   }
 }
 
-// Read and written only by the browser vault; native builds have none.
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+impl Missing {
+  fn as_str(self) -> &'static str {
+    match self {
+      Self::Empty => "empty",
+      Self::KeyUnreadable => "key_unreadable",
+      Self::Unopenable => "unopenable",
+    }
+  }
+}
+
 impl VaultMark {
+  const ALL: [Self; 5] = [
+    Self::Saved,
+    Self::Saving,
+    Self::Unsaved,
+    Self::Cleared,
+    Self::LossReported,
+  ];
+
   fn as_str(self) -> &'static str {
     match self {
       Self::Saved => "saved",
+      Self::Saving => "saving",
       Self::Unsaved => "unsaved",
       Self::Cleared => "cleared",
+      Self::LossReported => "loss_reported",
     }
   }
 
+  // Read only from the browser's Web Storage; native builds have none.
+  #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
   fn parse(value: &str) -> Option<Self> {
-    [Self::Saved, Self::Unsaved, Self::Cleared]
-      .into_iter()
-      .find(|mark| mark.as_str() == value)
+    Self::ALL.into_iter().find(|mark| mark.as_str() == value)
   }
 }
 
@@ -444,7 +512,7 @@ async fn vault_write(slot: &str, bytes: &[u8]) -> bool {
 
 /// [`VaultMark`] as last set in this browser.
 #[cfg(target_arch = "wasm32")]
-pub(super) fn mark() -> Option<VaultMark> {
+fn mark() -> Option<VaultMark> {
   crate::settings::load_string(VAULT_MARK_KEY).and_then(|value| VaultMark::parse(&value))
 }
 
@@ -452,7 +520,12 @@ pub(super) fn mark() -> Option<VaultMark> {
 fn set_mark(mark: VaultMark) {
   if let Some(Some(storage)) = web_sys::window().and_then(|window| window.local_storage().ok()) {
     // Only a diagnosis of a later loss; Web Storage that refuses it changes nothing else.
-    drop(storage.set_item(VAULT_MARK_KEY, mark.as_str()));
+    if storage.set_item(VAULT_MARK_KEY, mark.as_str()).is_err() {
+      tracing::warn!(
+        mark_state = mark.as_str(),
+        "could not note what happened to the saved sign-in"
+      );
+    }
   }
 }
 
@@ -479,13 +552,21 @@ async fn vault_write(_slot: &str, _bytes: &[u8]) -> bool {
   true
 }
 
+// The mark lives in memory there, so tests can follow it across starts.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn mark() -> Option<VaultMark> {
-  None
+thread_local! {
+  static MARK: std::cell::Cell<Option<VaultMark>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn set_mark(_mark: VaultMark) {}
+fn mark() -> Option<VaultMark> {
+  MARK.get()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn set_mark(mark: VaultMark) {
+  MARK.set(Some(mark));
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 async fn vault_clear(_slot: &str) {}
@@ -604,6 +685,10 @@ mod tests {
   }
 
   mod lost_sign_in {
+    use futures_util::FutureExt;
+    use teamcraft_client_api::debug_log::{DebugLog, DebugLogSettings};
+    use tracing_subscriber::layer::SubscriberExt;
+
     use super::*;
 
     /// #2592: a write that failed is told apart from tokens that were saved and are gone.
@@ -621,10 +706,75 @@ mod tests {
         lost_reason(Some(Missing::Empty), Some(VaultMark::Cleared)),
         "web: signed in before, the saved sign-in was removed"
       );
-      // Saved by a version before the mark: the old report, so the issue stays one.
       assert_eq!(
         lost_reason(Some(Missing::Empty), None),
-        "web: signed in before, no saved sign-in"
+        "web: signed in before 1.0.50, no saved sign-in since"
+      );
+    }
+
+    /// The hint outlives the loss: a user who leaves the provider's login page starts again and
+    /// again with nothing saved. That is one lost sign-in, not one per start.
+    #[test]
+    fn a_loss_is_reported_once_until_the_next_sign_in() {
+      assert_eq!(
+        take_loss(Some(Missing::Empty), true),
+        Some("web: signed in before 1.0.50, no saved sign-in since")
+      );
+      assert_eq!(take_loss(Some(Missing::Empty), true), None);
+      run(save("https://auth.example.com", "teamcraft", &alice()));
+      assert_eq!(
+        take_loss(Some(Missing::Empty), true),
+        Some("web: signed in before, the saved sign-in is gone")
+      );
+      assert_eq!(take_loss(Some(Missing::Empty), true), None);
+    }
+
+    /// Reading a record that doesn't open removes it: the next start finds an empty vault.
+    #[test]
+    fn a_removed_record_is_not_a_second_loss() {
+      assert_eq!(
+        take_loss(Some(Missing::Unopenable), true),
+        Some("web: the saved sign-in could not be opened")
+      );
+      assert_eq!(take_loss(Some(Missing::Empty), true), None);
+    }
+
+    /// The refusal was reported when the provider said it.
+    #[test]
+    fn a_refused_session_is_not_reported_again_as_removed() {
+      run(forget_reported_loss());
+      assert_eq!(take_loss(Some(Missing::Empty), true), None);
+      run(forget());
+      assert_eq!(
+        take_loss(Some(Missing::Empty), true),
+        Some("web: signed in before, the saved sign-in was removed")
+      );
+    }
+
+    /// A start without a sign-in leaves "cleared"; the sign-in after it must not be blamed on that.
+    #[test]
+    fn a_page_that_ends_before_the_first_save_says_so() {
+      run(forget());
+      note_first_save();
+      assert_eq!(
+        take_loss(Some(Missing::Empty), true),
+        Some("web: signed in before, the page ended before the sign-in was saved")
+      );
+    }
+
+    /// Reports carry the redacted debug log: what the vault and the mark said must survive it.
+    #[test]
+    fn the_debug_log_keeps_what_was_missing_and_the_mark() {
+      let log = DebugLog::new(DebugLogSettings::default());
+      let subscriber = tracing_subscriber::registry().with(log.clone());
+      tracing::subscriber::with_default(subscriber, || {
+        set_mark(VaultMark::Unsaved);
+        take_loss(Some(Missing::Empty), false);
+      });
+      let lines = log.lines();
+      assert!(
+        lines[0].ends_with("is_persisted=false vault_state=empty mark_state=unsaved"),
+        "{lines:?}"
       );
     }
 
@@ -649,11 +799,19 @@ mod tests {
 
     #[test]
     fn the_mark_round_trips_and_garbage_is_none() {
-      for mark in [VaultMark::Saved, VaultMark::Unsaved, VaultMark::Cleared] {
+      for mark in VaultMark::ALL {
         assert_eq!(VaultMark::parse(mark.as_str()), Some(mark));
       }
       assert_eq!(VaultMark::parse(""), None);
       assert_eq!(VaultMark::parse("1"), None);
+    }
+
+    fn alice() -> Tokens {
+      tokens("alice", "access-1", Some("refresh-1"), NOW_MS)
+    }
+
+    fn run<T>(future: impl Future<Output = T>) -> T {
+      future.now_or_never().expect("nothing here waits")
     }
   }
 

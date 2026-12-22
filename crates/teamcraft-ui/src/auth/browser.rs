@@ -383,6 +383,7 @@ impl BrowserAuth {
       remember_login_hint(&sign_in, hint);
     }
     local_set(SIGNED_IN_HINT_KEY, "1");
+    token_vault::note_first_save();
     session_remove(AUTOLOGIN_TRIED_KEY);
     let _turn = token_vault::refresh_turn().await;
     // Whoever signed in now: the cached account no longer stands, before the new tokens are saved.
@@ -430,16 +431,13 @@ impl BrowserAuth {
       RefreshPlan::NotSignedIn => {
         // Signed in before in this browser, and nothing saved any more: lost, not signed out.
         if local_get(SIGNED_IN_HINT_KEY).is_some() {
-          let maybe_mark = token_vault::mark();
-          // For the report's breadcrumbs: storage the browser may evict is one way to lose it.
           #[cfg(target_arch = "wasm32")]
-          tracing::warn!(
-            is_persisted = crate::web_core::is_storage_persisted().await,
-            ?maybe_missing,
-            ?maybe_mark,
-            "no saved sign-in to renew"
-          );
-          super::report_lost_sign_in(token_vault::lost_reason(maybe_missing, maybe_mark));
+          let is_persisted = crate::web_core::is_storage_persisted().await;
+          #[cfg(not(target_arch = "wasm32"))]
+          let is_persisted = false;
+          if let Some(reason) = token_vault::take_loss(maybe_missing, is_persisted) {
+            super::report_lost_sign_in(reason);
+          }
         }
         return Err(AuthError::NotSignedIn);
       },
@@ -454,7 +452,7 @@ impl BrowserAuth {
           super::report_lost_sign_in("web: the DPoP key of this sign-in is gone");
           self.tokens.replace(None);
           if is_shared {
-            token_vault::forget().await;
+            token_vault::forget_reported_loss().await;
           }
           return Err(AuthError::KeyLost);
         },
@@ -494,7 +492,7 @@ impl BrowserAuth {
           super::report_lost_sign_in("web: the provider refused the refresh token");
           self.tokens.replace(None);
           if is_shared {
-            token_vault::forget().await;
+            token_vault::forget_reported_loss().await;
           }
           return Err(AuthError::NotSignedIn);
         }
