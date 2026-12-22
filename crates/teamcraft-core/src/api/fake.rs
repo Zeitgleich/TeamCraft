@@ -4507,8 +4507,9 @@ impl ServerApi for FakeServerApi {
         state
           .conversations
           .iter()
+          // Like the server's list of one person: the members groups too (docs/calendar.md §9.3).
           .filter(|(_, entry)| {
-            entry.response.kind == teamcraft_proto::ConversationKind::Channel
+            (entry.response.kind == ConversationKind::Channel || entry.response.kind.is_members_group())
               && entry.members.contains_key(&user)
           })
           .map(|(id, _)| *id)
@@ -4639,7 +4640,7 @@ impl ServerApi for FakeServerApi {
 
   async fn check_member_removal(&self, conversation: ConversationId, user: UserId) -> Result<(), ApiError> {
     self.with(|state, me| {
-      let entry = state.removal_target(conversation, me)?;
+      let entry = state.removal_target(conversation, user, me)?;
       refuse_last_admin(entry, user, me)
     })
   }
@@ -4654,7 +4655,7 @@ impl ServerApi for FakeServerApi {
           "may not remove members",
         ));
       }
-      let entry = state.removal_target(conversation, me)?;
+      let entry = state.removal_target(conversation, user, me)?;
       refuse_last_admin(entry, user, me)?;
       let mut recipients: Vec<UserId> = entry.members.keys().copied().collect();
       if entry.members.remove(&user).is_none() {
@@ -4682,7 +4683,7 @@ impl ServerApi for FakeServerApi {
     deletes_if_last: bool,
   ) -> Result<(), ApiError> {
     self.with(|state, me| {
-      let entry = state.removal_target(conversation, me)?;
+      let entry = state.removal_target(conversation, me, me)?;
       refuse_last_admin(entry, me, me)?;
       if last_member_step(entry, me) == LastMemberStep::Deletes && !deletes_if_last {
         return Err(last_member_refusal());
@@ -4706,7 +4707,7 @@ impl ServerApi for FakeServerApi {
           "may not remove members",
         ));
       }
-      let entry = state.removal_target(conversation, me)?;
+      let entry = state.removal_target(conversation, me, me)?;
       refuse_last_admin(entry, me, me)?;
       if last_member_step(entry, me) == LastMemberStep::Deletes {
         if !deletes_if_last {
@@ -9277,9 +9278,13 @@ impl State {
     );
   }
 
+  /// The conversation `me` takes `user` out of, with the server's rules by kind (`decide_removal`):
+  /// an admin outside it sees channels and members groups, only an admin removes somebody from a
+  /// members group and nobody leaves one, and other conversations are no channels.
   fn removal_target(
     &mut self,
     conversation: ConversationId,
+    user: UserId,
     me: UserId,
   ) -> Result<&mut Conversation, ApiError> {
     if self.refusing_removals_by.contains(&me) {
@@ -9289,11 +9294,31 @@ impl State {
         "may not remove members",
       ));
     }
-    if self.admins.contains(&me) {
-      self.conversation_mut(conversation)
-    } else {
-      self.member_conversation_mut(conversation, me)
+    let is_admin = self.admins.contains(&me);
+    let entry = self.conversation_mut(conversation)?;
+    let kind = &entry.response.kind;
+    let is_members_group = kind.is_members_group();
+    let is_channel = *kind == ConversationKind::Channel;
+    if !entry.members.contains_key(&me) && !(is_admin && (is_channel || is_members_group)) {
+      return Err(ApiError::status(404, ErrorCode::ChannelNotFound, "not a member"));
     }
+    let is_importer_leaving = user == me && entry.response.maybe_importer_user_id == Some(me);
+    let is_removable = is_channel || is_importer_leaving || (is_members_group && user != me);
+    if !is_removable {
+      return Err(ApiError::status(
+        400,
+        ErrorCode::NotAChannel,
+        "not allowed for DMs and group DMs",
+      ));
+    }
+    if is_members_group && !is_admin {
+      return Err(ApiError::status(
+        403,
+        ErrorCode::Forbidden,
+        "missing permission manage_users",
+      ));
+    }
+    Ok(entry)
   }
 
   fn member_conversation_mut(

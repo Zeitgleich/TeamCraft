@@ -175,6 +175,50 @@ pub async fn load_conversation(
   id: ConversationId,
 ) -> Result<ConversationAccess, ApiError> {
   let (view, maybe_space_role) = conversation_and_space_role(state, caller, id).await?;
+  visible_conversation(caller, view, maybe_space_role)
+}
+
+/// Loads a conversation to take somebody out of it: what [`load_conversation`] shows, and the
+/// members groups for whoever manages the workspace's users. They remove a leaver or a deleted
+/// account from there without being in the group (docs/calendar.md §9.3); everything else of a
+/// members group stays unknown to them.
+pub async fn load_conversation_for_removal(
+  state: &AppState,
+  caller: &AuthenticatedUser,
+  id: ConversationId,
+) -> Result<ConversationAccess, ApiError> {
+  let (view, maybe_space_role) = conversation_and_space_role(state, caller, id).await?;
+  if view.conversation.kind.is_members_group()
+    && allows(state, caller, &Permission::ManageUsers, &Target::Instance)
+  {
+    return Ok(ConversationAccess {
+      view,
+      maybe_space_role,
+    });
+  }
+  visible_conversation(caller, view, maybe_space_role)
+}
+
+/// `Ok` if the caller may take others out of the conversation. A members group follows the space
+/// and the accounts, so its removals go with managing users, never with a role in the group or
+/// the space.
+pub fn require_removal(
+  state: &AppState,
+  caller: &AuthenticatedUser,
+  access: &ConversationAccess,
+) -> Result<(), ApiError> {
+  if access.view.conversation.kind.is_members_group() {
+    require(state, caller, Permission::ManageUsers, &Target::Instance)
+  } else {
+    require(state, caller, Permission::ManageMembers, &access.target())
+  }
+}
+
+fn visible_conversation(
+  caller: &AuthenticatedUser,
+  view: ConversationView,
+  maybe_space_role: Option<SpaceRole>,
+) -> Result<ConversationAccess, ApiError> {
   let conversation = &view.conversation;
   let is_channel = conversation.kind == ConversationKind::Channel;
   let is_visible = view.maybe_membership.is_some()

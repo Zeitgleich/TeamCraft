@@ -64,6 +64,7 @@ mod meeting_mail;
 mod meeting_notices;
 mod meetings;
 mod meetings_space;
+mod members_group_removal;
 mod messages;
 mod metrics;
 mod mls;

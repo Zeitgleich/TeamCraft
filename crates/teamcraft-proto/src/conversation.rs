@@ -17,6 +17,14 @@ wire_enum! {
   }
 }
 
+impl ConversationKind {
+  /// A space's or the workspace's members group: an encryption group whose members follow the space
+  /// or the accounts, never shown as a chat.
+  pub fn is_members_group(&self) -> bool {
+    matches!(self, Self::SpaceMembers | Self::WorkspaceMembers)
+  }
+}
+
 wire_enum! {
   /// Who can find and join a channel.
   pub enum ConversationVisibility {

@@ -15,7 +15,7 @@ use teamcraft_proto::{
   PutMlsGroupInfoRequest, Snowflake, StrictChainChange, StrictChannelHint, UserId,
 };
 
-use super::access::{load_conversation, require};
+use super::access::{load_conversation, load_conversation_for_removal, require, require_removal};
 use super::audit::Target as AuditTarget;
 use crate::auth::AuthenticatedUser;
 use crate::error::ApiError;
@@ -420,13 +420,14 @@ pub async fn post_message(
   conversation: ConversationId,
   request: PostMlsMessageRequest,
 ) -> Result<MlsMessageResponse, ApiError> {
-  let access = load_conversation(state, caller, conversation).await?;
+  let access = load_conversation_for_removal(state, caller, conversation).await?;
   match request.kind {
     MlsMessageKind::Application if !access.is_member() => {
       return Err(ApiError::Forbidden("only members can send group messages".into()));
     },
+    // From outside it carries a signed change of the members, which the members' clients verify.
     MlsMessageKind::Proposal if !access.is_member() => {
-      require(state, caller, Permission::ManageMembers, &access.target())?;
+      require_removal(state, caller, &access)?;
     },
     MlsMessageKind::Application | MlsMessageKind::Proposal => {},
     _ => {

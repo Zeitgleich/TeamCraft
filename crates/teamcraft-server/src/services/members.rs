@@ -8,7 +8,9 @@ use teamcraft_proto::{
 };
 use tracing::warn;
 
-use super::access::{ConversationAccess, is_guest, load_conversation, require};
+use super::access::{
+  ConversationAccess, is_guest, load_conversation, load_conversation_for_removal, require, require_removal,
+};
 use super::admin_join_requests;
 use super::audit::{self, Target as AuditTarget};
 use super::conversations::{can_list_members, ensure_open_channel};
@@ -25,7 +27,7 @@ pub async fn list_members(
   caller: &AuthenticatedUser,
   id: ConversationId,
 ) -> Result<ListConversationMembersResponse, ApiError> {
-  let access = load_conversation(state, caller, id).await?;
+  let access = load_conversation_for_removal(state, caller, id).await?;
   if !can_list_members(&access, caller) {
     return Err(ApiError::Forbidden(
       "only members can see who is in the channel".into(),
@@ -175,7 +177,7 @@ pub async fn check_removal(
   user_id: UserId,
   query: &RemoveMemberQuery,
 ) -> Result<(), ApiError> {
-  let access = load_conversation(state, caller, id).await?;
+  let access = load_conversation_for_removal(state, caller, id).await?;
   let facts = state
     .database
     .channel_facts(id)
@@ -195,7 +197,7 @@ pub async fn remove_member(
   user_id: UserId,
   query: &RemoveMemberQuery,
 ) -> Result<(), ApiError> {
-  let access = load_conversation(state, caller, id).await?;
+  let access = load_conversation_for_removal(state, caller, id).await?;
   let audit_target = AuditTarget::new("conversation", id);
   let audit = audit::prepared(
     state,
@@ -246,8 +248,9 @@ pub async fn remove_member(
   } else {
     SystemEventKind::MemberRemoved
   };
-  // The import account leaves without a line in the conversation (e2ee.md §4.10).
-  if !done.was_importer {
+  // The import account leaves without a line in the conversation (e2ee.md §4.10), and a members group
+  // is never shown as a chat.
+  if !done.was_importer && !access.view.conversation.kind.is_members_group() {
     system_events::emit(state, id, kind, Some(caller.user.id), Some(user_id)).await;
   }
   super::calls::evict_from_call(state, id, user_id).await;
@@ -459,11 +462,13 @@ fn decide_removal(
   let is_self = user_id == caller.user.id;
   // The import account leaves a DM or notes it imported into like a channel (e2ee.md §4.10).
   let is_importer_leaving = is_self && facts.maybe_importer == Some(caller.user.id);
-  if !is_importer_leaving && !facts.is_channel {
+  // Nobody leaves a members group by itself: it follows the space and the account.
+  let is_from_members_group = !is_self && facts.kind.is_members_group();
+  if !is_importer_leaving && !facts.is_channel() && !is_from_members_group {
     return Err(ApiError::NotAChannel);
   }
   if !is_self {
-    require(state, caller, Permission::ManageMembers, &access.target())?;
+    require_removal(state, caller, access)?;
   }
   let Some((_, target_role)) = facts.members.iter().find(|(member, _)| *member == user_id) else {
     return Ok(RemovalStep::Nothing);
@@ -485,7 +490,7 @@ fn decide_removal(
   }
   let can_delete_by_leaving = is_self
     && facts.members.len() == 1
-    && facts.is_channel
+    && facts.is_channel()
     && facts.is_private
     && !facts.is_imported
     && facts.maybe_importer.is_none();

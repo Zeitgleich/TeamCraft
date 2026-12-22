@@ -593,7 +593,7 @@ async fn last_admin_channel(
     .iter()
     .filter(|(_, role)| *role == ChannelRole::Admin)
     .count();
-  if !facts.is_channel || !is_admin || admins > 1 || facts.members.len() <= 1 {
+  if !facts.is_channel() || !is_admin || admins > 1 || facts.members.len() <= 1 {
     return Ok(None);
   }
   // In a space, only its members who aren't its guests can be channel admins (`update_member`).

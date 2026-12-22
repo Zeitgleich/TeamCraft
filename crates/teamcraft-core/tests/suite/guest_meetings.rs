@@ -962,7 +962,7 @@ mod schedule {
       let mut rig = rig().await;
       rig.keep_records_here().await;
 
-      rig.alice.client.leave_channel(rig.chat, true).await.unwrap();
+      rig.purge_chat().await;
 
       assert!(rig.has_no_records());
       assert!(!rig.has_meeting_of_chat());
@@ -994,7 +994,7 @@ mod schedule {
       let other: MeetingId = "8".parse().unwrap();
       rig.alice.client.note_meeting_lobby(other, false).unwrap();
 
-      rig.alice.client.leave_channel(rig.chat, true).await.unwrap();
+      rig.purge_chat().await;
 
       assert!(is_open_by_own_record(rig.alice.store.as_ref(), other));
     }
@@ -1150,6 +1150,16 @@ mod schedule {
         self.alice.client.note_meeting_lobby(self.meeting, false).unwrap();
         assert!(!self.has_no_records());
         assert!(self.has_meeting_of_chat());
+      }
+
+      /// The server deleted the chat, and Alice's device purges it after the retention.
+      async fn purge_chat(&mut self) {
+        self.server.hide_from(self.alice.client.user_id(), self.chat);
+        self.alice.client.full_sync().await.unwrap();
+        let retention = common::settings().deleted_conversation_retention;
+        let retention_ms = i64::try_from(retention.as_millis()).unwrap();
+        self.clock.advance(retention_ms);
+        self.alice.client.full_sync().await.unwrap();
       }
 
       fn has_no_records(&self) -> bool {
