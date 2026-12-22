@@ -8994,9 +8994,10 @@ needs CSRF protection and server endpoints for a gain the client can have alone.
 
 A save that fails is reported once (`SignInNotSaved`), and the session goes on in memory. Next to
 the hint that this browser is signed in, Web Storage holds what happened to the record last
-(`teamcraft.sign_in_vault`: saved, unsaved, cleared; no token-like content), so a start that finds
-no record reports which it was: never saved, removed by the app, saved and gone (the browser cleared
-or evicted it), sealed under a key that can't be read now, or not openable.
+(`teamcraft.sign_in_vault`: saving, saved, unsaved, cleared, loss_reported; no token-like content), so
+a start that finds no record reports which it was: the page ended before the first save, never saved,
+removed by the app, saved and gone (the browser cleared or evicted it), sealed under a key that can't
+be read now, or not openable. It is reported once: `loss_reported` stays until the next sign-in.
 
 **Browsers that can't keep a key (issue #2592).** WebKit wraps a `CryptoKey` with a per-app master
 key from the keychain before writing it to IndexedDB. When that fails, `put` throws
