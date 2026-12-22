@@ -201,22 +201,24 @@ pub fn ResetEncryptionDialog(user: UserId, name: String) -> impl IntoView {
   let is_name_confirmed = Signal::derive(move || !expected.is_empty() && typed.get().trim() == expected);
   view! {
     <Dialog title_key="admin-reset-title" class="modal-small">
-      <div>
+      <div class="reset-explain">
         <p>{move || i18n.t("admin-reset-explain-stays")}</p>
         <p><strong>{move || i18n.t("admin-reset-explain-lost")}</strong></p>
         <p>{move || i18n.t("admin-reset-explain-after")}</p>
-        <label for="reset-encryption-name" translate="no">
-          {move || i18n.t_with("admin-delete-user-type-name", &[("name", &name)])}
-        </label>
-        <input
-          id="reset-encryption-name"
-          class="input"
-          data-autofocus
-          autocomplete="off"
-          spellcheck="false"
-          prop:value=move || typed.get()
-          on:input=move |ev| typed.set(event_target_value(&ev))
-        />
+        <div class="field">
+          <label for="reset-encryption-name" translate="no">
+            {move || i18n.t_with("admin-delete-user-type-name", &[("name", &name)])}
+          </label>
+          <input
+            id="reset-encryption-name"
+            class="input"
+            data-autofocus
+            autocomplete="off"
+            spellcheck="false"
+            prop:value=move || typed.get()
+            on:input=move |ev| typed.set(event_target_value(&ev))
+          />
+        </div>
       </div>
       <footer class="modal-foot">
         <span class="grow"></span>
