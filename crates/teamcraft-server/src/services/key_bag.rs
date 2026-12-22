@@ -1,8 +1,10 @@
 //! Encrypted key bag storage (e2ee.md §6): opaque, versioned, one per user. The one thing the
-//! server reads is which methods the wrap list holds, to apply the signed policy's
-//! `recovery.is_passphrase_allowed` (e2ee.md §6.5.8).
+//! server reads is the public part of the wrap list: which methods it holds, to apply the signed
+//! policy's `recovery.is_passphrase_allowed` (e2ee.md §6.5.8), and the org key of the organization's
+//! wrap, to know which recovery shares are still needed (§6.3.1).
 
 use teamcraft_crypto::backup::{RawWrappedKey, WrapMethod, split_wrapped_key_list};
+use teamcraft_crypto::org_recovery::org_key_of_wrap_list;
 use teamcraft_db::KeyBagOutcome;
 use teamcraft_proto::{Base64Bytes, GatewayEvent, KeyBagResponse, PutKeyBagRequest, UserKind};
 
@@ -27,6 +29,7 @@ pub async fn put_key_bag(
     )?;
   }
 
+  let maybe_org_key = org_key_of_wrap_list(request.wrapped_backup_keys.as_slice());
   let outcome = state
     .database
     .put_key_bag(
@@ -34,6 +37,7 @@ pub async fn put_key_bag(
       request.expected_version,
       request.encrypted_key_bag.as_slice(),
       request.wrapped_backup_keys.as_slice(),
+      maybe_org_key.as_ref().map(|key| key.as_bytes().as_slice()),
     )
     .await?;
   match outcome {

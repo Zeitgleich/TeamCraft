@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO org_recovery_requests\n           (id, user_id, request_public_key, fingerprint, required_approvals, expires_at, org_key)\n         VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Bytea",
+        "Text",
+        "Int4",
+        "Timestamptz",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "119a097c7e28ba0f7ad90f1f95fa1fc9beb117bfb1e6540d714f8f662cf0278d"
+}

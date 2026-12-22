@@ -3,15 +3,20 @@
 //! and relays sealed material; it also writes the audit trail the affected person sees in their
 //! security log. All cryptography happens on the clients.
 
+use std::collections::HashSet;
+
 use serde_json::json;
 use teamcraft_crypto::org_recovery::RecoveryRequestPublicKey;
-use teamcraft_db::{ApprovalOutcome, NewRecoveryRequest, ShareOutcome, StoredRecoveryRequest};
+use teamcraft_db::{
+  ApprovalOutcome, NewOrgRecoveryKey, NewRecoveryRequest, OrgRecoveryKeyRow, ShareOutcome,
+  StoredRecoveryRequest,
+};
 use teamcraft_proto::{
   ApproveRecoveryRequest, Base64Bytes, CreateRecoveryRequest, DeviceId, GatewayEvent,
-  ListRecoveryRequestsResponse, OrgRecoverySharesResponse, Permission, PutOrgRecoverySharesRequest,
-  PutRecoveryShareRequest, RecoveryApproval, RecoveryMaterialResponse, RecoveryRequestId,
-  RecoveryRequestResponse, RecoveryRequestStatus, RecoveryResultPayload, RecoveryShare, SealedShare, Target,
-  UserId,
+  ListRecoveryRequestsResponse, OrgRecoveryKeyStatus, OrgRecoverySharesResponse, OrgRecoveryStatusResponse,
+  OwnRecoveryShare, Permission, PutOrgRecoverySharesRequest, PutRecoveryShareRequest, RecoveryApproval,
+  RecoveryMaterialResponse, RecoveryRequestId, RecoveryRequestResponse, RecoveryRequestStatus,
+  RecoveryResultPayload, RecoveryShare, RecoveryShareHolder, Target, UserId,
 };
 use time::{Duration, OffsetDateTime};
 
@@ -25,8 +30,8 @@ use crate::state::AppState;
 const MAX_SHARES: usize = 255;
 const PUBLIC_KEY_LEN: usize = 32;
 
-/// An owner stores the sealed shares after setting up (or rotating) the org key. They replace the
-/// earlier ones; the key version only grows.
+/// An owner stores the sealed shares of a new org key, before the signed roster names it. The key
+/// version only grows; shares of earlier keys stay while they are needed.
 pub async fn put_shares(
   state: &AppState,
   caller: &AuthenticatedUser,
@@ -35,6 +40,9 @@ pub async fn put_shares(
   require(state, caller, Permission::SignWorkspace, &Target::Instance)?;
   if request.key_version == 0 || request.shares.is_empty() || request.shares.len() > MAX_SHARES {
     return Err(ApiError::InvalidRequest("invalid shares".into()));
+  }
+  if request.org_public_key.len() != PUBLIC_KEY_LEN {
+    return Err(ApiError::InvalidRequest("the org key must have 32 bytes".into()));
   }
   let max = state.settings.get().limits.max_recovery_blob_bytes;
   if request
@@ -63,24 +71,30 @@ pub async fn put_shares(
     }
     stored.push((share.device_id, *admin, share.sealed.as_slice().to_vec()));
   }
-  let holders: std::collections::HashSet<UserId> = stored.iter().map(|(_, admin, _)| *admin).collect();
-  let required = state.policy.get().org_recovery.admins_required;
-  if holders.len() < usize::from(required) {
+  let holders: HashSet<UserId> = stored.iter().map(|(_, admin, _)| *admin).collect();
+  let required = state.policy.get().org_recovery.approvals();
+  if request.threshold < required || holders.len() < usize::from(request.threshold) {
     return Err(ApiError::InvalidRequest(format!(
-      "the shares must reach at least {required} admins"
+      "at least {required} admins must be needed, and the shares must reach that many"
     )));
   }
-  match state
+  let outcome = state
     .database
-    .replace_org_recovery_shares(request.key_version, &stored)
-    .await?
-  {
-    ShareOutcome::Stored => {},
-    ShareOutcome::StaleVersion { current } => {
-      return Err(ApiError::VersionConflict {
-        current_version: current,
-      });
-    },
+    .put_org_recovery_shares(&NewOrgRecoveryKey {
+      key_version: request.key_version,
+      org_key: request.org_public_key.as_slice(),
+      threshold: request.threshold,
+      shares: &stored,
+      maybe_keep_org_key: request
+        .maybe_keep_org_public_key
+        .as_ref()
+        .map(Base64Bytes::as_slice),
+    })
+    .await?;
+  if let ShareOutcome::StaleVersion { current } = outcome {
+    return Err(ApiError::VersionConflict {
+      current_version: current,
+    });
   }
   audit::record(
     state,
@@ -101,12 +115,40 @@ pub async fn my_shares(
   require_admin(caller)?;
   let shares = state.database.list_org_recovery_shares_of(caller.user.id).await?;
   Ok(OrgRecoverySharesResponse {
-    key_version: shares.iter().map(|share| share.key_version).max().unwrap_or(0),
     shares: shares
       .into_iter()
-      .map(|share| SealedShare {
+      .map(|share| OwnRecoveryShare {
         device_id: share.device,
+        key_version: share.key_version,
+        org_public_key: Base64Bytes::from(share.org_key),
         sealed: Base64Bytes::from(share.sealed),
+      })
+      .collect(),
+  })
+}
+
+/// Which org keys there are shares of, who holds them, and whether one was used, for admins.
+pub async fn status(
+  state: &AppState,
+  caller: &AuthenticatedUser,
+) -> Result<OrgRecoveryStatusResponse, ApiError> {
+  require_admin(caller)?;
+  let keys = state.database.list_org_recovery_keys().await?;
+  Ok(OrgRecoveryStatusResponse {
+    keys: keys
+      .into_iter()
+      .map(|key| OrgRecoveryKeyStatus {
+        key_version: key.key_version,
+        org_public_key: Base64Bytes::from(key.org_key),
+        threshold: key.threshold,
+        created_at: unix_millis(key.created_at),
+        holders: key
+          .holders
+          .into_iter()
+          .map(|(admin_id, device_id)| RecoveryShareHolder { admin_id, device_id })
+          .collect(),
+        protected_count: u32::try_from(key.protected_count).unwrap_or(u32::MAX),
+        maybe_opened_at: key.maybe_opened_at.map(unix_millis),
       })
       .collect(),
   })
@@ -134,12 +176,7 @@ pub async fn create_request(
       "the request key must have 32 bytes".into(),
     ));
   }
-  if state.database.org_recovery_key_version().await? == 0 {
-    return Err(ApiError::Conflict("organization recovery is not set up".into()));
-  }
-  if state.database.get_key_bag(caller.user.id).await?.is_none() {
-    return Err(ApiError::Conflict("there is no key bag to recover".into()));
-  }
+  let recoverable = recoverable_key(state, caller.user.id).await?;
   let key: [u8; PUBLIC_KEY_LEN] = request
     .request_public_key
     .as_slice()
@@ -159,7 +196,8 @@ pub async fn create_request(
       user: caller.user.id,
       request_public_key: &key,
       fingerprint: &fingerprint,
-      required_approvals: u32::from(policy.org_recovery.admins_required),
+      org_key: &recoverable.org_key,
+      required_approvals: u32::from(required_approvals(state, &recoverable)),
       expires_at: now + ttl,
     })
     .await?;
@@ -177,6 +215,45 @@ pub async fn create_request(
   .await?;
   notify(state, id, caller.user.id).await?;
   response_of(state, id).await
+}
+
+/// The org key `user`'s backup key is wrapped to, if enough other admins still hold shares of it:
+/// without them no approval could ever recover the person, and they should hear that at once.
+async fn recoverable_key(state: &AppState, user: UserId) -> Result<OrgRecoveryKeyRow, ApiError> {
+  let Some(org_key) = state.database.org_wrap_key_of(user).await? else {
+    return Err(ApiError::Conflict(
+      "your backup key is not wrapped for organization recovery".into(),
+    ));
+  };
+  let key = state
+    .database
+    .list_org_recovery_keys()
+    .await?
+    .into_iter()
+    .find(|key| key.org_key == org_key)
+    .ok_or_else(|| ApiError::Conflict("organization recovery is not set up".into()))?;
+  // Holders who are no admins any more are listed too, and can't approve.
+  let admins: HashSet<UserId> = state
+    .database
+    .list_active_admin_ids()
+    .await?
+    .into_iter()
+    .collect();
+  let approvers: HashSet<UserId> = key
+    .holders
+    .iter()
+    .map(|(admin, _)| *admin)
+    .filter(|admin| *admin != user && admins.contains(admin))
+    .collect();
+  if approvers.len() < usize::from(required_approvals(state, &key)) {
+    return Err(ApiError::Conflict("too few admins hold a recovery share".into()));
+  }
+  Ok(key)
+}
+
+/// The policy's number of approvals, and never fewer than the shares the key needs.
+fn required_approvals(state: &AppState, key: &OrgRecoveryKeyRow) -> u8 {
+  state.policy.get().org_recovery.approvals().max(key.threshold)
 }
 
 /// Open requests, for admins.
@@ -227,13 +304,14 @@ pub async fn approve(
   {
     return Err(ApiError::device_not_found());
   }
-  if state
-    .database
-    .list_org_recovery_shares_of(caller.user.id)
-    .await?
-    .is_empty()
+  let shares = state.database.list_org_recovery_shares_of(caller.user.id).await?;
+  if !shares
+    .iter()
+    .any(|share| share.device == body.device_id && share.org_key == request.org_key)
   {
-    return Err(ApiError::Conflict("you hold no recovery share".into()));
+    return Err(ApiError::Conflict(
+      "this device holds no recovery share for the request".into(),
+    ));
   }
   match state
     .database
@@ -364,6 +442,10 @@ pub async fn material(
     .await?
     .ok_or_else(ApiError::key_bag_not_found)?;
   let shares = state.database.list_recovery_request_shares(id).await?;
+  state
+    .database
+    .note_recovery_opened(id, OffsetDateTime::now_utc())
+    .await?;
   audit_user(
     state,
     caller.user.id,
@@ -545,6 +627,7 @@ async fn response(
     user: user_summary(state, &user),
     fingerprint: request.fingerprint.clone(),
     request_public_key: Base64Bytes::from(request.request_public_key.clone()),
+    org_public_key: Base64Bytes::from(request.org_key.clone()),
     status: RecoveryRequestStatus::from(request.status.clone()),
     created_at: unix_millis(request.created_at),
     expires_at: unix_millis(request.expires_at),

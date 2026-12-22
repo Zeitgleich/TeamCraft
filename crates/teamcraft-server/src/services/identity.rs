@@ -6,6 +6,7 @@
 
 use teamcraft_crypto::attestation::{attestation_claim, unverified_claims};
 use teamcraft_crypto::identity::IdentityPublicKey;
+use teamcraft_crypto::org_recovery::org_key_of_wrap_list;
 use teamcraft_db::{IdentityKey, IdentityKeyOutcome, InitialKeyBag, NewIdentityKey};
 use teamcraft_proto::{
   Base64Bytes, DeviceResponse, GatewayEvent, Id as _, IdentityKeyResponse, ListDevicesResponse,
@@ -59,6 +60,7 @@ pub async fn put_identity_key(
     super::key_bag::check_passphrase_wraps(key_bag.wrapped_backup_keys.as_slice(), None)?;
   }
 
+  let maybe_org_key = org_key_of_wrap_list(key_bag.wrapped_backup_keys.as_slice());
   let outcome = state
     .database
     .put_identity_key(&NewIdentityKey {
@@ -74,6 +76,7 @@ pub async fn put_identity_key(
       key_bag: InitialKeyBag {
         encrypted_key_bag: key_bag.encrypted_key_bag.as_slice(),
         wrapped_backup_keys: key_bag.wrapped_backup_keys.as_slice(),
+        maybe_org_wrap_key: maybe_org_key.as_ref().map(|key| key.as_bytes().as_slice()),
       },
     })
     .await?;

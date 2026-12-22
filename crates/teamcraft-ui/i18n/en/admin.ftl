@@ -188,10 +188,7 @@ admin-delete-user-needs-keys = Deleting an account is signed by an admin's app w
 admin-user-deleted = This account was deleted. Its messages in channels stay as "Deleted user".
 admin-remove-from-chats-confirm = Remove and rotate keys
 admin-remove-from-chats-needs-keys = Deactivated, but still in their chats. Removing them from all chats is signed by an admin's app with its encryption keys: use the desktop app or a browser where you set up this account.
-admin-recovery-start = Start recovery
-admin-recovery-needs-second = A second admin has to approve before the key bag can be unwrapped.
 admin-recovery-off = Organization recovery is turned off for this account type.
-admin-recovery-started = Recovery started. It needs approval from a second admin and is logged.
 admin-security-title = Security policy
 admin-security-subtitle = Signed workspace settings that every client enforces itself.
 policy-self-join = Admins joining private channels
@@ -1045,7 +1042,6 @@ admin-settings-title = Limits and rules
 admin-settings-subtitle = Limits, rules and mail texts that used to need the configuration file. A group you do not change keeps the file's values.
 
 ## Key names in keyboard shortcuts (the caps shown on a keyboard)
-admin-recovery-unavailable = Starting an organization recovery from the console is not available yet.
 
 ## Settings: sections, search and rows (#327)
 # Files view and setup checklist (issue #301)
@@ -1843,3 +1839,58 @@ settings-error-holiday-refresh-hours = Enter 1 to 168 hours.
 settings-error-holiday-max-age-days = Enter 1 to 90 days, at least one fetch interval.
 settings-f-max_workspace_calendars = Whole-team calendars
 settings-error-workspace-calendars = Enter 0 to 1000 calendars.
+
+## Organization recovery: setup, requests and a person's page (docs/e2ee.md §6.3.1)
+admin-recovery-heading = Account recovery
+admin-recovery-unknown = Status not available on this device.
+admin-recovery-not-set-up = Not set up. An owner sets it up in the security policy.
+admin-recovery-no-key = Not possible. No recovery key is stored for { $name } yet. Their app stores it the next time it is online.
+admin-recovery-possible = Possible. { $name } starts it: sign in on the new device and choose "Ask my IT department". The request then appears here.
+admin-recovery-requested = { $name } has asked for recovery.
+admin-recovery-open-security = Open security policy
+org-recovery-panel-title = Account recovery
+org-recovery-not-set-up = Not set up. Until then, no account can be recovered.
+org-recovery-set-up = Set up recovery
+org-recovery-renew = Renew recovery key
+org-recovery-set-up-hint = Creates a new recovery key and splits it between the devices of all admins. Members' apps switch to it the next time they are online.
+org-recovery-owner-only = Only an owner can do this.
+org-recovery-too-few-admins = { $count ->
+    [one] Needs at least one admin with a device.
+   *[other] Needs at least { $count } admins with a device each.
+  }
+org-recovery-admins-uncovered = Admins can't approve their own recovery. For admins to be recoverable, you need at least { $count } admins.
+org-recovery-protected = { $count ->
+    [one] { $count } account can be recovered.
+   *[other] { $count } accounts can be recovered.
+  }
+org-recovery-holders = Admins with a key share:
+org-recovery-renewal-used = The recovery key was used. Renew it now: the admin who completed the recovery could have kept it.
+org-recovery-renewal-too-few = Too few admins hold a key share. Until the key is renewed, no account can be recovered.
+org-recovery-renewal-without-share = No key share yet: { $names }. Renew the recovery key to include them.
+org-recovery-renewal-former = No longer admins, but still hold a key share: { $names }. Renew the recovery key.
+org-recovery-renewal-approvals = The number of required approvals has changed. Renew the recovery key to apply it.
+org-recovery-requests = Open requests
+org-recovery-asked = Requested { $time }.
+org-recovery-progress = { $count ->
+    [one] { $approvals } of { $count } approval.
+   *[other] { $approvals } of { $count } approvals.
+  }
+org-recovery-enter-code = Code from { $name }
+org-recovery-enter-code-hint = Call { $name } on a number you know, or meet in person, and have the code read out. Never accept it by chat or email.
+org-recovery-code-missing = Enter the code.
+org-recovery-approve = Approve
+org-recovery-deny = Deny
+org-recovery-deny-question = Deny the recovery of { $name }?
+org-recovery-standing-sending = Your approval is sent once you are online.
+org-recovery-standing-own = This is your own request. Other admins have to approve it.
+org-recovery-standing-no-share = This device has no key share, so it can't approve.
+org-recovery-standing-not-covered = The security policy doesn't allow recovery for this account.
+org-recovery-standing-approved = You approved. Waiting for other admins.
+org-recovery-standing-unlocking = Approved. It completes once the approving admins' devices are online.
+org-recovery-standing-failed = The key could not be restored. Deny the request and ask for a new one.
+admin-attention-recovery-requests = { $count ->
+    [one] A person is waiting for account recovery.
+   *[other] { $count } people are waiting for account recovery.
+  }
+admin-attention-recovery-renewal = The recovery key has to be renewed.
+admin-attention-recovery-not-set-up = Organization recovery is allowed but not set up.

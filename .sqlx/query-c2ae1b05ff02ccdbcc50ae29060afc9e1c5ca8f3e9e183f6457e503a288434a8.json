@@ -1,0 +1,66 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT s.key_version, s.org_key, min(s.threshold) AS \"threshold!\", min(s.created_at) AS \"created_at!\",\n                (SELECT count(*) FROM key_bags b JOIN users u ON u.id = b.user_id\n                  WHERE b.org_wrap_key = s.org_key AND u.deactivated_at IS NULL) AS \"protected!\",\n                (SELECT max(r.opened_at) FROM org_recovery_requests r WHERE r.org_key = s.org_key) AS opened_at\n         FROM org_recovery_shares s GROUP BY s.key_version, s.org_key ORDER BY s.key_version DESC",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "key_version",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "org_recovery_shares",
+            "name": "key_version"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "org_key",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "org_recovery_shares",
+            "name": "org_key"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "threshold!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "created_at!",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "protected!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "opened_at",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "c2ae1b05ff02ccdbcc50ae29060afc9e1c5ca8f3e9e183f6457e503a288434a8"
+}

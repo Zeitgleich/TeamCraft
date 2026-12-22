@@ -61,6 +61,11 @@ use teamcraft_proto::{
   WorkspaceLogKind,
 };
 use teamcraft_proto::{
+  ApproveRecoveryRequest, ListRecoveryRequestsResponse, OrgRecoverySharesResponse, OrgRecoveryStatusResponse,
+  PutOrgRecoverySharesRequest, PutRecoveryShareRequest, RecoveryMaterialResponse, RecoveryRequestId,
+  RecoveryRequestResponse, RecoveryResultPayload,
+};
+use teamcraft_proto::{
   AttachmentDownloadResponse, AttachmentId, AttachmentResponse, CreateAttachmentRequest,
   CreateAttachmentResponse, CreateShareLinkRequest, ListShareLinksResponse, RegisterPushRequest,
   ShareLinkResponse,
@@ -233,6 +238,43 @@ pub trait ServerApi {
     space: SpaceId,
     user: UserId,
     request: &ExtendGuestRequest,
+  ) -> impl Future<Output = Result<(), ApiError>>;
+
+  /// The shares sealed to the caller's devices (`GET /org-recovery/shares/mine`, admins).
+  fn my_org_recovery_shares(&self) -> impl Future<Output = Result<OrgRecoverySharesResponse, ApiError>>;
+  /// The org keys there are shares of and who holds them (`GET /org-recovery/status`, admins).
+  fn org_recovery_status(&self) -> impl Future<Output = Result<OrgRecoveryStatusResponse, ApiError>>;
+  /// An owner stores the shares of a new org key (`PUT /org-recovery/shares`).
+  fn put_org_recovery_shares(
+    &self,
+    request: &PutOrgRecoverySharesRequest,
+  ) -> impl Future<Output = Result<(), ApiError>>;
+  /// The open recovery requests (`GET /org-recovery/requests`, admins).
+  fn open_recovery_requests(&self) -> impl Future<Output = Result<ListRecoveryRequestsResponse, ApiError>>;
+  /// The caller approves on one of their devices; `409` if they did before.
+  fn approve_recovery(
+    &self,
+    id: RecoveryRequestId,
+    request: &ApproveRecoveryRequest,
+  ) -> impl Future<Output = Result<RecoveryRequestResponse, ApiError>>;
+  /// An admin turns a request down.
+  fn deny_recovery(&self, id: RecoveryRequestId) -> impl Future<Output = Result<(), ApiError>>;
+  /// An approver's share, sealed to the combining admin's device; a repeat replaces it.
+  fn put_recovery_share(
+    &self,
+    id: RecoveryRequestId,
+    request: &PutRecoveryShareRequest,
+  ) -> impl Future<Output = Result<(), ApiError>>;
+  /// What the combining device needs; `409` until every approver handed in their share.
+  fn recovery_material(
+    &self,
+    id: RecoveryRequestId,
+  ) -> impl Future<Output = Result<RecoveryMaterialResponse, ApiError>>;
+  /// The backup key sealed to the recovering device.
+  fn put_recovery_result(
+    &self,
+    id: RecoveryRequestId,
+    request: &RecoveryResultPayload,
   ) -> impl Future<Output = Result<(), ApiError>>;
 
   /// The open requests of admins to join private channels the caller owns, and the caller's own

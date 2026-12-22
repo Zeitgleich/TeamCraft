@@ -55,8 +55,15 @@ wire_enum! {
 pub struct OrgRecoveryPolicy {
   pub is_enabled_for_members: bool,
   pub is_enabled_for_guests: bool,
-  /// Admins that must approve a recovery (2 by default).
+  /// Admins that must approve a recovery (2 by default). Read it with [`Self::approvals`].
   pub admins_required: u8,
+}
+
+impl OrgRecoveryPolicy {
+  /// How many admins must approve: never fewer than two, whatever an older policy says.
+  pub fn approvals(&self) -> u8 {
+    self.admins_required.max(2)
+  }
 }
 
 /// How long messages are kept. `None` means unlimited.

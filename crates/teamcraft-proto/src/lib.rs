@@ -27,6 +27,7 @@ pub mod live;
 mod log_level;
 mod motion;
 mod notetaker;
+pub mod org_recovery_overview;
 mod permission;
 pub mod picture_bytes;
 mod poll;

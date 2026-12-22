@@ -151,5 +151,5 @@ pub use client::{
   LinkRequestList, MAX_PASSKEYS, MAX_VIEWER_BYTES, NewBackupSecret, OrgRecoveryUnlock, PendingEnrollment,
   RefreshedCallDevices, SyncPhase, call_bot_users, parse_recovery_key, passkey_credentials,
 };
-pub use error::{CoreError, JoinRequestRefusal, UnreadableStore};
+pub use error::{CoreError, JoinRequestRefusal, OrgRecoveryRefusal, UnreadableStore};
 pub use typing::TypingState;

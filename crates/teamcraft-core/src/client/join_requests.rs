@@ -206,9 +206,14 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
 
   /// Whether the verified roster names `user` an admin and is fresh enough to grant authority,
   /// judged like the members' clients judge commits (admin.md §2.3, freshness).
-  fn is_fresh_admin(&self, workspace: &WorkspaceState, user: UserId) -> bool {
+  pub(crate) fn is_fresh_admin(&self, workspace: &WorkspaceState, user: UserId) -> bool {
+    workspace.is_admin(user) && self.is_workspace_fresh(workspace)
+  }
+
+  /// Whether the verified roster is young enough to grant authority.
+  pub(crate) fn is_workspace_fresh(&self, workspace: &WorkspaceState) -> bool {
     let max_age_ms = i64::try_from(self.settings.workspace_max_age.as_millis()).unwrap_or(i64::MAX);
-    workspace.is_admin(user) && workspace.is_roster_fresh(self.server_now_ms(), max_age_ms)
+    workspace.is_roster_fresh(self.server_now_ms(), max_age_ms)
   }
 }
 

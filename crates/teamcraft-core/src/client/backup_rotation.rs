@@ -148,7 +148,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     let user = convert::user(self.account.user_id);
     let new_key = BackupKey::from_key(new_secret.duplicate());
     let mut wraps = vec![RecoveryKeyWrapper::new(recovery_key).wrap_key(user, &new_key, &mut OsRng)?];
-    if let Some(org) = self.org_recovery_wrap_for(&new_key)? {
+    if let Some(org) = self.org_recovery_wrap_for(&new_key).await? {
       wraps.push(org);
     }
     wraps.extend(self.handoff_wraps(&new_key).await?);

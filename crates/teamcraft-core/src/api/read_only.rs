@@ -188,6 +188,60 @@ impl<A: ServerApi> ServerApi for ReadOnlyApi<A> {
     self.refused("extend_guest")
   }
 
+  fn my_org_recovery_shares(&self) -> impl Future<Output = Result<OrgRecoverySharesResponse, ApiError>> {
+    self.inner.my_org_recovery_shares()
+  }
+
+  fn org_recovery_status(&self) -> impl Future<Output = Result<OrgRecoveryStatusResponse, ApiError>> {
+    self.inner.org_recovery_status()
+  }
+
+  fn put_org_recovery_shares(
+    &self,
+    _request: &PutOrgRecoverySharesRequest,
+  ) -> impl Future<Output = Result<(), ApiError>> {
+    self.refused("put_org_recovery_shares")
+  }
+
+  fn open_recovery_requests(&self) -> impl Future<Output = Result<ListRecoveryRequestsResponse, ApiError>> {
+    self.inner.open_recovery_requests()
+  }
+
+  fn approve_recovery(
+    &self,
+    _id: RecoveryRequestId,
+    _request: &ApproveRecoveryRequest,
+  ) -> impl Future<Output = Result<RecoveryRequestResponse, ApiError>> {
+    self.refused("approve_recovery")
+  }
+
+  fn deny_recovery(&self, _id: RecoveryRequestId) -> impl Future<Output = Result<(), ApiError>> {
+    self.refused("deny_recovery")
+  }
+
+  fn put_recovery_share(
+    &self,
+    _id: RecoveryRequestId,
+    _request: &PutRecoveryShareRequest,
+  ) -> impl Future<Output = Result<(), ApiError>> {
+    self.refused("put_recovery_share")
+  }
+
+  fn recovery_material(
+    &self,
+    _id: RecoveryRequestId,
+  ) -> impl Future<Output = Result<RecoveryMaterialResponse, ApiError>> {
+    self.refused("recovery_material")
+  }
+
+  fn put_recovery_result(
+    &self,
+    _id: RecoveryRequestId,
+    _request: &RecoveryResultPayload,
+  ) -> impl Future<Output = Result<(), ApiError>> {
+    self.refused("put_recovery_result")
+  }
+
   fn admin_join_requests(&self) -> impl Future<Output = Result<Vec<AdminJoinRequestResponse>, ApiError>> {
     self.inner.admin_join_requests()
   }

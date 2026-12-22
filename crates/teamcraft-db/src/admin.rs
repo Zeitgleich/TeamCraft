@@ -129,6 +129,8 @@ pub struct AdminUserRow {
   pub device_count: i64,
   pub space_count: i64,
   pub conversation_count: i64,
+  /// The backup key is wrapped to an org key there are shares of.
+  pub has_org_recovery: bool,
   pub maybe_last_seen: Option<OffsetDateTime>,
   pub created_at: OffsetDateTime,
 }
@@ -353,6 +355,8 @@ impl Database {
                 (SELECT count(*) FROM devices d WHERE d.user_id = u.id AND d.revoked_at IS NULL) AS "device_count!",
                 (SELECT count(*) FROM space_members m WHERE m.user_id = u.id) AS "space_count!",
                 (SELECT count(*) FROM memberships m WHERE m.user_id = u.id) AS "conversation_count!",
+                EXISTS (SELECT 1 FROM key_bags b JOIN org_recovery_shares s ON s.org_key = b.org_wrap_key
+                         WHERE b.user_id = u.id) AS "has_org_recovery!",
                 -- Only the day for users who hide their last seen or appear offline: admins still
                 -- spot unused devices, but not when someone was active.
                 (SELECT CASE WHEN u.last_seen_visibility = 'everyone' AND u.presence_pref <> 'invisible'
@@ -398,6 +402,7 @@ impl Database {
           device_count: row.device_count,
           space_count: row.space_count,
           conversation_count: row.conversation_count,
+          has_org_recovery: row.has_org_recovery,
           maybe_last_seen: row.last_seen,
           created_at: row.created_at,
         })

@@ -722,10 +722,10 @@ impl Upkeep {
     self.has_failed = false;
     self.has_reported_refusal = false;
     self.maybe_synced_connection = maybe_connection;
-    // A rotated org recovery key: wrap the backup key to the new one (security review B4). The
-    // gateway does this when the roster changes; this catches a change missed while away.
-    if let Err(error) = client.rewrap_for_current_org_key().await {
-      tracing::debug!(%error, "backup key not wrapped to the new org key yet");
+    // The org recovery wrap follows the signed roster and policy (security review B4). The gateway
+    // does this when they change; this catches a change missed while away.
+    if let Err(error) = Box::pin(client.reconcile_org_recovery()).await {
+      tracing::debug!(%error, "org recovery wrap not up to date yet");
     }
     self.check_workspace::<A, S, R>(client).await;
     true
@@ -881,6 +881,11 @@ async fn sign_and_remove<A: ServerApi, S: LocalStore>(client: &mut Client<A, S>)
   match Box::pin(client.run_leaver_removal()).await {
     Ok(round) => is_changed |= round.removed > 0,
     Err(error) => tracing::warn!(%error, "leavers not removed from the groups yet"),
+  }
+  // Admins' devices carry on the recoveries approved on them; nothing for anybody else.
+  match Box::pin(client.run_org_recovery_round()).await {
+    Ok(changed) => is_changed |= changed,
+    Err(error) => tracing::debug!(%error, "organization recoveries not carried on yet"),
   }
   is_changed
 }

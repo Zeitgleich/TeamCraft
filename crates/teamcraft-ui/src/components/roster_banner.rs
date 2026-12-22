@@ -6,6 +6,7 @@
 
 use leptos::prelude::*;
 use teamcraft_client_api::admin::{RoleSigningIssue, RosterStanding, roster_standing};
+use teamcraft_proto::org_recovery_overview::{RecoveryStanding, RenewalReason};
 
 use crate::admin::AdminSection;
 use crate::clock::now_ms;
@@ -14,6 +15,9 @@ use crate::i18n::{I18n, use_i18n};
 use crate::model::UserId;
 use crate::state::{AppState, use_app_state};
 
+/// The button to the owners in the console.
+const OPEN_OWNERS_KEY: &str = "roster-standing-open";
+
 /// The banner; nothing at all in normal operation.
 #[component]
 pub fn RosterBanner() -> impl IntoView {
@@ -21,14 +25,14 @@ pub fn RosterBanner() -> impl IntoView {
   let i18n = use_i18n();
   let line = Memo::new(move |_| banner_line(i18n, state));
   move || {
-    let (text, has_action) = line.get()?;
+    let (text, maybe_action_key) = line.get()?;
     Some(view! {
       <div class="update-banner roster-banner" role="status">
         <Icon name=IconName::Shield />
         <span>{text}</span>
-        {has_action.then(|| view! {
+        {maybe_action_key.map(|action_key| view! {
           <button class="btn btn-primary btn-small" on:click=move |_| state.open_admin(AdminSection::Security)>
-            {move || i18n.t("roster-standing-open")}
+            {move || i18n.t(action_key)}
           </button>
         })}
       </div>
@@ -59,21 +63,42 @@ pub fn unsigned_reason(i18n: I18n, state: AppState) -> Option<String> {
   }
 }
 
-/// The line to show, and whether it comes with the way to the console.
-fn banner_line(i18n: I18n, state: AppState) -> Option<(String, bool)> {
+/// The line to show, and the text of the button to the console's Security section if it has one.
+fn banner_line(i18n: I18n, state: AppState) -> Option<(String, Option<&'static str>)> {
   // Admin rights lapsed and this device can't renew them: only an owner's app can.
   if let RosterStanding::Expired {
     can_sign: false,
     owners,
   } = current_standing(state)
   {
-    return Some((expired_line(i18n, state, &owners), false));
+    return Some((expired_line(i18n, state, &owners), None));
   }
   // The owner's lines first: the server alone can raise the next one by showing a fork, and it must
   // not be able to hide these with it.
   owner_line(i18n, state)
-    .or_else(|| account_line(i18n, state).map(|line| (line, false)))
-    .or_else(|| role_alarm_line(i18n, state).map(|line| (line, false)))
+    .or_else(|| recovery_line(i18n, state).map(|line| (line, Some("roster-recovery-open"))))
+    .or_else(|| account_line(i18n, state).map(|line| (line, None)))
+    .or_else(|| role_alarm_line(i18n, state).map(|line| (line, None)))
+}
+
+/// What an admin of the verified roster has to do about organization recovery (e2ee.md §6.3.1): owners
+/// renew a key that was used, every admin hears of a request they can approve. The core built it;
+/// nobody else's app asks for it.
+fn recovery_line(i18n: I18n, state: AppState) -> Option<String> {
+  let me = state.read(|backend| backend.me().id);
+  let status = state.read(|backend| backend.owner_roster())?;
+  if !status.is_owner(me) && !status.admins.contains(&me) {
+    return None;
+  }
+  let recovery = state.read(|backend| backend.admin_org_recovery())?;
+  if recovery.is_owner && recovery.renewal().contains(&RenewalReason::Used) {
+    return Some(i18n.t("roster-recovery-renewal"));
+  }
+  recovery
+    .requests
+    .iter()
+    .find(|request| request.standing == RecoveryStanding::CanApprove)
+    .map(|request| i18n.t_with("roster-recovery-request", &[("name", &request.user.display_name)]))
 }
 
 /// What everybody hears about themselves: the owners signed another identity provider account for them
@@ -86,7 +111,7 @@ fn account_line(i18n: I18n, state: AppState) -> Option<String> {
 }
 
 /// What only an owner can do something about.
-fn owner_line(i18n: I18n, state: AppState) -> Option<(String, bool)> {
+fn owner_line(i18n: I18n, state: AppState) -> Option<(String, Option<&'static str>)> {
   // Only an owner can do something about a contradiction or another provider: an owner of the verified
   // roster, not whom the server calls one, so that a server can't hide this from them.
   let status = state.read(|backend| backend.owner_roster())?;
@@ -100,9 +125,11 @@ fn owner_line(i18n: I18n, state: AppState) -> Option<(String, bool)> {
         "roster-signing-contradictory",
         &[("names", &names(state, &users))],
       ),
-      true,
+      Some(OPEN_OWNERS_KEY),
     )),
-    RoleSigningIssue::ProviderChanged { .. } => Some((i18n.t("roster-signing-provider-changed"), true)),
+    RoleSigningIssue::ProviderChanged { .. } => {
+      Some((i18n.t("roster-signing-provider-changed"), Some(OPEN_OWNERS_KEY)))
+    },
     // In the console's Security section: nothing to say on every page.
     RoleSigningIssue::NoRoleClaim
     | RoleSigningIssue::NoKeyClaim

@@ -8,6 +8,7 @@ use crate::channel_access::{can_in_any_channel_now, can_in_workspace_now};
 use crate::clock::{format_relative, now_ms};
 use crate::components::admin_console::{ListMore, SectionHeader};
 use crate::components::admin_guests::GuestsOverview;
+use crate::components::admin_org_recovery::PersonRecoveryView;
 use crate::components::admin_save::refusal_text;
 use crate::components::avatar::{Avatar, AvatarSize};
 use crate::components::icons::{Icon, IconName};
@@ -271,24 +272,15 @@ fn UserDetail(entry: AdminUser, devices: Memo<Vec<DeviceInfo>>, now: i64) -> imp
   let device_count = entry.device_count;
   let by_id = items_by_key(devices.into(), |device: &DeviceInfo| device.id);
   let pending_device = RwSignal::new(None::<DeviceId>);
-  let recovery_started = RwSignal::new(false);
   // A bot has no key bag to recover: it signs in with a token, not a device.
   let is_bot = entry.user.is_bot;
   let (_, policy) = state.read(|backend| backend.workspace_policy());
-  let is_recovery_allowed = if entry.maybe_guest.is_some() {
+  let is_recovery_covered = if entry.user.is_guest || entry.maybe_guest.is_some() {
     policy.org_recovery.is_enabled_for_guests
   } else {
     policy.org_recovery.is_enabled_for_members
   };
-  let is_recovery_available = state.read(|backend| backend.can_start_org_recovery());
-  let can_recover = is_recovery_allowed && is_recovery_available;
-  let recovery_hint = if !is_recovery_allowed {
-    "admin-recovery-off"
-  } else if !is_recovery_available {
-    "admin-recovery-unavailable"
-  } else {
-    "admin-recovery-needs-second"
-  };
+  let has_org_recovery = entry.has_org_recovery;
   let is_active = entry.is_active;
   if entry.user.is_deleted {
     return view! { <DeletedUserDetail /> }.into_any();
@@ -360,32 +352,21 @@ fn UserDetail(entry: AdminUser, devices: Memo<Vec<DeviceInfo>>, now: i64) -> imp
         <li class="muted-text">{move || i18n.t(if is_bot { "admin-bot-no-devices" } else { "admin-no-devices" })}</li>
       </Show>
     </ul>
-    {(!is_bot || !is_active).then(|| view! { <h4 class="detail-heading">{move || i18n.t("admin-user-access")}</h4> })}
+    {(!is_active).then(|| view! { <h4 class="detail-heading">{move || i18n.t("admin-user-access")}</h4> })}
     <div class="detail-actions">
       {(!is_active).then(|| view! {
         <button class="btn" on:click=move |_| state.write(|backend| backend.set_user_active(user_id, true))>
           {move || i18n.t("admin-reactivate")}
         </button>
       })}
-      {(!is_bot).then(|| view! {
-        <button
-          class="btn"
-          disabled=!can_recover
-          aria-describedby="admin-recovery-hint"
-          on:click=move |_| {
-            state.write(|backend| backend.start_org_recovery(user_id));
-            recovery_started.set(true);
-          }
-        >
-          {move || i18n.t("admin-recovery-start")}
-        </button>
-      })}
     </div>
     {(!is_bot).then(|| view! {
-      <p id="admin-recovery-hint" class="muted-text small">{move || i18n.t(recovery_hint)}</p>
-      <p class="status-line" role="status">
-        {move || recovery_started.get().then(|| i18n.t("admin-recovery-started"))}
-      </p>
+      <PersonRecoveryView
+        user=user_id
+        name=display_name.clone()
+        is_covered=is_recovery_covered
+        has_wrap=has_org_recovery
+      />
     })}
     // Issue #958: what can't be taken back sits apart, and says what it does to this person before
     // the click, not after.

@@ -32,6 +32,8 @@ pub struct NewIdentityKey<'a> {
 pub struct InitialKeyBag<'a> {
   pub encrypted_key_bag: &'a [u8],
   pub wrapped_backup_keys: &'a [u8],
+  /// The org key the wrap list names (e2ee.md §6.3.1).
+  pub maybe_org_wrap_key: Option<&'a [u8]>,
 }
 
 /// What `put_identity_key` did.
@@ -72,15 +74,17 @@ impl Database {
     // A bag left from an earlier identity can't be opened with the new one: the new bag replaces
     // it, as a newer version so devices holding the old one notice.
     let key_bag_version = sqlx::query_scalar!(
-      r#"INSERT INTO key_bags (user_id, version, encrypted_key_bag, wrapped_backup_keys)
-         VALUES ($1, 1, $2, $3)
+      r#"INSERT INTO key_bags (user_id, version, encrypted_key_bag, wrapped_backup_keys, org_wrap_key)
+         VALUES ($1, 1, $2, $3, $4)
          ON CONFLICT (user_id) DO UPDATE SET version = key_bags.version + 1,
            encrypted_key_bag = EXCLUDED.encrypted_key_bag,
-           wrapped_backup_keys = EXCLUDED.wrapped_backup_keys, updated_at = now()
+           wrapped_backup_keys = EXCLUDED.wrapped_backup_keys,
+           org_wrap_key = EXCLUDED.org_wrap_key, updated_at = now()
          RETURNING version"#,
       to_db(new.user_id),
       new.key_bag.encrypted_key_bag,
       new.key_bag.wrapped_backup_keys,
+      new.key_bag.maybe_org_wrap_key,
     )
     .fetch_one(&mut *tx)
     .await?;

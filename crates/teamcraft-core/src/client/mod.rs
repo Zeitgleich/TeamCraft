@@ -77,6 +77,7 @@ mod notifications;
 pub(crate) mod older_history;
 mod org_backgrounds;
 mod org_recovery;
+mod org_recovery_admin;
 mod org_recovery_attempt;
 mod passkeys;
 mod pending_actions;
@@ -238,7 +239,8 @@ pub use missing_keys::{KeyCatchUp, key_catch_up};
 pub use notifications::PushRegistrar;
 pub(crate) use notifications::registered_push_token;
 use openmls_rust_crypto::OpenMlsRustCrypto;
-pub use org_recovery::{SealedShare, recovery_request};
+pub use org_recovery::recovery_request;
+pub use org_recovery_admin::org_recovery_overview;
 #[cfg(feature = "ui")]
 pub use org_recovery_attempt::OrgRecoveryFlow;
 pub use org_recovery_attempt::{
@@ -697,6 +699,11 @@ pub struct Client<A, S> {
   /// While a fresh session's catch-up runs: what the connection holds meanwhile, and what of it the
   /// catch-up may apply between its steps (issue #1021).
   maybe_live_catch_up: Option<live_catch_up::LiveDuringCatchUp>,
+  /// The organization recoveries may have changed since this admin's device read them.
+  is_org_recovery_stale: bool,
+  maybe_org_recovery_read_ms: Option<i64>,
+  /// When that last failed, on this connection.
+  maybe_org_recovery_failed_ms: Option<i64>,
   /// Gateway events said the guest list changed, and it wasn't read since.
   are_expiring_guests_stale: bool,
   maybe_expiring_guests_read_ms: Option<i64>,
@@ -974,6 +981,9 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       maybe_replay_left: None,
       maybe_on_answered: None,
       maybe_live_catch_up: None,
+      is_org_recovery_stale: true,
+      maybe_org_recovery_read_ms: None,
+      maybe_org_recovery_failed_ms: None,
       are_expiring_guests_stale: false,
       maybe_expiring_guests_read_ms: None,
       are_user_groups_stale: false,

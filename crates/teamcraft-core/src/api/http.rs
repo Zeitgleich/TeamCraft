@@ -34,6 +34,11 @@ use teamcraft_proto::{
   WorkspaceLogKind,
 };
 use teamcraft_proto::{
+  ApproveRecoveryRequest, CreateRecoveryRequest, ListRecoveryRequestsResponse, OrgRecoverySharesResponse,
+  OrgRecoveryStatusResponse, PutOrgRecoverySharesRequest, PutRecoveryShareRequest, RecoveryMaterialResponse,
+  RecoveryRequestId, RecoveryRequestResponse, RecoveryResultPayload,
+};
+use teamcraft_proto::{
   AttachmentDownloadResponse, AttachmentId, AttachmentPartUrlResponse, AttachmentResponse,
   CompleteMultipartAttachmentRequest, CreateAttachmentRequest, CreateAttachmentResponse,
   CreateMultipartAttachmentResponse, CreateShareLinkRequest, ListShareLinksResponse,
@@ -61,9 +66,6 @@ use teamcraft_proto::{
 use teamcraft_proto::{
   CreateInstantMeetingRequest, MeetingAdmittersResponse, MeetingHostsResponse, MeetingId, MeetingResponse,
   PutMeetingAdmittersRequest, PutMeetingHostsRequest,
-};
-use teamcraft_proto::{
-  CreateRecoveryRequest, RecoveryRequestId, RecoveryRequestResponse, RecoveryResultPayload,
 };
 use teamcraft_proto::{DeleteConversationRequest, DeleteSpaceRequest, SpaceDeletionPreviewResponse};
 use teamcraft_proto::{DeviceListResponse, PutDeviceListRequest, UserEnrollmentResponse};
@@ -645,6 +647,76 @@ impl<T: AccessTokenSource> ServerApi for HttpServerApi<T> {
       )
       .await?;
     Ok(())
+  }
+
+  async fn my_org_recovery_shares(&self) -> Result<OrgRecoverySharesResponse, ApiError> {
+    self.get("/org-recovery/shares/mine").await
+  }
+
+  async fn org_recovery_status(&self) -> Result<OrgRecoveryStatusResponse, ApiError> {
+    self.get("/org-recovery/status").await
+  }
+
+  async fn put_org_recovery_shares(&self, request: &PutOrgRecoverySharesRequest) -> Result<(), ApiError> {
+    self
+      .send_without_response(Method::PUT, "/org-recovery/shares", Some(request))
+      .await
+  }
+
+  async fn open_recovery_requests(&self) -> Result<ListRecoveryRequestsResponse, ApiError> {
+    self.get("/org-recovery/requests").await
+  }
+
+  async fn approve_recovery(
+    &self,
+    id: RecoveryRequestId,
+    request: &ApproveRecoveryRequest,
+  ) -> Result<RecoveryRequestResponse, ApiError> {
+    self
+      .send_json(
+        Method::POST,
+        &format!("/org-recovery/requests/{id}/approve"),
+        request,
+      )
+      .await
+  }
+
+  async fn deny_recovery(&self, id: RecoveryRequestId) -> Result<(), ApiError> {
+    self
+      .send_without_response::<()>(Method::POST, &format!("/org-recovery/requests/{id}/deny"), None)
+      .await
+  }
+
+  async fn put_recovery_share(
+    &self,
+    id: RecoveryRequestId,
+    request: &PutRecoveryShareRequest,
+  ) -> Result<(), ApiError> {
+    self
+      .send_without_response(
+        Method::PUT,
+        &format!("/org-recovery/requests/{id}/share"),
+        Some(request),
+      )
+      .await
+  }
+
+  async fn recovery_material(&self, id: RecoveryRequestId) -> Result<RecoveryMaterialResponse, ApiError> {
+    self.get(&format!("/org-recovery/requests/{id}/material")).await
+  }
+
+  async fn put_recovery_result(
+    &self,
+    id: RecoveryRequestId,
+    request: &RecoveryResultPayload,
+  ) -> Result<(), ApiError> {
+    self
+      .send_without_response(
+        Method::PUT,
+        &format!("/org-recovery/requests/{id}/result"),
+        Some(request),
+      )
+      .await
   }
 
   async fn admin_join_requests(&self) -> Result<Vec<AdminJoinRequestResponse>, ApiError> {

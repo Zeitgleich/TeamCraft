@@ -8,6 +8,7 @@
 
 use std::collections::HashSet;
 
+use teamcraft_proto::org_recovery_overview::{OrgRecoveryOverview, OrgRecoveryStep};
 use teamcraft_proto::synced_settings::{SettingWrite, SyncedSettings};
 use teamcraft_proto::{
   AdminBrandsResponse, AdminHealthResponse, AdminInstanceResponse, AdminMailSettingsResponse,
@@ -349,6 +350,12 @@ pub trait ChatBackend {
   /// chose for the channels where the user is the only channel admin (issue #2784). Needs
   /// [`Self::can_sign_workspace`].
   fn admin_delete_user(&self, _user: UserId, _decisions: Vec<teamcraft_proto::LastAdminDecision>) {}
+  /// See [`AdminBackend::admin_org_recovery`].
+  fn org_recovery_overview(&self) -> Option<OrgRecoveryOverview> {
+    None
+  }
+  /// See [`AdminBackend::admin_org_recovery_step`]. Needs a device with the admin's keys.
+  fn org_recovery_step(&self, _step: OrgRecoveryStep) {}
   /// Removes a leftover of [`Self::group_leftovers`] from the encryption group with a removal this
   /// device signs and commits (issue #734). Needs [`Self::can_sign_workspace`].
   fn admin_remove_group_leftover(&self, _conversation: ConversationId, _user: UserId) {}
@@ -1695,11 +1702,13 @@ pub trait AdminBackend {
   /// Removes a user left over in the encryption group of a conversation (issue #734), signed and
   /// committed by this admin's client. Needs [`AdminBackend::can_remove_from_chats`].
   fn remove_group_leftover(&self, _conversation: ConversationId, _user: UserId) {}
-  fn start_org_recovery(&self, user: UserId);
-  /// Whether [`AdminBackend::start_org_recovery`] does anything on this client.
-  fn can_start_org_recovery(&self) -> bool {
-    false
+  /// Organization recovery as this device's core verified it (e2ee.md §6.3.1): the setup and the
+  /// open requests. `None` until it was read, and for anybody but an admin of the signed roster.
+  fn admin_org_recovery(&self) -> Option<OrgRecoveryOverview> {
+    None
   }
+  /// Sets recovery up, approves or denies a request, or reads both again.
+  fn admin_org_recovery_step(&self, _step: OrgRecoveryStep) {}
   /// Adds the admin to a private channel according to the `admin_self_join` policy.
   fn admin_join_channel(&self, channel: ConversationId) -> SelfJoinOutcome;
   fn audit_log(&self) -> Vec<AuditEntry>;

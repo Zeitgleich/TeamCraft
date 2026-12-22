@@ -20,7 +20,8 @@ use teamcraft_crypto::ids as crypto;
 use teamcraft_crypto::membership::IdentityDirectory;
 use teamcraft_crypto::workspace::{WorkspaceLog, log_entry_hash, verify_log_entry};
 use teamcraft_proto::{
-  Base64Bytes, ClientUpdatePolicy, UserId, WorkspaceLogEntryResponse, WorkspaceLogKind, WorkspacePolicy,
+  Base64Bytes, ClientUpdatePolicy, UserId, UserKind, WorkspaceLogEntryResponse, WorkspaceLogKind,
+  WorkspacePolicy,
 };
 
 use crate::convert;
@@ -32,6 +33,9 @@ use crate::store::{LocalStore, Table};
 /// Admin tenures a device keeps. Far beyond any instance's turnover; past it the oldest go and the
 /// history counts as incomplete, which fails closed (e2ee.md §4.6.1, "Reading the log late").
 const MAX_ADMIN_TENURES: usize = 1024;
+/// Bound of [`WorkspaceState::org_recovery_keys`]: an org key changes after a recovery and when the
+/// admins change.
+const MAX_ORG_RECOVERY_KEYS: usize = 64;
 /// How far the clocks around a signed roster may disagree (issue #2478, e2ee.md §4.6): a roster signed
 /// further than this past the server's time when this device first verified it is never fresh (a
 /// hostile `Date` or an owner's clock far ahead would otherwise keep it fresh for years), and a device
@@ -149,6 +153,11 @@ pub struct WorkspaceState {
   /// history still notices a removal and reads its channels' role logs after it (issue #1264).
   #[serde(default)]
   pub admin_departures: u64,
+  /// The org recovery keys of the verified rosters, newest last (e2ee.md §6.3.1): somebody whose
+  /// backup key is still wrapped to an earlier one can be recovered, and no key the server names
+  /// on its own is taken for one. No roster named one before this was recorded.
+  #[serde(default)]
+  pub org_recovery_keys: Vec<Base64Bytes>,
 }
 
 /// Every stretch somebody was an owner or admin of the verified roster, from this device's own
@@ -382,6 +391,26 @@ impl WorkspaceState {
         .is_some_and(|mark| mark.maybe_subject.is_some() && mark.maybe_by_hand != Some(HandRole::Removed))
   }
 
+  /// Whether the signed policy has organization recovery on for `user`. Who the roster vouches for
+  /// is a member whatever the server says; for anybody else `kind`, the server's word, decides
+  /// between the members' and the guests' switch. Bots are never covered.
+  pub fn covers_org_recovery(&self, user: UserId, kind: &UserKind) -> bool {
+    let policy = &self.policy.org_recovery;
+    if self.vouches_for_member(user) {
+      return policy.is_enabled_for_members;
+    }
+    match kind {
+      UserKind::Member => policy.is_enabled_for_members,
+      UserKind::Guest => policy.is_enabled_for_guests,
+      _ => false,
+    }
+  }
+
+  /// Whether a verified roster names or named `key` as the org recovery key.
+  pub fn knows_org_recovery_key(&self, key: &Base64Bytes) -> bool {
+    self.roster.maybe_org_recovery_key.as_ref() == Some(key) || self.org_recovery_keys.contains(key)
+  }
+
   /// Identity keys the roster vouches for (owners and admins).
   pub fn roster_identities(&self) -> BTreeMap<UserId, [u8; 32]> {
     identities(&self.roster, |_| true)
@@ -571,6 +600,14 @@ impl WorkspaceState {
     self
       .owner_signed_at_ms
       .retain(|user, _| owners.contains_key(user));
+    if let Some(key) = &document.maybe_org_recovery_key
+      && self.org_recovery_keys.last() != Some(key)
+    {
+      self.org_recovery_keys.retain(|known| known != key);
+      self.org_recovery_keys.push(key.clone());
+      let excess = self.org_recovery_keys.len().saturating_sub(MAX_ORG_RECOVERY_KEYS);
+      self.org_recovery_keys.drain(..excess);
+    }
     self.roster = document;
     Ok(())
   }

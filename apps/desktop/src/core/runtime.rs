@@ -2440,6 +2440,12 @@ impl Core {
           .await
           .map_err(describe_failure);
       },
+      ChatAction::OrgRecovery { step } => {
+        return client
+          .org_recovery_step(step.clone())
+          .await
+          .map_err(describe_failure);
+      },
       _ => {},
     }
     let backend = self.backend.as_ref().ok_or("this device is not set up yet")?;
@@ -2463,7 +2469,8 @@ impl Core {
       | ChatAction::AdminJoinChannel { .. }
       | ChatAction::AdminRemoveFromAllChats { .. }
       | ChatAction::AdminDeleteUser { .. }
-      | ChatAction::AdminRemoveGroupLeftover { .. } => {},
+      | ChatAction::AdminRemoveGroupLeftover { .. }
+      | ChatAction::OrgRecovery { .. } => {},
       // Everything else goes to the backend, which queues what needs the engine as commands.
       other => {
         if let Some(unhandled) = other.apply_to(backend) {

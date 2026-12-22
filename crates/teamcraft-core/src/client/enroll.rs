@@ -275,6 +275,9 @@ impl PendingEnrollment {
       maybe_replay_left: None,
       maybe_on_answered: None,
       maybe_live_catch_up: None,
+      is_org_recovery_stale: true,
+      maybe_org_recovery_read_ms: None,
+      maybe_org_recovery_failed_ms: None,
       are_expiring_guests_stale: false,
       maybe_expiring_guests_read_ms: None,
       are_user_groups_stale: false,
@@ -529,7 +532,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       NewBackupSecret::Passphrase(passphrase) => self.passphrase_wrap(passphrase, argon2)?,
     }];
     self.sync_workspace().await?;
-    if let Some(org_wrap) = self.org_recovery_wrap()? {
+    if let Some(org_wrap) = self.org_recovery_wrap_for(&self.account.backup_key()).await? {
       keys.push(org_wrap);
     }
     // Devices of the user that survived keep working with the new key (e2ee.md §6.6).

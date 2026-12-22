@@ -28,6 +28,9 @@ const MUST_UPDATE_PREFIX: &str = "must_update";
 const RECOVERY_KEY_NOT_CURRENT_PREFIX: &str = "recovery_key_not_current";
 /// Prefix of a system notification that could not be shown on this device: `notification_<failure>`.
 const NOTIFICATION_PREFIX: &str = "notification_";
+/// Prefix of an organization recovery an admin's device refused ([`OrgRecoveryFailure`]):
+/// `org_recovery_<failure>`.
+const ORG_RECOVERY_PREFIX: &str = "org_recovery_";
 /// Prefix of a device link that failed ([`LinkFailure`]): `link_<failure>`.
 const LINK_PREFIX: &str = "link_";
 /// Prefix of a problem report that can't be queued ([`BugReportBlocker`]): `bug_report_<blocker>`.
@@ -76,6 +79,8 @@ pub enum FailureKind {
   MustUpdate,
   /// A recovery key was typed that opens no recovery kit of the account (e2ee.md §6.5.5).
   RecoveryKeyNotCurrent,
+  /// An admin's device can't take part in an organization recovery ([`OrgRecoveryFailure`]).
+  OrgRecovery(OrgRecoveryFailure),
   /// Anything else (local store, encryption, a stopped core).
   Other,
 }
@@ -129,6 +134,46 @@ pub enum LinkFailure {
   ForNewDevice,
   /// The new device read a code that a signed-in device has to scan.
   ForSignedInDevice,
+}
+
+/// Why an admin's device doesn't approve a recovery or set recovery up (e2ee.md §6.3.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OrgRecoveryFailure {
+  /// The typed code isn't the one of the request.
+  CodeMismatch,
+  /// The request was answered, withdrawn or expired meanwhile.
+  RequestClosed,
+  /// This device holds no share of the org key.
+  NoShare,
+  /// The signed policy has recovery off for the person.
+  NotCovered,
+  /// Too few admins have a verified device.
+  TooFewAdmins,
+}
+
+impl OrgRecoveryFailure {
+  const ALL: [Self; 5] = [
+    Self::CodeMismatch,
+    Self::RequestClosed,
+    Self::NoShare,
+    Self::NotCovered,
+    Self::TooFewAdmins,
+  ];
+
+  /// Stable name on the wire, after [`ORG_RECOVERY_PREFIX`].
+  pub fn as_str(self) -> &'static str {
+    match self {
+      Self::CodeMismatch => "code_mismatch",
+      Self::RequestClosed => "request_closed",
+      Self::NoShare => "no_share",
+      Self::NotCovered => "not_covered",
+      Self::TooFewAdmins => "too_few_admins",
+    }
+  }
+
+  fn from_wire(name: &str) -> Option<Self> {
+    Self::ALL.into_iter().find(|failure| failure.as_str() == name)
+  }
 }
 
 impl LinkFailure {
@@ -396,6 +441,11 @@ impl ActionFailure {
     }
   }
 
+  /// The code entered for an organization recovery isn't the request's.
+  pub fn is_wrong_recovery_code(&self) -> bool {
+    self.kind == FailureKind::OrgRecovery(OrgRecoveryFailure::CodeMismatch)
+  }
+
   /// Never reached the server: offline, or intercepted on the way. The connection banner already
   /// says so, so background work stays quiet about it.
   pub fn is_unreachable(&self) -> bool {
@@ -438,6 +488,12 @@ impl ActionFailure {
     {
       return Self::new(FailureKind::Notification(failure), detail);
     }
+    if let Some(failure) = prefix
+      .strip_prefix(ORG_RECOVERY_PREFIX)
+      .and_then(OrgRecoveryFailure::from_wire)
+    {
+      return Self::new(FailureKind::OrgRecovery(failure), detail);
+    }
     if let Some(failure) = prefix.strip_prefix(LINK_PREFIX).and_then(LinkFailure::from_wire) {
       return Self::new(FailureKind::Link(failure), detail);
     }
@@ -461,6 +517,9 @@ impl ActionFailure {
       FailureKind::Call(failure) => format!("{CALL_PREFIX}{}: {}", failure.as_str(), self.detail),
       FailureKind::Notification(failure) => {
         format!("{NOTIFICATION_PREFIX}{}: {}", failure.as_str(), self.detail)
+      },
+      FailureKind::OrgRecovery(failure) => {
+        format!("{ORG_RECOVERY_PREFIX}{}: {}", failure.as_str(), self.detail)
       },
       FailureKind::Link(failure) => format!("{LINK_PREFIX}{}: {}", failure.as_str(), self.detail),
       FailureKind::BugReport(blocker) => format!("{BUG_REPORT_PREFIX}{}: {}", blocker.as_str(), self.detail),
@@ -504,6 +563,14 @@ mod tests {
   fn link_failures_round_trip() {
     for failure in LinkFailure::ALL {
       let failure = ActionFailure::new(FailureKind::Link(failure), "device link: relay closed");
+      assert_eq!(ActionFailure::from_wire(&failure.to_wire()), failure);
+    }
+  }
+
+  #[test]
+  fn org_recovery_failures_round_trip() {
+    for failure in OrgRecoveryFailure::ALL {
+      let failure = ActionFailure::new(FailureKind::OrgRecovery(failure), "org_recovery: refused");
       assert_eq!(ActionFailure::from_wire(&failure.to_wire()), failure);
     }
   }

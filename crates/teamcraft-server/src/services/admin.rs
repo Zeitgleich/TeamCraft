@@ -1048,6 +1048,7 @@ fn user_summary(row: &AdminUserRow) -> AdminUserSummary {
     device_count: count(row.device_count),
     space_count: count(row.space_count),
     conversation_count: count(row.conversation_count),
+    has_org_recovery: row.has_org_recovery,
     maybe_last_seen_at: row.maybe_last_seen.map(unix_millis),
     created_at: unix_millis(row.created_at),
   }

@@ -30,20 +30,70 @@ pub struct SealedShare {
   pub sealed: Base64Bytes,
 }
 
-/// `PUT /api/v1/org-recovery/shares`: an owner replaces the shares after setting up or rotating the
-/// org key. `key_version` only grows.
+/// `PUT /api/v1/org-recovery/shares`: an owner stores the shares of a new org key, before the
+/// signed roster names it. `key_version` only grows. Shares of earlier keys stay while somebody's
+/// backup key is wrapped to them, or while they are `keep_org_public_key`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct PutOrgRecoverySharesRequest {
   pub key_version: u64,
+  pub org_public_key: Base64Bytes,
+  /// How many shares recover the org secret (at least 2).
+  pub threshold: u8,
   pub shares: Vec<SealedShare>,
+  /// The org key the signed roster still names: it is in use until the new roster is stored.
+  #[serde(
+    rename = "keep_org_public_key",
+    default,
+    skip_serializing_if = "Option::is_none"
+  )]
+  pub maybe_keep_org_public_key: Option<Base64Bytes>,
+}
+
+/// A share sealed to one of the caller's devices, with the org key it belongs to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct OwnRecoveryShare {
+  pub device_id: DeviceId,
+  pub key_version: u64,
+  pub org_public_key: Base64Bytes,
+  pub sealed: Base64Bytes,
 }
 
 /// `GET /api/v1/org-recovery/shares/mine`: the shares sealed to the caller's devices.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct OrgRecoverySharesResponse {
-  /// 0 if no shares exist.
+  pub shares: Vec<OwnRecoveryShare>,
+}
+
+/// An admin's device that has a share.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct RecoveryShareHolder {
+  pub admin_id: UserId,
+  pub device_id: DeviceId,
+}
+
+/// One org key the server keeps shares for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct OrgRecoveryKeyStatus {
   pub key_version: u64,
-  pub shares: Vec<SealedShare>,
+  pub org_public_key: Base64Bytes,
+  pub threshold: u8,
+  pub created_at: UnixMillis,
+  /// Active devices of active people with a share. Somebody who is no admin any more stays listed:
+  /// the owner is asked to renew the key then.
+  pub holders: Vec<RecoveryShareHolder>,
+  /// Active people whose backup key is wrapped to this key.
+  pub protected_count: u32,
+  /// When an admin last combined the shares: the key should be renewed since.
+  #[serde(rename = "opened_at", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_opened_at: Option<UnixMillis>,
+}
+
+/// `GET /api/v1/org-recovery/status`, for admins. Which of the keys is the organization's says only
+/// the signed roster.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct OrgRecoveryStatusResponse {
+  /// Newest first.
+  pub keys: Vec<OrgRecoveryKeyStatus>,
 }
 
 /// `POST /api/v1/org-recovery/requests`: a new device of the person asks for recovery.
@@ -68,6 +118,8 @@ pub struct RecoveryRequestResponse {
   /// compare them before approving.
   pub fingerprint: String,
   pub request_public_key: Base64Bytes,
+  /// The org key the person's backup key is wrapped to: approving needs a share of this one.
+  pub org_public_key: Base64Bytes,
   pub status: RecoveryRequestStatus,
   pub created_at: UnixMillis,
   pub expires_at: UnixMillis,

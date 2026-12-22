@@ -2186,7 +2186,12 @@ impl RemoteChat {
         if let Some(ticket) = &maybe_ticket {
           ticket.fail(failure.clone());
         }
-        report_failure(failure);
+        // Said at the field it was typed into, by the button that waits; once is enough.
+        if maybe_ticket.is_some() && failure.is_wrong_recovery_code() {
+          *backend.maybe_error.borrow_mut() = None;
+        } else {
+          report_failure(failure);
+        }
       } else {
         // The user's own change shows as soon as the core has it (a sent message as pending),
         // not after the debounce for the core's change events (#717).
@@ -2539,6 +2544,17 @@ impl ChatBackend for RemoteChat {
 
   fn set_org_background_rule(&self, rule: OrgBackgroundRule) {
     self.act(ChatAction::SetOrgBackgroundRule { rule });
+  }
+
+  fn org_recovery_overview(&self) -> Option<teamcraft_proto::org_recovery_overview::OrgRecoveryOverview> {
+    match self.ask(ChatQuery::OrgRecovery) {
+      Some(ChatAnswer::OrgRecovery { maybe_overview }) => maybe_overview.map(|overview| *overview),
+      _ => None,
+    }
+  }
+
+  fn org_recovery_step(&self, step: teamcraft_proto::org_recovery_overview::OrgRecoveryStep) {
+    self.act(ChatAction::OrgRecovery { step });
   }
 
   fn custom_emoji(&self) -> teamcraft_client_api::custom_emoji::CustomEmojiSet {
