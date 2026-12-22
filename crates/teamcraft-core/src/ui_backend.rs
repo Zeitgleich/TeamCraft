@@ -3780,6 +3780,10 @@ impl<S: LocalStore> ChatBackend for CoreChatBackend<S> {
     self.command(CoreCommand::SetOrgBackgroundRule { rule });
   }
 
+  fn org_recovery_overview(&self) -> Option<teamcraft_proto::org_recovery_overview::OrgRecoveryOverview> {
+    self.read(crate::client::org_recovery_overview(&self.store))
+  }
+
   fn custom_emoji(&self) -> teamcraft_client_api::custom_emoji::CustomEmojiSet {
     self.read(crate::custom_emoji::stored_set(&self.store))
   }

@@ -3921,7 +3921,8 @@ impl Core {
       | ChatAction::AdminJoinChannel { .. }
       | ChatAction::AdminRemoveFromAllChats { .. }
       | ChatAction::AdminDeleteUser { .. }
-      | ChatAction::AdminRemoveGroupLeftover { .. } => {},
+      | ChatAction::AdminRemoveGroupLeftover { .. }
+      | ChatAction::OrgRecovery { .. } => {},
       // Message actions, files and workspace management go to the backend, which queues what
       // needs the engine as commands.
       other => {
@@ -5037,7 +5038,8 @@ impl EnginePart {
       | ChatAction::AdminJoinChannel { .. }
       | ChatAction::AdminRemoveFromAllChats { .. }
       | ChatAction::AdminDeleteUser { .. }
-      | ChatAction::AdminRemoveGroupLeftover { .. } => Some(Self::Admin),
+      | ChatAction::AdminRemoveGroupLeftover { .. }
+      | ChatAction::OrgRecovery { .. } => Some(Self::Admin),
       _ => None,
     }
   }
@@ -5209,6 +5211,7 @@ pub(crate) async fn admin_action(client: &mut WebClient, action: ChatAction) -> 
     ChatAction::AdminRemoveGroupLeftover { conversation, user } => {
       client.admin_remove_group_leftover(conversation, user).await
     },
+    ChatAction::OrgRecovery { step } => client.org_recovery_step(step).await,
     _ => Err(not_this_part()),
   }
 }

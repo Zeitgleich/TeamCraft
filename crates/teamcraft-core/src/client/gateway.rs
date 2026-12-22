@@ -454,6 +454,9 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       tracing::warn!(%error, "could not read the running calls after connecting");
     }
     self.trace_lap("calls");
+    // Events about recoveries in between may have been lost.
+    self.is_org_recovery_stale = true;
+    self.maybe_org_recovery_failed_ms = None;
     read_state::update_marks(&self.store, |marks| {
       marks.connections += 1;
       // Meeting updates in between may have been lost.
@@ -471,15 +474,12 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       .map(|marks| marks.connections)
   }
 
-  /// The roster changed: a rotated org recovery key needs the backup key wrapped to it (security
-  /// review B4), now rather than at the next connection.
+  /// The roster or the policy may have changed, and with them the org recovery key or whom it covers:
+  /// the backup key's wrap follows (security review B4), now rather than at the next connection.
   async fn sync_workspace_and_recovery(&mut self) -> Result<(), CoreError> {
-    let before = self.workspace()?.roster.maybe_org_recovery_key;
     self.sync_workspace().await?;
-    if self.workspace()?.roster.maybe_org_recovery_key != before
-      && let Err(error) = self.rewrap_for_current_org_key().await
-    {
-      tracing::warn!(%error, "could not wrap the backup key to the new org recovery key");
+    if let Err(error) = Box::pin(self.reconcile_org_recovery()).await {
+      tracing::warn!(%error, "could not bring the org recovery wrap up to date");
     }
     Ok(())
   }
@@ -1088,9 +1088,12 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       GatewayEvent::StickerPacksUpdate => {
         read_state::update_marks(&self.store, |marks| marks.sticker_packs += 1)
       },
-      GatewayEvent::OrgRecoveryUpdate { .. }
-      | GatewayEvent::SystemEvent { .. }
-      | GatewayEvent::LobbyDecision { .. } => Ok(()),
+      // The next member round reads the requests again, within seconds.
+      GatewayEvent::OrgRecoveryUpdate { .. } => {
+        self.is_org_recovery_stale = true;
+        Ok(())
+      },
+      GatewayEvent::SystemEvent { .. } | GatewayEvent::LobbyDecision { .. } => Ok(()),
       // A new name, username or avatar, or the account was deactivated: the cached summary goes.
       GatewayEvent::ProfileUpdate { user_id } => {
         if let Err(error) = self.refresh_user(user_id).await {

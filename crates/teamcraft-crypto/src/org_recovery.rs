@@ -24,7 +24,9 @@ use subtle::ConstantTimeEq as _;
 use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret};
 use zeroize::Zeroizing;
 
-use crate::backup::{BackupError, BackupKey, BackupKeyWrapper, WrapMethod, WrappedBackupKey, wrap_aad};
+use crate::backup::{
+  BackupError, BackupKey, BackupKeyWrapper, WrapMethod, WrappedBackupKey, decode_wrapped_key_list, wrap_aad,
+};
 use crate::domain;
 use crate::identity::{DeviceAgreementPublicKey, DeviceKeyPair};
 use crate::ids::UserId;
@@ -152,6 +154,16 @@ pub fn combine_shares(shares: &[OrgRecoveryShare]) -> Result<OrgRecoverySecret, 
     .ok_or(OrgRecoveryError::BadSecret)
 }
 
+/// The org key the organization's wrap in an encoded wrap list is made for, if the list has one. The
+/// key is the wrap's public parameter: the server reads it to know which shares are still needed.
+/// `None` also for a list that doesn't decode.
+pub fn org_key_of_wrap_list(wrapped_backup_keys: &[u8]) -> Option<OrgRecoveryPublicKey> {
+  decode_wrapped_key_list(wrapped_backup_keys)
+    .ok()?
+    .iter()
+    .find_map(OrgRecoveryPublicKey::of_wrap)
+}
+
 impl OrgRecoverySecret {
   pub fn public_key(&self) -> Result<OrgRecoveryPublicKey, OrgRecoveryError> {
     let (_, public_key) = self.key_pair()?;
@@ -252,6 +264,18 @@ impl OrgRecoveryPublicKey {
 
   pub fn as_bytes(&self) -> &[u8; KEY_LEN] {
     &self.0
+  }
+
+  /// The key as it arrived in a roster or from the server; `None` if it has another length.
+  pub fn from_slice(bytes: &[u8]) -> Option<Self> {
+    <[u8; KEY_LEN]>::try_from(bytes).ok().map(Self)
+  }
+
+  /// The org key `wrapped` is made for; `None` for a wrap of another method.
+  pub fn of_wrap(wrapped: &WrappedBackupKey) -> Option<Self> {
+    (wrapped.method() == WrapMethod::OrgRecovery)
+      .then(|| Self::from_slice(wrapped.parameters()))
+      .flatten()
   }
 }
 
@@ -708,6 +732,26 @@ mod tests {
     assert!(OrgRecoveryShare::open_for_request(&combiner.device, &other_request, &handed).is_err());
     let opened = OrgRecoveryShare::open_for_request(&combiner.device, &request, &handed).unwrap();
     assert_eq!(opened.expose_secret(), setup.shares[1].expose_secret());
+  }
+
+  #[test]
+  fn a_wrap_list_names_its_org_key() {
+    use crate::backup::{RecoveryKeyWrapper, encode_wrapped_key_list};
+    use crate::recovery_key::RecoveryKey;
+
+    let setup = create_org_recovery(2, 2, &mut OsRng).unwrap();
+    let backup_key = BackupKey::generate(&mut OsRng);
+    let kit = RecoveryKeyWrapper::new(&RecoveryKey::generate(&mut OsRng))
+      .wrap_key(ALICE, &backup_key, &mut OsRng)
+      .unwrap();
+    let org = OrgRecoveryWrapper::for_wrapping(setup.public_key)
+      .wrap_key(ALICE, &backup_key, &mut OsRng)
+      .unwrap();
+    let without = encode_wrapped_key_list(std::slice::from_ref(&kit)).unwrap();
+    let with = encode_wrapped_key_list(&[kit, org]).unwrap();
+    assert_eq!(org_key_of_wrap_list(&without), None);
+    assert_eq!(org_key_of_wrap_list(&with), Some(setup.public_key));
+    assert_eq!(org_key_of_wrap_list(b"not a list"), None);
   }
 
   fn share_copy(share: &OrgRecoveryShare) -> OrgRecoveryShare {

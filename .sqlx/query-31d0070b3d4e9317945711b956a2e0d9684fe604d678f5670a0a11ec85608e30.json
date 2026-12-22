@@ -1,0 +1,50 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT s.key_version, s.admin_id, s.device_id\n       FROM org_recovery_shares s JOIN devices d ON d.id = s.device_id JOIN users u ON u.id = s.admin_id\n       WHERE d.revoked_at IS NULL AND u.deactivated_at IS NULL\n       ORDER BY s.admin_id, s.device_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "key_version",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "org_recovery_shares",
+            "name": "key_version"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "admin_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "org_recovery_shares",
+            "name": "admin_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "device_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "org_recovery_shares",
+            "name": "device_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "31d0070b3d4e9317945711b956a2e0d9684fe604d678f5670a0a11ec85608e30"
+}

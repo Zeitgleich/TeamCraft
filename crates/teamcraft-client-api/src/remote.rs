@@ -1056,6 +1056,10 @@ pub enum ChatAction {
     conversation: ConversationId,
     user: UserId,
   },
+  /// An admin's step in organization recovery (e2ee.md §6.3.1), verified and carried out by the core.
+  OrgRecovery {
+    step: teamcraft_proto::org_recovery_overview::OrgRecoveryStep,
+  },
   /// An owner forgets the identity provider account noted for a member whose own app signs in with
   /// another one (`RoleSigningIssue::Contradictory`, e2ee.md §3.1.4, issue #1880): only a token
   /// issued afterwards notes an account for them again.
@@ -2104,6 +2108,8 @@ pub enum ChatQuery {
   ScheduledMessages,
   BackgroundImages,
   OrgBackgrounds,
+  /// [`ChatBackend::org_recovery_overview`].
+  OrgRecovery,
   CustomEmoji,
   CustomEmojiPicture {
     sha256: teamcraft_proto::CustomEmojiHash,
@@ -2454,6 +2460,10 @@ pub enum ChatAnswer {
   },
   OrgBackgrounds {
     backgrounds: OrgBackgrounds,
+  },
+  OrgRecovery {
+    #[serde(rename = "overview", default)]
+    maybe_overview: Option<Box<teamcraft_proto::org_recovery_overview::OrgRecoveryOverview>>,
   },
   CustomEmoji {
     set: crate::custom_emoji::CustomEmojiSet,
@@ -2808,6 +2818,9 @@ impl ChatQuery {
       },
       Self::OrgBackgrounds => ChatAnswer::OrgBackgrounds {
         backgrounds: backend.org_backgrounds(),
+      },
+      Self::OrgRecovery => ChatAnswer::OrgRecovery {
+        maybe_overview: backend.org_recovery_overview().map(Box::new),
       },
       Self::CustomEmoji => ChatAnswer::CustomEmoji {
         set: backend.custom_emoji(),

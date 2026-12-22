@@ -320,6 +320,7 @@ pub(crate) fn needs_client(action: &ChatAction) -> bool {
       | ChatAction::AdminRemoveFromAllChats { .. }
       | ChatAction::AdminDeleteUser { .. }
       | ChatAction::AdminRemoveGroupLeftover { .. }
+      | ChatAction::OrgRecovery { .. }
       | ChatAction::ScheduleMessage { .. }
       | ChatAction::UpdateScheduled { .. }
       | ChatAction::CancelScheduled { .. }
@@ -393,7 +394,8 @@ impl Engine {
       | ChatAction::AdminJoinChannel { .. }
       | ChatAction::AdminRemoveFromAllChats { .. }
       | ChatAction::AdminDeleteUser { .. }
-      | ChatAction::AdminRemoveGroupLeftover { .. } => Err(TeamCraftError::InvalidInput(
+      | ChatAction::AdminRemoveGroupLeftover { .. }
+      | ChatAction::OrgRecovery { .. } => Err(TeamCraftError::InvalidInput(
         "workspace administration is on desktop and web".into(),
       )),
       other => Err(TeamCraftError::InvalidInput(format!(

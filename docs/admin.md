@@ -207,6 +207,26 @@ signature (freshness above).
   operations.md, "Setting up again". Avoid it: keep two owners (above) and keep an owner's app in
   use.
 
+#### 2.3.2 Organization recovery key
+
+Switching recovery on in the policy isn't enough: an owner creates the recovery key once, in
+*Security policy > Account recovery* (construction and checks: e2ee.md §6.3.1).
+
+- **Set up.** Needs at least as many admins on the signed roster, each with a device, as the policy asks
+  to approve (two or more). The owner's app creates the key, splits it between the devices of all owners
+  and admins and signs its public part into the roster. Members' apps store their part the next time
+  they are online; the console counts them.
+- **Renew.** The same button. The console says why: the key was used for a recovery, too few admins hold
+  a share, an admin or an admin's new device has none, a former admin still has one, or the number of
+  approvals changed. After a use, a banner tells the owners until one of them renewed it.
+- **Recover somebody.** The person signs in on a new device, chooses *Ask my IT department* and reads the
+  code to an admin by phone or in person. Each admin enters the code and approves, on a device with a
+  share, at any time while the request is open. Once enough did, their devices finish it by themselves
+  when they are online. An admin can start nothing for a person, can't see the expected code and can't
+  approve their own request; to recover an admin, the workspace needs one admin more than the policy asks for.
+- **When it is impossible.** Without a stored key for the person (they were never online since the setup,
+  or the policy didn't cover them) nobody can restore their messages. The person's page says so.
+
 ### 2.4 Admins joining private channels
 
 An admin could add *themselves* to a private channel and read what is posted there from then on. A
@@ -631,7 +651,7 @@ max_deactivations_per_run` (default 50) per run. §3.2.2 has the expiry that end
 | Remove a deactivated user from all chats (devices leave every group, keys rotate); optionally after a set period | v1   |
 | Delete an account: a tombstone stays on old messages, direct messages go, the sign-in is released                | v1   |
 | Remove a single device (lost phone)                                                                              | v1   |
-| Start org recovery for a user (needs a second admin, see e2ee.md §6.3)                                           | v1   |
+| Set up organization recovery, approve or deny a person's request with a second admin (see e2ee.md §6.3)          | v1   |
 | Invite guests, set expiry and sponsor, see all guests and where they are; extend them, also in bulk (§3.2.2)     | v1   |
 | Local accounts: create, reset password/TOTP                                                                      | v1   |
 | OIDC group → space/channel mapping ([provisioning.md](provisioning.md) §5)                                       | v1   |

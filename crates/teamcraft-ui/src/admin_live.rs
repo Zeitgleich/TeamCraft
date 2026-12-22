@@ -3035,6 +3035,7 @@ fn user_from_wire(summary: &AdminUserSummary) -> AdminUser {
     space_count: summary.space_count,
     is_active: !summary.is_deactivated,
     is_in_chats: summary.conversation_count > 0 || summary.space_count > 0 || summary.device_count > 0,
+    has_org_recovery: summary.has_org_recovery,
     maybe_guest: None,
   }
 }
@@ -3256,6 +3257,7 @@ mod tests {
       device_count: 2,
       space_count: 1,
       conversation_count: 3,
+      has_org_recovery: true,
       maybe_last_seen_at: None,
       created_at: UnixMillis(1000),
     };
@@ -4313,6 +4315,7 @@ mod tests {
         device_count: 2,
         space_count: 1,
         conversation_count: 3,
+        has_org_recovery: false,
         maybe_last_seen_at: None,
         created_at: UnixMillis(1000),
       }

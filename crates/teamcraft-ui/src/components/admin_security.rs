@@ -7,6 +7,7 @@ use teamcraft_proto::{
 use crate::components::admin_console::SectionHeader;
 use crate::components::admin_link_previews::{LinkPreviewGroup, link_preview_errors};
 use crate::components::admin_notetaker::use_bot_accounts;
+use crate::components::admin_org_recovery::OrgRecoveryPanel;
 use crate::components::admin_owners::OwnersPanel;
 use crate::components::admin_policy::{
   CheckRow, PolicyBlockerNote, PolicyDraft, PolicyFooter, SelectRow, use_policy_draft,
@@ -577,6 +578,9 @@ pub fn SecuritySection() -> impl IntoView {
           })
         />
       </fieldset>
+
+      // Not part of the policy: admins who can't change it still answer requests here.
+      <OrgRecoveryPanel />
 
       <fieldset class="policy-group" prop:disabled=move || policy.is_locked()>
         <legend>{move || i18n.t("policy-signin")}</legend>

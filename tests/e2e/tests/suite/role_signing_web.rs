@@ -25,10 +25,10 @@ use teamcraft_e2e::tokens::UserTokens;
 use crate::web::{TEST_CSP, body_text, click_text, shot, type_until_kept, wait_for_element, wait_for_text};
 
 /// This file's web test port (`teamcraft_e2e::browser::WEB_TEST_PORTS`).
-const PORT: u16 = 8084;
-const WEB_ORIGIN: &str = "http://127.0.0.1:8084";
+pub(crate) const PORT: u16 = 8084;
+pub(crate) const WEB_ORIGIN: &str = "http://127.0.0.1:8084";
 const REALM: &str = "teamcraft-dev";
-const CLIENT: &str = "teamcraft";
+pub(crate) const CLIENT: &str = "teamcraft";
 /// A copy of the apps' client whose tokens run out sooner (`teamcraft_e2e::keycloak`): the role
 /// change waits for tokens to run out, and the realm's five minutes made that thirteen.
 const SHORT_CLIENT: &str = "teamcraft-e2e-short-tokens";
@@ -510,6 +510,29 @@ fn is_about_roles(line: &str) -> bool {
 
 /// Signs in through Keycloak's form on a browser that never saw this account, and creates its keys.
 async fn first_sign_in(page: &Page, username: &str) {
+  first_sign_in_with(page, username, PASSWORD).await;
+}
+
+/// A person's first sign-in in this browser, with a new recovery kit, until the app is there.
+pub(crate) async fn first_sign_in_with(page: &Page, username: &str, password: &str) {
+  keycloak_sign_in(page, username, password).await;
+  // A short introduction, then the recovery kit, a check that it was kept, and what to remember.
+  wait_for_text(page, "Let's start").await;
+  click_text(page, "Let's start").await;
+  wait_for_text(page, "I wrote the key down on paper").await;
+  shot(
+    page,
+    &format!("role-signing-setup-{}", username.get(..8).unwrap_or(username)),
+  )
+  .await;
+  save_the_kit(page).await;
+  wait_for_text(page, "Finish setup").await;
+  click_text(page, "Finish setup").await;
+  finish_first_run(page).await;
+}
+
+/// Opens the app in English and signs in at Keycloak.
+pub(crate) async fn keycloak_sign_in(page: &Page, username: &str, password: &str) {
   teamcraft_e2e::browser::prefer_mouse(page).await;
   page.goto(format!("{WEB_ORIGIN}/healthz")).await.unwrap();
   page
@@ -521,22 +544,21 @@ async fn first_sign_in(page: &Page, username: &str) {
   click_text(page, "Sign in").await;
   let field = wait_for_element(page, "input[name=username]").await;
   field.click().await.unwrap().type_str(username).await.unwrap();
-  let password = page.find_element("input[name=password]").await.unwrap();
-  password
+  let field = page.find_element("input[name=password]").await.unwrap();
+  field
     .click()
     .await
     .unwrap()
-    .type_str(PASSWORD)
+    .type_str(password)
     .await
     .unwrap()
     .press_key("Enter")
     .await
     .unwrap();
-  // A short introduction, then the recovery kit, a check that it was kept, and what to remember.
-  wait_for_text(page, "Let's start").await;
-  click_text(page, "Let's start").await;
-  wait_for_text(page, "I wrote the key down on paper").await;
-  shot(page, &format!("role-signing-setup-{}", &username[..8])).await;
+}
+
+/// Writes the shown recovery key down, answers the check that it was kept, and goes on.
+pub(crate) async fn save_the_kit(page: &Page) {
   let groups: Vec<String> = body_text(page)
     .await
     .lines()
@@ -556,13 +578,10 @@ async fn first_sign_in(page: &Page, username: &str) {
     .expect("which group the page asks for");
   type_until_kept(page, "#kit-confirm-group", &groups[number - 1]).await;
   click_text(page, "Continue").await;
-  wait_for_text(page, "Finish setup").await;
-  click_text(page, "Finish setup").await;
-  finish_first_run(page).await;
 }
 
 /// Answers what the first run still asks, as a person would, until the app itself is there.
-async fn finish_first_run(page: &Page) {
+pub(crate) async fn finish_first_run(page: &Page) {
   let deadline = Instant::now() + Duration::from_secs(90);
   loop {
     let text = body_text(page).await;
@@ -584,7 +603,7 @@ async fn finish_first_run(page: &Page) {
 
 /// Opens the console from the account menu, then its Security page, and back out of it again is the
 /// next page load.
-async fn open_security(page: &Page) {
+pub(crate) async fn open_security(page: &Page) {
   page
     .evaluate("document.querySelector('.avatar-btn').click()")
     .await
@@ -672,7 +691,7 @@ async fn roster_roles(stack: &Stack, reader: &teamcraft_e2e::tokens::UserTokens)
 }
 
 /// The dev Keycloak's admin API. Only the dev realm; its credentials are the dev stack's.
-struct Keycloak {
+pub(crate) struct Keycloak {
   http: reqwest::Client,
   client_id: String,
   client_uuid: String,
@@ -680,7 +699,7 @@ struct Keycloak {
 
 impl Keycloak {
   /// The admin API for the roles of `client_id`.
-  async fn connect(client_id: &str) -> Self {
+  pub(crate) async fn connect(client_id: &str) -> Self {
     let http = reqwest::Client::new();
     let mut keycloak = Self {
       http,
@@ -715,7 +734,7 @@ impl Keycloak {
     answer["access_token"].as_str().unwrap().to_owned()
   }
 
-  async fn ensure_role_mapper(&self) {
+  pub(crate) async fn ensure_role_mapper(&self) {
     let mappers: Value = self
       .get(&format!("/clients/{}/protocol-mappers/models", self.client_uuid))
       .await;

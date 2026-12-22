@@ -26,4 +26,5 @@ pub(super) fn routes() -> OpenApiRouter<AppState> {
     .routes(routes!(handlers::put_recovery_share_handler))
     .routes(routes!(handlers::put_org_recovery_shares_handler))
     .routes(routes!(handlers::get_my_org_recovery_shares_handler))
+    .routes(routes!(handlers::get_org_recovery_status_handler))
 }

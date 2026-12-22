@@ -6455,11 +6455,15 @@ their phone and passkey. Optional organization recovery:
 - Each member's backup key is additionally encrypted to the org recovery public key.
 - Recovery needs **two admins** to approve. Every recovery is logged and shown to the affected user.
 - The VPS never has the org recovery private key.
-- Decided: planned for v1, configurable in the admin panel (on/off, separately for members and guests,
-  number of admins required). Default: on for members, off for guests.
+- Configurable in the admin panel (on/off, separately for members and guests, number of admins
+  required, at least two). Default: on for members, off for guests. The policy alone recovers nobody:
+  an owner sets the key up once, in *Security policy > Account recovery*.
 
 This means company admins could technically read a user's chats if two of them collude. That's a
-policy decision, not a technical one, and it has to be documented for employees.
+policy decision, not a technical one, and it has to be documented for employees. The app says so too:
+a member whose backup key is wrapped for the organization reads in *Settings > Security & privacy*
+that the organization can restore the account, and the first run promises only that the server can't
+read messages.
 
 #### 6.3.1 Construction
 
@@ -6470,27 +6474,42 @@ sharing); nothing below is a new primitive.
   HPKE `DeriveKeyPair(s)` (RFC 9180 §7.1.3) for DHKEM(X25519, HKDF-SHA256). The public key goes into
   the signed admin roster (`org_recovery_key`, admin.md §2.3), so the server can't swap it.
 - **Shares.** `s` is split with Shamir's secret sharing over GF(2⁸) (byte-wise, `vsss-rs`), threshold
-  `t` = the policy's `org_recovery.admins_required` (default 2), one share per admin (at most 255).
-  Each share is sealed with HPKE (base mode, ChaCha20-Poly1305) to the X25519 agreement key of every
-  device of that admin; `s` is wiped afterwards. Admin devices keep their opened share in their
-  encrypted local store.
+  `t` = the policy's `org_recovery.admins_required` (default 2; a policy that says 1 counts as 2), one
+  share per admin (at most 255). Each share is sealed with HPKE (base mode, ChaCha20-Poly1305) to the
+  X25519 agreement key of every device of that admin; `s` is wiped afterwards. The server keeps the
+  sealed shares; an admin's device fetches its own when it needs it and never stores it opened.
+- **Setup and renewal** are one operation (`Client::set_up_org_recovery`). The owner's client uploads
+  the sealed shares first and then publishes the roster with the new public key, so members never wrap
+  to a key nobody holds shares of. When it stops in between, nothing changed for anybody and the owner
+  runs it again. Shares belong to the key they were made for: the ones of an earlier key stay on the
+  server as long as somebody's backup key is still wrapped to it, so a person who was offline since
+  the renewal can still be recovered.
 - **Wrapping.** Each member's client seals its backup key with HPKE to the org public key. Info and
   AAD bind the user ID and the wrap method; the org public key is stored next to the ciphertext so a
   later key rotation can tell old wraps apart. The result is one more entry in the user's wrapped
-  backup keys (§6), uploaded with the key bag.
+  backup keys (§6), uploaded with the key bag. Every client brings its own wrap in line with what it
+  verified (`Client::reconcile_org_recovery`), after each change of the roster or the policy and with
+  the account sync: it wraps while the signed policy covers the person (as member or guest), to the
+  key the signed roster names, and drops the wrap when either no longer holds. A key only the server
+  names is never used. Guest or member comes from the signed roster where the person is on it and
+  otherwise from the server, which can so only choose between the policy's two switches.
 - **Recovery.** The recovering device creates a one-time X25519 *recovery request key* and registers
   it; the server assigns the request ID. The device shows the key's **fingerprint** (32 hex digits
   from a SHA-256 of the key); the user reads it to an admin by phone or in person, and the combining
   admin's client only seals to a request whose code the admin entered, so a request key the server
   swapped is refused. The request ID and user are bound into every seal of the recovery. `t` admins
-  approve (server-side approval and audit log, shown to the user). Each approving admin seals their share to the combining admin's device for this request
+  approve (server-side approval and audit log, shown to the user). The admins don't have to be online
+  at the same time (see "On the admins' devices" below). Each approving admin seals their share to the combining admin's device for this request
   only (HPKE info binds request ID and key), after checking that the combiner is an admin of the
   signed roster. The combining device combines the shares into `s`, derives the org private key,
   opens the user's org-wrapped backup key, seals it to the confirmed request (bound the same way) and
   wipes `s` and the org key. The recovering device opens it, decrypts the key bag and continues like
   any recovered device.
 - **Custodians** are taken from the signed roster: setting up shares for a user who isn't an admin
-  there fails, and shares are sealed only to devices in the admin's signed device list (§3).
+  there fails, and shares are sealed only to devices in the admin's signed device list (§3). Without
+  that list there is no share, neither at setup nor for the combining admin of a recovery: the server
+  could otherwise withhold the list and offer a revoked device. Setup then counts the admin as one
+  without a share; handing in tries again until the list is there.
 - **New backup key.** The admins saw the user's backup key, so the recovered device does not keep
   it: it draws a new backup key, re-encrypts the key bag and wraps it with the key of a new recovery
   kit the user saves and checks during the recovery (§6.5.4; `NewBackupSecret::RecoveryKey`, since
@@ -6498,31 +6517,57 @@ sharing); nothing below is a new primitive.
   other devices, if any survived, receive the new key in a signed hand-off (§6.6) and keep working.
 - **Consequences.** The combining admin learns `s` (Shamir over GF(2⁸) can't do threshold decryption
   without reconstructing it), so an owner rotates the org key after each recovery: new `s`, new
-  shares, a new key in the roster. Members' clients notice the changed key on their next sync and
+  shares, a new key in the roster. The combining device records that the key was used before it opens
+  anything, and so does each approving admin's device before it hands its share over: from then on the
+  combining admin can know `s`, whether or not the recovery completes. The server reports the use to
+  everybody else. Whoever knows of it is told in the console, and owners also above the app, until the
+  key is renewed. A server that keeps quiet can't hide it from the admins who took part, but other
+  owners may then not know until an approver tells them. Members' clients notice the changed key on their next sync and
   wrap their backup key to it; the old wrap is dropped. Until the owner rotates, the combining admin
   together with the server could open other members' wraps. Two
   colluding admins can recover anyone, as stated above; one admin alone cannot.
 - **Server endpoints** (`/api/v1/org-recovery`). The server stores opaque sealed bytes, counts approvals,
   relays material and writes the audit trail; it never sees a share, the org key or a backup key.
 
-  | Step                           | Call                                         | Who                 |
-  |--------------------------------|----------------------------------------------|---------------------|
-  | Store the sealed shares        | `PUT /shares` (key version only grows)       | owner               |
-  | Fetch the shares of my devices | `GET /shares/mine`                           | admin               |
-  | Ask for recovery               | `POST /requests` (request public key)        | the person, new device |
-  | List / read requests           | `GET /requests`, `GET /requests/{id}`        | admins; the person  |
-  | Approve on a device            | `POST /requests/{id}/approve`                | admin (not the person) |
-  | Hand in a share                | `PUT /requests/{id}/share`                   | approver, sealed to the combining device |
-  | Fetch shares and wrapped keys  | `GET /requests/{id}/material`                | combining admin only |
-  | Deliver the sealed backup key  | `PUT /requests/{id}/result`                  | combining admin     |
-  | Fetch it                       | `GET /requests/{id}/result`                  | the person          |
-  | Turn down / withdraw           | `POST /requests/{id}/deny`, `DELETE`         | admin; the person   |
+  | Step                             | Call                                   | Who                                      |
+  |----------------------------------|----------------------------------------|------------------------------------------|
+  | Store the sealed shares of a key | `PUT /shares` (key version only grows) | owner                                    |
+  | Fetch the shares of my devices   | `GET /shares/mine`                     | admin                                    |
+  | Who holds shares, who is wrapped | `GET /status`                          | admin                                    |
+  | Ask for recovery                 | `POST /requests` (request public key)  | the person, new device                   |
+  | List / read requests             | `GET /requests`, `GET /requests/{id}`  | admins; the person                       |
+  | Approve on a device              | `POST /requests/{id}/approve`          | admin with a share (not the person)      |
+  | Hand in a share                  | `PUT /requests/{id}/share`             | approver, sealed to the combining device |
+  | Fetch shares and wrapped keys    | `GET /requests/{id}/material`          | combining admin only                     |
+  | Deliver the sealed backup key    | `PUT /requests/{id}/result`            | combining admin                          |
+  | Fetch it                         | `GET /requests/{id}/result`            | the person                               |
+  | Turn down / withdraw             | `POST /requests/{id}/deny`, `DELETE`   | admin; the person                        |
 
   The approval that reaches the policy's `admins_required` makes that admin's device the combining one;
   the other approvers see it in the request and seal their shares to it. The server computes the
   fingerprint of the request key (shown on the recovering device and compared by the admins). A person
   has one open request, which expires (`limits.org_recovery_request_ttl_secs`). Every step is an audit
   entry that targets the person, so it appears in their security log.
+- **On the admins' devices** (console on desktop and web; `client/org_recovery_admin.rs`). The admin
+  enters the code the person reads out; the console never shows the code it expects. Before an
+  approval the client checks, against what it verified itself: the admin is on a fresh signed roster,
+  isn't the person, holds a share of the key the person's backup key is wrapped to, that key is or was
+  named by the signed roster, the policy covers the person, and the code fits the request key. It then
+  records the approval in its encrypted store (request key, code, org key; no secret) before it tells
+  the server, and carries it on by itself: it sends an approval made offline, hands its share in once
+  the request names a combiner who is an admin of the signed roster, or combines and delivers when the
+  shares are there. Each step compares the request with the record, so a request key or org key the
+  server exchanges after the approval is refused. The round runs when a gateway event or a new
+  connection asks for it, and every 60 s while an approval is under way. An app restart loses nothing.
+- **What the console says.** Setup: not set up, or the admins with a share, how many accounts can be
+  recovered, and why the key should be renewed: it was used, too few admins hold shares, an admin has
+  none (new admin, new device), a former admin still has one, or the policy's number of approvals
+  changed. Renewal is the answer to each. An admin can't approve their own request, so recovering an
+  admin takes one admin more than the policy asks for. On a person's page: off, not set up, no key
+  stored for them (recovery is impossible), possible, or their open request.
+- **What the server can still do.** It counts holders and wraps, stores the sealed shares and relays
+  the requests, so it can hide a request, claim shares that don't exist or hand out garbage: recovery
+  then fails or a number is wrong. It can't get a key that way.
 - **On the recovering device** (phones, desktop and web alike: *Ask my IT department* in the first
   run). It is an explanation first: the IT department decides, and without recovery set up for the
   person (`403`/`409` on `POST /requests`) the device says that only a reset is left. Otherwise it

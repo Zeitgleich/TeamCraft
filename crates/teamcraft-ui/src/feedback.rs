@@ -21,7 +21,7 @@ use teamcraft_client_api::bug_report::BugReportBlocker;
 use teamcraft_proto::ErrorCode;
 
 pub use teamcraft_client_api::failure::{
-  ActionFailure, CallFailure, FailureKind, LinkFailure, NotificationFailure,
+  ActionFailure, CallFailure, FailureKind, LinkFailure, NotificationFailure, OrgRecoveryFailure,
 };
 
 use crate::i18n::I18n;
@@ -154,6 +154,13 @@ pub fn failure_message_key(failure: &ActionFailure) -> &'static str {
     FailureKind::ChannelRolesDisputed => "error-channel-roles-disputed",
     FailureKind::MustUpdate => "error-must-update",
     FailureKind::RecoveryKeyNotCurrent => "error-recovery-key-not-current",
+    FailureKind::OrgRecovery(failure) => match failure {
+      OrgRecoveryFailure::CodeMismatch => "error-org-recovery-code",
+      OrgRecoveryFailure::RequestClosed => "error-org-recovery-closed",
+      OrgRecoveryFailure::NoShare => "error-org-recovery-no-share",
+      OrgRecoveryFailure::NotCovered => "error-org-recovery-not-covered",
+      OrgRecoveryFailure::TooFewAdmins => "error-org-recovery-too-few-admins",
+    },
     FailureKind::Link(failure) => match failure {
       LinkFailure::CodeInvalid => "error-link-code-invalid",
       LinkFailure::OtherVersion => "error-link-other-version",

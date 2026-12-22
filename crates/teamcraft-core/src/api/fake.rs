@@ -7,6 +7,7 @@
 //! a client offline or drop its gateway to exercise retries and resume.
 
 mod calendars;
+mod org_recovery;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -88,6 +89,11 @@ use teamcraft_proto::{NotificationSettings, PushKind, PushMode, TestPushOutcome,
 
 use super::{ApiError, GatewayConnection, RendezvousConnection, RendezvousFrame, ServerApi};
 use crate::clock::{Clock, SystemClock};
+use teamcraft_proto::{
+  ApproveRecoveryRequest, ListRecoveryRequestsResponse, OrgRecoverySharesResponse, OrgRecoveryStatusResponse,
+  PutOrgRecoverySharesRequest, PutRecoveryShareRequest, RecoveryMaterialResponse, RecoveryRequestId,
+  RecoveryRequestResponse, RecoveryResultPayload,
+};
 
 const PAGE_SIZE: usize = 50;
 /// People per directory answer (the server's default `max_directory_results`).
@@ -139,6 +145,7 @@ pub struct FakeGateway {
 struct State {
   /// Calendars and their objects (docs/calendar.md §4).
   calendars: calendars::Calendars,
+  org_recovery: org_recovery::OrgRecovery,
   /// Published busy records per user and source (docs/calendar.md §6.3), and how many
   /// replacements each user sent.
   busy_records: BTreeMap<UserId, BTreeMap<teamcraft_proto::BusySourceKey, Vec<teamcraft_proto::BusyRecord>>>,
@@ -2069,6 +2076,11 @@ impl FakeServer {
     self.lock().device_lists.remove(&user);
   }
 
+  /// Forgets that org keys were used, as a server that keeps it from the admins would.
+  pub fn hide_org_key_use(&self) {
+    self.lock().hide_org_key_use();
+  }
+
   /// Replaces a stored organization background, as a compromised server could.
   pub fn swap_org_background(&self, id: OrgBackgroundId, picture: Vec<u8>) {
     if let Some(entry) = self.lock().org_backgrounds.get_mut(&id) {
@@ -2880,6 +2892,54 @@ impl FakeBallotBox {
 impl ServerApi for FakeServerApi {
   type Gateway = FakeGateway;
   type Rendezvous = FakeRendezvous;
+
+  async fn my_org_recovery_shares(&self) -> Result<OrgRecoverySharesResponse, ApiError> {
+    self.with(|state, me| state.my_org_recovery_shares(me))
+  }
+
+  async fn org_recovery_status(&self) -> Result<OrgRecoveryStatusResponse, ApiError> {
+    self.with(|state, me| state.org_recovery_status(me))
+  }
+
+  async fn put_org_recovery_shares(&self, request: &PutOrgRecoverySharesRequest) -> Result<(), ApiError> {
+    self.with(|state, me| state.put_org_recovery_shares(me, request))
+  }
+
+  async fn open_recovery_requests(&self) -> Result<ListRecoveryRequestsResponse, ApiError> {
+    self.with(|state, me| state.open_recovery_requests(me))
+  }
+
+  async fn approve_recovery(
+    &self,
+    id: RecoveryRequestId,
+    request: &ApproveRecoveryRequest,
+  ) -> Result<RecoveryRequestResponse, ApiError> {
+    self.with(|state, me| state.approve_recovery(me, id, request))
+  }
+
+  async fn deny_recovery(&self, id: RecoveryRequestId) -> Result<(), ApiError> {
+    self.with(|state, me| state.deny_recovery(me, id))
+  }
+
+  async fn put_recovery_share(
+    &self,
+    id: RecoveryRequestId,
+    request: &PutRecoveryShareRequest,
+  ) -> Result<(), ApiError> {
+    self.with(|state, me| state.put_recovery_share(me, id, request))
+  }
+
+  async fn recovery_material(&self, id: RecoveryRequestId) -> Result<RecoveryMaterialResponse, ApiError> {
+    self.with(|state, me| state.recovery_material(me, id))
+  }
+
+  async fn put_recovery_result(
+    &self,
+    id: RecoveryRequestId,
+    request: &RecoveryResultPayload,
+  ) -> Result<(), ApiError> {
+    self.with(|state, me| state.put_recovery_result(me, id, request))
+  }
 
   async fn me(&self) -> Result<GetMeResponse, ApiError> {
     self.with(|state, me| {

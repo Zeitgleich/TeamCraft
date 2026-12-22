@@ -10,7 +10,9 @@ use teamcraft_crypto::mls::MlsError;
 use teamcraft_proto::{ConversationId, DeviceId, UserId};
 
 #[cfg(feature = "ui")]
-use teamcraft_client_api::failure::{ActionFailure, CallFailure, FailureKind, LinkFailure};
+use teamcraft_client_api::failure::{
+  ActionFailure, CallFailure, FailureKind, LinkFailure, OrgRecoveryFailure,
+};
 
 use crate::api::ApiError;
 #[cfg(feature = "ui")]
@@ -277,6 +279,9 @@ pub enum CoreError {
   /// one-time request key went with it (e2ee.md §6.3.1). Ask again.
   #[error("org_recovery_lost: this device no longer holds the recovery request; ask again")]
   OrgRecoveryLost,
+  /// An admin's side of an organization recovery that this device refuses (e2ee.md §6.3.1).
+  #[error("org_recovery: {0}")]
+  OrgRecovery(#[from] OrgRecoveryRefusal),
   /// The app asked for something that can't be done as asked (a caller bug or stale UI state).
   #[error("invalid request: {0}")]
   InvalidRequest(String),
@@ -316,6 +321,35 @@ pub enum JoinRequestRefusal {
   /// (e2ee.md §4.6.3, D3).
   #[error("signed entries show the server gives members different role logs of this channel")]
   RolesDisputed,
+}
+
+/// Why this device refuses to take part in, or to set up, an organization recovery (e2ee.md §6.3.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum OrgRecoveryRefusal {
+  /// The code the person read out isn't the one of the key the server names.
+  #[error("the code doesn't match the request")]
+  CodeMismatch,
+  /// The request is closed: answered, withdrawn or expired.
+  #[error("the request is no longer open")]
+  RequestClosed,
+  /// Nobody approves their own recovery.
+  #[error("nobody approves their own recovery")]
+  OwnRequest,
+  /// The verified policy has recovery switched off for the person.
+  #[error("the signed policy doesn't cover this person")]
+  NotCovered,
+  /// The person's backup key is wrapped to an org key no verified roster ever named.
+  #[error("the org key of the request was never in a signed roster")]
+  UnknownOrgKey,
+  /// This device holds no share of the org key (it was set up after the shares were made).
+  #[error("this device holds no recovery share")]
+  NoShare,
+  /// The shares don't make the org key, or it doesn't open the person's backup key.
+  #[error("the shares don't open the backup key")]
+  SharesUnusable,
+  /// Fewer admins with a verified device than a recovery needs.
+  #[error("{available} of {required} admins needed have a verified device")]
+  TooFewAdmins { required: u8, available: u8 },
 }
 
 impl CoreError {
@@ -408,6 +442,16 @@ impl CoreError {
         FailureKind::Server(teamcraft_proto::ErrorCode::RecoveryPassphraseNotAllowed)
       },
       Self::RoleChangeNotConfirmed => FailureKind::RoleChangeNotConfirmed,
+      Self::OrgRecovery(refusal) => match refusal {
+        OrgRecoveryRefusal::CodeMismatch => FailureKind::OrgRecovery(OrgRecoveryFailure::CodeMismatch),
+        OrgRecoveryRefusal::RequestClosed => FailureKind::OrgRecovery(OrgRecoveryFailure::RequestClosed),
+        OrgRecoveryRefusal::NoShare => FailureKind::OrgRecovery(OrgRecoveryFailure::NoShare),
+        OrgRecoveryRefusal::NotCovered => FailureKind::OrgRecovery(OrgRecoveryFailure::NotCovered),
+        OrgRecoveryRefusal::TooFewAdmins { .. } => FailureKind::OrgRecovery(OrgRecoveryFailure::TooFewAdmins),
+        OrgRecoveryRefusal::OwnRequest
+        | OrgRecoveryRefusal::UnknownOrgKey
+        | OrgRecoveryRefusal::SharesUnusable => FailureKind::Other,
+      },
       Self::RecoveryKeyNotCurrent => FailureKind::RecoveryKeyNotCurrent,
       Self::BugReport(error) => match error.blocker() {
         Some(blocker) => FailureKind::BugReport(blocker),

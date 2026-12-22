@@ -27,6 +27,8 @@ const MAX_ROSTER_PAYLOAD_BYTES: usize = 1024 * 1024;
 const MAX_SIGNATURE_BYTES: usize = 4096;
 const MAX_GUEST_EMAIL_DOMAINS: usize = 500;
 const MAX_DOMAIN_CHARS: usize = 253;
+/// Fewer would let one admin recover anybody alone.
+const MIN_ORG_RECOVERY_ADMINS: u8 = 2;
 const MAX_ORG_RECOVERY_ADMINS: u8 = 10;
 pub(super) const MAX_GUEST_EXPIRY_DAYS: u32 = 3650;
 const MAX_GUEST_NOTICES: usize = 5;
@@ -376,10 +378,9 @@ fn check_policy_payload(payload: &[u8], expected_new_version: u64) -> Result<Pol
       "compliance_archive: archiving can't be switched on yet".into(),
     ));
   }
-  if policy.org_recovery.admins_required == 0 || policy.org_recovery.admins_required > MAX_ORG_RECOVERY_ADMINS
-  {
+  if !(MIN_ORG_RECOVERY_ADMINS..=MAX_ORG_RECOVERY_ADMINS).contains(&policy.org_recovery.admins_required) {
     return Err(ApiError::InvalidRequest(
-      "org_recovery.admins_required must be between 1 and 10".into(),
+      "org_recovery.admins_required must be between 2 and 10".into(),
     ));
   }
   if matches!(policy.admin_self_join, teamcraft_proto::AdminSelfJoin::Unknown(_))
@@ -816,7 +817,9 @@ mod tests {
 
   #[test]
   fn org_recovery_needs_a_sane_number_of_admins() {
-    assert!(check_policy_payload(&payload(1, |p| p.org_recovery.admins_required = 0), 1).is_err());
+    // One admin alone must never recover anybody, and one share can't be split.
+    assert!(check_policy_payload(&payload(1, |p| p.org_recovery.admins_required = 1), 1).is_err());
+    assert!(check_policy_payload(&payload(1, |p| p.org_recovery.admins_required = 2), 1).is_ok());
     assert!(check_policy_payload(&payload(1, |p| p.org_recovery.admins_required = 11), 1).is_err());
   }
 

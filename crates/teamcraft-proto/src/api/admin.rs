@@ -265,6 +265,9 @@ pub struct AdminUserSummary {
   /// spaces or devices can be removed from all chats.
   #[serde(default)]
   pub conversation_count: u32,
+  /// The person's backup key is wrapped to an org key the admins hold shares of (e2ee.md §6.3.1).
+  #[serde(default)]
+  pub has_org_recovery: bool,
   #[serde(rename = "last_seen_at", default, skip_serializing_if = "Option::is_none")]
   pub maybe_last_seen_at: Option<UnixMillis>,
   pub created_at: UnixMillis,

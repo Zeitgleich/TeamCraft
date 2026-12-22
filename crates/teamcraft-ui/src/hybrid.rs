@@ -18,6 +18,7 @@ use teamcraft_client_api::calls::{
   RemoteVideoTrack, RingbackTone, ScreenContentMode, ScreenShareResolution, VideoQuality,
 };
 use teamcraft_proto::OrgBackgroundId;
+use teamcraft_proto::org_recovery_overview::{OrgRecoveryOverview, OrgRecoveryStep};
 
 use teamcraft_proto::{
   AdminBrandsResponse, AdminHealthResponse, AdminInstanceResponse, AdminMailSettingsResponse,
@@ -2113,8 +2114,6 @@ impl<C: ChatBackend> AdminBackend for Hybrid<C> {
 
   fn remove_user_from_chats(&self, _user: UserId) {}
 
-  fn start_org_recovery(&self, _user: UserId) {}
-
   fn admin_join_channel(&self, _channel: ConversationId) -> SelfJoinOutcome {
     SelfJoinOutcome::Disabled
   }
@@ -2503,9 +2502,13 @@ impl<C: ChatBackend> AdminBackend for Hybrid<C> {
     }
   }
 
-  /// Organization recovery needs the recovery key ceremony of the core, which the console does not
-  /// drive yet; `can_start_org_recovery` keeps the button disabled.
-  fn start_org_recovery(&self, _user: UserId) {}
+  fn admin_org_recovery(&self) -> Option<OrgRecoveryOverview> {
+    self.chat.org_recovery_overview()
+  }
+
+  fn admin_org_recovery_step(&self, step: OrgRecoveryStep) {
+    self.chat.org_recovery_step(step);
+  }
 
   fn admin_join_channel(&self, channel: ConversationId) -> SelfJoinOutcome {
     let Some(admin) = &self.maybe_admin else {

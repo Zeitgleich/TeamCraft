@@ -1,28 +1,32 @@
-//! Organization recovery from the client's side (e2ee.md §6.3.1): the owner sets it up, members
-//! wrap their backup key to the org key, admins keep shares and recover a user together.
-//!
-//! The server has no endpoints for sealed shares and recovery requests yet (crate README), so the
-//! sealed values these methods produce are handed over by the caller.
+//! Organization recovery on every member's device (e2ee.md §6.3.1): an owner creates the org key,
+//! and each member's client keeps its backup key wrapped to the org key of the verified roster
+//! while the signed policy covers the person. Approving a recovery is in
+//! [`super::org_recovery_admin`], asking for one in [`super::org_recovery_attempt`].
+
+use std::collections::BTreeMap;
 
 use rand_core::OsRng;
 use teamcraft_crypto::backup::{BackupKey, BackupKeyWrapper, WrapMethod, WrappedBackupKey};
 use teamcraft_crypto::identity::{DeviceAgreementPublicKey, SignedDeviceCertificate};
 use teamcraft_crypto::org_recovery::{
-  ConfirmedRecoveryRequest, OrgRecoveryPublicKey, OrgRecoveryShare, OrgRecoveryWrapper, RecoveryRequest,
-  combine_shares, create_org_recovery,
+  OrgRecoveryPublicKey, OrgRecoveryWrapper, RecoveryRequest, create_org_recovery,
 };
-use teamcraft_proto::{Base64Bytes, DeviceId, UserId};
+use teamcraft_proto::{
+  Base64Bytes, DeviceId, PutOrgRecoverySharesRequest, Role, SealedShare, UserId, UserKind, UserSummary,
+};
 
 use super::Client;
-use super::enroll::{WrapsOnMerge, decode_wrapped_keys};
 use crate::api::ServerApi;
 use crate::convert;
-use crate::error::CoreError;
+use crate::error::{CoreError, OrgRecoveryRefusal};
 use crate::records;
 use crate::store::{LocalStore, Table};
 use crate::trust::PinnedDirectory;
+use crate::workspace::WorkspaceState;
 
-const SHARE_RECORD: &str = "org_recovery_share";
+/// Uploads of one [`Client::reconcile_org_recovery`]: another device of the user may upload its own
+/// wraps in between, which are then checked again.
+const MAX_RECONCILE_UPLOADS: usize = 3;
 
 /// The request the server registered as `id` for `user`, as admins' clients and the recovering
 /// device both build it (the server's request ID is bound into every seal of the recovery).
@@ -35,203 +39,238 @@ pub fn recovery_request(
   RecoveryRequest::for_server_id(id.snowflake().get().unsigned_abs(), convert::user(user), key)
 }
 
-/// A share of the org secret sealed to one device of one admin.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SealedShare {
-  pub admin: UserId,
-  pub device: DeviceId,
-  pub sealed: Vec<u8>,
+/// What a user without a known signed device list means for their certified devices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MissingDeviceList {
+  AcceptCertified,
+  Refuse,
 }
 
 impl<A: ServerApi, S: LocalStore> Client<A, S> {
-  /// Owners: creates the org recovery key, publishes it in the signed roster and returns one share
-  /// per admin, sealed to each of the admin's verified devices. `threshold` admins are needed to
-  /// recover (the policy's `admins_required`).
-  pub async fn set_up_org_recovery(
-    &mut self,
-    admins: &[UserId],
-    threshold: u8,
-  ) -> Result<Vec<SealedShare>, CoreError> {
+  /// Owners: creates a new org key with one share for every owner and admin of the signed roster,
+  /// sealed to each of their verified devices, and names the key in the roster. Also how the key is
+  /// renewed: after a recovery, whose combining admin may know the old secret (security review B4),
+  /// and when the admins changed.
+  ///
+  /// The shares are stored before the roster names the key, so members never wrap to a key nobody
+  /// can put together. If it stops in between, the old key stays in use and doing it again is safe.
+  pub async fn set_up_org_recovery(&mut self) -> Result<(), CoreError> {
     // Custodians come from the signed roster, so their identity keys do too (security review B6).
     self.sync_workspace().await?;
     let workspace = self.workspace()?;
-    if let Some(stranger) = admins.iter().find(|admin| !workspace.is_admin(**admin)) {
-      return Err(CoreError::NotAnAdmin(*stranger));
+    if !self.is_verified_owner(&workspace) {
+      return Err(CoreError::NotAnOwner);
     }
-    let count = u8::try_from(admins.len()).map_err(|_| CoreError::Corrupt("too many admins".into()))?;
-    let setup = create_org_recovery(threshold, count, &mut OsRng)
+    let custodians = self.recovery_custodians(&workspace).await?;
+    let required = workspace.policy.org_recovery.approvals();
+    let available = u8::try_from(custodians.len()).unwrap_or(u8::MAX);
+    if available < required {
+      return Err(OrgRecoveryRefusal::TooFewAdmins { required, available }.into());
+    }
+    let setup = create_org_recovery(required, available, &mut OsRng)
       .map_err(|error| CoreError::Corrupt(error.to_string()))?;
-    let mut sealed = Vec::new();
-    for (admin, share) in admins.iter().zip(&setup.shares) {
-      for (device, agreement_key) in self.verified_agreement_keys(*admin).await? {
-        let bytes = share
-          .seal_for_device(convert::user(*admin), &agreement_key)
+    let mut shares = Vec::new();
+    for ((admin, devices), share) in custodians.iter().zip(&setup.shares) {
+      for (device_id, agreement_key) in devices {
+        let sealed = share
+          .seal_for_device(convert::user(*admin), agreement_key)
           .map_err(|error| CoreError::Corrupt(error.to_string()))?;
-        sealed.push(SealedShare {
-          admin: *admin,
-          device,
-          sealed: bytes,
+        shares.push(SealedShare {
+          device_id: *device_id,
+          sealed: Base64Bytes::new(sealed),
         });
       }
     }
-    self.publish_org_recovery_key(setup.public_key.as_bytes()).await?;
-    Ok(sealed)
-  }
-
-  /// Members: wraps the backup key to the org key from the verified roster and uploads it with the
-  /// key bag (replacing a wrap to an older org key).
-  pub async fn enable_org_recovery(&mut self) -> Result<(), CoreError> {
-    self.sync_workspace().await?;
-    let wrapped = self
-      .org_recovery_wrap()?
-      .ok_or_else(|| CoreError::Corrupt("the workspace has no org recovery key".into()))?;
-    let mut keys: Vec<_> = self
-      .current_wrapped_keys()
+    let newest_version = self
+      .api
+      .org_recovery_status()
       .await?
-      .into_iter()
-      .filter(|existing| existing.method() != WrapMethod::OrgRecovery)
-      .collect();
-    keys.push(wrapped);
-    self.store_wrapped_keys(&keys)?;
-    self.upload_key_bag_keeping(WrapsOnMerge::KeepOwn).await
+      .keys
+      .iter()
+      .map(|key| key.key_version)
+      .max()
+      .unwrap_or(0);
+    self
+      .api
+      .put_org_recovery_shares(&PutOrgRecoverySharesRequest {
+        key_version: newest_version.saturating_add(1),
+        org_public_key: Base64Bytes::new(setup.public_key.as_bytes().to_vec()),
+        threshold: required,
+        shares,
+        maybe_keep_org_public_key: workspace.roster.maybe_org_recovery_key.clone(),
+      })
+      .await?;
+    self.publish_org_recovery_key(setup.public_key.as_bytes()).await?;
+    tracing::info!(
+      custodians = available,
+      required,
+      "created a new organization recovery key"
+    );
+    // The key is in force; this device's own wrap and the console's view follow on their own if
+    // they can't now.
+    if let Err(error) = self.reconcile_org_recovery().await {
+      tracing::warn!(%error, "could not wrap the backup key to the new org recovery key");
+    }
+    if let Err(error) = self.refresh_org_recovery().await {
+      tracing::debug!(%error, "could not read the organization recovery after setting it up");
+    }
+    Ok(())
   }
 
-  /// The backup key wrapped to the org key of the verified roster, if the workspace has one.
-  pub(crate) fn org_recovery_wrap(&self) -> Result<Option<WrappedBackupKey>, CoreError> {
-    self.org_recovery_wrap_for(&self.account.backup_key())
+  /// Owners and admins of the signed roster with at least one device on their signed device list,
+  /// and those devices. An admin whose list the server doesn't show gets no share.
+  /// At most 255, the number of shares there can be.
+  async fn recovery_custodians(
+    &mut self,
+    workspace: &WorkspaceState,
+  ) -> Result<BTreeMap<UserId, Vec<(DeviceId, DeviceAgreementPublicKey)>>, CoreError> {
+    let mut custodians = BTreeMap::new();
+    for admin in workspace.admins() {
+      let devices = match self.listed_agreement_keys(admin).await {
+        Ok(devices) => devices,
+        // Never signed in: they get a share the next time the key is renewed.
+        Err(CoreError::UnknownIdentity(_)) => continue,
+        Err(error) => return Err(error),
+      };
+      if !devices.is_empty() && custodians.len() < usize::from(u8::MAX) {
+        custodians.insert(admin, devices);
+      }
+    }
+    Ok(custodians)
   }
 
-  /// `backup_key` wrapped to the org key of the verified roster (a rotation's new key, §6.6).
-  pub(crate) fn org_recovery_wrap_for(
-    &self,
+  /// Every member: makes the backup key's org wrap what the signed roster and policy say. Wraps it
+  /// to the roster's org key while the policy covers this person, replaces a wrap to an earlier key
+  /// and drops it once the policy no longer covers them. Reads only the local store while nothing
+  /// is to do. An upload that fails is sent with the next account sync (the key bag stays dirty).
+  /// Returns whether the wraps changed.
+  pub async fn reconcile_org_recovery(&mut self) -> Result<bool, CoreError> {
+    if self.is_guest_device()? {
+      return Ok(false);
+    }
+    let mut is_changed = false;
+    for _ in 0..MAX_RECONCILE_UPLOADS {
+      let maybe_wanted = self.wanted_org_key().await?;
+      let mut keys = self.current_wrapped_keys().await?;
+      let is_wrapped = keys.iter().any(|key| key.method() == WrapMethod::OrgRecovery);
+      let is_current = match &maybe_wanted {
+        Some(wanted) => keys
+          .iter()
+          .any(|key| OrgRecoveryPublicKey::of_wrap(key).as_ref() == Some(wanted)),
+        None => !is_wrapped,
+      };
+      if is_current {
+        return Ok(is_changed);
+      }
+      // Dropping a wrap never waits; making one needs a roster that still grants authority, so a
+      // server that withholds newer rosters can't have keys wrapped for admins who left.
+      if maybe_wanted.is_some() && !self.is_workspace_fresh(&self.workspace()?) {
+        return Ok(is_changed);
+      }
+      keys.retain(|key| key.method() != WrapMethod::OrgRecovery);
+      if let Some(wanted) = maybe_wanted {
+        keys.push(self.wrap_to_org_key(wanted, &self.account.backup_key())?);
+      }
+      self.store_wrapped_keys(&keys)?;
+      self.sync.is_key_bag_dirty = true;
+      self.persist_sync()?;
+      // A newer bag of another device wins with its wraps; the next turn checks those.
+      self.upload_key_bag().await?;
+      is_changed = true;
+    }
+    Ok(is_changed)
+  }
+
+  /// `backup_key` wrapped to the org key of the verified roster, if the signed policy covers this
+  /// person (a rotation's new key, §6.6).
+  pub(crate) async fn org_recovery_wrap_for(
+    &mut self,
     backup_key: &BackupKey,
   ) -> Result<Option<WrappedBackupKey>, CoreError> {
-    let Some(key) = self.workspace()?.roster.maybe_org_recovery_key else {
+    let Some(key) = self.wanted_org_key().await? else {
       return Ok(None);
     };
-    let key =
-      <[u8; 32]>::try_from(key.as_slice()).map_err(|_| CoreError::Corrupt("bad org recovery key".into()))?;
-    let wrapper = OrgRecoveryWrapper::for_wrapping(OrgRecoveryPublicKey::from_bytes(key));
-    Ok(Some(wrapper.wrap_key(
+    self.wrap_to_org_key(key, backup_key).map(Some)
+  }
+
+  fn wrap_to_org_key(
+    &self,
+    org_key: OrgRecoveryPublicKey,
+    backup_key: &BackupKey,
+  ) -> Result<WrappedBackupKey, CoreError> {
+    Ok(OrgRecoveryWrapper::for_wrapping(org_key).wrap_key(
       convert::user(self.account.user_id),
       backup_key,
       &mut OsRng,
-    )?))
+    )?)
   }
 
-  /// Admins: opens the share sealed to this device and keeps it in the encrypted local store.
-  pub fn store_org_share(&self, sealed: &[u8]) -> Result<(), CoreError> {
-    let share = OrgRecoveryShare::open_on_device(&self.account.device, sealed)
-      .map_err(|error| CoreError::Corrupt(error.to_string()))?;
-    records::put_json(
-      &self.store,
-      Table::Account,
-      SHARE_RECORD,
-      &Base64Bytes::new(share.expose_secret().to_vec()),
-    )
-  }
-
-  /// Owners, after a recovery: the combining admin knows the org secret now, so a new org key and
-  /// new shares replace it; members' clients wrap their backup keys to the new key on their next
-  /// sync (security review B4).
-  pub async fn rotate_org_recovery(
-    &mut self,
-    admins: &[UserId],
-    threshold: u8,
-  ) -> Result<Vec<SealedShare>, CoreError> {
-    self.set_up_org_recovery(admins, threshold).await
-  }
-
-  /// Members: if the roster's org key changed since this device wrapped the backup key, wraps it to
-  /// the new key (old wraps are dropped). A no-op without org recovery.
-  pub async fn rewrap_for_current_org_key(&mut self) -> Result<(), CoreError> {
-    let Some(current) = self.workspace()?.roster.maybe_org_recovery_key else {
-      return Ok(());
+  /// The org key this person's backup key belongs wrapped to, from the verified roster and policy
+  /// alone.
+  async fn wanted_org_key(&self) -> Result<Option<OrgRecoveryPublicKey>, CoreError> {
+    let workspace = self.workspace()?;
+    let Some(key) = &workspace.roster.maybe_org_recovery_key else {
+      return Ok(None);
     };
-    let maybe_org_wrap = self
-      .current_wrapped_keys()
-      .await?
-      .into_iter()
-      .find(|wrapped| wrapped.method() == WrapMethod::OrgRecovery);
-    match maybe_org_wrap {
-      Some(wrap) if wrap.parameters() != current.as_slice() => self.enable_org_recovery().await,
-      _ => Ok(()),
+    let me = self.account.user_id;
+    let policy = &workspace.policy.org_recovery;
+    // Both switches say the same: no need to know which one applies.
+    let is_covered = if policy.is_enabled_for_members == policy.is_enabled_for_guests {
+      policy.is_enabled_for_members
+    } else if workspace.vouches_for_member(me) {
+      policy.is_enabled_for_members
+    } else {
+      let kind = match records::get_json::<UserSummary>(&self.store, Table::Users, &me.to_string())? {
+        Some(summary) => summary.kind,
+        None if self.api.me().await?.role == Role::Guest => UserKind::Guest,
+        None => UserKind::Member,
+      };
+      workspace.covers_org_recovery(me, &kind)
+    };
+    if !is_covered {
+      return Ok(None);
     }
-  }
-
-  /// Approving admins: seals this admin's share to the combining admin's device, for this request
-  /// only. The combiner must be an admin of the signed roster (security review B4).
-  pub async fn share_for_combiner(
-    &mut self,
-    combiner: UserId,
-    combiner_device: DeviceId,
-    request: &RecoveryRequest,
-  ) -> Result<Vec<u8>, CoreError> {
-    self.sync_workspace().await?;
-    if !self.workspace()?.is_admin(combiner) {
-      return Err(CoreError::NotAnAdmin(combiner));
-    }
-    let share = self.own_share()?;
-    let (_, agreement_key) = self
-      .verified_agreement_keys(combiner)
-      .await?
-      .into_iter()
-      .find(|(device, _)| *device == combiner_device)
-      .ok_or_else(|| CoreError::Corrupt("the combining admin's device is not verified".into()))?;
-    share
-      .seal_for_request(&agreement_key, request)
-      .map_err(|error| CoreError::Corrupt(error.to_string()))
-  }
-
-  /// The combining admin: joins this admin's share with the other approvers' shares, opens the
-  /// user's org-wrapped backup key and seals it to the recovering device's request, which the admin
-  /// confirmed by comparing its verification code with the user (security review B3). The org
-  /// secret exists only inside this call; an owner rotates the org key afterwards
-  /// ([`Self::rotate_org_recovery`]).
-  pub fn recover_backup_key_for(
-    &self,
-    request: &ConfirmedRecoveryRequest,
-    shares_from_approvers: &[Vec<u8>],
-    user_wrapped_backup_keys: &[u8],
-  ) -> Result<Vec<u8>, CoreError> {
-    let mut shares = vec![self.own_share()?];
-    for sealed in shares_from_approvers {
-      shares.push(
-        OrgRecoveryShare::open_for_request(&self.account.device, request.request(), sealed)
-          .map_err(|error| CoreError::Corrupt(error.to_string()))?,
-      );
-    }
-    let secret = combine_shares(&shares).map_err(|error| CoreError::Corrupt(error.to_string()))?;
-    let unwrapper =
-      OrgRecoveryWrapper::for_unwrapping(secret).map_err(|error| CoreError::Corrupt(error.to_string()))?;
-    let user = request.request().user_id();
-    let wrapped = decode_wrapped_keys(user_wrapped_backup_keys)?
-      .into_iter()
-      .find(|wrapped| wrapped.method() == WrapMethod::OrgRecovery)
-      .ok_or_else(|| CoreError::Corrupt("the user has no org-wrapped backup key".into()))?;
-    let backup_key = unwrapper.unwrap_key(user, &wrapped)?;
-    request
-      .seal_backup_key(&backup_key)
-      .map_err(|error| CoreError::Corrupt(error.to_string()))
-  }
-
-  fn own_share(&self) -> Result<OrgRecoveryShare, CoreError> {
-    let stored: Base64Bytes = records::get_json(&self.store, Table::Account, SHARE_RECORD)?
-      .ok_or_else(|| CoreError::Corrupt("this device holds no org recovery share".into()))?;
-    Ok(OrgRecoveryShare::from_bytes(stored.into_vec()))
+    OrgRecoveryPublicKey::from_slice(key.as_slice())
+      .map(Some)
+      .ok_or_else(|| CoreError::Corrupt("bad org recovery key".into()))
   }
 
   /// The X25519 keys of `user`'s devices whose registration certificate verifies against the
-  /// trusted identity key (roster or pinned).
+  /// trusted identity key (roster or pinned). Without a device list every certified device counts;
+  /// shares of the org key use [`Self::listed_agreement_keys`].
   pub(crate) async fn verified_agreement_keys(
     &mut self,
     user: UserId,
+  ) -> Result<Vec<(DeviceId, DeviceAgreementPublicKey)>, CoreError> {
+    self
+      .agreement_keys(user, MissingDeviceList::AcceptCertified)
+      .await
+  }
+
+  /// Like [`Self::verified_agreement_keys`], but only devices the user's signed device list names:
+  /// none without a list. A certificate never expires, so a server that withholds the list could
+  /// otherwise offer a revoked device. Every enrollment publishes a list.
+  pub(crate) async fn listed_agreement_keys(
+    &mut self,
+    user: UserId,
+  ) -> Result<Vec<(DeviceId, DeviceAgreementPublicKey)>, CoreError> {
+    self.agreement_keys(user, MissingDeviceList::Refuse).await
+  }
+
+  async fn agreement_keys(
+    &mut self,
+    user: UserId,
+    missing_list: MissingDeviceList,
   ) -> Result<Vec<(DeviceId, DeviceAgreementPublicKey)>, CoreError> {
     let directory: PinnedDirectory = self.trusted_directory([user]).await?;
     let identity =
       teamcraft_crypto::membership::IdentityDirectory::pinned_identity(&directory, convert::user(user))
         .ok_or(CoreError::UnknownIdentity(user))?;
     let maybe_list = directory.device_list(convert::user(user));
+    if maybe_list.is_none() && missing_list == MissingDeviceList::Refuse {
+      tracing::warn!(user_id = %user, "no signed device list; none of the user's devices is trusted");
+      return Ok(Vec::new());
+    }
     let mut keys = Vec::new();
     for device in self.api.list_user_devices(user).await?.devices {
       let Ok(certificate) = SignedDeviceCertificate::from_bytes(device.cross_signature.as_slice()) else {

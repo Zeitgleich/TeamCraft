@@ -59,6 +59,8 @@ mod mobile_workspace;
 mod moderator;
 mod network_conditions;
 #[cfg(feature = "browser")]
+mod org_recovery_web;
+#[cfg(feature = "browser")]
 mod pending_echo;
 #[cfg(feature = "browser")]
 mod perf;

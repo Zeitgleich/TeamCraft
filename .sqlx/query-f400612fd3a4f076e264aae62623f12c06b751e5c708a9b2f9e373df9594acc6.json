@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, user_id, request_public_key, fingerprint, status, required_approvals, created_at, expires_at,\n                combining_admin_id, combining_device_id, result_sealed IS NOT NULL AS \"has_result!\",\n                (SELECT count(*) FROM org_recovery_request_shares s WHERE s.request_id = r.id) AS \"shares_received!\"\n         FROM org_recovery_requests r\n         WHERE ($1::bigint IS NULL OR r.id = $1)\n           AND (NOT $2 OR r.status IN ('pending', 'approved'))\n         ORDER BY r.id",
+  "query": "SELECT id, user_id, request_public_key, fingerprint, org_key, status, required_approvals, created_at, expires_at,\n                combining_admin_id, combining_device_id, result_sealed IS NOT NULL AS \"has_result!\",\n                (SELECT count(*) FROM org_recovery_request_shares s WHERE s.request_id = r.id) AS \"shares_received!\"\n         FROM org_recovery_requests r\n         WHERE ($1::bigint IS NULL OR r.id = $1)\n           AND (NOT $2 OR r.status IN ('pending', 'approved'))\n         ORDER BY r.id",
   "describe": {
     "columns": [
       {
@@ -49,6 +49,17 @@
       },
       {
         "ordinal": 4,
+        "name": "org_key",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "org_recovery_requests",
+            "name": "org_key"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
         "name": "status",
         "type_info": "Text",
         "origin": {
@@ -59,7 +70,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "required_approvals",
         "type_info": "Int4",
         "origin": {
@@ -70,7 +81,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 7,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -81,7 +92,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 8,
         "name": "expires_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -92,7 +103,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 9,
         "name": "combining_admin_id",
         "type_info": "Int8",
         "origin": {
@@ -103,7 +114,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 10,
         "name": "combining_device_id",
         "type_info": "Int8",
         "origin": {
@@ -114,13 +125,13 @@
         }
       },
       {
-        "ordinal": 10,
+        "ordinal": 11,
         "name": "has_result!",
         "type_info": "Bool",
         "origin": "Expression"
       },
       {
-        "ordinal": 11,
+        "ordinal": 12,
         "name": "shares_received!",
         "type_info": "Int8",
         "origin": "Expression"
@@ -141,11 +152,12 @@
       false,
       false,
       false,
+      false,
       true,
       true,
       null,
       null
     ]
   },
-  "hash": "f2e095e6bca123e06d83fce775ee1e9c39db177f9847680ad631bc020842cdc2"
+  "hash": "f400612fd3a4f076e264aae62623f12c06b751e5c708a9b2f9e373df9594acc6"
 }

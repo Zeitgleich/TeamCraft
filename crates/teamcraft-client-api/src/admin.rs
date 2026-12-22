@@ -250,6 +250,9 @@ pub struct AdminUser {
   /// Still in a conversation or space, or still with a device: a deactivated user like this can
   /// be removed from all chats.
   pub is_in_chats: bool,
+  /// Their backup is wrapped to an org recovery key, as the server says: without it nobody can
+  /// recover the account for them (e2ee.md §6.3.1).
+  pub has_org_recovery: bool,
   pub maybe_guest: Option<GuestInfo>,
 }
 
@@ -1635,6 +1638,7 @@ mod tests {
         last_seen: 0,
         space_names: Vec::new(),
         space_count: 0,
+        has_org_recovery: false,
         is_active,
         is_in_chats: false,
         maybe_guest: None,

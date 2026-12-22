@@ -3,6 +3,10 @@
 
 use std::collections::HashMap;
 
+use teamcraft_proto::org_recovery_overview::{
+  OpenRecoveryRequest, OrgRecoveryOverview, OrgRecoverySetupState, OrgRecoveryStep, RecoveryStanding,
+  RenewalReason,
+};
 use teamcraft_proto::{
   ALL_PERMISSIONS, AdminBrandsResponse, AdminHealthResponse, AdminInstanceResponse,
   AdminMailSettingsResponse, AdminOidcSyncPreviewResponse, AdminOidcSyncResponse,
@@ -53,6 +57,7 @@ pub(super) struct OpsState {
   find_text: String,
   audit: Vec<AuditEntry>,
   next_audit_id: u64,
+  recovery: OrgRecoveryOverview,
   acknowledged_key_changes: Vec<ConversationId>,
   verified_contacts: Vec<UserId>,
   /// How the last test push to each of the demo user's devices went.
@@ -82,6 +87,7 @@ impl OpsState {
       find_text: String::new(),
       audit: demo_audit(now),
       next_audit_id: 1000,
+      recovery: demo_recovery(now),
       acknowledged_key_changes: Vec::new(),
       // Sam was compared in person already.
       verified_contacts: vec![id_from_raw(2)],
@@ -909,26 +915,28 @@ impl AdminBackend for MockBackend {
     ops.record(self.now, AuditAction::UserRemovedFromChats, &target, "");
   }
 
-  fn can_start_org_recovery(&self) -> bool {
-    true
+  fn admin_org_recovery(&self) -> Option<OrgRecoveryOverview> {
+    Some(self.ops.borrow().recovery.clone())
   }
 
-  fn start_org_recovery(&self, user: UserId) {
+  fn admin_org_recovery_step(&self, step: OrgRecoveryStep) {
     let mut ops = self.ops.borrow_mut();
-    let Some(target) = ops
-      .users
-      .iter()
-      .find(|candidate| candidate.user.id == user)
-      .map(|u| u.user.display_name.clone())
-    else {
-      return;
-    };
-    ops.record(
-      self.now,
-      AuditAction::RecoveryStarted,
-      &target,
-      "waiting for a second admin",
-    );
+    match step {
+      OrgRecoveryStep::Refresh => {},
+      OrgRecoveryStep::SetUp => {
+        if let OrgRecoverySetupState::SetUp { renewal, .. } = &mut ops.recovery.setup {
+          renewal.clear();
+        }
+      },
+      OrgRecoveryStep::Approve { request, .. } => {
+        for open in &mut ops.recovery.requests {
+          if open.id == request {
+            open.standing = RecoveryStanding::Approved;
+          }
+        }
+      },
+      OrgRecoveryStep::Deny { request } => ops.recovery.requests.retain(|open| open.id != request),
+    }
   }
 
   fn admin_join_channel(&self, channel: ConversationId) -> SelfJoinOutcome {
@@ -1420,6 +1428,7 @@ fn demo_admin_users(now: TimestampMs, users: &[crate::model::User]) -> Vec<Admin
         space_count: if n == 9 { 1 } else { 2 },
         is_active: n != 8,
         is_in_chats: true,
+        has_org_recovery: n != 6,
         maybe_guest: (n == 9).then(|| GuestInfo {
           sponsor: id_from_raw(3),
           expires_at: now + 12 * DAY,
@@ -1432,6 +1441,43 @@ fn demo_admin_users(now: TimestampMs, users: &[crate::model::User]) -> Vec<Admin
       }
     })
     .collect()
+}
+
+/// Recovery set up, one person asking, and a key used since: every part of the console's panel.
+fn demo_recovery(now: TimestampMs) -> OrgRecoveryOverview {
+  OrgRecoveryOverview {
+    is_enabled: true,
+    approvals_required: 2,
+    admin_count: 3,
+    is_owner: true,
+    setup: OrgRecoverySetupState::SetUp {
+      holders: vec![id_from_raw(1), id_from_raw(2)],
+      is_held_here: true,
+      protected_count: 7,
+      renewal: vec![RenewalReason::Used],
+    },
+    requests: vec![OpenRecoveryRequest {
+      id: id_from_raw(7001),
+      user: teamcraft_proto::UserSummary {
+        id: id_from_raw(5),
+        maybe_username: Some("person.e".into()),
+        display_name: "Person E".into(),
+        kind: teamcraft_proto::UserKind::Member,
+        maybe_email: None,
+        maybe_organization: None,
+        maybe_has_devices: None,
+        is_awaiting_first_sign_in: false,
+        is_deactivated: false,
+        is_deleted: false,
+      },
+      created_at: teamcraft_proto::UnixMillis(now - 12 * MINUTE),
+      expires_at: teamcraft_proto::UnixMillis(now + DAY),
+      approved_by: vec![id_from_raw(2)],
+      required_approvals: 2,
+      standing: RecoveryStanding::CanApprove,
+    }],
+    people: Vec::new(),
+  }
 }
 
 fn demo_audit(now: TimestampMs) -> Vec<AuditEntry> {

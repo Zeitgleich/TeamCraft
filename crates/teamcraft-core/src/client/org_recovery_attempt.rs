@@ -663,6 +663,7 @@ mod tests {
       "user": { "id": USER, "display_name": "Alice", "kind": "member" },
       "fingerprint": "",
       "request_public_key": "",
+      "org_public_key": "",
       "status": status,
       "created_at": 1,
       "expires_at": 2,

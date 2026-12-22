@@ -10,7 +10,7 @@
   <string name="onboarding_intro_title">Willkommen bei TeamCraft</string>
   <string name="onboarding_intro_lead">Bevor es losgeht, schützt TeamCraft deine Nachrichten auf diesem Handy. Das dauert etwa zwei Minuten.</string>
   <string name="onboarding_intro_locked">Deine Nachrichten sind verschlossen</string>
-  <string name="onboarding_intro_locked_text">Nur deine eigenen Geräte können sie lesen. Nicht der Server, nicht deine IT-Abteilung.</string>
+  <string name="onboarding_intro_locked_text">Sie sind Ende-zu-Ende-verschlüsselt: Der Server kann sie nicht lesen.</string>
   <string name="onboarding_intro_kit">Du bekommst ein Wiederherstellungs-Kit</string>
   <string name="onboarding_intro_kit_text">Eine Datei mit deinem persönlichen Schlüssel. Sie ist der Ersatzschlüssel zu deinen Nachrichten, wie der Ersatzschlüssel für deine Wohnung.</string>
   <string name="onboarding_intro_keep">Bewahre es gut auf, verliere es nicht</string>

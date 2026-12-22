@@ -11,7 +11,9 @@ use common::*;
 use rand_core::OsRng;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use teamcraft_crypto::backup::{BackupKey, BackupKeyWrapper, WrappedBackupKey};
+use teamcraft_crypto::backup::{
+  BackupKey, BackupKeyWrapper, decode_wrapped_key_list, encode_wrapped_key_list,
+};
 use teamcraft_crypto::identity::DeviceKeyPair;
 use teamcraft_crypto::ids::{DeviceId as CryptoDeviceId, UserId as CryptoUserId};
 use teamcraft_crypto::org_recovery::{
@@ -76,41 +78,12 @@ async fn scene() -> Option<Scene> {
   let carl = person(&app, TestUser::new("carl", &["admin"])).await;
   let dana = person(&app, member("dana")).await;
   let setup = create_org_recovery(2, 3, &mut OsRng).unwrap();
-  let shares: Vec<Value> = [&alice, &bob, &carl]
-    .iter()
-    .zip(&setup.shares)
-    .map(|(admin, share)| {
-      let sealed = share
-        .seal_for_device(crypto_user(&admin.id), &admin.keys.public_keys().agreement_key)
-        .unwrap();
-      json!({"device_id": admin.device_id, "sealed": b64(&sealed)})
-    })
-    .collect();
-  let stored = app
-    .put(
-      &alice.user,
-      "/org-recovery/shares",
-      json!({"key_version": 1, "shares": shares}),
-    )
-    .await;
+  let stored = store_shares(&app, &alice, &[&alice, &bob, &carl], &setup, 1, None).await;
   assert_eq!(stored.status, StatusCode::NO_CONTENT, "{}", stored.body);
 
   let backup_bytes = [42u8; 32];
   let backup_key = BackupKey::from_key(SymmetricKey::from_bytes(backup_bytes));
-  let wrapped = OrgRecoveryWrapper::for_wrapping(setup.public_key)
-    .wrap_key(crypto_user(&dana.id), &backup_key, &mut OsRng)
-    .unwrap();
-  let key_bag = app
-    .put(
-      &dana.user,
-      "/me/key-bag",
-      json!({
-        "expected_version": 0,
-        "encrypted_key_bag": b64(b"key bag ciphertext"),
-        "wrapped_backup_keys": b64(&wrapped.to_bytes().unwrap()),
-      }),
-    )
-    .await;
+  let key_bag = put_wrap(&app, &dana, &setup.public_key, &backup_key, 0).await;
   assert_eq!(key_bag.status, StatusCode::OK, "{}", key_bag.body);
   Some(Scene {
     app,
@@ -121,6 +94,61 @@ async fn scene() -> Option<Scene> {
     setup,
     backup_bytes,
   })
+}
+
+/// The owner stores one sealed share per admin.
+async fn store_shares(
+  app: &TestApp,
+  owner: &Person,
+  admins: &[&Person],
+  setup: &OrgRecoverySetup,
+  key_version: u64,
+  maybe_keep: Option<&OrgRecoveryPublicKey>,
+) -> Reply {
+  let shares: Vec<Value> = admins
+    .iter()
+    .zip(&setup.shares)
+    .map(|(admin, share)| {
+      let sealed = share
+        .seal_for_device(crypto_user(&admin.id), &admin.keys.public_keys().agreement_key)
+        .unwrap();
+      json!({"device_id": admin.device_id, "sealed": b64(&sealed)})
+    })
+    .collect();
+  let mut body = json!({
+    "key_version": key_version,
+    "org_public_key": b64(setup.public_key.as_bytes()),
+    "threshold": 2,
+    "shares": shares,
+  });
+  if let Some(keep) = maybe_keep {
+    body["keep_org_public_key"] = json!(b64(keep.as_bytes()));
+  }
+  app.put(&owner.user, "/org-recovery/shares", body).await
+}
+
+/// The person's client stores a key bag whose backup key is wrapped to `org_key`.
+async fn put_wrap(
+  app: &TestApp,
+  person: &Person,
+  org_key: &OrgRecoveryPublicKey,
+  backup_key: &BackupKey,
+  expected_version: u64,
+) -> Reply {
+  let wrapped = OrgRecoveryWrapper::for_wrapping(*org_key)
+    .wrap_key(crypto_user(&person.id), backup_key, &mut OsRng)
+    .unwrap();
+  app
+    .put(
+      &person.user,
+      "/me/key-bag",
+      json!({
+        "expected_version": expected_version,
+        "encrypted_key_bag": b64(b"key bag ciphertext"),
+        "wrapped_backup_keys": b64(&encode_wrapped_key_list(&[wrapped]).unwrap()),
+      }),
+    )
+    .await
 }
 
 async fn request_recovery(app: &TestApp, person: &Person) -> (Reply, RecoveryRequestKey) {
@@ -188,7 +216,11 @@ mod recovery {
 
     // Bob opens his share and seals it to Carl's device, for this request only.
     let mine = s.app.get(&s.bob.user, "/org-recovery/shares/mine").await;
-    assert_eq!(mine.body["key_version"], 1);
+    assert_eq!(mine.body["shares"][0]["key_version"], 1);
+    assert_eq!(
+      mine.body["shares"][0]["org_public_key"],
+      b64(s.setup.public_key.as_bytes())
+    );
     let bobs_share =
       OrgRecoveryShare::open_on_device(&s.bob.keys, &unb64(&mine.body["shares"][0]["sealed"])).unwrap();
     let for_carl = bobs_share
@@ -236,10 +268,10 @@ mod recovery {
       );
     }
     let secret = combine_shares(&shares).unwrap();
-    let wrapped = WrappedBackupKey::from_bytes(&unb64(&material.body["wrapped_backup_keys"])).unwrap();
+    let wraps = decode_wrapped_key_list(&unb64(&material.body["wrapped_backup_keys"])).unwrap();
     let recovered = OrgRecoveryWrapper::for_unwrapping(secret)
       .unwrap()
-      .unwrap_key(crypto_user(&s.dana.id), &wrapped)
+      .unwrap_key(crypto_user(&s.dana.id), &wraps[0])
       .unwrap();
     let confirmed = request_on_admins
       .confirm(&request_on_dana.verification_code())
@@ -307,7 +339,9 @@ mod recovery {
       actions.iter().filter(|a| **a == "org_recovery_approved").count(),
       2
     );
-    let _: &OrgRecoveryPublicKey = &s.setup.public_key;
+    // The org key was opened: it is due for rotation.
+    let status = s.app.get(&s.alice.user, "/org-recovery/status").await;
+    assert!(status.body["keys"][0]["opened_at"].is_number(), "{}", status.body);
     s.app.stop().await;
   }
 }
@@ -427,20 +461,14 @@ mod rules {
   async fn admins_cannot_approve_their_own_recovery_and_one_request_is_open_at_a_time() {
     let Some(s) = scene().await else { return };
     // Bob has a key bag too.
-    let wrapped = OrgRecoveryWrapper::for_wrapping(s.setup.public_key)
-      .wrap_key(
-        crypto_user(&s.bob.id),
-        &BackupKey::generate(&mut OsRng),
-        &mut OsRng,
-      )
-      .unwrap();
-    s.app
-      .put(
-        &s.bob.user,
-        "/me/key-bag",
-        json!({"expected_version": 0, "encrypted_key_bag": b64(b"x"), "wrapped_backup_keys": b64(&wrapped.to_bytes().unwrap())}),
-      )
-      .await;
+    put_wrap(
+      &s.app,
+      &s.bob,
+      &s.setup.public_key,
+      &BackupKey::generate(&mut OsRng),
+      0,
+    )
+    .await;
     let (own, _) = request_recovery(&s.app, &s.bob).await;
     assert_eq!(own.status, StatusCode::CREATED, "{}", own.body);
     assert_eq!(
@@ -525,27 +553,15 @@ mod rules {
       person(&app, member("dana")).await,
     );
     let setup = create_org_recovery(2, 3, &mut OsRng).unwrap();
-    let shares: Vec<Value> = [&alice, &bob, &carl]
-      .iter()
-      .zip(&setup.shares)
-      .map(|(p, share)| {
-        json!({"device_id": p.device_id, "sealed": b64(&share.seal_for_device(crypto_user(&p.id), &p.keys.public_keys().agreement_key).unwrap())})
-      })
-      .collect();
-    app
-      .put(
-        &alice.user,
-        "/org-recovery/shares",
-        json!({"key_version": 1, "shares": shares}),
-      )
-      .await;
-    app
-      .put(
-        &dana.user,
-        "/me/key-bag",
-        json!({"expected_version": 0, "encrypted_key_bag": b64(b"x"), "wrapped_backup_keys": b64(b"y")}),
-      )
-      .await;
+    store_shares(&app, &alice, &[&alice, &bob, &carl], &setup, 1, None).await;
+    put_wrap(
+      &app,
+      &dana,
+      &setup.public_key,
+      &BackupKey::generate(&mut OsRng),
+      0,
+    )
+    .await;
     let request = request_recovery(&app, &dana).await.0.id();
     assert_eq!(
       approve(&app, &bob, &request).await.status,
@@ -585,6 +601,34 @@ mod preconditions {
   use super::*;
 
   #[tokio::test]
+  async fn a_request_needs_enough_other_admins_and_approving_a_device_with_a_share() {
+    let Some(app) = TestApp::start().await else { return };
+    let (alice, bob) = (person(&app, owner()).await, person(&app, admin()).await);
+    let dana = person(&app, member("dana")).await;
+    let setup = create_org_recovery(2, 2, &mut OsRng).unwrap();
+    store_shares(&app, &alice, &[&alice, &bob], &setup, 1, None).await;
+    for somebody in [&bob, &dana] {
+      let backup_key = BackupKey::generate(&mut OsRng);
+      put_wrap(&app, somebody, &setup.public_key, &backup_key, 0).await;
+    }
+    // Bob is one of the two holders: only Alice is left to approve.
+    assert_eq!(request_recovery(&app, &bob).await.0.status, StatusCode::CONFLICT);
+    let request = request_recovery(&app, &dana).await.0.id();
+    // A device Alice signed in on after the set-up holds no share.
+    let newer = register_device(&app, &alice.user).await;
+    let refused = app
+      .post(
+        &alice.user,
+        &format!("/org-recovery/requests/{request}/approve"),
+        json!({"device_id": newer}),
+      )
+      .await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert_eq!(approve(&app, &alice, &request).await.status, StatusCode::OK);
+    app.stop().await;
+  }
+
+  #[tokio::test]
   async fn a_key_bag_a_good_request_key_and_the_policy_are_needed() {
     let Some(s) = scene().await else { return };
     let erin = person(&s.app, member("erin")).await;
@@ -599,6 +643,20 @@ mod preconditions {
       )
       .await;
     assert_eq!(reply.status, StatusCode::CONFLICT, "{}", reply.body);
+    // Neither can Erin be recovered with a bag that isn't wrapped to an org key there are shares of.
+    let strange = create_org_recovery(2, 2, &mut OsRng).unwrap();
+    put_wrap(
+      &s.app,
+      &erin,
+      &strange.public_key,
+      &BackupKey::generate(&mut OsRng),
+      0,
+    )
+    .await;
+    assert_eq!(
+      request_recovery(&s.app, &erin).await.0.status,
+      StatusCode::CONFLICT
+    );
     // Request keys have 32 bytes.
     for bad in [b64(&[1u8; 31]), b64(&[1u8; 33]), String::new()] {
       let reply = s
@@ -637,6 +695,78 @@ mod shares {
   use super::*;
 
   #[tokio::test]
+  async fn earlier_shares_stay_while_somebody_needs_them() {
+    let Some(s) = scene().await else { return };
+    let admins = [&s.alice, &s.bob, &s.carl];
+    let versions = async || -> Vec<u64> {
+      let status = s.app.get(&s.bob.user, "/org-recovery/status").await;
+      status.body["keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|key| key["key_version"].as_u64().unwrap())
+        .collect()
+    };
+    // A rotation: Dana's backup key is still wrapped to the first org key, so she stays recoverable.
+    let second = create_org_recovery(2, 3, &mut OsRng).unwrap();
+    store_shares(&s.app, &s.alice, &admins, &second, 2, None).await;
+    assert_eq!(versions().await, [2, 1]);
+    let (asked, _) = request_recovery(&s.app, &s.dana).await;
+    assert_eq!(asked.status, StatusCode::CREATED, "{}", asked.body);
+    assert_eq!(asked.body["org_public_key"], b64(s.setup.public_key.as_bytes()));
+    assert_eq!(approve(&s.app, &s.bob, &asked.id()).await.status, StatusCode::OK);
+
+    // Dana's client wraps to the new key: the next set-up drops the first key's shares. The second
+    // is still the roster's until the third is published.
+    put_wrap(
+      &s.app,
+      &s.dana,
+      &second.public_key,
+      &BackupKey::generate(&mut OsRng),
+      1,
+    )
+    .await;
+    let third = create_org_recovery(2, 3, &mut OsRng).unwrap();
+    store_shares(&s.app, &s.alice, &admins, &third, 3, Some(&second.public_key)).await;
+    assert_eq!(versions().await, [3, 2]);
+    s.app.stop().await;
+  }
+
+  #[tokio::test]
+  async fn the_status_tells_admins_who_holds_shares_and_who_is_protected() {
+    let Some(s) = scene().await else { return };
+    let key = &s.app.get(&s.bob.user, "/org-recovery/status").await.body["keys"][0];
+    assert_eq!(key["threshold"], 2);
+    assert_eq!(key["protected_count"], 1);
+    assert!(key.get("opened_at").is_none(), "{key}");
+    let mut holders: Vec<&str> = key["holders"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .map(|holder| holder["device_id"].as_str().unwrap())
+      .collect();
+    holders.sort_unstable();
+    let mut expected = [&s.alice.device_id, &s.bob.device_id, &s.carl.device_id].map(String::as_str);
+    expected.sort_unstable();
+    assert_eq!(holders, expected);
+    // Members learn nothing of it.
+    assert_eq!(
+      s.app.get(&s.dana.user, "/org-recovery/status").await.status,
+      StatusCode::FORBIDDEN
+    );
+    // The user list says whether a person can be recovered.
+    let users = s.app.get(&s.bob.user, "/admin/users").await;
+    for user in users.body["users"].as_array().unwrap() {
+      assert_eq!(
+        user["has_org_recovery"],
+        json!(user["id"] == s.dana.id.as_str()),
+        "{user}"
+      );
+    }
+    s.app.stop().await;
+  }
+
+  #[tokio::test]
   async fn only_owners_store_shares_for_admin_devices_with_a_growing_version() {
     let Some(app) = TestApp::start().await else { return };
     let (alice, bob, carl, dana) = (
@@ -646,7 +776,14 @@ mod shares {
       person(&app, member("dana")).await,
     );
     let share = |p: &Person| json!({"device_id": p.device_id, "sealed": b64(b"sealed")});
-    let body = |version: u64, shares: Vec<Value>| json!({"key_version": version, "shares": shares});
+    let body = |version: u64, shares: Vec<Value>| {
+      json!({
+        "key_version": version,
+        "org_public_key": b64(&[u8::try_from(version).unwrap(); 32]),
+        "threshold": 2,
+        "shares": shares,
+      })
+    };
     // Admins cannot sign; the owner can.
     assert_eq!(
       app
@@ -679,6 +816,17 @@ mod shares {
         .put(&alice.user, "/org-recovery/shares", body(version, shares))
         .await;
       assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.body);
+    }
+    // One admin alone, more admins than there are shares, a short org key.
+    for (field, value) in [
+      ("threshold", json!(1)),
+      ("threshold", json!(3)),
+      ("org_public_key", json!(b64(&[1; 31]))),
+    ] {
+      let mut request = body(1, vec![share(&alice), share(&bob)]);
+      request[field] = value;
+      let reply = app.put(&alice.user, "/org-recovery/shares", request).await;
+      assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{field}: {}", reply.body);
     }
     assert_eq!(
       app
@@ -722,7 +870,7 @@ mod shares {
     let mine = app.get(&bob.user, "/org-recovery/shares/mine").await;
     assert_eq!(
       (
-        mine.body["key_version"].clone(),
+        mine.body["shares"][0]["key_version"].clone(),
         mine.body["shares"].as_array().unwrap().len()
       ),
       (json!(2), 1)

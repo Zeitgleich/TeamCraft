@@ -339,6 +339,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   /// last verified state stays in force and [`WorkspaceState::maybe_rejection`] says why.
   pub async fn sync_workspace(&mut self) -> Result<(), CoreError> {
     let mut state = self.workspace()?;
+    let before = (state.roster.version, state.policy_version);
     // A new device takes the root another device of the user verified, so a forged genesis
     // roster is refused here too (security review A2).
     if state.maybe_root.is_none()
@@ -371,6 +372,11 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       tracing::error!(%alarm, "workspace log alarm");
     }
     store_workspace(&self.store, &state)?;
+    // Who is an admin, and what the console says about organization recovery, may differ now. A
+    // new owner's app gets its first look here: its role is signed after it connected.
+    if (state.roster.version, state.policy_version) != before {
+      self.is_org_recovery_stale = true;
+    }
     // Counted on every device, also one whose admin history is incomplete (issue #1264), and
     // compared with what was queued, not with the state before this sync, so a crash right after
     // storing the roster loses nothing.

@@ -163,7 +163,8 @@ pub use oidc_sync::{
 };
 pub use org_background::OrgBackgroundObject;
 pub use org_recovery::{
-  ApprovalOutcome, NewRecoveryRequest, ShareOutcome, StoredApproval, StoredRecoveryRequest, StoredShare,
+  ApprovalOutcome, NewOrgRecoveryKey, NewRecoveryRequest, OrgRecoveryKeyRow, ShareOutcome, StoredApproval,
+  StoredRecoveryRequest, StoredShare,
 };
 pub use permission_override::{OverrideEdit, StoredOverride};
 pub use poll_ballot::{BallotOutcome, ClosedBallotBox, StoredBallotBox};

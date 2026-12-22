@@ -188,10 +188,7 @@ admin-delete-user-needs-keys = Das Löschen eines Kontos signiert die App eines 
 admin-user-deleted = Dieses Konto wurde gelöscht. Seine Nachrichten in Kanälen bleiben als „Gelöschter Nutzer“ stehen.
 admin-remove-from-chats-confirm = Entfernen und Schlüssel erneuern
 admin-remove-from-chats-needs-keys = Deaktiviert, aber noch in den Chats. Das Entfernen aus allen Chats signiert die App eines Admins mit ihren Schlüsseln: Nutze die Desktop-App oder einen Browser, in dem dieses Konto eingerichtet ist.
-admin-recovery-start = Wiederherstellung starten
-admin-recovery-needs-second = Ein zweiter Admin muss zustimmen, bevor der Schlüsselbund entschlüsselt wird.
 admin-recovery-off = Die Organisations-Wiederherstellung ist für diesen Kontotyp ausgeschaltet.
-admin-recovery-started = Wiederherstellung gestartet. Sie braucht die Zustimmung eines zweiten Admins und wird protokolliert.
 admin-security-title = Sicherheitsrichtlinie
 admin-security-subtitle = Signierte Einstellungen des Workspaces, die jeder Client selbst durchsetzt.
 policy-self-join = Admins in privaten Kanälen
@@ -1045,7 +1042,6 @@ admin-settings-title = Grenzen und Regeln
 admin-settings-subtitle = Grenzen, Regeln und Mailtexte, für die früher die Konfigurationsdatei nötig war. Eine Gruppe, die du nicht änderst, behält die Werte der Datei.
 
 ## Key names in keyboard shortcuts (the caps shown on a keyboard)
-admin-recovery-unavailable = Eine Organisationswiederherstellung kann noch nicht aus der Konsole gestartet werden.
 
 ## Settings: sections, search and rows (#327)
 # Dateien-Ansicht und Einrichtungs-Checkliste (Issue #301)
@@ -1843,3 +1839,58 @@ settings-error-holiday-refresh-hours = Gib 1 bis 168 Stunden ein.
 settings-error-holiday-max-age-days = Gib 1 bis 90 Tage ein, mindestens einen Abrufabstand.
 settings-f-max_workspace_calendars = Kalender fürs ganze Team
 settings-error-workspace-calendars = Gib 0 bis 1000 Kalender ein.
+
+## Organisations-Wiederherstellung: Einrichtung, Anfragen und Personenseite (docs/e2ee.md §6.3.1)
+admin-recovery-heading = Kontowiederherstellung
+admin-recovery-unknown = Status auf diesem Gerät nicht verfügbar.
+admin-recovery-not-set-up = Nicht eingerichtet. Ein Eigentümer richtet sie in der Sicherheitsrichtlinie ein.
+admin-recovery-no-key = Nicht möglich. Für { $name } ist noch kein Wiederherstellungsschlüssel hinterlegt. Die App hinterlegt ihn, sobald sie wieder online ist.
+admin-recovery-possible = Möglich. { $name } startet sie selbst: auf dem neuen Gerät anmelden und „Meine IT-Abteilung fragen“ wählen. Die Anfrage erscheint dann hier.
+admin-recovery-requested = { $name } hat eine Wiederherstellung angefragt.
+admin-recovery-open-security = Sicherheitsrichtlinie öffnen
+org-recovery-panel-title = Kontowiederherstellung
+org-recovery-not-set-up = Nicht eingerichtet. Bis dahin kann kein Konto wiederhergestellt werden.
+org-recovery-set-up = Wiederherstellung einrichten
+org-recovery-renew = Wiederherstellungsschlüssel erneuern
+org-recovery-set-up-hint = Erstellt einen neuen Wiederherstellungsschlüssel und teilt ihn auf die Geräte aller Admins auf. Die Apps der Mitglieder übernehmen ihn, sobald sie online sind.
+org-recovery-owner-only = Das kann nur ein Eigentümer.
+org-recovery-too-few-admins = { $count ->
+    [one] Dafür braucht es mindestens einen Admin mit Gerät.
+   *[other] Dafür braucht es mindestens { $count } Admins mit je einem Gerät.
+  }
+org-recovery-admins-uncovered = Admins können ihre eigene Wiederherstellung nicht genehmigen. Damit auch Admins wiederherstellbar sind, braucht es mindestens { $count } Admins.
+org-recovery-protected = { $count ->
+    [one] { $count } Konto kann wiederhergestellt werden.
+   *[other] { $count } Konten können wiederhergestellt werden.
+  }
+org-recovery-holders = Admins mit Schlüsselanteil:
+org-recovery-renewal-used = Der Wiederherstellungsschlüssel wurde benutzt. Erneuere ihn jetzt: Der Admin, der die Wiederherstellung abgeschlossen hat, könnte ihn behalten haben.
+org-recovery-renewal-too-few = Zu wenige Admins haben einen Schlüsselanteil. Bis der Schlüssel erneuert ist, kann kein Konto wiederhergestellt werden.
+org-recovery-renewal-without-share = Noch kein Schlüsselanteil: { $names }. Erneuere den Wiederherstellungsschlüssel, um sie einzubeziehen.
+org-recovery-renewal-former = Keine Admins mehr, aber noch mit Schlüsselanteil: { $names }. Erneuere den Wiederherstellungsschlüssel.
+org-recovery-renewal-approvals = Die Zahl der nötigen Genehmigungen hat sich geändert. Erneuere den Wiederherstellungsschlüssel, damit sie gilt.
+org-recovery-requests = Offene Anfragen
+org-recovery-asked = Angefragt { $time }.
+org-recovery-progress = { $count ->
+    [one] { $approvals } von { $count } Genehmigung.
+   *[other] { $approvals } von { $count } Genehmigungen.
+  }
+org-recovery-enter-code = Code von { $name }
+org-recovery-enter-code-hint = Ruf { $name } unter einer bekannten Nummer an oder sprecht persönlich, und lass dir den Code vorlesen. Nimm ihn nie per Chat oder E-Mail an.
+org-recovery-code-missing = Gib den Code ein.
+org-recovery-approve = Genehmigen
+org-recovery-deny = Ablehnen
+org-recovery-deny-question = Wiederherstellung von { $name } ablehnen?
+org-recovery-standing-sending = Deine Genehmigung wird gesendet, sobald du online bist.
+org-recovery-standing-own = Das ist deine eigene Anfrage. Andere Admins müssen sie genehmigen.
+org-recovery-standing-no-share = Dieses Gerät hat keinen Schlüsselanteil und kann nicht genehmigen.
+org-recovery-standing-not-covered = Die Sicherheitsrichtlinie erlaubt für dieses Konto keine Wiederherstellung.
+org-recovery-standing-approved = Du hast genehmigt. Es fehlen noch andere Admins.
+org-recovery-standing-unlocking = Genehmigt. Abgeschlossen wird, sobald die Geräte der genehmigenden Admins online sind.
+org-recovery-standing-failed = Der Schlüssel ließ sich nicht wiederherstellen. Lehne die Anfrage ab und bitte um eine neue.
+admin-attention-recovery-requests = { $count ->
+    [one] Eine Person wartet auf ihre Kontowiederherstellung.
+   *[other] { $count } Personen warten auf ihre Kontowiederherstellung.
+  }
+admin-attention-recovery-renewal = Der Wiederherstellungsschlüssel muss erneuert werden.
+admin-attention-recovery-not-set-up = Die Organisations-Wiederherstellung ist erlaubt, aber nicht eingerichtet.

@@ -119,8 +119,10 @@ the server API, the sync engine and first-run enrollment. All cryptography is de
 - **Device linking** (e2ee.md §5): `LinkOffer` (QR code), `NewDeviceLink` on the new device,
   `Client::start_link_approval` / `complete_link_approval` on the existing one; both show the same
   short code before anything is transferred.
-- **Organization recovery** (e2ee.md §6.3.1): owner setup with shares sealed to admin devices,
-  member opt-in, two admins recovering a user into a one-time request key.
+- **Organization recovery** (e2ee.md §6.3.1): owner setup and renewal with shares sealed to admin
+  devices, every member's wrap following the signed policy and roster (`reconcile_org_recovery`), and
+  the admins' side (`org_recovery_overview`, `org_recovery_step`): approvals recorded in the store and
+  carried on by the member rounds until the backup key is delivered to the one-time request key.
 - **Search** (e2ee.md §10.1): see `search` and `search_index`; `index_search_step` (on the upkeep's
   tick), `publish_index_segments`, `fetch_index_segments`, `fetch_search_hits`.
 
@@ -146,7 +148,6 @@ the server API, the sync engine and first-run enrollment. All cryptography is de
   a passkey-PRF database key is possible (`IndexedDbStore::open` takes any key) but not wired.
 - `apps/desktop` still has its own sync loop; it could switch to `SyncRunner`.
 - Content key rotation by message count / age (`RotationPolicy`) – only removals rotate.
-- Org key rotation after a recovery, and the approval flow (both need server endpoints).
 - An edit or delete that arrives before its target message isn't applied later.
 - Passkey PRF wrapper wiring; sending read receipts.
 - Moving a channel to another space (no server endpoint).
@@ -168,8 +169,7 @@ the server API, the sync engine and first-run enrollment. All cryptography is de
    (being fixed).
 5. **Dev realm:** fixed; it has the account API access, the `tc_identity_key` attribute and the role
    mapper role signing needs (`dev/verify-realm.py`).
-6. **Org recovery:** no endpoints for sealed shares, recovery requests with approvals, or handing a
-   user's wrapped backup keys to the approving admins.
+6. **Org recovery:** done (`/org-recovery`, e2ee.md §6.3.1).
 7. **Search segments:** stored through the attachment endpoints and announced in messages; a segment
    listing per conversation would let devices find them without reading the messages first.
 8. **VAPID public key:** the server logs its application server key at start but has no endpoint
@@ -206,9 +206,8 @@ the server API, the sync engine and first-run enrollment. All cryptography is de
     "remove" for admins (the server stops delivering to them). Deactivation alone (#631) is a
     suspension and keeps them in the groups on purpose.
 
-17. **Org recovery** (security review B3, B4): the recovery request endpoints should carry the request
-    ID, user and request key (`RecoveryRequest`); the approval log should tell owners' clients that a
-    recovery finished, so they rotate the org key automatically (`rotate_org_recovery`).
+17. **Org recovery** (security review B3, B4): done. After a recovery the owners' apps ask to renew the
+    org key (`set_up_org_recovery`); they don't renew it by themselves.
 
 ## Mobile
 
