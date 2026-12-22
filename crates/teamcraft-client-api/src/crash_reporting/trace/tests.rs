@@ -323,8 +323,10 @@ mod open {
 #[test]
 fn a_span_costs_little() {
   const SPANS: u32 = 2_000;
+  const ROUNDS: u32 = 5;
   let _serial = serial();
-  let per_span = |is_on: bool| {
+  // One round of SPANS spans, as time per span.
+  let round = |is_on: bool| {
     configure(settings(is_on));
     let mut took = Duration::ZERO;
     with_layer(|| {
@@ -335,6 +337,13 @@ fn a_span_costs_little() {
       took = started.elapsed();
     });
     took / SPANS
+  };
+  // A warm-up round takes the cold start (first allocations, lazy statics, cold caches) out of the
+  // timing; the best of several rounds drops rounds a busy machine preempted. A real regression
+  // slows every round, so the limits below keep their meaning.
+  let per_span = |is_on: bool| {
+    round(is_on);
+    (0..ROUNDS).map(|_| round(is_on)).min().unwrap_or(Duration::MAX)
   };
   let off = per_span(false);
   let on = per_span(true);
