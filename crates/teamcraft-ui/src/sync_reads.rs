@@ -167,6 +167,7 @@ mod tests {
       maybe_screen_share_policy: None,
       maybe_voice_message_policy: None,
       maybe_call_recording_policy: None,
+      maybe_reset_code: None,
       legal_holds: Vec::new(),
       maybe_notetaker: None,
       bug_report_recipients: Vec::new(),

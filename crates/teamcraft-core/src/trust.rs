@@ -11,6 +11,7 @@ use teamcraft_crypto::ids as crypto;
 use teamcraft_crypto::membership::{IdentityDirectory, MembershipAction, MembershipAuthority};
 use teamcraft_proto::{AdminSelfJoin, CalendarCaldavPolicy, UserId};
 
+use crate::account_data::AccountData;
 use crate::convert;
 use crate::records::PinnedIdentity;
 
@@ -19,6 +20,8 @@ use crate::records::PinnedIdentity;
 /// accepts the change.
 pub(crate) struct PinnedDirectory {
   keys: BTreeMap<crypto::UserId, IdentityPublicKey>,
+  /// Keys replaced by the ones above (e2ee.md §6.7).
+  retired: BTreeMap<crypto::UserId, Vec<IdentityPublicKey>>,
   /// The newest verified device list per user. A user without one never published a list (older
   /// clients); their certified devices are accepted as before.
   device_lists: BTreeMap<crypto::UserId, VerifiedDeviceList>,
@@ -106,9 +109,22 @@ impl PinnedDirectory {
     }
     Self {
       keys,
+      retired: BTreeMap::new(),
       device_lists: BTreeMap::new(),
       guests: HashSet::new(),
     }
+  }
+
+  /// The keys the user's devices stopped trusting, for the groups that still hold a device of one.
+  pub(crate) fn with_retired_keys(mut self, data: &AccountData) -> Self {
+    for user in data.retired_keys.keys().filter_map(|user| user.parse().ok()) {
+      let keys = data.retired_keys_of(user);
+      self.retired.insert(
+        convert::user(user),
+        keys.into_iter().map(IdentityPublicKey::from_bytes).collect(),
+      );
+    }
+    self
   }
 
   pub(crate) fn with_guests(mut self, guests: impl IntoIterator<Item = UserId>) -> Self {
@@ -131,6 +147,10 @@ impl PinnedDirectory {
 impl IdentityDirectory for PinnedDirectory {
   fn pinned_identity(&self, user_id: crypto::UserId) -> Option<IdentityPublicKey> {
     self.keys.get(&user_id).copied()
+  }
+
+  fn retired_identities(&self, user_id: crypto::UserId) -> Vec<IdentityPublicKey> {
+    self.retired.get(&user_id).cloned().unwrap_or_default()
   }
 
   fn is_active_device(&self, device: &VerifiedDevice) -> bool {

@@ -134,6 +134,13 @@ wire_enum! {
     CannotDeleteSelf => "cannot_delete_self",
     /// Another device is removing this leaver from the encryption groups (docs/provisioning.md §3.2).
     LeaverClaimed => "leaver_claimed",
+    /// An admin is resetting the person's encryption and hasn't finished (e2ee.md §6.7).
+    EncryptionResetRunning => "encryption_reset_running",
+    /// The person has another reset, or this one is past the point where it could be changed.
+    EncryptionResetChanged => "encryption_reset_changed",
+    /// The person's encryption was reset after this sign-in: only a newer one may set it up again.
+    EncryptionResetSignIn => "encryption_reset_sign_in",
+    EncryptionResetNotFound => "encryption_reset_not_found",
     /// Deleting the account would leave the workspace without an active admin.
     LastAdmin => "last_admin",
     /// The last channel admin of an active channel with others in it hands the role on first, or
@@ -428,6 +435,10 @@ mod tests {
       ErrorCode::LastOwner,
       ErrorCode::CannotDeleteSelf,
       ErrorCode::LeaverClaimed,
+      ErrorCode::EncryptionResetRunning,
+      ErrorCode::EncryptionResetChanged,
+      ErrorCode::EncryptionResetSignIn,
+      ErrorCode::EncryptionResetNotFound,
       ErrorCode::LastAdmin,
       ErrorCode::CallDeviceLimit,
       ErrorCode::GuestDmNotAllowed,

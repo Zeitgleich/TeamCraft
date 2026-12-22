@@ -22,8 +22,6 @@ pub struct NewIdentityKey<'a> {
   pub public_key: &'a [u8],
   pub signature: &'a [u8],
   pub maybe_attestation: Option<&'a str>,
-  /// Revoke the current key and store this one instead.
-  pub replace: bool,
   /// The identity's first key bag, stored in the same transaction (e2ee.md §3.2).
   pub key_bag: InitialKeyBag<'a>,
 }
@@ -40,22 +38,19 @@ pub struct InitialKeyBag<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IdentityKeyOutcome {
   /// The key and its key bag are stored; the bag has this version.
-  Stored { key_bag_version: u64 },
-  /// A key exists and `replace` was not set.
+  Stored {
+    key_bag_version: u64,
+    /// The key is what an admin's reset waited for.
+    ends_reset: bool,
+  },
+  /// The person has one: only an admin's reset gives them another (e2ee.md §6.7).
   AlreadyExists,
 }
 
 impl Database {
   pub async fn put_identity_key(&self, new: &NewIdentityKey<'_>) -> Result<IdentityKeyOutcome, DbError> {
     let mut tx = self.pool().begin().await?;
-    if new.replace {
-      sqlx::query!(
-        "UPDATE identity_keys SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL",
-        to_db(new.user_id),
-      )
-      .execute(&mut *tx)
-      .await?;
-    }
+    crate::identity_reset::lock(&mut tx).await?;
     // The partial unique index allows one active key per user; losing a race reports AlreadyExists.
     let inserted = sqlx::query!(
       r#"INSERT INTO identity_keys (id, user_id, public_key, signature, attestation)
@@ -71,6 +66,13 @@ impl Database {
     if inserted.rows_affected() == 0 {
       return Ok(IdentityKeyOutcome::AlreadyExists);
     }
+    let ends_reset = crate::identity_reset::note_enrollment(
+      &mut tx,
+      to_db(new.user_id),
+      new.public_key,
+      new.maybe_attestation,
+    )
+    .await?;
     // A bag left from an earlier identity can't be opened with the new one: the new bag replaces
     // it, as a newer version so devices holding the old one notice.
     let key_bag_version = sqlx::query_scalar!(
@@ -92,6 +94,7 @@ impl Database {
     Ok(IdentityKeyOutcome::Stored {
       key_bag_version: u64::try_from(key_bag_version)
         .map_err(|_| DbError::InvalidStoredValue("key bag version".into()))?,
+      ends_reset,
     })
   }
 
@@ -103,15 +106,22 @@ impl Database {
     public_key: &[u8],
     attestation: &str,
   ) -> Result<bool, DbError> {
+    let mut tx = self.pool().begin().await?;
+    crate::identity_reset::lock(&mut tx).await?;
     let updated = sqlx::query!(
       "UPDATE identity_keys SET attestation = $1 WHERE user_id = $2 AND public_key = $3 AND revoked_at IS NULL",
       attestation,
       to_db(user),
       public_key,
     )
-    .execute(self.pool())
+    .execute(&mut *tx)
     .await?;
-    Ok(updated.rows_affected() > 0)
+    if updated.rows_affected() == 0 {
+      return Ok(false);
+    }
+    crate::identity_reset::note_attestation(&mut tx, to_db(user), public_key, attestation).await?;
+    tx.commit().await?;
+    Ok(true)
   }
 
   pub async fn get_identity_key(&self, user: UserId) -> Result<Option<IdentityKey>, DbError> {

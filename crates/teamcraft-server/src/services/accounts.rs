@@ -78,6 +78,7 @@ fn bot_identity(bot: &teamcraft_db::StoredBot) -> TokenIdentity {
     role: Role::Guest,
     issued_at: 0,
     authenticated_at: 0,
+    is_sign_in_time_guessed: false,
     maybe_session_id: None,
     authentication_methods: Vec::new(),
     maybe_acr: None,
@@ -102,6 +103,7 @@ pub fn guest_identity(invite_subject: String, display_name: String, issued_at: i
     role: Role::Guest,
     issued_at,
     authenticated_at: issued_at,
+    is_sign_in_time_guessed: false,
     maybe_session_id: None,
     authentication_methods: Vec::new(),
     maybe_acr: None,
@@ -180,6 +182,8 @@ pub async fn authenticate(state: &AppState, identity: TokenIdentity) -> Result<A
   Ok(AuthenticatedUser {
     user,
     role: identity.role,
+    authenticated_at: identity.authenticated_at,
+    is_sign_in_time_guessed: identity.is_sign_in_time_guessed,
     maybe_oidc_session: identity.maybe_session_id,
     has_verified_token_binding: identity.token_binding.is_verified(),
   })

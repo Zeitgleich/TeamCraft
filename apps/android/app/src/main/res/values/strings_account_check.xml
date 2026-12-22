@@ -3,4 +3,8 @@
   <!-- The owners noted another identity provider account for this user (issue #1378, #1880). -->
   <string name="account_mismatch_title">Your colleagues can\'t confirm your security code</string>
   <string name="account_mismatch_hint">The owners noted another identity provider account for you than the one you sign in with. Ask an owner to correct it under Security in the TeamCraft console on a computer.</string>
+  <!-- After an admin reset the encryption (docs/e2ee.md §6.7). -->
+  <string name="reset_code_notice">Your encryption was reset. To get back into your chats, call an administrator and read out this code:</string>
+  <string name="error_reset_running">Your IT department is resetting your account right now. Try again in a few minutes.</string>
+  <string name="error_reset_sign_in">Your account was reset. Sign out and sign in again to set up the app.</string>
 </resources>

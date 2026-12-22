@@ -383,6 +383,15 @@ fn check_policy_payload(payload: &[u8], expected_new_version: u64) -> Result<Pol
       "org_recovery.admins_required must be between 2 and 10".into(),
     ));
   }
+  if policy
+    .maybe_encryption_reset
+    .is_some_and(|reset| !reset.is_valid())
+  {
+    return Err(ApiError::InvalidRequest(format!(
+      "encryption_reset.confirmations_required must be between 1 and {}",
+      teamcraft_proto::MAX_RESET_CONFIRMATIONS
+    )));
+  }
   if matches!(policy.admin_self_join, teamcraft_proto::AdminSelfJoin::Unknown(_))
     || matches!(
       policy.link_previews.mode,

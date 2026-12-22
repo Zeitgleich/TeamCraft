@@ -2009,6 +2009,103 @@ mod rejoin {
   }
 }
 
+/// e2ee.md §6.7: after a reset the old key speaks for a person only in a group that still holds one of
+/// their old devices, and nowhere once those are gone.
+#[test]
+fn a_retired_key_counts_only_until_its_devices_leave_the_group() {
+  let mut world = World::new();
+  let old_key = world.carol.user.identity.public_key();
+  let old_package = world.carol.key_package();
+  let after_reset = AfterReset {
+    inner: TestDirectory::with(&[&world.alice.user, &world.bob.user, &world.dave.user]),
+    user: UserId::new(CAROL),
+    new_key: TestUser::new(CAROL).identity.public_key(),
+    old_key,
+  };
+  assert!(
+    world
+      .alice_group
+      .holds_device_certified_by(UserId::new(CAROL), &old_key)
+      .unwrap()
+  );
+
+  // The old key brings no further device in, although a device addition needs no signed change.
+  let stolen = Client::from_user(world.carol.user.new_device(CAROL * 100 + 1));
+  let refused = world.alice_group.commit_device_additions(
+    &world.alice.provider,
+    &world.alice.user.device,
+    &[stolen.key_package()],
+    &after_reset,
+  );
+  assert!(matches!(refused, Err(MlsError::InactiveDevice(_))), "{refused:?}");
+
+  // The group goes on with the old device in it, and lets it go.
+  let removal = MembershipAction::RemoveUser {
+    user_id: UserId::new(CAROL),
+  };
+  let changes = [
+    (add(BOB, HistoryShare::FromJoin), vec![world.bob.key_package()]),
+    (removal, Vec::new()),
+  ];
+  for (action, key_packages) in changes {
+    let change = world.signed_change(ALICE, action);
+    world
+      .alice_group
+      .commit_membership_change(
+        &world.alice.provider,
+        &world.alice.user.device,
+        &change,
+        &key_packages,
+        &after_reset,
+        &world.authority,
+      )
+      .unwrap();
+    world.alice_group.confirm_commit(&world.alice.provider).unwrap();
+  }
+  assert!(
+    !world
+      .alice_group
+      .holds_device_certified_by(UserId::new(CAROL), &old_key)
+      .unwrap()
+  );
+
+  // A device under the old key doesn't come back.
+  let back = world.signed_change(ALICE, add(CAROL, HistoryShare::FromJoin));
+  let refused = world.alice_group.commit_membership_change(
+    &world.alice.provider,
+    &world.alice.user.device,
+    &back,
+    &[old_package],
+    &after_reset,
+    &world.authority,
+  );
+  assert!(refused.is_err());
+}
+
+/// What a device knows once it took a person's new key after a reset.
+struct AfterReset {
+  inner: TestDirectory,
+  user: UserId,
+  new_key: IdentityPublicKey,
+  old_key: IdentityPublicKey,
+}
+
+impl IdentityDirectory for AfterReset {
+  fn pinned_identity(&self, user_id: UserId) -> Option<IdentityPublicKey> {
+    if user_id == self.user {
+      return Some(self.new_key);
+    }
+    self.inner.pinned_identity(user_id)
+  }
+
+  fn retired_identities(&self, user_id: UserId) -> Vec<IdentityPublicKey> {
+    if user_id == self.user {
+      return vec![self.old_key];
+    }
+    Vec::new()
+  }
+}
+
 #[test]
 fn last_resort_key_package_can_be_used_twice() {
   let mut world = World::new();

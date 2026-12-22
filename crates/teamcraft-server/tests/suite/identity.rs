@@ -120,7 +120,7 @@ async fn an_identity_key_is_stored_only_with_its_key_bag() {
 }
 
 #[tokio::test]
-async fn replacing_a_key_needs_an_explicit_reset() {
+async fn a_client_never_replaces_its_key() {
   let app = app!();
   let carol = member("carol");
   let carol_id = user_id(&app, &carol).await;
@@ -128,14 +128,15 @@ async fn replacing_a_key_needs_an_explicit_reset() {
 
   let again = app.put(&carol, "/me/identity-key", key("a2V5Mg==")).await;
   assert_eq!(again.status, StatusCode::CONFLICT);
+  // What older clients sent to replace it: only an admin's reset does (e2ee.md §6.7).
   let mut reset = key("a2V5Mg==");
   reset["replace"] = json!(true);
   assert_eq!(
     app.put(&carol, "/me/identity-key", reset).await.status,
-    StatusCode::OK
+    StatusCode::CONFLICT
   );
   let current = app.get(&carol, &format!("/users/{carol_id}/identity-key")).await;
-  assert_eq!(current.body["public_key"], "a2V5Mg==");
+  assert_eq!(current.body["public_key"], "a2V5MQ==");
   app.stop().await;
 }
 

@@ -1534,6 +1534,56 @@ mod member_accounts {
     assert!(!bob.client.role_signing_record().unwrap().is_account_mismatched);
   }
 
+  /// Encryption reset (e2ee.md §6.7): for a noted account the provider vouches for the new key, so
+  /// nobody compares a code, and the groups behind team calendars take the person back too.
+  #[tokio::test]
+  async fn after_a_reset_a_noted_member_comes_back_without_a_confirmation() {
+    let world = World::new();
+    let settings = teamcraft_core::ClientSettings {
+      device_add_stagger: std::time::Duration::ZERO,
+      ..crate::common::settings()
+    };
+    let mut alice = world.peer_with("Alice", settings).await;
+    world.give_token(&alice, &["owner"], T0);
+    alice.client.run_role_signing().await.unwrap();
+    let mut bob = world.peer("Bob").await;
+    settle(&mut [&mut alice, &mut bob]).await;
+    let (alice_id, bob_id) = (alice.client.user_id(), bob.client.user_id());
+    world.server.set_admin(alice_id);
+    note_member(&world, &mut alice, &mut bob, T0).await;
+    let space = alice.space().await;
+    let channel = alice.client.create_channel(space, "general").await.unwrap();
+    alice.client.add_member(channel, bob_id).await.unwrap();
+    let chats = [
+      channel,
+      alice.client.ensure_space_members_group(space).await.unwrap(),
+      alice.client.ensure_workspace_members_group().await.unwrap(),
+    ];
+    settle(&mut [&mut alice, &mut bob]).await;
+    bob.client.full_sync().await.unwrap();
+    settle(&mut [&mut alice, &mut bob]).await;
+    let is_in =
+      |alice: &mut Peer| chats.map(|chat| alice.client.group_users(chat).unwrap().contains(&bob_id));
+    assert_eq!(is_in(&mut alice), [true; 3]);
+
+    alice.client.reset_encryption(bob_id).await.unwrap();
+    settle(&mut [&mut alice]).await;
+    assert_eq!(is_in(&mut alice), [false; 3]);
+
+    let mut bob = Peer::enroll_with(bob.api.clone(), "Bob", crate::common::settings()).await;
+    bob.client.set_jwks_source(Box::new(Jwks(world.provider.clone())));
+    settle(&mut [&mut alice, &mut bob]).await;
+    alice.client.apply_pending_changes().await.unwrap();
+    assert_eq!(is_in(&mut alice), [false; 3], "nothing vouches for the key yet");
+
+    world.give_token(&bob, &["member"], T0 + 2 * DAY);
+    bob.client.run_role_signing().await.unwrap();
+    settle(&mut [&mut alice, &mut bob]).await;
+    alice.client.apply_pending_changes().await.unwrap();
+    settle(&mut [&mut alice, &mut bob]).await;
+    assert_eq!(is_in(&mut alice), [true; 3]);
+  }
+
   #[tokio::test]
   async fn required_takes_full_effect_for_a_noted_member() {
     let world = World::new();

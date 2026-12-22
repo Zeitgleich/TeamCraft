@@ -15,18 +15,18 @@ use teamcraft_net::traffic::TrafficClass;
 use teamcraft_proto::RendezvousClientMessage;
 use teamcraft_proto::{
   AddConversationMemberRequest, AddSpaceMemberRequest, ClaimKeyPackagesRequest, ClaimKeyPackagesResponse,
-  ConversationId, ConversationMemberResponse, ConversationResponse, CreateChannelRequest, CreateDmRequest,
-  CreateGroupDmRequest, DeviceId, DeviceResponse, ErrorBody, GatewayClientMessage, GatewayServerMessage,
-  GetMeResponse, IdentityKeyResponse, InviteId, KeyBagResponse, KeyPackageStatusResponse,
-  ListAdminConversationsResponse, ListConversationMembersResponse, ListConversationsResponse,
-  ListDevicesResponse, ListInvitesResponse, ListMessagesQuery, ListMessagesResponse, ListMlsMessagesQuery,
-  ListMlsMessagesResponse, ListScheduledMessagesResponse, ListSpaceMembersResponse, ListSpacesResponse,
-  ListUserGroupRostersResponse, MessageResponse, MlsMessageResponse, MoveChannelRequest,
-  PostMlsCommitRequest, PostMlsCommitResponse, PostMlsMessageRequest, PutKeyBagRequest,
-  RegisterDeviceRequest, ScheduleMessageRequest, ScheduledMessageId, ScheduledMessageResponse,
-  SearchUsersResponse, SendMessageRequest, SendScheduledMessageResponse, SpaceId, SpaceMemberResponse,
-  SpaceMembersGroupResponse, UpdateScheduledMessageRequest, UpdateSpaceMemberRequest,
-  UploadIdentityKeyRequest, UploadKeyPackagesRequest, UserId, UserSummary,
+  ConfirmIdentityResetRequest, ConversationId, ConversationMemberResponse, ConversationResponse,
+  CreateChannelRequest, CreateDmRequest, CreateGroupDmRequest, DeviceId, DeviceResponse, ErrorBody,
+  GatewayClientMessage, GatewayServerMessage, GetMeResponse, IdentityKeyResponse, IdentityResetId, InviteId,
+  KeyBagResponse, KeyPackageStatusResponse, ListAdminConversationsResponse, ListConversationMembersResponse,
+  ListConversationsResponse, ListDevicesResponse, ListIdentityResetsResponse, ListInvitesResponse,
+  ListMessagesQuery, ListMessagesResponse, ListMlsMessagesQuery, ListMlsMessagesResponse,
+  ListScheduledMessagesResponse, ListSpaceMembersResponse, ListSpacesResponse, ListUserGroupRostersResponse,
+  MessageResponse, MlsMessageResponse, MoveChannelRequest, PostMlsCommitRequest, PostMlsCommitResponse,
+  PostMlsMessageRequest, PutKeyBagRequest, RegisterDeviceRequest, ScheduleMessageRequest, ScheduledMessageId,
+  ScheduledMessageResponse, SearchUsersResponse, SendMessageRequest, SendScheduledMessageResponse, SpaceId,
+  SpaceMemberResponse, SpaceMembersGroupResponse, StartIdentityResetRequest, UpdateScheduledMessageRequest,
+  UpdateSpaceMemberRequest, UploadIdentityKeyRequest, UploadKeyPackagesRequest, UserId, UserSummary,
 };
 use teamcraft_proto::{AdminJoinRequestResponse, ListAdminJoinRequestsResponse};
 use teamcraft_proto::{
@@ -647,6 +647,59 @@ impl<T: AccessTokenSource> ServerApi for HttpServerApi<T> {
       )
       .await?;
     Ok(())
+  }
+
+  async fn list_identity_resets(&self, after: u64) -> Result<ListIdentityResetsResponse, ApiError> {
+    self.get(&format!("/identity-resets?after={after}")).await
+  }
+
+  async fn start_identity_reset(
+    &self,
+    user: UserId,
+    request: &StartIdentityResetRequest,
+  ) -> Result<(), ApiError> {
+    self
+      .send_without_response(
+        Method::POST,
+        &format!("/admin/users/{user}/encryption-reset"),
+        Some(request),
+      )
+      .await
+  }
+
+  async fn finish_identity_reset(&self, user: UserId, reset: IdentityResetId) -> Result<(), ApiError> {
+    self
+      .send_without_response::<()>(
+        Method::POST,
+        &format!("/admin/users/{user}/encryption-reset/{reset}/finish"),
+        None,
+      )
+      .await
+  }
+
+  async fn withdraw_identity_reset(&self, user: UserId, reset: IdentityResetId) -> Result<(), ApiError> {
+    self
+      .send_without_response::<()>(
+        Method::DELETE,
+        &format!("/admin/users/{user}/encryption-reset/{reset}"),
+        None,
+      )
+      .await
+  }
+
+  async fn confirm_identity_reset(
+    &self,
+    user: UserId,
+    reset: IdentityResetId,
+    request: &ConfirmIdentityResetRequest,
+  ) -> Result<(), ApiError> {
+    self
+      .send_without_response(
+        Method::PUT,
+        &format!("/admin/users/{user}/encryption-reset/{reset}/confirmation"),
+        Some(request),
+      )
+      .await
   }
 
   async fn my_org_recovery_shares(&self) -> Result<OrgRecoverySharesResponse, ApiError> {

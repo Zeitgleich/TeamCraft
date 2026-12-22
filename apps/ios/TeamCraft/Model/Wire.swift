@@ -437,6 +437,8 @@ struct BackupSnapshot: Decodable, Sendable {
 struct OwnRosterSnapshot: Decodable, Sendable {
   struct Security: Decodable, Sendable {
     let owners: Owners?
+    /// After an admin reset this user's encryption: the code to read to them (#2803).
+    let resetCode: String?
   }
 
   struct Owners: Decodable, Sendable {

@@ -377,6 +377,9 @@ async fn check_release(
   let sender = AuthenticatedUser {
     user,
     role,
+    // Nobody signed in for this: nothing that asks for a recent sign-in may pass.
+    authenticated_at: 0,
+    is_sign_in_time_guessed: false,
     maybe_oidc_session: None,
     has_verified_token_binding: false,
   };

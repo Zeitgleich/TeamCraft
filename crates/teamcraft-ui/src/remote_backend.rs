@@ -2557,6 +2557,17 @@ impl ChatBackend for RemoteChat {
     self.act(ChatAction::OrgRecovery { step });
   }
 
+  fn identity_reset_overview(&self) -> teamcraft_proto::identity_reset_overview::IdentityResetOverview {
+    match self.ask(ChatQuery::IdentityResets) {
+      Some(ChatAnswer::IdentityResets { overview }) => overview,
+      _ => Default::default(),
+    }
+  }
+
+  fn identity_reset_step(&self, step: teamcraft_proto::identity_reset_overview::IdentityResetStep) {
+    self.act(ChatAction::IdentityReset { step });
+  }
+
   fn custom_emoji(&self) -> teamcraft_client_api::custom_emoji::CustomEmojiSet {
     match self.ask(ChatQuery::CustomEmoji) {
       Some(ChatAnswer::CustomEmoji { set }) => set,

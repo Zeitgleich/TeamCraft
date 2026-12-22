@@ -19,6 +19,7 @@ use zeroize::Zeroizing;
 
 use super::content_keys::{ApplicationPayload, ContentKeyBundle, SealedContentKeys};
 use super::rejoin::{SignedRejoinRequest, VerifiedRejoinRequest};
+use super::retired::GroupDirectory;
 use super::strict_ready::{SignedStrictReady, StrictReady};
 use super::{CIPHERSUITE, GroupMember, MlsError, credential, leaf_capabilities, validate_key_package};
 use crate::calendar::{
@@ -31,7 +32,7 @@ use crate::channel_anchor::{
 };
 use crate::content_key::{ContentKey, ContentKeyId};
 use crate::domain;
-use crate::identity::{DeviceKeyPair, SignedDeviceCertificate, VerifiedDevice};
+use crate::identity::{DeviceKeyPair, IdentityPublicKey, SignedDeviceCertificate, VerifiedDevice};
 use crate::ids::{ConversationId, UserId};
 use crate::membership::{
   ChangeId, IdentityDirectory, MembershipAction, MembershipAuthority, MembershipChange, MembershipError,
@@ -560,6 +561,7 @@ impl ConversationGroup {
     directory: &impl IdentityDirectory,
     authority: &impl MembershipAuthority,
   ) -> Result<Option<VerifiedAnchor>, MlsError> {
+    let directory = &self.directory_here(directory)?;
     let Some(bytes) = self.anchor_bytes() else {
       return Ok(None);
     };
@@ -665,12 +667,24 @@ impl ConversationGroup {
     member: GroupMember,
     directory: &impl IdentityDirectory,
   ) -> Result<Option<VerifiedDevice>, MlsError> {
+    let directory = &self.directory_here(directory)?;
     for leaf in self.group.members() {
       if credential::member_of(&leaf.credential)? == member {
         return credential::verify(&leaf.credential, &leaf.signature_key, directory).map(Some);
       }
     }
     Ok(None)
+  }
+
+  /// Whether a device `key` certified as `user`'s is a member.
+  pub fn holds_device_certified_by(&self, user: UserId, key: &IdentityPublicKey) -> Result<bool, MlsError> {
+    for leaf in self.group.members() {
+      let certificate = credential::decode(&leaf.credential)?;
+      if certificate.unverified().user_id == user && certificate.verify(key).is_ok() {
+        return Ok(true);
+      }
+    }
+    Ok(false)
   }
 
   /// All member devices with their certificates verified against the pinned identities, e.g. to
@@ -680,6 +694,7 @@ impl ConversationGroup {
     &self,
     directory: &impl IdentityDirectory,
   ) -> Result<Vec<VerifiedDevice>, MlsError> {
+    let directory = &self.directory_here(directory)?;
     self
       .group
       .members()
@@ -699,6 +714,7 @@ impl ConversationGroup {
     directory: &impl IdentityDirectory,
     authority: &impl MembershipAuthority,
   ) -> Result<CommitOutput, MlsError> {
+    let directory = &self.directory_here(directory)?;
     // Honest clients never commit what they would refuse (e2ee.md §4.6.2); only a test plays a
     // modified client that does (`test_hooks::set_unchecked_commits`, never in an app).
     let change = &if super::test_hooks::is_unchecked_commits() {
@@ -748,6 +764,7 @@ impl ConversationGroup {
     directory: &impl IdentityDirectory,
     authority: &impl MembershipAuthority,
   ) -> Result<CommitOutput, MlsError> {
+    let directory = &self.directory_here(directory)?;
     let current = self.current_anchor()?;
     let tree_users = self.members()?.into_iter().map(|member| member.user_id).collect();
     let maybe_strict = self.strict_parts()?;
@@ -802,6 +819,7 @@ impl ConversationGroup {
     directory: &impl IdentityDirectory,
     authority: &impl MembershipAuthority,
   ) -> Result<CommitOutput, MlsError> {
+    let directory = &self.directory_here(directory)?;
     let changed = self.judge_calendar_protection_change(signed, directory, authority)?;
     let extensions = with_calendar_protections(self.group.extensions(), changed.to_bytes()?)?;
     let mut aad = CALENDAR_PROTECTION_AAD_MAGIC.to_vec();
@@ -829,6 +847,7 @@ impl ConversationGroup {
     bytes: &[u8],
     directory: &impl IdentityDirectory,
   ) -> Result<GroupMember, MlsError> {
+    let directory = &self.directory_here(directory)?;
     let (key_package, device) = validate_key_package(provider, bytes, directory)?;
     self.ensure_capable(&key_package, &device)?;
     let member = GroupMember::from(&device);
@@ -848,6 +867,7 @@ impl ConversationGroup {
     key_packages: &[Vec<u8>],
     directory: &impl IdentityDirectory,
   ) -> Result<CommitOutput, MlsError> {
+    let directory = &self.directory_here(directory)?;
     let mut validated_key_packages = Vec::with_capacity(key_packages.len());
     let mut proposed = ProposedMembership::default();
     for bytes in key_packages {
@@ -877,6 +897,7 @@ impl ConversationGroup {
     signed: &SignedRejoinRequest,
     directory: &impl IdentityDirectory,
   ) -> Result<GroupMember, MlsError> {
+    let directory = &self.directory_here(directory)?;
     let verified = signed.verify(directory)?;
     self.check_verified_rejoin(&verified)?;
     Ok(verified.request().device())
@@ -892,6 +913,7 @@ impl ConversationGroup {
     key_package: &[u8],
     directory: &impl IdentityDirectory,
   ) -> Result<CommitOutput, MlsError> {
+    let directory = &self.directory_here(directory)?;
     let verified = signed.verify(directory)?;
     let (old_leaf, member) = self.check_verified_rejoin(&verified)?;
     let (key_package, added) = validate_key_package(provider, key_package, directory)?;
@@ -1020,6 +1042,7 @@ impl ConversationGroup {
     directory: &impl IdentityDirectory,
     authority: &impl MembershipAuthority,
   ) -> Result<GroupEvent, MlsError> {
+    let directory = &self.directory_here(directory)?;
     let protocol_message = MlsMessageIn::tls_deserialize_exact(message)?
       .try_into_protocol_message()
       .map_err(|_| MlsError::UnexpectedMessage("expected a group message"))?;
@@ -1543,6 +1566,7 @@ impl ConversationGroup {
     directory: &impl IdentityDirectory,
     authority: &impl MembershipAuthority,
   ) -> Result<CommitOutput, MlsError> {
+    let directory = &self.directory_here(directory)?;
     let verdict = self.judge_strict_roles_change(signed, directory, authority)?;
     let extensions = with_strict(self.group.extensions(), &verdict)?;
     let mut aad = STRICT_ROLES_AAD_MAGIC.to_vec();
@@ -1892,6 +1916,15 @@ impl ConversationGroup {
       self.verify_same_identity(sender_index, leaf, directory)?;
     }
     Ok(proposed)
+  }
+
+  /// `directory` as this group sees it: a person's retired key counts while a device it certified
+  /// is still a member ([`GroupDirectory`]).
+  fn directory_here<'a, D: IdentityDirectory>(
+    &self,
+    directory: &'a D,
+  ) -> Result<GroupDirectory<'a, D>, MlsError> {
+    GroupDirectory::new(directory, self.group.members())
   }
 
   /// A member may refresh its leaf but not turn into another user or device.

@@ -56,6 +56,12 @@ pub enum WorkspaceLog {
   /// each approving one over the same bytes: the "version" is the request's format and the payload
   /// the request, so no other signed document can pass for an approval.
   ComplianceExport = 11,
+  /// An admin gives up a person's identity key (e2ee.md §6.7, issue #2803): the "version" is the
+  /// document's format, and the payload names the person and the key.
+  IdentityReset = 12,
+  /// An admin vouches for the key a reset person enrolled with (e2ee.md §6.7.2). Its own kind, so
+  /// giving up a key never passes for vouching for one.
+  IdentityConfirmation = 13,
 }
 
 /// The signature field of a log entry: the signer's device certificate and its signature.
@@ -247,6 +253,9 @@ mod tests {
         (WorkspaceLog::ChannelProperties, WorkspaceLog::SpaceDeletion),
         (WorkspaceLog::CustomEmoji, WorkspaceLog::StickerPack),
         (WorkspaceLog::StickerPack, WorkspaceLog::CustomEmoji),
+        (WorkspaceLog::IdentityReset, WorkspaceLog::IdentityConfirmation),
+        (WorkspaceLog::IdentityConfirmation, WorkspaceLog::IdentityReset),
+        (WorkspaceLog::ComplianceExport, WorkspaceLog::IdentityReset),
       ] {
         let signature = sign_log_entry(&owner.device, &owner.certificate, signed_as, 7, PAYLOAD).unwrap();
         assert!(matches!(

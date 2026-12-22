@@ -1,7 +1,7 @@
 use leptos::prelude::*;
 use teamcraft_proto::{
-  AdminSelfJoin, CallRecorders, DirectMediaMode, GuestDmStart, HistoryPolicy, LeaverRemovalMode,
-  RecordingConsentMode, RecordingFiles, RecordingVideo, ScreenShareResolution,
+  AdminSelfJoin, CallRecorders, DirectMediaMode, EncryptionResetPolicy, GuestDmStart, HistoryPolicy,
+  LeaverRemovalMode, RecordingConsentMode, RecordingFiles, RecordingVideo, ScreenShareResolution,
 };
 
 use crate::components::admin_console::SectionHeader;
@@ -42,6 +42,8 @@ const INACTIVITY_MAX_PER_RUN: [u32; 5] = [5, 10, 25, 50, 100];
 /// Days after the archiving that a channel is deleted; `u32::MAX` never.
 const INACTIVITY_DELETE_DAYS: [u32; 5] = [u32::MAX, 30, 90, 180, 365];
 const APPROVALS: [u8; 2] = [2, 3];
+/// Admins who confirm a new key after a reset (e2ee.md §6.7).
+const RESET_CONFIRMATIONS: [u8; 3] = [1, 2, 3];
 /// The longest voice message offered, in minutes.
 const VOICE_MINUTES: [u16; 6] = [1, 2, 5, 10, 30, 60];
 /// The longest call recordings the console offers (admin.md §3.13).
@@ -258,6 +260,25 @@ pub fn SecuritySection() -> impl IntoView {
       .map(|count| (count.to_string(), i18n.t_count("policy-admins", count as usize)))
       .collect()
   });
+
+  let reset_options = Signal::derive(move || {
+    RESET_CONFIRMATIONS
+      .into_iter()
+      .map(|count| {
+        (
+          count.to_string(),
+          i18n.t_count("policy-encryption-reset-admins", usize::from(count)),
+        )
+      })
+      .collect()
+  });
+  let reset_confirmations = move || {
+    draft
+      .get()
+      .maybe_encryption_reset
+      .unwrap_or_default()
+      .confirmations()
+  };
 
   view! {
     <SectionHeader
@@ -576,6 +597,23 @@ pub fn SecuritySection() -> impl IntoView {
             let current = draft.get();
             !current.org_recovery.is_enabled_for_members && !current.org_recovery.is_enabled_for_guests
           })
+        />
+      </fieldset>
+
+      <fieldset class="policy-group" prop:disabled=move || policy.is_locked()>
+        <legend>{move || i18n.t("policy-encryption-reset")}</legend>
+        <p class="muted-text small">{move || i18n.t("policy-encryption-reset-hint")}</p>
+        <SelectRow
+          id="policy-encryption-reset-confirmations"
+          consequence=Signal::derive(move || i18n.t_count("policy-encryption-reset-consequence", reset_confirmations()))
+          label=Signal::derive(move || i18n.t("policy-encryption-reset-confirmations"))
+          options=reset_options
+          selected=Signal::derive(move || reset_confirmations().to_string())
+          on_select=move |value: String| {
+            if let Ok(confirmations_required) = value.parse::<u8>() {
+              policy.edit(|p| p.maybe_encryption_reset = Some(EncryptionResetPolicy { confirmations_required }));
+            }
+          }
         />
       </fieldset>
 

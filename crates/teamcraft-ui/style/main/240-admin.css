@@ -867,6 +867,20 @@
   margin: 0;
 }
 
+/* Resetting a person's encryption (e2ee.md §6.7): the dialog's paragraphs, and the code's form. */
+.reset-explain {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.reset-explain .field {
+  margin-bottom: 0;
+}
+
+#reset-confirm {
+  margin-top: var(--space-3);
+}
+
 .recovery-code {
   font-family: var(--font-mono);
 }

@@ -978,6 +978,10 @@ pub struct WorkspacePolicy {
   /// clients keep the last one they verified. Boxed: every client future that holds a policy holds this.
   #[serde(rename = "role_signing", default, skip_serializing_if = "Option::is_none")]
   pub maybe_role_signing: Option<Box<RoleSigningPolicy>>,
+  /// Resetting a person's encryption (e2ee.md §6.7.10); one admin confirms when absent. Like
+  /// `role_signing`, a policy that doesn't name it doesn't change it.
+  #[serde(rename = "encryption_reset", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_encryption_reset: Option<crate::EncryptionResetPolicy>,
 }
 
 wire_enum! {
@@ -1201,6 +1205,7 @@ impl Default for WorkspacePolicy {
         maybe_archive_retention_days: None,
       },
       maybe_role_signing: None,
+      maybe_encryption_reset: None,
       session: SessionPolicy::default(),
       directory: DirectoryPolicy::default(),
       presence: PresencePolicy::default(),

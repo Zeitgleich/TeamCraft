@@ -97,6 +97,9 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     let started_ms = self.now_ms();
     self.sync_workspace().await?;
     self.trace_lap("workspace log");
+    // Before the groups are caught up: whose old devices a commit removes, and who comes back with
+    // which key. Boxed: nearly always one small read.
+    Box::pin(self.sync_identity_resets()).await?;
     self.refresh_own_summary().await;
     let listed = self.store_spaces(spaces?.spaces).await?;
     self.trace_lap("space members");

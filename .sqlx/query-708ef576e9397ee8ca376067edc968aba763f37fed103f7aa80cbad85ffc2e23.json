@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO identity_resets\n           (reset_id, user_id, status, revision, old_key, notice_payload, notice_signature)\n         VALUES ($1, $2, 'removing', $3, $4, $5, $6)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Bytea",
+        "Int8",
+        "Int8",
+        "Bytea",
+        "Bytea",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "708ef576e9397ee8ca376067edc968aba763f37fed103f7aa80cbad85ffc2e23"
+}

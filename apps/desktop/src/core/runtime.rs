@@ -1012,6 +1012,7 @@ fn security_of(client: &Client<Api, Store>) -> Result<SecuritySnapshot, String> 
     maybe_screen_share_policy: teamcraft_core::workspace::screen_share_policy(client.store()),
     maybe_voice_message_policy: teamcraft_core::workspace::voice_message_policy(client.store()),
     maybe_call_recording_policy: teamcraft_core::workspace::call_recording_policy(client.store()),
+    maybe_reset_code: None,
     legal_holds: teamcraft_core::workspace::legal_holds(client.store()),
     maybe_notetaker: teamcraft_core::notetaker::notetaker_policy(client.store()),
     bug_report_recipients: teamcraft_core::client::bug_reports::recipients(client.store(), client.user_id())
@@ -2446,6 +2447,12 @@ impl Core {
           .await
           .map_err(describe_failure);
       },
+      ChatAction::IdentityReset { step } => {
+        return client
+          .identity_reset_step(step.clone())
+          .await
+          .map_err(describe_failure);
+      },
       _ => {},
     }
     let backend = self.backend.as_ref().ok_or("this device is not set up yet")?;
@@ -2470,7 +2477,8 @@ impl Core {
       | ChatAction::AdminRemoveFromAllChats { .. }
       | ChatAction::AdminDeleteUser { .. }
       | ChatAction::AdminRemoveGroupLeftover { .. }
-      | ChatAction::OrgRecovery { .. } => {},
+      | ChatAction::OrgRecovery { .. }
+      | ChatAction::IdentityReset { .. } => {},
       // Everything else goes to the backend, which queues what needs the engine as commands.
       other => {
         if let Some(unhandled) = other.apply_to(backend) {

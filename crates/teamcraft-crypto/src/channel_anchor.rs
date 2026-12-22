@@ -743,6 +743,7 @@ impl ChannelAnchor {
     if directory
       .pinned_identity(user_id)
       .is_some_and(|pinned| pinned != key)
+      && !directory.retired_identities(user_id).contains(&key)
     {
       return Err(AnchorError::PinnedKeyDiffers(user_id));
     }

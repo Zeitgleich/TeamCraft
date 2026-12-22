@@ -12,6 +12,7 @@ mod content_keys;
 mod credential;
 mod group;
 mod rejoin;
+mod retired;
 mod stored_key_packages;
 mod strict_ready;
 

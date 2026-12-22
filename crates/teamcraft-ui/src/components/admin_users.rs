@@ -9,6 +9,7 @@ use crate::clock::{format_relative, now_ms};
 use crate::components::admin_console::{ListMore, SectionHeader};
 use crate::components::admin_guests::GuestsOverview;
 use crate::components::admin_org_recovery::PersonRecoveryView;
+use crate::components::admin_reset::{PersonResetView, ResetEncryptionDialog};
 use crate::components::admin_save::refusal_text;
 use crate::components::avatar::{Avatar, AvatarSize};
 use crate::components::icons::{Icon, IconName};
@@ -302,6 +303,11 @@ fn UserDetail(entry: AdminUser, devices: Memo<Vec<DeviceInfo>>, now: i64) -> imp
   let may_delete = entry.role < Role::Admin || my_role >= Role::Owner;
   let display_name = entry.user.display_name.clone();
   let is_deleting = move || state.overlay.get() == Overlay::DeleteUser(user_id);
+  let reset_name = display_name.clone();
+  let is_resetting = move || state.overlay.get() == Overlay::ResetEncryption(user_id);
+  // By rank like deleting; nobody resets themselves, and an unfinished reset is carried on above.
+  let is_me = state.read(|backend| backend.me().id) == user_id;
+  let may_reset = is_active && !is_bot && !is_me && may_delete;
 
   view! {
     <h3 translate="no">{entry.user.display_name.clone()}</h3>
@@ -367,11 +373,30 @@ fn UserDetail(entry: AdminUser, devices: Memo<Vec<DeviceInfo>>, now: i64) -> imp
         is_covered=is_recovery_covered
         has_wrap=has_org_recovery
       />
+      <PersonResetView user=user_id name=display_name.clone() />
     })}
     // Issue #958: what can't be taken back sits apart, and says what it does to this person before
     // the click, not after.
     <section class="danger-zone" aria-labelledby="admin-user-danger">
       <h4 id="admin-user-danger" class="detail-heading">{move || i18n.t("admin-user-danger")}</h4>
+      {may_reset.then(|| {
+        let name = display_name.clone();
+        view! {
+          <DangerRow
+            title_key="admin-reset"
+            consequence=Signal::derive(move || {
+              if can_sign_removals {
+                i18n.t_with("admin-reset-what", &[("name", &name)])
+              } else {
+                i18n.t("admin-reset-needs-keys")
+              }
+            })
+            confirm_key="admin-reset"
+            is_disabled=!can_sign_removals
+            on_confirm=Callback::new(move |()| state.overlay.set(Overlay::ResetEncryption(user_id)))
+          />
+        }
+      })}
       {is_active.then(|| {
         let name = display_name.clone();
         view! {
@@ -431,6 +456,9 @@ fn UserDetail(entry: AdminUser, devices: Memo<Vec<DeviceInfo>>, now: i64) -> imp
         }
       })}
     </section>
+    <Show when=is_resetting fallback=|| ()>
+      <ResetEncryptionDialog user=user_id name=reset_name.clone() />
+    </Show>
     <Show when=is_deleting fallback=|| ()>
       <DeleteUserDialog user=user_id name=display_name.clone() />
     </Show>

@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT new_key FROM identity_resets WHERE reset_id = $1 AND user_id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "new_key",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "identity_resets",
+            "name": "new_key"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bytea",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "e0d63e4757edfb4630cf3c4ad8b804d577f9816f27544495216d8cb1ff5eedf7"
+}

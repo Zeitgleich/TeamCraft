@@ -21,6 +21,10 @@ pub(super) fn routes() -> OpenApiRouter<AppState> {
     .routes(routes!(handlers::admin_get_push_health_handler))
     .routes(routes!(handlers::admin_reactivate_user_handler))
     .routes(routes!(handlers::admin_remove_user_from_chats_handler))
+    .routes(routes!(handlers::admin_start_encryption_reset_handler))
+    .routes(routes!(handlers::admin_withdraw_encryption_reset_handler))
+    .routes(routes!(handlers::admin_finish_encryption_reset_handler))
+    .routes(routes!(handlers::admin_confirm_encryption_reset_handler))
 }
 
 /// Schemas in the document that no documented route names: query parameters.

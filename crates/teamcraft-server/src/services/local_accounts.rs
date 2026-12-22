@@ -580,6 +580,7 @@ pub async fn validate_session_token(
     role: Role::Guest,
     issued_at: claims.iat,
     authenticated_at: claims.iat,
+    is_sign_in_time_guessed: false,
     maybe_session_id: Some(claims.sid),
     // Checked at sign-in; the policy's session limits were checked just now.
     authentication_methods: vec!["pwd".into(), "otp".into()],

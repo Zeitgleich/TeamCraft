@@ -7,6 +7,7 @@
 //! a client offline or drop its gateway to exercise retries and resume.
 
 mod calendars;
+mod identity_resets;
 mod org_recovery;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -66,6 +67,9 @@ use teamcraft_proto::{
   ChannelDeletionDocument, ChannelRoleLogEntryResponse, DeleteConversationRequest, DeleteSpaceRequest,
   DeletedConversationSignature, SignedChannelDeletion, SignedSpaceDeletion, SpaceDeletionDocument,
   SpaceDeletionPreviewChannel, SpaceDeletionPreviewResponse,
+};
+use teamcraft_proto::{
+  ConfirmIdentityResetRequest, IdentityResetId, ListIdentityResetsResponse, StartIdentityResetRequest,
 };
 use teamcraft_proto::{CreateDeviceLinkRequest, DeviceLinkClosedReason, DeviceLinkRequest};
 use teamcraft_proto::{
@@ -146,6 +150,7 @@ struct State {
   /// Calendars and their objects (docs/calendar.md §4).
   calendars: calendars::Calendars,
   org_recovery: org_recovery::OrgRecovery,
+  identity_resets: identity_resets::IdentityResets,
   /// Published busy records per user and source (docs/calendar.md §6.3), and how many
   /// replacements each user sent.
   busy_records: BTreeMap<UserId, BTreeMap<teamcraft_proto::BusySourceKey, Vec<teamcraft_proto::BusyRecord>>>,
@@ -2893,6 +2898,35 @@ impl ServerApi for FakeServerApi {
   type Gateway = FakeGateway;
   type Rendezvous = FakeRendezvous;
 
+  async fn list_identity_resets(&self, after: u64) -> Result<ListIdentityResetsResponse, ApiError> {
+    self.with(|state, _| Ok(state.list_identity_resets(after)))
+  }
+
+  async fn start_identity_reset(
+    &self,
+    user: UserId,
+    request: &StartIdentityResetRequest,
+  ) -> Result<(), ApiError> {
+    self.with(|state, me| state.start_identity_reset(me, user, request))
+  }
+
+  async fn finish_identity_reset(&self, user: UserId, reset: IdentityResetId) -> Result<(), ApiError> {
+    self.with(|state, me| state.finish_identity_reset(me, user, reset))
+  }
+
+  async fn withdraw_identity_reset(&self, _user: UserId, reset: IdentityResetId) -> Result<(), ApiError> {
+    self.with(|state, me| state.withdraw_identity_reset(me, reset))
+  }
+
+  async fn confirm_identity_reset(
+    &self,
+    _user: UserId,
+    reset: IdentityResetId,
+    request: &ConfirmIdentityResetRequest,
+  ) -> Result<(), ApiError> {
+    self.with(|state, me| state.confirm_identity_reset(me, reset, request))
+  }
+
   async fn my_org_recovery_shares(&self) -> Result<OrgRecoverySharesResponse, ApiError> {
     self.with(|state, me| state.my_org_recovery_shares(me))
   }
@@ -3102,6 +3136,7 @@ impl ServerApi for FakeServerApi {
 
   async fn register_device(&self, request: &RegisterDeviceRequest) -> Result<DeviceResponse, ApiError> {
     self.with(|state, me| {
+      state.ensure_may_set_up(me)?;
       let id = match state.maybe_forced_device_id.take() {
         Some(forced) => forced,
         None => state.next_id(),
@@ -3197,7 +3232,8 @@ impl ServerApi for FakeServerApi {
     request: &UploadIdentityKeyRequest,
   ) -> Result<IdentityKeyResponse, ApiError> {
     self.with(|state, me| {
-      if state.identity_keys.contains_key(&me) && !request.replace {
+      state.ensure_may_set_up(me)?;
+      if state.identity_keys.contains_key(&me) {
         return Err(ApiError::status(409, ErrorCode::Conflict, "identity key exists"));
       }
       // Like the server: the key and its first key bag in one transaction.
@@ -3227,6 +3263,7 @@ impl ServerApi for FakeServerApi {
         maybe_key_bag_version: None,
       };
       state.identity_keys.insert(me, stored.clone());
+      state.note_reset_enrollment(me, &stored);
       Ok(IdentityKeyResponse {
         maybe_key_bag_version: Some(version),
         ..stored
@@ -7396,6 +7433,7 @@ impl ServerApi for FakeServerApi {
         .ok_or_else(|| ApiError::status(404, ErrorCode::IdentityKeyNotFound, "no identity key"))?;
       key.maybe_attestation = Some(request.token.clone());
       state.attestation_uploads += 1;
+      state.note_reset_attestation(me, &request.token);
       Ok(())
     })
   }

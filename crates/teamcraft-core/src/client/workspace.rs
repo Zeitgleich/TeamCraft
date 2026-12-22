@@ -29,6 +29,8 @@ pub(crate) const WORKSPACE_KEY: &str = "state";
 const MAX_WORKSPACE_LOG_PAGES: usize = 1000;
 /// Where [`PendingChange::RevocationCheck`]s wait in the pending queue, before the device ID.
 pub(crate) const REVOCATION_CHECK_KEY_PREFIX: &str = "revocation_check/";
+/// Where [`PendingChange::RemoveOldDevices`] waits, before the conversation and the user.
+const OLD_DEVICES_KEY_PREFIX: &str = "old_devices/";
 
 /// Stores the verified workspace state and tells the store its import account in the same group
 /// of writes (docs/unread-model.md §5 step 4): a store that keeps the import's additions out of its
@@ -163,6 +165,19 @@ pub(crate) enum PendingChange {
     /// versions: the wait then starts when they are first looked at.
     #[serde(default)]
     maybe_waiting_since_ms: Option<i64>,
+    /// The user comes back after an admin reset their encryption (e2ee.md §6.7): every member's
+    /// device holds this, so one that finds them back shares nothing.
+    #[serde(default)]
+    is_return: bool,
+  },
+  /// The old devices of somebody whose encryption an admin reset (e2ee.md §6.7), still in a group
+  /// of this device: removed unless a commit did meanwhile.
+  RemoveOldDevices {
+    conversation_id: ConversationId,
+    user_id: UserId,
+    /// The identity key the reset retires: devices of a newer one stay.
+    old_identity_key: Base64Bytes,
+    not_before_ms: i64,
   },
 }
 
@@ -302,6 +317,11 @@ impl PendingChange {
   pub(crate) fn revocation_check_key(device: DeviceId) -> String {
     format!("{REVOCATION_CHECK_KEY_PREFIX}{device}")
   }
+
+  /// Where the removal of a reset person's old devices waits ([`PendingChange::RemoveOldDevices`]).
+  pub(crate) fn old_devices_key(conversation: ConversationId, user: UserId) -> String {
+    format!("{OLD_DEVICES_KEY_PREFIX}{conversation}/{user}")
+  }
 }
 
 impl<A: ServerApi, S: LocalStore> Client<A, S> {
@@ -376,6 +396,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     // new owner's app gets its first look here: its role is signed after it connected.
     if (state.roster.version, state.policy_version) != before {
       self.is_org_recovery_stale = true;
+      // A roster or policy may settle a reset this device couldn't judge yet.
+      self.identity_resets.is_judgement_due = true;
     }
     // Counted on every device, also one whose admin history is incomplete (issue #1264), and
     // compared with what was queued, not with the state before this sync, so a crash right after
@@ -525,6 +547,9 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     {
       verified.maybe_role_signing = None;
     }
+    if base.maybe_encryption_reset.is_none() && policy.maybe_encryption_reset.is_none() {
+      verified.maybe_encryption_reset = None;
+    }
     if verified != *base {
       return Err(CoreError::PolicyBaseMismatch);
     }
@@ -576,6 +601,9 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     if policy.maybe_role_signing.is_none() {
       policy.maybe_role_signing = state.policy.maybe_role_signing.clone();
     }
+    policy.maybe_encryption_reset = policy
+      .maybe_encryption_reset
+      .or(state.policy.maybe_encryption_reset);
     let document = ChainedPolicyDocument {
       version: state.policy_version + 1,
       policy,
@@ -619,7 +647,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
 
   /// The provider's time of the newest token this device holds; 0 without one. Its own token, from its
   /// own token endpoint: nothing here is the server's word.
-  fn newest_provider_time(&self) -> i64 {
+  pub(crate) fn newest_provider_time(&self) -> i64 {
     self
       .api
       .provider_tokens()
@@ -817,6 +845,11 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         user_id,
         ..
       } => PendingChange::user_add_key(*conversation_id, *user_id),
+      PendingChange::RemoveOldDevices {
+        conversation_id,
+        user_id,
+        ..
+      } => PendingChange::old_devices_key(*conversation_id, *user_id),
     };
     records::put_json(&self.store, Table::PendingChanges, &key, &change)
   }
@@ -960,6 +993,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       PendingChange::RevocationCheck { .. } => return self.apply_revocation_check(change).await,
       PendingChange::Rejoin { .. } => return self.apply_rejoin(change).await,
       PendingChange::AddUser { .. } => return self.apply_user_addition(change).await,
+      PendingChange::RemoveOldDevices { .. } => return self.apply_old_device_removal(change).await,
       PendingChange::ShareHistory {
         conversation_id,
         share,

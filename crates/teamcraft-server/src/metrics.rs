@@ -510,7 +510,7 @@ pub fn route_class(path: &str) -> &'static str {
     "auth" => "auth",
     "calls" | "notetaker" => "calls",
     "device-links" | "devices" | "push" => "devices",
-    "org-recovery" | "role-evidence" => "e2ee",
+    "org-recovery" | "role-evidence" | "identity-resets" => "e2ee",
     "gateway" | "rendezvous" => "gateway",
     // Calendars hold the meetings' events (docs/calendar.md §6.1): one class for both.
     "calendars" | "free-busy" | "meetings" => "meetings",

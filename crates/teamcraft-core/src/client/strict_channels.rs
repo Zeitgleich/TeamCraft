@@ -794,7 +794,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         });
       }
     }
-    let directory = PinnedDirectory::new(&pinned, &self.workspace()?.roster_identities());
+    let directory = PinnedDirectory::new(&pinned, &self.workspace()?.roster_identities())
+      .with_retired_keys(&self.account_data());
     let lists = self.stored_device_lists(&directory, users);
     Ok(directory.with_device_lists(lists))
   }

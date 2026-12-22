@@ -276,6 +276,7 @@ impl PendingEnrollment {
       maybe_on_answered: None,
       maybe_live_catch_up: None,
       is_org_recovery_stale: true,
+      identity_resets: super::identity_resets::ResetRounds::default(),
       maybe_org_recovery_read_ms: None,
       maybe_org_recovery_failed_ms: None,
       are_expiring_guests_stale: false,
@@ -920,7 +921,6 @@ async fn publish_identity(
       // Proof of possession: the identity key's signature over this device's certificate.
       signature: Base64Bytes::new(certificate.to_bytes()?),
       maybe_attestation: options.maybe_attestation.clone(),
-      replace: false,
       maybe_key_bag: Some(InitialKeyBag {
         encrypted_key_bag: encrypted_key_bag.clone(),
         wrapped_backup_keys: wrapped_backup_keys.clone(),

@@ -1894,3 +1894,41 @@ admin-attention-recovery-requests = { $count ->
   }
 admin-attention-recovery-renewal = The recovery key has to be renewed.
 admin-attention-recovery-not-set-up = Organization recovery is allowed but not set up.
+
+## Resetting a person's encryption (docs/e2ee.md §6.7)
+admin-reset = Reset encryption
+admin-reset-what = For when { $name } has lost every device and the recovery kit. They start with new keys; their old messages are lost.
+admin-reset-needs-keys = Resetting encryption is signed by an admin's app with its encryption keys: use the desktop app or a browser where you set up this account.
+admin-reset-title = Reset encryption?
+admin-reset-explain-stays = The account, name, sign-in, spaces and channels stay.
+admin-reset-explain-lost = All devices are signed out and removed. The person can't read their earlier messages any more, and their encrypted personal calendars and scheduled messages are deleted. This can't be undone.
+admin-reset-explain-after = At the next sign-in they set up the app again and get back into their chats. If their new key has to be confirmed, they read you a code for it.
+admin-reset-heading = Encryption reset
+admin-reset-unfinished = The reset of { $name } was interrupted. Their devices are signed out, but they can't set up the app again yet.
+admin-reset-continue = Continue reset
+admin-reset-withdraw = Cancel reset
+admin-reset-waiting = Reset. { $name } can now sign in and set up the app again.
+admin-reset-enrolled = { $name } has set up the app again. Confirm the new key so that they get back into their chats.
+admin-reset-progress = { $count ->
+    [one] { $confirmed } of { $count } confirmation.
+   *[other] { $confirmed } of { $count } confirmations.
+  }
+admin-reset-confirm-key = Confirm key
+admin-reset-confirmed = You confirmed. Waiting for other admins.
+admin-attention-reset-confirm = Waiting for you to confirm their new key: { $names }.
+admin-attention-reset-unfinished = Encryption reset interrupted: { $names }.
+policy-encryption-reset = Encryption reset
+policy-encryption-reset-hint = For people who lost every device and can't be recovered. An admin resets their encryption on their page under Users.
+policy-encryption-reset-confirmations = Admins that must confirm the new key
+policy-encryption-reset-admins = { $count ->
+    [one] { $count } admin
+   *[other] { $count } admins
+  }
+policy-encryption-reset-consequence = { $count ->
+    [one] The person is back in their chats once one admin has compared their code.
+   *[other] The person is back in their chats only once { $count } different admins have compared their code.
+  }
+audit-encryption-reset-started = Encryption reset started
+audit-encryption-reset-finished = Encryption reset
+audit-encryption-reset-withdrawn = Encryption reset canceled
+audit-encryption-reset-key-confirmed = New key confirmed after a reset

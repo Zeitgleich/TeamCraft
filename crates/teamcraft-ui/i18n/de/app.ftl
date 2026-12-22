@@ -325,3 +325,13 @@ roster-standing-open = Eigentümer öffnen
 roster-standing-waiting = Deine Admin-Rolle gilt noch nicht. Sie gilt, sobald die App eines Eigentümers geöffnet war; du musst nichts tun.
 channel-roles-alarm-banner = Dieses Gerät und das eines anderen Mitglieds sehen unterschiedliche Rollen in { $channel }: Der Server zeigt den Leuten vielleicht verschiedene Listen. Sieh dir die Mitglieder des Kanals an.
 channel-roles-alarm-banner-unnamed = Dieses Gerät und das eines anderen Mitglieds sehen in einem Kanal unterschiedliche Rollen: Der Server zeigt den Leuten vielleicht verschiedene Listen.
+
+## Resetting a person's encryption (docs/e2ee.md §6.7)
+reset-own-code = Deine Verschlüsselung wurde zurückgesetzt. Um zurück in deine Chats zu kommen, ruf einen Administrator an und lies diesen Code vor: { $code }
+error-reset-not-allowed = Du kannst die Verschlüsselung dieser Person nicht zurücksetzen. Admins und Eigentümer kann nur ein Eigentümer zurücksetzen, und niemand sich selbst.
+error-reset-nothing = Diese Person hat keine Verschlüsselung, die sich zurücksetzen lässt. Sie richtet sie bei der nächsten Anmeldung ein.
+error-reset-key-not-trusted = Der Schlüssel dieser Person hat sich geändert, und deine App vertraut dem neuen noch nicht. Öffne die Direktnachricht mit ihr und vergleiche zuerst den Schlüssel.
+error-reset-not-open = Das Zurücksetzen ist schon weiter oder wurde abgebrochen. Sieh dir die Seite der Person noch einmal an.
+error-reset-code = Der Code stimmt nicht. Lass ihn dir noch einmal vorlesen. Stimmt er dann immer noch nicht, bestätige den Schlüssel nicht.
+error-reset-running = Deine IT-Abteilung setzt dein Konto gerade zurück. Versuch es in ein paar Minuten noch einmal.
+error-reset-sign-in = Dein Konto wurde zurückgesetzt. Melde dich ab und wieder an, um die App einzurichten.

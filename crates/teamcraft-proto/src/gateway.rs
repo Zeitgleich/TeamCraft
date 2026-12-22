@@ -228,6 +228,9 @@ pub enum GatewayEvent {
   OrgRecoveryUpdate {
     request_id: RecoveryRequestId,
   },
+  /// A person's encryption reset was started, moved on, confirmed or withdrawn (e2ee.md §6.7). Sent
+  /// to everyone online; clients read `GET /identity-resets` on from the newest revision they have.
+  IdentityResetUpdate,
   /// The user's key bag changed (new version). Sent to the user's own devices, which fetch it so
   /// pins and the workspace root stay in sync (security-review A2).
   KeyBagUpdate {
@@ -469,6 +472,7 @@ impl GatewayEvent {
       Self::ProfileUpdate { .. } => "profile_update",
       Self::AdminJoinRequestUpdate { .. } => "admin_join_request_update",
       Self::OrgRecoveryUpdate { .. } => "org_recovery_update",
+      Self::IdentityResetUpdate => "identity_reset_update",
       Self::KeyBagUpdate { .. } => "key_bag_update",
       Self::ScheduledMessagesUpdate => "scheduled_messages_update",
       Self::CalendarUpdate { .. } => "calendar_update",

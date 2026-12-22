@@ -887,6 +887,10 @@ async fn sign_and_remove<A: ServerApi, S: LocalStore>(client: &mut Client<A, S>)
     Ok(changed) => is_changed |= changed,
     Err(error) => tracing::debug!(%error, "organization recoveries not carried on yet"),
   }
+  match Box::pin(client.sync_identity_resets()).await {
+    Ok(changed) => is_changed |= changed,
+    Err(error) => tracing::debug!(%error, "encryption resets not read yet"),
+  }
   is_changed
 }
 

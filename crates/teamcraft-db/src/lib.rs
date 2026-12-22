@@ -31,6 +31,7 @@ mod group_mapping;
 mod health_alert;
 mod idempotency;
 mod identity;
+mod identity_reset;
 mod ids;
 mod import;
 mod inactivity;
@@ -134,6 +135,9 @@ pub use health_alert::{
 };
 pub use idempotency::Created;
 pub use identity::{IdentityKey, IdentityKeyOutcome, InitialKeyBag, NewIdentityKey};
+pub use identity_reset::{
+  IdentityReset, NewIdentityReset, ResetStepOutcome, SignedDocumentRow, StartResetOutcome,
+};
 pub use import::{ImportOutcome, NewImportedMessage};
 pub use inactivity::{
   InactivityCandidate, InactivityState, PolicyArchivedChannel, SpaceArchive, SpaceRestore,

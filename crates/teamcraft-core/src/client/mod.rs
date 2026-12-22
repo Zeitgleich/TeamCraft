@@ -53,6 +53,7 @@ mod groups;
 mod guest;
 pub(crate) mod heads;
 pub(crate) mod history_gaps;
+mod identity_resets;
 pub mod import;
 mod imported_history;
 mod join_requests;
@@ -221,6 +222,7 @@ pub use guest::{
   LEGACY_ORGANIZER_KEY, VERIFIER_KEY, admits_link_arrivals, guest_key_code, guest_link_fragment,
   is_meeting_guest, is_open_by_own_record,
 };
+pub use identity_resets::identity_reset_overview;
 pub use join_requests::is_open_private_channel;
 pub use key_reask::ReaskTrigger;
 pub use leavers::{LeaverRound, leavers_held_by_limit};
@@ -701,6 +703,8 @@ pub struct Client<A, S> {
   maybe_live_catch_up: Option<live_catch_up::LiveDuringCatchUp>,
   /// The organization recoveries may have changed since this admin's device read them.
   is_org_recovery_stale: bool,
+  /// When this device reads and judges encryption resets again.
+  identity_resets: identity_resets::ResetRounds,
   maybe_org_recovery_read_ms: Option<i64>,
   /// When that last failed, on this connection.
   maybe_org_recovery_failed_ms: Option<i64>,
@@ -982,6 +986,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       maybe_on_answered: None,
       maybe_live_catch_up: None,
       is_org_recovery_stale: true,
+      identity_resets: identity_resets::ResetRounds::default(),
       maybe_org_recovery_read_ms: None,
       maybe_org_recovery_failed_ms: None,
       are_expiring_guests_stale: false,
@@ -1443,6 +1448,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       pinned.insert(user, entry);
     }
     let directory = PinnedDirectory::new(&pinned, &self.workspace()?.roster_identities())
+      .with_retired_keys(&shared)
       .with_guests(self.guest_users(users.iter().copied())?);
     let lists = self.stored_device_lists(&directory, &users);
     Ok(directory.with_device_lists(lists))

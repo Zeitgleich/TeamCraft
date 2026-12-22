@@ -404,6 +404,10 @@ pub struct SecuritySnapshot {
   /// banner. Empty before one was verified, or from an older shell.
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub legal_holds: Vec<teamcraft_proto::LegalHold>,
+  /// The code this user reads to an admin after their encryption was reset (e2ee.md §6.7), for the
+  /// phones' notice; desktop and web read it with the resets.
+  #[serde(rename = "reset_code", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_reset_code: Option<String>,
   /// The notetaker group of the verified policy (e2ee.md §8.2); `None` before a policy was
   /// verified (or from an older shell), which shows no notetaker controls.
   #[serde(rename = "notetaker", default, skip_serializing_if = "Option::is_none")]
@@ -1059,6 +1063,10 @@ pub enum ChatAction {
   /// An admin's step in organization recovery (e2ee.md §6.3.1), verified and carried out by the core.
   OrgRecovery {
     step: teamcraft_proto::org_recovery_overview::OrgRecoveryStep,
+  },
+  /// An admin's step in resetting a person's encryption (e2ee.md §6.7), signed by the core.
+  IdentityReset {
+    step: teamcraft_proto::identity_reset_overview::IdentityResetStep,
   },
   /// An owner forgets the identity provider account noted for a member whose own app signs in with
   /// another one (`RoleSigningIssue::Contradictory`, e2ee.md §3.1.4, issue #1880): only a token
@@ -2110,6 +2118,8 @@ pub enum ChatQuery {
   OrgBackgrounds,
   /// [`ChatBackend::org_recovery_overview`].
   OrgRecovery,
+  /// [`ChatBackend::identity_reset_overview`].
+  IdentityResets,
   CustomEmoji,
   CustomEmojiPicture {
     sha256: teamcraft_proto::CustomEmojiHash,
@@ -2464,6 +2474,9 @@ pub enum ChatAnswer {
   OrgRecovery {
     #[serde(rename = "overview", default)]
     maybe_overview: Option<Box<teamcraft_proto::org_recovery_overview::OrgRecoveryOverview>>,
+  },
+  IdentityResets {
+    overview: teamcraft_proto::identity_reset_overview::IdentityResetOverview,
   },
   CustomEmoji {
     set: crate::custom_emoji::CustomEmojiSet,
@@ -2821,6 +2834,9 @@ impl ChatQuery {
       },
       Self::OrgRecovery => ChatAnswer::OrgRecovery {
         maybe_overview: backend.org_recovery_overview().map(Box::new),
+      },
+      Self::IdentityResets => ChatAnswer::IdentityResets {
+        overview: backend.identity_reset_overview(),
       },
       Self::CustomEmoji => ChatAnswer::CustomEmoji {
         set: backend.custom_emoji(),

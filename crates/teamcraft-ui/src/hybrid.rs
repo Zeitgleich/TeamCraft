@@ -18,6 +18,7 @@ use teamcraft_client_api::calls::{
   RemoteVideoTrack, RingbackTone, ScreenContentMode, ScreenShareResolution, VideoQuality,
 };
 use teamcraft_proto::OrgBackgroundId;
+use teamcraft_proto::identity_reset_overview::{IdentityResetOverview, IdentityResetStep};
 use teamcraft_proto::org_recovery_overview::{OrgRecoveryOverview, OrgRecoveryStep};
 
 use teamcraft_proto::{
@@ -2508,6 +2509,14 @@ impl<C: ChatBackend> AdminBackend for Hybrid<C> {
 
   fn admin_org_recovery_step(&self, step: OrgRecoveryStep) {
     self.chat.org_recovery_step(step);
+  }
+
+  fn admin_identity_resets(&self) -> IdentityResetOverview {
+    self.chat.identity_reset_overview()
+  }
+
+  fn admin_identity_reset_step(&self, step: IdentityResetStep) {
+    self.chat.identity_reset_step(step);
   }
 
   fn admin_join_channel(&self, channel: ConversationId) -> SelfJoinOutcome {

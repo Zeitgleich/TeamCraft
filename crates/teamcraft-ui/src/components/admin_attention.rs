@@ -4,12 +4,15 @@
 //! goes there. Read from what the console holds already; it asks the server for nothing.
 
 use leptos::prelude::*;
+use teamcraft_proto::IdentityResetStatus;
+use teamcraft_proto::identity_reset_overview::OpenIdentityReset;
 use teamcraft_proto::org_recovery_overview::{OrgRecoveryOverview, OrgRecoverySetupState, RecoveryStanding};
 
 use crate::admin::{AdminSection, OwnerRosterStatus, OwnerWarning, RoleSigningIssue};
 use crate::clock::now_ms;
 use crate::components::admin_owners::warning_text;
 use crate::components::icons::{Icon, IconName};
+use crate::components::roster_banner::names;
 use crate::i18n::{I18n, use_i18n};
 use crate::model::TimestampMs;
 use crate::state::{AppState, use_app_state};
@@ -23,12 +26,14 @@ pub fn AttentionCard() -> impl IntoView {
     let maybe_roster = state.read(|backend| backend.admin_owner_roster());
     let join_requests = state.read(|backend| backend.join_requests().len());
     let maybe_recovery = state.read(|backend| backend.admin_org_recovery());
-    attention_items(
+    let mut items = reset_items(state);
+    items.extend(attention_items(
       maybe_roster.as_ref(),
       maybe_recovery.as_ref(),
       join_requests,
       now_ms(),
-    )
+    ));
+    items
   });
   move || {
     let list = items.get();
@@ -76,6 +81,10 @@ fn AttentionRow(item: Attention, state: AppState, i18n: I18n) -> impl IntoView {
 /// One thing to look at.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Attention {
+  /// People back with a new key this admin has yet to confirm, by name (e2ee.md §6.7).
+  KeysToConfirm(String),
+  /// People whose reset was interrupted, by name.
+  UnfinishedResets(String),
   Owners(OwnerWarning),
   /// Owners whose identity key this device can't use: they can't sign and don't count.
   UnverifiableOwners(usize),
@@ -116,6 +125,7 @@ impl Attention {
       | Self::RecoveryRequests(_)
       | Self::RecoveryRenewal
       | Self::RecoveryNotSetUp => Target::Admin(AdminSection::Security),
+      Self::KeysToConfirm(_) | Self::UnfinishedResets(_) => Target::Admin(AdminSection::Users),
       Self::JoinRequests(_) => Target::Activity,
     }
   }
@@ -123,6 +133,10 @@ impl Attention {
 
 fn item_text(i18n: I18n, item: &Attention) -> String {
   match item {
+    Attention::KeysToConfirm(names) => i18n.t_with("admin-attention-reset-confirm", &[("names", names)]),
+    Attention::UnfinishedResets(names) => {
+      i18n.t_with("admin-attention-reset-unfinished", &[("names", names)])
+    },
     Attention::Owners(warning) => warning_text(i18n, *warning),
     Attention::UnverifiableOwners(count) => i18n.t_count("admin-attention-unverifiable-owners", *count),
     Attention::RoleSigning(RoleSigningAction::Owner) => i18n.t("admin-attention-roles-owner"),
@@ -132,6 +146,28 @@ fn item_text(i18n: I18n, item: &Attention) -> String {
     Attention::RecoveryNotSetUp => i18n.t("admin-attention-recovery-not-set-up"),
     Attention::JoinRequests(count) => i18n.t_count("admin-attention-join-requests", *count),
   }
+}
+
+/// Somebody who was reset waits for an admin: before everything else.
+fn reset_items(state: AppState) -> Vec<Attention> {
+  let me = state.read(|backend| backend.me().id);
+  let open = state.read(|backend| backend.admin_identity_resets()).open;
+  let people = |is_wanted: &dyn Fn(&OpenIdentityReset) -> bool| {
+    let users: Vec<_> = open
+      .iter()
+      .filter(|reset| is_wanted(reset))
+      .map(|reset| reset.user_id)
+      .collect();
+    (!users.is_empty()).then(|| names(state, &users))
+  };
+  let to_confirm =
+    people(&|reset| reset.status == IdentityResetStatus::Enrolled && !reset.confirmed_by.contains(&me));
+  let unfinished = people(&|reset| reset.status == IdentityResetStatus::Removing);
+  to_confirm
+    .map(Attention::KeysToConfirm)
+    .into_iter()
+    .chain(unfinished.map(Attention::UnfinishedResets))
+    .collect()
 }
 
 /// The items in order of urgency. Signing issues the apps settle by themselves (people the server

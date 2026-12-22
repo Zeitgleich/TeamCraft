@@ -43,13 +43,7 @@ pub async fn put_identity_key(
   {
     return Err(ApiError::InvalidRequest("attestation is too long".into()));
   }
-  // A guest's identity key is pinned by the members on first use; resetting it would make a
-  // second key look like the same guest (e2ee.md §4.6, "Meeting guests").
-  if request.replace && caller.user.kind == teamcraft_proto::UserKind::Guest {
-    return Err(ApiError::Forbidden(
-      "guests can't replace their identity key".into(),
-    ));
-  }
+  super::identity_resets::ensure_may_set_up(state, caller).await?;
   let key_bag = request
     .maybe_key_bag
     .as_ref()
@@ -72,7 +66,6 @@ pub async fn put_identity_key(
       public_key: request.public_key.as_slice(),
       signature: request.signature.as_slice(),
       maybe_attestation: request.maybe_attestation.as_deref(),
-      replace: request.replace,
       key_bag: InitialKeyBag {
         encrypted_key_bag: key_bag.encrypted_key_bag.as_slice(),
         wrapped_backup_keys: key_bag.wrapped_backup_keys.as_slice(),
@@ -80,12 +73,19 @@ pub async fn put_identity_key(
       },
     })
     .await?;
-  let IdentityKeyOutcome::Stored { key_bag_version } = outcome else {
-    return Err(ApiError::Conflict(
-      "an identity key exists; set replace to reset it".into(),
-    ));
+  let (key_bag_version, ends_reset) = match outcome {
+    IdentityKeyOutcome::Stored {
+      key_bag_version,
+      ends_reset,
+    } => (key_bag_version, ends_reset),
+    // Never replaced from here: only an admin's reset gives somebody another key (e2ee.md §6.7).
+    IdentityKeyOutcome::AlreadyExists => {
+      return Err(ApiError::Conflict("an identity key exists".into()));
+    },
   };
-  // The user's other devices fetch the new bag (after a reset).
+  if ends_reset {
+    super::identity_resets::announce(state);
+  }
   state.hub.publish(
     [caller.user.id],
     &GatewayEvent::KeyBagUpdate {
@@ -136,6 +136,15 @@ pub async fn put_identity_key_attestation(
   if !is_stored {
     // The key was reset in between: this token names the old one.
     return Err(ApiError::Conflict("the identity key changed".into()));
+  }
+  if state
+    .database
+    .latest_identity_reset(caller.user.id)
+    .await?
+    .is_some()
+  {
+    // The attestation may vouch for the key this person got after a reset.
+    super::identity_resets::announce(state);
   }
   Ok(())
 }

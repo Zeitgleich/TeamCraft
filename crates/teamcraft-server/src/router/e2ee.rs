@@ -5,7 +5,7 @@ use utoipa::OpenApi;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use teamcraft_proto::{ListMlsMessagesQuery, MlsStrictHintQuery};
+use teamcraft_proto::{ListIdentityResetsQuery, ListMlsMessagesQuery, MlsStrictHintQuery};
 
 use crate::handlers;
 use crate::state::AppState;
@@ -39,10 +39,11 @@ pub(super) fn routes() -> OpenApiRouter<AppState> {
     .routes(routes!(handlers::list_user_devices_handler))
     .routes(routes!(handlers::get_user_enrollment_handler))
     .routes(routes!(handlers::get_identity_key_handler))
+    .routes(routes!(handlers::list_identity_resets_handler))
     .routes(routes!(handlers::claim_key_packages_handler))
 }
 
 /// Schemas in the document that no documented route names: query parameters.
 #[derive(OpenApi)]
-#[openapi(components(schemas(ListMlsMessagesQuery, MlsStrictHintQuery)))]
+#[openapi(components(schemas(ListIdentityResetsQuery, ListMlsMessagesQuery, MlsStrictHintQuery)))]
 struct Schemas;

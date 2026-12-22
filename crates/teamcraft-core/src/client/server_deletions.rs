@@ -509,6 +509,11 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     Ok(())
   }
 
+  /// Whether this device ever saw the conversation as anything but a channel.
+  pub(crate) fn is_pinned_direct(&self, conversation: ConversationId) -> Result<bool, CoreError> {
+    self.is_pinned(&direct_key(conversation))
+  }
+
   fn is_pinned(&self, key: &str) -> Result<bool, CoreError> {
     Ok(self.store.get(Table::AppliedChanges, key)?.is_some())
   }

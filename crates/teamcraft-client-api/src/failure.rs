@@ -31,6 +31,9 @@ const NOTIFICATION_PREFIX: &str = "notification_";
 /// Prefix of an organization recovery an admin's device refused ([`OrgRecoveryFailure`]):
 /// `org_recovery_<failure>`.
 const ORG_RECOVERY_PREFIX: &str = "org_recovery_";
+/// Prefix of a step of an encryption reset an admin's device refused ([`IdentityResetFailure`]):
+/// `identity_reset_<failure>`.
+const IDENTITY_RESET_PREFIX: &str = "identity_reset_";
 /// Prefix of a device link that failed ([`LinkFailure`]): `link_<failure>`.
 const LINK_PREFIX: &str = "link_";
 /// Prefix of a problem report that can't be queued ([`BugReportBlocker`]): `bug_report_<blocker>`.
@@ -81,6 +84,8 @@ pub enum FailureKind {
   RecoveryKeyNotCurrent,
   /// An admin's device can't take part in an organization recovery ([`OrgRecoveryFailure`]).
   OrgRecovery(OrgRecoveryFailure),
+  /// An admin's device refuses a step of an encryption reset ([`IdentityResetFailure`]).
+  IdentityReset(IdentityResetFailure),
   /// Anything else (local store, encryption, a stopped core).
   Other,
 }
@@ -136,6 +141,21 @@ pub enum LinkFailure {
   ForSignedInDevice,
 }
 
+/// Why an admin's device doesn't take a step of an encryption reset (e2ee.md §6.7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IdentityResetFailure {
+  /// The signed roster doesn't make this admin one who may.
+  NotAllowed,
+  /// The person has no identity key.
+  NothingToReset,
+  /// This device doesn't trust the key the server names for the person.
+  KeyNotTrusted,
+  /// The reset moved on or was called off meanwhile.
+  NotOpen,
+  /// The typed code isn't the one of the person's new key.
+  CodeMismatch,
+}
+
 /// Why an admin's device doesn't approve a recovery or set recovery up (e2ee.md §6.3.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OrgRecoveryFailure {
@@ -168,6 +188,31 @@ impl OrgRecoveryFailure {
       Self::NoShare => "no_share",
       Self::NotCovered => "not_covered",
       Self::TooFewAdmins => "too_few_admins",
+    }
+  }
+
+  fn from_wire(name: &str) -> Option<Self> {
+    Self::ALL.into_iter().find(|failure| failure.as_str() == name)
+  }
+}
+
+impl IdentityResetFailure {
+  const ALL: [Self; 5] = [
+    Self::NotAllowed,
+    Self::NothingToReset,
+    Self::KeyNotTrusted,
+    Self::NotOpen,
+    Self::CodeMismatch,
+  ];
+
+  /// Stable name on the wire, after [`IDENTITY_RESET_PREFIX`].
+  pub fn as_str(self) -> &'static str {
+    match self {
+      Self::NotAllowed => "not_allowed",
+      Self::NothingToReset => "nothing_to_reset",
+      Self::KeyNotTrusted => "key_not_trusted",
+      Self::NotOpen => "not_open",
+      Self::CodeMismatch => "code_mismatch",
     }
   }
 
@@ -446,6 +491,11 @@ impl ActionFailure {
     self.kind == FailureKind::OrgRecovery(OrgRecoveryFailure::CodeMismatch)
   }
 
+  /// The code entered to confirm a person's new key isn't that key's.
+  pub fn is_wrong_reset_code(&self) -> bool {
+    self.kind == FailureKind::IdentityReset(IdentityResetFailure::CodeMismatch)
+  }
+
   /// Never reached the server: offline, or intercepted on the way. The connection banner already
   /// says so, so background work stays quiet about it.
   pub fn is_unreachable(&self) -> bool {
@@ -494,6 +544,12 @@ impl ActionFailure {
     {
       return Self::new(FailureKind::OrgRecovery(failure), detail);
     }
+    if let Some(failure) = prefix
+      .strip_prefix(IDENTITY_RESET_PREFIX)
+      .and_then(IdentityResetFailure::from_wire)
+    {
+      return Self::new(FailureKind::IdentityReset(failure), detail);
+    }
     if let Some(failure) = prefix.strip_prefix(LINK_PREFIX).and_then(LinkFailure::from_wire) {
       return Self::new(FailureKind::Link(failure), detail);
     }
@@ -520,6 +576,9 @@ impl ActionFailure {
       },
       FailureKind::OrgRecovery(failure) => {
         format!("{ORG_RECOVERY_PREFIX}{}: {}", failure.as_str(), self.detail)
+      },
+      FailureKind::IdentityReset(failure) => {
+        format!("{IDENTITY_RESET_PREFIX}{}: {}", failure.as_str(), self.detail)
       },
       FailureKind::Link(failure) => format!("{LINK_PREFIX}{}: {}", failure.as_str(), self.detail),
       FailureKind::BugReport(blocker) => format!("{BUG_REPORT_PREFIX}{}: {}", blocker.as_str(), self.detail),
@@ -571,6 +630,14 @@ mod tests {
   fn org_recovery_failures_round_trip() {
     for failure in OrgRecoveryFailure::ALL {
       let failure = ActionFailure::new(FailureKind::OrgRecovery(failure), "org_recovery: refused");
+      assert_eq!(ActionFailure::from_wire(&failure.to_wire()), failure);
+    }
+  }
+
+  #[test]
+  fn identity_reset_failures_round_trip() {
+    for failure in IdentityResetFailure::ALL {
+      let failure = ActionFailure::new(FailureKind::IdentityReset(failure), "identity_reset: refused");
       assert_eq!(ActionFailure::from_wire(&failure.to_wire()), failure);
     }
   }

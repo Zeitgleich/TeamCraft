@@ -303,6 +303,10 @@ pub enum AuditAction {
   UserRemovedFromChats,
   /// An account was deleted; only its tombstone is left.
   UserDeleted,
+  EncryptionResetStarted,
+  EncryptionResetFinished,
+  EncryptionResetWithdrawn,
+  EncryptionResetKeyConfirmed,
   RecoveryStarted,
   AdminJoinedChannel,
   OwnerAssigned,
@@ -375,7 +379,7 @@ pub enum AuditAction {
 }
 
 impl AuditAction {
-  pub const ALL: [AuditAction; 50] = [
+  pub const ALL: [AuditAction; 54] = [
     Self::PolicyChanged,
     Self::RetentionChanged,
     Self::DeviceRemoved,
@@ -383,6 +387,10 @@ impl AuditAction {
     Self::UserReactivated,
     Self::UserRemovedFromChats,
     Self::UserDeleted,
+    Self::EncryptionResetStarted,
+    Self::EncryptionResetFinished,
+    Self::EncryptionResetWithdrawn,
+    Self::EncryptionResetKeyConfirmed,
     Self::RecoveryStarted,
     Self::AdminJoinedChannel,
     Self::OwnerAssigned,
@@ -437,6 +445,10 @@ impl AuditAction {
       Self::UserReactivated => "user-reactivated",
       Self::UserRemovedFromChats => "user-removed-from-chats",
       Self::UserDeleted => "user-deleted",
+      Self::EncryptionResetStarted => "encryption-reset-started",
+      Self::EncryptionResetFinished => "encryption-reset-finished",
+      Self::EncryptionResetWithdrawn => "encryption-reset-withdrawn",
+      Self::EncryptionResetKeyConfirmed => "encryption-reset-key-confirmed",
       Self::RecoveryStarted => "recovery-started",
       Self::AdminJoinedChannel => "admin-joined-channel",
       Self::OwnerAssigned => "owner-assigned",

@@ -1414,7 +1414,7 @@ mod scope_and_leaving {
   }
 
   #[tokio::test]
-  async fn guests_see_no_addresses_and_cannot_reset_their_identity_key() {
+  async fn guests_see_no_addresses_and_cannot_replace_their_identity_key() {
     let rig = rig!();
     let app = &rig.app;
     let alice = owner();
@@ -1436,15 +1436,22 @@ mod scope_and_leaving {
     let host_view = app.get(&alice, &format!("/meetings/{meeting}")).await;
     assert!(host_view.body.to_string().contains("gus@example.org"));
 
-    let (status, body) = rig
-      .request(
-        Some(&guest_token),
-        Method::PUT,
-        "/me/identity-key",
-        Some(json!({"public_key": "cHVi", "signature": "c2ln", "replace": true})),
-      )
-      .await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    // Members pin a guest's key on first use, so a second one must never look like the same guest.
+    for (public_key, expected) in [("cHVi", StatusCode::OK), ("b3RoZXI=", StatusCode::CONFLICT)] {
+      let key = json!({
+        "public_key": public_key,
+        "signature": "c2ln",
+        "replace": true,
+        "key_bag": {
+          "encrypted_key_bag": "YmFn",
+          "wrapped_backup_keys": "d3JhcA==",
+        },
+      });
+      let (status, body) = rig
+        .request(Some(&guest_token), Method::PUT, "/me/identity-key", Some(key))
+        .await;
+      assert_eq!(status, expected, "{body}");
+    }
     rig.app.stop().await;
   }
 

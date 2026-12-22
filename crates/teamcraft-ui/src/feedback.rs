@@ -21,7 +21,8 @@ use teamcraft_client_api::bug_report::BugReportBlocker;
 use teamcraft_proto::ErrorCode;
 
 pub use teamcraft_client_api::failure::{
-  ActionFailure, CallFailure, FailureKind, LinkFailure, NotificationFailure, OrgRecoveryFailure,
+  ActionFailure, CallFailure, FailureKind, IdentityResetFailure, LinkFailure, NotificationFailure,
+  OrgRecoveryFailure,
 };
 
 use crate::i18n::I18n;
@@ -154,6 +155,13 @@ pub fn failure_message_key(failure: &ActionFailure) -> &'static str {
     FailureKind::ChannelRolesDisputed => "error-channel-roles-disputed",
     FailureKind::MustUpdate => "error-must-update",
     FailureKind::RecoveryKeyNotCurrent => "error-recovery-key-not-current",
+    FailureKind::IdentityReset(failure) => match failure {
+      IdentityResetFailure::NotAllowed => "error-reset-not-allowed",
+      IdentityResetFailure::NothingToReset => "error-reset-nothing",
+      IdentityResetFailure::KeyNotTrusted => "error-reset-key-not-trusted",
+      IdentityResetFailure::NotOpen => "error-reset-not-open",
+      IdentityResetFailure::CodeMismatch => "error-reset-code",
+    },
     FailureKind::OrgRecovery(failure) => match failure {
       OrgRecoveryFailure::CodeMismatch => "error-org-recovery-code",
       OrgRecoveryFailure::RequestClosed => "error-org-recovery-closed",
@@ -237,6 +245,9 @@ pub fn failure_message_key(failure: &ActionFailure) -> &'static str {
       ErrorCode::EmailRemindersNoAddress => "error-email-reminders-no-address",
       ErrorCode::EmailReminderLimit => "error-email-reminder-limit",
       ErrorCode::GuestDmNotAllowed => "error-guest-dm-not-allowed",
+      ErrorCode::EncryptionResetRunning => "error-reset-running",
+      ErrorCode::EncryptionResetSignIn => "error-reset-sign-in",
+      ErrorCode::EncryptionResetChanged | ErrorCode::EncryptionResetNotFound => "error-reset-not-open",
       ErrorCode::RecoveryPassphraseNotAllowed => "error-recovery-passphrase-not-allowed",
       ErrorCode::AvatarFromIdentityProvider => "profile-avatar-from-provider",
       ErrorCode::LastOwner => "admin-error-last-owner",

@@ -253,6 +253,7 @@ impl Reads {
       maybe_voice_message_policy: teamcraft_core::workspace::voice_message_policy(&self.store),
       maybe_call_recording_policy: teamcraft_core::workspace::call_recording_policy(&self.store),
       legal_holds: teamcraft_core::workspace::legal_holds(&self.store),
+      maybe_reset_code: teamcraft_core::client::identity_reset_overview(&self.store)?.maybe_own_code,
       maybe_notetaker: teamcraft_core::notetaker::notetaker_policy(&self.store),
       // The Android screen doesn't name them yet.
       bug_report_recipients: Vec::new(),
@@ -321,6 +322,7 @@ pub(crate) fn needs_client(action: &ChatAction) -> bool {
       | ChatAction::AdminDeleteUser { .. }
       | ChatAction::AdminRemoveGroupLeftover { .. }
       | ChatAction::OrgRecovery { .. }
+      | ChatAction::IdentityReset { .. }
       | ChatAction::ScheduleMessage { .. }
       | ChatAction::UpdateScheduled { .. }
       | ChatAction::CancelScheduled { .. }
@@ -395,7 +397,8 @@ impl Engine {
       | ChatAction::AdminRemoveFromAllChats { .. }
       | ChatAction::AdminDeleteUser { .. }
       | ChatAction::AdminRemoveGroupLeftover { .. }
-      | ChatAction::OrgRecovery { .. } => Err(TeamCraftError::InvalidInput(
+      | ChatAction::OrgRecovery { .. }
+      | ChatAction::IdentityReset { .. } => Err(TeamCraftError::InvalidInput(
         "workspace administration is on desktop and web".into(),
       )),
       other => Err(TeamCraftError::InvalidInput(format!(
@@ -863,6 +866,19 @@ mod legal_hold_tests {
     );
     let none = serde_json::to_value(SecuritySnapshot::default()).unwrap();
     assert!(none.get("legal_holds").is_none(), "absent without holds");
+  }
+
+  /// `SecuritySnapshot.maybeResetCode` in Wire.kt, `OwnRosterSnapshot.Security` in Wire.swift.
+  #[test]
+  fn the_snapshot_carries_the_reset_code_the_apps_show() {
+    let security = SecuritySnapshot {
+      maybe_reset_code: Some("0123-4567".into()),
+      ..SecuritySnapshot::default()
+    };
+    let json = serde_json::to_value(&security).unwrap();
+    assert_eq!(json["reset_code"], "0123-4567");
+    let none = serde_json::to_value(SecuritySnapshot::default()).unwrap();
+    assert!(none.get("reset_code").is_none());
   }
 
   #[test]

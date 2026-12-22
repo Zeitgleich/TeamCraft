@@ -240,6 +240,7 @@ mod tests {
       role: Role::Member,
       issued_at: 0,
       authenticated_at: 0,
+      is_sign_in_time_guessed: false,
       maybe_session_id: Some("sid".into()),
       authentication_methods: methods.iter().map(|m| (*m).to_owned()).collect(),
       maybe_acr: maybe_acr.map(str::to_owned),

@@ -2,6 +2,7 @@
 //! issue #1276): apps keep it following the identity provider and sign it again by themselves. Above
 //! the app and on every page of the console, only when no owner has had a device for so long that
 //! admin rights lapsed, or when evidence contradicts what is signed and an owner has to look.
+//! It also shows a person whose encryption was reset the code they read to an admin (e2ee.md §6.7).
 //! [`unsigned_reason`] says why an action is refused, where it is refused.
 
 use leptos::prelude::*;
@@ -72,6 +73,13 @@ fn banner_line(i18n: I18n, state: AppState) -> Option<(String, Option<&'static s
   } = current_standing(state)
   {
     return Some((expired_line(i18n, state, &owners), None));
+  }
+  // The person's own way back into their chats: nothing else works for them until it is done.
+  if let Some(code) = state
+    .read(|backend| backend.admin_identity_resets())
+    .maybe_own_code
+  {
+    return Some((i18n.t_with("reset-own-code", &[("code", &code)]), None));
   }
   // The owner's lines first: the server alone can raise the next one by showing a fork, and it must
   // not be able to hide these with it.
