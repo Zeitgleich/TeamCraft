@@ -81,10 +81,26 @@ pub enum UserStatusFilter {
 /// Which kinds of account the admin user list returns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UserKindFilter {
-  /// Members and guests.
+  /// Members and guests with an account; not the one-time guests of meeting links.
   People,
   Bots,
+  /// People and bots: everybody with an account, still without meeting link guests.
+  Accounts,
 }
+
+impl UserKindFilter {
+  fn as_text(self) -> &'static str {
+    match self {
+      UserKindFilter::People => "people",
+      UserKindFilter::Bots => "bots",
+      UserKindFilter::Accounts => "accounts",
+    }
+  }
+}
+
+/// The identity provider name one-time meeting guests are stored under: they joined by a link, have
+/// no sign-in of their own and no account to administer.
+pub const MEETING_GUEST_ISSUER: &str = "teamcraft-meeting-guest";
 
 /// What [`Database::admin_list_users`] lists.
 #[derive(Debug, Clone, Copy)]
@@ -325,7 +341,7 @@ impl Database {
     let maybe_ids: Option<Vec<i64>> = filter
       .maybe_ids
       .map(|ids| ids.iter().copied().map(to_db).collect());
-    let maybe_wants_bots = filter.maybe_kind.map(|kind| kind == UserKindFilter::Bots);
+    let maybe_kind_text = filter.maybe_kind.map(UserKindFilter::as_text);
     let status_text = match filter.status {
       UserStatusFilter::Active => "active",
       UserStatusFilter::Deactivated => "deactivated",
@@ -349,7 +365,12 @@ impl Database {
            AND ($3::bigint IS NULL OR u.id > $3)
            AND ($5::text IS NULL OR u.oidc_role = $5)
            AND ($6::bigint[] IS NULL OR u.id = ANY($6))
-           AND ($7::boolean IS NULL OR (u.kind = 'bot') = $7)
+           AND ($7::text IS NULL OR (
+                 ($7 = 'accounts' OR ($7 = 'bots') = (u.kind = 'bot'))
+                 -- Meeting link guests never had an account of their own: not listed, but a lookup
+                 -- by ID still finds them for names in the audit log (docs/admin.md §3.2).
+                 AND ($7 = 'bots' OR $6::bigint[] IS NOT NULL
+                      OR u.oidc_issuer IS DISTINCT FROM $8)))
          ORDER BY u.id LIMIT $4"#,
       pattern,
       status_text,
@@ -357,7 +378,8 @@ impl Database {
       filter.limit + 1,
       filter.maybe_role,
       maybe_ids.as_deref(),
-      maybe_wants_bots,
+      maybe_kind_text,
+      MEETING_GUEST_ISSUER,
     )
     .fetch_all(self.pool())
     .await?;

@@ -637,6 +637,13 @@ max_deactivations_per_run` (default 50) per run. §3.2.2 has the expiry that end
 | OIDC group → space/channel mapping ([provisioning.md](provisioning.md) §5)                                       | v1   |
 | User groups (`@devteam`)                                                                                         | v1   |
 
+The user list (`GET /admin/users?kind=people`) leaves out the one-time guests of meeting links: they joined
+without an account, so there is nothing to administer, and after the meeting they would only pile up as deactivated
+rows. They are recognised by the provider name their account is stored under (`teamcraft-meeting-guest`); local
+guests, guests of the identity provider, guests invited to a space who haven't signed in yet, deactivated members and
+deleted accounts' tombstones stay listed. The console's search asks for `kind=accounts` (people and bots, still without
+link guests). A lookup by `ids` returns them too, since the audit log and notices name them. Nothing is deleted.
+
 #### 3.2.1 Deactivating, reactivating, removing and deleting users
 
 Deactivation and removal are two steps (issue #631); deletion is the final one (issue #630):

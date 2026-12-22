@@ -158,8 +158,11 @@ pub async fn list_users(
     None => None,
     Some(AdminUserKindFilter::People) => Some(UserKindFilter::People),
     Some(AdminUserKindFilter::Bots) => Some(UserKindFilter::Bots),
+    Some(AdminUserKindFilter::Accounts) => Some(UserKindFilter::Accounts),
     Some(AdminUserKindFilter::Unknown(_)) => {
-      return Err(ApiError::InvalidRequest("kind must be people or bots".into()));
+      return Err(ApiError::InvalidRequest(
+        "kind must be people, bots or accounts".into(),
+      ));
     },
   };
   let mut rows = state

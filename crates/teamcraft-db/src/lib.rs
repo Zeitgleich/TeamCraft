@@ -83,7 +83,7 @@ mod workspace_log;
 pub use admin::{
   AdminConversationFilter, AdminConversationRow, AdminDeviceRow, AdminSpaceRow, AdminUserFilter,
   AdminUserRow, CREATOR_DEACTIVATED_REASON, ChatRemoval, ChatRemovalEffects, Deactivation, DeactivationAudit,
-  PushDeviceCount, StorageTotals, UserKindFilter, UserStatusFilter,
+  MEETING_GUEST_ISSUER, PushDeviceCount, StorageTotals, UserKindFilter, UserStatusFilter,
 };
 pub use admin_join_request::{
   AdminJoinApproval, AdminJoinRequest, AdminJoinRequestClosing, AdminJoinRequestOutcome,

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT u.id, u.username, u.display_name, u.kind, u.oidc_role, u.deactivated_at IS NOT NULL AS \"is_deactivated!\",\n                u.deleted_at IS NOT NULL AS \"is_deleted!\", u.deactivation_reason, u.created_at,\n                (SELECT count(*) FROM devices d WHERE d.user_id = u.id AND d.revoked_at IS NULL) AS \"device_count!\",\n                (SELECT count(*) FROM space_members m WHERE m.user_id = u.id) AS \"space_count!\",\n                (SELECT count(*) FROM memberships m WHERE m.user_id = u.id) AS \"conversation_count!\",\n                -- Only the day for users who hide their last seen or appear offline: admins still\n                -- spot unused devices, but not when someone was active.\n                (SELECT CASE WHEN u.last_seen_visibility = 'everyone' AND u.presence_pref <> 'invisible'\n                             THEN max(d.last_seen_at)\n                             ELSE date_trunc('day', max(d.last_seen_at), 'UTC') END\n                 FROM devices d WHERE d.user_id = u.id) AS last_seen\n         FROM users u\n         WHERE (u.display_name ILIKE $1 OR u.username ILIKE $1)\n           AND ($2 = 'all' OR ($2 = 'active') = (u.deactivated_at IS NULL))\n           AND ($3::bigint IS NULL OR u.id > $3)\n           AND ($5::text IS NULL OR u.oidc_role = $5)\n           AND ($6::bigint[] IS NULL OR u.id = ANY($6))\n           AND ($7::boolean IS NULL OR (u.kind = 'bot') = $7)\n         ORDER BY u.id LIMIT $4",
+  "query": "SELECT u.id, u.username, u.display_name, u.kind, u.oidc_role, u.deactivated_at IS NOT NULL AS \"is_deactivated!\",\n                u.deleted_at IS NOT NULL AS \"is_deleted!\", u.deactivation_reason, u.created_at,\n                (SELECT count(*) FROM devices d WHERE d.user_id = u.id AND d.revoked_at IS NULL) AS \"device_count!\",\n                (SELECT count(*) FROM space_members m WHERE m.user_id = u.id) AS \"space_count!\",\n                (SELECT count(*) FROM memberships m WHERE m.user_id = u.id) AS \"conversation_count!\",\n                -- Only the day for users who hide their last seen or appear offline: admins still\n                -- spot unused devices, but not when someone was active.\n                (SELECT CASE WHEN u.last_seen_visibility = 'everyone' AND u.presence_pref <> 'invisible'\n                             THEN max(d.last_seen_at)\n                             ELSE date_trunc('day', max(d.last_seen_at), 'UTC') END\n                 FROM devices d WHERE d.user_id = u.id) AS last_seen\n         FROM users u\n         WHERE (u.display_name ILIKE $1 OR u.username ILIKE $1)\n           AND ($2 = 'all' OR ($2 = 'active') = (u.deactivated_at IS NULL))\n           AND ($3::bigint IS NULL OR u.id > $3)\n           AND ($5::text IS NULL OR u.oidc_role = $5)\n           AND ($6::bigint[] IS NULL OR u.id = ANY($6))\n           AND ($7::text IS NULL OR (\n                 ($7 = 'accounts' OR ($7 = 'bots') = (u.kind = 'bot'))\n                 -- Meeting link guests never had an account of their own: not listed, but a lookup\n                 -- by ID still finds them for names in the audit log (docs/admin.md §3.2).\n                 AND ($7 = 'bots' OR $6::bigint[] IS NOT NULL\n                      OR u.oidc_issuer IS DISTINCT FROM $8)))\n         ORDER BY u.id LIMIT $4",
   "describe": {
     "columns": [
       {
@@ -125,7 +125,8 @@
         "Int8",
         "Text",
         "Int8Array",
-        "Bool"
+        "Text",
+        "Text"
       ]
     },
     "nullable": [
@@ -144,5 +145,5 @@
       null
     ]
   },
-  "hash": "20f76b7b0d67bee12dbaccc4dfb7cc527d77fd5ebfaa7b309cd04547a88e4c9b"
+  "hash": "52cd229a8cb84b1d75470abbb47926adfd8869661da43359d7a36c916c6f7f96"
 }

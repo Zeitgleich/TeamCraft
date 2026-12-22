@@ -204,10 +204,13 @@ wire_enum! {
 wire_enum! {
   /// Which kinds of account a user search returns.
   pub enum AdminUserKindFilter {
-    /// People: members and guests.
+    /// People: members and guests with an account. Not the one-time guests who joined a meeting by
+    /// link; a lookup by `ids` still returns them.
     People => "people",
     /// Automated accounts (integration bridge, notetaker).
     Bots => "bots",
+    /// People and bots, still without meeting link guests: what the console's search looks through.
+    Accounts => "accounts",
   }
 }
 

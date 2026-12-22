@@ -9,7 +9,7 @@ use crate::services::admin;
 use crate::state::AppState;
 
 /// Lists users with status, devices and last seen.
-#[utoipa::path(get, path = "/api/v1/admin/users", tag = "admin", summary = "Lists users with status, devices and last seen.", params(ListAdminUsersQuery), responses((status = 200, body = ListAdminUsersResponse), (status = 400, body = ErrorBody), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody)), security(("bearer" = [])))]
+#[utoipa::path(get, path = "/api/v1/admin/users", tag = "admin", summary = "Lists users with status, devices and last seen. `kind=people` and `kind=accounts` leave out one-time meeting link guests; `ids` still returns them.", params(ListAdminUsersQuery), responses((status = 200, body = ListAdminUsersResponse), (status = 400, body = ErrorBody), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody)), security(("bearer" = [])))]
 pub async fn admin_list_users_handler(
   State(state): State<AppState>,
   AdminUser(caller): AdminUser,
