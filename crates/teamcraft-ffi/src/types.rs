@@ -489,7 +489,7 @@ pub struct PendingWorkItem {
   pub sends: u32,
   /// Messages whose files are still going up.
   pub uploads: u32,
-  /// Read positions, pins, presence and the like.
+  /// Read positions, pins, presence, changed reminders and the like.
   pub actions: u32,
   pub is_empty: bool,
 }
@@ -500,7 +500,7 @@ impl From<PendingWork> for PendingWorkItem {
     Self {
       sends: count(work.sends),
       uploads: count(work.uploads),
-      actions: count(work.actions),
+      actions: count(work.actions + usize::from(work.has_reminders)),
       is_empty: work.is_empty(),
     }
   }

@@ -67,6 +67,7 @@ pub mod qr;
 pub mod receipts;
 pub mod recent_activity;
 pub mod recovery_kit;
+pub mod reminders;
 pub mod remote;
 pub mod scheduled;
 /// Shared with the core, which verifies signed channel roles with the same rules (issue #380).

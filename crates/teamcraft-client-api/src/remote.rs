@@ -1234,6 +1234,10 @@ pub enum ChatAction {
     #[serde(default)]
     maybe_reply: Option<DraftReply>,
   },
+  /// The user's own reminders (docs/reminders.md).
+  Reminder {
+    command: crate::reminders::ReminderCommand,
+  },
   /// Keeps the message for `due_at` (server time, docs/scheduled-messages.md); it can't have files.
   ScheduleMessage {
     message: OutgoingMessage,
@@ -1821,6 +1825,7 @@ impl ChatAction {
         conversation,
         maybe_reply,
       } => backend.set_draft_reply(conversation, maybe_reply),
+      Self::Reminder { command } => backend.reminder_command(command),
       Self::ScheduleMessage { message, due_at } => backend.schedule_message(message, due_at),
       Self::UpdateScheduled { id, body, due_at } => backend.update_scheduled(id, &body, due_at),
       Self::CancelScheduled { id } => backend.cancel_scheduled(id),
@@ -2117,6 +2122,8 @@ pub enum ChatQuery {
     keys: Vec<ThumbnailKey>,
   },
   SavedItems,
+  /// [`ChatBackend::reminder_overview`].
+  Reminders,
   /// [`ChatBackend::scheduled_overview`].
   ScheduledMessages,
   BackgroundImages,
@@ -2470,6 +2477,9 @@ pub enum ChatAnswer {
   },
   SavedItems {
     items: Vec<SavedItem>,
+  },
+  Reminders {
+    reminders: crate::reminders::ReminderOverview,
   },
   ScheduledMessages {
     overview: ScheduledOverview,
@@ -2831,6 +2841,9 @@ impl ChatQuery {
       },
       Self::SpaceSavedItems { space } => ChatAnswer::SavedItems {
         items: crate::space_scope::saved_items_of_space(backend, space),
+      },
+      Self::Reminders => ChatAnswer::Reminders {
+        reminders: backend.reminder_overview(),
       },
       Self::ScheduledMessages => ChatAnswer::ScheduledMessages {
         overview: backend.scheduled_overview(),

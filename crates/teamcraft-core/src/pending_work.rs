@@ -1,7 +1,8 @@
 //! What still has to reach the server: messages in the outbox, files going up, queued actions
-//! (issue #158) and problem reports. A mobile shell asks before it lets the OS suspend the app:
-//! while anything is pending it keeps a background task (iOS) or schedules network-constrained
-//! work (Android) that runs the sync loop until the queue is empty or the OS's time is up.
+//! (issue #158), problem reports and changed reminders. A mobile shell asks before it lets the OS
+//! suspend the app: while anything is pending it keeps a background task (iOS) or schedules
+//! network-constrained work (Android) that runs the sync loop until the queue is empty or the OS's
+//! time is up.
 //!
 //! Everything counted here lives in the store, so it survives the process being killed; the next
 //! start (or the next background run) sends it, and the client message ID makes a send whose answer
@@ -27,6 +28,9 @@ pub struct PendingWork {
   pub actions: usize,
   /// Problem reports not yet in their conversation's outbox (docs/bug-reports.md).
   pub reports: usize,
+  /// Whether changed reminders wait for the upload of the account data (docs/reminders.md). Other
+  /// account data can wait for the app: no other device rings for it.
+  pub has_reminders: bool,
 }
 
 impl PendingWork {
@@ -47,11 +51,13 @@ impl PendingWork {
           .any(|file| file.maybe_done.is_none() && file.maybe_failure.is_none())
       })
       .count();
+    let sync = records::load_sync_state(store)?;
     Ok(Self {
       sends,
       uploads,
       actions: pending_action_count(store)?,
       reports: crate::client::bug_reports::queued_reports(store)?.len(),
+      has_reminders: sync.is_reminder_waiting && sync.is_key_bag_dirty,
     })
   }
 
