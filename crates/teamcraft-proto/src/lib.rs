@@ -20,6 +20,7 @@ pub mod custom_emoji_set;
 mod error;
 mod gateway;
 mod id;
+pub mod identity_reset_overview;
 mod import;
 mod integration;
 mod legal_hold;

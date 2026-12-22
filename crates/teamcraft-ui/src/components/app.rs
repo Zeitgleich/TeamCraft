@@ -599,7 +599,7 @@ pub fn Shell(backend: Rc<dyn Backend>, settings: Settings) -> impl IntoView {
         Overlay::CalendarColleagues => lazy_area(Place::Overlay, || areas::calendar_colleagues(())),
         // The admin console renders its own dialog, in its part of the app.
         // The downloads list hangs under its button in the top bar.
-        Overlay::None | Overlay::StatusMenu | Overlay::Downloads | Overlay::DeleteUser(_) => ().into_any(),
+        Overlay::None | Overlay::StatusMenu | Overlay::Downloads | Overlay::DeleteUser(_) | Overlay::ResetEncryption(_) => ().into_any(),
       }}
     </div>
   }

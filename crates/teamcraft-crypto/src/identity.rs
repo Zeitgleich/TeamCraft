@@ -185,6 +185,31 @@ impl IdentityPublicKey {
     IdentityFingerprint(digest.into())
   }
 
+  /// The code a person reads out so that somebody else can tell this key from another one: the
+  /// first 128 bits of the fingerprint, in eight groups of four hex digits.
+  pub fn comparison_code(&self) -> String {
+    let fingerprint = self.fingerprint().to_string();
+    fingerprint
+      .as_bytes()
+      .chunks(4)
+      .take(8)
+      .map(String::from_utf8_lossy)
+      .collect::<Vec<_>>()
+      .join("-")
+  }
+
+  /// Whether `code` is this key's [`Self::comparison_code`]; separators and case don't matter.
+  pub fn has_comparison_code(&self, code: &str) -> bool {
+    let digits = |text: &str| -> String {
+      text
+        .chars()
+        .filter(|character| !character.is_whitespace() && *character != '-')
+        .map(|character| character.to_ascii_lowercase())
+        .collect()
+    };
+    digits(&self.comparison_code()) == digits(code)
+  }
+
   fn verifying_key(&self) -> Result<VerifyingKey, IdentityError> {
     VerifyingKey::from_bytes(&self.0).map_err(|_| IdentityError::InvalidPublicKey)
   }
@@ -553,6 +578,27 @@ mod tests {
     verified
       .ensure_signing_key(device.public_keys().signing_key.as_bytes())
       .unwrap();
+  }
+
+  #[test]
+  fn a_comparison_code_is_read_in_any_spelling_and_fits_one_key() {
+    let key = IdentityKeyPair::generate(&mut OsRng).public_key();
+    let code = key.comparison_code();
+    assert_eq!(code.len(), 39, "eight groups of four: {code}");
+    assert!(key.fingerprint().to_string().starts_with(&code.replace('-', "")));
+    for typed in [
+      code.clone(),
+      code.to_uppercase(),
+      code.replace('-', " "),
+      format!(" {} ", code.replace('-', "")),
+    ] {
+      assert!(key.has_comparison_code(&typed), "{typed}");
+    }
+    for wrong in ["", "-", &code[..38], &format!("{code}0")] {
+      assert!(!key.has_comparison_code(wrong), "{wrong}");
+    }
+    let other = IdentityKeyPair::generate(&mut OsRng).public_key();
+    assert!(!other.has_comparison_code(&code));
   }
 
   #[test]

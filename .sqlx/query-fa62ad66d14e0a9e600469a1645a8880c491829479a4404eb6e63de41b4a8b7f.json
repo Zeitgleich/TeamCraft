@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE identity_resets SET status = $2, revision = $3 WHERE reset_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Bytea",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fa62ad66d14e0a9e600469a1645a8880c491829479a4404eb6e63de41b4a8b7f"
+}

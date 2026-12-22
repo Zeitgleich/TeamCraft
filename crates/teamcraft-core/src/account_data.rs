@@ -60,6 +60,11 @@ pub struct AccountData {
   /// entry.
   #[serde(default)]
   pub pins: BTreeMap<String, Stamped<PinnedKey>>,
+  /// Identity keys the user's devices stopped trusting for a newer one of the same person (e2ee.md
+  /// §6.7), keyed by user ID and sorted: never pinned again. Only grows. An older app drops the
+  /// field on upload, and the next newer device puts it back.
+  #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+  pub retired_keys: BTreeMap<String, Vec<Base64Bytes>>,
   /// The user's own call background pictures, keyed by their ID: the key that opens each
   /// encrypted picture lives only here.
   #[serde(default)]
@@ -380,6 +385,11 @@ impl AccountData {
     merge_map(&mut self.saved_searches, &other.saved_searches);
     merge_map(&mut self.marked_unread, &other.marked_unread);
     merge_map(&mut self.pins, &other.pins);
+    for (user, theirs) in &other.retired_keys {
+      for key in theirs {
+        self.note_retired_key(user, key.clone());
+      }
+    }
     merge_map(&mut self.backgrounds, &other.backgrounds);
     merge_map(&mut self.calendar_reminders, &other.calendar_reminders);
     for (calendar, theirs) in &other.calendar_protections {
@@ -696,6 +706,33 @@ impl AccountData {
       },
     );
     true
+  }
+
+  /// The keys of `user` that were replaced by a newer one.
+  pub fn retired_keys_of(&self, user: UserId) -> Vec<[u8; 32]> {
+    self
+      .retired_keys
+      .get(&user.to_string())
+      .into_iter()
+      .flatten()
+      .filter_map(|key| <[u8; 32]>::try_from(key.as_slice()).ok())
+      .collect()
+  }
+
+  /// Notes that `public_key` of `user` was replaced; returns whether that was new.
+  pub fn retire_key(&mut self, user: UserId, public_key: [u8; 32]) -> bool {
+    self.note_retired_key(&user.to_string(), Base64Bytes::new(public_key.to_vec()))
+  }
+
+  fn note_retired_key(&mut self, user: &str, key: Base64Bytes) -> bool {
+    let keys = self.retired_keys.entry(user.to_owned()).or_default();
+    match keys.binary_search_by(|known| known.as_slice().cmp(key.as_slice())) {
+      Ok(_) => false,
+      Err(position) => {
+        keys.insert(position, key);
+        true
+      },
+    }
   }
 
   /// Where the user marked the conversation unread, if they did and haven't read it since.
@@ -1337,6 +1374,20 @@ mod tests {
       )]
       .into()
     }
+  }
+
+  #[test]
+  fn a_retired_key_reaches_every_device_and_never_comes_back() {
+    let user = UserId::from_snowflake(Snowflake::new(9).unwrap());
+    let mut phone = AccountData::default();
+    let mut laptop = AccountData::default();
+    assert!(phone.retire_key(user, [1; 32]));
+    assert!(!phone.retire_key(user, [1; 32]), "known");
+    assert!(laptop.retire_key(user, [2; 32]));
+    laptop.merge(&phone, 0);
+    phone.merge(&laptop, 0);
+    assert_eq!(phone, laptop);
+    assert_eq!(phone.retired_keys_of(user), vec![[1; 32], [2; 32]]);
   }
 
   #[test]

@@ -38,6 +38,7 @@ pub mod group_mappings;
 pub mod guests;
 pub mod holiday_regions;
 pub mod identity;
+pub mod identity_resets;
 pub mod import;
 pub mod inactivity;
 pub mod invites;

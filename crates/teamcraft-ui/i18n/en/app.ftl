@@ -325,3 +325,13 @@ roster-standing-open = Open owners
 roster-standing-waiting = Your admin role isn't in force yet. It will be as soon as an owner's app has been open; there's nothing you need to do.
 channel-roles-alarm-banner = This device and another member's see different roles in { $channel }: the server may be showing people different lists. Look at the channel's members.
 channel-roles-alarm-banner-unnamed = This device and another member's see different roles in a channel: the server may be showing people different lists.
+
+## Resetting a person's encryption (docs/e2ee.md §6.7)
+reset-own-code = Your encryption was reset. To get back into your chats, call an administrator and read out this code: { $code }
+error-reset-not-allowed = You can't reset this person's encryption. Admins and owners can only be reset by an owner, and nobody resets themselves.
+error-reset-nothing = This person has no encryption to reset. They set it up at their next sign-in.
+error-reset-key-not-trusted = This person's key changed and your app doesn't trust the new one yet. Open the direct message with them and compare the key first.
+error-reset-not-open = The reset has moved on or was canceled. Look at the person's page again.
+error-reset-code = The code doesn't match. Have it read out again. If it still doesn't match, don't confirm the key.
+error-reset-running = Your IT department is resetting your account right now. Try again in a few minutes.
+error-reset-sign-in = Your account was reset. Sign out and sign in again to set up the app.

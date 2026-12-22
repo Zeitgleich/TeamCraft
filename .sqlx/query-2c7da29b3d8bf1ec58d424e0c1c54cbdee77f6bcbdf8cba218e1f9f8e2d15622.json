@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE identity_resets SET status = 'enrolled', new_key = $2, new_attestation = $3, revision = $4\n       WHERE user_id = $1 AND status = 'waiting'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Bytea",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2c7da29b3d8bf1ec58d424e0c1c54cbdee77f6bcbdf8cba218e1f9f8e2d15622"
+}

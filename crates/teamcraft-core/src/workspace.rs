@@ -658,8 +658,14 @@ impl WorkspaceState {
       .maybe_role_signing
       .clone()
       .or_else(|| self.policy.maybe_role_signing.take());
+    // The same for encryption resets: an older app's entry must not lower how many admins confirm.
+    let maybe_encryption_reset = document
+      .policy
+      .maybe_encryption_reset
+      .or(self.policy.maybe_encryption_reset);
     self.policy = document.policy;
     self.policy.maybe_role_signing = maybe_role_signing;
+    self.policy.maybe_encryption_reset = maybe_encryption_reset;
     self.settle_provider_move(self.roster.provider_moves);
     Ok(())
   }

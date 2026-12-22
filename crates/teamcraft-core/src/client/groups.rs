@@ -1757,6 +1757,11 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       return Ok(MlsProgress::NeedsBacklog);
     }
 
+    if message.kind == MlsMessageKind::Commit {
+      // A reset may explain who this commit removes or lets back in.
+      Box::pin(self.sync_identity_resets()).await?;
+    }
+    let with_old_devices = self.people_with_old_devices(conversation)?;
     let mut users: Vec<UserId> = match self.backlog_members(conversation).await {
       Ok(members) => members,
       // The server dropped this user's membership already: the removal commit goes first and the
@@ -1830,6 +1835,9 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
           })?;
         }
         self.note_known_strict_roles(conversation, maybe_hinted)?;
+        self
+          .note_old_devices_gone(conversation, &with_old_devices)
+          .await?;
         return Ok(MlsProgress::Done);
       }
       // Another commit won the epoch.
@@ -2001,6 +2009,9 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         }
         if !update.removed.is_empty() {
           self.note_group_leftovers(conversation)?;
+          self
+            .note_old_devices_gone(conversation, &with_old_devices)
+            .await?;
         }
       },
       Err(error) if is_strict_commit => {
@@ -2162,6 +2173,10 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         users.push(convert::user_from_crypto(signed.signer_user())?);
       }
       let directory = self.trusted_directory(users).await?;
+      let with_old_devices = match action {
+        MembershipAction::RemoveUser { .. } => self.people_with_old_devices(conversation)?,
+        _ => Vec::new(),
+      };
 
       let (key_packages, recipients) = match action {
         MembershipAction::AddUser { user_id, .. } => {
@@ -2234,6 +2249,9 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         if let Some(share) = self.after_own_commit(conversation, &own.update, own.at_ms)? {
           self.share_history_or_queue(conversation, share).await?;
         }
+        self
+          .note_old_devices_gone(conversation, &with_old_devices)
+          .await?;
         // After the keys went out, so the admin reads it too. For older versions only: this one
         // shows the line it derived from the commit (issue #811).
         if let Some(user) = maybe_self_joiner {

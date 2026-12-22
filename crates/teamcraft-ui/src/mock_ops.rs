@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use teamcraft_proto::identity_reset_overview::{IdentityResetOverview, IdentityResetStep, OpenIdentityReset};
 use teamcraft_proto::org_recovery_overview::{
   OpenRecoveryRequest, OrgRecoveryOverview, OrgRecoverySetupState, OrgRecoveryStep, RecoveryStanding,
   RenewalReason,
@@ -20,6 +21,7 @@ use teamcraft_proto::{
   SessionPolicy, SetAnnouncementRequest, SettingsTestResponse, SfuStatus, StorageStatus, TestPushOutcome,
   UnixMillis, UpdateBrandRequest, UpdateMailSettingsRequest, WorkspacePolicy,
 };
+use teamcraft_proto::{IdentityResetId, IdentityResetStatus};
 
 use super::{MockBackend, dm_first, id_from_raw};
 use crate::admin::{
@@ -58,6 +60,7 @@ pub(super) struct OpsState {
   audit: Vec<AuditEntry>,
   next_audit_id: u64,
   recovery: OrgRecoveryOverview,
+  resets: IdentityResetOverview,
   acknowledged_key_changes: Vec<ConversationId>,
   verified_contacts: Vec<UserId>,
   /// How the last test push to each of the demo user's devices went.
@@ -88,6 +91,7 @@ impl OpsState {
       audit: demo_audit(now),
       next_audit_id: 1000,
       recovery: demo_recovery(now),
+      resets: demo_resets(now),
       acknowledged_key_changes: Vec::new(),
       // Sam was compared in person already.
       verified_contacts: vec![id_from_raw(2)],
@@ -939,6 +943,28 @@ impl AdminBackend for MockBackend {
     }
   }
 
+  fn admin_identity_resets(&self) -> IdentityResetOverview {
+    self.ops.borrow().resets.clone()
+  }
+
+  fn admin_identity_reset_step(&self, step: IdentityResetStep) {
+    let mut ops = self.ops.borrow_mut();
+    match step {
+      IdentityResetStep::Refresh => {},
+      IdentityResetStep::Reset { user_id } => {
+        ops.resets.open.retain(|open| open.user_id != user_id);
+        let started_at = self.now;
+        ops
+          .resets
+          .open
+          .push(demo_reset(user_id, IdentityResetStatus::Waiting, started_at));
+      },
+      IdentityResetStep::Withdraw { user_id } | IdentityResetStep::Confirm { user_id, .. } => {
+        ops.resets.open.retain(|open| open.user_id != user_id);
+      },
+    }
+  }
+
   fn admin_join_channel(&self, channel: ConversationId) -> SelfJoinOutcome {
     let mut ops = self.ops.borrow_mut();
     let outcome = match ops.policy.admin_self_join {
@@ -1477,6 +1503,29 @@ fn demo_recovery(now: TimestampMs) -> OrgRecoveryOverview {
       standing: RecoveryStanding::CanApprove,
     }],
     people: Vec::new(),
+  }
+}
+
+/// One person back with a new key: the form for their code.
+fn demo_resets(now: TimestampMs) -> IdentityResetOverview {
+  IdentityResetOverview {
+    open: vec![demo_reset(
+      id_from_raw(4),
+      IdentityResetStatus::Enrolled,
+      now - HOUR,
+    )],
+    maybe_own_code: None,
+  }
+}
+
+fn demo_reset(user_id: UserId, status: IdentityResetStatus, started_at: TimestampMs) -> OpenIdentityReset {
+  OpenIdentityReset {
+    reset_id: IdentityResetId::from_bytes([7; 16]),
+    user_id,
+    status,
+    started_at: teamcraft_proto::UnixMillis(started_at),
+    confirmed_by: Vec::new(),
+    confirmations_required: 1,
   }
 }
 

@@ -30,6 +30,7 @@ pub mod admin_owners;
 pub mod admin_people;
 pub mod admin_permissions;
 pub mod admin_policy;
+pub mod admin_reset;
 pub mod admin_retention;
 pub mod admin_save;
 pub mod admin_scim;

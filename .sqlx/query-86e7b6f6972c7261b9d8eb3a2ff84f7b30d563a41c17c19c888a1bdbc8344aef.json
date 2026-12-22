@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE identity_resets SET new_attestation = $3, revision = $4\n       WHERE reset_id = (SELECT reset_id FROM identity_resets\n                         WHERE user_id = $1 AND new_key = $2 ORDER BY started_at DESC LIMIT 1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Bytea",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "86e7b6f6972c7261b9d8eb3a2ff84f7b30d563a41c17c19c888a1bdbc8344aef"
+}

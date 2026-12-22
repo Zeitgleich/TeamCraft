@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE identity_resets SET status = 'withdrawn', revision = $2 WHERE user_id = $1 AND status = 'removing'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "89cc9d0399c8f388d73d4770c64bd14a0c33188a6d8b8ef4493f9b3f94fe18f6"
+}

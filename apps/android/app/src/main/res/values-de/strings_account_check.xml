@@ -3,4 +3,8 @@
   <!-- The owners noted another identity provider account for this user (issue #1378, #1880). -->
   <string name="account_mismatch_title">Deine Kollegen können deinen Sicherheitscode nicht bestätigen</string>
   <string name="account_mismatch_hint">Die Eigentümer haben für dich ein anderes Konto beim Identity Provider vermerkt als das, mit dem du dich anmeldest. Bitte einen Eigentümer, das in der TeamCraft-Konsole auf einem Computer unter Sicherheit zu korrigieren.</string>
+  <!-- After an admin reset the encryption (docs/e2ee.md §6.7). -->
+  <string name="reset_code_notice">Deine Verschlüsselung wurde zurückgesetzt. Um zurück in deine Chats zu kommen, ruf einen Administrator an und lies diesen Code vor:</string>
+  <string name="error_reset_running">Deine IT-Abteilung setzt dein Konto gerade zurück. Versuch es in ein paar Minuten noch einmal.</string>
+  <string name="error_reset_sign_in">Dein Konto wurde zurückgesetzt. Melde dich ab und wieder an, um die App einzurichten.</string>
 </resources>

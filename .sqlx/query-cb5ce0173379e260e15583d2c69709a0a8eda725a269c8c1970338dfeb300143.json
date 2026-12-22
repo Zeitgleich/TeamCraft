@@ -1,0 +1,138 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.reset_id, r.user_id, r.status, r.revision, r.old_key, r.notice_payload,\n                r.notice_signature, r.started_at, r.new_key, r.new_attestation\n         FROM identity_resets r\n         WHERE r.revision > $1\n           AND ($2::bigint IS NULL OR r.user_id = $2 OR EXISTS (\n             SELECT 1 FROM memberships x JOIN memberships y ON x.conversation_id = y.conversation_id\n             WHERE x.user_id = $2 AND y.user_id = r.user_id))\n         ORDER BY r.revision LIMIT $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "reset_id",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "identity_resets",
+            "name": "reset_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "user_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "identity_resets",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "status",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "identity_resets",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "revision",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "identity_resets",
+            "name": "revision"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "old_key",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "identity_resets",
+            "name": "old_key"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "notice_payload",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "identity_resets",
+            "name": "notice_payload"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "notice_signature",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "identity_resets",
+            "name": "notice_signature"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "started_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "identity_resets",
+            "name": "started_at"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "new_key",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "identity_resets",
+            "name": "new_key"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "new_attestation",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "identity_resets",
+            "name": "new_attestation"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "cb5ce0173379e260e15583d2c69709a0a8eda725a269c8c1970338dfeb300143"
+}

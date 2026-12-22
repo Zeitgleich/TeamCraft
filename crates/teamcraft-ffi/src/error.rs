@@ -106,6 +106,14 @@ pub enum TeamCraftError {
   /// can't be deleted until an owner releases the hold: the app says so (`legal_hold`).
   #[error("legal hold: {0}")]
   LegalHold(String),
+  /// An admin is resetting this person's encryption (docs/e2ee.md §6.7): nothing is set up until the
+  /// old devices are gone. Try again in a few minutes (`encryption_reset_running`).
+  #[error("encryption reset running: {0}")]
+  EncryptionResetRunning(String),
+  /// The person's encryption was reset after this sign-in: sign out and in again before setting up
+  /// (`encryption_reset_sign_in`).
+  #[error("encryption was reset, sign in again: {0}")]
+  EncryptionResetSignIn(String),
   /// Nobody but the reporter would receive a problem report (docs/bug-reports.md): an owner has
   /// to choose recipients.
   #[error("nobody is set up to receive problem reports")]
@@ -132,6 +140,12 @@ impl From<CoreError> for TeamCraftError {
       },
       CoreError::Api(api) if api.error_code() == Some(&ErrorCode::LegalHold) => {
         Self::LegalHold(api.to_string())
+      },
+      CoreError::Api(api) if api.error_code() == Some(&ErrorCode::EncryptionResetRunning) => {
+        Self::EncryptionResetRunning(api.to_string())
+      },
+      CoreError::Api(api) if api.error_code() == Some(&ErrorCode::EncryptionResetSignIn) => {
+        Self::EncryptionResetSignIn(api.to_string())
       },
       CoreError::Api(api) if api.is_transient() => Self::Network(api.to_string()),
       CoreError::NotEnrolled => Self::NotEnrolled,
@@ -268,6 +282,25 @@ mod tests {
       assert!(matches!(
         TeamCraftError::from(refused),
         TeamCraftError::TooLarge(_)
+      ));
+    }
+
+    #[test]
+    fn setting_up_during_and_after_an_encryption_reset_has_its_own_errors() {
+      let refused = |code| {
+        TeamCraftError::from(CoreError::Api(ApiError::Status {
+          status: 409,
+          maybe_body: Some(ErrorBody::new(code, "reset")),
+          maybe_retry_after: None,
+        }))
+      };
+      assert!(matches!(
+        refused(ErrorCode::EncryptionResetRunning),
+        TeamCraftError::EncryptionResetRunning(_)
+      ));
+      assert!(matches!(
+        refused(ErrorCode::EncryptionResetSignIn),
+        TeamCraftError::EncryptionResetSignIn(_)
       ));
     }
 

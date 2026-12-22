@@ -155,7 +155,11 @@ mod live_heads {
       .unwrap()
       .unwrap();
 
-    assert_eq!(sync_cost(&server, &mut carol).await, unchanged);
+    assert_eq!(
+      sync_cost(&server, &mut carol).await,
+      unchanged + 1,
+      "one read of the encryption resets after a start (e2ee.md §6.7), and nothing per conversation"
+    );
   }
 
   /// A message that didn't come as an event (the connection was down) is still read: the head

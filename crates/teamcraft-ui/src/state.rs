@@ -330,6 +330,8 @@ pub enum Overlay {
   CallsUnavailable,
   /// The admin console's "Delete account" confirmation for this user; the console renders it.
   DeleteUser(UserId),
+  /// The admin console's "Reset encryption" confirmation for this user; the console renders it.
+  ResetEncryption(UserId),
   /// "Report a problem" (docs/bug-reports.md).
   ReportProblem,
   /// The accounts on this computer: switch, add, remove (desktop, #214).

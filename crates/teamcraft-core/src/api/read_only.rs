@@ -188,6 +188,46 @@ impl<A: ServerApi> ServerApi for ReadOnlyApi<A> {
     self.refused("extend_guest")
   }
 
+  fn list_identity_resets(
+    &self,
+    after: u64,
+  ) -> impl Future<Output = Result<ListIdentityResetsResponse, ApiError>> {
+    self.inner.list_identity_resets(after)
+  }
+
+  fn start_identity_reset(
+    &self,
+    _user: UserId,
+    _request: &StartIdentityResetRequest,
+  ) -> impl Future<Output = Result<(), ApiError>> {
+    self.refused("start_identity_reset")
+  }
+
+  fn finish_identity_reset(
+    &self,
+    _user: UserId,
+    _reset: IdentityResetId,
+  ) -> impl Future<Output = Result<(), ApiError>> {
+    self.refused("finish_identity_reset")
+  }
+
+  fn withdraw_identity_reset(
+    &self,
+    _user: UserId,
+    _reset: IdentityResetId,
+  ) -> impl Future<Output = Result<(), ApiError>> {
+    self.refused("withdraw_identity_reset")
+  }
+
+  fn confirm_identity_reset(
+    &self,
+    _user: UserId,
+    _reset: IdentityResetId,
+    _request: &ConfirmIdentityResetRequest,
+  ) -> impl Future<Output = Result<(), ApiError>> {
+    self.refused("confirm_identity_reset")
+  }
+
   fn my_org_recovery_shares(&self) -> impl Future<Output = Result<OrgRecoverySharesResponse, ApiError>> {
     self.inner.my_org_recovery_shares()
   }

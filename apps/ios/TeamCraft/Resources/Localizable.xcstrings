@@ -1361,6 +1361,54 @@
         }
       }
     },
+    "error_reset_running": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your IT department is resetting your account right now. Try again in a few minutes."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deine IT-Abteilung setzt dein Konto gerade zurück. Versuch es in ein paar Minuten noch einmal."
+          }
+        }
+      }
+    },
+    "error_reset_sign_in": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your account was reset. Sign out and sign in again to set up the app."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dein Konto wurde zurückgesetzt. Melde dich ab und wieder an, um die App einzurichten."
+          }
+        }
+      }
+    },
+    "reset_code_notice": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your encryption was reset. To get back into your chats, call an administrator and read out this code:"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deine Verschlüsselung wurde zurückgesetzt. Um zurück in deine Chats zu kommen, ruf einen Administrator an und lies diesen Code vor:"
+          }
+        }
+      }
+    },
     "account_mismatch_title": {
       "localizations": {
         "en": {

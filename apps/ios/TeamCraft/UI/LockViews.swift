@@ -232,6 +232,33 @@ struct OfflineBanner: View {
   }
 }
 
+/// After an admin reset this user's encryption (docs/e2ee.md §6.7): the code of the new key, which
+/// they read to an admin to get back into their chats. The core stops giving it once the key is
+/// confirmed. Desktop and web show the same line.
+struct ResetCodeBanner: View {
+  @Environment(AppModel.self) private var model
+  @State private var maybeCode: String?
+
+  var body: some View {
+    Group {
+      if let code = maybeCode {
+        VStack(alignment: .leading, spacing: 4) {
+          Text("reset_code_notice")
+            .font(.app(.footnote))
+          Text(verbatim: code)
+            .font(.system(.body, design: .monospaced))
+            .textSelection(.enabled)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal).padding(.vertical, 8)
+        .background(Color(.secondarySystemBackground))
+        .accessibilityElement(children: .combine)
+      }
+    }
+    .task(id: model.changeCount) { maybeCode = await model.ownResetCode() }
+  }
+}
+
 /// A thin moving line under the banner while the app gets what happened while it was away: the
 /// connection is being set up, or `isCatchingUp` (this conversation, or one in the list, still has
 /// messages to come; issue #1457). Without it a chat looked complete for a moment and then

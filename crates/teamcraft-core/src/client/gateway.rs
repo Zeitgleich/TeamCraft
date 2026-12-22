@@ -456,6 +456,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     self.trace_lap("calls");
     // Events about recoveries in between may have been lost.
     self.is_org_recovery_stale = true;
+    self.identity_resets.is_stale = true;
     self.maybe_org_recovery_failed_ms = None;
     read_state::update_marks(&self.store, |marks| {
       marks.connections += 1;
@@ -1092,6 +1093,11 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       GatewayEvent::OrgRecoveryUpdate { .. } => {
         self.is_org_recovery_stale = true;
         Ok(())
+      },
+      // Before the commits that remove the person's old devices, which follow it.
+      GatewayEvent::IdentityResetUpdate => {
+        self.identity_resets.is_stale = true;
+        Box::pin(self.sync_identity_resets()).await.map(|_| ())
       },
       GatewayEvent::SystemEvent { .. } | GatewayEvent::LobbyDecision { .. } => Ok(()),
       // A new name, username or avatar, or the account was deactivated: the cached summary goes.

@@ -28,6 +28,13 @@ pub(crate) const MEMBERSHIP_CHANGE_VERSION: u8 = 2;
 pub trait IdentityDirectory {
   fn pinned_identity(&self, user_id: UserId) -> Option<IdentityPublicKey>;
 
+  /// Keys an admin's reset replaced (e2ee.md §6.7). They speak for the user only in a group that
+  /// still holds one of the devices they certified, until those are removed from it.
+  fn retired_identities(&self, user_id: UserId) -> Vec<IdentityPublicKey> {
+    let _ = user_id;
+    Vec::new()
+  }
+
   /// Whether the user's newest signed device list names this device ([`crate::device_list`]).
   /// Checked before a device is added to a group. Users who never published a list have no
   /// answer to give; the implementation decides (e.g. by policy) whether to accept them.

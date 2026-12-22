@@ -180,6 +180,7 @@ pub async fn authenticate(state: &AppState, identity: TokenIdentity) -> Result<A
   Ok(AuthenticatedUser {
     user,
     role: identity.role,
+    authenticated_at: identity.authenticated_at,
     maybe_oidc_session: identity.maybe_session_id,
     has_verified_token_binding: identity.token_binding.is_verified(),
   })

@@ -473,6 +473,7 @@ fun ChatListScreen(
     onCreate = { maybeCreating = CreateStep.Menu },
     banners = {
       OfflineBanner(onSignInAgain = { viewModel.signOut() })
+      ResetCodeBanner(viewModel)
       val firstSync = maybeFirstSync
       // A first sync has its own bar.
       if (firstSync != null) {

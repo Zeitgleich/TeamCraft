@@ -246,9 +246,6 @@ pub struct UploadIdentityKeyRequest {
   /// Clients verify it against the identity provider; the server only stores it.
   #[serde(rename = "attestation", default, skip_serializing_if = "Option::is_none")]
   pub maybe_attestation: Option<String>,
-  /// Replaces an existing key. Only a full reset does this; other clients see the change.
-  #[serde(default)]
-  pub replace: bool,
   /// The first key bag of the new identity, stored in the same transaction, so the server never
   /// holds an identity whose keys can't be recovered (e2ee.md §3.2). Required: an upload without
   /// it fails with `invalid_request`.

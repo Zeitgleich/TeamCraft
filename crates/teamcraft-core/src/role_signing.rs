@@ -99,6 +99,9 @@ pub enum AutomaticBasis {
   /// The server reported the role or the account gone, for long enough, and nothing newer said
   /// otherwise. Only ever takes an admin off.
   ServerReport,
+  /// An admin is resetting the person's encryption (e2ee.md §6.7): their old key loses the role until
+  /// they are back with a new one.
+  EncryptionReset,
   #[serde(other)]
   Unknown,
 }

@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT reset_id, payload, signature FROM identity_reset_confirmations\n         WHERE reset_id = ANY($1) ORDER BY confirmed_at, admin_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "reset_id",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "identity_reset_confirmations",
+            "name": "reset_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "payload",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "identity_reset_confirmations",
+            "name": "payload"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "signature",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "identity_reset_confirmations",
+            "name": "signature"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "ByteaArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "f89172fb298f9886b788beeec0ab8b87b880beaf159a947fd8b6e5558fbb66a2"
+}

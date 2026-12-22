@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM scheduled_messages WHERE user_id = $1\n           AND NOT EXISTS (SELECT 1 FROM legal_hold_people WHERE user_id = $1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6fc334fca9182c36c0c22baff8ff52557b37e7e3063af6ebbfeb13edd9ec76c2"
+}

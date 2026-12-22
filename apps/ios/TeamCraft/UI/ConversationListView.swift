@@ -107,6 +107,7 @@ struct ConversationListView: View {
           VStack(spacing: 0) {
             header
             OfflineBanner()
+            ResetCodeBanner()
             // Any conversation with messages still to come (issue #1457).
             SyncingLine(isCatchingUp: conversations.contains(where: \.isCatchingUp))
             if let progress = maybeFirstSync { FirstSyncBar(progress: progress) }

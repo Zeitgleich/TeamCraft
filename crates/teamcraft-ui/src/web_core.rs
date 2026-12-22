@@ -3816,6 +3816,7 @@ impl Core {
       maybe_screen_share_policy: teamcraft_core::workspace::screen_share_policy(client.store()),
       maybe_voice_message_policy: teamcraft_core::workspace::voice_message_policy(client.store()),
       maybe_call_recording_policy: teamcraft_core::workspace::call_recording_policy(client.store()),
+      maybe_reset_code: None,
       legal_holds: teamcraft_core::workspace::legal_holds(client.store()),
       maybe_notetaker: teamcraft_core::notetaker::notetaker_policy(client.store()),
       bug_report_recipients: teamcraft_core::client::bug_reports::recipients(
@@ -3922,7 +3923,8 @@ impl Core {
       | ChatAction::AdminRemoveFromAllChats { .. }
       | ChatAction::AdminDeleteUser { .. }
       | ChatAction::AdminRemoveGroupLeftover { .. }
-      | ChatAction::OrgRecovery { .. } => {},
+      | ChatAction::OrgRecovery { .. }
+      | ChatAction::IdentityReset { .. } => {},
       // Message actions, files and workspace management go to the backend, which queues what
       // needs the engine as commands.
       other => {
@@ -5039,7 +5041,8 @@ impl EnginePart {
       | ChatAction::AdminRemoveFromAllChats { .. }
       | ChatAction::AdminDeleteUser { .. }
       | ChatAction::AdminRemoveGroupLeftover { .. }
-      | ChatAction::OrgRecovery { .. } => Some(Self::Admin),
+      | ChatAction::OrgRecovery { .. }
+      | ChatAction::IdentityReset { .. } => Some(Self::Admin),
       _ => None,
     }
   }
@@ -5212,6 +5215,7 @@ pub(crate) async fn admin_action(client: &mut WebClient, action: ChatAction) -> 
       client.admin_remove_group_leftover(conversation, user).await
     },
     ChatAction::OrgRecovery { step } => client.org_recovery_step(step).await,
+    ChatAction::IdentityReset { step } => client.identity_reset_step(step).await,
     _ => Err(not_this_part()),
   }
 }

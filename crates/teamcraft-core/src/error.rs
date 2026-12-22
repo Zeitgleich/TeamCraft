@@ -11,7 +11,7 @@ use teamcraft_proto::{ConversationId, DeviceId, UserId};
 
 #[cfg(feature = "ui")]
 use teamcraft_client_api::failure::{
-  ActionFailure, CallFailure, FailureKind, LinkFailure, OrgRecoveryFailure,
+  ActionFailure, CallFailure, FailureKind, IdentityResetFailure, LinkFailure, OrgRecoveryFailure,
 };
 
 use crate::api::ApiError;
@@ -279,6 +279,9 @@ pub enum CoreError {
   /// one-time request key went with it (e2ee.md §6.3.1). Ask again.
   #[error("org_recovery_lost: this device no longer holds the recovery request; ask again")]
   OrgRecoveryLost,
+  /// A step of an encryption reset that this device refuses (e2ee.md §6.7).
+  #[error("identity_reset: {0}")]
+  IdentityReset(#[from] IdentityResetRefusal),
   /// An admin's side of an organization recovery that this device refuses (e2ee.md §6.3.1).
   #[error("org_recovery: {0}")]
   OrgRecovery(#[from] OrgRecoveryRefusal),
@@ -321,6 +324,26 @@ pub enum JoinRequestRefusal {
   /// (e2ee.md §4.6.3, D3).
   #[error("signed entries show the server gives members different role logs of this channel")]
   RolesDisputed,
+}
+
+/// Why this device refuses a step of an encryption reset (e2ee.md §6.7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum IdentityResetRefusal {
+  /// Only an admin of a fresh signed roster resets, and only an owner somebody on the roster.
+  #[error("this user may not reset that person's encryption")]
+  NotAllowed,
+  /// The person never set the app up, or was reset and didn't sign in since.
+  #[error("the person has no encryption to reset")]
+  NothingToReset,
+  /// The server names another key than the one this device trusts: compare it first.
+  #[error("the person's key changed and this device doesn't trust the new one")]
+  KeyNotTrusted,
+  /// The reset is no longer at the point the step needs.
+  #[error("the reset is no longer open for that")]
+  NotOpen,
+  /// The code the person read out isn't the new key's.
+  #[error("the code doesn't match the person's new key")]
+  CodeMismatch,
 }
 
 /// Why this device refuses to take part in, or to set up, an organization recovery (e2ee.md §6.3.1).
@@ -442,6 +465,13 @@ impl CoreError {
         FailureKind::Server(teamcraft_proto::ErrorCode::RecoveryPassphraseNotAllowed)
       },
       Self::RoleChangeNotConfirmed => FailureKind::RoleChangeNotConfirmed,
+      Self::IdentityReset(refusal) => FailureKind::IdentityReset(match refusal {
+        IdentityResetRefusal::NotAllowed => IdentityResetFailure::NotAllowed,
+        IdentityResetRefusal::NothingToReset => IdentityResetFailure::NothingToReset,
+        IdentityResetRefusal::KeyNotTrusted => IdentityResetFailure::KeyNotTrusted,
+        IdentityResetRefusal::NotOpen => IdentityResetFailure::NotOpen,
+        IdentityResetRefusal::CodeMismatch => IdentityResetFailure::CodeMismatch,
+      }),
       Self::OrgRecovery(refusal) => match refusal {
         OrgRecoveryRefusal::CodeMismatch => FailureKind::OrgRecovery(OrgRecoveryFailure::CodeMismatch),
         OrgRecoveryRefusal::RequestClosed => FailureKind::OrgRecovery(OrgRecoveryFailure::RequestClosed),

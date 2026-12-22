@@ -12,6 +12,8 @@ enum AppFailure: Error, Equatable {
   case tooLarge
   /// A deletion refused because the conversation is under legal hold.
   case legalHold
+  /// Setting up refused while, or after, an admin reset the encryption (docs/e2ee.md §6.7).
+  case encryptionResetRunning, encryptionResetSignIn
   /// Refusals of a queued action (`CommandFailure`, #2242), worded by the server's error code.
   case lastChannelAdmin, importInProgress, spaceHasHiddenChannels, forbidden, rateLimited, conflict, notFound, serverTrouble
   case backupOutOfMemory, backupTooNew, backupDamaged
@@ -41,6 +43,8 @@ enum AppFailure: Error, Equatable {
     case .callEncryptionPending: self = .callEncryptionPending
     case .tooLarge: self = .tooLarge
     case .legalHold: self = .legalHold
+    case .encryptionResetRunning: self = .encryptionResetRunning
+    case .encryptionResetSignIn: self = .encryptionResetSignIn
     case .linkCodeInvalid: self = .linkCodeInvalid
     case .linkCodeForNewDevice: self = .linkCodeForNewDevice
     case .linkCodeForSignedInDevice: self = .linkCodeForSignedInDevice
@@ -94,6 +98,8 @@ enum AppFailure: Error, Equatable {
     case .callEncryptionPending: return "call_encryption_pending"
     case .tooLarge: return "error_too_large"
     case .legalHold: return "error_legal_hold"
+    case .encryptionResetRunning: return "error_reset_running"
+    case .encryptionResetSignIn: return "error_reset_sign_in"
     case .lastChannelAdmin: return "error_last_channel_admin"
     case .importInProgress: return "error_import_in_progress"
     case .spaceHasHiddenChannels: return "error_space_has_hidden_channels"
@@ -1896,6 +1902,12 @@ final class AppModel {
   func isOwnAccountMismatched() async -> Bool {
     guard let json = try? await core().snapshot() else { return false }
     return Wire.decode(OwnRosterSnapshot.self, from: json)?.isOwnAccountMismatched == true
+  }
+
+  /// The code this user reads to an admin after their encryption was reset; `nil` in normal use.
+  func ownResetCode() async -> String? {
+    guard let json = try? await core().snapshot() else { return nil }
+    return Wire.decode(OwnRosterSnapshot.self, from: json)?.security?.resetCode
   }
 
   /// Display names by user ID, for reply quotes; former accounts too, deleted ones by the app's own

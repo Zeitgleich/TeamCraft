@@ -141,16 +141,46 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   /// Accepts a changed identity key the server reported for `user` (after the user compared it):
   /// this device and, through the account data, the user's other devices use it from now on.
   pub fn accept_identity_change(&mut self, user: UserId) -> Result<(), CoreError> {
-    let mut pinned = records::pinned_identities(&self.store)?;
-    let Some(entry) = pinned.get_mut(&user) else {
+    let maybe_new_key = records::pinned_identities(&self.store)?
+      .remove(&user)
+      .and_then(|entry| entry.maybe_changed_to);
+    let Some(new_key) = maybe_new_key else {
       return Ok(());
     };
-    let Some(new_key) = entry.maybe_changed_to.take() else {
-      return Ok(());
+    self.replace_pin(user, new_key, false)
+  }
+
+  /// Trusts `new_key` for `user` from now on instead of the pinned one, which is never pinned again.
+  /// The old key's device list goes with it: it says nothing about the new key's devices.
+  pub(crate) fn replace_pin(
+    &mut self,
+    user: UserId,
+    new_key: [u8; 32],
+    is_attested: bool,
+  ) -> Result<(), CoreError> {
+    let maybe_old = records::pinned_identities(&self.store)?.remove(&user);
+    let entry = records::PinnedIdentity {
+      public_key: new_key,
+      maybe_changed_to: None,
+      is_attested,
+      maybe_attestation_checked_at_ms: None,
     };
-    entry.public_key = new_key;
-    records::pin_identity(&self.store, user, entry)?;
-    self.update_account_data(|data, now| data.pin(user, new_key, now))
+    crate::store::write_group(&self.store, || {
+      records::pin_identity(&self.store, user, &entry)?;
+      self
+        .store
+        .delete(Table::DeviceLists, &user.to_string())
+        .map_err(CoreError::from)
+    })?;
+    self.update_account_data(|data, now| {
+      let mut is_changed = data.pin(user, new_key, now);
+      if let Some(old) = maybe_old
+        && old.public_key != new_key
+      {
+        is_changed |= data.retire_key(user, old.public_key);
+      }
+      is_changed
+    })
   }
 
   /// Brings this device's pins and the account data's into line: decisions from the user's other
@@ -164,7 +194,10 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       {
         entry.public_key = key;
         entry.maybe_changed_to = None;
+        entry.is_attested = false;
         records::pin_identity(&self.store, *user, entry)?;
+        // Signed by the key before: the new key's is read when it is next needed.
+        self.store.delete(Table::DeviceLists, &user.to_string())?;
       }
     }
     let workspace_root = self.workspace()?.maybe_root;

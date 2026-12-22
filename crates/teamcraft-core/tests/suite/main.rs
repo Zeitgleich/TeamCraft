@@ -46,6 +46,7 @@ mod dm_setup;
 mod dpop;
 mod draft_files;
 mod email_reminders;
+mod encryption_reset;
 mod enrollment;
 mod files;
 mod files_search_budget;

@@ -3784,6 +3784,10 @@ impl<S: LocalStore> ChatBackend for CoreChatBackend<S> {
     self.read(crate::client::org_recovery_overview(&self.store))
   }
 
+  fn identity_reset_overview(&self) -> teamcraft_proto::identity_reset_overview::IdentityResetOverview {
+    self.read(crate::client::identity_reset_overview(&self.store))
+  }
+
   fn custom_emoji(&self) -> teamcraft_client_api::custom_emoji::CustomEmojiSet {
     self.read(crate::custom_emoji::stored_set(&self.store))
   }

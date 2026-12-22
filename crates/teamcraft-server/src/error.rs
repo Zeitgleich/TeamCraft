@@ -111,6 +111,15 @@ pub enum ApiError {
   /// Another device is removing this leaver from the encryption groups.
   #[error("another device is removing this leaver")]
   LeaverClaimed,
+  /// An admin is resetting the person's encryption: they can set up anew once that is finished.
+  #[error("an admin is resetting this account's encryption")]
+  EncryptionResetRunning,
+  /// The reset is at another point than the request expects, or another key is in use.
+  #[error("the reset or the person's key changed meanwhile")]
+  EncryptionResetChanged,
+  /// Enrolling after a reset takes a sign-in newer than the reset.
+  #[error("sign in again: this account's encryption was reset after this sign-in")]
+  EncryptionResetSignIn,
   /// Deleting the account would leave the workspace without an active admin.
   #[error("the workspace must keep at least one active admin")]
   LastAdmin,
@@ -449,6 +458,13 @@ impl ApiError {
     }
   }
 
+  pub fn identity_reset_not_found() -> Self {
+    Self::NotFound {
+      code: ErrorCode::EncryptionResetNotFound,
+      what: "encryption reset",
+    }
+  }
+
   pub fn brand_not_found() -> Self {
     Self::NotFound {
       code: ErrorCode::BrandNotFound,
@@ -513,6 +529,9 @@ impl ApiError {
       | Self::CallDeviceLimit { .. }
       | Self::CannotDeleteSelf
       | Self::LeaverClaimed
+      | Self::EncryptionResetRunning
+      | Self::EncryptionResetChanged
+      | Self::EncryptionResetSignIn
       | Self::LastAdmin
       | Self::LastChannelAdmin
       | Self::LastMember
@@ -577,6 +596,9 @@ impl ApiError {
       Self::LastOwner => ErrorCode::LastOwner,
       Self::CannotDeleteSelf => ErrorCode::CannotDeleteSelf,
       Self::LeaverClaimed => ErrorCode::LeaverClaimed,
+      Self::EncryptionResetRunning => ErrorCode::EncryptionResetRunning,
+      Self::EncryptionResetChanged => ErrorCode::EncryptionResetChanged,
+      Self::EncryptionResetSignIn => ErrorCode::EncryptionResetSignIn,
       Self::LastAdmin => ErrorCode::LastAdmin,
       Self::LastChannelAdmin => ErrorCode::LastChannelAdmin,
       Self::LastMember => ErrorCode::LastMember,
@@ -891,6 +913,21 @@ mod tests {
         ErrorCode::CannotDeleteSelf,
       ),
       (ApiError::LastAdmin, StatusCode::CONFLICT, ErrorCode::LastAdmin),
+      (
+        ApiError::EncryptionResetRunning,
+        StatusCode::CONFLICT,
+        ErrorCode::EncryptionResetRunning,
+      ),
+      (
+        ApiError::EncryptionResetChanged,
+        StatusCode::CONFLICT,
+        ErrorCode::EncryptionResetChanged,
+      ),
+      (
+        ApiError::EncryptionResetSignIn,
+        StatusCode::CONFLICT,
+        ErrorCode::EncryptionResetSignIn,
+      ),
       (
         ApiError::LeaverClaimed,
         StatusCode::CONFLICT,

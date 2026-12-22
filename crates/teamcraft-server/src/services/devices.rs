@@ -36,6 +36,7 @@ pub async fn register_device(
     ));
   }
 
+  super::identity_resets::ensure_may_set_up(state, caller).await?;
   let limit = state.settings.get().limits.max_devices_per_user;
   if state.database.count_active_devices(caller.user.id).await? >= limit as u64 {
     return Err(ApiError::Conflict(format!(

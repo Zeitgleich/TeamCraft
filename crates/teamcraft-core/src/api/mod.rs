@@ -43,18 +43,19 @@ pub use read_only::ReadOnlyApi;
 pub use server_clock::ServerClockOffset;
 use teamcraft_proto::{
   AddConversationMemberRequest, AddSpaceMemberRequest, AdminJoinRequestResponse, ClaimKeyPackagesRequest,
-  ClaimKeyPackagesResponse, ConversationId, ConversationMemberResponse, ConversationResponse,
-  CreateChannelRequest, CreateDmRequest, CreateGroupDmRequest, DeviceId, DeviceListResponse, DeviceResponse,
-  ErrorBody, ErrorCode, GatewayClientMessage, GatewayServerMessage, GetMeResponse, IdentityKeyResponse,
-  KeyBagResponse, KeyPackageStatusResponse, ListConversationMembersResponse, ListConversationsResponse,
-  ListDevicesResponse, ListMessagesQuery, ListMessagesResponse, ListMlsMessagesQuery,
+  ClaimKeyPackagesResponse, ConfirmIdentityResetRequest, ConversationId, ConversationMemberResponse,
+  ConversationResponse, CreateChannelRequest, CreateDmRequest, CreateGroupDmRequest, DeviceId,
+  DeviceListResponse, DeviceResponse, ErrorBody, ErrorCode, GatewayClientMessage, GatewayServerMessage,
+  GetMeResponse, IdentityKeyResponse, IdentityResetId, KeyBagResponse, KeyPackageStatusResponse,
+  ListConversationMembersResponse, ListConversationsResponse, ListDevicesResponse,
+  ListIdentityResetsResponse, ListMessagesQuery, ListMessagesResponse, ListMlsMessagesQuery,
   ListMlsMessagesResponse, ListScheduledMessagesResponse, ListSpaceMembersResponse, ListSpacesResponse,
   ListUserGroupRostersResponse, MessageResponse, MlsMessageResponse, MoveChannelRequest,
   PostMlsCommitRequest, PostMlsCommitResponse, PostMlsMessageRequest, PutDeviceListRequest, PutKeyBagRequest,
   RegisterDeviceRequest, ScheduleMessageRequest, ScheduledMessageId, ScheduledMessageResponse,
   SearchUsersResponse, SendMessageRequest, SendScheduledMessageResponse, SpaceId, SpaceMemberResponse,
-  SpaceMembersGroupResponse, UpdateScheduledMessageRequest, UploadIdentityKeyRequest,
-  UploadKeyPackagesRequest, UserId, UserSummary,
+  SpaceMembersGroupResponse, StartIdentityResetRequest, UpdateScheduledMessageRequest,
+  UploadIdentityKeyRequest, UploadKeyPackagesRequest, UserId, UserSummary,
 };
 use teamcraft_proto::{
   AppendWorkspaceLogRequest, ListWorkspaceLogQuery, ListWorkspaceLogResponse, WorkspaceLogEntryResponse,
@@ -240,6 +241,36 @@ pub trait ServerApi {
     request: &ExtendGuestRequest,
   ) -> impl Future<Output = Result<(), ApiError>>;
 
+  /// The encryption resets that changed after `revision` (`GET /identity-resets`, e2ee.md §6.7).
+  fn list_identity_resets(
+    &self,
+    after: u64,
+  ) -> impl Future<Output = Result<ListIdentityResetsResponse, ApiError>>;
+  /// Starts resetting a person's encryption (`POST /admin/users/{id}/encryption-reset`, admins).
+  fn start_identity_reset(
+    &self,
+    user: UserId,
+    request: &StartIdentityResetRequest,
+  ) -> impl Future<Output = Result<(), ApiError>>;
+  /// Deletes the person's keys (`POST …/encryption-reset/{reset}/finish`; idempotent).
+  fn finish_identity_reset(
+    &self,
+    user: UserId,
+    reset: IdentityResetId,
+  ) -> impl Future<Output = Result<(), ApiError>>;
+  /// Calls an unfinished reset off (`DELETE …/encryption-reset/{reset}`; idempotent).
+  fn withdraw_identity_reset(
+    &self,
+    user: UserId,
+    reset: IdentityResetId,
+  ) -> impl Future<Output = Result<(), ApiError>>;
+  /// Stores an admin's confirmation of the new key (`PUT …/{reset}/confirmation`; idempotent).
+  fn confirm_identity_reset(
+    &self,
+    user: UserId,
+    reset: IdentityResetId,
+    request: &ConfirmIdentityResetRequest,
+  ) -> impl Future<Output = Result<(), ApiError>>;
   /// The shares sealed to the caller's devices (`GET /org-recovery/shares/mine`, admins).
   fn my_org_recovery_shares(&self) -> impl Future<Output = Result<OrgRecoverySharesResponse, ApiError>>;
   /// The org keys there are shares of and who holds them (`GET /org-recovery/status`, admins).

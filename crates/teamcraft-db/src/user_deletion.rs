@@ -451,6 +451,9 @@ async fn delete_user_rows(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, id: i6
   sqlx::query!("DELETE FROM identity_keys WHERE user_id = $1", id)
     .execute(&mut **tx)
     .await?;
+  sqlx::query!("DELETE FROM identity_resets WHERE user_id = $1", id)
+    .execute(&mut **tx)
+    .await?;
   sqlx::query!("DELETE FROM key_bags WHERE user_id = $1", id)
     .execute(&mut **tx)
     .await?;

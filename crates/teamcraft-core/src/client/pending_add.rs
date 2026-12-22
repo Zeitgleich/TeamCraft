@@ -11,7 +11,7 @@
 
 use serde::{Deserialize, Serialize};
 use teamcraft_crypto::membership::{HistoryShare, MembershipAction};
-use teamcraft_proto::{ConversationId, HistoryPolicy, UserId};
+use teamcraft_proto::{ConversationId, ConversationKind, DeviceId, HistoryPolicy, Id as _, UserId};
 
 use super::Client;
 use super::groups::ChangeSource;
@@ -158,6 +158,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         history,
         wait,
         maybe_waiting_since_ms,
+        is_return,
         ..
       } = change
         && user_id == user
@@ -170,6 +171,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
           maybe_not_before_ms: Some(now),
           attempts: 0,
           maybe_waiting_since_ms,
+          is_return,
         })?;
       }
     }
@@ -202,6 +204,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       wait,
       attempts,
       maybe_waiting_since_ms,
+      is_return,
       ..
     }) = self.stored_pending(&PendingChange::user_add_key(conversation, user))?
     else {
@@ -215,6 +218,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       maybe_not_before_ms: Some(now),
       attempts,
       maybe_waiting_since_ms,
+      is_return,
     })?;
     self
       .user_addition_wakes
@@ -238,6 +242,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       maybe_not_before_ms,
       wait: previous_wait,
       maybe_waiting_since_ms,
+      is_return,
     } = change
     else {
       return Ok(PendingOutcome::Done);
@@ -279,6 +284,10 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     }
     self.sync_mls(conversation).await?;
     if self.group_users(conversation)?.contains(&user) {
+      if *is_return {
+        // Every member queued this one; whoever committed it shares the history.
+        return Ok(PendingOutcome::Done);
+      }
       let epoch = self.group_or_error(conversation)?.epoch();
       if *history == HistoryPolicy::Full
         && self.effective_history(user, HistoryShare::Full).await? == HistoryShare::Full
@@ -328,14 +337,61 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     } else {
       0
     };
-    Ok(PendingOutcome::Later(self.user_addition(
+    let mut waiting = self.user_addition(
       conversation,
       user,
       history.clone(),
       wait,
       attempts,
       Some(since_ms),
-    )))
+    );
+    if let PendingChange::AddUser {
+      is_return: is_still_return,
+      ..
+    } = &mut waiting
+    {
+      *is_still_return = *is_return;
+    }
+    Ok(PendingOutcome::Later(waiting))
+  }
+
+  /// Brings `user` back into a conversation once their new key is trusted (e2ee.md §6.7). Every
+  /// member's device queues this; ranked, so normally one commits.
+  pub(crate) async fn queue_user_return(
+    &mut self,
+    conversation: ConversationId,
+    user: UserId,
+  ) -> Result<(), CoreError> {
+    if !self.has_group(conversation)? || self.group_users(conversation)?.contains(&user) {
+      return Ok(());
+    }
+    let is_channel = self
+      .cached_conversations()?
+      .get(&conversation)
+      .is_some_and(|known| known.kind == ConversationKind::Channel);
+    let history = if is_channel {
+      let implicit = self.implicit_history_in(conversation, user).await?;
+      self.effective_history(user, implicit).await?
+    } else if self.joins_with_full_history(conversation)? {
+      // Team calendars are read whole by whoever may join their group, and only they get in.
+      HistoryShare::Full
+    } else {
+      // Like anybody who is let into a running direct conversation: what was written before stays
+      // with the devices that have it.
+      HistoryShare::FromJoin
+    };
+    let delay_ms = self.commit_delay_ms(conversation, DeviceId::from_snowflake(user.snowflake()))?;
+    let now = self.now_ms();
+    self.queue_pending(PendingChange::AddUser {
+      conversation_id: conversation,
+      user_id: user,
+      history: history_policy(history),
+      wait: UserAddWait::NoKeyPackage,
+      maybe_not_before_ms: Some(now.saturating_add(delay_ms)),
+      attempts: 0,
+      maybe_waiting_since_ms: Some(now),
+      is_return: true,
+    })
   }
 
   /// A DM: its setup adds the user (and settles a founding race with the user's new device). The
@@ -397,6 +453,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       maybe_not_before_ms: self.next_try_ms(wait, attempts),
       attempts,
       maybe_waiting_since_ms,
+      is_return: false,
     }
   }
 

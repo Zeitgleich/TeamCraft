@@ -298,6 +298,8 @@ data class SecuritySnapshot(
   @SerialName("voice_message_policy") val voiceMessagePolicy: VoiceMessagePolicy = VoiceMessagePolicy(),
   /** The legal holds of the verified workspace policy (#211); empty before one was verified. */
   @SerialName("legal_holds") val legalHolds: List<LegalHold> = emptyList(),
+  /** After an admin reset this user's encryption: the code to read to them (#2803). */
+  @SerialName("reset_code") val maybeResetCode: String? = null,
 ) {
   /** The hold on [conversation], if the verified policy holds it: its members read a banner. */
   fun legalHold(conversation: String): LegalHold? = legalHolds.firstOrNull { it.conversationId == conversation }

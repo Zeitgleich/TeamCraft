@@ -1894,3 +1894,41 @@ admin-attention-recovery-requests = { $count ->
   }
 admin-attention-recovery-renewal = Der Wiederherstellungsschlüssel muss erneuert werden.
 admin-attention-recovery-not-set-up = Die Organisations-Wiederherstellung ist erlaubt, aber nicht eingerichtet.
+
+## Resetting a person's encryption (docs/e2ee.md §6.7)
+admin-reset = Verschlüsselung zurücksetzen
+admin-reset-what = Wenn { $name } alle Geräte und das Wiederherstellungs-Kit verloren hat. Die Person startet mit neuen Schlüsseln, ihre alten Nachrichten sind verloren.
+admin-reset-needs-keys = Das Zurücksetzen signiert die App eines Admins mit ihren Schlüsseln: Nutze die Desktop-App oder einen Browser, in dem dieses Konto eingerichtet ist.
+admin-reset-title = Verschlüsselung zurücksetzen?
+admin-reset-explain-stays = Konto, Name, Anmeldung, Spaces und Kanäle bleiben.
+admin-reset-explain-lost = Alle Geräte werden abgemeldet und entfernt. Die Person kann ihre bisherigen Nachrichten nicht mehr lesen, und ihre verschlüsselten persönlichen Kalender und geplanten Nachrichten werden gelöscht. Das lässt sich nicht rückgängig machen.
+admin-reset-explain-after = Bei der nächsten Anmeldung richtet sie die App neu ein und kommt zurück in ihre Chats. Muss ihr neuer Schlüssel bestätigt werden, liest sie dir dafür einen Code vor.
+admin-reset-heading = Zurücksetzen der Verschlüsselung
+admin-reset-unfinished = Das Zurücksetzen von { $name } wurde unterbrochen. Die Geräte sind abgemeldet, die App lässt sich aber noch nicht neu einrichten.
+admin-reset-continue = Fortsetzen
+admin-reset-withdraw = Zurücksetzen abbrechen
+admin-reset-waiting = Zurückgesetzt. { $name } kann sich jetzt anmelden und die App neu einrichten.
+admin-reset-enrolled = { $name } hat die App neu eingerichtet. Bestätige den neuen Schlüssel, damit die Person zurück in ihre Chats kommt.
+admin-reset-progress = { $count ->
+    [one] { $confirmed } von { $count } Bestätigung.
+   *[other] { $confirmed } von { $count } Bestätigungen.
+  }
+admin-reset-confirm-key = Schlüssel bestätigen
+admin-reset-confirmed = Du hast bestätigt. Andere Admins fehlen noch.
+admin-attention-reset-confirm = Neuer Schlüssel wartet auf deine Bestätigung: { $names }.
+admin-attention-reset-unfinished = Zurücksetzen der Verschlüsselung unterbrochen: { $names }.
+policy-encryption-reset = Zurücksetzen der Verschlüsselung
+policy-encryption-reset-hint = Für Personen, die alle Geräte verloren haben und nicht wiederhergestellt werden können. Ein Admin setzt die Verschlüsselung auf der Seite der Person unter Nutzer zurück.
+policy-encryption-reset-confirmations = Admins, die den neuen Schlüssel bestätigen müssen
+policy-encryption-reset-admins = { $count ->
+    [one] { $count } Admin
+   *[other] { $count } Admins
+  }
+policy-encryption-reset-consequence = { $count ->
+    [one] Die Person ist zurück in ihren Chats, sobald ein Admin ihren Code verglichen hat.
+   *[other] Die Person ist erst zurück in ihren Chats, wenn { $count } verschiedene Admins ihren Code verglichen haben.
+  }
+audit-encryption-reset-started = Zurücksetzen der Verschlüsselung gestartet
+audit-encryption-reset-finished = Verschlüsselung zurückgesetzt
+audit-encryption-reset-withdrawn = Zurücksetzen der Verschlüsselung abgebrochen
+audit-encryption-reset-key-confirmed = Neuer Schlüssel nach dem Zurücksetzen bestätigt

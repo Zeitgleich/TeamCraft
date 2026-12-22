@@ -8,6 +8,7 @@
 
 use std::collections::HashSet;
 
+use teamcraft_proto::identity_reset_overview::{IdentityResetOverview, IdentityResetStep};
 use teamcraft_proto::org_recovery_overview::{OrgRecoveryOverview, OrgRecoveryStep};
 use teamcraft_proto::synced_settings::{SettingWrite, SyncedSettings};
 use teamcraft_proto::{
@@ -356,6 +357,13 @@ pub trait ChatBackend {
   }
   /// See [`AdminBackend::admin_org_recovery_step`]. Needs a device with the admin's keys.
   fn org_recovery_step(&self, _step: OrgRecoveryStep) {}
+  /// Encryption resets as this device's core verified them (e2ee.md §6.7): an admin's open ones, and
+  /// the code of the user's own new key while no admin confirmed it.
+  fn identity_reset_overview(&self) -> IdentityResetOverview {
+    IdentityResetOverview::default()
+  }
+  /// See [`AdminBackend::admin_identity_reset_step`]. Needs a device with the admin's keys.
+  fn identity_reset_step(&self, _step: IdentityResetStep) {}
   /// Removes a leftover of [`Self::group_leftovers`] from the encryption group with a removal this
   /// device signs and commits (issue #734). Needs [`Self::can_sign_workspace`].
   fn admin_remove_group_leftover(&self, _conversation: ConversationId, _user: UserId) {}
@@ -1709,6 +1717,12 @@ pub trait AdminBackend {
   }
   /// Sets recovery up, approves or denies a request, or reads both again.
   fn admin_org_recovery_step(&self, _step: OrgRecoveryStep) {}
+  /// The encryption resets an admin still has something to do for (e2ee.md §6.7).
+  fn admin_identity_resets(&self) -> IdentityResetOverview {
+    IdentityResetOverview::default()
+  }
+  /// Resets a person's encryption, carries a reset on, calls it off or confirms the new key.
+  fn admin_identity_reset_step(&self, _step: IdentityResetStep) {}
   /// Adds the admin to a private channel according to the `admin_self_join` policy.
   fn admin_join_channel(&self, channel: ConversationId) -> SelfJoinOutcome;
   fn audit_log(&self) -> Vec<AuditEntry>;
