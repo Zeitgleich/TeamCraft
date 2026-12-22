@@ -40,6 +40,8 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import kotlinx.coroutines.launch
 import de.zeitgleich.teamcraft.R
+import de.zeitgleich.teamcraft.core.ChatActions
+import de.zeitgleich.teamcraft.core.ChatQueries
 import de.zeitgleich.teamcraft.ui.theme.rememberScreenTransitions
 import de.zeitgleich.teamcraft.ui.screens.BrowseScreen
 import de.zeitgleich.teamcraft.ui.screens.DirectoryScreen
@@ -64,6 +66,7 @@ import uniffi.teamcraft_ffi.OpenedAppLink
 import uniffi.teamcraft_ffi.OpenedAppLinkStep
 import uniffi.teamcraft_ffi.openAppLink
 import de.zeitgleich.teamcraft.ui.screens.SavedScreen
+import de.zeitgleich.teamcraft.ui.screens.REMINDERS_TAB
 import de.zeitgleich.teamcraft.ui.screens.ScheduledScreen
 import de.zeitgleich.teamcraft.ui.screens.BrowseSpacesScreen
 import de.zeitgleich.teamcraft.ui.screens.SpaceViewTab
@@ -368,6 +371,21 @@ private fun ReadyNavigation(
       }
     }
   }
+  // A tapped reminder (docs/reminders.md): its message, and it is done with; a note, or a message the
+  // user can't open any more, shows in the list, where it can still be changed.
+  val maybeReminder by RemindersToOpen.pending.collectAsState()
+  LaunchedEffect(maybeReminder) {
+    val id = maybeReminder ?: return@LaunchedEffect
+    RemindersToOpen.pending.value = null
+    val maybeSubject = viewModel.readChat { query(ChatQueries.reminders()).ownReminders }?.reminders?.firstOrNull { it.id == id }?.subject
+    if (maybeSubject?.canOpen == true) {
+      viewModel.act(ChatActions.dismissReminder(id))
+      navigation.showHomeFromOutside()
+      navigation.openMessage(maybeSubject)
+    } else {
+      navigation.openFromOutside("saved?tab=$REMINDERS_TAB")
+    }
+  }
   val maybeShareId = (maybeShare as? ShareState.Ready)?.share?.id
   LaunchedEffect(maybeShare != null, maybeShareId) {
     // Over the list, so Back from the picker leads there; not again over itself (a rotation).
@@ -558,8 +576,14 @@ private fun ReadyNavigation(
     composable("spaces/browse") {
       BrowseSpacesScreen(viewModel = viewModel, onBack = { navigation.popBackStack() })
     }
-    composable("saved") {
-      SavedScreen(viewModel = viewModel, onOpen = { navigation.openConversation(it) }, onBack = { navigation.popBackStack() })
+    composable("saved?tab={tab}", arguments = listOf(navArgument("tab") { type = NavType.IntType; defaultValue = 0 })) { entry ->
+      SavedScreen(
+        viewModel = viewModel,
+        onOpen = { navigation.openConversation(it) },
+        onOpenMessage = { navigation.openMessage(it) },
+        onBack = { navigation.popBackStack() },
+        initialTab = entry.arguments?.getInt("tab") ?: 0,
+      )
     }
     composable(
       "browse?people={people}&space={space}",

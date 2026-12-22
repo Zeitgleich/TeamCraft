@@ -128,7 +128,7 @@ class CalendarReminders(
     savePosted(shown.filterValues { nowMs - it < DAY_MS })
     prefs.edit().putLong(KEY_LAST_CHECK, nowMs).apply()
     summarize(reminders.filter { it.id in shown })
-    scheduleNext(reminders.filter { it.fireAtMs > nowMs }.minOfOrNull { it.fireAtMs })
+    ReminderAlarms.set(context, alarmIntent(), reminders.filter { it.fireAtMs > nowMs }.minOfOrNull { it.fireAtMs })
   }
 
   /**
@@ -216,27 +216,6 @@ class CalendarReminders(
       if (error is CancellationException) throw error
     }
     run()
-  }
-
-  private fun scheduleNext(maybeAtMs: Long?) {
-    val alarms = context.getSystemService(AlarmManager::class.java) ?: return
-    val pending = alarmIntent()
-    if (maybeAtMs == null) {
-      alarms.cancel(pending)
-      return
-    }
-    val canBeExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarms.canScheduleExactAlarms()
-    try {
-      if (canBeExact) {
-        alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, maybeAtMs, pending)
-      } else {
-        // Inexact, also in Doze: within the system's window after the time (§8).
-        alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, maybeAtMs, pending)
-      }
-    } catch (denied: SecurityException) {
-      // Exact alarms were revoked between the check and the call.
-      alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, maybeAtMs, pending)
-    }
   }
 
   /** Posts one reminder; `false` when notifications can't be posted. */
