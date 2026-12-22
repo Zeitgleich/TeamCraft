@@ -40,6 +40,8 @@ mod desktop_echo;
 #[cfg(feature = "desktop")]
 mod desktop_perf;
 #[cfg(feature = "desktop")]
+mod desktop_reminders;
+#[cfg(feature = "desktop")]
 mod desktop_video;
 mod devices;
 mod display_names;
@@ -92,6 +94,8 @@ mod web_mobile;
 mod web_new_device;
 #[cfg(feature = "browser")]
 mod web_push_sql;
+#[cfg(feature = "browser")]
+mod web_reminders;
 #[cfg(feature = "browser")]
 mod web_render_stability;
 #[cfg(feature = "browser")]

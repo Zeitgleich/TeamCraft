@@ -142,6 +142,11 @@ jobs:
           export E2E_DESKTOP_BIN="$GITHUB_WORKSPACE/target/debug/teamcraft-desktop" E2E_DESKTOP_REQUIRED=1
           xvfb-run -a -s "-screen 0 1600x1000x24" sh -c \
             'openbox & scripts/e2e.sh --prebuilt-web --desktop -- desktop_call_mini::'
+      - name: A reminder set on another device comes due (#203)
+        timeout-minutes: 20
+        run: |
+          export E2E_DESKTOP_BIN="$GITHUB_WORKSPACE/target/debug/teamcraft-desktop" E2E_DESKTOP_REQUIRED=1
+          xvfb-run -a -s "-screen 0 1600x1000x24" scripts/e2e.sh --prebuilt-web --desktop -- desktop_reminders::
       - name: Photos dropped from a file manager (#2526), a real XDND drag moved with XTest
         timeout-minutes: 20
         run: |
