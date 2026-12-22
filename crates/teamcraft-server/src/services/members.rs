@@ -11,6 +11,7 @@ use tracing::warn;
 use super::access::{
   ConversationAccess, is_guest, load_conversation, load_conversation_for_removal, require, require_removal,
 };
+use super::admin::{RANK_REFUSAL, outranks};
 use super::admin_join_requests;
 use super::audit::{self, Target as AuditTarget};
 use super::conversations::{can_list_members, ensure_open_channel};
@@ -178,12 +179,13 @@ pub async fn check_removal(
   query: &RemoveMemberQuery,
 ) -> Result<(), ApiError> {
   let access = load_conversation_for_removal(state, caller, id).await?;
+  let is_out_of_reach = is_out_of_reach_in_members_group(state, caller, &access, user_id).await?;
   let facts = state
     .database
     .channel_facts(id)
     .await?
     .ok_or_else(ApiError::conversation_not_found)?;
-  decide_removal(state, caller, &access, user_id, query, &facts).map(|_| ())
+  decide_removal(state, caller, &access, user_id, is_out_of_reach, query, &facts).map(|_| ())
 }
 
 /// Removes a member, or leaves when `user_id` is the caller. The last member's leave deletes a
@@ -198,6 +200,7 @@ pub async fn remove_member(
   query: &RemoveMemberQuery,
 ) -> Result<(), ApiError> {
   let access = load_conversation_for_removal(state, caller, id).await?;
+  let is_out_of_reach = is_out_of_reach_in_members_group(state, caller, &access, user_id).await?;
   let audit_target = AuditTarget::new("conversation", id);
   let audit = audit::prepared(
     state,
@@ -208,7 +211,7 @@ pub async fn remove_member(
   let done = state
     .database
     .remove_member_locked(id, user_id, &audit, |facts, maybe_policy| {
-      match decide_removal(state, caller, &access, user_id, query, facts)? {
+      match decide_removal(state, caller, &access, user_id, is_out_of_reach, query, facts)? {
         // data-export.md §4.2: leaving that would delete a held channel is refused, by the policy
         // read under the lock (#2143).
         RemovalStep::DeleteChannel if super::legal_hold::is_held_in(maybe_policy, id)? => {
@@ -456,6 +459,7 @@ fn decide_removal(
   caller: &AuthenticatedUser,
   access: &ConversationAccess,
   user_id: UserId,
+  is_out_of_reach: bool,
   query: &RemoveMemberQuery,
   facts: &ChannelFacts,
 ) -> Result<RemovalStep, ApiError> {
@@ -473,6 +477,10 @@ fn decide_removal(
   let Some((_, target_role)) = facts.members.iter().find(|(member, _)| *member == user_id) else {
     return Ok(RemovalStep::Nothing);
   };
+  // After the membership: a retry finds nobody to remove, whatever became of the account.
+  if is_out_of_reach {
+    return Err(ApiError::Forbidden(RANK_REFUSAL.into()));
+  }
   // Moderators remove members; removing a moderator or an admin takes the right to manage roles.
   if !is_self && is_privileged(target_role) {
     require(state, caller, Permission::ManageChannelRoles, &access.target())?;
@@ -499,6 +507,22 @@ fn decide_removal(
     (true, Some(false)) => Err(ApiError::LastMember),
     _ => Ok(RemovalStep::Remove),
   }
+}
+
+/// Whether the target is an admin or owner the caller may not act on, for a removal from a members
+/// group: it goes with managing users, so it has their rank rule (`ensure_may_act_on`). Channels
+/// have their own rules. Read before the conversation is locked.
+async fn is_out_of_reach_in_members_group(
+  state: &AppState,
+  caller: &AuthenticatedUser,
+  access: &ConversationAccess,
+  user_id: UserId,
+) -> Result<bool, ApiError> {
+  if !access.view.conversation.kind.is_members_group() {
+    return Ok(false);
+  }
+  let maybe_role = state.database.get_user_oidc_role(user_id).await?.flatten();
+  Ok(!outranks(caller, maybe_role.as_deref()))
 }
 
 async fn announce_added(

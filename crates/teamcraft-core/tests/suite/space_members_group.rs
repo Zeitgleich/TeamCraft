@@ -12,7 +12,7 @@ use teamcraft_core::api::fake::FakeServer;
 use teamcraft_core::client::{MembersScope, ProtectionCommit};
 use teamcraft_core::workspace::RosterRole;
 use teamcraft_crypto::calendar::CalendarProtection;
-use teamcraft_proto::{CalendarCaldavPolicy, CalendarId, Id, Snowflake, WorkspacePolicy};
+use teamcraft_proto::{CalendarCaldavPolicy, CalendarId, Id, Snowflake, SpaceRole, WorkspacePolicy};
 
 #[tokio::test]
 async fn vouched_members_join_and_an_admin_switches_a_team_calendar() {
@@ -149,6 +149,31 @@ async fn a_workspace_admins_device_removes_who_left_the_space_from_its_members_g
     !alice.client.group_users(group).unwrap().contains(&bob_id),
     "removed by the workspace owner's device"
   );
+}
+
+/// The server lets an admin take another admin out of a space, but not out of its members group:
+/// that is for owners (docs/calendar.md §9.3). The space's change goes on without the signature,
+/// and the group follows once the server took the person off its list, as in the test above.
+#[tokio::test]
+async fn an_admin_removes_from_the_space_whom_only_an_owner_takes_out_of_its_members_group() {
+  let (server, mut alice, mut bob, mut carol) = space_of_three().await;
+  let space = alice.space().await;
+  let group = alice.client.ensure_space_members_group(space).await.unwrap();
+  bob.client.full_sync().await.unwrap();
+  settle(&mut [&mut alice, &mut bob, &mut carol]).await;
+  let bob_id = bob.client.user_id();
+  server.refuse_removals_by(alice.client.user_id());
+
+  alice.client.remove_space_member(space, bob_id).await.unwrap();
+  assert!(
+    alice.client.group_users(group).unwrap().contains(&bob_id),
+    "nothing signed that the server refuses"
+  );
+  alice
+    .client
+    .set_space_role(space, bob_id, SpaceRole::Guest)
+    .await
+    .unwrap();
 }
 
 /// The device whose request made the members group crashed before founding it: the next member

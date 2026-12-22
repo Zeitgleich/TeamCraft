@@ -21,7 +21,8 @@ use teamcraft_crypto::calendar::{
 };
 use teamcraft_crypto::mls::{GroupMember, MembershipUpdate, MlsError};
 use teamcraft_proto::{
-  CalendarId, ConversationId, ConversationKind, ConversationResponse, DeviceId, Id as _, SpaceId, UserId,
+  CalendarId, ConversationId, ConversationKind, ConversationResponse, DeviceId, ErrorCode, Id as _, SpaceId,
+  UserId,
 };
 
 use super::Client;
@@ -293,7 +294,14 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     if self.has_group(conversation)? && !self.group_users(conversation)?.contains(&user) {
       return Ok(());
     }
-    self.admin_remove_member(conversation, user).await
+    // Only owners take admins and owners out of a members group (docs/calendar.md §9.3). The space
+    // has its own rule, so its change goes on, and the group follows as after a space admin's:
+    // [`Self::remove_space_member_leftovers`].
+    match self.api.check_member_removal(conversation, user).await {
+      Err(error) if error.error_code() == Some(&ErrorCode::Forbidden) => return Ok(()),
+      checked => checked?,
+    }
+    self.record_and_run_removal(conversation, user, None).await
   }
 
   /// Removes the users a space's members group, or an upcoming space-wide meeting's chat, has left

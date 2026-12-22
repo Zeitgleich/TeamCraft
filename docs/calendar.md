@@ -935,7 +935,10 @@ The server sends them, so they arrive while every device of the user is off.
   group as a commit, from outside as a signed change the members commit (`POST
   /conversations/{id}/mls/messages`), and then has the server drop the membership. The server allows
   all of it with `manage_users`, and reading the member list, also to an admin outside the group;
-  everything else of the group stays 404 to them. Direct messages stay refused (`not_a_channel`).
+  everything else of the group stays 404 to them. As for every action on an account, only owners take
+  admins and owners out (403). An admin who removes another admin from a space, or makes them a guest
+  there, has the server do it without signing first, and a device of an owner or admin in the group
+  removes them as after a space admin's removal (§5.2). Direct messages stay refused (`not_a_channel`).
 - An account deletion that fails halfway and isn't tried again leaves the person without the team
   calendars' new keys, though their account still works. A retry finishes the deletion; to keep the
   person, take them out of the space and add them again, and for whole-team calendars deactivate and

@@ -172,6 +172,48 @@ mod refused {
     app.stop().await;
   }
 
+  /// The rank rule of every action on an account: an admin takes out neither an owner nor another
+  /// admin, an owner takes out an admin. A retry finds nobody to remove and succeeds, also for an
+  /// admin and once the account is deleted.
+  #[tokio::test]
+  async fn only_owners_take_admins_and_owners_out() {
+    let app = app!();
+    let scene = scene(&app).await;
+    let frank = TestUser::new("frank", &["admin"]);
+    let frank_id = user_id(&app, &frank).await;
+    let alice_id = user_id(&app, &scene.alice).await;
+    let space = space_of(&app, &scene.space_group).await;
+    add_space_member(&app, &scene.alice, &space, &frank_id, "member").await;
+
+    for group in [&scene.space_group, &scene.workspace_group] {
+      for target in [&alice_id, &frank_id] {
+        let checked = app.get(&scene.bob, &check_path(group, target)).await;
+        assert_eq!(checked.status, StatusCode::FORBIDDEN, "{}", checked.body);
+        let removed = app.delete(&scene.bob, &member_path(group, target)).await;
+        assert_eq!(removed.status, StatusCode::FORBIDDEN, "{}", removed.body);
+        assert!(is_member(&app, group, target).await);
+      }
+      let checked = app.get(&scene.alice, &check_path(group, &frank_id)).await;
+      assert_eq!(checked.status, StatusCode::NO_CONTENT, "{}", checked.body);
+      let removed = app.delete(&scene.alice, &member_path(group, &frank_id)).await;
+      assert_eq!(removed.status, StatusCode::NO_CONTENT, "{}", removed.body);
+      assert!(!is_member(&app, group, &frank_id).await);
+      let again = app.delete(&scene.bob, &member_path(group, &frank_id)).await;
+      assert_eq!(again.status, StatusCode::NO_CONTENT, "{}", again.body);
+    }
+    let deleted = app
+      .delete(&scene.alice, &format!("/admin/users/{frank_id}"))
+      .await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT, "{}", deleted.body);
+    for by in [&scene.alice, &scene.bob] {
+      let again = app
+        .delete(by, &member_path(&scene.workspace_group, &frank_id))
+        .await;
+      assert_eq!(again.status, StatusCode::NO_CONTENT, "{}", again.body);
+    }
+    app.stop().await;
+  }
+
   /// Nobody leaves a members group by itself: it follows the space and the account. The rest of a
   /// group stays closed to an admin outside it.
   #[tokio::test]
