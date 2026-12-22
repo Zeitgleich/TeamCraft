@@ -15,7 +15,7 @@ use teamcraft_core::api::fake::FakeServer;
 use teamcraft_core::client::{
   OrgRecoveryAttempt, OrgRecoveryProgress, OrgRecoveryStart, org_recovery_overview,
 };
-use teamcraft_core::store::MemoryStore;
+use teamcraft_core::store::{LocalStore, MemoryStore, Table};
 use teamcraft_core::upkeep::Upkeep;
 use teamcraft_core::workspace::RosterRole;
 use teamcraft_core::{
@@ -313,6 +313,73 @@ mod setup {
     assert_eq!(org_recovery_overview(team.bob.client.store()).unwrap(), None);
   }
 
+  /// The server withholds an admin's device list, so it could offer a device they revoked: that
+  /// admin gets no share, and the console says so.
+  #[tokio::test]
+  async fn an_admin_without_a_device_list_gets_no_share() {
+    let mut team = Team::new().await;
+    let (owner_id, bob_id, dave_id) = team.ids();
+    team.publish_roster(&[bob_id, dave_id]).await;
+    withhold_device_list(&team.server, &team.owner, bob_id);
+    team.owner.client.set_up_org_recovery().await.unwrap();
+    let shown = overview(&team.owner);
+    let OrgRecoverySetupState::SetUp { holders, .. } = &shown.setup else {
+      panic!("not set up");
+    };
+    assert_eq!(holders.len(), 2);
+    assert!(holders.contains(&owner_id) && holders.contains(&dave_id));
+    assert_eq!(
+      renewal(&shown),
+      vec![RenewalReason::AdminsWithoutShare { users: vec![bob_id] }]
+    );
+  }
+
+  /// Who handed a share in knows that the combining admin can know the key, whatever the server
+  /// says about it, until the key is renewed.
+  #[tokio::test]
+  async fn an_approver_remembers_the_use_the_server_hides() {
+    let mut team = Team::with_recovery().await;
+    let first = team.dave_asks().await;
+    team.approve_by_both(&first).await;
+    team.server.hide_org_key_use();
+    team.bob.client.refresh_org_recovery().await.unwrap();
+    assert_eq!(renewal(&overview(&team.bob)), vec![RenewalReason::Used]);
+
+    // Renewed: the note was about the key before.
+    team.owner.client.set_up_org_recovery().await.unwrap();
+    team.bob.client.sync_workspace().await.unwrap();
+    team.bob.client.refresh_org_recovery().await.unwrap();
+    assert!(renewal(&overview(&team.bob)).is_empty());
+  }
+
+  /// A later recovery with an earlier key, for somebody still wrapped to it, doesn't make the
+  /// approver forget that the current key was used.
+  #[tokio::test]
+  async fn using_an_earlier_key_keeps_the_note_about_the_current_one() {
+    let mut team = Team::with_recovery().await;
+    let mut erin = Peer::enroll(&team.server, "Erin").await;
+    erin.client.sync_workspace().await.unwrap();
+    assert!(erin.client.reconcile_org_recovery().await.unwrap());
+    let with_earlier_key = OrgRecoveryAttempt::start(&erin.api).await.unwrap();
+    let OrgRecoveryStart::Started(with_earlier_key) = with_earlier_key else {
+      panic!("recovery is unavailable");
+    };
+    team.owner.client.set_up_org_recovery().await.unwrap();
+    team.settle().await;
+
+    let with_current_key = team.dave_asks().await;
+    team.approve_by_both(&with_current_key).await;
+    team.server.hide_org_key_use();
+    team.approve_by_both(&with_earlier_key).await;
+    team.server.hide_org_key_use();
+    team.bob.client.refresh_org_recovery().await.unwrap();
+    assert!(renewal(&overview(&team.bob)).contains(&RenewalReason::Used));
+    assert_eq!(
+      with_earlier_key.progress(&erin.api).await.unwrap(),
+      OrgRecoveryProgress::Ready
+    );
+  }
+
   /// A person still wrapped to the key before can be recovered after a renewal.
   #[tokio::test]
   async fn a_renewal_strands_nobody() {
@@ -394,6 +461,33 @@ mod refusals {
     assert_eq!(team.standing_for_bob().await, RecoveryStanding::Failed);
     let request = team.server.recovery_request_of(attempt.request_id()).unwrap();
     assert_eq!(request.shares_received, 0);
+  }
+
+  /// Without the combining admin's device list nothing vouches for the device the server names: no
+  /// share, until the list shows up.
+  #[tokio::test]
+  async fn a_combiner_without_a_device_list_gets_no_share() {
+    let mut team = Team::with_recovery().await;
+    let owner_id = team.owner.client.user_id();
+    let attempt = team.dave_asks().await;
+    let list = team.server.device_list_of(owner_id).unwrap();
+    withhold_device_list(&team.server, &team.bob, owner_id);
+    team.approve_by_both(&attempt).await;
+    let shares_in = |server: &FakeServer| {
+      let request = server.recovery_request_of(attempt.request_id()).unwrap();
+      request.shares_received
+    };
+    assert_eq!(shares_in(&team.server), 0);
+    assert_eq!(team.standing_for_bob().await, RecoveryStanding::Unlocking);
+    assert!(
+      renewal(&overview(&team.bob)).is_empty(),
+      "nothing was handed over"
+    );
+
+    team.server.serve_device_list(owner_id, list);
+    team.bob.client.refresh_org_recovery().await.unwrap();
+    assert_eq!(shares_in(&team.server), 1);
+    assert_eq!(renewal(&overview(&team.bob)), vec![RenewalReason::Used]);
   }
 
   /// The server takes one approval for enough: one share opens nothing.
@@ -654,6 +748,12 @@ impl Team {
     assert_eq!(request.status, RecoveryRequestStatus::Pending);
     assert!(request.approvals.is_empty());
   }
+}
+
+/// The server shows nobody `user`'s device list, and `peer` never saw it.
+fn withhold_device_list(server: &FakeServer, peer: &Peer, user: UserId) {
+  server.forget_device_list(user);
+  peer.store.delete(Table::DeviceLists, &user.to_string()).unwrap();
 }
 
 fn overview(peer: &Peer) -> OrgRecoveryOverview {

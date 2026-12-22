@@ -6506,7 +6506,10 @@ sharing); nothing below is a new primitive.
   wipes `s` and the org key. The recovering device opens it, decrypts the key bag and continues like
   any recovered device.
 - **Custodians** are taken from the signed roster: setting up shares for a user who isn't an admin
-  there fails, and shares are sealed only to devices in the admin's signed device list (§3).
+  there fails, and shares are sealed only to devices in the admin's signed device list (§3). Without
+  that list there is no share, neither at setup nor for the combining admin of a recovery: the server
+  could otherwise withhold the list and offer a revoked device. Setup then counts the admin as one
+  without a share; handing in tries again until the list is there.
 - **New backup key.** The admins saw the user's backup key, so the recovered device does not keep
   it: it draws a new backup key, re-encrypts the key bag and wraps it with the key of a new recovery
   kit the user saves and checks during the recovery (§6.5.4; `NewBackupSecret::RecoveryKey`, since
@@ -6514,9 +6517,12 @@ sharing); nothing below is a new primitive.
   other devices, if any survived, receive the new key in a signed hand-off (§6.6) and keep working.
 - **Consequences.** The combining admin learns `s` (Shamir over GF(2⁸) can't do threshold decryption
   without reconstructing it), so an owner rotates the org key after each recovery: new `s`, new
-  shares, a new key in the roster. The combining device records that it used the key before it opens
-  anything, and the server reports it to the others, so owners are asked to renew it above the app
-  and in the console until they do; a server that keeps quiet hides it from the other admins only. Members' clients notice the changed key on their next sync and
+  shares, a new key in the roster. The combining device records that the key was used before it opens
+  anything, and so does each approving admin's device before it hands its share over: from then on the
+  combining admin can know `s`, whether or not the recovery completes. The server reports the use to
+  everybody else. Whoever knows of it is told in the console, and owners also above the app, until the
+  key is renewed. A server that keeps quiet can't hide it from the admins who took part, but other
+  owners may then not know until an approver tells them. Members' clients notice the changed key on their next sync and
   wrap their backup key to it; the old wrap is dropped. Until the owner rotates, the combining admin
   together with the server could open other members' wraps. Two
   colluding admins can recover anyone, as stated above; one admin alone cannot.

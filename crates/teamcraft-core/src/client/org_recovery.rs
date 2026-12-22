@@ -39,6 +39,13 @@ pub fn recovery_request(
   RecoveryRequest::for_server_id(id.snowflake().get().unsigned_abs(), convert::user(user), key)
 }
 
+/// What a user without a known signed device list means for their certified devices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MissingDeviceList {
+  AcceptCertified,
+  Refuse,
+}
+
 impl<A: ServerApi, S: LocalStore> Client<A, S> {
   /// Owners: creates a new org key with one share for every owner and admin of the signed roster,
   /// sealed to each of their verified devices, and names the key in the roster. Also how the key is
@@ -110,7 +117,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     Ok(())
   }
 
-  /// Owners and admins of the signed roster with at least one verified device, and those devices.
+  /// Owners and admins of the signed roster with at least one device on their signed device list,
+  /// and those devices. An admin whose list the server doesn't show gets no share.
   /// At most 255, the number of shares there can be.
   async fn recovery_custodians(
     &mut self,
@@ -118,7 +126,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   ) -> Result<BTreeMap<UserId, Vec<(DeviceId, DeviceAgreementPublicKey)>>, CoreError> {
     let mut custodians = BTreeMap::new();
     for admin in workspace.admins() {
-      let devices = match self.verified_agreement_keys(admin).await {
+      let devices = match self.listed_agreement_keys(admin).await {
         Ok(devices) => devices,
         // Never signed in: they get a share the next time the key is renewed.
         Err(CoreError::UnknownIdentity(_)) => continue,
@@ -228,16 +236,41 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   }
 
   /// The X25519 keys of `user`'s devices whose registration certificate verifies against the
-  /// trusted identity key (roster or pinned).
+  /// trusted identity key (roster or pinned). Without a device list every certified device counts;
+  /// shares of the org key use [`Self::listed_agreement_keys`].
   pub(crate) async fn verified_agreement_keys(
     &mut self,
     user: UserId,
+  ) -> Result<Vec<(DeviceId, DeviceAgreementPublicKey)>, CoreError> {
+    self
+      .agreement_keys(user, MissingDeviceList::AcceptCertified)
+      .await
+  }
+
+  /// Like [`Self::verified_agreement_keys`], but only devices the user's signed device list names:
+  /// none without a list. A certificate never expires, so a server that withholds the list could
+  /// otherwise offer a revoked device. Every enrollment publishes a list.
+  pub(crate) async fn listed_agreement_keys(
+    &mut self,
+    user: UserId,
+  ) -> Result<Vec<(DeviceId, DeviceAgreementPublicKey)>, CoreError> {
+    self.agreement_keys(user, MissingDeviceList::Refuse).await
+  }
+
+  async fn agreement_keys(
+    &mut self,
+    user: UserId,
+    missing_list: MissingDeviceList,
   ) -> Result<Vec<(DeviceId, DeviceAgreementPublicKey)>, CoreError> {
     let directory: PinnedDirectory = self.trusted_directory([user]).await?;
     let identity =
       teamcraft_crypto::membership::IdentityDirectory::pinned_identity(&directory, convert::user(user))
         .ok_or(CoreError::UnknownIdentity(user))?;
     let maybe_list = directory.device_list(convert::user(user));
+    if maybe_list.is_none() && missing_list == MissingDeviceList::Refuse {
+      tracing::warn!(user_id = %user, "no signed device list; none of the user's devices is trusted");
+      return Ok(Vec::new());
+    }
     let mut keys = Vec::new();
     for device in self.api.list_user_devices(user).await?.devices {
       let Ok(certificate) = SignedDeviceCertificate::from_bytes(device.cross_signature.as_slice()) else {

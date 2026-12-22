@@ -2076,6 +2076,11 @@ impl FakeServer {
     self.lock().device_lists.remove(&user);
   }
 
+  /// Forgets that org keys were used, as a server that keeps it from the admins would.
+  pub fn hide_org_key_use(&self) {
+    self.lock().hide_org_key_use();
+  }
+
   /// Replaces a stored organization background, as a compromised server could.
   pub fn swap_org_background(&self, id: OrgBackgroundId, picture: Vec<u8>) {
     if let Some(entry) = self.lock().org_backgrounds.get_mut(&id) {

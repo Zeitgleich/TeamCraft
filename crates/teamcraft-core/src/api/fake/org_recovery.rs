@@ -119,6 +119,12 @@ impl State {
       .map(|key| Base64Bytes::new(key.as_bytes().to_vec()))
   }
 
+  pub(super) fn hide_org_key_use(&mut self) {
+    for key in &mut self.org_recovery.keys {
+      key.maybe_opened_at = None;
+    }
+  }
+
   pub(super) fn put_org_recovery_shares(
     &mut self,
     me: UserId,

@@ -318,7 +318,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   }
 
   /// Seals this device's share to the combining admin's device, for this request only. The combiner
-  /// must be an admin of a fresh signed roster and not the person (security review B4).
+  /// must be an admin of a fresh signed roster and not the person (security review B4), and the
+  /// device on that admin's signed device list; without the list the next round tries again.
   async fn hand_in_share(
     &mut self,
     request: &RecoveryRequestResponse,
@@ -333,7 +334,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     }
     let share = self.own_org_share(&request.org_public_key).await?;
     let (_, agreement_key) = self
-      .verified_agreement_keys(combiner)
+      .listed_agreement_keys(combiner)
       .await?
       .into_iter()
       .find(|(device, _)| *device == combiner_device)
@@ -341,6 +342,9 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     let sealed = share
       .seal_for_request(&agreement_key, confirmed.request())
       .map_err(|error| CoreError::Corrupt(error.to_string()))?;
+    // From here on the combiner can know the org secret, whether or not the recovery completes, and
+    // the server could hide it: this device remembers it by itself.
+    self.note_org_key_used(&request.org_public_key)?;
     self
       .api
       .put_recovery_share(
@@ -386,7 +390,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       return Err(OrgRecoveryRefusal::SharesUnusable.into());
     }
     // From here on this device could open every wrap to this key: say so even if the server doesn't.
-    records::put_json(&self.store, Table::Account, USED_KEY_KEY, &request.org_public_key)?;
+    self.note_org_key_used(&request.org_public_key)?;
     let unwrapper =
       OrgRecoveryWrapper::for_unwrapping(secret).map_err(|_| OrgRecoveryRefusal::SharesUnusable)?;
     let wrapped = decode_wrapped_keys(material.wrapped_backup_keys.as_slice())
@@ -428,6 +432,16 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     }
     if !workspace.knows_org_recovery_key(&request.org_public_key) {
       return Err(OrgRecoveryRefusal::UnknownOrgKey.into());
+    }
+    Ok(())
+  }
+
+  /// Remembers that somebody may know the secret of `org_key`, so the console asks for a renewal.
+  /// Only for the roster's current key: a recovery with an earlier one, kept for people still
+  /// wrapped to it, must not replace what is known about the current key.
+  fn note_org_key_used(&self, org_key: &Base64Bytes) -> Result<(), CoreError> {
+    if self.workspace()?.roster.maybe_org_recovery_key.as_ref() == Some(org_key) {
+      records::put_json(&self.store, Table::Account, USED_KEY_KEY, org_key)?;
     }
     Ok(())
   }
