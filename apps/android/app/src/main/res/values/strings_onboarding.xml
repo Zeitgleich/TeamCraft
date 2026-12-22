@@ -10,7 +10,7 @@
   <string name="onboarding_intro_title">Welcome to TeamCraft</string>
   <string name="onboarding_intro_lead">Before you start, TeamCraft protects your messages on this phone. It takes about two minutes.</string>
   <string name="onboarding_intro_locked">Your messages are locked</string>
-  <string name="onboarding_intro_locked_text">Only your own devices can read them. Not the server, not your IT department.</string>
+  <string name="onboarding_intro_locked_text">They are end-to-end encrypted: the server can\'t read them.</string>
   <string name="onboarding_intro_kit">You get a recovery kit</string>
   <string name="onboarding_intro_kit_text">A file with your personal key. It is the spare key to your messages, like the spare key to your home.</string>
   <string name="onboarding_intro_keep">Keep it safe, don\'t lose it</string>

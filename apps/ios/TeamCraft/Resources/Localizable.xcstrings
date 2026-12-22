@@ -21326,13 +21326,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Only your own devices can read them. Not the server, not your IT department."
+            "value": "They are end-to-end encrypted: the server can't read them."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Nur deine eigenen Geräte können sie lesen. Nicht der Server, nicht deine IT-Abteilung."
+            "value": "Sie sind Ende-zu-Ende-verschlüsselt: Der Server kann sie nicht lesen."
           }
         }
       }
