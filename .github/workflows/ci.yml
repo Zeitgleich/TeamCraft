@@ -237,6 +237,11 @@ jobs:
       SQLX_OFFLINE: "true"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_DEV_STRIP: "debuginfo"
+      # Leptos erases view types (its book, "Improving compile times"): the test build of
+      # teamcraft-ui alone took 12.3 GB, which with three other compilers beside it was more than the
+      # runner has (#2700); erased it takes 7.5 GB and a third of the time. Only for the tests:
+      # clippy and the web build check the views as they ship. Part of rust-cache's key.
+      RUSTFLAGS: "--cfg erase_components"
       DATABASE_URL: postgres://teamcraft:ci-only@postgres:5432/teamcraft
       TEST_DATABASE_REQUIRED: "true"
       TEST_SERVICES_REQUIRED: "true"
@@ -311,19 +316,47 @@ jobs:
             echo "::warning::Could not add swap; building with the runner's own (#2344)"
             rm -f "$swapfile"
           fi
+      # Building and running are separate steps so that a run that loses its runner still tells which
+      # of the two it was in (the job's steps stay readable, its log doesn't), and so that the
+      # build's resource numbers are uploaded before the tests start (#2700).
+      - name: Build tests
+        # The kernel is to kill the build before the runner's own processes when memory runs out:
+        # then the step fails and its log stays, instead of the runner being lost (#2700).
+        run: |
+          echo 1000 > /proc/$$/oom_score_adj
+          scripts/ci-resources.sh 30 "$GITHUB_WORKSPACE" "$RUNNER_TEMP/resources-build.log" &
+          trap "kill $!" EXIT
+          nice -n 10 cargo nextest run --workspace --profile ci --features teamcraft-server/integration,teamcraft-db/integration --no-run
+      - name: Resources while building
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: resources-build-${{ matrix.arch }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/resources-build.log
+          retention-days: 14
+          if-no-files-found: ignore
       - name: Test
         env:
           # The test thread polls the whole test body, and in a debug build the futures of the bridge's
           # end-to-end tests don't fit the default 2 MiB (as in scripts/e2e.sh). Set here, not on the
           # job: rust-cache hashes the job's RUST* variables into its key, and would miss main's cache.
           RUST_MIN_STACK: "16777216"
-        # The resource lines go into this step's log as they come: a run that loses its runner keeps
-        # them up to the end, and shows what ran out (#2344).
+        # The resource lines go into this step's log as they come (#2344).
         run: |
-          scripts/ci-resources.sh 30 "$GITHUB_WORKSPACE" &
+          echo 1000 > /proc/$$/oom_score_adj
+          scripts/ci-resources.sh 30 "$GITHUB_WORKSPACE" "$RUNNER_TEMP/resources-test.log" &
+          trap "kill $!" EXIT
           # At a lower priority than the runner's own processes: runs also lost their runner in the
           # middle of the tests ("lost communication"), which starving it of CPU causes (#2344).
           nice -n 10 cargo nextest run --workspace --profile ci --features teamcraft-server/integration,teamcraft-db/integration
+      - name: Resources while testing
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: resources-test-${{ matrix.arch }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/resources-test.log
+          retention-days: 14
+          if-no-files-found: ignore
       - name: Test the ffi on the iOS store
         # The apps' engine runs on SQLCipher; iOS keeps SQLite's header in plaintext with the salt
         # derived from the key (e2ee.md §9.2, #2528), so its engine, lanes, move and push paths run
