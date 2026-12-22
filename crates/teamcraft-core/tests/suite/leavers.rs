@@ -71,6 +71,55 @@ mod removal {
     assert_eq!(commits(&setup.alice, setup.channel).await, commits_before + 1);
   }
 
+  /// Issue #2800: the run goes through the members groups with the channels (docs/calendar.md §9.3).
+  #[tokio::test]
+  async fn a_leaver_leaves_the_members_groups_too() {
+    let mut setup = setup(LeaverPolicy {
+      grace_minutes: 0,
+      ..LeaverPolicy::default()
+    })
+    .await;
+    let [alice_id, bob_id, carol_id, admin_id] =
+      [&setup.alice, &setup.bob, &setup.carol, &setup.admin].map(|peer| peer.client.user_id());
+    // Carol joins vouched for by the roster, which she left before she leaves the company: the run
+    // never takes somebody on it out.
+    let staying = [
+      (alice_id, RosterRole::Owner),
+      (bob_id, RosterRole::Admin),
+      (admin_id, RosterRole::Admin),
+    ];
+    let mut with_carol = staying.to_vec();
+    with_carol.push((carol_id, RosterRole::Admin));
+    setup.alice.client.publish_roster(&with_carol).await.unwrap();
+    let space = setup.alice.space().await;
+    let groups = [
+      setup
+        .alice
+        .client
+        .ensure_space_members_group(space)
+        .await
+        .unwrap(),
+      setup.alice.client.ensure_workspace_members_group().await.unwrap(),
+    ];
+    setup.settle().await;
+    setup.carol.client.full_sync().await.unwrap();
+    setup.settle().await;
+    setup.alice.client.publish_roster(&staying).await.unwrap();
+    setup.settle().await;
+    for group in groups {
+      assert!(setup.alice.client.group_users(group).unwrap().contains(&carol_id));
+    }
+
+    setup.server.deactivate_leaver(carol_id, HOUR_SECS);
+    setup.settle().await;
+    assert_eq!(run(&mut setup.admin).await.removed, 1);
+    assert!(!setup.server.is_listed_leaver(carol_id));
+    setup.settle().await;
+    for group in groups {
+      assert!(!setup.alice.client.group_users(group).unwrap().contains(&carol_id));
+    }
+  }
+
   /// With no grace, the event alone starts the removal.
   #[tokio::test]
   async fn no_grace_removes_at_once() {

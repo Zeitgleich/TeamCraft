@@ -1086,6 +1086,240 @@ mod account_deletion {
   }
 }
 
+/// Issue #2800: the server's list of a person's conversations names the members groups they are in
+/// (docs/calendar.md §9.3), a space's and the workspace's. "Delete account" and "Remove from all
+/// chats" sign the removal from these like from a channel, and the members rotate the keys.
+mod members_groups {
+  use super::*;
+
+  #[tokio::test]
+  async fn deleting_an_account_from_outside_the_groups_signs_the_removals_there_too() {
+    let mut scene = scene(AdminPlace::OutsideTheGroups).await;
+    let before = scene.commits().await;
+
+    let carol_id = scene.carol_id;
+    scene.admin.client.admin_delete_user(carol_id, &[]).await.unwrap();
+    for group in scene.groups {
+      assert_eq!(
+        proposals_by(&scene.alice, &scene.admin, group).await,
+        1,
+        "the admin's signed change waits for a member to commit it"
+      );
+    }
+    scene.settle().await;
+
+    scene.assert_carol_is_out(before).await;
+    let known: teamcraft_proto::UserSummary = serde_json::from_slice(
+      &scene
+        .bob
+        .store
+        .get(Table::Users, &carol_id.to_string())
+        .unwrap()
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(known.is_deleted, "{known:?}");
+  }
+
+  #[tokio::test]
+  async fn deleting_an_account_from_inside_the_groups_commits_the_removals_itself() {
+    let mut scene = scene(AdminPlace::InTheGroups).await;
+    let before = scene.commits().await;
+    let carol_id = scene.carol_id;
+    scene.admin.client.admin_delete_user(carol_id, &[]).await.unwrap();
+    scene.settle().await;
+    scene.assert_carol_is_out(before).await;
+  }
+
+  #[tokio::test]
+  async fn removing_from_all_chats_signs_the_removals_there_too() {
+    let mut scene = scene(AdminPlace::OutsideTheGroups).await;
+    let before = scene.commits().await;
+    let carol_id = scene.carol_id;
+    scene
+      .admin
+      .client
+      .admin_remove_from_all_chats(carol_id)
+      .await
+      .unwrap();
+    scene.settle().await;
+    scene.assert_carol_is_out(before).await;
+  }
+
+  /// What #2800 left behind: the first try took Carol out of her channel, and the groups refused.
+  /// The second try finds only the groups listed and finishes, also after a lost answer.
+  #[tokio::test]
+  async fn a_retry_after_a_partial_failure_finishes() {
+    let mut scene = scene(AdminPlace::OutsideTheGroups).await;
+    let before = scene.commits().await;
+    let carol_id = scene.carol_id;
+    let channel = scene.channel;
+    scene
+      .admin
+      .client
+      .admin_remove_member(channel, carol_id)
+      .await
+      .unwrap();
+    scene.settle().await;
+    assert_eq!(
+      scene.admin.api.admin_channels_of(carol_id).await.unwrap().len(),
+      scene.groups.len()
+    );
+
+    scene
+      .server
+      .cut_next_removal(scene.admin.client.user_id(), NetworkCut::ResponseLost);
+    let error = scene
+      .admin
+      .client
+      .admin_delete_user(carol_id, &[])
+      .await
+      .unwrap_err();
+    assert!(error.is_transient(), "{error}");
+    scene.admin.client.admin_delete_user(carol_id, &[]).await.unwrap();
+    scene.settle().await;
+    scene.assert_carol_is_out(before).await;
+  }
+
+  /// Still in the space and signed in, Carol's app asks for the groups again: no longer listed, it
+  /// isn't let back in.
+  #[tokio::test]
+  async fn somebody_removed_is_not_let_back_in_while_still_in_the_space() {
+    let mut scene = scene(AdminPlace::OutsideTheGroups).await;
+    let before = scene.commits().await;
+    let carol_id = scene.carol_id;
+    for group in scene.groups {
+      scene
+        .admin
+        .client
+        .admin_remove_member(group, carol_id)
+        .await
+        .unwrap();
+    }
+    scene.settle().await;
+    scene.carol.client.full_sync().await.unwrap();
+    scene.settle().await;
+    for (group, before) in scene.groups.into_iter().zip(before) {
+      assert_eq!(commits(&scene.alice, group).await, before + 1, "no addition");
+      assert!(!scene.alice.client.group_users(group).unwrap().contains(&carol_id));
+      assert!(!scene.carol.client.has_group(group).unwrap());
+    }
+  }
+
+  #[derive(PartialEq)]
+  enum AdminPlace {
+    InTheGroups,
+    OutsideTheGroups,
+  }
+
+  /// Alice (owner), Bob and Carol are in a channel, the space's members group and the workspace's.
+  struct Scene {
+    server: FakeServer,
+    alice: Peer,
+    bob: Peer,
+    carol: Peer,
+    admin: Peer,
+    channel: ConversationId,
+    groups: [ConversationId; 2],
+    carol_id: UserId,
+  }
+
+  impl Scene {
+    async fn settle(&mut self) {
+      settle(&mut [&mut self.alice, &mut self.bob, &mut self.carol, &mut self.admin]).await;
+    }
+
+    /// The commits of both groups.
+    async fn commits(&self) -> [usize; 2] {
+      [
+        commits(&self.alice, self.groups[0]).await,
+        commits(&self.alice, self.groups[1]).await,
+      ]
+    }
+
+    /// One commit more in each group, by which every member left Carol behind in the old epoch.
+    async fn assert_carol_is_out(&mut self, before: [usize; 2]) {
+      for (group, before) in self.groups.into_iter().zip(before) {
+        assert_eq!(commits(&self.alice, group).await, before + 1);
+        assert_eq!(epoch(&mut self.alice, group), epoch(&mut self.bob, group));
+        for member in [&mut self.alice, &mut self.bob] {
+          assert!(!member.client.group_users(group).unwrap().contains(&self.carol_id));
+        }
+        assert!(!is_listed(&self.alice, group, self.carol_id).await);
+        assert!(
+          group_leftovers(self.alice.store.as_ref(), group)
+            .unwrap()
+            .is_empty()
+        );
+      }
+      assert!(
+        self
+          .admin
+          .api
+          .admin_channels_of(self.carol_id)
+          .await
+          .unwrap()
+          .is_empty()
+      );
+    }
+  }
+
+  async fn scene(place: AdminPlace) -> Scene {
+    let server = FakeServer::new();
+    let clock = Arc::new(ManualClock::new(1_800_000_000_000));
+    let (mut alice, mut bob, mut carol) = three(&server).await;
+    let mut admin = enroll_with_clock(&server, "Admin", &clock, settings()).await;
+    let [alice_id, bob_id, carol_id, admin_id] =
+      [&alice, &bob, &carol, &admin].map(|peer| peer.client.user_id());
+    let staying = [
+      (alice_id, RosterRole::Owner),
+      (bob_id, RosterRole::Admin),
+      (admin_id, RosterRole::Admin),
+    ];
+    let mut with_carol = staying.to_vec();
+    with_carol.push((carol_id, RosterRole::Admin));
+    // The members let in only whom the signed roster vouches for: Carol joins as an admin, and is
+    // an ordinary member again before anything is removed.
+    alice.client.publish_roster(&with_carol).await.unwrap();
+    server.set_admin(admin_id);
+    let channel = channel_with(&mut alice, &mut [&mut bob, &mut carol]).await;
+    let space = alice.space().await;
+    let groups = [
+      alice.client.ensure_space_members_group(space).await.unwrap(),
+      alice.client.ensure_workspace_members_group().await.unwrap(),
+    ];
+    if place == AdminPlace::OutsideTheGroups {
+      for group in groups {
+        server.remove_member_as_admin(group, admin_id);
+      }
+    }
+    for peer in [&mut alice, &mut bob, &mut carol, &mut admin] {
+      settle(&mut [&mut *peer]).await;
+      peer.client.full_sync().await.unwrap();
+    }
+    settle(&mut [&mut alice, &mut bob, &mut carol, &mut admin]).await;
+    alice.client.publish_roster(&staying).await.unwrap();
+    settle(&mut [&mut alice, &mut bob, &mut carol, &mut admin]).await;
+    for group in groups {
+      assert!(alice.client.group_users(group).unwrap().contains(&carol_id));
+      assert_eq!(
+        admin.client.has_group(group).unwrap(),
+        place == AdminPlace::InTheGroups
+      );
+    }
+    Scene {
+      server,
+      alice,
+      bob,
+      carol,
+      admin,
+      channel,
+      groups,
+      carol_id,
+    }
+  }
+}
+
 async fn three(server: &FakeServer) -> (Peer, Peer, Peer) {
   (
     Peer::enroll(server, "Alice").await,

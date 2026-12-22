@@ -41,6 +41,8 @@ const MASS_OIDC_DEACTIVATION: i64 = 10;
 const FOLLOWUP_BATCH: i64 = 200;
 /// Deleted accounts whose leftover DMs one housekeeping run deletes; the rest follow in the next.
 const LEFTOVER_SWEEP_BATCH: i64 = 20;
+/// Why somebody may not act on an account of their own rank or above ([`outranks`]).
+pub(crate) const RANK_REFUSAL: &str = "only owners can manage admins and owners";
 
 pub async fn list_spaces(
   state: &AppState,
@@ -241,20 +243,23 @@ pub(crate) async fn ensure_may_act_on(
     .get_user_oidc_role(target)
     .await?
     .ok_or_else(ApiError::user_not_found)?;
+  if outranks(caller, target_role.as_deref()) {
+    Ok(())
+  } else {
+    Err(ApiError::Forbidden(RANK_REFUSAL.into()))
+  }
+}
+
+/// Whether the caller's role lets them act on somebody with this role ([`ensure_may_act_on`]).
+pub(crate) fn outranks(caller: &AuthenticatedUser, maybe_target_role: Option<&str>) -> bool {
   let rank = |role: Option<&str>| match role {
     Some("owner") => 3,
     Some("admin") => 2,
     _ => 1,
   };
   let caller_rank = rank(Some(caller.role.as_str()));
-  let target_rank = rank(target_role.as_deref());
-  if caller_rank > target_rank || (caller_rank == 3 && target_rank == 3) {
-    Ok(())
-  } else {
-    Err(ApiError::Forbidden(
-      "only owners can manage admins and owners".into(),
-    ))
-  }
+  let target_rank = rank(maybe_target_role);
+  caller_rank > target_rank || (caller_rank == 3 && target_rank == 3)
 }
 
 /// Deactivates (suspends) the account (used by admins, the OIDC sync, bots and meeting guests):
@@ -593,7 +598,7 @@ async fn last_admin_channel(
     .iter()
     .filter(|(_, role)| *role == ChannelRole::Admin)
     .count();
-  if !facts.is_channel || !is_admin || admins > 1 || facts.members.len() <= 1 {
+  if !facts.is_channel() || !is_admin || admins > 1 || facts.members.len() <= 1 {
     return Ok(None);
   }
   // In a space, only its members who aren't its guests can be channel admins (`update_member`).

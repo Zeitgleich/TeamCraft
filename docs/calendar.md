@@ -312,6 +312,12 @@ The protection is state the server can't withhold or roll back (crypto review on
   workspace owner's or admin's device in it removes the person once two fresh member lists agree, and
   the space's member list shows "removal pending" until then (review 2, point 4). The window: until
   such a device is online and has seen both lists.
+- **Who may take somebody out of a members group** (issue #2800): whoever holds `manage_users`, also
+  from outside the group (§9.3). A role in the space or in a channel counts for nothing, and nobody
+  leaves a members group by itself (`not_a_channel`): it follows the space and the account. Somebody
+  taken out while they are still in the space is listed again only by a real change (they join the
+  space again, get another role in it, or the account becomes a member's or is reactivated), not by
+  the same role written again at a sign-in or a provider sync (migration 0142).
 - **Writers** (review 2 of #2544): a write binds the writer's sync position too, so a new object has a
   position; the key must be the group's key of the claimed epoch; an object first seen after its
   device's removal is at most marked as suspicious; one by a device that left before the reading
@@ -923,6 +929,20 @@ The server sends them, so they arrive while every device of the user is off.
   the leaver from every team calendar group and from the `workspace_members` group with signed removals
   and the key rotates, in the same run as their channels (provisioning.md §3). Someone made a guest
   leaves the `workspace_members` group the same way.
+- "Delete account" and "Remove from all chats" (admin.md §3.2.1) go through the members groups the
+  same way: `GET /admin/conversations?user_id=` lists them, and for each the admin's client asks
+  whether it may (`GET /conversations/{id}/members/{user_id}/removal`), signs the removal, in the
+  group as a commit, from outside as a signed change the members commit (`POST
+  /conversations/{id}/mls/messages`), and then has the server drop the membership. The server allows
+  all of it with `manage_users`, and reading the member list, also to an admin outside the group;
+  everything else of the group stays 404 to them. As for every action on an account, only owners take
+  admins and owners out (403). An admin who removes another admin from a space, or makes them a guest
+  there, has the server do it without signing first, and a device of an owner or admin in the group
+  removes them as after a space admin's removal (§5.2). Direct messages stay refused (`not_a_channel`).
+- An account deletion that fails halfway and isn't tried again leaves the person without the team
+  calendars' new keys, though their account still works. A retry finishes the deletion; to keep the
+  person, take them out of the space and add them again, and for whole-team calendars deactivate and
+  reactivate the account.
 - Events the leaver created in team calendars stay; they belong to the team. Meetings the leaver
   organized: future occurrences are listed to the space admins (and co-hosts) to take over or cancel;
   nothing is cancelled silently.
@@ -994,16 +1014,16 @@ would need the calendar key from the owner's key bag, which no design gives it y
 apps adding the archive to members groups, and a way for personal calendars.
 
 **Leavers.** The leaver run removes the person from the members groups with the channels (A2a: the
-per-user conversation listing includes them; the server trigger drops the group membership with the
-space membership). Their CalDAV tokens die at deactivation (C1's trigger). Meetings they organized
-that are still ahead are listed at `GET /meetings/left-behind` (`LeaverMeetingsResponse`): all for
-server admins, those of their spaces for space admins, those they co-host for co-hosts; `POST
-/meetings/{meeting_id}/cancel-left-behind` cancels one like the organizer would (the invitees are
-told). Taking a meeting over isn't possible without the organizer: the host list is signed by the
-organizer's key (#1720); somebody plans it anew. The console lists them for server admins; the list
-for space admins and co-hosts outside the console is not built. Personal calendars are deleted with
-the account (`DELETE /admin/users/{id}`); busy records arrive with #2553, which deletes them at
-deactivation.
+per-user conversation listing includes them; the server drops the group membership on the admin's signed
+removal, §9.3, and with the space membership). Their CalDAV tokens die at deactivation (C1's trigger).
+Meetings they organized that are still ahead are listed at `GET /meetings/left-behind`
+(`LeaverMeetingsResponse`): all for server admins, those of their spaces for space admins, those they
+co-host for co-hosts; `POST /meetings/{meeting_id}/cancel-left-behind` cancels one like the organizer
+would (the invitees are told). Taking a meeting over isn't possible without the organizer: the host list
+is signed by the organizer's key (#1720); somebody plans it anew. The console lists them for server
+admins; the list for space admins and co-hosts outside the console is not built. Personal calendars are
+deleted with the account (`DELETE /admin/users/{id}`); busy records arrive with #2553, which deletes
+them at deactivation.
 
 ## 10. Clients
 

@@ -6067,7 +6067,13 @@ others join with a self-add asking for the full history; members commit it only 
 roster vouches for (owners, admins, and people whose provider account the owners' apps noted, §3.1.4),
 so a guest never gets in, and a member whose account isn't noted yet waits for it. Removals: a
 workspace owner's or admin's device signs them for leavers (the leaver run lists the members groups
-too) and when it removes someone from the space or makes them a guest; a member leaves on their own.
+too), for deleted accounts and removals from all chats, and when it removes someone from the space or
+makes them a guest; a member leaves on their own. It needs `manage_users` on the server and no place
+in the group: from outside, the device posts the signed removal and a member commits it, in the order
+of §4.6 (issue #2800). The server's refusals protect the list only; what counts for the keys is that
+members commit removals signed by a workspace owner or admin of the roster. The person stays off the
+server's list until a real change of their space role or account lists them again, and the server hands
+no welcome to somebody off it.
 When somebody else (a space admin) takes a person out of the space or makes them a guest, the server
 drops their membership and tells the group; every workspace owner's or admin's device in the group
 removes them by itself once two fresh member lists agree (the leftover check of §4.6), and lists them as

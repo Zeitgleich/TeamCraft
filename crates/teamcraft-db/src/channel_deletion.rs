@@ -4,7 +4,7 @@
 //! deletion for the members' devices, in one transaction; background work then clears storage and rows in batches, because a big channel would outlast the request.
 
 use sqlx::{Postgres, Transaction};
-use teamcraft_proto::{ChannelRole, ConversationId, SpaceId, UserId};
+use teamcraft_proto::{ChannelRole, ConversationId, ConversationKind, SpaceId, UserId};
 
 use crate::audit::NewAuditEntry;
 use crate::database::Database;
@@ -60,7 +60,7 @@ pub struct StoredDeletionSignature {
 /// What a removal is decided on, read under the conversation's lock.
 #[derive(Debug, Clone)]
 pub struct ChannelFacts {
-  pub is_channel: bool,
+  pub kind: ConversationKind,
   pub is_private: bool,
   pub is_archived: bool,
   /// The inactivity policy archived it (issue #212), and nobody restored it since.
@@ -68,6 +68,12 @@ pub struct ChannelFacts {
   pub is_imported: bool,
   pub maybe_importer: Option<UserId>,
   pub members: Vec<(UserId, ChannelRole)>,
+}
+
+impl ChannelFacts {
+  pub fn is_channel(&self) -> bool {
+    self.kind == ConversationKind::Channel
+  }
 }
 
 /// What a removal comes to.
@@ -599,7 +605,7 @@ async fn lock_facts(
   .fetch_all(&mut **tx)
   .await?;
   Ok(Some(ChannelFacts {
-    is_channel: row.kind == "channel",
+    kind: ConversationKind::from(row.kind),
     is_private: row.visibility == "private",
     is_archived: row.is_archived,
     is_archived_by_policy: row.is_archived_by_policy,

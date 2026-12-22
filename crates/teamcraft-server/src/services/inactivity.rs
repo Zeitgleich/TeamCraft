@@ -424,7 +424,7 @@ async fn delete_channel(
   let outcome = state
     .database
     .delete_channel_locked(channel.id, &audit, None, |facts, _epoch, maybe_policy| {
-      if !facts.is_channel || !facts.is_archived_by_policy {
+      if !facts.is_channel() || !facts.is_archived_by_policy {
         return Err(ApiError::Conflict("the channel was restored".into()));
       }
       if facts.maybe_importer.is_some() {

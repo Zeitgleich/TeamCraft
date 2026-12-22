@@ -1891,12 +1891,12 @@ mod call_recordings {
 
 mod calendars {
   use teamcraft_db::{
-    CalendarScope, CreateCalendarOutcome, NewCalendar, ObjectChange, ObjectPayload, ObjectWrite,
-    ObjectWriteOutcome, StoredDetails,
+    CalendarScope, CreateCalendarOutcome, ExpiryChange, NewCalendar, NewSpaceMember, ObjectChange,
+    ObjectPayload, ObjectWrite, ObjectWriteOutcome, StoredDetails,
   };
   use teamcraft_proto::{
     Base64Bytes, CalendarDetails, CalendarEditRule, CalendarEntryKind, CalendarEventId, CalendarProtection,
-    DeviceId, SealedCalendarPayload,
+    DeviceId, SealedCalendarPayload, SpaceRole,
   };
 
   use super::*;
@@ -1998,6 +1998,93 @@ mod calendars {
       db.get_calendar(calendar.id).await.unwrap().unwrap().details,
       CalendarDetails::Plain { .. }
     ));
+  }
+
+  /// Issue #2800: somebody an admin took out of the members groups while deleting their account is
+  /// still an active member of the workspace and the space. Another sign-in, a sync or the same role
+  /// written again doesn't list them again; a real change of role or a reactivation does.
+  #[tokio::test]
+  async fn somebody_taken_out_of_the_members_groups_is_listed_again_only_by_a_real_change() {
+    let Some(test_db) = TestDatabase::create().await else {
+      return;
+    };
+    let db = &test_db.db;
+    let ids = SnowflakeGenerator::new(1).unwrap();
+    let mut accounts = Vec::new();
+    for (subject, name) in [("a", "Alice"), ("b", "Bob")] {
+      let account = db
+        .upsert_oidc_user(&identity(subject, name), ids.next_id().unwrap())
+        .await
+        .unwrap();
+      accounts.push(account.id);
+    }
+    let (alice, bob) = (accounts[0], accounts[1]);
+    let space = ids.next_id().unwrap();
+    db.create_space(&NewSpace {
+      id: space,
+      name: "Team",
+      maybe_icon: None,
+      maybe_color: None,
+      maybe_description: None,
+      join_policy: JoinPolicy::InviteOnly,
+      creator: alice,
+      maybe_idempotency_key: None,
+    })
+    .await
+    .unwrap();
+    let set_role = async |role: SpaceRole| {
+      db.upsert_space_member(&NewSpaceMember {
+        space,
+        user: bob,
+        role,
+        expiry: ExpiryChange::Keep,
+        maybe_sponsor: None,
+      })
+      .await
+      .unwrap();
+    };
+    set_role(SpaceRole::Member).await;
+    let in_space = db
+      .ensure_space_members_group(space, ids.next_id().unwrap())
+      .await
+      .unwrap()
+      .id;
+    let in_workspace = db
+      .ensure_workspace_members_group(ids.next_id().unwrap())
+      .await
+      .unwrap()
+      .id;
+    let is_listed =
+      async |group: ConversationId| db.conversation_member_ids(group).await.unwrap().contains(&bob);
+    assert!(is_listed(in_space).await && is_listed(in_workspace).await);
+
+    for group in [in_space, in_workspace] {
+      sqlx::query("DELETE FROM memberships WHERE conversation_id = $1 AND user_id = $2")
+        .bind(group.snowflake().get())
+        .bind(bob.snowflake().get())
+        .execute(&test_db.pool)
+        .await
+        .unwrap();
+    }
+    db.upsert_oidc_user(&identity("b", "Bob"), ids.next_id().unwrap())
+      .await
+      .unwrap();
+    db.set_user_oidc_role(bob, "member", &UserKind::Member)
+      .await
+      .unwrap();
+    set_role(SpaceRole::Member).await;
+    assert!(!is_listed(in_space).await && !is_listed(in_workspace).await);
+
+    set_role(SpaceRole::SpaceAdmin).await;
+    assert!(is_listed(in_space).await);
+    sqlx::query("UPDATE users SET deactivated_at = now() WHERE id = $1")
+      .bind(bob.snowflake().get())
+      .execute(&test_db.pool)
+      .await
+      .unwrap();
+    assert!(!is_listed(in_workspace).await);
+    db.reactivate_user(bob).await.unwrap();
+    assert!(is_listed(in_workspace).await);
   }
 
   /// docs/calendar.md §11: revisions come from the calendar's change number, a retried write
