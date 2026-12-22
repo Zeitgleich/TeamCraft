@@ -85,8 +85,7 @@ ordinary certificate-based credential, and the signed policy pins the archive ac
 - **Failed joins consume the key package.** openmls deletes the key package's private key while
   processing a welcome, even if our credential check then rejects it. Clients need enough key
   packages (and a last-resort one) uploaded.
-- **Organization recovery** follows e2ee.md §6.3.1; the server endpoints for shares and recovery
-  requests are still missing (see teamcraft-core's README).
+- **Organization recovery** follows e2ee.md §6.3.1; teamcraft-core drives it.
 - **Not yet implemented:** share link password wrapping (§4.5.1), 
   (§3.1).
 - **Review needed:** the rendezvous handshake (§5), org recovery (§6.3.1) and the recovery kit
