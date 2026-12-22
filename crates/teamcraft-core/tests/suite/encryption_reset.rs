@@ -6,20 +6,25 @@
 
 use crate::common;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use common::{Peer, settings, settle};
 use teamcraft_core::api::fake::FakeServer;
-use teamcraft_core::client::identity_reset_overview;
+use teamcraft_core::client::{identity_reset_overview, pending_user_additions};
+use teamcraft_core::clock::ManualClock;
 use teamcraft_core::records;
 use teamcraft_core::workspace::RosterRole;
 use teamcraft_core::{ClientSettings, CoreError, IdentityResetRefusal};
 use teamcraft_crypto::identity::{IdentityKeyPair, IdentityPublicKey};
 use teamcraft_proto::identity_reset_overview::OpenIdentityReset;
 use teamcraft_proto::{
-  Base64Bytes, ConversationId, EncryptionResetPolicy, IdentityResetStatus, ResetIdentityKey, UserId,
-  WorkspacePolicy,
+  Base64Bytes, ConversationId, EncryptionResetPolicy, IdentityResetResponse, IdentityResetStatus,
+  ResetIdentityKey, UnixMillis, UserId, WorkspacePolicy,
 };
+
+/// Later than the five minutes members leave the admin's signed removals in a channel.
+const PAST_GRACE_MS: i64 = 30 * 60_000;
 
 #[tokio::test]
 async fn a_reset_person_comes_back_everywhere_with_a_new_key() {
@@ -73,6 +78,11 @@ async fn a_reset_person_comes_back_everywhere_with_a_new_key() {
     None
   );
 
+  let direct = chats[2];
+  let old_key = team.carol.content_key_of(direct, "hello").await;
+  assert!(!team.dave.client.has_content_key(direct, &old_key));
+  assert!(!team.dave.texts(direct).contains(&"hello".to_owned()));
+
   for chat in chats {
     team
       .carol
@@ -86,6 +96,73 @@ async fn a_reset_person_comes_back_everywhere_with_a_new_key() {
     team.settle().await;
     assert!(team.carol.texts(chat).contains(&"thanks".to_owned()));
   }
+}
+
+/// The setup of a group DM stays open while somebody in it has no device yet, and adds whoever is
+/// missing with the whole history. Not somebody who was reset: a server could keep a setup open.
+#[tokio::test]
+async fn an_unfinished_group_dm_gives_a_reset_person_no_history() {
+  let mut team = Team::new().await;
+  let (bob_id, dave_id) = (team.bob.client.user_id(), team.dave.client.user_id());
+  let erin_api = team.server.add_user("Erin");
+  let erin_id = erin_api.user_id();
+  let others = [bob_id, dave_id, erin_id];
+  let group = team.carol.client.open_group_dm(&others).await.unwrap();
+  team.settle().await;
+  team.carol.client.send_text(group, None, "before").await.unwrap();
+  team.settle().await;
+  assert!(team.dave.texts(group).contains(&"before".to_owned()));
+  let old_key = team.carol.content_key_of(group, "before").await;
+  let is_erin_awaited = |team: &Team| {
+    pending_user_additions(team.carol.store.as_ref(), group)
+      .unwrap()
+      .iter()
+      .any(|(user, _)| *user == erin_id)
+  };
+  assert!(is_erin_awaited(&team), "the setup is still open");
+
+  team.reset_and_enroll_again().await;
+  let code = team.code_of_dave();
+  team
+    .bob
+    .client
+    .confirm_encryption_reset(dave_id, &code)
+    .await
+    .unwrap();
+  team.settle().await;
+  // Every way back in: the return, the setup's repair, and opening the conversation again.
+  team.carol.client.open_group_dm(&others).await.unwrap();
+  team.apply_pending().await;
+  team.assert_dave_is_in(&[group], true);
+  assert!(is_erin_awaited(&team), "the setup is still open");
+  assert_no_past(&team.dave, group, &old_key);
+
+  // The setup goes on once Erin has a device, and shares the history with Erin only.
+  let mut erin = Peer::enroll_with(erin_api, "Erin", no_stagger()).await;
+  team.settle().await;
+  team.apply_pending().await;
+  settle(&mut [&mut team.carol, &mut team.dave, &mut erin]).await;
+  assert!(erin.client.has_content_key(group, &old_key));
+  assert_no_past(&team.dave, group, &old_key);
+
+  team.carol.client.send_text(group, None, "after").await.unwrap();
+  team.settle().await;
+  assert!(team.dave.texts(group).contains(&"after".to_owned()));
+}
+
+#[tokio::test]
+async fn a_refused_reset_leaves_the_role() {
+  let mut team = Team::new().await;
+  let version = team.owner.client.workspace().unwrap().roster.version;
+  let bob_id = team.bob.client.user_id();
+  team.server.forget_identity_key(bob_id);
+  assert_refused(
+    team.owner.client.reset_encryption(bob_id).await,
+    IdentityResetRefusal::NothingToReset,
+  );
+  let workspace = team.owner.client.workspace().unwrap();
+  assert!(workspace.is_admin(bob_id));
+  assert_eq!(workspace.roster.version, version);
 }
 
 #[tokio::test]
@@ -235,6 +312,64 @@ mod a_hostile_server {
     team.assert_nobody_trusts(dave_id, &attacker);
   }
 
+  /// Bob, an admin, signs a notice against an owner, which only an owner may, and the server hands
+  /// it out.
+  #[tokio::test]
+  async fn cant_have_an_owner_thrown_out_with_an_admins_help() {
+    let clock = Arc::new(ManualClock::new(1_800_000_000_000));
+    let mut team = Team::on_clock(&clock).await;
+    let owner_id = team.owner.client.user_id();
+    let bob_id = team.bob.client.user_id();
+    let dave_id = team.dave.client.user_id();
+    let with_dave = [
+      (owner_id, RosterRole::Owner),
+      (bob_id, RosterRole::Admin),
+      (dave_id, RosterRole::Owner),
+    ];
+    team.owner.client.publish_roster(&with_dave).await.unwrap();
+    let chats = team.chats_with_dave().await;
+    let (everybody, direct) = (chats[0], chats[2]);
+    let old_key = team.dave.client.identity_public_key_bytes();
+    let (reset_id, notice) = team.bob.client.sign_reset_notice(dave_id, old_key).unwrap();
+    team.server.forge_identity_reset(IdentityResetResponse {
+      reset_id,
+      user_id: dave_id,
+      revision: 0,
+      status: IdentityResetStatus::Waiting,
+      started_at: UnixMillis(1_800_000_000_000),
+      notice,
+      confirmations: Vec::new(),
+      maybe_new_key: None,
+    });
+    team.settle().await;
+    team.apply_pending().await;
+    team.assert_dave_is_in(&chats, true);
+    clock.advance(PAST_GRACE_MS);
+    team.settle().await;
+    team.apply_pending().await;
+    team.assert_dave_is_in(&chats, true);
+
+    // Once an owner took the person off, the same notice counts: at once where no admin signs.
+    team
+      .owner
+      .client
+      .publish_roster(&[(owner_id, RosterRole::Owner), (bob_id, RosterRole::Admin)])
+      .await
+      .unwrap();
+    team.settle().await;
+    team.run_reset_rounds().await;
+    team.settle_without_dave().await;
+    team.assert_dave_is_in(&[direct], false);
+    team.assert_dave_is_in(&[everybody], true);
+    // Put back before the removal from the channels is due: it isn't carried out any more.
+    team.owner.client.publish_roster(&with_dave).await.unwrap();
+    team.settle().await;
+    clock.advance(PAST_GRACE_MS);
+    team.settle().await;
+    team.apply_pending().await;
+    team.assert_dave_is_in(&[everybody], true);
+  }
+
   #[tokio::test]
   async fn cant_swap_the_new_key() {
     let mut team = Team::new().await;
@@ -287,13 +422,21 @@ struct Team {
 
 impl Team {
   async fn new() -> Self {
+    Self::on_clock(&Arc::from(common::clock())).await
+  }
+
+  /// Everybody on a clock the test moves.
+  async fn on_clock(clock: &Arc<ManualClock>) -> Self {
     let server = FakeServer::new();
+    let enroll = |name: &'static str| {
+      Peer::enroll_on_clock(server.add_user(name), name, no_stagger(), Box::new(clock.clone()))
+    };
     let mut team = Self {
-      owner: Peer::enroll_with_settings(&server, "Owner", no_stagger()).await,
-      bob: Peer::enroll_with_settings(&server, "Bob", no_stagger()).await,
-      carol: Peer::enroll_with_settings(&server, "Carol", no_stagger()).await,
-      dave: Peer::enroll_with_settings(&server, "Dave", no_stagger()).await,
-      server,
+      owner: enroll("Owner").await,
+      bob: enroll("Bob").await,
+      carol: enroll("Carol").await,
+      dave: enroll("Dave").await,
+      server: server.clone(),
     };
     let (owner_id, bob_id) = (team.owner.client.user_id(), team.bob.client.user_id());
     team.server.set_admin(owner_id);
@@ -367,6 +510,13 @@ impl Team {
     }
   }
 
+  /// What the upkeep does every few seconds.
+  async fn run_reset_rounds(&mut self) {
+    for peer in [&mut self.owner, &mut self.bob, &mut self.carol] {
+      peer.client.sync_identity_resets().await.unwrap();
+    }
+  }
+
   fn status(&self) -> IdentityResetStatus {
     self.server.identity_resets().last().unwrap().status.clone()
   }
@@ -407,6 +557,15 @@ impl Team {
       assert_ne!(maybe_pinned, Some(*key.as_bytes()), "{}", peer.name);
     }
   }
+}
+
+#[track_caller]
+fn assert_no_past(peer: &Peer, chat: ConversationId, old_key: &[u8]) {
+  assert!(
+    !peer.client.has_content_key(chat, old_key),
+    "no history share reached the new device"
+  );
+  assert!(!peer.texts(chat).contains(&"before".to_owned()));
 }
 
 fn no_stagger() -> ClientSettings {

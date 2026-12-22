@@ -1027,6 +1027,10 @@ why the server can't fake it, is e2ee.md §6.7; this is what admins do and see.
 
   The server checks it by its roles, every client by the signed roster (e2ee.md §6.7.2). A workspace whose only
   owner lost everything stays locked (§2.3.1, "All owners lost"): nobody else's signature could stand in for theirs.
+- **What it takes from the identity provider.** Access tokens need the `auth_time` claim. It tells a new sign-in from
+  a session that ran before the reset, so a lost device can't take the account over (e2ee.md §6.7.3). Without it the
+  reset works, but this protection is off: end the person's sessions at the provider before resetting. The server
+  logs a warning when it had to go by the token's issue time.
 - **The dialog** says what stays and what goes and asks for the account's name to be typed, like a deletion.
 - **Interrupted,** the page says so and offers "Continue reset" and "Cancel reset" to everybody who may reset the
   person; System health lists it under "Needs your attention".

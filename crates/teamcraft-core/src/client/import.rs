@@ -232,9 +232,11 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     }
     let maybe_grant: Option<ImportGrant> =
       records::get_json(&self.store, Table::SyncState, &import_grant_key(conversation))?;
-    Ok(maybe_grant.is_some_and(|grant| {
+    let is_named = maybe_grant.is_some_and(|grant| {
       grant.maybe_joins_until_ms == policy.maybe_joins_until_ms && grant.users.contains(&user)
-    }))
+    });
+    // The grant named the person who had the old key (e2ee.md §6.7.4).
+    Ok(is_named && !self.is_kept_from_past(conversation, user)?)
   }
 
   /// Creates the accounts of `usernames` from the identity provider (admin.md §3.8).

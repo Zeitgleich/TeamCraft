@@ -7126,6 +7126,10 @@ stays a changed key the user decides on (§3):
    key too. Its signer is an owner or admin of this device's verified, still fresh roster and isn't the person, and
    the signing device is on the signer's signed device list. If the person was reset twice while this device was
    away, the keys named by the earlier resets count as well.
+   **A notice has no effect while the verified roster still names the key it gives up:** no removals, no new key.
+   The device judges it again when the roster changes, and a removal that waits (§6.7.4) checks it once more when it
+   is due. Only an owner takes somebody off the roster, so an admin can't reset an owner or another admin. A genuine
+   reset isn't slowed down, as it signs that roster first (§6.7.3, step 1).
 2. `K_new` isn't a key this device already saw retired for this person.
 3. **`K_new` is the person's**, by one of:
    - the signed roster names it. As long as the roster names the *old* key, that counts and nothing below does;
@@ -7173,6 +7177,11 @@ from any device**. Every step can be repeated.
   `removing` (409 `encryption_reset_running`). Afterwards it takes a sign-in newer than the reset
   (`encryption_reset_sign_in`), or a lost device whose session at the identity provider still runs could take the
   account's new key. Signing out in the app ends that session, so signing in again is enough.
+- **What it takes from the provider.** The time of the sign-in is the access token's `auth_time`. Without that claim
+  the server has only the token's own time, `iat`, and a token refreshed after the reset passes for a new sign-in:
+  the protection against the lost device is off. The server lets the person set up all the same, since refusing would
+  lock everybody of such a provider out, and logs a warning. Map `auth_time` into the access token, or end the
+  person's sessions at the provider before resetting (admin.md §3.2.7).
 - **A lost answer:** the client sends the same reset ID again and gets the same answer.
 - **`replace` is gone** from `PUT /me/identity-key`: it let any session of the person swap their identity without an
   admin. A reset is the only way.
@@ -7190,6 +7199,11 @@ from any device**. Every step can be repeated.
 - **History.** In channels the workspace's signed default, guests from the join on. In direct conversations
   **from the join on, always**: otherwise a faked or malicious reset would be a way to read somebody's private
   conversations. The contact keeps their copy; the reset person sees the conversation, empty, and both write on.
+  This holds for everything but channels and members groups, and for every way of adding somebody: the return, an
+  unfinished setup of a group conversation, a waiting addition, a member's own choice, a device added back, and the
+  keys of an import (§4.10). An app applies it to whoever has a retired key in its account data, and to whoever the
+  server lists with a reset that wasn't called off, verified or not: that can only lower what is shared. A key
+  replaced by hand (§3) counts the same.
 - **Members groups** take only people the signed roster vouches for (§4.3), by role or by a noted account, and give
   them the whole history as anybody who joins. Somebody the owners took off by hand stays out.
 - **Notes to self.** The new device founds the group anew (§4.6, "Re-founding the notes"). Old notes stay unreadable.
@@ -7239,8 +7253,10 @@ and calendars then stay on the server, unreadable.
 | It withholds the notice or the confirmation                         | The contact sees an unexplained key change. Availability only                                                                                                                                     |
 | It claims that a running reset was called off                       | That isn't signed. Until a member's app took the new key it would let the *old* key's devices back in, which helps only whoever also holds an unlocked old device. An admin sees the reset vanish |
 | It leaves a conversation's member list short for the admin's client | The admin signs no removal there; the members' own removal still takes the old devices out                                                                                                        |
+| An admin and the server sign and hand out a notice against an owner | While the roster names the key, the notice does nothing (§6.7.2), so members' apps don't throw the owner's devices out                                                                            |
+| The server keeps a group conversation's setup open                  | It adds whoever is missing with the history, but never somebody who was reset (§6.7.4)                                                                                                            |
 | It deletes the identity without a reset and lets the person enroll  | For everybody else the same as an invented reset. The person sees an ordinary first setup and takes the workspace root on first use again (§3.1.3), so it can't tell                              |
-| A thief holds an old device                                         | Locked out at step 2, out of the groups at 3. Its session at the identity provider can't take the new key (§6.7.3)                                                                                |
+| A thief holds an old device                                         | Locked out at step 2, out of the groups at 3. Its session at the identity provider can't take the new key, if the provider states `auth_time` (§6.7.3)                                            |
 | A malicious admin alone                                             | Can lock a member out and destroy their old messages, as deleting the account does; audited. Reads nothing: the new key is the person's                                                           |
 | A malicious admin **with** the server or the person's sign-in       | Can take the person's place from then on, and gets no history of direct conversations. This is what D1 is about                                                                                   |
 | A malicious identity provider                                       | Can attest a key, but can't sign a notice                                                                                                                                                         |

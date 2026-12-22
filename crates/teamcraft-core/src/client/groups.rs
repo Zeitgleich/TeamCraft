@@ -819,7 +819,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     if !is_meeting_chat {
       return Err(CoreError::NotAMeetingChat(id));
     }
-    let history = self.effective_history(user, HistoryShare::FromJoin).await?;
+    let history = self.effective_history(id, user, HistoryShare::FromJoin).await?;
     self
       .commit_change(
         id,
@@ -1391,7 +1391,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     user: UserId,
     requested: HistoryShare,
   ) -> Result<HistoryShare, CoreError> {
-    let history = self.effective_history(user, requested).await?;
+    let history = self.effective_history(conversation, user, requested).await?;
     self
       .commit_change(
         conversation,
@@ -1761,7 +1761,11 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       // A reset may explain who this commit removes or lets back in.
       Box::pin(self.sync_identity_resets()).await?;
     }
-    let with_old_devices = self.people_with_old_devices(conversation)?;
+    // Only a commit removes anybody.
+    let with_old_devices = match message.kind {
+      MlsMessageKind::Commit => self.people_with_old_devices(conversation)?,
+      _ => Vec::new(),
+    };
     let mut users: Vec<UserId> = match self.backlog_members(conversation).await {
       Ok(members) => members,
       // The server dropped this user's membership already: the removal commit goes first and the
@@ -2104,7 +2108,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       // The history choice is settled before signing: every member rotates (or not) by it.
       ChangeSource::Own(MembershipAction::AddUser { user_id, history }) => {
         let history = self
-          .effective_history(convert::user_from_crypto(user_id)?, history)
+          .effective_history(conversation, convert::user_from_crypto(user_id)?, history)
           .await?;
         ChangeSource::Own(MembershipAction::AddUser { user_id, history })
       },
@@ -2133,11 +2137,12 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     if let MembershipAction::AddUser { user_id, history } = action
       && history
         != self
-          .effective_history(convert::user_from_crypto(user_id)?, history)
+          .effective_history(conversation, convert::user_from_crypto(user_id)?, history)
           .await?
     {
-      // An admin signed full history for a guest; that isn't shared (e2ee.md §4.3).
-      tracing::warn!(conversation_id = %conversation, "refused to add a guest with full history");
+      // Somebody signed full history for a guest (e2ee.md §4.3), or for a reset person in a direct
+      // conversation (§6.7.4); that isn't shared.
+      tracing::warn!(conversation_id = %conversation, "refused to add somebody with full history who gets none");
       return Ok(());
     }
     if let (ChangeSource::Delegated(signed), MembershipAction::AddUser { user_id, history }) =
@@ -2389,6 +2394,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     };
     match self.api.post_mls_commit(conversation, &request).await {
       Ok(response) => {
+        let with_old_devices = self.people_with_old_devices(conversation)?;
         let update = self.merge_own_commit(conversation, &response.commit)?;
         let directory = self.member_directory(conversation).await?;
         let at_ms = response.commit.id.snowflake().unix_millis();
@@ -2403,7 +2409,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
           })?;
         }
         let maybe_hinted = request.maybe_strict.as_ref().map(|hint| hint.version);
-        self.note_known_strict_roles(conversation, maybe_hinted)
+        self.note_known_strict_roles(conversation, maybe_hinted)?;
+        self.note_old_devices_gone(conversation, &with_old_devices).await
       },
       Err(error) if error.is_epoch_conflict() => Ok(()),
       Err(error) if error.is_transient() => Err(error.into()),
@@ -2643,6 +2650,11 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       tracing::info!(conversation_id = %conversation, "dropped a history share: the member left since the addition");
       return Ok(());
     }
+    if self.is_kept_from_past(conversation, user)? {
+      // Decided before this device heard of the reset.
+      tracing::info!(conversation_id = %conversation, "dropped a history share: the member's encryption was reset");
+      return Ok(());
+    }
     let keys = self.ring_keys(conversation);
     self.seal_history_to(conversation, user, added_epoch, &keys).await
   }
@@ -2752,7 +2764,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     if self.is_import_granted(conversation, user)? {
       return Ok(true);
     }
-    if !self.is_import_reader(conversation, user)? {
+    if !self.is_import_reader(conversation, user)? || self.is_kept_from_past(conversation, user)? {
       return Ok(false);
     }
     match self.is_listed_guest(user).await {
@@ -2913,7 +2925,10 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     if !self.is_owed_full_history(conversation, member)? {
       return Ok(false);
     }
-    match self.effective_history(user, HistoryShare::Full).await {
+    match self
+      .effective_history(conversation, user, HistoryShare::Full)
+      .await
+    {
       Ok(history) => Ok(history == HistoryShare::Full),
       Err(error) if error.is_transient() => Err(error),
       Err(error) => {
@@ -3832,13 +3847,17 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     self.implicit_history(user)
   }
 
-  /// Guests only ever see history from their join on (e2ee.md §4.3), whatever was asked for.
+  /// The history `user` gets, whatever was asked for: guests only ever see it from their join on
+  /// (e2ee.md §4.3), and so does somebody whose encryption was reset in a direct conversation
+  /// (§6.7.4). Every way of adding somebody comes through here.
   pub(crate) async fn effective_history(
     &mut self,
+    conversation: ConversationId,
     user: UserId,
     requested: HistoryShare,
   ) -> Result<HistoryShare, CoreError> {
-    Ok(if self.is_listed_guest(user).await? {
+    let is_from_join = self.is_kept_from_past(conversation, user)? || self.is_listed_guest(user).await?;
+    Ok(if is_from_join {
       HistoryShare::FromJoin
     } else {
       requested

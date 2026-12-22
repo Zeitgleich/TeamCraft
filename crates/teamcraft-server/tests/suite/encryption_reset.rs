@@ -269,6 +269,34 @@ async fn key_status(app: &TestApp, viewer: &Person, target: &Person) -> StatusCo
   app.get(&viewer.user, &path).await.status
 }
 
+/// Some providers put no `auth_time` into access tokens. Those people must be able to set up again,
+/// so the token's own time counts (e2ee.md §6.7.3, "What it takes from the provider").
+#[tokio::test]
+async fn a_token_without_auth_time_is_judged_by_its_own_time() {
+  let app = app!();
+  let bob = person(&app, admin()).await;
+  let carol = person(&app, member("carol")).await;
+  assert_eq!(
+    start(&app, &bob, &carol, RESET).await.status,
+    StatusCode::NO_CONTENT
+  );
+  assert_eq!(
+    finish(&app, &bob, &carol, RESET).await.status,
+    StatusCode::NO_CONTENT
+  );
+  let body = identity_body(&IdentityKeyPair::generate(&mut OsRng));
+  let now = i64::try_from(now_secs()).unwrap();
+  let put = |issued_at: i64| {
+    let token = app.token_with(&carol.user, issued_at, &json!({}));
+    let (app, body) = (&app, body.clone());
+    async move { call_with_token(app, &token, Method::PUT, "/me/identity-key", Some(body)).await }
+  };
+  let before = put(now - 60).await;
+  assert_eq!(before.1["error_code"], "encryption_reset_sign_in", "{}", before.1);
+  let after = put(now + 5).await;
+  assert_eq!(after.0, StatusCode::OK, "{}", after.1);
+}
+
 fn identity_body(identity: &IdentityKeyPair) -> Value {
   json!({
     "public_key": b64(identity.public_key().as_bytes()),

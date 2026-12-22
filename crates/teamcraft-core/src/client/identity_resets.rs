@@ -97,8 +97,10 @@ struct KnownReset {
 /// What the signatures of a reset say, checked against the roster this device verified.
 #[derive(Default)]
 struct ResetFacts {
-  /// The key the notice names.
+  /// The key the notice names. `None` while the verified roster still names that key.
   maybe_noticed_key: Option<[u8; 32]>,
+  /// The notice names the key the verified roster names: the owners' word counts, the notice doesn't.
+  is_overruled_by_roster: bool,
   /// Every old key a verified document says is replaced.
   replaced: BTreeSet<[u8; 32]>,
   /// Admins who confirmed the new key the server lists.
@@ -238,11 +240,15 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         self.bring_back(&mut book, user).await?;
         let now = self.now_ms();
         let withdrawn_at = *known.maybe_withdrawn_at_ms.get_or_insert(now);
-        known.are_removals_queued |= facts.maybe_noticed_key.is_some();
+        known.are_removals_queued |= facts.maybe_noticed_key.is_some() || facts.is_overruled_by_roster;
         if is_within_grace(withdrawn_at, now) {
           book.resets.insert(id, known);
         }
         continue;
+      }
+      if facts.is_overruled_by_roster {
+        // Judged again when the roster changes.
+        known.are_removals_queued = false;
       }
       if !known.are_removals_queued
         && user != me
@@ -321,6 +327,17 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         is_replaced
       },
     };
+    if is_trusted && is_vouched {
+      // Also where the old key was never pinned here: `is_kept_from_past` goes by it once this reset
+      // has left the book.
+      self.update_account_data(|data, _| {
+        let mut is_changed = false;
+        for key in replaced.iter().filter(|key| **key != new_key) {
+          is_changed |= data.retire_key(user, *key);
+        }
+        is_changed
+      })?;
+    }
     if is_trusted && !known.is_settled {
       let is_reset_again = book
         .resets
@@ -389,8 +406,14 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       && notice.user_id == reset.user_id
       && let Ok(old_key) = <[u8; 32]>::try_from(notice.old_identity_key.as_slice())
     {
-      facts.maybe_noticed_key = Some(old_key);
-      facts.replaced.insert(old_key);
+      // Only an owner takes an owner or admin off the roster, so an admin alone can't have members'
+      // apps throw them out (admin.md §3.2.7). A genuine reset signs that roster first.
+      if roster_names(workspace, reset.user_id, &old_key) {
+        facts.is_overruled_by_roster = true;
+      } else {
+        facts.maybe_noticed_key = Some(old_key);
+        facts.replaced.insert(old_key);
+      }
     }
     let Some(new_key) = new_key_of(reset) else {
       return Ok(facts);
@@ -503,6 +526,10 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     let Ok(old_key) = <[u8; 32]>::try_from(old_identity_key.as_slice()) else {
       return Ok(PendingOutcome::Done);
     };
+    if roster_names(&self.workspace()?, user, &old_key) {
+      // The owners put the key back since. Queued again if they take it off once more.
+      return Ok(PendingOutcome::Done);
+    }
     // Called off meanwhile: the old key is still the person's.
     let is_still_reset = self.account_data().retired_keys_of(user).contains(&old_key)
       || self
@@ -538,6 +565,33 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       user_id: convert::user(user),
     };
     self.commit_change(conversation, ChangeSource::Own(action)).await
+  }
+
+  /// Whether `user` sees nothing in `conversation` from before they were added: their encryption was
+  /// reset (or their key replaced by hand) and it is no channel. Otherwise a malicious reset would
+  /// be a way to read somebody's private conversations (e2ee.md §6.7.4). Goes by the server's list
+  /// of resets too, verified or not: its word can only lower what is shared here. Members groups are
+  /// read whole by whoever may join them.
+  pub(crate) fn is_kept_from_past(
+    &self,
+    conversation: ConversationId,
+    user: UserId,
+  ) -> Result<bool, CoreError> {
+    let is_reset = !self.account_data().retired_keys_of(user).is_empty()
+      || self
+        .reset_book()?
+        .resets
+        .values()
+        .any(|known| known.reset.user_id == user && known.reset.status != IdentityResetStatus::Withdrawn);
+    if !is_reset || self.joins_with_full_history(conversation)? {
+      return Ok(false);
+    }
+    // The server may call a direct conversation a channel later; what this device saw first counts.
+    let is_channel = self
+      .cached_conversations()?
+      .get(&conversation)
+      .is_some_and(|known| known.kind == ConversationKind::Channel);
+    Ok(!is_channel || self.is_pinned_direct(conversation)?)
   }
 
   /// The people whose devices of a replaced key are in the group, before a commit is read. Costs
@@ -638,9 +692,9 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     self.sync_workspace().await?;
     self.refresh_identity_resets().await?;
     self.ensure_may_reset(user)?;
-    self.take_off_roster_for_reset(user).await?;
     let (reset_id, old_key) = match self.open_reset_of(user, IdentityResetStatus::Removing)? {
       Some(open) => {
+        self.take_off_roster_for_reset(user).await?;
         let notice: IdentityResetDocument = serde_json::from_slice(open.notice.payload.as_slice())
           .map_err(|error| CoreError::Corrupt(error.to_string()))?;
         let old_key = <[u8; 32]>::try_from(notice.old_identity_key.as_slice())
@@ -780,7 +834,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     self.append_roster_automatically(document, vec![change]).await
   }
 
-  /// Signs the notice and has the server lock the person's devices out.
+  /// Takes an admin off the roster, signs the notice and has the server lock the person's devices
+  /// out. What refuses the reset is checked first, so a refusal costs nobody their role.
   async fn start_encryption_reset(&mut self, user: UserId) -> Result<(IdentityResetId, [u8; 32]), CoreError> {
     if self.api.identity_key(user).await?.is_none() {
       return Err(IdentityResetRefusal::NothingToReset.into());
@@ -790,23 +845,35 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       .remove(&user)
       .filter(|pinned| pinned.maybe_changed_to.is_none())
       .ok_or(IdentityResetRefusal::KeyNotTrusted)?;
+    self.take_off_roster_for_reset(user).await?;
+    let (reset_id, notice) = self.sign_reset_notice(user, pinned.public_key)?;
+    let request = StartIdentityResetRequest { notice };
+    self.api.start_identity_reset(user, &request).await?;
+    // Known here before the removals: this device may be the only one to bring the person back.
+    self.refresh_identity_resets().await?;
+    Ok((reset_id, pinned.public_key))
+  }
+
+  /// The notice that gives up `old_key`. Checks nothing: public only for tests of what others make of
+  /// a notice this admin may not sign.
+  #[doc(hidden)]
+  pub fn sign_reset_notice(
+    &self,
+    user: UserId,
+    old_key: [u8; 32],
+  ) -> Result<(IdentityResetId, SignedResetDocument), CoreError> {
     let mut id = [0u8; 16];
     OsRng.fill_bytes(&mut id);
     let reset_id = IdentityResetId::from_bytes(id);
     let document = IdentityResetDocument {
       reset_id,
       user_id: user,
-      old_identity_key: Base64Bytes::new(pinned.public_key.to_vec()),
+      old_identity_key: Base64Bytes::new(old_key.to_vec()),
       roster_version: self.workspace()?.roster.version,
       signed_at_ms: self.server_now_ms(),
     };
-    let request = StartIdentityResetRequest {
-      notice: self.sign_reset_document(WorkspaceLog::IdentityReset, &document)?,
-    };
-    self.api.start_identity_reset(user, &request).await?;
-    // Known here before the removals: this device may be the only one to bring the person back.
-    self.refresh_identity_resets().await?;
-    Ok((reset_id, pinned.public_key))
+    let notice = self.sign_reset_document(WorkspaceLog::IdentityReset, &document)?;
+    Ok((reset_id, notice))
   }
 
   /// This admin's removal of the old devices from one channel: committed where this device is in the
@@ -851,6 +918,11 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
 /// then ends it, too.
 fn is_within_grace(withdrawn_at_ms: i64, now_ms: i64) -> bool {
   (0..=WITHDRAWN_GRACE_MS).contains(&now_ms.saturating_sub(withdrawn_at_ms))
+}
+
+/// Whether the verified roster names `key` as `user`'s.
+fn roster_names(workspace: &WorkspaceState, user: UserId, key: &[u8; 32]) -> bool {
+  workspace.roster_identities().get(&user) == Some(key)
 }
 
 fn new_key_of(reset: &IdentityResetResponse) -> Option<[u8; 32]> {

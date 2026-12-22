@@ -24,6 +24,8 @@ pub struct AuthenticatedUser {
   pub role: Role,
   /// When the person signed in (`TokenIdentity::authenticated_at`, Unix seconds).
   pub authenticated_at: i64,
+  /// The provider's token doesn't say when (`TokenIdentity::is_sign_in_time_guessed`).
+  pub is_sign_in_time_guessed: bool,
   /// The identity provider's session the token belongs to, if it names one.
   pub maybe_oidc_session: Option<String>,
   /// The request proved that it holds the key its token is bound to.

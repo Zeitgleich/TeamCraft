@@ -177,6 +177,11 @@ pub async fn ensure_may_set_up(state: &AppState, caller: &AuthenticatedUser) -> 
     Some((_, started_at)) if caller.authenticated_at <= started_at.unix_timestamp() => {
       Err(ApiError::EncryptionResetSignIn)
     },
+    Some(_) if caller.is_sign_in_time_guessed => {
+      // Let through, or nobody of this provider could set up again (e2ee.md §6.7.3).
+      tracing::warn!(user_id = %caller.user.id, "set up after an encryption reset without auth_time in the access token: a session from before the reset can't be told from a new sign-in");
+      Ok(())
+    },
     _ => Ok(()),
   }
 }

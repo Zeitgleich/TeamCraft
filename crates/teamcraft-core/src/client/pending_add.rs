@@ -290,7 +290,10 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       }
       let epoch = self.group_or_error(conversation)?.epoch();
       if *history == HistoryPolicy::Full
-        && self.effective_history(user, HistoryShare::Full).await? == HistoryShare::Full
+        && self
+          .effective_history(conversation, user, HistoryShare::Full)
+          .await?
+          == HistoryShare::Full
       {
         // Somebody else let the person's first device in, maybe from the join on (a member
         // committed its signed self-add): this device decided to share the history with them,
@@ -371,7 +374,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       .is_some_and(|known| known.kind == ConversationKind::Channel);
     let history = if is_channel {
       let implicit = self.implicit_history_in(conversation, user).await?;
-      self.effective_history(user, implicit).await?
+      self.effective_history(conversation, user, implicit).await?
     } else if self.joins_with_full_history(conversation)? {
       // Team calendars are read whole by whoever may join their group, and only they get in.
       HistoryShare::Full

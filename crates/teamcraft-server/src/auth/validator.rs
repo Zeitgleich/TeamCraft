@@ -58,6 +58,9 @@ pub struct TokenIdentity {
   /// When the person signed in at the provider (`auth_time`, else `iat`; Unix seconds). A token
   /// refreshed later keeps it, so sessions from before an account's deletion stay refused.
   pub authenticated_at: i64,
+  /// `authenticated_at` is the token's own `iat`, as it has no `auth_time`: a refreshed token then
+  /// passes for a new sign-in.
+  pub is_sign_in_time_guessed: bool,
   /// The provider's session ID (`sid` claim), if any.
   pub maybe_session_id: Option<String>,
   /// How the user authenticated (`amr` claim) and the assurance level reached (`acr`); used for
@@ -356,6 +359,7 @@ impl TokenValidator {
       role,
       issued_at: claims.iat,
       authenticated_at: claims.auth_time.unwrap_or(claims.iat),
+      is_sign_in_time_guessed: claims.auth_time.is_none(),
       maybe_session_id: claims.sid,
       authentication_methods: claims.amr,
       maybe_acr: claims.acr,
@@ -493,6 +497,18 @@ mod tests {
     assert_eq!(identity.maybe_username.as_deref(), Some("alice"));
     assert_eq!(identity.maybe_email.as_deref(), Some("alice@example.com"));
     assert!(identity.is_email_verified);
+  }
+
+  #[test]
+  fn a_token_without_auth_time_guesses_the_sign_in_time() {
+    let sign_in_of = |overrides: Value| {
+      let token = sign(&claims(overrides));
+      let identity = validator().verify(&token, &public_key()).unwrap();
+      let is_issue_time = identity.authenticated_at == identity.issued_at;
+      (is_issue_time, identity.is_sign_in_time_guessed)
+    };
+    assert_eq!(sign_in_of(json!({"auth_time": 1_000})), (false, false));
+    assert_eq!(sign_in_of(json!({"auth_time": null})), (true, true));
   }
 
   #[test]
