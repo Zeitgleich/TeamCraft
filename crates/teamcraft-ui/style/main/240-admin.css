@@ -279,6 +279,8 @@
 .data-table thead th {
   position: sticky;
   top: 0;
+  /* Above the rows' avatars (positioned), below the sticky .admin-error (2) and the dialogs. */
+  z-index: 1;
   background: var(--surface-2);
   color: var(--text-muted);
   font-size: var(--text-xs);

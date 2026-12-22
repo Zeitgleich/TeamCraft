@@ -396,7 +396,7 @@ impl AdminLive {
     let query = encode_component(&text);
     let (users, channels) = join(
       self.fetch_result::<ListAdminUsersResponse>(format!(
-        "/api/v1/admin/users?status=all&limit={FOUND_PER_KIND}&query={query}"
+        "/api/v1/admin/users?status=all&limit={FOUND_PER_KIND}&query={query}&kind=accounts"
       )),
       self.fetch_result::<ListAdminConversationsResponse>(format!(
         "/api/v1/admin/conversations?limit={FOUND_PER_KIND}&query={query}"

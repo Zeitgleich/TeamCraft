@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use teamcraft_proto::{MeetingId, MeetingInviteId};
 
 /// `iss` of both token kinds, and the identity provider name guest accounts are stored under.
-pub const GUEST_ISSUER: &str = "teamcraft-meeting-guest";
+pub const GUEST_ISSUER: &str = teamcraft_db::MEETING_GUEST_ISSUER;
 const INVITE_AUDIENCE: &str = "teamcraft-meeting-invite";
 const SESSION_AUDIENCE: &str = "teamcraft-meeting-session";
 /// Shorter secrets are refused at startup.
