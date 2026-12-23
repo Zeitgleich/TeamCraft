@@ -33,6 +33,10 @@ use crate::records;
 use crate::store::{LocalStore, StoreChanges, Table};
 use crate::ui_backend::CoreChatBackend;
 
+/// Changed entries an answer reads by itself; more are read ahead of it, a slice at a time
+/// ([`UpdateRead`]). An entry takes a few milliseconds on a mid-range phone.
+const MAX_ENTRIES_PER_ANSWER: usize = 8;
+
 /// The parts of the snapshot as last built, each with the revision it last changed at.
 pub struct SnapshotCache {
   /// Tells readers of an earlier cache (another tab's core, a restarted shell) to start over.
@@ -56,6 +60,8 @@ pub struct SnapshotCache {
   /// The sealed store's count ahead of the entries the next answer reads again, while it runs over
   /// slices ([`Self::advance`]).
   maybe_update_ahead: Option<UpdateAhead>,
+  /// The changed entries read ahead of the next answer, while many wait ([`Self::advance`]).
+  maybe_update_read: Option<UpdateRead>,
 }
 
 /// How far [`SnapshotCache::advance`] got.
@@ -108,6 +114,26 @@ struct UpdateAhead {
   maybe_unfinished: Option<(ConversationId, crate::ui_backend::CountAhead)>,
 }
 
+/// The changed entries read ahead of the answer that takes them (issue #2530), a slice at a time: a
+/// full sync writes every conversation, and one answer then read all their entries again in one
+/// job of the apps' read thread (2 s for 92 conversations on a throttled phone), with every read
+/// queued behind it.
+struct UpdateRead {
+  /// The entries this round still reads: those that waited when it began, so it ends however fast
+  /// the store is written.
+  waiting: VecDeque<ConversationId>,
+  /// What it read. An entry written after its read is dropped again; the answer reads it.
+  read: BTreeMap<ConversationId, EntryRead>,
+}
+
+/// One changed conversation's entry as read from the store, with what the parts keep beside it.
+struct EntryRead {
+  part: ConversationChange,
+  maybe_mute_end: Option<i64>,
+  #[cfg(not(target_arch = "wasm32"))]
+  maybe_attention: Option<AttentionInput>,
+}
+
 /// What every conversation entry reads, read once per refresh.
 struct Shared {
   users: BTreeMap<UserId, UserSummary>,
@@ -128,6 +154,7 @@ impl SnapshotCache {
       maybe_fresh: None,
       is_read_answered: false,
       maybe_update_ahead: None,
+      maybe_update_read: None,
     }
   }
 
@@ -139,7 +166,8 @@ impl SnapshotCache {
   /// notification) ahead of the rest; the people come last. A host whose thread serves others
   /// (the apps' read lane, the web page) lets them in between two calls, then answers through
   /// [`Self::snapshot`], [`Self::changes_since`] or the totals once this returns
-  /// [`SnapshotRead::Ready`]. What the store writes meanwhile is taken on the next call: an
+  /// [`SnapshotRead::Ready`]. More than [`MAX_ENTRIES_PER_ANSWER`] changed entries are read a slice
+  /// at a time as well ([`UpdateRead`]). What the store writes meanwhile is taken on the next call: an
   /// entry read before its write is read again when the read is done.
   pub fn advance<S: LocalStore>(
     &mut self,
@@ -148,11 +176,13 @@ impl SnapshotCache {
     maybe_first: Option<ConversationId>,
     limit: SliceLimit,
   ) -> SnapshotRead {
-    self.pending.absorb(changes);
+    self.absorb(changes);
     self.is_read_answered = false;
     let Some(read) = self.maybe_reading.as_mut() else {
       if !self.is_full_read_due() {
-        return if self.count_ahead_of_update(backend, limit) {
+        // Counted once, before the entries are read.
+        let is_counting = self.maybe_update_read.is_none() && self.count_ahead_of_update(backend, limit);
+        return if is_counting || self.read_ahead_of_update(backend, limit) {
           SnapshotRead::More
         } else {
           SnapshotRead::Ready
@@ -294,7 +324,7 @@ impl SnapshotCache {
     changes: StoreChanges,
     security: impl FnOnce() -> Option<SecuritySnapshot>,
   ) {
-    self.pending.absorb(changes);
+    self.absorb(changes);
     if !std::mem::take(&mut self.is_read_answered) {
       while self.advance(backend, StoreChanges::default(), None, SliceLimit::WHOLE) == SnapshotRead::More {}
     }
@@ -363,6 +393,16 @@ impl SnapshotCache {
       .map_or(0, |parts| parts.attention.evaluations())
   }
 
+  /// Takes `changes` as pending; what was read ahead of a write they name is out of date.
+  fn absorb(&mut self, changes: StoreChanges) {
+    if let Some(update) = &mut self.maybe_update_read {
+      for conversation in &changes.conversations {
+        update.read.remove(conversation);
+      }
+    }
+    self.pending.absorb(changes);
+  }
+
   /// Whether the parts need a read of every entry: the first time, or everything changed.
   fn is_full_read_due(&self) -> bool {
     (self.maybe_parts.is_none() && self.maybe_fresh.is_none()) || self.pending.is_everything
@@ -373,6 +413,7 @@ impl SnapshotCache {
   fn begin_read<S: LocalStore>(&mut self, backend: &CoreChatBackend<S>, maybe_first: Option<ConversationId>) {
     // The read counts every entry ahead itself.
     self.maybe_update_ahead = None;
+    self.maybe_update_read = None;
     self.pending.is_everything = false;
     self.pending.users.clear();
     let feeds_before = std::mem::take(&mut self.pending.conversations);
@@ -455,6 +496,51 @@ impl SnapshotCache {
     false
   }
 
+  /// Reads the changed entries ahead of the next answer until the slice runs out, when more wait
+  /// than one answer should read ([`UpdateRead`]); true while this round has some left.
+  fn read_ahead_of_update<S: LocalStore>(&mut self, backend: &CoreChatBackend<S>, limit: SliceLimit) -> bool {
+    let Some(parts) = &self.maybe_parts else {
+      return false;
+    };
+    if self.maybe_update_read.is_none() {
+      let waiting: VecDeque<ConversationId> = self
+        .pending
+        .conversations
+        .iter()
+        .copied()
+        .filter(|conversation| parts.conversations.contains_key(conversation))
+        .collect();
+      if waiting.len() <= MAX_ENTRIES_PER_ANSWER {
+        return false;
+      }
+      self.maybe_update_read = Some(UpdateRead {
+        waiting,
+        read: BTreeMap::new(),
+      });
+    }
+    let Some(update) = self
+      .maybe_update_read
+      .as_mut()
+      .filter(|update| !update.waiting.is_empty())
+    else {
+      return false;
+    };
+    let _step = crate::timing::step("snapshot_update_slice");
+    let started_ms = backend.now_ms();
+    let shared = Shared::read(backend, BTreeMap::new());
+    let mut read = 0;
+    while let Some(conversation) = update.waiting.pop_front() {
+      if let Some(entry) = EntryRead::read(backend, conversation, &shared, &parts.spaces.value) {
+        update.read.insert(conversation, entry);
+      }
+      read += 1;
+      if read >= limit.max_entries || is_over(started_ms, backend.now_ms(), limit.max_ms) {
+        break;
+      }
+    }
+    !update.waiting.is_empty()
+  }
+
   /// Takes what the store wrote into the parts, with the read of every entry that finished last
   /// (`maybe_fresh`), under the next revision.
   fn apply<S: LocalStore>(
@@ -465,6 +551,11 @@ impl SnapshotCache {
     let _step = crate::timing::step("snapshot_refresh");
     let next = self.revision + 1;
     let maybe_fresh = self.maybe_fresh.take();
+    let read_ahead = self
+      .maybe_update_read
+      .take()
+      .map(|update| update.read)
+      .unwrap_or_default();
     let changes = std::mem::take(&mut self.pending);
     if changes.is_everything {
       // A sliced read answered from what it read (`is_read_answered`): the next read takes it.
@@ -501,7 +592,7 @@ impl SnapshotCache {
       None => false,
     };
     if let Some(parts) = &mut self.maybe_parts {
-      is_changed |= parts.update(backend, &changes, next);
+      is_changed |= parts.update(backend, &changes, read_ahead, next);
       is_changed |= if changes.is_foreign {
         parts.note_every_feed(next)
       } else {
@@ -587,11 +678,13 @@ impl Parts {
     self.note_feeds(&conversations, revision)
   }
 
-  /// Re-reads only the conversations and people `changes` name.
+  /// Re-reads only the conversations and people `changes` name; the entries in `read_ahead` were
+  /// read already.
   fn update<S: LocalStore>(
     &mut self,
     backend: &CoreChatBackend<S>,
     changes: &StoreChanges,
+    mut read_ahead: BTreeMap<ConversationId, EntryRead>,
     revision: u64,
   ) -> bool {
     let _step = crate::timing::step("snapshot_update");
@@ -618,11 +711,16 @@ impl Parts {
       }
     }
     let now = backend.now_ms();
-    let unmuted = self
+    let unmuted: Vec<ConversationId> = self
       .mute_ends
       .iter()
       .filter(|(_, end)| **end <= now)
-      .map(|(conversation, _)| *conversation);
+      .map(|(conversation, _)| *conversation)
+      .collect();
+    for conversation in &unmuted {
+      // It may have been read while the mute still held.
+      read_ahead.remove(conversation);
+    }
     let known: BTreeSet<ConversationId> = changes
       .conversations
       .iter()
@@ -633,22 +731,19 @@ impl Parts {
     if !known.is_empty() {
       let shared = Shared::read(backend, BTreeMap::new());
       for conversation in known {
-        let maybe_response: Option<ConversationResponse> = backend.read(records::get_json(
-          backend.store_ref(),
-          Table::Conversations,
-          &conversation.to_string(),
-        ));
-        let (Some(response), Some(part)) = (maybe_response, self.conversations.get_mut(&conversation)) else {
+        let maybe_entry = read_ahead
+          .remove(&conversation)
+          .or_else(|| EntryRead::read(backend, conversation, &shared, &self.spaces.value));
+        let (Some(entry), Some(part)) = (maybe_entry, self.conversations.get_mut(&conversation)) else {
           continue;
         };
-        let shared = shared.with_people_of(backend, &response);
-        is_changed |= part.set(part_of(backend, &response, &shared), revision);
+        is_changed |= part.set(entry.part, revision);
         #[cfg(not(target_arch = "wasm32"))]
-        match attention_input(backend, &response, &part.value, &self.spaces.value) {
+        match entry.maybe_attention {
           Some(input) => self.attention.update(input),
           None => self.attention.remove(conversation),
         }
-        match backend.mute_end(&response) {
+        match entry.maybe_mute_end {
           Some(end) => self.mute_ends.insert(conversation, end),
           None => self.mute_ends.remove(&conversation),
         };
@@ -722,6 +817,31 @@ impl Parts {
       maybe_security: is_newer(self.security.at).then(|| self.security.value.clone()),
       ..SnapshotChanges::default()
     }
+  }
+}
+
+impl EntryRead {
+  /// Reads `conversation`'s entry; `None` when the store has no record of it.
+  fn read<S: LocalStore>(
+    backend: &CoreChatBackend<S>,
+    conversation: ConversationId,
+    shared: &Shared,
+    // The browser's core counts no totals.
+    #[cfg_attr(target_arch = "wasm32", allow(unused_variables))] spaces: &[Space],
+  ) -> Option<Self> {
+    let maybe_response: Option<ConversationResponse> = backend.read(records::get_json(
+      backend.store_ref(),
+      Table::Conversations,
+      &conversation.to_string(),
+    ));
+    let response = maybe_response?;
+    let part = part_of(backend, &response, &shared.with_people_of(backend, &response));
+    Some(Self {
+      maybe_mute_end: backend.mute_end(&response),
+      #[cfg(not(target_arch = "wasm32"))]
+      maybe_attention: attention_input(backend, &response, &part, spaces),
+      part,
+    })
   }
 }
 

@@ -59,7 +59,7 @@ use crate::device_proofs::{DeviceKeyProofs, DeviceProofKey};
 use crate::error::TeamCraftError;
 use crate::logging::LIFECYCLE;
 use crate::logging::{self, JobClock};
-use crate::perf_jobs::{self, PerfJobKind};
+use crate::perf_jobs::{self, EngineWorkRun, PerfJobKind, SYNC_LOOP_WORK};
 use crate::push_lane::{
   PushEngineAnswer, PushEnginePart, PushEngineWait, PushLane, SyncRunning, is_ring_answered, log_push_opened,
   notification_of, record_push, store_or_server_preview,
@@ -86,7 +86,6 @@ const DOWNLOADS_DIR: &str = "downloads";
 /// address space is reserved; pages are used as the stack grows.
 pub(crate) const THREAD_STACK_BYTES: usize = 8 * 1024 * 1024;
 /// Names of the engine thread's work outside its jobs, as a lane-blocked report names them.
-const SYNC_LOOP_WORK: &str = "sync_loop";
 const OPEN_CLIENT_WORK: &str = "open_client";
 /// How long the sync loop works on the engine thread before it hands the thread to the jobs
 /// waiting there (#2530): its catch-up after a start or a resume ran 2 s and more in one go
@@ -156,6 +155,24 @@ where
     })
   });
   (boxed, answer)
+}
+
+/// `job` as work for the engine thread that nobody waits for, timed and named `name` like the
+/// others: it holds the queue as long as they do, and unnamed it was the `unknown` blocker of what
+/// waited behind it (issue #2530).
+pub(crate) fn posted_job<F>(name: &'static str, job: F) -> Job
+where
+  F: for<'a> FnOnce(&'a mut Engine) -> LocalFuture<'a, ()> + Send + 'static,
+{
+  let timing = perf_jobs::queued(PerfJobKind::EngineQueue, name);
+  Box::new(move |engine| {
+    Box::pin(async move {
+      let span = timing.span();
+      let running = timing.start();
+      job(engine).instrument(span).await;
+      running.done();
+    })
+  })
 }
 
 pub(crate) type Api = HttpServerApi<ForeignTokens>;
@@ -622,10 +639,10 @@ pub(crate) fn spawn(
           let _ = ready.send(Ok(engine.handles()));
         } else {
           let _ = ready.send(Ok(engine.handles()));
-          let opening_started_ms = perf_jobs::now_ms();
+          // The jobs queued meanwhile wait for it (issue #2225: "Engine lane blocked: unknown").
+          let opening = EngineWorkRun::start(OPEN_CLIENT_WORK);
           let opened = engine.finish_opening();
-          // The jobs queued meanwhile waited for it (issue #2225: "Engine lane blocked: unknown").
-          perf_jobs::engine_work_done(OPEN_CLIENT_WORK, opening_started_ms, perf_jobs::now_ms());
+          opening.done();
           if let Err(problem) = opened {
             // The store closes first: a reset sets its files aside, and a connection closing after
             // that would delete the log of the new database, which has the old one's name.
@@ -1233,10 +1250,13 @@ impl Engine {
     let (waiting, cancel) = sent?.detach();
     self.maybe_receipt = Some(cancel);
     let (outcome, receiver) = oneshot::channel();
-    tokio::task::spawn_local(async move {
-      // The app may have stopped waiting (a cancelled coroutine); nobody is left to tell then.
-      let _ = outcome.send(waiting.await.map_err(TeamCraftError::from));
-    });
+    spawn_named(
+      "link_receipt",
+      Box::pin(async move {
+        // The app may have stopped waiting (a cancelled coroutine); nobody is left to tell then.
+        let _ = outcome.send(waiting.await.map_err(TeamCraftError::from));
+      }),
+    );
     Ok(receiver)
   }
 
@@ -1291,11 +1311,14 @@ impl Engine {
     // big to pass around on a debug build's stack.
     let runner = Box::new(runner);
     // Its steps run on this thread between the jobs: a job that waits for one names it.
-    let task = tokio::task::spawn_local(EngineWork::new(SYNC_LOOP_WORK, async move {
-      let _notice = notice;
-      let _running = running;
-      runner.run().await
-    }));
+    let task = spawn_named(
+      SYNC_LOOP_WORK,
+      Box::pin(async move {
+        let _notice = notice;
+        let _running = running;
+        runner.run().await
+      }),
+    );
     self.client = ClientSlot::Running { handle, task };
     self.maybe_loop_started = Some(tokio::time::Instant::now());
     Ok(())
@@ -1374,20 +1397,23 @@ impl Engine {
     }
     let maybe_jobs = self.maybe_jobs.clone();
     let (answer, answered) = oneshot::channel();
-    tokio::task::spawn_local(async move {
-      // Drained, out of time, or the loop stopped (the app went on or off meanwhile).
-      let _ = tokio::time::timeout(max_wait, is_drained).await;
-      let end: Job = Box::new(move |engine| {
-        Box::pin(async move {
-          // The caller may have been cancelled; the loop is stopped all the same.
-          let _ = answer.send(engine.end_drain().await);
-        })
-      });
-      // No queue: the app dropped its handle and the engine thread is ending; it stops the loop.
-      if let Some(jobs) = maybe_jobs.and_then(|jobs| jobs.upgrade()) {
-        let _ = jobs.send(end);
-      }
-    });
+    spawn_named(
+      "drain_wait",
+      Box::pin(async move {
+        // Drained, out of time, or the loop stopped (the app went on or off meanwhile).
+        let _ = tokio::time::timeout(max_wait, is_drained).await;
+        let end = posted_job("end_drain", move |engine| {
+          Box::pin(async move {
+            // The caller may have been cancelled; the loop is stopped all the same.
+            let _ = answer.send(engine.end_drain().await);
+          })
+        });
+        // No queue: the app dropped its handle and the engine thread is ending; it stops the loop.
+        if let Some(jobs) = maybe_jobs.and_then(|jobs| jobs.upgrade()) {
+          let _ = jobs.send(end);
+        }
+      }),
+    );
     Ok(answered)
   }
 
@@ -1461,12 +1487,15 @@ impl Engine {
     let (api, store, settings) = (self.api(), self.store.clone(), self.client_settings());
     let turn = self.push_turn.clone();
     let (answer, answered) = oneshot::channel();
-    tokio::task::spawn_local(async move {
-      let _turn = turn.lock().await;
-      let registrar = PushRegistrar::new(&api, &store, &SystemClock, &settings, device_id);
-      // The app may have stopped waiting (a cancelled coroutine); nobody is left to tell then.
-      let _ = answer.send(work(registrar).await.map_err(TeamCraftError::from));
-    });
+    spawn_named(
+      "push_registration",
+      Box::pin(async move {
+        let _turn = turn.lock().await;
+        let registrar = PushRegistrar::new(&api, &store, &SystemClock, &settings, device_id);
+        // The app may have stopped waiting (a cancelled coroutine); nobody is left to tell then.
+        let _ = answer.send(work(registrar).await.map_err(TeamCraftError::from));
+      }),
+    );
     Ok(answered)
   }
 
@@ -1872,11 +1901,14 @@ impl Engine {
     let store = self.lanes.open(SEGMENT_PLAN_LIMITS, LaneWrites::Allowed);
     let api = self.api();
     let (reply, answer) = oneshot::channel();
-    let task = tokio::task::spawn_local(async move {
-      let result = prefetch_segments_beside(api, store, max_total_bytes).await;
-      // The caller may have stopped waiting; the task ends anyway.
-      let _ = reply.send(result);
-    });
+    let task = spawn_named(
+      "segment_prefetch",
+      Box::pin(async move {
+        let result = prefetch_segments_beside(api, store, max_total_bytes).await;
+        // The caller may have stopped waiting; the task ends anyway.
+        let _ = reply.send(result);
+      }),
+    );
     Ok(SegmentPrefetchRun {
       answer,
       _stop: AbortOnDrop(Some(task.abort_handle())),
@@ -2065,14 +2097,17 @@ impl Engine {
       "the sync loop keeps dying; waiting before the next one"
     );
     let maybe_jobs = self.maybe_jobs.clone();
-    tokio::task::spawn_local(async move {
-      tokio::time::sleep(delay).await;
-      if let Some(jobs) = maybe_jobs.and_then(|jobs| jobs.upgrade()) {
-        let restart: Job = Box::new(|engine| Box::pin(engine.restart_sync_loop()));
-        // The engine thread is ending otherwise; nothing to restart then.
-        let _ = jobs.send(restart);
-      }
-    });
+    spawn_named(
+      "loop_restart",
+      Box::pin(async move {
+        tokio::time::sleep(delay).await;
+        if let Some(jobs) = maybe_jobs.and_then(|jobs| jobs.upgrade()) {
+          let restart = posted_job("restart_sync_loop", |engine| Box::pin(engine.restart_sync_loop()));
+          // The engine thread is ending otherwise; nothing to restart then.
+          let _ = jobs.send(restart);
+        }
+      }),
+    );
   }
 
   /// A new sync loop after one died, if the app or a drain still wants one.
@@ -2172,11 +2207,14 @@ impl Engine {
       return;
     };
     let listener = self.listener.clone();
-    tokio::task::spawn_local(async move {
-      if fetch.await {
-        listener.on_change();
-      }
-    });
+    spawn_named(
+      "composer_preview",
+      Box::pin(async move {
+        if fetch.await {
+          listener.on_change();
+        }
+      }),
+    );
   }
 
   /// Where the app puts copies of files to upload (created if missing).
@@ -2233,7 +2271,7 @@ impl Drop for LoopDeathNotice {
       return;
     }
     if let Some(jobs) = self.0.as_ref().and_then(mpsc::WeakUnboundedSender::upgrade) {
-      let recover: Job = Box::new(|engine| Box::pin(engine.recover_sync_loop()));
+      let recover = posted_job("recover_sync_loop", |engine| Box::pin(engine.recover_sync_loop()));
       // No queue left: the engine thread is ending and has no use for a new loop.
       let _ = jobs.send(recover);
     }
@@ -2258,18 +2296,21 @@ impl NewLinkWait {
     *self = Self::default();
     let slot = self.link.clone();
     let (answer, receiver) = oneshot::channel();
-    self.maybe_task = Some(tokio::task::spawn_local(async move {
-      let result = match connecting.await {
-        Ok(link) => {
-          let short_code = link.short_code();
-          *slot.borrow_mut() = Some(link);
-          Ok(short_code)
-        },
-        Err(error) => Err(error.into()),
-      };
-      // The app may have stopped waiting (a cancelled coroutine); the link stays for a later finish.
-      let _ = answer.send(result);
-    }));
+    self.maybe_task = Some(spawn_named(
+      "link_wait",
+      Box::pin(async move {
+        let result = match connecting.await {
+          Ok(link) => {
+            let short_code = link.short_code();
+            *slot.borrow_mut() = Some(link);
+            Ok(short_code)
+          },
+          Err(error) => Err(error.into()),
+        };
+        // The app may have stopped waiting (a cancelled coroutine); the link stays for a later finish.
+        let _ = answer.send(result);
+      }),
+    ));
     receiver
   }
 
@@ -2483,7 +2524,7 @@ impl LaneOpener {
 }
 
 /// A future on the engine thread whose polls are timed as engine work named `name`
-/// ([`perf_jobs::engine_work_done`]): the sync loop runs beside the jobs, and a job that waited
+/// ([`EngineWorkRun`]): the sync loop runs beside the jobs, and a job that waited
 /// for one of its steps was reported as blocked by `unknown` (issue #2225).
 struct EngineWork<F> {
   name: &'static str,
@@ -2491,11 +2532,8 @@ struct EngineWork<F> {
 }
 
 impl<F: Future> EngineWork<F> {
-  fn new(name: &'static str, future: F) -> Self {
-    Self {
-      name,
-      future: Box::pin(future),
-    }
+  fn new(name: &'static str, future: Pin<Box<F>>) -> Self {
+    Self { name, future }
   }
 }
 
@@ -2503,11 +2541,22 @@ impl<F: Future> Future for EngineWork<F> {
   type Output = F::Output;
 
   fn poll(mut self: Pin<&mut Self>, context: &mut std::task::Context<'_>) -> std::task::Poll<F::Output> {
-    let started_ms = perf_jobs::now_ms();
+    let run = EngineWorkRun::start(self.name);
     let poll = self.future.as_mut().poll(context);
-    perf_jobs::engine_work_done(self.name, started_ms, perf_jobs::now_ms());
+    run.done();
     poll
   }
+}
+
+/// Starts `future` as a task of the engine's thread, beside the jobs, timed as work named `name`: no
+/// task runs there unnamed (issue #2530).
+/// Boxed by the caller: moved by value through here, a big future overflows a debug build's stack.
+fn spawn_named<F>(name: &'static str, future: Pin<Box<F>>) -> tokio::task::JoinHandle<F::Output>
+where
+  F: Future + 'static,
+  F::Output: 'static,
+{
+  tokio::task::spawn_local(EngineWork::new(name, future))
 }
 
 /// Whether a view of the store with a read connection of its own may write (issue #2225).

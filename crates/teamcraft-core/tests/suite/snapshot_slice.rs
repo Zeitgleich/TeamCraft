@@ -149,6 +149,69 @@ async fn a_conversation_a_view_opens_is_read_next() {
   assert!(cache.is_reading(), "not after every other entry");
 }
 
+/// Issue #2530: a full sync wrote every conversation, and one answer read all their entries again in
+/// one job of the read thread (2 s on a phone in the background), with every read behind it.
+#[tokio::test]
+async fn many_changed_entries_are_read_a_slice_at_a_time_before_the_answer() {
+  let fixture = Fixture::build("many-changed").await;
+  let mut cache = SnapshotCache::new(1);
+  fixture.snapshot(&mut cache);
+  let changed = 3 * ENTRIES_PER_SLICE as i64;
+  for conversation in 0..changed {
+    fixture.receive(conversation, 1);
+  }
+
+  let mut slices = 0;
+  let mut is_written = false;
+  while cache.advance(&fixture.backend, fixture.store.take_changes(), None, LIMIT) == SnapshotRead::More {
+    slices += 1;
+    if !is_written {
+      // Read ahead or not yet: each entry is out of date now, and the answer shows the new one.
+      for conversation in [0, changed - 1] {
+        fixture.receive(conversation, 3);
+      }
+      is_written = true;
+    }
+  }
+
+  assert_eq!(slices, 2, "the last slice says ready");
+  assert_eq!(fixture.snapshot_after_advance(&mut cache), fixture.whole());
+}
+
+#[tokio::test]
+async fn a_few_changed_entries_are_the_answers() {
+  let fixture = Fixture::build("few-changed").await;
+  let mut cache = SnapshotCache::new(1);
+  fixture.snapshot(&mut cache);
+  for conversation in 0..3 {
+    fixture.receive(conversation, 1);
+  }
+
+  assert_eq!(fixture.read_sliced(&mut cache), 0, "nothing ahead of the answer");
+  assert_eq!(fixture.snapshot_after_advance(&mut cache), fixture.whole());
+}
+
+#[tokio::test]
+async fn messages_that_keep_coming_dont_hold_the_answer_of_changed_entries_back() {
+  let fixture = Fixture::build("keep-writing").await;
+  let mut cache = SnapshotCache::new(1);
+  fixture.snapshot(&mut cache);
+  let changed = 3 * ENTRIES_PER_SLICE as i64;
+  let write_all = |nth: i64| {
+    for conversation in 0..changed {
+      fixture.receive(conversation, nth);
+    }
+  };
+  write_all(1);
+  let mut slices = 0;
+  while cache.advance(&fixture.backend, fixture.store.take_changes(), None, LIMIT) == SnapshotRead::More {
+    slices += 1;
+    assert!(slices < 10, "each entry is read ahead once");
+    write_all(1 + 2 * slices);
+  }
+  assert_eq!(fixture.snapshot_after_advance(&mut cache), fixture.whole());
+}
+
 /// The large workspace's DMs, with spaces of channels and people added.
 struct Fixture {
   workspace: LargeWorkspace<SqlCipherStore>,
@@ -199,6 +262,13 @@ impl Fixture {
       store,
       backend,
     }
+  }
+
+  /// The `nth` message after the seeded ones comes into the conversation at `index`.
+  fn receive(&self, index: i64, nth: i64) {
+    let shape = self.workspace.shape;
+    let row = self.workspace.later_row(index, shape.rows_of(index) + nth);
+    write_group(self.store.as_ref(), || self.store.upsert_message(&row)).unwrap();
   }
 
   /// The conversations the snapshot lists: the fixture's DMs and the channels.

@@ -233,6 +233,8 @@ final class SlowJobReports: PerfListener, Sendable {
     if let cpuMs = job.maybeCpuMs {
       event.tags?["cpu_ms"] = String(Int(cpuMs))
     }
+    // What it (or the blocker) spent most of its time in: a step, a wait, a store call (#2530).
+    if !job.inside.isEmpty { event.tags?["inside"] = job.inside }
     SentrySDK.capture(event: event)
   }
 

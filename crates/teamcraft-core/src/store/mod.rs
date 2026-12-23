@@ -33,6 +33,14 @@ mod key_source;
   all(feature = "web-sqlite", target_arch = "wasm32")
 ))]
 mod lane;
+#[cfg(any(
+  all(
+    any(feature = "sqlcipher", feature = "sealed-sqlite"),
+    not(target_arch = "wasm32")
+  ),
+  all(feature = "web-sqlite", target_arch = "wasm32")
+))]
+mod lane_call;
 #[cfg(not(target_arch = "wasm32"))]
 mod lock;
 #[cfg(any(

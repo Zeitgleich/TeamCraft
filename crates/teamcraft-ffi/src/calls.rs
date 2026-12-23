@@ -52,7 +52,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tracing::{debug, info, warn};
 
 use crate::call_captions::{self, CaptionLineInfo, CaptionRecognizer, CaptionRun, CaptionsStop};
-use crate::engine::Job;
+use crate::engine::{Job, posted_job};
 
 use crate::error::TeamCraftError;
 use crate::screen_audio::{AppScreenAudio, ScreenAudioSlot};
@@ -2316,7 +2316,7 @@ impl JoinTicketSource for EngineJoinTickets {
   fn fetch(&self) -> TicketFuture {
     let (reply, answer) = oneshot::channel();
     let conversation = self.conversation;
-    let job: Job = Box::new(move |engine| {
+    let job = posted_job("call_join_token", move |engine| {
       Box::pin(async move {
         // The call thread may have given up waiting.
         let _ = reply.send(engine.call_join_token(conversation).await);
@@ -2344,7 +2344,7 @@ impl TrustSource for EngineTrust {
   fn fetch(&self) -> TrustFuture {
     let (reply, answer) = oneshot::channel();
     let conversation = self.conversation;
-    let job: Job = Box::new(move |engine| {
+    let job = posted_job("call_devices", move |engine| {
       Box::pin(async move {
         // The call thread may have given up waiting.
         let _ = reply.send(engine.call_devices(conversation).await);

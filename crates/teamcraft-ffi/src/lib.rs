@@ -185,7 +185,7 @@ pub use voice::{
   voice_file_name, voice_waveform_heights,
 };
 
-use crate::engine::{DrainGoal, Engine, EngineThreads, Job, PushOpening, PushReader};
+use crate::engine::{DrainGoal, Engine, EngineThreads, Job, PushOpening, PushReader, posted_job};
 use crate::http_fetch::run_request;
 use crate::logging::{LifecycleStep, outcome};
 use crate::motion::MotionLimitsItem;
@@ -500,10 +500,11 @@ impl TeamCraft {
     let Some(device_activity) = maybe_due else {
       return;
     };
-    let job: Job = Box::new(move |engine| Box::pin(async move { engine.report_activity(device_activity) }));
     // No engine while the store is unreadable, and a closing handle refuses: nothing to report to.
     if let Ok(jobs) = self.engine_jobs() {
-      let _ = jobs.send(job);
+      let _ = jobs.send(posted_job("report_activity", move |engine| {
+        Box::pin(async move { engine.report_activity(device_activity) })
+      }));
     }
   }
 
@@ -1170,10 +1171,11 @@ impl TeamCraft {
   /// Wakes the local search index's step now rather than at its next paced turn (issue #2608).
   /// Never waits: a job for the engine, which only wakes the index's thread.
   fn index_search_now(&self) {
-    let job: Job = Box::new(|engine| Box::pin(async move { engine.index_search_now() }));
     // No engine while the store is unreadable, and a closing handle refuses: nothing to index.
     if let Ok(jobs) = self.engine_jobs() {
-      let _ = jobs.send(job);
+      let _ = jobs.send(posted_job("index_search_now", |engine| {
+        Box::pin(async move { engine.index_search_now() })
+      }));
     }
   }
 

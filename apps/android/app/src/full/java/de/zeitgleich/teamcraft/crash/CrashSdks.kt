@@ -271,6 +271,8 @@ private object SlowJobReports : PerfListener {
       setTag("queue_depth", job.queueDepth.toString())
       // Far below run_ms: the job waited (a lock, or the process frozen in the background).
       job.maybeCpuMs?.let { setTag("cpu_ms", it.toLong().toString()) }
+      // What it (or the blocker) spent most of its time in: a step, a wait, a store call (#2530).
+      if (job.inside.isNotEmpty()) setTag("inside", job.inside)
     }
     runCatching { Sentry.captureEvent(event) }
   }

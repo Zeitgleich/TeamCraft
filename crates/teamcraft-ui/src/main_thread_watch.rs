@@ -2,16 +2,20 @@
 //! stops reacting to clicks and scrolling, and left no trace before: no error, no crash, nothing in
 //! GlitchTip. The browser's own record of long tasks (`long-animation-frame` where it has it, else
 //! `longtask`) names them; one of at least [`REPORTED_FROM_MS`] goes out as a handled warning with
-//! the redacted debug log, which says what the app was doing (crash-report consent and scrubbing
-//! as for every report, docs/crash-reports.md). Shorter ones are the measurements' business
+//! what held the thread ([`TaskCause`]: our own step, the frame's longest script, or layout) and the
+//! redacted debug log (crash-report consent and scrubbing as for every report,
+//! docs/crash-reports.md). Shorter ones are the measurements' business
 //! (`tests/e2e` `perf.rs`, docs/performance.md).
 
 use std::cell::Cell;
 
+use teamcraft_client_api::crash_reporting::trace;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::Closure;
-use web_sys::{PerformanceObserver, PerformanceObserverEntryList};
+use web_sys::{PerformanceEntry, PerformanceObserver, PerformanceObserverEntryList};
+
+use crate::main_thread_cause::{FrameScript, LongTask, TaskCause};
 
 /// A task at least this long is reported: the page stood still for half a second.
 const REPORTED_FROM_MS: f64 = 500.0;
@@ -35,8 +39,8 @@ pub fn install() {
   let on_entries =
     Closure::<dyn FnMut(PerformanceObserverEntryList)>::new(|list: PerformanceObserverEntryList| {
       for entry in list.get_entries().iter() {
-        if let Ok(entry) = entry.dyn_into::<web_sys::PerformanceEntry>() {
-          note(entry.duration());
+        if let Ok(entry) = entry.dyn_into::<PerformanceEntry>() {
+          note(&entry);
         }
       }
     });
@@ -69,7 +73,8 @@ fn is_supported(entry_type: &str) -> bool {
     .is_some_and(|types| types.includes(&entry_type.into(), 0))
 }
 
-fn note(duration_ms: f64) {
+fn note(entry: &PerformanceEntry) {
+  let duration_ms = entry.duration();
   if duration_ms < REPORTED_FROM_MS {
     return;
   }
@@ -85,9 +90,73 @@ fn note(duration_ms: f64) {
       ms if ms >= 2_000.0 => "over 2 s",
       _ => "over 0.5 s",
     };
+    let task = long_task(entry);
+    let cause = TaskCause::of(
+      &task,
+      &trace::recent(task.start_ms, task.start_ms + task.duration_ms),
+      &trace::open_spans(),
+    );
+    // The browser gives a hidden page's thread little time: no stall anybody saw.
+    let place = if is_hidden() { ", in the background" } else { "" };
     crate::crash_reports::capture_handled(
       "main_thread_blocked",
-      format!("the page's thread was busy for {step} at once"),
+      format!("the page's thread was busy for {step} at once: {cause}{place}"),
     );
   }
+}
+
+/// What the browser recorded of a long task; a `longtask` entry has no scripts and no rendering.
+fn long_task(entry: &PerformanceEntry) -> LongTask {
+  let time_origin_ms = web_sys::window()
+    .and_then(|window| window.performance())
+    .map_or(0.0, |performance| performance.time_origin());
+  let duration_ms = entry.duration();
+  // 0 when the frame rendered nothing.
+  let render_ms = number(entry, "styleAndLayoutStart")
+    .filter(|start| *start > 0.0)
+    .map_or(0.0, |start| entry.start_time() + duration_ms - start);
+  let scripts = js_sys::Reflect::get(entry, &"scripts".into())
+    .ok()
+    .filter(js_sys::Array::is_array)
+    .map(|scripts| {
+      js_sys::Array::from(&scripts)
+        .iter()
+        .map(|script| frame_script(&script))
+        .collect()
+    })
+    .unwrap_or_default();
+  LongTask {
+    start_ms: time_origin_ms + entry.start_time(),
+    duration_ms,
+    render_ms,
+    scripts,
+  }
+}
+
+fn frame_script(script: &JsValue) -> FrameScript {
+  let text = |name: &str| {
+    js_sys::Reflect::get(script, &name.into())
+      .ok()
+      .and_then(|value| value.as_string())
+      .unwrap_or_default()
+  };
+  FrameScript {
+    kind: text("invokerType"),
+    invoker: text("invoker"),
+    function: text("sourceFunctionName"),
+    duration_ms: number(script, "duration").unwrap_or(0.0),
+    forced_layout_ms: number(script, "forcedStyleAndLayoutDuration").unwrap_or(0.0),
+  }
+}
+
+fn number(object: &JsValue, name: &str) -> Option<f64> {
+  js_sys::Reflect::get(object, &name.into())
+    .ok()
+    .and_then(|value| value.as_f64())
+}
+
+fn is_hidden() -> bool {
+  web_sys::window()
+    .and_then(|window| window.document())
+    .is_some_and(|document| document.hidden())
 }

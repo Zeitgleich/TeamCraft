@@ -486,7 +486,7 @@ queue depth 41, next to forty `core.read conversations` steps. A test reproduces
 event `Slow core job: <name>`, grouped per job. A job that only *waited* that long is not slow itself
 (#1759): one event `Read lane blocked: <lane>/<blocker>` (`Engine lane blocked: <blocker>` for the
 engine thread) names the job that held the thread meanwhile, grouped by it, with the tags `blocker`,
-`blocker_run_ms` and `waiters` (jobs queued behind it); `unknown` when no job is known. `<lane>` is
+`blocker_run_ms` and `waiters` (jobs queued behind it). `<lane>` is
 the read thread it held: `main` (chat list, snapshot), `query` (the open chat), `act` (actions) or
 `cache` (cache writes); before, `Read lane blocked: unknown` lumped the four together
 (docs/unread-model.md §4.8). Both are tagged with `job`, `queue`, `wait_ms`, `run_ms`,
@@ -494,6 +494,22 @@ the read thread it held: `main` (chat list, snapshot), `query` (the open chat), 
 process (the blocked report is limited per blocker). It shows slow jobs that no measure was open for (a background sync holding the read thread).
 `cpu_ms` is the CPU time the job's thread used while it ran (Android; #1634): far below `run_ms`,
 the job waited (a lock), about `run_ms`, it worked.
+
+**What a slow job waited for (#2530).** The tag `inside` names the one part a slow job, or the
+blocker, spent at least half of its time in: a step (`upkeep_calendars`), a wait (`store_lock`,
+`purge_hold`) or one call of the local store (`store.put`), the innermost that explains the ones
+around it. The threads share the store's writing connection a call at a time, and a wait for
+another thread's single call had no name before (an action ran 3,967 ms with 2 ms of CPU time and
+nothing said why): it now reads `store.get behind store.put`. Without a `behind`, no other thread
+of the app was in a call: the disk or the log purge took that long. A call of 250 ms or more also
+leaves the line `long store call` in the log. A blocking `sync_loop` names its part in the issue
+itself (`Engine lane blocked: sync_loop/upkeep_calendars`; each part of the upkeep has a name).
+
+`unknown` is gone. All work of the engine thread is timed: the jobs nobody waits for
+(`run_dispatched`, `report_activity`, `end_drain`, …) and the tasks beside the jobs
+(`push_registration`, `segment_prefetch`, …) are named like the rest. A wait of which no job took
+half is `many_jobs` when the lane's jobs together did, and `no_job` when its thread ran next to
+nothing, that is when the OS didn't schedule it; `inside` then names the longest of what ran.
 
 **Frozen is not slow (#2146).** The OS freezes a backgrounded app (Doze, the cached-app freezer, iOS
 suspension) in the middle of a job, and the wall time then counts minutes of nothing (an Android
@@ -504,7 +520,10 @@ wall clock ran at least a second ahead of the monotonic clock over it (the devic
 thread used under a tenth of the period as CPU time. Where the system tells no CPU time (iOS, macOS,
 Windows) the suspension alone decides, so a slow job that overlapped the background is not reported
 there. A lock wait in the foreground is no suspension and is reported as before, its low `cpu_ms`
-saying that it waited. The query reports (`query_<kind>`) only know the app is in the background
+saying that it waited. A job that ran in the background from start to end is reported only when it
+used the threshold as *CPU* time, where that is told (#2530): the OS gives a background process a
+fraction of a slow core (2,122 ms for 367 ms of work), and nobody waits for it. It still counts as
+the blocker of a job the user waits for after coming back. The query reports (`query_<kind>`) only know the app is in the background
 when the query ends. The app's queries all run as the job `query`; each is also kept as a step
 named after its kind (`query_feed_extras`), and reported as `Slow core job: query_<kind>` when slow.
 
@@ -526,6 +545,17 @@ until a measure asks, a step costs one atomic load. Mobile gets them through the
 jobs; the web page reads its own core's ring; the desktop shell times each request of the page
 (named by its method, `messages`) and hands its ring to the page (`perf_core_steps`), which keeps a
 name only if it looks like code (`[a-z0-9_]`, at most 48 characters).
+
+**The page's thread (web, desktop; #2397, #2530).** A task of 0.5 s or more on the page's thread is
+the handled warning `main_thread_blocked`, at most three per page load
+(`main_thread_watch.rs`). Its message says how long, in steps (over 0.5 s, 2 s, 10 s), and what held
+the thread (`main_thread_cause.rs`), so one cause is one issue: the innermost step of our own that
+covered at least half of the task (`snapshot_update`), or `layout` when style, layout and paint
+did, then the longest script of the frame as the browser's `long-animation-frame` entry has it (`in
+event-listener onclick`). `nothing named` is left where the browser only has `longtask` entries
+(Safari, Firefox) and no step ran. A page hidden when the report is made says `in the background`:
+browsers throttle it. The browser's texts can carry a URL or an element's ID; only the kind, the
+event's name and function names that look like code are taken.
 
 Not yet measured: uploads and MLS commits as transactions of their own (they show as steps). A start that showed a sign-in page first is not a signed-in
 start and is not measured. A measure the user moved on from is dropped, not sent as slow.
