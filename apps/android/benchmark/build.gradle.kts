@@ -1,6 +1,8 @@
-// Macrobenchmark of the app's `benchmark` build type (release code, debug key, profileable).
+// Macrobenchmark of the app's `benchmark` build type (release code, debug key, profileable), and the
+// generator of its baseline profile, which runs on `nonMinifiedRelease`.
 plugins {
   alias(libs.plugins.android.test)
+  alias(libs.plugins.androidx.baselineprofile)
 }
 
 android {
@@ -21,7 +23,8 @@ android {
   }
 
   targetProjectPath = ":app"
-  // The app's `benchmark` build type, nothing else: a debug build says nothing about the start.
+  // The app's `benchmark` build type, and the plugin's `nonMinifiedRelease` for the generator: a
+  // debug build says nothing about the start.
   buildTypes {
     create("benchmark") {
       isDebuggable = true
@@ -32,8 +35,12 @@ android {
   experimentalProperties["android.experimental.self-instrumenting"] = true
 }
 
+baselineProfile {
+  useConnectedDevices = true
+}
+
 androidComponents {
-  beforeVariants(selector().all()) { it.enable = it.buildType == "benchmark" }
+  beforeVariants(selector().all()) { it.enable = it.buildType == "benchmark" || it.buildType == "nonMinifiedRelease" }
 }
 
 dependencies {

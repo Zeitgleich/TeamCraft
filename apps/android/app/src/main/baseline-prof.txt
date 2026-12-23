@@ -1,13 +1,15 @@
-# Baseline profile (#315): code the runtime compiles ahead of time at install instead of
-# interpreting it on first use. Covers start, opening a conversation, scrolling the feed and
-# decoding pictures: the app's UI and core bridge, and the UniFFI bindings every core call goes
-# through. Compose and the other libraries ship their own profiles. Hand-written with wildcards;
-# a generated profile (Macrobenchmark on a signed-in device) can replace it later.
+# Hand-kept rules, merged with the generated profile (generated/baselineProfiles, docs/performance.md,
+# "Android baseline and startup profile"). The generator records the start and a channel switch; these
+# wildcards keep every other screen (calls, picture viewer, composer, settings) compiled at install:
+# the app's UI, calls and core bridge, and the UniFFI bindings every core call goes through (#315).
+# Compose and the other libraries ship their own profiles.
 HSPLde/zeitgleich/teamcraft/ui/**->**(**)**
 HSPLde/zeitgleich/teamcraft/core/**->**(**)**
+HSPLde/zeitgleich/teamcraft/calls/**->**(**)**
 HSPLuniffi/teamcraft_ffi/**->**(**)**
 Lde/zeitgleich/teamcraft/ui/**;
 Lde/zeitgleich/teamcraft/core/**;
+Lde/zeitgleich/teamcraft/calls/**;
 Luniffi/teamcraft_ffi/**;
 # JNA (#2628): loading the core registers each of its ~500 functions through JNA's reflection, on
 # every start before the core can be used; JNA ships no profile of its own.

@@ -4,6 +4,8 @@ import androidx.compose.ui.platform.LocalView
 import android.view.accessibility.AccessibilityManager
 import android.os.SystemClock
 import android.view.View
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import de.zeitgleich.teamcraft.ui.theme.popOnChange
 import de.zeitgleich.teamcraft.ui.theme.LocalMotion
 import android.content.ActivityNotFoundException
@@ -603,7 +605,10 @@ fun MessageFeed(
       LocalQuoteJump provides { id -> maybeQuoteTarget = id },
     ) {
       LazyColumn(
-        Modifier.fillMaxSize().onGloballyPositioned { stickyEdge.maybeFeed = it },
+        Modifier.fillMaxSize().onGloballyPositioned { stickyEdge.maybeFeed = it }
+          // Found by the baseline profile generator (:benchmark).
+          .semantics { testTagsAsResourceId = true }
+          .testTag("message_feed"),
         state = listState,
         // Scrolled to the end, the newest message sits above the floating composer; older ones
         // run on behind it.
