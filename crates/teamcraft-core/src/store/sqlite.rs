@@ -5134,6 +5134,11 @@ mod tests {
     #[test]
     fn a_debounced_purge_counts_as_pending() {
       let store = Purged::open();
+      // Not due before the look, however long this thread is kept from it.
+      store.set_log_purge_limits(LogPurgeLimits {
+        debounce: Duration::from_secs(3600),
+        ..LogPurgeLimits::default()
+      });
       store.purge_freed_soon();
       assert_pending_then_purged(&store);
       store.finish();
@@ -5197,15 +5202,64 @@ mod tests {
     }
 
     /// A key package that a welcome consumed is deleted and purged at once
-    /// (`client::key_packages`); the mark stays until that purge ran.
+    /// (`client::key_packages`); the purge stays pending until it ran. An open transaction keeps
+    /// the purge thread waiting meanwhile: without it the thread may be done before the look
+    /// (issue #2760).
     #[test]
     fn a_consumed_key_package_leaves_a_purge_pending_until_purged() {
       let store = Purged::open();
+      store.consume_key_package();
+      let (purge, open) = store.keep_purge_waiting();
+      store.purge_freed().unwrap();
+      assert!(store.purge_freed_if_pending().unwrap(), "a purge is pending");
+      assert!(log_len(&store.path) > 0, "the deleted key's page is in the log");
+
+      purge.transaction_ended(open);
+      assert!(store.wait_for_purge(PURGED_WITHIN));
+      assert_eq!(log_len(&store.path), 0, "the purge truncated the log");
+      assert!(!store.purge_freed_if_pending().unwrap());
+      store.finish();
+    }
+
+    /// Issue #2760: the purge thread done before anybody looks. Nothing is pending then because
+    /// the log is truncated already, not because the purge was lost.
+    #[test]
+    fn a_purge_that_ran_before_the_look_truncated_the_log() {
+      let store = Purged::open();
+      store.consume_key_package();
+      assert!(log_len(&store.path) > 0, "the deleted key's page is in the log");
+      store.purge_freed().unwrap();
+      assert!(store.wait_for_purge(PURGED_WITHIN));
+      assert!(!store.purge_freed_if_pending().unwrap());
+      assert_eq!(log_len(&store.path), 0, "the purge truncated the log");
+      store.finish();
+    }
+
+    /// Issue #2760: a purge asked for before the deletion committed (the one every open asks for,
+    /// say) tries while the group is open, overdue at once. It may not count as the deletion's.
+    #[test]
+    fn a_purge_that_tries_before_the_commit_stays_pending_for_it() {
+      let store = Purged::open();
       store.put(Table::MlsStorage, "key_package", b"private").unwrap();
       store.settle();
+      store.set_log_purge_limits(LogPurgeLimits {
+        debounce: Duration::ZERO,
+        max_delay: Duration::ZERO,
+      });
+      let purge = Arc::clone(store.maybe_purge.as_ref().unwrap());
+      store.begin_writes().unwrap();
       store.delete(Table::MlsStorage, "key_package").unwrap();
+      let tries = purge.failed_tries();
       store.purge_freed().unwrap();
-      assert_pending_then_purged(&store);
+      assert!(
+        purge.wait_for_failed_try(tries, PURGED_WITHIN),
+        "the purge tries beside the open group"
+      );
+      store.end_writes().unwrap();
+
+      assert!(store.wait_for_purge(PURGED_WITHIN));
+      assert_eq!(log_len(&store.path), 0, "the purge covers the commit");
+      assert!(!store.purge_freed_if_pending().unwrap());
       store.finish();
     }
 
@@ -5304,6 +5358,29 @@ mod tests {
         );
       }
 
+      /// Writes a key package's private part and deletes it again: its page is in the log, and
+      /// nobody asked for the purge yet.
+      fn consume_key_package(&self) {
+        self
+          .store
+          .put(Table::MlsStorage, "key_package", b"private")
+          .unwrap();
+        self.settle();
+        self.store.delete(Table::MlsStorage, "key_package").unwrap();
+      }
+
+      /// Keeps the purges asked for from now on waiting, as a read thread's open transaction
+      /// does, until it is reported ended.
+      fn keep_purge_waiting(&self) -> (Arc<LogPurge>, Ticket) {
+        self.store.set_log_purge_limits(LogPurgeLimits {
+          max_delay: Duration::from_secs(3600),
+          ..LogPurgeLimits::default()
+        });
+        let purge = Arc::clone(self.store.maybe_purge.as_ref().unwrap());
+        let open = purge.transaction_began();
+        (purge, open)
+      }
+
       fn finish(self) {
         drop(self.store);
         std::fs::remove_dir_all(&self.directory).unwrap();
@@ -5318,6 +5395,8 @@ mod tests {
       }
     }
 
+    /// For a write that asked for no purge of its own, or only a debounced one: after
+    /// [`LocalStore::purge_freed`] the purge thread may be done before the look (issue #2760).
     fn assert_pending_then_purged(store: &Purged) {
       assert!(store.purge_freed_if_pending().unwrap(), "a purge is pending");
       assert!(store.wait_for_purge(PURGED_WITHIN));

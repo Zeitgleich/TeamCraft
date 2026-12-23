@@ -171,6 +171,9 @@ struct Schedule {
   is_truncating: bool,
   #[cfg(test)]
   backfills: u32,
+  /// Tries that could not truncate the log.
+  #[cfg(test)]
+  failed_tries: u32,
   /// Groups of writes waiting for a truncation now.
   #[cfg(test)]
   waiting_writes: u32,
@@ -508,6 +511,23 @@ impl LogPurge {
     schedule.waiting_writes > 0
   }
 
+  /// Tries so far that could not truncate the log.
+  #[cfg(all(test, feature = "sqlcipher", not(target_arch = "wasm32")))]
+  pub(crate) fn failed_tries(&self) -> u32 {
+    self.lock().failed_tries
+  }
+
+  /// Waits until a try after the first `seen` could not truncate the log, at most `max_wait`;
+  /// whether one did.
+  #[cfg(all(test, feature = "sqlcipher", not(target_arch = "wasm32")))]
+  pub(crate) fn wait_for_failed_try(&self, seen: u32, max_wait: Duration) -> bool {
+    let (schedule, _) = self
+      .changed
+      .wait_timeout_while(self.lock(), max_wait, |schedule| schedule.failed_tries <= seen)
+      .unwrap_or_else(|poisoned| poisoned.into_inner());
+    schedule.failed_tries > seen
+  }
+
   /// Whether [`Self::wait_before_writes`] would wait now.
   pub(crate) fn holds_writes(&self) -> bool {
     let schedule = self.lock();
@@ -589,6 +609,8 @@ impl Schedule {
       is_truncating: false,
       #[cfg(test)]
       backfills: 0,
+      #[cfg(test)]
+      failed_tries: 0,
       #[cfg(test)]
       waiting_writes: 0,
     }
@@ -772,6 +794,10 @@ fn run(purge: &LogPurge, connection: &Connection) {
         let outcome = purge_log(purge, connection);
         let mut schedule = purge.lock();
         schedule.end_attempt(&outcome, started);
+        #[cfg(test)]
+        if !matches!(outcome, Ok(true)) {
+          schedule.failed_tries += 1;
+        }
         purge.changed.notify_all();
         schedule
       },
