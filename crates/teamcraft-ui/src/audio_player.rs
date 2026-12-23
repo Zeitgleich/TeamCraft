@@ -67,8 +67,8 @@ struct Parts {
   maybe_request: StoredValue<Option<AudioRequest>>,
   /// The shell's decoding was tried for the attachment held: it isn't tried twice.
   has_tried_decoding: StoredValue<bool>,
-  /// How often something played to its end (not a pause, a stop or a call).
-  ends: RwSignal<u64>,
+  /// What played to its end (not a pause, a stop or a call).
+  ends: RwSignal<Ends>,
   /// Made on the first press on play.
   element: StoredValue<Option<Element>, LocalStorage>,
   /// The decrypted file the element plays; dropping it revokes the URL.
@@ -90,6 +90,26 @@ pub struct AudioRequest {
   pub is_voice: bool,
 }
 
+/// What last played to its end. Named, not only counted: one end that starts the next attachment
+/// must not count as that one's end too.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Ends {
+  count: u64,
+  maybe_key: Option<MediaKey>,
+}
+
+impl Ends {
+  /// Whether `key` played to its end since `before`.
+  pub fn is_new_end_of(self, key: MediaKey, before: Ends) -> bool {
+    self.count != before.count && self.maybe_key == Some(key)
+  }
+
+  fn note(&mut self, maybe_key: Option<MediaKey>) {
+    self.count += 1;
+    self.maybe_key = maybe_key;
+  }
+}
+
 /// The `<audio>` element and the listeners it needs kept alive.
 struct Element {
   audio: web_sys::HtmlMediaElement,
@@ -109,7 +129,7 @@ impl Parts {
       maybe_request: StoredValue::new(None),
       has_tried_decoding: StoredValue::new(false),
       shown: StoredValue::new(HashMap::new()),
-      ends: RwSignal::new(0),
+      ends: RwSignal::new(Ends::default()),
       element: StoredValue::new_local(None),
       url: StoredValue::new_local(None),
     }
@@ -451,7 +471,8 @@ impl Parts {
         self.phase.try_set(AudioPhase::Paused);
         self.detach(audio);
         if has_ended {
-          self.ends.try_update(|ends| *ends += 1);
+          let maybe_key = self.track.try_get_untracked().flatten();
+          self.ends.try_update(|ends| ends.note(maybe_key));
         }
       },
       "timeupdate" => drop(self.position.try_set(audio.current_time())),
@@ -519,9 +540,9 @@ impl AudioPlayer {
     }
   }
 
-  /// Counts what played to its end; what it was is still the attachment held ([`Self::phase_of`]).
-  pub fn ends(self) -> u64 {
-    self.parts().map_or(0, |parts| parts.ends.get())
+  /// What last played to its end, and how many did.
+  pub fn ends(self) -> Ends {
+    self.parts().map_or_else(Ends::default, |parts| parts.ends.get())
   }
 
   /// Whether a card of `key` is on screen.
@@ -724,4 +745,29 @@ async fn fetch(
   )
   .await?;
   url_for(&bytes, format.blob_type().unwrap_or_default(), None).await
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn an_end_counts_for_what_ended_and_only_once() {
+    let [first, second] = [1, 2].map(|message| MediaKey {
+      message: crate::model::id_from_raw(message),
+      attachment: crate::model::id_from_raw(message),
+    });
+    let before = Ends::default();
+    let mut ends = before;
+    ends.note(Some(first));
+    assert!(ends.is_new_end_of(first, before));
+    assert!(
+      !ends.is_new_end_of(second, before),
+      "the one it starts did not end"
+    );
+    assert!(!ends.is_new_end_of(first, ends));
+    let after_first = ends;
+    ends.note(Some(first));
+    assert!(ends.is_new_end_of(first, after_first), "played again");
+  }
 }

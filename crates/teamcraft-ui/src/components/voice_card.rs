@@ -16,7 +16,7 @@ use teamcraft_client_api::model::FeedPosition;
 use teamcraft_client_api::voice::{PLAY_ON_LOOKAHEAD, VoiceFollower, Waveform, next_voice_to_play};
 
 use crate::audio::{AudioFailure, AudioFormat, AudioPhase};
-use crate::audio_player::AudioRequest;
+use crate::audio_player::{AudioRequest, Ends};
 use crate::components::attachment_menu;
 use crate::components::audio_card::is_audio_card;
 use crate::components::file_views::{FileActions, FileMenu, TransferRing, transfer_status};
@@ -299,16 +299,18 @@ pub fn VoiceWave(
 fn play_on_after(state: AppState, conversation: ConversationId, key: MediaKey) {
   let player = state.audio;
   let is_held = Memo::new(move |_| player.phase_of(key).is_some());
-  // Looked up while this one plays: the desktop app's backend answers a moment later.
+  // The backend answers a moment later, over several questions: asked while this one plays, not at
+  // its end. A memo nobody reads looks nothing up, and tracking it alone is no read.
   let next = Memo::new(move |_| {
     is_held
       .get()
       .then(|| next_voice(state, conversation, key.message))
       .flatten()
   });
-  Effect::new(move |maybe_before: Option<u64>| {
+  Effect::new(move |_| next.with(|_| ()));
+  Effect::new(move |maybe_before: Option<Ends>| {
     let ends = player.ends();
-    let has_ended = maybe_before.is_some_and(|before| before != ends);
+    let has_ended = maybe_before.is_some_and(|before| ends.is_new_end_of(key, before));
     if has_ended
       && is_held.get_untracked()
       && !untrack(|| is_in_call(state))
