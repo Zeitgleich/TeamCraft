@@ -239,6 +239,12 @@ object ChatActions {
     put("is_saved", isSaved)
   }
 
+  /** The user started another person's voice message (#204): played on all their devices. */
+  fun markVoicePlayed(conversation: String, message: String) = action("mark_voice_played") {
+    put("conversation", conversation)
+    put("message", message)
+  }
+
   fun markRead(conversation: String) = action("mark_read") { put("conversation", conversation) }
 
   fun refreshCallHistory() = action("refresh_call_history") {}

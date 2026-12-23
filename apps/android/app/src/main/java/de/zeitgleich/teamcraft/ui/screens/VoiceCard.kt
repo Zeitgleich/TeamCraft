@@ -19,7 +19,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -42,8 +41,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LifecycleEventEffect
 import de.zeitgleich.teamcraft.R
 import de.zeitgleich.teamcraft.core.ChatActions
 import de.zeitgleich.teamcraft.core.FileInfo
@@ -51,6 +48,7 @@ import de.zeitgleich.teamcraft.ui.MainViewModel
 import de.zeitgleich.teamcraft.ui.VoicePrefs
 import java.io.File
 import uniffi.teamcraft_ffi.voiceWaveformHeights
+import de.zeitgleich.teamcraft.ui.voiceKey
 
 /** Bars of a voice message's waveform in its card. */
 private const val CARD_BARS = 36u
@@ -59,15 +57,16 @@ private const val CARD_BARS = 36u
  * A voice message in a bubble (#204): play and pause, the waveform with the played part, tap or
  * drag on it to seek, the time, and the speed (1×, 1.5×, 2×; remembered on the device). The file
  * is downloaded and decrypted on the first press, like any attachment, into the app's private
- * downloads; the app's one voice player plays it, so one message plays at a time.
+ * downloads; the app's one voice player plays it, so one message plays at a time. A dot marks one the
+ * user hasn't played on any of their devices.
  */
 @Composable
-internal fun VoiceCard(viewModel: MainViewModel, file: FileInfo, content: Color, muted: Color, accent: Color, onAccent: Color) {
+internal fun VoiceCard(viewModel: MainViewModel, file: FileInfo, isUnplayed: Boolean, content: Color, muted: Color, accent: Color, onAccent: Color) {
   val context = LocalContext.current
   val prefs = remember { VoicePrefs.prefs(context) }
   var speed by remember { mutableStateOf(prefs.speed) }
   val playback by viewModel.voicePlayer.playback.collectAsState()
-  val key = "${file.message}/${file.fileId}"
+  val key = voiceKey(file)
   val current = playback?.takeIf { it.key == key }
   // Pressed while not here yet: plays once the download is done.
   var wantsPlay by remember(key) { mutableStateOf(false) }
@@ -80,7 +79,7 @@ internal fun VoiceCard(viewModel: MainViewModel, file: FileInfo, content: Color,
 
   fun play(fromFraction: Float? = null) {
     if (maybePath != null) {
-      viewModel.voicePlayer.toggle(key, File(maybePath), durationMs, speed, fromFraction)
+      viewModel.voicePlayer.toggle(file, maybePath, fromFraction)
     } else {
       wantsPlay = true
       maybeSeekTo = fromFraction
@@ -90,28 +89,12 @@ internal fun VoiceCard(viewModel: MainViewModel, file: FileInfo, content: Color,
   LaunchedEffect(maybePath, wantsPlay) {
     if (wantsPlay && maybePath != null) {
       wantsPlay = false
-      viewModel.voicePlayer.toggle(key, File(maybePath), durationMs, speed, maybeSeekTo)
-    }
-  }
-  // The message before this one ended and nothing newer was played yet: it plays on by itself (#2054).
-  val autoPlay by viewModel.voicePlayer.autoPlay.collectAsState()
-  LaunchedEffect(autoPlay) {
-    if (autoPlay == key) {
-      viewModel.voicePlayer.autoPlay.value = null
-      play()
+      viewModel.voicePlayer.toggle(file, maybePath, maybeSeekTo)
     }
   }
   LaunchedEffect(file.transfer.state) {
     // A download that failed asks for a new press (the card offers "Try again").
     if (file.transfer.state == "failed") wantsPlay = false
-  }
-  // The app going to the background pauses it; playing on the lock screen comes later.
-  LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (current != null) viewModel.voicePlayer.pause() }
-  DisposableEffect(key) {
-    onDispose {
-      // No card shows it any more (the row left, the message was deleted): it stops.
-      if (viewModel.voicePlayer.playback.value?.key == key) viewModel.voicePlayer.stop()
-    }
   }
   val isPlaying = current?.isPlaying == true
   val isLoading = wantsPlay || (file.transfer.state == "downloading" && current == null)
@@ -178,12 +161,17 @@ internal fun VoiceCard(viewModel: MainViewModel, file: FileInfo, content: Color,
               }
             },
         )
-        Text(
-          if (current != null) "${formatVideoDuration(current.positionMs)} / ${formatVideoDuration(durationMs)}" else formatVideoDuration(durationMs),
-          style = MaterialTheme.typography.labelSmall,
-          color = muted,
-          modifier = Modifier.semantics { contentDescription = positionText },
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          if (isUnplayed) {
+            Box(Modifier.padding(end = 6.dp).size(8.dp).background(accent, CircleShape).semantics { contentDescription = context.getString(R.string.voice_unplayed) })
+          }
+          Text(
+            if (current != null) "${formatVideoDuration(current.positionMs)} / ${formatVideoDuration(durationMs)}" else formatVideoDuration(durationMs),
+            style = MaterialTheme.typography.labelSmall,
+            color = muted,
+            modifier = Modifier.semantics { contentDescription = positionText },
+          )
+        }
       }
       TextButton(
         onClick = {

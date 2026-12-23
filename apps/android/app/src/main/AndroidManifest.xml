@@ -24,6 +24,8 @@
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
   <!-- Sharing the screen in a call (MediaProjection, while the ongoing-call service runs). -->
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+  <!-- A voice message playing on in the background and on the lock screen. -->
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
   <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
   <application
@@ -162,6 +164,16 @@
       android:name=".calls.CallService"
       android:exported="false"
       android:foregroundServiceType="phoneCall|microphone|camera|mediaProjection" />
+
+    <!-- Not exported: only the app's own notification and the system's session reach it. -->
+    <service
+      android:name=".ui.VoicePlaybackService"
+      android:exported="false"
+      android:foregroundServiceType="mediaPlayback">
+      <intent-filter>
+        <action android:name="androidx.media3.session.MediaSessionService" />
+      </intent-filter>
+    </service>
 
     <!-- Android Auto calling (calls/CarCallService.kt, category CALLING) is not declared: Google
          Play rejects it outside Internal and Closed Testing (apps/android/README.md, "Android

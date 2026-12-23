@@ -270,6 +270,8 @@ dependencies {
   // The in-app video player (#200): the platform's decoders behind Media3's demuxers and controls.
   implementation(libs.androidx.media3.exoplayer)
   implementation(libs.androidx.media3.ui)
+  // Voice messages in the background and on the lock screen (#204), Apache-2.0.
+  implementation(libs.androidx.media3.session)
   // AV1 (dav1d, BSD-2) and VP9 (libvpx, BSD-3) for devices without a decoder of their own: Media3's
   // decoder modules, built here (decoders/README.md). Loaded by DefaultRenderersFactory by name.
   implementation(project(":decoder-av1"))

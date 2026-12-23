@@ -663,6 +663,8 @@ data class MessageExtras(
   @SerialName("send_state") val sendState: String? = null,
   /** Why an own message still waits in the outbox, once that is more than a blip (issue #2535). */
   @SerialName("send_wait") val sendWait: SendWait? = null,
+  /** Somebody else's voice message the user hasn't played yet, on any device (#204). */
+  @SerialName("is_voice_unplayed") val isVoiceUnplayed: Boolean = false,
 )
 
 /** Why the outbox waits (teamcraft-client-api `send_state::SendWait`). */

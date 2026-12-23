@@ -2,7 +2,12 @@ package de.zeitgleich.teamcraft.ui
 
 import android.content.Context
 import de.zeitgleich.teamcraft.R
+import uniffi.teamcraft_ffi.VoiceFollower
 import uniffi.teamcraft_ffi.VoiceStop
+import de.zeitgleich.teamcraft.core.FileInfo
+import de.zeitgleich.teamcraft.core.Message
+import de.zeitgleich.teamcraft.core.MessageExtras
+import uniffi.teamcraft_ffi.voiceNextToPlay
 
 /**
  * The plain rules of voice messages (#204) on Android, apart from the UI so they can be tested:
@@ -22,14 +27,33 @@ enum class VoiceSpeed(val rate: Float, val label: String) {
   }
 }
 
-/**
- * The voice message that plays after [endedKey] (#2054): the next one of [order] (oldest first)
- * that was not played yet, or `null` at the end. Messages the user skipped past stay skipped.
- */
-fun nextUnplayedVoice(order: List<String>, endedKey: String, played: Set<String>): String? {
-  val at = order.indexOf(endedKey)
+/** A message as the voice player looks at it for playing on: what it is, and its voice message if it has one. */
+data class VoiceEntry(val follower: VoiceFollower, val maybeFile: FileInfo?) {
+  val key: String? get() = maybeFile?.let(::voiceKey)
+}
+
+/** The messages of a feed (oldest first) for the voice player. */
+fun voiceEntries(messages: List<Message>, extras: Map<String, MessageExtras>): List<VoiceEntry> = messages.map { message ->
+  val maybeExtras = extras[message.id]
+  val maybeFile = maybeExtras?.takeUnless { it.isDeleted }?.files?.firstOrNull { it.isVoice }
+  val follower = when {
+    maybeFile == null -> VoiceFollower.OTHER
+    maybeExtras.isVoiceUnplayed -> VoiceFollower.UNPLAYED
+    else -> VoiceFollower.PLAYED
+  }
+  VoiceEntry(follower, maybeFile)
+}
+
+/** The voice message of [queue] that plays by itself after [endedKey], by the rule every app shares (the core's). */
+fun nextVoice(
+  queue: List<VoiceEntry>,
+  endedKey: String,
+  rule: (List<VoiceFollower>) -> Int? = { voiceNextToPlay(it)?.toInt() },
+): FileInfo? {
+  val at = queue.indexOfFirst { it.key == endedKey }
   if (at < 0) return null
-  return order.drop(at + 1).firstOrNull { it !in played }
+  val after = queue.drop(at + 1)
+  return rule(after.map { it.follower })?.let { after.getOrNull(it)?.maybeFile }
 }
 
 /** Where a finger held on the record button has gone. */

@@ -5,6 +5,8 @@
   <string name="notification_channel_incoming_calls">Eingehende Anrufe</string>
   <string name="notification_channel_incoming_calls_description">Klingelt, wenn dich jemand anruft, auch auf dem Sperrbildschirm</string>
   <string name="notification_channel_calls_description">Der Anruf, in dem du bist</string>
+  <string name="notification_channel_voice_playback">Sprachnachrichten</string>
+  <string name="notification_channel_voice_playback_description">Wiedergabesteuerung, während eine Sprachnachricht läuft</string>
   <string name="notification_channel_other">Sonstiges</string>
   <string name="notification_channel_other_description">Testbenachrichtigungen und Arbeit im Hintergrund</string>
   <plurals name="notification_summary">

@@ -25,6 +25,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -330,8 +331,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   /** The one player of voice messages (#204). */
-  val voicePlayer = VoicePlayer(application, viewModelScope).also { player ->
-    viewModelScope.launch { isInCall.collect { inCall -> if (inCall) player.pause() } }
+  val voicePlayer = VoicePlayer(
+    application,
+    viewModelScope,
+    onStarted = { act(ChatActions.markVoicePlayed(it.conversation, it.message)) },
+    fetch = ::localPath,
+  ).also { player ->
+    viewModelScope.launch { isInCall.collect { inCall -> if (inCall) player.yieldSound() } }
+  }
+
+  /** The sound of a voice message follows the ear only while the app is in front. */
+  private val voicePlayerInFront = object : DefaultLifecycleObserver {
+    override fun onStart(owner: LifecycleOwner) = voicePlayer.setInForeground(true)
+
+    override fun onStop(owner: LifecycleOwner) = voicePlayer.setInForeground(false)
   }
 
   /** The last action that failed, as a message to show once. */
@@ -452,6 +465,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
     viewModelScope.launch(Dispatchers.IO) { storeChanges.paced.collect { dropDraftsOfDroppedConversations() } }
     ProcessLifecycleOwner.get().lifecycle.addObserver(startCacheOnLeave)
+    ProcessLifecycleOwner.get().lifecycle.addObserver(voicePlayerInFront)
     refresh()
     retryServerWhenOnline()
     loadSignInPageWhenShown()
@@ -1189,6 +1203,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     } catch (failure: IllegalStateException) {
       // Signed out meanwhile (a draft saved after the delay, say): no account to act for.
     }
+  }
+
+  /**
+   * Where the decrypted [file] is on this device, downloaded first if it isn't here; `null` when that
+   * fails, takes too long or the user signs out meanwhile.
+   */
+  suspend fun localPath(file: FileInfo): String? = try {
+    withTimeoutOrNull(DOWNLOAD_TIMEOUT_MS) {
+      if (file.transfer.state != "local") act(ChatActions.downloadAttachment(file.conversation, file.message, file.fileId))
+      // The download's end moves the conversation's revision (its file, the transfers): looked at then.
+      storeChanges.conversation(file.conversation).mapNotNull {
+        chat.extras(file.conversation, listOf(file.message))[file.message]?.files
+          ?.firstOrNull { it.fileId == file.fileId }
+          ?.transfer?.takeIf { it.state == "local" || it.state == "failed" }
+      }.first()
+    }?.takeIf { it.state == "local" }?.path
+  } catch (failure: TeamCraftException) {
+    null
+  } catch (failure: CancellationException) {
+    throw failure
+  } catch (failure: IllegalStateException) {
+    // Signed out meanwhile.
+    null
   }
 
   /**
@@ -2333,11 +2370,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
   override fun onCleared() {
     ProcessLifecycleOwner.get().lifecycle.removeObserver(startCacheOnLeave)
+    ProcessLifecycleOwner.get().lifecycle.removeObserver(voicePlayerInFront)
     voice.close()
     voicePlayer.release()
     super.onCleared()
   }
 }
+
+/** How long a file that is needed now may take to download. */
+private const val DOWNLOAD_TIMEOUT_MS = 300_000L
 
 /**
  * Largest file the app copies in for sending. The server enforces its own (smaller) limit; this
