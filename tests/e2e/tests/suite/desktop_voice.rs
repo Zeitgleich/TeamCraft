@@ -15,6 +15,8 @@ use crate::web_voice::{BETWEEN, send_voice, unplayed, voices};
 
 const WAIT: Duration = Duration::from_secs(60);
 const OLDER: &str = "a message that is already here";
+const PRESS_END: &str = "document.querySelector('.voice-strip .voice-wave')\
+  .dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }))";
 const PLAYING: &str = "[...document.querySelectorAll('.voice-card .audio-play')].findIndex(e => e.classList.contains('is-playing'))";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -77,6 +79,8 @@ async fn voice_messages_play_on_and_a_recording_is_heard_in_the_desktop_app() {
   app.click("Stop recording").await.unwrap();
   app.click("Play recording").await.unwrap();
   wait_for_count(&mut app, "[aria-label='Pause recording']", 1).await;
+  // The null device has no clock: a take of seconds is minutes long. The End key jumps to its end.
+  app.evaluate(PRESS_END).await.unwrap();
   wait_for_count(&mut app, "[aria-label='Play recording']", 1).await;
   assert_eq!(count(&mut app, ".voice-strip .file-error").await, 0);
   app.click("Send voice message").await.unwrap();
