@@ -1307,10 +1307,11 @@ start that measured nothing.
 apps/android/scripts/docker-build.sh :app:assembleFullBenchmark :benchmark:assembleBenchmark
 adb -s <serial> install -r apps/android/app/build/outputs/apk/full/benchmark/app-full-benchmark.apk
 adb -s <serial> install -r apps/android/benchmark/build/outputs/apk/benchmark/benchmark-benchmark.apk
-# Sign in to the benchmark app once by hand (it has its own data; needed for coldStartToChatList*),
+# For coldStartToChatList*, sign in to the benchmark app first (it has its own data; see below),
 # then (add `-e class ...StartBenchmark#coldStartToChatListWithProfile` for one test):
 adb -s <serial> shell am instrument -w \
   -e androidx.benchmark.suppressErrors EMULATOR,LOW-BATTERY \
+  -e androidx.benchmark.enabledRules Macrobenchmark \
   de.zeitgleich.teamcraft.macrobenchmark/androidx.test.runner.AndroidJUnitRunner
 ```
 
@@ -1321,9 +1322,12 @@ Perfetto traces); with Gradle, `connectedBenchmarkAndroidTest` runs it the same 
 - Wake the phone and dismiss the keyguard first: a dozing phone makes the launch report as
   cancelled after about 3 s with no frame.
 - The benchmark compiles the app itself between iterations (`CompilationMode`), so the install's
-  state does not matter; for a manual `am start -W` run, launch a few times before
+  state does not matter. On Android 13 and older without root it resets that state by
+  **reinstalling the app, which signs it out**: `coldStartToChatList*` needs Android 14 or newer, or
+  a rooted emulator; for a manual `am start -W` run, launch a few times before
   `cmd package compile -m speed-profile -f <package>`: the profile is written on the first
-  launches, and compiling earlier uses an empty one (about 900 ms starts).
+  launches (or at once with `INSTALL_PROFILE`, below), and compiling earlier uses an empty one
+  (about 900 ms starts).
 - `simpleperf` and `atrace` work on the `benchmark` app without root.
 - A phone run measures this build only; numbers from the debug build are for finding causes, not
   for the budget.
@@ -1340,6 +1344,58 @@ run it):
 A signed-out start shows only the sign-in screen, so it is the floor of the start (process, core
 library, first frame), not the start users see; the first number to take from a signed-in
 `benchmark` build is `start.channel_list`.
+
+### Android baseline and startup profile (issue #2626)
+
+`apps/android/app/src/main/generated/baselineProfiles/` holds two generated files. Never edit them
+by hand.
+
+- `baseline-prof.txt`: what ART compiles ahead of time (`speed-profile`). Google Play does this at
+  install; APKs from GitHub or F-Droid get it through `profileinstaller` once the phone's idle dexopt
+  runs.
+- `startup-prof.txt`: the classes of the start, which R8 puts into the first dex. It works from the
+  first launch after an install, before any dexopt.
+
+The `androidx.baselineprofile` plugin records them with `BaselineProfileGenerator` (`:benchmark`): a
+cold start until the chat list shows (both files), then scrolling the list and opening and leaving two
+conversations (baseline profile only). It runs on the build type `nonMinifiedRelease`, release code
+without R8, under the package `de.zeitgleich.teamcraft.benchmark`, so the store app is never touched.
+Builds only read the committed files (`automaticGenerationDuringBuild` is off), so no build needs a
+device and two builds of one commit stay identical (F-Droid).
+
+**Refresh** them when the start, the chat list or the conversation screen changed noticeably, and
+before a minor release. There is no CI check: whether a profile is current only shows on a device. It
+needs Android 14 or newer, or a rooted emulator such as the one `scripts/emulator-lib.sh` creates
+(the generator resets the compiled state, which on older unrooted phones reinstalls the app and signs
+it out), and a signed-in account with at least two conversations:
+
+```sh
+# The dev stack and a filled workspace (tests/e2e/tests/suite/mobile_workspace.rs prints how to sign in).
+adb -s <serial> reverse tcp:8080 tcp:8080
+adb -s <serial> reverse tcp:8091 tcp:8091
+apps/android/scripts/docker-build.sh :app:assembleFullNonMinifiedRelease
+adb -s <serial> install -r apps/android/app/build/outputs/apk/full/nonMinifiedRelease/app-full-nonMinifiedRelease.apk
+# Sign in by hand at http://127.0.0.1:8091, then generate and commit the two files. The property
+# keeps the app, and so the sign-in, installed for the next run.
+ANDROID_SERIAL=<serial> apps/android/scripts/docker-build.sh --connected :app:generateBaselineProfile \
+  -Pandroid.injected.androidTest.leaveApksInstalledAfterRun=true
+```
+
+OnePlus 5T (Android 13), launcher cold start on the `benchmark` build type, signed in (25
+conversations, local server), `am start -W` `TotalTime`, two rounds of 10 runs each in alternating
+order. "Before" is the hand-kept wildcard profile:
+
+| Dexopt state                                   | Before (round 1, 2) | After (round 1, 2) |
+|------------------------------------------------|---------------------|--------------------|
+| `verify` (just installed: GitHub, F-Droid)     | 802 ms, 800 ms      | 761 ms, 774 ms     |
+| `speed-profile` (profile written and compiled) | 425 ms, 430 ms      | 382 ms, 393 ms     |
+
+The medians are about 40 ms (verify) and 40 ms (speed-profile) lower. `verify` stays slow: only
+compiling closes that gap, and an app can't ask for it.
+
+For each state: install, then `cmd package compile -m verify -f <package>`; or launch once, send
+`am broadcast -a androidx.profileinstaller.action.INSTALL_PROFILE -n <package>/androidx.profileinstaller.ProfileInstallReceiver`,
+force-stop and `cmd package compile -m speed-profile -f <package>`.
 
 ### DPoP (issue #120)
 
