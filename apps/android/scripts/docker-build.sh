@@ -5,6 +5,9 @@
 #   scripts/docker-build.sh                 debug APKs and unit tests
 #   scripts/docker-build.sh assembleRelease Gradle tasks of your choice
 #   scripts/docker-build.sh --emulator      instrumented tests on a headless emulator (needs /dev/kvm)
+#   scripts/docker-build.sh --connected <tasks>
+#                                           Gradle tasks that use a connected device, through the
+#                                           host's adb server (docs/performance.md, "Baseline profile")
 #   scripts/docker-build.sh --store-screenshots <dir>
 #                                           Google Play screenshots into <dir> (relative to apps/android)
 #
@@ -20,7 +23,13 @@ mkdir -p "${CACHE}/home"
 
 entry=(scripts/build.sh "$@")
 devices=()
-if [ "${1:-}" = "--emulator" ]; then
+network=()
+if [ "${1:-}" = "--connected" ]; then
+  shift
+  entry=(scripts/build.sh "$@")
+  # adb in the container talks to the adb server on the host's loopback.
+  network=(--network host)
+elif [ "${1:-}" = "--emulator" ]; then
   shift
   entry=(scripts/emulator-test.sh "$@")
   devices=(--device /dev/kvm)
@@ -38,8 +47,10 @@ docker run --rm \
   -e CARGO_PROFILE_RELEASE_DEBUG \
   -e TEAMCRAFT_ANDROID_ABIS \
   -e TEAMCRAFT_SCREENSHOT_CALL \
+  -e ANDROID_SERIAL \
   -v "${REPO_DIR}:/src" \
   -v "${CACHE}:/android" \
   -w /src/apps/android \
   "${devices[@]}" \
+  "${network[@]}" \
   "${IMAGE}" "${entry[@]}"

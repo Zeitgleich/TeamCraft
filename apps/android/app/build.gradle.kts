@@ -2,6 +2,7 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
   alias(libs.plugins.android.application)
+  alias(libs.plugins.androidx.baselineprofile)
   alias(libs.plugins.kotlin.compose)
   // The core's chat messages are client-api JSON; the app mirrors the view models as data classes.
   alias(libs.plugins.kotlin.serialization)
@@ -147,6 +148,15 @@ android {
       // A library without a `benchmark` variant uses its release one.
       matchingFallbacks += listOf("release")
     }
+    // What the baseline profile is generated on (docs/performance.md, "Baseline profile"): release
+    // code without R8, so the rules carry source names. The plugin would create it with the release
+    // app's ID and, with an upload key, its signature; a generator run must never touch that app.
+    create("nonMinifiedRelease") {
+      initWith(getByName("release"))
+      signingConfig = signingConfigs.getByName("debug")
+      applicationIdSuffix = ".benchmark"
+      matchingFallbacks += listOf("release")
+    }
   }
 
   buildFeatures {
@@ -179,6 +189,29 @@ abstract class ProguardUuidAssetTask : DefaultTask() {
     outputDirectory.get().file("sentry-debug-meta.properties").asFile
       .writeText("io.sentry.ProguardUuids=${uuid.get()}\n")
   }
+}
+
+// The generator writes app/src/main/generated/baselineProfiles, which is committed: a build only
+// reads it, so it needs no device and stays reproducible (F-Droid).
+baselineProfile {
+  mergeIntoMain = true
+  saveInSrc = true
+  automaticGenerationDuringBuild = false
+  dexLayoutOptimization = true
+  // benchmarkRelease is off on purpose (below).
+  warnings { disabledVariants = false }
+}
+
+// `benchmark` is this module's own build type, in the plugin's place: the plugin's twin is off.
+androidComponents.beforeVariants(androidComponents.selector().withBuildType("benchmarkRelease")) {
+  it.enable = false
+}
+
+// The plugin leaves build types named "benchmark..." alone: give ours the profile and the dex
+// layout of a release build, so what it measures is what users get.
+androidComponents.onVariants(androidComponents.selector().withBuildType("benchmark")) { variant ->
+  variant.sources.baselineProfiles?.addStaticSourceDirectory("src/main/generated/baselineProfiles")
+  variant.experimentalProperties.put("android.experimental.r8.dex-startup-optimization", true)
 }
 
 androidComponents.onVariants { variant ->
@@ -251,7 +284,9 @@ dependencies {
   implementation(libs.androidx.biometric)
   // The home screen widget (#2076): Glance, Apache-2.0, Jetpack's Compose-style RemoteViews.
   implementation(libs.androidx.glance.appwidget)
-  // Installs the baseline profile (src/main/baseline-prof.txt and the libraries' own) on devices
+  // The generator of the baseline and startup profiles.
+  baselineProfile(project(":benchmark"))
+  // Installs the baseline profile (src/main/generated and the libraries' own) on devices
   // without Play, so APKs from GitHub and F-Droid start and scroll precompiled too.
   implementation(libs.androidx.profileinstaller)
   // UniFFI's Kotlin bindings call the Rust library through JNA.

@@ -1,1 +1,2 @@
 fuzz/corpus/** -text
+apps/android/app/src/main/generated/** linguist-generated=true
