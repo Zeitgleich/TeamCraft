@@ -4743,7 +4743,7 @@ belong to. What left the first visit, each behind a split point in `areas.rs`:
   A follower tab's request reaches the owner tab in JSON as before; the owner loads the module.
 - **From the signed-in pack**, each when it first shows: the notice before guests lose their
   access (`notices`, only while a guest's access runs out soon; about 41 kB before wasm-opt), the
-  picture editor of the composer (`dialogs`), the voice message bar (`voice_note`; the recording
+  picture editor of the composer (`dialogs`), the voice message bar and cards (`voice_note`; the recording
   itself stays in the app's `VoiceRecorder`, so a held button records while the bar loads), the
   list of what deleting a space takes with it (`workspace`), what to do about a store this
   version can't read (`setup`) and a conversation's Files tab (`places`). A module that can't load
