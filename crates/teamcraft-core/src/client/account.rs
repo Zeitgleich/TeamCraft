@@ -5,7 +5,7 @@ use teamcraft_crypto::key_bag::EncryptedKeyBag;
 use super::Client;
 use super::enroll::WrapsOnMerge;
 use teamcraft_proto::synced_settings::{SettingWrite, SettingsWritten, write_settings};
-use teamcraft_proto::{Base64Bytes, ConversationId, UserId};
+use teamcraft_proto::{Base64Bytes, ConversationId, Id, MessageId, Snowflake, UserId};
 
 use crate::account_data::{AccountData, PinnedKey};
 use crate::api::ServerApi;
@@ -14,9 +14,13 @@ use crate::error::CoreError;
 use crate::read_state;
 use crate::records;
 use crate::store::{LocalStore, Table};
+use crate::voice_played::PlayedVoices;
 
 /// The decoded account data, kept next to the key bag for readers without the backup key (the UI).
 pub(crate) const ACCOUNT_DATA_KEY: &str = "account_data";
+/// How far ahead of this device the server's clock may put the start of the record of played voice
+/// messages. The start never moves back, so a wrong clock must not end the marks for good.
+const MAX_RECORD_LEAD_MS: i64 = 24 * 3_600_000;
 
 impl<A: ServerApi, S: LocalStore> Client<A, S> {
   /// The user's saved items, drafts and saved searches as this device knows them.
@@ -114,6 +118,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       )?;
     }
     self.note_account_merged()?;
+    self.start_voice_record()?;
     self.share_trust_decisions()?;
     if self.sync.is_key_bag_dirty {
       self.upload_key_bag().await?;
@@ -128,6 +133,25 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       read_state::update_marks(&self.store, |marks| marks.settings = 1)?;
     }
     Ok(())
+  }
+
+  /// Starts the record of played voice messages (issue #204) once the account is merged and no device
+  /// keeps one: what was sent before now counts as played. By the server's clock, which made the
+  /// messages' IDs.
+  fn start_voice_record(&mut self) -> Result<(), CoreError> {
+    let offset_ms = self
+      .api
+      .server_clock_offset_ms()
+      .unwrap_or(0)
+      .min(MAX_RECORD_LEAD_MS);
+    self.update_account_data(|data, now_ms| {
+      if data.maybe_voice_played.is_some() {
+        return false;
+      }
+      let since = Snowflake::cursor_before(now_ms.saturating_add(offset_ms));
+      data.maybe_voice_played = Some(PlayedVoices::starting_after(MessageId::from_snowflake(since)));
+      true
+    })
   }
 
   /// Tells the UI that the server refuses this device's key bag as too large. A failure to record it

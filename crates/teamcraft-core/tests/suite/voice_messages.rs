@@ -7,11 +7,13 @@
 
 use crate::common;
 
-use common::{Peer, backend_of, run_commands, settle};
+use common::{Peer, backend_of, link_device, run_commands, settle};
 use teamcraft_client_api::actions::{FileSource, MessagePriority, OutgoingFile, OutgoingMessage};
 use teamcraft_client_api::backend::ChatBackend;
 use teamcraft_core::api::fake::FakeServer;
-use teamcraft_proto::ConversationId;
+use teamcraft_core::clock::ManualClock;
+use teamcraft_core::ui_backend::CoreChatBackend;
+use teamcraft_proto::{ConversationId, MessageId};
 
 /// A waveform no real recording produces, so it can't turn up in ciphertext by chance.
 const WAVEFORM: [u8; 12] = [8, 255, 17, 200, 33, 150, 66, 99, 132, 48, 240, 12];
@@ -80,6 +82,53 @@ async fn a_waveform_out_of_bounds_is_dropped_and_the_file_stays_plain_audio() {
   assert_eq!(files[0].maybe_duration_ms, Some(DURATION_MS));
 }
 
+/// A voice message is unplayed for the others until one of a person's devices plays it; the other
+/// devices learn it through the encrypted account data, the server nothing.
+#[tokio::test]
+async fn played_on_one_device_is_played_on_the_others() {
+  let (_server, mut alice, mut bob, channel) = channel_with_two().await;
+  let mut laptop = link_device(&mut bob).await;
+  bob.client.add_missing_devices(channel).await.unwrap();
+  let alice_ui = backend_of(&alice);
+  alice_ui.send_message(voice(channel, b"OggS bytes"));
+  run_commands(&mut alice, &alice_ui).await;
+  alice.client.upload_pending().await.unwrap();
+  alice.client.flush_outbox().await.unwrap();
+  settle(&mut [&mut alice, &mut bob]).await;
+  laptop.sync().await.unwrap();
+
+  let message = newest(&alice_ui, channel);
+  assert!(!is_unplayed(&alice_ui, channel, message), "an own message");
+  let bob_ui = backend_of(&bob);
+  let laptop_ui = CoreChatBackend::new(
+    laptop.store().clone(),
+    laptop.user_id(),
+    Box::new(ManualClock::new(1_800_000_000_000)),
+  );
+  assert!(is_unplayed(&bob_ui, channel, message));
+  assert!(is_unplayed(&laptop_ui, channel, message));
+
+  bob_ui.mark_voice_played(channel, message);
+  run_commands(&mut bob, &bob_ui).await;
+  assert!(!is_unplayed(&bob_ui, channel, message), "at once on this device");
+  bob.client.sync_account_data().await.unwrap();
+  laptop.sync_account_data().await.unwrap();
+  assert!(!is_unplayed(&laptop_ui, channel, message));
+
+  // Played again: nothing to write or upload.
+  bob_ui.mark_voice_played(channel, message);
+  run_commands(&mut bob, &bob_ui).await;
+  assert!(!bob.client.is_key_bag_dirty());
+}
+
+fn newest(ui: &impl ChatBackend, conversation: ConversationId) -> MessageId {
+  ui.messages(conversation, ui.message_count(conversation) - 1, 1)[0].id
+}
+
+fn is_unplayed(ui: &impl ChatBackend, conversation: ConversationId, message: MessageId) -> bool {
+  ui.message_extras(conversation, &[message])[0].is_voice_unplayed
+}
+
 fn voice(conversation: ConversationId, bytes: &[u8]) -> OutgoingMessage {
   OutgoingMessage {
     maybe_client_message_id: None,
@@ -110,6 +159,9 @@ fn voice(conversation: ConversationId, bytes: &[u8]) -> OutgoingMessage {
 
 async fn channel_with_two() -> (FakeServer, Peer, Peer, ConversationId) {
   let server = FakeServer::new();
+  // The fake server numbers its messages from the start of time; by its clock it is that early,
+  // so that they aren't older than the devices' record of played voice messages.
+  server.report_clock_offset(-1_800_000_000_000);
   let mut alice = Peer::enroll(&server, "Alice").await;
   let mut bob = Peer::enroll(&server, "Bob").await;
   let channel = alice

@@ -12,6 +12,8 @@ pub const WAVEFORM_BARS: usize = 64;
 /// The most bars a received waveform may have; a longer one is dropped (the file stays a plain
 /// audio file), so a sender can't make receivers draw thousands of bars.
 pub const MAX_WAVEFORM_BARS: usize = 128;
+/// How many messages after a voice message are looked at for the next one to play.
+pub const PLAY_ON_LOOKAHEAD: usize = 50;
 /// Quieter than this (in dB below full scale) is the floor of the waveform.
 const FLOOR_DB: f32 = -50.0;
 /// The lowest bar drawn, so silence still shows as a line.
@@ -30,6 +32,16 @@ pub enum PlaybackSpeed {
   Normal,
   OneAndHalf,
   Double,
+}
+
+/// A message after the voice message that just ended, as [`next_voice_to_play`] looks at it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoiceFollower {
+  /// Anything but a voice message.
+  Other,
+  /// A voice message the user played already, or sent.
+  Played,
+  Unplayed,
 }
 
 /// Why a recording stopped before the user sent it. The take is kept: the user listens, sends or
@@ -189,6 +201,17 @@ impl PlaybackSpeed {
   }
 }
 
+/// Which of the messages `after` a voice message plays by itself once that one ended (#204): the next
+/// voice message, if it directly follows or wasn't played yet. `None` stops. Only the next
+/// [`PLAY_ON_LOOKAHEAD`] messages count.
+pub fn next_voice_to_play(after: &[VoiceFollower]) -> Option<usize> {
+  let next = after
+    .iter()
+    .take(PLAY_ON_LOOKAHEAD)
+    .position(|follower| *follower != VoiceFollower::Other)?;
+  (next == 0 || after[next] == VoiceFollower::Unplayed).then_some(next)
+}
+
 /// The name of a recorded file, for clients that show it as a plain file and for downloads:
 /// `voice-message-20261105-140312.ogg`. `extension` without the dot; the time is the local time
 /// of the recording as `(year, month, day, hour, minute, second)`.
@@ -266,6 +289,24 @@ mod tests {
       serde_json::to_string(&RecordingStop::LimitReached).unwrap(),
       "\"limit_reached\""
     );
+  }
+
+  #[test]
+  fn plays_on_to_a_direct_follower_or_an_unplayed_one() {
+    use VoiceFollower::{Other, Played, Unplayed};
+    assert_eq!(next_voice_to_play(&[]), None);
+    assert_eq!(next_voice_to_play(&[Other, Other]), None);
+    assert_eq!(next_voice_to_play(&[Unplayed, Unplayed]), Some(0));
+    assert_eq!(next_voice_to_play(&[Played]), Some(0), "directly follows");
+    assert_eq!(next_voice_to_play(&[Other, Unplayed]), Some(1), "unplayed");
+    assert_eq!(
+      next_voice_to_play(&[Other, Played, Unplayed]),
+      None,
+      "the next voice message decides"
+    );
+    let mut far = vec![Other; PLAY_ON_LOOKAHEAD];
+    far.push(Unplayed);
+    assert_eq!(next_voice_to_play(&far), None);
   }
 
   #[test]
