@@ -23,7 +23,6 @@ import de.zeitgleich.teamcraft.core.ChatClient
 import de.zeitgleich.teamcraft.core.CoreRepository
 import de.zeitgleich.teamcraft.core.EntryRef
 import de.zeitgleich.teamcraft.push.WakeUpWork
-import de.zeitgleich.teamcraft.security.AppLockPrefs
 import de.zeitgleich.teamcraft.ui.MainActivity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -154,7 +153,7 @@ class CalendarReminders(
       if (error is CancellationException) throw error
       emptyMap()
     }
-    val privacy = MessagePrivacy.of(contentPrefs.content.value, AppLockPrefs.prefs(context).isEnabled, isVerified = true)
+    val privacy = MessagePrivacy.ofReminders(context, core, contentPrefs.content.value)
     notices.forEach { notice ->
       if (canPost()) {
         val who = names[notice.changedBy] ?: context.getString(R.string.calendar_notice_someone)
@@ -219,9 +218,9 @@ class CalendarReminders(
   }
 
   /** Posts one reminder; `false` when notifications can't be posted. */
-  private fun post(reminder: CalendarReminder, nowMs: Long): Boolean {
+  private suspend fun post(reminder: CalendarReminder, nowMs: Long): Boolean {
     if (!canPost()) return false
-    val privacy = MessagePrivacy.of(contentPrefs.content.value, AppLockPrefs.prefs(context).isEnabled, isVerified = true)
+    val privacy = MessagePrivacy.ofReminders(context, core, contentPrefs.content.value)
     val texts = ReminderTexts(context, reminder, nowMs)
     val publicTitle = context.getString(R.string.calendar_reminder_hidden_title)
     val title = if (privacy.showsNames) reminder.title.ifBlank { context.getString(R.string.calendar_untitled) } else publicTitle

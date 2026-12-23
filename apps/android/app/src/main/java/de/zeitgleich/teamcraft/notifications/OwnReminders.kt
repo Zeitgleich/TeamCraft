@@ -29,7 +29,6 @@ import de.zeitgleich.teamcraft.core.Reminder
 import de.zeitgleich.teamcraft.core.ReminderOverview
 import de.zeitgleich.teamcraft.core.ReminderSubject
 import de.zeitgleich.teamcraft.push.WakeUpWork
-import de.zeitgleich.teamcraft.security.AppLockPrefs
 import de.zeitgleich.teamcraft.ui.MainActivity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -169,9 +168,9 @@ class OwnReminders(
   }
 
   /** Posts one reminder; `false` when notifications can't be posted: another device may still show it. */
-  private fun post(reminder: Reminder): Boolean {
+  private suspend fun post(reminder: Reminder): Boolean {
     if (!canPost()) return false
-    val privacy = MessagePrivacy.of(contentPrefs.content.value, AppLockPrefs.prefs(context).isEnabled, isVerified = true)
+    val privacy = MessagePrivacy.ofReminders(context, core, contentPrefs.content.value)
     val subject = reminder.subject
     val publicTitle = context.getString(R.string.reminder_title)
     val maybeWhere = conversationLabel(context, subject)

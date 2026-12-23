@@ -1,6 +1,11 @@
 package de.zeitgleich.teamcraft.notifications
 
+import android.content.Context
+import de.zeitgleich.teamcraft.core.CoreRepository
+import de.zeitgleich.teamcraft.security.AppLockPrefs
+import kotlinx.coroutines.CancellationException
 import uniffi.teamcraft_ffi.NotificationContent
+import uniffi.teamcraft_ffi.TeamCraftException
 
 /**
  * What a message notification may show: the device's setting ([NotificationContentPrefs]), capped
@@ -32,6 +37,26 @@ data class MessagePrivacy(
       )
     }
 
+    /**
+     * For a notification this device words itself, without a wake-up the core opened: the stricter of
+     * the device's setting and the workspace policy, the strictest when the policy can't be read.
+     */
+    fun limited(device: NotificationContent, maybeWorkspace: NotificationContent?, isAppLockOn: Boolean): MessagePrivacy =
+      of(stricter(device, maybeWorkspace ?: NotificationContent.NOTHING), isAppLockOn, isVerified = true)
+
+    /** [limited] as things stand now, for the user's own and the calendar's reminders. */
+    suspend fun ofReminders(context: Context, core: CoreRepository, device: NotificationContent): MessagePrivacy {
+      val maybeWorkspace = try {
+        core.core().notificationContent().workspace
+      } catch (error: TeamCraftException) {
+        null
+      } catch (error: IllegalStateException) {
+        if (error is CancellationException) throw error
+        null
+      }
+      return limited(device, maybeWorkspace, AppLockPrefs.prefs(context).isEnabled)
+    }
+
     /** The summary's lines: conversation or sender names, none when names are hidden. */
     fun summaryLines(privacy: MessagePrivacy, conversations: Collection<ConversationNotification>): List<String> =
       if (!privacy.showsNames) {
@@ -41,3 +66,7 @@ data class MessagePrivacy(
       }
   }
 }
+
+/** The one that shows less; the enum goes from most to least shown. */
+fun stricter(device: NotificationContent, workspace: NotificationContent): NotificationContent =
+  if (workspace.ordinal > device.ordinal) workspace else device

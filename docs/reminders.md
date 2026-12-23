@@ -125,8 +125,10 @@ its clock (below).
 The user set the reminder, so it always fires; silence would look like a bug. A notification that is
 already on the screen keeps its text until it is dismissed.
 
-What a notification shows follows the device's setting for message notifications and the app lock:
-content, names only, or just "Reminder".
+What a notification shows is the strictest of the workspace policy, the device's setting for message
+notifications and the app lock: the text (the user's own note too), only the conversation's name, or
+just "Reminder". A phone that can't read the policy shows only "Reminder". The toast inside the open
+app shows the text.
 
 ## Where the code is
 

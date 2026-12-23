@@ -26,6 +26,7 @@ use teamcraft_client_api::reminders::{
   LocalReminder, REMINDER_SNOOZE_MS, RemindedMessageStanding, Reminder, ReminderCommand, ReminderId,
   ReminderSubject,
 };
+use teamcraft_proto::PushContentMode;
 
 use crate::auth::tauri;
 use crate::call_alerts::may_name_names;
@@ -303,7 +304,7 @@ impl Planner {
       .borrow_mut()
       .insert(reminder.id.clone(), reminder.due_at);
     let mode = self.state.read(|backend| backend.push_content_mode());
-    let notification = notification(self.i18n, reminder, may_name_names(&mode));
+    let notification = notification(self.i18n, reminder, &mode);
     // In the app the names show whatever the notifications may say.
     let text = self.i18n.t_with(
       "reminder-due",
@@ -396,9 +397,11 @@ pub fn conversation_label(i18n: I18n, subject: &ReminderSubject) -> Option<Strin
   }
 }
 
-/// Without names (preview setting) the notification says only that a reminder is due.
-fn notification(i18n: I18n, reminder: &Reminder, may_name: bool) -> OsNotification {
-  let maybe_body = may_name.then(|| {
+/// What the workspace policy allows on a lock screen, like a message's notification
+/// (`notifier::limited_to`): the text only in full mode, the user's own words too, the conversation
+/// with names; otherwise only that a reminder is due.
+fn notification(i18n: I18n, reminder: &Reminder, mode: &PushContentMode) -> OsNotification {
+  let maybe_body = (*mode == PushContentMode::Full).then(|| {
     let text = excerpt(&subject_text(i18n, &reminder.subject));
     match &reminder.subject {
       ReminderSubject::Message(message) if !message.author_name.is_empty() => {
@@ -407,7 +410,7 @@ fn notification(i18n: I18n, reminder: &Reminder, may_name: bool) -> OsNotificati
       _ => text,
     }
   });
-  let title = match conversation_label(i18n, &reminder.subject).filter(|_| may_name) {
+  let title = match conversation_label(i18n, &reminder.subject).filter(|_| may_name_names(mode)) {
     Some(conversation) => i18n.t_with("reminder-title-in", &[("conversation", &conversation)]),
     None => i18n.t("reminder-title"),
   };
@@ -434,7 +437,11 @@ fn notification(i18n: I18n, reminder: &Reminder, may_name: bool) -> OsNotificati
 
 #[cfg(test)]
 mod tests {
+  use teamcraft_client_api::reminders::RemindedMessage;
+
   use super::*;
+  use crate::i18n::Locale;
+  use crate::model::id_from_raw;
 
   #[test]
   fn relative_and_clock_times_resolve_to_the_next_occurrence() {
@@ -467,5 +474,57 @@ mod tests {
       }]
     );
     assert!(local_reminders("nonsense").is_empty());
+  }
+
+  #[test]
+  fn a_notification_shows_no_more_than_the_workspace_policy_allows() {
+    let owner = Owner::new();
+    owner.with(|| {
+      let i18n = I18n::new(Locale::En);
+      let message = reminder(ReminderSubject::Message(RemindedMessage {
+        conversation: id_from_raw(1),
+        message: id_from_raw(2),
+        maybe_thread: None,
+        standing: RemindedMessageStanding::Available,
+        conversation_name: "planning".into(),
+        is_notes_to_self: false,
+        author_name: "Alice".into(),
+        body: "lunch at noon?".into(),
+      }));
+      let note = reminder(ReminderSubject::Note {
+        text: "water the plants".into(),
+      });
+      let hidden = i18n.t("reminder-title");
+      let named = i18n.t_with("reminder-title-in", &[("conversation", "planning")]);
+      let unknown = PushContentMode::Unknown("later".into());
+      for (mode, title, maybe_message, maybe_note) in [
+        (
+          PushContentMode::Full,
+          &named,
+          Some("Alice: lunch at noon?"),
+          Some("water the plants"),
+        ),
+        (PushContentMode::Sender, &named, None, None),
+        (PushContentMode::Generic, &hidden, None, None),
+        (unknown, &hidden, None, None),
+      ] {
+        let of_message = notification(i18n, &message, &mode);
+        assert_eq!(&of_message.title, title, "{mode:?}");
+        assert_eq!(of_message.maybe_body.as_deref(), maybe_message, "{mode:?}");
+        let of_note = notification(i18n, &note, &mode);
+        assert_eq!(of_note.title, hidden, "{mode:?}");
+        assert_eq!(of_note.maybe_body.as_deref(), maybe_note, "{mode:?}");
+      }
+    });
+  }
+
+  fn reminder(subject: ReminderSubject) -> Reminder {
+    Reminder {
+      id: ReminderId::from_raw("note/a"),
+      due_at: 10,
+      fires_at: 10,
+      was_shown: false,
+      subject,
+    }
   }
 }
