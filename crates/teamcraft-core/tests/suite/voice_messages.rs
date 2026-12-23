@@ -95,7 +95,7 @@ async fn played_on_one_device_is_played_on_the_others() {
   alice.client.upload_pending().await.unwrap();
   alice.client.flush_outbox().await.unwrap();
   settle(&mut [&mut alice, &mut bob]).await;
-  laptop.sync().await.unwrap();
+  laptop.full_sync().await.unwrap();
 
   let message = newest(&alice_ui, channel);
   assert!(!is_unplayed(&alice_ui, channel, message), "an own message");

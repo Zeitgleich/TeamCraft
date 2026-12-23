@@ -43,6 +43,8 @@ mod desktop_perf;
 mod desktop_reminders;
 #[cfg(feature = "desktop")]
 mod desktop_video;
+#[cfg(feature = "desktop")]
+mod desktop_voice;
 mod devices;
 mod display_names;
 #[cfg(feature = "browser")]
@@ -106,5 +108,7 @@ mod web_single_image;
 mod web_split;
 #[cfg(feature = "browser")]
 mod web_video_stream;
+#[cfg(feature = "browser")]
+mod web_voice;
 #[cfg(feature = "browser")]
 mod web_worker_navigation;

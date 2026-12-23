@@ -167,6 +167,8 @@ mod rotation {
     let api = server.add_user("Alice");
     let old_kit = RecoveryKey::generate(&mut OsRng);
     let mut device = enroll(&api, with_key(&old_kit)).await.unwrap();
+    // The first sync uploads what a new account starts with; only the rotation's upload is to fail.
+    device.sync_account_data().await.unwrap();
     let new_kit = RecoveryKey::generate(&mut OsRng);
 
     server.fail_next_key_bag_upload(KeyBagUploadFailure::BeforeStoring);

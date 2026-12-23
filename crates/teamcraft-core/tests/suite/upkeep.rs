@@ -37,9 +37,11 @@ async fn an_idle_connected_client_asks_the_server_nothing() {
 
 #[tokio::test]
 async fn each_new_connection_reads_the_account_data_once() {
-  let (server, clock, mut client, _gateway) = connected().await;
+  let (server, clock, mut client, mut gateway) = connected().await;
   let mut upkeep = Upkeep::new(INTERVAL);
   upkeep.tick(&mut client).await;
+  // The first sync uploaded; its event is read here, or the next connection would replay it first.
+  client.pump(&mut gateway).await.unwrap();
   let user = client.user_id();
 
   let (_gateway, _) = client.connect_gateway().await.unwrap();
