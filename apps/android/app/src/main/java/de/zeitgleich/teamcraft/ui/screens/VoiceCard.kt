@@ -62,7 +62,7 @@ private const val CARD_BARS = 36u
  * downloads; the app's one voice player plays it, so one message plays at a time.
  */
 @Composable
-internal fun VoiceCard(viewModel: MainViewModel, file: FileInfo, content: Color, muted: Color, accent: Color) {
+internal fun VoiceCard(viewModel: MainViewModel, file: FileInfo, content: Color, muted: Color, accent: Color, onAccent: Color) {
   val context = LocalContext.current
   val prefs = remember { VoicePrefs.prefs(context) }
   var speed by remember { mutableStateOf(prefs.speed) }
@@ -141,7 +141,7 @@ internal fun VoiceCard(viewModel: MainViewModel, file: FileInfo, content: Color,
           if (isLoading) {
             CircularProgressIndicator(
               progress = { file.transfer.maybeProgress ?: 0f },
-              color = MaterialTheme.colorScheme.onPrimary,
+              color = onAccent,
               strokeWidth = 2.dp,
               modifier = Modifier.size(24.dp),
             )
@@ -149,7 +149,7 @@ internal fun VoiceCard(viewModel: MainViewModel, file: FileInfo, content: Color,
             Icon(
               painterResource(if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play_arrow),
               contentDescription = playLabel,
-              tint = MaterialTheme.colorScheme.onPrimary,
+              tint = onAccent,
             )
           }
         }

@@ -31,6 +31,7 @@ import de.zeitgleich.teamcraft.core.Meeting
 import de.zeitgleich.teamcraft.ui.ActionAnswer
 import de.zeitgleich.teamcraft.ui.MainViewModel
 import de.zeitgleich.teamcraft.ui.SharedFiles
+import de.zeitgleich.teamcraft.ui.SharedFiles.attachStream
 import de.zeitgleich.teamcraft.ui.copyText
 import de.zeitgleich.teamcraft.ui.theme.Spacing
 import java.io.File
@@ -158,8 +159,7 @@ private suspend fun handOff(context: Context, meeting: Meeting, invitation: OwnM
           .putExtra(Intent.EXTRA_EMAIL, invitation.recipients.toTypedArray())
           .putExtra(Intent.EXTRA_SUBJECT, subject)
           .putExtra(Intent.EXTRA_TEXT, invitation.text)
-          .putExtra(Intent.EXTRA_STREAM, SharedFiles.uriFor(context, file))
-          .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+          .attachStream(SharedFiles.uriFor(context, file))
         context.startActivity(Intent.createChooser(intent, subject))
       }
     }

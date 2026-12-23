@@ -1,6 +1,7 @@
 package de.zeitgleich.teamcraft.ui
 
 import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -107,6 +108,15 @@ object SharedFiles {
     }
   }
 
+  /**
+   * Attaches [uri] to a send intent and lets the receiver read it. The clip data is what carries the
+   * grant to the share sheet itself, which reads the file's name and preview.
+   */
+  fun Intent.attachStream(uri: Uri): Intent {
+    clipData = ClipData.newRawUri(null, uri)
+    return putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+  }
+
   /** Opens [file] in another app. */
   fun open(context: Context, file: File, mediaType: String) = guard(context, "open") {
     val intent = Intent(Intent.ACTION_VIEW)
@@ -119,8 +129,7 @@ object SharedFiles {
   fun share(context: Context, file: File, mediaType: String) = guard(context, "share") {
     val intent = Intent(Intent.ACTION_SEND)
       .setType(mediaType)
-      .putExtra(Intent.EXTRA_STREAM, uriFor(context, file))
-      .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      .attachStream(uriFor(context, file))
     context.startActivity(Intent.createChooser(intent, file.name))
   }
 }

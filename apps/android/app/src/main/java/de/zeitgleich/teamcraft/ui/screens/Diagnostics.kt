@@ -8,6 +8,7 @@ import de.zeitgleich.teamcraft.R
 import de.zeitgleich.teamcraft.TeamCraftApplication
 import de.zeitgleich.teamcraft.notifications.NotificationSetup
 import de.zeitgleich.teamcraft.ui.SharedFiles
+import de.zeitgleich.teamcraft.ui.SharedFiles.attachStream
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -44,9 +45,8 @@ suspend fun exportDiagnostics(context: Context) {
     val uri = SharedFiles.uriFor(context, file)
     val intent = Intent(Intent.ACTION_SEND)
       .setType("text/plain")
-      .putExtra(Intent.EXTRA_STREAM, uri)
       .putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.export_diagnostics_share_title))
-      .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      .attachStream(uri)
     context.startActivity(Intent.createChooser(intent, context.getString(R.string.export_diagnostics_share_title)))
   }
 }
