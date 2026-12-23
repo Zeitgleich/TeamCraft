@@ -1190,8 +1190,16 @@ private fun SwipeToReply(message: Message, maybeOnReply: ((Message) -> Unit)?, c
 }
 
 /** The colours of one bubble and of the text and markup inside it. */
-private class BubbleColors(val container: Color, val content: Color, val muted: Color, val accent: Color, val markup: MarkupColors) {
-  fun withContainer(color: Color) = BubbleColors(color, content, muted, accent, markup)
+private class BubbleColors(
+  val container: Color,
+  val content: Color,
+  val muted: Color,
+  val accent: Color,
+  /** What is drawn on a filled [accent] shape, such as the play icon of a voice message. */
+  val onAccent: Color,
+  val markup: MarkupColors,
+) {
+  fun withContainer(color: Color) = BubbleColors(color, content, muted, accent, onAccent, markup)
 }
 
 /**
@@ -1211,6 +1219,8 @@ private fun bubbleColors(isMine: Boolean): BubbleColors {
       content = content,
       muted = content.copy(alpha = OWN_MUTED_ALPHA),
       accent = content,
+      // The accent is the text colour here (white): the icon takes the bubble's own colour.
+      onAccent = container,
       markup = MarkupColors(
         link = content,
         mention = content,
@@ -1226,6 +1236,7 @@ private fun bubbleColors(isMine: Boolean): BubbleColors {
       content = scheme.onSurface,
       muted = scheme.onSurfaceVariant,
       accent = scheme.primary,
+      onAccent = scheme.onPrimary,
       markup = MarkupColors(
         link = scheme.primary,
         mention = scheme.primary,
@@ -1614,7 +1625,7 @@ private fun Bubble(
         }
         if (!isDeleted) {
           others.forEach { file ->
-            if (file.isVoice) VoiceCard(viewModel, file, colors.content, colors.muted, colors.accent) else FileCard(file, colors, onOpenFile)
+            if (file.isVoice) VoiceCard(viewModel, file, colors.content, colors.muted, colors.accent, colors.onAccent) else FileCard(file, colors, onOpenFile)
           }
           maybeExtras?.maybeLinkPreview?.let { LinkPreviewCard(it, colors) }
         }
@@ -1683,6 +1694,7 @@ private fun PicturesOnly(
     content = onPicture,
     muted = onPicture.copy(alpha = 0.85f),
     accent = onPicture,
+    onAccent = Color.Black,
     markup = MarkupColors(link = onPicture, mention = onPicture, mentionMe = onPicture, mentionMeBackground = Color.Transparent, codeBackground = Color.Transparent),
   )
   Box {

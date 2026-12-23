@@ -72,8 +72,9 @@ pub enum MediaScope {
 pub enum ViewerMedia {
   /// Pictures and videos that are on the server: the desktop and web lightbox.
   PicturesAndVideos,
-  /// Pictures with a preview, the ones a message shows as tiles: the mobile viewers, which open on a
-  /// tile and swap in the original once it is downloaded.
+  /// The pictures a phone's message shows as tiles: the mobile viewers, which open on a tile and
+  /// swap in the original once it is downloaded. A tile has the sender's preview, or draws from the
+  /// original when the sender attached none.
   PicturesWithPreview,
 }
 
@@ -378,6 +379,26 @@ impl MediaScope {
   }
 }
 
+/// Whether phones draw a picture of `media_type` (lower case) from its original: the types of
+/// `canDecodeHere` (Android) and `PictureDecoding.canDecode` (iOS). A tap on such a tile must open
+/// the viewer, which says so and offers another app when this phone can't read the file after all.
+fn is_phone_picture(media_type: &str) -> bool {
+  matches!(
+    media_type.split(';').next().unwrap_or_default().trim(),
+    "image/jpeg"
+      | "image/jpg"
+      | "image/png"
+      | "image/gif"
+      | "image/webp"
+      | "image/bmp"
+      | "image/avif"
+      | "image/heic"
+      | "image/heif"
+      | "image/heic-sequence"
+      | "image/heif-sequence"
+  )
+}
+
 impl ViewerMedia {
   pub fn shows(self, file: &FileInfo) -> bool {
     let media_type = file.media_type.trim().to_ascii_lowercase();
@@ -387,7 +408,9 @@ impl ViewerMedia {
           // Files still going up have no attachment ID yet.
           && file.file_id.parse::<AttachmentId>().is_ok()
       },
-      Self::PicturesWithPreview => media_type.starts_with("image/") && file.maybe_thumbnail.is_some(),
+      Self::PicturesWithPreview => {
+        media_type.starts_with("image/") && (file.maybe_thumbnail.is_some() || is_phone_picture(&media_type))
+      },
     }
   }
 }
@@ -667,7 +690,7 @@ mod tests {
     }
 
     #[test]
-    fn mobile_viewers_show_pictures_with_a_preview_and_desktop_pictures_and_videos_on_the_server() {
+    fn mobile_viewers_show_picture_tiles_and_desktop_pictures_and_videos_on_the_server() {
       let mut uploading = image(4, 40, "d.png");
       uploading.file_id = "pending-0".to_owned();
       uploading.maybe_thumbnail = Some(crate::thumbnails::ThumbnailRef::of(&[1]));
@@ -679,8 +702,14 @@ mod tests {
       assert!(!PICTURES.shows(&uploading) && TILES.shows(&uploading));
       assert!(PICTURES.shows(&video) && !TILES.shows(&video));
       assert!(
-        PICTURES.shows(&bare) && !TILES.shows(&bare),
-        "no preview to show first"
+        PICTURES.shows(&bare) && TILES.shows(&bare),
+        "a tile that draws from the original opens the viewer"
+      );
+      let mut drawing = image(4, 45, "g.svg");
+      drawing.media_type = "image/svg+xml".to_owned();
+      assert!(
+        !TILES.shows(&drawing),
+        "no preview and no phone draws it: a file card"
       );
       assert!(PICTURES.shows(&tile) && TILES.shows(&tile));
       assert!(!PICTURES.shows(&file(4, 44, "notes.txt", "text/plain")));
