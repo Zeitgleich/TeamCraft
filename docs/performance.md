@@ -1347,8 +1347,11 @@ library, first frame), not the start users see; the first number to take from a 
 
 ### Android baseline and startup profile (issue #2626)
 
-`apps/android/app/src/main/generated/baselineProfiles/` holds two generated files. Never edit them
-by hand.
+The release build merges two sources. `apps/android/app/src/main/baseline-prof.txt` is kept by hand:
+wildcards over the app's `ui`, `calls` and `core` packages, the UniFFI bindings and JNA, so screens no
+journey records (calls, picture viewer, composer, settings) are compiled at install too.
+`apps/android/app/src/main/generated/baselineProfiles/` holds two generated files; never edit those by
+hand.
 
 - `baseline-prof.txt`: what ART compiles ahead of time (`speed-profile`). Google Play does this at
   install; APKs from GitHub or F-Droid get it through `profileinstaller` once the phone's idle dexopt
@@ -1382,16 +1385,18 @@ ANDROID_SERIAL=<serial> apps/android/scripts/docker-build.sh --connected :app:ge
 ```
 
 OnePlus 5T (Android 13), launcher cold start on the `benchmark` build type, signed in (25
-conversations, local server), `am start -W` `TotalTime`, two rounds of 10 runs each in alternating
-order. "Before" is the hand-kept wildcard profile:
+conversations, local server), `am start -W` `TotalTime`, medians. "Generated only" and "both" are 40
+starts each (four rounds of 10, alternating order); "hand-kept only", the state before the generated
+profile, is 20 starts from an earlier session.
 
-| Dexopt state                                   | Before (round 1, 2) | After (round 1, 2) |
-|------------------------------------------------|---------------------|--------------------|
-| `verify` (just installed: GitHub, F-Droid)     | 802 ms, 800 ms      | 761 ms, 774 ms     |
-| `speed-profile` (profile written and compiled) | 425 ms, 430 ms      | 382 ms, 393 ms     |
+| Dexopt state                                   | Hand-kept only | Generated only | Both (shipped) |
+|------------------------------------------------|----------------|----------------|----------------|
+| `verify` (just installed: GitHub, F-Droid)     | 801 ms         | 773 ms         | 772 ms         |
+| `speed-profile` (profile written and compiled) | 428 ms         | 391 ms         | 380 ms         |
 
-The medians are about 40 ms (verify) and 40 ms (speed-profile) lower. `verify` stays slow: only
-compiling closes that gap, and an app can't ask for it.
+The wildcards cost nothing at the start. Against the state before, the shipped pair is about 30 ms
+(`verify`) and 45 ms (`speed-profile`) faster. `verify` stays slow: only compiling closes that gap,
+and an app can't ask for it.
 
 For each state: install, then `cmd package compile -m verify -f <package>`; or launch once, send
 `am broadcast -a androidx.profileinstaller.action.INSTALL_PROFILE -n <package>/androidx.profileinstaller.ProfileInstallReceiver`,
