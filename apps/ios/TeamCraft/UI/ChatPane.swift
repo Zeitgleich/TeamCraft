@@ -235,7 +235,7 @@ struct ChatPane: View {
     }
     .onAppear { model.visibleConversationId = conversation.id }
     // What plays after a voice message ends, also in the background (#204).
-    .onChange(of: voiceEntries(messages: messages, extras: extras), initial: true) { _, entries in
+    .onChange(of: voiceQueue, initial: true) { _, entries in
       VoicePlayer.shared.setQueue(entries, owner: draftKey)
     }
     .onDisappear {
@@ -1001,6 +1001,9 @@ struct ChatPane: View {
       .animation(Motion.fast, value: isPicked)
       .allowsHitTesting(false)
   }
+
+  /// What the voice player plays on through, oldest first.
+  private var voiceQueue: [VoiceEntry] { voiceEntries(messages: messages, extras: extras) }
 
   /// The typing line and the composer over a scrim from the background colour: one gradient from
   /// clear at the top to nearly opaque at the screen's bottom edge, so the messages behind fade out

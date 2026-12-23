@@ -482,10 +482,10 @@ final class VoiceNowPlaying {
   /// `act` gets the player and, from the position command, the seconds to go to.
   private func on(_ command: MPRemoteCommand, _ act: @escaping @MainActor (VoicePlayer, Double?) -> Void) {
     command.isEnabled = true
-    command.addTarget { event in
+    command.addTarget { event -> MPRemoteCommandHandlerStatus in
       let maybeSeconds = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime
       // The system calls the targets on the main thread.
-      MainActor.assumeIsolated {
+      return MainActor.assumeIsolated { () -> MPRemoteCommandHandlerStatus in
         guard VoicePlayer.shared.maybeKey != nil else { return .noActionableNowPlayingItem }
         act(VoicePlayer.shared, maybeSeconds)
         return .success
@@ -787,11 +787,11 @@ final class VoicePlayer {
         DownloadUse.mark(path)
         await self?.open(
           path: path, mediaType: file.mediaType, fileName: file.fileName, key: key, startFraction: startFraction)
-        guard let self, maybeKey == key, state == .playing else { return }
+        guard let self, self.maybeKey == key, self.state == .playing else { return }
         // Played on all of the user's devices.
         await model.perform(.markVoicePlayed(conversationId: file.conversation, messageId: file.message))
         // Here already when this one ends.
-        if let next = nextVoice(in: queue, after: file.message), next.transfer.state == "remote" {
+        if let next = nextVoice(in: self.queue, after: file.message), next.transfer.state == "remote" {
           await model.perform(
             .downloadAttachment(conversationId: next.conversation, messageId: next.message, fileId: next.fileId))
         }
