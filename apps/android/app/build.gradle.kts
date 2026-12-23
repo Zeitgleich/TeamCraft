@@ -286,8 +286,9 @@ dependencies {
   implementation(libs.androidx.glance.appwidget)
   // The generator of the baseline and startup profiles.
   baselineProfile(project(":benchmark"))
-  // Installs the baseline profile (src/main/generated and the libraries' own) on devices
-  // without Play, so APKs from GitHub and F-Droid start and scroll precompiled too.
+  // Installs the baseline profile (src/main/baseline-prof.txt, src/main/generated and the
+  // libraries' own) on devices without Play, so APKs from GitHub and F-Droid start and scroll
+  // precompiled too.
   implementation(libs.androidx.profileinstaller)
   // UniFFI's Kotlin bindings call the Rust library through JNA.
   implementation("${libs.jna.get()}@aar")
