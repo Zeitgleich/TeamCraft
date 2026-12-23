@@ -1,19 +1,91 @@
 //! The notice before guests lose their access (issue #212): to the guest themself, and to the sponsor
 //! and the space's admins with "extend", where the server says they may. Above the app, like the
 //! announcement; it stands until the expiry changes or passes, and "dismiss" lasts until the list
-//! changes.
+//! changes. Also here: that somebody became the sponsor of guests (admin.md §3.2.2), until they close
+//! it on one of their devices.
 
 use leptos::prelude::*;
-use teamcraft_proto::{ExpiringGuestResponse, GuestExtendOffer, SpaceId, UnixMillis, UserId};
+use teamcraft_proto::{
+  ExpiringGuestResponse, GuestExtendOffer, NewSponsorshipResponse, SpaceId, UnixMillis, UserId,
+};
 
 use crate::clock::format_date;
 use crate::components::icons::{Icon, IconName};
 use crate::feedback::PendingAction;
-use crate::i18n::use_i18n;
+use crate::i18n::{I18n, use_i18n};
 use crate::state::use_app_state;
 
 #[component]
 pub fn GuestNotice() -> impl IntoView {
+  view! {
+    <NewSponsorNotice />
+    <ExpiryNotice />
+  }
+}
+
+/// "You are now the sponsor of …", one line per space. Closing it is remembered by the server.
+#[component]
+fn NewSponsorNotice() -> impl IntoView {
+  let state = use_app_state();
+  let i18n = use_i18n();
+  let pending = PendingAction::new();
+  let sponsorships = Memo::new(move |_| state.read(|backend| backend.new_sponsorships()));
+  view! {
+    <Show when=move || !sponsorships.with(Vec::is_empty) fallback=|| ()>
+      <div class="announcement-banner announcement-info guest-notice" role="status">
+        <Icon name=IconName::Users />
+        <div class="announcement-text">
+          <For
+            each=move || sponsorships.get()
+            key=|entry| (entry.space_id, entry.handed_over_at, entry.guest_count, entry.invitation_count)
+            let:entry
+          >
+            <p translate="no">
+              {move || i18n.t_with("guest-notice-new-sponsor", &[
+                ("space", &entry.space_name),
+                ("what", &sponsored_text(i18n, entry.guest_count, entry.invitation_count)),
+              ])}
+            </p>
+          </For>
+        </div>
+        <button
+          class="icon-button"
+          aria-label=move || i18n.t("announcement-dismiss")
+          prop:disabled=move || pending.is_pending()
+          on:click=move |_| {
+            if let Some(through) = sponsorships.with_untracked(|list| latest_handover(list)) {
+              pending.run(|| state.write(|backend| backend.acknowledge_sponsorships(through)));
+            }
+          }
+        >
+          <Icon name=IconName::Close />
+        </button>
+      </div>
+    </Show>
+  }
+}
+
+/// "2 guests and 1 invitation"; what there is none of is left out.
+pub fn sponsored_text(i18n: I18n, guests: u32, invitations: u32) -> String {
+  let guests_text = || i18n.t_count("guest-sponsor-guests", guests as usize);
+  let invitations_text = || i18n.t_count("guest-sponsor-invitations", invitations as usize);
+  match (guests, invitations) {
+    (_, 0) => guests_text(),
+    (0, _) => invitations_text(),
+    _ => i18n.t_with(
+      "guest-sponsor-both",
+      &[("guests", &guests_text()), ("invitations", &invitations_text())],
+    ),
+  }
+}
+
+/// What closing the notice acknowledges: everything shown, not what comes in meanwhile.
+fn latest_handover(shown: &[NewSponsorshipResponse]) -> Option<i64> {
+  shown.iter().map(|entry| entry.handed_over_at.0).max()
+}
+
+#[component]
+fn ExpiryNotice() -> impl IntoView {
   let state = use_app_state();
   let i18n = use_i18n();
   let guests = Memo::new(move |_| state.read(|backend| backend.expiring_guests()));

@@ -1272,6 +1272,14 @@ impl<C: ChatBackend + 'static> ChatBackend for Hybrid<C> {
     self.chat.extend_guest(space, user, expires_at_ms);
   }
 
+  fn new_sponsorships(&self) -> Vec<teamcraft_proto::NewSponsorshipResponse> {
+    self.chat.new_sponsorships()
+  }
+
+  fn acknowledge_sponsorships(&self, through_ms: i64) {
+    self.chat.acknowledge_sponsorships(through_ms);
+  }
+
   fn join_channel(&self, conversation: ConversationId) {
     self.chat.join_channel(conversation);
   }
@@ -2406,6 +2414,42 @@ impl<C: ChatBackend> AdminBackend for Hybrid<C> {
   fn set_admin_guest_query(&self, query: teamcraft_proto::ListAdminGuestsQuery) {
     if let Some(admin) = &self.maybe_admin {
       admin.set_guest_query(query);
+    }
+  }
+
+  fn guest_sponsorships(
+    &self,
+    maybe_sponsor: Option<UserId>,
+  ) -> Option<Result<teamcraft_proto::ListGuestSponsorshipsResponse, String>> {
+    match &self.maybe_admin {
+      Some(admin) => admin.guest_sponsorships(maybe_sponsor),
+      None => Some(Ok(teamcraft_proto::ListGuestSponsorshipsResponse::default())),
+    }
+  }
+
+  fn sponsor_candidates(
+    &self,
+    space: SpaceId,
+  ) -> Option<Result<teamcraft_proto::ListSponsorCandidatesResponse, String>> {
+    match &self.maybe_admin {
+      Some(admin) => admin.sponsor_candidates(space),
+      None => Some(Ok(teamcraft_proto::ListSponsorCandidatesResponse::default())),
+    }
+  }
+
+  fn forget_guest_sponsorships(&self, maybe_sponsor: Option<UserId>) {
+    if let Some(admin) = &self.maybe_admin {
+      admin.forget_guest_sponsorships(maybe_sponsor);
+    }
+  }
+
+  fn hand_over_guests(
+    &self,
+    handovers: Vec<(SpaceId, teamcraft_proto::HandOverGuestsRequest)>,
+    maybe_deactivate: Option<UserId>,
+  ) {
+    if let Some(admin) = &self.maybe_admin {
+      admin.hand_over_guests(handovers, maybe_deactivate);
     }
   }
 

@@ -28,6 +28,7 @@ mod email_digest;
 mod email_reminder;
 mod error;
 mod group_mapping;
+mod guest_sponsor;
 mod health_alert;
 mod idempotency;
 mod identity;
@@ -129,6 +130,10 @@ pub use email_digest::{DueDigest, StoredEmailDigest};
 pub use email_reminder::{ClaimedEmailReminder, NewEmailReminder, ReplaceEmailRemindersOutcome};
 pub use error::DbError;
 pub use group_mapping::{GroupMapping, NewGroupMapping};
+pub use guest_sponsor::{
+  GuestHandover, GuestHandoverOrder, GuestSelection, GuestSponsorship, NewSponsorship, SponsorCandidate,
+  SponsorshipsOf,
+};
 pub use health_alert::{
   HealthNoticeChannel, HealthNoticeKind, HealthStateChanges, HealthStateRetention, StoredHealthAlert,
   StoredHealthNotice,

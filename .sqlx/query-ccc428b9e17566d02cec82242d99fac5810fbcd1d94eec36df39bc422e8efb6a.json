@@ -1,0 +1,57 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT t.space_id AS \"space_id!\", s.name AS \"space_name!\", t.sponsor_user_id,\n                count(*) FILTER (WHERE t.is_guest) AS \"guest_count!\",\n                count(*) FILTER (WHERE NOT t.is_guest) AS \"invitation_count!\"\n         FROM (\n           SELECT m.space_id, m.sponsor_user_id, true AS is_guest\n           FROM space_members m\n           JOIN users guest ON guest.id = m.user_id AND guest.deactivated_at IS NULL AND guest.deleted_at IS NULL\n           WHERE m.role = 'guest' AND (m.expires_at IS NULL OR m.expires_at > now())\n           UNION ALL\n           SELECT i.space_id, i.sponsor_user_id, false\n           FROM invites i\n           WHERE i.space_role = 'guest' AND i.accepted_at IS NULL AND (i.expires_at IS NULL OR i.expires_at > now())\n         ) t\n         JOIN spaces s ON s.id = t.space_id AND s.deleted_at IS NULL\n         LEFT JOIN users sponsor ON sponsor.id = t.sponsor_user_id\n         WHERE CASE WHEN $1::bigint IS NULL\n                    THEN sponsor.id IS NULL OR sponsor.deactivated_at IS NOT NULL OR sponsor.deleted_at IS NOT NULL\n                    ELSE t.sponsor_user_id = $1 END\n         GROUP BY t.space_id, s.name, t.sponsor_user_id\n         ORDER BY s.name, t.space_id, t.sponsor_user_id\n         LIMIT $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "space_id!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "space_name!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "spaces",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "sponsor_user_id",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "guest_count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "invitation_count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "ccc428b9e17566d02cec82242d99fac5810fbcd1d94eec36df39bc422e8efb6a"
+}

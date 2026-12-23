@@ -741,6 +741,10 @@ pub struct GuestsConfig {
   /// About one guest.
   pub notice_body_sponsor_one: String,
   pub notice_body_sponsor: String,
+  /// Mail to somebody who became the sponsor of guests; `{url}` is filled in. It names no guest and
+  /// no space.
+  pub handover_subject: String,
+  pub handover_body: String,
   /// Most idle local guest accounts one run deactivates, when the signed policy has a period for it.
   pub max_deactivations_per_run: u32,
 }
@@ -760,6 +764,9 @@ impl Default for GuestsConfig {
         .to_owned(),
       notice_subject_sponsor: "Guest access you are responsible for ends soon".to_owned(),
       notice_body_sponsor: "The access of {count} guests you are responsible for ends soon. Open the app to extend it or let it end.\n\n{url}\n"
+        .to_owned(),
+      handover_subject: "You are now responsible for guests".to_owned(),
+      handover_body: "An admin made you responsible for guests of a space. Open the app to see where.\n\n{url}\n"
         .to_owned(),
       max_deactivations_per_run: 50,
     }

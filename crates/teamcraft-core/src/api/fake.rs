@@ -16,6 +16,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures_util::StreamExt;
 use teamcraft_proto::{
+  AcknowledgeSponsorshipsRequest, ExpiringGuestResponse, ExtendGuestRequest, ListExpiringGuestsResponse,
+  NewSponsorshipResponse,
+};
+use teamcraft_proto::{
   AddConversationMemberRequest, AddSpaceMemberRequest, Base64Bytes, ChannelMentions, ChannelModeration,
   ChannelRole, ClaimKeyPackagesRequest, ClaimKeyPackagesResponse, ClaimedKeyPackage, ClientMessageId,
   ConversationHead, ConversationId, ConversationKind, ConversationMemberResponse, ConversationResponse,
@@ -79,7 +83,6 @@ use teamcraft_proto::{
 use teamcraft_proto::{DeviceListResponse, PutDeviceListRequest};
 use teamcraft_proto::{DevicePushHealth, PushDeliveryCounts, PushHealthResponse, UpdateDeviceRequest};
 use teamcraft_proto::{ErrorBody, RendezvousClientMessage, RendezvousServerMessage};
-use teamcraft_proto::{ExpiringGuestResponse, ExtendGuestRequest};
 use teamcraft_proto::{
   GatewayInfoResponse, GatewayLimits, GatewayTokenKey, PushGatewayBinding, PushGatewayResponse, PushProvider,
   WebPushKeyResponse,
@@ -368,6 +371,7 @@ struct State {
   /// the server keeps them until they expire.
   admin_join_requests: BTreeMap<(ConversationId, UserId), FakeJoinRequest>,
   expiring_guests: Vec<ExpiringGuestResponse>,
+  new_sponsorships: Vec<NewSponsorshipResponse>,
   refuses_posts_in: BTreeSet<ConversationId>,
   /// Relayed binary frames still to be lost on the way (a flaky connection during linking).
   relay_frames_to_lose: u32,
@@ -1485,6 +1489,11 @@ impl FakeServer {
   /// What `GET /guests/expiring` lists, for any caller.
   pub fn set_expiring_guests(&self, guests: Vec<ExpiringGuestResponse>) {
     self.lock().expiring_guests = guests;
+  }
+
+  /// Guests any caller became the sponsor of.
+  pub fn set_new_sponsorships(&self, sponsorships: Vec<NewSponsorshipResponse>) {
+    self.lock().new_sponsorships = sponsorships;
   }
 
   /// A malicious server makes up a request of `user` to join `conversation`, whatever it is, shows
@@ -3395,8 +3404,20 @@ impl ServerApi for FakeServerApi {
     })
   }
 
-  async fn expiring_guests(&self) -> Result<Vec<ExpiringGuestResponse>, ApiError> {
-    Ok(self.server.lock().expiring_guests.clone())
+  async fn expiring_guests(&self) -> Result<ListExpiringGuestsResponse, ApiError> {
+    let state = self.server.lock();
+    Ok(ListExpiringGuestsResponse {
+      guests: state.expiring_guests.clone(),
+      new_sponsorships: state.new_sponsorships.clone(),
+    })
+  }
+
+  async fn acknowledge_sponsorships(&self, request: &AcknowledgeSponsorshipsRequest) -> Result<(), ApiError> {
+    let mut state = self.server.lock();
+    state
+      .new_sponsorships
+      .retain(|entry| entry.handed_over_at.0 > request.through.0);
+    Ok(())
   }
 
   async fn extend_guest(

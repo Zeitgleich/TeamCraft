@@ -20,11 +20,12 @@ use teamcraft_proto::{
   AdminInstanceResponse, AdminMailSettingsResponse, AdminOidcSyncPreviewResponse, AdminOidcSyncResponse,
   AdminSpaceSummary, AdminUserSummary, AnnouncementResponse, AssignChannelOwnerRequest, AuditEntryResponse,
   BrandAssetSlot, ChannelModeration, ConversationVisibility, CreateBrandRequest, ErrorBody, ErrorCode,
-  ExtendGuestRequest, GetAnnouncementResponse, HistoryPolicy, ListAdminConversationsResponse,
-  ListAdminDevicesResponse, ListAdminGuestsQuery, ListAdminGuestsResponse, ListAdminSpacesResponse,
-  ListAdminUsersResponse, ListAuditResponse, ListConversationMembersResponse, MAX_ADMIN_IDS,
-  PermissionSchemeResponse, RetentionSetting, RetentionStatusResponse, Role, RuntimeSettingsKey,
-  RuntimeSettingsResponse, RuntimeSettingsSection, SchemeChange, SendTestMailRequest, SetAnnouncementRequest,
+  ExtendGuestRequest, GetAnnouncementResponse, HandOverGuestsRequest, HistoryPolicy,
+  ListAdminConversationsResponse, ListAdminDevicesResponse, ListAdminGuestsQuery, ListAdminGuestsResponse,
+  ListAdminSpacesResponse, ListAdminUsersResponse, ListAuditResponse, ListConversationMembersResponse,
+  ListGuestSponsorshipsResponse, ListSponsorCandidatesResponse, MAX_ADMIN_IDS, PermissionSchemeResponse,
+  RetentionSetting, RetentionStatusResponse, Role, RuntimeSettingsKey, RuntimeSettingsResponse,
+  RuntimeSettingsSection, SchemeChange, SendTestMailRequest, SetAnnouncementRequest,
   SetChannelModerationRequest, SetRetentionRequest, SettingsTestResponse, SpaceId, UnixMillis,
   UpdateBrandRequest, UpdateConversationRequest, UpdateMailSettingsRequest, UpdatePermissionSchemeRequest,
   UpdateSpaceRequest, UserKind, WorkspacePolicy, WorkspacePolicyResponse,
@@ -38,9 +39,11 @@ use crate::admin::{
 };
 use crate::auth::{ApiMethod, Authenticator, BinaryBody};
 use crate::clock::now_ms;
+use crate::feedback::{ActionFailure, ActionTicket, FailureKind, report_failure};
 use crate::model::{
   ConversationId, ConversationKind, CustomStatus, PresenceStatus, User, UserId, id_from_raw, raw_id,
 };
+use crate::rest::RestClient;
 use crate::server_backend::hue_from_seed;
 
 #[path = "admin_live_calendars.rs"]
@@ -192,6 +195,11 @@ pub struct AdminData {
   /// Per account the "Delete account" dialog is open for: the channels where it is the only
   /// channel admin, or why they couldn't be read (issue #2784). Read again whenever it opens.
   last_admin_channels: HashMap<UserId, Result<Vec<teamcraft_proto::LastAdminChannel>, String>>,
+  /// Guests and open guest invitations by sponsor: of one person whose account may go, or (`None`)
+  /// of nobody any more, which every refresh of the pages showing it reads (issue #212).
+  guest_sponsorships: HashMap<Option<UserId>, Result<ListGuestSponsorshipsResponse, String>>,
+  /// Who can be a sponsor in a space, while a list to choose from is open.
+  sponsor_candidates: HashMap<SpaceId, Result<ListSponsorCandidatesResponse, String>>,
   /// Requests for on-demand data that are under way.
   loading: HashSet<String>,
   maybe_error: Option<String>,
@@ -508,6 +516,85 @@ impl AdminLive {
     if self.data.borrow_mut().last_admin_channels.remove(&user).is_some() {
       self.changed();
     }
+  }
+
+  /// What `maybe_sponsor` is responsible for, or for `None` what nobody is any more; `None` while
+  /// it loads. A failed read is kept as its refusal, for the place that shows the list.
+  pub fn guest_sponsorships(
+    &self,
+    maybe_sponsor: Option<UserId>,
+  ) -> Option<Result<ListGuestSponsorshipsResponse, String>> {
+    let cached = self.data.borrow().guest_sponsorships.get(&maybe_sponsor).cloned();
+    if cached.is_none() {
+      self.load(
+        format!("guest-sponsorships:{maybe_sponsor:?}"),
+        guest_sponsorships_path(maybe_sponsor),
+        Loaded::GuestSponsorships(maybe_sponsor),
+      );
+    }
+    cached
+  }
+
+  /// Who can be a sponsor in the space; `None` while it loads.
+  pub fn sponsor_candidates(&self, space: SpaceId) -> Option<Result<ListSponsorCandidatesResponse, String>> {
+    let cached = self.data.borrow().sponsor_candidates.get(&space).cloned();
+    if cached.is_none() {
+      self.load(
+        format!("sponsor-candidates:{space}"),
+        format!("/api/v1/spaces/{space}/guests/sponsors"),
+        Loaded::SponsorCandidates(space),
+      );
+    }
+    cached
+  }
+
+  /// Reads both again on the next look: when a dialog opens, and after a refused handover.
+  pub fn forget_guest_sponsorships(&self, maybe_sponsor: Option<UserId>) {
+    let mut data = self.data.borrow_mut();
+    let had_sponsorships = data.guest_sponsorships.remove(&maybe_sponsor).is_some();
+    let had_candidates = !data.sponsor_candidates.is_empty();
+    data.sponsor_candidates.clear();
+    drop(data);
+    if had_sponsorships || had_candidates {
+      self.changed();
+    }
+  }
+
+  /// Gives guests their new sponsors, then deactivates `maybe_deactivate`: in this order, and
+  /// nothing more after the first refusal, so nobody is deactivated whose guests weren't handed
+  /// over as chosen. A button waiting for it gets the failure.
+  pub fn hand_over_guests(
+    &self,
+    handovers: Vec<(SpaceId, HandOverGuestsRequest)>,
+    maybe_deactivate: Option<UserId>,
+  ) {
+    let maybe_ticket = ActionTicket::current();
+    let mut requests = Vec::new();
+    for (space, request) in handovers {
+      let body = match serde_json::to_string(&request) {
+        Ok(body) => body,
+        Err(error) => {
+          fail_action(maybe_ticket.as_deref(), ActionFailure::other(error.to_string()));
+          return;
+        },
+      };
+      requests.push((
+        ApiMethod::Post,
+        format!("/api/v1/spaces/{space}/guests/sponsor"),
+        Some(body),
+      ));
+    }
+    if let Some(user) = maybe_deactivate {
+      requests.push((
+        ApiMethod::Post,
+        format!("/api/v1/admin/users/{user}/deactivate"),
+        Some("{}".to_owned()),
+      ));
+    }
+    self.run(AdminTask::SendInOrder {
+      requests,
+      maybe_ticket,
+    });
   }
 
   pub fn audit(&self) -> Vec<AuditEntry> {
@@ -1416,6 +1503,16 @@ impl AdminLive {
     } else {
       None
     };
+    let unsponsored = if reads.has(Reads::UNSPONSORED) && !self.is_quiet() {
+      settle(
+        self
+          .fetch_result::<ListGuestSponsorshipsResponse>(guest_sponsorships_path(None))
+          .await,
+        &mut errors,
+      )
+    } else {
+      None
+    };
     let audit = if reads.has(Reads::AUDIT) && !self.is_quiet() {
       let audit_path = audit_path(self.data.borrow().audit_filter);
       settle(
@@ -1431,6 +1528,9 @@ impl AdminLive {
       let mut data = self.data.borrow_mut();
       if let Some(list) = guests {
         data.guests = list;
+      }
+      if let Some(list) = unsponsored {
+        data.guest_sponsorships.insert(None, Ok(list));
       }
       if let Some(list) = conversations {
         let channels = list.map(|summaries| {
@@ -1883,6 +1983,23 @@ impl AdminLive {
           Box::new(move |data: &mut AdminData| drop(data.last_admin_channels.insert(user, answer))) as Store,
         )
       },
+      Loaded::GuestSponsorships(maybe_sponsor) => {
+        let answer = self
+          .fetch_result::<ListGuestSponsorshipsResponse>(path.clone())
+          .await;
+        Some(
+          Box::new(move |data: &mut AdminData| drop(data.guest_sponsorships.insert(maybe_sponsor, answer)))
+            as Store,
+        )
+      },
+      Loaded::SponsorCandidates(space) => {
+        let answer = self
+          .fetch_result::<ListSponsorCandidatesResponse>(path.clone())
+          .await;
+        Some(
+          Box::new(move |data: &mut AdminData| drop(data.sponsor_candidates.insert(space, answer))) as Store,
+        )
+      },
       Loaded::WebhookDeliveries(id) => self
         .fetch::<teamcraft_proto::WebhookDeliveriesResponse>(&path, &mut errors)
         .await
@@ -2272,6 +2389,33 @@ impl AdminLive {
     self.queue_refresh();
   }
 
+  async fn send_in_order_now(
+    &self,
+    requests: Vec<(ApiMethod, String, Option<String>)>,
+    maybe_ticket: Option<Rc<ActionTicket>>,
+  ) {
+    if let Err(failure) = self.send_until_refused(requests).await {
+      fail_action(maybe_ticket.as_deref(), failure);
+    }
+    self.queue_refresh();
+    // Dropped only now, so the button stays pending until the last answer is in.
+    drop(maybe_ticket);
+  }
+
+  async fn send_until_refused(
+    &self,
+    requests: Vec<(ApiMethod, String, Option<String>)>,
+  ) -> Result<(), ActionFailure> {
+    let client = RestClient::new(self.auth.clone());
+    for (method, path, maybe_body) in requests {
+      client
+        .send(method, &path, maybe_body)
+        .await
+        .map_err(|error| error.to_failure())?;
+    }
+    Ok(())
+  }
+
   async fn send_now(&self, method: ApiMethod, path: String, maybe_body: Option<String>) {
     let message = match self.auth.api_request(method, &path, maybe_body).await {
       Ok(response) if response.status < 300 => None,
@@ -2293,6 +2437,11 @@ impl AdminLive {
       // show what happens to this one. Changes start from `AppState::write`, which redraws.
       self.data.borrow_mut().maybe_error = None;
     }
+    // A task that never starts must not look done to the button that waits for it.
+    let maybe_ticket = match &task {
+      AdminTask::SendInOrder { maybe_ticket, .. } => maybe_ticket.clone(),
+      _ => None,
+    };
     let live = self.clone();
     spawn_local(async move {
       match crate::areas::admin_task(live.clone(), task).await {
@@ -2301,6 +2450,9 @@ impl AdminLive {
           // Nothing is under way any more: a later look asks again.
           live.data.borrow_mut().loading.clear();
           live.chunk_failed(&error.to_string());
+          if let Some(ticket) = &maybe_ticket {
+            ticket.fail(ActionFailure::new(FailureKind::Network, error.to_string()));
+          }
         },
       }
     });
@@ -2324,6 +2476,10 @@ impl AdminLive {
         maybe_body,
       } => self.send_now(method, path, maybe_body).await,
       AdminTask::SendEach { requests } => self.send_each_now(requests).await,
+      AdminTask::SendInOrder {
+        requests,
+        maybe_ticket,
+      } => self.send_in_order_now(requests, maybe_ticket).await,
       AdminTask::SendStored {
         method,
         path,
@@ -2377,6 +2533,12 @@ pub enum AdminTask {
   SendEach {
     requests: Vec<(ApiMethod, String, Option<String>)>,
   },
+  /// Several that build on each other: nothing more after the first refusal, which is shown and
+  /// goes to the waiting button.
+  SendInOrder {
+    requests: Vec<(ApiMethod, String, Option<String>)>,
+    maybe_ticket: Option<Rc<ActionTicket>>,
+  },
   /// Like `Send`, and the answer replaces the cached copy at once.
   SendStored {
     method: ApiMethod,
@@ -2418,7 +2580,7 @@ impl AdminTask {
   fn is_write(&self) -> bool {
     matches!(
       self,
-      Self::Send { .. } | Self::SendEach { .. } | Self::SendStored { .. }
+      Self::Send { .. } | Self::SendEach { .. } | Self::SendInOrder { .. } | Self::SendStored { .. }
     )
   }
 }
@@ -2467,6 +2629,8 @@ pub enum Loaded {
   UserCalendarAccess(UserId),
   LeftBehindMeetings,
   LastAdminChannels(UserId),
+  GuestSponsorships(Option<UserId>),
+  SponsorCandidates(SpaceId),
 }
 
 /// Stores a loaded value in the cache.
@@ -2564,7 +2728,9 @@ impl Reads {
   const CACHED_DEVICES: Reads = Reads(1 << 15);
   const HEALTH: Reads = Reads(1 << 16);
   const GUESTS: Reads = Reads(1 << 17);
-  const ALL: Reads = Reads((1 << 18) - 1);
+  /// The guests nobody is responsible for any more: the guests page and what needs attention.
+  const UNSPONSORED: Reads = Reads(1 << 18);
+  const ALL: Reads = Reads((1 << 19) - 1);
 
   fn has(self, part: Reads) -> bool {
     self.0 & part.0 == part.0
@@ -2577,7 +2743,9 @@ impl Reads {
       AdminSection::Channels => {
         Self::SPACES | Self::CONVERSATIONS | Self::LEGACY_DETAILS | Self::CACHED_MODERATION
       },
-      AdminSection::Users => Self::USERS | Self::SPACES | Self::CACHED_DEVICES | Self::GUESTS,
+      AdminSection::Users => {
+        Self::USERS | Self::SPACES | Self::CACHED_DEVICES | Self::GUESTS | Self::UNSPONSORED
+      },
       AdminSection::Permissions => Self::SPACES | Self::CACHED_SCHEMES,
       // The people too: legal holds name them (issue #2135).
       AdminSection::Retention => {
@@ -2593,7 +2761,7 @@ impl Reads {
       // The spaces and public channels by name, for the pickers of the default memberships.
       AdminSection::Settings => Self::RUNTIME | Self::SPACES | Self::CONVERSATIONS,
       AdminSection::Instance => Self::INSTANCE,
-      AdminSection::Health => Self::HEALTH,
+      AdminSection::Health => Self::HEALTH | Self::UNSPONSORED,
       // The owners and admins to propose for the roster are read by role, not out of the user list.
       AdminSection::Security | AdminSection::People | AdminSection::Import => {
         Self::POLICY | Self::ROLE_HOLDERS
@@ -2980,6 +3148,21 @@ fn encode_component(text: &str) -> String {
   encoded
 }
 
+fn guest_sponsorships_path(maybe_sponsor: Option<UserId>) -> String {
+  match maybe_sponsor {
+    Some(sponsor) => format!("/api/v1/admin/guest-sponsorships?sponsor_id={sponsor}"),
+    None => "/api/v1/admin/guest-sponsorships".to_owned(),
+  }
+}
+
+/// Shows why an action failed and tells the button that waits for it.
+fn fail_action(maybe_ticket: Option<&ActionTicket>, failure: ActionFailure) {
+  if let Some(ticket) = maybe_ticket {
+    ticket.fail(failure.clone());
+  }
+  report_failure(failure);
+}
+
 /// `GET /admin/guests` with what the console's filters ask for. IDs and filter names are plain.
 fn guests_path(query: &ListAdminGuestsQuery) -> String {
   let mut path = format!("/api/v1/admin/guests?limit={GUEST_LIST_LIMIT}");
@@ -3074,6 +3257,7 @@ pub fn action_from_wire(action: &str) -> AuditAction {
     "encryption_reset_key_confirmed" => AuditAction::EncryptionResetKeyConfirmed,
     "invite_created" => AuditAction::GuestInvited,
     "guest_extended" => AuditAction::GuestExtended,
+    "guest_sponsor_changed" => AuditAction::GuestSponsorChanged,
     "channel_archived" => AuditAction::ChannelArchived,
     "channel_restored" => AuditAction::ChannelRestored,
     "conversation_member_added" | "space_member_added" => AuditAction::MemberAdded,
@@ -3457,11 +3641,11 @@ mod tests {
       block_on(live.refresh_once());
 
       let paths = server.paths();
-      // Thirteen lists and settings, the audit log, the guests and the owners and admins by role:
-      // the same 17 requests however many channels, users and spaces there are (it used to be
+      // Thirteen lists and settings, the audit log, the guests, those without a sponsor and the owners and admins by role:
+      // the same 18 requests however many channels, users and spaces there are (it used to be
       // about 650, then 28, with a page of 200 repeated up to 5 times for each list).
       assert!(
-        paths.len() <= 13 + 1 + 1 + 2,
+        paths.len() <= 13 + 1 + 2 + 2,
         "{} requests: {paths:?}",
         paths.len()
       );
@@ -3515,8 +3699,13 @@ mod tests {
         if section == AdminSection::Health {
           assert_eq!(
             paths,
-            [HEALTH_PATH, OIDC_SYNC_PATH, PROVIDER_EVENT_HOOK_PATH],
-            "three small requests"
+            [
+              HEALTH_PATH,
+              OIDC_SYNC_PATH,
+              PROVIDER_EVENT_HOOK_PATH,
+              "/api/v1/admin/guest-sponsorships",
+            ],
+            "four small requests"
           );
         }
       }
@@ -3972,6 +4161,29 @@ mod tests {
       assert_eq!(again, [channel]);
     }
 
+    /// Handing guests over and deactivating their sponsor belong together: after a refusal
+    /// nothing more is sent.
+    #[test]
+    fn nobody_is_deactivated_after_a_refused_handover() {
+      let requests = || {
+        [
+          "/api/v1/spaces/1/guests/sponsor",
+          "/api/v1/admin/users/2/deactivate",
+        ]
+        .map(|path| (ApiMethod::Post, path.to_owned(), Some("{}".to_owned())))
+        .to_vec()
+      };
+      let server = FakeServer::new();
+      let live = AdminLive::new(server.clone());
+      assert!(block_on(live.send_until_refused(requests())).is_ok());
+      assert_eq!(server.paths().len(), 2);
+      server.clear();
+      server.refuse_everything_with(409, r#"{"error_code":"guest_sponsor_changed","message":""}"#);
+      let failure = block_on(live.send_until_refused(requests())).unwrap_err();
+      assert_eq!(failure.kind, FailureKind::Server(ErrorCode::GuestSponsorChanged));
+      assert_eq!(server.paths(), ["/api/v1/spaces/1/guests/sponsor"]);
+    }
+
     #[test]
     fn the_guest_search_goes_to_the_server_as_a_url_value() {
       let path = guests_path(&ListAdminGuestsQuery {
@@ -4123,6 +4335,9 @@ mod tests {
             users: items,
             has_more,
           });
+        }
+        if path.ends_with("/guests/sponsor") || path.ends_with("/deactivate") {
+          return (200, "{}".to_owned());
         }
         if path == "/api/v1/workspace/policy" {
           return json(&WorkspacePolicyResponse {

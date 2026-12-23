@@ -107,8 +107,17 @@ pub struct AdminFound {
 /// page's list searched for its name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AdminFocus {
-  Person { id: UserId, name: String, is_bot: bool },
-  Channel { id: ConversationId, name: String },
+  Person {
+    id: UserId,
+    name: String,
+    is_bot: bool,
+  },
+  Channel {
+    id: ConversationId,
+    name: String,
+  },
+  /// The guests nobody is responsible for any more (issue #212).
+  GuestsWithoutSponsor,
 }
 
 /// A channel's or a space's own retention setting: each limit it sets; `None` follows the level
@@ -315,6 +324,7 @@ pub enum AuditAction {
   ChannelRestored,
   /// A sponsor or admin gave a guest more time (issue #212).
   GuestExtended,
+  GuestSponsorChanged,
   ChannelDeleted,
   SpaceDeleted,
   /// The inactivity policy told a channel's owners that it went quiet, or that it will be deleted.
@@ -379,7 +389,7 @@ pub enum AuditAction {
 }
 
 impl AuditAction {
-  pub const ALL: [AuditAction; 54] = [
+  pub const ALL: [AuditAction; 55] = [
     Self::PolicyChanged,
     Self::RetentionChanged,
     Self::DeviceRemoved,
@@ -398,6 +408,7 @@ impl AuditAction {
     Self::ChannelArchived,
     Self::ChannelRestored,
     Self::GuestExtended,
+    Self::GuestSponsorChanged,
     Self::ChannelDeleted,
     Self::SpaceDeleted,
     Self::InactivityNotice,
@@ -456,6 +467,7 @@ impl AuditAction {
       Self::ChannelArchived => "channel-archived",
       Self::ChannelRestored => "channel-restored",
       Self::GuestExtended => "guest-extended",
+      Self::GuestSponsorChanged => "guest-sponsor-changed",
       Self::ChannelDeleted => "channel-deleted",
       Self::SpaceDeleted => "space-deleted",
       Self::InactivityNotice => "inactivity-notice",

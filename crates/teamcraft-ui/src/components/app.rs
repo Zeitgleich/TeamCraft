@@ -316,7 +316,9 @@ pub fn Shell(backend: Rc<dyn Backend>, settings: Settings) -> impl IntoView {
   let app_body = NodeRef::<leptos::html::Div>::new();
   let is_call_screen_up =
     move || state.call.phase.get() == CallPhase::Active && !state.call.is_minimized.get();
-  let has_expiring_guests = Memo::new(move |_| state.read(|backend| !backend.expiring_guests().is_empty()));
+  let has_guest_notice = Memo::new(move |_| {
+    state.read(|backend| !backend.expiring_guests().is_empty() || !backend.new_sponsorships().is_empty())
+  });
   let edge_swipe = EdgeSwipeBack::new(state, app_body);
   // Which way the phone layout moved last, for the direction the panes slide in (#368). After an
   // edge swipe the parent is on screen already. Through memos, so a navigation that sets the view
@@ -389,8 +391,8 @@ pub fn Shell(backend: Rc<dyn Backend>, settings: Settings) -> impl IntoView {
         <PersistencePrompt />
         <DesktopNotificationPrompt />
         <AnnouncementBanner />
-        // In a module of its own: few pages ever have a guest whose access runs out (#1699).
-        {move || has_expiring_guests.get().then(|| lazy_area(Place::Inline, || areas::guest_notice(())))}
+        // In a module of its own: few people ever have a guest whose access runs out or changed hands (#1699).
+        {move || has_guest_notice.get().then(|| lazy_area(Place::Inline, || areas::guest_notice(())))}
         <UpdateNotice />
       </div>
       <TopBar />
@@ -599,7 +601,7 @@ pub fn Shell(backend: Rc<dyn Backend>, settings: Settings) -> impl IntoView {
         Overlay::CalendarColleagues => lazy_area(Place::Overlay, || areas::calendar_colleagues(())),
         // The admin console renders its own dialog, in its part of the app.
         // The downloads list hangs under its button in the top bar.
-        Overlay::None | Overlay::StatusMenu | Overlay::Downloads | Overlay::DeleteUser(_) | Overlay::ResetEncryption(_) => ().into_any(),
+        Overlay::None | Overlay::StatusMenu | Overlay::Downloads | Overlay::DeleteUser(_) | Overlay::DeactivateUser(_) | Overlay::ResetEncryption(_) => ().into_any(),
       }}
     </div>
   }

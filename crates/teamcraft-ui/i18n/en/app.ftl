@@ -262,6 +262,8 @@ channel-name-error-control = Remove the line break or control character.
 channel-name-error-invisible = Remove the invisible character, such as a zero-width space.
 channel-name-error-refused = Use a name without invisible, control or direction-changing characters.
 error-last-channel-admin = Make someone else channel admin in the channel's settings first, or delete the channel.
+error-cannot-sponsor-guests = This person can't sponsor guests in this space. Choose an active member who may invite guests there.
+error-guest-sponsor-changed = Someone else changed the sponsor of these guests in the meantime. Check the list and try again.
 error-recovery-key-not-current = This recovery key doesn't match the account's current recovery kit. Try another device or your passphrase.
 error-org-recovery-code = The code doesn't match. Have it read out again. If it still doesn't match, deny the request.
 error-org-recovery-closed = This request is no longer open.
@@ -307,6 +309,16 @@ guest-notice-extend = { $count ->
    *[other] { $count } more days
 }
 guest-notice-extend-until = Until { $date }
+guest-notice-new-sponsor = You are now the sponsor of { $what } in { $space }.
+guest-sponsor-guests = { $count ->
+    [one] { $count } guest
+   *[other] { $count } guests
+}
+guest-sponsor-invitations = { $count ->
+    [one] { $count } open guest invitation
+   *[other] { $count } open guest invitations
+}
+guest-sponsor-both = { $guests } and { $invitations }
 
 # Words of the administration side that the rest of the app shows too (a banner, an error toast, a
 # disabled entry): not in admin.ftl, whose file only the console loads (#1462).

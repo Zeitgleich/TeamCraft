@@ -383,6 +383,10 @@ pub enum CoreCommand {
     user: UserId,
     expires_at_ms: i64,
   },
+  /// Closes the notice that this user became the sponsor of guests (admin.md §3.2.2).
+  AcknowledgeSponsorships {
+    through_ms: i64,
+  },
   /// An admin asks the owners of a private channel to let them in (admin.md §2.4).
   RequestAdminJoin {
     conversation: ConversationId,
@@ -682,6 +686,7 @@ impl CoreCommand {
       | Self::RefreshChannelBrowser { .. }
       | Self::JoinChannel { .. }
       | Self::ExtendGuest { .. }
+      | Self::AcknowledgeSponsorships { .. }
       | Self::RequestAdminJoin { .. }
       | Self::WithdrawAdminJoin { .. }
       | Self::ApproveAdminJoin { .. }
@@ -4893,6 +4898,14 @@ impl<S: LocalStore> ChatBackend for CoreChatBackend<S> {
       user,
       expires_at_ms,
     });
+  }
+
+  fn new_sponsorships(&self) -> Vec<teamcraft_proto::NewSponsorshipResponse> {
+    self.read(crate::read_state::new_sponsorships(&self.store))
+  }
+
+  fn acknowledge_sponsorships(&self, through_ms: i64) {
+    self.command(CoreCommand::AcknowledgeSponsorships { through_ms });
   }
 
   fn request_admin_join(&self, conversation: ConversationId) {

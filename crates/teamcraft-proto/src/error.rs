@@ -146,6 +146,10 @@ wire_enum! {
     /// The last channel admin of an active channel with others in it hands the role on first, or
     /// deletes the channel.
     LastChannelAdmin => "last_channel_admin",
+    /// The person can't be the sponsor of guests in this space (admin.md §3.2.2).
+    CannotSponsorGuests => "cannot_sponsor_guests",
+    /// Somebody else gave the guests another sponsor meanwhile, or a guest is gone.
+    GuestSponsorChanged => "guest_sponsor_changed",
     /// Nobody else is in this private channel: leaving deletes it, which takes `delete_if_last`.
     LastMember => "last_member",
     /// An import account holds the channel (docs/import-synology.md): it can't be deleted now.
@@ -403,6 +407,8 @@ mod tests {
       ErrorCode::DisplayNameOverrideNotAllowed,
       ErrorCode::AvatarFromIdentityProvider,
       ErrorCode::InviteAlreadyOpen,
+      ErrorCode::CannotSponsorGuests,
+      ErrorCode::GuestSponsorChanged,
       ErrorCode::NotetakerKeyNotFound,
       ErrorCode::UnknownHost,
       ErrorCode::BrandAssetNotFound,

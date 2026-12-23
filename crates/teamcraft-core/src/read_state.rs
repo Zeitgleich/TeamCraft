@@ -9,7 +9,8 @@ use teamcraft_proto::live::{
   AnnouncedPresence, LiveDelivered, LiveMarks, LiveMeetingNoticeDismissal, LiveReceipt, RevisedPresence,
 };
 use teamcraft_proto::{
-  AdminJoinRequestResponse, ConversationId, ExpiringGuestResponse, MessageId, UserId, UserPresence,
+  AdminJoinRequestResponse, ConversationId, ExpiringGuestResponse, MessageId, NewSponsorshipResponse, UserId,
+  UserPresence,
 };
 
 use crate::error::CoreError;
@@ -21,6 +22,7 @@ const MARKS_KEY: &str = "marks";
 const ADMIN_JOIN_REQUESTS_KEY: &str = "admin_join_requests";
 /// The guests ending soon the server last listed (issue #212), next to the counts.
 const EXPIRING_GUESTS_KEY: &str = "expiring_guests";
+const NEW_SPONSORSHIPS_KEY: &str = "new_sponsorships";
 /// Meeting notices the user dealt with on another device (gateway `meeting_notice_dismiss`, #1473).
 const MEETING_NOTICE_DISMISSALS_KEY: &str = "meeting_notice_dismissals";
 /// How many of them are kept, newest last: a notice matters for minutes, so a handful is plenty
@@ -84,6 +86,21 @@ pub(crate) fn put_expiring_guests(
     return Ok(());
   }
   records::put_json(store, Table::Unread, EXPIRING_GUESTS_KEY, &guests)
+}
+
+/// Guests this user became the sponsor of and hasn't acknowledged, as the server last listed them.
+pub fn new_sponsorships(store: &impl LocalStore) -> Result<Vec<NewSponsorshipResponse>, CoreError> {
+  Ok(records::get_json(store, Table::Unread, NEW_SPONSORSHIPS_KEY)?.unwrap_or_default())
+}
+
+pub(crate) fn put_new_sponsorships(
+  store: &impl LocalStore,
+  sponsorships: &[NewSponsorshipResponse],
+) -> Result<(), CoreError> {
+  if new_sponsorships(store)? == sponsorships {
+    return Ok(());
+  }
+  records::put_json(store, Table::Unread, NEW_SPONSORSHIPS_KEY, &sponsorships)
 }
 
 /// How far other members of DMs have read, across all conversations.

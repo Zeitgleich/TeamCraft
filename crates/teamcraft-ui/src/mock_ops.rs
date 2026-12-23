@@ -57,6 +57,9 @@ pub(super) struct OpsState {
   user_query: teamcraft_client_api::admin::AdminUserQuery,
   /// What the console's search asked for last.
   find_text: String,
+  guest_query: teamcraft_proto::ListAdminGuestsQuery,
+  /// Who took over the demo guests of nobody, once handed over.
+  maybe_new_sponsor: Option<UserId>,
   audit: Vec<AuditEntry>,
   next_audit_id: u64,
   recovery: OrgRecoveryOverview,
@@ -88,6 +91,8 @@ impl OpsState {
       channel_query: Default::default(),
       user_query: Default::default(),
       find_text: String::new(),
+      guest_query: Default::default(),
+      maybe_new_sponsor: None,
       audit: demo_audit(now),
       next_audit_id: 1000,
       recovery: demo_recovery(now),
@@ -187,6 +192,48 @@ impl CallBackend for MockBackend {
   }
 }
 
+impl MockBackend {
+  /// In every space one guest with a sponsor and one whose sponsor left.
+  fn demo_guests(&self) -> Vec<teamcraft_proto::AdminGuestResponse> {
+    let spaces = self.admin_spaces();
+    let ops = self.ops.borrow();
+    let summary = |id: UserId| {
+      let entry = ops.users.iter().find(|entry| entry.user.id == id)?;
+      serde_json::from_value::<teamcraft_proto::UserSummary>(serde_json::json!({
+        "id": id.to_string(), "display_name": entry.user.display_name, "kind": "member",
+      }))
+      .ok()
+    };
+    let guest = |number: u64, name: &str| {
+      serde_json::from_value::<teamcraft_proto::UserSummary>(serde_json::json!({
+        "id": number.to_string(), "display_name": name, "kind": "member",
+      }))
+      .ok()
+    };
+    spaces
+      .into_iter()
+      .flat_map(|space| {
+        [
+          (guest(9, "Riley Guest"), summary(id_from_raw(3))),
+          (guest(90, "Jordan Guest"), ops.maybe_new_sponsor.and_then(summary)),
+        ]
+        .into_iter()
+        .filter_map(move |(maybe_user, maybe_sponsor)| {
+          Some(teamcraft_proto::AdminGuestResponse {
+            user: maybe_user?,
+            space_id: space.id,
+            space_name: space.name.clone(),
+            maybe_expires_at: Some(UnixMillis(self.now + 12 * DAY)),
+            maybe_sponsor,
+            has_signed_in: true,
+          })
+        })
+        .collect::<Vec<_>>()
+      })
+      .collect()
+  }
+}
+
 impl AdminBackend for MockBackend {
   fn my_role(&self) -> Role {
     Role::Admin
@@ -271,6 +318,90 @@ impl AdminBackend for MockBackend {
         .collect(),
       text,
       is_searching: false,
+    }
+  }
+
+  fn admin_guests(&self) -> teamcraft_proto::ListAdminGuestsResponse {
+    let wants_unsponsored =
+      self.ops.borrow().guest_query.maybe_filter == Some(teamcraft_proto::AdminGuestFilter::NoSponsor);
+    let mut guests = self.demo_guests();
+    guests.retain(|guest| !wants_unsponsored || guest.maybe_sponsor.is_none());
+    teamcraft_proto::ListAdminGuestsResponse {
+      guests,
+      has_more: false,
+    }
+  }
+
+  fn set_admin_guest_query(&self, query: teamcraft_proto::ListAdminGuestsQuery) {
+    self.ops.borrow_mut().guest_query = query;
+  }
+
+  fn guest_sponsorships(
+    &self,
+    maybe_sponsor: Option<UserId>,
+  ) -> Option<Result<teamcraft_proto::ListGuestSponsorshipsResponse, String>> {
+    let sponsorships = self
+      .admin_spaces()
+      .into_iter()
+      .filter_map(|space| {
+        let of_space: Vec<_> = self
+          .demo_guests()
+          .into_iter()
+          .filter(|guest| {
+            guest.space_id == space.id
+              && guest.maybe_sponsor.as_ref().map(|sponsor| sponsor.id) == maybe_sponsor
+          })
+          .collect();
+        let first = of_space.first()?.clone();
+        Some(teamcraft_proto::GuestSponsorshipResponse {
+          space_id: space.id,
+          space_name: space.name,
+          maybe_sponsor: first.maybe_sponsor,
+          guest_count: of_space.len() as u32,
+          invitation_count: 1,
+          can_hand_over: true,
+        })
+      })
+      .collect();
+    Some(Ok(teamcraft_proto::ListGuestSponsorshipsResponse {
+      sponsorships,
+      has_more: false,
+    }))
+  }
+
+  fn sponsor_candidates(
+    &self,
+    _space: SpaceId,
+  ) -> Option<Result<teamcraft_proto::ListSponsorCandidatesResponse, String>> {
+    let candidates = self
+      .ops
+      .borrow()
+      .users
+      .iter()
+      .filter(|entry| entry.is_active && entry.role != Role::Guest)
+      .map(|entry| teamcraft_proto::SponsorCandidateResponse {
+        user_id: entry.user.id,
+        display_name: entry.user.display_name.clone(),
+      })
+      .collect();
+    Some(Ok(teamcraft_proto::ListSponsorCandidatesResponse {
+      candidates,
+      has_more: false,
+    }))
+  }
+
+  fn hand_over_guests(
+    &self,
+    handovers: Vec<(SpaceId, teamcraft_proto::HandOverGuestsRequest)>,
+    maybe_deactivate: Option<UserId>,
+  ) {
+    if let Some((_, request)) = handovers.first() {
+      let mut ops = self.ops.borrow_mut();
+      ops.maybe_new_sponsor = Some(request.sponsor_user_id);
+      ops.record(self.now, AuditAction::GuestSponsorChanged, "Project A", "");
+    }
+    if let Some(user) = maybe_deactivate {
+      self.set_user_active(user, false);
     }
   }
 

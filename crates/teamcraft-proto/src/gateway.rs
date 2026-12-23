@@ -280,7 +280,8 @@ pub enum GatewayEvent {
     space_id: SpaceId,
     user: UserSummary,
   },
-  /// Guest memberships are about to end, got a new end or ended: read `GET /guests/expiring` again.
+  /// Guest memberships are about to end, got a new end ended or got a new sponsor:
+  /// read `GET /guests/expiring` again.
   /// Sent to the guests, their sponsors and the spaces' admins; one per run of the notices, however
   /// many guests it is about.
   GuestTermsUpdate,

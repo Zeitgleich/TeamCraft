@@ -175,8 +175,15 @@ impl<A: ServerApi> ServerApi for ReadOnlyApi<A> {
     self.refused("withdraw_device_link")
   }
 
-  fn expiring_guests(&self) -> impl Future<Output = Result<Vec<ExpiringGuestResponse>, ApiError>> {
+  fn expiring_guests(&self) -> impl Future<Output = Result<ListExpiringGuestsResponse, ApiError>> {
     self.inner.expiring_guests()
+  }
+
+  fn acknowledge_sponsorships(
+    &self,
+    _request: &AcknowledgeSponsorshipsRequest,
+  ) -> impl Future<Output = Result<(), ApiError>> {
+    self.refused("acknowledge_sponsorships")
   }
 
   fn extend_guest(

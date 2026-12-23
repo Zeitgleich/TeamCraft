@@ -37,6 +37,7 @@ pub mod admin_scim;
 pub mod admin_security;
 pub mod admin_settings;
 pub mod admin_spaces;
+pub mod admin_sponsors;
 pub mod admin_stickers;
 pub mod admin_updates;
 pub mod admin_users;

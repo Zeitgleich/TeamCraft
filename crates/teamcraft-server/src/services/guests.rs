@@ -337,8 +337,12 @@ pub async fn list_expiring(
   caller: &AuthenticatedUser,
 ) -> Result<ListExpiringGuestsResponse, ApiError> {
   let policy = current_guest_policy(state);
+  let new_sponsorships = super::guest_sponsor::list_new(state, caller).await?;
   let Some(longest) = policy.effective_notice_days().into_iter().max() else {
-    return Ok(ListExpiringGuestsResponse { guests: Vec::new() });
+    return Ok(ListExpiringGuestsResponse {
+      guests: Vec::new(),
+      new_sponsorships,
+    });
   };
   let now = OffsetDateTime::now_utc();
   let until = now + Duration::days(i64::from(longest));
@@ -368,7 +372,10 @@ pub async fn list_expiring(
       })
     })
     .collect();
-  Ok(ListExpiringGuestsResponse { guests })
+  Ok(ListExpiringGuestsResponse {
+    guests,
+    new_sponsorships,
+  })
 }
 
 /// The admin console's overview of guest memberships.
@@ -430,7 +437,7 @@ pub async fn admin_list(
   Ok(ListAdminGuestsResponse { guests, has_more })
 }
 
-async fn users_by_id(
+pub(super) async fn users_by_id(
   state: &AppState,
   ids: impl Iterator<Item = UserId>,
 ) -> Result<HashMap<UserId, User>, ApiError> {

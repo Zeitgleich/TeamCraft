@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT 1 FROM guest_sponsor_handovers\n                        WHERE sponsor_user_id = $1 AND seen_at IS NULL) AS \"has_unseen!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "has_unseen!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "f38bf1eae5d5d10c3f7af4c10e3c0cbcb5309abb3eda00ac50ab01410bb13978"
+}

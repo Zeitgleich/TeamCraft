@@ -1022,6 +1022,10 @@ pub enum ChatAction {
     user: UserId,
     expires_at_ms: i64,
   },
+  /// Closes the notice that the user became the sponsor of guests (issue #212).
+  AcknowledgeSponsorships {
+    through_ms: i64,
+  },
   /// An admin asks the owners of a private channel to let them in (admin.md §2.4).
   RequestAdminJoin {
     conversation: ConversationId,
@@ -1695,6 +1699,7 @@ impl ChatAction {
         user,
         expires_at_ms,
       } => backend.extend_guest(space, user, expires_at_ms),
+      Self::AcknowledgeSponsorships { through_ms } => backend.acknowledge_sponsorships(through_ms),
       Self::RequestAdminJoin { conversation } => backend.request_admin_join(conversation),
       Self::WithdrawAdminJoin { conversation } => backend.withdraw_admin_join(conversation),
       Self::ApproveAdminJoin {
@@ -2149,6 +2154,7 @@ pub enum ChatQuery {
     conversation: ConversationId,
   },
   ExpiringGuests,
+  NewSponsorships,
   NewestMessage {
     conversation: ConversationId,
   },
@@ -2407,6 +2413,9 @@ pub enum ChatAnswer {
   },
   ExpiringGuests {
     guests: Vec<teamcraft_proto::ExpiringGuestResponse>,
+  },
+  NewSponsorships {
+    sponsorships: Vec<teamcraft_proto::NewSponsorshipResponse>,
   },
   Typing {
     typing: Vec<crate::model::TypingNow>,
@@ -2942,6 +2951,9 @@ impl ChatQuery {
       },
       Self::ExpiringGuests => ChatAnswer::ExpiringGuests {
         guests: backend.expiring_guests(),
+      },
+      Self::NewSponsorships => ChatAnswer::NewSponsorships {
+        sponsorships: backend.new_sponsorships(),
       },
       Self::NewestMessage { conversation } => ChatAnswer::Message {
         maybe_message: backend.newest_message(conversation),

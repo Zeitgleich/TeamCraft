@@ -1474,6 +1474,7 @@ policy-guest-sponsor-days = { $count ->
    *[other] Up to { $count } days
 }
 audit-guest-extended = Guest extended
+audit-guest-sponsor-changed = Guest sponsor changed
 audit-channel-restored = Channel restored
 admin-guests-skipped = { $count ->
     [one] One of them never expires and is left out when extending.
@@ -1932,3 +1933,24 @@ audit-encryption-reset-started = Encryption reset started
 audit-encryption-reset-finished = Encryption reset
 audit-encryption-reset-withdrawn = Encryption reset canceled
 audit-encryption-reset-key-confirmed = New key confirmed after a reset
+
+## Guests get a new sponsor (issue #212)
+admin-sponsor-save = Change sponsor
+admin-sponsor-assign = Assign sponsors
+admin-sponsor-choose = Choose a sponsor…
+admin-sponsor-later = No new sponsor
+admin-sponsor-choose-error = Choose a sponsor for these guests.
+admin-sponsor-previous = Previously { $name }
+admin-sponsor-loading = Loading members…
+admin-sponsor-nobody = Nobody in this space may sponsor guests. Make a member space admin first.
+admin-sponsor-not-allowed = You can't change sponsors in this space.
+admin-sponsor-cut = Not all members are listed.
+admin-sponsor-checking = Checking sponsored guests…
+admin-sponsor-unknown = Sponsored guests couldn't be loaded.
+admin-sponsor-running = Changing sponsors…
+admin-sponsor-leaving-title = { $name } sponsors guests
+admin-sponsor-leaving-hint = Choose a new sponsor for each space. Otherwise these guests keep their access until it ends, without a sponsor, and open invitations wait.
+admin-sponsor-left-title = Left behind by former sponsors
+admin-sponsor-left-hint = These guests keep their access until it ends. Open invitations wait until they have a sponsor.
+admin-deactivate-title = Deactivate this user?
+admin-attention-without-sponsor = Without a sponsor: { $what }.

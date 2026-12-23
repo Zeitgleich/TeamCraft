@@ -1474,6 +1474,7 @@ policy-guest-sponsor-days = { $count ->
    *[other] Bis zu { $count } Tage
 }
 audit-guest-extended = Gast verlängert
+audit-guest-sponsor-changed = Betreuung von Gästen geändert
 audit-channel-restored = Kanal wiederhergestellt
 admin-guests-skipped = { $count ->
     [one] Einer davon läuft nie ab und wird beim Verlängern ausgelassen.
@@ -1932,3 +1933,24 @@ audit-encryption-reset-started = Zurücksetzen der Verschlüsselung gestartet
 audit-encryption-reset-finished = Verschlüsselung zurückgesetzt
 audit-encryption-reset-withdrawn = Zurücksetzen der Verschlüsselung abgebrochen
 audit-encryption-reset-key-confirmed = Neuer Schlüssel nach dem Zurücksetzen bestätigt
+
+## Gäste bekommen eine neue Betreuung (Issue #212)
+admin-sponsor-save = Betreuung ändern
+admin-sponsor-assign = Betreuung zuweisen
+admin-sponsor-choose = Betreuung auswählen…
+admin-sponsor-later = Keine neue Betreuung
+admin-sponsor-choose-error = Wähle eine Betreuung für diese Gäste.
+admin-sponsor-previous = Bisher { $name }
+admin-sponsor-loading = Mitglieder werden geladen…
+admin-sponsor-nobody = Niemand in diesem Space darf Gäste betreuen. Mache zuerst ein Mitglied zum Space-Admin.
+admin-sponsor-not-allowed = Du kannst die Betreuung in diesem Space nicht ändern.
+admin-sponsor-cut = Nicht alle Mitglieder sind aufgeführt.
+admin-sponsor-checking = Betreute Gäste werden geprüft…
+admin-sponsor-unknown = Betreute Gäste konnten nicht geladen werden.
+admin-sponsor-running = Betreuung wird geändert…
+admin-sponsor-leaving-title = { $name } betreut Gäste
+admin-sponsor-leaving-hint = Wähle für jeden Space eine neue Betreuung. Sonst behalten diese Gäste ihren Zugang ohne Betreuung, bis er endet, und offene Einladungen warten.
+admin-sponsor-left-title = Von früheren Betreuenden hinterlassen
+admin-sponsor-left-hint = Diese Gäste behalten ihren Zugang, bis er endet. Offene Einladungen warten, bis sie eine Betreuung haben.
+admin-deactivate-title = Diesen Nutzer deaktivieren?
+admin-attention-without-sponsor = Ohne Betreuung: { $what }.
