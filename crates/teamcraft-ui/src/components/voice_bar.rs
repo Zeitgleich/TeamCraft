@@ -6,6 +6,7 @@
 //!   left discards, after sliding up keeps recording hands-free.
 //! - The first press on a device explains what the microphone is for before the browser or the
 //!   system asks; a refusal says how to allow it.
+//! - A take can be listened to before it is sent.
 //! - A take stopped by a call, the background, leaving or the length limit waits here with what
 //!   stopped it; only Send sends it.
 
@@ -13,9 +14,15 @@ use std::time::Duration;
 
 use leptos::prelude::*;
 use teamcraft_client_api::voice::{RecordingRefusal, RecordingStop, Waveform};
+use teamcraft_proto::{AttachmentId, Id, MessageId, Snowflake};
 
+use crate::audio::{AudioFormat, AudioPhase};
+use crate::audio_player::AudioRequest;
 use crate::components::icons::{Icon, IconName};
+use crate::components::voice_card::VoiceWave;
 use crate::i18n::use_i18n;
+use crate::lightbox::MediaKey;
+use crate::model::ConversationId;
 use crate::state::use_app_state;
 use crate::video_controls::format_seconds;
 use crate::voice_recorder::{ComposerKey, RecorderPhase, is_in_call};
@@ -201,12 +208,7 @@ pub fn VoiceBar(key: ComposerKey, max_seconds: u32, #[prop(into)] on_send: Callb
           <button class="icon-btn" aria-label=move || i18n.t("voice-discard") title=move || i18n.t("voice-discard") on:click=move |_| recorder.discard()>
             <Icon name=IconName::Trash />
           </button>
-          <span class="voice-live" aria-hidden="true">
-            {heights.into_iter().map(|height| view! {
-              <span class="voice-bar" style:--media-bar-height=format!("{:.0}%", 12.0 + height * 88.0)></span>
-            }).collect_view()}
-          </span>
-          <span class="voice-time">{format_seconds(info.duration_ms as f64 / 1000.0)}</span>
+          <TakePlayer conversation=key.conversation heights=heights seconds=info.duration_ms as f64 / 1000.0 />
           {stop_note.map(|note| view! { <span class="voice-hint" role="status">{note}</span> })}
           <button class="send-btn" aria-label=move || i18n.t("voice-send") title=move || i18n.t("voice-send") on:click=move |_| on_send.run(())>
             <Icon name=IconName::Send />
@@ -232,6 +234,71 @@ pub fn VoiceBar(key: ComposerKey, max_seconds: u32, #[prop(into)] on_send: Callb
         {content}
       </div>
     })
+  }
+}
+
+/// Listening to the take before it is sent: play and pause, and the waveform to move in. It uses the
+/// app's one player, which a call pauses and which stops once the take is sent or discarded.
+#[component]
+fn TakePlayer(conversation: ConversationId, heights: Vec<f32>, seconds: f64) -> impl IntoView {
+  let i18n = use_i18n();
+  let state = use_app_state();
+  let player = state.audio;
+  let key = take_key();
+  player.show(key);
+  let phase = Memo::new(move |_| player.phase_of(key));
+  let is_playing = move || phase.get() == Some(AudioPhase::Playing);
+  let press = move || {
+    if is_in_call(state) {
+      return;
+    }
+    state.active_inline_video.set(None);
+    let request = AudioRequest {
+      conversation,
+      key,
+      format: AudioFormat::Ogg,
+      rate: 1.0,
+      is_voice: false,
+    };
+    player.press_from(request, state.voice.take_url());
+  };
+  let label = move || match is_playing() {
+    true => i18n.t("voice-take-pause"),
+    false => i18n.t("voice-take-play"),
+  };
+  let has_failed = move || matches!(phase.get(), Some(AudioPhase::Failed(_)));
+  view! {
+    <button
+      class="icon-btn"
+      aria-label=label
+      title=label
+      aria-busy=move || (phase.get() == Some(AudioPhase::Loading)).to_string()
+      disabled=move || is_in_call(state)
+      on:click=move |_| press()
+    >
+      {move || match is_playing() {
+        true => view! { <Icon name=IconName::Pause /> },
+        false => view! { <Icon name=IconName::Play /> },
+      }}
+    </button>
+    <VoiceWave key=key heights=heights duration=Signal::derive(move || seconds) on_start=Callback::new(move |()| press()) />
+    <span class="voice-time">
+      {move || match phase.get() {
+        Some(_) => format!("{} / {}", format_seconds(player.position().min(seconds)), format_seconds(seconds)),
+        None => format_seconds(seconds),
+      }}
+    </span>
+    <Show when=has_failed fallback=|| ()>
+      <span class="voice-hint file-error" role="alert">{move || i18n.t("voice-take-unplayable")}</span>
+    </Show>
+  }
+}
+
+/// The take in the app's player, where attachments go by their message: an ID no message has.
+fn take_key() -> MediaKey {
+  MediaKey {
+    message: MessageId::from_snowflake(Snowflake::ZERO),
+    attachment: AttachmentId::from_snowflake(Snowflake::ZERO),
   }
 }
 

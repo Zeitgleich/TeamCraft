@@ -158,6 +158,7 @@ const COMMANDS: &[&str] = &[
   "voice_record_cancel",
   "voice_take_stage",
   "voice_take_discard",
+  "voice_take_prepare",
   "voice_playback_prepare",
   "voice_playback_read",
   "voice_playback_release",

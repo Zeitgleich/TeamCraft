@@ -28,13 +28,17 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen_futures::JsFuture;
 
+use crate::audio_player;
 use crate::auth::tauri;
 use crate::large_files::{self, LargeFile, READ_WHOLE_MAX_BYTES};
 use crate::model::{ConversationId, ThreadId};
+use crate::object_url::{FetchError, ObjectUrl};
 use crate::settings;
 
 /// How often the level and length are read while recording.
 const TICK: Duration = Duration::from_millis(100);
+/// Where the chosen playback speed is remembered.
+pub const SPEED_KEY: &str = "voice-playback-speed";
 /// Recent levels the live meter shows.
 const LIVE_BARS: usize = 40;
 /// Remembers that the microphone explanation was shown on this device.
@@ -279,6 +283,23 @@ impl VoiceRecorder {
         tracing::debug!(%error, "a discarded voice take was not deleted");
       }
     });
+  }
+
+  /// The take as something to play before it is sent: the page's own recording, or the shell's
+  /// decoded, as not every webview plays Opus.
+  pub async fn take_url(self) -> Result<ObjectUrl, FetchError> {
+    let maybe_source = self
+      .parts()
+      .and_then(|parts| parts.maybe_source.try_get_value().flatten());
+    let maybe_url = match maybe_source {
+      Some(TakeSource::Browser { blob, .. }) => ObjectUrl::from_blob(&blob),
+      Some(TakeSource::Shell { path }) => {
+        let url = audio_player::shell_wav("voice_take_prepare", json!({ "path": path })).await;
+        return url.map_err(FetchError::Undecodable);
+      },
+      None => None,
+    };
+    maybe_url.ok_or_else(|| FetchError::Unavailable("the take is gone".to_owned()))
   }
 
   /// The take as a file for the message (stopping the recording first if it runs), and the

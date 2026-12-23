@@ -472,6 +472,7 @@ fn main() -> anyhow::Result<()> {
       voice::voice_record_cancel,
       voice::voice_take_stage,
       voice::voice_take_discard,
+      voice::voice_take_prepare,
       voice::voice_playback_prepare,
       voice::voice_playback_read,
       voice::voice_playback_release,
