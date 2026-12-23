@@ -512,14 +512,14 @@ impl LogPurge {
   }
 
   /// Tries so far that could not truncate the log.
-  #[cfg(all(test, feature = "sqlcipher"))]
+  #[cfg(all(test, feature = "sqlcipher", not(target_arch = "wasm32")))]
   pub(crate) fn failed_tries(&self) -> u32 {
     self.lock().failed_tries
   }
 
   /// Waits until a try after the first `seen` could not truncate the log, at most `max_wait`;
   /// whether one did.
-  #[cfg(all(test, feature = "sqlcipher"))]
+  #[cfg(all(test, feature = "sqlcipher", not(target_arch = "wasm32")))]
   pub(crate) fn wait_for_failed_try(&self, seen: u32, max_wait: Duration) -> bool {
     let (schedule, _) = self
       .changed
