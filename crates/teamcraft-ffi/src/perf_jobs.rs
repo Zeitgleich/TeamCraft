@@ -15,7 +15,10 @@
 //! background during it, or the wall clock ran at least [`MIN_CLOCK_GAP`] ahead of the monotonic
 //! clock (the device slept), *and* the thread's CPU time, where the system tells it, was far below
 //! the period ([`FROZEN_CPU_SHARE`]). A job that waited on a lock in the foreground is no freeze
-//! and is still reported; its `maybe_cpu_ms` far below its run says it waited, not worked.
+//! and is still reported; its `maybe_cpu_ms` far below its run says it waited, not worked, and
+//! `inside` names what for (issue #2530): a step, a wait, or one call of the store. A job that ran
+//! in the background from start to end counts by its CPU time where the system tells it: the OS
+//! gives a background process a fraction of a slow core, and its wall time says nothing.
 //!
 //! Only static names leave here: a job's name is its function's name in the code, never data.
 
@@ -58,6 +61,13 @@ const SLOW_REPORT_GAP: Duration = Duration::from_secs(60);
 const MIN_CLOCK_GAP: Duration = Duration::from_secs(1);
 /// A frozen period used less than this share of its length as CPU time.
 const FROZEN_CPU_SHARE: f64 = 0.1;
+/// Jobs that held the lane for at least this share of a wait explain it; one that did is its
+/// blocker, several together are [`MANY_JOBS`], less than that is [`NO_JOB`] (issue #2530).
+const BLOCKED_SHARE: f64 = 0.5;
+/// The blocker of a wait that no single job explains, but the lane's jobs one after another do.
+const MANY_JOBS: &str = "many_jobs";
+/// The blocker of a wait in which the lane's thread ran next to nothing: the OS didn't schedule it.
+const NO_JOB: &str = "no_job";
 /// A job's wait or run that was at least this share inside a stall of the whole process is
 /// reported as blocked by the stall (issue #2225).
 const STALLED_SHARE: f64 = 0.5;
@@ -103,7 +113,8 @@ pub struct PerfJobSpan {
   /// worked.
   pub maybe_cpu_ms: Option<f64>,
   /// Only on a "lane blocked" report: the job that held the thread while this one waited, empty
-  /// for an ordinary job and a job that ran slow itself (issue #1759). `unknown` when none is known.
+  /// for an ordinary job and a job that ran slow itself (issue #1759). `many_jobs` when only the
+  /// lane's jobs together explain the wait, `no_job` when its thread ran next to nothing.
   #[uniffi(default = "")]
   pub blocked_by: String,
   /// How long the blocking job ran, in milliseconds (0 without a blocker).
@@ -118,6 +129,11 @@ pub struct PerfJobSpan {
   /// queue job's span carries it as `decoded_rows`, so kept traces show it without the apps.
   #[uniffi(default = 0)]
   pub decoded_rows: u64,
+  /// What the slow job, or the one that held the lane, spent at least half of its time in (issue
+  /// #2530): a step (`upkeep_tick`), a wait (`store_lock`) or a store call (`store.get behind
+  /// store.put`: it waited for that call of another thread). Empty when no one part did.
+  #[uniffi(default = "")]
+  pub inside: String,
 }
 
 /// Which thread a job waited for.
@@ -168,6 +184,15 @@ pub(crate) struct Running {
   started: Instant,
   maybe_cpu_at_start: Option<Duration>,
   decoded_at_start: u64,
+  lifecycle: Lifecycle,
+}
+
+/// Work of the engine's thread that is no job of its queue, while it runs ([`EngineWorkRun::done`]).
+pub(crate) struct EngineWorkRun {
+  name: &'static str,
+  started_at_ms: f64,
+  started: Instant,
+  maybe_cpu_at_start: Option<Duration>,
   lifecycle: Lifecycle,
 }
 
@@ -295,12 +320,34 @@ struct LaneRun {
   waiters: u32,
   /// The process was frozen while it ran: it blocked nothing (issue #2146).
   is_frozen: bool,
+  /// What it spent most of its time in ([`timing::main_part`]).
+  maybe_part: Option<timing::Part>,
 }
 
 impl LaneRun {
   fn run_ms(&self) -> f64 {
     self.done_at_ms - self.started_at_ms
   }
+
+  /// Its name as the blocker in a report. The sync loop is one name for all the engine does by
+  /// itself, so it says what that was (`sync_loop/upkeep_tick`).
+  fn blocker_name(&self) -> String {
+    match self.maybe_part {
+      Some(part) if self.name == SYNC_LOOP_WORK => format!("{}/{}", self.name, part.name),
+      _ => self.name.to_owned(),
+    }
+  }
+}
+
+/// What held a lane while a job waited.
+#[derive(Clone, Debug)]
+enum Blocker {
+  /// One job, for most of the wait.
+  Job(LaneRun),
+  /// Several one after another; the longest of them.
+  ManyJobs(LaneRun),
+  /// Next to nothing ran; the longest of it, if any.
+  NoJob(Option<LaneRun>),
 }
 
 /// What made a job slow.
@@ -352,6 +399,11 @@ impl Lifecycle {
     }
   }
 
+  /// Whether the app stayed in the background from `self` to `later`.
+  fn stayed_in_background(self, later: Self) -> bool {
+    self.is_in_background && later.is_in_background && later.backgrounds == self.backgrounds
+  }
+
   /// Whether the app was in the background at some time between `self` and `later`.
   fn overlaps_background(self, later: Self) -> bool {
     self.is_in_background || later.backgrounds != self.backgrounds
@@ -384,6 +436,13 @@ fn was_frozen(
   is_suspended && maybe_cpu.is_none_or(|cpu| cpu.as_secs_f64() < period.as_secs_f64() * FROZEN_CPU_SHARE)
 }
 
+/// Whether a job is no slow one although its run took `threshold_ms`: it ran in the background from
+/// start to end, and used less CPU time than that. The OS throttles a background process (issue
+/// #2530: 2,122 ms for 367 ms of work), and nobody waits for it.
+fn was_throttled(threshold_ms: u64, maybe_cpu: Option<Duration>, stayed_in_background: bool) -> bool {
+  stayed_in_background && maybe_cpu.is_some_and(|cpu| duration_ms(cpu) < threshold_ms as f64)
+}
+
 /// How far the wall clock ran ahead of the monotonic one over a period of `period` that started at
 /// `started_at_ms` and ended at `ended_at_ms`.
 fn clock_gap(started_at_ms: f64, ended_at_ms: f64, period: Duration) -> Duration {
@@ -391,12 +450,40 @@ fn clock_gap(started_at_ms: f64, ended_at_ms: f64, period: Duration) -> Duration
     .unwrap_or_default()
 }
 
-/// The job that held `lane` the longest while a job queued at `enqueued_ms` waited for `started_ms`.
-fn blocker_of(runs: &VecDeque<LaneRun>, lane: Lane, enqueued_ms: f64, started_ms: f64) -> Option<&LaneRun> {
-  runs
+/// What held `lane` while a job queued at `enqueued_ms` waited until `started_ms`.
+fn blocker_of(runs: &VecDeque<LaneRun>, lane: Lane, enqueued_ms: f64, started_ms: f64) -> Blocker {
+  let mut held: Vec<&LaneRun> = runs
     .iter()
     .filter(|run| run.lane == lane && run.done_at_ms > enqueued_ms && run.started_at_ms < started_ms)
-    .max_by(|a, b| a.run_ms().total_cmp(&b.run_ms()))
+    .collect();
+  let held_ms = |run: &LaneRun| run.done_at_ms.min(started_ms) - run.started_at_ms.max(enqueued_ms);
+  let Some(longest) = held.iter().copied().max_by(|a, b| {
+    // Of two that held it as long, the one around the other (a poll of the sync loop around a
+    // gateway event) knows no more: the first recorded, which ended first, stays.
+    held_ms(a)
+      .total_cmp(&held_ms(b))
+      .then(std::cmp::Ordering::Greater)
+  }) else {
+    return Blocker::NoJob(None);
+  };
+  let explains = |ms: f64| ms >= (started_ms - enqueued_ms) * BLOCKED_SHARE;
+  if explains(held_ms(longest)) {
+    return Blocker::Job(longest.clone());
+  }
+  // Together, each moment once: a gateway event lies inside a poll of the sync loop.
+  held.sort_by(|a, b| a.started_at_ms.total_cmp(&b.started_at_ms));
+  let mut covered_until = enqueued_ms;
+  let mut together_ms = 0.0;
+  for run in &held {
+    let until = run.done_at_ms.min(started_ms);
+    together_ms += (until - run.started_at_ms.max(covered_until)).max(0.0);
+    covered_until = covered_until.max(until);
+  }
+  if explains(together_ms) {
+    Blocker::ManyJobs(longest.clone())
+  } else {
+    Blocker::NoJob(Some(longest.clone()))
+  }
 }
 
 fn queued_on(kind: PerfJobKind, lane: Lane, type_name: &'static str) -> Queued {
@@ -458,6 +545,11 @@ impl Queued {
           Some(depth.saturating_sub(1))
         });
     }
+    // The engine's jobs wait in between, and its other work runs then: only each stretch of that
+    // is timed by itself ([`EngineWorkRun`]).
+    if self.lane.is_some_and(|lane| lane != Lane::Engine) {
+      timing::begin_stretch();
+    }
     Running {
       started_at_ms: now_ms(),
       started: Instant::now(),
@@ -478,6 +570,10 @@ impl Running {
   pub(crate) fn done(self) {
     let waited = self.started.saturating_duration_since(self.queued.enqueued);
     let ran = self.started.elapsed();
+    let maybe_part = match self.queued.lane {
+      Some(Lane::Engine) | None => None,
+      Some(_) => timing::main_part(),
+    };
     let done_at_ms = self.started_at_ms + duration_ms(ran);
     let maybe_cpu = self
       .maybe_cpu_at_start
@@ -509,6 +605,7 @@ impl Running {
         done_at_ms,
         waiters: lane.depth().load(Ordering::Relaxed),
         is_frozen: frozen.is_run_frozen,
+        maybe_part,
       });
     }
     if !is_kept(waited + ran, self.queued.depth, decoded) {
@@ -527,15 +624,32 @@ impl Running {
       blocker_run_ms: 0.0,
       waiters: 0,
       decoded_rows: decoded,
+      inside: String::new(),
     };
     keep(span.clone());
-    match slow_kind(SLOW_MS.load(Ordering::Relaxed), waited, ran, frozen) {
+    let threshold_ms = SLOW_MS.load(Ordering::Relaxed);
+    // Only for its own report: a job the foreground waited behind held it all the same.
+    let frozen = Frozen {
+      is_run_frozen: frozen.is_run_frozen
+        || was_throttled(
+          threshold_ms,
+          maybe_cpu,
+          self.lifecycle.stayed_in_background(ended),
+        ),
+      ..frozen
+    };
+    match slow_kind(threshold_ms, waited, ran, frozen) {
       Some(SlowKind::Ran) => {
         let waiters = self
           .queued
           .lane
           .map_or(0, |lane| lane.depth().load(Ordering::Relaxed));
-        let span = PerfJobSpan { waiters, ..span };
+        let inside = maybe_part.map(|part| part.to_string()).unwrap_or_default();
+        let span = PerfJobSpan {
+          waiters,
+          inside,
+          ..span
+        };
         match stall_in(self.started_at_ms, done_at_ms) {
           Some(stalled_ms) => report_stalled(span, stalled_ms),
           None => report_slow(self.queued.name, span),
@@ -558,18 +672,70 @@ fn is_kept(took: Duration, depth: u32, decoded: u64) -> bool {
 
 /// Name of the engine lane's gateway event handling, as a lane-blocked report names it.
 const GATEWAY_EVENT_JOB: &str = "gateway.event";
+/// The sync loop's steps between the engine's jobs, in a report.
+pub(crate) const SYNC_LOOP_WORK: &str = "sync_loop";
 
 /// A gateway event applied on the engine thread between `started_at_ms` and `done_at_ms` (Unix
 /// milliseconds): remembered as a job of the engine lane, so a job that waited behind it is
 /// reported as blocked by `gateway.event` instead of `unknown` (issue #1900).
 pub(crate) fn gateway_event_applied(started_at_ms: f64, done_at_ms: f64) {
-  engine_work_done(GATEWAY_EVENT_JOB, started_at_ms, done_at_ms);
+  engine_work_done(GATEWAY_EVENT_JOB, started_at_ms, done_at_ms, false, None);
+  // It ran inside a poll of the sync loop, which is always a little longer and so the blocker: the
+  // poll says it was this.
+  let took = Duration::try_from_secs_f64((done_at_ms - started_at_ms) / 1_000.0).unwrap_or_default();
+  if let Some(started) = Instant::now().checked_sub(took) {
+    timing::note_part(GATEWAY_EVENT_JOB, None, started);
+  }
 }
 
-/// Work on the engine thread that is no job of its queue (the client's opening, a step of the
-/// sync loop) ran between `started_at_ms` and `done_at_ms`: remembered as the lane's, so a job that
-/// waited behind it names it instead of `unknown` (issue #2225).
-pub(crate) fn engine_work_done(name: &'static str, started_at_ms: f64, done_at_ms: f64) {
+impl EngineWorkRun {
+  /// Work on the engine thread that is no job of its queue (the client's opening, one poll of the
+  /// sync loop or of a task beside it) starts now: remembered as the lane's once it is
+  /// [`Self::done`], so a job that waited behind it names it (issues #2225 and #2530).
+  pub(crate) fn start(name: &'static str) -> Self {
+    timing::begin_stretch();
+    Self {
+      name,
+      started_at_ms: now_ms(),
+      started: Instant::now(),
+      maybe_cpu_at_start: logging::thread_cpu_time(),
+      lifecycle: Lifecycle::now(),
+    }
+  }
+
+  pub(crate) fn done(self) {
+    let ran = self.started.elapsed();
+    let maybe_part = timing::main_part();
+    if ran < MIN_BLOCKER {
+      return;
+    }
+    let maybe_cpu = self
+      .maybe_cpu_at_start
+      .zip(logging::thread_cpu_time())
+      .map(|(before, after)| after.saturating_sub(before));
+    let is_frozen = was_frozen(
+      ran,
+      maybe_cpu,
+      self.lifecycle.overlaps_background(Lifecycle::now()),
+      clock_gap(self.started_at_ms, now_ms(), ran),
+    );
+    engine_work_done(
+      self.name,
+      self.started_at_ms,
+      self.started_at_ms + duration_ms(ran),
+      is_frozen,
+      maybe_part,
+    );
+  }
+}
+
+fn engine_work_done(
+  name: &'static str,
+  started_at_ms: f64,
+  done_at_ms: f64,
+  is_frozen: bool,
+  maybe_part: Option<timing::Part>,
+) {
   if done_at_ms - started_at_ms < duration_ms(MIN_BLOCKER) {
     return;
   }
@@ -579,7 +745,8 @@ pub(crate) fn engine_work_done(name: &'static str, started_at_ms: f64, done_at_m
     started_at_ms,
     done_at_ms,
     waiters: Lane::Engine.depth().load(Ordering::Relaxed),
-    is_frozen: false,
+    is_frozen,
+    maybe_part,
   });
 }
 
@@ -594,9 +761,9 @@ fn remember_lane_run(run: LaneRun) {
 /// A job that only waited: one "lane blocked" report for the job that held the thread, not one
 /// for every job behind it (issue #1759).
 fn report_blocked(lane: Option<Lane>, span: PerfJobSpan) {
-  let blocker = lane.and_then(|lane| {
+  let blocker = lane.map_or(Blocker::NoJob(None), |lane| {
     let runs = LANE_RUNS.lock().unwrap_or_else(PoisonError::into_inner);
-    blocker_of(&runs, lane, span.enqueued_at_ms, span.started_at_ms).cloned()
+    blocker_of(&runs, lane, span.enqueued_at_ms, span.started_at_ms)
   });
   if let Some((name, span)) = blocked_report(lane, blocker, span) {
     report_slow(&name, span);
@@ -630,31 +797,41 @@ fn report_stalled(span: PerfJobSpan, stalled_ms: f64) {
   );
 }
 
-/// The report name and span of a job that waited on `maybe_lane` behind `maybe_blocker`; none when
-/// the blocker did not run because the process was frozen, as nothing blocked the lane then (issue
+/// The report name and span of a job that waited on `maybe_lane` behind `blocker`; none when the
+/// blocker did not run because the process was frozen, as nothing blocked the lane then (issue
 /// #2146). On a read lane the blocker is named with the lane (`query/message_window`,
-/// `main/unknown`): the apps' text says "Read lane" for all four.
+/// `main/no_job`): the apps' text says "Read lane" for all four.
 fn blocked_report(
   maybe_lane: Option<Lane>,
-  maybe_blocker: Option<LaneRun>,
+  blocker: Blocker,
   span: PerfJobSpan,
 ) -> Option<(String, PerfJobSpan)> {
-  if maybe_blocker.as_ref().is_some_and(|run| run.is_frozen) {
+  let (name, maybe_run) = match blocker {
+    Blocker::Job(run) => (run.blocker_name(), Some(run)),
+    Blocker::ManyJobs(run) => (MANY_JOBS.to_owned(), Some(run)),
+    Blocker::NoJob(maybe_run) => (NO_JOB.to_owned(), maybe_run),
+  };
+  if maybe_run.as_ref().is_some_and(|run| run.is_frozen) {
     return None;
   }
-  let (name, run_ms, waiters) = maybe_blocker.map_or(("unknown", 0.0, 1), |run| {
-    (run.name, run.run_ms(), run.waiters.max(1))
-  });
+  let is_one_job = maybe_run.as_ref().is_some_and(|run| run.blocker_name() == name);
+  let inside = match &maybe_run {
+    Some(run) if is_one_job => run.maybe_part.map(|part| part.to_string()).unwrap_or_default(),
+    // The longest of what ran: no one job is the cause.
+    Some(run) => run.blocker_name(),
+    None => String::new(),
+  };
   let blocked_by = match maybe_lane.and_then(Lane::maybe_read_name) {
     Some(lane) => format!("{lane}/{name}"),
-    None => name.to_owned(),
+    None => name,
   };
   Some((
     format!("blocked:{blocked_by}"),
     PerfJobSpan {
       blocked_by,
-      blocker_run_ms: run_ms,
-      waiters,
+      blocker_run_ms: maybe_run.as_ref().map_or(0.0, LaneRun::run_ms),
+      waiters: maybe_run.map_or(1, |run| run.waiters.max(1)),
+      inside,
       ..span
     },
   ))
@@ -686,6 +863,7 @@ fn job_span_of(span: &ClosedSpan) -> PerfJobSpan {
     blocker_run_ms: 0.0,
     waiters: 0,
     decoded_rows: 0,
+    inside: String::new(),
   }
 }
 
@@ -715,6 +893,7 @@ pub(crate) fn query_ran(kind: &str, started_at_ms: f64, ran: Duration) {
     blocker_run_ms: 0.0,
     waiters: 0,
     decoded_rows: 0,
+    inside: String::new(),
   };
   keep(span.clone());
   // Only the end of the query is known: frozen when the app is in the background now.
@@ -976,11 +1155,11 @@ mod tests {
       let waiter = span(0.0, 4_000.0);
       let mut blocker = lane_run(Lane::Engine, "frozen_blocker", 0.0, 4_000.0);
       let engine = Some(Lane::Engine);
-      assert!(blocked_report(engine, Some(blocker.clone()), waiter.clone()).is_some());
+      assert!(blocked_report(engine, Blocker::Job(blocker.clone()), waiter.clone()).is_some());
       blocker.is_frozen = true;
-      assert!(blocked_report(engine, Some(blocker), waiter.clone()).is_none());
-      // An unknown blocker is still reported.
-      assert!(blocked_report(engine, None, waiter).is_some());
+      assert!(blocked_report(engine, Blocker::Job(blocker), waiter.clone()).is_none());
+      // A wait in which nothing ran is still reported.
+      assert!(blocked_report(engine, Blocker::NoJob(None), waiter).is_some());
     }
 
     #[test]
@@ -1002,6 +1181,7 @@ mod tests {
       done_at_ms: done,
       waiters: 3,
       is_frozen: false,
+      maybe_part: None,
     }
   }
 
@@ -1015,12 +1195,123 @@ mod tests {
       lane_run(Lane::Query, "messages", 100.0, 9_000.0),
       lane_run(Lane::Main, "link_requests", 4_300.0, 4_400.0),
     ]);
-    let blocker = blocker_of(&runs, Lane::Main, 500.0, 4_300.0).expect("a blocker");
+    let blocker = one_job(blocker_of(&runs, Lane::Main, 500.0, 4_300.0));
     assert_eq!(blocker.name, "conversations");
     assert_eq!(blocker.run_ms(), 4_000.0);
     // Another lane's jobs and those before the wait never block.
-    assert!(blocker_of(&runs, Lane::Act, 500.0, 4_300.0).is_none());
-    assert!(blocker_of(&runs, Lane::Main, 60.0, 90.0).is_none());
+    assert!(matches!(
+      blocker_of(&runs, Lane::Act, 500.0, 4_300.0),
+      Blocker::NoJob(None)
+    ));
+    assert!(matches!(
+      blocker_of(&runs, Lane::Main, 60.0, 90.0),
+      Blocker::NoJob(None)
+    ));
+  }
+
+  #[test]
+  fn a_wait_no_job_explains_says_so_instead_of_blaming_one() {
+    // Issue #2530: "Engine lane blocked: unknown" said neither.
+    let waiter = PerfJobSpan {
+      started_at_ms: 1_115.0,
+      ..span(0.0, 1_116.0)
+    };
+    let blocked = |runs: &[LaneRun]| {
+      let runs = runs.iter().cloned().collect();
+      blocked_report(
+        Some(Lane::Engine),
+        blocker_of(&runs, Lane::Engine, 0.0, 1_115.0),
+        waiter.clone(),
+      )
+      .expect("a report")
+      .1
+    };
+    let nothing = blocked(&[]);
+    assert_eq!(
+      (nothing.blocked_by.as_str(), nothing.inside.as_str()),
+      ("no_job", "")
+    );
+    let short = blocked(&[lane_run(Lane::Engine, "send", 0.0, 30.0)]);
+    assert_eq!(
+      (short.blocked_by.as_str(), short.inside.as_str()),
+      ("no_job", "send")
+    );
+    let many: Vec<LaneRun> = (0..10)
+      .map(|n| {
+        lane_run(
+          Lane::Engine,
+          "send",
+          f64::from(n) * 100.0,
+          f64::from(n) * 100.0 + 90.0,
+        )
+      })
+      .collect();
+    let many = blocked(&many);
+    assert_eq!(
+      (many.blocked_by.as_str(), many.inside.as_str()),
+      ("many_jobs", "send")
+    );
+    assert_eq!(many.blocker_run_ms, 90.0);
+    // A gateway event inside a poll counts once.
+    let nested = blocked(&[
+      lane_run(Lane::Engine, "gateway.event", 0.0, 300.0),
+      lane_run(Lane::Engine, "sync_loop", 0.0, 310.0),
+    ]);
+    assert_eq!(nested.blocked_by, "no_job");
+  }
+
+  #[test]
+  fn the_sync_loop_says_what_it_was_doing() {
+    timing::begin_stretch();
+    timing::note_part(
+      "store.put",
+      Some("store.get"),
+      Instant::now() - Duration::from_secs(60),
+    );
+    // Begun before the stretch, so all of the stretch is its.
+    let run = LaneRun {
+      maybe_part: timing::main_part(),
+      ..lane_run(Lane::Engine, SYNC_LOOP_WORK, 0.0, 3_233.0)
+    };
+    // The clock may not have moved in between; nothing to say then.
+    if run.maybe_part.is_none() {
+      return;
+    }
+    let report = blocked_report(Some(Lane::Engine), Blocker::Job(run), span(0.0, 3_233.0))
+      .expect("a report")
+      .1;
+    assert_eq!(report.blocked_by, "sync_loop/store.put");
+    assert_eq!(report.inside, "store.put behind store.get");
+  }
+
+  #[test]
+  fn a_job_the_background_throttled_is_not_slow() {
+    let ms = Duration::from_millis;
+    // Android 1.0.56, #2530: 2,122 ms for 367 ms of work, in the background.
+    assert!(was_throttled(1_000, Some(ms(367)), true));
+    // The same in the foreground, or a second of work: reported.
+    assert!(!was_throttled(1_000, Some(ms(367)), false));
+    assert!(!was_throttled(1_000, Some(ms(1_200)), true));
+    // Where no CPU time is told the suspension decides ([`was_frozen`]).
+    assert!(!was_throttled(1_000, None, true));
+    let background = Lifecycle {
+      backgrounds: 3,
+      is_in_background: true,
+    };
+    let foreground = Lifecycle {
+      backgrounds: 3,
+      is_in_background: false,
+    };
+    assert!(background.stayed_in_background(background));
+    assert!(!background.stayed_in_background(foreground), "the user came back");
+    assert!(!foreground.stayed_in_background(background));
+  }
+
+  fn one_job(blocker: Blocker) -> LaneRun {
+    match blocker {
+      Blocker::Job(run) => run,
+      other => panic!("one job explains the wait: {other:?}"),
+    }
   }
 
   #[test]
@@ -1097,8 +1388,9 @@ mod tests {
   fn a_read_lane_blocker_is_named_with_its_lane() {
     // docs/unread-model.md §4.8: "Read lane blocked" covered main, query, act and cache alike.
     let waiter = span(0.0, 4_000.0);
-    let named = |lane: Lane, maybe_blocker: Option<LaneRun>| {
-      blocked_report(Some(lane), maybe_blocker, waiter.clone()).expect("a report")
+    let named = |lane: Lane, maybe_run: Option<LaneRun>| {
+      let blocker = maybe_run.map_or(Blocker::NoJob(None), Blocker::Job);
+      blocked_report(Some(lane), blocker, waiter.clone()).expect("a report")
     };
     let (name, report) = named(
       Lane::Query,
@@ -1106,14 +1398,14 @@ mod tests {
     );
     assert_eq!(name, "blocked:query/message_window");
     assert_eq!(report.blocked_by, "query/message_window");
-    assert_eq!(named(Lane::Main, None).1.blocked_by, "main/unknown");
+    assert_eq!(named(Lane::Main, None).1.blocked_by, "main/no_job");
     assert_eq!(
       named(Lane::Act, Some(lane_run(Lane::Act, "mark_read", 0.0, 4_000.0)))
         .1
         .blocked_by,
       "act/mark_read"
     );
-    assert_eq!(named(Lane::Cache, None).1.blocked_by, "cache/unknown");
+    assert_eq!(named(Lane::Cache, None).1.blocked_by, "cache/no_job");
     // The apps name the engine lane themselves.
     assert_eq!(
       named(Lane::Engine, Some(lane_run(Lane::Engine, "send", 0.0, 4_000.0)))
@@ -1129,12 +1421,15 @@ mod tests {
     // and what waited behind them was blocked by `unknown`. Far in the future, apart from the
     // other tests' windows.
     let base = 8.0e15;
-    engine_work_done("open_client", base, base + 1_900.0);
+    engine_work_done("open_client", base, base + 1_900.0, false, None);
     let runs = LANE_RUNS.lock().unwrap_or_else(PoisonError::into_inner);
-    let blocker = blocker_of(&runs, Lane::Engine, base + 10.0, base + 1_900.0).expect("a blocker");
+    let blocker = one_job(blocker_of(&runs, Lane::Engine, base + 10.0, base + 1_900.0));
     assert_eq!(blocker.name, "open_client");
     assert!(
-      blocker_of(&runs, Lane::Main, base + 10.0, base + 1_900.0).is_none(),
+      matches!(
+        blocker_of(&runs, Lane::Main, base + 10.0, base + 1_900.0),
+        Blocker::NoJob(None)
+      ),
       "the engine's only"
     );
   }
@@ -1146,14 +1441,17 @@ mod tests {
     gateway_event_applied(base, base + 80.0);
     gateway_event_applied(base + 80.0, base + 160.0);
     let runs = LANE_RUNS.lock().unwrap_or_else(PoisonError::into_inner);
-    let blocker = blocker_of(&runs, Lane::Engine, base + 10.0, base + 170.0).expect("a blocker");
+    let blocker = one_job(blocker_of(&runs, Lane::Engine, base + 10.0, base + 150.0));
     assert_eq!(blocker.name, "gateway.event");
     assert_eq!(blocker.lane, Lane::Engine);
     // Events too short to matter leave no record.
     drop(runs);
     gateway_event_applied(base + 500.0, base + 500.5);
     let runs = LANE_RUNS.lock().unwrap_or_else(PoisonError::into_inner);
-    assert!(blocker_of(&runs, Lane::Engine, base + 400.0, base + 600.0).is_none());
+    assert!(matches!(
+      blocker_of(&runs, Lane::Engine, base + 400.0, base + 600.0),
+      Blocker::NoJob(None)
+    ));
   }
 
   #[test]
@@ -1212,6 +1510,7 @@ mod tests {
       blocker_run_ms: 0.0,
       waiters: 0,
       decoded_rows: 0,
+      inside: String::new(),
     };
     let reports = Arc::new(Mutex::new(Vec::new()));
     struct Collect(Arc<Mutex<Vec<PerfJobSpan>>>);
@@ -1254,6 +1553,7 @@ mod tests {
       blocker_run_ms: 0.0,
       waiters: 0,
       decoded_rows: 0,
+      inside: String::new(),
     }
   }
 }

@@ -69,7 +69,7 @@ use teamcraft_proto::{ConversationId, SpaceId, ThreadId, UserId};
 use tokio::sync::{mpsc as tokio_mpsc, oneshot};
 
 use crate::EventListener;
-use crate::engine::{Job, Store, direct_peer, parse_id};
+use crate::engine::{Job, Store, direct_peer, parse_id, posted_job};
 use crate::error::TeamCraftError;
 use crate::logging::{self, JobClock};
 use crate::motion::MotionLimitsItem;
@@ -997,7 +997,9 @@ impl Reads {
     let commands = self.backend()?.drain_commands();
     self.listener.on_change();
     let engine = self.engine.upgrade().ok_or(TeamCraftError::EngineStopped)?;
-    let job: Job = Box::new(move |engine| Box::pin(engine.run_dispatched(commands)));
+    let job = posted_job("run_dispatched", move |engine| {
+      Box::pin(engine.run_dispatched(commands))
+    });
     engine.send(job).map_err(|_| TeamCraftError::EngineStopped)
   }
 
@@ -1014,7 +1016,9 @@ impl Reads {
       return;
     }
     let maybe_sent = self.engine.upgrade().map(|engine| {
-      let job: Job = Box::new(move |engine| Box::pin(engine.run_dispatched(commands)));
+      let job = posted_job("run_dispatched", move |engine| {
+        Box::pin(engine.run_dispatched(commands))
+      });
       engine.send(job)
     });
     if !matches!(maybe_sent, Some(Ok(()))) {

@@ -115,6 +115,8 @@ mod core_worker_messages;
 #[cfg(target_arch = "wasm32")]
 pub mod crash_reports;
 pub mod custom_emoji;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod main_thread_cause;
 #[cfg(target_arch = "wasm32")]
 mod main_thread_watch;
 pub mod notification_pictures;

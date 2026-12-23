@@ -25,7 +25,7 @@ sealed-sqlite = ["dep:rusqlite", "rusqlite/bundled", "rusqlite/hooks"]
 # S6): SQLite3 Multiple Ciphers compiled to wasm, on the OPFS `sahpool` VFS, in the member core's
 # dedicated worker. Only has an effect on wasm32 (natively `sqlcipher` is that store). Not in the
 # shipped web bundle yet: the web app doesn't open it until the switch (S6's later PRs).
-web-sqlite = ["dep:teamcraft-web-sqlite", "dep:web-time"]
+web-sqlite = ["dep:teamcraft-web-sqlite"]
 # Adapter implementing the UI's backend traits (crates/teamcraft-client-api).
 ui = ["dep:teamcraft-client-api", "dep:crc32fast", "dep:jiff"]
 # The Web Push service worker's entry points (`handlePush`, `handleNotificationClick`), exported
@@ -78,6 +78,9 @@ jiff = { workspace = true, optional = true }
 # The shared retry policy (src/retry.rs); natively also Happy Eyeballs for the WebSocket connects
 # (src/api/connect.rs).
 teamcraft-net.workspace = true
+# `Instant` in the browser (std's panics on wasm32) for the timed steps (src/timing.rs) and the SQL
+# store; already in the tree through the UI stack.
+web-time = "1.1.0"
 # Checksums of the data export's ZIP entries (src/export/zip.rs); already in the tree.
 crc32fast = { version = "1.5.3", optional = true }
 
@@ -147,9 +150,6 @@ crc32fast = "1.5.0"
 # Feature `web-sqlite`: rusqlite on SQLite3 Multiple Ciphers compiled to wasm, and the OPFS and
 # IndexedDB VFSs (re-exported by a crate of ours, whose Cargo.toml says why).
 teamcraft-web-sqlite = { path = "../teamcraft-web-sqlite", optional = true }
-# Feature `web-sqlite`: `Instant` in the browser (std's panics on wasm32) for the SQL store's
-# timings; already in the tree through the UI stack.
-web-time = { version = "1.1.0", optional = true }
 web-sys = { version = "0.3.83", features = [
   "AesGcmParams",
   "AesKeyGenParams",

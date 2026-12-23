@@ -28,6 +28,7 @@ use crate::api::ServerApi;
 use crate::client::{Client, ReaskTrigger};
 use crate::retry::{FailureBackoff, RetryPolicy};
 use crate::store::LocalStore;
+use crate::timing;
 
 /// How often a device looks for scheduled messages to seal again: one local read, and a key change
 /// usually comes with a gateway event long before their time.
@@ -295,57 +296,70 @@ impl Upkeep {
     &mut self,
     client: &mut Client<A, S>,
   ) -> bool {
-    let _step = crate::timing::step("upkeep_tick");
+    let _step = timing::step("upkeep_tick");
+    // One name per part, each ending the one before: a tick that held the thread says in which (#2530).
     let now = client.now_ms();
     let interval_ms = i64::try_from(self.interval.as_millis()).unwrap_or(i64::MAX);
     let mut is_changed = false;
+    let mut _phase = timing::step("upkeep_account");
     if self.is_account_sync_due(client, now, interval_ms) {
       is_changed |= self.sync_account::<A, S, R>(client, now).await;
     }
     let is_local_check_due = now.saturating_sub(self.last_local_check_ms) >= interval_ms;
     if is_local_check_due {
       self.last_local_check_ms = now;
+      _phase = timing::step("upkeep_workspace");
       self.check_workspace::<A, S, R>(client).await;
+      _phase = timing::step("upkeep_marked");
       // Conversations a sync had to skip (a 403 right after a removal, a group in a bad state);
       // a local read that asks the server only for conversations that are marked.
       match client.resync_marked_conversations().await {
         Ok(caught_up) => is_changed |= caught_up > 0,
         Err(error) => tracing::debug!(%error, "skipped conversations not synced yet"),
       }
+      _phase = timing::step("upkeep_self_adds");
       // Self-adds no member answered (issue #907); a local read while none is due.
       match client.retry_due_self_adds().await {
         Ok(posted) => is_changed |= posted > 0,
         Err(error) => tracing::debug!(%error, "self-adds not posted again yet"),
       }
+      _phase = timing::step("upkeep_missing_keys");
       // Messages whose keys didn't come in time read "not available" (issue #888); a local read
       // of one record per conversation that waits.
       match client.settle_missing_keys() {
         Ok(changed) => is_changed |= changed,
         Err(error) => tracing::debug!(%error, "messages waiting for keys not checked"),
       }
+      _phase = timing::step("upkeep_abandoned_devices");
       // Devices registered by setups given up before this one finished (issue #415); a local read
       // while there are none.
       if let Err(error) = client.revoke_abandoned_devices().await {
         tracing::debug!(%error, "abandoned device registrations not revoked yet");
       }
     }
+    _phase = timing::step("upkeep_key_requests");
     // On the heap: the requests are rare, and their future would add to every tick's frame.
     is_changed |= Box::pin(self.ask_again_for_keys(client, is_local_check_due)).await;
+    _phase = timing::step("upkeep_member_rounds");
     is_changed |= R::run(client, MemberRound::RolesAndLeavers).await;
+    _phase = timing::step("upkeep_key_packages");
     // Key packages expire; a device that runs for weeks renews them in time (e2ee.md §4.3).
     if let Err(error) = client.renew_key_packages_if_due().await {
       tracing::debug!(%error, "key packages not renewed yet");
     }
+    _phase = timing::step("upkeep_pending_changes");
     // Staggered commits (a colleague's new device) come due without a gateway event.
     if let Err(error) = client.apply_pending_changes().await {
       tracing::debug!(%error, "pending membership changes not applied yet");
     }
+    _phase = timing::step("upkeep_imported_history");
     // Imported history before what this device held: one page per tick until it is all here, so
     // the loop stays responsive; nothing is read once it is.
     match client.page_imported_history().await {
       Ok(loaded) => is_changed |= loaded > 0,
       Err(error) => tracing::debug!(%error, "imported history not read further yet"),
     }
+    _phase = timing::step("upkeep_search_index");
     // The local search index (issue #154): one bounded batch of what was written since, at most
     // every `SearchIndexSettings::pace` unless a backlog waits (issue #2608). Searches find what
     // waits anyway, so nothing shown changes.
@@ -356,18 +370,23 @@ impl Upkeep {
     {
       self.step_search_index(client, now);
     }
+    _phase = timing::step("upkeep_row_flags");
     // The unread counts' row flags (docs/unread-model.md §4.7): one slice of at most 40 ms; the
     // host runs more while a backlog waits.
     #[cfg(all(feature = "ui", not(target_arch = "wasm32")))]
     self.classify_rows(client);
+    _phase = timing::step("upkeep_call_lines");
     // On the heap: the read is rare, and its future would add to every tick's frame.
     is_changed |= Box::pin(self.tend_call_lines(client, now)).await;
     #[cfg(feature = "ui")]
     {
+      _phase = timing::step("upkeep_scheduled");
       // On the heap: sealing catches groups up, too big a future for the frame of every tick's caller.
       is_changed |= Box::pin(self.tend_scheduled(client, now)).await;
+      _phase = timing::step("upkeep_calendars");
       is_changed |= Box::pin(R::tend_calendars(self, client, now)).await;
     }
+    _phase = timing::step("upkeep_flush");
     let is_flushed = match self.uploads {
       UploadMode::Inline => flush(client).await,
       UploadMode::Host => flush_sends(client).await,

@@ -3389,6 +3389,19 @@ from GlitchTip did not appear on this fresh store; the new lifecycle lines are t
 in the field. On a desktop (`dev_stack::send_stays_instant_while_a_busy_channel_syncs`, 20–60
 messages a second) `act` stayed below 31 ms before and after.
 
+What version 1.0.56 still reported (December 2026):
+
+| Report                                | Cause                                                             | Now                                                    |
+|---------------------------------------|-------------------------------------------------------------------|--------------------------------------------------------|
+| `snapshot`, 2,122 ms (367 ms CPU)     | A full sync wrote all 92 conversations; one job read every entry  | Read in slices; other reads run in between             |
+| `act`, 3,967 ms (2 ms CPU)            | Waited, for nothing a span or a log line covered                  | The store call it waits in and behind is named         |
+| `sync_loop` for 3,233 ms (iOS)        | One poll without a named step; an action waited at the same time  | Named by its part (`sync_loop/…`)                      |
+| `start` behind `unknown` for 1,115 ms | Engine work that wasn't timed, or a thread the OS didn't schedule | All engine work is timed; else `many_jobs` or `no_job` |
+
+A change of more than 8 conversations is read ahead of the snapshot's answer in slices of the read
+lane's limit (`UpdateRead`, `ui_snapshot.rs`), as the first read of all entries is; each entry is
+read ahead once, so writes that keep coming don't hold the answer back.
+
 ### The open conversation under a busy channel elsewhere (issues #2533, #2534)
 
 After #2530 a busy channel still cost the phones work it didn't need to:

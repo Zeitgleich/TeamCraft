@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use teamcraft_proto::{ClientMessageId, ConversationId, MessageId, ThreadId, UserId};
 
+use super::lane_call::Call;
 use super::{
   Attached, AttachedRange, ClassifySlice, FeedSide, FeedVersion, LocalStore, MessageEdge, MessageFilter,
   MessageOrder, MessageSlot, ReadThrough, RowClassifier, RulesRevision, StoreError, StoredMessage, Table,
@@ -81,12 +82,17 @@ impl<S: LaneConnection> LaneStore<S> {
     }
   }
 
-  /// The connection reads go to now.
-  fn reading(&self) -> &S {
+  /// The connection reads go to now, for the call `name`.
+  fn reading(&self, name: &'static str) -> Call<'_, S> {
     match &self.maybe_reader {
-      Some(reader) if self.writing.load(Ordering::Acquire) == 0 => reader,
-      _ => &self.writer,
+      Some(reader) if self.writing.load(Ordering::Acquire) == 0 => Call::on(reader, name),
+      _ => self.writing_connection(name),
     }
+  }
+
+  /// The writing connection, for the call `name`.
+  fn writing_connection(&self, name: &'static str) -> Call<'_, S> {
+    Call::on_shared(&self.writer, name)
   }
 
   /// After a write outside a group: the reader sees it from here on.
@@ -98,9 +104,13 @@ impl<S: LaneConnection> LaneStore<S> {
     }
   }
 
-  fn write<T>(&self, write: impl FnOnce(&S) -> Result<T, StoreError>) -> Result<T, StoreError> {
+  fn write<T>(
+    &self,
+    name: &'static str,
+    write: impl FnOnce(&S) -> Result<T, StoreError>,
+  ) -> Result<T, StoreError> {
     self.check_may_write();
-    let result = write(&self.writer);
+    let result = write(&self.writing_connection(name));
     self.wrote();
     result
   }
@@ -123,27 +133,27 @@ impl<S: LaneConnection> LaneStore<S> {
 
 impl<S: LaneConnection> LocalStore for LaneStore<S> {
   fn get(&self, table: Table, key: &str) -> Result<Option<Vec<u8>>, StoreError> {
-    self.reading().get(table, key)
+    self.reading("store.get").get(table, key)
   }
 
   fn put(&self, table: Table, key: &str, value: &[u8]) -> Result<(), StoreError> {
-    self.write(|writer| writer.put(table, key, value))
+    self.write("store.put", |writer| writer.put(table, key, value))
   }
 
   fn delete(&self, table: Table, key: &str) -> Result<(), StoreError> {
-    self.write(|writer| writer.delete(table, key))
+    self.write("store.delete", |writer| writer.delete(table, key))
   }
 
   fn list(&self, table: Table) -> Result<Vec<(String, Vec<u8>)>, StoreError> {
-    self.reading().list(table)
+    self.reading("store.list").list(table)
   }
 
   fn list_prefix(&self, table: Table, prefix: &str) -> Result<Vec<(String, Vec<u8>)>, StoreError> {
-    self.reading().list_prefix(table, prefix)
+    self.reading("store.list_prefix").list_prefix(table, prefix)
   }
 
   fn upsert_message(&self, message: &StoredMessage) -> Result<(), StoreError> {
-    self.write(|writer| writer.upsert_message(message))
+    self.write("store.upsert_message", |writer| writer.upsert_message(message))
   }
 
   fn message(
@@ -151,7 +161,9 @@ impl<S: LaneConnection> LocalStore for LaneStore<S> {
     conversation: ConversationId,
     client_message_id: ClientMessageId,
   ) -> Result<Option<StoredMessage>, StoreError> {
-    self.reading().message(conversation, client_message_id)
+    self
+      .reading("store.message")
+      .message(conversation, client_message_id)
   }
 
   fn messages(
@@ -159,7 +171,7 @@ impl<S: LaneConnection> LocalStore for LaneStore<S> {
     conversation: ConversationId,
     filter: MessageFilter,
   ) -> Result<Vec<StoredMessage>, StoreError> {
-    self.reading().messages(conversation, filter)
+    self.reading("store.messages").messages(conversation, filter)
   }
 
   fn message_by_server_id(
@@ -167,7 +179,9 @@ impl<S: LaneConnection> LocalStore for LaneStore<S> {
     conversation: ConversationId,
     server_id: MessageId,
   ) -> Result<Option<StoredMessage>, StoreError> {
-    self.reading().message_by_server_id(conversation, server_id)
+    self
+      .reading("store.message_by_server_id")
+      .message_by_server_id(conversation, server_id)
   }
 
   fn shown_message_by_server_id(
@@ -175,7 +189,9 @@ impl<S: LaneConnection> LocalStore for LaneStore<S> {
     conversation: ConversationId,
     server_id: MessageId,
   ) -> Result<Option<ShownMessage>, StoreError> {
-    self.reading().shown_message_by_server_id(conversation, server_id)
+    self
+      .reading("store.shown_message_by_server_id")
+      .shown_message_by_server_id(conversation, server_id)
   }
 
   fn visit_messages(
@@ -184,7 +200,9 @@ impl<S: LaneConnection> LocalStore for LaneStore<S> {
     filter: MessageFilter,
     visit: &mut dyn FnMut(&StoredMessage),
   ) -> Result<(), StoreError> {
-    self.reading().visit_messages(conversation, filter, visit)
+    self
+      .reading("store.visit_messages")
+      .visit_messages(conversation, filter, visit)
   }
 
   fn with_all_messages(
@@ -192,7 +210,9 @@ impl<S: LaneConnection> LocalStore for LaneStore<S> {
     conversation: ConversationId,
     read: &mut dyn FnMut(&[StoredMessage]),
   ) -> Result<(), StoreError> {
-    self.reading().with_all_messages(conversation, read)
+    self
+      .reading("store.with_all_messages")
+      .with_all_messages(conversation, read)
   }
 
   fn messages_at(
@@ -200,19 +220,21 @@ impl<S: LaneConnection> LocalStore for LaneStore<S> {
     conversation: ConversationId,
     slot: MessageSlot,
   ) -> Result<Vec<StoredMessage>, StoreError> {
-    self.reading().messages_at(conversation, slot)
+    self.reading("store.messages_at").messages_at(conversation, slot)
   }
 
   fn message_revision(&self, conversation: ConversationId) -> Option<u64> {
-    self.reading().message_revision(conversation)
+    self
+      .reading("store.message_revision")
+      .message_revision(conversation)
   }
 
   fn feed_version(&self, conversation: ConversationId) -> Result<Option<FeedVersion>, StoreError> {
-    self.reading().feed_version(conversation)
+    self.reading("store.feed_version").feed_version(conversation)
   }
 
   fn written_cursor(&self) -> Option<u64> {
-    self.reading().written_cursor()
+    self.reading("store.written_cursor").written_cursor()
   }
 
   fn is_awaited(&self) -> bool {
@@ -238,7 +260,7 @@ impl<S: LaneConnection> LocalStore for LaneStore<S> {
   fn begin_reads(&self) -> Result<(), StoreError> {
     match &self.maybe_reader {
       Some(reader) => reader.begin_reads(),
-      None => self.writer.begin_reads(),
+      None => self.writing_connection("store.begin_reads").begin_reads(),
     }
   }
 
@@ -250,7 +272,9 @@ impl<S: LaneConnection> LocalStore for LaneStore<S> {
   }
 
   fn written_since(&self, conversation: ConversationId, cursor: u64) -> Option<Vec<Written>> {
-    self.reading().written_since(conversation, cursor)
+    self
+      .reading("store.written_since")
+      .written_since(conversation, cursor)
   }
 
   fn edge_server_id(
@@ -258,11 +282,13 @@ impl<S: LaneConnection> LocalStore for LaneStore<S> {
     conversation: ConversationId,
     edge: MessageEdge,
   ) -> Result<Option<MessageId>, StoreError> {
-    self.reading().edge_server_id(conversation, edge)
+    self
+      .reading("store.edge_server_id")
+      .edge_server_id(conversation, edge)
   }
 
   fn read_through(&self, conversation: ConversationId) -> Result<ReadThrough, StoreError> {
-    self.reading().read_through(conversation)
+    self.reading("store.read_through").read_through(conversation)
   }
 
   fn attached_messages(
@@ -272,15 +298,17 @@ impl<S: LaneConnection> LocalStore for LaneStore<S> {
     range: AttachedRange,
     limit: usize,
   ) -> Result<Vec<StoredMessage>, StoreError> {
-    self.reading().attached_messages(conversation, kind, range, limit)
+    self
+      .reading("store.attached_messages")
+      .attached_messages(conversation, kind, range, limit)
   }
 
   fn attachments_cursor(&self) -> Option<u64> {
-    self.reading().attachments_cursor()
+    self.reading("store.attachments_cursor").attachments_cursor()
   }
 
   fn indexes_feed(&self) -> bool {
-    self.reading().indexes_feed()
+    self.reading("store.indexes_feed").indexes_feed()
   }
 
   fn keeps_row_flags(&self) -> bool {
@@ -296,11 +324,13 @@ impl<S: LaneConnection> LocalStore for LaneStore<S> {
     if self.is_read_only {
       return Ok(());
     }
-    self.write(|writer| writer.set_row_classifier(classifier))
+    self.write("store.set_row_classifier", |writer| {
+      writer.set_row_classifier(classifier)
+    })
   }
 
   fn next_unclassified(&self) -> Result<Option<ConversationId>, StoreError> {
-    self.reading().next_unclassified()
+    self.reading("store.next_unclassified").next_unclassified()
   }
 
   fn classify_rows(
@@ -310,7 +340,9 @@ impl<S: LaneConnection> LocalStore for LaneStore<S> {
     maybe_resume: Option<MessageOrder>,
     max_rows: usize,
   ) -> Result<ClassifySlice, StoreError> {
-    self.write(|writer| writer.classify_rows(conversation, start, maybe_resume, max_rows))
+    self.write("store.classify_rows", |writer| {
+      writer.classify_rows(conversation, start, maybe_resume, max_rows)
+    })
   }
 
   fn unread_tally(
@@ -319,7 +351,9 @@ impl<S: LaneConnection> LocalStore for LaneStore<S> {
     start: UnreadStart,
     classifier: &dyn RowClassifier,
   ) -> Result<UnreadTally, StoreError> {
-    self.reading().unread_tally(conversation, start, classifier)
+    self
+      .reading("store.unread_tally")
+      .unread_tally(conversation, start, classifier)
   }
 
   fn first_unread(
@@ -328,12 +362,16 @@ impl<S: LaneConnection> LocalStore for LaneStore<S> {
     start: UnreadStart,
     classifier: &dyn RowClassifier,
   ) -> Result<Option<MessageOrder>, StoreError> {
-    self.reading().first_unread(conversation, start, classifier)
+    self
+      .reading("store.first_unread")
+      .first_unread(conversation, start, classifier)
   }
 
   /// The writer's: it is the one that would write.
   fn row_rules_differ(&self, revision: RulesRevision) -> Result<bool, StoreError> {
-    self.writer.row_rules_differ(revision)
+    self
+      .writing_connection("store.row_rules_differ")
+      .row_rules_differ(revision)
   }
 
   fn keeps_summary(&self) -> bool {
@@ -341,27 +379,35 @@ impl<S: LaneConnection> LocalStore for LaneStore<S> {
   }
 
   fn unread_summary(&self, conversation: ConversationId) -> Result<Option<UnreadSummary>, StoreError> {
-    self.reading().unread_summary(conversation)
+    self.reading("store.unread_summary").unread_summary(conversation)
   }
 
   fn next_unsummarized(&self) -> Result<Option<ConversationId>, StoreError> {
-    self.reading().next_unsummarized()
+    self.reading("store.next_unsummarized").next_unsummarized()
   }
 
   fn rebuild_summary(&self, conversation: ConversationId) -> Result<(), StoreError> {
-    self.write(|writer| writer.rebuild_summary(conversation))
+    self.write("store.rebuild_summary", |writer| {
+      writer.rebuild_summary(conversation)
+    })
   }
 
   fn set_import_account(&self, maybe_importer: Option<UserId>) -> Result<bool, StoreError> {
-    self.write(|writer| writer.set_import_account(maybe_importer))
+    self.write("store.set_import_account", |writer| {
+      writer.set_import_account(maybe_importer)
+    })
   }
 
   fn next_import_undecided(&self) -> Result<Option<ConversationId>, StoreError> {
-    self.reading().next_import_undecided()
+    self
+      .reading("store.next_import_undecided")
+      .next_import_undecided()
   }
 
   fn decide_import_rows(&self, conversation: ConversationId) -> Result<(), StoreError> {
-    self.write(|writer| writer.decide_import_rows(conversation))
+    self.write("store.decide_import_rows", |writer| {
+      writer.decide_import_rows(conversation)
+    })
   }
 
   fn feed_hides_imports(
@@ -369,15 +415,19 @@ impl<S: LaneConnection> LocalStore for LaneStore<S> {
     conversation: ConversationId,
     maybe_importer: Option<UserId>,
   ) -> Result<bool, StoreError> {
-    self.reading().feed_hides_imports(conversation, maybe_importer)
+    self
+      .reading("store.feed_hides_imports")
+      .feed_hides_imports(conversation, maybe_importer)
   }
 
   fn import_hidden_rows(&self, conversation: ConversationId) -> Result<Vec<ClientMessageId>, StoreError> {
-    self.reading().import_hidden_rows(conversation)
+    self
+      .reading("store.import_hidden_rows")
+      .import_hidden_rows(conversation)
   }
 
   fn feed_len(&self, conversation: ConversationId) -> Result<usize, StoreError> {
-    self.reading().feed_len(conversation)
+    self.reading("store.feed_len").feed_len(conversation)
   }
 
   fn feed_rows(
@@ -386,7 +436,9 @@ impl<S: LaneConnection> LocalStore for LaneStore<S> {
     start: usize,
     len: usize,
   ) -> Result<Vec<StoredMessage>, StoreError> {
-    self.reading().feed_rows(conversation, start, len)
+    self
+      .reading("store.feed_rows")
+      .feed_rows(conversation, start, len)
   }
 
   fn feed_ranks(
@@ -394,7 +446,7 @@ impl<S: LaneConnection> LocalStore for LaneStore<S> {
     conversation: ConversationId,
     orders: &[MessageOrder],
   ) -> Result<Vec<usize>, StoreError> {
-    self.reading().feed_ranks(conversation, orders)
+    self.reading("store.feed_ranks").feed_ranks(conversation, orders)
   }
 
   fn messages_from(
@@ -403,7 +455,9 @@ impl<S: LaneConnection> LocalStore for LaneStore<S> {
     from: MessageOrder,
     len: usize,
   ) -> Result<Vec<StoredMessage>, StoreError> {
-    self.reading().messages_from(conversation, from, len)
+    self
+      .reading("store.messages_from")
+      .messages_from(conversation, from, len)
   }
 
   fn feed_rows_beside(
@@ -413,11 +467,13 @@ impl<S: LaneConnection> LocalStore for LaneStore<S> {
     side: FeedSide,
     len: usize,
   ) -> Result<Vec<StoredMessage>, StoreError> {
-    self.reading().feed_rows_beside(conversation, anchor, side, len)
+    self
+      .reading("store.feed_rows_beside")
+      .feed_rows_beside(conversation, anchor, side, len)
   }
 
   fn event_messages(&self, conversation: ConversationId) -> Result<Vec<StoredMessage>, StoreError> {
-    self.reading().event_messages(conversation)
+    self.reading("store.event_messages").event_messages(conversation)
   }
 
   fn newest_event(
@@ -425,11 +481,15 @@ impl<S: LaneConnection> LocalStore for LaneStore<S> {
     conversation: ConversationId,
     is_wanted: &dyn Fn(&StoredMessage) -> bool,
   ) -> Result<Option<StoredMessage>, StoreError> {
-    self.reading().newest_event(conversation, is_wanted)
+    self
+      .reading("store.newest_event")
+      .newest_event(conversation, is_wanted)
   }
 
   fn pinned_messages(&self, conversation: ConversationId) -> Result<Vec<StoredMessage>, StoreError> {
-    self.reading().pinned_messages(conversation)
+    self
+      .reading("store.pinned_messages")
+      .pinned_messages(conversation)
   }
 
   fn controls_from(
@@ -437,7 +497,9 @@ impl<S: LaneConnection> LocalStore for LaneStore<S> {
     conversation: ConversationId,
     from: MessageId,
   ) -> Result<Vec<StoredMessage>, StoreError> {
-    self.reading().controls_from(conversation, from)
+    self
+      .reading("store.controls_from")
+      .controls_from(conversation, from)
   }
 
   fn user_messages(
@@ -447,7 +509,9 @@ impl<S: LaneConnection> LocalStore for LaneStore<S> {
     link: UserLink,
     limit: usize,
   ) -> Result<Vec<StoredMessage>, StoreError> {
-    self.reading().user_messages(conversation, user, link, limit)
+    self
+      .reading("store.user_messages")
+      .user_messages(conversation, user, link, limit)
   }
 
   fn word_candidates(
@@ -455,7 +519,9 @@ impl<S: LaneConnection> LocalStore for LaneStore<S> {
     conversation: ConversationId,
     probe: &WordProbe,
   ) -> Result<Option<Vec<StoredMessage>>, StoreError> {
-    self.reading().word_candidates(conversation, probe)
+    self
+      .reading("store.word_candidates")
+      .word_candidates(conversation, probe)
   }
 
   fn reactions_to(
@@ -463,7 +529,9 @@ impl<S: LaneConnection> LocalStore for LaneStore<S> {
     conversation: ConversationId,
     targets: &[ClientMessageId],
   ) -> Result<Vec<StoredMessage>, StoreError> {
-    self.reading().reactions_to(conversation, targets)
+    self
+      .reading("store.reactions_to")
+      .reactions_to(conversation, targets)
   }
 
   fn reply_counts(
@@ -471,11 +539,15 @@ impl<S: LaneConnection> LocalStore for LaneStore<S> {
     conversation: ConversationId,
     threads: &[ThreadId],
   ) -> Result<Vec<usize>, StoreError> {
-    self.reading().reply_counts(conversation, threads)
+    self
+      .reading("store.reply_counts")
+      .reply_counts(conversation, threads)
   }
 
   fn delete_messages(&self, conversation: ConversationId) -> Result<(), StoreError> {
-    self.write(|writer| writer.delete_messages(conversation))
+    self.write("store.delete_messages", |writer| {
+      writer.delete_messages(conversation)
+    })
   }
 
   fn delete_message(
@@ -483,11 +555,13 @@ impl<S: LaneConnection> LocalStore for LaneStore<S> {
     conversation: ConversationId,
     client_message_id: ClientMessageId,
   ) -> Result<(), StoreError> {
-    self.write(|writer| writer.delete_message(conversation, client_message_id))
+    self.write("store.delete_message", |writer| {
+      writer.delete_message(conversation, client_message_id)
+    })
   }
 
   fn purge_freed(&self) -> Result<(), StoreError> {
-    self.writer.purge_freed()
+    self.writing_connection("store.purge_freed").purge_freed()
   }
 
   fn purge_freed_soon(&self) {
@@ -495,7 +569,9 @@ impl<S: LaneConnection> LocalStore for LaneStore<S> {
   }
 
   fn purge_freed_if_pending(&self) -> Result<bool, StoreError> {
-    self.writer.purge_freed_if_pending()
+    self
+      .writing_connection("store.purge_freed_if_pending")
+      .purge_freed_if_pending()
   }
 
   fn wait_for_purge(&self, max_wait: std::time::Duration) -> bool {
@@ -504,14 +580,16 @@ impl<S: LaneConnection> LocalStore for LaneStore<S> {
 
   fn begin_writes(&self) -> Result<(), StoreError> {
     self.check_may_write();
-    self.writer.begin_writes()?;
+    self.writing_connection("store.begin_writes").begin_writes()?;
     self.writing.fetch_add(1, Ordering::AcqRel);
     Ok(())
   }
 
   fn try_begin_writes(&self) -> Result<bool, StoreError> {
     self.check_may_write();
-    let has_begun = self.writer.try_begin_writes()?;
+    let has_begun = self
+      .writing_connection("store.try_begin_writes")
+      .try_begin_writes()?;
     if has_begun {
       self.writing.fetch_add(1, Ordering::AcqRel);
     }
@@ -519,7 +597,7 @@ impl<S: LaneConnection> LocalStore for LaneStore<S> {
   }
 
   fn end_writes(&self) -> Result<(), StoreError> {
-    let ended = self.writer.end_writes();
+    let ended = self.writing_connection("store.end_writes").end_writes();
     // One thread per lane: nothing else moves the depth between the two steps.
     let was = self.writing.load(Ordering::Acquire);
     if was > 0 {
@@ -547,7 +625,7 @@ impl<S: LaneConnection> LocalStore for LaneStore<S> {
     if self.maybe_reader.is_some() && self.writing.load(Ordering::Acquire) == 0 {
       self.writer.recent_write_tally()
     } else {
-      self.writer.write_tally()
+      self.writing_connection("store.write_tally").write_tally()
     }
   }
 
