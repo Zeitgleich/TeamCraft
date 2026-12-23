@@ -4,13 +4,25 @@
 # build and the tests, so a run that loses its runner (exit 137, or no log at all) still shows in its
 # last lines what ran out. Reads /proc only: the CI image has no procps.
 #
-#   scripts/ci-resources.sh [interval-seconds] [path-for-disk]   # defaults: 30, the current dir
+#   scripts/ci-resources.sh [interval-seconds] [path-for-disk] [file]   # defaults: 30, the current dir
+#
+# With a file, every line is appended to it as well.
 
 set -u
 
 interval="${1:-30}"
 disk_path="${2:-.}"
+log_file="${3:-/dev/null}"
 started=$SECONDS
+
+# `(crate)` or `(crate,test)` from a compiler's arguments; nothing when it has gone or names none.
+crate_of() {
+  tr '\0' '\n' 2>/dev/null < "/proc/$1/cmdline" | awk '
+    want {crate = $0; want = 0}
+    $0 == "--crate-name" {want = 1}
+    $0 == "--test" {kind = ",test"}
+    END {if (crate != "") printf "(%s%s)", crate, kind}'
+}
 
 while true; do
   # MemAvailable is what can still be had without swapping; the kernel kills from about zero.
@@ -24,12 +36,15 @@ while true; do
   # The five largest resident sets, as `name:MiB`.
   top=$(
     for status in /proc/[0-9]*/status; do
-      awk '/^Name:/ {n=$2} /^VmRSS:/ {r=$2} END {if (r > 0) print r, n}' "$status" 2>/dev/null
-    done | sort -rn | head -5 | awk '{printf "%s:%d ", $2, $1 / 1024}'
+      awk -v pid="${status//[^0-9]/}" '/^Name:/ {n=$2} /^VmRSS:/ {r=$2} END {if (r > 0) print r, n, pid}' "$status" 2>/dev/null
+    done | sort -rn | head -5 | while read -r rss name pid; do
+      [[ $name != rustc ]] || name="rustc$(crate_of "$pid")"
+      printf '%s:%d ' "$name" $((rss / 1024))
+    done
   )
   elapsed=$((SECONDS - started))
   printf '[resources] +%dm%02ds mem_available=%dMiB swap_used=%d/%dMiB mem_pressure_avg10=%s load1=%s disk_free=%dMiB top=%s\n' \
     $((elapsed / 60)) $((elapsed % 60)) $((available / 1024)) $(((swap_total - swap_free) / 1024)) $((swap_total / 1024)) \
-    "$pressure" "$load" "$disk_free" "$top"
+    "$pressure" "$load" "$disk_free" "$top" | tee -a "$log_file"
   sleep "$interval"
 done
