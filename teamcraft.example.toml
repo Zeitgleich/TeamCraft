@@ -492,6 +492,9 @@ notice_body_guest = "Your guest access ends in {days} days. Ask the person who i
 notice_subject_sponsor = "Guest access you are responsible for ends soon"
 notice_body_sponsor_one = "The access of a guest you are responsible for ends soon. Open the app to extend it or let it end.\n\n{url}\n"
 notice_body_sponsor = "The access of {count} guests you are responsible for ends soon. Open the app to extend it or let it end.\n\n{url}\n"
+# Mail to somebody an admin made the new sponsor of guests, when the old one left. {url} is filled in.
+handover_subject = "You are now responsible for guests"
+handover_body = "An admin made you responsible for guests of a space. Open the app to see where.\n\n{url}\n"
 
 # Most idle local guest accounts one run deactivates, when the workspace policy
 # (guests.deactivate_accounts_after_days) has a period for it. Off by default.

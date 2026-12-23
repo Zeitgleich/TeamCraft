@@ -10,9 +10,9 @@
 
 use teamcraft_crypto::membership::HistoryShare;
 use teamcraft_proto::{
-  AdminJoinRequestResponse, AdminSelfJoin, ChannelRole, ConversationId, ConversationKind,
-  ConversationResponse, ConversationVisibility, ExtendGuestRequest, HistoryPolicy, SpaceId, UnixMillis,
-  UserId,
+  AcknowledgeSponsorshipsRequest, AdminJoinRequestResponse, AdminSelfJoin, ChannelRole, ConversationId,
+  ConversationKind, ConversationResponse, ConversationVisibility, ExtendGuestRequest, HistoryPolicy, SpaceId,
+  UnixMillis, UserId,
 };
 
 use super::Client;
@@ -152,8 +152,9 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
 
   /// Reads the guests ending soon from the server into the store, where the UI reads them.
   pub(crate) async fn refresh_expiring_guests(&mut self) -> Result<(), CoreError> {
-    let guests = self.api.expiring_guests().await?;
-    read_state::put_expiring_guests(&self.store, &guests)
+    let listed = self.api.expiring_guests().await?;
+    read_state::put_expiring_guests(&self.store, &listed.guests)?;
+    read_state::put_new_sponsorships(&self.store, &listed.new_sponsorships)
   }
 
   /// After a connect: events in between may be lost. Not fatal: the next one reads it again.
@@ -173,6 +174,16 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     self
       .api
       .extend_guest(space, user, &ExtendGuestRequest { expires_at })
+      .await?;
+    self.refresh_expiring_guests().await
+  }
+
+  /// Closes the notice that this user became the sponsor of guests, for what was handed over up to
+  /// `through`; a retry changes nothing.
+  pub async fn acknowledge_sponsorships(&mut self, through: UnixMillis) -> Result<(), CoreError> {
+    self
+      .api
+      .acknowledge_sponsorships(&AcknowledgeSponsorshipsRequest { through })
       .await?;
     self.refresh_expiring_guests().await
   }

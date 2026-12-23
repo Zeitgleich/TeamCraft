@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT u.id FROM users u\n         JOIN space_members m ON m.user_id = u.id AND m.space_id = $1\n         WHERE u.id = $2 AND m.role = $3 AND m.role <> 'guest' AND u.kind = 'member'\n           AND u.deactivated_at IS NULL AND u.deleted_at IS NULL\n         FOR SHARE OF u, m",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "809da7dc44c377560d82f56f6fa59fc0e5dd731ee7835af8a1838571cc6bc5f6"
+}

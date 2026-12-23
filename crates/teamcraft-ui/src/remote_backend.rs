@@ -2982,6 +2982,17 @@ impl ChatBackend for RemoteChat {
     });
   }
 
+  fn new_sponsorships(&self) -> Vec<teamcraft_proto::NewSponsorshipResponse> {
+    match self.ask(ChatQuery::NewSponsorships) {
+      Some(ChatAnswer::NewSponsorships { sponsorships }) => sponsorships,
+      _ => Vec::new(),
+    }
+  }
+
+  fn acknowledge_sponsorships(&self, through_ms: i64) {
+    self.act(ChatAction::AcknowledgeSponsorships { through_ms });
+  }
+
   fn mark_reactions_seen(&self, conversation: ConversationId, messages: Vec<MessageId>) {
     self.act(ChatAction::MarkReactionsSeen {
       conversation,

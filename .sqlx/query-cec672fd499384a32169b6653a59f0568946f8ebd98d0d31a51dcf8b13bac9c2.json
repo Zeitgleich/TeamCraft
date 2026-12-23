@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE space_members SET sponsor_user_id = $3 WHERE space_id = $1 AND user_id = ANY($2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8Array",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "cec672fd499384a32169b6653a59f0568946f8ebd98d0d31a51dcf8b13bac9c2"
+}

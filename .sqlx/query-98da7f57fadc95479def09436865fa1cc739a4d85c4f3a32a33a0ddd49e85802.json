@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO guest_sponsor_handovers\n         (space_id, sponsor_user_id, is_everything, from_user_id, guest_count, invitation_count, seen_at)\n       VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $7 THEN now() END)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Bool",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "98da7f57fadc95479def09436865fa1cc739a4d85c4f3a32a33a0ddd49e85802"
+}

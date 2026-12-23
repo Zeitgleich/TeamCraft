@@ -1106,6 +1106,12 @@ pub trait ChatBackend {
   /// Extends a guest's membership to `expires_at_ms` (server time). Offer it only where
   /// [`teamcraft_proto::ExpiringGuestResponse`] allows it; the server checks again.
   fn extend_guest(&self, _space: SpaceId, _user: UserId, _expires_at_ms: i64) {}
+  /// Guests the user became the sponsor of, per space, until they close the notice.
+  fn new_sponsorships(&self) -> Vec<teamcraft_proto::NewSponsorshipResponse> {
+    Vec::new()
+  }
+  /// Closes that notice for what was handed over up to `through_ms`, on all devices.
+  fn acknowledge_sponsorships(&self, _through_ms: i64) {}
   /// Open spaces of the workspace the user is not in (members only; guests are invited).
   fn joinable_spaces(&self) -> Vec<crate::model::JoinableSpace> {
     Vec::new()
@@ -1910,6 +1916,32 @@ pub trait AdminBackend {
     teamcraft_proto::ListAdminGuestsResponse::default()
   }
   fn set_admin_guest_query(&self, _query: teamcraft_proto::ListAdminGuestsQuery) {}
+  /// The guests and open guest invitations `sponsor` is responsible for, by space, or for `None`
+  /// those nobody is any more (admin.md §3.2.2). `None` while they load; a failed read is its
+  /// refusal.
+  fn guest_sponsorships(
+    &self,
+    _maybe_sponsor: Option<UserId>,
+  ) -> Option<Result<teamcraft_proto::ListGuestSponsorshipsResponse, String>> {
+    Some(Ok(teamcraft_proto::ListGuestSponsorshipsResponse::default()))
+  }
+  /// Who can be the sponsor of guests in a space; `None` while it loads.
+  fn sponsor_candidates(
+    &self,
+    _space: SpaceId,
+  ) -> Option<Result<teamcraft_proto::ListSponsorCandidatesResponse, String>> {
+    Some(Ok(teamcraft_proto::ListSponsorCandidatesResponse::default()))
+  }
+  /// Reads these sponsorships and the candidates again on the next look.
+  fn forget_guest_sponsorships(&self, _maybe_sponsor: Option<UserId>) {}
+  /// Gives guests a new sponsor, then deactivates `maybe_deactivate`; nothing more happens after
+  /// the first refusal.
+  fn hand_over_guests(
+    &self,
+    _handovers: Vec<(SpaceId, teamcraft_proto::HandOverGuestsRequest)>,
+    _maybe_deactivate: Option<UserId>,
+  ) {
+  }
   /// Extends these guest memberships, one after the other; the list follows with the refresh.
   fn admin_extend_guests(&self, _guests: Vec<(SpaceId, UserId, i64)>) {}
   /// Removes these guest memberships from their spaces and channels, one after the other.

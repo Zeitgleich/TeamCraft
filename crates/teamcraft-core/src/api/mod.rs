@@ -41,6 +41,7 @@ pub use http::{
 pub use http::{NativeSocket, open_call_socket};
 pub use read_only::ReadOnlyApi;
 pub use server_clock::ServerClockOffset;
+use teamcraft_proto::{AcknowledgeSponsorshipsRequest, ExtendGuestRequest, ListExpiringGuestsResponse};
 use teamcraft_proto::{
   AddConversationMemberRequest, AddSpaceMemberRequest, AdminJoinRequestResponse, ClaimKeyPackagesRequest,
   ClaimKeyPackagesResponse, ConfirmIdentityResetRequest, ConversationId, ConversationMemberResponse,
@@ -102,7 +103,6 @@ use teamcraft_proto::{
   DirectoryChannelsQuery, DirectoryChannelsResponse, DirectoryFiltersQuery, DirectoryFiltersResponse,
   DirectoryInvitationsQuery, DirectoryInvitationsResponse, DirectoryPeopleQuery, DirectoryPeopleResponse,
 };
-use teamcraft_proto::{ExpiringGuestResponse, ExtendGuestRequest};
 use teamcraft_proto::{
   ImportDmRequest, ImportMemberStateRequest, ImportMessagesRequest, ImportMessagesResponse,
   ProvisionUsersRequest, ProvisionUsersResponse,
@@ -231,8 +231,14 @@ pub trait ServerApi {
   /// The new device gives up its request.
   fn withdraw_device_link(&self, request_id: &str) -> impl Future<Output = Result<(), ApiError>>;
 
-  /// Guests ending soon that concern the caller (`GET /guests/expiring`).
-  fn expiring_guests(&self) -> impl Future<Output = Result<Vec<ExpiringGuestResponse>, ApiError>>;
+  /// Guests ending soon that concern the caller, and guests they became the sponsor of
+  /// (`GET /guests/expiring`).
+  fn expiring_guests(&self) -> impl Future<Output = Result<ListExpiringGuestsResponse, ApiError>>;
+  /// Closes the notice about new sponsorships on all of the caller's devices.
+  fn acknowledge_sponsorships(
+    &self,
+    request: &AcknowledgeSponsorshipsRequest,
+  ) -> impl Future<Output = Result<(), ApiError>>;
   /// Extends a guest's membership of a space to an absolute time; a retry changes nothing.
   fn extend_guest(
     &self,

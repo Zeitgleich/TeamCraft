@@ -112,3 +112,5 @@
 .guest-filters .field-inline { display: inline-flex; align-items: center; gap: 6px; }
 .guest-bulk { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
 .guest-bulk p { flex: 1 1 100%; margin: 0; }
+.handover-row .input { max-width: 24rem; }
+.handover-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }

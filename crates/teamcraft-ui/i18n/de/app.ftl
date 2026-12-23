@@ -262,6 +262,8 @@ channel-name-error-control = Entferne den Zeilenumbruch oder das Steuerzeichen.
 channel-name-error-invisible = Entferne das unsichtbare Zeichen, zum Beispiel ein Leerzeichen ohne Breite.
 channel-name-error-refused = Verwende einen Namen ohne unsichtbare, Steuer- oder richtungsändernde Zeichen.
 error-last-channel-admin = Ernenne zuerst in den Kanaleinstellungen jemand anderen zum Kanal-Admin oder lösche den Kanal.
+error-cannot-sponsor-guests = Diese Person kann in diesem Space keine Gäste betreuen. Wähle ein aktives Mitglied, das dort Gäste einladen darf.
+error-guest-sponsor-changed = Jemand anderes hat die Betreuung dieser Gäste inzwischen geändert. Prüfe die Liste und versuche es erneut.
 error-recovery-key-not-current = Dieser Wiederherstellungsschlüssel passt nicht zum aktuellen Recovery-Kit des Kontos. Nutze ein anderes Gerät oder deine Passphrase.
 error-org-recovery-code = Der Code stimmt nicht. Lass ihn dir noch einmal vorlesen. Stimmt er dann immer noch nicht, lehne die Anfrage ab.
 error-org-recovery-closed = Diese Anfrage ist nicht mehr offen.
@@ -307,6 +309,16 @@ guest-notice-extend = { $count ->
    *[other] { $count } Tage mehr
 }
 guest-notice-extend-until = Bis { $date }
+guest-notice-new-sponsor = Du betreust jetzt in { $space }: { $what }.
+guest-sponsor-guests = { $count ->
+    [one] { $count } Gast
+   *[other] { $count } Gäste
+}
+guest-sponsor-invitations = { $count ->
+    [one] { $count } offene Gasteinladung
+   *[other] { $count } offene Gasteinladungen
+}
+guest-sponsor-both = { $guests } und { $invitations }
 
 # Words of the administration side that the rest of the app shows too (a banner, an error toast, a
 # disabled entry): not in admin.ftl, whose file only the console loads (#1462).

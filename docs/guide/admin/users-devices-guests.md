@@ -48,8 +48,11 @@ A guest is a user with the `guest` role (same realm, see [Keycloak setup](keyclo
    it (`[policy] invites_require_verified_email`). **No e-mail is sent**: tell the person yourself.
    The inviter is recorded as sponsor.
 3. Review guests regularly (Users and guests > Guests): every guest membership, soonest expiry first,
-   filtered by space, sponsor, expiring soon, no sponsor and never signed in, with bulk extend and
-   remove.
+   filtered by space, sponsor, expiring soon, no sponsor and never signed in, with bulk extend,
+   change of sponsor and remove.
+4. When a sponsor leaves, give their guests a new one: deactivating or deleting the account offers it,
+   and **System health → Needs your attention** lists guests whose sponsor was deactivated by the
+   identity provider. Until then they keep their access until it ends; open invitations wait.
 
 ### Guests with their own password
 

@@ -330,6 +330,8 @@ pub enum Overlay {
   CallsUnavailable,
   /// The admin console's "Delete account" confirmation for this user; the console renders it.
   DeleteUser(UserId),
+  /// "Deactivate" for somebody who sponsors guests (issue #212); the console renders it.
+  DeactivateUser(UserId),
   /// The admin console's "Reset encryption" confirmation for this user; the console renders it.
   ResetEncryption(UserId),
   /// "Report a problem" (docs/bug-reports.md).
@@ -1965,7 +1967,9 @@ impl AppState {
   /// Opens the console page of a search hit with that entry selected.
   pub fn open_admin_focus(&self, focus: crate::admin::AdminFocus) {
     let section = match focus {
-      crate::admin::AdminFocus::Person { .. } => AdminSection::Users,
+      crate::admin::AdminFocus::Person { .. } | crate::admin::AdminFocus::GuestsWithoutSponsor => {
+        AdminSection::Users
+      },
       crate::admin::AdminFocus::Channel { .. } => AdminSection::Channels,
     };
     self.admin_focus.set(Some(focus));

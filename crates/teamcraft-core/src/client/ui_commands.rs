@@ -287,6 +287,11 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
           .extend_guest(space, user, teamcraft_proto::UnixMillis(expires_at_ms))
           .await
       },
+      CoreCommand::AcknowledgeSponsorships { through_ms } => {
+        self
+          .acknowledge_sponsorships(teamcraft_proto::UnixMillis(through_ms))
+          .await
+      },
       CoreCommand::RequestAdminJoin { conversation } => self.request_admin_join(conversation).await,
       CoreCommand::WithdrawAdminJoin { conversation } => self.withdraw_admin_join(conversation).await,
       CoreCommand::ApproveAdminJoin {

@@ -637,6 +637,29 @@ mod expiring_guests {
 
     assert_eq!(backend_of(&alice).expiring_guests(), vec![later]);
   }
+
+  /// The new sponsor was offline: the notice stands at the next connect, until it is closed.
+  #[tokio::test]
+  async fn a_new_sponsor_is_told_until_they_close_the_notice() {
+    let server = FakeServer::new();
+    let sponsorship = |space: &str, handed_over_at: i64| -> teamcraft_proto::NewSponsorshipResponse {
+      serde_json::from_value(serde_json::json!({
+        "space_id": space, "space_name": "Project A", "guest_count": 2, "invitation_count": 1,
+        "handed_over_at": handed_over_at,
+      }))
+      .unwrap()
+    };
+    let (seen, later) = (sponsorship("1", 1_000), sponsorship("2", 2_000));
+    server.set_new_sponsorships(vec![seen.clone(), later.clone()]);
+
+    let mut alice = Peer::enroll(&server, "Alice").await;
+    let ui = backend_of(&alice);
+    assert_eq!(ui.new_sponsorships(), vec![seen, later.clone()]);
+
+    ui.acknowledge_sponsorships(1_000);
+    run_commands(&mut alice, &ui).await;
+    assert_eq!(ui.new_sponsorships(), vec![later], "what came later still stands");
+  }
 }
 
 mod guest_list_refresh {

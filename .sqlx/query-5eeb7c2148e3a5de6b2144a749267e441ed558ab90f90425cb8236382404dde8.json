@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE invites SET sponsor_user_id = $3\n       WHERE space_id = $1 AND sponsor_user_id = $2 AND space_role = 'guest' AND accepted_at IS NULL\n       RETURNING (expires_at IS NULL OR expires_at > now()) AS \"is_open!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "is_open!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "5eeb7c2148e3a5de6b2144a749267e441ed558ab90f90425cb8236382404dde8"
+}

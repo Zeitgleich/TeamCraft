@@ -26,7 +26,8 @@ Your admin gave you an account in one of two ways.
 - Your admin can disable your account or remove your guest role at any time; sign-in then fails
   with *no access to TeamCraft*, and open sessions end.
 - A space invite for a guest can carry an expiry date and a list of channels; you only get those.
-  When your access ends automatically, your sponsor (the employee who invited you) is told.
+  When your access ends automatically, your sponsor (the employee who invited you) is told. If they leave,
+  an admin can give you a new sponsor; that doesn't change when your access ends.
 - Your admin may limit guests to certain e-mail domains.
 
 ## Meeting guest (no account)

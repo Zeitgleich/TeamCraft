@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE space_members SET sponsor_user_id = $3\n       WHERE space_id = $1 AND sponsor_user_id IS NOT DISTINCT FROM $2 AND role = 'guest'\n       RETURNING user_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "space_members",
+            "name": "user_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "c4f059f7eb48a1a81a7a3c02e44faafafeda58d9296e254e4f9a15008bda82fa"
+}

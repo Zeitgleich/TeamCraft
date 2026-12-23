@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT sponsor_user_id FROM guest_sponsor_handovers\n         WHERE space_id = $1 AND from_user_id IS NOT DISTINCT FROM $2 AND is_everything\n         ORDER BY id DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "sponsor_user_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "guest_sponsor_handovers",
+            "name": "sponsor_user_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "4df47cf090af44d07ebe0f0546276b8ca625e7113ef930aa56678356c03f9eb1"
+}

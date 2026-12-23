@@ -769,6 +769,11 @@ Deactivation and removal are two steps (issue #631); deletion is the final one (
   listed for admins in the console (issue #661) until an admin removes them. Users the identity
   provider sync deactivated in a burst (10 or more within an hour: an outage or a misconfigured
   provider) are left out of the automatic removal; an admin decides.
+- **Guests they sponsor** (issue #212). The console says before a deactivation or a deletion that the
+  person sponsors guests, space by space (`GET /admin/guest-sponsorships?sponsor_id=`), and offers to
+  hand them over first (§3.2.2). The choice is optional: an urgent deactivation never waits for it,
+  nor for a list that couldn't be read. The handovers run first; if one is refused, the account
+  is neither deactivated nor deleted and the dialog stays open.
 - **Direct messages.** Admins don't sign changes in DMs and group DMs; the server's removal drops
   the user there, and the participants' clients list them for admins like any server-only removal.
 - **Their direct messages** leave the participants' main list: a DM or group DM whose other people
@@ -778,7 +783,8 @@ Deactivation and removal are two steps (issue #631); deletion is the final one (
   after a reactivation if they haven't expired.
 - **Guest links and invitations.** A meeting guest link issued by a deactivated user is paused the same
   way, and answers like an unknown one. A pending invitation of a guest whose sponsor is deactivated
-  waits: the invitee gets no access from it until the sponsor is back. Invitations of members are not
+  waits: the invitee gets no access from it until the sponsor is back or the invitation has a new
+  sponsor (§3.2.2). Invitations of members are not
   affected, since those people sign in through the organization's identity provider anyway.
 - **Bots** a deactivated user created are paused, reason `creator_deactivated`, because that person has
   seen the token. They come back with the person. An admin can bring one back before that only by
@@ -916,7 +922,31 @@ set in the console's security section; the server enforces them.
   guest made a member loses the expiry.
 - **Overview:** the guests tab of the console's users section lists every guest membership, soonest
   expiry first (`GET /admin/guests`), filtered by space, sponsor (a search by the sponsor's name or username, `sponsor_query`, asked 250 ms after the last key), expiring soon, no sponsor (none, or
-  deactivated or deleted) and never signed in, with bulk extend and remove.
+  deactivated or deleted) and never signed in, with bulk extend, change of sponsor and remove.
+- **A new sponsor** (`POST /spaces/{id}/guests/sponsor`, audit `guest_sponsor_changed`) is named by
+  whoever manages the space's members (`manage_space_members`), not by a guest and not by the sponsor
+  alone, for selected guests (at most 200) or for everything one sponsor, or nobody any more, is
+  responsible for in the space.
+  - **Who can be one:** an active member of the space, no guest and no bot, who may invite guests there
+    (`invite_guest`); `GET /spaces/{id}/guests/sponsors` lists them, and the server checks again
+    (409 `cannot_sponsor_guests`).
+  - **Pending guest invitations** of the old sponsor move with "everything", so one that waited for
+    a deactivated sponsor works again under the new one.
+  - **No expiry moves.** The new sponsor extends only to `sponsor_extension_days` from now, like the
+    old one. How many guests somebody sponsors isn't limited.
+  - **Two admins at once:** a selection names the sponsor the admin saw. If somebody else changed one
+    meanwhile, nothing changes and the answer is 409 `guest_sponsor_changed`. A retry after a lost
+    answer finds the guests with their new sponsor and succeeds without telling anybody twice.
+  - **They are told:** a notice in the app until they close it on one of their devices
+    (`new_sponsorships` of `GET /guests/expiring`, `POST /guests/new-sponsorships/acknowledge`) and
+    one mail without any guest's or space's name (`guests.handover_subject`, `guests.handover_body`),
+    no second one while the notice is unread. Web and desktop show the notice; on Android and iOS
+    the mail tells them.
+- **A sponsor who leaves without a dialog** (the identity provider's sync, SCIM, the inactivity rule)
+  leaves guests without one. Nothing is extended, removed or handed over by itself: the guests keep
+  their access until it ends, open invitations wait, and "Needs your attention" in System health
+  counts both (`GET /admin/guest-sponsorships`) and opens the guests overview with the filter "no
+  sponsor", where they are handed over.
 - **At the expiry**, rechecked when the guest is removed, the guest leaves the space and its channels exactly as with a removal (§3.1.1,
   e2ee.md §4.6), audit `guest_expired`, and the guest, the sponsor if still in the space, and the space's admins are told. Their
   messages and files stay, under the retention rules like everybody's; nothing is deleted. The account
@@ -1669,6 +1699,7 @@ What the server offers for the features above (all under `/api/v1`; instance adm
 | Deactivate, reactivate, remove (§3.2.1)  | `POST /admin/users/{id}/deactivate`, `.../reactivate`, `.../remove-from-chats`      |
 | Admin join requests (§2.4.1)             | `GET /admin-join-requests`; `POST /conversations/{id}/admin-join-requests`, `POST .../{user}/approve`, `DELETE .../{user}` (owners decide, the admin withdraws) |
 | Delete an account (§3.2.1)               | `DELETE /admin/users/{id}`; before it `GET /admin/users/{id}/last-admin-channels`  |
+| Guests' sponsors (§3.2.2)                | `GET /admin/guest-sponsorships`, `GET /spaces/{id}/guests/sponsors`, `POST /spaces/{id}/guests/sponsor` |
 | SCIM clients (provisioning.md §7)        | `GET/POST /admin/scim/clients`, `POST /admin/scim/clients/{id}/token`, `DELETE /admin/scim/clients/{id}`; the endpoint itself is `/scim/v2` with the client's token |
 
 Session length, idle timeout, required second factor, display name format and the privacy of names and

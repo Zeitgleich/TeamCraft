@@ -44,6 +44,114 @@ pub struct GuestExtendOffer {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ListExpiringGuestsResponse {
   pub guests: Vec<ExpiringGuestResponse>,
+  /// Guests somebody made the caller responsible for, until the caller closes the notice.
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub new_sponsorships: Vec<NewSponsorshipResponse>,
+}
+
+/// The caller is the new sponsor of guests in a space (admin.md §3.2.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct NewSponsorshipResponse {
+  pub space_id: SpaceId,
+  pub space_name: String,
+  pub guest_count: u32,
+  /// Open guest invitations.
+  pub invitation_count: u32,
+  /// The latest handover this counts.
+  pub handed_over_at: UnixMillis,
+}
+
+/// Body of `POST /api/v1/guests/new-sponsorships/acknowledge`: closes the notice about everything
+/// handed over up to `through`, on all of the caller's devices.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct AcknowledgeSponsorshipsRequest {
+  pub through: UnixMillis,
+}
+
+/// The most guests one [`GuestHandoverSelection::Selected`] may name.
+pub const MAX_HANDOVER_GUESTS: usize = 200;
+
+/// Body of `POST /api/v1/spaces/{space_id}/guests/sponsor`: gives guests of the space a new
+/// sponsor. All of it or nothing; a retry changes nothing. No expiry moves.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct HandOverGuestsRequest {
+  pub sponsor_user_id: UserId,
+  pub selection: GuestHandoverSelection,
+}
+
+/// Which guests get the new sponsor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum GuestHandoverSelection {
+  /// Every guest of one sponsor in the space, and the open guest invitations they sent.
+  AllOf {
+    /// Absent: the guests without a sponsor.
+    #[serde(rename = "sponsor_user_id", default, skip_serializing_if = "Option::is_none")]
+    maybe_sponsor_user_id: Option<UserId>,
+  },
+  /// These guests, at most [`MAX_HANDOVER_GUESTS`].
+  Selected { guests: Vec<SelectedGuest> },
+  /// From a newer client; refused.
+  #[serde(other)]
+  Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SelectedGuest {
+  pub user_id: UserId,
+  /// The sponsor the caller saw. If somebody changed it since, the request is refused
+  /// (`guest_sponsor_changed`), so two admins don't overwrite each other.
+  #[serde(rename = "sponsor_user_id", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_sponsor_user_id: Option<UserId>,
+}
+
+/// What this request changed: nothing for a retry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct HandOverGuestsResponse {
+  pub guest_count: u32,
+  pub invitation_count: u32,
+}
+
+/// Query of `GET /api/v1/admin/guest-sponsorships`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ListGuestSponsorshipsQuery {
+  /// What this person is responsible for. Absent: what nobody is, because the sponsor is
+  /// deactivated or deleted or there never was one.
+  #[serde(rename = "sponsor_id", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_sponsor_id: Option<UserId>,
+}
+
+/// The guests and open guest invitations of one sponsor in one space.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct GuestSponsorshipResponse {
+  pub space_id: SpaceId,
+  pub space_name: String,
+  #[serde(rename = "sponsor", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_sponsor: Option<UserSummary>,
+  pub guest_count: u32,
+  pub invitation_count: u32,
+  /// Whether the caller may give them to somebody else.
+  pub can_hand_over: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ListGuestSponsorshipsResponse {
+  pub sponsorships: Vec<GuestSponsorshipResponse>,
+  pub has_more: bool,
+}
+
+/// Who can be a sponsor in a space (`GET /api/v1/spaces/{space_id}/guests/sponsors`), by name.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ListSponsorCandidatesResponse {
+  pub candidates: Vec<SponsorCandidateResponse>,
+  pub has_more: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SponsorCandidateResponse {
+  pub user_id: UserId,
+  pub display_name: String,
 }
 
 wire_enum! {
@@ -106,6 +214,40 @@ mod tests {
     assert_eq!(json!(AdminGuestFilter::NeverSignedIn), json!("never_signed_in"));
     let newer: AdminGuestFilter = serde_json::from_value(json!("newer")).unwrap();
     assert_eq!(newer, AdminGuestFilter::Unknown("newer".to_owned()));
+  }
+
+  #[test]
+  fn a_handover_names_everything_of_a_sponsor_or_chosen_guests() {
+    let all: HandOverGuestsRequest = serde_json::from_value(
+      json!({"sponsor_user_id": "7", "selection": {"kind": "all_of", "sponsor_user_id": "8"}}),
+    )
+    .unwrap();
+    assert_eq!(
+      all.selection,
+      GuestHandoverSelection::AllOf {
+        maybe_sponsor_user_id: Some("8".parse().unwrap())
+      }
+    );
+    let selected = GuestHandoverSelection::Selected {
+      guests: vec![SelectedGuest {
+        user_id: "9".parse().unwrap(),
+        maybe_sponsor_user_id: None,
+      }],
+    };
+    assert_eq!(
+      serde_json::to_value(&selected).unwrap(),
+      json!({"kind": "selected", "guests": [{"user_id": "9"}]})
+    );
+    let newer: GuestHandoverSelection =
+      serde_json::from_value(json!({"kind": "by_domain", "domain": "example.com"})).unwrap();
+    assert_eq!(newer, GuestHandoverSelection::Unknown);
+  }
+
+  #[test]
+  fn an_older_server_names_no_new_sponsorships() {
+    let list: ListExpiringGuestsResponse = serde_json::from_value(json!({"guests": []})).unwrap();
+    assert!(list.new_sponsorships.is_empty());
+    assert_eq!(serde_json::to_value(&list).unwrap(), json!({"guests": []}));
   }
 
   #[test]

@@ -125,6 +125,10 @@ pub enum ApiError {
   LastAdmin,
   #[error("make another member channel admin first, or delete the channel")]
   LastChannelAdmin,
+  #[error("the new sponsor must be an active member of the space who may invite guests")]
+  CannotSponsorGuests,
+  #[error("the guests have another sponsor meanwhile; read the list again")]
+  GuestSponsorChanged,
   #[error("nobody else is in this channel: leaving deletes it")]
   LastMember,
   #[error("an import account holds this channel")]
@@ -534,6 +538,8 @@ impl ApiError {
       | Self::EncryptionResetSignIn
       | Self::LastAdmin
       | Self::LastChannelAdmin
+      | Self::CannotSponsorGuests
+      | Self::GuestSponsorChanged
       | Self::LastMember
       | Self::ImportInProgress
       | Self::LegalHold
@@ -601,6 +607,8 @@ impl ApiError {
       Self::EncryptionResetSignIn => ErrorCode::EncryptionResetSignIn,
       Self::LastAdmin => ErrorCode::LastAdmin,
       Self::LastChannelAdmin => ErrorCode::LastChannelAdmin,
+      Self::CannotSponsorGuests => ErrorCode::CannotSponsorGuests,
+      Self::GuestSponsorChanged => ErrorCode::GuestSponsorChanged,
       Self::LastMember => ErrorCode::LastMember,
       Self::ImportInProgress => ErrorCode::ImportInProgress,
       Self::LegalHold => ErrorCode::LegalHold,
@@ -932,6 +940,16 @@ mod tests {
         ApiError::LeaverClaimed,
         StatusCode::CONFLICT,
         ErrorCode::LeaverClaimed,
+      ),
+      (
+        ApiError::CannotSponsorGuests,
+        StatusCode::CONFLICT,
+        ErrorCode::CannotSponsorGuests,
+      ),
+      (
+        ApiError::GuestSponsorChanged,
+        StatusCode::CONFLICT,
+        ErrorCode::GuestSponsorChanged,
       ),
       (
         ApiError::ImportNotAllowed,

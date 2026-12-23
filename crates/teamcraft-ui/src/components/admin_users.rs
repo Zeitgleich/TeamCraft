@@ -1,7 +1,9 @@
 use std::collections::HashMap;
 
 use leptos::prelude::*;
-use teamcraft_proto::{LastAdminChannel, LastAdminChoice, LastAdminDecision, Permission, Role};
+use teamcraft_proto::{
+  AdminGuestFilter, LastAdminChannel, LastAdminChoice, LastAdminDecision, Permission, Role,
+};
 
 use crate::admin::{AdminAccountKind, AdminFocus, AdminSection, AdminUser, AdminUserQuery, DeviceInfo};
 use crate::channel_access::{can_in_any_channel_now, can_in_workspace_now};
@@ -11,6 +13,9 @@ use crate::components::admin_guests::GuestsOverview;
 use crate::components::admin_org_recovery::PersonRecoveryView;
 use crate::components::admin_reset::{PersonResetView, ResetEncryptionDialog};
 use crate::components::admin_save::refusal_text;
+use crate::components::admin_sponsors::{
+  DeactivateSponsorDialog, HandoverChoice, HandoverForm, LeavingSponsor, leaving_groups,
+};
 use crate::components::avatar::{Avatar, AvatarSize};
 use crate::components::icons::{Icon, IconName};
 use crate::components::pending_button::PendingButton;
@@ -53,6 +58,12 @@ impl UserTab {
 pub fn UsersSection() -> impl IntoView {
   let state = use_app_state();
   let i18n = use_i18n();
+  // Reached from what needs attention: the guests nobody is responsible for.
+  let maybe_guest_filter = (state.admin_focus.get_untracked() == Some(AdminFocus::GuestsWithoutSponsor))
+    .then(|| {
+      state.admin_focus.set(None);
+      AdminGuestFilter::NoSponsor
+    });
   // Reached from the console's search: that person (or bot), found by name, with details open.
   let maybe_focus = match state.admin_focus.get_untracked() {
     Some(AdminFocus::Person { id, name, is_bot }) => {
@@ -63,6 +74,7 @@ pub fn UsersSection() -> impl IntoView {
   };
   let tab = RwSignal::new(match maybe_focus {
     Some((_, _, true)) => UserTab::Bots,
+    _ if maybe_guest_filter.is_some() => UserTab::Guests,
     _ => UserTab::People,
   });
   let selected = RwSignal::new(maybe_focus.as_ref().map(|(id, _, _)| *id));
@@ -214,7 +226,7 @@ pub fn UsersSection() -> impl IntoView {
     </div>
       }
     }>
-      <GuestsOverview />
+      <GuestsOverview maybe_filter=maybe_guest_filter.clone() />
     </Show>
   }
 }
@@ -308,6 +320,21 @@ fn UserDetail(entry: AdminUser, devices: Memo<Vec<DeviceInfo>>, now: i64) -> imp
   // By rank like deleting; nobody resets themselves, and an unfinished reset is carried on above.
   let is_me = state.read(|backend| backend.me().id) == user_id;
   let may_reset = is_active && !is_bot && !is_me && may_delete;
+  // Somebody responsible for guests gets a dialog that says so and offers to hand them over; so
+  // does everybody whose guests aren't known, for the dialog to find out.
+  let can_sponsor = is_active && !is_bot && entry.role != Role::Guest;
+  if can_sponsor {
+    state.read(|backend| backend.forget_guest_sponsorships(Some(user_id)));
+  }
+  let is_sponsor = Memo::new(move |_| {
+    can_sponsor
+      && !matches!(
+        state.read(|backend| backend.guest_sponsorships(Some(user_id))),
+        Some(Ok(list)) if list.sponsorships.is_empty()
+      )
+  });
+  let is_deactivating = move || state.overlay.get() == Overlay::DeactivateUser(user_id);
+  let deactivate_name = display_name.clone();
 
   view! {
     <h3 translate="no">{entry.user.display_name.clone()}</h3>
@@ -399,17 +426,31 @@ fn UserDetail(entry: AdminUser, devices: Memo<Vec<DeviceInfo>>, now: i64) -> imp
       })}
       {is_active.then(|| {
         let name = display_name.clone();
-        view! {
-          <DangerRow
-            title_key="admin-deactivate"
-            consequence=Signal::derive({
-              let name = name.clone();
-              move || i18n.t_with("admin-deactivate-what", &[("name", &name)])
-            })
-            maybe_question=Signal::derive(move || i18n.t_with("admin-deactivate-question", &[("name", &name)]))
-            confirm_key="admin-deactivate-confirm"
-            on_confirm=Callback::new(move |()| state.write(|backend| backend.set_user_active(user_id, false)))
-          />
+        move || {
+          let what_name = name.clone();
+          let consequence = Signal::derive(move || i18n.t_with("admin-deactivate-what", &[("name", &what_name)]));
+          if is_sponsor.get() {
+            return view! {
+              <DangerRow
+                title_key="admin-deactivate"
+                consequence=consequence
+                confirm_key="admin-deactivate-confirm"
+                on_confirm=Callback::new(move |()| state.overlay.set(Overlay::DeactivateUser(user_id)))
+              />
+            }
+            .into_any();
+          }
+          let name = name.clone();
+          view! {
+            <DangerRow
+              title_key="admin-deactivate"
+              consequence=consequence
+              maybe_question=Signal::derive(move || i18n.t_with("admin-deactivate-question", &[("name", &name)]))
+              confirm_key="admin-deactivate-confirm"
+              on_confirm=Callback::new(move |()| state.write(|backend| backend.set_user_active(user_id, false)))
+            />
+          }
+          .into_any()
         }
       })}
       {(!is_active && !can_remove_from_chats).then(|| view! {
@@ -458,6 +499,9 @@ fn UserDetail(entry: AdminUser, devices: Memo<Vec<DeviceInfo>>, now: i64) -> imp
     </section>
     <Show when=is_resetting fallback=|| ()>
       <ResetEncryptionDialog user=user_id name=reset_name.clone() />
+    </Show>
+    <Show when=is_deactivating fallback=|| ()>
+      <DeactivateSponsorDialog user=user_id name=deactivate_name.clone() />
     </Show>
     <Show when=is_deleting fallback=|| ()>
       <DeleteUserDialog user=user_id name=display_name.clone() />
@@ -543,7 +587,8 @@ fn DangerRow(
 /// "Delete account" (admin.md §3.2.1): explains deactivating versus deleting and what happens to
 /// direct messages, lists the channels where the person is the only channel admin with a choice for
 /// each (a member who becomes channel admin, or deleting the channel; issue #2784), and deletes
-/// only once the admin typed the account's name and chose for every channel. Rendered by the
+/// only once the admin typed the account's name and chose for every channel. Guests the person is
+/// responsible for can get a new sponsor first (issue #212). Rendered by the
 /// console while the overlay is open, so it closes like every dialog (Escape, backdrop, Cancel).
 #[component]
 fn DeleteUserDialog(user: UserId, name: String) -> impl IntoView {
@@ -551,6 +596,11 @@ fn DeleteUserDialog(user: UserId, name: String) -> impl IntoView {
   let i18n = use_i18n();
   let typed = RwSignal::new(String::new());
   let pending = PendingAction::new();
+  // The guests get their new sponsors first; the deletion starts only once that is done.
+  let handing_over = PendingAction::new();
+  let handover = HandoverForm::new(HandoverChoice::Optional, Some(user));
+  state.read(|backend| backend.forget_guest_sponsorships(Some(user)));
+  let guests = leaving_groups(state, user);
   let errors = FormErrors::new();
   // What the admin chose per channel: a `<select>` value ([`LastAdminPick`]).
   let picks = RwSignal::new(HashMap::<ConversationId, String>::new());
@@ -569,7 +619,10 @@ fn DeleteUserDialog(user: UserId, name: String) -> impl IntoView {
   };
   let expected = name.trim().to_owned();
   let is_name_confirmed = Signal::derive(move || !expected.is_empty() && typed.get().trim() == expected);
-  let is_list_ready = Signal::derive(move || matches!(channels.get(), Some(Ok(_))));
+  let is_list_ready = Signal::derive(move || {
+    matches!(channels.get(), Some(Ok(_)))
+      && state.read(|backend| backend.guest_sponsorships(Some(user)).is_some())
+  });
   let decide = move || {
     let listed = match channels.get_untracked() {
       Some(Ok(listed)) => listed,
@@ -594,6 +647,24 @@ fn DeleteUserDialog(user: UserId, name: String) -> impl IntoView {
   };
   let prompt_name = name.clone();
   let title_name = name.clone();
+  let sponsor_name = name.clone();
+  let delete = move |decisions: Vec<LastAdminDecision>| {
+    pending.run_with(
+      || state.write(|backend| backend.delete_user(user, decisions)),
+      move |maybe_failure| {
+        // Deleted, only the new admins aren't confirmed: the toast names the channels.
+        let is_deleted =
+          maybe_failure.is_none_or(|failure| failure.kind == FailureKind::HandoverNotConfirmed);
+        if !is_deleted {
+          // Some channels may be settled now; the list shows what is left.
+          state.try_read(|backend| backend.forget_last_admin_channels(user));
+          let _ = reads.try_update(|reads| *reads += 1);
+        } else if state.overlay.try_get_untracked() == Some(Overlay::DeleteUser(user)) {
+          state.close_overlay();
+        }
+      },
+    );
+  };
   view! {
     <Dialog title_key="admin-delete-user-title" class="modal-small">
       <div id=DELETE_USER_FORM_ID>
@@ -628,6 +699,7 @@ fn DeleteUserDialog(user: UserId, name: String) -> impl IntoView {
             .into_any()
           },
         }}
+        <LeavingSponsor user=user name=sponsor_name groups=guests form=handover />
         <label for="delete-user-name" translate="no">
           {move || i18n.t_with("admin-delete-user-type-name", &[("name", &prompt_name)])}
         </label>
@@ -642,12 +714,14 @@ fn DeleteUserDialog(user: UserId, name: String) -> impl IntoView {
         />
       </div>
       <footer class="modal-foot">
-        <span class="grow"></span>
+        <span class="grow muted-text small" role="status">
+          {move || handing_over.is_pending().then(|| i18n.t("admin-sponsor-running"))}
+        </span>
         <button type="button" class="btn" on:click=move |_| state.close_overlay()>{move || i18n.t("cancel")}</button>
         <PendingButton
           pending=pending
           class="btn btn-danger"
-          is_disabled=Signal::derive(move || !is_name_confirmed.get() || !is_list_ready.get())
+          is_disabled=Signal::derive(move || !is_name_confirmed.get() || !is_list_ready.get() || handing_over.is_pending())
           on_click=move |_| {
             if !is_name_confirmed.get_untracked() {
               return;
@@ -659,17 +733,23 @@ fn DeleteUserDialog(user: UserId, name: String) -> impl IntoView {
                 return;
               },
             };
-            pending.run_with(
-              || state.write(|backend| backend.delete_user(user, decisions)),
+            let message = i18n.t("admin-sponsor-choose-error");
+            let Some(handovers) = handover.submit(state, DELETE_USER_FORM_ID, &guests.get_untracked(), message) else {
+              return;
+            };
+            if handovers.is_empty() {
+              delete(decisions);
+              return;
+            }
+            handing_over.run_with(
+              || state.write(|backend| backend.hand_over_guests(handovers, None)),
               move |maybe_failure| {
-                // Deleted, only the new admins aren't confirmed: the toast names the channels.
-                let is_deleted = maybe_failure.is_none_or(|failure| failure.kind == FailureKind::HandoverNotConfirmed);
-                if !is_deleted {
-                  // Some channels may be settled now; the list shows what is left.
-                  state.try_read(|backend| backend.forget_last_admin_channels(user));
-                  let _ = reads.try_update(|reads| *reads += 1);
-                } else if state.overlay.try_get_untracked() == Some(Overlay::DeleteUser(user)) {
-                  state.close_overlay();
+                state.try_read(|backend| backend.forget_guest_sponsorships(Some(user)));
+                // Closed meanwhile: nothing is deleted.
+                if maybe_failure.is_none()
+                  && state.overlay.try_get_untracked() == Some(Overlay::DeleteUser(user))
+                {
+                  delete(decisions);
                 }
               },
             );

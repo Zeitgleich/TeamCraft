@@ -41,6 +41,9 @@ pub(super) fn routes() -> OpenApiRouter<AppState> {
     .routes(routes!(handlers::create_local_guest_handler))
     .routes(routes!(handlers::extend_guest_handler))
     .routes(routes!(handlers::list_expiring_guests_handler))
+    .routes(routes!(handlers::hand_over_guests_handler))
+    .routes(routes!(handlers::list_sponsor_candidates_handler))
+    .routes(routes!(handlers::acknowledge_sponsorships_handler))
     .routes(routes!(
       handlers::list_space_members_handler,
       handlers::add_space_member_handler

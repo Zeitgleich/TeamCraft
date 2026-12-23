@@ -4,13 +4,14 @@
 //! goes there. Read from what the console holds already; it asks the server for nothing.
 
 use leptos::prelude::*;
-use teamcraft_proto::IdentityResetStatus;
 use teamcraft_proto::identity_reset_overview::OpenIdentityReset;
 use teamcraft_proto::org_recovery_overview::{OrgRecoveryOverview, OrgRecoverySetupState, RecoveryStanding};
+use teamcraft_proto::{GuestSponsorshipResponse, IdentityResetStatus};
 
-use crate::admin::{AdminSection, OwnerRosterStatus, OwnerWarning, RoleSigningIssue};
+use crate::admin::{AdminFocus, AdminSection, OwnerRosterStatus, OwnerWarning, RoleSigningIssue};
 use crate::clock::now_ms;
 use crate::components::admin_owners::warning_text;
+use crate::components::guest_notice::sponsored_text;
 use crate::components::icons::{Icon, IconName};
 use crate::components::roster_banner::names;
 use crate::i18n::{I18n, use_i18n};
@@ -26,6 +27,10 @@ pub fn AttentionCard() -> impl IntoView {
     let maybe_roster = state.read(|backend| backend.admin_owner_roster());
     let join_requests = state.read(|backend| backend.join_requests().len());
     let maybe_recovery = state.read(|backend| backend.admin_org_recovery());
+    let unsponsored = match state.read(|backend| backend.guest_sponsorships(None)) {
+      Some(Ok(list)) => list.sponsorships,
+      _ => Vec::new(),
+    };
     let mut items = reset_items(state);
     items.extend(attention_items(
       maybe_roster.as_ref(),
@@ -33,6 +38,7 @@ pub fn AttentionCard() -> impl IntoView {
       join_requests,
       now_ms(),
     ));
+    items.extend(unsponsored_item(&unsponsored));
     items
   });
   move || {
@@ -53,11 +59,13 @@ pub fn AttentionCard() -> impl IntoView {
 #[component]
 fn AttentionRow(item: Attention, state: AppState, i18n: I18n) -> impl IntoView {
   let text = item_text(i18n, &item);
-  let (button_key, target) = match item.target() {
+  let target = item.target();
+  let (button_key, maybe_section) = match target {
     Target::Admin(section) => ("admin-attention-open", Some(section)),
+    Target::GuestsWithoutSponsor => ("admin-attention-open", Some(AdminSection::Users)),
     Target::Activity => ("admin-attention-open-activity", None),
   };
-  let page = target
+  let page = maybe_section
     .map(|section| i18n.t(&format!("admin-nav-{}", section.slug())))
     .unwrap_or_default();
   view! {
@@ -67,8 +75,9 @@ fn AttentionRow(item: Attention, state: AppState, i18n: I18n) -> impl IntoView {
         type="button"
         class="btn btn-small"
         on:click=move |_| match target {
-          Some(section) => state.open_admin(section),
-          None => state.open_activity(),
+          Target::Admin(section) => state.open_admin(section),
+          Target::GuestsWithoutSponsor => state.open_admin_focus(AdminFocus::GuestsWithoutSponsor),
+          Target::Activity => state.open_activity(),
         }
       >
         {move || i18n.t_with(button_key, &[("page", &page)])}
@@ -98,6 +107,11 @@ enum Attention {
   RecoveryNotSetUp,
   /// Admins asking this person to join one of their private channels.
   JoinRequests(usize),
+  /// Guests and open guest invitations whose sponsor left (admin.md §3.2.2).
+  WithoutSponsor {
+    guests: u32,
+    invitations: u32,
+  },
 }
 
 /// Who has to act on a [`RoleSigningIssue`].
@@ -113,6 +127,7 @@ enum RoleSigningAction {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Target {
   Admin(AdminSection),
+  GuestsWithoutSponsor,
   Activity,
 }
 
@@ -127,6 +142,7 @@ impl Attention {
       | Self::RecoveryNotSetUp => Target::Admin(AdminSection::Security),
       Self::KeysToConfirm(_) | Self::UnfinishedResets(_) => Target::Admin(AdminSection::Users),
       Self::JoinRequests(_) => Target::Activity,
+      Self::WithoutSponsor { .. } => Target::GuestsWithoutSponsor,
     }
   }
 }
@@ -145,6 +161,10 @@ fn item_text(i18n: I18n, item: &Attention) -> String {
     Attention::RecoveryRenewal => i18n.t("admin-attention-recovery-renewal"),
     Attention::RecoveryNotSetUp => i18n.t("admin-attention-recovery-not-set-up"),
     Attention::JoinRequests(count) => i18n.t_count("admin-attention-join-requests", *count),
+    Attention::WithoutSponsor { guests, invitations } => i18n.t_with(
+      "admin-attention-without-sponsor",
+      &[("what", &sponsored_text(i18n, *guests, *invitations))],
+    ),
   }
 }
 
@@ -204,6 +224,13 @@ fn attention_items(
     items.push(Attention::JoinRequests(join_requests));
   }
   items
+}
+
+/// Last: nobody waits, the guests keep their access until it ends.
+fn unsponsored_item(sponsorships: &[GuestSponsorshipResponse]) -> Option<Attention> {
+  let guests = sponsorships.iter().map(|entry| entry.guest_count).sum();
+  let invitations = sponsorships.iter().map(|entry| entry.invitation_count).sum();
+  (guests > 0 || invitations > 0).then_some(Attention::WithoutSponsor { guests, invitations })
 }
 
 /// Requests are for every admin; the key is the owners' to create.
@@ -311,6 +338,28 @@ mod tests {
     assert_eq!(items(&recovery), [Attention::RecoveryRenewal]);
     recovery.is_owner = false;
     assert!(items(&recovery).is_empty());
+  }
+
+  #[test]
+  fn guests_whose_sponsor_left_are_counted_over_all_spaces() {
+    let left = |guest_count, invitation_count| GuestSponsorshipResponse {
+      space_id: "1".parse().unwrap(),
+      space_name: "Project A".into(),
+      maybe_sponsor: None,
+      guest_count,
+      invitation_count,
+      can_hand_over: true,
+    };
+    assert_eq!(unsponsored_item(&[]), None);
+    let item = unsponsored_item(&[left(2, 0), left(1, 3)]).unwrap();
+    assert_eq!(
+      item,
+      Attention::WithoutSponsor {
+        guests: 3,
+        invitations: 3
+      }
+    );
+    assert_eq!(item.target(), Target::GuestsWithoutSponsor);
   }
 
   fn roster(owners: i64) -> OwnerRosterStatus {

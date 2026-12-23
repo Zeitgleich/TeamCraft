@@ -35,6 +35,7 @@ pub mod email_digest;
 pub mod email_reminders;
 pub mod free_busy;
 pub mod group_mappings;
+pub mod guest_sponsor;
 pub mod guests;
 pub mod holiday_regions;
 pub mod identity;

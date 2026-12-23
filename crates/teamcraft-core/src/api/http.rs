@@ -13,6 +13,7 @@ use serde::de::DeserializeOwned;
 #[cfg(not(target_arch = "wasm32"))]
 use teamcraft_net::traffic::TrafficClass;
 use teamcraft_proto::RendezvousClientMessage;
+use teamcraft_proto::{AcknowledgeSponsorshipsRequest, ExtendGuestRequest, ListExpiringGuestsResponse};
 use teamcraft_proto::{
   AddConversationMemberRequest, AddSpaceMemberRequest, ClaimKeyPackagesRequest, ClaimKeyPackagesResponse,
   ConfirmIdentityResetRequest, ConversationId, ConversationMemberResponse, ConversationResponse,
@@ -73,7 +74,6 @@ use teamcraft_proto::{
   DirectoryChannelsQuery, DirectoryChannelsResponse, DirectoryFiltersQuery, DirectoryFiltersResponse,
   DirectoryInvitationsQuery, DirectoryInvitationsResponse, DirectoryPeopleQuery, DirectoryPeopleResponse,
 };
-use teamcraft_proto::{ExpiringGuestResponse, ExtendGuestRequest, ListExpiringGuestsResponse};
 use teamcraft_proto::{
   ImportDmRequest, ImportMemberStateRequest, ImportMessagesRequest, ImportMessagesResponse,
   ProvisionUsersRequest, ProvisionUsersResponse,
@@ -624,13 +624,18 @@ impl<T: AccessTokenSource> ServerApi for HttpServerApi<T> {
       .await
   }
 
-  async fn expiring_guests(&self) -> Result<Vec<ExpiringGuestResponse>, ApiError> {
-    Ok(
-      self
-        .get::<ListExpiringGuestsResponse>("/guests/expiring")
-        .await?
-        .guests,
-    )
+  async fn expiring_guests(&self) -> Result<ListExpiringGuestsResponse, ApiError> {
+    self.get("/guests/expiring").await
+  }
+
+  async fn acknowledge_sponsorships(&self, request: &AcknowledgeSponsorshipsRequest) -> Result<(), ApiError> {
+    self
+      .send_without_response(
+        Method::POST,
+        "/guests/new-sponsorships/acknowledge",
+        Some(request),
+      )
+      .await
   }
 
   async fn extend_guest(

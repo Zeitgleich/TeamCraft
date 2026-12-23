@@ -254,6 +254,8 @@ pub fn failure_message_key(failure: &ActionFailure) -> &'static str {
       ErrorCode::CannotDeleteSelf => "admin-error-cannot-delete-self",
       ErrorCode::LastAdmin => "admin-error-last-admin",
       ErrorCode::LastChannelAdmin => "error-last-channel-admin",
+      ErrorCode::CannotSponsorGuests => "error-cannot-sponsor-guests",
+      ErrorCode::GuestSponsorChanged => "error-guest-sponsor-changed",
       ErrorCode::LastMember => "error-last-member",
       ErrorCode::ImportInProgress => "error-import-in-progress",
       ErrorCode::LegalHold => "error-legal-hold",
