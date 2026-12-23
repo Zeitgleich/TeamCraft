@@ -176,16 +176,22 @@ jobs:
         if: matrix.build == 'ios'
         working-directory: apps/ios
         # arm64 only, like the XCFramework above: for the generic simulator destination Xcode 26
-        # also builds x86_64, which then fails to link.
-        run: >
-          set -o pipefail &&
-          xcodebuild build -project TeamCraft.xcodeproj -scheme TeamCraft
-          -destination "generic/platform=iOS Simulator"
-          -derivedDataPath build/DerivedData
-          -disableAutomaticPackageResolution
-          ARCHS=arm64
-          CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" COMPILER_INDEX_STORE_ENABLE=NO
-          | tail -n 100
+        # also builds x86_64, which then fails to link. The compiler errors are far above the end of
+        # the log, so a failed build prints them again.
+        run: |
+          set -o pipefail
+          xcodebuild build -project TeamCraft.xcodeproj -scheme TeamCraft \
+            -destination "generic/platform=iOS Simulator" \
+            -derivedDataPath build/DerivedData \
+            -disableAutomaticPackageResolution \
+            ARCHS=arm64 \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" COMPILER_INDEX_STORE_ENABLE=NO \
+            2>&1 | tee build/codeql-build.log | tail -n 100 || {
+              echo "::group::Compiler errors"
+              grep -E -A3 "error: |Stack dump|unable to type-check" build/codeql-build.log | head -n 80
+              echo "::endgroup::"
+              exit 1
+            }
 
       - uses: github/codeql-action/analyze@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
         with:
