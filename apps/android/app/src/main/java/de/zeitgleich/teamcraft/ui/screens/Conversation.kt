@@ -2748,10 +2748,11 @@ private fun SuggestionCount(count: Int) {
 private fun PictureAttachment(file: PickedFile, maybeUpload: DraftFileState?, onEdit: () -> Unit, onRemove: () -> Unit) {
   val maybePicture by produceState<ImageBitmap?>(null, file.path) { value = Pictures.file(file.path, ATTACHMENT_THUMB_PX) }
   val editLabel = stringResource(R.string.composer_edit_picture, file.fileName)
-  Box(Modifier.size(ATTACHMENT_THUMB)) {
+  Box(Modifier.size(ATTACHMENT_THUMB + REMOVE_OVERHANG)) {
     Box(
       Modifier
-        .matchParentSize()
+        .align(Alignment.BottomStart)
+        .size(ATTACHMENT_THUMB)
         .clip(RoundedCornerShape(12.dp))
         .background(MaterialTheme.colorScheme.surfaceContainerHighest)
         .clickable(onClickLabel = editLabel, onClick = onEdit),
@@ -2770,7 +2771,8 @@ private fun PictureAttachment(file: PickedFile, maybeUpload: DraftFileState?, on
           .size(14.dp),
       )
     }
-    // A 48 dp target with the 24 dp badge in its corner (A11y #2285).
+    // A 48 dp target (A11y #2285) that reaches past the thumbnail, so its middle still opens the
+    // editor; the 24 dp badge sits on the thumbnail's corner.
     Box(
       Modifier
         .align(Alignment.TopEnd)
@@ -2780,7 +2782,7 @@ private fun PictureAttachment(file: PickedFile, maybeUpload: DraftFileState?, on
       Box(
         Modifier
           .align(Alignment.TopEnd)
-          .offset(x = 6.dp, y = (-6).dp)
+          .offset(x = -(REMOVE_OVERHANG - 6.dp), y = REMOVE_OVERHANG - 6.dp)
           .size(24.dp)
           .clip(CircleShape)
           .background(MaterialTheme.colorScheme.inverseSurface),
@@ -2872,6 +2874,7 @@ private fun DraftFileAttachment(item: DraftFileItem, onRemove: () -> Unit) {
 }
 
 private val ATTACHMENT_THUMB = 64.dp
+private val REMOVE_OVERHANG = 20.dp
 private const val ATTACHMENT_THUMB_PX = 256
 
 /** The round send button: tap sends, long-press (also with nothing typed yet) sets how. */
