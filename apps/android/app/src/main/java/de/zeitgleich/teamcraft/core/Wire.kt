@@ -859,6 +859,8 @@ data class ChatAnswer(
   @SerialName("older_history") val olderHistory: String? = null,
   val calls: List<CallHistoryItem> = emptyList(),
   val overview: ScheduledOverview? = null,
+  /** [ChatQueries.reminders]. */
+  @SerialName("reminders") val ownReminders: ReminderOverview? = null,
   val load: ListLoadWire? = null,
   /** [ChatQueries.joinableSpaces]: open spaces the user isn't in (#1526). */
   val spaces: List<JoinableSpace> = emptyList(),

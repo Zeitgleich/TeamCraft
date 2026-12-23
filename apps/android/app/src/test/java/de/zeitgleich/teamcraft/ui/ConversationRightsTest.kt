@@ -24,6 +24,7 @@ class ConversationRightsTest {
         MessageAction.Forward,
         MessageAction.Pin,
         MessageAction.Save,
+        MessageAction.Remind,
         MessageAction.CopyLink,
         MessageAction.CopyText,
         MessageAction.MarkUnread,
@@ -35,7 +36,14 @@ class ConversationRightsTest {
   @Test
   fun readersKeepWhatOnlyConcernsThemselves() {
     val reader = ConversationRights(canPost = false, canReact = false, canManageBookmarks = false, canManageChannel = false)
-    val expected = listOf(MessageAction.Forward, MessageAction.Save, MessageAction.CopyLink, MessageAction.CopyText, MessageAction.MarkUnread)
+    val expected = listOf(
+      MessageAction.Forward,
+      MessageAction.Save,
+      MessageAction.Remind,
+      MessageAction.CopyLink,
+      MessageAction.CopyText,
+      MessageAction.MarkUnread,
+    )
     assertEquals("not even their own messages", expected, actions(reader, isMine = true))
     assertEquals(expected, actions(reader, isMine = false))
   }
@@ -52,6 +60,7 @@ class ConversationRightsTest {
   fun deletedMessagesCannotBeEditedAndThreadsNeedAThreadView() {
     assertEquals(false, MessageAction.Edit in actions(ConversationRights(), isMine = true, isDeleted = true))
     assertEquals(false, MessageAction.ReplyInThread in actions(ConversationRights(), isMine = false, hasThreads = false))
+    assertEquals(false, MessageAction.Remind in actions(ConversationRights(), isMine = true, isDeleted = true))
   }
 
   private fun actions(

@@ -92,6 +92,7 @@ mod queries;
 mod reads_during_catch_up;
 mod received_writes;
 mod recovery_kit;
+mod reminders;
 mod removal_followups;
 mod role_signing;
 mod row_flags;

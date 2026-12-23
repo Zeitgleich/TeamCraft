@@ -34,9 +34,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.style.TextAlign
 import de.zeitgleich.teamcraft.R
+import de.zeitgleich.teamcraft.core.ChatActions
 import de.zeitgleich.teamcraft.core.ChatQueries
 import de.zeitgleich.teamcraft.core.ChatSnapshot
 import de.zeitgleich.teamcraft.core.Message
+import de.zeitgleich.teamcraft.core.Reminder
+import de.zeitgleich.teamcraft.core.ReminderSubject
 import de.zeitgleich.teamcraft.ui.MainViewModel
 import de.zeitgleich.teamcraft.ui.conversationListName
 
@@ -80,12 +83,23 @@ fun ThreadsScreen(viewModel: MainViewModel, onOpenThread: (String, String) -> Un
   }
 }
 
-/** Saved items and recent mentions in two tabs. */
+/** The tab of [SavedScreen] with the reminders. */
+const val REMINDERS_TAB = 1
+
+/** Saved items, the user's reminders (docs/reminders.md) and recent mentions, a tab each. */
 @Composable
-fun SavedScreen(viewModel: MainViewModel, onOpen: (String) -> Unit, onBack: () -> Unit) {
+fun SavedScreen(
+  viewModel: MainViewModel,
+  onOpen: (String) -> Unit,
+  onOpenMessage: (ReminderSubject) -> Unit,
+  onBack: () -> Unit,
+  initialTab: Int = 0,
+) {
   val changes by viewModel.storeChanges.any.collectAsState()
-  var tab by rememberSaveable { mutableIntStateOf(0) }
+  var tab by rememberSaveable(initialTab) { mutableIntStateOf(initialTab) }
   var snapshot by remember { mutableStateOf<ChatSnapshot?>(null) }
+  var maybeEditing by remember { mutableStateOf<Reminder?>(null) }
+  val reminders = rememberRead(viewModel) { query(ChatQueries.reminders()).ownReminders }
   val saved = rememberRead(viewModel) { query(ChatQueries.savedItems()).items }
   val mentions = rememberRead(viewModel) { query(ChatQueries.recentMentions()).hits }
   val isSyncing = rememberNewestSyncing(viewModel)
@@ -94,7 +108,8 @@ fun SavedScreen(viewModel: MainViewModel, onOpen: (String) -> Unit, onBack: () -
     Column(Modifier.fillMaxSize().padding(padding.withoutBottom()).consumeWindowInsets(padding)) {
       PrimaryTabRow(selectedTabIndex = tab) {
         Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text(stringResource(R.string.saved_items)) })
-        Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text(stringResource(R.string.mentions)) })
+        Tab(selected = tab == REMINDERS_TAB, onClick = { tab = REMINDERS_TAB }, text = { Text(stringResource(R.string.reminders_tab)) })
+        Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text(stringResource(R.string.mentions)) })
       }
       LazyColumn(Modifier.fillMaxSize(), contentPadding = padding.bottomOnly()) {
         if (tab == 0) {
@@ -105,6 +120,17 @@ fun SavedScreen(viewModel: MainViewModel, onOpen: (String) -> Unit, onBack: () -
               Text(conversationListName(item.conversationName, item.isNotesToSelf, stringResource(R.string.notes_title)), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
               MessageLine(snapshot, item.message)
             }
+            HorizontalDivider()
+          }
+        } else if (tab == REMINDERS_TAB) {
+          placeholderItem(reminders.phase { it.reminders }, reminders.retry) { EmptyText(R.string.reminders_empty) }
+          items(reminders.maybeValue?.reminders.orEmpty(), key = { it.id }) { reminder ->
+            ReminderRow(
+              reminder = reminder,
+              onOpen = onOpenMessage,
+              onEdit = { maybeEditing = reminder },
+              onDismiss = { viewModel.act(ChatActions.dismissReminder(reminder.id)) },
+            )
             HorizontalDivider()
           }
         } else {
@@ -119,6 +145,17 @@ fun SavedScreen(viewModel: MainViewModel, onOpen: (String) -> Unit, onBack: () -
         }
       }
     }
+  }
+  maybeEditing?.let { reminder ->
+    ReminderEditor(
+      reminder = reminder,
+      serverOffsetMs = reminders.maybeValue?.serverOffsetMs ?: 0,
+      onSave = { maybeText, dueAt ->
+        viewModel.act(ChatActions.changeReminder(reminder.id, dueAt, maybeText))
+        maybeEditing = null
+      },
+      onDismiss = { maybeEditing = null },
+    )
   }
 }
 

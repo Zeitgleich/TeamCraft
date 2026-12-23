@@ -49,6 +49,7 @@ import de.zeitgleich.teamcraft.notifications.JoinRequestNotifier
 import de.zeitgleich.teamcraft.notifications.JoinRequestWatcher
 import de.zeitgleich.teamcraft.notifications.LinkArrivalNotifier
 import de.zeitgleich.teamcraft.notifications.CalendarReminders
+import de.zeitgleich.teamcraft.notifications.OwnReminders
 import de.zeitgleich.teamcraft.notifications.MeetingWatch
 import de.zeitgleich.teamcraft.notifications.MentionPrefs
 import de.zeitgleich.teamcraft.notifications.MessageNotifier
@@ -148,6 +149,9 @@ class AppGraph(context: Context) {
 
   /** Calendar reminders scheduled with AlarmManager (docs/calendar.md §8). */
   val calendarReminders = CalendarReminders(context, core, notificationContent, scope)
+
+  /** The reminders the user set for messages and with `/remind` (docs/reminders.md). */
+  val ownReminders = OwnReminders(context, core, notificationContent, scope)
   /** The home screen widget's unread conversations, sealed (#2076). */
   val widgetSnapshots = WidgetSnapshotStore(context.filesDir)
   val homeWidgets = HomeWidgets(context, core, attention, notificationContent, widgetSnapshots, scope)
@@ -208,6 +212,7 @@ class TeamCraftApplication : Application(), Configuration.Provider {
     graph.joinRequestWatcher.start()
     graph.meetingWatch.start()
     graph.calendarReminders.start()
+    graph.ownReminders.start()
     graph.homeWidgets.start()
     graph.network.start()
     // Older versions staged uploads in the cache, never deleted; the core's staging folder replaced it.
@@ -282,6 +287,7 @@ class TeamCraftApplication : Application(), Configuration.Provider {
       graph.connectionGrace.appReturned()
       graph.meetingWatch.appForeground()
       graph.calendarReminders.request()
+      graph.ownReminders.request()
       graph.scope.launch { refreshCrashReports(graph) }
       maybeStarting?.cancel()
       // An access token that ran out is renewed while the core opens, so the connection doesn't

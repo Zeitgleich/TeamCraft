@@ -639,6 +639,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     }
     self.sync.key_bag_version = version;
     self.sync.is_key_bag_dirty = false;
+    self.sync.should_wake_devices = false;
+    self.sync.is_reminder_waiting = false;
     self.persist_sync()
   }
 
@@ -660,6 +662,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         expected_version: self.sync.key_bag_version,
         encrypted_key_bag: Base64Bytes::new(encrypted.to_bytes()?),
         wrapped_backup_keys: Base64Bytes::new(wrapped_keys),
+        should_wake_devices: self.sync.should_wake_devices,
       },
     })
   }
@@ -944,6 +947,7 @@ async fn publish_identity(
           expected_version: 0,
           encrypted_key_bag,
           wrapped_backup_keys,
+          should_wake_devices: false,
         })
         .await?
         .version

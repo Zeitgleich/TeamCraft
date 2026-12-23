@@ -4,6 +4,7 @@ import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavController
 import androidx.navigation.NavOptions
 import androidx.navigation.navOptions
+import de.zeitgleich.teamcraft.core.ReminderSubject
 
 /** The signed-in navigation's first screen: the conversation list. */
 const val HOME_ROUTE = "chats"
@@ -65,6 +66,14 @@ fun NavController.openConversation(conversationId: String, maybeFocus: String? =
 fun NavController.openThread(conversationId: String, threadId: String, maybeFocus: String? = null) {
   val route = "thread/$conversationId/$threadId" + (maybeFocus?.let { "?focus=$it" } ?: "")
   openChat(route, ChatScreen(conversationId, isThread = true))
+}
+
+/** Opens the message a reminder is about, in its thread or conversation (docs/reminders.md). */
+fun NavController.openMessage(subject: ReminderSubject) {
+  when (val thread = subject.maybeThread) {
+    null -> openConversation(subject.conversation, subject.message)
+    else -> openThread(subject.conversation, thread, subject.message)
+  }
 }
 
 private fun NavController.openChat(route: String, target: ChatScreen) {

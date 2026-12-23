@@ -143,9 +143,8 @@ pub fn show(notification: &OsNotification, maybe_picture: Option<&Path>) {
   // Notification Center groups a conversation's notifications.
   let thread = match notification.tag.target() {
     TagTarget::Conversation(id) | TagTarget::Call(id) | TagTarget::MissedCall(id) => id,
-    TagTarget::Meeting(id) | TagTarget::Calendar(id) => id,
+    TagTarget::Meeting(id) | TagTarget::Calendar(id) | TagTarget::Reminder(id) => id,
     TagTarget::JoinRequest { conversation, .. } | TagTarget::Notes { conversation, .. } => conversation,
-    TagTarget::Reminder => String::new(),
   };
   content.setThreadIdentifier(&NSString::from_str(&thread));
   // A ringing call is silent (the app plays its own ringtone) and time-sensitive: it breaks through

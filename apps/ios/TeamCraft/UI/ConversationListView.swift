@@ -16,6 +16,7 @@ struct ConversationListView: View {
   @State private var runningCalls: [String: Int] = [:]
   @State private var selection: String?
   @State private var isShowingDrafts = false
+  @State private var isShowingReminders = false
   @State private var query = ""
   /// The search field shows (#2389): opened by a pull down at the list's top or the header's button.
   @State private var isSearchOpen = false
@@ -266,6 +267,21 @@ struct ConversationListView: View {
       DraftsAndSentView { place in
         model.openedPlace = place
         selection = place.conversationId
+      }
+    }
+    .sheet(isPresented: $isShowingReminders) {
+      NavigationStack {
+        RemindersView { isShowingReminders = false }
+          .toolbar {
+            ToolbarItem(placement: .confirmationAction) { Button("done") { isShowingReminders = false } }
+          }
+      }
+    }
+    // A tapped reminder without a message to open: the list, where it can be changed.
+    .onChange(of: model.isRemindersListAsked, initial: true) { _, isAsked in
+      if isAsked {
+        model.isRemindersListAsked = false
+        isShowingReminders = true
       }
     }
     // A meetings link lands on the Meetings tab (#1786); on a phone the open conversation closes, so
@@ -796,8 +812,10 @@ struct ConversationListView: View {
 
   private var draftCount: Int { conversations.filter { $0.maybeDraftPreview != nil }.count }
 
+  private var reminderCount: Int { model.maybeReminders?.reminders.count ?? 0 }
+
   private var hasQuickAccess: Bool {
-    draftCount > 0 || (model.maybeScheduledCount ?? 0) > 0 || model.scheduledAttentionCount > 0
+    draftCount > 0 || (model.maybeScheduledCount ?? 0) > 0 || model.scheduledAttentionCount > 0 || reminderCount > 0
   }
 
   /// Drafts and scheduled messages on top of the Channels tab (#1488) as small chips with their
@@ -820,6 +838,14 @@ struct ConversationListView: View {
           }
           .buttonStyle(.plain)
           .accessibilityValue(needsAttention ? Text("quick_scheduled_attention") : Text("quick_scheduled_count \(scheduled)"))
+        }
+        if reminderCount > 0 {
+          let isDue = model.maybeReminders?.reminders.contains { $0.isDue() } == true
+          Button { isShowingReminders = true } label: {
+            QuickAccessChip(symbol: "bell", title: "reminders_title", count: reminderCount, isHighlighted: isDue)
+          }
+          .buttonStyle(.plain)
+          .accessibilityValue(Text(reminderCount, format: .number))
         }
       }
     }

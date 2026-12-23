@@ -163,6 +163,8 @@ pub enum CoreCommand {
   RemoveDraftFile {
     id: String,
   },
+  /// The user's own reminders (docs/reminders.md): applied to the account data.
+  Reminder(teamcraft_client_api::reminders::ReminderCommand),
   /// "Send later" (docs/scheduled-messages.md): sealed here, held by the server.
   ScheduleMessage {
     message: OutgoingMessage,
@@ -739,6 +741,7 @@ impl CoreCommand {
       Self::SetFavorite { .. }
       | Self::SetPresence { .. }
       | Self::SetCustomStatus { .. }
+      | Self::Reminder(_)
       | Self::ScheduleMessage { .. }
       | Self::UpdateScheduled { .. }
       | Self::CancelScheduled { .. }
@@ -4068,6 +4071,18 @@ impl<S: LocalStore> ChatBackend for CoreChatBackend<S> {
 
   fn calendar_command(&self, command: teamcraft_client_api::calendar::view::CalendarCommand) {
     self.command(CoreCommand::Calendar(Box::new(command)));
+  }
+
+  fn reminder_overview(&self) -> teamcraft_client_api::reminders::ReminderOverview {
+    self.ui_reminder_overview()
+  }
+
+  fn reminders_mark(&self) -> u64 {
+    self.read(crate::read_state::marks(&self.store)).reminders
+  }
+
+  fn reminder_command(&self, command: teamcraft_client_api::reminders::ReminderCommand) {
+    self.command(CoreCommand::Reminder(command));
   }
 
   fn scheduled_overview(&self) -> ScheduledOverview {

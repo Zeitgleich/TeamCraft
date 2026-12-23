@@ -180,6 +180,7 @@ pub mod rail_menus;
 pub mod reaction_chip;
 pub mod reaction_jump;
 pub mod recovery_kit_setup;
+pub mod reminders_view;
 pub mod report_problem;
 pub mod rich_text;
 pub mod roster_banner;

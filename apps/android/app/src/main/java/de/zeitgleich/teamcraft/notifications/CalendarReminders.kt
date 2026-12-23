@@ -23,7 +23,6 @@ import de.zeitgleich.teamcraft.core.ChatClient
 import de.zeitgleich.teamcraft.core.CoreRepository
 import de.zeitgleich.teamcraft.core.EntryRef
 import de.zeitgleich.teamcraft.push.WakeUpWork
-import de.zeitgleich.teamcraft.security.AppLockPrefs
 import de.zeitgleich.teamcraft.ui.MainActivity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -128,7 +127,7 @@ class CalendarReminders(
     savePosted(shown.filterValues { nowMs - it < DAY_MS })
     prefs.edit().putLong(KEY_LAST_CHECK, nowMs).apply()
     summarize(reminders.filter { it.id in shown })
-    scheduleNext(reminders.filter { it.fireAtMs > nowMs }.minOfOrNull { it.fireAtMs })
+    ReminderAlarms.set(context, alarmIntent(), reminders.filter { it.fireAtMs > nowMs }.minOfOrNull { it.fireAtMs })
   }
 
   /**
@@ -154,7 +153,7 @@ class CalendarReminders(
       if (error is CancellationException) throw error
       emptyMap()
     }
-    val privacy = MessagePrivacy.of(contentPrefs.content.value, AppLockPrefs.prefs(context).isEnabled, isVerified = true)
+    val privacy = MessagePrivacy.ofReminders(context, core, contentPrefs.content.value)
     notices.forEach { notice ->
       if (canPost()) {
         val who = names[notice.changedBy] ?: context.getString(R.string.calendar_notice_someone)
@@ -218,31 +217,10 @@ class CalendarReminders(
     run()
   }
 
-  private fun scheduleNext(maybeAtMs: Long?) {
-    val alarms = context.getSystemService(AlarmManager::class.java) ?: return
-    val pending = alarmIntent()
-    if (maybeAtMs == null) {
-      alarms.cancel(pending)
-      return
-    }
-    val canBeExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarms.canScheduleExactAlarms()
-    try {
-      if (canBeExact) {
-        alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, maybeAtMs, pending)
-      } else {
-        // Inexact, also in Doze: within the system's window after the time (§8).
-        alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, maybeAtMs, pending)
-      }
-    } catch (denied: SecurityException) {
-      // Exact alarms were revoked between the check and the call.
-      alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, maybeAtMs, pending)
-    }
-  }
-
   /** Posts one reminder; `false` when notifications can't be posted. */
-  private fun post(reminder: CalendarReminder, nowMs: Long): Boolean {
+  private suspend fun post(reminder: CalendarReminder, nowMs: Long): Boolean {
     if (!canPost()) return false
-    val privacy = MessagePrivacy.of(contentPrefs.content.value, AppLockPrefs.prefs(context).isEnabled, isVerified = true)
+    val privacy = MessagePrivacy.ofReminders(context, core, contentPrefs.content.value)
     val texts = ReminderTexts(context, reminder, nowMs)
     val publicTitle = context.getString(R.string.calendar_reminder_hidden_title)
     val title = if (privacy.showsNames) reminder.title.ifBlank { context.getString(R.string.calendar_untitled) } else publicTitle

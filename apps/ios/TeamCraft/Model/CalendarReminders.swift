@@ -330,6 +330,7 @@ enum CalendarRefillTask {
       let work = Task { @MainActor in
         await AppModel.shared.inBackgroundJob("Calendar reminders") {
           await AppModel.shared.calendarReminders.refill(AppModel.shared)
+          await AppModel.shared.ownReminders.refill(AppModel.shared)
         }
         refresh.setTaskCompleted(success: true)
         schedule()

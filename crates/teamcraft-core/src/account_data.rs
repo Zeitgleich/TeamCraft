@@ -16,6 +16,7 @@ use teamcraft_proto::{
   BackgroundId, Base64Bytes, ClientMessageId, ConversationId, MessageId, ThreadId, UserId,
 };
 
+use crate::reminder_store::merge_reminders;
 use crate::store::AttachmentRef;
 
 /// Tombstones older than this are dropped when merging (every device has synced by then).
@@ -151,7 +152,12 @@ pub struct AccountData {
   /// move theirs). Last change wins; an older app drops the field on upload, and the next newer
   /// device puts it back.
   #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-  pub calendar_reminders: BTreeMap<String, Stamped<StoredReminderNote>>,
+  pub calendar_reminders: BTreeMap<String, Stamped<StoredJson>>,
+  /// The user's own reminders (docs/reminders.md), keyed by `reminder_store::message_reminder_key`
+  /// or a random ID, with their own merge rule (`reminder_store::StoredReminder`). An older app drops the field on upload, and the
+  /// next newer device puts it back.
+  #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+  pub reminders: BTreeMap<String, Stamped<StoredJson>>,
   /// The newest protection switch of each personal calendar the user's devices verified
   /// (docs/calendar.md §5.1), by calendar ID, merged by counter. It travels with the key bag, also
   /// device to device in a link, so a linked device knows the true latest state without asking.
@@ -166,15 +172,16 @@ pub struct CalendarProtectionFloor {
   pub is_readable: bool,
 }
 
-/// A [`CalendarReminderNote`] as the account data keeps it: its JSON, decoded only by the calendar
-/// (`StoredReminderNote::note`). Every device reads and merges the account data, a meeting guest's
-/// page too; merging needs only the stamps, so the note's own decoding stays with the calendar's
-/// code (docs/performance.md, "Web bundle size").
+/// A [`CalendarReminderNote`] or one of the user's own reminders as the account data keeps it: its
+/// JSON, decoded only by the calendar (`StoredJson::note`) and by `reminder_store`. Every device
+/// reads and merges the account data, a meeting guest's page too; the decoding stays with the code
+/// that needs it, and both share one map type (docs/performance.md, "Web bundle size"). What a
+/// newer version wrote survives a merge.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct StoredReminderNote(serde_json::Value);
+pub struct StoredJson(pub(crate) serde_json::Value);
 
-impl StoredReminderNote {
+impl StoredJson {
   /// The note; one this version can't read is [`CalendarReminderNote::Unknown`].
   pub fn note(&self) -> CalendarReminderNote {
     serde_json::from_value(self.0.clone()).unwrap_or(CalendarReminderNote::Unknown)
@@ -187,7 +194,7 @@ impl StoredReminderNote {
   }
 }
 
-impl From<CalendarReminderNote> for StoredReminderNote {
+impl From<CalendarReminderNote> for StoredJson {
   fn from(note: CalendarReminderNote) -> Self {
     // Invariant: the note is a plain enum of numbers and lists; it always becomes JSON.
     Self(serde_json::to_value(note).unwrap_or(serde_json::Value::Null))
@@ -392,6 +399,7 @@ impl AccountData {
     }
     merge_map(&mut self.backgrounds, &other.backgrounds);
     merge_map(&mut self.calendar_reminders, &other.calendar_reminders);
+    merge_reminders(&mut self.reminders, &other.reminders);
     for (calendar, theirs) in &other.calendar_protections {
       self.note_calendar_protection(calendar, theirs.clone());
     }
@@ -487,6 +495,9 @@ impl AccountData {
       .retain(|_, entry| is_fresh(entry.is_removed, entry.updated_at_ms));
     self
       .backgrounds
+      .retain(|_, entry| is_fresh(entry.is_removed, entry.updated_at_ms));
+    self
+      .reminders
       .retain(|_, entry| is_fresh(entry.is_removed, entry.updated_at_ms));
     // A handled reminder matters until its occurrence is long past; tombstones like the others.
     self.calendar_reminders.retain(|_, entry| {
@@ -1149,7 +1160,7 @@ mod tests {
   /// the calendar decodes it, and a note of a newer version reads as unknown, not as an error.
   #[test]
   fn reminder_notes_keep_their_wire_form() {
-    let choice = StoredReminderNote::from(CalendarReminderNote::Choice {
+    let choice = StoredJson::from(CalendarReminderNote::Choice {
       minutes: vec![10],
       rows: None,
     });
@@ -1158,10 +1169,10 @@ mod tests {
       serde_json::to_value(&choice).unwrap(),
       serde_json::json!({"kind": "choice", "minutes": [10]})
     );
-    let snoozed: StoredReminderNote = serde_json::from_str(r#"{"kind":"snoozed","until_ms":5}"#).unwrap();
+    let snoozed: StoredJson = serde_json::from_str(r#"{"kind":"snoozed","until_ms":5}"#).unwrap();
     assert!(!snoozed.is_choice());
     assert_eq!(snoozed.note(), CalendarReminderNote::Snoozed { until_ms: 5 });
-    let newer: StoredReminderNote = serde_json::from_str(r#"{"kind":"later_kind","x":1}"#).unwrap();
+    let newer: StoredJson = serde_json::from_str(r#"{"kind":"later_kind","x":1}"#).unwrap();
     assert_eq!(newer.note(), CalendarReminderNote::Unknown);
   }
 

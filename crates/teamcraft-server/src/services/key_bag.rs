@@ -11,6 +11,7 @@ use teamcraft_proto::{Base64Bytes, GatewayEvent, KeyBagResponse, PutKeyBagReques
 use super::convert::unix_millis;
 use crate::auth::AuthenticatedUser;
 use crate::error::ApiError;
+use crate::push::routing::wake_user_to_sync;
 use crate::state::AppState;
 
 pub async fn put_key_bag(
@@ -46,6 +47,9 @@ pub async fn put_key_bag(
       state
         .hub
         .publish([caller.user.id], &GatewayEvent::KeyBagUpdate { version });
+      if request.should_wake_devices {
+        wake_user_to_sync(state, caller.user.id);
+      }
       get_key_bag(state, caller).await
     },
     KeyBagOutcome::VersionConflict { current_version } => Err(ApiError::VersionConflict { current_version }),

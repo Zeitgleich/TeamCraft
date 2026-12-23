@@ -139,6 +139,7 @@ class MainActivity : FragmentActivity() {
     if (savedInstanceState == null) LaunchShortcut.of(intent)?.let { LaunchShortcut.pending.value = it }
     if (savedInstanceState == null) notesToOpen(intent)?.let { NotesToOpen.pending.value = it }
     if (savedInstanceState == null) CalendarToOpen.of(this, intent)?.let { CalendarToOpen.pending.value = it }
+    if (savedInstanceState == null) RemindersToOpen.of(this, intent)?.let { RemindersToOpen.pending.value = it }
     TeamCraftApplication.graph(this).scope.launch { AppShortcuts.publish(applicationContext) }
     setContent {
       // The server's brand colors the whole app (branding.md §5), not only the sign-in screen.
@@ -295,6 +296,7 @@ class MainActivity : FragmentActivity() {
     conversationToOpen(intent)?.let { openConversation.value = it }
     notesToOpen(intent)?.let { NotesToOpen.pending.value = it }
     CalendarToOpen.of(this, intent)?.let { CalendarToOpen.pending.value = it }
+    RemindersToOpen.of(this, intent)?.let { RemindersToOpen.pending.value = it }
     sharedContent(intent, packageName)?.let(viewModel::receiveShare)
     appLinkOf(intent)?.let { appLink.value = it }
     LaunchShortcut.of(intent)?.let { LaunchShortcut.pending.value = it }

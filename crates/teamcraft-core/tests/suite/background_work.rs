@@ -64,6 +64,7 @@ mod restart {
         uploads: 1,
         actions: 0,
         reports: 0,
+        has_reminders: false,
       }
     );
 

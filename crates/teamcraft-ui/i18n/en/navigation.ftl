@@ -130,7 +130,9 @@ sidebar-show-more = { $count ->
 sidebar-meetings = Meetings
 
 # Message actions
-saved-title = Saved items
+saved-title = Saved
+saved-tab-messages = Messages
+saved-tab-reminders = Reminders
 saved-open = Open conversation
 saved-empty = Use "Save for later" in a message's menu.
 saved-empty-title = Nothing saved yet

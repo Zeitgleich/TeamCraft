@@ -40,7 +40,7 @@ data class ConversationRights(
 }
 
 /** An entry of a message's action sheet, below the quick reactions. */
-enum class MessageAction { Reply, ReplyInThread, Edit, Delete, Forward, Select, Pin, Save, Acknowledge, CopyLink, CopyText, MarkUnread }
+enum class MessageAction { Reply, ReplyInThread, Edit, Delete, Forward, Select, Pin, Save, Remind, Acknowledge, CopyLink, CopyText, MarkUnread }
 
 /** What a message's action sheet offers, in order: only what the user's rights allow. */
 fun messageActions(
@@ -66,6 +66,7 @@ fun messageActions(
   add(MessageAction.Forward)
   if (rights.canManageBookmarks) add(MessageAction.Pin)
   add(MessageAction.Save)
+  if (!isDeleted) add(MessageAction.Remind)
   if (wantsAcknowledgement && !isMine) add(MessageAction.Acknowledge)
   add(MessageAction.CopyLink)
   add(MessageAction.CopyText)
