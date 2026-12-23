@@ -175,12 +175,15 @@ jobs:
       - name: Build the Swift app and extension (simulator, unsigned)
         if: matrix.build == 'ios'
         working-directory: apps/ios
+        # arm64 only, like the XCFramework above: for the generic simulator destination Xcode 26
+        # also builds x86_64, which then fails to link.
         run: >
           set -o pipefail &&
           xcodebuild build -project TeamCraft.xcodeproj -scheme TeamCraft
           -destination "generic/platform=iOS Simulator"
           -derivedDataPath build/DerivedData
           -disableAutomaticPackageResolution
+          ARCHS=arm64
           CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" COMPILER_INDEX_STORE_ENABLE=NO
           | tail -n 100
 
