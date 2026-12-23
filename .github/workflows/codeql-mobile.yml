@@ -9,6 +9,11 @@ name: CodeQL mobile
 #     Never on pull requests.
 #   - Kotlin (Ubuntu) runs weekly, on manual dispatch, on pushes to main that touch apps/android/**,
 #     and on pull requests with the `ci` label that touch apps/android/** or this file.
+# Swift runs on macOS 26 with Xcode 26, not on the image of the iOS workflow: CodeQL traces no build
+# on macOS 27 or Xcode 27, has no build mode without tracing for Swift and analyzes Swift up to 6.3
+# (#2787, https://github.blog/changelog/2026-10-19-codeql-changes-for-macos-27-xcode-27-and-swift-6-4/).
+# So the app must keep compiling with Xcode 26 for this scan. Move back once CodeQL supports the
+# newer ones; if the app needs Xcode 27 before that, the Swift scan has to be dropped.
 # The Rust core is built in debug mode, with the same Rust cache keys as the Android and iOS
 # workflows, which restore main's cache. Not a required check; ci-gate does not depend on it.
 # Nightly, not per push or pull request: a scan per change took the few macOS runners from the CI,
@@ -51,7 +56,7 @@ jobs:
           HAS_CI_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci') || github.run_attempt > 1 }}
         run: |
           kotlin='{"language":"java-kotlin","os":"ubuntu-latest","build":"android"}'
-          swift='{"language":"swift","os":"xcode-27","build":"ios"}'
+          swift='{"language":"swift","os":"macos-26","build":"ios"}'
           case "${EVENT}" in
             pull_request)
               # Same rule as the Android workflow: pull requests run with the `ci` label only.
@@ -123,12 +128,19 @@ jobs:
           "${sdkmanager}" "platforms;android-37.0" "build-tools;36.0.0"
 
       - if: matrix.build == 'ios'
+        # The newest Xcode 26, also once the image's default is a later one (see the top).
+        name: Select Xcode 26
+        run: |
+          xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -n 1)
+          sudo xcode-select -s "${xcode}"
+          xcodebuild -version
+      - if: matrix.build == 'ios'
         name: Tools
         run: brew install xcodegen cmake
       - if: matrix.build == 'ios'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # The iOS workflow's key: restores the cache main saved there.
+          # The iOS workflow's key: restores what main saved there, as far as it still fits.
           key: ios
           save-if: false
       - name: Rust core as XCFramework and Swift bindings
@@ -138,6 +150,12 @@ jobs:
         if: matrix.build == 'ios'
         working-directory: apps/ios
         run: xcodegen generate
+      # Before tracing starts: resolving runs the package manifests in a sandbox, which fails under
+      # the tracer when it is started as x86_64 (#2787). Retries failed downloads (#2779).
+      - name: Resolve the Swift packages
+        if: matrix.build == 'ios'
+        working-directory: apps/ios
+        run: scripts/resolve-packages.sh
 
       - uses: github/codeql-action/init@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
         with:
@@ -157,13 +175,23 @@ jobs:
       - name: Build the Swift app and extension (simulator, unsigned)
         if: matrix.build == 'ios'
         working-directory: apps/ios
-        run: >
-          set -o pipefail &&
-          xcodebuild build -project TeamCraft.xcodeproj -scheme TeamCraft
-          -destination "generic/platform=iOS Simulator"
-          -derivedDataPath build/DerivedData
-          CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" COMPILER_INDEX_STORE_ENABLE=NO
-          | tail -n 100
+        # arm64 only, like the XCFramework above: for the generic simulator destination Xcode 26
+        # also builds x86_64, which then fails to link. The compiler errors are far above the end of
+        # the log, so a failed build prints them again.
+        run: |
+          set -o pipefail
+          xcodebuild build -project TeamCraft.xcodeproj -scheme TeamCraft \
+            -destination "generic/platform=iOS Simulator" \
+            -derivedDataPath build/DerivedData \
+            -disableAutomaticPackageResolution \
+            ARCHS=arm64 \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" COMPILER_INDEX_STORE_ENABLE=NO \
+            2>&1 | tee build/codeql-build.log | tail -n 100 || {
+              echo "::group::Compiler errors"
+              grep -E -A3 "error: |Stack dump|unable to type-check" build/codeql-build.log | head -n 80
+              echo "::endgroup::"
+              exit 1
+            }
 
       - uses: github/codeql-action/analyze@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
         with:

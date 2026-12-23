@@ -75,6 +75,11 @@ jobs:
       - name: Generate the Xcode project
         working-directory: apps/ios
         run: xcodegen generate
+      # On its own, so a download that timed out is retried and doesn't fail the build (#2779). No
+      # cache of the downloads: the repository's 10 GB cache budget is full enough.
+      - name: Resolve the Swift packages
+        working-directory: apps/ios
+        run: scripts/resolve-packages.sh
       - name: Pick a simulator
         id: simulator
         run: |

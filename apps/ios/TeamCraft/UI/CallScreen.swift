@@ -62,7 +62,68 @@ struct CallScreen: View {
   private static let autoHideDelay: Duration = .seconds(5)
   private let stageColor = Color(red: 0.043, green: 0.051, blue: 0.063)
 
+  // The screen is three properties (stage, dialogs, reactions to the call): as one expression
+  // the type checker of Xcode 26, which the Swift code scan builds with, gives up (#2787).
   var body: some View {
+    dialogs
+      .task(id: call.conversationId) {
+        let kind = await model.conversations().first { $0.id == call.conversationId }?.kind
+        canAddPeople = kind == .direct || kind == .group
+      }
+      .onChange(of: call.conversationId) {
+        // Another call (the room a move led to): its own key.
+        notetakerKey = newRequestKey()
+      }
+      .task(id: NotetakerKey(conversationId: call.conversationId, participants: call.participantUserIds)) {
+        maybeNotetaker = await model.notetakerInCall(
+          conversationId: call.conversationId, participants: call.participantUserIds)
+        if maybeNotetaker?.isPresent == true { model.calls.notetakerArrived() }
+      }
+      .task(id: NotetakerKey(conversationId: call.conversationId, participants: call.participantUserIds)) {
+        await readHosts()
+      }
+      .task(id: LobbyKey(conversationId: call.conversationId, participants: call.participantUserIds, knocks: model.calls.lobbyKnocks)) {
+        await readLobby()
+      }
+      .task(id: ChatBadgeKey(conversationId: call.conversationId, changes: model.changeCount)) {
+        await readChatBadge()
+      }
+      .task(id: AutoHideKey(isShown: areControlsShown, hasVideo: hasRemoteVideo, phase: call.phase, interactions: interactions)) {
+        // The chrome steps aside when there is video to look at; without video it stays.
+        guard !hasRemoteVideo else {
+          if areControlsShown && call.phase == .connected && !keepsControlsShown {
+            try? await Task.sleep(for: Self.autoHideDelay)
+            if !Task.isCancelled { setControlsShown(false) }
+          }
+          return
+        }
+        if !areControlsShown { setControlsShown(true) }
+      }
+      // What VoiceOver users can't see happen (#217); the banners only change in place.
+      .onChange(of: call.recordingUserIds) { old, new in
+        if new.contains(where: { !old.contains($0) }) {
+          announce(String(localized: "call_recording_by \(recordingNames)"), isUrgent: true)
+        }
+      }
+      .onChange(of: call.participantUserIds) { old, new in
+        rosterAnnouncer.note(RosterChange(before: old, now: new), names: model.calls.names, say: { announce($0) })
+      }
+      .onAppear { maybeLastReactionId = call.reactions.last?.id ?? 0 }
+      .modifier(CaptionsAnnouncements(calls: model.calls, lines: call.captions, isSupported: $areCaptionsSupported))
+      .onChange(of: call.reactions.last?.id) { showNewReactions() }
+      .onChange(of: call.raisedHandUserIds) { old, new in
+        let raised = new.filter { !old.contains($0) }
+        if !raised.isEmpty { announce(String(localized: "call_announce_hand_raised \(names(of: raised))")) }
+      }
+      .onChange(of: call.phase) { _, phase in
+        if phase == .reconnecting { announce(String(localized: "call_reconnecting")) }
+      }
+      .onChange(of: shownLobby?.people.count ?? 0) { old, new in
+        if new > old { announce(String(localized: "call_lobby_banner \(new)")) }
+      }
+  }
+
+  private var layers: some View {
     ZStack {
       stageColor.ignoresSafeArea()
       PictureInPictureSource(pictureInPicture: pictureInPicture)
@@ -108,122 +169,71 @@ struct CallScreen: View {
       pictureInPicture.show(pictureInPictureStream?.renderer)
     }
     .onDisappear { pictureInPicture.stop() }
-    .alert("call_camera_denied", isPresented: cameraDeniedBinding) {
-      Button("push_denied_open_settings") {
-        if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
-      }
-      Button("cancel", role: .cancel) {}
-    }
-    .alert(
-      "call_move_failed", isPresented: moveFailureBinding, presenting: model.calls.maybeMoveFailure
-    ) { _ in
-      Button("done", role: .cancel) {}
-    } message: { failure in
-      Text(failure.message)
-    }
-    .alert(
-      "call_notetaker_add", isPresented: notetakerFailureBinding, presenting: model.calls.maybeNotetakerFailure
-    ) { _ in
-      Button("done", role: .cancel) {}
-    } message: { failure in
-      Text(failure.message)
-    }
-    .alert("call_notetaker_add", isPresented: $isNotetakerRefusalShown) {
-      Button("done", role: .cancel) {}
-    } message: {
-      if let key = notetakerRefusalKey { Text(key) }
-    }
-    .sheet(isPresented: $isAddingPeople) { AddPeopleView(conversationId: call.conversationId) }
-    .sheet(isPresented: $isEncryptionShown) { encryptionSheet }
-    .sheet(isPresented: $isHostsShown) {
-      if let hosts = maybeHosts {
-        CallHostsSheet(
-          conversationId: call.conversationId, participantIds: call.participantUserIds, hosts: hosts
-        ) { await readHosts() }
-      }
-    }
-    .sheet(isPresented: $isLobbyShown) {
-      if let lobby = maybeLobby {
-        CallLobbySheet(conversationId: call.conversationId, lobby: lobby) { await readLobby() }
-      }
-    }
-    .confirmationDialog(
-      "call_hosts_leave_title", isPresented: handoverBinding, titleVisibility: .visible, presenting: maybeHandover
-    ) { offer in
-      ForEach(offer.candidates) { person in
-        Button("call_hosts_leave_hand_over \(person.displayName)") { handOverAndLeave(to: person) }
-      }
-      Button("call_hosts_leave_anyway", role: .destructive) { model.calls.hangUp() }
-      Button("cancel", role: .cancel) {}
-    } message: { offer in
-      Text("call_hosts_leave_body \(offer.waiting)")
-    }
-    .confirmationDialog("call_end_title", isPresented: $isEndAsked, titleVisibility: .visible) {
-      Button("call_end_do", role: .destructive) { endForEveryone() }
-      Button("cancel", role: .cancel) {}
-    } message: {
-      Text("call_end_body")
-    }
-    .alert("call_end_failed", isPresented: endFailureBinding) {
-      Button("done", role: .cancel) {}
-    } message: {
-      if let failure = maybeEndFailure { Text(failure) }
-    }
-    .task(id: call.conversationId) {
-      let kind = await model.conversations().first { $0.id == call.conversationId }?.kind
-      canAddPeople = kind == .direct || kind == .group
-    }
-    .onChange(of: call.conversationId) {
-      // Another call (the room a move led to): its own key.
-      notetakerKey = newRequestKey()
-    }
-    .task(id: NotetakerKey(conversationId: call.conversationId, participants: call.participantUserIds)) {
-      maybeNotetaker = await model.notetakerInCall(
-        conversationId: call.conversationId, participants: call.participantUserIds)
-      if maybeNotetaker?.isPresent == true { model.calls.notetakerArrived() }
-    }
-    .task(id: NotetakerKey(conversationId: call.conversationId, participants: call.participantUserIds)) {
-      await readHosts()
-    }
-    .task(id: LobbyKey(conversationId: call.conversationId, participants: call.participantUserIds, knocks: model.calls.lobbyKnocks)) {
-      await readLobby()
-    }
-    .task(id: ChatBadgeKey(conversationId: call.conversationId, changes: model.changeCount)) {
-      await readChatBadge()
-    }
-    .task(id: AutoHideKey(isShown: areControlsShown, hasVideo: hasRemoteVideo, phase: call.phase, interactions: interactions)) {
-      // The chrome steps aside when there is video to look at; without video it stays.
-      guard !hasRemoteVideo else {
-        if areControlsShown && call.phase == .connected && !keepsControlsShown {
-          try? await Task.sleep(for: Self.autoHideDelay)
-          if !Task.isCancelled { setControlsShown(false) }
+  }
+
+  private var dialogs: some View {
+    layers
+      .alert("call_camera_denied", isPresented: cameraDeniedBinding) {
+        Button("push_denied_open_settings") {
+          if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
         }
-        return
+        Button("cancel", role: .cancel) {}
       }
-      if !areControlsShown { setControlsShown(true) }
-    }
-    // What VoiceOver users can't see happen (#217); the banners only change in place.
-    .onChange(of: call.recordingUserIds) { old, new in
-      if new.contains(where: { !old.contains($0) }) {
-        announce(String(localized: "call_recording_by \(recordingNames)"), isUrgent: true)
+      .alert(
+        "call_move_failed", isPresented: moveFailureBinding, presenting: model.calls.maybeMoveFailure
+      ) { _ in
+        Button("done", role: .cancel) {}
+      } message: { failure in
+        Text(failure.message)
       }
-    }
-    .onChange(of: call.participantUserIds) { old, new in
-      rosterAnnouncer.note(RosterChange(before: old, now: new), names: model.calls.names, say: { announce($0) })
-    }
-    .onAppear { maybeLastReactionId = call.reactions.last?.id ?? 0 }
-    .modifier(CaptionsAnnouncements(calls: model.calls, lines: call.captions, isSupported: $areCaptionsSupported))
-    .onChange(of: call.reactions.last?.id) { showNewReactions() }
-    .onChange(of: call.raisedHandUserIds) { old, new in
-      let raised = new.filter { !old.contains($0) }
-      if !raised.isEmpty { announce(String(localized: "call_announce_hand_raised \(names(of: raised))")) }
-    }
-    .onChange(of: call.phase) { _, phase in
-      if phase == .reconnecting { announce(String(localized: "call_reconnecting")) }
-    }
-    .onChange(of: shownLobby?.people.count ?? 0) { old, new in
-      if new > old { announce(String(localized: "call_lobby_banner \(new)")) }
-    }
+      .alert(
+        "call_notetaker_add", isPresented: notetakerFailureBinding, presenting: model.calls.maybeNotetakerFailure
+      ) { _ in
+        Button("done", role: .cancel) {}
+      } message: { failure in
+        Text(failure.message)
+      }
+      .alert("call_notetaker_add", isPresented: $isNotetakerRefusalShown) {
+        Button("done", role: .cancel) {}
+      } message: {
+        if let key = notetakerRefusalKey { Text(key) }
+      }
+      .sheet(isPresented: $isAddingPeople) { AddPeopleView(conversationId: call.conversationId) }
+      .sheet(isPresented: $isEncryptionShown) { encryptionSheet }
+      .sheet(isPresented: $isHostsShown) {
+        if let hosts = maybeHosts {
+          CallHostsSheet(
+            conversationId: call.conversationId, participantIds: call.participantUserIds, hosts: hosts
+          ) { await readHosts() }
+        }
+      }
+      .sheet(isPresented: $isLobbyShown) {
+        if let lobby = maybeLobby {
+          CallLobbySheet(conversationId: call.conversationId, lobby: lobby) { await readLobby() }
+        }
+      }
+      .confirmationDialog(
+        "call_hosts_leave_title", isPresented: handoverBinding, titleVisibility: .visible, presenting: maybeHandover
+      ) { offer in
+        ForEach(offer.candidates) { person in
+          Button("call_hosts_leave_hand_over \(person.displayName)") { handOverAndLeave(to: person) }
+        }
+        Button("call_hosts_leave_anyway", role: .destructive) { model.calls.hangUp() }
+        Button("cancel", role: .cancel) {}
+      } message: { offer in
+        Text("call_hosts_leave_body \(offer.waiting)")
+      }
+      .confirmationDialog("call_end_title", isPresented: $isEndAsked, titleVisibility: .visible) {
+        Button("call_end_do", role: .destructive) { endForEveryone() }
+        Button("cancel", role: .cancel) {}
+      } message: {
+        Text("call_end_body")
+      }
+      .alert("call_end_failed", isPresented: endFailureBinding) {
+        Button("done", role: .cancel) {}
+      } message: {
+        if let failure = maybeEndFailure { Text(failure) }
+      }
   }
 
   /// Joins and leaves, said together after a short window (#2281).
