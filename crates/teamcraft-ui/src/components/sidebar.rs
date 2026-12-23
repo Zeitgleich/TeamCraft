@@ -328,6 +328,10 @@ pub fn GlobalEntries(entries: EntriesDisclosure, id: &'static str) -> impl IntoV
       >
         <Icon name=IconName::Bookmark />
         <span class="sb-name">{move || i18n.t("sidebar-saved")}</span>
+        <span class="visually-hidden" prop:hidden=move || state.due_reminders.get() == 0>
+          {move || i18n.t_count("reminders-due-count", state.due_reminders.get() as usize)}
+        </span>
+        <CountBadge count=state.due_reminders is_decorative=true maybe_cap=SIDEBAR_BADGE_CAP />
       </button>
       <ScheduledEntry />
       <button

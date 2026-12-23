@@ -20,6 +20,12 @@ enum ChatAction {
   case scheduleMessage(SendRequest, dueAtMs: Int64)
   case updateScheduled(id: String, body: String, dueAtMs: Int64)
   case cancelScheduled(id: String)
+  /// The user's own reminders (docs/reminders.md); times are the server's.
+  case remindOfMessage(conversationId: String, messageId: String, dueAtMs: Int64)
+  case changeReminder(id: String, dueAtMs: Int64, maybeText: String?)
+  case dismissReminder(id: String)
+  /// This device told the user: the others stay quiet for this time.
+  case noteReminderShown(id: String, dueAtMs: Int64)
   case sendScheduledNow(id: String)
   case downloadFile(conversationId: String, messageId: String)
   /// One file of a message (the image viewer fetches only the picture on screen).
@@ -83,6 +89,10 @@ enum ChatAction {
   case discardDraft(conversationId: String, maybeThreadId: String?)
 
   /// The wire form.
+  private static func reminder(_ command: [String: Any]) -> [String: Any] {
+    ["action": "reminder", "command": command]
+  }
+
   var json: String {
     var object: [String: Any]
     switch self {
@@ -168,6 +178,18 @@ enum ChatAction {
       object = ["action": "schedule_message", "message": request.object, "due_at": dueAtMs]
     case .updateScheduled(let id, let body, let dueAtMs):
       object = ["action": "update_scheduled", "id": id, "body": body, "due_at": dueAtMs]
+    case .remindOfMessage(let conversation, let message, let dueAtMs):
+      object = Self.reminder([
+        "command": "remind_of_message", "conversation": conversation, "message": message, "due_at": dueAtMs,
+      ])
+    case .changeReminder(let id, let dueAtMs, let maybeText):
+      var command: [String: Any] = ["command": "change", "id": id, "due_at": dueAtMs]
+      if let text = maybeText { command["text"] = text }
+      object = Self.reminder(command)
+    case .dismissReminder(let id):
+      object = Self.reminder(["command": "dismiss", "id": id])
+    case .noteReminderShown(let id, let dueAtMs):
+      object = Self.reminder(["command": "note_shown", "id": id, "due_at": dueAtMs])
     case .cancelScheduled(let id):
       object = ["action": "cancel_scheduled", "id": id]
     case .sendScheduledNow(let id):
@@ -348,6 +370,8 @@ enum ChatQuery {
   case draft(conversationId: String, maybeThreadId: String?)
   /// The messages waiting for their time, and the workspace's rule for them.
   case scheduledMessages
+  /// The user's open reminders, decoded as `ChatAnswer.reminders`.
+  case reminders
   /// Every draft of the user (#1220).
   case drafts
   /// The files of one draft (#1220), decoded as `DraftFilesAnswer`.
@@ -402,6 +426,8 @@ enum ChatQuery {
       return jsonText(["kind": "first_unread", "conversation": conversation])
     case .olderHistory(let conversation):
       return jsonText(["kind": "older_history", "conversation": conversation])
+    case .reminders:
+      return jsonText(["kind": "reminders"])
     case .scheduledMessages:
       return jsonText(["kind": "scheduled_messages"])
     case .draft(let conversation, let maybeThread):

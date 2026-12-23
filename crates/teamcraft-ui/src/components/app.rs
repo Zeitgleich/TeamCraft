@@ -5,7 +5,6 @@ use std::time::Duration;
 use leptos::ev;
 use leptos::prelude::*;
 use teamcraft_client_api::failure::{ActionFailure, FailureKind};
-use teamcraft_client_api::os_notify::{NotificationTag, OsNotification, OsNotificationKind};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 
@@ -272,25 +271,6 @@ pub fn Shell(backend: Rc<dyn Backend>, settings: Settings) -> impl IntoView {
   if !tauri::is_available() {
     open_conversations_from_notifications(state);
   }
-  // `/remind` reminders come due while the app is open.
-  let brand = crate::brand::Brand::use_current();
-  crate::reactive::use_interval(REMINDER_CHECK_MS, move || {
-    for reminder in crate::components::composer_commands::due_reminders(now_ms()) {
-      let message = i18n.t_with("reminder-due", &[("text", &reminder.text)]);
-      state.show_toast(message.clone());
-      let shown = OsNotification {
-        tag: NotificationTag::reminder(reminder.due_at),
-        kind: OsNotificationKind::Reminder,
-        title: brand.0.with_untracked(|brand| brand.display_name.clone()),
-        maybe_body: Some(message),
-        actions: Vec::new(),
-        maybe_reply: None,
-        maybe_picture: None,
-        sound: Default::default(),
-      };
-      leptos::task::spawn_local(async move { tauri::show_notification(&shown).await });
-    }
-  });
   // Real calls (desktop shell or the page's call module); the demo's simulated ones need no wiring.
   // Untracked: the shell must not render again on every backend change.
   if untrack(|| state.read(|backend| backend.has_calls() && !backend.has_simulated_calls())) {
@@ -585,6 +565,9 @@ pub fn Shell(backend: Rc<dyn Backend>, settings: Settings) -> impl IntoView {
         Overlay::SpaceSettings(space) => lazy_area(Place::Overlay, move || areas::space_settings(space)),
         Overlay::EditHistory(conversation, message) => {
           lazy_area(Place::Overlay, move || areas::edit_history(conversation, message))
+        },
+        Overlay::RemindMe(conversation, message) => {
+          lazy_area(Place::Overlay, move || areas::remind_me(conversation, message))
         },
         Overlay::Bookmarks(conversation) => lazy_area(Place::Overlay, move || areas::bookmarks(conversation)),
         Overlay::NewPoll(conversation) => lazy_area(Place::Overlay, move || areas::new_poll(conversation)),
@@ -1792,8 +1775,6 @@ fn follow_moved_calls(state: AppState) {
 
 /// How often idle time, OS state and attention are checked (events re-check at once).
 const ACTIVITY_CHECK_MS: u64 = 5_000;
-/// How often `/remind` reminders are checked.
-const REMINDER_CHECK_MS: u64 = 15_000;
 /// Rounding noise in the OS idle time that is not new input.
 const OS_ACTIVITY_TOLERANCE_MS: TimestampMs = 1_000;
 /// Input repeats "active" at most this often: half the shortest away timeout the workspace policy

@@ -12,6 +12,11 @@ pub struct PutKeyBagRequest {
   pub expected_version: u64,
   pub encrypted_key_bag: Base64Bytes,
   pub wrapped_backup_keys: Base64Bytes,
+  /// The bag holds a change the user's sleeping devices act on by themselves (a reminder to set or
+  /// drop, docs/reminders.md): the server sends them a silent `sync` wake-up. It learns that there
+  /// is such a change, not what it is.
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub should_wake_devices: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

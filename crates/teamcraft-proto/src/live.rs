@@ -48,6 +48,10 @@ pub struct LiveMarks {
   /// device; docs/calendar.md §8): the shells read the next reminders and reschedule them.
   #[serde(default)]
   pub calendar_reminders: u64,
+  /// The user's own reminders changed, here or on another device (docs/reminders.md), or this
+  /// device learned that its clock is off: the shells set their alarms again.
+  #[serde(default)]
+  pub reminders: u64,
 }
 
 /// A meeting notice the user joined or swiped away on another device, from a

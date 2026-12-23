@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="notification_channel_reminders">Erinnerungen</string>
+  <string name="notification_channel_reminders_description">Erinnerungen an Nachrichten und mit /remind</string>
+  <string name="action_remind">Erinnern</string>
+  <string name="reminder_set">Erinnerung gesetzt für %1$s.</string>
+  <string name="reminder_set_button">Erinnerung setzen</string>
+  <string name="reminder_in_20_minutes">In 20 Minuten</string>
+  <string name="reminder_in_1_hour">In 1 Stunde</string>
+  <string name="reminder_in_3_hours">In 3 Stunden</string>
+  <string name="reminder_custom">Datum und Uhrzeit</string>
+  <string name="reminder_text">Text</string>
+  <string name="reminder_save">Speichern</string>
+  <string name="reminder_change">Ändern</string>
+  <string name="reminder_delete">Löschen</string>
+  <string name="reminder_snooze">15 Min. später</string>
+  <string name="reminder_dismiss">Erledigt</string>
+  <string name="reminder_is_due">Fällig</string>
+  <string name="reminder_title">Erinnerung</string>
+  <string name="reminder_title_in">Erinnerung: %1$s</string>
+  <string name="reminder_attachment">Anhang</string>
+  <string name="reminder_message_deleted">Nachricht gelöscht</string>
+  <string name="reminder_message_no_access">Kein Zugriff auf diese Unterhaltung</string>
+  <string name="reminder_message_not_loaded">Nachricht nicht auf diesem Gerät</string>
+  <string name="reminders_tab">Erinnerungen</string>
+  <string name="reminders_empty">Keine Erinnerungen. Nutze „Erinnern“ im Menü einer Nachricht.</string>
+  <string name="reminder_error_text">Gib einen Text ein.</string>
+  <string name="reminder_error_text_long">Höchstens 500 Zeichen.</string>
+  <string name="reminder_error_far">Wähle eine Zeit innerhalb des nächsten Jahres.</string>
+  <string name="reminder_error_many">Du hast 100 offene Erinnerungen. Lösche zuerst einige.</string>
+</resources>

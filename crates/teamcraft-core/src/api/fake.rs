@@ -454,6 +454,8 @@ struct State {
   /// The offset the answers' `Date` names against the device's clock
   /// ([`FakeServer::report_clock_offset`]); `None`, like answers without one, by default.
   maybe_reported_clock_offset_ms: Option<i64>,
+  /// Key bag uploads that asked to wake the user's sleeping devices.
+  device_wakes: u32,
   /// Users whose conversation list answers only after this long (a slow server in a big sync).
   conversation_list_delays: HashMap<UserId, std::time::Duration>,
   /// The resume window `ready` names; `None` like a server before 1.0.24. Sessions still expire
@@ -1549,6 +1551,11 @@ impl FakeServer {
     let by_ms = i64::try_from(by.as_millis()).unwrap_or(i64::MAX);
     let mut state = self.lock();
     state.clock_offset_ms = state.clock_offset_ms.saturating_add(by_ms);
+  }
+
+  /// How many key bag uploads asked to wake the user's sleeping devices.
+  pub fn device_wakes(&self) -> u32 {
+    self.lock().device_wakes
   }
 
   /// From now on the answers' `Date` says the server's clock runs `offset_ms` ahead of the
@@ -6399,6 +6406,7 @@ impl ServerApi for FakeServerApi {
         updated_at: UnixMillis(0),
       };
       state.key_bags.insert(me, stored.clone());
+      state.device_wakes += u32::from(request.should_wake_devices);
       // Like the server: the user's devices learn about the new version.
       state.publish(
         [me],

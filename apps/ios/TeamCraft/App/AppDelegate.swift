@@ -107,6 +107,12 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         action: response.actionIdentifier, info: info, notificationId: response.notification.request.identifier)
       return
     }
+    // One of the user's own reminders (docs/reminders.md): Snooze, Done, or a tap that opens it.
+    if info[NotificationKeys.kind] as? String == OwnReminders.kind {
+      await AppModel.shared.handleOwnReminder(
+        action: response.actionIdentifier, info: info, notificationId: response.notification.request.identifier)
+      return
+    }
     // A meeting's notice dealt with here (Join, or cleared): the server takes it down on the user's
     // other phones. Clearing is nothing more than that; Join goes on to open the call.
     if info[NotificationKeys.kind] as? String == NotificationKeys.meetingKind,

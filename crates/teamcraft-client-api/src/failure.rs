@@ -8,6 +8,7 @@
 use teamcraft_proto::ErrorCode;
 
 use crate::bug_report::BugReportBlocker;
+use crate::reminders::ReminderRefusal;
 
 /// Prefix of a failure that never reached the server.
 const NETWORK_PREFIX: &str = "network";
@@ -36,6 +37,8 @@ const ORG_RECOVERY_PREFIX: &str = "org_recovery_";
 const IDENTITY_RESET_PREFIX: &str = "identity_reset_";
 /// Prefix of a device link that failed ([`LinkFailure`]): `link_<failure>`.
 const LINK_PREFIX: &str = "link_";
+/// Prefix of a reminder that can't be set ([`ReminderRefusal`]): `reminder_<refusal>`.
+const REMINDER_PREFIX: &str = "reminder_";
 /// Prefix of a problem report that can't be queued ([`BugReportBlocker`]): `bug_report_<blocker>`.
 const BUG_REPORT_PREFIX: &str = "bug_report_";
 
@@ -86,6 +89,8 @@ pub enum FailureKind {
   OrgRecovery(OrgRecoveryFailure),
   /// An admin's device refuses a step of an encryption reset ([`IdentityResetFailure`]).
   IdentityReset(IdentityResetFailure),
+  /// A reminder can't be set like this (docs/reminders.md).
+  Reminder(ReminderRefusal),
   /// Anything else (local store, encryption, a stopped core).
   Other,
 }
@@ -553,6 +558,12 @@ impl ActionFailure {
     if let Some(failure) = prefix.strip_prefix(LINK_PREFIX).and_then(LinkFailure::from_wire) {
       return Self::new(FailureKind::Link(failure), detail);
     }
+    if let Some(refusal) = prefix
+      .strip_prefix(REMINDER_PREFIX)
+      .and_then(ReminderRefusal::from_wire)
+    {
+      return Self::new(FailureKind::Reminder(refusal), detail);
+    }
     if let Some(blocker) = prefix
       .strip_prefix(BUG_REPORT_PREFIX)
       .and_then(BugReportBlocker::from_wire)
@@ -581,6 +592,7 @@ impl ActionFailure {
         format!("{IDENTITY_RESET_PREFIX}{}: {}", failure.as_str(), self.detail)
       },
       FailureKind::Link(failure) => format!("{LINK_PREFIX}{}: {}", failure.as_str(), self.detail),
+      FailureKind::Reminder(refusal) => format!("{REMINDER_PREFIX}{}: {}", refusal.as_str(), self.detail),
       FailureKind::BugReport(blocker) => format!("{BUG_REPORT_PREFIX}{}: {}", blocker.as_str(), self.detail),
       FailureKind::CaptivePortal => format!("{CAPTIVE_PORTAL_PREFIX}: {}", self.detail),
       FailureKind::UntrustedCertificate => format!("{UNTRUSTED_CERTIFICATE_PREFIX}: {}", self.detail),
@@ -602,6 +614,13 @@ mod tests {
   fn must_update_round_trips_with_the_persons_name() {
     let failure = ActionFailure::new(FailureKind::MustUpdate, "Anna Example");
     assert_eq!(failure.to_wire(), "must_update: Anna Example");
+    assert_eq!(ActionFailure::from_wire(&failure.to_wire()), failure);
+  }
+
+  #[test]
+  fn reminder_refusals_round_trip() {
+    let failure = ActionFailure::new(FailureKind::Reminder(ReminderRefusal::TooMany), "limit");
+    assert_eq!(failure.to_wire(), "reminder_too_many: limit");
     assert_eq!(ActionFailure::from_wire(&failure.to_wire()), failure);
   }
 

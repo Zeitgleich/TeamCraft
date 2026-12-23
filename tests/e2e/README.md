@@ -53,8 +53,10 @@ four-core runner, most of it the browser tests, which share two ports).
 | `web.rs` (`browser`)    | The web client in headless Chromium: Keycloak login page, welcome screen, the channel list shows the account's channels                     |
 | `web_directory.rs`      | The directory in the web client: people cards, the Channels tab, resending and revoking an invitation |
 | `web_single_image.rs`   | One picture of an album in the web client: tile menu, a quote with its picture that opens it, a forward of it alone |
+| `web_reminders.rs`      | "Remind me" and `/remind` in the web client, the list, and one reminder moved, shown and dismissed across two devices |
 | `desktop_perf.rs` (`desktop`) | The Linux desktop app on a large workspace, visible and closed to the tray: CPU, wakeups, memory per process, the server's requests (#1022) |
 | `desktop_downloads.rs` (`desktop`) | The downloads button stays in the top bar through a restart into a catch-up, also the first start after an update (`E2E_DESKTOP_PREVIOUS_BIN`, #2338) |
+| `desktop_reminders.rs` (`desktop`) | A reminder set on another device comes due in the Linux desktop app, and "Done" there finishes it everywhere |
 | `desktop_drop.rs` (`desktop`)      | 22 photos dragged from a file manager onto the Linux app over XDND (`drag/drag_files.py`, Xvnc): chips at once, no frozen frames, one album with thumbnails, no file names as text, a restart mid-send (#2526) |
 | `desktop_call_mini.rs` (`desktop`) | The small call window (#2077): appears when the main window is minimized, mutes the call, "back to the call" and hang up; run it under a window manager that moves the focus (`kwin_wayland --virtual --xwayland`) |
 | `desktop_video.rs` (`desktop`)     | A phone's video (`media/phone_video.py`, the layout WebKitGTK stops on in a `blob:`) plays in its row and in the lightbox from the loopback stream; needs ffmpeg with libx264 and a sound server (`E2E_DESKTOP_PULSE_SERVER`) |

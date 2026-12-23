@@ -750,16 +750,23 @@ pub fn wake_to_seal(state: AppState, user: UserId, conversation: ConversationId)
 /// being lost. Only to providers that deliver silent pushes, and only to devices without a live
 /// connection when it goes out.
 fn wake_to_sync(state: &AppState, recipient: &PushRecipientRow) {
-  let settings = state.settings.get().push.clone();
-  if settings.sync_wake_min_interval.is_zero()
-    || !recipient
-      .devices
-      .iter()
-      .any(|device| can_dismiss(&device.provider))
+  if recipient
+    .devices
+    .iter()
+    .any(|device| can_dismiss(&device.provider))
   {
+    wake_user_to_sync(state, recipient.user);
+  }
+}
+
+/// [`wake_to_sync`] for a change the user made on another device that their sleeping phones act on by
+/// themselves (a reminder, docs/reminders.md). The same wake with the same limits, so neither a
+/// phone nor the push service can tell it from one for a message.
+pub fn wake_user_to_sync(state: &AppState, user: UserId) {
+  let settings = state.settings.get().push.clone();
+  if settings.sync_wake_min_interval.is_zero() {
     return;
   }
-  let user = recipient.user;
   let Some(delay) =
     state
       .push_tracker

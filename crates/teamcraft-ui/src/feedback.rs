@@ -18,6 +18,7 @@ use std::rc::Rc;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use teamcraft_client_api::bug_report::BugReportBlocker;
+use teamcraft_client_api::reminders::ReminderRefusal;
 use teamcraft_proto::ErrorCode;
 
 pub use teamcraft_client_api::failure::{
@@ -138,6 +139,18 @@ pub fn is_unworded(failure: &ActionFailure) -> bool {
   failure_message_key(failure) == "error-generic" && !failure.detail.trim().is_empty()
 }
 
+/// The i18n key of why a reminder can't be set, at its field and in the failure's toast.
+pub fn reminder_refusal_key(refusal: ReminderRefusal) -> &'static str {
+  match refusal {
+    ReminderRefusal::EmptyText => "reminder-error-text",
+    ReminderRefusal::TextTooLong => "reminder-error-text-long",
+    ReminderRefusal::NotInFuture => "reminder-error-past",
+    ReminderRefusal::TooFar => "reminder-error-far",
+    ReminderRefusal::TooMany => "reminder-error-many",
+    ReminderRefusal::MessageMissing => "reminder-error-message",
+  }
+}
+
 /// The i18n key of a failure's message; unknown causes get the generic one (with the details).
 pub fn failure_message_key(failure: &ActionFailure) -> &'static str {
   match &failure.kind {
@@ -152,6 +165,7 @@ pub fn failure_message_key(failure: &ActionFailure) -> &'static str {
       BugReportBlocker::QueueFull => "report-error-queue-full",
       BugReportBlocker::WrongConversation => "report-error-wrong-conversation",
     },
+    FailureKind::Reminder(refusal) => reminder_refusal_key(*refusal),
     FailureKind::ChannelRolesDisputed => "error-channel-roles-disputed",
     FailureKind::MustUpdate => "error-must-update",
     FailureKind::RecoveryKeyNotCurrent => "error-recovery-key-not-current",

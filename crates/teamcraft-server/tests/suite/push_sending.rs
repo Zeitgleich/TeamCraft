@@ -3060,6 +3060,35 @@ mod wake_to_sync {
     app.stop().await;
   }
 
+  /// A reminder set on another device (docs/reminders.md): only an upload that asks for it wakes,
+  /// and the wake says no more than one for a message.
+  #[tokio::test]
+  async fn a_key_bag_wakes_the_phones_only_when_the_upload_asks_for_it() {
+    let recorder = Recorder::default();
+    let Some(app) = start_syncing(&recorder, Duration::from_secs(300)).await else {
+      return;
+    };
+    let s = scene(&app).await;
+    let bag = |version: u64, should_wake: bool| {
+      json!({
+        "expected_version": version, "encrypted_key_bag": "Ym9uZTE=",
+        "wrapped_backup_keys": "d3JhcHBlZA==", "should_wake_devices": should_wake
+      })
+    };
+    let quiet = app.put(&s.carol, "/me/key-bag", bag(0, false)).await;
+    assert_eq!(quiet.status, StatusCode::OK, "{}", quiet.body);
+    assert!(recorder.wait_for(1).await.is_empty());
+
+    app.put(&s.carol, "/me/key-bag", bag(1, true)).await;
+    let seen = recorder.wait_for(1).await;
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    let wake = &seen[0];
+    assert_eq!(wake.wake_up.kind, PushKind::Sync);
+    assert_eq!(wake.device, s.carol_push_device);
+    assert_eq!(wake.wake_up.conversation_id.to_string(), "0");
+    app.stop().await;
+  }
+
   #[tokio::test]
   async fn a_burst_of_messages_makes_one_wake_and_the_next_waits_for_the_interval() {
     let recorder = Recorder::default();

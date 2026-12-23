@@ -24,6 +24,7 @@ import de.zeitgleich.teamcraft.core.Attention
 import de.zeitgleich.teamcraft.core.ChatClient
 import de.zeitgleich.teamcraft.core.CoreRepository
 import de.zeitgleich.teamcraft.notifications.NotificationContentPrefs
+import de.zeitgleich.teamcraft.notifications.stricter
 import de.zeitgleich.teamcraft.security.AppLockPrefs
 import de.zeitgleich.teamcraft.ui.PreviewContent
 import de.zeitgleich.teamcraft.ui.PreviewSender
@@ -33,7 +34,6 @@ import de.zeitgleich.teamcraft.ui.listName
 import uniffi.teamcraft_ffi.AccountState
 import uniffi.teamcraft_ffi.ConversationItem
 import uniffi.teamcraft_ffi.ConversationKind
-import uniffi.teamcraft_ffi.NotificationContent
 
 /**
  * Keeps the home screen widget (issue #2076) up to date from the core's attention rows
@@ -217,9 +217,5 @@ class HomeWidgets(
     const val DEBOUNCE_MS = 1_000L
   }
 }
-
-/** The one that shows less; the enum goes from most to least shown. */
-private fun stricter(device: NotificationContent, workspace: NotificationContent): NotificationContent =
-  if (workspace.ordinal > device.ordinal) workspace else device
 
 private fun ConversationItem.isOneToOne(): Boolean = kind == ConversationKind.DIRECT

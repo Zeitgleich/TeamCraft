@@ -801,6 +801,10 @@ pub fn Composer(
               notice.set(None);
               true
             },
+            Outcome::Refused(reason) => {
+              notice.set(Some(Notice::Text(reason)));
+              return;
+            },
             Outcome::Notice(shown) => {
               notice.set(Some(shown));
               false

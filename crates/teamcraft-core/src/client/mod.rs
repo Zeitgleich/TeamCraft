@@ -87,6 +87,8 @@ pub mod people;
 pub mod previews;
 mod read_ahead;
 mod recovery_kit;
+#[cfg(feature = "ui")]
+mod reminders;
 mod removal;
 mod role_signing;
 #[cfg(feature = "ui")]
@@ -96,6 +98,7 @@ mod segments;
 mod self_add;
 pub mod send_wait;
 mod server_changes;
+mod server_clock;
 pub(crate) mod server_deletions;
 mod sources;
 mod space_deletion;
@@ -147,6 +150,8 @@ pub(crate) use enroll::{WRAPPED_KEYS_KEY, decode_wrapped_keys};
 pub use free_busy::BusyPublishOutcome;
 #[cfg(feature = "ui")]
 pub(crate) use free_busy::free_busy_view;
+#[cfg(feature = "ui")]
+pub(crate) use server_clock::server_clock_offset_ms;
 pub use space_members::{MembersScope, ProtectionCommit, pending_space_member_removals_in};
 #[cfg(feature = "ui")]
 pub(crate) use stickers::sticker_message;

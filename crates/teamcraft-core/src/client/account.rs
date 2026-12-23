@@ -118,6 +118,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       )?;
     }
     self.note_account_merged()?;
+    self.note_server_clock()?;
     self.start_voice_record()?;
     self.share_trust_decisions()?;
     if self.sync.is_key_bag_dirty {
@@ -301,7 +302,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     }
     let mut data = self.account_data();
     let settings_before = data.settings.entries.clone();
-    let reminders_before = data.calendar_reminders.clone();
+    let calendar_reminders_before = data.calendar_reminders.clone();
+    let reminders_before = data.reminders.clone();
     data.merge(&remote_data, self.now_ms());
     self.store_account_data(&data)?;
     if data.settings.entries != settings_before {
@@ -312,7 +314,10 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         marks.calendar_reminders += 1;
       })?;
     }
-    if data.calendar_reminders != reminders_before {
+    if data.reminders != reminders_before {
+      read_state::update_marks(&self.store, |marks| marks.reminders += 1)?;
+    }
+    if data.calendar_reminders != calendar_reminders_before {
       // Another device dismissed, snoozed or chose reminders (docs/calendar.md §8.1).
       read_state::update_marks(&self.store, |marks| marks.calendar_reminders += 1)?;
     }

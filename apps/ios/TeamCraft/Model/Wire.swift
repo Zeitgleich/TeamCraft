@@ -376,6 +376,8 @@ struct ChatAnswer: Decodable, Sendable {
   var calls: [CallHistoryItem]?
   var items: [SavedItem]?
   var overview: ScheduledOverview?
+  /// `ChatQuery.reminders`.
+  var reminders: ReminderOverview?
   var drafts: [DraftItem]?
   var sent: [SentItem]?
   /// `ChatQuery.joinableSpaces`: open spaces the user isn't in (#1526).

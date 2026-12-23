@@ -59,6 +59,14 @@ pub struct SyncState {
   /// Content keys changed since the last key bag upload.
   #[serde(default)]
   pub is_key_bag_dirty: bool,
+  /// The next key bag upload asks the server to wake the user's sleeping devices: a reminder
+  /// changed, and a closed phone has to set or drop its alarm (docs/reminders.md).
+  #[serde(default)]
+  pub should_wake_devices: bool,
+  /// A changed reminder waits for the next key bag upload. It counts as pending work: snoozed or
+  /// done on a notification, the app is closed and has to send it before the OS stops it.
+  #[serde(default)]
+  pub is_reminder_waiting: bool,
   /// Highest key bag sequence this device uploaded or accepted; older bags are refused (B11).
   #[serde(default)]
   pub key_bag_sequence: u64,

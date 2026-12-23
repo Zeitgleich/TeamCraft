@@ -39,6 +39,24 @@ class NotificationPrivacyTest {
   }
 
   @Test
+  fun aReminderShowsNoMoreThanTheDeviceAndTheWorkspaceAllow() {
+    val content = NotificationContent.CONTENT
+    val sender = NotificationContent.SENDER_ONLY
+    val nothing = NotificationContent.NOTHING
+    fun shown(device: NotificationContent, maybeWorkspace: NotificationContent?, isAppLockOn: Boolean = false) =
+      MessagePrivacy.limited(device, maybeWorkspace, isAppLockOn).content
+    for (device in listOf(content, sender, nothing)) {
+      assertEquals(device, shown(device, content))
+      assertEquals(if (device == nothing) nothing else sender, shown(device, sender))
+      assertEquals(nothing, shown(device, nothing))
+      // The policy can't be read: the strictest.
+      assertEquals(nothing, shown(device, null))
+    }
+    assertEquals(sender, shown(content, content, isAppLockOn = true))
+    assertEquals(nothing, shown(content, nothing, isAppLockOn = true))
+  }
+
+  @Test
   fun theStoredSettingDefaultsToContentAndFailsClosed() {
     assertEquals(NotificationContent.CONTENT, NotificationContentPrefs.parse(null))
     assertEquals(NotificationContent.SENDER_ONLY, NotificationContentPrefs.parse("SENDER_ONLY"))

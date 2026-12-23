@@ -25,12 +25,15 @@ use crate::bridge::{from_json, to_json};
 use crate::error::TeamCraftError;
 
 /// The marks that move when the calendar changed (`calendars`: read the screens again) and when the
-/// reminders may have (`reminders`: call [`TeamCraft::next_calendar_reminders`] and reschedule).
+/// reminders may have (`reminders`: call [`TeamCraft::next_calendar_reminders`] and reschedule;
+/// `own_reminders` for those the user set).
 /// Read them after [`crate::EventListener::on_change`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
 pub struct CalendarMarks {
   pub calendars: u64,
   pub reminders: u64,
+  /// The user's own reminders (docs/reminders.md): read `ChatQuery::Reminders` and reschedule.
+  pub own_reminders: u64,
 }
 
 /// A reminder to hand to the OS (`AlarmManager`, `UNUserNotificationCenter`), with what its text
@@ -69,6 +72,7 @@ impl TeamCraft {
         Ok(CalendarMarks {
           calendars: backend.calendar_mark(),
           reminders: backend.calendar_reminders_mark(),
+          own_reminders: backend.reminders_mark(),
         })
       })
       .await

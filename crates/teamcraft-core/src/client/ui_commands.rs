@@ -478,6 +478,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         };
         self.queue_action(PendingAction::Presence { request }).await
       },
+      CoreCommand::Reminder(command) => self.run_reminder_command(command),
       // On the heap: sealing catches the group up, a big future that would otherwise sit in the frame
       // of every caller of this dispatch (the desktop core thread, 1 MiB on Windows).
       CoreCommand::ScheduleMessage { message, due_at_ms } => {

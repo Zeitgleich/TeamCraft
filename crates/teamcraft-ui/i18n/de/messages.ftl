@@ -202,10 +202,41 @@ slash-muted = Unterhaltung stummgeschaltet.
 slash-unmuted = Stummschaltung aufgehoben.
 slash-channel-only = Dieser Befehl funktioniert nur in Kanälen.
 slash-not-allowed = Dazu fehlt dir hier die Berechtigung.
-slash-reminder-set = Erinnerung gesetzt für { $time }.
 slash-meet-starting = Meeting wird gestartet …
 slash-meet-unavailable = Meetings brauchen eine angemeldete Sitzung.
+
+# Erinnerungen (docs/reminders.md)
+action-remind = Erinnern
+reminder-set = Erinnerung gesetzt für { $time }.
+reminder-set-button = Erinnerung setzen
+reminder-in-20-minutes = In 20 Minuten
+reminder-in-1-hour = In 1 Stunde
+reminder-in-3-hours = In 3 Stunden
+reminder-tomorrow = Morgen früh
+reminder-monday = Montag früh
+reminder-custom = Datum und Uhrzeit
+reminder-text = Text
+reminder-save = Speichern
+reminder-change = Ändern
+reminder-delete = Löschen
+reminder-open = Nachricht öffnen
+reminder-show = Anzeigen
+reminder-snooze = 15 Min. später
+reminder-dismiss = Erledigt
+reminder-is-due = Fällig
+reminder-title = Erinnerung
+reminder-title-in = Erinnerung: { $conversation }
 reminder-due = Erinnerung: { $text }
+reminder-attachment = Anhang
+reminder-message-deleted = Nachricht gelöscht
+reminder-message-no-access = Kein Zugriff auf diese Unterhaltung
+reminder-message-not-loaded = Nachricht nicht auf diesem Gerät
+reminders-empty-title = Keine Erinnerungen
+reminders-empty = Nutze „Erinnern“ im Menü einer Nachricht oder /remind.
+reminders-due-count = { $count ->
+    [one] 1 Erinnerung fällig
+   *[other] { $count } Erinnerungen fällig
+}
 
 # Bookmarks
 action-bookmark-file = Datei zu Lesezeichen hinzufügen

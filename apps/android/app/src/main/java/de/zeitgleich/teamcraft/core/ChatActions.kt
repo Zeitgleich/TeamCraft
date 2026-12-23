@@ -103,6 +103,37 @@ object ChatActions {
 
   fun sendScheduledNow(id: String) = action("send_scheduled_now") { put("id", id) }
 
+  /** Reminds of a message at [dueAtMs] (server time, docs/reminders.md); one it has already moves. */
+  fun remindOfMessage(conversation: String, message: String, dueAtMs: Long) = reminder("remind_of_message") {
+    put("conversation", conversation)
+    put("message", message)
+    put("due_at", dueAtMs)
+  }
+
+  fun changeReminder(id: String, dueAtMs: Long, maybeText: String?) = reminder("change") {
+    put("id", id)
+    put("due_at", dueAtMs)
+    maybeText?.let { put("text", it) }
+  }
+
+  fun dismissReminder(id: String) = reminder("dismiss") { put("id", id) }
+
+  /** This phone told the user: the other devices stay quiet for this time. */
+  fun noteReminderShown(id: String, dueAtMs: Long) = reminder("note_shown") {
+    put("id", id)
+    put("due_at", dueAtMs)
+  }
+
+  private fun reminder(command: String, fields: JsonObjectBuilder.() -> Unit) = action("reminder") {
+    put(
+      "command",
+      buildJsonObject {
+        put("command", command)
+        fields()
+      },
+    )
+  }
+
   /**
    * "Report a problem" (docs/bug-reports.md): [id] is the report's client message ID (32 hex
    * digits), so a retried send is delivered once; [reportText] is exactly what the screen showed.
@@ -530,6 +561,9 @@ object ChatQueries {
   fun spaceCallHistory(space: String) = query("space_call_history") { put("space", space) }
 
   fun scheduledMessages() = query("scheduled_messages") {}
+
+  /** The user's open reminders ([ChatAnswer.ownReminders]). */
+  fun reminders() = query("reminders") {}
 
   fun permalink(conversation: String, message: String) = query("permalink") {
     put("conversation", conversation)

@@ -79,6 +79,7 @@ pub mod read_position;
 pub mod read_state;
 pub mod readable_text;
 pub mod records;
+pub mod reminder_store;
 pub mod retry;
 pub mod role_signing;
 pub mod row_badge;
@@ -124,6 +125,8 @@ pub mod ui_join_requests;
 mod ui_links;
 #[cfg(feature = "ui")]
 mod ui_people;
+#[cfg(feature = "ui")]
+mod ui_reminders;
 #[cfg(feature = "ui")]
 mod ui_search;
 #[cfg(feature = "ui")]

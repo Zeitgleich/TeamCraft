@@ -56,6 +56,9 @@ object CatchUpWork {
         val core = graph.core.core()
         if (core.accountState() is AccountState.Ready) core.catchUpInBackground(WORK_BUDGET_MS.toULong())
       }.isSuccess
+      // A reminder set on another device may be why this phone was woken (docs/reminders.md): its
+      // alarm is set before the process may go again.
+      if (isDone) graph.ownReminders.run()
       return when {
         isDone -> Result.success()
         retries(runAttemptCount) -> Result.retry()

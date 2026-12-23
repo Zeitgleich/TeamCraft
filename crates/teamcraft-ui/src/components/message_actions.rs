@@ -19,12 +19,15 @@ use crate::components::empty_state::EmptyState;
 use crate::components::icons::{Icon, IconName};
 use crate::components::modal::Modal;
 use crate::components::page::ScopedSpaceName;
+use crate::components::reminders_view::ReminderList;
 use crate::components::rich_text::RichText;
+use crate::components::sliding_indicator::SlidingIndicator;
+use crate::components::tab_list::{on_tab_keys, roving_tabindex};
 use crate::feedback::{ActionFailure, FailureKind, PendingAction, report_failure};
 use crate::i18n::use_i18n;
 use crate::lightbox::MediaKey;
-use crate::model::{ConversationId, Message, MessageId, User};
-use crate::state::{AppState, Overlay, ReplyImage, ReplyTarget, SidePanel, use_app_state};
+use crate::model::{ConversationId, Message, MessageId, User, is_pending};
+use crate::state::{AppState, Overlay, ReplyImage, ReplyTarget, SavedTab, SidePanel, use_app_state};
 
 /// How many characters of a quoted message the composer shows.
 const EXCERPT_CHARS: usize = 120;
@@ -50,6 +53,8 @@ pub enum MessageAction {
   Forward,
   Save,
   Unsave,
+  /// Asks when to be reminded of it (docs/reminders.md).
+  Remind,
   Pin,
   Unpin,
   BookmarkFile,
@@ -80,6 +85,8 @@ pub struct ActionContext {
   pub has_files: bool,
   /// A poll (issue #205): its text is only what older versions show, so it isn't edited.
   pub is_poll: bool,
+  /// A reminder can be set (docs/reminders.md); see [`Self::for_message`].
+  pub can_remind: bool,
   /// What the conversation lets the user do (issue #691): nothing else is offered.
   pub permissions: MessagePermissions,
 }
@@ -99,6 +106,16 @@ impl ActionContext {
       is_saved: maybe_extras.is_some_and(|extras| extras.is_saved),
       has_files: maybe_extras.is_some_and(|extras| !extras.files.is_empty()),
       is_poll: false,
+      can_remind: false,
+    }
+  }
+
+  /// The same for a message the server has, in a member's app: a reminder names it by its ID, and
+  /// lives in the account data, which a meeting guest doesn't have.
+  pub fn for_message(self, message: MessageId) -> Self {
+    Self {
+      can_remind: cfg!(feature = "member") && !is_pending(message),
+      ..self
     }
   }
 
@@ -129,6 +146,9 @@ pub fn message_actions(context: ActionContext, surface: ActionSurface) -> Vec<Me
     } else {
       MessageAction::Save
     });
+    if context.can_remind {
+      actions.push(MessageAction::Remind);
+    }
   }
   actions.extend([
     MessageAction::CopyLink,
@@ -166,6 +186,7 @@ impl MessageAction {
       Self::Forward => "action-forward",
       Self::Save => "action-save",
       Self::Unsave => "action-unsave",
+      Self::Remind => "action-remind",
       Self::Pin => "action-pin",
       Self::Unpin => "action-unpin",
       Self::BookmarkFile => "action-bookmark-file",
@@ -184,6 +205,7 @@ impl MessageAction {
       Self::Quote => IconName::Reply,
       Self::Forward => IconName::Forward,
       Self::Save | Self::Unsave | Self::BookmarkFile => IconName::Bookmark,
+      Self::Remind => IconName::Clock,
       Self::Pin | Self::Unpin => IconName::Pin,
       Self::CopyLink => IconName::Link,
       Self::CopyText => IconName::Copy,
@@ -305,6 +327,7 @@ pub fn run_message_action(action: MessageAction, message: &Message, maybe_extras
       let save = action == MessageAction::Save;
       state.write(|backend| backend.set_saved(conversation, id, save));
     },
+    MessageAction::Remind => state.overlay.set(Overlay::RemindMe(conversation, id)),
     MessageAction::Pin | MessageAction::Unpin => {
       let pin = action == MessageAction::Pin;
       state.write(|backend| backend.set_pinned(conversation, id, pin));
@@ -755,9 +778,75 @@ pub fn QuoteThumbnail(thumbnail: ThumbnailRef) -> impl IntoView {
   maybe_src.map(|src| view! { <img class="quote-thumb" src=src alt="" decoding="async" draggable="false" /> })
 }
 
-/// Everything the user saved, newest first.
+const SAVED_PANEL_ID: &str = "saved-panel";
+
+impl SavedTab {
+  const ALL: [Self; 2] = [Self::Messages, Self::Reminders];
+
+  fn label_key(self) -> &'static str {
+    match self {
+      Self::Messages => "saved-tab-messages",
+      Self::Reminders => "saved-tab-reminders",
+    }
+  }
+
+  fn tab_id(self) -> String {
+    format!("{}-tab", self.label_key())
+  }
+}
+
+/// What the user set aside: the saved messages and the reminders.
 #[component]
 pub fn SavedView() -> impl IntoView {
+  let state = use_app_state();
+  let i18n = use_i18n();
+  let tab = state.saved_tab;
+  let on_keydown = move |ev: web_sys::KeyboardEvent| on_tab_keys(&ev, &SavedTab::ALL, tab, SavedTab::tab_id);
+  view! {
+    <section class="saved-view page-view" aria-label=move || i18n.t("saved-title")>
+      <header class="panel-header">
+        <CompactBack />
+        <div class="panel-title">
+          <h1>{move || i18n.t("saved-title")}</h1>
+          // Reminders are the user's, in every space.
+          <Show when=move || tab.get() == SavedTab::Messages fallback=|| ()>
+            <ScopedSpaceName />
+          </Show>
+        </div>
+        <div class="segmented" role="tablist" aria-label=move || i18n.t("saved-title") on:keydown=on_keydown>
+          <SlidingIndicator />
+          {SavedTab::ALL
+            .into_iter()
+            .map(|value| {
+              view! {
+                <button
+                  id=value.tab_id()
+                  role="tab"
+                  aria-selected=move || (tab.get() == value).to_string()
+                  aria-controls=SAVED_PANEL_ID
+                  tabindex=move || roving_tabindex(tab.get() == value)
+                  on:click=move |_| tab.set(value)
+                >
+                  {move || i18n.t(value.label_key())}
+                </button>
+              }
+            })
+            .collect_view()}
+        </div>
+      </header>
+      <div class="saved-list panel-scroll" role="tabpanel" id=SAVED_PANEL_ID aria-labelledby=move || tab.get().tab_id()>
+        {move || match tab.get() {
+          SavedTab::Messages => view! { <SavedMessages /> }.into_any(),
+          SavedTab::Reminders => view! { <ReminderList /> }.into_any(),
+        }}
+      </div>
+    </section>
+  }
+}
+
+/// Everything the user saved, newest first.
+#[component]
+fn SavedMessages() -> impl IntoView {
   let state = use_app_state();
   let i18n = use_i18n();
   let locale = i18n.locale().tag();
@@ -773,16 +862,6 @@ pub fn SavedView() -> impl IntoView {
     items
   });
   view! {
-    <section class="saved-view page-view" aria-label=move || i18n.t("saved-title")>
-      <header class="panel-header">
-        <CompactBack />
-        <div class="panel-title">
-          <h1>{move || i18n.t("saved-title")}</h1>
-          <ScopedSpaceName />
-          <span class="panel-subtitle">{move || i18n.t_count("saved-count", items.with(Vec::len))}</span>
-        </div>
-      </header>
-      <div class="saved-list panel-scroll">
         <ul class="page-cards">
           <For each=move || items.get() key=|item| (item.message.id, item.saved_at) let:item>
             {
@@ -818,8 +897,6 @@ pub fn SavedView() -> impl IntoView {
             view! { <EmptyState icon=IconName::Bookmark title_key="saved-empty-title" body_key=body_key /> }
           }}
         </Show>
-      </div>
-    </section>
   }
 }
 
@@ -887,6 +964,7 @@ mod tests {
         MessageAction::Quote,
         MessageAction::Forward,
         MessageAction::Save,
+        MessageAction::Remind,
         MessageAction::CopyLink,
         MessageAction::CopyText,
         MessageAction::MarkUnread,
@@ -1023,6 +1101,7 @@ mod tests {
 
   fn allowed() -> ActionContext {
     ActionContext {
+      can_remind: true,
       permissions: MessagePermissions::ALL,
       ..ActionContext::default()
     }

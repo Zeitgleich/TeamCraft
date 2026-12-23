@@ -224,7 +224,8 @@ pub enum TagTarget {
   Meeting(String),
   /// A calendar reminder: its ID in the core's reminder list.
   Calendar(String),
-  Reminder,
+  /// One of the user's own reminders (docs/reminders.md): its ID.
+  Reminder(String),
   /// An admin's request to join: the conversation and the admin, as text.
   JoinRequest {
     conversation: String,
@@ -260,8 +261,9 @@ impl NotificationTag {
     Self(format!("{CALENDAR_TAG_PREFIX}{reminder}"))
   }
 
-  pub fn reminder(due_at: impl ToString) -> Self {
-    Self(format!("{REMINDER_TAG_PREFIX}{}", due_at.to_string()))
+  /// The tag of one of the user's own reminders, by its ID.
+  pub fn reminder(reminder: &str) -> Self {
+    Self(format!("{REMINDER_TAG_PREFIX}{reminder}"))
   }
 
   pub fn join_request(conversation: impl ToString, user: impl ToString) -> Self {
@@ -304,8 +306,8 @@ impl NotificationTag {
       TagTarget::Meeting(id.to_owned())
     } else if let Some(id) = tag.strip_prefix(CALENDAR_TAG_PREFIX) {
       TagTarget::Calendar(id.to_owned())
-    } else if tag.starts_with(REMINDER_TAG_PREFIX) {
-      TagTarget::Reminder
+    } else if let Some(id) = tag.strip_prefix(REMINDER_TAG_PREFIX) {
+      TagTarget::Reminder(id.to_owned())
     } else if let Some(rest) = tag.strip_prefix(NOTES_TAG_PREFIX) {
       let (conversation, maybe_page) = match rest.split_once(':') {
         Some((conversation, page)) => (conversation, Some(page.to_owned())),
@@ -438,7 +440,10 @@ mod tests {
       NotificationTag::meeting(7).target(),
       TagTarget::Meeting("7".into())
     );
-    assert_eq!(NotificationTag::reminder(99).target(), TagTarget::Reminder);
+    assert_eq!(
+      NotificationTag::reminder("note/a:b").target(),
+      TagTarget::Reminder("note/a:b".into())
+    );
     assert_eq!(
       NotificationTag::calendar("1:2:3").target(),
       TagTarget::Calendar("1:2:3".into())

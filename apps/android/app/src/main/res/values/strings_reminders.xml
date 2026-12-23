@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="notification_channel_reminders">Reminders</string>
+  <string name="notification_channel_reminders_description">Reminders you set for messages and with /remind</string>
+  <string name="action_remind">Remind me</string>
+  <string name="reminder_set">Reminder set for %1$s.</string>
+  <string name="reminder_set_button">Set reminder</string>
+  <string name="reminder_in_20_minutes">In 20 minutes</string>
+  <string name="reminder_in_1_hour">In 1 hour</string>
+  <string name="reminder_in_3_hours">In 3 hours</string>
+  <string name="reminder_custom">Date and time</string>
+  <string name="reminder_text">Text</string>
+  <string name="reminder_save">Save</string>
+  <string name="reminder_change">Change</string>
+  <string name="reminder_delete">Delete</string>
+  <string name="reminder_snooze">Snooze 15 min</string>
+  <string name="reminder_dismiss">Done</string>
+  <string name="reminder_is_due">Due</string>
+  <string name="reminder_title">Reminder</string>
+  <string name="reminder_title_in">Reminder: %1$s</string>
+  <string name="reminder_attachment">Attachment</string>
+  <string name="reminder_message_deleted">Message deleted</string>
+  <string name="reminder_message_no_access">No access to this conversation</string>
+  <string name="reminder_message_not_loaded">Message not on this device</string>
+  <string name="reminders_tab">Reminders</string>
+  <string name="reminders_empty">No reminders. Use \"Remind me\" in a message\'s menu.</string>
+  <string name="reminder_error_text">Enter a text.</string>
+  <string name="reminder_error_text_long">Use at most 500 characters.</string>
+  <string name="reminder_error_far">Pick a time within the next year.</string>
+  <string name="reminder_error_many">You have 100 open reminders. Delete some first.</string>
+</resources>

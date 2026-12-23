@@ -221,6 +221,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         expected_version: self.sync.key_bag_version,
         encrypted_key_bag: Base64Bytes::new(encrypted.to_bytes()?),
         wrapped_backup_keys: Base64Bytes::new(pending.wrapped_keys.clone()),
+        // A change that wakes left the bag dirty: its own upload follows and asks for it.
+        should_wake_devices: false,
       };
       match self.api.put_key_bag(&request).await {
         Ok(stored) => return self.commit_rotation(pending, stored.version, sequence),

@@ -114,9 +114,23 @@ members only with the right to do so.
 | `/msg @person [text]` `/groupmsg ...`     | Opens a direct or group conversation         |
 | `/mute`                                   | Mutes the conversation                       |
 | `/me` `/shrug` `/code`                    | Action message, shrug, code block            |
-| `/remind in 10m` or `at 14:30` + text     | A reminder in this conversation              |
+| `/remind in 10m` or `at 14:30` + text     | Sets a reminder with your own text           |
 | `/meet`                                   | Starts an instant meeting                    |
 | `/settings` `/shortcuts` `/help`          | Opens settings or the lists                  |
+
+## Reminders
+
+**Remind me** in a message's menu brings you back to it later: in 20 minutes, 1 hour or 3 hours,
+tomorrow or Monday morning, or at a time you pick. `/remind` does the same with a text of your own.
+
+- The reminder appears on all your devices, also on a phone with the app closed. Tap it to open the
+  message, **Snooze** it for 15 minutes, or mark it **Done**. That applies on every device.
+- Open reminders are listed under **Saved > Reminders** (iPhone: **Settings > Reminders**), where you can
+  change or delete them.
+- Only you see your reminders. They are encrypted; the server doesn't know what they are about or when
+  they are due.
+- A browser reminds you only while TeamCraft is open in a tab. A reminder set for the next few minutes
+  on another device may reach a sleeping phone late.
 
 ## Bookmarks
 

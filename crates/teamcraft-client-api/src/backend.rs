@@ -909,6 +909,16 @@ pub trait ChatBackend {
     crate::calendar::access::CalendarAccessRules::default()
   }
 
+  /// The user's open reminders, soonest first (docs/reminders.md).
+  fn reminder_overview(&self) -> crate::reminders::ReminderOverview {
+    crate::reminders::ReminderOverview::default()
+  }
+  /// Moves whenever the reminders changed or this device's clock turned out to be off: the shells
+  /// set their alarms again.
+  fn reminders_mark(&self) -> u64 {
+    0
+  }
+  fn reminder_command(&self, _command: crate::reminders::ReminderCommand) {}
   /// The messages waiting for their time, and the rule that applies (docs/scheduled-messages.md).
   /// A backend that can't keep them answers with scheduling off, so nothing offers it.
   fn scheduled_overview(&self) -> ScheduledOverview {

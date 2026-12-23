@@ -1309,6 +1309,7 @@ private fun MessageActions(
   var isForwarding by remember { mutableStateOf(false) }
   var isSelectingText by remember { mutableStateOf(false) }
   var isConfirmingDelete by remember { mutableStateOf(false) }
+  var isSettingReminder by remember { mutableStateOf(false) }
   val actions = messageActions(
     rights = rights,
     isMine = isMine,
@@ -1358,6 +1359,7 @@ private fun MessageActions(
             viewModel.act(ChatActions.setSaved(conversationId, message.id, maybeExtras?.isSaved != true))
             onDismiss()
           }
+          MessageAction.Remind -> SheetItem(R.string.action_remind) { isSettingReminder = true }
           MessageAction.Acknowledge -> SheetItem(R.string.action_acknowledge) {
             viewModel.act(ChatActions.acknowledge(conversationId, message.id))
             onDismiss()
@@ -1396,6 +1398,7 @@ private fun MessageActions(
       }
     }
   }
+  if (isSettingReminder) RemindMeSheet(viewModel, conversationId, message.id, onDismiss)
   if (isConfirmingDelete) {
     AlertDialog(
       onDismissRequest = { isConfirmingDelete = false },

@@ -81,6 +81,10 @@ pub enum CoreError {
   /// those of other keys (an old or never saved kit; e2ee.md §6.5.5).
   #[error("this recovery key doesn't match the account's current recovery kit")]
   RecoveryKeyNotCurrent,
+  /// A reminder that can't be set like this (docs/reminders.md).
+  #[cfg(feature = "ui")]
+  #[error("the reminder can't be set: {}", .0.as_str())]
+  ReminderRefused(teamcraft_client_api::reminders::ReminderRefusal),
   #[error("the account already has an identity key; recover it instead of enrolling anew")]
   AlreadyEnrolled,
   #[error("the server's identity key for this account doesn't match the recovered key bag")]
@@ -483,6 +487,7 @@ impl CoreError {
         | OrgRecoveryRefusal::SharesUnusable => FailureKind::Other,
       },
       Self::RecoveryKeyNotCurrent => FailureKind::RecoveryKeyNotCurrent,
+      Self::ReminderRefused(refusal) => FailureKind::Reminder(*refusal),
       Self::BugReport(error) => match error.blocker() {
         Some(blocker) => FailureKind::BugReport(blocker),
         None => FailureKind::Other,

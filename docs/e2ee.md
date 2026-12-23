@@ -6612,6 +6612,10 @@ restored together with them on a new device.
   thumbnails are dropped first, so keys, drafts' text and trust decisions sync again. An older app drops the
   field on upload, and the next newer device puts it back (its tombstones too, unless they were dropped
   meanwhile: a file removed then may come back to that device's draft and fail when sent).
+- **Reminders** ("Remind me", `/remind`; reminders.md): per reminder the message's IDs or the user's own
+  note, its time, and the time a device showed it for. Never a message's text. A dismissed one keeps only
+  its key. An upload with such a change sets `should_wake_devices`, so the user's sleeping phones fetch it
+  and set their alarms: the server learns that one bit, not the time or the message.
 - **What a composer replies to** (#1115) stays out of the key bag: a local record of the device
   (`draft_reply/{conversation}`), sealed like every other record (§9), holding the message's ID and,
   for one picture of an album, the attachment's. The quote is read from the local store when the

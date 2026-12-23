@@ -42,6 +42,8 @@ object NotificationChannels {
   const val MEETINGS = "meetings"
   /** Reminders of calendar entries (docs/calendar.md §8.1): own sound and importance, never full screen. */
   const val CALENDAR_REMINDERS = "calendar_reminders"
+  /** The user's own reminders (docs/reminders.md): "Remind me" and `/remind`. */
+  const val REMINDERS = "reminders"
   /** Admins asking to join a channel the user owns (admin.md §2.4.1). */
   const val JOIN_REQUESTS = "join_requests"
   /** The media controls of a voice message playing in the background (#204). */
@@ -59,6 +61,7 @@ object NotificationChannels {
     Channel(CALLS, R.string.call_channel, R.string.notification_channel_calls_description, NotificationManager.IMPORTANCE_DEFAULT),
     Channel(MEETINGS, R.string.notification_channel_meetings, R.string.notification_channel_meetings_description, NotificationManager.IMPORTANCE_HIGH),
     Channel(CALENDAR_REMINDERS, R.string.notification_channel_calendar_reminders, R.string.notification_channel_calendar_reminders_description, NotificationManager.IMPORTANCE_HIGH),
+    Channel(REMINDERS, R.string.notification_channel_reminders, R.string.notification_channel_reminders_description, NotificationManager.IMPORTANCE_HIGH),
     Channel(JOIN_REQUESTS, R.string.notification_channel_join_requests, R.string.notification_channel_join_requests_description, NotificationManager.IMPORTANCE_DEFAULT),
     Channel(VOICE_PLAYBACK, R.string.notification_channel_voice_playback, R.string.notification_channel_voice_playback_description, NotificationManager.IMPORTANCE_LOW),
     Channel(OTHER, R.string.notification_channel_other, R.string.notification_channel_other_description, NotificationManager.IMPORTANCE_LOW),
