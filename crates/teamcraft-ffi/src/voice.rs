@@ -35,6 +35,14 @@ pub enum VoiceStop {
   Left,
 }
 
+/// A message after the voice message that just ended ([`voice_rules::VoiceFollower`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum VoiceFollower {
+  Other,
+  Played,
+  Unplayed,
+}
+
 /// A finished take.
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct VoiceTakeInfo {
@@ -188,6 +196,18 @@ pub fn voice_waveform_heights(waveform: Vec<u8>, count: u32) -> Vec<f32> {
     .unwrap_or_default()
 }
 
+/// Which of the messages `after` a voice message (oldest first) plays by itself once that one
+/// ended; `None` stops ([`voice_rules::next_voice_to_play`]).
+#[uniffi::export]
+pub fn voice_next_to_play(after: Vec<VoiceFollower>) -> Option<u32> {
+  let after: Vec<_> = after
+    .into_iter()
+    .take(voice_rules::PLAY_ON_LOOKAHEAD)
+    .map(voice_rules::VoiceFollower::from)
+    .collect();
+  voice_rules::next_voice_to_play(&after).map(|index| index as u32)
+}
+
 /// The file name of a take recorded at that local time: `voice-message-20261105-140312.ogg`.
 #[uniffi::export]
 pub fn voice_file_name(year: i32, month: u32, day: u32, hour: u32, minute: u32, second: u32) -> String {
@@ -200,6 +220,16 @@ impl From<VoiceRecordingError> for VoiceError {
       VoiceRecordingError::Microphone(error) => Self::Microphone(error.to_string()),
       VoiceRecordingError::Empty => Self::Empty,
       other => Self::Failed(other.to_string()),
+    }
+  }
+}
+
+impl From<VoiceFollower> for voice_rules::VoiceFollower {
+  fn from(follower: VoiceFollower) -> Self {
+    match follower {
+      VoiceFollower::Other => Self::Other,
+      VoiceFollower::Played => Self::Played,
+      VoiceFollower::Unplayed => Self::Unplayed,
     }
   }
 }

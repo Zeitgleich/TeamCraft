@@ -37,6 +37,8 @@ enum ChatAction {
   case forwardAttachment(fromConversationId: String, messageId: String, fileId: String, toConversationId: String)
   case setPinned(conversationId: String, messageId: String, isPinned: Bool)
   case setSaved(conversationId: String, messageId: String, isSaved: Bool)
+  /// The user played somebody's voice message (#204): it counts as played on all their devices.
+  case markVoicePlayed(conversationId: String, messageId: String)
   /// The user types (send while the text changes; the core throttles), in a conversation or with
   /// `maybeThreadId` a reply in one of its threads (#882).
   case typing(conversationId: String, maybeThreadId: String? = nil)
@@ -137,6 +139,8 @@ enum ChatAction {
       object = ["action": "set_pinned", "conversation": conversation, "message": message, "is_pinned": isPinned]
     case .setSaved(let conversation, let message, let isSaved):
       object = ["action": "set_saved", "conversation": conversation, "message": message, "is_saved": isSaved]
+    case .markVoicePlayed(let conversation, let message):
+      object = ["action": "mark_voice_played", "conversation": conversation, "message": message]
     case .typing(let conversation, let maybeThread):
       object = ["action": "typing", "conversation": conversation]
       if let maybeThread { object["maybe_thread"] = maybeThread }

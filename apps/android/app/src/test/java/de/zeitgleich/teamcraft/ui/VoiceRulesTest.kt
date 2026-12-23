@@ -19,6 +19,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import uniffi.teamcraft_ffi.VoiceFollower
 
 /** Voice messages (#204): speeds, the hold gesture, the policy and the wire shapes. */
 class VoiceRulesTest {
@@ -88,12 +89,34 @@ class VoiceRulesTest {
     assertNull(plainFile["waveform"])
   }
 
+  /** Which one follows is the core's rule (`voice::next_voice_to_play`, tested there). */
   @Test
-  fun playsOnToTheNextUnplayedMessage() {
-    val order = listOf("a", "b", "c", "d")
-    assertEquals("b", nextUnplayedVoice(order, "a", emptySet()))
-    assertEquals("c", nextUnplayedVoice(order, "a", setOf("b")))
-    assertEquals(null, nextUnplayedVoice(order, "d", emptySet()))
-    assertEquals(null, nextUnplayedVoice(order, "x", emptySet()))
+  fun playsOnToTheMessageTheRulePicksAfterTheEndedOne() {
+    val files = listOf("a", "b").map { voice(it) }
+    val queue = listOf(
+      VoiceEntry(VoiceFollower.PLAYED, files[0]),
+      VoiceEntry(VoiceFollower.OTHER, null),
+      VoiceEntry(VoiceFollower.UNPLAYED, files[1]),
+    )
+    var asked = emptyList<VoiceFollower>()
+    val next = nextVoice(queue, "a/f") { after ->
+      asked = after
+      1
+    }
+    assertEquals(files[1], next)
+    assertEquals(listOf(VoiceFollower.OTHER, VoiceFollower.UNPLAYED), asked)
+    assertNull(nextVoice(queue, "a/f") { null })
+    assertNull(nextVoice(queue, "x/f") { 0 })
   }
+
+  private fun voice(message: String) = FileInfo(
+    conversation = "1",
+    message = message,
+    fileId = "f",
+    fileName = "v.ogg",
+    mediaType = "audio/ogg",
+    sizeBytes = 1,
+    transfer = FileTransfer(state = "local"),
+    maybeWaveform = listOf(8),
+  )
 }

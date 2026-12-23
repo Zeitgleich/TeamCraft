@@ -1,5 +1,6 @@
 package de.zeitgleich.teamcraft.ui.screens
 
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.platform.LocalView
 import android.view.accessibility.AccessibilityManager
 import android.os.SystemClock
@@ -98,7 +99,6 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import de.zeitgleich.teamcraft.ui.ReadingPlaces
-import de.zeitgleich.teamcraft.ui.nextUnplayedVoice
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -233,6 +233,7 @@ import de.zeitgleich.teamcraft.ui.showsAsPicture
 import de.zeitgleich.teamcraft.ui.showsSenders
 import de.zeitgleich.teamcraft.ui.systemLine
 import de.zeitgleich.teamcraft.ui.theme.LocalTeamCraftColors
+import de.zeitgleich.teamcraft.ui.voiceEntries
 import de.zeitgleich.teamcraft.ui.wantsToMove
 import java.io.File
 import java.time.Instant
@@ -388,15 +389,10 @@ fun MessageFeed(
   val readingPlaces = ReadingPlaces.of(LocalContext.current)
   // A conversation's own feed, not a thread's (threads are short and open at their end).
   val maybePlaceKey = messages.firstOrNull()?.conversation?.takeIf { onOpenThread != null }
-  // After a voice message the next unplayed one of the conversation starts (#2054).
-  val voiceOrder by rememberUpdatedState(
-    messages.flatMap { message -> extras[message.id]?.files.orEmpty().filter { it.isVoice }.map { "${it.message}/${it.fileId}" } },
-  )
-  LaunchedEffect(viewModel) {
-    viewModel.voicePlayer.ended.collect { endedKey ->
-      nextUnplayedVoice(voiceOrder, endedKey, viewModel.voicePlayer.played)?.let { viewModel.voicePlayer.autoPlay.value = it }
-    }
-  }
+  // What the voice player plays after a message ends, also in the background (#204).
+  val voiceOwner = remember { Any() }
+  LaunchedEffect(messages, extras) { viewModel.voicePlayer.setQueue(voiceOwner, voiceEntries(messages, extras)) }
+  DisposableEffect(voiceOwner) { onDispose { viewModel.voicePlayer.clearQueue(voiceOwner) } }
   // Saveable: coming back from a thread or a rotation doesn't jump to the unread line again.
   var scrollState by rememberSaveable(stateSaver = FeedScrollStateSaver) { mutableStateOf(FeedScrollState()) }
   val newestSeen = remember { NewestSeen() }
@@ -1630,7 +1626,11 @@ private fun Bubble(
         }
         if (!isDeleted) {
           others.forEach { file ->
-            if (file.isVoice) VoiceCard(viewModel, file, colors.content, colors.muted, colors.accent, colors.onAccent) else FileCard(file, colors, onOpenFile)
+            if (file.isVoice) {
+              VoiceCard(viewModel, file, maybeExtras?.isVoiceUnplayed == true, colors.content, colors.muted, colors.accent, colors.onAccent)
+            } else {
+              FileCard(file, colors, onOpenFile)
+            }
           }
           maybeExtras?.maybeLinkPreview?.let { LinkPreviewCard(it, colors) }
         }

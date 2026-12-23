@@ -150,6 +150,10 @@ pub enum CoreCommand {
     client_message_id: ClientMessageId,
     is_saved: bool,
   },
+  /// The user played another person's voice message (issue #204): account data too.
+  MarkVoicePlayed {
+    message: MessageId,
+  },
   SetDraft {
     conversation: ConversationId,
     maybe_thread: Option<ThreadId>,
@@ -775,6 +779,7 @@ impl CoreCommand {
       | Self::MarkRead { .. }
       | Self::MarkReadNotified { .. }
       | Self::SetSaved { .. }
+      | Self::MarkVoicePlayed { .. }
       | Self::SetDraft { .. }
       | Self::TakeDraftFiles { .. }
       | Self::RemoveDraftFile { .. }
@@ -3716,6 +3721,10 @@ impl<S: LocalStore> ChatBackend for CoreChatBackend<S> {
 
   fn set_saved(&self, conversation: ConversationId, message: MessageId, is_saved: bool) {
     self.ui_set_saved(conversation, message, is_saved);
+  }
+
+  fn mark_voice_played(&self, conversation: ConversationId, message: MessageId) {
+    self.ui_mark_voice_played(conversation, message);
   }
 
   fn saved_items(&self) -> Vec<SavedItem> {

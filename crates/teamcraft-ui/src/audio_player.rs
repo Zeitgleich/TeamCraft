@@ -21,6 +21,8 @@
 //!   can't play (the macOS webview reads neither Ogg nor WebM) is decoded to WAV by the shell.
 
 use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::time::Duration;
 
 use leptos::prelude::*;
@@ -65,14 +67,19 @@ struct Parts {
   maybe_request: StoredValue<Option<AudioRequest>>,
   /// The shell's decoding was tried for the attachment held: it isn't tried twice.
   has_tried_decoding: StoredValue<bool>,
+  /// What played to its end (not a pause, a stop or a call).
+  ends: RwSignal<Ends>,
   /// Made on the first press on play.
   element: StoredValue<Option<Element>, LocalStorage>,
   /// The decrypted file the element plays; dropping it revokes the URL.
   url: StoredValue<Option<ObjectUrl>, LocalStorage>,
 }
 
+/// Where the decrypted audio comes from, once it is needed.
+type AudioSource = Pin<Box<dyn Future<Output = Result<ObjectUrl, FetchError>>>>;
+
 /// What a press on play asks for.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AudioRequest {
   pub conversation: ConversationId,
   pub key: MediaKey,
@@ -81,6 +88,26 @@ pub struct AudioRequest {
   pub rate: f64,
   /// A voice message (#204): Opus the shell can decode where the webview can't play it.
   pub is_voice: bool,
+}
+
+/// What last played to its end. Named, not only counted: one end that starts the next attachment
+/// must not count as that one's end too.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Ends {
+  count: u64,
+  maybe_key: Option<MediaKey>,
+}
+
+impl Ends {
+  /// Whether `key` played to its end since `before`.
+  pub fn is_new_end_of(self, key: MediaKey, before: Ends) -> bool {
+    self.count != before.count && self.maybe_key == Some(key)
+  }
+
+  fn note(&mut self, maybe_key: Option<MediaKey>) {
+    self.count += 1;
+    self.maybe_key = maybe_key;
+  }
 }
 
 /// The `<audio>` element and the listeners it needs kept alive.
@@ -102,6 +129,7 @@ impl Parts {
       maybe_request: StoredValue::new(None),
       has_tried_decoding: StoredValue::new(false),
       shown: StoredValue::new(HashMap::new()),
+      ends: RwSignal::new(Ends::default()),
       element: StoredValue::new_local(None),
       url: StoredValue::new_local(None),
     }
@@ -130,14 +158,14 @@ impl Parts {
 
   /// Play, or pause, the attachment of a card. A new attachment stops the one before and loads;
   /// a failed download is tried again.
-  pub fn press(self, request: AudioRequest) {
+  pub fn press(self, request: AudioRequest, source: AudioSource) {
     let is_current = self.track.try_get_untracked().flatten() == Some(request.key);
     let phase = self.phase.try_get_untracked().unwrap_or(AudioPhase::Paused);
     match phase {
       AudioPhase::Playing if is_current => self.pause(),
       AudioPhase::Paused if is_current => self.resume(),
       AudioPhase::Loading | AudioPhase::Failed(AudioFailure::Unplayable) if is_current => {},
-      _ => self.load(request),
+      _ => self.load(request, source),
     }
   }
 
@@ -259,8 +287,8 @@ impl Parts {
     });
   }
 
-  /// Downloads and decrypts the attachment, then plays it.
-  fn load(self, request: AudioRequest) {
+  /// Waits for the audio (an attachment is downloaded and decrypted), then plays it.
+  fn load(self, request: AudioRequest, source: AudioSource) {
     self.stop();
     let Some(audio) = self.audio_or_make() else {
       self.track.try_set(Some(request.key));
@@ -276,14 +304,10 @@ impl Parts {
     self.maybe_request.try_set_value(Some(request));
     self.has_tried_decoding.try_set_value(false);
     let AudioRequest {
-      conversation,
-      key,
-      format,
-      rate,
-      ..
+      conversation, rate, ..
     } = request;
     spawn_local(async move {
-      let result = fetch(conversation, key, format).await;
+      let result = source.await;
       // Stopped, or another attachment pressed, in the meantime.
       if self.generation.try_get_value() != Some(generation) {
         return;
@@ -441,9 +465,15 @@ impl Parts {
     match event {
       "play" if phase == AudioPhase::Paused => drop(self.phase.try_set(AudioPhase::Playing)),
       "pause" | "ended" if phase == AudioPhase::Playing => {
+        // Read before the source goes; at its end the element pauses first, then says it ended.
+        let has_ended = audio.ended();
         self.position.try_set(audio.current_time());
         self.phase.try_set(AudioPhase::Paused);
         self.detach(audio);
+        if has_ended {
+          let maybe_key = self.track.try_get_untracked().flatten();
+          self.ends.try_update(|ends| ends.note(maybe_key));
+        }
       },
       "timeupdate" => drop(self.position.try_set(audio.current_time())),
       "durationchange" | "loadedmetadata" => drop(self.duration.try_set(audio.duration())),
@@ -489,9 +519,40 @@ impl AudioPlayer {
   /// Play, or pause, the attachment of a card. A new attachment stops the one before and loads;
   /// a failed download is tried again.
   pub fn press(self, request: AudioRequest) {
+    let AudioRequest {
+      conversation,
+      key,
+      format,
+      ..
+    } = request;
+    self.press_from(request, async move { fetch(conversation, key, format).await });
+  }
+
+  /// [`Self::press`] for audio that is no attachment: `source` makes its URL when it is needed (a
+  /// voice message before it is sent).
+  pub fn press_from(
+    self,
+    request: AudioRequest,
+    source: impl Future<Output = Result<ObjectUrl, FetchError>> + 'static,
+  ) {
     if let Some(parts) = self.parts() {
-      parts.press(request);
+      parts.press(request, Box::pin(source));
     }
+  }
+
+  /// What last played to its end, and how many did.
+  pub fn ends(self) -> Ends {
+    self.parts().map_or_else(Ends::default, |parts| parts.ends.get())
+  }
+
+  /// Whether a card of `key` is on screen.
+  pub fn is_shown(self, key: MediaKey) -> bool {
+    self.parts().is_some_and(|parts| {
+      parts
+        .shown
+        .try_with_value(|shown| shown.contains_key(&key))
+        .unwrap_or(false)
+    })
   }
 
   pub fn pause(self) {
@@ -617,17 +678,22 @@ fn apply_rate(audio: &web_sys::HtmlMediaElement, rate: f64) {
 
 /// A voice message decoded to WAV by the desktop app's shell, as a URL.
 async fn decoded_wav(conversation: ConversationId, key: MediaKey) -> Result<ObjectUrl, String> {
-  #[derive(serde::Deserialize)]
-  struct Decoded {
-    token: String,
-    size_bytes: u64,
-  }
   let args = serde_json::json!({
     "conversation": conversation,
     "message": key.message,
     "file_id": key.attachment.to_string(),
   });
-  let decoded = crate::auth::tauri::call::<Decoded>("voice_playback_prepare", &args).await?;
+  shell_wav("voice_playback_prepare", args).await
+}
+
+/// The WAV the desktop app's shell decodes on `command`, as a URL.
+pub async fn shell_wav(command: &'static str, args: serde_json::Value) -> Result<ObjectUrl, String> {
+  #[derive(serde::Deserialize)]
+  struct Decoded {
+    token: String,
+    size_bytes: u64,
+  }
+  let decoded = crate::auth::tauri::call::<Decoded>(command, &args).await?;
   let read = read_decoded(&decoded.token, decoded.size_bytes).await;
   let release = serde_json::json!({ "token": decoded.token });
   if let Err(error) = crate::auth::tauri::call::<()>("voice_playback_release", &release).await {
@@ -679,4 +745,29 @@ async fn fetch(
   )
   .await?;
   url_for(&bytes, format.blob_type().unwrap_or_default(), None).await
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn an_end_counts_for_what_ended_and_only_once() {
+    let [first, second] = [1, 2].map(|message| MediaKey {
+      message: crate::model::id_from_raw(message),
+      attachment: crate::model::id_from_raw(message),
+    });
+    let before = Ends::default();
+    let mut ends = before;
+    ends.note(Some(first));
+    assert!(ends.is_new_end_of(first, before));
+    assert!(
+      !ends.is_new_end_of(second, before),
+      "the one it starts did not end"
+    );
+    assert!(!ends.is_new_end_of(first, ends));
+    let after_first = ends;
+    ends.note(Some(first));
+    assert!(ends.is_new_end_of(first, after_first), "played again");
+  }
 }

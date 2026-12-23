@@ -204,6 +204,6 @@ extension MessageExtras {
     self.init(
       message: messageId, files: files, maybeLinkPreview: maybeLinkPreview, isSendFailed: nil, maybeReply: maybeReply,
       isPinned: nil, isSaved: nil, edits: nil, isDeleted: nil, maybeForwarded: nil, isRead: nil, isDelivered: nil,
-      sendState: sendState, sendWait: nil, maybeWorkspaceEvent: nil)
+      sendState: sendState, sendWait: nil, maybeWorkspaceEvent: nil, isVoiceUnplayed: nil)
   }
 }

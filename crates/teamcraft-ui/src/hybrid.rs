@@ -678,6 +678,10 @@ impl<C: ChatBackend + 'static> ChatBackend for Hybrid<C> {
     self.chat.set_saved(conversation, message, is_saved);
   }
 
+  fn mark_voice_played(&self, conversation: ConversationId, message: MessageId) {
+    self.chat.mark_voice_played(conversation, message);
+  }
+
   fn saved_items(&self) -> Vec<SavedItem> {
     self.chat.saved_items()
   }

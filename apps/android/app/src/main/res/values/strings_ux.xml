@@ -257,6 +257,9 @@
   <string name="voice_refused_failed">The recording couldn\'t start. Try again.</string>
   <string name="voice_play">Play voice message</string>
   <string name="voice_pause">Pause voice message</string>
+  <string name="voice_unplayed">Not played yet</string>
+  <string name="voice_take_play">Play recording</string>
+  <string name="voice_take_pause">Pause recording</string>
   <string name="voice_position">%1$s of %2$s</string>
   <string name="voice_message">Voice message</string>
   <string name="voice_seek">Move to</string>

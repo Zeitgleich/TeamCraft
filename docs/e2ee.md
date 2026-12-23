@@ -1325,7 +1325,14 @@ decodes the decrypted file to a WAV in a private folder that holds it only while
 allow (not the current limit, so older messages play whole) and than the file's size can hold, so a
 small hostile file can't fill a disk. Sign-out ends a recording and deletes every take and decoded
 file; on the desktop, so does a reload of the page that owned them. Nothing about what was said is logged; nothing is sent without
-the user's press.
+the user's press. The review of a take plays it from that private folder, on this device only.
+
+Which voice messages the user played is personal: it travels in the account data (§6.4,
+`voice_played`), not to the server or the sender. The phones play on in the background and on the lock
+screen. The system's media controls (lock screen, notification, headset, car, and every app the user
+gave notification access) show "Voice message" and the app's name; never the sender, the conversation or
+tags from the file, which is another member's content. With app lock on, playback pauses when the app
+leaves the screen and the controls go, so nobody plays messages without unlocking the app.
 
 An attachment's file is untrusted content from another member. Only images, videos and known audio types get
 a `blob:` of their own media type; everything else is opaque bytes. SVG is a document that can carry scripts,
@@ -6612,6 +6619,13 @@ restored together with them on a new device.
   thumbnails are dropped first, so keys, drafts' text and trust decisions sync again. An older app drops the
   field on upload, and the next newer device puts it back (its tombstones too, unless they were dropped
   meanwhile: a file removed then may come back to that device's draft and fail when sent).
+- **Played voice messages** (#204): `voice_played` holds `since` and at most 500 message IDs
+  (`MAX_PLAYED_VOICES`, about 12 kB). A voice message of somebody else is unplayed when it is newer than
+  `since` and not listed. The first device to keep the record starts it at the server's current time, so
+  old history and imports count as played. Past the bound the oldest ID falls out and `since` moves to it.
+  Merging takes the union and the later `since`: playing only goes one way, so no clock decides. The
+  start trusts the server's clock by at most 24 hours ahead of the device's, so a hostile server can't
+  end the marks for good. An older app drops the field on upload, and the next newer device puts it back.
 - **Reminders** ("Remind me", `/remind`; reminders.md): per reminder the message's IDs or the user's own
   note, its time, and the time a device showed it for. Never a message's text. A dismissed one keeps only
   its key. An upload with such a change sets `should_wake_devices`, so the user's sleeping phones fetch it

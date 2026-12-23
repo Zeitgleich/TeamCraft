@@ -234,8 +234,10 @@ struct ChatPane: View {
       await model.perform(.refreshReadReceipts(conversationId: conversation.id))
     }
     .onAppear { model.visibleConversationId = conversation.id }
-    // After a voice message the next unplayed one of the conversation starts (#2054).
-    .onChange(of: voiceFiles, initial: true) { _, files in VoicePlayer.shared.setQueue(files, owner: draftKey) }
+    // What plays after a voice message ends, also in the background (#204).
+    .onChange(of: voiceQueue, initial: true) { _, entries in
+      VoicePlayer.shared.setQueue(entries, owner: draftKey)
+    }
     .onDisappear {
       if model.visibleConversationId == conversation.id { model.visibleConversationId = nil }
       selection.clear()
@@ -1000,10 +1002,8 @@ struct ChatPane: View {
       .allowsHitTesting(false)
   }
 
-  /// The conversation's voice messages, oldest first.
-  private var voiceFiles: [FileInfo] {
-    messages.flatMap { message in (extras[message.id]?.files ?? []).filter(\.isVoiceMessage) }
-  }
+  /// What the voice player plays on through, oldest first.
+  private var voiceQueue: [VoiceEntry] { voiceEntries(messages: messages, extras: extras) }
 
   /// The typing line and the composer over a scrim from the background colour: one gradient from
   /// clear at the top to nearly opaque at the screen's bottom edge, so the messages behind fade out

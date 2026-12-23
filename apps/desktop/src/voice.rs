@@ -7,6 +7,8 @@
 //!   moves it into the core's upload staging folder, which the core empties once the upload is
 //!   done; the recording folder is emptied at every start, so a take left by a crash is never
 //!   sent.
+//! - Listening to a take before it is sent decodes it to WAV like a received message
+//!   ([`voice_take_prepare`]).
 //! - Voice messages the webview can't play (Ogg or WebM Opus in the macOS webview) are decoded
 //!   here from memory to WAV ([`voice_playback_prepare`]), no longer than the policy's ceiling
 //!   and than the file's size can hold, into a private folder; the webview reads it in parts and
@@ -27,7 +29,7 @@ use tauri::{AppHandle, Manager, State, Webview};
 use teamcraft_client_api::remote::AttachmentPriority;
 use teamcraft_client_api::voice::{RecordingRefusal, RecordingStatus, RecordingStop, ShellTake};
 use teamcraft_media::audio_io::AudioDeviceChoice;
-use teamcraft_media::voice_decode;
+use teamcraft_media::voice_decode::{self, VoiceDecodeError};
 use teamcraft_media::voice_recording::{VoiceRecorder, VoiceRecordingError, clear_takes};
 use teamcraft_proto::{ConversationId, MAX_VOICE_MESSAGE_MINUTES, MessageId};
 
@@ -246,38 +248,27 @@ pub async fn voice_playback_prepare(
     .current()?
     .attachment(conversation, message, file_id, AttachmentPriority::Now)
     .await?;
-  let folder = private_folder(&app, PLAYBACK_FOLDER).map_err(|error| error.to_string())?;
-  let token = format!("{:016x}", state.decodes.fetch_add(1, Ordering::Relaxed));
-  let output = folder.join(format!("{token}.wav"));
-  lock(&state.files).insert(output.clone(), webview.label().to_owned());
   let bytes = plaintext.expose_secret().to_vec();
-  let decoded = tokio::task::spawn_blocking({
-    let output = output.clone();
-    move || voice_decode::decode_bytes_to_wav(bytes, &output, PLAYBACK_LIMIT)
+  decode_for(&app, webview.label(), &state, move |output| {
+    voice_decode::decode_bytes_to_wav(bytes, output, PLAYBACK_LIMIT)
   })
-  .await;
-  // The page that asked may have loaded anew meanwhile (`page_started`): then nobody reads it.
-  let is_wanted = lock(&state.files).contains_key(&output);
-  match decoded {
-    Ok(Ok(_)) if is_wanted => {
-      let size_bytes = fs::metadata(&output).map_err(|error| error.to_string())?.len();
-      Ok(DecodedVoice { token, size_bytes })
-    },
-    Ok(Ok(_)) => {
-      drop(fs::remove_file(&output));
-      Err("the page went away".to_owned())
-    },
-    Ok(Err(error)) => {
-      lock(&state.files).remove(&output);
-      tracing::debug!(%error, conversation_id = %conversation, "a voice message did not decode");
-      Err("not playable".to_owned())
-    },
-    Err(_) => {
-      lock(&state.files).remove(&output);
-      drop(fs::remove_file(&output));
-      Err("not playable".to_owned())
-    },
-  }
+  .await
+}
+
+/// Decodes a take for listening to it before it is sent, read and let go of like
+/// [`voice_playback_prepare`]'s: WAV, as not every webview plays Opus. The take stays as it is.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn voice_take_prepare(
+  app: AppHandle,
+  webview: Webview,
+  state: State<'_, VoiceState>,
+  path: String,
+) -> Result<DecodedVoice, String> {
+  let take = own_take(&app, &path)?;
+  decode_for(&app, webview.label(), &state, move |output| {
+    voice_decode::decode_to_wav(&take, output, PLAYBACK_LIMIT)
+  })
+  .await
 }
 
 /// Up to 4 MiB of a decoded voice message from `offset`.
@@ -314,6 +305,46 @@ pub fn voice_playback_release(
   match fs::remove_file(path) {
     Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.to_string()),
     _ => Ok(()),
+  }
+}
+
+/// Runs `decode` into a new file of the webview `label` in the playback folder.
+async fn decode_for(
+  app: &AppHandle,
+  label: &str,
+  state: &VoiceState,
+  decode: impl FnOnce(&Path) -> Result<Duration, VoiceDecodeError> + Send + 'static,
+) -> Result<DecodedVoice, String> {
+  let folder = private_folder(app, PLAYBACK_FOLDER).map_err(|error| error.to_string())?;
+  let token = format!("{:016x}", state.decodes.fetch_add(1, Ordering::Relaxed));
+  let output = folder.join(format!("{token}.wav"));
+  lock(&state.files).insert(output.clone(), label.to_owned());
+  let decoded = tokio::task::spawn_blocking({
+    let output = output.clone();
+    move || decode(&output)
+  })
+  .await;
+  // The page that asked may have loaded anew meanwhile (`page_started`): then nobody reads it.
+  let is_wanted = lock(&state.files).contains_key(&output);
+  match decoded {
+    Ok(Ok(_)) if is_wanted => {
+      let size_bytes = fs::metadata(&output).map_err(|error| error.to_string())?.len();
+      Ok(DecodedVoice { token, size_bytes })
+    },
+    Ok(Ok(_)) => {
+      drop(fs::remove_file(&output));
+      Err("the page went away".to_owned())
+    },
+    Ok(Err(error)) => {
+      lock(&state.files).remove(&output);
+      tracing::debug!(%error, "a voice message did not decode");
+      Err("not playable".to_owned())
+    },
+    Err(_) => {
+      lock(&state.files).remove(&output);
+      drop(fs::remove_file(&output));
+      Err("not playable".to_owned())
+    },
   }
 }
 

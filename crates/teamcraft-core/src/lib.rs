@@ -139,6 +139,7 @@ mod ui_workspace;
 pub(crate) mod unread_rule;
 pub mod unseen_reactions;
 pub mod upkeep;
+pub mod voice_played;
 #[cfg(target_arch = "wasm32")]
 pub mod web_push;
 pub mod workspace;

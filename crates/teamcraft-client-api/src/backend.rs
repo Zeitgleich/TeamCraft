@@ -458,6 +458,9 @@ pub trait ChatBackend {
   }
   /// Saves a message for later (personal, synced to the user's devices, encrypted).
   fn set_saved(&self, _conversation: ConversationId, _message: MessageId, _is_saved: bool) {}
+  /// The user started to play a voice message (#204): no longer unplayed on any of their devices
+  /// ([`MessageExtras::is_voice_unplayed`]).
+  fn mark_voice_played(&self, _conversation: ConversationId, _message: MessageId) {}
   fn saved_items(&self) -> Vec<SavedItem> {
     Vec::new()
   }

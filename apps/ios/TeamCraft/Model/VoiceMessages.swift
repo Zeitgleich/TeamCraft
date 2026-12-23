@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import MediaPlayer
 import Observation
 import UIKit
 
@@ -268,7 +269,10 @@ final class VoiceRecorder {
       maybeRecording = nil
       Task { await recording.cancel() }
     }
-    if case .review(let take) = phase { try? FileManager.default.removeItem(atPath: take.path) }
+    if case .review(let take) = phase {
+      VoicePlayer.shared.forgetTake(path: take.path)
+      try? FileManager.default.removeItem(atPath: take.path)
+    }
     endAudioSession()
     reset()
   }
@@ -280,6 +284,7 @@ final class VoiceRecorder {
     guard maybeOwner == owner else { return nil }
     if case .recording = phase { await finish() }
     guard case .review(let take) = phase else { return nil }
+    VoicePlayer.shared.forgetTake(path: take.path)
     let source = URL(fileURLWithPath: take.path)
     let folder = VoiceFolders.takes.appendingPathComponent(UUID().uuidString, isDirectory: true)
     let named = folder.appendingPathComponent(Self.fileName(at: Date()))
@@ -322,7 +327,7 @@ final class VoiceRecorder {
       reset()
       return
     }
-    VoicePlayer.shared.pause()
+    VoicePlayer.shared.yieldSound()
     let session = AVAudioSession.sharedInstance()
     do {
       try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth])
@@ -397,11 +402,96 @@ final class VoiceRecorder {
   }
 }
 
-/// The voice message that plays after `endedKey` (issue #2054): the next one of `order` (oldest
-/// first) that was not played yet, or nil at the end. Messages the user skipped stay skipped.
-func nextUnplayedVoice(order: [String], endedKey: String, played: Set<String>) -> String? {
-  guard let at = order.firstIndex(of: endedKey) else { return nil }
-  return order.dropFirst(at + 1).first { !played.contains($0) }
+/// A message as the player looks at it for playing on: what it is, and its voice message if it has one.
+struct VoiceEntry: Equatable {
+  let follower: VoiceFollower
+  let maybeFile: FileInfo?
+}
+
+/// The messages of a conversation or thread (oldest first) for the voice player.
+func voiceEntries(messages: [Message], extras: [String: MessageExtras]) -> [VoiceEntry] {
+  messages.map { message in
+    let maybeExtras = extras[message.id]
+    guard maybeExtras?.isDeleted != true, let file = maybeExtras?.files?.first(where: \.isVoiceMessage) else {
+      return VoiceEntry(follower: .other, maybeFile: nil)
+    }
+    return VoiceEntry(follower: maybeExtras?.isVoiceUnplayed == true ? .unplayed : .played, maybeFile: file)
+  }
+}
+
+/// The voice message of `queue` that plays by itself after the one of `endedMessage`, by the `rule`
+/// every app shares (the core's, #204).
+func nextVoice(
+  in queue: [VoiceEntry], after endedMessage: String, rule: ([VoiceFollower]) -> UInt32? = voiceNextToPlay(after:)
+) -> FileInfo? {
+  guard let at = queue.firstIndex(where: { $0.maybeFile?.message == endedMessage }) else { return nil }
+  let after = Array(queue.dropFirst(at + 1))
+  guard let next = rule(after.map(\.follower)), after.indices.contains(Int(next)) else { return nil }
+  return after[Int(next)].maybeFile
+}
+
+/// The system's media controls (lock screen, Control Center, headphones, CarPlay) of the voice
+/// message that plays (#204). They show that a voice message plays and the app's name, never who sent
+/// it or where: they are on a locked screen whatever the notification settings say.
+@MainActor
+final class VoiceNowPlaying {
+  private var isShown = false
+
+  func show(positionMs: Int64, durationMs: Int64, rate: Float, isPlaying: Bool) {
+    if !isShown { connect() }
+    let center = MPNowPlayingInfoCenter.default()
+    center.nowPlayingInfo = [
+      MPMediaItemPropertyTitle: String(localized: "voice_message"),
+      MPMediaItemPropertyArtist: Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "TeamCraft",
+      MPMediaItemPropertyPlaybackDuration: Double(durationMs) / 1000,
+      MPNowPlayingInfoPropertyElapsedPlaybackTime: Double(positionMs) / 1000,
+      MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? Double(rate) : 0,
+      MPNowPlayingInfoPropertyDefaultPlaybackRate: Double(rate),
+      MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
+    ]
+    center.playbackState = isPlaying ? .playing : .paused
+  }
+
+  func clear() {
+    guard isShown else { return }
+    isShown = false
+    let commands = MPRemoteCommandCenter.shared()
+    for command in [
+      commands.playCommand, commands.pauseCommand, commands.togglePlayPauseCommand, commands.changePlaybackPositionCommand,
+    ] {
+      command.removeTarget(nil)
+      command.isEnabled = false
+    }
+    MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+    MPNowPlayingInfoCenter.default().playbackState = .stopped
+  }
+
+  private func connect() {
+    isShown = true
+    let commands = MPRemoteCommandCenter.shared()
+    on(commands.playCommand) { player, _ in player.resumeHeld() }
+    on(commands.pauseCommand) { player, _ in player.pause() }
+    on(commands.togglePlayPauseCommand) { player, _ in
+      if player.state == .playing { player.pause() } else { player.resumeHeld() }
+    }
+    on(commands.changePlaybackPositionCommand) { player, maybeSeconds in
+      if let maybeSeconds { player.moveHeld(toSeconds: maybeSeconds) }
+    }
+  }
+
+  /// `act` gets the player and, from the position command, the seconds to go to.
+  private func on(_ command: MPRemoteCommand, _ act: @escaping @MainActor (VoicePlayer, Double?) -> Void) {
+    command.isEnabled = true
+    command.addTarget { event -> MPRemoteCommandHandlerStatus in
+      let maybeSeconds = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime
+      // The system calls the targets on the main thread.
+      return MainActor.assumeIsolated { () -> MPRemoteCommandHandlerStatus in
+        guard VoicePlayer.shared.maybeKey != nil else { return .noActionableNowPlayingItem }
+        act(VoicePlayer.shared, maybeSeconds)
+        return .success
+      }
+    }
+  }
 }
 
 /// Holding the phone to the ear while a voice message plays (#2068): the proximity sensor is on
@@ -449,8 +539,10 @@ final class VoiceProximity {
   }
 }
 
-/// The app's one voice message player: one plays at a time, and it pauses for a recording, a
-/// call, the background and the lock.
+/// The app's one voice message player: one plays at a time, and it pauses for a recording and a
+/// call. It plays on in the background and on the lock screen, with the system's controls, unless app
+/// lock is on: then it pauses, as nobody may play messages without unlocking the app. It also plays the
+/// user's own recording before it is sent, only while the app is in front.
 @MainActor
 @Observable
 final class VoicePlayer {
@@ -487,11 +579,12 @@ final class VoicePlayer {
   @ObservationIgnored private var hasAudioSession = false
   @ObservationIgnored private let proximity = VoiceProximity()
   @ObservationIgnored private var interruptionObserver: NSObjectProtocol?
-  /// The voice messages of the open conversation, oldest first, and who set them (#2054): after one
-  /// ends the next unplayed one starts.
-  @ObservationIgnored private var queue: [FileInfo] = []
+  @ObservationIgnored private let nowPlaying = VoiceNowPlaying()
+  /// The messages of the open conversation, oldest first, and who set them: what plays after one ends.
+  @ObservationIgnored private var queue: [VoiceEntry] = []
   @ObservationIgnored private var queueOwner: String?
-  @ObservationIgnored private var played = Set<String>()
+  /// The message the player holds; `nil` while it holds a recording that wasn't sent.
+  @ObservationIgnored private var maybeFile: FileInfo?
 
   private init() {
     interruptionObserver = NotificationCenter.default.addObserver(
@@ -505,9 +598,9 @@ final class VoicePlayer {
 
   static func key(of file: FileInfo) -> String { "\(file.message)/\(file.fileId)" }
 
-  /// The voice messages the player plays on through, from the view `owner` (a conversation or thread).
-  func setQueue(_ files: [FileInfo], owner: String) {
-    queue = files
+  /// The messages the player plays on through, from the view `owner` (a conversation or thread).
+  func setQueue(_ entries: [VoiceEntry], owner: String) {
+    queue = entries
     queueOwner = owner
   }
 
@@ -521,6 +614,70 @@ final class VoicePlayer {
   /// Where the player stands with `file`; `.idle` while it holds another or none.
   func state(of file: FileInfo) -> State {
     maybeKey == Self.key(of: file) ? state : .idle
+  }
+
+  /// Where the player stands with the recording `take`.
+  func state(of take: VoiceTake) -> State {
+    maybeKey == take.path ? state : .idle
+  }
+
+  /// Play or pause a recording before it is sent.
+  func toggle(_ take: VoiceTake) {
+    guard maybeKey == take.path else {
+      load(take, startFraction: 0)
+      return
+    }
+    switch state {
+    case .playing: pause()
+    case .paused: resume()
+    case .loading: break
+    case .idle, .failed: load(take, startFraction: 0)
+    }
+  }
+
+  /// Seeks within the recording, or starts it there.
+  func seek(_ take: VoiceTake, to fraction: Double) {
+    let fraction = min(max(fraction, 0), 1)
+    guard maybeKey == take.path, let player = maybePlayer else {
+      load(take, startFraction: fraction)
+      return
+    }
+    moveHeld(toSeconds: player.duration * fraction)
+  }
+
+  /// The recording at `path` is sent or discarded.
+  func forgetTake(path: String) {
+    if maybeKey == path { stop() }
+  }
+
+  /// The app left the screen. `isAppLockOn`: its content needs unlocking.
+  func appLeft(isAppLockOn: Bool) {
+    proximity.stop()
+    if isAppLockOn || maybeFile == nil { yieldSound() }
+  }
+
+  /// The app is in front again: the ear is followed only there, not in a pocket.
+  func appCameBack() {
+    if state == .playing { proximity.start() }
+  }
+
+  /// Pauses and gives the lock screen's controls away: a call or a recording starts, or the app locks.
+  func yieldSound() {
+    if state == .loading { stop() }
+    pause()
+    nowPlaying.clear()
+  }
+
+  /// "Play" from the system's controls.
+  func resumeHeld() {
+    if state == .paused { resume() }
+  }
+
+  func moveHeld(toSeconds seconds: Double) {
+    guard let player = maybePlayer else { return }
+    player.currentTime = min(max(seconds, 0), player.duration)
+    positionMs = Int64(player.currentTime * 1000)
+    showNowPlaying()
   }
 
   /// Play or pause `file`; another file stops the one before. `startFraction`: where to start
@@ -546,21 +703,21 @@ final class VoicePlayer {
       load(file, model: model, startFraction: fraction)
       return
     }
-    player.currentTime = player.duration * fraction
-    positionMs = Int64(player.currentTime * 1000)
+    moveHeld(toSeconds: player.duration * fraction)
   }
 
   /// Seeks by `seconds` within the held file (VoiceOver's adjustable action).
   func skip(_ file: FileInfo, by seconds: Double) {
     guard maybeKey == Self.key(of: file), let player = maybePlayer else { return }
-    player.currentTime = min(max(player.currentTime + seconds, 0), player.duration)
-    positionMs = Int64(player.currentTime * 1000)
+    moveHeld(toSeconds: player.currentTime + seconds)
   }
 
   func cycleSpeed() {
     speed = speed.next
     UserDefaults.standard.set(speed.rawValue, forKey: VoiceSpeed.key)
+    guard maybeFile != nil else { return }
     maybePlayer?.rate = speed.rate
+    showNowPlaying()
   }
 
   func pause() {
@@ -568,60 +725,113 @@ final class VoicePlayer {
     maybePlayer?.pause()
     state = .paused
     stopTicking()
+    showNowPlaying()
     endAudioSession()
   }
 
-  /// Lets go of the file: playback ends and the decoded copy is deleted.
+  /// Lets go of the file: playback ends, the decoded copy is deleted, and the system's controls go.
   func stop() {
     maybeLoad?.cancel()
     maybeLoad = nil
+    letGoOfFile()
+    nowPlaying.clear()
+    endAudioSession()
+  }
+
+  private func letGoOfFile() {
     stopTicking()
     maybePlayer?.stop()
     maybePlayer = nil
     if let decoded = maybeDecoded { try? FileManager.default.removeItem(at: decoded) }
     maybeDecoded = nil
     maybeKey = nil
+    maybeFile = nil
     state = .idle
     positionMs = 0
     durationMs = 0
-    endAudioSession()
   }
 
   private func load(_ file: FileInfo, model: AppModel, startFraction: Double) {
     stop()
     // The recording goes first; a call owns the audio.
-    guard model.calls.activeCall == nil, VoiceRecorder.shared.phase == .idle || isReviewing else { return }
-    maybeKey = Self.key(of: file)
-    played.insert(Self.key(of: file))
+    guard canPlay else { return }
+    begin(file, model: model, startFraction: startFraction)
+  }
+
+  private func load(_ take: VoiceTake, startFraction: Double) {
+    stop()
+    guard canPlay else { return }
+    maybeKey = take.path
+    durationMs = take.durationMs
+    state = .loading
+    maybeLoad = Task { [weak self] in
+      await self?.open(path: take.path, mediaType: "audio/ogg", key: take.path, startFraction: startFraction)
+    }
+  }
+
+  /// Fetches `file` if it isn't here and plays it. In the background iOS grants the time for it, with
+  /// the store open (#2179): between two messages nothing sounds that would keep the app running.
+  private func begin(_ file: FileInfo, model: AppModel, startFraction: Double) {
+    let key = Self.key(of: file)
+    maybeKey = key
+    maybeFile = file
     durationMs = file.maybeDurationMs ?? 0
     state = .loading
     maybeLoad = Task { [weak self] in
-      guard let path = await Self.localPath(of: file, model: model) else {
-        self?.failIfCurrent(file, .unavailable)
-        return
+      await model.inBackgroundJob("Play a voice message") {
+        guard let path = await Self.localPath(of: file, model: model) else {
+          if !Task.isCancelled { self?.failIfCurrent(key, .unavailable) }
+          return
+        }
+        guard !Task.isCancelled else { return }
+        DownloadUse.mark(path)
+        await self?.open(
+          path: path, mediaType: file.mediaType, fileName: file.fileName, key: key, startFraction: startFraction)
+        guard let self, self.maybeKey == key, self.state == .playing else { return }
+        // Played on all of the user's devices.
+        await model.perform(.markVoicePlayed(conversationId: file.conversation, messageId: file.message))
+        // Here already when this one ends.
+        if let next = nextVoice(in: self.queue, after: file.message), next.transfer.state == "remote" {
+          await model.perform(
+            .downloadAttachment(conversationId: next.conversation, messageId: next.message, fileId: next.fileId))
+        }
       }
-      guard !Task.isCancelled else { return }
-      DownloadUse.mark(path)
-      let prepared = await Self.playable(path: path, mediaType: file.mediaType, fileName: file.fileName)
-      guard let self, !Task.isCancelled, maybeKey == Self.key(of: file) else {
-        if let decoded = prepared.maybeDecoded { try? FileManager.default.removeItem(at: decoded) }
-        return
-      }
-      maybeDecoded = prepared.maybeDecoded
-      guard let url = prepared.maybeURL, let player = try? AVAudioPlayer(contentsOf: url) else {
-        failIfCurrent(file, .unplayable)
-        return
-      }
-      player.enableRate = true
-      player.rate = speed.rate
-      player.prepareToPlay()
-      player.currentTime = player.duration * startFraction
-      maybePlayer = player
-      durationMs = Int64(player.duration * 1000)
-      positionMs = Int64(player.currentTime * 1000)
-      state = .paused
-      resume()
     }
+  }
+
+  /// Opens the file at `path` and plays it, unless the player went on to something else meanwhile.
+  private func open(path: String, mediaType: String, fileName: String = "", key: String, startFraction: Double) async {
+    let prepared = await Self.playable(path: path, mediaType: mediaType, fileName: fileName)
+    guard !Task.isCancelled, maybeKey == key else {
+      if let decoded = prepared.maybeDecoded { try? FileManager.default.removeItem(at: decoded) }
+      return
+    }
+    maybeDecoded = prepared.maybeDecoded
+    guard let url = prepared.maybeURL, let player = try? AVAudioPlayer(contentsOf: url) else {
+      failIfCurrent(key, .unplayable)
+      return
+    }
+    player.enableRate = true
+    player.prepareToPlay()
+    player.currentTime = player.duration * startFraction
+    maybePlayer = player
+    durationMs = Int64(player.duration * 1000)
+    positionMs = Int64(player.currentTime * 1000)
+    state = .paused
+    resume()
+  }
+
+  /// No call and no running recording.
+  private var canPlay: Bool {
+    AppModel.shared.calls.activeCall == nil && (VoiceRecorder.shared.phase == .idle || isReviewing)
+  }
+
+  /// The user's own recording plays at its own speed.
+  private var rate: Float { maybeFile == nil ? 1 : speed.rate }
+
+  private func showNowPlaying() {
+    guard maybeFile != nil, state == .playing || state == .paused else { return }
+    nowPlaying.show(positionMs: positionMs, durationMs: durationMs, rate: rate, isPlaying: state == .playing)
   }
 
   private var isReviewing: Bool {
@@ -630,20 +840,23 @@ final class VoicePlayer {
   }
 
   private func resume() {
-    guard let player = maybePlayer, AppModel.shared.calls.activeCall == nil else { return }
+    guard let player = maybePlayer, canPlay else { return }
     startAudioSession()
-    player.rate = speed.rate
+    player.rate = rate
     if player.currentTime >= player.duration - 0.05 { player.currentTime = 0 }
     guard player.play() else {
       state = .failed(.unplayable)
+      nowPlaying.clear()
+      endAudioSession()
       return
     }
     state = .playing
-    proximity.start()
+    showNowPlaying()
+    if UIApplication.shared.applicationState != .background { proximity.start() }
     startTicking(player)
   }
 
-  /// The position for the waveform while it plays; the end pauses at the start again.
+  /// The position for the waveform while it plays, and what follows its end.
   private func startTicking(_ player: AVAudioPlayer) {
     stopTicking()
     maybeTick = Task { [weak self] in
@@ -651,12 +864,7 @@ final class VoicePlayer {
         guard let self else { return }
         positionMs = Int64(player.currentTime * 1000)
         if !player.isPlaying && state == .playing {
-          let endedKey = maybeKey
-          player.currentTime = 0
-          positionMs = 0
-          state = .paused
-          endAudioSession()
-          if let endedKey { playOn(after: endedKey) }
+          ended()
           return
         }
         try? await Task.sleep(for: .milliseconds(100))
@@ -664,12 +872,16 @@ final class VoicePlayer {
     }
   }
 
-  /// The next voice message that wasn't played starts, as in the common messengers (#2054).
-  private func playOn(after endedKey: String) {
-    guard let next = nextUnplayedVoice(order: queue.map(Self.key(of:)), endedKey: endedKey, played: played),
-      let file = queue.first(where: { Self.key(of: $0) == next })
-    else { return }
-    load(file, model: AppModel.shared, startFraction: 0)
+  /// Played to its end: the next voice message plays (`nextVoice`), or the player lets go of
+  /// everything, so the lock screen's controls and other apps' sound come back.
+  private func ended() {
+    guard let file = maybeFile, canPlay, let next = nextVoice(in: queue, after: file.message) else {
+      stop()
+      return
+    }
+    // The audio session stays: it is what lets the app go on in the background.
+    letGoOfFile()
+    begin(next, model: AppModel.shared, startFraction: 0)
   }
 
   private func stopTicking() {
@@ -677,9 +889,11 @@ final class VoicePlayer {
     maybeTick = nil
   }
 
-  private func failIfCurrent(_ file: FileInfo, _ failure: Failure) {
-    guard maybeKey == Self.key(of: file) else { return }
+  private func failIfCurrent(_ key: String, _ failure: Failure) {
+    guard maybeKey == key else { return }
     state = .failed(failure)
+    nowPlaying.clear()
+    endAudioSession()
   }
 
   /// Sound also with the silent switch on, as for a message the user pressed play on. A running

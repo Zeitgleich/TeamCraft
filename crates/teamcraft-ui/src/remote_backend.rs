@@ -2507,6 +2507,13 @@ impl ChatBackend for RemoteChat {
     }
   }
 
+  fn mark_voice_played(&self, conversation: ConversationId, message: MessageId) {
+    self.act(ChatAction::MarkVoicePlayed {
+      conversation,
+      message,
+    });
+  }
+
   fn set_saved(&self, conversation: ConversationId, message: MessageId, is_saved: bool) {
     self.act(ChatAction::SetSaved {
       conversation,

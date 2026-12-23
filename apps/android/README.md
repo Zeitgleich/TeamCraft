@@ -277,6 +277,7 @@ show nothing. A wake-up that takes longer than about 8 s continues as expedited 
 | `mentions`       | high       | DMs, mentions, urgent messages        |
 | `incoming_calls` | high       | Rings (ringtone, full-screen intent)  |
 | `calls`          | default    | The ongoing call (foreground service) |
+| `voice_playback` | low        | Controls of a playing voice message   |
 | `other`          | low        | Test pushes, background work          |
 
 Settings has "Do not disturb" (quick DND through presence, weekly schedule, exceptions; stored on
@@ -369,6 +370,8 @@ each other. Its index is signed with a separate repository key (`FDROID_*` secre
 5. Android Auto: declare messaging in the app's Play Console "Android Auto" setting. Calling
    (CarCallService) is not declared: its category is beta, allowed only on Internal and Closed
    Testing tracks, and a production release with it is rejected.
+6. Foreground services: declare *Media playback* (`FOREGROUND_SERVICE_MEDIA_PLAYBACK`: a voice message
+   the user started plays on in the background, with the system's media controls) under "App content".
 
 ## Not done yet
 

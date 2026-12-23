@@ -19,6 +19,7 @@ use teamcraft_proto::{
   Base64Bytes, CanvasPageId, ClientMessageId, ConversationResponse, LinkPreviewPolicy, SourceChange, SourceId,
 };
 
+use crate::account_data::AccountData;
 use crate::client::previews::queue_preview;
 use crate::client::scheduled::{message_priority, read_list};
 use crate::client::send_wait;
@@ -105,6 +106,25 @@ impl<S: LocalStore> CoreChatBackend<S> {
       }),
       None => tracing::warn!(conversation_id = %conversation, "saving a message that isn't loaded"),
     }
+  }
+
+  /// Starting to play a voice message is playing it. Played again, or an own one: nothing to keep.
+  pub(crate) fn ui_mark_voice_played(&self, conversation: ConversationId, message: MessageId) {
+    let is_unplayed = self
+      .find_stored(conversation, message)
+      .is_some_and(|stored| self.is_unplayed(&self.read(stored_account_data(self.store_ref())), &stored));
+    if is_unplayed {
+      self.command(CoreCommand::MarkVoicePlayed { message });
+    }
+  }
+
+  /// Whether `stored` came from somebody else and the user hasn't played it, if it is a voice
+  /// message.
+  fn is_unplayed(&self, data: &AccountData, stored: &StoredMessage) -> bool {
+    stored.sender_user_id != self.me_id()
+      && stored
+        .maybe_server_id
+        .is_some_and(|message| data.is_voice_unplayed(message))
   }
 
   pub(crate) fn ui_saved_items(&self) -> Vec<SavedItem> {
@@ -1042,6 +1062,8 @@ impl<S: LocalStore> CoreChatBackend<S> {
           _ => {},
         }
         extras.files = self.files_of(stored, maybe_importer);
+        extras.is_voice_unplayed =
+          extras.files.iter().any(|file| file.is_voice()) && self.is_unplayed(&data, stored);
         if stored.maybe_server_id.is_none() {
           extras.is_send_failed = self.read(records::is_send_failed(
             self.store_ref(),

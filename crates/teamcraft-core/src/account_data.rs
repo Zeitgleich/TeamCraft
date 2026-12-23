@@ -18,6 +18,7 @@ use teamcraft_proto::{
 
 use crate::reminder_store::merge_reminders;
 use crate::store::AttachmentRef;
+use crate::voice_played::PlayedVoices;
 
 /// Tombstones older than this are dropped when merging (every device has synced by then).
 pub const TOMBSTONE_LIFETIME_MS: i64 = 90 * 24 * 60 * 60 * 1000;
@@ -163,6 +164,11 @@ pub struct AccountData {
   /// device to device in a link, so a linked device knows the true latest state without asking.
   #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
   pub calendar_protections: BTreeMap<String, CalendarProtectionFloor>,
+  /// The voice messages the user played (issue #204), with their own merge rule and bound. `None`
+  /// until a device merged the account once: nothing counts as unplayed then. An older app drops
+  /// the field on upload, and the next newer device puts it back.
+  #[serde(rename = "voice_played", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_voice_played: Option<PlayedVoices>,
 }
 
 /// A personal calendar's newest verified protection switch, as the user's devices hold it.
@@ -471,6 +477,11 @@ impl AccountData {
       self.maybe_unconfirmed_kit_wraps = Some(theirs.clone());
     }
     self.settings.merge(&other.settings);
+    match (&mut self.maybe_voice_played, &other.maybe_voice_played) {
+      (Some(mine), Some(theirs)) => mine.merge(theirs),
+      (mine @ None, theirs) => mine.clone_from(theirs),
+      (Some(_), None) => {},
+    }
     self.forget_tombstones(now_ms);
   }
 
@@ -798,6 +809,22 @@ impl AccountData {
       .saved
       .get(&saved_key(conversation, message))
       .is_some_and(|entry| !entry.is_removed)
+  }
+
+  /// Whether the user hasn't played the voice message `message` yet, on any device.
+  pub fn is_voice_unplayed(&self, message: MessageId) -> bool {
+    self
+      .maybe_voice_played
+      .as_ref()
+      .is_some_and(|played| !played.is_played(message))
+  }
+
+  /// Records that the user played the voice message `message`. Returns whether anything changed.
+  pub fn note_voice_played(&mut self, message: MessageId) -> bool {
+    self
+      .maybe_voice_played
+      .as_mut()
+      .is_some_and(|played| played.note(message))
   }
 
   /// Drops what the user kept about a conversation that is gone for good: its drafts, saved

@@ -167,6 +167,9 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         data.set_saved(conversation, client_message_id, is_saved, now);
         true
       }),
+      CoreCommand::MarkVoicePlayed { message } => {
+        self.update_account_data(|data, _now| data.note_voice_played(message))
+      },
       CoreCommand::SetDraft {
         conversation,
         maybe_thread,

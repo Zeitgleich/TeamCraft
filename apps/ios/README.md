@@ -388,6 +388,12 @@ whether it was a device or the simulator.
     the key if the token had expired). Sign out, sign in: a new key (the old thumbprint is gone from the
     provider's admin view). Under `required`, a phone on an unbound session signs in or refreshes to a
     bound one and works.
+20. **Voice messages** (#204). Record hands-free, stop, play the recording, move in it, send. Play a
+    message from someone else: its dot goes, here and on another device. With three in a row, start the
+    first and lock the phone: the lock screen shows "Voice message" and the app's name (no sender, no
+    chat), pause, play and moving work, and the next two play by themselves. Once the last ended the
+    controls are gone and music from another app comes back. A call during playback pauses it. With app
+    lock on, leaving the app pauses it and the lock screen shows nothing.
 
 ## Known gaps
 

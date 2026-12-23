@@ -6,6 +6,8 @@
   <string name="notification_channel_incoming_calls">Incoming calls</string>
   <string name="notification_channel_incoming_calls_description">Rings when somebody calls you, also on the lock screen</string>
   <string name="notification_channel_calls_description">The call you are in</string>
+  <string name="notification_channel_voice_playback">Voice messages</string>
+  <string name="notification_channel_voice_playback_description">Playback controls while a voice message plays</string>
   <string name="notification_channel_other">Other</string>
   <string name="notification_channel_other_description">Test notifications and background work</string>
   <plurals name="notification_summary">

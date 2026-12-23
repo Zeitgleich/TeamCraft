@@ -181,8 +181,8 @@ const DECLINE_FIRST_RETRY: Duration = Duration::from_secs(1);
 pub use teamcraft_desktop_native::Java_de_zeitgleich_teamcraft_calls_AudioContext_initialize;
 pub use video::{CameraFrame, VideoFrameRgba};
 pub use voice::{
-  VoiceError, VoiceRecording, VoiceStop, VoiceTakeInfo, voice_clear_takes, voice_decode_to_wav,
-  voice_file_name, voice_waveform_heights,
+  VoiceError, VoiceFollower, VoiceRecording, VoiceStop, VoiceTakeInfo, voice_clear_takes,
+  voice_decode_to_wav, voice_file_name, voice_next_to_play, voice_waveform_heights,
 };
 
 use crate::engine::{DrainGoal, Engine, EngineThreads, Job, PushOpening, PushReader, posted_job};

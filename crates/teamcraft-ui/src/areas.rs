@@ -99,6 +99,7 @@ use crate::components::tab_elsewhere::TabElsewhere;
 use crate::components::update_notice::UpdateNoticeBanner;
 use crate::components::video_player::VideoPlayer;
 use crate::components::voice_bar::VoiceBar;
+use crate::components::voice_card::VoiceCard;
 use crate::components::window_controls::WindowControls;
 use crate::components::workspace_dialogs::{
   BrowseChannelsDialog, ChannelSettingsDialog, NewChannelDialog, NewSpaceDialog, SpaceSettingsDialog,
@@ -114,6 +115,7 @@ use crate::share_into::ShareDialog;
 use crate::state::AppState;
 use crate::tab_handover::TabState;
 use crate::voice_recorder::ComposerKey;
+use teamcraft_client_api::actions::FileInfo;
 use teamcraft_client_api::app_link::{AppLink, AppLinkStep, next_step};
 use teamcraft_client_api::remote::{LinkRequestView, StoreProblem};
 use teamcraft_client_api::server_entry::ServerOrigin;
@@ -353,6 +355,8 @@ areas! {
   both voice_bar(key: ComposerKey, max_seconds: u32, on_send: Callback<()>) => voice_note: view! {
     <VoiceBar key=key max_seconds=max_seconds on_send=on_send />
   };
+  /// A voice message's card, the first time one is on screen (#204).
+  both voice_card(file: FileInfo) => voice_note: view! { <VoiceCard file=file /> };
   /// The notice before guests lose their access (#212), once a guest's access runs out soon: few
   /// pages ever show it (#1699).
   member guest_notice(_unit: ()) => notices: view! { <GuestNotice /> };

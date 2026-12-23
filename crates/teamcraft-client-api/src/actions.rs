@@ -14,6 +14,7 @@ use crate::model::{
 };
 use crate::send_state::{SendState, SendWait};
 use crate::thumbnails::ThumbnailRef;
+use crate::voice::Waveform;
 
 /// How strongly a message asks for attention (Teams-style "important" / "urgent").
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -211,6 +212,9 @@ pub struct MessageExtras {
   /// message says so instead of a clock that says nothing.
   #[serde(rename = "send_wait", default, skip_serializing_if = "Option::is_none")]
   pub maybe_send_wait: Option<SendWait>,
+  /// Somebody else's voice message the user hasn't played yet, on any device (#204).
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub is_voice_unplayed: bool,
 }
 
 impl MessageExtras {
@@ -237,6 +241,7 @@ impl MessageExtras {
       is_delivered: false,
       maybe_send_state: None,
       maybe_send_wait: None,
+      is_voice_unplayed: false,
     }
   }
 }
@@ -373,6 +378,15 @@ impl FileInfo {
   /// A picture or a video: what the image viewer pages through.
   pub fn is_picture_or_video(&self) -> bool {
     self.media_type.starts_with("image/") || self.media_type.starts_with("video/")
+  }
+
+  /// Whether an audio file is a voice message (#204): it carries a waveform.
+  pub fn is_voice(&self) -> bool {
+    self
+      .maybe_waveform
+      .as_deref()
+      .and_then(Waveform::checked)
+      .is_some()
   }
 }
 

@@ -59,6 +59,8 @@ four-core runner, most of it the browser tests, which share two ports).
 | `desktop_reminders.rs` (`desktop`) | A reminder set on another device comes due in the Linux desktop app, and "Done" there finishes it everywhere |
 | `desktop_drop.rs` (`desktop`)      | 22 photos dragged from a file manager onto the Linux app over XDND (`drag/drag_files.py`, Xvnc): chips at once, no frozen frames, one album with thumbnails, no file names as text, a restart mid-send (#2526) |
 | `desktop_call_mini.rs` (`desktop`) | The small call window (#2077): appears when the main window is minimized, mutes the call, "back to the call" and hang up; run it under a window manager that moves the focus (`kwin_wayland --virtual --xwayland`) |
+| `web_voice.rs`                     | Voice messages: marked until played on any device, played on by themselves, a recording heard before it is sent (#204) |
+| `desktop_voice.rs` (`desktop`)     | The same in the desktop app; the recording comes from ALSA's null device; needs a sound server (`E2E_DESKTOP_PULSE_SERVER`) |
 | `desktop_video.rs` (`desktop`)     | A phone's video (`media/phone_video.py`, the layout WebKitGTK stops on in a `blob:`) plays in its row and in the lightbox from the loopback stream; needs ffmpeg with libx264 and a sound server (`E2E_DESKTOP_PULSE_SERVER`) |
 
 The `acceptance_*` scenarios cover the v1 sections of PLAN.md one by one; what each proves, the known gaps

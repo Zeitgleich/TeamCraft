@@ -622,7 +622,7 @@ impl AppState {
       audio: AudioPlayer::new(),
       voice: crate::voice_recorder::VoiceRecorder::new(),
       voice_speed: RwSignal::new(
-        crate::settings::load_json(crate::components::voice_card::SPEED_KEY).unwrap_or_default(),
+        crate::settings::load_json(crate::voice_recorder::SPEED_KEY).unwrap_or_default(),
       ),
       layout: RwSignal::new(current_layout()),
       search_query: RwSignal::new(String::new()),

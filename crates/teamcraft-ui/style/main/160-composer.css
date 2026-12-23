@@ -452,6 +452,7 @@ ol.md-list {
 .voice-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 6px; padding: 6px 8px; border-radius: var(--radius); background: var(--surface-2); }
 .voice-strip .voice-text { flex: 1 1 220px; margin: 0; font-size: var(--text-sm); }
 .voice-strip .voice-live { flex: 1 1 120px; display: flex; align-items: center; gap: 2px; height: 24px; min-width: 0; overflow: hidden; }
+.voice-strip .voice-wave { flex: 1 1 120px; min-width: 0; }
 .voice-strip .voice-hint { flex: 1 1 100%; order: 10; color: var(--text-muted); font-size: var(--text-xs); }
 .voice-strip .send-btn { flex: none; }
 .voice-dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--danger); animation: voice-pulse 1.2s var(--ease-standard) infinite alternate; }

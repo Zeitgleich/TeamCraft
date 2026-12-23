@@ -21,9 +21,11 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -64,13 +66,16 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -92,6 +97,7 @@ import de.zeitgleich.teamcraft.ui.VoiceState
 import de.zeitgleich.teamcraft.ui.voiceStopText
 import kotlinx.coroutines.launch
 import uniffi.teamcraft_ffi.VoiceStop
+import uniffi.teamcraft_ffi.VoiceTakeInfo
 import uniffi.teamcraft_ffi.voiceWaveformHeights
 
 /** Bars of a take's waveform in the review. */
@@ -177,18 +183,7 @@ internal fun VoiceBar(viewModel: MainViewModel, controls: VoiceControls, modifie
       }
       is VoiceState.Review -> {
         DiscardButton { viewModel.voice.discard() }
-        val heights = remember(state.take.path) { voiceWaveformHeights(state.take.waveform, REVIEW_BARS) }
-        val reason = voiceStopText(context, state.take.maybeStop)
-        Waveform(
-          heights = heights,
-          playedFraction = 0f,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-          playedColor = MaterialTheme.colorScheme.primary,
-          modifier = Modifier.weight(1f).height(28.dp).semantics {
-            contentDescription = listOfNotNull(context.getString(R.string.voice_take, formatVideoDuration(state.take.durationMs.toLong())), reason).joinToString(". ")
-          },
-        )
-        Text(formatVideoDuration(state.take.durationMs.toLong()), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 8.dp))
+        TakePlayer(viewModel, state.take)
       }
       VoiceState.Idle -> {}
     }
@@ -202,6 +197,62 @@ internal fun VoiceBar(viewModel: MainViewModel, controls: VoiceControls, modifie
       modifier = Modifier.padding(horizontal = 16.dp).semantics { liveRegion = LiveRegionMode.Polite },
     )
   }
+}
+
+/** Listening to the take before it is sent: play and pause, and the waveform to move in. */
+@Composable
+private fun RowScope.TakePlayer(viewModel: MainViewModel, take: VoiceTakeInfo) {
+  val context = LocalContext.current
+  val player = viewModel.voicePlayer
+  val playback by player.playback.collectAsState()
+  val isInCall by viewModel.isInCall.collectAsState()
+  val current = playback?.takeIf { it.key == take.path }
+  val isPlaying = current?.isPlaying == true
+  val durationMs = take.durationMs.toLong()
+  val heights = remember(take.path) { voiceWaveformHeights(take.waveform, REVIEW_BARS) }
+  val played = if (current != null && durationMs > 0) (current.positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
+  val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+  // Sent, discarded, or the conversation left: it stops.
+  DisposableEffect(take.path) {
+    onDispose { if (player.playback.value?.key == take.path) player.stop() }
+  }
+  fun moveTo(fraction: Float) {
+    if (current != null) player.seekTo(fraction) else if (!isInCall) player.toggleTake(take.path, durationMs, fraction)
+  }
+  IconButton(onClick = { player.toggleTake(take.path, durationMs) }, enabled = !isInCall) {
+    Icon(
+      painterResource(if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play_arrow),
+      contentDescription = stringResource(if (isPlaying) R.string.voice_take_pause else R.string.voice_take_play),
+    )
+  }
+  Waveform(
+    heights = heights,
+    playedFraction = played,
+    color = MaterialTheme.colorScheme.onSurfaceVariant,
+    playedColor = MaterialTheme.colorScheme.primary,
+    modifier = Modifier
+      .weight(1f)
+      .height(28.dp)
+      .pointerInput(take.path, current != null, isInCall) {
+        detectTapGestures { offset ->
+          val fraction = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+          moveTo(if (isRtl) 1f - fraction else fraction)
+        }
+      }
+      .semantics {
+        contentDescription = listOfNotNull(context.getString(R.string.voice_take, formatVideoDuration(durationMs)), voiceStopText(context, take.maybeStop)).joinToString(". ")
+        progressBarRangeInfo = ProgressBarRangeInfo(played, 0f..1f)
+        setProgress(context.getString(R.string.voice_seek)) { target ->
+          moveTo(target)
+          true
+        }
+      },
+  )
+  Text(
+    formatVideoDuration(current?.positionMs?.takeIf { it > 0 } ?: durationMs),
+    style = MaterialTheme.typography.bodyMedium,
+    modifier = Modifier.padding(horizontal = 8.dp),
+  )
 }
 
 /**

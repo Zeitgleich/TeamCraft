@@ -708,23 +708,7 @@ private const val SAVE_DOWNLOAD_TIMEOUT_MS = 300_000L
  * the download's progress; a failed or stuck one says so like a failed save.
  */
 internal suspend fun downloadAndSaveToGallery(viewModel: MainViewModel, context: Context, file: FileInfo) {
-  val maybeLocal = try {
-    withTimeoutOrNull(SAVE_DOWNLOAD_TIMEOUT_MS) {
-      if (file.transfer.state != "local") viewModel.act(ChatActions.downloadAttachment(file.conversation, file.message, file.fileId))
-      // The download's end moves the conversation's revision (its file, the transfers): looked at then.
-      viewModel.storeChanges.conversation(file.conversation).mapNotNull {
-        viewModel.chat.extras(file.conversation, listOf(file.message))[file.message]?.files
-          ?.firstOrNull { it.fileId == file.fileId }
-          ?.transfer?.takeIf { it.state == "local" || it.state == "failed" }
-      }.first()
-    }
-  } catch (failure: TeamCraftException) {
-    null
-  } catch (failure: IllegalStateException) {
-    // Signed out meanwhile.
-    null
-  }
-  val maybePath = maybeLocal?.takeIf { it.state == "local" }?.path
+  val maybePath = viewModel.localPath(file)
   if (maybePath == null) {
     Toast.makeText(context, R.string.image_save_failed, Toast.LENGTH_SHORT).show()
   } else {

@@ -251,6 +251,9 @@
   <string name="voice_refused_failed">Die Aufnahme konnte nicht starten. Versuche es erneut.</string>
   <string name="voice_play">Sprachnachricht abspielen</string>
   <string name="voice_pause">Sprachnachricht pausieren</string>
+  <string name="voice_unplayed">Noch nicht abgespielt</string>
+  <string name="voice_take_play">Aufnahme abspielen</string>
+  <string name="voice_take_pause">Aufnahme pausieren</string>
   <string name="voice_position">%1$s von %2$s</string>
   <string name="voice_message">Sprachnachricht</string>
   <string name="voice_seek">Springen zu</string>

@@ -37,12 +37,16 @@ struct TeamCraftApp: App {
         .onOpenURL { url in model.receiveAppLink(url) }
         .onChange(of: lock.isLocked) { _, isLocked in
           updateShield(phase: scenePhase)
-          if isLocked { stopVoice(.background) }
+          if isLocked {
+            VoiceRecorder.shared.interrupt(.background)
+            VoicePlayer.shared.yieldSound()
+          }
         }
         // A call goes first: a recording stops (its take stays), a voice message pauses (#204).
         .onChange(of: model.calls.activeCall?.id) { _, maybeCall in
           if maybeCall != nil {
-            stopVoice(.call)
+            VoiceRecorder.shared.interrupt(.call)
+            VoicePlayer.shared.yieldSound()
           } else {
             // A call in the background kept the store open; now it can close (#2179).
             model.callEnded()
@@ -52,6 +56,7 @@ struct TeamCraftApp: App {
           switch phase {
           case .active:
             lock.didBecomeActive()
+            VoicePlayer.shared.appCameBack()
             // The share extension may have left something, while the app slept or wasn't running.
             model.loadWaitingShare()
             model.reportActivity(.foreground)
@@ -63,7 +68,9 @@ struct TeamCraftApp: App {
             // First, before anything else runs: the background time for pending sends (#158),
             // ending with the store closed for the suspension (#2179).
             model.sceneWillEnterBackground()
-            stopVoice(.background)
+            // A voice message plays on, unless app lock is on (#204).
+            VoiceRecorder.shared.interrupt(.background)
+            VoicePlayer.shared.appLeft(isAppLockOn: lock.isEnabled)
             lock.didEnterBackground()
             model.reportActivity(.background)
           default: break
@@ -74,12 +81,6 @@ struct TeamCraftApp: App {
           }
         }
     }
-  }
-
-  /// Stops a voice recording (the take stays for the user) and pauses a voice message.
-  private func stopVoice(_ reason: VoiceStop) {
-    VoiceRecorder.shared.interrupt(reason)
-    VoicePlayer.shared.pause()
   }
 
   /// The lock screen while locked; otherwise the cover while not active, when wanted.

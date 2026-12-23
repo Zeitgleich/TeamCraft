@@ -118,6 +118,19 @@ members only with the right to do so.
 | `/meet`                                   | Starts an instant meeting                    |
 | `/settings` `/shortcuts` `/help`          | Opens settings or the lists                  |
 
+## Voice messages
+
+- **Record** with the microphone button: tap or click it to record hands-free, or hold it on a phone and
+  let go to send. After you stop, **play the recording** first, then send or discard it.
+- **Play** a voice message in the conversation; choose a speed (1×, 1.5×, 2×) or move in the waveform.
+- A **dot** marks voice messages you haven't played. It goes on all your devices once you play one there;
+  the sender doesn't see it.
+- When one ends, the voice message **directly after it plays by itself**. So does the next one further
+  down if you haven't played it yet; at one you have already played it stops.
+- On **Android and iOS** playback goes on in the background and on the lock screen, with controls that
+  show neither the sender nor the conversation. With **app lock** on it pauses when you leave the app. A
+  call pauses it everywhere.
+
 ## Reminders
 
 **Remind me** in a message's menu brings you back to it later: in 20 minutes, 1 hour or 3 hours,

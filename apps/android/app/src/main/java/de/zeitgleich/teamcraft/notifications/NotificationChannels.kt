@@ -46,6 +46,8 @@ object NotificationChannels {
   const val REMINDERS = "reminders"
   /** Admins asking to join a channel the user owns (admin.md §2.4.1). */
   const val JOIN_REQUESTS = "join_requests"
+  /** The media controls of a voice message playing in the background (#204). */
+  const val VOICE_PLAYBACK = "voice_playback"
   const val OTHER = "other"
 
   private val RING_VIBRATION = longArrayOf(0, 1_000, 1_000)
@@ -61,6 +63,7 @@ object NotificationChannels {
     Channel(CALENDAR_REMINDERS, R.string.notification_channel_calendar_reminders, R.string.notification_channel_calendar_reminders_description, NotificationManager.IMPORTANCE_HIGH),
     Channel(REMINDERS, R.string.notification_channel_reminders, R.string.notification_channel_reminders_description, NotificationManager.IMPORTANCE_HIGH),
     Channel(JOIN_REQUESTS, R.string.notification_channel_join_requests, R.string.notification_channel_join_requests_description, NotificationManager.IMPORTANCE_DEFAULT),
+    Channel(VOICE_PLAYBACK, R.string.notification_channel_voice_playback, R.string.notification_channel_voice_playback_description, NotificationManager.IMPORTANCE_LOW),
     Channel(OTHER, R.string.notification_channel_other, R.string.notification_channel_other_description, NotificationManager.IMPORTANCE_LOW),
   )
 

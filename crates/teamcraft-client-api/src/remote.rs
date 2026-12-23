@@ -1111,6 +1111,10 @@ pub enum ChatAction {
     message: MessageId,
     is_saved: bool,
   },
+  MarkVoicePlayed {
+    conversation: ConversationId,
+    message: MessageId,
+  },
   /// Sends a poll (issue #205).
   PostPoll {
     conversation: ConversationId,
@@ -1756,6 +1760,10 @@ impl ChatAction {
         message,
         is_saved,
       } => backend.set_saved(conversation, message, is_saved),
+      Self::MarkVoicePlayed {
+        conversation,
+        message,
+      } => backend.mark_voice_played(conversation, message),
       Self::PostPoll { conversation, poll } => backend.post_poll(conversation, poll),
       Self::VoteInPoll {
         conversation,
