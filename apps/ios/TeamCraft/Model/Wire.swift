@@ -230,6 +230,8 @@ struct MessageExtras: Decodable, Equatable, Sendable {
   let sendWait: SendWait?
   /// A membership or channel change someone made, shown as a line instead of a bubble.
   let maybeWorkspaceEvent: WorkspaceEvent?
+  /// Somebody else's voice message the user hasn't played yet, on any device (#204).
+  let isVoiceUnplayed: Bool?
 }
 
 /// A membership or channel change and who made it (`WorkspaceEvent`, tagged by `event`). Read

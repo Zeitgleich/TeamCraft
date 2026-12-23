@@ -261,7 +261,10 @@ struct MessageBubble: View {
       if !isDeleted {
         ForEach(otherFiles) { file in
           // A video's poster spans the bubble like a picture.
-          AttachmentView(file: file, maybeMediaWidth: file.isVideo ? mediaWidth : nil, isInBubble: true)
+          AttachmentView(
+            file: file, maybeMediaWidth: file.isVideo ? mediaWidth : nil, isInBubble: true,
+            isVoiceUnplayed: maybeExtras?.isVoiceUnplayed == true
+          )
             .overlay(alignment: .topLeading) {
               if let pill = maybeUpload, file.id == maybeUploadVideo?.id { UploadControl(files: files, pill: pill) }
             }

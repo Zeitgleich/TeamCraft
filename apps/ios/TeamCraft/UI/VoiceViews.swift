@@ -34,6 +34,8 @@ struct VoiceCard: View {
   @Environment(AppModel.self) private var model
   let file: FileInfo
   var isInBubble = false
+  /// The user hasn't played it on any of their devices: a dot marks it.
+  var isUnplayed = false
 
   private static let bars = 36
   private var player: VoicePlayer { VoicePlayer.shared }
@@ -44,7 +46,10 @@ struct VoiceCard: View {
         playButton
         VStack(alignment: .leading, spacing: 4) {
           waveform.frame(height: 28)
-          HStack {
+          HStack(spacing: 6) {
+            if isUnplayed {
+              Circle().fill(Theme.accent).frame(width: 8, height: 8).accessibilityLabel(Text("voice_unplayed"))
+            }
             Text(verbatim: timeText).font(.app(.caption).monospacedDigit()).foregroundStyle(Theme.textMuted)
             Spacer(minLength: 8)
             speedButton
@@ -340,9 +345,7 @@ struct VoiceRecorderBar: View {
     VStack(alignment: .leading, spacing: 4) {
       HStack(spacing: 8) {
         discardButton
-        WaveformBars(heights: voiceWaveformHeights(waveform: Data(take.waveform), count: 32), progress: 0)
-          .frame(height: 28)
-        Text(verbatim: VideoDurationText.format(milliseconds: take.durationMs)).font(.app(.body).monospacedDigit())
+        TakePlayer(take: take)
         sendButton
       }
       .accessibilityElement(children: .contain)
@@ -406,6 +409,69 @@ struct VoiceRecorderBar: View {
     }
     .padding(10)
     .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.radius))
+  }
+}
+
+/// Listening to a recording before it is sent: play and pause, the waveform to seek in, the time.
+private struct TakePlayer: View {
+  let take: VoiceTake
+
+  private static let bars: UInt32 = 32
+  private var player: VoicePlayer { VoicePlayer.shared }
+  private var state: VoicePlayer.State { player.state(of: take) }
+
+  private var isHeld: Bool { state == .playing || state == .paused }
+
+  private var progress: Double {
+    guard isHeld, player.durationMs > 0 else { return 0 }
+    return Double(player.positionMs) / Double(player.durationMs)
+  }
+
+  private var timeText: String {
+    VideoDurationText.format(milliseconds: isHeld && player.positionMs > 0 ? player.positionMs : take.durationMs)
+  }
+
+  var body: some View {
+    Button {
+      player.toggle(take)
+    } label: {
+      Image(systemName: icon)
+        .font(.app(.body).weight(.semibold))
+        .foregroundStyle(Theme.text)
+        .frame(width: 44, height: 44)
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .disabled(state == .failed(.unplayable) || AppModel.shared.calls.activeCall != nil)
+    .accessibilityLabel(Text(state == .playing ? LocalizedStringKey("voice_take_pause") : "voice_take_play"))
+    GeometryReader { geometry in
+      WaveformBars(
+        heights: voiceWaveformHeights(waveform: Data(take.waveform), count: Self.bars), progress: progress
+      )
+      .contentShape(Rectangle())
+      .gesture(
+        DragGesture(minimumDistance: 0).onEnded { value in
+          guard geometry.size.width > 0 else { return }
+          player.seek(take, to: Double(value.location.x / geometry.size.width))
+        })
+    }
+    .frame(height: 28)
+    .accessibilityElement()
+    .accessibilityLabel(Text("voice_position"))
+    .accessibilityValue(Text(verbatim: timeText))
+    .accessibilityAdjustableAction { direction in
+      switch direction {
+      case .increment: player.seek(take, to: progress + 0.1)
+      case .decrement: player.seek(take, to: progress - 0.1)
+      @unknown default: break
+      }
+    }
+    Text(verbatim: timeText).font(.app(.body).monospacedDigit())
+  }
+
+  private var icon: String {
+    if case .failed = state { return "play.slash" }
+    return state == .playing ? "pause.fill" : "play.fill"
   }
 }
 

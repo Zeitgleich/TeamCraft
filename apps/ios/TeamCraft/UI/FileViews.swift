@@ -25,6 +25,8 @@ struct AttachmentView: View {
   /// bubble's colours (`isInBubble`).
   var maybeMediaWidth: CGFloat?
   var isInBubble = false
+  /// A voice message the user hasn't played yet.
+  var isVoiceUnplayed = false
 
   @State private var maybePreviewURL: URL?
   @State private var maybeTextPreview: TextPreviewTarget?
@@ -92,7 +94,7 @@ struct AttachmentView: View {
     VStack(alignment: .leading, spacing: 2) {
       if file.isVoiceMessage {
         // A voice message plays in place (#204); the message's menu still downloads or forwards it.
-        VoiceCard(file: file, isInBubble: isInBubble)
+        VoiceCard(file: file, isInBubble: isInBubble, isUnplayed: isVoiceUnplayed)
       } else {
         mediaButton
       }
